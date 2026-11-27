@@ -1,0 +1,125 @@
+---
+- name: Install the OS packages the role needs
+  ansible.builtin.package:
+    name: "{{ novafabric_os_packages }}"
+    state: present
+
+- name: Read the target Python version
+  ansible.builtin.command:
+    argv:
+      - "{{ novafabric_python }}"
+      - -c
+      - "import sys; print('%d.%d' % sys.version_info[:2])"
+  register: novafabric_python_version
+  changed_when: false
+
+- name: Require a supported Python on the target
+  ansible.builtin.assert:
+    that:
+      - novafabric_python_version.stdout is version(novafabric_python_min_version, '>=')
+    fail_msg: >-
+      {{ novafabric_python }} is Python {{ novafabric_python_version.stdout }};
+      NovaFabric needs {{ novafabric_python_min_version }} or newer. Point
+      novafabric_python at a newer interpreter.
+    quiet: true
+
+- name: Create the service group
+  ansible.builtin.group:
+    name: "{{ novafabric_group }}"
+    system: true
+    state: present
+
+- name: Create the service user
+  ansible.builtin.user:
+    name: "{{ novafabric_user }}"
+    group: "{{ novafabric_group }}"
+    system: true
+    home: "{{ novafabric_data_dir }}"
+    create_home: false
+    shell: /usr/sbin/nologin
+    comment: NovaFabric server
+    state: present
+
+- name: Create the data directories (owned by the service user, never removed)
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ novafabric_user }}"
+    group: "{{ novafabric_group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "{{ novafabric_data_dir }}", mode: "0750" }
+    - { path: "{{ novafabric_home }}", mode: "0700" }
+    - { path: "{{ novafabric_audit_log_path | dirname }}", mode: "0700" }
+    - { path: "{{ novafabric_backup_dir }}", mode: "0700" }
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Create the virtualenv parent directory
+  ansible.builtin.file:
+    path: "{{ novafabric_venv_dir | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# --- Upgrade: back up with the installed release, then stop it -------------------------
+# The virtualenv is never replaced under a running server.
+
+- name: Check for an installed release
+  ansible.builtin.stat:
+    path: "{{ novafabric_venv_dir }}/bin/python"
+  register: novafabric_venv_python
+
+- name: Read the installed release
+  ansible.builtin.command:
+    argv:
+      - "{{ novafabric_venv_dir }}/bin/python"
+      - -c
+      - "import importlib.metadata as m; print(m.version('novafabric'))"
+  register: novafabric_installed
+  changed_when: false
+  failed_when: false
+  when: novafabric_venv_python.stat.exists
+
+- name: Decide whether this run changes the installed release
+  ansible.builtin.set_fact:
+    novafabric_upgrading: >-
+      {{ novafabric_venv_python.stat.exists
+         and (novafabric_installed.rc | default(1)) == 0
+         and (novafabric_installed.stdout | trim) != novafabric_version }}
+
+- name: Back up with the installed release before replacing it
+  ansible.builtin.command:
+    argv: >-
+      {{ novafabric_systemd_run
+         + ['--property=ReadWritePaths=' ~ novafabric_backup_dir,
+            '--unit=' ~ novafabric_service_name ~ '-pre-upgrade-backup', '--']
+         + novafabric_nova_argv }}
+  vars:
+    novafabric_nova_argv: >-
+      {{ [novafabric_nova_bin, 'backup', 'create', '--home', novafabric_home,
+          '--profile', novafabric_backup_profile, '-o', novafabric_backup_dir ~ '/']
+         + (['--include-keys'] if novafabric_backup_include_keys | bool else []) }}
+  register: novafabric_pre_upgrade_backup
+  changed_when: true
+  no_log: "{{ novafabric_no_log }}"
+  when: novafabric_upgrading | bool and novafabric_backup_before_upgrade | bool
+
+- name: Stop NovaFabric before replacing the installed release
+  ansible.builtin.systemd_service:
+    name: "{{ novafabric_service_name }}"
+    state: stopped
+  when: novafabric_upgrading | bool
+
+- name: Install the pinned NovaFabric release into the virtualenv
+  ansible.builtin.pip:
+    name: "{{ novafabric_requirement }}"
+    virtualenv: "{{ novafabric_venv_dir }}"
+    virtualenv_command: "{{ novafabric_python }} -m venv"
+    extra_args: "{{ novafabric_pip_extra_args if novafabric_pip_extra_args | length > 0 else omit }}"
+    # Readable by the service user even on a host whose root umask is 0077.
+    umask: "0022"
+    state: present
+  notify:
+    - Restart NovaFabric

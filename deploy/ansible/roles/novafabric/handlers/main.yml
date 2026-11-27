@@ -1,0 +1,14 @@
+---
+# Migrations are not handlers: tasks/migrate.yml runs them on every play, before the
+# service is (re)started, so a run that failed after installing a release finishes the
+# migration on the next run instead of starting new code on the old schema.
+
+- name: Reload systemd
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+
+- name: Restart NovaFabric
+  ansible.builtin.systemd_service:
+    name: "{{ novafabric_service_name }}"
+    state: restarted
+  when: novafabric_service_enabled
