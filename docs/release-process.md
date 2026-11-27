@@ -68,7 +68,14 @@ locally as below:
 - **`golden-capsule`** — builds the wheel, installs it into a clean venv and runs from it
   the EvidenceLab walkthrough (zero-key, then `--profile signed-offline --require-verified`),
   the replay-fidelity oracles in `tests/replay/fidelity`, and one test that mocked replay of
-  a default-level capsule never reports success; any skipped or xfailed test fails the job, and
+  a default-level capsule never reports success. It also runs
+  `tests/test_golden_capsule_compat.py` against the sealed capsule pairs committed under
+  `tests/fixtures/golden-capsule/` (`v0.109.0-evidence-lab` was written by the released
+  0.109.0 wheel from PyPI): the installed `nova` must still validate, verify offline (pinned
+  local CA, then none) and diff them as the fixture's `expected/` says, and must refuse eight
+  altered copies, each for its own reason. A year before a fixture's signing certificate
+  expires, the job fails and asks for a new fixture directory
+  (`scripts/gen_golden_capsule.sh --pypi <version>`). Any skipped or xfailed test fails the job, and
   every `force-include` target must be present in the installed wheel. The wheel is built
   from the checkout, not the one `publish-pypi.yml` uploads. Synthetic fixtures and a
   loopback model only.

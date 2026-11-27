@@ -1,0 +1,13 @@
+{
+  "complete": true,
+  "files": [
+    {
+      "path": "/tmp/nf-golden.ze77TiyE/out/unsafe/agent-result.json",
+      "sha256": "sha256:d7520d39e7401c3367881a86ac1444353a797e9abad3203f320fbd25fd8e9f71",
+      "size_bytes": 1100,
+      "state": "file"
+    }
+  ],
+  "observer": "python-open-audit-hook",
+  "schema": "novafabric.file-effects/1"
+}
