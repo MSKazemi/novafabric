@@ -1,0 +1,42 @@
+# Mounts the dedicated data volume at ${state_dir}.
+# Rendered by deploy/iac/modules/novafabric-single-host (experimental).
+# (The #!/bin/sh line is prepended in main.tf, so this template is not itself
+# a shebang file in the repository.)
+#
+# Safe on a volume that already holds data: it formats ONLY a volume that
+# carries no signature at all (no filesystem, no partition table), so a volume
+# re-attached to a replacement instance is mounted as it is.
+set -eu
+
+DEV='${data_device}'
+MNT='${state_dir}'
+TIMEOUT=300
+
+# The fstab entry comes first, so the mount unit exists even when the volume
+# never appears. novafabric.service requires that mount (RequiresMountsFor,
+# ConditionPathIsMountPoint), so it is never started on the boot disk instead.
+if ! grep -qs "^$DEV $MNT " /etc/fstab; then
+  printf '%s %s ext4 defaults,nofail,x-systemd.device-timeout=300s 0 2\n' "$DEV" "$MNT" >>/etc/fstab
+fi
+systemctl daemon-reload
+
+# A provider may attach the volume after the instance has booted.
+waited=0
+while [ ! -b "$DEV" ]; do
+  if [ "$waited" -ge "$TIMEOUT" ]; then
+    echo "novafabric: data volume $DEV not attached after $TIMEOUT s; the service will not start" >&2
+    exit 1
+  fi
+  sleep 5
+  waited=$((waited + 5))
+done
+
+# wipefs only lists here (no --all). Under `set -e` a failed wipefs stops the
+# script, so a read error never looks like an empty volume.
+signatures=$(wipefs --noheadings --output TYPE "$DEV")
+if [ -z "$signatures" ]; then
+  mkfs.ext4 -q -L novafabric-data "$DEV"
+fi
+
+mkdir -p "$MNT"
+mountpoint -q "$MNT" || mount "$MNT"
