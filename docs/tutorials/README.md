@@ -12,6 +12,7 @@ Plain-English guides for engineers at every level. Read in any order.
 | [Prove a run to an auditor](prove-a-run-to-an-auditor.md) | The scenario the project exists for: capture and seal a run, archive it, then six months later verify it is unmodified, replay it offline, and hand over an Evidence Bundle — with an explicit section on what it does *not* prove |
 | [Getting Started](../getting-started.md) | The 15-minute first run: install, capture, validate, replay, diff, lineage, seal |
 | [Feature tour](feature-tour.md) | Hands-on tour of every capability — proxies, all providers, LangChain, evidence bundles, knowledge graph, capture-level policy, GDPR erasure, dashboard reports, topology, compliance exports, the zero-token eval loop, intervention replay, the Accountability Spine (energy / ledger / safety case), incident tracking, plus the Langfuse-parity cohort: prompt lifecycle and labels, offline analytics (query / views / trends / pricing), sessions and the execution graph, and the team evaluation workflow |
+| [EvidenceLab 5-minute demo](../../examples/evidence_lab/README.md#5-minute-demo) | Capture and seal an agent run that makes an unsafe decision, verify it against a pinned local CA, then watch the verifier refuse an edited copy; no API key, synthetic data |
 | [5-minute black-box recorder demo](../../examples/blackbox_demo/README.md) | End-to-end demo: capture → validate → scan-secrets → replay → diff → lineage → verify; no live API key required |
 
 ---
