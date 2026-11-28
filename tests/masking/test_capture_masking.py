@@ -61,9 +61,10 @@ def test_capture_without_pipeline_writes_plain_adr0009_proof(tmp_path: Path) -> 
 
 def test_capture_survives_crashing_masker(tmp_path: Path) -> None:
     """Fail-safe for the workload: the run completes, the crash is recorded."""
-    pipeline = MaskingPipeline(
-        [LoadedMasker(masker=CrashingMasker(), spec=MaskerSpec(id="crashing-masker"))]
-    )
+    # A generous budget, as in test_pipeline.py: under the 50 ms default a slow CI
+    # runner records the crash as "timeout" before the masker gets to raise.
+    spec = MaskerSpec(id="crashing-masker", timeout_ms=30_000)
+    pipeline = MaskingPipeline([LoadedMasker(masker=CrashingMasker(), spec=spec)])
     result = _capture(tmp_path, pipeline)
     assert result.exit_code == 0  # workload never blocked
     proof = json.loads((result.capsule_dir / "redaction-proof.json").read_text())
