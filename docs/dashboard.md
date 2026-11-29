@@ -1371,11 +1371,10 @@ anything, so the same commit gives the same result on any runner.
   `_astro/` file it reaches (the same set `copy-dashboard.mjs` packages; lazy tab
   chunks and fonts included). It fails when the gzip total, or the largest single
   JavaScript chunk, exceeds the number in `ui/dashboard/bundle-budget.json`, and
-  prints the per-kind totals and the five largest chunks either way. The first
-  budget was set from the committed v0.109.0 bundle (849,827 bytes in total, 77,013
-  bytes for the largest chunk) with a wide margin, because the source has grown
-  since that bundle was built. A PR that needs more raises the number in the same
-  PR and says why. To measure a tree yourself: `node scripts/check-bundle-budget.mjs
+  prints the per-kind totals and the five largest chunks either way. The budget
+  (1,020,000 bytes in total, 115,000 for the largest chunk) is about 10% above the
+  first CI measurement of the production build (926,316 and 104,051 bytes, PR #400).
+  A PR that needs more raises the number in the same PR and says why. To measure a tree yourself: `node scripts/check-bundle-budget.mjs
   [dir]` from `ui/dashboard/` (default `dist/`).
 - **Bounded-DOM tests** *(works today, vitest)*.
   `ui/dashboard/tests/unit/heavy-views-dom-bounded.test.tsx` renders the heavy

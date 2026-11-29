@@ -1,12 +1,12 @@
 {
   "_about": "Production bundle-size budget for the embedded dashboard (issue #261), checked by scripts/check-bundle-budget.mjs in CI's `web` job. Bytes, gzip level 9, over the files nova serve serves for /dashboard/ (shell + the _astro closure, lazy tab chunks and fonts included). Raise a number only in the PR that needs it, and say why.",
   "baseline": {
-    "_about": "Measured from the committed bundle src/novafabric/serve/static (built for v0.109.0); the dashboard source has grown since, so the budget below carries a wide first margin. Tighten it from the numbers the CI `web` job prints.",
-    "totalGzipBytes": 849827,
-    "largestChunkGzipBytes": 77013
+    "_about": "First CI measurement: the `web` job's production build on PR #400 (2026-11-29). The budget below is about 10% above it.",
+    "totalGzipBytes": 926316,
+    "largestChunkGzipBytes": 104051
   },
   "budget": {
-    "totalGzipBytes": 1100000,
-    "largestChunkGzipBytes": 100000
+    "totalGzipBytes": 1020000,
+    "largestChunkGzipBytes": 115000
   }
 }
