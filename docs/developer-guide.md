@@ -403,6 +403,11 @@ evaluation, deployment). To add an eighth:
 
 1. Create `src/novafabric/cli/<command>.py` with a `<command>_cmd` function.
 2. Register it in `src/novafabric/cli/main.py` with `app.command(...)`.
+   A **top-level** command also needs a help panel: add its name to exactly one panel in
+   `HELP_PANELS` (`src/novafabric/cli/help_panels.py`) and to the same row of the table in
+   `docs/cli-reference.md` ("How `nova --help` groups the commands"). Without one it shows
+   under a stray `Commands` box in `nova --help`, and `tests/cli/test_help_panels.py` and
+   `tests/docs/test_cli_reference_help_panels.py` fail.
 3. Add at least two CLI tests in `tests/test_cli.py`: a success path and an error path.
    **Routine operational failures must not surface as tracebacks.** A full disk, a missing
    optional extra, an unwritable directory or a bad permission is an *expected* condition on
