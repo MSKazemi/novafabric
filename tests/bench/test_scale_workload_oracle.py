@@ -354,6 +354,9 @@ def test_cli_writes_a_passing_report(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert report["verdict"] == "PASS"
     assert report["counts"]["verified"] == 2
     assert (out / "home" / "registry.db").is_file()  # lineage indexed inside --out
+    # The report names no local path: the --out value is redacted.
+    assert str(tmp_path) not in json.dumps(report)
+    assert report["command"][1:3] == ["--out", "<out>"]
 
 
 def test_cli_refuses_a_non_empty_out_and_a_bad_spec(
@@ -364,5 +367,19 @@ def test_cli_refuses_a_non_empty_out_and_a_bad_spec(
     busy.mkdir()
     (busy / "x").write_text("x")
     assert wl.main(["--out", str(busy)]) == 2
+    a_file = tmp_path / "a-file"
+    a_file.write_text("x")
+    assert wl.main(["--out", str(a_file)]) == 2  # a file, not a directory: no traceback
     assert wl.main(["--out", str(tmp_path / "new"), "--runs", "0"]) == 2
     assert not (tmp_path / "new").exists()
+
+
+def test_redact_out_replaces_both_spellings() -> None:
+    assert wl._redact_out(["--out", "/home/u/x", "--runs", "3"]) == [
+        "--out",
+        "<out>",
+        "--runs",
+        "3",
+    ]
+    assert wl._redact_out(["--out=/home/u/x"]) == ["--out=<out>"]
+    assert wl._redact_out(["--runs", "3"]) == ["--runs", "3"]
