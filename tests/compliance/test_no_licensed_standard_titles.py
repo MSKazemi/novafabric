@@ -14,17 +14,19 @@
 
 """Licensed standards' clause and criterion headings do not ship as NovaFabric text.
 
-ISO/IEC 42001 and the AICPA Trust Services Criteria (SOC 2) are copyrighted. The
-repository cites their identifiers (``6.1``, ``CC6.6``) and describes each one in its own
-words; users who need the official wording load a licensed catalog by path. See
-``docs/developer-guide.md`` ("Standards text").
+ISO/IEC 42001, ISO/IEC 42005, the AICPA Trust Services Criteria (SOC 2) and CSA
+publications are copyrighted. The repository cites their identifiers (``6.1``, ``CC6.6``)
+and describes each one in its own words; users who need the official wording load a
+licensed catalog by path. See ``docs/developer-guide.md`` ("Standards text").
 
 The guard stores truncated SHA-256 digests of the publishers' headings and phrases,
 never the text, so it does not itself reproduce what it forbids. Two checks:
 
-* every built-in control title of a copyrighted framework (the ``nova audit`` profiles
-  and the ``nova export-examiner iso42001`` clause table) is tested window by window
-  against the digests of the publishers' headings, short ones included;
+* every built-in control title of a copyrighted framework (the ``nova audit`` profiles,
+  the ``nova export-examiner iso42001`` clause table, the ISO/IEC 42005 impact-assessment
+  skeleton and the CSA Agentic overlay of ``nova export-compliance genai-profile``) is
+  tested window by window against the digests of the publishers' headings, short ones
+  included, and of the titles NovaFabric retired because they may have tracked one;
 * every text file under ``src/``, ``schemas/``, ``tests/fixtures/`` and ``docs/`` is
   scanned for the longer, distinctive phrases (four words or more). Short headings such
   as two-word terms of art are only forbidden as a title, not in prose.
@@ -42,6 +44,8 @@ from pathlib import Path
 
 from novafabric.compliance.audit.loader import list_profiles, load_profile
 from novafabric.compliance.export.examiner import _ISO42001_CONTROLS
+from novafabric.compliance.export.genai_csa_profile import CSA_AGENTIC_SUBCATEGORIES
+from novafabric.compliance.export.iso42001 import _ISO_42005_SECTIONS
 
 _REPO = Path(__file__).resolve().parents[2]
 
@@ -90,6 +94,35 @@ PHRASE_DIGESTS: frozenset[tuple[int, str, str]] = frozenset({
     (11, "e5c19e68e5a39343", "59a48d5160b974df"),
 })
 
+#: (word count, digest) of built-in titles NovaFabric retired in the standards-text audit
+#: because they may have followed a publisher's section or subcategory heading: the
+#: ISO/IEC 42005 impact-assessment skeleton and the CSA Agentic overlay. None may return
+#: as a title.
+RETIRED_TITLE_DIGESTS: frozenset[tuple[int, str]] = frozenset({
+    (3, "7667600d1c2655b6"), (3, "968173ce5e2ac2a3"), (3, "afa0ed5b4434ab26"),
+    (3, "bd63525e2a79d3cb"),
+    (4, "30b40fed2096c250"),
+    (5, "04556d985bb4ea69"), (5, "6d8901e10b380dcf"), (5, "9869ff76d88a54c5"),
+    (6, "7fc20b756dd0c896"), (6, "b0c6005c30f2a40b"),
+})
+
+#: The retired titles of four words or more, which may not return anywhere in a text file.
+RETIRED_PHRASE_DIGESTS: frozenset[tuple[int, str, str]] = frozenset({
+    (4, "f7d11e18f3d131a5", "30b40fed2096c250"),
+    (5, "3501684178fe986c", "04556d985bb4ea69"),
+    (5, "2c6ef0f0d0e4cc6e", "6d8901e10b380dcf"),
+    (5, "19b6357dad532cc2", "9869ff76d88a54c5"),
+    (6, "864ab12b1858361a", "7fc20b756dd0c896"),
+    (6, "09e886debb5a0412", "b0c6005c30f2a40b"),
+})
+
+ALL_TITLE_DIGESTS: frozenset[tuple[int, str]] = TITLE_DIGESTS | RETIRED_TITLE_DIGESTS
+ALL_PHRASE_DIGESTS: frozenset[tuple[int, str, str]] = PHRASE_DIGESTS | RETIRED_PHRASE_DIGESTS
+
+#: Source labels of the built-in title tables outside the ``nova audit`` profiles.
+ISO42005_SOURCE = "iso42005 impact assessment"
+CSA_SOURCE = "export-compliance genai-profile csa_agentic"
+
 #: Directories scanned for distinctive phrases, and the text suffixes read in them.
 SCANNED_DIRS: tuple[str, ...] = ("src", "schemas", "tests/fixtures", "docs")
 SCANNED_SUFFIXES: frozenset[str] = frozenset({
@@ -109,7 +142,7 @@ def _words(text: str) -> list[str]:
     return re.sub(r"[^a-z0-9]+", " ", text.lower()).split()
 
 
-def _title_hits(title: str, digests: Iterable[tuple[int, str]] = TITLE_DIGESTS) -> set[str]:
+def _title_hits(title: str, digests: Iterable[tuple[int, str]] = ALL_TITLE_DIGESTS) -> set[str]:
     """Runs of *title* (minus a trailing ``(§6.1)``/``(CC6.6)``) matching a heading digest."""
     words = _words(_SUFFIX.sub("", title))
     wanted = frozenset(digests)
@@ -124,7 +157,7 @@ def _title_hits(title: str, digests: Iterable[tuple[int, str]] = TITLE_DIGESTS) 
 
 def _phrase_hits(
     text: str,
-    digests: Iterable[tuple[int, str, str]] = PHRASE_DIGESTS,
+    digests: Iterable[tuple[int, str, str]] = ALL_PHRASE_DIGESTS,
     _word_digests: dict[str, str] | None = None,
 ) -> set[str]:
     """Runs of *text* matching a distinctive-phrase digest."""
@@ -154,6 +187,9 @@ def _builtin_titles() -> list[tuple[str, str, str]]:
             rows.extend((pid, c.id, c.title) for c in prof.controls)
     rows.extend(("export-examiner iso42001", clause, ctrl["title"])
                 for clause, ctrl in _ISO42001_CONTROLS.items())
+    rows.extend((ISO42005_SOURCE, section_id, title)
+                for section_id, title in _ISO_42005_SECTIONS)
+    rows.extend((CSA_SOURCE, sub["id"], sub["title"]) for sub in CSA_AGENTIC_SUBCATEGORIES)
     return rows
 
 
@@ -174,7 +210,8 @@ def test_the_title_guard_is_not_vacuous() -> None:
     frameworks = {load_profile(p).framework for p in list_profiles()}
     assert COPYRIGHTED_FRAMEWORKS <= frameworks
     sources = {src for src, _cid, _title in _builtin_titles()}
-    assert {"soc2-type2", "iso42001", "export-examiner iso42001"} <= sources
+    assert {"soc2-type2", "iso42001", "export-examiner iso42001",
+            ISO42005_SOURCE, CSA_SOURCE} <= sources
 
 
 def test_no_builtin_title_reuses_a_publisher_heading() -> None:
@@ -186,6 +223,30 @@ def test_examiner_titles_are_short_summaries_keyed_by_clause_number() -> None:
     for clause, ctrl in _ISO42001_CONTROLS.items():
         assert re.fullmatch(r"\d+(?:\.\d+)+", clause), clause
         assert 0 < len(ctrl["title"]) <= 60, clause
+
+
+def test_every_iso42005_section_is_checked_by_the_title_guard() -> None:
+    covered = {cid: title for src, cid, title in _builtin_titles() if src == ISO42005_SOURCE}
+    assert covered == dict(_ISO_42005_SECTIONS)
+    # The section ids are the exporter's structure; rewording titles must not change them.
+    assert list(covered) == [
+        "intended_purpose", "affected_stakeholders", "potential_harms",
+        "likelihood_severity", "mitigation_measures", "residual_risk",
+    ]
+
+
+def test_every_csa_agentic_subcategory_is_checked_by_the_title_guard() -> None:
+    covered = {cid for src, cid, _title in _builtin_titles() if src == CSA_SOURCE}
+    assert covered == {sub["id"] for sub in CSA_AGENTIC_SUBCATEGORIES}
+    assert len(covered) == len(CSA_AGENTIC_SUBCATEGORIES)
+
+
+def test_iso42005_and_csa_titles_are_short_summaries_keyed_by_snake_case_ids() -> None:
+    rows = [r for r in _builtin_titles() if r[0] in {ISO42005_SOURCE, CSA_SOURCE}]
+    assert rows
+    for _src, cid, title in rows:
+        assert re.fullmatch(r"[a-z]+(?:_[a-z]+)*", cid), cid
+        assert 0 < len(title) <= 60, cid
 
 
 def test_no_distinctive_publisher_phrase_ships_in_text_files() -> None:
@@ -201,11 +262,16 @@ def test_no_distinctive_publisher_phrase_ships_in_text_files() -> None:
 
 
 def test_the_digest_tables_hold_digests_only() -> None:
-    for n, digest in TITLE_DIGESTS:
+    for n, digest in ALL_TITLE_DIGESTS:
         assert n >= 2 and re.fullmatch(r"[0-9a-f]{16}", digest)
-    for n, anchor, digest in PHRASE_DIGESTS:
+    for n, anchor, digest in ALL_PHRASE_DIGESTS:
         assert n >= 4 and re.fullmatch(r"[0-9a-f]{16}", anchor)
         assert re.fullmatch(r"[0-9a-f]{16}", digest)
+
+
+def test_every_retired_phrase_is_also_a_retired_title() -> None:
+    assert {(n, full) for n, _anchor, full in RETIRED_PHRASE_DIGESTS} <= RETIRED_TITLE_DIGESTS
+    assert all(n >= 4 for n, _anchor, _full in RETIRED_PHRASE_DIGESTS)
 
 
 # ------------------------------------------------------------- the guard has teeth

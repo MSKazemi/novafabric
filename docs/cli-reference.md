@@ -5613,7 +5613,7 @@ nova export-compliance pmm --system triage --findings findings.json --occurred-a
 ```
 
 Subcommands and key options:
-- `genai-profile <capsule>` — `--evidence a,b` (governance-evidence kinds present), `--out`. A focus area is evidenced from the base report only by a positive metric read from a recorded artifact (audit coverage, eval results, a regression report, a redaction manifest); default-derived scores and mere file presence do not count. Releases up to v0.107.0 marked governance, content provenance and incident disclosure evidenced for a capsule holding only `run_id:`.
+- `genai-profile <capsule>` — `--evidence a,b` (governance-evidence kinds present), `--out`. Each CSA Agentic row's `title` is a short NovaFabric description of the evidence checked, not CSA wording; match rows on `area`, which is stable. A focus area is evidenced from the base report only by a positive metric read from a recorded artifact (audit coverage, eval results, a regression report, a redaction manifest); default-derived scores and mere file presence do not count. Releases up to v0.107.0 marked governance, content provenance and incident disclosure evidenced for a capsule holding only `run_id:`.
 - `iso42001 --catalog c.json` — `--evidence a,b`, `--capsule DIR`, `--capsule-id ID`,
   `--standard LABEL`, `--out`. An `evidenced` control carries a reference computed from
   `--capsule`: the capsule's id, a SHA-256 digest over `capsule.yaml` and its model-call, tool-call and
