@@ -53,6 +53,9 @@ seed_runs_cache(Path('/tmp/scale-registry.db'))
 nova serve --experimental --db-path /tmp/scale-registry.db
 ```
 
+For correctness at volume rather than latency (real capsules written through the SDK, then
+checked against a seeded plan), see [Synthetic workload and verification oracle](synthetic-workload.md).
+
 ## What the gate does NOT cover (honest limits)
 
 - **Network + browser rendering** — TestClient is in-process; wire latency and
