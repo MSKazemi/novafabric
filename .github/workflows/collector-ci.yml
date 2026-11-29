@@ -182,7 +182,9 @@ jobs:
   build:
     name: Build Artifacts
     runs-on: ubuntu-24.04
-    timeout-minutes: 10  # slowest of 15 green runs to 2026-11-27: 57 s
+    # slowest of 15 green runs to 2026-11-27: 57 s, before the OCB build was added
+    # (about 80 s to compile on a 12-thread laptop, plus module downloads).
+    timeout-minutes: 20
     # CI and every other action belong to the PUBLIC repository. The private
     # mirror carries the same .github/ tree, so without this it runs the whole
     # suite again on billable minutes and leaves that repo permanently red.
@@ -205,6 +207,42 @@ jobs:
         run: ./bin/novafabric-verifier --help 2>&1 | head -3 || true
       - name: Smoke-test hpc-hub --help
         run: ./bin/novafabric-hpc-hub --help 2>&1 | head -3 || true
+      # Build the OCB config (ocb/builder-config.yaml) so a config that no longer
+      # compiles fails CI; nothing built it before. The builder version must equal
+      # go.opentelemetry.io/collector/otelcol in go.mod, like every upstream pin in
+      # the config: TestBuilderConfigVersionsMatchGoMod (pkg/novasealbatchsigner)
+      # fails when this line, the config and go.mod drift apart.
+      - name: Build the OCB distribution
+        run: |
+          GOPATH=${{ env.GOPATH }} go install go.opentelemetry.io/collector/cmd/builder@v0.165.0
+          GOPATH=${{ env.GOPATH }} ${{ env.GOPATH }}/bin/builder --config ocb/builder-config.yaml
+      - name: Smoke-test the OCB distribution
+        run: |
+          BIN=./ocb/build/novafabric-collector-ocb
+          $BIN components > /tmp/ocb-components.txt
+          grep -q 'name: novaseal_batch_signer' /tmp/ocb-components.txt || {
+            cat /tmp/ocb-components.txt; echo "novaseal_batch_signer missing from the OCB build"; exit 1; }
+          # Start a minimal pipeline and read the internal metrics endpoint the
+          # upstream telemetry factory serves on localhost:8888 by default.
+          printf '%s\n' \
+            'receivers: {otlp: {protocols: {grpc: {endpoint: "127.0.0.1:44317"}}}}' \
+            'exporters: {debug: {}}' \
+            'service: {pipelines: {logs: {receivers: [otlp], exporters: [debug]}}}' \
+            > /tmp/ocb-smoke.yaml
+          $BIN validate --config /tmp/ocb-smoke.yaml
+          $BIN --config /tmp/ocb-smoke.yaml > /tmp/ocb-run.log 2>&1 &
+          PID=$!
+          ok=0
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8888/metrics -o /tmp/ocb-metrics.txt; then ok=1; break; fi
+            sleep 1
+          done
+          kill "$PID" || true
+          wait "$PID" || true
+          if [ "$ok" != 1 ] || ! grep -q '^otelcol_' /tmp/ocb-metrics.txt; then
+            cat /tmp/ocb-run.log; echo "no otelcol_* metrics on 127.0.0.1:8888"; exit 1
+          fi
+          echo "OK: OCB build lists novaseal_batch_signer and serves internal metrics on :8888"
 
   security:
     name: Security Scan

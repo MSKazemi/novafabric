@@ -8,6 +8,16 @@ This directory contains manifests for deploying the NovaFabric collector tier on
 roadmap. The `ghcr.io/mskazemi/novafabric-collector:latest` image is not yet published;
 see `collector/` for the Go module build target.
 
+These manifests do not run as written today
+([collector reference](../../docs/collector-reference.md)):
+
+- `configmap-collector.yaml` uses the `kafka` exporter, which no collector build in this
+  repository includes, and the NovaSeal `keystore_endpoint`, which the processor refuses.
+- The liveness and readiness probes and the `metrics` port expect internal metrics on
+  `:8888`. The OCB build (`collector/ocb/builder-config.yaml`, **experimental**) serves
+  them there; the `novafabric-collector` binary built from `collector/cmd/` opens no
+  metrics port and rejects `service::telemetry::metrics`.
+
 ---
 
 ## 1. Prerequisites
