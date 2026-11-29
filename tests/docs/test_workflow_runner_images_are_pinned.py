@@ -23,7 +23,9 @@ WORKFLOWS = sorted((REPO / ".github" / "workflows").glob("*.y*ml"))
 # moves to a new image, after checking the image's documented PostgreSQL version.
 RUNNER_PG_CLIENT_MAJOR = {"ubuntu-24.04": 16}
 
-_PG_IMAGE = re.compile(r"^postgres:(\d+)(?:[.-].*)?$")
+# The tag may carry a variant (``16-alpine``) and the digest pin from #220
+# (``postgres:16@sha256:...``); either way the major is the first number.
+_PG_IMAGE = re.compile(r"^postgres:(\d+)(?:[.-][^@]*)?(?:@sha256:[0-9a-f]{64})?$")
 
 
 def _jobs() -> list[tuple[str, str, dict[str, Any]]]:
@@ -38,6 +40,34 @@ def _jobs() -> list[tuple[str, str, dict[str, Any]]]:
 JOBS = _jobs()
 
 
+@pytest.mark.parametrize(
+    ("image", "major"),
+    [
+        ("postgres:16", 16),
+        ("postgres:16-alpine", 16),
+        ("postgres:16.16", 16),
+        ("postgres:16@sha256:" + "a" * 64, 16),
+        ("postgres:17-alpine@sha256:" + "b" * 64, 17),
+    ],
+)
+def test_postgres_major_is_read_with_or_without_a_digest(image: str, major: int) -> None:
+    """A digest-pinned service image must not slip past the client-tools pairing."""
+    match = _PG_IMAGE.match(image)
+    assert match and int(match.group(1)) == major, image
+
+
+def test_every_postgres_service_is_recognised() -> None:
+    """Guard the guard: an unrecognised postgres image would skip the pairing silently."""
+    images = [
+        str((svc or {}).get("image", ""))
+        for _, _, spec in JOBS
+        for svc in (spec.get("services") or {}).values()
+    ]
+    pg = [i for i in images if i.startswith("postgres:")]
+    assert pg, "found no postgres service in any workflow"
+    assert all(_PG_IMAGE.match(i) for i in pg), pg
+
+
 def test_workflows_were_found() -> None:
     assert len(JOBS) > 20  # guard against a moved directory making every check vacuous
 
@@ -47,7 +77,9 @@ def test_runner_image_is_pinned(wf: str, job: str, spec: dict[str, Any]) -> None
     if "uses" in spec:  # a reusable-workflow call has no runner of its own
         return
     runs_on = spec.get("runs-on")
-    assert isinstance(runs_on, str), f"{wf}:{job} runs-on must be one literal image, got {runs_on!r}"
+    assert isinstance(runs_on, str), (
+        f"{wf}:{job} runs-on must be one literal image, got {runs_on!r}"
+    )
     assert not runs_on.endswith("-latest"), (
         f"{wf}:{job} uses the moving label {runs_on!r}; pin an explicit image (#207)"
     )

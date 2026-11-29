@@ -26,6 +26,16 @@ What it checks, over the files the public git tracks:
 6. **Tool runners name a version.** ``uvx`` names ``tool==X.Y.Z`` (or ``tool@X.Y.Z``);
    ``go install`` names an exact ``@vX.Y.Z``; npm installs come from the lockfile
    (``npm ci``), never ``npm install``.
+7. **uv itself is pinned.** Every ``astral-sh/setup-uv`` step sets an exact ``version:``
+   input, and every one of them names the same uv release as the ``uv`` stage of
+   ``deploy/docker/Dockerfile``, so CI and the image build with one uv.
+8. **Container images in workflows carry a digest.** A job's ``services:`` and
+   ``container:`` images, and the image a ``docker run``/``create``/``pull`` in a ``run:``
+   step names by tag (literally or through a ``$VAR`` from the workflow, job or step
+   ``env:``), carry both a tag and an ``@sha256:`` digest.
+9. **Build backends are bounded.** Every ``[build-system] requires`` entry of a tracked
+   ``pyproject.toml`` names an exact ``==`` version or an upper bound (``<``), so a new
+   major of the backend cannot change a ``uv build`` unannounced.
 
 Exceptions go in :data:`ALLOWED`, each with the reason it is safe. An entry that no
 longer matches anything fails :func:`test_every_allowlist_entry_is_still_needed`, so the
@@ -39,6 +49,7 @@ from __future__ import annotations
 import fnmatch
 import re
 import subprocess
+import tomllib
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -224,14 +235,140 @@ def _steps(doc: dict[str, Any]) -> Iterable[tuple[str, dict[str, Any]]]:
 
 
 def workflow_violations(text: str) -> list[str]:
-    """Rules 1, 4 and 6 for one workflow or composite action file."""
+    """Rules 1, 4, 6, 7 and 8 for one workflow or composite action file."""
     out = uses_violations(text)
     doc = yaml.safe_load(text) or {}
     for where, step in _steps(doc):
         run = step.get("run")
         if isinstance(run, str):
             out.extend(f"{where}: {v}" for v in script_violations(run))
+        out.extend(f"{where}: {v}" for v in setup_uv_violations(step))
+    out.extend(job_image_violations(doc))
+    for where, step, env in _steps_with_env(doc):
+        run = step.get("run")
+        if isinstance(run, str):
+            out.extend(f"{where}: {v}" for v in docker_run_violations(run, env))
     return out
+
+
+# ---------------------------------------------------------------------------
+# Rule 7: setup-uv names an exact uv version.
+# ---------------------------------------------------------------------------
+
+_SETUP_UV = re.compile(r"^astral-sh/setup-uv@")
+_EXACT_VERSION = re.compile(r"^\d+\.\d+\.\d+$")
+
+
+def setup_uv_version(step: dict[str, Any]) -> str | None:
+    """The ``version:`` input of a setup-uv step, ``""`` if unset, ``None`` for other steps."""
+    if not _SETUP_UV.match(str(step.get("uses") or "")):
+        return None
+    return str((step.get("with") or {}).get("version") or "").strip()
+
+
+def setup_uv_violations(step: dict[str, Any]) -> list[str]:
+    """A setup-uv step that would install whatever uv release is newest that day."""
+    version = setup_uv_version(step)
+    if version is None or _EXACT_VERSION.match(version):
+        return []
+    shown = repr(version) if version else "no"
+    return [f"astral-sh/setup-uv has {shown} `version:` input; set an exact X.Y.Z"]
+
+
+# ---------------------------------------------------------------------------
+# Rule 8: service, container and `docker run` images carry a digest.
+# ---------------------------------------------------------------------------
+
+_DOCKER_CMD = re.compile(
+    r"(?<![\w-])docker\s+(?:container\s+|image\s+)?(?:run|create|pull)\b(?P<args>.*)"
+)
+#: ``name[:port]/path:tag[@digest]`` whose name has a letter, so ``-p 9000:8333`` and
+#: ``127.0.0.1:80:80`` are not taken for an image.
+_IMAGE_REF = re.compile(
+    r"^(?=[^:]*[a-z])[a-z0-9][\w.-]*(?::\d+)?(?:/[\w.-]+)*:\w[\w.-]*(?:@sha256:[0-9a-f]{64})?$"
+)
+_ENV_REF = re.compile(r"^\$\{?(?P<name>[A-Za-z_]\w*)\}?$")
+
+
+def _env(block: Any) -> dict[str, str]:
+    return {str(k): str(v) for k, v in block.items()} if isinstance(block, dict) else {}
+
+
+def _steps_with_env(doc: dict[str, Any]) -> Iterable[tuple[str, dict[str, Any], dict[str, str]]]:
+    """Like :func:`_steps`, plus the workflow, job and step ``env:`` the step sees."""
+    top = _env(doc.get("env"))
+    for job_name, job in (doc.get("jobs") or {}).items():
+        job_env = {**top, **_env((job or {}).get("env"))}
+        for i, step in enumerate((job or {}).get("steps") or []):
+            yield (
+                f"job {job_name} step {step.get('name') or i}",
+                step,
+                {**job_env, **_env(step.get("env"))},
+            )
+    runs = doc.get("runs") or {}
+    for i, step in enumerate(runs.get("steps") or [] if isinstance(runs, dict) else []):
+        yield f"step {step.get('name') or i}", step, _env(step.get("env"))
+
+
+def job_image_violations(doc: dict[str, Any]) -> list[str]:
+    """``services:`` and ``container:`` images named without a tag and digest."""
+    out = []
+    for job_name, job in (doc.get("jobs") or {}).items():
+        job = job or {}
+        images: list[tuple[str, str]] = []
+        container = job.get("container")
+        if container:
+            image = container.get("image") if isinstance(container, dict) else container
+            images.append(("container", str(image or "")))
+        for svc_name, svc in (job.get("services") or {}).items():
+            images.append((f"service {svc_name}", str((svc or {}).get("image") or "")))
+        for where, image in images:
+            if not _IMAGE_PINNED.match(image):
+                out.append(f"job {job_name} {where}: {image} is not pinned by tag and digest")
+    return out
+
+
+def docker_run_violations(script: str, env: dict[str, str]) -> list[str]:
+    """The image of a ``docker run``/``create``/``pull`` named by tag but without a digest.
+
+    The image is the first argument that looks like ``name:tag`` or is a lone ``$VAR``
+    whose value (from ``env``) does; an untagged literal or a computed name is not
+    recognised as an image, which keeps flag values like ``-p 9000:8333`` out.
+    """
+    out = []
+    for line in _logical_lines(script):
+        for match in _DOCKER_CMD.finditer(line):
+            for token in match.group("args").split():
+                token = token.strip("'\"")
+                var = _ENV_REF.match(token)
+                image = env.get(var.group("name"), "") if var else token
+                if var and not image:
+                    continue
+                if var and not _IMAGE_PINNED.match(image):
+                    out.append(f"docker image {token}={image} is not pinned by tag and digest")
+                    break
+                if _IMAGE_REF.match(image):
+                    if not _IMAGE_PINNED.match(image):
+                        out.append(f"docker image {image} is not pinned by tag and digest")
+                    break
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Rule 9: build-system requirements are bounded.
+# ---------------------------------------------------------------------------
+
+_BOUNDED = re.compile(r"(?:===?|<|~=)")
+
+
+def build_requires_violations(text: str) -> list[str]:
+    """``[build-system] requires`` entries with neither an exact pin nor an upper bound."""
+    requires = (tomllib.loads(text).get("build-system") or {}).get("requires") or []
+    return [
+        f"[build-system] requires {req!r} has no exact version or upper bound"
+        for req in requires
+        if not _BOUNDED.search(req.split(";")[0])
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -253,6 +390,7 @@ COMPOSITE_ACTIONS = sorted(
 )
 DOCKERFILES = sorted(p for p in TRACKED if "Dockerfile" in Path(p).name)
 SHELL_FILES = sorted(p for p in TRACKED if p.endswith(".sh") or p == "Makefile")
+PYPROJECTS = sorted(p for p in TRACKED if Path(p).name == "pyproject.toml")
 
 
 def _violations_for(path: str) -> list[str]:
@@ -261,6 +399,8 @@ def _violations_for(path: str) -> list[str]:
         return dockerfile_violations(text)
     if path in SHELL_FILES:
         return script_violations(text)
+    if path in PYPROJECTS:
+        return build_requires_violations(text)
     return workflow_violations(text)
 
 
@@ -400,6 +540,152 @@ def test_run_steps_of_workflows_and_composite_actions_are_scanned() -> None:
     ]
 
 
+_DIGEST = "@sha256:" + "e" * 64
+_UV_SHA = "astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0"
+
+
+@pytest.mark.parametrize(
+    ("with_block", "expected"),
+    [
+        ("", "has no `version:` input"),
+        ("        with:\n          enable-cache: true\n", "has no `version:` input"),
+        ('        with:\n          version: "latest"\n', "has 'latest' `version:` input"),
+        ('        with:\n          version: "0.13"\n', "has '0.13' `version:` input"),
+        ('        with:\n          version: ">=0.13.0"\n', "has '>=0.13.0' `version:` input"),
+    ],
+)
+def test_an_unversioned_setup_uv_is_caught(with_block: str, expected: str) -> None:
+    text = f"jobs:\n  a:\n    steps:\n      - name: uv\n        uses: {_UV_SHA}\n" + with_block
+    assert workflow_violations(text) == [
+        f"job a step uv: astral-sh/setup-uv {expected}; " + "set an exact X.Y.Z"
+    ]
+
+
+def test_a_versioned_setup_uv_passes() -> None:
+    text = (
+        f"jobs:\n  a:\n    steps:\n      - name: uv\n        uses: {_UV_SHA}\n"
+        '        with:\n          version: "0.13.10"\n          enable-cache: true\n'
+    )
+    assert workflow_violations(text) == []
+
+
+@pytest.mark.parametrize(
+    ("job", "expected"),
+    [
+        (
+            "    services:\n      postgres:\n        image: postgres:16\n",
+            "job a service postgres: postgres:16 is not pinned",
+        ),
+        (
+            "    services:\n      pg:\n        image: postgres:16-alpine\n",
+            "job a service pg: postgres:16-alpine is not pinned",
+        ),
+        (
+            "    services:\n      pg:\n        image: postgres@sha256:" + "e" * 64 + "\n",
+            "job a service pg: postgres@sha256:",
+        ),
+        ("    container: node:22\n", "job a container: node:22 is not pinned"),
+        ("    container:\n      image: node:22\n", "job a container: node:22 is not pinned"),
+    ],
+)
+def test_a_tag_only_job_image_is_caught(job: str, expected: str) -> None:
+    found = workflow_violations("jobs:\n  a:\n" + job + "    steps: []\n")
+    assert len(found) == 1 and found[0].startswith(expected), found
+
+
+def test_digest_pinned_job_images_pass() -> None:
+    text = (
+        "jobs:\n  a:\n"
+        f"    container:\n      image: node:22{_DIGEST}\n"
+        f"    services:\n      postgres:\n        image: postgres:16{_DIGEST}  # 16.16\n"
+        "    steps: []\n"
+    )
+    assert workflow_violations(text) == []
+
+
+@pytest.mark.parametrize(
+    ("script", "env", "expected"),
+    [
+        (
+            "docker run -d --name s3 -p 9000:8333 chrislusf/seaweedfs:4.48 server -s3\n",
+            {},
+            "docker image chrislusf/seaweedfs:4.48 is not pinned",
+        ),
+        ("docker pull postgres:16-alpine\n", {}, "docker image postgres:16-alpine is not"),
+        (
+            'docker run -d \\\n  -p 9000:8333 \\\n  "$IMG" \\\n  server\n',
+            {"IMG": "chrislusf/seaweedfs:4.48"},
+            "docker image $IMG=chrislusf/seaweedfs:4.48 is not pinned",
+        ),
+        (
+            "docker container create ${IMG} sleep 1\n",
+            {"IMG": "ghcr.io/o/r:1.0"},
+            "docker image ${IMG}=ghcr.io/o/r:1.0 is not pinned",
+        ),
+    ],
+)
+def test_a_tag_only_docker_run_image_is_caught(
+    script: str, env: dict[str, str], expected: str
+) -> None:
+    found = docker_run_violations(script, env)
+    assert len(found) == 1 and found[0].startswith(expected), found
+
+
+@pytest.mark.parametrize(
+    ("script", "env"),
+    [
+        (f"docker run -d -p 9000:8333 -e K=V chrislusf/seaweedfs:4.48{_DIGEST} server\n", {}),
+        ('docker run -d -p 9000:8333 "$IMG" server -s3.port=8333\n', {"IMG": f"a/b:1{_DIGEST}"}),
+        ('docker run --rm "$BUILT" --help\n', {}),  # a computed name is not judged
+        ("docker run --rm -v /a:/b localhost:5000/x:1.0" + _DIGEST + "\n", {}),
+        ("docker logs seaweedfs\n", {}),
+        ("# docker run postgres:16\n", {}),
+    ],
+)
+def test_digest_pinned_and_computed_docker_images_pass(script: str, env: dict[str, str]) -> None:
+    assert docker_run_violations(script, env) == []
+
+
+def test_docker_run_sees_workflow_job_and_step_env() -> None:
+    text = (
+        "env:\n  TOP: a/top:1\n"
+        "jobs:\n  a:\n    env:\n      JOB: a/job:1\n    steps:\n"
+        "      - name: s\n        env:\n          STEP: a/step:1\n"
+        '        run: |\n          docker pull "$TOP"\n          docker pull "$JOB"\n'
+        '          docker pull "$STEP"\n'
+    )
+    found = workflow_violations(text)
+    assert [v.split(" is ")[0] for v in found] == [
+        "job a step s: docker image $TOP=a/top:1",
+        "job a step s: docker image $JOB=a/job:1",
+        "job a step s: docker image $STEP=a/step:1",
+    ], found
+
+
+@pytest.mark.parametrize(
+    ("requires", "bad"),
+    [
+        ('["hatchling"]', ["hatchling"]),
+        ('["hatchling>=1.33.0"]', ["hatchling>=1.33.0"]),
+        ('["hatchling>=1.33.0,<2", "hatch-vcs"]', ["hatch-vcs"]),
+    ],
+)
+def test_an_unbounded_build_backend_is_caught(requires: str, bad: list[str]) -> None:
+    found = build_requires_violations(f"[build-system]\nrequires = {requires}\n")
+    assert found == [
+        f"[build-system] requires {b!r} has no exact version or upper bound" for b in bad
+    ]
+
+
+@pytest.mark.parametrize(
+    "requires",
+    ['["hatchling>=1.33.0,<2"]', '["hatchling==1.33.0"]', '["hatchling~=1.33"]', "[]"],
+)
+def test_a_bounded_build_backend_passes(requires: str) -> None:
+    assert build_requires_violations(f"[build-system]\nrequires = {requires}\n") == []
+    assert build_requires_violations('[project]\nname = "x"\n') == []
+
+
 # ---------------------------------------------------------------------------
 # The repository satisfies them.
 # ---------------------------------------------------------------------------
@@ -410,6 +696,7 @@ def test_the_scan_has_files_to_check() -> None:
     assert len(WORKFLOW_FILES) >= 10, WORKFLOW_FILES
     assert COMPOSITE_ACTIONS, "found no .github/actions/*/action.yml"
     assert "deploy/docker/Dockerfile" in DOCKERFILES, DOCKERFILES
+    assert "pyproject.toml" in PYPROJECTS, PYPROJECTS
 
 
 @pytest.mark.parametrize("path", WORKFLOW_FILES + COMPOSITE_ACTIONS)
@@ -428,6 +715,38 @@ def test_dockerfile_inputs_are_pinned(path: str) -> None:
 def test_shell_script_downloads_are_verified(path: str) -> None:
     found = _unallowed(path)
     assert not found, f"{path}:\n  " + "\n  ".join(found)
+
+
+@pytest.mark.parametrize("path", PYPROJECTS)
+def test_build_backends_are_bounded(path: str) -> None:
+    found = _unallowed(path)
+    assert not found, f"{path}:\n  " + "\n  ".join(found)
+
+
+_DOCKERFILE_UV = re.compile(r"^FROM\s+ghcr\.io/astral-sh/uv:(?P<tag>[^@\s]+)@sha256:", re.M)
+
+
+def test_every_setup_uv_installs_the_image_uv() -> None:
+    """CI and the container image build with one uv release.
+
+    Dependabot bumps the Dockerfile's ``uv`` stage but does not read ``setup-uv`` inputs,
+    so its uv pull request fails here until every ``version:`` is moved with it.
+    """
+    image = _DOCKERFILE_UV.search((REPO / "deploy" / "docker" / "Dockerfile").read_text())
+    assert image, "deploy/docker/Dockerfile has no `FROM ghcr.io/astral-sh/uv:<tag>@sha256:` stage"
+    versions: dict[str, str] = {}
+    for path in WORKFLOW_FILES + COMPOSITE_ACTIONS:
+        doc = yaml.safe_load((REPO / path).read_text(encoding="utf-8")) or {}
+        for where, step in _steps(doc):
+            version = setup_uv_version(step)
+            if version is not None:
+                versions[f"{path} {where}"] = version
+    assert len(versions) >= 10, versions  # guard the guard: the steps were found
+    drift = {k: v for k, v in versions.items() if v != image.group("tag")}
+    assert not drift, (
+        f"deploy/docker/Dockerfile builds with uv {image.group('tag')}; these setup-uv steps "
+        "install another release:\n  " + "\n  ".join(f"{k}: {v!r}" for k, v in drift.items())
+    )
 
 
 def test_the_runtime_image_verifies_its_opa_download() -> None:
@@ -466,7 +785,7 @@ def test_every_allowlist_entry_is_still_needed() -> None:
     """An exception that matches nothing is a stale reason waiting to hide a new problem."""
     live = {
         f"{path}::{v}"
-        for path in WORKFLOW_FILES + COMPOSITE_ACTIONS + DOCKERFILES + SHELL_FILES
+        for path in WORKFLOW_FILES + COMPOSITE_ACTIONS + DOCKERFILES + SHELL_FILES + PYPROJECTS
         for v in _violations_for(path)
     }
     stale = sorted(set(ALLOWED) - live)

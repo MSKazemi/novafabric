@@ -488,6 +488,20 @@ longer forwards the submitting shell's environment (ADR-0270).
   from the address bar even when storing it fails. The bundled dashboard picks this up at its next
   rebuild. The API requests and the `/api/runs/stream` event stream still send `?token=`.
 - **`nova support-bundle` no longer shows who and where a bundle was made on, and says what is inside it (experimental).** The redaction rules removed credentials but not identity. `doctor.json` held the absolute registry path (`/home/<user>/…`), `logs/README.txt` the absolute log directory, and log lines the machine's host name. Every tar entry also carried the local account's user and group name, because `tarfile` records the owner. Each member is now scrubbed before it is written: the home directory becomes `~`, the name after a home prefix (`/home/`, `/Users/`, `C:\Users\`, also JSON-escaped or URL-encoded) and the current user name after `/scratch/`, `/work/`, `/tmp/` or `/var/tmp/` or in a `user=` field become `[USER]`, and this host's name, full and short, becomes `[HOSTNAME]` where it stands as a whole word (case-sensitive), in log file names too. The scrub is narrow so diagnostic text survives: a host named `linux` leaves `Linux-6.8` alone, a host joined by `-` or `_` is kept, and `versions.json` is not scrubbed. It is local-only (no DNS lookup). Tar entries carry uid/gid 0 and no owner names. The scrub is specific to the bundle, so audit-log and SIEM redaction are unchanged; `manifest.json` gains an additive `local_scrub_version` (`v1`). A new `MANIFEST.txt` member lists every file and why it is there, what is missing and why, what is never collected, which rules ran, and what to check before sharing. Remote host names, IP addresses and database user names are kept, because they are often the diagnosis. The command now ends with a review reminder. Its help text no longer says no secret can ever be included, and `--log-window-hours` is described as what it does: the window that selects which log files are collected. Tests: `tests/test_support_bundle_privacy.py`.
+- **CI installs one pinned uv, pulls service images by digest, and bounds the build backend
+  (#220, works today).** Every `astral-sh/setup-uv` step, in the workflows and in the capture
+  composite action, now sets `version: "0.13.10"`, the uv release the container image's `uv` stage
+  already uses, instead of installing whatever uv was newest that day. The Postgres service images
+  of `ci.yml`, `nightly-scale-gates.yml` and the metadata-store security gate are now
+  `postgres:16@sha256:…` and `postgres:16-alpine@sha256:…` (16.16), so a re-pushed tag cannot
+  change what CI tests against. `[build-system] requires` is `hatchling>=1.33.0,<2` in the root,
+  `packages/nova_worm_conformance` and the plugin-hook example, so `uv build` no longer accepts
+  any hatchling release. `tests/docs/test_build_inputs_are_pinned.py` now also fails on a
+  `setup-uv` step without an exact `version:` or with one that differs from the image's uv, on a
+  `services:`, `container:` or `docker run` image named without a digest, and on an unbounded
+  build-backend requirement. `tests/docs/test_workflow_runner_images_are_pinned.py` reads the
+  Postgres major from a digest-pinned image too. How to bump each pin: `docs/ci.md`, "Pinned build
+  inputs".
 
 ## [0.109.0] - 2026-11-22
 
