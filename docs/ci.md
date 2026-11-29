@@ -68,8 +68,9 @@ The `ci-green` jobs in the four release workflows are reusable-workflow calls. G
 **Toolchain versions.** Go is pinned exactly (`GO_VERSION: "1.26.11"` in `collector-ci.yml`) and so
 is Helm (`v3.16.4`). Python is pinned to a minor version (`"3.12"`): the patch level floats with the
 runner's tool cache (3.12.16 on 2026-11-27). Node is `"22"` with `check-latest: true`, so it floats
-on purpose, to pick up security releases. `uv` is not pinned: `setup-uv` installs the newest release
-(0.13.10 on 2026-11-27). Python dependencies come from `uv.lock`. Most jobs install with
+on purpose, to pick up security releases. `uv` is pinned exactly: every `setup-uv` step sets
+`version: "0.13.10"`, the release the image's `uv` stage uses (see Pinned build inputs below).
+Python dependencies come from `uv.lock`. Most jobs install with
 `uv sync --frozen`, and `lint` checks with `uv lock --check` that the lock matches `pyproject.toml`.
 
 ## Pinned build inputs (works today)
@@ -88,12 +89,24 @@ and fails when one of these comes back:
 | `uvx` tools | `pip-audit.yml` (`pip-audit==2.10.1`), `publish-pypi.yml` (`twine==7.0.0`) | `--from "<tool>==X.Y.Z"` | By hand |
 | npm packages | `ci.yml`, `dashboard.yml`, `sdk-ts.yml` | `npm ci` against the committed `package-lock.json` | Dependabot `npm` entries |
 | Python packages | every `uv sync` | `uv.lock` | Dependabot `uv` entries |
+| `uv` in CI | every `astral-sh/setup-uv` step in `.github/workflows/*.yml` and `.github/actions/capture/action.yml` | `version: "0.13.10"`, equal to the Dockerfile's `uv` stage tag | By hand, in the same pull request as the Dockerfile `uv` stage: Dependabot bumps that stage but does not read `setup-uv` inputs, so its uv pull request fails the guard until every `version:` matches |
+| Service images | `services:` of `ci.yml` and `nightly-scale-gates.yml` (`postgres:16`) and `metadata_store_security_gate.yml` (`postgres:16-alpine`) | Tag plus the `@sha256:` digest of the multi-arch index (16.16 when pinned); the tag stays for readability and for the runner pairing in `test_workflow_runner_images_are_pinned.py` | By hand: `docker buildx imagetools inspect postgres:16` (read-only) prints the index `Digest:`; keep the major equal to the runner's client tools |
+| `docker run` images | `nightly-scale-gates.yml` (`SEAWEEDFS_IMAGE`, `chrislusf/seaweedfs:4.48`) | Tag plus `@sha256:` digest, passed through the step `env:` | By hand, the same way |
+| Build backend | `[build-system] requires` of `pyproject.toml`, `packages/nova_worm_conformance/pyproject.toml` and `examples/plugin-hook-reference/pyproject.toml` | `hatchling>=1.33.0,<2`: a floor at the release current when pinned and a bound below the next major | By hand. This is a range, not an exact pin, on purpose: `requires` ships in the sdist and binds everyone who builds from it, so an exact pin would force distribution packagers onto one hatchling release. The bound keeps a new major from changing `uv build` unannounced |
 
 Rules the guard applies to downloads: a `curl` or `wget` of a non-loopback URL, in a workflow or
 composite `run:` step, a Dockerfile `RUN`, a tracked shell script or the `Makefile`, must not be
 piped into a shell, and the same step must verify it (`sha256sum -c`, `sha512sum -c`, `shasum -c`,
 `cosign verify-blob` or `gh attestation verify`). A Dockerfile `ARG` named `*SHA256*` must default
 to 64 hex characters, so the check cannot be emptied by accident.
+
+Rules for container images and toolchains: a `setup-uv` step must set an exact `X.Y.Z`
+`version:`, and every one must equal the Dockerfile's `uv` stage tag. A job's `services:` and
+`container:` images need a tag and an `@sha256:` digest. So does the image a `docker run`,
+`docker create` or `docker pull` in a `run:` step names by tag, written literally or as a lone
+`$VAR` taken from the workflow, job or step `env:`. A name computed at run time (an image the job
+built itself) is not judged. Every `[build-system] requires` entry of a tracked `pyproject.toml`
+needs an `==` pin or an upper bound.
 
 A justified exception goes in the test's `ALLOWED` map as `"<path>::<violation>"` with the reason.
 An entry that no longer matches anything fails the test, so an exception cannot outlive its reason.
@@ -175,7 +188,8 @@ so they are listed for review instead of fixed.
    then re-locks on the runner and installs the new resolution instead of failing. `ci.yml` `lint` catches a stale lock on the same commit,
    so in practice this matters only for these jobs' own reproducibility. `mcp-conformance.yml` also
    sets no Python version, so uv picks the runner's interpreter.
-4. **`uv` itself is unpinned** in every `setup-uv` step (see Toolchain versions above).
+4. **Fixed by #220: `uv` is pinned** in every `setup-uv` step, to the release the image uses (see
+   [Pinned build inputs](#pinned-build-inputs-works-today)).
 5. **No `concurrency:` group** in `collector-ci.yml`, `metadata_store_security_gate.yml`,
    `mcp-conformance.yml`, `nightly-scale-gates.yml`, `scorecard.yml` or `cla.yml`. Superseded
    pull-request runs of these keep running.
@@ -215,4 +229,4 @@ Release and publish workflows were audited separately; findings are tracked priv
 | `tests/docs/test_release_toolchain_matches_publish.py` | The rehearsal drifting from the publish workflows |
 | `tests/test_require_green_ci.py` | The release gate passing anything other than a successful `ci.yml` run |
 | `tests/docs/test_ci_workflow_hardening.py` | A missing or unbounded timeout, an unpinned action, or broad workflow permissions in the four workflows hardened by #217 |
-| `tests/docs/test_build_inputs_are_pinned.py` | A tag-pinned action in any workflow or composite action, a Dockerfile image without tag and digest, an unverified or piped-to-shell download, an empty checksum `ARG`, an unversioned `uvx` or `go install`, an `npm install`, a composite action outside Dependabot's reach (#220) |
+| `tests/docs/test_build_inputs_are_pinned.py` | A tag-pinned action in any workflow or composite action, a Dockerfile image without tag and digest, an unverified or piped-to-shell download, an empty checksum `ARG`, an unversioned `uvx` or `go install`, an `npm install`, a composite action outside Dependabot's reach, a `setup-uv` step without an exact `version:` or with one that differs from the image's uv, a tag-only `services:`/`container:`/`docker run` image, an unbounded `[build-system] requires` (#220) |
