@@ -9648,9 +9648,10 @@ registers **only** the `novaseal_batch_signer` processor, plus the `file:`, `env
 configuration providers and a stderr-only telemetry factory: no receivers or exporters. A
 `--config` loads and is checked, then exits `1` because a pipeline needs a receiver and an
 exporter; `--help`, `--version`, `components` and `validate` work. The OCB config
-(`collector/ocb/builder-config.yaml`, **future design**) lists the `otlp` receiver, `batch` and
-the `debug`/`otlp` exporters but no `kafka` exporter, CI does not build it, and as written it
-does not compile (details in the [collector reference](collector-reference.md#ocb-build-config)).
+(`collector/ocb/builder-config.yaml`, **experimental**) builds a separate distribution,
+`novafabric-collector-ocb`, with the `otlp` receiver, `batch`, the NovaSeal processor and the
+`debug`/`otlp_grpc` exporters but no `kafka` exporter. CI builds and smoke-tests it; nothing
+publishes it (details in the [collector reference](collector-reference.md#ocb-build-config)).
 The reference pipeline below shows the intended shape, not something you can run.
 
 **Reference pipeline** (see `deploy/k8s/configmap-collector.yaml`):

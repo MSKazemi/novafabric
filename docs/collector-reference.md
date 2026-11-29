@@ -21,7 +21,7 @@ too, in [its own section](cli-reference.md#novafabric-hpc-hub).
 | `novafabric-collector` | **experimental**, cannot run a pipeline | Loads and checks a config (`file:`, `env:`, `yaml:`); `--help`, `--version`, `components` and `print-config` work. With no receiver or exporter built in, a pipeline cannot start, see [below](#novafabric-collector) |
 | `novaseal_batch_signer` processor (inside the collector) | **experimental** (OTel stability `Alpha`) | Signs batches with the local dev key; unit-tested, but no shipped binary can run it yet |
 | `libnovaspool.so` (C ABI, `collector/pkg/cffi`) | **experimental** | Writes spool segments from C or Python; built by hand, not shipped |
-| OCB build (`collector/ocb/builder-config.yaml`) | **future design** | A builder config file only. CI does not build it, and as written it does not compile ([details](#ocb-build-config)) |
+| OCB build (`collector/ocb/builder-config.yaml`) | **experimental** | Builds a distribution with the NovaSeal processor, the `otlp` receiver, the `batch` processor and the `debug` and `otlp_grpc` exporters. CI builds and smoke-tests it; nothing publishes it ([details](#ocb-build-config)) |
 | Hub signing of forwarded events | **future design** | Not implemented: nothing signs what the forwarder publishes |
 
 None of these binaries ships in a release. There is no published image, package or
@@ -111,7 +111,7 @@ Flags use Go's `flag` package, so `-spool` and `--spool` are the same flag.
 | `--subject-prefix P` | `nova.evidence` | `NOVAFABRIC_SPOOL_SUBJECT` | Each event goes to `<P>.<run_id>`; an event with no parseable `run_id` goes to `<P>.unknown` |
 | `--interval D` | `500ms` | — | Pause between drain passes (Go duration: `500ms`, `2s`) |
 | `--max-events N` | `1000` | — | Most events read and published in one pass |
-| `--max-bytes N` | `1073741824` (1 GiB) | — | Spool size bound. **No effect in this process**: the bound is enforced when an event is written, and the forwarder only reads |
+| `--max-bytes N` | `1073741824` (1 GiB) | — | Spool size bound. **No effect in this process**: the bound is enforced when an event is written, and the forwarder only reads. Accepted so existing command lines keep working; when it is given, the forwarder logs a `WARN` line at start saying so |
 
 A flag given on the command line overrides its environment variable.
 
@@ -169,7 +169,9 @@ What the binary registers:
   is a file path. `${NAME}` in a config expands from the environment. There is no
   `http:` or `https:` provider, so loading a config never touches the network.
 - **Service telemetry:** the collector's own logs go to stderr as JSON. Internal metrics
-  and traces are discarded: no metrics port is opened and nothing is sent anywhere.
+  and traces are discarded: no metrics port is opened and nothing is sent anywhere. (The
+  [OCB build](#ocb-build-config) is different: it serves internal metrics on
+  `localhost:8888`.)
 
 So `--config` and `validate` read the file and check every section they know. Because a
 pipeline needs a receiver and an exporter, a config that defines one is rejected with
@@ -324,21 +326,49 @@ path. If none loads, `NovaPySpool` falls back to the pure-Python writer.
 
 ## OCB build config
 
-**future design.** `collector/ocb/builder-config.yaml` is an OpenTelemetry Collector
-Builder config for a fuller distribution: the `otlp` receiver, the `batch` processor, the
-`debug` and `otlp` exporters, the `zpages` extension, and the NovaSeal processor, written
-to `./bin/novafabric-collector`. It has no `kafka` exporter.
+**experimental.** `collector/ocb/builder-config.yaml` is an OpenTelemetry Collector
+Builder (OCB) config for a fuller distribution, `novafabric-collector-ocb`. It contains:
 
-The file exists, but no working build comes from it today:
+| Kind | Components |
+|---|---|
+| Receivers | `otlp` |
+| Processors | `batch`, `novaseal_batch_signer` |
+| Exporters | `debug`, `otlp_grpc` (module `otlpexporter`) |
+| Extensions | `zpages` |
+| Config providers | `env:`, `file:`, `yaml:` (no `http:`/`https:`, as in `novafabric-collector`) |
 
-- CI does not run the builder.
-- The NovaSeal entry names the module root `github.com/MSKazemi/novafabric/collector`,
-  which has no Go package. The processor lives in
-  `collector/internal/processor/novasealbatchsigner`, and Go does not let another module
-  import an `internal/` package, so the builder's generated code cannot reach it as
-  written.
-- It pins `otelcol_version: "0.104.0"`, while `collector/go.mod` requires
-  `go.opentelemetry.io/collector/otelcol v0.165.0`.
+It has no `kafka` exporter. The NovaSeal processor is imported through the public
+package `collector/pkg/novasealbatchsigner`, because Go does not let the generated module
+import `collector/internal/`. The processor behaves as in
+[`novafabric-collector`](#novafabric-collector), with the same options.
+
+Build it from `collector/`; the binary is written to `collector/ocb/build/` (ignored by
+git):
+
+```bash
+cd collector
+go install go.opentelemetry.io/collector/cmd/builder@v0.165.0
+builder --config ocb/builder-config.yaml
+./ocb/build/novafabric-collector-ocb components
+```
+
+**Versions.** The builder version and every upstream module in the config follow
+`collector/go.mod`: `v0.x` modules match `go.opentelemetry.io/collector/otelcol`
+(`v0.165.0`), `v1.x` modules match `go.opentelemetry.io/collector/confmap` (`v1.71.0`).
+A Go test (`TestBuilderConfigVersionsMatchGoMod` in `collector/pkg/novasealbatchsigner`)
+fails when the config, the builder pin in `.github/workflows/collector-ci.yml` and
+`go.mod` disagree, so bump them together.
+
+**Telemetry.** Unlike `novafabric-collector`, this build uses the builder's default
+telemetry factory (upstream `otelconftelemetry`): it serves internal metrics in Prometheus
+format at `http://localhost:8888/metrics` by default, and `service::telemetry::metrics`
+is accepted (for example `readers: [{pull: {exporter: {prometheus: {host: 0.0.0.0, port:
+8888}}}}]`; the older `address:` key is rejected).
+
+**CI.** The `Build Artifacts` job of `collector-ci.yml` builds it, checks that
+`components` lists `novaseal_batch_signer`, validates and starts a minimal `otlp` →
+`debug` logs pipeline, and reads `otelcol_*` metrics from `127.0.0.1:8888`. No workflow
+publishes the binary or an image.
 
 ## See also
 
