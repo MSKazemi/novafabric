@@ -19,6 +19,7 @@ from typer.testing import CliRunner
 from novafabric.cli.help_panels import (
     HELP_PANELS,
     apply_help_panels,
+    help_panel_of,
     order_by_panel,
     panel_for,
 )
@@ -33,8 +34,7 @@ def _unpaneled(root: Any) -> list[str]:
     return sorted(
         name
         for name, command in root.commands.items()
-        if not getattr(command, "hidden", False)
-        and getattr(command, "rich_help_panel", None) not in _TITLES
+        if not getattr(command, "hidden", False) and help_panel_of(command) not in _TITLES
     )
 
 
@@ -81,7 +81,7 @@ def test_the_root_lists_every_command_once() -> None:
 def test_the_built_panel_matches_the_table() -> None:
     root = root_command()
     for name, command in root.commands.items():
-        assert command.rich_help_panel == panel_for(name), name
+        assert help_panel_of(command) == panel_for(name), name
 
 
 def test_root_help_shows_the_panels_in_table_order() -> None:
@@ -166,6 +166,23 @@ def test_applying_panels_changes_placement_only() -> None:
     assert after == before
     for name, output in sub_help_before.items():
         assert runner.invoke(app, [name, "--help"]).output == output, name
-    assert after_root.commands[HELP_PANELS[0][1][0]].rich_help_panel == HELP_PANELS[0][0]
-    assert after_root.commands[HELP_PANELS[-1][1][0]].rich_help_panel == HELP_PANELS[-1][0]
-    assert after_root.commands["brand-new-command"].rich_help_panel is None
+    assert help_panel_of(after_root.commands[HELP_PANELS[0][1][0]]) == HELP_PANELS[0][0]
+    assert help_panel_of(after_root.commands[HELP_PANELS[-1][1][0]]) == HELP_PANELS[-1][0]
+    # Typer keeps an unset panel as a DefaultPlaceholder; either form means "none".
+    assert help_panel_of(after_root.commands["brand-new-command"]) is None
+
+
+def test_help_panel_of_treats_a_typer_placeholder_as_unset() -> None:
+    from typer.models import DefaultPlaceholder
+
+    class _Command:
+        def __init__(self, panel: object) -> None:
+            self.rich_help_panel = panel
+
+    assert help_panel_of(_Command(DefaultPlaceholder(None))) is None
+    assert help_panel_of(_Command(None)) is None
+    assert help_panel_of(object()) is None
+    assert help_panel_of(_Command(DefaultPlaceholder("Setup & diagnostics"))) == (
+        "Setup & diagnostics"
+    )
+    assert help_panel_of(_Command("Setup & diagnostics")) == "Setup & diagnostics"

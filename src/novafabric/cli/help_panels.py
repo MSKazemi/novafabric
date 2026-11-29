@@ -30,6 +30,7 @@ from typer.models import CommandInfo, DefaultPlaceholder, TyperInfo
 __all__ = [
     "HELP_PANELS",
     "apply_help_panels",
+    "help_panel_of",
     "order_by_panel",
     "panel_for",
 ]
@@ -279,10 +280,20 @@ def order_by_panel(names: Iterable[str]) -> list[str]:
     return known + [n for n in listed if n not in _RANK]
 
 
-def _registered_name(name: object) -> str | None:
-    if isinstance(name, DefaultPlaceholder):
-        name = name.value
-    return name if isinstance(name, str) else None
+def _unwrap(value: object) -> str | None:
+    """``value`` as a string, or ``None`` when it is unset.
+
+    Typer stores a value nobody set as a :class:`DefaultPlaceholder` (wrapping
+    the default, usually ``None``), not as ``None`` itself, and the placeholder
+    can survive onto the built click command. Both forms count as unset here.
+    """
+    inner: object = value.value if isinstance(value, DefaultPlaceholder) else value
+    return inner if isinstance(inner, str) else None
+
+
+def help_panel_of(command: object) -> str | None:
+    """The panel a built command is listed under, or ``None`` if it has none."""
+    return _unwrap(getattr(command, "rich_help_panel", None))
 
 
 def apply_help_panels(app: typer.Typer) -> None:
@@ -294,7 +305,7 @@ def apply_help_panels(app: typer.Typer) -> None:
     """
     infos: list[CommandInfo | TyperInfo] = [*app.registered_commands, *app.registered_groups]
     for info in infos:
-        name = _registered_name(info.name)
+        name = _unwrap(info.name)
         panel = panel_for(name) if name else None
         if panel is not None:
             info.rich_help_panel = panel
