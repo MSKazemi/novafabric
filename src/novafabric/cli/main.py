@@ -95,6 +95,7 @@ from novafabric.cli.export_whistleblower import export_whistleblower_cmd
 from novafabric.cli.forensics import forensics_app
 from novafabric.cli.frontier_safety import safety_app as frontier_safety_app
 from novafabric.cli.graph import graph_app
+from novafabric.cli.help_panels import apply_help_panels, order_by_panel
 from novafabric.cli.hitl import app as hitl_app
 from novafabric.cli.hold import app as hold_app
 from novafabric.cli.import_blob import import_cmd
@@ -208,6 +209,10 @@ class _NovaGroup(TyperGroup):
         except CapsuleEntryError as exc:
             typer.echo(f"error: {exc}", err=True)
             raise typer.Exit(code=EXIT_CAPSULE_FILE_UNUSABLE) from exc
+
+    def list_commands(self, ctx: Any) -> list[str]:
+        """Top-level commands in help-panel order (``cli/help_panels.py``)."""
+        return order_by_panel(super().list_commands(ctx))
 
 
 app = typer.Typer(
@@ -735,6 +740,9 @@ policy_app.add_typer(
         "nothing is stored)."
     ),
 )
+
+# Last, after every top-level registration: group `nova --help` into panels.
+apply_help_panels(app)
 
 if __name__ == "__main__":
     app()

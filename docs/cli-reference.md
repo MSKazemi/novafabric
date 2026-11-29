@@ -89,12 +89,38 @@ Every command self-documents. When a detail here is ambiguous, the terminal is
 the source of truth:
 
 ```bash
-nova --help              # top-level command list
+nova --help              # top-level commands, grouped into panels
 nova capture --help      # any sub-command's flags, defaults, and examples
 nova <group> <cmd> --help
 nova --version           # installed NovaFabric version
 nova --install-completion  # shell tab-completion for commands, flags, and enums
 ```
+
+### How `nova --help` groups the commands
+
+`nova --help` sorts the top-level commands into the panels below, top to
+bottom, in this order (**works today**). The grouping only decides where a
+command appears in that top-level list: every command keeps its name, flags,
+defaults and its own `--help` text. The plain-text help (no Rich, e.g.
+`TYPER_USE_RICH=0`) draws no panel boxes but lists the commands in the same
+order. The [Command index](#command-index) below groups the same commands by
+primitive and links to each section.
+
+<!-- nova-help-panels:start (generated from src/novafabric/cli/help_panels.py; keep in sync) -->
+| Panel | Commands, in `nova --help` order |
+|---|---|
+| Capture & replay | `capture` · `session` · `new-run-id` · `run` · `api-proxy` · `mcp-proxy` · `daemon` · `capture-ui` · `media` · `collector` · `replay` · `replay-equivalence` |
+| Inspect & compare | `diff` · `diagnose` · `query` · `view` · `trend` · `search` · `insights` · `cost` · `pricing` · `energy` · `toolschema` |
+| Lineage & provenance | `lineage` · `lineage-store` · `graph` · `memory` · `memstore` · `kg` · `provenance` · `dataset` · `export-rocrate` · `export-rocrate-science` · `export-c2pa` |
+| Trust & evidence | `seal` · `verify` · `verify-envelope` · `merkle-tree` · `export-evidence` · `evidence` · `export` · `export-blob` · `import` · `scan-secrets` · `redact` · `redaction-xray` · `trust-radar` · `trust-path` · `ledger` · `mcp` |
+| Evaluation & assurance | `eval` · `experiment` · `score` · `annotate` · `comment` · `assure` · `assure-case` · `assure-coverage` · `assure-baseline` · `assure-run` · `assure-impact` · `assure-alarm` · `assure-canary` · `drift` · `safety-case` |
+| Registry & promotion | `register` · `suggest-register` · `list` · `inspect` · `asset` · `report` · `promote` · `approve` · `rollback` · `unregister` · `prompt` · `label` · `policy` |
+| Compliance & governance | `classify` · `audit` · `incident` · `forensics` · `export-compliance` · `export-examiner` · `euaiact` · `aibom` · `export-annex-iv` · `export-nis2` · `export-ropa` · `export-aibom` · `export-hipaa-proof` · `export-nist-rmf` · `export-model-risk` · `export-model-independence` · `export-retention` · `export-adverse-action` · `export-cat` · `export-public-annex-viii` · `export-transparency-register` · `export-public-disclosure` · `export-foia` · `export-whistleblower` · `export-citizen-explanation` · `export-public-incident` · `export-election-disclosure` · `export-accessibility-claim` · `export-control-attestation` · `export-rai-scorecard` · `export-part11` · `export-system-card` |
+| Sector & agent evidence | `a2a-card` · `a2a-objects` · `passport` · `hitl` · `safety` · `insurance` · `science` · `settlement` · `embodied` |
+| Data governance & retention | `retention` · `hold` · `capsule` · `storage` · `preservation` · `migrate-format` · `erasure` · `pii` · `subject-proof` · `dsar` · `consent` |
+| Server & operations | `serve` · `dashboard` · `server` · `login` · `logout` · `events` · `audit-log` · `backup` · `restore` · `db` · `rebuild-metadata-db` · `ingest-capsule` · `migrate` · `migrate-schema` · `migrate-to-postgres` |
+| Setup & diagnostics | `init` · `doctor` · `validate` · `schema` · `support-bundle` |
+<!-- nova-help-panels:end -->
 
 ### Maturity legend
 
