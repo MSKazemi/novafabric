@@ -21,9 +21,10 @@
 // tests/packaging_metadata/test_serve_static_is_dashboard_only.py.
 
 import {
-  cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync,
+  cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync,
 } from 'node:fs';
-import { basename, resolve } from 'node:path';
+import { resolve } from 'node:path';
+import { assetClosure, missingShellRefs } from './dashboard-assets.mjs';
 
 const ROOT = resolve(new URL('..', import.meta.url).pathname);
 const REPO_ROOT = resolve(ROOT, '..', '..');
@@ -52,31 +53,13 @@ for (const page of ['index.html', '404.html']) {
 }
 
 // --- transitive closure of _astro assets reachable from the shell ----------
-// Vite emits content-hashed names and references them by literal string
-// (static imports, dynamic imports, the preload map, CSS url()). Scanning every
-// reached text file for any token that names an existing _astro file therefore
-// finds the full closure; a coincidental match can only over-include.
+// See dashboard-assets.mjs; check-bundle-budget.mjs measures the same set.
 const ASTRO = resolve(DIST, '_astro');
 const available = new Set(existsSync(ASTRO) ? readdirSync(ASTRO) : []);
-const ASSET_TOKEN = /[A-Za-z0-9_@~.-]+\.(?:m?js|css|woff2?|ttf|otf|svg|png|jpe?g|webp|avif|gif|ico)\b/g;
-const SCANNABLE = /\.(?:html|m?js|css|svg)$/;
-
-const needed = new Set();
-const queue = [shellHtml, resolve(SHELL, 'index.html'), resolve(SHELL, '404.html')];
-while (queue.length > 0) {
-  const file = queue.shift();
-  const text = readFileSync(file, 'utf8');
-  for (const token of text.match(ASSET_TOKEN) ?? []) {
-    const name = basename(token);
-    if (!available.has(name) || needed.has(name)) continue;
-    needed.add(name);
-    if (SCANNABLE.test(name)) queue.push(resolve(ASTRO, name));
-  }
-}
+const needed = assetClosure(ASTRO, [shellHtml, resolve(SHELL, 'index.html'), resolve(SHELL, '404.html')]);
 
 // Every /_astro/ URL the shell names must resolve, or the dashboard is broken.
-const shellRefs = readFileSync(shellHtml, 'utf8').match(/\/_astro\/[^"'\s)]+/g) ?? [];
-const missing = shellRefs.map((r) => basename(r)).filter((n) => !needed.has(n));
+const missing = missingShellRefs(shellHtml, needed);
 if (missing.length > 0) fail(`dashboard shell references assets not in dist/_astro: ${missing.join(', ')}`);
 
 // --- write the target ------------------------------------------------------

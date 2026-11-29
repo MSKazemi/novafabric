@@ -13,6 +13,7 @@
     "build:dashboard": "astro build && node scripts/copy-dashboard.mjs",
     "lint": "tsc --noEmit",
     "check:licenses": "node scripts/check-licenses.mjs",
+    "check:bundle": "node scripts/check-bundle-budget.mjs",
     "build:fixtures": "python3 scripts/build_showcase_fixture.py && node scripts/sign-evidence.mjs",
     "test:unit": "vitest run",
     "test:e2e": "playwright test tests/e2e",

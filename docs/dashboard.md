@@ -1360,6 +1360,39 @@ setup. The limits are documented here so they are visible before they bite.
 | **NovaSeal Merkle log verify** is O(N) on either backend | `serve/app.py`, `nova seal log verify` | **Scale-S4 shipped v0.38.0** — set `NOVAFABRIC_SEAL_DB_PATH=postgresql://…` for the Postgres Merkle log. ⚠ Postgres removes the SQLite table scan but **not** the O(N) cost: the root is recomputed from every leaf either way (~1.9 s at 1M entries). The originally-published p99 < 200 ms figure was never met and is withdrawn by decision (ADR-0268): full recompute is the guarantee and its linear cost is documented — see `docs/releases/v0.38.0.md`. |
 | **SQLite registry** breaks at ~1M rows | No partitioning in SQLite | Flip `NOVAFABRIC_METADATA_BACKEND=postgres` — the Postgres tier (`PostgresMetadataStore`) is already implemented. |
 
+### Performance budgets *(experimental — issue #261, first slice)*
+
+Two kinds of regression gate run in CI today. Both count things, neither times
+anything, so the same commit gives the same result on any runner.
+
+- **Bundle-size budget** *(works today, CI `web` job)*. After the production
+  build, `npm run check:bundle` (`ui/dashboard/scripts/check-bundle-budget.mjs`)
+  measures what `nova serve` ships for `/dashboard/`: the shell plus every
+  `_astro/` file it reaches (the same set `copy-dashboard.mjs` packages; lazy tab
+  chunks and fonts included). It fails when the gzip total, or the largest single
+  JavaScript chunk, exceeds the number in `ui/dashboard/bundle-budget.json`, and
+  prints the per-kind totals and the five largest chunks either way. The budget
+  (1,020,000 bytes in total, 115,000 for the largest chunk) is about 10% above the
+  first CI measurement of the production build (926,316 and 104,051 bytes, PR #400).
+  A PR that needs more raises the number in the same PR and says why. To measure a tree yourself: `node scripts/check-bundle-budget.mjs
+  [dir]` from `ui/dashboard/` (default `dist/`).
+- **Bounded-DOM tests** *(works today, vitest)*.
+  `ui/dashboard/tests/unit/heavy-views-dom-bounded.test.tsx` renders the heavy
+  views with large synthetic data and checks that the number of rendered rows stays
+  within the limits the code already has: 10,000 runs in the Runs list (virtualized:
+  a window of rows), 10,000 run events (`EVENT_PAGE` = 200 rows per page), 5,000
+  lineage edges in the table view (60 nodes, at most 240 after **Show more**), and
+  5,000 alerts in the Alerts table (virtualized). These tests add no new limits.
+  `proof-status-loading-and-error.test.tsx` checks that seal and evidence
+  verification never read as passed while the request is pending, after it fails,
+  or while the bundle is still loading.
+
+Not covered yet *(future design)*: measurements in a real browser (interaction
+latency, long tasks, heap growth over a long session, frame rate, network bytes),
+graph rendering at 1,000+ nodes, and the 390–1440 px width matrix. The Playwright
+suites under `ui/dashboard/tests/e2e` exist but do not run in CI; running them
+there needs a browser runner and a served build.
+
 ### Storage backends — three separate systems
 
 Each backend is upgraded independently. Flipping one does not affect the others.
