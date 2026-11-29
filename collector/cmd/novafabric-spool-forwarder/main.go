@@ -86,6 +86,24 @@ const (
 	defaultEvidenceSubjectPrefix = "nova.evidence"
 )
 
+// maxBytesIgnoredMessage is logged at start when --max-bytes is given. The flag
+// is accepted but bounds nothing here: the spool size bound is enforced by the
+// writers (spool.Write), and the forwarder only reads.
+const maxBytesIgnoredMessage = "--max-bytes has no effect in novafabric-spool-forwarder: " +
+	"the spool size bound is enforced when an event is written, and the forwarder only reads"
+
+// flagGiven reports whether the named flag was set on the command line (as
+// opposed to left at its default), after fs.Parse.
+func flagGiven(fs *flag.FlagSet, name string) bool {
+	given := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			given = true
+		}
+	})
+	return given
+}
+
 func usage() {
 	out := flag.CommandLine.Output()
 	_, _ = fmt.Fprint(out, usageText)
@@ -105,9 +123,13 @@ func main() {
 	interval := flag.Duration("interval", 500*time.Millisecond, "Pause between drain passes (Go duration, e.g. 500ms, 2s)")
 	maxEvents := flag.Int("max-events", 1000, "Max events read and published per drain pass")
 	maxBytes := flag.Int64("max-bytes", 1<<30,
-		"Spool size bound in bytes. No effect in this process: the bound is enforced when an event is written, and the forwarder only reads")
+		"Spool size bound in bytes. No effect in this process: the bound is enforced when an event is written, and the forwarder only reads. Accepted so existing command lines keep working; a warning is logged when it is given")
 	flag.Usage = usage
 	flag.Parse()
+
+	if flagGiven(flag.CommandLine, "max-bytes") {
+		slog.Warn(maxBytesIgnoredMessage, "max_bytes", *maxBytes)
+	}
 
 	if *spoolDir == "" {
 		slog.Error("spool directory required (--spool or NOVAFABRIC_SPOOL_DIR)")

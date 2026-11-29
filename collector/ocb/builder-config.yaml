@@ -1,39 +1,53 @@
-# OpenTelemetry Collector Builder configuration for NovaFabric custom collector.
+# OpenTelemetry Collector Builder (OCB) configuration for a fuller NovaFabric
+# collector distribution: the NovaSeal batch signing processor plus upstream
+# components. Maturity: experimental. CI builds it (collector-ci.yml, job
+# "Build Artifacts"); nothing publishes the result.
 #
-# Build with:
-#   ocb --config collector/ocb/builder-config.yaml
+# Build it from the collector/ directory (paths below are relative to it):
 #
-# Install OCB:
-#   go install go.opentelemetry.io/collector/cmd/builder@v0.104.0
+#   go install go.opentelemetry.io/collector/cmd/builder@v0.165.0
+#   builder --config ocb/builder-config.yaml
+#   ./ocb/build/novafabric-collector-ocb components
 #
-# The otelcol_version here is pinned to match the go.mod versions used by
-# the collector module (github.com/MSKazemi/novafabric/collector).  Update both in
-# lockstep when upgrading OTel dependencies.
+# Every upstream module is pinned to the version collector/go.mod requires
+# (v0.x modules follow go.opentelemetry.io/collector/otelcol, v1.x modules
+# follow go.opentelemetry.io/collector/confmap), and the builder version equals
+# the otelcol version. A Go test (pkg/novasealbatchsigner,
+# TestBuilderConfigVersionsMatchGoMod) fails when this file, the builder pin in
+# .github/workflows/collector-ci.yml and go.mod drift apart, so bump all three
+# in the same change.
+#
+# Unlike cmd/novafabric-collector, the generated binary uses the builder's
+# default telemetry factory (upstream otelconftelemetry).
 
 dist:
-  name: novafabric-collector
-  description: "NovaFabric custom OTel Collector with NovaSeal batch processor"
-  output_path: ./bin
-  otelcol_version: "0.104.0"
+  name: novafabric-collector-ocb
+  description: "NovaFabric OTel Collector distribution with the NovaSeal batch signing processor (experimental)"
+  output_path: ./ocb/build
+  version: "0.1.0"
+
+# Same providers as cmd/novafabric-collector: no http:/https: provider, so a
+# config never needs network access to load.
+providers:
+  - gomod: go.opentelemetry.io/collector/confmap/provider/envprovider v1.71.0
+  - gomod: go.opentelemetry.io/collector/confmap/provider/fileprovider v1.71.0
+  - gomod: go.opentelemetry.io/collector/confmap/provider/yamlprovider v1.71.0
 
 extensions:
-  - gomod: go.opentelemetry.io/collector/extension/zpagesextension v0.104.0
+  - gomod: go.opentelemetry.io/collector/extension/zpagesextension v0.165.0
 
 receivers:
-  - gomod: go.opentelemetry.io/collector/receiver/otlpreceiver v0.104.0
+  - gomod: go.opentelemetry.io/collector/receiver/otlpreceiver v0.165.0
 
 processors:
-  - gomod: go.opentelemetry.io/collector/processor/batchprocessor v0.104.0
-  # NovaSeal batch processor — local module replace below.
-  # Implements the Ed25519 signing step described in ADR-0041.
+  - gomod: go.opentelemetry.io/collector/processor/batchprocessor v0.165.0
+  # NovaSeal batch signing processor from this module. The processor itself is
+  # in internal/, which another module cannot import, so the builder imports the
+  # public wrapper package; `path` points the generated module at this checkout.
   - gomod: github.com/MSKazemi/novafabric/collector v0.0.0
-    path: ../../collector
+    import: github.com/MSKazemi/novafabric/collector/pkg/novasealbatchsigner
+    path: .
 
 exporters:
-  - gomod: go.opentelemetry.io/collector/exporter/debugexporter v0.104.0
-  - gomod: go.opentelemetry.io/collector/exporter/otlpexporter v0.104.0
-
-connectors: []
-
-replaces:
-  - github.com/MSKazemi/novafabric/collector => ../../collector
+  - gomod: go.opentelemetry.io/collector/exporter/debugexporter v0.165.0
+  - gomod: go.opentelemetry.io/collector/exporter/otlpexporter v0.165.0

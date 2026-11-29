@@ -1512,6 +1512,7 @@ make spec-test
 | `collector/pkg/metrics` | Prometheus metrics registry |
 | `collector/internal/spool` | Lustre-safe rename-commit JSONL spool (cap-001) |
 | `collector/internal/processor/novasealbatchsigner` | OTel custom processor (cap-002) |
+| `collector/pkg/novasealbatchsigner` | Public `NewFactory` for that processor, imported by the OCB build (`collector/ocb/builder-config.yaml`) |
 | `collector/internal/hpc` | NATS leaf lifecycle wrapper |
 | `collector/internal/verifier` | Offline Ed25519 batch-signature verifier |
 | `collector/internal/forwarder` | Spool drain + NATS JetStream publisher behind `novafabric-spool-forwarder` |

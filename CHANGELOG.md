@@ -457,6 +457,24 @@ longer forwards the submitting shell's environment (ADR-0270).
   missing modules and print `pip install 'novafabric[server]'`, before touching any
   database. Local mode does not need the command: the local SQLite stores create their
   own tables on first use.
+- **The OCB collector config builds again, and CI builds it.** `collector/ocb/builder-config.yaml`
+  pinned OTel `0.104.0` against `go.mod`'s `0.165.0` and named a module root with no Go package,
+  so the builder could not produce a binary. It now pins the `go.mod` versions, lists the same
+  `env:`/`file:`/`yaml:` providers as `novafabric-collector`, and imports the processor through a
+  new public package, `collector/pkg/novasealbatchsigner` (another module cannot import
+  `internal/`). The binary, `novafabric-collector-ocb`, is written to `collector/ocb/build/`. The
+  `Build Artifacts` job of `collector-ci.yml` now builds it, checks that it lists
+  `novaseal_batch_signer`, starts a minimal pipeline and reads its internal metrics on
+  `127.0.0.1:8888` (job timeout 10 → 20 min). A Go test fails when the config, the builder pin in
+  CI and `go.mod` disagree. **Experimental**; nothing publishes the binary.
+- **`novafabric-spool-forwarder --max-bytes` says it has no effect.** The flag bounds nothing in
+  the forwarder (the spool writers enforce the size bound); it is still accepted, and the
+  forwarder now logs a `WARN` line at start when it is given. `-h` says the same.
+- **`deploy/k8s/configmap-collector.yaml` uses the current telemetry metrics form.** Its
+  `service::telemetry::metrics::address` key is rejected by current OTel releases; it is now a
+  Prometheus pull reader on `0.0.0.0:8888`. `deploy/k8s/README.md` lists what still stops the
+  manifests from running (no `kafka` exporter in any build, a refused `keystore_endpoint`, and
+  metrics on `:8888` only from the OCB build).
 
 ### Security
 

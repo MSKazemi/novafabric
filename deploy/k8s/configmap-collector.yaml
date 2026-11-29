@@ -49,8 +49,17 @@ data:
       telemetry:
         logs:
           level: info
+        # Internal metrics for the probes and the "metrics" port. Only the OCB build
+        # (collector/ocb/builder-config.yaml) serves them; the novafabric-collector
+        # built from collector/cmd/ rejects this key and opens no metrics port.
+        # (The older `address: "0.0.0.0:8888"` form is rejected by both.)
         metrics:
-          address: "0.0.0.0:8888"
+          readers:
+            - pull:
+                exporter:
+                  prometheus:
+                    host: "0.0.0.0"
+                    port: 8888
       pipelines:
         logs:
           receivers: [otlp]
