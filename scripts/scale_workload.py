@@ -276,7 +276,7 @@ def _run_store(out_dir: Path, index: int) -> Path:
 
 def _tree_bytes(root: Path) -> int:
     total = 0
-    for dirpath, _dirs, files in os.walk(root):
+    for dirpath, _, files in os.walk(root):
         for name in files:
             try:
                 total += os.lstat(os.path.join(dirpath, name)).st_size
@@ -434,7 +434,7 @@ def verify(
     """
     import yaml  # NovaFabric runtime dependency; capsule.yaml is YAML
 
-    counts = dict.fromkeys(
+    counts: dict[str, int] = dict.fromkeys(
         (
             "generated",
             "acknowledged",
