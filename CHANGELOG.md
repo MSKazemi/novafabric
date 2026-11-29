@@ -327,6 +327,19 @@ longer forwards the submitting shell's environment (ADR-0270).
   rejected, Postgres DSN errors, a missing optional extra, and a NovaSeal key or config that is missing.
   It also covers what `nova support-bundle` collects and what to review before sharing a bundle. The
   incident runbook no longer calls a support bundle "safe to attach to a ticket as-is".
+- **`docs/api-reference.md` checked against the routes `nova serve` mounts.** All 226 HTTP routes and
+  both WebSocket routes now have a table row: the three TV-5 routes and `WS /api/tv5/ws`, `WS
+  /topology/stream` (undocumented until now) and the WebSocket close codes are in a new "Conditional
+  routes" section. The page now says which routes exist only with `--topology` (`/topology/*`,
+  `/api/topology/*` and `GET /metrics/stream`, which was not marked) and that `--topology` also
+  mounts TV-5. `GET /api/tv5/live` is no longer described as an Arrow delta stream: it returns the
+  latest layout window id. The status line no longer says "works today (v0.98.0)": the API is
+  experimental and unversioned, as its deprecation section already said. The page no longer tells you
+  to put the token on the public Swagger URL. A truncated summary and a broken cross-reference are
+  fixed. A new guard, `tests/docs/test_api_reference_matches_routes.py`, builds the app as `nova
+  serve` does across its flags. It fails when a row names a route that is not mounted, when a mounted
+  route has no row, when a section's `(N)` count is wrong, or when a `Scope` cell disagrees with
+  `serve/authz.py`.
 
 ### Fixed
 
