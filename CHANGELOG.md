@@ -470,6 +470,20 @@ longer forwards the submitting shell's environment (ADR-0270).
   missing modules and print `pip install 'novafabric[server]'`, before touching any
   database. Local mode does not need the command: the local SQLite stores create their
   own tables on first use.
+- **ISO/IEC 42005 and CSA Agentic section titles are NovaFabric's own words.** The six
+  section titles of the ISO/IEC 42005 impact-assessment skeleton
+  (`build_iso42005_impact_assessment`, Python API) and the six CSA Agentic subcategory
+  titles of `nova export-compliance genai-profile` read like official headings, so they
+  may have followed the publishers' wording. Each is now a short description of what NovaFabric checks or what the section
+  should hold. Section ids (`intended_purpose`, …), subcategory `area` ids, evidence kinds,
+  statuses and the output shape are unchanged; only the `title` strings differ. The
+  v0.84.0 release note now lists the section ids instead of the old titles.
+  `tests/compliance/test_no_licensed_standard_titles.py` now checks both title tables, has
+  a test that every ISO/IEC 42005 section is covered, and holds digests of the retired
+  titles so they cannot come back (as a title, or anywhere in a text file for those of four
+  words or more). The audit found no other licensed-framework text to reword: the AIUC-1
+  crosswalk and IDs-only catalog already carry IDs and NovaFabric labels only, and no CIS,
+  CSA CCM, ISO/IEC 23894, 27001, 27701 or 22989 control text ships.
 
 ### Security
 

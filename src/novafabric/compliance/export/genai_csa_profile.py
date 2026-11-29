@@ -56,18 +56,21 @@ NIST_GENAI_FOCUS_AREAS: tuple[dict[str, str], ...] = (
 )
 
 #: CSA Agentic Profile subcategory actions, mapped to shipped governance-evidence surfaces.
+#: CSA publications are copyrighted: the ids are NovaFabric's own keys, and each title is
+#: a short NovaFabric description of the evidence checked, never CSA's wording.
+#: ``tests/compliance/test_no_licensed_standard_titles.py`` holds this.
 CSA_AGENTIC_SUBCATEGORIES: tuple[dict[str, str], ...] = (
-    {"id": "agent_identity", "title": "Agent identity & authentication",
+    {"id": "agent_identity", "title": "Which agent acted, and how it was identified",
      "evidence_kind": "agent_identity"},
-    {"id": "tool_authorization", "title": "Tool & action authorization",
+    {"id": "tool_authorization", "title": "Which tools an agent was allowed to call",
      "evidence_kind": "tool_permissions"},
-    {"id": "action_governance", "title": "Action governance & approval",
+    {"id": "action_governance", "title": "Approval recorded before an agent acted",
      "evidence_kind": "approval_gate"},
-    {"id": "memory_integrity", "title": "Memory & context integrity",
+    {"id": "memory_integrity", "title": "Sealed record of what entered agent memory",
      "evidence_kind": "memory_seal"},
-    {"id": "human_oversight", "title": "Human oversight",
+    {"id": "human_oversight", "title": "What a person saw and decided about an action",
      "evidence_kind": "hitl_facet"},
-    {"id": "incident_response", "title": "Incident response",
+    {"id": "incident_response", "title": "Recorded incidents and how they were handled",
      "evidence_kind": "incident_record"},
 )
 

@@ -24,9 +24,10 @@ content generator. Two artifacts:
   (``control_attestation.py``): a control's evidence is *bound*, never fabricated. A
   control with absent evidence is an honest gap; the mapping certifies presence of
   evidence, never that a control is *adequate*.
-* :func:`build_iso42005_impact_assessment` emits a structured ISO/IEC 42005 AI-system
-  impact-assessment object whose canonical sections each record whether they were
-  capsule-sourced or operator-declared.
+* :func:`build_iso42005_impact_assessment` emits a structured AI-system
+  impact-assessment object for use alongside ISO/IEC 42005, whose fixed sections each
+  record whether they were capsule-sourced or operator-declared. Section titles are
+  NovaFabric's own words; no ISO text ships.
 
 Pure-code and offline: no infrastructure, no new dependencies. ADR-0107's other
 exporters (NF-091/093/094/097) remain future design; this ships NF-095.
@@ -50,15 +51,19 @@ from novafabric.compliance.export.provenance import (
 _ISO_42001_STANDARD = "ISO/IEC 42001:2023"
 _ISO_42005_STANDARD = "ISO/IEC 42005:2025"
 
-#: Canonical ISO/IEC 42005 AI-system impact-assessment sections. The exporter always
-#: emits this skeleton so a missing section is a visible gap, never an absent one.
+#: NovaFabric's fixed impact-assessment skeleton. The exporter always emits every
+#: section so a missing one is a visible gap, never an absent one. ISO/IEC 42005 is
+#: copyrighted: the section ids are NovaFabric's own keys, and each title is a short
+#: NovaFabric description of what the section should hold, never the standard's
+#: heading. Users who need the official wording keep it in their own licensed copy.
+#: ``tests/compliance/test_no_licensed_standard_titles.py`` holds this.
 _ISO_42005_SECTIONS: tuple[tuple[str, str], ...] = (
-    ("intended_purpose", "Intended purpose and context of use"),
-    ("affected_stakeholders", "Affected individuals, groups, and society"),
-    ("potential_harms", "Reasonably foreseeable harms and benefits"),
-    ("likelihood_severity", "Likelihood and severity assessment"),
-    ("mitigation_measures", "Risk mitigation and control measures"),
-    ("residual_risk", "Residual risk and accountability sign-off"),
+    ("intended_purpose", "What the system is for and where it runs"),
+    ("affected_stakeholders", "Who the system's outputs can reach"),
+    ("potential_harms", "Ways the system could help or hurt people"),
+    ("likelihood_severity", "How likely and how serious each effect is"),
+    ("mitigation_measures", "Steps taken to reduce each effect"),
+    ("residual_risk", "What risk remains and who signed it off"),
 )
 
 
@@ -201,8 +206,9 @@ def build_iso42005_impact_assessment(
 ) -> Iso42005ImpactAssessment:
     """Emit an ISO/IEC 42005 impact-assessment skeleton bound to a system's evidence.
 
-    Every canonical section (:data:`_ISO_42005_SECTIONS`) is always emitted so a gap is
-    visible. Per section:
+    Every section of NovaFabric's skeleton (:data:`_ISO_42005_SECTIONS`) is always
+    emitted so a gap is visible. Section titles are NovaFabric's own descriptions, not
+    ISO/IEC 42005 headings. Per section:
 
     * named in ``sourced_sections`` → ``capsule_verified``, populated, with its ref;
     * else named in ``operator_sections`` → ``operator_asserted``, populated, no ref;
