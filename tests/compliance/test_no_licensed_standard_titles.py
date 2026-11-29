@@ -94,8 +94,7 @@ PHRASE_DIGESTS: frozenset[tuple[int, str, str]] = frozenset({
     (11, "e5c19e68e5a39343", "59a48d5160b974df"),
 })
 
-#: (word count, digest) of built-in titles NovaFabric retired in the standards-text audit
-#: because they may have followed a publisher's section or subcategory heading: the
+#: (word count, digest) of built-in titles replaced in the standards-text audit, in the
 #: ISO/IEC 42005 impact-assessment skeleton and the CSA Agentic overlay. None may return
 #: as a title.
 RETIRED_TITLE_DIGESTS: frozenset[tuple[int, str]] = frozenset({

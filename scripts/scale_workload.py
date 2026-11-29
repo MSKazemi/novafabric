@@ -710,6 +710,24 @@ def _isolate(out_dir: Path) -> None:
         os.environ.pop(name, None)
 
 
+def _redact_out(args: Sequence[str]) -> list[str]:
+    """The command line with the ``--out`` value replaced, so the report holds no local path."""
+    out: list[str] = []
+    skip = False
+    for arg in args:
+        if skip:
+            out.append("<out>")
+            skip = False
+        elif arg == "--out":
+            out.append(arg)
+            skip = True
+        elif arg.startswith("--out="):
+            out.append("--out=<out>")
+        else:
+            out.append(arg)
+    return out
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     defaults = WorkloadSpec()
     parser = argparse.ArgumentParser(
@@ -744,6 +762,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     out_dir: Path = args.out.resolve()
+    if out_dir.exists() and not out_dir.is_dir():
+        print(f"error: {out_dir} is not a directory", file=sys.stderr)
+        return 2
     if out_dir.exists() and any(out_dir.iterdir()):
         print(f"error: {out_dir} is not empty", file=sys.stderr)
         return 2
@@ -772,7 +793,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         gen,
         oracle,
         limits=limits,
-        command=["scripts/scale_workload.py", *(argv or sys.argv[1:])],
+        command=["scripts/scale_workload.py", *_redact_out(argv or sys.argv[1:])],
     )
     (out_dir / REPORT_NAME).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     c = report["counts"]

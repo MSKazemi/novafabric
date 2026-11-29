@@ -477,9 +477,8 @@ longer forwards the submitting shell's environment (ADR-0270).
 - **ISO/IEC 42005 and CSA Agentic section titles are NovaFabric's own words.** The six
   section titles of the ISO/IEC 42005 impact-assessment skeleton
   (`build_iso42005_impact_assessment`, Python API) and the six CSA Agentic subcategory
-  titles of `nova export-compliance genai-profile` read like official headings, so they
-  may have followed the publishers' wording. Each is now a short description of what NovaFabric checks or what the section
-  should hold. Section ids (`intended_purpose`, …), subcategory `area` ids, evidence kinds,
+  titles of `nova export-compliance genai-profile` are now short descriptions, in NovaFabric's
+  own words, of what NovaFabric checks or what the section should hold. Section ids (`intended_purpose`, …), subcategory `area` ids, evidence kinds,
   statuses and the output shape are unchanged; only the `title` strings differ. The
   v0.84.0 release note now lists the section ids instead of the old titles.
   `tests/compliance/test_no_licensed_standard_titles.py` now checks both title tables, has

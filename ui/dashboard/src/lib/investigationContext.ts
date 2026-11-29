@@ -18,7 +18,7 @@
 import { useEffect, useState } from 'react';
 import { URL_STATE_CHANGED } from './useUrlState';
 
-/** Longest run ID accepted from a URL (the server's own claimed-run-id bound). */
+/** Longest run ID the dashboard accepts from a URL; NovaFabric run IDs are far shorter. */
 export const MAX_RUN_ID_LENGTH = 200;
 /** Longest event key accepted from a URL. Keys are `<stream>:<record id or #line>`. */
 export const MAX_EVENT_KEY_LENGTH = 512;
