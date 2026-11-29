@@ -1013,12 +1013,16 @@ government works (NIST) are not restricted this way. The built-in SOC 2 and ISO/
 profiles are held to this rule by
 `tests/compliance/audit/test_profiles_no_copied_standard_text.py` (no publisher sentence
 openers, descriptions of at most 160 characters), and those profiles plus the
-`nova export-examiner iso42001` clause table by
+`nova export-examiner iso42001` clause table, the ISO/IEC 42005 impact-assessment skeleton
+(`build_iso42005_impact_assessment`) and the CSA Agentic overlay of
+`nova export-compliance genai-profile` by
 `tests/compliance/test_no_licensed_standard_titles.py`: no built-in title may reuse a
 publisher's clause or criterion heading, and no file under `src/`, `schemas/`,
-`tests/fixtures/` or `docs/` may carry a longer heading or criterion phrase. That guard
-stores truncated SHA-256 digests of the publishers' wording, never the wording itself;
-to cover a new phrase, add its digest there, not the text. Wherever the docs name a proprietary
+`tests/fixtures/` or `docs/` may carry a longer heading or criterion phrase. The same guard
+holds digests of the titles NovaFabric retired because they may have followed a heading, so
+they cannot come back. That guard stores truncated SHA-256 digests, never the wording itself;
+to cover a new phrase, add its digest there, not the text. A new built-in title table for
+a copyrighted framework belongs in that guard's `_builtin_titles()`. Wherever the docs name a proprietary
 framework, they carry this disclaimer: *"NovaFabric is not affiliated with, endorsed by, or
 certified by the publishers of these frameworks. A mapping shows which recorded evidence exists;
 it does not certify that a control is met."*
