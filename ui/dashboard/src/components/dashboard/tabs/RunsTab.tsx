@@ -30,6 +30,10 @@ import { useFilteredRuns } from './runs/useFilteredRuns';
 import { useUrlState, URL_STATE_CHANGED } from '../../../lib/useUrlState';
 import { ignoreSingleKeyShortcut, isTypingTarget, modalDialogOpen } from '../../../lib/shortcuts';
 import {
+  classifyRunLookupError, parseRunParam, runLookupMessage,
+  type InvestigationLinkContext, type InvestigationTarget,
+} from '../../../lib/investigationContext';
+import {
   LINKABLE_VIEWS, parseDate, parseScope, parseSort, parseStatus, parseView, type FilterScope,
 } from './runs/viewState';
 
@@ -48,12 +52,15 @@ export default function RunsTab({
   onCountChange,
   onNavigate,
   onCompareTo,
+  onInvestigate,
 }: {
   onFlash: (tone: 'success' | 'error', text: string) => void;
   refreshTick: number;
   onCountChange?: (n: number) => void;
   onNavigate?: (tab: Tab) => void;
   onCompareTo?: (ids: string[]) => void;
+  /** #255 — open another view (e.g. Lineage) on the same run and event. */
+  onInvestigate?: (target: InvestigationTarget, ctx: InvestigationLinkContext) => void;
 }) {
   // ADR-0232 D2 — view state lives in the URL: a pasted link reproduces the
   // view, and committed changes (filter, scope, status) are Back-undoable.
@@ -153,6 +160,12 @@ export default function RunsTab({
     let cancelled = false;
     setCapsule(null);
     setDetailError(null);
+    // #255 — a hand-edited link can carry an ID no run can have: say so, and never ask the server.
+    const param = parseRunParam(selectedId);
+    if (param.state === 'malformed') {
+      setDetailError({ runId: selectedId, message: runLookupMessage('malformed', param.reason) });
+      return;
+    }
     api.getRun(selectedId)
       .then(c => {
         if (cancelled) return;
@@ -162,7 +175,12 @@ export default function RunsTab({
         }
         setCapsule(c);
       })
-      .catch(e => { if (!cancelled) setDetailError({ runId: selectedId, message: (e as Error).message }); });
+      .catch(e => {
+        if (cancelled) return;
+        // 404 / 401 / 403 are named for what they are; the server's own message is kept.
+        const failure = classifyRunLookupError(e);
+        setDetailError({ runId: selectedId, message: runLookupMessage(failure.kind, failure.detail) });
+      });
     return () => { cancelled = true; };
   }, [selectedId]);
 
@@ -449,6 +467,7 @@ export default function RunsTab({
         onCompareTo={onCompareTo}
         selectedEventKey={eventParam}
         onSelectEvent={setEventParam}
+        onInvestigate={onInvestigate}
       />
 
       {/* v0.46.0 parity panels — span both grid columns, below the runs table area */}

@@ -4,6 +4,8 @@ import type { AssetSummary, LineageEdgePayload, LineageRecord, OpenLineageExport
 import type { AssetRecord, LineageEdgeRecord } from '../../../lib/fixtures';
 import type { LineageNode } from '../../../lib/lineage';
 import LineageExplorer from './lineage/LineageExplorer';
+import LineageInvestigationBar from './lineage/LineageInvestigationBar';
+import type { InvestigationLinkContext, InvestigationTarget } from '../../../lib/investigationContext';
 import { ErrorBox, Loading } from '../helpers';
 import { SuggestInput } from '../../ui/SuggestInput';
 import CopyButton from '../../ui/CopyButton';
@@ -566,7 +568,16 @@ function ProvJsonExportPanel({ runIds }: { runIds: string[] }) {
   );
 }
 
-export default function LineageTab({ refreshTick, onCountChange }: { refreshTick: number; onCountChange?: (n: number) => void }) {
+export default function LineageTab({
+  refreshTick,
+  onCountChange,
+  onInvestigate,
+}: {
+  refreshTick: number;
+  onCountChange?: (n: number) => void;
+  /** #255 — open the Runs views on the run this investigation is about. */
+  onInvestigate?: (target: InvestigationTarget, ctx: InvestigationLinkContext) => void;
+}) {
   const [edges, setEdges] = useState<LineageEdgePayload[] | null>(null);
   // The edges endpoint also reports the store's true edge count and whether older edges
   // were left out (bounded paging); the explorer says so instead of implying completeness.
@@ -655,6 +666,7 @@ export default function LineageTab({ refreshTick, onCountChange }: { refreshTick
 
   return (
     <div className="space-y-3">
+      <LineageInvestigationBar edges={adaptedEdges} truncated={truncated} onInvestigate={onInvestigate} />
       {/* Toolbar */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
