@@ -255,3 +255,58 @@ jobs:
         env:
           NOVA_DASHBOARD_SCALE: "1"
         run: uv run pytest tests/bench/test_dashboard_scale_gate.py -v --timeout=900
+
+  # Seeded synthetic capsule/event/lineage workload + independent oracle (#260).
+  # The 4-run version runs in PR CI (tests/bench/test_scale_workload_oracle.py);
+  # this job is the opt-in larger size. In-process SDK capture to SQLite and the
+  # local filesystem only -- no service containers, no network. The budgets stop
+  # generation cleanly between runs; a budget stop reports INCOMPLETE (exit 3),
+  # which is a warning here, while any oracle failure (exit 1) fails the job.
+  # Timings in the uploaded report are runner samples, not thresholds.
+  synthetic-workload:
+    runs-on: ubuntu-24.04
+    # CI and every other action belong to the PUBLIC repository. The private
+    # mirror carries the same .github/ tree, so without this it runs the whole
+    # suite again on billable minutes and leaves that repo permanently red.
+    if: github.repository == 'MSKazemi/novafabric'
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install project + all extras
+        run: uv sync --frozen --all-extras
+
+      - name: Synthetic workload (250 runs, seed 260) and oracle
+        run: |
+          set +e
+          uv run python scripts/scale_workload.py --out "$RUNNER_TEMP/workload" \
+            --runs 250 --seed 260 --max-seconds 840 --max-bytes 536870912
+          code=$?
+          if [ "$code" -eq 3 ]; then
+            echo "::warning::synthetic workload INCOMPLETE: a budget stopped generation; see the report"
+            exit 0
+          fi
+          exit "$code"
+
+      - name: Upload the workload report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: synthetic-workload-report
+          path: ${{ runner.temp }}/workload/workload-report.json
+          if-no-files-found: warn
+          retention-days: 30
