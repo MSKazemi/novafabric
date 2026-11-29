@@ -16,6 +16,9 @@ import Icon from '../ui/primitives/Icon';
 import { COMPLIANCE_GROUPS } from './tabs/compliance/groups';
 import { stripRunsViewParams } from './tabs/runs/viewState';
 import { notifyUrlStateChanged } from '../../lib/useUrlState';
+import {
+  INVESTIGATION_TARGET_TAB, applyInvestigation, type InvestigationLinkContext, type InvestigationTarget,
+} from '../../lib/investigationContext';
 import { Loading } from './helpers';
 import { usePolling } from '../../lib/usePolling';
 import { ToastProvider, useToast } from '../../lib/ToastContext';
@@ -306,25 +309,28 @@ function DashboardInner() {
     writeTabParam(t);
   }, []);
 
+  // #255 — open a view of the shared investigation context (selected run + event).
   // Run search must select the exact entity, not only navigate to the Runs tab.
   // Keep the existing replaceState semantics of run selection (ADR-0232 D2).
-  const handleOpenRun = useCallback((runId: string) => {
-    handleTabChange('runs');
+  const handleOpenInvestigation = useCallback((target: InvestigationTarget, ctx: InvestigationLinkContext) => {
     try {
-      const p = new URLSearchParams(window.location.search);
-      p.set('run', runId);
-      p.delete('view'); // New investigation starts at Inspect, never stale replay.
-      p.delete('run_ids');
-      p.delete('run_a');
-      p.delete('run_b');
-      const qs = p.toString();
-      window.history.replaceState({}, '', `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`);
-      // replaceState does not fire popstate; RunsTab may already be mounted.
+      // Validate before touching the tab or the URL: an unusable ID changes nothing.
+      applyInvestigation(new URLSearchParams(), target, ctx);
+      // The tab switch strips the state of the tab being left (ADR-0232 D2); the
+      // investigation keys are then written onto what remains.
+      handleTabChange(INVESTIGATION_TARGET_TAB[target]);
+      const p = applyInvestigation(new URLSearchParams(window.location.search), target, ctx);
+      window.history.replaceState({}, '', `${window.location.pathname}?${p.toString()}${window.location.hash}`);
+      // replaceState does not fire popstate; the destination tab may already be mounted.
       notifyUrlStateChanged();
     } catch {
       flash('error', 'Could not open the selected run. Try opening it from Runs.');
     }
   }, [handleTabChange, flash]);
+  const handleOpenRun = useCallback(
+    (runId: string) => handleOpenInvestigation('run', { runId }),
+    [handleOpenInvestigation],
+  );
 
   // Stable per-section callbacks — created once, never recreated, so tabs don't
   // loop when onCountChange is in their useCallback deps.
@@ -504,6 +510,7 @@ function DashboardInner() {
               onCountChange={handleCountChange('runs')}
               onNavigate={handleTabChange}
               onCompareTo={handleCompareTo}
+              onInvestigate={handleOpenInvestigation}
             />
           )}
           {tab === 'registry' && (
@@ -514,7 +521,13 @@ function DashboardInner() {
               onNavigate={handleTabChange}
             />
           )}
-          {tab === 'lineage' && <LineageTab refreshTick={refreshTick} onCountChange={handleCountChange('lineage')} />}
+          {tab === 'lineage' && (
+            <LineageTab
+              refreshTick={refreshTick}
+              onCountChange={handleCountChange('lineage')}
+              onInvestigate={handleOpenInvestigation}
+            />
+          )}
           {tab === 'diff' && <DiffTab initialIds={diffIds.length > 0 ? diffIds : undefined} />}
           {tab === 'capture' && <CaptureTab />}
           {tab === 'evidence' && <EvidenceTab onNavigate={handleTabChange} onCountChange={handleCountChange('evidence')} />}
