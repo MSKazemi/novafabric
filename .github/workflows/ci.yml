@@ -599,6 +599,13 @@ jobs:
         working-directory: ui/dashboard
         run: npm run build
 
+      # Issue #261: byte budget for what `nova serve` ships for /dashboard/ (the
+      # shell + its _astro closure, gzip). Deterministic, not a timing. Budget
+      # numbers live in ui/dashboard/bundle-budget.json.
+      - name: Dashboard bundle-size budget
+        working-directory: ui/dashboard
+        run: npm run check:bundle
+
   # --------------------------------------------------------------------------
   # Integration tests
   # Spins up a Postgres 16 service container and runs tests/integration/.
