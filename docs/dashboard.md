@@ -110,11 +110,14 @@ view is in the URL, so a pasted link reproduces exactly what you were looking at
 | `f` | filter-bar text (below) | `f=status:error%20-model:gpt-4o` |
 | `scope` | ADR-0233 scope for `f`: `node` · `root` · `tree` | `scope=tree` |
 | `run` | the selected run — opens the inspector even if the run is not in the loaded page | `run=01J…` |
-| `view` | inspector view: `inspect` · `trace` · `integrity` · `lineage` · `secrets` · `forensics` · `children` | `view=integrity` |
+| `view` | inspector view: `inspect` · `trace` · `events` · `integrity` · `lineage` · `secrets` · `forensics` · `children` · `replay-modes` | `view=integrity` |
+| `event` | the selected recorded event in the Events view (`<stream>:<record id>`) | `event=model_calls:mc-1` |
 
 Applying a filter, changing scope, status or dates adds a browser-history entry, so **Back
 undoes it**; typing and keyboard selection do not. Unknown values fall back to the default
-rather than rendering a state the UI cannot show. Switching to another tab drops these keys.
+rather than rendering a state the UI cannot show. Switching to another tab drops these keys,
+except that the investigation links below carry `run` and `event` into the Lineage view
+([Shared investigation context](#shared-investigation-context-the-same-run-in-runs-evidence-and-lineage-experimental--issue-255)).
 What is deliberately *not* in the URL: the half-finished Compare selection (ADR-0036),
 checkboxes, unsubmitted filter text, and the *Replay result* view (it shows a result
 produced in your session, so a link to it would open on nothing).
@@ -436,9 +439,51 @@ two-hop neighbourhood of one run.
   capsule (`GET /api/runs/{run_id}`). It never renders prompts, responses, tool arguments or tool results. Calls
   are a flat list ordered by start time, so this level has a table view only.
 
-Not in the dashboard yet: a link into this view from the Runs inspector or the Registry, collapsible groups inside
+Not in the dashboard yet: a link into this view from the Registry, collapsible groups inside
 a level, and live cluster topology (the separate `/topology/` view, see
 [KG topology vs. Live Topology](#kg-topology-vs-live-topology)).
+### Shared investigation context: the same run in Runs, Evidence and Lineage *(experimental — issue #255)*
+
+An investigation is about one run and, optionally, one recorded event of it. Both live in the URL
+as `?run=` and `?event=`, and three views read them: the Run Explorer, its **Integrity** view (the
+per-check verification list above, labelled **Evidence (verification)** in these links) and the
+**Lineage** view. Moving between them keeps the same run selected, and the same event when one
+is selected.
+
+- **From Runs to Lineage.** Below the run's header, **Lineage graph** opens the Lineage tab scoped
+  to that run's node (`?tab=lineage&run=<id>&lineage_focus=run:<id>`), keeping the event.
+- **From Lineage back.** When the Lineage tab's URL names a run, a bar at the top shows it and
+  links back to its **Run** (Inspect), **Events** (only when an event is selected) and
+  **Evidence (verification)** views. It also says how many of the *loaded* edges touch that run.
+  When none do and older edges were not loaded, it says the store may still hold some.
+- **Links are plain links.** Each one is an `<a href>` built from the run ID, the event key and
+  the tab only. It never carries the connection token, a prompt or a replay result, and a stray
+  `token` key is dropped from it. **Enter** follows a link. **Ctrl/⌘-click** or *Open in new tab*
+  opens it in a new tab, which reads the token from this browser's storage. The current view
+  is marked as the current page for screen readers. A plain click stays in the app and, like
+  palette navigation, replaces the URL instead of adding a history entry.
+- **A run ID in a link is a claim, not a fact.** It names which run to open. Only the server
+  decides whether that run exists and whether you may see it. The inspector says which case
+  you hit:
+
+  | Case | What you see | Request sent |
+  |---|---|---|
+  | Malformed ID (control character, `/` or `\`, surrounding spaces, dots only, over 200 characters) | *the run ID in this link is not a valid run ID … so nothing was requested* | none |
+  | Unknown ID (HTTP 404) | *no run with this ID is in the store (the link may be stale or the capsule deleted)* | `GET /api/runs/{id}` |
+  | Refused (HTTP 401/403) | *the server refused access to this run, so nothing from it is shown* | `GET /api/runs/{id}` |
+  | Any other failure | the server's error message | `GET /api/runs/{id}` |
+
+  Each message keeps the server's own text and starts with *Could not load run detail:*. In the
+  Lineage tab a malformed `?run=` is reported and ignored, and no links are offered.
+- **Nothing here verifies anything.** Opening a run, its events or its lineage shows what its
+  capsule recorded. Whether its seal checks out appears only after **Verify seal** in Evidence
+  (verification).
+
+Read-only: this uses `GET /api/runs/{id}` and `GET /api/lineage/edges`, which the views already
+call, and adds no backend route, schema or CLI change. Not in this slice: links from Diff,
+Registry, Risk, Storage or Spine, which still use their own `run_id` keys; a compare-run
+context; and browser Back/Forward across tabs. A tab switch still replaces the URL, as before.
+
 ### Alert and incident triage panel *(experimental — issue #276)*
 From a row in **Alerts** or **Incidents**, the **Triage** button opens a read-only side panel
 (a dialog: focus moves into it, **Esc** closes it and returns focus to the button). It answers

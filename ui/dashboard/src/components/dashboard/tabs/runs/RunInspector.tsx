@@ -20,6 +20,8 @@ import ReplayWorkspace from '../../../replay/ReplayWorkspace';
 import EventInspector from './EventInspector';
 import { RunFailureBanner } from './FailurePanels';
 import type { DetailView, ReplayResult, RunAction } from './types';
+import InvestigationLinks from '../../InvestigationLinks';
+import type { InvestigationLinkContext, InvestigationTarget } from '../../../../lib/investigationContext';
 
 export interface SecretsState {
   runId: string;
@@ -62,6 +64,8 @@ export interface RunInspectorProps {
   /** The Events view's selected event (`?event=`); '' = the first observed failure. */
   selectedEventKey?: string;
   onSelectEvent?: (key: string) => void;
+  /** #255 — open another tab (Lineage) on this run and event; without it the link is a page load. */
+  onInvestigate?: (target: InvestigationTarget, ctx: InvestigationLinkContext) => void;
 }
 
 export default function RunInspector({
@@ -82,6 +86,7 @@ export default function RunInspector({
   onCompareTo,
   selectedEventKey,
   onSelectEvent,
+  onInvestigate,
 }: RunInspectorProps) {
   return (
     <section className="min-h-[400px] overflow-y-auto">
@@ -174,6 +179,14 @@ export default function RunInspector({
               ]}
             />
           </header>
+          {/* #255 — the same run (and event) in the Lineage view; the views above share it via ?run=. */}
+          <InvestigationLinks
+            className="mb-3 flex flex-wrap items-center gap-2 text-2xs"
+            runId={selected.run_id}
+            eventKey={selectedEventKey}
+            targets={['lineage']}
+            onOpen={onInvestigate}
+          />
           <RunFailureBanner
             run={selected}
             capsule={capsule}
