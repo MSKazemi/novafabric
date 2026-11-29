@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.33.0,<2"]  # bounded: see docs/ci.md, "Pinned build inputs"
 build-backend = "hatchling.build"
 
 [project]
