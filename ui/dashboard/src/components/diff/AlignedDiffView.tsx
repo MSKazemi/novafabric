@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { clsx } from 'clsx';
 
+import { singleKeyShortcutsEnabled } from '../../lib/shortcuts';
 import {
   buildAlignedComparison,
   describeDivergence,
   describeRow,
   describeTimeline,
   diffCliCommand,
+  differenceKeys,
   verdictLabel,
   type AlignedComparison,
   type AlignedRow,
@@ -18,6 +20,8 @@ import {
  * Aligned A/B comparison (issue #270, first slice): the server's model-call and
  * tool-call pairs in alignment order, the first divergent step highlighted and
  * scrolled to, every verdict in words, and the equivalent `nova diff` command.
+ * Second slice: step through the differing pairs with Previous/Next buttons, or
+ * with ↓/↑ (and j/k) once focus is on a differing row; each step is announced.
  *
  * Read-only and content-free: it shows record ids, the engine's verdict flags
  * and tool names — never a prompt, response, argument or result.
@@ -55,13 +59,16 @@ function RecordCell({ id, placeholder, status }: { id: string | null; placeholde
 }
 
 function StreamTable({
-  stream, rows, onlyDifferences, rowRef, domId,
+  stream, rows, onlyDifferences, rowRef, domId, onRowKeyDown, currentKey,
 }: {
   stream: StreamKey;
   rows: AlignedRow[];
   onlyDifferences: boolean;
   rowRef: (key: string, el: HTMLTableRowElement | null) => void;
   domId: (key: string) => string;
+  onRowKeyDown: (e: ReactKeyboardEvent<HTMLTableRowElement>, key: string) => void;
+  /** The row the Previous/Next difference cursor is on, if any. */
+  currentKey: string | null;
 }) {
   const shown = onlyDifferences ? rows.filter(r => r.verdict !== 'unchanged') : rows;
   const counts = { changed: 0, added: 0, removed: 0, unchanged: 0 } as Record<Verdict, number>;
@@ -94,14 +101,20 @@ function StreamTable({
               </td>
             </tr>
           )}
-          {shown.map(row => (
+          {shown.map(row => {
+            const differs = row.verdict !== 'unchanged';
+            return (
             <tr
               key={row.key}
               id={domId(row.key)}
               ref={el => rowRef(row.key, el)}
-              tabIndex={row.isFirstDivergence ? -1 : undefined}
+              // Differing rows take programmatic focus (Previous/Next, ↓/↑, j/k);
+              // they stay out of the Tab order so a long diff is not a Tab trap.
+              tabIndex={differs ? -1 : undefined}
+              onKeyDown={differs ? e => onRowKeyDown(e, row.key) : undefined}
               aria-current={row.isFirstDivergence ? 'step' : undefined}
               data-verdict={row.verdict}
+              data-current-difference={currentKey === row.key ? 'true' : undefined}
               className={clsx(
                 'border-t border-[var(--color-border)] align-top focus:outline-2 focus:outline-offset-[-2px] focus:outline-[var(--color-accent)]',
                 row.isFirstDivergence && 'bg-[color-mix(in_oklab,var(--color-accent)_12%,transparent)]',
@@ -123,7 +136,8 @@ function StreamTable({
               <td className="py-1.5 pr-2"><RecordCell id={row.idA} placeholder={row.placeholderA} status={stream === 'tool_calls' ? row.statusA : null} /></td>
               <td className="py-1.5"><RecordCell id={row.idB} placeholder={row.placeholderB} status={stream === 'tool_calls' ? row.statusB : null} /></td>
             </tr>
-          ))}
+            );
+          })}
         </tbody>
       </table>
     </div>
@@ -190,17 +204,71 @@ export default function AlignedDiffView({ raw, runA, runB }: { raw: unknown; run
   const fd = comparison.firstDivergence;
   const targetKey = fd.kind === 'found' ? fd.rowKey : null;
 
+  // Previous/Next difference: an index into the differing rows (display order),
+  // -1 before the first step. A new comparison starts over.
+  const diffKeys = useMemo(() => differenceKeys(comparison), [comparison]);
+  const rowsByKey = useMemo(
+    () => new Map([...comparison.rows.model_calls, ...comparison.rows.tool_calls].map(r => [r.key, r] as const)),
+    [comparison],
+  );
+  const [cursor, setCursor] = useState(-1);
+  const [announcement, setAnnouncement] = useState('');
+  useEffect(() => { setCursor(-1); setAnnouncement(''); }, [comparison]);
+
   const reveal = useCallback((focus: boolean) => {
     if (!targetKey) return;
     const el = rowEls.current.get(targetKey);
     if (!el) return;
     if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    if (focus) el.focus({ preventScroll: true });
-  }, [targetKey]);
+    if (focus) {
+      el.focus({ preventScroll: true });
+      // Previous/Next continue from the first divergence.
+      setCursor(diffKeys.indexOf(targetKey));
+    }
+  }, [targetKey, diffKeys]);
 
   // Scroll the first divergent pair into view when a comparison loads. Focus stays
   // where the user left it; "Go to first divergence" moves it on request.
   useEffect(() => { reveal(false); }, [reveal, comparison]);
+
+  const goToDifference = useCallback((index: number) => {
+    if (diffKeys.length === 0) return;
+    const i = Math.max(0, Math.min(diffKeys.length - 1, index));
+    const key = diffKeys[i];
+    const row = rowsByKey.get(key);
+    setCursor(i);
+    if (row) {
+      setAnnouncement(
+        `Difference ${i + 1} of ${diffKeys.length}: ${STREAM_TITLE[row.stream]} pair #${row.position} — ${verdictLabel(row.verdict)}${row.isFirstDivergence ? ' (first divergence)' : ''}.`,
+      );
+    }
+    const el = rowEls.current.get(key);
+    if (!el) return;
+    if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' });
+    el.focus({ preventScroll: true });
+  }, [diffKeys, rowsByKey]);
+
+  const onRowKeyDown = useCallback((e: ReactKeyboardEvent<HTMLTableRowElement>, key: string) => {
+    if (e.target !== e.currentTarget) return;
+    const modifier = e.metaKey || e.ctrlKey || e.altKey;
+    if (modifier) return;
+    const letter = singleKeyShortcutsEnabled() && (e.key === 'j' || e.key === 'k');
+    const at = diffKeys.indexOf(key);
+    let handled = true;
+    if (e.key === 'ArrowDown' || (letter && e.key === 'j')) goToDifference(at + 1);
+    else if (e.key === 'ArrowUp' || (letter && e.key === 'k')) goToDifference(at - 1);
+    else if (e.key === 'Home') goToDifference(0);
+    else if (e.key === 'End') goToDifference(diffKeys.length - 1);
+    else handled = false;
+    if (handled) {
+      e.preventDefault();
+      // Keep j/k here: the dashboard binds single keys elsewhere too.
+      e.stopPropagation();
+    }
+  }, [diffKeys, goToDifference]);
+
+  const currentKey = cursor >= 0 ? diffKeys[cursor] ?? null : null;
+  const navButton = 'rounded border border-[var(--color-border-strong)] px-2.5 py-1 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-bg-raised)] disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-accent)]';
 
   return (
     <section aria-labelledby={headingId} className="space-y-3" data-testid="aligned-diff">
@@ -211,11 +279,37 @@ export default function AlignedDiffView({ raw, runA, runB }: { raw: unknown; run
             Model and tool calls paired by the server's diff engine (the one <code>nova diff</code> runs), in alignment order. Record ids only — no prompt, response or tool content.
           </p>
         </div>
-        <label className="flex items-center gap-1.5 text-xs text-[var(--color-text-muted)]">
-          <input type="checkbox" checked={onlyDifferences} onChange={e => setOnlyDifferences(e.target.checked)} />
-          Show only differences
-        </label>
+        <div className="flex flex-wrap items-center gap-2">
+          <div role="group" aria-label="Step through differences" aria-describedby={`${prefix}-nav-help`} className="flex items-center gap-1">
+            <button
+              type="button"
+              className={navButton}
+              disabled={diffKeys.length === 0 || cursor <= 0}
+              onClick={() => goToDifference(cursor - 1)}
+            >
+              Previous difference
+            </button>
+            <button
+              type="button"
+              className={navButton}
+              disabled={diffKeys.length === 0 || cursor >= diffKeys.length - 1}
+              onClick={() => goToDifference(cursor + 1)}
+            >
+              Next difference
+            </button>
+          </div>
+          <label className="flex items-center gap-1.5 text-xs text-[var(--color-text-muted)]">
+            <input type="checkbox" checked={onlyDifferences} onChange={e => setOnlyDifferences(e.target.checked)} />
+            Show only differences
+          </label>
+        </div>
       </header>
+      <p id={`${prefix}-nav-help`} className="text-[11px] text-[var(--color-text-faint)]">
+        {diffKeys.length === 0
+          ? 'No changed, added or removed call to step through.'
+          : `${diffKeys.length} differing pair${diffKeys.length !== 1 ? 's' : ''}, model calls first, then tool calls (list order, not time order). On a differing row, ↓/↑ (or j/k) move to the next or previous one; Home and End go to the first and last.`}
+      </p>
+      <p role="status" aria-live="polite" className="sr-only" data-testid="difference-announcement">{announcement}</p>
 
       <div role="status"><OverallVerdict c={comparison} /></div>
 
@@ -262,8 +356,8 @@ export default function AlignedDiffView({ raw, runA, runB }: { raw: unknown; run
         )}
       </div>
 
-      <StreamTable stream="model_calls" rows={comparison.rows.model_calls} onlyDifferences={onlyDifferences} rowRef={rowRef} domId={domId} />
-      <StreamTable stream="tool_calls" rows={comparison.rows.tool_calls} onlyDifferences={onlyDifferences} rowRef={rowRef} domId={domId} />
+      <StreamTable stream="model_calls" rows={comparison.rows.model_calls} onlyDifferences={onlyDifferences} rowRef={rowRef} domId={domId} onRowKeyDown={onRowKeyDown} currentKey={currentKey} />
+      <StreamTable stream="tool_calls" rows={comparison.rows.tool_calls} onlyDifferences={onlyDifferences} rowRef={rowRef} domId={domId} onRowKeyDown={onRowKeyDown} currentKey={currentKey} />
 
       <CopyCliCommand runA={comparison.runA} runB={comparison.runB} />
     </section>
