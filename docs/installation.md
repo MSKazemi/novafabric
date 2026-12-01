@@ -191,6 +191,61 @@ never use `docker compose down -v`, which deletes the volumes:
    and confirm the new password works with `clickhouse-client` (this path was
    not exercised as part of this change).
 
+## Compose release bundle (experimental)
+
+**Status: experimental.** A versioned, single-host bundle for running
+PostgreSQL and the experimental dashboard from the published image, without
+the source tree or a local build. What works today is the **script that
+builds and checks it**; the release workflow does **not** build or publish
+the bundle yet, so there is no bundle on a release page to download. A
+maintainer (or you) builds it from a source checkout:
+
+```bash
+python3 scripts/build_compose_bundle.py build --version 0.110.0 \
+  --digest ghcr.io/mskazemi/novafabric=sha256:<64 hex> \
+  --digest postgres=sha256:<64 hex> \
+  --out dist/
+python3 scripts/build_compose_bundle.py check dist/novafabric-compose-0.110.0.tar.gz
+```
+
+The digests are inputs: the script never looks them up, makes no network
+call and runs no Docker command (standard library only). Take the NovaFabric
+digest from the release's signed image (`cosign verify` prints it as
+`docker-manifest-digest`, see the [Operator playbook](ops/playbook.md)) and
+the PostgreSQL digest from the registry you trust. A `--digests-file` with
+one `NAME=sha256:<hex>` per line works too.
+
+The archive holds one directory, `novafabric-compose-<version>/`:
+
+| File | Content |
+|---|---|
+| `compose.yaml` | Rendered from [`deploy/docker/release/compose.yaml`](../deploy/docker/release/compose.yaml): `postgres` and `nova` (the dashboard), every image as `name:tag@sha256:<digest>`, the dashboard on `127.0.0.1:4321` only, a fixed project name `novafabric` so the volumes keep their names when a newer bundle is unpacked elsewhere, and one required secret, `NOVA_POSTGRES_PASSWORD` |
+| `env.example` | The variables the stack reads, with no credential |
+| `README.md` | Verify (`sha256sum -c`, optional `cosign verify`), install, dashboard access, upgrade and rollback steps |
+| `bundle.json` | Version and pinned image references |
+| `SHA256SUMS` | SHA-256 of every other file |
+
+Compared with the source-tree stack above, the bundle has no `prod` or `age`
+profile and no ClickHouse, NATS, Kafka, PgBouncer, JanusGraph or AGE service.
+Local SQLite mode is unaffected: `nova capture` on a host still needs no
+PostgreSQL.
+
+The build is deterministic: members sorted, a fixed mtime (`SOURCE_DATE_EPOCH`
+when set, else 0), uid/gid 0 and a gzip header without name or time, so two
+builds from the same inputs are byte-identical. A build fails when an image in
+the template has no digest. `check` (also run on every build) exits 1 and names
+each problem: an image not pinned by tag and digest, or tagged `latest`; a
+`build:` section; a port published on anything but `127.0.0.1`; a literal
+password in the compose file or in a DSN; a credential value in `env.example`;
+a missing, extra or non-regular member; or a `SHA256SUMS` mismatch. It names
+variables, never their values.
+
+Not yet: publishing the bundle as a release asset, and an automated clean-host
+smoke (pull, config validation, start, health, evidence create/verify,
+restart, persistence check). The rollback path in the bundle README (an older
+image starting against a schema a newer release migrated) is not tested;
+the README tells you to take a `pg_dump` before upgrading for that reason.
+
 ## Enterprise / regulated: select controls, not a separate product
 
 This is a **target operating profile**, not a shipping enterprise package (there is
