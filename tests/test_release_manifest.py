@@ -202,6 +202,73 @@ def test_symlinked_artifact_is_a_mismatch_even_with_the_right_bytes(tmp_path: Pa
     assert _verify(out, tmp_path / "dist") == rm.EXIT_MISMATCH
 
 
+def test_sha256_file_refuses_a_symlink_at_open(tmp_path: Path) -> None:
+    real = tmp_path / "real.bin"
+    real.write_bytes(b"abc")
+    link = tmp_path / "link.bin"
+    os.symlink(real, link)
+    with pytest.raises(rm.NotRegularFile):
+        rm.sha256_file(link)
+    assert rm.sha256_file(real) == (3, hashlib.sha256(b"abc").hexdigest())
+
+
+def test_sha256_file_refuses_a_fifo_without_blocking(tmp_path: Path) -> None:
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo)
+    with pytest.raises(rm.NotRegularFile):
+        rm.sha256_file(fifo)
+
+
+def _swap_for_symlink_after_lstat(
+    monkeypatch: pytest.MonkeyPatch, victim: Path, replacement: Path
+) -> list[bool]:
+    """Make the first ``lstat`` of *victim* see a regular file, then swap in a symlink.
+
+    This is the race the open-time check closes: the listing says "regular
+    file", and by the time the file is opened it is a symlink to bytes outside
+    the directory.
+    """
+    real_lstat = os.lstat
+    swapped: list[bool] = []
+
+    def racing_lstat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        result = real_lstat(path, *args, **kwargs)
+        if not swapped and Path(path) == victim:
+            victim.unlink()
+            os.symlink(replacement, victim)
+            swapped.append(True)
+        return result
+
+    monkeypatch.setattr(rm.os, "lstat", racing_lstat)
+    return swapped
+
+
+def test_verify_refuses_a_file_swapped_for_a_symlink_after_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, out = _generate(tmp_path)
+    name = f"novafabric-{VERSION}.tar.gz"
+    outside = tmp_path / "outside.tar.gz"
+    outside.write_bytes(FIXTURE_FILES[name])  # same bytes: only the type gives it away
+    swapped = _swap_for_symlink_after_lstat(monkeypatch, tmp_path / "dist" / name, outside)
+    assert _verify(out, tmp_path / "dist") == rm.EXIT_MISMATCH
+    assert swapped == [True]
+
+
+def test_generate_refuses_a_file_swapped_for_a_symlink_after_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dist = _write_artifacts(tmp_path / "dist")
+    name = f"novafabric-{VERSION}.tgz"
+    outside = tmp_path / "outside.tgz"
+    outside.write_bytes(FIXTURE_FILES[name])
+    swapped = _swap_for_symlink_after_lstat(monkeypatch, dist / name, outside)
+    out = tmp_path / "m.json"
+    assert rm.main(_gen_args(dist, out)) == rm.EXIT_REFUSED
+    assert swapped == [True]
+    assert not out.exists()
+
+
 def test_missing_artifact(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _, out = _generate(tmp_path)
     (tmp_path / "dist" / "novafabric-sbom.cyclonedx.json").unlink()

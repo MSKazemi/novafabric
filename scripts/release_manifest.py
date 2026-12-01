@@ -52,6 +52,7 @@ Exit codes (``generate``): 0 written, 1 an input was refused (named on stderr),
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -108,6 +109,21 @@ class InputRefused(Exception):
     """``generate`` refused an input; the message names it."""
 
 
+class NotRegularFile(Exception):
+    """The path is a symlink, directory or special file at the moment it is opened."""
+
+
+#: Open flags for reading an artifact: never follow a symlink in the last path
+#: component (ELOOP instead), never block on a FIFO swapped in after the listing,
+#: never leak the descriptor to a child process.
+_OPEN_FLAGS = (
+    os.O_RDONLY
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_NONBLOCK", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+)
+
+
 def artifact_kind(name: str) -> str:
     """Classify an artifact by its file name (informational; never trusted for checks)."""
     lower = name.lower()
@@ -129,10 +145,26 @@ def canonical_bytes(manifest: dict[str, Any]) -> bytes:
 
 
 def sha256_file(path: Path) -> tuple[int, str]:
-    """(size, SHA-256 hex) of the regular file at *path*, read in chunks."""
-    digest = hashlib.sha256()
-    size = 0
-    with path.open("rb") as handle:
+    """(size, SHA-256 hex) of the regular file at *path*, read in chunks.
+
+    The earlier ``lstat`` check is advisory only: the file could be swapped for
+    a symlink or special file between that check and the read. So the open
+    itself refuses a symlink (``O_NOFOLLOW``), and the type is decided by
+    ``fstat`` on the open descriptor, which is the object actually hashed.
+    Raises :class:`NotRegularFile` for anything but a regular file, and
+    ``OSError`` (``FileNotFoundError`` included) when it cannot be opened.
+    """
+    try:
+        fd = os.open(path, _OPEN_FLAGS)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise NotRegularFile(f"{path.name}: is a symlink") from exc
+        raise
+    with os.fdopen(fd, "rb", closefd=True) as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise NotRegularFile(f"{path.name}: not a regular file")
+        digest = hashlib.sha256()
+        size = 0
         while chunk := handle.read(_CHUNK):
             digest.update(chunk)
             size += len(chunk)
@@ -227,7 +259,15 @@ def build_manifest(
                 "collide on a case-insensitive filesystem"
             )
         seen_folded[folded] = name
-        size, digest = sha256_file(entry_path)
+        try:
+            size, digest = sha256_file(entry_path)
+        except NotRegularFile as exc:
+            raise InputRefused(
+                f"{name!r} is not a regular file (symlink, directory or special file); "
+                "only regular files can be release artifacts"
+            ) from exc
+        except OSError as exc:
+            raise InputRefused(f"{name!r} cannot be read: {exc.strerror or exc}") from exc
         artifacts.append(
             {"name": name, "kind": artifact_kind(name), "size": size, "sha256": digest}
         )
@@ -425,7 +465,19 @@ def verify_dir(manifest_path: Path, artifact_dir: Path) -> VerifyReport:
                 f"{name}: not a regular file (symlink, directory or special file)"
             )
             continue
-        size, digest = sha256_file(path)
+        try:
+            size, digest = sha256_file(path)
+        except NotRegularFile:
+            report.mismatched.append(
+                f"{name}: not a regular file (symlink, directory or special file)"
+            )
+            continue
+        except FileNotFoundError:
+            report.missing.append(name)
+            continue
+        except OSError as exc:
+            report.mismatched.append(f"{name}: cannot be read ({exc.strerror or exc})")
+            continue
         if size != expected["size"] or digest != expected["sha256"]:
             report.mismatched.append(
                 f"{name}: expected size {expected['size']} sha256 {expected['sha256']}, "
