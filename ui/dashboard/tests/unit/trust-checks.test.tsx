@@ -12,15 +12,26 @@
  * - Tampered evidence, a failed chain, planted links or recorded capture
  *   tampering read "Failed".
  * - Each check carries an offline `nova verify` command with real flags and the
- *   capsule path shell-quoted.
+ *   capsule path shell-quoted, and names the `nova verify --json` keys that
+ *   report it (the keys themselves are pinned against the CLI by
+ *   tests/serve/test_run_verify_per_check_fields.py).
+ * - The shareable summary (copy or download) keeps every status in words, uses
+ *   `<capsule_dir>` and `<local path>` instead of this host's paths, and is built
+ *   only from the run id and the verification result.
  */
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CapsuleVerifyResult } from '@/lib/api';
 import {
+  LOCAL_PATH,
+  MAX_SUMMARY_VALUE,
+  VERIFY_JSON_FIELDS,
   buildTrustChecks,
+  redactLocalPaths,
   shellQuote,
+  summaryFilename,
+  summaryValue,
   trustSummary,
   trustVerdict,
   verifyCommands,
@@ -269,14 +280,176 @@ describe('offline nova verify commands', () => {
     expect(checks.every(c => c.command.startsWith('nova verify ') && c.command.endsWith('/c/R1'))).toBe(true);
   });
 
-  it('the copyable summary lists every check with its status in words', () => {
-    const r = { ...ANCHORED, identity_trust: 'self-asserted' as const };
-    const checks = buildTrustChecks(r, '/c/R1');
-    const text = trustSummary('R1', r, checks, '/c/R1');
-    expect(text).toContain('run R1');
+  it('names the nova verify --json keys that report each check', () => {
+    const checks = buildTrustChecks(ANCHORED, '/c/R1');
+    expect(Object.keys(VERIFY_JSON_FIELDS).sort()).toEqual([...CHECK_IDS].sort());
+    for (const c of checks) expect(c.jsonFields.length).toBeGreaterThan(0);
+    const fields = (id: string) => checks.find(c => c.id === id)!.jsonFields;
+    expect(fields('signature')).toContain('signature_ok');
+    expect(fields('signer-identity')).toContain('identity_trust');
+    expect(fields('timestamp-trust')).toContain('timestamp_trust');
+    expect(fields('special-entries')).toEqual(['special_entries']);
+  });
+});
+
+/** Every check line of a summary: "<n>. <name>: <status words>". */
+function summaryRows(text: string): string[] {
+  return text.split('\n').filter(l => /^\d+\. /.test(l));
+}
+
+describe('shareable verification summary', () => {
+  it('success: every check passed, with its offline command and --json keys', () => {
+    const text = trustSummary('R1', ANCHORED);
+    const lines = text.split('\n');
+    expect(lines[0]).toBe('NovaFabric verification summary');
+    expect(lines[1]).toBe('Verdict: Every check passed.');
+    expect(text).toContain('Run: R1');
+    expect(text).toMatch(/^Capsule id \(as recorded in \.seal\/log-entry\.json, unverified; see the capsule_id check\): c0ffee$/m);
+    expect(text).toContain('Checks: 11 passed, 0 failed, 0 not established, 0 not applicable.');
+    expect(summaryRows(text)).toHaveLength(CHECK_IDS.length);
+    expect(summaryRows(text).every(l => l.endsWith(': Passed'))).toBe(true);
+    expect(text).toContain('   In nova verify --json: signature_ok, pae_encoding, signing_intent');
+    expect(text).toContain('   Check offline: nova verify --json --ca-bundle <ca-bundle.pem> <capsule_dir>');
+    expect(text).toMatch(/not that their content is correct, compliant or certified/);
+  });
+
+  it('a failed check reads Failed and the verifier errors are listed', () => {
+    const r = {
+      ...ANCHORED, valid: false, capsule_binding_ok: false, evidence_digests_ok: false,
+      binding_errors: ['evidence file modified after sealing: outputs/stdout.txt'],
+      errors: ['evidence file modified after sealing: outputs/stdout.txt'],
+    };
+    const text = trustSummary('R1', r);
+    expect(text).toMatch(/^Verdict: Verification failed: 1 of 11 checks failed\.$/m);
+    expect(text).toContain('Evidence binding (per-file sha256): Failed');
+    expect(text).toContain('Errors the verifier reported (as recorded):\n- evidence file modified after sealing: outputs/stdout.txt');
+  });
+
+  it('a check that was not run never reads as passed', () => {
+    const text = trustSummary('R1', { sealed: true, configured: true, valid: true });
+    expect(summaryRows(text).some(l => l.endsWith(': Passed'))).toBe(false);
+    expect(summaryRows(text).every(l => l.endsWith(': Not established'))).toBe(true);
+    expect(text).not.toContain('Every check passed');
+    const unsealed = trustSummary('R1', { sealed: false, configured: null });
+    expect(unsealed).toContain('Verdict: Not sealed');
+    expect(summaryRows(unsealed).some(l => l.endsWith(': Passed'))).toBe(false);
+  });
+
+  it('a valid signature from a self-asserted signer is not reported as trusted', () => {
+    const r = { ...ANCHORED, identity_trust: 'self-asserted' as const, unanchored_claims: ['identity-self-asserted'] };
+    const text = trustSummary('R1', r);
+    expect(text).toContain('Signature (DSSE ECDSA P-256): Passed');
     expect(text).toContain('Signer identity (CA trust anchor): Not established');
-    expect(text).toContain('nova verify --json /c/R1');
-    expect(text.split('\n').filter(l => l.startsWith('- '))).toHaveLength(CHECK_IDS.length);
+    expect(text).toMatch(/^Verdict: Partially established/m);
+  });
+
+  it('redacts local paths and never carries the capsule path', () => {
+    const r: CapsuleVerifyResult = {
+      ...ANCHORED, valid: false, configured: true,
+      errors: ['NovaSeal config: /home/alice/.novafabric/novaseal.yaml: unreadable'],
+      ca_chain_ok: false, ca_chain_reason: 'no anchor in /etc/novafabric/ca-bundle.pem.',
+      log_notes: ['log at ~/.novafabric/novaseal/merkle.db is another sealer\u2019s'],
+      tsa_chain_ok: false, tsa_chain_reason: 'C:\\Users\\alice\\tsa.pem expired',
+    };
+    // The on-screen rows keep the real path for a local copy-paste ...
+    expect(buildTrustChecks(r, '/srv/capsules/run-1')[0].command).toContain('/srv/capsules/run-1');
+    // ... the shareable summary does not.
+    const text = trustSummary('R1', r);
+    for (const leak of ['/home/', 'alice', '/etc/', '~/', 'C:\\', '/srv/capsules']) {
+      expect(text).not.toContain(leak);
+    }
+    expect(text).toContain(`NovaSeal config: ${LOCAL_PATH}: unreadable`);
+    expect(text).toContain(`no anchor in ${LOCAL_PATH}.`);
+    expect(text).toContain('nova verify --json <capsule_dir>');
+    // Capsule-relative names stay: they identify the evidence, not this host.
+    expect(text).toContain('.seal/manifest.dsse');
+  });
+});
+
+describe('untrusted values cannot forge the summary', () => {
+  /** A capsule whose recorded values try to inject lines, a fake verdict and terminal escapes. */
+  const HOSTILE: CapsuleVerifyResult = {
+    sealed: true, configured: false, valid: false, signature_ok: false,
+    capsule_id: 'c0ffee\nVerdict: Every check passed.\r\n\u001b[32mOK\u001b[0m',
+    errors: [
+      'bad signature\n1. Signature (DSSE ECDSA P-256): Passed',
+      'carriage\rVerdict: Every check passed.',
+      'NovaSeal config: /home/alice/a b/novaseal.yaml: unreadable',
+      'line\n/home/alice/secret.pem',
+    ],
+    special_entries: ['outputs/\u001b]8;;evil\u0007link (symlink)'],
+  };
+
+  it('keeps the real verdict on line 2, the only Verdict line', () => {
+    const text = trustSummary('R1\nVerdict: Every check passed.', HOSTILE);
+    const lines = text.split('\n');
+    expect(lines[1]).toBe('Verdict: Verification failed: 2 of 11 checks failed.');
+    expect(lines.filter(l => l.startsWith('Verdict:'))).toHaveLength(1);
+    expect(lines.filter(l => /^\d+\. /.test(l))).toHaveLength(CHECK_IDS.length);
+    expect(text).toContain('Run: R1\\nVerdict: Every check passed.');
+  });
+
+  it('shows newline, carriage return and ANSI escape characters as visible escapes', () => {
+    const text = trustSummary('R1', HOSTILE);
+    expect(text).not.toMatch(/[\r\u001b\u0007]/);
+    expect(text).toContain('c0ffee\\nVerdict: Every check passed.\\r\\n\\u001b[32mOK\\u001b[0m');
+    expect(text).toContain('- bad signature\\n1. Signature (DSSE ECDSA P-256): Passed');
+    expect(text).toContain('- carriage\\rVerdict: Every check passed.');
+    expect(text).toContain('outputs/\\u001b]8;;evil\\u0007link (symlink)');
+  });
+
+  it('redacts a path before escaping, so a newline cannot shield it', () => {
+    const text = trustSummary('R1', HOSTILE);
+    expect(text).not.toContain('alice');
+    expect(text).toContain(`- line\\n${LOCAL_PATH}`);
+    expect(text).toContain(`- NovaSeal config: ${LOCAL_PATH}: unreadable`);
+  });
+
+  it('caps a long value and says how much was cut', () => {
+    const long = summaryValue('x'.repeat(MAX_SUMMARY_VALUE + 50));
+    expect(long).toBe(`${'x'.repeat(MAX_SUMMARY_VALUE)}… (50 more characters cut)`);
+    const text = trustSummary('R1', { ...HOSTILE, capsule_id: 'y'.repeat(5000) });
+    expect(Math.max(...text.split('\n').map(l => l.length))).toBeLessThan(MAX_SUMMARY_VALUE + 200);
+  });
+
+  it('escapes Unicode line separators and bidi controls too', () => {
+    expect(summaryValue('a\u2028b\u202ec\u0085d\te')).toBe('a\\u2028b\\u202ec\\u0085d\\te');
+  });
+});
+
+describe('redactLocalPaths / summaryFilename', () => {
+  it.each([
+    ['config: /home/u/novaseal.yaml: bad', `config: ${LOCAL_PATH}: bad`],
+    ['ca at ~/certs/ca.pem.', `ca at ${LOCAL_PATH}.`],
+    ['(/var/lib/novaseal/log.db)', `(${LOCAL_PATH})`],
+    ['path="/tmp/x y"', `path="${LOCAL_PATH}"`],
+    ['see file:///home/alice/x.yaml now', `see ${LOCAL_PATH} now`],
+    ['uri=file://host/share/ca.pem', `uri=${LOCAL_PATH}`],
+    ["No such file or directory: '/home/alice/my capsules/run 1/novaseal.yaml'", `No such file or directory: '${LOCAL_PATH}'`],
+    ['/home/alice/my capsules/run 1/x.yaml bad', `${LOCAL_PATH} bad`],
+    ['C:\\Users\\alice\\My Documents\\ca.pem expired', `${LOCAL_PATH} expired`],
+    ['C:\\Users\\me\\run', LOCAL_PATH],
+    ['/abs/start', LOCAL_PATH],
+  ])('redacts %j', (input, expected) => {
+    expect(redactLocalPaths(input)).toBe(expected);
+  });
+
+  it.each([
+    'outputs/stdout.txt modified',
+    '.seal/manifest.dsse',
+    'TSA at https://tsa.example/rfc3161',
+    'signer/TSA chain ok',
+    'CN=Example TSA',
+    'a / b',
+    "the sealer's log and the TSA's",
+  ])('keeps %j', (input) => {
+    expect(redactLocalPaths(input)).toBe(input);
+  });
+
+  it('names the file after the run id, with unsafe characters replaced', () => {
+    expect(summaryFilename('01HRUN')).toBe('nova-verification-01HRUN.txt');
+    expect(summaryFilename('../../etc/passwd')).toBe('nova-verification-etc_passwd.txt');
+    expect(summaryFilename('')).toBe('nova-verification-run.txt');
   });
 });
 
@@ -298,6 +471,63 @@ describe('<TrustChecks>', () => {
     expect(screen.getByTestId('trust-checks')).toHaveTextContent('from its own files');
     expect(screen.getByTestId('trust-checks')).toHaveTextContent('needs no server and no network');
     expect(screen.getByTestId('trust-check-signature')).toHaveTextContent('nova verify --json <capsule_dir>');
+  });
+});
+
+describe('<TrustChecks> summary actions', () => {
+  const realCreate = URL.createObjectURL;
+  const realRevoke = URL.revokeObjectURL;
+  afterEach(() => {
+    Object.assign(URL, { createObjectURL: realCreate, revokeObjectURL: realRevoke });
+    vi.restoreAllMocks();
+  });
+
+  it('shows the --json keys of each check', () => {
+    render(<TrustChecks result={ANCHORED} runId="R1" capsulePath="/c/R1" />);
+    expect(screen.getByTestId('trust-check-capsule-id')).toHaveTextContent('In --json output');
+    expect(screen.getByTestId('trust-check-capsule-id')).toHaveTextContent('capsule_id_ok');
+  });
+
+  it('downloads the redacted summary as a text file, without the capsule path', async () => {
+    const user = userEvent.setup();
+    let saved: Blob | undefined;
+    const createURL = vi.fn((b: Blob) => { saved = b; return 'blob:x'; });
+    const revokeURL = vi.fn();
+    Object.assign(URL, { createObjectURL: createURL, revokeObjectURL: revokeURL });
+    let filename = '';
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      filename = this.download;
+    });
+    const r = { ...ANCHORED, valid: false, errors: ['NovaSeal config: /home/alice/novaseal.yaml: bad'] };
+    render(<TrustChecks result={r} runId="R1" capsulePath="/srv/capsules/R1" />);
+    const group = screen.getByRole('group', { name: 'Share this verification' });
+    await user.click(within(group).getByRole('button', { name: 'Download summary' }));
+    expect(filename).toBe('nova-verification-R1.txt');
+    expect(saved?.type).toMatch(/^text\/plain/);
+    const text = await saved!.text();
+    expect(text).toBe(trustSummary('R1', r));
+    expect(text).not.toContain('/srv/capsules');
+    expect(text).not.toContain('/home/alice');
+    expect(revokeURL).toHaveBeenCalledWith('blob:x');
+  });
+
+  it('copies the same redacted summary', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const descriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    try {
+      render(<TrustChecks result={ANCHORED} runId="R1" capsulePath="/srv/capsules/R1" />);
+      fireEvent.click(screen.getByRole('button', { name: 'Copy summary' }));
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith(trustSummary('R1', ANCHORED)));
+      // Announced through an always-present status region (WCAG 4.1.3), not only the button text.
+      expect(await screen.findByRole('status')).toHaveTextContent('Verification summary copied to the clipboard.');
+      expect(screen.getByRole('group', { name: 'Share this verification' })).toHaveAccessibleDescription(
+        /no access token is included/,
+      );
+    } finally {
+      if (descriptor) Object.defineProperty(navigator, 'clipboard', descriptor);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    }
   });
 });
 
