@@ -228,6 +228,24 @@ describe('overview and call levels', () => {
     expect(screen.getByRole('button', { name: 'Calls' })).toBeDisabled();
   });
 
+  it('says why a control is disabled in its description, not only in a hover title (WCAG 1.3.1, 3.3.2)', () => {
+    renderExplorer(SMALL);
+    const calls = screen.getByRole('button', { name: 'Calls' });
+    expect(calls).toHaveAccessibleDescription(/Scope to a run first/);
+    // An enabled control carries no stale "disabled because" description.
+    expect(screen.getByRole('button', { name: 'Graph' })).not.toHaveAttribute('aria-describedby');
+  });
+
+  it('describes why the graph view is unavailable at the call level', async () => {
+    setUrl('lineage_focus=run:r1&lineage_zoom=call');
+    renderExplorer(SMALL);
+    await screen.findByText('model-x');
+    const graph = screen.getByRole('button', { name: 'Graph' });
+    expect(graph).toBeDisabled();
+    expect(graph).toHaveAccessibleDescription(/table view only/);
+    expect(screen.getByRole('button', { name: 'Calls' })).not.toHaveAttribute('aria-describedby');
+  });
+
   it('lists a run\'s calls by metadata only, never their content', async () => {
     setUrl('lineage_focus=run:r1&lineage_zoom=call');
     renderExplorer(SMALL);

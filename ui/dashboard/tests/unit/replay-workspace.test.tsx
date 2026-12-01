@@ -138,7 +138,7 @@ describe('scope gate', () => {
       mode_access: { forensic: deny, semantic: deny, exact: deny, dry_run: { ...deny, required_scope: 'operate' } },
     })} />);
     await screen.findByText('would refuse');
-    const button = screen.getByRole('button', { name: 'Run Forensic in the dashboard (not permitted)' });
+    const button = screen.getByRole('button', { name: 'Run in dashboard: Forensic (not permitted)' });
     expect(button).toBeDisabled();
     expect(button).toHaveAccessibleDescription(/needs the "admin" scope; this credential holds "read"/);
     fireEvent.click(button);
@@ -169,10 +169,10 @@ describe('ReplayWorkspace', () => {
     for (const title of ['Mocked — strict (default)', 'Mocked — permissive', 'Intervention']) {
       const card = screen.getByRole('article', { name: title });
       expect(card).toHaveTextContent('side-effecting');
-      expect(within(card).queryByRole('button', { name: /run .* in the dashboard/i })).toBeNull();
+      expect(within(card).queryByRole('button', { name: /^run in dashboard/i })).toBeNull();
       expect(card).toHaveTextContent('Copy only');
     }
-    await user.click(screen.getByRole('button', { name: 'Run Forensic in the dashboard (asks for confirmation)' }));
+    await user.click(screen.getByRole('button', { name: 'Run in dashboard: Forensic (asks for confirmation)' }));
     expect(onAction).toHaveBeenCalledTimes(1);
     expect(onAction).toHaveBeenCalledWith(run, 'replay');
   });
@@ -196,7 +196,7 @@ describe('ReplayWorkspace', () => {
     expect(alert).toHaveTextContent('unknown');
     expect(screen.getByText('nova replay /runs/R1 --mode forensic')).toBeInTheDocument();
     // No server answer: nothing is startable.
-    expect(screen.queryByRole('button', { name: /in the dashboard/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^run in dashboard/i })).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
     expect(await screen.findByText('would refuse')).toBeInTheDocument();

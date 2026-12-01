@@ -537,6 +537,14 @@ longer forwards the submitting shell's environment (ADR-0270).
   process; a collector that exits early is reported at once with its log. The forwarder's
   `--max-bytes` warning is now tested by what it logs (one `WARN` line when the flag is given, nothing
   otherwise) rather than by its message constant. Experimental, CI only; no runtime change.
+- **Dashboard: screen-reader and speech-input defects in the newer views** (#280, second
+  slice). Status dots (run list, run **Events** list, event detail) are now announced as
+  "Status: *…*" instead of carrying the status by colour alone; the replay workspace's
+  **Run in dashboard…** buttons and the triage panel's claimed-run link have accessible names
+  that start with their visible text (WCAG 2.5.3); the triage panel announces how its linked
+  runs loaded through one status region; the lineage **Calls** and **Graph** controls give the
+  reason they are disabled as their description, not only a hover tooltip; and the lineage
+  overview drawing has a text alternative and no longer puts inert nodes in the `Tab` order.
 
 ### Security
 
