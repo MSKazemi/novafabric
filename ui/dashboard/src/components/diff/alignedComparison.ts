@@ -71,6 +71,11 @@ export interface AlignedComparison {
   skippedLines: number;
   environmentChanges: number;
   outputChanges: number;
+  /**
+   * Listed differences: changed, added and removed calls plus environment and
+   * output changes — the sum `nova diff` prints as `changed= added= removed=`.
+   */
+  differenceCount: number;
 }
 
 type Obj = Record<string, unknown>;
@@ -190,7 +195,8 @@ export function buildAlignedComparison(raw: unknown, requested?: { runA?: string
 
   const environmentChanges = asList(report.env_changes ?? asObj(sections.environment).changes).length;
   const outputChanges = asList(report.output_changes ?? asObj(sections.outputs).changes).length;
-  const anyRowDiffers = [...rows.model_calls, ...rows.tool_calls].some(r => r.verdict !== 'unchanged');
+  const differingRows = [...rows.model_calls, ...rows.tool_calls].filter(r => r.verdict !== 'unchanged').length;
+  const anyRowDiffers = differingRows > 0;
   // The server's verdict wins; without one, any listed difference counts. Never
   // "no changes" because a flag was missing.
   const serverVerdict = typeof wrapper.has_changes === 'boolean' ? wrapper.has_changes
@@ -229,7 +235,38 @@ export function buildAlignedComparison(raw: unknown, requested?: { runA?: string
     skippedLines,
     environmentChanges,
     outputChanges,
+    differenceCount: differingRows + environmentChanges + outputChanges,
   };
+}
+
+export type ComparisonVerdictKind = 'differs' | 'no_differences' | 'incomplete';
+
+/**
+ * The comparison's overall verdict in words, for a compact badge (the N-run cards).
+ *
+ * Worded like `nova diff`: "no differences" only when the server compared every
+ * record and found none — never "identical". Skipped record lines make it
+ * `incomplete` whatever else the response says, because the skipped line may be
+ * the very record that differs (the same rule that makes
+ * `nova diff --assert-no-regressions` exit 2).
+ */
+export function comparisonVerdict(c: AlignedComparison): { kind: ComparisonVerdictKind; label: string } {
+  const n = c.differenceCount;
+  const differences = n > 0 ? `${n} difference${n !== 1 ? 's' : ''}` : 'differs';
+  if (c.skippedLines > 0) {
+    return { kind: 'incomplete', label: c.hasChanges ? `${differences} · incomplete` : 'incomplete' };
+  }
+  return c.hasChanges ? { kind: 'differs', label: differences } : { kind: 'no_differences', label: 'no differences' };
+}
+
+/**
+ * Keys of the rows that differ (changed, added or removed), in the order the view
+ * lists them: model calls, then tool calls, each in the engine's alignment order.
+ * This is display order for stepping through differences — the time-ordered
+ * earliest one is `firstDivergence`, which the engine computes.
+ */
+export function differenceKeys(c: AlignedComparison): string[] {
+  return [...c.rows.model_calls, ...c.rows.tool_calls].filter(r => r.verdict !== 'unchanged').map(r => r.key);
 }
 
 const PAIR_KEYS: Record<StreamKey, string[]> = {
