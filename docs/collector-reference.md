@@ -359,16 +359,56 @@ A Go test (`TestBuilderConfigVersionsMatchGoMod` in `collector/pkg/novasealbatch
 fails when the config, the builder pin in `.github/workflows/collector-ci.yml` and
 `go.mod` disagree, so bump them together.
 
+Dependabot's `gomod` entry for `/collector` (`.github/dependabot.yml`, weekly, group
+`go-minor-patch`) bumps only `collector/go.mod` and `go.sum`. It does not read the OCB
+config or a `go install` line, so its OpenTelemetry pull request fails `Unit Tests` on
+that test until a maintainer pushes the rest to the same branch. The full set for one
+OpenTelemetry release:
+
+| File | What to change | Checked by the test |
+|---|---|---|
+| `collector/go.mod`, `collector/go.sum` | The OpenTelemetry modules (Dependabot does this) | source of truth |
+| `collector/ocb/builder-config.yaml` | Every `go.opentelemetry.io/collector/...` `gomod:` line: `v0.x` lines to the new `otelcol` version, `v1.x` lines to the new `confmap` version | yes |
+| `.github/workflows/collector-ci.yml` | `go install go.opentelemetry.io/collector/cmd/builder@<otelcol version>` in `Build Artifacts` (the only install of the builder) | yes |
+| `collector/ocb/builder-config.yaml` (header comment), this page (build commands above and the two versions in this paragraph) | The same versions, in prose | no: update by hand |
+
+Then build the distribution and run the smoke test below, so a change in the upstream
+API or telemetry defaults shows up before CI.
+
 **Telemetry.** Unlike `novafabric-collector`, this build uses the builder's default
 telemetry factory (upstream `otelconftelemetry`): it serves internal metrics in Prometheus
 format at `http://localhost:8888/metrics` by default, and `service::telemetry::metrics`
 is accepted (for example `readers: [{pull: {exporter: {prometheus: {host: 0.0.0.0, port:
 8888}}}}]`; the older `address:` key is rejected).
 
-**CI.** The `Build Artifacts` job of `collector-ci.yml` builds it, checks that
-`components` lists `novaseal_batch_signer`, validates and starts a minimal `otlp` →
-`debug` logs pipeline, and reads `otelcol_*` metrics from `127.0.0.1:8888`. No workflow
+**CI and the smoke test.** The `Build Artifacts` job of `collector-ci.yml` builds it and
+runs `collector/scripts/ocb-smoke.sh`, which checks that `components` lists
+`novaseal_batch_signer`, validates and starts a minimal `otlp` → `debug` logs pipeline,
+and reads `otelcol_*` metrics from its Prometheus endpoint on `127.0.0.1`. No workflow
 publishes the binary or an image.
+
+The script runs the same way locally, from `collector/` after the build. Its ports are
+settings, so it can run next to another collector or anything else on the defaults:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `OCB_BIN` | `./ocb/build/novafabric-collector-ocb` | Binary to test |
+| `OCB_SMOKE_METRICS_PORT` | `8888` | Internal metrics port on `127.0.0.1` |
+| `OCB_SMOKE_OTLP_PORT` | `44317` | OTLP gRPC receiver port on `127.0.0.1` |
+| `OCB_SMOKE_PORT_WAIT` | `10` | Seconds to wait for a busy port to be freed |
+| `OCB_SMOKE_START_TIMEOUT` | `30` | Seconds to wait for the metrics endpoint |
+
+```bash
+cd collector
+OCB_SMOKE_METRICS_PORT=18888 OCB_SMOKE_OTLP_PORT=14317 bash scripts/ocb-smoke.sh
+```
+
+Before it starts the collector, the script checks both ports. If one still accepts
+connections after `OCB_SMOKE_PORT_WAIT` seconds, it exits `2` with a message naming the
+port and the variable that moves it, instead of letting the collector fail to bind or
+reading metrics from whatever else serves that port. It also exits `2` for a value that is
+not a port, the same port twice, or a missing binary, and `1` when a smoke check fails
+(the collector's log is printed).
 
 ## See also
 
