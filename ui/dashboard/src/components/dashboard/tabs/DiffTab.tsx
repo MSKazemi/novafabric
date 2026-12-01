@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../lib/api';
 import type { RunSummary, FullCapsule } from '../../../lib/api';
@@ -6,7 +6,13 @@ import type { DiffReport } from '../../../lib/fixtures';
 import { DiffSection } from '../../replay/ReplayViewer';
 import TraceDiffGraph from '../../diff/TraceDiffGraph';
 import AlignedDiffView from '../../diff/AlignedDiffView';
-import { slimDiffResponse } from '../../diff/alignedComparison';
+import {
+  buildAlignedComparison,
+  comparisonVerdict,
+  describeDivergence,
+  slimDiffResponse,
+  type ComparisonVerdictKind,
+} from '../../diff/alignedComparison';
 import { ErrorBox } from '../helpers';
 import { runLabel, shortTs } from '../../../lib/runUtils';
 import { SuggestInput } from '../../ui/SuggestInput';
@@ -136,6 +142,8 @@ const DIFF_SESSION_KEY = 'nova_diff_last';
 interface MultiDiffResult {
   runId: string;
   report: DiffReport | null;
+  /** The raw `/api/diff` response: the card's verdict and first divergence read it. */
+  raw: unknown;
   error: string | null;
   busy: boolean;
   expanded: boolean;
@@ -212,7 +220,7 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
 
   const runMultiDiff = useCallback(async (baseline: string, comparisons: string[]) => {
     setMultiResults(comparisons.map(id => ({
-      runId: id, report: null, error: null, busy: true, expanded: true, capsule: null,
+      runId: id, report: null, raw: null, error: null, busy: true, expanded: true, capsule: null,
     })));
     const settled = await Promise.allSettled(
       comparisons.map(async (cId) => {
@@ -220,7 +228,7 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
           api.diff(baseline, cId),
           api.getRun(cId).catch(() => null),
         ]);
-        return { report: adaptDiffReport(r), capsule: cap };
+        return { report: adaptDiffReport(r), raw: r as unknown, capsule: cap };
       })
     );
     setMultiResults(prev => {
@@ -228,7 +236,7 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
       return prev.map((item, i) => {
         const res = settled[i];
         if (res.status === 'fulfilled') {
-          return { ...item, busy: false, report: res.value.report, capsule: res.value.capsule };
+          return { ...item, busy: false, report: res.value.report, raw: res.value.raw, capsule: res.value.capsule };
         }
         return { ...item, busy: false, error: (res.reason as Error).message };
       });
@@ -275,6 +283,22 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
     e.preventDefault();
     runDiff(a, b);
   }, [a, b, runDiff]);
+
+  // Swap A and B. With a comparison on screen it is re-run the other way round,
+  // so the view never shows A→B results under B→A labels.
+  const swapRuns = useCallback(() => {
+    const nextA = b;
+    const nextB = a;
+    setA(nextA);
+    setB(nextB);
+    setError(null);
+    if (report && nextA && nextB) {
+      runDiff(nextA, nextB);
+      return;
+    }
+    setReport(null);
+    try { sessionStorage.removeItem(DIFF_SESSION_KEY); } catch { /* ignore */ }
+  }, [a, b, report, runDiff]);
 
   const pairs = runs ? suggestPairs(runs) : [];
   const recent = runs
@@ -338,9 +362,20 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
           className="w-full rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2 font-mono text-sm focus:border-[var(--color-accent)] focus:outline-none"
           required
         />
-        <button type="submit" disabled={busy || !a || !b} className="px-4 py-2 rounded-md text-sm font-medium bg-[var(--color-accent)] text-[var(--color-accent-fg)] hover:bg-[var(--color-accent-hover)] disabled:opacity-60">
-          {busy ? 'Diffing…' : 'Diff'}
-        </button>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={swapRuns}
+            disabled={busy || (!a && !b)}
+            aria-label="Swap run A and run B"
+            className="px-3 py-2 rounded-md text-sm font-medium border border-[var(--color-border-strong)] text-[var(--color-text)] hover:bg-[var(--color-bg-sunken)] disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-accent)]"
+          >
+            <span aria-hidden="true">⇄</span> Swap
+          </button>
+          <button type="submit" disabled={busy || !a || !b} className="px-4 py-2 rounded-md text-sm font-medium bg-[var(--color-accent)] text-[var(--color-accent-fg)] hover:bg-[var(--color-accent-hover)] disabled:opacity-60">
+            {busy ? 'Diffing…' : 'Diff'}
+          </button>
+        </div>
       </form>
 
       {pairs.length > 0 && (
@@ -443,6 +478,12 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
   );
 }
 
+const VERDICT_BADGE_TONE: Record<ComparisonVerdictKind, string> = {
+  no_differences: 'text-[var(--color-status-success)] border-[color-mix(in_oklab,var(--color-status-success)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-success)_6%,transparent)]',
+  differs: 'text-[var(--color-status-pending)] border-[color-mix(in_oklab,var(--color-status-pending)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-pending)_6%,transparent)]',
+  incomplete: 'text-[var(--color-status-failure)] border-[color-mix(in_oklab,var(--color-status-failure)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-failure)_6%,transparent)]',
+};
+
 function MultiDiffCard({
   baseline,
   result,
@@ -452,9 +493,15 @@ function MultiDiffCard({
   result: MultiDiffResult;
   onToggle: () => void;
 }) {
-  const total = result.report
-    ? result.report.summary.changed + result.report.summary.added + result.report.summary.removed
-    : null;
+  // The badge reads the server's verdict (`has_changes`, skipped record lines),
+  // like the aligned view: "no differences" only for a complete comparison that
+  // found none, never "identical" from a count the UI added up.
+  const comparison = useMemo(
+    () => (result.raw != null ? buildAlignedComparison(result.raw, { runA: baseline, runB: result.runId }) : null),
+    [result.raw, baseline, result.runId],
+  );
+  const verdict = comparison ? comparisonVerdict(comparison) : null;
+  const fd = comparison?.firstDivergence ?? null;
   return (
     <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] overflow-hidden">
       <button
@@ -471,14 +518,9 @@ function MultiDiffCard({
           {result.error && (
             <span className="text-[10px] text-[var(--color-status-failure)]">error</span>
           )}
-          {total !== null && (
-            <span className={clsx(
-              'shrink-0 text-[10px] font-mono px-1.5 py-px rounded border',
-              total === 0
-                ? 'text-[var(--color-status-success)] border-[color-mix(in_oklab,var(--color-status-success)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-success)_6%,transparent)]'
-                : 'text-[var(--color-status-pending)] border-[color-mix(in_oklab,var(--color-status-pending)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-pending)_6%,transparent)]',
-            )}>
-              {total === 0 ? 'identical' : `${total} Δ`}
+          {verdict && (
+            <span data-verdict={verdict.kind} className={clsx('shrink-0 text-[10px] font-mono px-1.5 py-px rounded border', VERDICT_BADGE_TONE[verdict.kind])}>
+              {verdict.label}
             </span>
           )}
         </div>
@@ -495,6 +537,14 @@ function MultiDiffCard({
           )}
           {result.error && (
             <p className="text-sm text-[var(--color-status-failure)]">Error: {result.error}</p>
+          )}
+          {fd && (
+            <p className="text-xs text-[var(--color-text-muted)] mb-2" data-testid="multi-first-divergence">
+              First divergence:{' '}
+              {fd.kind === 'found' && describeDivergence(fd.detail)}
+              {fd.kind === 'none' && 'none in model or tool calls'}
+              {fd.kind === 'not_derivable' && `not derivable. ${fd.why}`}
+            </p>
           )}
           {result.report && <DiffSection report={result.report} />}
         </div>
