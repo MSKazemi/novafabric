@@ -89,8 +89,13 @@ public interface.
 
 ## 4. Upgrade
 
-1. Back up first: `docker compose exec -T postgres pg_dump -U nova --format=custom nova > nova-pre-upgrade.dump`,
-   and copy the data directory.
+1. Back up first, and copy the data directory too. The single quotes make
+   the container's shell expand `POSTGRES_USER` and `POSTGRES_DB`, which
+   `compose.yaml` sets for the `postgres` service:
+
+   ```bash
+   docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" --format=custom "$POSTGRES_DB"' > pre-upgrade.dump
+   ```
 2. Unpack the new bundle into its own directory and verify it (step 1).
 3. Copy `.env` from the old bundle directory into the new one (keep mode 0600).
 4. In the old directory: `docker compose down` (never `down -v`, which deletes the volumes).
