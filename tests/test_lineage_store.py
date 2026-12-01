@@ -276,3 +276,32 @@ def test_time_travel_returns_empty_for_unknown_ref(tmp_path: Path) -> None:
     store = _make_store(tmp_path)
     results = store.time_travel(ref="no-such-ref", asof="2099-01-01T00:00:00.000Z")
     assert results == []
+
+
+def test_close_releases_the_connection_and_is_idempotent(tmp_path: Path) -> None:
+    """``close()`` closes the SQLite connection; a second call is a no-op."""
+    store = _make_store(tmp_path)
+    store.insert_edge(_make_edge("consumed", "01RUN"))
+    store.close()
+    store.close()  # idempotent
+    with pytest.raises(sqlite3.ProgrammingError):
+        store.all_edges()
+
+
+def test_context_manager_closes_on_exit_and_on_error(tmp_path: Path) -> None:
+    """``with LineageStore(...)`` yields the store and closes it, also when the body raises."""
+    with LineageStore(db_path=tmp_path / "test.db") as store:
+        store.insert_edge(_make_edge("consumed", "01RUN"))
+        assert len(store.all_edges()) == 1
+    with pytest.raises(sqlite3.ProgrammingError):
+        store.all_edges()
+
+    with pytest.raises(RuntimeError, match="boom"):
+        with LineageStore(db_path=tmp_path / "test.db") as failing:
+            raise RuntimeError("boom")
+    with pytest.raises(sqlite3.ProgrammingError):
+        failing.all_edges()
+
+    # The data written before close() is durable for the next opener.
+    with LineageStore(db_path=tmp_path / "test.db") as reopened:
+        assert len(reopened.all_edges()) == 1

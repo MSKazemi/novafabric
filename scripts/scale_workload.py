@@ -23,18 +23,23 @@ Three steps, each usable on its own:
    the same ``plan_digest`` -- that digest is the fixture identity.
 2. :func:`generate` executes the plan through the **public Python API**: every
    planned run is one ``@agent``-decorated call (``novafabric.sdk.agent``) that
-   makes ``@record.tool`` calls, emits ``record.file_event`` events and records
-   asset consumption with ``record_asset_consumption`` -- so each run is a real
-   capsule, finalised (secret scan, ``lineage.jsonl``, lineage index,
-   ``evidence_digests``) by the same path every in-process capture uses.
-   Generation stops between runs at a disk or wall-clock budget.
+   makes ``@record.tool`` calls, emits ``record.file_event`` events, makes
+   synthetic model calls and records asset consumption with
+   ``record_asset_consumption`` -- so each run is a real capsule, finalised
+   (secret scan, ``lineage.jsonl``, lineage index, ``evidence_digests``) by the
+   same path every in-process capture uses. A model call is an ``httpx`` POST
+   to a reserved ``.invalid`` host answered by ``httpx.MockTransport``: the
+   capture hook records it at ``Client.send``, above the transport, so nothing
+   leaves the process. Generation stops between runs at a disk or wall-clock
+   budget.
 3. :func:`verify` is the oracle. It derives every expectation from the plan
    alone, recomputes every digest with :mod:`hashlib`, and checks the system's
    read-back against it: the capsule on disk, its manifest counts and
-   ``evidence_digests``, the recorded tool-argument digests, the file events,
-   ``lineage.jsonl`` and the lineage store (``LineageStore.all_edges``). It also
-   checks that no generated payload byte reached the capsule at the default
-   capture level.
+   ``evidence_digests``, the recorded tool-argument digests, the model-call
+   request and response digests, the file events, ``lineage.jsonl`` and the
+   lineage store (``LineageStore.all_edges``). It also checks that no generated
+   payload byte reached a capsule, the registry database or the audit log under
+   the workload's isolated home at the default capture level.
 
 Stdlib plus NovaFabric's own dependencies; no network, no Docker, no service.
 The defaults are CI-sized (8 runs, well under a minute). Larger
@@ -77,6 +82,17 @@ AGENT_NAME = "scale-workload"
 AGENT_VERSION = "1"
 FAILURE_TYPE = "SyntheticWorkloadError"
 ASSET_STATUS = "development"
+#: Synthetic model endpoint. ``.invalid`` is reserved (RFC 2606) and never resolves;
+#: the request is answered in-process by ``httpx.MockTransport``.
+MODEL_URL = "http://model.workload.invalid/v1/chat/completions"
+MODEL_NAME = "wl-synthetic-model"
+MODEL_SYSTEM = "synthetic"
+URL_REGISTRY_NAME = "url_registry.yaml"
+#: Wire-record extension keys the oracle reads (ADR-0324 generic-wire records).
+_WIRE_REQUEST_EXT = "io.novafabric.wire.request"
+_WIRE_RESPONSE_EXT = "io.novafabric.wire.response"
+_API_SURFACE_EXT = "io.novafabric.api_surface"
+_RECORD_ROLE_EXT = "io.novafabric.record_role"
 
 #: Hard upper bounds for one invocation -- a typo must not fill a disk.
 HARD_MAX_RUNS = 10_000
@@ -84,6 +100,11 @@ HARD_MAX_TOOLS_PER_RUN = 64
 HARD_MAX_FILE_EVENTS_PER_RUN = 64
 HARD_MAX_PAYLOAD_BYTES = 1 << 20
 HARD_MAX_ASSET_POOL = 10_000
+HARD_MAX_MODEL_CALLS_PER_RUN = 64
+#: Largest single file the payload scan reads (in 1 MiB chunks); a bigger file
+#: fails the scan rather than being skipped.
+MAX_SCAN_FILE_BYTES = 1 << 30
+_SCAN_CHUNK = 1 << 20
 #: Failures listed in the report; the counts stay exact beyond it.
 MAX_REPORTED_FAILURES = 50
 #: Capture levels that keep tool arguments verbatim (NOVA_CAPTURE_LEVEL).
@@ -107,6 +128,8 @@ class WorkloadSpec:
     min_tools: int = 1
     max_tools: int = 4
     max_file_events: int = 3
+    #: Synthetic model calls per run: 0..max_model_calls.
+    max_model_calls: int = 2
     #: Tool-argument payload sizes in bytes and their relative weights.
     payload_sizes: tuple[int, ...] = (32, 512, 4096)
     payload_weights: tuple[int, ...] = (6, 3, 1)
@@ -127,6 +150,10 @@ class WorkloadSpec:
             (
                 0 <= self.max_file_events <= HARD_MAX_FILE_EVENTS_PER_RUN,
                 f"max_file_events must be 0..{HARD_MAX_FILE_EVENTS_PER_RUN}",
+            ),
+            (
+                0 <= self.max_model_calls <= HARD_MAX_MODEL_CALLS_PER_RUN,
+                f"max_model_calls must be 0..{HARD_MAX_MODEL_CALLS_PER_RUN}",
             ),
             (
                 len(self.payload_sizes) == len(self.payload_weights) > 0,
@@ -166,12 +193,19 @@ class FileEventPlan:
 
 
 @dataclass(frozen=True)
+class ModelCallPlan:
+    step: int
+    response_size: int
+
+
+@dataclass(frozen=True)
 class RunPlan:
     index: int
     tools: tuple[ToolCall, ...]
     file_events: tuple[FileEventPlan, ...]
     consumed: tuple[str, ...]
     fails: bool
+    model_calls: tuple[ModelCallPlan, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -193,6 +227,9 @@ def build_plan(spec: WorkloadSpec) -> Plan:
     """The deterministic plan for *spec*; a pure function of the spec."""
     spec.validate()
     rng = random.Random(spec.seed)
+    # Model calls draw from their own stream, so adding them left every other
+    # planned value of a given seed unchanged.
+    model_rng = random.Random(f"{spec.seed}/model-calls")
     assets = [f"wl-asset-{j:04d}@v1" for j in range(spec.asset_pool)]
     ops = ("read", "write", "append", "stat")
     runs: list[RunPlan] = []
@@ -212,13 +249,22 @@ def build_plan(spec: WorkloadSpec) -> Plan:
             for k in range(n_files)
         )
         consumed = tuple(sorted(rng.sample(assets, rng.randint(1, spec.max_consumed))))
+        fails = rng.random() < spec.failure_rate
+        model_calls = tuple(
+            ModelCallPlan(
+                step=s,
+                response_size=model_rng.choices(spec.payload_sizes, spec.payload_weights)[0],
+            )
+            for s in range(model_rng.randint(0, spec.max_model_calls))
+        )
         runs.append(
             RunPlan(
                 index=i,
                 tools=tools,
                 file_events=files,
                 consumed=consumed,
-                fails=rng.random() < spec.failure_rate,
+                fails=fails,
+                model_calls=model_calls,
             )
         )
     return Plan(spec=spec, runs=tuple(runs))
@@ -244,6 +290,82 @@ def expected_argument_digest(arguments: dict[str, Any]) -> str:
     """
     text = json.dumps(arguments, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(text.encode()).hexdigest()[:32]
+
+
+def model_request_body(run: int, call: ModelCallPlan) -> bytes:
+    """The exact request body of one planned model call (compact, sorted-key JSON).
+
+    The prompt text is synthetic and deliberately carries no
+    :data:`PAYLOAD_MARKER`: model-call records keep their messages at every
+    capture level (see ``docs/ops/synthetic-workload.md``), so the payload-leak
+    check covers tool arguments only.
+    """
+    body = {
+        "model": MODEL_NAME,
+        "messages": [{"role": "user", "content": f"wl-prompt-{run:05d}-{call.step:02d}"}],
+    }
+    return _canonical(body).encode("utf-8")
+
+
+def model_response_body(run: int, call: ModelCallPlan) -> bytes:
+    """The exact response body the mock endpoint returns for one planned call."""
+    head = f"wl-answer-{run:05d}-{call.step:02d}-"
+    content = head + "y" * max(0, call.response_size - len(head))
+    body = {
+        "id": f"wl-{run:05d}-{call.step:02d}",
+        "object": "chat.completion",
+        "model": MODEL_NAME,
+        "choices": [
+            {
+                "index": 0,
+                "finish_reason": "stop",
+                "message": {"role": "assistant", "content": content},
+            }
+        ],
+    }
+    return _canonical(body).encode("utf-8")
+
+
+def expected_request_digest(body: bytes) -> str:
+    """Independent recomputation of ``io.novafabric.wire.request.digest`` (ADR-0324).
+
+    sha256 over compact sorted-key JSON of ``{"q": <canonical query>, "b": <canonical
+    body>}``; the synthetic URL has no query and the body is a JSON object without
+    volatile keys, so ``q`` is ``[]`` and ``b`` is the body re-serialised sorted and
+    compact. Written from that definition, not imported.
+    """
+    canonical_body = json.dumps(
+        json.loads(body), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
+    material = json.dumps(
+        {"q": [], "b": canonical_body}, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
+    return "sha256:" + hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def url_registry_text() -> str:
+    """A URL registry that classifies only :data:`MODEL_URL` as a model host."""
+    return (
+        "# Written by scripts/scale_workload.py: the synthetic model host only.\n"
+        'schema_version: "0.1.0"\n'
+        "patterns:\n"
+        "  - match: '^http://model\\.workload\\.invalid/'\n"
+        "    match_kind: regex\n"
+        f'    gen_ai_system: "{MODEL_SYSTEM}"\n'
+        '    transport: "http"\n'
+    )
+
+
+def write_url_registry(home: Path) -> Path:
+    """Write the workload's URL registry under *home* and return its path."""
+    home.mkdir(parents=True, exist_ok=True)
+    path = home / URL_REGISTRY_NAME
+    path.write_text(url_registry_text(), encoding="utf-8")
+    return path
 
 
 # --------------------------------------------------------------------- generation
@@ -302,10 +424,18 @@ def generate(plan: Plan, out_dir: Path, limits: Limits | None = None) -> Generat
             "NOVA_CAPTURE_LEVEL keeps tool arguments verbatim; run the workload at "
             "the default 'standard' level"
         )
+    import httpx
+
     from novafabric.capture import record
+    from novafabric.capture.hooks._url_registry import load_url_registry
     from novafabric.registry.service import record_asset_consumption
     from novafabric.sdk.agent import agent
 
+    if any(run.model_calls for run in plan.runs) and not load_url_registry().is_known(MODEL_URL):
+        raise WorkloadError(
+            f"the active URL registry does not classify {MODEL_URL}; point "
+            "NOVAFABRIC_URL_REGISTRY at write_url_registry(<home>) (the CLI does this)"
+        )
     limits = limits or Limits()
 
     @record.tool(name=TOOL_NAME, mutation_class="read-only")
@@ -332,6 +462,8 @@ def generate(plan: Plan, out_dir: Path, limits: Limits | None = None) -> Generat
                 synthetic_tool(run=run.index, step=call.step, payload=payload_for(run.index, call))
             for fe in run.file_events:
                 record.file_event(operation=fe.operation, path=fe.path, size_bytes=fe.size_bytes)
+            if run.model_calls:
+                _model_calls(httpx, run)
             for asset_ref in run.consumed:
                 record_asset_consumption(asset_ref, ASSET_STATUS, capsules[0])
             if run.fails:
@@ -348,6 +480,32 @@ def generate(plan: Plan, out_dir: Path, limits: Limits | None = None) -> Generat
         result.bytes_written += _tree_bytes(store)
     result.elapsed_s = time.monotonic() - t_start
     return result
+
+
+def _model_calls(httpx: Any, run: RunPlan) -> None:
+    """Make *run*'s planned model calls against an in-process mock endpoint.
+
+    The mock answers only the exact planned request bodies; anything else gets a
+    404, which the oracle then reports. No socket is opened.
+    """
+    answers = {
+        model_request_body(run.index, c): model_response_body(run.index, c) for c in run.model_calls
+    }
+
+    def handler(request: Any) -> Any:
+        body = answers.get(request.content)
+        if body is None:
+            return httpx.Response(404, content=b"{}")
+        return httpx.Response(200, headers={"content-type": "application/json"}, content=body)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        for call in run.model_calls:
+            response = client.post(
+                MODEL_URL,
+                content=model_request_body(run.index, call),
+                headers={"content-type": "application/json"},
+            )
+            response.read()
 
 
 # ------------------------------------------------------------------------- oracle
@@ -383,6 +541,30 @@ def _sha256_file(path: Path) -> str:
     return "sha256:" + digest.hexdigest()
 
 
+def _file_contains(path: Path, needle: bytes) -> bool:
+    """Whether *path* holds *needle*: a read-only scan in bounded chunks.
+
+    Reads at most :data:`MAX_SCAN_FILE_BYTES`; a larger file raises
+    :class:`WorkloadError` so an unscanned file is never reported clean.
+    """
+    if path.stat().st_size > MAX_SCAN_FILE_BYTES:
+        raise WorkloadError(f"{path.name} is larger than the {MAX_SCAN_FILE_BYTES}-byte scan bound")
+    keep = len(needle) - 1
+    tail = b""
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(_SCAN_CHUNK), b""):
+            window = tail + chunk
+            if needle in window:
+                return True
+            tail = window[-keep:] if keep else b""
+    return False
+
+
+def _regular_files(root: Path) -> list[Path]:
+    """Every regular, non-symlink file under *root*, sorted."""
+    return sorted(p for p in root.rglob("*") if p.is_file() and not p.is_symlink())
+
+
 def _evidence_files(capsule: Path) -> dict[str, Path]:
     found: dict[str, Path] = {}
     for path in sorted(capsule.rglob("*")):
@@ -399,6 +581,7 @@ def _run_identity(
     status: str,
     arg_digests: Sequence[str | None],
     file_events: Iterable[tuple[Any, Any, Any]],
+    model_calls: Iterable[tuple[Any, ...]],
     consumed: Iterable[str],
 ) -> Any:
     """What one run is, independent of run ids and timestamps."""
@@ -407,6 +590,7 @@ def _run_identity(
         "status": status,
         "arguments": list(arg_digests),
         "file_events": [list(fe) for fe in file_events],
+        "model_calls": [list(mc) for mc in model_calls],
         "consumed": sorted(consumed),
     }
 
@@ -415,13 +599,80 @@ def _store_edges(db_path: Path | None) -> dict[str, list[dict[str, Any]]]:
     from novafabric.lineage._store import LineageStore
 
     by_run: dict[str, list[dict[str, Any]]] = {}
-    for edge in LineageStore(db_path=db_path).all_edges():
+    with LineageStore(db_path=db_path) as store:
+        edges = store.all_edges()
+    for edge in edges:
         by_run.setdefault(str(edge.get("capsule_run_id")), []).append(edge)
     return by_run
 
 
+def _seal_error(capsule: Path) -> str | None:
+    """Why *capsule*'s seal does not verify and bind it, or ``None`` when it does.
+
+    Signature checking needs NovaSeal's verifier; this is the one oracle check
+    that is not recomputed independently. Every failure mode becomes a reason.
+    """
+    from novafabric.trust.novaseal import verify_with_profile
+    from novafabric.trust.novaseal.capsule_verify import capsule_binding
+    from novafabric.trust.novaseal.config import load_signing_profile
+
+    dsse = capsule / ".seal" / "manifest.dsse"
+    if not dsse.is_file() or dsse.is_symlink():
+        return "no .seal/manifest.dsse"
+    try:
+        result = verify_with_profile(capsule / ".seal", load_signing_profile())
+        binding = capsule_binding(capsule, dsse.read_bytes())
+    except Exception as exc:  # noqa: BLE001 -- any verifier error is a failed seal
+        return f"seal verification raised {type(exc).__name__}: {exc}"
+    if not (result.valid and result.signature_ok and result.log_integrity_ok):
+        return f"seal does not verify ({result}; {'; '.join(result.errors)[:200]})"
+    # NOT PRESENT is a pass for ``binding.ok``; here both checks must have run.
+    if not (binding.ok and binding.manifest_present and binding.digests_present):
+        reasons = binding.failure_reasons() or ["manifest or evidence_digests binding absent"]
+        return f"seal does not bind this capsule: {'; '.join(reasons)[:200]}"
+    return None
+
+
+def _model_call_identity(record: dict[str, Any]) -> tuple[Any, ...]:
+    """What the oracle compares of one recorded model call."""
+    ext = record.get("extensions") or {}
+    request = ext.get(_WIRE_REQUEST_EXT) or {}
+    response = ext.get(_WIRE_RESPONSE_EXT) or {}
+    chunks = response.get("chunks")
+    body_digest = (
+        _sha256_bytes("".join(chunks).encode("utf-8"))
+        if isinstance(chunks, list) and all(isinstance(c, str) for c in chunks)
+        else None
+    )
+    return (
+        record.get("gen_ai.request.model"),
+        ext.get(_API_SURFACE_EXT),
+        ext.get(_RECORD_ROLE_EXT),
+        request.get("digest"),
+        response.get("status"),
+        body_digest,
+    )
+
+
+def _expected_model_call(run: int, call: ModelCallPlan) -> tuple[Any, ...]:
+    return (
+        MODEL_NAME,
+        "generic-wire",
+        "logical",
+        expected_request_digest(model_request_body(run, call)),
+        200,
+        _sha256_bytes(model_response_body(run, call)),
+    )
+
+
 def verify(
-    plan: Plan, out_dir: Path, executed: Sequence[int], db_path: Path | None = None
+    plan: Plan,
+    out_dir: Path,
+    executed: Sequence[int],
+    db_path: Path | None = None,
+    home: Path | None = None,
+    *,
+    sealed: bool = False,
 ) -> OracleResult:
     """Check every executed run of *plan* under *out_dir* against the plan.
 
@@ -431,6 +682,17 @@ def verify(
     the planned edges), ``verified`` (every check passed), ``failed_as_planned``,
     ``missing``, ``partial``, ``duplicate``, ``tampered`` (a byte on disk differs
     from its recorded digest, or a file is unlisted) and ``payload_leaks``.
+
+    *home* (default ``out_dir/home``) is the workload's isolated NovaFabric home:
+    every regular file under it -- the registry database with its WAL files and
+    the audit log -- is scanned read-only for payload bytes too
+    (``home_files_scanned``, ``home_payload_leaks``). The scan must include the
+    registry database whenever a run executed, so it can never pass vacuously.
+
+    With *sealed*, every capsule must also carry a NovaSeal seal that verifies
+    (signature and Merkle-log integrity, via NovaFabric's own verifier and the
+    home's ``novaseal.yaml``) and that binds this capsule directory: the signed
+    manifest and ``evidence_digests`` match the files on disk (``sealed``).
     """
     import yaml  # NovaFabric runtime dependency; capsule.yaml is YAML
 
@@ -447,6 +709,9 @@ def verify(
             "duplicate",
             "tampered",
             "payload_leaks",
+            "home_files_scanned",
+            "home_payload_leaks",
+            "sealed",
         ),
         0,
     )
@@ -456,7 +721,7 @@ def verify(
     edges_by_run = _store_edges(db_path)
     marker = PAYLOAD_MARKER.encode()
 
-    def fail(run: int, check: str, detail: str) -> None:
+    def fail(run: int | None, check: str, detail: str) -> None:
         failures.append({"run": run, "check": check, "detail": detail[:300]})
 
     plan_by_index = {r.index: r for r in plan.runs}
@@ -466,12 +731,14 @@ def verify(
         want_status = "failure" if run.fails else "success"
         want_args = [expected_argument_digest(tool_arguments(index, c)) for c in run.tools]
         want_files = [(f.operation, f.path, f.size_bytes) for f in run.file_events]
+        want_models = [_expected_model_call(index, c) for c in run.model_calls]
         expected_ids.append(
             _run_identity(
                 run,
                 status=want_status,
                 arg_digests=want_args,
                 file_events=want_files,
+                model_calls=want_models,
                 consumed=run.consumed,
             )
         )
@@ -504,6 +771,13 @@ def verify(
             continue
         counts["durable"] += 1
 
+        if sealed:
+            seal_error = _seal_error(cap)
+            if seal_error is None:
+                counts["sealed"] += 1
+            else:
+                fail(index, "seal", seal_error)
+
         # Evidence bytes: recomputed here, compared with what the manifest binds.
         on_disk = _evidence_files(cap)
         tampered = False
@@ -521,10 +795,16 @@ def verify(
         if tampered:
             counts["tampered"] += 1
 
-        # Content protection: no payload byte in any capsule file.
-        leaked = [rel for rel, p in on_disk.items() if marker in p.read_bytes()]
-        if marker in manifest_path.read_bytes():
-            leaked.append("capsule.yaml")
+        # Content protection: no payload byte in any capsule file (``.seal/`` and
+        # ``capsule.yaml`` included).
+        leaked: list[str] = []
+        for path in _regular_files(cap):
+            rel = path.relative_to(cap).as_posix()
+            try:
+                if _file_contains(path, marker):
+                    leaked.append(rel)
+            except (OSError, WorkloadError) as exc:
+                fail(index, "payload", f"{rel}: not scanned ({exc})")
         if leaked:
             counts["payload_leaks"] += 1
             fail(index, "payload", f"payload content found in {sorted(leaked)}")
@@ -556,6 +836,25 @@ def verify(
             fail(index, "tool_calls", f"{len(tool_records)} records, planned {len(run.tools)}")
         if got_args != want_args:
             fail(index, "tool_arguments", "recorded argument digests differ from the plan")
+
+        if manifest.get("model_call_count") != len(run.model_calls):
+            fail(
+                index,
+                "model_call_count",
+                f"manifest says {manifest.get('model_call_count')!r}, "
+                f"planned {len(run.model_calls)}",
+            )
+
+        # Model calls: order, wire request digest and response body digest.
+        model_records = _read_jsonl(cap / "model-calls.jsonl") or []
+        got_models = [_model_call_identity(r) for r in model_records]
+        if got_models != want_models:
+            fail(
+                index,
+                "model_calls",
+                f"{len(got_models)} model-call records, planned {len(want_models)}; "
+                "or a recorded request/response digest differs from the plan",
+            )
 
         # Extended events.
         file_records = _read_jsonl(cap / "file_events.jsonl") or []
@@ -589,11 +888,30 @@ def verify(
                 status=status,
                 arg_digests=got_args,
                 file_events=got_files,
+                model_calls=got_models,
                 consumed=store_edges,
             )
         )
         if len(failures) == before:
             counts["verified"] += 1
+
+    # Content protection outside the capsules: registry database (+ WAL) and the
+    # audit log under the isolated home. Read-only, bounded per file.
+    home_dir = home if home is not None else out_dir / "home"
+    home_files = _regular_files(home_dir) if home_dir.is_dir() else []
+    counts["home_files_scanned"] = len(home_files)
+    if executed and not any(p.name == "registry.db" for p in home_files):
+        fail(None, "home_scan", "no registry.db under the isolated home; the scan would be vacuous")
+    for path in home_files:
+        rel = path.relative_to(home_dir).as_posix()
+        try:
+            hit = _file_contains(path, marker)
+        except (OSError, WorkloadError) as exc:
+            fail(None, "home_scan", f"{rel}: not scanned ({exc})")
+            continue
+        if hit:
+            counts["home_payload_leaks"] += 1
+            fail(None, "payload_home", f"payload content found in {rel}")
 
     def digest(ids: list[Any]) -> str:
         return "sha256:" + hashlib.sha256(_canonical(ids).encode()).hexdigest()
@@ -657,6 +975,7 @@ def build_report(
     *,
     limits: Limits,
     command: Sequence[str],
+    sealed: bool = False,
 ) -> dict[str, Any]:
     """The reproducibility manifest: identity, environment, counts, samples, verdict."""
     durations = sorted(gen.durations_s)
@@ -674,6 +993,7 @@ def build_report(
         },
         "command": list(command),
         "limits": asdict(limits),
+        "capture": {"level": "standard", "sealed": sealed},
         "stopped_reason": gen.stopped_reason,
         "not_run": len(plan.runs) - len(gen.executed),
         "counts": oracle.counts,
@@ -699,15 +1019,33 @@ def build_report(
 # ---------------------------------------------------------------------------- CLI
 
 
-def _isolate(out_dir: Path) -> None:
-    """Point every NovaFabric home path at *out_dir* so nothing touches real data."""
+def _isolate(out_dir: Path, *, seal: bool = False) -> None:
+    """Point every NovaFabric home path at *out_dir* so nothing touches real data.
+
+    With *seal*, also create a throwaway local sealing identity in that home
+    (:func:`init_local_identity`, the ``nova seal init`` code path: a fresh P-256
+    key, a local CA, ``profile: local`` and no ``tsa_url`` -- no network), so
+    every capsule is sealed at finalisation. It lives and dies with ``--out``.
+    """
     home = out_dir / "home"
     home.mkdir(parents=True, exist_ok=True)
     os.environ["NOVAFABRIC_HOME"] = str(home)
     os.environ["NOVAFABRIC_AUDIT_LOG_PATH"] = str(home / "audit.jsonl")
     os.environ["NOVA_CAPTURE_LEVEL"] = "standard"
-    for name in ("NOVAFABRIC_CAPSULE_DIR", "NOVAFABRIC_DB_PATH"):
+    os.environ["NOVAFABRIC_URL_REGISTRY"] = str(write_url_registry(home))
+    for name in (
+        "NOVAFABRIC_CAPSULE_DIR",
+        "NOVAFABRIC_DB_PATH",
+        # A sealing config outside the home would sign with a real key and append
+        # to a real Merkle log; the workload only ever seals with its own.
+        "NOVAFABRIC_SEAL_CONFIG",
+        "NOVAFABRIC_CAPTURE_WIRE_RESPONSES",
+    ):
         os.environ.pop(name, None)
+    if seal:
+        from novafabric.trust.novaseal.local_identity import init_local_identity
+
+        init_local_identity(home)
 
 
 def _redact_out(args: Sequence[str]) -> list[str]:
@@ -744,6 +1082,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--runs", type=int, default=defaults.runs)
     parser.add_argument("--max-tools", type=int, default=defaults.max_tools)
     parser.add_argument("--max-file-events", type=int, default=defaults.max_file_events)
+    parser.add_argument("--max-model-calls", type=int, default=defaults.max_model_calls)
     parser.add_argument("--asset-pool", type=int, default=defaults.asset_pool)
     parser.add_argument("--max-consumed", type=int, default=defaults.max_consumed)
     parser.add_argument("--failure-rate", type=float, default=defaults.failure_rate)
@@ -758,6 +1097,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         type=float,
         default=Limits.max_seconds,
         help="stop generating after this much wall-clock time",
+    )
+    parser.add_argument(
+        "--seal",
+        action="store_true",
+        help="seal every capsule with a throwaway local key created in the isolated "
+        "home (offline, no timestamp authority) and verify each seal",
     )
     args = parser.parse_args(argv)
 
@@ -774,6 +1119,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         max_tools=args.max_tools,
         min_tools=min(defaults.min_tools, args.max_tools),
         max_file_events=args.max_file_events,
+        max_model_calls=args.max_model_calls,
         asset_pool=args.asset_pool,
         max_consumed=args.max_consumed,
         failure_rate=args.failure_rate,
@@ -785,15 +1131,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     out_dir.mkdir(parents=True, exist_ok=True)
-    _isolate(out_dir)
+    _isolate(out_dir, seal=args.seal)
     gen = generate(plan, out_dir, limits)
-    oracle = verify(plan, out_dir, gen.executed)
+    oracle = verify(plan, out_dir, gen.executed, sealed=args.seal)
     report = build_report(
         plan,
         gen,
         oracle,
         limits=limits,
         command=["scripts/scale_workload.py", *_redact_out(argv or sys.argv[1:])],
+        sealed=args.seal,
     )
     (out_dir / REPORT_NAME).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     c = report["counts"]
@@ -802,7 +1149,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"(plan {plan.digest[:19]}…, seed {spec.seed}); report: {out_dir / REPORT_NAME}"
     )
     for item in report["failures"][:10]:
-        print(f"  run {item['run']}: {item['check']}: {item['detail']}", file=sys.stderr)
+        where = "home" if item["run"] is None else f"run {item['run']}"
+        print(f"  {where}: {item['check']}: {item['detail']}", file=sys.stderr)
     return {"PASS": 0, "FAIL": 1, "INCOMPLETE": 3}[report["verdict"]]
 
 

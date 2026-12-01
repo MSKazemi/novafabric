@@ -4,8 +4,11 @@ A small workload (4 runs) is generated once per module through the public
 ``@agent`` / ``record`` API into a temporary home. The clean tree must verify;
 every tampered copy -- a flipped byte, a forgery that also rewrites
 ``evidence_digests``, a deleted or duplicated capsule, a lineage-store edge
-removed, payload bytes injected -- must make the oracle fail, so a broken proof
-can never report PASS. CI-sized: no network, no Docker, a few seconds.
+removed, a forged or dropped model-call record, payload bytes injected into a
+capsule, the registry database or the audit log, a broken seal -- must make
+the oracle fail, so a broken proof can never report PASS. CI-sized: no
+network (model calls are answered by ``httpx.MockTransport``), no Docker, a
+few seconds.
 """
 
 from __future__ import annotations
@@ -54,8 +57,14 @@ def _env(mp: pytest.MonkeyPatch, home: Path) -> None:
     mp.setenv("NOVAFABRIC_HOME", str(home))
     mp.setenv("NOVAFABRIC_DB_PATH", str(home / "registry.db"))
     mp.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(home / "audit.jsonl"))
-    mp.delenv("NOVAFABRIC_CAPSULE_DIR", raising=False)
-    mp.delenv("NOVA_CAPTURE_LEVEL", raising=False)
+    mp.setenv("NOVAFABRIC_URL_REGISTRY", str(wl.write_url_registry(home)))
+    for name in (
+        "NOVAFABRIC_CAPSULE_DIR",
+        "NOVA_CAPTURE_LEVEL",
+        "NOVAFABRIC_SEAL_CONFIG",
+        "NOVAFABRIC_CAPTURE_WIRE_RESPONSES",
+    ):
+        mp.delenv(name, raising=False)
 
 
 @pytest.fixture(scope="module")
@@ -63,6 +72,7 @@ def generated(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Generated]:
     out = tmp_path_factory.mktemp("workload")
     plan = wl.build_plan(SPEC)
     assert {r.fails for r in plan.runs} == {True, False}, "test seed must mix outcomes"
+    assert {bool(r.model_calls) for r in plan.runs} == {True, False}, "and model-call counts"
     with pytest.MonkeyPatch.context() as mp:
         _env(mp, out / "home")
         gen = wl.generate(plan, out)
@@ -88,6 +98,10 @@ def _capsule(g: Generated, index: int) -> Path:
 
 def _success_run_with_files(g: Generated) -> int:
     return next(r.index for r in g.plan.runs if not r.fails and r.file_events and r.tools)
+
+
+def _run_with_model_calls(g: Generated) -> int:
+    return next(r.index for r in g.plan.runs if r.model_calls)
 
 
 def _rebind(cap: Path, rel: str) -> None:
@@ -137,6 +151,71 @@ def test_out_of_bounds_spec_is_refused(bad: dict[str, Any]) -> None:
         wl.build_plan(replace(SPEC, **bad))
 
 
+def test_model_calls_use_their_own_random_stream() -> None:
+    """Adding model calls changed no other planned value of a seed (only the digest)."""
+    with_models = wl.build_plan(SPEC)
+    without = wl.build_plan(replace(SPEC, max_model_calls=0))
+    assert all(not r.model_calls for r in without.runs)
+    assert [replace(r, model_calls=()) for r in with_models.runs] == list(without.runs)
+    assert with_models.digest != without.digest
+
+
+def test_model_call_bodies_are_exact_and_carry_no_payload_marker() -> None:
+    call = wl.ModelCallPlan(step=1, response_size=512)
+    request = wl.model_request_body(3, call)
+    response = wl.model_response_body(3, call)
+    assert json.loads(request)["model"] == wl.MODEL_NAME
+    assert json.loads(response)["choices"][0]["message"]["content"].startswith(
+        "wl-answer-00003-01-"
+    )
+    assert wl.PAYLOAD_MARKER.encode() not in request + response
+    assert wl.model_request_body(3, call) == request  # deterministic bytes
+
+
+def test_oracle_request_digest_agrees_with_the_wire_codec() -> None:
+    """The oracle's own definition of the wire request digest and capture's must agree."""
+    from novafabric.capture.hooks._wire_body import request_key
+
+    for run in wl.build_plan(SPEC).runs:
+        for call in run.model_calls:
+            body = wl.model_request_body(run.index, call)
+            assert (
+                wl.expected_request_digest(body)
+                == request_key("POST", wl.MODEL_URL, body)["digest"]
+            )
+
+
+def test_url_registry_classifies_only_the_synthetic_host(tmp_path: Path) -> None:
+    from novafabric.capture.hooks._url_registry import load_url_registry
+
+    registry = load_url_registry(_override_path=wl.write_url_registry(tmp_path))
+    assert registry.is_known(wl.MODEL_URL)
+    assert registry.gen_ai_system(wl.MODEL_URL) == wl.MODEL_SYSTEM
+    assert not registry.is_known("http://model.workload.invalid.example/v1/chat/completions")
+    assert not registry.is_known("https://api.openai.com/v1/chat/completions")
+
+
+def test_file_scan_finds_a_needle_across_a_chunk_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(wl, "_SCAN_CHUNK", 4)
+    path = tmp_path / "f"
+    path.write_bytes(b"abc" + wl.PAYLOAD_MARKER.encode() + b"def")
+    assert wl._file_contains(path, wl.PAYLOAD_MARKER.encode())
+    path.write_bytes(b"abc" + wl.PAYLOAD_MARKER[:-1].encode() + b"def")
+    assert not wl._file_contains(path, wl.PAYLOAD_MARKER.encode())
+
+
+def test_file_scan_refuses_a_file_over_its_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(wl, "MAX_SCAN_FILE_BYTES", 8)
+    path = tmp_path / "big"
+    path.write_bytes(b"x" * 9)
+    with pytest.raises(wl.WorkloadError, match="scan bound"):
+        wl._file_contains(path, b"needle")
+
+
 def test_payload_has_its_planned_size_and_marker() -> None:
     call = wl.ToolCall(step=3, payload_size=512)
     payload = wl.payload_for(7, call)
@@ -167,8 +246,19 @@ def test_clean_workload_verifies_end_to_end(generated: Generated) -> None:
     for key in ("generated", "acknowledged", "durable", "indexed", "verified"):
         assert c[key] == n, key
     assert c["failed_as_planned"] == sum(r.fails for r in generated.plan.runs)
-    for key in ("missing", "partial", "duplicate", "tampered", "payload_leaks"):
+    for key in (
+        "missing",
+        "partial",
+        "duplicate",
+        "tampered",
+        "payload_leaks",
+        "home_payload_leaks",
+        "sealed",
+    ):
         assert c[key] == 0, key
+    # The home scan is not vacuous: it read the registry database.
+    assert c["home_files_scanned"] >= 1
+    assert (generated.out / "home" / "registry.db").is_file()
 
 
 def test_capsules_are_real_sdk_capsules_with_lineage(generated: Generated) -> None:
@@ -183,6 +273,22 @@ def test_capsules_are_real_sdk_capsules_with_lineage(generated: Generated) -> No
     assert sorted(e["target"]["asset_ref"] for e in edges) == list(run.consumed)
 
 
+def test_model_calls_are_recorded_from_the_mock_endpoint(generated: Generated) -> None:
+    index = _run_with_model_calls(generated)
+    run = generated.plan.runs[index]
+    cap = _capsule(generated, index)
+    manifest = yaml.safe_load((cap / "capsule.yaml").read_text())
+    assert manifest["model_call_count"] == len(run.model_calls)
+    records = [json.loads(line) for line in (cap / "model-calls.jsonl").read_text().splitlines()]
+    assert len(records) == len(run.model_calls)
+    for record, call in zip(records, run.model_calls, strict=True):
+        assert record["endpoint"] == wl.MODEL_URL
+        assert record["gen_ai.system"] == wl.MODEL_SYSTEM
+        response = record["extensions"]["io.novafabric.wire.response"]
+        assert response["status"] == 200
+        assert "".join(response["chunks"]).encode() == wl.model_response_body(index, call)
+
+
 def test_report_is_a_reproducibility_manifest(generated: Generated) -> None:
     result = _verify(generated)
     report = wl.build_report(
@@ -194,6 +300,7 @@ def test_report_is_a_reproducibility_manifest(generated: Generated) -> None:
     assert report["fixture"]["seed"] == SPEC.seed
     assert report["harness"]["script_sha256"].startswith("sha256:")
     assert report["timing"]["samples"] == len(generated.plan.runs)
+    assert report["capture"] == {"level": "standard", "sealed": False}
     assert "not a threshold" in report["timing"]["method"]
     assert report["not_run"] == 0
     json.dumps(report)  # serialisable as written
@@ -296,7 +403,109 @@ def test_payload_bytes_in_a_capsule_are_caught(generated: Generated, tmp_path: P
     _assert_fails(result, "payload")
 
 
+def _forge_model_calls(cap: Path, edit: Any) -> None:
+    path = cap / "model-calls.jsonl"
+    records = [json.loads(line) for line in path.read_text().splitlines()]
+    path.write_text("".join(json.dumps(r) + "\n" for r in edit(records)))
+    _rebind(cap, "model-calls.jsonl")
+
+
+def test_forged_model_call_response_fails(generated: Generated, tmp_path: Path) -> None:
+    """A rebound edit to a recorded response body is caught by its planned digest."""
+    g = _clone(generated, tmp_path / "t")
+
+    def edit(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        records[0]["extensions"]["io.novafabric.wire.response"]["chunks"] = ["{}"]
+        return records
+
+    _forge_model_calls(_capsule(g, _run_with_model_calls(g)), edit)
+    result = _verify(g)
+    assert result.counts["tampered"] == 0
+    assert result.expected_digest != result.observed_digest
+    _assert_fails(result, "model_calls")
+
+
+def test_dropped_model_call_record_fails(generated: Generated, tmp_path: Path) -> None:
+    g = _clone(generated, tmp_path / "t")
+    _forge_model_calls(_capsule(g, _run_with_model_calls(g)), lambda records: records[1:])
+    _assert_fails(_verify(g), "model_calls")
+
+
+def test_payload_bytes_in_the_registry_database_are_caught(
+    generated: Generated, tmp_path: Path
+) -> None:
+    g = _clone(generated, tmp_path / "t")
+    con = sqlite3.connect(g.db)
+    with con:
+        con.execute(
+            "INSERT INTO lineage_nodes (node_id, kind, ref, first_seen_capsule_run_id, payload) "
+            "VALUES (?, ?, ?, ?, ?)",
+            ("leak", "asset", "leak", None, json.dumps({"p": wl.PAYLOAD_MARKER + "x"})),
+        )
+    con.close()
+    result = _verify(g)
+    assert result.counts["home_payload_leaks"] == 1
+    assert result.counts["verified"] == len(g.plan.runs)  # the capsules themselves are clean
+    _assert_fails(result, "payload_home")
+
+
+def test_payload_bytes_in_the_audit_log_are_caught(generated: Generated, tmp_path: Path) -> None:
+    g = _clone(generated, tmp_path / "t")
+    with (g.out / "home" / "audit.jsonl").open("a") as fh:
+        fh.write(json.dumps({"event": "x", "detail": wl.PAYLOAD_MARKER + "00000"}) + "\n")
+    result = _verify(g)
+    assert result.counts["home_payload_leaks"] == 1
+    _assert_fails(result, "payload_home")
+
+
+def test_home_scan_without_the_registry_database_fails(
+    generated: Generated, tmp_path: Path
+) -> None:
+    """A scan that never saw the registry database must not pass as clean."""
+    g = _clone(generated, tmp_path / "t")
+    for path in (g.out / "home").glob("registry.db*"):
+        path.unlink()
+    result = wl.verify(g.plan, g.out, g.gen.executed, db_path=tmp_path / "elsewhere.db")
+    _assert_fails(result, "home_scan")
+
+
+def test_unscannable_home_file_fails_closed(
+    generated: Generated, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    g = _clone(generated, tmp_path / "t")
+    (g.out / "home" / "audit.jsonl").write_bytes(b"x" * 64)
+    real = wl._file_contains
+
+    def bounded(path: Path, needle: bytes) -> bool:
+        if path.name == "audit.jsonl":
+            raise wl.WorkloadError("larger than the scan bound")
+        return real(path, needle)
+
+    monkeypatch.setattr(wl, "_file_contains", bounded)
+    _assert_fails(_verify(g), "home_scan")
+
+
+def test_unsealed_capsules_fail_a_sealed_verification(generated: Generated) -> None:
+    result = wl.verify(
+        generated.plan, generated.out, generated.gen.executed, db_path=generated.db, sealed=True
+    )
+    assert result.counts["sealed"] == 0
+    _assert_fails(result, "seal")
+
+
 # ---------------------------------------------------------------- bounds
+
+
+def test_model_calls_without_a_classifying_registry_are_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _env(monkeypatch, tmp_path / "home")
+    empty = tmp_path / "empty-registry.yaml"
+    empty.write_text('schema_version: "0.1.0"\npatterns: []\n')
+    monkeypatch.setenv("NOVAFABRIC_URL_REGISTRY", str(empty))
+    with pytest.raises(wl.WorkloadError, match="URL registry"):
+        wl.generate(wl.build_plan(SPEC), tmp_path)
+    assert not (tmp_path / "capsules").exists()
 
 
 def test_payload_keeping_capture_level_is_refused(
@@ -340,7 +549,7 @@ def test_disk_budget_stops_between_runs_and_what_ran_verifies(
 
 def _cli_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """``main`` isolates by writing os.environ; register every key so teardown restores it."""
-    _env(monkeypatch, tmp_path / "unused-home")
+    _env(monkeypatch, tmp_path / "unused-home")  # NOVAFABRIC_URL_REGISTRY included
     monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "standard")  # recorded, so undo removes it
     monkeypatch.delenv("NOVAFABRIC_DB_PATH")
 
@@ -357,6 +566,34 @@ def test_cli_writes_a_passing_report(tmp_path: Path, monkeypatch: pytest.MonkeyP
     # The report names no local path: the --out value is redacted.
     assert str(tmp_path) not in json.dumps(report)
     assert report["command"][1:3] == ["--out", "<out>"]
+
+
+def test_cli_seal_signs_every_capsule_and_the_oracle_checks_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``--seal``: a throwaway local identity in the isolated home, every seal verified."""
+    _cli_env(monkeypatch, tmp_path)
+    out = tmp_path / "wl"
+    code = wl.main(["--out", str(out), "--runs", "2", "--seed", "11", "--seal"])
+    report = json.loads((out / wl.REPORT_NAME).read_text())
+    assert code == 0, report["failures"]
+    assert report["capture"] == {"level": "standard", "sealed": True}
+    assert report["counts"]["sealed"] == 2
+    assert (out / "home" / "novaseal.yaml").is_file()  # the key stayed inside --out
+    assert (out / "home" / "keys").is_dir()
+
+    # A consistent forgery (bytes changed, evidence_digests rebound) passes the
+    # digest check but not the seal, which signed the original manifest.
+    plan = wl.build_plan(wl.WorkloadSpec(seed=11, runs=2))
+    (cap,) = [p for p in (out / "capsules" / "run-00000").iterdir() if p.is_dir()]
+    with (cap / "trace.jsonl").open("a") as fh:
+        fh.write(json.dumps({"forged": True}) + "\n")
+    _rebind(cap, "trace.jsonl")
+    result = wl.verify(plan, out, [0, 1], sealed=True)
+    assert result.counts["tampered"] == 0
+    assert result.counts["sealed"] == 1
+    assert any(f["check"] == "seal" and f["run"] == 0 for f in result.failures)
+    assert not result.ok
 
 
 def test_cli_refuses_a_non_empty_out_and_a_bad_spec(
