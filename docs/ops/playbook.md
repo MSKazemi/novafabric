@@ -90,7 +90,9 @@ Values for **v0.109.0**, read from PyPI and GHCR on 2026-11-27:
 
 For another version, derive the same values from the same sources (the commands below print them).
 Do not copy them from this page. A signed, machine-readable release manifest that carries these values
-is not published today. It is tracked in issue #221 (open).
+is not published today. It is tracked in issue #221 (open); an unsigned, offline generator and checker
+for such a manifest is in the repository as an experimental first step, not yet used by any release
+([Release manifest](../release-manifest.md)).
 
 ### 2a. Python package
 
