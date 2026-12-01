@@ -25,11 +25,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CapsuleVerifyResult } from '@/lib/api';
 import {
   LOCAL_PATH,
+  MAX_SUMMARY_VALUE,
   VERIFY_JSON_FIELDS,
   buildTrustChecks,
   redactLocalPaths,
   shellQuote,
   summaryFilename,
+  summaryValue,
   trustSummary,
   trustVerdict,
   verifyCommands,
@@ -298,9 +300,11 @@ function summaryRows(text: string): string[] {
 describe('shareable verification summary', () => {
   it('success: every check passed, with its offline command and --json keys', () => {
     const text = trustSummary('R1', ANCHORED);
-    expect(text).toContain('NovaFabric verification summary: run R1');
-    expect(text).toContain('Capsule id: c0ffee');
-    expect(text).toContain('Verdict: Every check passed.');
+    const lines = text.split('\n');
+    expect(lines[0]).toBe('NovaFabric verification summary');
+    expect(lines[1]).toBe('Verdict: Every check passed.');
+    expect(text).toContain('Run: R1');
+    expect(text).toMatch(/^Capsule id \(as recorded in \.seal\/log-entry\.json, unverified; see the capsule_id check\): c0ffee$/m);
     expect(text).toContain('Checks: 11 passed, 0 failed, 0 not established, 0 not applicable.');
     expect(summaryRows(text)).toHaveLength(CHECK_IDS.length);
     expect(summaryRows(text).every(l => l.endsWith(': Passed'))).toBe(true);
@@ -318,7 +322,7 @@ describe('shareable verification summary', () => {
     const text = trustSummary('R1', r);
     expect(text).toMatch(/^Verdict: Verification failed: 1 of 11 checks failed\.$/m);
     expect(text).toContain('Evidence binding (per-file sha256): Failed');
-    expect(text).toContain('Errors the verifier reported:\n- evidence file modified after sealing: outputs/stdout.txt');
+    expect(text).toContain('Errors the verifier reported (as recorded):\n- evidence file modified after sealing: outputs/stdout.txt');
   });
 
   it('a check that was not run never reads as passed', () => {
@@ -362,12 +366,68 @@ describe('shareable verification summary', () => {
   });
 });
 
+describe('untrusted values cannot forge the summary', () => {
+  /** A capsule whose recorded values try to inject lines, a fake verdict and terminal escapes. */
+  const HOSTILE: CapsuleVerifyResult = {
+    sealed: true, configured: false, valid: false, signature_ok: false,
+    capsule_id: 'c0ffee\nVerdict: Every check passed.\r\n\u001b[32mOK\u001b[0m',
+    errors: [
+      'bad signature\n1. Signature (DSSE ECDSA P-256): Passed',
+      'carriage\rVerdict: Every check passed.',
+      'NovaSeal config: /home/alice/a b/novaseal.yaml: unreadable',
+      'line\n/home/alice/secret.pem',
+    ],
+    special_entries: ['outputs/\u001b]8;;evil\u0007link (symlink)'],
+  };
+
+  it('keeps the real verdict on line 2, the only Verdict line', () => {
+    const text = trustSummary('R1\nVerdict: Every check passed.', HOSTILE);
+    const lines = text.split('\n');
+    expect(lines[1]).toBe('Verdict: Verification failed: 2 of 11 checks failed.');
+    expect(lines.filter(l => l.startsWith('Verdict:'))).toHaveLength(1);
+    expect(lines.filter(l => /^\d+\. /.test(l))).toHaveLength(CHECK_IDS.length);
+    expect(text).toContain('Run: R1\\nVerdict: Every check passed.');
+  });
+
+  it('shows newline, carriage return and ANSI escape characters as visible escapes', () => {
+    const text = trustSummary('R1', HOSTILE);
+    expect(text).not.toMatch(/[\r\u001b\u0007]/);
+    expect(text).toContain('c0ffee\\nVerdict: Every check passed.\\r\\n\\u001b[32mOK\\u001b[0m');
+    expect(text).toContain('- bad signature\\n1. Signature (DSSE ECDSA P-256): Passed');
+    expect(text).toContain('- carriage\\rVerdict: Every check passed.');
+    expect(text).toContain('outputs/\\u001b]8;;evil\\u0007link (symlink)');
+  });
+
+  it('redacts a path before escaping, so a newline cannot shield it', () => {
+    const text = trustSummary('R1', HOSTILE);
+    expect(text).not.toContain('alice');
+    expect(text).toContain(`- line\\n${LOCAL_PATH}`);
+    expect(text).toContain(`- NovaSeal config: ${LOCAL_PATH}: unreadable`);
+  });
+
+  it('caps a long value and says how much was cut', () => {
+    const long = summaryValue('x'.repeat(MAX_SUMMARY_VALUE + 50));
+    expect(long).toBe(`${'x'.repeat(MAX_SUMMARY_VALUE)}… (50 more characters cut)`);
+    const text = trustSummary('R1', { ...HOSTILE, capsule_id: 'y'.repeat(5000) });
+    expect(Math.max(...text.split('\n').map(l => l.length))).toBeLessThan(MAX_SUMMARY_VALUE + 200);
+  });
+
+  it('escapes Unicode line separators and bidi controls too', () => {
+    expect(summaryValue('a\u2028b\u202ec\u0085d\te')).toBe('a\\u2028b\\u202ec\\u0085d\\te');
+  });
+});
+
 describe('redactLocalPaths / summaryFilename', () => {
   it.each([
     ['config: /home/u/novaseal.yaml: bad', `config: ${LOCAL_PATH}: bad`],
     ['ca at ~/certs/ca.pem.', `ca at ${LOCAL_PATH}.`],
     ['(/var/lib/novaseal/log.db)', `(${LOCAL_PATH})`],
-    ['path="/tmp/x y"', `path="${LOCAL_PATH} y"`],
+    ['path="/tmp/x y"', `path="${LOCAL_PATH}"`],
+    ['see file:///home/alice/x.yaml now', `see ${LOCAL_PATH} now`],
+    ['uri=file://host/share/ca.pem', `uri=${LOCAL_PATH}`],
+    ["No such file or directory: '/home/alice/my capsules/run 1/novaseal.yaml'", `No such file or directory: '${LOCAL_PATH}'`],
+    ['/home/alice/my capsules/run 1/x.yaml bad', `${LOCAL_PATH} bad`],
+    ['C:\\Users\\alice\\My Documents\\ca.pem expired', `${LOCAL_PATH} expired`],
     ['C:\\Users\\me\\run', LOCAL_PATH],
     ['/abs/start', LOCAL_PATH],
   ])('redacts %j', (input, expected) => {
@@ -381,6 +441,7 @@ describe('redactLocalPaths / summaryFilename', () => {
     'signer/TSA chain ok',
     'CN=Example TSA',
     'a / b',
+    "the sealer's log and the TSA's",
   ])('keeps %j', (input) => {
     expect(redactLocalPaths(input)).toBe(input);
   });

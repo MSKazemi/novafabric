@@ -366,7 +366,12 @@ made to be shared: the commands use `<capsule_dir>` instead of this host's capsu
 every other absolute or home-relative local path (a config file, a Merkle log, a CA bundle
 named in an error) reads `<local path>`, and it is built only from the run id and the
 verification result, so it carries no access token and no capture content. A row that did
-not run reads *Not established* there too, never *Passed*. A screen reader announces a
+not run reads *Not established* there too, never *Passed*. The verdict is always the second
+line, written before any value taken from the capsule; every such value (run and capsule id,
+names, reasons, files, errors) stays on one line with control characters shown as escapes
+(`\n`, `\r`, `\u001b`) and is cut after 300 characters, and the capsule id is labelled *as
+recorded, unverified*, so a crafted capsule cannot add a line that looks like a verdict.
+`file://` URIs and quoted paths with spaces are redacted whole. A screen reader announces a
 successful copy through a status message.
 
 The rows come from additive fields on `POST /api/runs/{run_id}/verify` (see

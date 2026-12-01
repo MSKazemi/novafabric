@@ -258,7 +258,8 @@ def _dashboard_json_fields() -> set[str]:
 def test_every_json_key_the_dashboard_names_is_in_nova_verify_json(tmp_path: Path) -> None:
     """A key the dashboard points an auditor to must exist in the CLI's output."""
     fields = _dashboard_json_fields()
-    assert len(fields) >= 11, fields
+    # Guards the parser, not the list: an empty parse must not pass vacuously.
+    assert {"signature_ok", "identity_trust", "special_entries"} <= fields, fields
     _, cli = _cli(_capsule(tmp_path))
     missing = sorted(fields - set(cli))
     assert missing == [], f"not in nova verify --json: {missing}"
