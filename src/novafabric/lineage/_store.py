@@ -5,6 +5,7 @@ import json
 import sqlite3
 from collections.abc import Collection
 from pathlib import Path
+from types import TracebackType
 from typing import Any
 
 from novafabric.lineage._types import (
@@ -79,12 +80,32 @@ class LineageStore:
     *db_path* defaults to the registry database (``$NOVAFABRIC_HOME/registry.db``,
     overridden by ``NOVAFABRIC_DB_PATH``). Traversals return node rows (dicts with
     ``node_id``, ``kind``, ``ref`` and ``payload``); an unknown ref returns ``[]``.
+
+    The store owns one SQLite connection. Call :meth:`close` when done, or use the
+    store as a context manager (``with LineageStore(path) as store: ...``); a store
+    that is never closed keeps working as before and releases its connection when
+    it is garbage-collected.
     """
 
     def __init__(self, db_path: Path | None = None) -> None:
         self._conn = get_connection(db_path)
         self._migrate()
         self._conn.execute("PRAGMA foreign_keys = ON")
+
+    def close(self) -> None:
+        """Close the underlying SQLite connection. Idempotent."""
+        self._conn.close()
+
+    def __enter__(self) -> LineageStore:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self.close()
 
     def _migrate(self) -> None:
         self._conn.executescript(_DDL)
