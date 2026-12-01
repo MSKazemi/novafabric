@@ -145,3 +145,71 @@ def test_sigterm_to_a_real_capture_leaves_a_finalised_aborted_capsule(tmp_path: 
     manifest = yaml.safe_load((_only_capsule(base) / "capsule.yaml").read_text())
     assert manifest["status"] == "aborted"
     assert manifest["exit_code"] == 128 + signal.SIGTERM
+
+
+# A signal that arrives after the workload exited, while its output is still being
+# collected (a detached child holds the pipes, so collection waits), still
+# interrupts the capture: the capsule is aborted, not a success. The driver sends
+# the signal to itself as collection starts.
+_COLLECT_DRIVER = textwrap.dedent(
+    """
+    import os, signal, sys
+    from pathlib import Path
+    from novafabric.runners import _local
+    from novafabric.capture.orchestrator import CaptureOrchestrator
+    _local.INTERRUPT_GRACE_S = 2.0
+    signal.signal(signal.SIGINT, signal.default_int_handler)  # even if inherited ignored
+    sig = getattr(signal, "SIG" + sys.argv[3])
+    real_collect, fired = _local._collect, []
+
+    def collect(*args, **kwargs):
+        if not fired:
+            fired.append(True)
+            os.kill(os.getpid(), sig)  # the workload has exited; its pipes are still open
+        return real_collect(*args, **kwargs)
+
+    _local._collect = collect
+    try:
+        CaptureOrchestrator(base_dir=Path(sys.argv[1])).run(["sh", "-c", sys.argv[2]])
+    except KeyboardInterrupt:
+        sys.exit(130)  # as nova capture does
+    """
+)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+@pytest.mark.parametrize(("name", "exit_code"), [("TERM", 128 + signal.SIGTERM), ("INT", 130)])
+def test_a_signal_while_the_output_is_collected_aborts_the_capture(
+    tmp_path: Path, name: str, exit_code: int
+) -> None:
+    base, pidfile = tmp_path / "caps", tmp_path / "child.pid"
+    env: dict[str, Any] = {k: v for k, v in os.environ.items() if k != "NOVAFABRIC_CAPSULE_DIR"}
+    # The leader exits at once; its background child keeps stdout/stderr open.
+    workload = f"sleep 60 & echo $! > {pidfile}; exit 0"
+    driver = subprocess.Popen([sys.executable, "-c", _COLLECT_DRIVER, str(base), workload, name], env=env)
+    try:
+        assert driver.wait(timeout=60) == exit_code
+        manifest = yaml.safe_load((_only_capsule(base) / "capsule.yaml").read_text())
+        assert manifest["status"] == "aborted"
+        assert manifest["exit_code"] == exit_code
+        assert _gone(int(pidfile.read_text()), within=10), "the background child kept running"
+    finally:
+        if driver.poll() is None:
+            driver.kill()
+            driver.wait()
+        if pidfile.is_file() and pidfile.read_text().strip():
+            try:  # never leak the child when an assertion failed
+                os.kill(int(pidfile.read_text()), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def _gone(pid: int, within: float) -> bool:
+    deadline = time.monotonic() + within
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    return False
