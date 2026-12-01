@@ -51,7 +51,7 @@ export default function OnboardingPanel({ onRunsFound, onNavigate }: OnboardingP
   const [useServerDir, setUseServerDir] = useState(true);
   const [timeoutSeconds, setTimeoutSeconds] = useState('');
   const [environment, setEnvironment] = useState('');
-  const [copyMessage, setCopyMessage] = useState('');
+  const [copied, setCopied] = useState<{ command: string; message: string } | null>(null);
   const [checkMessage, setCheckMessage] = useState('');
   const [checking, setChecking] = useState(false);
 
@@ -75,16 +75,19 @@ export default function OnboardingPanel({ onRunsFound, onNavigate }: OnboardingP
     [commandLine, level, useServerDir, capsuleDir, timeoutSeconds, environment],
   );
 
-  // A copy confirmation belongs to the command that was copied.
-  useEffect(() => { setCopyMessage(''); }, [result]);
+  // A copy confirmation belongs to the command that was copied, so it shows only while
+  // that command is the one on screen. Derived here rather than cleared by an effect: an
+  // effect that runs after the copy finished would erase the message for the current command.
+  const copyMessage = copied && result.ok && copied.command === result.command ? copied.message : '';
 
   const copy = async () => {
     if (!result.ok) return;
+    const { command } = result;
     try {
-      await navigator.clipboard.writeText(result.command);
-      setCopyMessage('Command copied. Paste it into a terminal in your project directory.');
+      await navigator.clipboard.writeText(command);
+      setCopied({ command, message: 'Command copied. Paste it into a terminal in your project directory.' });
     } catch {
-      setCopyMessage('Clipboard unavailable. Select the command text and copy it manually.');
+      setCopied({ command, message: 'Clipboard unavailable. Select the command text and copy it manually.' });
     }
   };
 

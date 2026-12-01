@@ -95,10 +95,33 @@ describe('OnboardingPanel', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it('hides the copy confirmation once the command changes', async () => {
+    render(<OnboardingPanel onRunsFound={() => {}} onNavigate={() => {}} />);
+    await waitFor(() => expect(command()).toContain('--output-dir'));
+    fireEvent.click(screen.getByRole('button', { name: 'Copy capture command' }));
+    expect(await screen.findByText(/Command copied/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('radio', { name: 'forensic' }));
+    expect(screen.queryByText(/Command copied/)).toBeNull();
+  });
+
+  // The confirmation used to be cleared by an effect on every command change. When the
+  // click landed between the commit that added --output-dir and that effect, the effect
+  // ran after the copy and erased the message for the command just copied.
+  it('keeps the confirmation when the capsule directory arrives just before the copy', async () => {
+    let resolveRuns: (v: unknown) => void = () => {};
+    listRuns.mockReset().mockReturnValue(new Promise((r) => { resolveRuns = r; }));
+    render(<OnboardingPanel onRunsFound={() => {}} onNavigate={() => {}} />);
+    resolveRuns({ runs: [], count: 0, total: 0, capsule_dir: CAPSULE_DIR });
+    await waitFor(() => expect(command()).toContain('--output-dir'));
+    fireEvent.click(screen.getByRole('button', { name: 'Copy capture command' }));
+    expect(await screen.findByText(/Command copied/)).toBeTruthy();
+    expect(writeText).toHaveBeenCalledWith(command());
+  });
+
   it('falls back to manual copy when the clipboard is unavailable', async () => {
     writeText.mockRejectedValue(new Error('denied'));
     render(<OnboardingPanel onRunsFound={() => {}} onNavigate={() => {}} />);
-    // Wait for the capsule directory first: a changed command clears the copy message.
+    // Wait for the capsule directory first: a changed command hides the copy message.
     await waitFor(() => expect(command()).toContain('--output-dir'));
     fireEvent.click(screen.getByRole('button', { name: 'Copy capture command' }));
     expect(await screen.findByText(/Clipboard unavailable/)).toBeTruthy();
