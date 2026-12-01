@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 import yaml
 
-from novafabric.runners import LocalRunner, RunnerJobSpec
+from novafabric.runners import LocalRunner, RunnerJobSpec, _local
 from novafabric.runners._local import DEFAULT_TIMEOUT_S
 
 ACTION = Path(__file__).resolve().parents[1] / ".github" / "actions" / "capture" / "action.yml"
@@ -26,14 +26,15 @@ def test_local_runner_default_deadline_is_the_named_constant(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     seen: dict[str, Any] = {}
-    real_wait = subprocess.Popen.wait
+    real_wait = _local._wait_for_exit
 
-    # The runner waits for the workload's exit (review capture-runners-10).
-    def spy(self: subprocess.Popen[bytes], *args: Any, **kwargs: Any) -> Any:
-        seen.setdefault("timeout", kwargs.get("timeout"))
-        return real_wait(self, *args, **kwargs)
+    # The runner waits for the workload's exit (review capture-runners-10), in
+    # short slices so a forwarded SIGTERM is noticed; the deadline is the whole.
+    def spy(proc: subprocess.Popen[bytes], target: Any, timeout: float) -> None:
+        seen.setdefault("timeout", timeout)
+        real_wait(proc, target, timeout)
 
-    monkeypatch.setattr(subprocess.Popen, "wait", spy)
+    monkeypatch.setattr(_local, "_wait_for_exit", spy)
     spec = RunnerJobSpec(
         run_id="01TESTRUN0000000000000000",
         command=["true"],
