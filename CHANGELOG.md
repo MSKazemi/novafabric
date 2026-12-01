@@ -344,6 +344,11 @@ longer forwards the submitting shell's environment (ADR-0270).
   serve` does across its flags. It fails when a row names a route that is not mounted, when a mounted
   route has no row, when a section's `(N)` count is wrong, or when a `Scope` cell disagrees with
   `serve/authz.py`.
+- **What to bump together for an OpenTelemetry upgrade of the collector.** `docs/collector-reference.md`
+  now lists every file one OpenTelemetry release touches: Dependabot's `gomod` pull request changes only
+  `collector/go.mod` and `go.sum`, and `TestBuilderConfigVersionsMatchGoMod` fails it until the OCB
+  config's `gomod:` pins and the `builder` install in `collector-ci.yml` follow; the version strings in
+  prose are listed too, since no test reads them. `docs/ci.md` links to the list.
 
 ### Fixed
 
@@ -518,6 +523,15 @@ longer forwards the submitting shell's environment (ADR-0270).
   then a warning), so a process stuck in the kernel cannot hold `nova capture` open. The
   intermittent CI timeout of `test_sigterm_to_nova_capture_is_forwarded_to_the_workload` was this
   hang; new tests reproduce the exact timing deterministically for SIGTERM and SIGINT.
+- **The OCB smoke test runs locally and says when a port is busy.** The inline step in the
+  `Build Artifacts` job of `collector-ci.yml` is now `collector/scripts/ocb-smoke.sh`, with the same
+  checks. Its ports are settings (`OCB_SMOKE_METRICS_PORT`, default `8888`; `OCB_SMOKE_OTLP_PORT`,
+  default `44317`), so it can run next to other services. A port that is still in use after
+  `OCB_SMOKE_PORT_WAIT` seconds (default `10`) fails the run before the collector starts, with a
+  message naming the port and the variable, instead of a bind error or a metrics read from another
+  process; a collector that exits early is reported at once with its log. The forwarder's
+  `--max-bytes` warning is now tested by what it logs (one `WARN` line when the flag is given, nothing
+  otherwise) rather than by its message constant. Experimental, CI only; no runtime change.
 
 ### Security
 
