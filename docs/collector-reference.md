@@ -347,14 +347,14 @@ git):
 
 ```bash
 cd collector
-go install go.opentelemetry.io/collector/cmd/builder@v0.165.0
+go install go.opentelemetry.io/collector/cmd/builder@v0.166.0
 builder --config ocb/builder-config.yaml
 ./ocb/build/novafabric-collector-ocb components
 ```
 
 **Versions.** The builder version and every upstream module in the config follow
 `collector/go.mod`: `v0.x` modules match `go.opentelemetry.io/collector/otelcol`
-(`v0.165.0`), `v1.x` modules match `go.opentelemetry.io/collector/confmap` (`v1.71.0`).
+(`v0.166.0`), `v1.x` modules match `go.opentelemetry.io/collector/confmap` (`v1.72.0`).
 A Go test (`TestBuilderConfigVersionsMatchGoMod` in `collector/pkg/novasealbatchsigner`)
 fails when the config, the builder pin in `.github/workflows/collector-ci.yml` and
 `go.mod` disagree, so bump them together.
