@@ -11,6 +11,7 @@ network.
 from __future__ import annotations
 
 import ast
+import gzip
 import hashlib
 import importlib.util
 import io
@@ -354,6 +355,53 @@ def test_check_refuses_more_than_one_top_directory() -> None:
 def test_check_refuses_a_file_that_is_not_a_tarball() -> None:
     with pytest.raises(cbb.BundleError, match="not a readable"):
         cbb.check_bundle(b"not a tarball")
+
+
+def _tar_gz(entries: list[tuple[str, bytes]]) -> bytes:
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w:gz") as tar:
+        top = tarfile.TarInfo(f"novafabric-compose-{VERSION}")
+        top.type = tarfile.DIRTYPE
+        tar.addfile(top)
+        for name, content in entries:
+            info = tarfile.TarInfo(f"novafabric-compose-{VERSION}/{name}")
+            info.size = len(content)
+            tar.addfile(info, io.BytesIO(content))
+    return raw.getvalue()
+
+
+def test_check_refuses_an_oversized_member() -> None:
+    data = _tar_gz([(cbb.README_NAME, b"x" * (cbb.MAX_MEMBER_BYTES + 1))])
+    with pytest.raises(cbb.BundleError, match="is larger than"):
+        cbb.check_bundle(data)
+
+
+def test_check_refuses_too_many_members() -> None:
+    data = _tar_gz([(f"f{i}", b"") for i in range(cbb.MAX_MEMBERS)])
+    with pytest.raises(cbb.BundleError, match="more than"):
+        cbb.check_bundle(data)
+
+
+def test_check_refuses_a_gzip_bomb_before_unpacking_it() -> None:
+    data = gzip.compress(b"\0" * (cbb.MAX_DECOMPRESSED_BYTES + 1))
+    assert len(data) < 64 * 1024  # small on disk, large once decompressed
+    with pytest.raises(cbb.BundleError, match="decompresses to more than"):
+        cbb.check_bundle(data)
+
+
+def test_check_refuses_an_oversized_archive() -> None:
+    with pytest.raises(cbb.BundleError, match="archive is larger than"):
+        cbb.check_bundle(b"\0" * (cbb.MAX_ARCHIVE_BYTES + 1))
+
+
+def test_cli_check_refuses_an_oversized_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    target = tmp_path / "big.tar.gz"
+    with target.open("wb") as handle:
+        handle.truncate(cbb.MAX_ARCHIVE_BYTES + 1)
+    assert cbb.main(["check", str(target)]) == 1
+    assert "is larger than" in capsys.readouterr().err
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────

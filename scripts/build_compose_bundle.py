@@ -22,7 +22,9 @@ without file name or timestamp. Two builds from the same inputs are
 byte-identical.
 
 ``check`` re-reads a bundle and exits 1 when a member is missing, unexpected
-or not a regular file, a ``SHA256SUMS`` line does not match, an image is not
+or not a regular file, the archive exceeds its size or member-count limits
+(a gzip bomb is refused before it is unpacked), a ``SHA256SUMS`` line does
+not match, an image is not
 pinned by tag and digest (or the service is built from source), a port is
 published on anything but 127.0.0.1, a credential in ``compose.yaml`` is not a
 required ``${VAR:?...}`` reference, or ``env.example`` carries a credential
@@ -48,6 +50,7 @@ import os
 import re
 import sys
 import tarfile
+import zlib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -64,6 +67,13 @@ SUMS_NAME = "SHA256SUMS"
 TEMPLATE_FILES = (COMPOSE_NAME, ENV_NAME, README_NAME)
 BUNDLE_FILES = frozenset({COMPOSE_NAME, ENV_NAME, README_NAME, INFO_NAME, SUMS_NAME})
 TEMPLATE_NOTE = "#@"
+
+# Limits for `check` on an untrusted archive. A real bundle is five files of a
+# few KB each; these bounds are far above that and far below harm.
+MAX_ARCHIVE_BYTES = 8 * 1024 * 1024
+MAX_DECOMPRESSED_BYTES = 8 * 1024 * 1024
+MAX_MEMBER_BYTES = 1024 * 1024
+MAX_MEMBERS = 64
 
 _VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$")
 _DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -389,13 +399,44 @@ def check_files(files: Mapping[str, bytes]) -> list[str]:
     return problems
 
 
+def _decompress_bounded(data: bytes) -> bytes:
+    """Gunzip *data*, refusing more than MAX_DECOMPRESSED_BYTES of output.
+
+    The bound applies before tarfile sees a byte, so neither a gzip bomb nor
+    an oversized tar header (a PAX record is read whole) can exhaust memory.
+    """
+    if len(data) > MAX_ARCHIVE_BYTES:
+        raise BundleError(f"archive is larger than {MAX_ARCHIVE_BYTES} bytes")
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(data), mode="rb") as gz:
+            raw = gz.read(MAX_DECOMPRESSED_BYTES + 1)
+    except (OSError, EOFError, zlib.error) as exc:
+        raise BundleError(f"not a readable .tar.gz bundle: {exc}") from exc
+    if len(raw) > MAX_DECOMPRESSED_BYTES:
+        raise BundleError(f"archive decompresses to more than {MAX_DECOMPRESSED_BYTES} bytes")
+    return raw
+
+
 def read_bundle(data: bytes) -> tuple[str, dict[str, bytes], list[str]]:
-    """Return (top directory, files, structural problems) of an archive."""
+    """Return (top directory, files, structural problems) of an archive.
+
+    Bounded: at most MAX_DECOMPRESSED_BYTES decompressed, MAX_MEMBERS members
+    and MAX_MEMBER_BYTES per member; anything over a limit raises BundleError.
+    """
+    raw = _decompress_bounded(data)
     problems: list[str] = []
     files: dict[str, bytes] = {}
     try:
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
-            members = tar.getmembers()
+        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tar:
+            members: list[tarfile.TarInfo] = []
+            for member in tar:
+                if len(members) >= MAX_MEMBERS:
+                    raise BundleError(f"archive has more than {MAX_MEMBERS} members")
+                if member.size > MAX_MEMBER_BYTES:
+                    raise BundleError(
+                        f"member {member.name!r} is larger than {MAX_MEMBER_BYTES} bytes"
+                    )
+                members.append(member)
             tops = {member.name.split("/", 1)[0] for member in members}
             if len(tops) != 1:
                 raise BundleError(f"expected one top-level directory, found {sorted(tops)}")
@@ -418,7 +459,9 @@ def read_bundle(data: bytes) -> tuple[str, dict[str, bytes], list[str]]:
                 if extracted is None:
                     problems.append(f"{name} cannot be read")
                     continue
-                files[name] = extracted.read()
+                files[name] = extracted.read(MAX_MEMBER_BYTES + 1)
+                if len(files[name]) > MAX_MEMBER_BYTES:
+                    raise BundleError(f"member {name!r} is larger than {MAX_MEMBER_BYTES} bytes")
     except (tarfile.TarError, OSError, EOFError) as exc:
         raise BundleError(f"not a readable .tar.gz bundle: {exc}") from exc
     return top, files, problems
@@ -460,6 +503,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "check":
+            if args.bundle.stat().st_size > MAX_ARCHIVE_BYTES:
+                raise BundleError(f"{args.bundle} is larger than {MAX_ARCHIVE_BYTES} bytes")
             problems = check_bundle(args.bundle.read_bytes())
             for problem in problems:
                 print(f"compose-bundle: {problem}", file=sys.stderr)
