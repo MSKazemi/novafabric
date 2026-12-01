@@ -214,7 +214,7 @@ jobs:
       # fails when this line, the config and go.mod drift apart.
       - name: Build the OCB distribution
         run: |
-          GOPATH=${{ env.GOPATH }} go install go.opentelemetry.io/collector/cmd/builder@v0.165.0
+          GOPATH=${{ env.GOPATH }} go install go.opentelemetry.io/collector/cmd/builder@v0.166.0
           GOPATH=${{ env.GOPATH }} ${{ env.GOPATH }}/bin/builder --config ocb/builder-config.yaml
       # collector/scripts/ocb-smoke.sh: components lists novaseal_batch_signer,
       # then a minimal otlp -> debug pipeline serves otelcol_* metrics. Ports are

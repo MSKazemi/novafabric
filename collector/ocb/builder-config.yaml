@@ -5,7 +5,7 @@
 #
 # Build it from the collector/ directory (paths below are relative to it):
 #
-#   go install go.opentelemetry.io/collector/cmd/builder@v0.165.0
+#   go install go.opentelemetry.io/collector/cmd/builder@v0.166.0
 #   builder --config ocb/builder-config.yaml
 #   ./ocb/build/novafabric-collector-ocb components
 #
@@ -29,18 +29,18 @@ dist:
 # Same providers as cmd/novafabric-collector: no http:/https: provider, so a
 # config never needs network access to load.
 providers:
-  - gomod: go.opentelemetry.io/collector/confmap/provider/envprovider v1.71.0
-  - gomod: go.opentelemetry.io/collector/confmap/provider/fileprovider v1.71.0
-  - gomod: go.opentelemetry.io/collector/confmap/provider/yamlprovider v1.71.0
+  - gomod: go.opentelemetry.io/collector/confmap/provider/envprovider v1.72.0
+  - gomod: go.opentelemetry.io/collector/confmap/provider/fileprovider v1.72.0
+  - gomod: go.opentelemetry.io/collector/confmap/provider/yamlprovider v1.72.0
 
 extensions:
-  - gomod: go.opentelemetry.io/collector/extension/zpagesextension v0.165.0
+  - gomod: go.opentelemetry.io/collector/extension/zpagesextension v0.166.0
 
 receivers:
-  - gomod: go.opentelemetry.io/collector/receiver/otlpreceiver v0.165.0
+  - gomod: go.opentelemetry.io/collector/receiver/otlpreceiver v0.166.0
 
 processors:
-  - gomod: go.opentelemetry.io/collector/processor/batchprocessor v0.165.0
+  - gomod: go.opentelemetry.io/collector/processor/batchprocessor v0.166.0
   # NovaSeal batch signing processor from this module. The processor itself is
   # in internal/, which another module cannot import, so the builder imports the
   # public wrapper package; `path` points the generated module at this checkout.
@@ -49,5 +49,5 @@ processors:
     path: .
 
 exporters:
-  - gomod: go.opentelemetry.io/collector/exporter/debugexporter v0.165.0
-  - gomod: go.opentelemetry.io/collector/exporter/otlpexporter v0.165.0
+  - gomod: go.opentelemetry.io/collector/exporter/debugexporter v0.166.0
+  - gomod: go.opentelemetry.io/collector/exporter/otlpexporter v0.166.0
