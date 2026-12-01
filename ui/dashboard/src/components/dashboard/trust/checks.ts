@@ -40,6 +40,8 @@ export interface TrustCheck {
   evidence: string[];
   /** The exact `nova verify …` command an auditor runs offline for this check. */
   command: string;
+  /** The keys of that command's `--json` output that report this check. */
+  jsonFields: readonly string[];
 }
 
 /** Placeholder used when the capsule path is not known. */
@@ -70,7 +72,26 @@ export function verifyCommands(capsulePath?: string | null) {
   };
 }
 
-type Check = Omit<TrustCheck, 'command'>;
+/**
+ * The keys of `nova verify --json` that report each check — every one exists in
+ * that output (src/novafabric/cli/verify.py, the `_emit_json` payload), which
+ * tests/serve/test_run_verify_per_check_fields.py pins by reading this block.
+ */
+export const VERIFY_JSON_FIELDS: Record<string, readonly string[]> = {
+  'signature': ['signature_ok', 'pae_encoding', 'signing_intent'],
+  'timestamp-token': ['timestamp_ok', 'timestamp_present', 'timestamp_gen_time'],
+  'timestamp-trust': ['timestamp_trust', 'tsa_chain_checked', 'tsa_chain_ok'],
+  'log-inclusion': ['log_inclusion', 'log_integrity_ok', 'log_notes'],
+  'sealer-log': ['sealer_log'],
+  'manifest-binding': ['capsule_binding_ok', 'manifest_file', 'unsealed_manifests', 'unsealed_refs', 'binding_errors'],
+  'evidence-binding': ['capsule_binding_ok', 'binding_errors', 'first_divergence'],
+  'capsule-id': ['capsule_id_ok'],
+  'signer-identity': ['identity_trust', 'signer_subject', 'ca_chain_checked', 'ca_chain_ok'],
+  'capture-integrity': ['capture_tampered'],
+  'special-entries': ['special_entries'],
+};
+
+type Check = Omit<TrustCheck, 'command' | 'jsonFields'>;
 
 function signature(r: CapsuleVerifyResult): Check {
   const base = {
@@ -371,7 +392,7 @@ export function buildTrustChecks(r: CapsuleVerifyResult, capsulePath?: string | 
   ].map(fn => fn(r));
   return rows.map(row => {
     const sealed: Check = r.sealed === false ? { ...row, status: 'not_established', reason: NOT_SEALED } : row;
-    return { ...sealed, command: commands[COMMAND_FOR[row.id] ?? 'json'] };
+    return { ...sealed, command: commands[COMMAND_FOR[row.id] ?? 'json'], jsonFields: VERIFY_JSON_FIELDS[row.id] ?? [] };
   });
 }
 
@@ -395,7 +416,7 @@ export function trustVerdict(r: CapsuleVerifyResult, checks: TrustCheck[]): Trus
       headline: failed > 0
         ? `Verification failed: ${failed} of ${checks.length} checks failed.`
         : 'Verification failed: nova verify rejects this capsule.',
-      detail: 'nova verify exits 1 on this capsule. The errors the verifier reported are listed above.',
+      detail: 'nova verify exits 1 on this capsule. Each failed check says why; the errors the verifier reported are listed with the result.',
     };
   }
   if (r.valid === undefined) {
@@ -417,23 +438,69 @@ export function trustVerdict(r: CapsuleVerifyResult, checks: TrustCheck[]): Trus
   };
 }
 
-/** A plain-text summary a reviewer can paste into a ticket or report. */
-export function trustSummary(
-  runId: string,
-  r: CapsuleVerifyResult,
-  checks: TrustCheck[],
-  capsulePath?: string | null,
-): string {
+/** Replaces every local path in `text` (here: absolute POSIX, `~/…`, `C:\\…`). */
+export const LOCAL_PATH = '<local path>';
+const LOCAL_PATH_RE = /(^|[\s'"(\[=,;])(~?\/[^\s'"()\[\],;:]+|[A-Za-z]:\\[^\s'"()\[\],;]+)/g;
+
+/**
+ * Removes local paths from text that leaves this host. A path is absolute
+ * (`/home/…`), home-relative (`~/…`) or a Windows drive path, starting at the
+ * beginning of the text or after a space, quote, bracket, `=`, `,` or `;` — so
+ * capsule-relative names (`.seal/manifest.dsse`, `outputs/x`), URLs
+ * (`https://…`) and words such as `signer/TSA` are kept.
+ */
+export function redactLocalPaths(text: string): string {
+  // A sentence-ending full stop after a path stays in the text.
+  return text.replace(LOCAL_PATH_RE, (_m, lead: string, path: string) =>
+    `${lead}${LOCAL_PATH}${/\.+$/.exec(path)?.[0] ?? ''}`,
+  );
+}
+
+/** A file name for the downloaded summary: the run id, reduced to safe characters. */
+export function summaryFilename(runId: string): string {
+  const id = runId.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^[._]+/, '').slice(0, 80) || 'run';
+  return `nova-verification-${id}.txt`;
+}
+
+/**
+ * A plain-text summary a reviewer can paste into a ticket or attach to a report.
+ *
+ * Safe to share: it is built only from the run id and the verification result —
+ * never the access token or any capture content — its commands use the
+ * `<capsule_dir>` placeholder instead of this host's capsule path, and every
+ * local path left in a reason or error (a config file, a log, a CA bundle) is
+ * replaced with `<local path>`. Each check keeps its status in words, so a check
+ * that did not run reads "Not established", never "Passed".
+ */
+export function trustSummary(runId: string, r: CapsuleVerifyResult): string {
+  const checks = buildTrustChecks(r);
   const verdict = trustVerdict(r, checks);
-  const commands = verifyCommands(capsulePath);
+  const commands = verifyCommands();
+  const count = (s: TrustStatus) => checks.filter(c => c.status === s).length;
   const lines = [
-    `NovaFabric verification of run ${runId}`,
-    verdict.headline,
+    `NovaFabric verification summary: run ${runId}`,
+    ...(r.capsule_id ? [`Capsule id: ${r.capsule_id}`] : []),
+    `Verdict: ${verdict.headline}`,
+    verdict.detail,
+    `Checks: ${count('passed')} passed, ${count('failed')} failed, ` +
+      `${count('not_established')} not established, ${count('not_applicable')} not applicable.`,
+    r.configured
+      ? 'Checked by the dashboard server with its host’s novaseal.yaml (its logs and trust anchors).'
+      : 'Checked by the dashboard server from the capsule’s own files (no novaseal.yaml, local log or trust anchor).',
     '',
-    ...checks.map(c => `- ${c.name}: ${STATUS_WORDS[c.status]} — ${c.reason}`),
+    ...checks.flatMap((c, i) => [
+      `${i + 1}. ${c.name}: ${STATUS_WORDS[c.status]}`,
+      `   Reason: ${c.reason}`,
+      `   Looked at: ${c.evidence.join('; ')}`,
+      `   In nova verify --json: ${c.jsonFields.join(', ')}`,
+      `   Check offline: ${c.command}`,
+    ]),
+    ...((r.errors?.length ?? 0) > 0 ? ['', 'Errors the verifier reported:', ...r.errors!.map(e => `- ${e}`)] : []),
     '',
-    `Check it yourself, offline: ${commands.json}`,
+    `Check it yourself, offline, on your own copy of the capsule directory: ${commands.json}`,
     `Require every claim to be anchored: ${commands.strict}`,
+    'Replace each <…> with your own path or file. nova verify needs no server and no network.',
+    'A passed check states what the cryptography established about these files, not that their content is correct, compliant or certified.',
   ];
-  return lines.join('\n');
+  return redactLocalPaths(lines.join('\n'));
 }

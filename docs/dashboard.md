@@ -321,7 +321,7 @@ The dashboard's *Dry-run policy check* action is `nova replay --mode forensic --
 default mode. Semantics of every mode: [Replay modes](architecture/replay-modes.md). The
 bundled static dashboard picks this view up after the next dashboard rebuild.
 
-### Per-check verification — Trust Center, first slice *(experimental)*
+### Per-check verification — Trust Center *(experimental)*
 
 After **Verify seal** in a run's **Integrity** view, the panel lists **every check
 `nova verify <capsule-dir>` performs**, one row each, in the order its text report prints
@@ -346,19 +346,32 @@ integrity (no workload tampering recorded) and no links or special files. Each r
   capsule path shell-quoted and a copy button. Checks that need an anchor point at the flag
   that supplies it (`--ca-bundle`, `--tsa-ca-bundle`, `--seal-config`); replace each `<…>`
   with your own file. `nova verify` needs no server and no network.
+- the **`nova verify --json` keys** that report the check (*In --json output*), so the
+  auditor can match the dashboard's row to the CLI's own output — for example
+  `identity_trust` and `ca_chain_ok` for the signer identity, `timestamp_trust` and
+  `tsa_chain_ok` for trusted time. A test pins every named key against the CLI's output.
 
 The verdict above the list is never stronger than its weakest row: **Every check passed**
 only when all rows passed; a capsule that `nova verify` accepts while some rows are not
 established reads **Partially established** (and names what `nova verify --strict` would fail
 on), and the Integrity headline adds "not every check is established". A passed check states
 what the cryptography established about these files — not that their content is correct,
-compliant or certified. **Copy summary** copies a plain-text list of every row for a review
-ticket.
+compliant or certified.
+
+**Copy summary** and **Download summary** (a `nova-verification-<run>.txt` file, built in the
+browser — nothing is sent anywhere) give the same plain-text summary for a review ticket:
+the verdict, the count per status, every row with its status in words, reason, what it
+looked at, its `--json` keys and offline command, and the errors the verifier reported. It is
+made to be shared: the commands use `<capsule_dir>` instead of this host's capsule path,
+every other absolute or home-relative local path (a config file, a Merkle log, a CA bundle
+named in an error) reads `<local path>`, and it is built only from the run id and the
+verification result, so it carries no access token and no capture content. A row that did
+not run reads *Not established* there too, never *Passed*.
 
 The rows come from additive fields on `POST /api/runs/{run_id}/verify` (see
 [API reference](api-reference.md)); a server that does not send a field shows that row as
-*not established*. Evidence Bundle ZIPs (`nova verify <bundle>.zip`), export and the Seal
-tab panels are not part of this slice. The bundled static dashboard picks this up after the
+*not established*. Evidence Bundle ZIPs (`nova verify <bundle>.zip`), a machine-readable
+export and the Seal tab panels are not part of these slices. The bundled static dashboard picks this up after the
 next dashboard rebuild.
 
 ### Evidence cart *(experimental — ADR-0239)*

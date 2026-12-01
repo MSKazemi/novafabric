@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -231,3 +232,33 @@ def test_an_unsealed_capsule_reports_no_per_check_fields(tmp_path: Path) -> None
     assert body["sealed"] is False
     for key in ("signature_ok", "capsule_id_ok", "evidence_digests_ok", "special_entries"):
         assert key not in body
+
+
+#: The dashboard's per-check list names, for each check, the ``nova verify --json``
+#: keys that report it (``VERIFY_JSON_FIELDS``); an auditor reads those keys offline.
+_CHECKS_TS = (
+    Path(__file__).resolve().parents[2]
+    / "ui"
+    / "dashboard"
+    / "src"
+    / "components"
+    / "dashboard"
+    / "trust"
+    / "checks.ts"
+)
+
+
+def _dashboard_json_fields() -> set[str]:
+    text = _CHECKS_TS.read_text(encoding="utf-8")
+    block = text.split("export const VERIFY_JSON_FIELDS", 1)[1].split("};", 1)[0]
+    lists = re.findall(r"\[([^\]]*)\]", block)
+    return {field for values in lists for field in re.findall(r"'([a-z_]+)'", values)}
+
+
+def test_every_json_key_the_dashboard_names_is_in_nova_verify_json(tmp_path: Path) -> None:
+    """A key the dashboard points an auditor to must exist in the CLI's output."""
+    fields = _dashboard_json_fields()
+    assert len(fields) >= 11, fields
+    _, cli = _cli(_capsule(tmp_path))
+    missing = sorted(fields - set(cli))
+    assert missing == [], f"not in nova verify --json: {missing}"
