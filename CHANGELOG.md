@@ -505,6 +505,13 @@ longer forwards the submitting shell's environment (ADR-0270).
   Prometheus pull reader on `0.0.0.0:8888`. `deploy/k8s/README.md` lists what still stops the
   manifests from running (no `kafka` exporter in any build, a refused `keystore_endpoint`, and
   metrics on `:8888` only from the OCB build).
+- **`nova capture` no longer hangs after forwarding SIGTERM/SIGHUP to the workload.** The
+  forwarding handler raised its exit from inside the signal handler, which could land just after
+  Python's `Popen.wait` took its internal lock and before it released it; the grace-period wait
+  then blocked on that lock forever. The handler now only records and forwards the signal, and
+  the runner ends the capture with `128 + signum` from its own wait loop. The intermittent CI
+  timeout of `test_sigterm_to_nova_capture_is_forwarded_to_the_workload` was this hang; a new
+  test reproduces the exact timing deterministically.
 
 ### Security
 

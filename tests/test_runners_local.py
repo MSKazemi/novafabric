@@ -190,6 +190,59 @@ _DRIVER = textwrap.dedent(
 )
 
 
+# The SIGTERM lands at the worst instant: just after ``Popen.wait`` took the Popen's
+# internal wait lock, before the ``try`` that releases it. A handler that raised
+# there left the lock held and the driver hung forever in the grace-period wait
+# (the intermittent CI timeout of the SIGTERM test below). Swapping the lock makes
+# that instant deterministic: it raises SIGTERM the first time a non-blocking
+# acquire succeeds once the workload has written its pid.
+_TRIP_DRIVER = textwrap.dedent(
+    """
+    import os, signal, subprocess, sys, threading
+    from pathlib import Path
+    from novafabric.runners import _local
+    from novafabric.runners import LocalRunner, RunnerJobSpec
+
+    cap, pidfile = Path(sys.argv[1]), Path(sys.argv[2])
+    _local.INTERRUPT_GRACE_S = 1.0
+
+    class TripLock:
+        def __init__(self):
+            self._lock = threading.Lock()
+            self._tripped = False
+        def acquire(self, blocking=True, timeout=-1):
+            got = self._lock.acquire(blocking, timeout)
+            if (got and not blocking and not self._tripped
+                    and pidfile.is_file() and pidfile.read_text().strip()):
+                self._tripped = True
+                os.kill(os.getpid(), signal.SIGTERM)  # the handler runs here, lock held
+            return got
+        def release(self):
+            self._lock.release()
+        def __enter__(self):
+            self.acquire()
+            return self
+        def __exit__(self, *exc):
+            self.release()
+
+    class TripPopen(subprocess.Popen):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            self._waitpid_lock = TripLock()
+
+    subprocess.Popen = TripPopen
+    cap.mkdir(parents=True, exist_ok=True)
+    LocalRunner().run(RunnerJobSpec(
+        run_id="01TESTRUNNER0000000000000000",
+        command=["sh", "-c", f"echo $$ > {pidfile}; exec sleep 60"],
+        capsule_dir=cap,
+        env={"PATH": os.environ["PATH"], "NOVAFABRIC_CAPSULE_DIR": str(cap)},
+        timeout_s=120,
+    ))
+    """
+)
+
+
 def _alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
@@ -227,6 +280,35 @@ class TestInterruptedCaptureStopsTheWorkload:
         driver.send_signal(signal.SIGTERM)
         assert driver.wait(timeout=30) == 128 + signal.SIGTERM
         assert _wait_dead(pid, within=10), "workload kept running after nova capture was killed"
+
+    def test_sigterm_while_popen_holds_its_wait_lock_still_ends_the_capture(
+        self, tmp_path: Path
+    ) -> None:
+        pidfile = tmp_path / "workload.pid"
+        driver = subprocess.Popen(
+            [sys.executable, "-c", _TRIP_DRIVER, str(tmp_path / "cap"), str(pidfile)]
+        )
+        try:
+            assert driver.wait(timeout=60) == 128 + signal.SIGTERM
+        finally:
+            if driver.poll() is None:  # the old handler deadlocked here: never leak it
+                driver.kill()
+                driver.wait()
+        assert _wait_dead(int(pidfile.read_text()), within=10)
+
+    def test_the_forward_handler_records_the_signal_and_never_raises(self) -> None:
+        from novafabric.runners import _local
+
+        with _local._forward_termination() as target:
+            handler = signal.getsignal(signal.SIGTERM)
+            assert callable(handler)
+            handler(signal.SIGTERM, None)  # no workload yet: nothing to signal
+            handler(signal.SIGHUP, None)
+            assert target.received == signal.SIGTERM  # the first one decides
+            with pytest.raises(SystemExit) as stopped:
+                target.check()
+        assert stopped.value.code == 128 + signal.SIGTERM
+        assert signal.getsignal(signal.SIGTERM) is not handler  # restored on exit
 
     def test_a_workload_that_ignores_sigterm_is_killed_after_the_grace_period(
         self, tmp_path: Path

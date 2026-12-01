@@ -16,6 +16,7 @@ import signal
 import subprocess
 import tempfile
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from importlib import resources
@@ -54,6 +55,8 @@ DEFAULT_TIMEOUT_S = 600.0
 #: Seconds an interrupted workload gets to exit after the forwarded signal, before SIGKILL.
 INTERRUPT_GRACE_S = 10.0
 _DRAIN_TIMEOUT_S = 5.0
+#: Longest single wait between checks for a forwarded SIGTERM/SIGHUP; see :func:`_wait_for_exit`.
+_SIGNAL_POLL_S = 0.25
 #: Bytes of each of stdout and stderr kept in memory (and in the capsule); the rest
 #: is read and counted, never buffered (review capture-runners-10).
 OUTPUT_CAP_BYTES = 64 * 1024 * 1024
@@ -166,14 +169,20 @@ class _ForwardTarget:
 
     def __init__(self) -> None:
         self.pgid: int | None = None
-        self.pending: int | None = None
+        #: The first forwarded signal ``nova capture`` received, if any.
+        self.received: int | None = None
 
     def attach(self, pgid: int) -> None:
         """Start forwarding to *pgid*; deliver a signal that arrived before it existed."""
         self.pgid = pgid
-        if self.pending is not None:
-            _signal_group(pgid, self.pending)
-            raise SystemExit(128 + self.pending)
+        if self.received is not None:
+            _signal_group(pgid, self.received)
+        self.check()
+
+    def check(self) -> None:
+        """End the capture with ``128 + signum`` once a forwarded signal has arrived."""
+        if self.received is not None:
+            raise SystemExit(128 + self.received)
 
 
 @contextmanager
@@ -184,9 +193,17 @@ def _forward_termination() -> Iterator[_ForwardTarget]:
     signals sent to ``nova capture`` — a scheduler's SIGTERM, ``kill``, a closing
     terminal — never reached it: ``nova capture`` died and the workload ran on,
     unsupervised, writing into a capsule nothing would finalise (review
-    capture-runners-03). The handler forwards the signal and exits ``128 + signum``;
-    :meth:`LocalRunner.run` then waits out the grace period. Signal handlers can be
-    set only on the main thread; elsewhere this is a no-op.
+    capture-runners-03). The handler forwards the signal and records it; the
+    supervisor notices it (:meth:`_ForwardTarget.check`), ends the capture with
+    ``128 + signum`` and waits out the grace period. Signal handlers can be set only
+    on the main thread; elsewhere this is a no-op.
+
+    The handler never raises. A Python signal handler runs between any two
+    bytecodes of the main thread, and an exception raised there once landed just
+    after ``Popen.wait`` had taken the Popen's internal wait lock and before the
+    ``try`` that releases it: the lock stayed held, so the grace-period wait could
+    never reap the workload and ``nova capture`` hung after forwarding the signal.
+    The exception is now raised by the supervisor, outside the standard library.
 
     The handler is installed *before* the workload is spawned: installed after
     ``Popen`` returned, a signal landing in between killed ``nova capture`` outright
@@ -199,11 +216,11 @@ def _forward_termination() -> Iterator[_ForwardTarget]:
         return
 
     def forward(signum: int, _frame: FrameType | None) -> None:
-        if target.pgid is None:
-            target.pending = signum  # no workload yet: attach() delivers it
-            return
-        _signal_group(target.pgid, signum)
-        raise SystemExit(128 + signum)
+        # Record and forward only: never raise here (see the docstring).
+        if target.received is None:
+            target.received = signum
+        if target.pgid is not None:  # no workload yet: attach() delivers it
+            _signal_group(target.pgid, signum)
 
     previous = {sig: signal.signal(sig, forward) for sig in _FORWARDED_SIGNALS}
     try:
@@ -211,6 +228,31 @@ def _forward_termination() -> Iterator[_ForwardTarget]:
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
+
+
+def _wait_for_exit(proc: subprocess.Popen[bytes], target: _ForwardTarget, timeout: float) -> None:
+    """Wait up to *timeout* seconds for the workload to exit, ending early on a forwarded signal.
+
+    Waits in short slices so a signal recorded by :func:`_forward_termination` is
+    acted on within :data:`_SIGNAL_POLL_S` even when the workload ignores it (the
+    caller then stops the group after :data:`INTERRUPT_GRACE_S`).
+
+    Raises:
+        SystemExit: a forwarded signal arrived (``128 + signum``).
+        subprocess.TimeoutExpired: the workload outlived *timeout*.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        target.check()
+        remaining = max(0.0, deadline - time.monotonic())
+        try:
+            proc.wait(timeout=min(remaining, _SIGNAL_POLL_S))
+        except subprocess.TimeoutExpired:
+            if remaining <= _SIGNAL_POLL_S:  # that slice ran to the deadline
+                raise subprocess.TimeoutExpired(proc.args, timeout) from None
+            continue
+        target.check()  # a workload that exited on the forwarded signal
+        return
 
 
 class LocalRunner:
@@ -242,7 +284,7 @@ class LocalRunner:
         drains = (_Drain(proc.stdout, "stdout"), _Drain(proc.stderr, "stderr"))
         try:
             target.attach(pgid)  # delivers a signal that arrived during the spawn
-            proc.wait(timeout=timeout)
+            _wait_for_exit(proc, target, timeout)
             stdout, stderr, metadata = _collect(drains, _DRAIN_TIMEOUT_S)
             return RunnerJobResult(
                 exit_code=proc.returncode,
