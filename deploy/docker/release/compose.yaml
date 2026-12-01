@@ -1,0 +1,77 @@
+#@ TEMPLATE for scripts/build_compose_bundle.py. Not runnable as is: the build
+#@ replaces @VERSION@ with the release version, appends the @sha256:<digest>
+#@ you pass to every image, and drops these #@ lines. It refuses an image it
+#@ has no digest for. tests/deploy/test_compose_bundle.py keeps the postgres
+#@ tag in step with deploy/docker/docker-compose.yml.
+# NovaFabric @VERSION@ — single-host Docker Compose release bundle
+#
+# Every image below is pinned by tag AND digest; Docker pulls the digest.
+#
+# Differences from deploy/docker/docker-compose.yml in the source tree:
+#   * pulls the published image instead of building from source;
+#   * default profile only (PostgreSQL + the experimental dashboard); no
+#     ClickHouse / NATS / Kafka / PgBouncer / JanusGraph / AGE services;
+#   * a fixed project name (`name: novafabric`), so the volumes keep their
+#     names when a newer bundle is unpacked into a different directory;
+#   * one required secret, NOVA_POSTGRES_PASSWORD (no default: Compose stops
+#     until it is set; README.md in this bundle shows how to generate it).
+#
+# The dashboard port is published on 127.0.0.1 only. Reach it from another
+# machine through an SSH tunnel, or put an authenticating TLS proxy in front;
+# do not change the binding to 0.0.0.0.
+
+name: novafabric
+
+services:
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: nova
+      POSTGRES_PASSWORD: ${NOVA_POSTGRES_PASSWORD:?NOVA_POSTGRES_PASSWORD is not set - see README.md in this bundle}
+      POSTGRES_DB: nova
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nova"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  nova:
+    image: ghcr.io/mskazemi/novafabric:@VERSION@
+    ports:
+      - "127.0.0.1:4321:4321"
+    environment:
+      NOVAFABRIC_HOME: /data/nova
+      NOVAFABRIC_EVIDENCE_DIR: /data/capsules/evidence
+      NOVAFABRIC_METADATA_BACKEND: postgres
+      NOVAFABRIC_METADATA_DSN: postgresql://nova:${NOVA_POSTGRES_PASSWORD:?NOVA_POSTGRES_PASSWORD is not set - see README.md in this bundle}@postgres:5432/nova
+      NOVAFABRIC_SERVER_BACKEND: postgres
+      NOVAFABRIC_POSTGRES_DSN: postgresql://nova:${NOVA_POSTGRES_PASSWORD:?NOVA_POSTGRES_PASSWORD is not set - see README.md in this bundle}@postgres:5432/nova
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: nova
+    volumes:
+      - ${NOVA_DATA_DIR:-${HOME}/novafabric-data}/capsules:/data/capsules
+      - ${NOVA_DATA_DIR:-${HOME}/novafabric-data}/nova:/data/nova
+      - kuzu-data:/data/kuzu
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          python -c "import sys,urllib.request;
+          sys.exit(0 if urllib.request.urlopen('http://localhost:4321/livez').status==200 else 1)"
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+volumes:
+  pg-data:
+  kuzu-data:
