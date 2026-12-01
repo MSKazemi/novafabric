@@ -216,33 +216,13 @@ jobs:
         run: |
           GOPATH=${{ env.GOPATH }} go install go.opentelemetry.io/collector/cmd/builder@v0.165.0
           GOPATH=${{ env.GOPATH }} ${{ env.GOPATH }}/bin/builder --config ocb/builder-config.yaml
+      # collector/scripts/ocb-smoke.sh: components lists novaseal_batch_signer,
+      # then a minimal otlp -> debug pipeline serves otelcol_* metrics. Ports are
+      # OCB_SMOKE_METRICS_PORT (default 8888) and OCB_SMOKE_OTLP_PORT (default
+      # 44317), so the same script runs locally next to other services; a port
+      # still busy after OCB_SMOKE_PORT_WAIT seconds fails with a message naming it.
       - name: Smoke-test the OCB distribution
-        run: |
-          BIN=./ocb/build/novafabric-collector-ocb
-          $BIN components > /tmp/ocb-components.txt
-          grep -q 'name: novaseal_batch_signer' /tmp/ocb-components.txt || {
-            cat /tmp/ocb-components.txt; echo "novaseal_batch_signer missing from the OCB build"; exit 1; }
-          # Start a minimal pipeline and read the internal metrics endpoint the
-          # upstream telemetry factory serves on localhost:8888 by default.
-          printf '%s\n' \
-            'receivers: {otlp: {protocols: {grpc: {endpoint: "127.0.0.1:44317"}}}}' \
-            'exporters: {debug: {}}' \
-            'service: {pipelines: {logs: {receivers: [otlp], exporters: [debug]}}}' \
-            > /tmp/ocb-smoke.yaml
-          $BIN validate --config /tmp/ocb-smoke.yaml
-          $BIN --config /tmp/ocb-smoke.yaml > /tmp/ocb-run.log 2>&1 &
-          PID=$!
-          ok=0
-          for _ in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:8888/metrics -o /tmp/ocb-metrics.txt; then ok=1; break; fi
-            sleep 1
-          done
-          kill "$PID" || true
-          wait "$PID" || true
-          if [ "$ok" != 1 ] || ! grep -q '^otelcol_' /tmp/ocb-metrics.txt; then
-            cat /tmp/ocb-run.log; echo "no otelcol_* metrics on 127.0.0.1:8888"; exit 1
-          fi
-          echo "OK: OCB build lists novaseal_batch_signer and serves internal metrics on :8888"
+        run: bash scripts/ocb-smoke.sh
 
   security:
     name: Security Scan

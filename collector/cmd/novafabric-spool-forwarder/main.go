@@ -104,6 +104,16 @@ func flagGiven(fs *flag.FlagSet, name string) bool {
 	return given
 }
 
+// warnIgnoredFlags logs a warning for each flag that is accepted but has no
+// effect in this process, when that flag was given on the command line. Today
+// that is --max-bytes only. It takes the parsed flag set and the logger so a
+// test can check what is logged.
+func warnIgnoredFlags(fs *flag.FlagSet, logger *slog.Logger, maxBytes int64) {
+	if flagGiven(fs, "max-bytes") {
+		logger.Warn(maxBytesIgnoredMessage, "max_bytes", maxBytes)
+	}
+}
+
 func usage() {
 	out := flag.CommandLine.Output()
 	_, _ = fmt.Fprint(out, usageText)
@@ -127,9 +137,7 @@ func main() {
 	flag.Usage = usage
 	flag.Parse()
 
-	if flagGiven(flag.CommandLine, "max-bytes") {
-		slog.Warn(maxBytesIgnoredMessage, "max_bytes", *maxBytes)
-	}
+	warnIgnoredFlags(flag.CommandLine, slog.Default(), *maxBytes)
 
 	if *spoolDir == "" {
 		slog.Error("spool directory required (--spool or NOVAFABRIC_SPOOL_DIR)")
