@@ -458,6 +458,8 @@ describe('<TrustChecks> summary actions', () => {
       render(<TrustChecks result={ANCHORED} runId="R1" capsulePath="/srv/capsules/R1" />);
       fireEvent.click(screen.getByRole('button', { name: 'Copy summary' }));
       await waitFor(() => expect(writeText).toHaveBeenCalledWith(trustSummary('R1', ANCHORED)));
+      // Announced through an always-present status region (WCAG 4.1.3), not only the button text.
+      expect(await screen.findByRole('status')).toHaveTextContent('Verification summary copied to the clipboard.');
       expect(screen.getByRole('group', { name: 'Share this verification' })).toHaveAccessibleDescription(
         /no access token is included/,
       );

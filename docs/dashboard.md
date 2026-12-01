@@ -366,7 +366,8 @@ made to be shared: the commands use `<capsule_dir>` instead of this host's capsu
 every other absolute or home-relative local path (a config file, a Merkle log, a CA bundle
 named in an error) reads `<local path>`, and it is built only from the run id and the
 verification result, so it carries no access token and no capture content. A row that did
-not run reads *Not established* there too, never *Passed*.
+not run reads *Not established* there too, never *Passed*. A screen reader announces a
+successful copy through a status message.
 
 The rows come from additive fields on `POST /api/runs/{run_id}/verify` (see
 [API reference](api-reference.md)); a server that does not send a field shows that row as

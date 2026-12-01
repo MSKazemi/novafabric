@@ -59,9 +59,13 @@ function CopySummary({ text }: { text: string }) {
     }
   }
   return (
-    <button type="button" onClick={copy} className={ACTION_CLASS}>
-      {copied ? 'Summary copied' : 'Copy summary'}
-    </button>
+    <>
+      <button type="button" onClick={copy} className={ACTION_CLASS}>
+        {copied ? 'Summary copied' : 'Copy summary'}
+      </button>
+      {/* Always present, so a screen reader announces the change; a focused button's new text is not spoken. */}
+      <span role="status" className="sr-only">{copied ? 'Verification summary copied to the clipboard.' : ''}</span>
+    </>
   );
 }
 
