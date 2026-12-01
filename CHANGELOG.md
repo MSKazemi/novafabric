@@ -511,10 +511,13 @@ longer forwards the submitting shell's environment (ADR-0270).
   the grace-period wait then blocked on that lock forever. The handlers now only record the signal
   (SIGTERM/SIGHUP are still forwarded at once), and the runner raises from its own wait loop:
   `128 + signum` for SIGTERM/SIGHUP, `KeyboardInterrupt` (exit `130`) for Ctrl-C, which still
-  reaches the workload's group as SIGINT. A second Ctrl-C still abandons the grace-period wait,
-  and an ignored SIGINT stays ignored. The intermittent CI timeout of
-  `test_sigterm_to_nova_capture_is_forwarded_to_the_workload` was this hang; new tests reproduce
-  the exact timing deterministically for SIGTERM and SIGINT.
+  reaches the workload's group as SIGINT. A signal that arrives while the workload's output is
+  still being collected also aborts the capture. A second Ctrl-C still abandons the grace-period
+  wait, and now also SIGKILLs the workload's group instead of leaving it running; an ignored
+  SIGINT stays ignored. The wait for the workload's exit status after SIGKILL is bounded (5 s,
+  then a warning), so a process stuck in the kernel cannot hold `nova capture` open. The
+  intermittent CI timeout of `test_sigterm_to_nova_capture_is_forwarded_to_the_workload` was this
+  hang; new tests reproduce the exact timing deterministically for SIGTERM and SIGINT.
 
 ### Security
 

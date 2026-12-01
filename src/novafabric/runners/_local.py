@@ -10,6 +10,7 @@ Concrete runners for Docker / Kubernetes / SLURM live in sibling files
 """
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import signal
@@ -17,7 +18,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from importlib import resources
 from pathlib import Path
@@ -31,6 +32,8 @@ from novafabric.runners._types import (
     attach_interrupted_result,
     interrupted_job_result,
 )
+
+logger = logging.getLogger(__name__)
 
 #: Name of the stdlib-only child observer's copy beside the hook loader.
 _CHILD_OBSERVER_MODULE = "_nf_child_observer"
@@ -57,6 +60,8 @@ INTERRUPT_GRACE_S = 10.0
 _DRAIN_TIMEOUT_S = 5.0
 #: Longest single wait between checks for a recorded signal; see :func:`_wait_for_exit`.
 _SIGNAL_POLL_S = 0.25
+#: Seconds to wait for the workload's exit status after SIGKILL; see :func:`_reap`.
+_REAP_TIMEOUT_S = 5.0
 #: Bytes of each of stdout and stderr kept in memory (and in the capsule); the rest
 #: is read and counted, never buffered (review capture-runners-10).
 OUTPUT_CAP_BYTES = 64 * 1024 * 1024
@@ -100,9 +105,22 @@ class _Drain:
         finally:
             os.close(self._fd)
 
-    def collect(self, grace: float) -> tuple[bytes, bool]:
-        """``(output, complete)``: complete is False when a process still holds the pipe."""
-        self._thread.join(grace)
+    def collect(
+        self, grace: float, check: Callable[[], None] | None = None
+    ) -> tuple[bytes, bool]:
+        """``(output, complete)``: complete is False when a process still holds the pipe.
+
+        *check* runs between short waits, so a signal recorded meanwhile ends the
+        wait (it raises) instead of waiting out *grace*.
+        """
+        deadline = time.monotonic() + grace
+        while self._thread.is_alive():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            self._thread.join(min(remaining, _SIGNAL_POLL_S))
+            if check is not None:
+                check()
         with self._lock:
             data = bytes(self._buf)
             if self.dropped:
@@ -113,10 +131,12 @@ class _Drain:
         return data, not self._thread.is_alive()
 
 
-def _collect(drains: tuple[_Drain, _Drain], grace: float) -> tuple[bytes, bytes, dict[str, Any]]:
+def _collect(
+    drains: tuple[_Drain, _Drain], grace: float, check: Callable[[], None] | None = None
+) -> tuple[bytes, bytes, dict[str, Any]]:
     """Both streams, a note when output may be incomplete, and truncation counts."""
-    stdout, out_done = drains[0].collect(grace)
-    stderr, err_done = drains[1].collect(grace if out_done else 0.0)
+    stdout, out_done = drains[0].collect(grace, check)
+    stderr, err_done = drains[1].collect(grace if out_done else 0.0, check)
     if not (out_done and err_done):
         stderr += (
             b"\n[novafabric] a process that outlived the workload still holds its output "
@@ -140,24 +160,57 @@ def _signal_group(pgid: int, sig: int) -> None:
         pass
 
 
-def _stop_group(proc: subprocess.Popen[bytes], pgid: int, first: int) -> None:
-    """Send *first* to the workload's group, wait :data:`INTERRUPT_GRACE_S`, then SIGKILL."""
-    _signal_group(pgid, first)
+def _reap(proc: subprocess.Popen[bytes]) -> None:
+    """Collect the exit status of a workload sent SIGKILL, waiting at most :data:`_REAP_TIMEOUT_S`.
+
+    A SIGKILLed process normally goes in milliseconds. One stuck in an
+    uninterruptible kernel wait (a hung network filesystem) goes only when that
+    wait ends, and ``nova capture`` does not wait for it.
+    """
     try:
-        proc.wait(timeout=INTERRUPT_GRACE_S)
+        proc.wait(timeout=_REAP_TIMEOUT_S)
     except subprocess.TimeoutExpired:
-        _signal_group(pgid, signal.SIGKILL)
-        proc.wait()
-    # Descendants that outlived the group leader still share its group.
+        logger.warning(
+            "workload pid %d still running %.0f s after SIGKILL; not waiting for it",
+            proc.pid,
+            _REAP_TIMEOUT_S,
+        )
+
+
+def _stop_group(
+    proc: subprocess.Popen[bytes], pgid: int, first: int, target: _ForwardTarget
+) -> None:
+    """Send *first* to the workload's group, wait :data:`INTERRUPT_GRACE_S`, then SIGKILL.
+
+    A second Ctrl-C (:attr:`_ForwardTarget.escape`) cuts the grace period short: the
+    group is SIGKILLed at once and :class:`KeyboardInterrupt` ends the capture
+    without finalising it.
+    """
+    _signal_group(pgid, first)
+    deadline = time.monotonic() + INTERRUPT_GRACE_S
+    while proc.returncode is None and not target.escape:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            proc.wait(timeout=min(remaining, _SIGNAL_POLL_S))
+        except subprocess.TimeoutExpired:
+            pass
+    # The leader if it is still running, and descendants that outlived it: all
+    # share its group.
     _signal_group(pgid, signal.SIGKILL)
+    _reap(proc)
+    target.check_escape()
 
 
-def _interrupted(drains: tuple[_Drain, _Drain], exc: BaseException) -> RunnerJobResult:
+def _interrupted(
+    drains: tuple[_Drain, _Drain], exc: BaseException, target: _ForwardTarget
+) -> RunnerJobResult:
     """What an interrupted, already stopped workload left behind."""
     try:
         # The group is dead, so the pipes are at EOF; the bound covers a
         # descendant that escaped the group and still holds one open.
-        stdout, stderr, metadata = _collect(drains, _DRAIN_TIMEOUT_S)
+        stdout, stderr, metadata = _collect(drains, _DRAIN_TIMEOUT_S, target.check_escape)
     except (Exception, KeyboardInterrupt):
         # A repeated Ctrl-C here is the same request as the first: stop.
         stdout, stderr, metadata = b"", b"", {}
@@ -171,6 +224,8 @@ class _ForwardTarget:
         self.pgid: int | None = None
         #: The first SIGTERM, SIGHUP or SIGINT ``nova capture`` received, if any.
         self.received: int | None = None
+        #: A Ctrl-C arrived after :attr:`received`: stop waiting, kill the group, end.
+        self.escape = False
 
     def attach(self, pgid: int) -> None:
         """Start forwarding to *pgid*; deliver a signal that arrived before it existed."""
@@ -191,6 +246,11 @@ class _ForwardTarget:
         if self.received == signal.SIGINT:
             raise KeyboardInterrupt
         raise SystemExit(128 + self.received)
+
+    def check_escape(self) -> None:
+        """Raise :class:`KeyboardInterrupt` once a second Ctrl-C has arrived."""
+        if self.escape:
+            raise KeyboardInterrupt
 
 
 @contextmanager
@@ -219,8 +279,14 @@ def _forward_termination() -> Iterator[_ForwardTarget]:
     (an ignored or custom SIGINT handler is left alone): the first Ctrl-C is only
     recorded, :meth:`_ForwardTarget.check` raises :class:`KeyboardInterrupt`, and
     :meth:`LocalRunner._supervise` sends SIGINT to the workload's group as before
-    (``nova capture`` exits 130). Ctrl-C after any recorded signal goes to the
-    default handler, so a second Ctrl-C still abandons the grace-period wait.
+    (``nova capture`` exits 130). A Ctrl-C after any recorded signal sets
+    :attr:`_ForwardTarget.escape`: the grace-period wait is abandoned, the group is
+    SIGKILLed and the capture ends without being finalised. That second Ctrl-C
+    also puts the default handler back, so a third one raises at once.
+
+    A signal recorded but never acted on by the time the workload's result is
+    ready (it arrived after the last check) still ends the capture: leaving the
+    ``with`` block raises it, as the handler itself once did.
 
     The handler is installed *before* the workload is spawned: installed after
     ``Popen`` returned, a signal landing in between killed ``nova capture`` outright
@@ -239,10 +305,12 @@ def _forward_termination() -> Iterator[_ForwardTarget]:
         if target.pgid is not None:  # no workload yet: attach() delivers it
             _signal_group(target.pgid, signum)
 
-    def interrupt(signum: int, frame: FrameType | None) -> None:
-        if target.received is not None:
-            signal.default_int_handler(signum, frame)  # a second Ctrl-C: escape
-        target.received = signum  # the supervisor raises KeyboardInterrupt
+    def interrupt(signum: int, _frame: FrameType | None) -> None:
+        if target.received is None:
+            target.received = signum  # the supervisor raises KeyboardInterrupt
+            return
+        target.escape = True  # a second Ctrl-C: the supervisor kills the group and ends
+        signal.signal(signal.SIGINT, signal.default_int_handler)  # a third raises at once
 
     previous = {sig: signal.signal(sig, forward) for sig in _FORWARDED_SIGNALS}
     if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
@@ -252,6 +320,7 @@ def _forward_termination() -> Iterator[_ForwardTarget]:
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
+    target.check()  # reached only when the body ended normally
 
 
 def _wait_for_exit(proc: subprocess.Popen[bytes], target: _ForwardTarget, timeout: float) -> None:
@@ -309,8 +378,27 @@ class LocalRunner:
         drains = (_Drain(proc.stdout, "stdout"), _Drain(proc.stderr, "stderr"))
         try:
             target.attach(pgid)  # delivers a signal that arrived during the spawn
-            _wait_for_exit(proc, target, timeout)
-            stdout, stderr, metadata = _collect(drains, _DRAIN_TIMEOUT_S)
+            try:
+                _wait_for_exit(proc, target, timeout)
+                timed_out = False
+            except subprocess.TimeoutExpired:
+                # Kill the entire process group (agent + all descendants).
+                _signal_group(pgid, signal.SIGKILL)
+                _reap(proc)
+                timed_out = True
+            # A signal while the output is collected (a detached child can hold
+            # the pipes for _DRAIN_TIMEOUT_S) still interrupts the capture.
+            stdout, stderr, metadata = _collect(drains, _DRAIN_TIMEOUT_S, target.check)
+            target.check()
+            if timed_out:
+                return RunnerJobResult(
+                    exit_code=124,
+                    runner_status="timeout",
+                    stdout=stdout,
+                    stderr=stderr + b"\n[novafabric] capture timeout",
+                    runner_error=f"workload exceeded {timeout}s wall-clock deadline",
+                    runner_metadata=metadata,
+                )
             return RunnerJobResult(
                 exit_code=proc.returncode,
                 runner_status="completed",
@@ -318,29 +406,16 @@ class LocalRunner:
                 stderr=stderr,
                 runner_metadata=metadata,
             )
-        except subprocess.TimeoutExpired:
-            # Kill the entire process group (agent + all descendants).
-            _signal_group(pgid, signal.SIGKILL)
-            proc.wait()
-            stdout, stderr, metadata = _collect(drains, _DRAIN_TIMEOUT_S)
-            return RunnerJobResult(
-                exit_code=124,
-                runner_status="timeout",
-                stdout=stdout,
-                stderr=stderr + b"\n[novafabric] capture timeout",
-                runner_error=f"workload exceeded {timeout}s wall-clock deadline",
-                runner_metadata=metadata,
-            )
         except BaseException as exc:
             # Ctrl-C (SIGINT reaches only nova capture's own group) or a
             # forwarded SIGTERM/SIGHUP: stop the workload, then let the
             # interruption end the capture. Never leave it running alone.
             first = signal.SIGINT if isinstance(exc, KeyboardInterrupt) else signal.SIGTERM
-            _stop_group(proc, pgid, first)
+            _stop_group(proc, pgid, first, target)  # a second Ctrl-C raises here
             if isinstance(exc, (KeyboardInterrupt, SystemExit)):
                 # The workload is stopped, so the orchestrator may finalise
                 # the capsule before the interruption ends the capture.
-                attach_interrupted_result(exc, _interrupted(drains, exc))
+                attach_interrupted_result(exc, _interrupted(drains, exc, target))
             raise
 
     def run(self, spec: RunnerJobSpec) -> RunnerJobResult:
