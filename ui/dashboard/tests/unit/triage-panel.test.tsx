@@ -170,7 +170,7 @@ describe('TriagePanel', () => {
     const claim = screen.getByRole('note', { name: 'Unverified run claim' });
     expect(within(claim).getByText('unverified')).toBeTruthy();
     expect(claim.textContent).toMatch(/does not vouch for/);
-    expect(within(claim).getByRole('link', { name: /Open claimed run run-1 \(unverified\)/ }).getAttribute('href'))
+    expect(within(claim).getByRole('link', { name: /^Open claimed run \(unverified\): run-1/ }).getAttribute('href'))
       .toMatch(/\?tab=runs&run=run-1$/);
     expect(screen.getByText('seal failed')).toBeTruthy();
     expect(screen.getByText('model-calls.jsonl')).toBeTruthy();

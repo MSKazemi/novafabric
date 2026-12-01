@@ -98,13 +98,15 @@ export default function ModeCard({ mode, command, checkCommand, summary, onStart
             />
           )}
         </div>
+        {/* The accessible name starts with the visible text "Run in dashboard", so speech
+            input users can say what they see (WCAG 2.5.3 Label in Name). */}
         {onStart && startBlockedReason ? (
           <div className="space-y-1">
             <button
               type="button"
               disabled
               aria-describedby={`${titleId}-blocked`}
-              aria-label={`Run ${mode.title} in the dashboard (not permitted)`}
+              aria-label={`Run in dashboard: ${mode.title} (not permitted)`}
               className="px-2.5 py-1 text-xs rounded border border-[var(--color-border)] text-[var(--color-text-faint)] opacity-60 cursor-not-allowed"
             >
               Run in dashboard…
@@ -115,7 +117,7 @@ export default function ModeCard({ mode, command, checkCommand, summary, onStart
           <button
             type="button"
             onClick={onStart}
-            aria-label={`Run ${mode.title} in the dashboard (asks for confirmation)`}
+            aria-label={`Run in dashboard: ${mode.title} (asks for confirmation)`}
             className="px-2.5 py-1 text-xs rounded border border-[var(--color-border)] text-[var(--color-text)] hover:border-[var(--color-border-strong)]"
           >
             Run in dashboard…

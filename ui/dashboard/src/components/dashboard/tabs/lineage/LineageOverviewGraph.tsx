@@ -16,6 +16,17 @@ export function plural(kind: string, n: number): string {
   return `${n} ${kind}${n === 1 ? '' : 's'}`;
 }
 
+/**
+ * Text alternative for the drawing (WCAG 1.1.1). The graph is mouse-only by design: the
+ * same kinds and relationships are reachable from the keyboard through the "Show …"
+ * buttons below it and the Table view, so its nodes are not tab stops that do nothing.
+ */
+export function overviewLabel(clusters: KindCluster[], links: ClusterEdge[]): string {
+  const kinds = clusters.map((c) => plural(c.kind, c.count)).join(', ');
+  return `Overview graph of ${plural('node kind', clusters.length)}${kinds ? ` (${kinds})` : ''} and `
+    + `${plural('relationship type', links.length)}. The buttons below and the Table view hold the same information.`;
+}
+
 export default function LineageOverviewGraph({
   clusters,
   links,
@@ -56,7 +67,12 @@ export default function LineageOverviewGraph({
   }, [clusters, links]);
 
   return (
-    <div className="h-[360px] rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-sunken)] overflow-hidden">
+    <div
+      role="img"
+      aria-label={overviewLabel(clusters, links)}
+      data-testid="lineage-overview-graph"
+      className="h-[360px] rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-sunken)] overflow-hidden"
+    >
       <ReactFlow
         nodes={nodes}
         edges={edges}
@@ -66,6 +82,8 @@ export default function LineageOverviewGraph({
         proOptions={{ hideAttribution: true }}
         nodesDraggable={false}
         nodesConnectable={false}
+        nodesFocusable={false}
+        edgesFocusable={false}
         zoomOnDoubleClick={false}
         forceColorMode="dark"
       >

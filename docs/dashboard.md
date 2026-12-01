@@ -1174,6 +1174,23 @@ keep working either way.
   announced and focus returns to that bundle's row.
 - **Form fields** in every view have an accessible name; a unit test (`form-control-names`) scans
   every tab for unnamed inputs, selects and text areas.
+- **Status dots are named.** The small coloured dot beside a run in the run list, beside an
+  event in a run's **Events** list and in the event detail heading is announced as "Status:
+  *failure*" (or *success*, *unknown*, …). Before, its name sat on a plain `<span>`, which
+  screen readers do not read, so the colour was the only signal (WCAG 1.1.1, 1.4.1).
+- **Names start with the visible text** (WCAG 2.5.3), so speech-input users can say what they
+  see: the replay workspace's start button reads "Run in dashboard: *mode* (asks for
+  confirmation)" or "… (not permitted)", and the triage panel's claimed-run link reads "Open
+  claimed run (unverified): *run id*, in the Runs tab".
+- **Triage panel loads are announced.** One polite status region in **Linked runs** says
+  "Loading 2 linked runs…" and then "Loaded 1 of 2 linked runs; 1 could not be loaded." The
+  per-run lines are not live regions of their own, so nothing is spoken twice.
+- **Lineage controls say why they are disabled.** **Calls** (no run in scope) and **Graph** (at
+  the call level) carry the reason as their accessible description, not only as a hover
+  tooltip. The lineage **overview** drawing is one image whose name lists the node kinds and
+  relationship count and points to the **Show …** buttons and the **Table** view, which hold the
+  same information; its nodes are no longer `Tab` stops that do nothing (a mouse click on a node
+  still picks the kind).
 
 ### Motion and colour *(works today)*
 
@@ -1187,8 +1204,11 @@ keep working either way.
 ### How this is checked
 
 - **Unit tests** (vitest, run in CI): `tests/unit/a11y-keyboard-and-announcements.test.tsx`
-  (shortcut guard, focus trap, palette semantics, toasts, Evidence verdict text) and
-  `tests/unit/form-control-names.test.ts`.
+  (shortcut guard, focus trap, palette semantics, toasts, Evidence verdict text),
+  `tests/unit/form-control-names.test.ts`, `tests/unit/a11y-new-views.test.tsx` (status dots,
+  label-in-name in the replay workspace and triage panel, triage load announcements) and
+  `tests/unit/lineage-overview-graph-a11y.test.tsx` (overview text alternative, no dead tab
+  stops); `tests/unit/lineage-explorer.test.tsx` covers the disabled-control descriptions.
 - **Playwright + axe** (`npm run test:a11y` in `ui/dashboard/`): `tests/e2e/a11y.spec.ts` covers
   the showcase pages; `tests/e2e/dashboard-a11y.spec.ts` covers the authenticated `/dashboard`
   route against fixture data (seven views, palette, keyboard reference, skip link, shortcut
@@ -1197,14 +1217,19 @@ keep working either way.
 
 ### Known gaps
 
-- **Graph views have no table alternative** *(future design)*. The Lineage graph and the Live
-  Topology page are canvas/SVG/3D views with no structured table of nodes and edges for screen
-  readers or keyboard-only use.
+- **Live Topology has no table alternative** *(future design)*. It is a canvas/SVG/3D view with
+  no structured table of nodes and edges for screen readers or keyboard-only use. The Lineage
+  view does have one: its **Table** view *(experimental)*, see the Lineage explorer section.
 - **No manual screen-reader or zoom verification** *(not done)*: NVDA/VoiceOver output, 200 %
   zoom, 390 px/768 px widths, Windows high-contrast (`forced-colors`) mode.
 - **Only part of the 30 views was audited by reading the code** (shell, sidebar, dialogs,
-  palette, toasts, Evidence list, data table, form labels everywhere). Status pills, charts and
-  panels in other views may still carry state by colour alone.
+  palette, toasts, Evidence list, data table, form labels everywhere; then the run **Events**
+  view and failed-runs strip, the per-check verification list, the replay workspace, the
+  alert/incident triage panel, the lineage explorer and the investigation links). Status pills,
+  charts and panels in other views may still carry state by colour alone; the Registry list's
+  status dot, for one, is still colour plus a hover title.
+- **Copy buttons do not announce success**: their name changes to "Copied to clipboard", which
+  most screen readers do not speak for a focused button.
 - **Details live in `title` tooltips** in places (e.g. the error list behind an *invalid*
   badge), which keyboard and screen-reader users often cannot reach.
 - **Shared data tables** (Audit, Alerts, Incidents, Storage) expose ARIA table, row, column-header

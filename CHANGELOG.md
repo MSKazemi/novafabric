@@ -505,6 +505,14 @@ longer forwards the submitting shell's environment (ADR-0270).
   Prometheus pull reader on `0.0.0.0:8888`. `deploy/k8s/README.md` lists what still stops the
   manifests from running (no `kafka` exporter in any build, a refused `keystore_endpoint`, and
   metrics on `:8888` only from the OCB build).
+- **Dashboard: screen-reader and speech-input defects in the newer views** (#280, second
+  slice). Status dots (run list, run **Events** list, event detail) are now announced as
+  "Status: *…*" instead of carrying the status by colour alone; the replay workspace's
+  **Run in dashboard…** buttons and the triage panel's claimed-run link have accessible names
+  that start with their visible text (WCAG 2.5.3); the triage panel announces how its linked
+  runs loaded through one status region; the lineage **Calls** and **Graph** controls give the
+  reason they are disabled as their description, not only a hover tooltip; and the lineage
+  overview drawing has a text alternative and no longer puts inert nodes in the `Tab` order.
 
 ### Security
 
