@@ -6,7 +6,7 @@
  * The scope, depth, level and view live in the URL (`lineage_*`), so a scoped view is
  * shareable and the browser Back button undoes a scope change.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { api } from '../../../../lib/api';
 import type { FullCapsule } from '../../../../lib/api';
 import type { AssetRecord, LineageEdgeRecord } from '../../../../lib/fixtures';
@@ -117,6 +117,9 @@ type StoreQuery =
 type StoreCheck =
   | Exclude<StoreQuery, { state: 'done' }>
   | { state: 'done'; storeCount: number; missing: string[] };
+
+const CALLS_BLOCKED = 'Scope to a run first: calls are read from one run\'s capsule.';
+const GRAPH_BLOCKED = 'The calls of one run are a flat list; they have a table view only.';
 
 /** Wait this long after the scope or depth last changed before querying the store. */
 export const STORE_CHECK_DEBOUNCE_MS = 300;
@@ -261,6 +264,11 @@ export default function LineageExplorer({
     onNodeSelect?.(n);
   }, [onNodeSelect]);
 
+  // A disabled button cannot take focus and its title shows only on mouse hover, so the
+  // reason it is disabled is also given as its description (WCAG 1.3.1, 3.3.2).
+  const callsBlockedId = useId();
+  const graphBlockedId = useId();
+
   const cli = scopeCliCommands(focus, depth);
   const graphNodeCount = nodeIdsOf(bounded.edges).length;
   const hiddenForView = view === 'graph' ? bounded.totalNodes - graphNodeCount : bounded.hiddenNodes;
@@ -269,6 +277,9 @@ export default function LineageExplorer({
     <section aria-label="Lineage explorer" className="space-y-3">
       {/* Controls */}
       <div role="toolbar" aria-label="Lineage view controls" className="flex flex-wrap items-center gap-3">
+        {/* Hidden: read only as the description of the disabled button that points at it. */}
+        <span id={callsBlockedId} hidden>{CALLS_BLOCKED}</span>
+        <span id={graphBlockedId} hidden>{GRAPH_BLOCKED}</span>
         <div role="group" aria-label="Zoom level" className="flex items-center gap-1">
           <span className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] mr-1">Level</span>
           {ZOOM_LEVELS.map((z) => {
@@ -279,7 +290,8 @@ export default function LineageExplorer({
                 type="button"
                 aria-pressed={zoom === z.value}
                 disabled={disabled}
-                title={disabled ? 'Scope to a run first: calls are read from one run\'s capsule.' : z.help}
+                title={disabled ? CALLS_BLOCKED : z.help}
+                aria-describedby={disabled ? callsBlockedId : undefined}
                 onClick={() => setZoomRaw(z.value)}
                 className={`${PILL} ${zoom === z.value ? PILL_ON : PILL_OFF}`}
               >
@@ -298,7 +310,8 @@ export default function LineageExplorer({
                 type="button"
                 aria-pressed={view === v || (zoom === 'call' && v === 'table')}
                 disabled={disabled}
-                title={disabled ? 'The calls of one run are a flat list; they have a table view only.' : undefined}
+                title={disabled ? GRAPH_BLOCKED : undefined}
+                aria-describedby={disabled ? graphBlockedId : undefined}
                 onClick={() => setViewRaw(v)}
                 className={`${PILL} ${view === v || (zoom === 'call' && v === 'table') ? PILL_ON : PILL_OFF}`}
               >

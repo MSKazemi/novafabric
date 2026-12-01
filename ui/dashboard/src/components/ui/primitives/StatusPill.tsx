@@ -52,10 +52,14 @@ const TEXT: Record<ReturnType<typeof toneFor>, string> = {
 export default function StatusPill({ status, variant = 'label', className }: StatusPillProps) {
   const tone = toneFor(status);
   if (variant === 'dot') {
+    // role="img": a name on a plain <span> is not exposed to screen readers
+    // (ARIA forbids naming the generic role), which left the colour as the
+    // only signal of the status (WCAG 1.1.1, 1.4.1).
     return (
       <span
+        role="img"
         className={clsx('inline-block w-1.5 h-1.5 rounded-full shrink-0', DOT[tone], className)}
-        aria-label={status ?? 'unknown'}
+        aria-label={`Status: ${status ?? 'unknown'}`}
       />
     );
   }

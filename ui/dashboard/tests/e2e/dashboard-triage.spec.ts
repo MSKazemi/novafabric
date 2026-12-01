@@ -49,7 +49,7 @@ test('alert triage targets the failed capsule, labels the claimed run unverified
   await expect(panel.getByText('model-calls.jsonl', { exact: true })).toBeVisible();
   const claim = panel.getByRole('note', { name: 'Unverified run claim' });
   await expect(claim).toContainText('does not vouch for');
-  await expect(claim.getByRole('link', { name: /Open claimed run run-001 \(unverified\)/ })).toHaveAttribute(
+  await expect(claim.getByRole('link', { name: /^Open claimed run \(unverified\): run-001/ })).toHaveAttribute(
     'href', /\?tab=runs&run=run-001$/,
   );
 

@@ -67,6 +67,19 @@ function summarize(run: FullCapsule): RunState {
   };
 }
 
+/** What the linked-run loads came to, in one sentence for the status region. */
+export function loadSummary(ids: readonly string[], runs: Record<string, RunState>): string {
+  const n = ids.length;
+  const noun = `linked run${n === 1 ? '' : 's'}`;
+  const states = ids.map((id) => runs[id]?.state ?? 'loading');
+  if (states.includes('loading')) return `Loading ${n} ${noun}…`;
+  const failed = states.filter((st) => st === 'error').length;
+  const ok = n - failed;
+  return failed === 0
+    ? `Loaded ${ok} of ${n} ${noun}.`
+    : `Loaded ${ok} of ${n} ${noun}; ${failed} could not be loaded.`;
+}
+
 const sectionTitle = 'text-2xs font-mono uppercase tracking-wider text-[var(--color-text-faint)] mb-2';
 const linkClass = 'text-[var(--color-accent)] underline underline-offset-2 hover:no-underline focus-visible:outline focus-visible:outline-2';
 
@@ -119,6 +132,11 @@ export default function TriagePanel({ model, onClose, loadRun = api.getRun }: Tr
 
         <section aria-labelledby={ids.runs}>
           <h4 id={ids.runs} className={sectionTitle}>Linked runs</h4>
+          {loaded.length > 0 && (
+            // One region that exists before the loads finish, so the outcome is announced
+            // (WCAG 4.1.3); the per-run lines below are not live regions of their own.
+            <p role="status" className="sr-only" data-testid="triage-runs-status">{loadSummary(loaded, runs)}</p>
+          )}
           {model.failedCapsule && (
             <dl className="mb-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[var(--color-text-muted)]">
               <dt>failed capsule</dt>
@@ -140,7 +158,7 @@ export default function TriagePanel({ model, onClose, loadRun = api.getRun }: Tr
                 <a
                   href={runHref(model.claimedRun.runId)}
                   className={linkClass}
-                  aria-label={`Open claimed run ${model.claimedRun.runId} (unverified) in the Runs tab`}
+                  aria-label={`Open claimed run (unverified): ${model.claimedRun.runId}, in the Runs tab`}
                 >
                   Open claimed run (unverified)
                 </a>
@@ -172,9 +190,9 @@ export default function TriagePanel({ model, onClose, loadRun = api.getRun }: Tr
                         Open run
                       </a>
                     </div>
-                    {s.state === 'loading' && <p className="text-[var(--color-text-faint)]" aria-live="polite">Loading run…</p>}
+                    {s.state === 'loading' && <p className="text-[var(--color-text-faint)]">Loading run…</p>}
                     {s.state === 'error' && (
-                      <p role="status" className="text-[var(--color-status-failure)]">
+                      <p className="text-[var(--color-status-failure)]">
                         Could not load this run{s.httpStatus ? ` (HTTP ${s.httpStatus})` : ''}: {s.message}. Nothing is shown
                         in its place — it may have been deleted, or this credential may not be allowed to read it.
                       </p>
