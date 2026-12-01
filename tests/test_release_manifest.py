@@ -1,0 +1,508 @@
+# Copyright 2024 NovaFabric Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Offline tests for ``scripts/release_manifest.py`` (issue #221, first slice).
+
+Fixture artifacts are a few bytes each, written into ``tmp_path``: no network,
+no registry, no release. Each failure class has its own exit code, and every
+test asserts that code, not only "non-zero".
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+
+_spec = importlib.util.spec_from_file_location(
+    "release_manifest_script", REPO / "scripts" / "release_manifest.py"
+)
+assert _spec and _spec.loader
+rm = importlib.util.module_from_spec(_spec)
+sys.modules["release_manifest_script"] = rm
+_spec.loader.exec_module(rm)
+
+VERSION = "0.110.0"
+SHA = "0123456789abcdef0123456789abcdef01234567"
+IMAGE = "ghcr.io/mskazemi/novafabric@sha256:" + "ab" * 32
+
+FIXTURE_FILES = {
+    f"novafabric-{VERSION}-py3-none-any.whl": b"fake wheel bytes",
+    f"novafabric-{VERSION}.tar.gz": b"fake sdist bytes",
+    f"novafabric-{VERSION}.tgz": b"fake helm chart bytes",
+    "novafabric-sbom.cyclonedx.json": b'{"bomFormat":"CycloneDX"}',
+}
+
+
+def _write_artifacts(directory: Path) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    for name, data in FIXTURE_FILES.items():
+        (directory / name).write_bytes(data)
+    return directory
+
+
+def _generate(tmp_path: Path, *extra: str) -> tuple[int, Path]:
+    dist = _write_artifacts(tmp_path / "dist")
+    out = tmp_path / "release-manifest.json"
+    code = rm.main(
+        [
+            "generate",
+            "--dir",
+            str(dist),
+            "--version",
+            VERSION,
+            "--git-sha",
+            SHA,
+            "--tag",
+            f"v{VERSION}",
+            "--image",
+            IMAGE,
+            "--out",
+            str(out),
+            *extra,
+        ]
+    )
+    return code, out
+
+
+def _verify(manifest: Path, directory: Path) -> int:
+    code: int = rm.main(["verify", "--manifest", str(manifest), "--dir", str(directory)])
+    return code
+
+
+def _verify_json(manifest: Path, directory: Path, capsys: pytest.CaptureFixture[str]) -> Any:
+    capsys.readouterr()
+    code = rm.main(["verify", "--manifest", str(manifest), "--dir", str(directory), "--json"])
+    report = json.loads(capsys.readouterr().out)
+    assert report["exit_code"] == code
+    return report
+
+
+def _write_manifest(path: Path, manifest: dict[str, Any]) -> Path:
+    path.write_bytes(rm.canonical_bytes(manifest))
+    return path
+
+
+def _base_manifest() -> dict[str, Any]:
+    return {
+        "kind": rm.MANIFEST_KIND,
+        "format_version": rm.FORMAT_VERSION,
+        "version": VERSION,
+        "source": {"git_sha": SHA},
+        "artifacts": [
+            {
+                "name": "a.whl",
+                "kind": "wheel",
+                "size": 3,
+                "sha256": hashlib.sha256(b"abc").hexdigest(),
+            }
+        ],
+        "images": [],
+    }
+
+
+# --------------------------------------------------------------------------- success
+
+
+def test_generate_writes_the_documented_fields(tmp_path: Path) -> None:
+    code, out = _generate(tmp_path)
+    assert code == rm.EXIT_OK
+    manifest = json.loads(out.read_bytes())
+    assert manifest["kind"] == "novafabric-release-manifest"
+    assert manifest["format_version"] == 1
+    assert manifest["version"] == VERSION
+    assert manifest["source"] == {"git_sha": SHA, "tag": f"v{VERSION}"}
+    assert manifest["images"] == [
+        {"repository": "ghcr.io/mskazemi/novafabric", "digest": "sha256:" + "ab" * 32}
+    ]
+    by_name = {a["name"]: a for a in manifest["artifacts"]}
+    assert set(by_name) == set(FIXTURE_FILES)
+    for name, data in FIXTURE_FILES.items():
+        assert by_name[name]["size"] == len(data)
+        assert by_name[name]["sha256"] == hashlib.sha256(data).hexdigest()
+    assert by_name[f"novafabric-{VERSION}-py3-none-any.whl"]["kind"] == "wheel"
+    assert by_name[f"novafabric-{VERSION}.tar.gz"]["kind"] == "sdist"
+    assert by_name[f"novafabric-{VERSION}.tgz"]["kind"] == "helm-chart"
+    assert by_name["novafabric-sbom.cyclonedx.json"]["kind"] == "sbom"
+    assert [a["name"] for a in manifest["artifacts"]] == sorted(FIXTURE_FILES)
+
+
+def test_generate_is_deterministic_and_canonical(tmp_path: Path) -> None:
+    code_a, out_a = _generate(tmp_path / "a")
+    code_b, out_b = _generate(tmp_path / "b")
+    assert code_a == code_b == rm.EXIT_OK
+    assert out_a.read_bytes() == out_b.read_bytes()
+    raw = out_a.read_bytes()
+    assert raw.endswith(b"\n") and raw.count(b"\n") == 1
+    assert raw == rm.canonical_bytes(json.loads(raw))
+    assert b"time" not in raw  # no timestamp: same inputs, same bytes
+
+
+def test_verify_succeeds_on_untouched_artifacts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, out = _generate(tmp_path)
+    assert _verify(out, tmp_path / "dist") == rm.EXIT_OK
+    report = _verify_json(out, tmp_path / "dist", capsys)
+    assert sorted(report["verified"]) == sorted(FIXTURE_FILES)
+    assert report["mismatched"] == report["missing"] == report["extra"] == []
+    # The image is named but never claimed as checked: that needs the registry.
+    assert report["images_not_checked_offline"] == [IMAGE]
+
+
+def test_manifest_downloaded_into_the_same_directory_is_not_an_extra(tmp_path: Path) -> None:
+    _, out = _generate(tmp_path)
+    inside = tmp_path / "dist" / out.name
+    inside.write_bytes(out.read_bytes())
+    assert _verify(inside, tmp_path / "dist") == rm.EXIT_OK
+
+
+# --------------------------------------------------------------------------- failures
+
+
+def test_tampered_artifact_is_a_mismatch(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, out = _generate(tmp_path)
+    target = tmp_path / "dist" / f"novafabric-{VERSION}.tgz"
+    target.write_bytes(b"fake helm chart byteZ")  # same length, different content
+    assert _verify(out, tmp_path / "dist") == rm.EXIT_MISMATCH
+    report = _verify_json(out, tmp_path / "dist", capsys)
+    assert len(report["mismatched"]) == 1
+    assert report["mismatched"][0].startswith(f"novafabric-{VERSION}.tgz:")
+    assert f"novafabric-{VERSION}.tgz" not in report["verified"]
+
+
+def test_symlinked_artifact_is_a_mismatch_even_with_the_right_bytes(tmp_path: Path) -> None:
+    _, out = _generate(tmp_path)
+    name = f"novafabric-{VERSION}.tar.gz"
+    real = tmp_path / "elsewhere.tar.gz"
+    real.write_bytes(FIXTURE_FILES[name])
+    (tmp_path / "dist" / name).unlink()
+    os.symlink(real, tmp_path / "dist" / name)
+    assert _verify(out, tmp_path / "dist") == rm.EXIT_MISMATCH
+
+
+def test_sha256_file_refuses_a_symlink_at_open(tmp_path: Path) -> None:
+    real = tmp_path / "real.bin"
+    real.write_bytes(b"abc")
+    link = tmp_path / "link.bin"
+    os.symlink(real, link)
+    with pytest.raises(rm.NotRegularFile):
+        rm.sha256_file(link)
+    assert rm.sha256_file(real) == (3, hashlib.sha256(b"abc").hexdigest())
+
+
+def test_sha256_file_refuses_a_fifo_without_blocking(tmp_path: Path) -> None:
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo)
+    with pytest.raises(rm.NotRegularFile):
+        rm.sha256_file(fifo)
+
+
+def _swap_for_symlink_after_lstat(
+    monkeypatch: pytest.MonkeyPatch, victim: Path, replacement: Path
+) -> list[bool]:
+    """Make the first ``lstat`` of *victim* see a regular file, then swap in a symlink.
+
+    This is the race the open-time check closes: the listing says "regular
+    file", and by the time the file is opened it is a symlink to bytes outside
+    the directory.
+    """
+    real_lstat = os.lstat
+    swapped: list[bool] = []
+
+    def racing_lstat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        result = real_lstat(path, *args, **kwargs)
+        if not swapped and Path(path) == victim:
+            victim.unlink()
+            os.symlink(replacement, victim)
+            swapped.append(True)
+        return result
+
+    monkeypatch.setattr(rm.os, "lstat", racing_lstat)
+    return swapped
+
+
+def test_verify_refuses_a_file_swapped_for_a_symlink_after_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, out = _generate(tmp_path)
+    name = f"novafabric-{VERSION}.tar.gz"
+    outside = tmp_path / "outside.tar.gz"
+    outside.write_bytes(FIXTURE_FILES[name])  # same bytes: only the type gives it away
+    swapped = _swap_for_symlink_after_lstat(monkeypatch, tmp_path / "dist" / name, outside)
+    assert _verify(out, tmp_path / "dist") == rm.EXIT_MISMATCH
+    assert swapped == [True]
+
+
+def test_generate_refuses_a_file_swapped_for_a_symlink_after_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dist = _write_artifacts(tmp_path / "dist")
+    name = f"novafabric-{VERSION}.tgz"
+    outside = tmp_path / "outside.tgz"
+    outside.write_bytes(FIXTURE_FILES[name])
+    swapped = _swap_for_symlink_after_lstat(monkeypatch, dist / name, outside)
+    out = tmp_path / "m.json"
+    assert rm.main(_gen_args(dist, out)) == rm.EXIT_REFUSED
+    assert swapped == [True]
+    assert not out.exists()
+
+
+def test_missing_artifact(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _, out = _generate(tmp_path)
+    (tmp_path / "dist" / "novafabric-sbom.cyclonedx.json").unlink()
+    assert _verify(out, tmp_path / "dist") == rm.EXIT_MISSING
+    report = _verify_json(out, tmp_path / "dist", capsys)
+    assert report["missing"] == ["novafabric-sbom.cyclonedx.json"]
+
+
+def test_extra_artifact(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _, out = _generate(tmp_path)
+    (tmp_path / "dist" / "unlisted-installer.sh").write_bytes(b"#!/bin/sh\n")
+    assert _verify(out, tmp_path / "dist") == rm.EXIT_EXTRA
+    report = _verify_json(out, tmp_path / "dist", capsys)
+    assert report["extra"] == ["unlisted-installer.sh"]
+    assert sorted(report["verified"]) == sorted(FIXTURE_FILES)
+
+
+def test_every_problem_is_reported_and_the_exit_code_follows_precedence(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, out = _generate(tmp_path)
+    dist = tmp_path / "dist"
+    (dist / f"novafabric-{VERSION}.tgz").write_bytes(b"other")
+    (dist / "novafabric-sbom.cyclonedx.json").unlink()
+    (dist / "stowaway.bin").write_bytes(b"x")
+    report = _verify_json(out, dist, capsys)
+    assert report["exit_code"] == rm.EXIT_MISMATCH
+    assert len(report["mismatched"]) == 1
+    assert report["missing"] == ["novafabric-sbom.cyclonedx.json"]
+    assert report["extra"] == ["stowaway.bin"]
+
+    (dist / f"novafabric-{VERSION}.tgz").write_bytes(FIXTURE_FILES[f"novafabric-{VERSION}.tgz"])
+    assert _verify(out, dist) == rm.EXIT_MISSING
+
+
+def test_exit_codes_are_distinct() -> None:
+    codes = [
+        rm.EXIT_OK,
+        rm.EXIT_MISMATCH,
+        rm.EXIT_USAGE,
+        rm.EXIT_MALFORMED,
+        rm.EXIT_MISSING,
+        rm.EXIT_EXTRA,
+    ]
+    assert len(set(codes)) == len(codes)
+
+
+# --------------------------------------------------------------------------- malformed
+
+
+def _mutations() -> dict[str, bytes]:
+    base = _base_manifest()
+
+    def canon(update: dict[str, Any]) -> bytes:
+        data = json.loads(json.dumps(base))
+        data.update(update)
+        return bytes(rm.canonical_bytes(data))
+
+    art = base["artifacts"][0]
+    return {
+        "not json": b"{not json\n",
+        "empty": b"",
+        "array": b"[]\n",
+        "not ascii": rm.canonical_bytes(base).replace(b"a.whl", "ä.whl".encode()),
+        "pretty printed": (json.dumps(base, indent=2, sort_keys=True) + "\n").encode(),
+        "no trailing newline": rm.canonical_bytes(base).rstrip(b"\n"),
+        "duplicate key": b'{"kind":"a","kind":"b"}\n',
+        "nan": rm.canonical_bytes(base).replace(b'"size":3', b'"size":NaN'),
+        "wrong kind": canon({"kind": "something-else"}),
+        "future format": canon({"format_version": 2}),
+        "bool format": canon({"format_version": True}),
+        "unknown key": canon({"signature": "x"}),
+        "bad version": canon({"version": "latest"}),
+        "short sha": canon({"source": {"git_sha": "abc123"}}),
+        "tag mismatch": canon({"source": {"git_sha": SHA, "tag": "v9.9.9"}}),
+        "no artifacts": canon({"artifacts": []}),
+        "bool size": canon({"artifacts": [{**art, "size": True}]}),
+        "negative size": canon({"artifacts": [{**art, "size": -1}]}),
+        "upper hex": canon({"artifacts": [{**art, "sha256": art["sha256"].upper()}]}),
+        "unknown artifact kind": canon({"artifacts": [{**art, "kind": "exe"}]}),
+        "duplicate artifact": canon({"artifacts": [art, {**art, "name": "A.WHL"}]}),
+        "image by tag": canon(
+            {"images": [{"repository": "ghcr.io/mskazemi/novafabric", "digest": "latest"}]}
+        ),
+        "image wrong type": canon({"images": [{"repository": 1, "digest": 2}]}),
+        "too large": b" " * (rm.MAX_MANIFEST_BYTES + 1),
+    }
+
+
+@pytest.mark.parametrize("case", sorted(_mutations()))
+def test_malformed_manifest_is_refused(tmp_path: Path, case: str) -> None:
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "a.whl").write_bytes(b"abc")
+    manifest = tmp_path / "m.json"
+    manifest.write_bytes(_mutations()[case])
+    with pytest.raises(rm.ManifestError):
+        rm.parse_manifest(manifest.read_bytes())
+    assert _verify(manifest, dist) == rm.EXIT_MALFORMED
+
+
+def test_the_base_manifest_used_for_mutations_is_itself_valid(tmp_path: Path) -> None:
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "a.whl").write_bytes(b"abc")
+    manifest = _write_manifest(tmp_path / "m.json", _base_manifest())
+    assert _verify(manifest, dist) == rm.EXIT_OK
+
+
+def test_unreadable_manifest_is_malformed(tmp_path: Path) -> None:
+    (tmp_path / "dist").mkdir()
+    assert _verify(tmp_path / "absent.json", tmp_path / "dist") == rm.EXIT_MALFORMED
+
+
+# --------------------------------------------------------------------------- path traversal
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "../secret.txt",
+        "../../etc/passwd",
+        "/etc/passwd",
+        "sub/a.whl",
+        "..",
+        ".",
+        ".hidden",
+        "a\\..\\secret.txt",
+        "-rf",
+        "",
+        "a\x00b",
+        "a\nb",
+        "x" * 256,
+    ],
+)
+def test_path_traversal_in_artifact_names_is_refused(tmp_path: Path, name: str) -> None:
+    # A real file outside the artifact directory that the traversal would reach.
+    secret = tmp_path / "secret.txt"
+    secret.write_bytes(b"abc")
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    manifest = _base_manifest()
+    manifest["artifacts"][0]["name"] = name
+    path = _write_manifest(tmp_path / "m.json", manifest)
+    assert _verify(path, dist) == rm.EXIT_MALFORMED
+
+
+# --------------------------------------------------------------------------- generate refusals
+
+
+def _gen_args(dist: Path, out: Path, *extra: str) -> list[str]:
+    return [
+        "generate",
+        "--dir",
+        str(dist),
+        "--version",
+        VERSION,
+        "--git-sha",
+        SHA,
+        "--out",
+        str(out),
+        *extra,
+    ]
+
+
+def test_generate_refuses_a_symlink_in_the_artifact_dir(tmp_path: Path) -> None:
+    dist = _write_artifacts(tmp_path / "dist")
+    target = tmp_path / "outside.bin"
+    target.write_bytes(b"x")
+    os.symlink(target, dist / "linked.bin")
+    out = tmp_path / "m.json"
+    assert rm.main(_gen_args(dist, out)) == rm.EXIT_REFUSED
+    assert not out.exists()
+
+
+def test_generate_refuses_a_subdirectory(tmp_path: Path) -> None:
+    dist = _write_artifacts(tmp_path / "dist")
+    (dist / "nested").mkdir()
+    assert rm.main(_gen_args(dist, tmp_path / "m.json")) == rm.EXIT_REFUSED
+
+
+def test_generate_refuses_an_unsafe_file_name(tmp_path: Path) -> None:
+    dist = _write_artifacts(tmp_path / "dist")
+    (dist / ".env").write_bytes(b"SECRET=1")
+    assert rm.main(_gen_args(dist, tmp_path / "m.json")) == rm.EXIT_REFUSED
+
+
+def test_generate_refuses_an_empty_directory(tmp_path: Path) -> None:
+    (tmp_path / "dist").mkdir()
+    assert rm.main(_gen_args(tmp_path / "dist", tmp_path / "m.json")) == rm.EXIT_REFUSED
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--tag", "v0.109.0"],
+        ["--image", "ghcr.io/mskazemi/novafabric:0.110.0"],
+        ["--image", "GHCR.IO/MSKazemi/novafabric@sha256:" + "ab" * 32],
+        ["--image", IMAGE, "--image", IMAGE],
+    ],
+)
+def test_generate_refuses_inconsistent_or_mutable_inputs(tmp_path: Path, extra: list[str]) -> None:
+    dist = _write_artifacts(tmp_path / "dist")
+    assert rm.main(_gen_args(dist, tmp_path / "m.json", *extra)) == rm.EXIT_REFUSED
+
+
+@pytest.mark.parametrize(
+    ("flag", "value"), [("--version", "v0.110.0"), ("--git-sha", "HEAD"), ("--git-sha", SHA[:12])]
+)
+def test_generate_refuses_bad_version_or_sha(tmp_path: Path, flag: str, value: str) -> None:
+    dist = _write_artifacts(tmp_path / "dist")
+    args = _gen_args(dist, tmp_path / "m.json")
+    args[args.index(flag) + 1] = value
+    assert rm.main(args) == rm.EXIT_REFUSED
+
+
+def test_generate_refuses_an_output_inside_the_artifact_dir(tmp_path: Path) -> None:
+    dist = _write_artifacts(tmp_path / "dist")
+    out = dist / "release-manifest.json"
+    assert rm.main(_gen_args(dist, out)) == rm.EXIT_USAGE
+    assert not out.exists()
+
+
+def test_verify_refuses_a_missing_directory(tmp_path: Path) -> None:
+    _, out = _generate(tmp_path)
+    assert _verify(out, tmp_path / "nope") == rm.EXIT_USAGE
+
+
+def test_script_is_standard_library_only() -> None:
+    """It must run on a clean host before anything is installed."""
+    source = (REPO / "scripts" / "release_manifest.py").read_text(encoding="utf-8")
+    stdlib = set(sys.stdlib_module_names) | {"__future__"}
+    for line in source.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(("import ", "from ")) and not line.startswith(" "):
+            module = stripped.split()[1].split(".")[0]
+            assert module in stdlib, f"non-stdlib import {module!r} in release_manifest.py"
