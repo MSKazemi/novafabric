@@ -190,12 +190,14 @@ _DRIVER = textwrap.dedent(
 )
 
 
-# The SIGTERM lands at the worst instant: just after ``Popen.wait`` took the Popen's
-# internal wait lock, before the ``try`` that releases it. A handler that raised
-# there left the lock held and the driver hung forever in the grace-period wait
-# (the intermittent CI timeout of the SIGTERM test below). Swapping the lock makes
-# that instant deterministic: it raises SIGTERM the first time a non-blocking
-# acquire succeeds once the workload has written its pid.
+# The signal (argv[3]: TERM or INT) lands at the worst instant: just after
+# ``Popen.wait`` took the Popen's internal wait lock, before the ``try`` that
+# releases it. A handler that raised there (ours for SIGTERM, Python's default one
+# for Ctrl-C) left the lock held and the driver hung forever in the grace-period
+# wait (the intermittent CI timeout of the SIGTERM test below). Swapping the lock
+# makes that instant deterministic: it raises the signal the first time a
+# non-blocking acquire succeeds once the workload has written its pid. Like
+# ``nova capture``, the driver exits 130 on KeyboardInterrupt.
 _TRIP_DRIVER = textwrap.dedent(
     """
     import os, signal, subprocess, sys, threading
@@ -204,7 +206,9 @@ _TRIP_DRIVER = textwrap.dedent(
     from novafabric.runners import LocalRunner, RunnerJobSpec
 
     cap, pidfile = Path(sys.argv[1]), Path(sys.argv[2])
+    sig = getattr(signal, "SIG" + sys.argv[3])
     _local.INTERRUPT_GRACE_S = 1.0
+    signal.signal(signal.SIGINT, signal.default_int_handler)  # even if inherited ignored
 
     class TripLock:
         def __init__(self):
@@ -215,7 +219,7 @@ _TRIP_DRIVER = textwrap.dedent(
             if (got and not blocking and not self._tripped
                     and pidfile.is_file() and pidfile.read_text().strip()):
                 self._tripped = True
-                os.kill(os.getpid(), signal.SIGTERM)  # the handler runs here, lock held
+                os.kill(os.getpid(), sig)  # the handler runs here, lock held
             return got
         def release(self):
             self._lock.release()
@@ -232,13 +236,16 @@ _TRIP_DRIVER = textwrap.dedent(
 
     subprocess.Popen = TripPopen
     cap.mkdir(parents=True, exist_ok=True)
-    LocalRunner().run(RunnerJobSpec(
-        run_id="01TESTRUNNER0000000000000000",
-        command=["sh", "-c", f"echo $$ > {pidfile}; exec sleep 60"],
-        capsule_dir=cap,
-        env={"PATH": os.environ["PATH"], "NOVAFABRIC_CAPSULE_DIR": str(cap)},
-        timeout_s=120,
-    ))
+    try:
+        LocalRunner().run(RunnerJobSpec(
+            run_id="01TESTRUNNER0000000000000000",
+            command=["sh", "-c", f"echo $$ > {pidfile}; exec sleep 60"],
+            capsule_dir=cap,
+            env={"PATH": os.environ["PATH"], "NOVAFABRIC_CAPSULE_DIR": str(cap)},
+            timeout_s=120,
+        ))
+    except KeyboardInterrupt:
+        sys.exit(130)
     """
 )
 
@@ -281,15 +288,18 @@ class TestInterruptedCaptureStopsTheWorkload:
         assert driver.wait(timeout=30) == 128 + signal.SIGTERM
         assert _wait_dead(pid, within=10), "workload kept running after nova capture was killed"
 
-    def test_sigterm_while_popen_holds_its_wait_lock_still_ends_the_capture(
-        self, tmp_path: Path
+    @pytest.mark.parametrize(
+        ("name", "exit_code"), [("TERM", 128 + signal.SIGTERM), ("INT", 130)]
+    )
+    def test_a_signal_while_popen_holds_its_wait_lock_still_ends_the_capture(
+        self, tmp_path: Path, name: str, exit_code: int
     ) -> None:
         pidfile = tmp_path / "workload.pid"
         driver = subprocess.Popen(
-            [sys.executable, "-c", _TRIP_DRIVER, str(tmp_path / "cap"), str(pidfile)]
+            [sys.executable, "-c", _TRIP_DRIVER, str(tmp_path / "cap"), str(pidfile), name]
         )
         try:
-            assert driver.wait(timeout=60) == 128 + signal.SIGTERM
+            assert driver.wait(timeout=60) == exit_code
         finally:
             if driver.poll() is None:  # the old handler deadlocked here: never leak it
                 driver.kill()
@@ -309,6 +319,35 @@ class TestInterruptedCaptureStopsTheWorkload:
                 target.check()
         assert stopped.value.code == 128 + signal.SIGTERM
         assert signal.getsignal(signal.SIGTERM) is not handler  # restored on exit
+
+    def test_ctrl_c_is_recorded_once_and_a_second_one_escapes(self) -> None:
+        from novafabric.runners import _local
+
+        before = signal.signal(signal.SIGINT, signal.default_int_handler)
+        try:
+            with _local._forward_termination() as target:
+                handler = signal.getsignal(signal.SIGINT)
+                assert callable(handler)
+                assert handler is not signal.default_int_handler
+                handler(signal.SIGINT, None)  # the first Ctrl-C: recorded, not raised
+                assert target.received == signal.SIGINT
+                with pytest.raises(KeyboardInterrupt):
+                    target.check()  # the supervisor raises it, outside Popen
+                with pytest.raises(KeyboardInterrupt):
+                    handler(signal.SIGINT, None)  # a second Ctrl-C escapes at once
+            assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+        finally:
+            signal.signal(signal.SIGINT, before)
+
+    def test_an_ignored_sigint_stays_ignored(self) -> None:
+        from novafabric.runners import _local
+
+        before = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            with _local._forward_termination():
+                assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+        finally:
+            signal.signal(signal.SIGINT, before)
 
     def test_a_workload_that_ignores_sigterm_is_killed_after_the_grace_period(
         self, tmp_path: Path

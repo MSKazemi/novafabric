@@ -505,13 +505,16 @@ longer forwards the submitting shell's environment (ADR-0270).
   Prometheus pull reader on `0.0.0.0:8888`. `deploy/k8s/README.md` lists what still stops the
   manifests from running (no `kafka` exporter in any build, a refused `keystore_endpoint`, and
   metrics on `:8888` only from the OCB build).
-- **`nova capture` no longer hangs after forwarding SIGTERM/SIGHUP to the workload.** The
-  forwarding handler raised its exit from inside the signal handler, which could land just after
-  Python's `Popen.wait` took its internal lock and before it released it; the grace-period wait
-  then blocked on that lock forever. The handler now only records and forwards the signal, and
-  the runner ends the capture with `128 + signum` from its own wait loop. The intermittent CI
-  timeout of `test_sigterm_to_nova_capture_is_forwarded_to_the_workload` was this hang; a new
-  test reproduces the exact timing deterministically.
+- **`nova capture` stops the workload and exits on SIGTERM, SIGHUP or Ctrl-C (SIGINT) without
+  hanging.** The signal used to end the capture by raising from inside the signal handler, which
+  could land just after Python's `Popen.wait` took its internal lock and before it released it;
+  the grace-period wait then blocked on that lock forever. The handlers now only record the signal
+  (SIGTERM/SIGHUP are still forwarded at once), and the runner raises from its own wait loop:
+  `128 + signum` for SIGTERM/SIGHUP, `KeyboardInterrupt` (exit `130`) for Ctrl-C, which still
+  reaches the workload's group as SIGINT. A second Ctrl-C still abandons the grace-period wait,
+  and an ignored SIGINT stays ignored. The intermittent CI timeout of
+  `test_sigterm_to_nova_capture_is_forwarded_to_the_workload` was this hang; new tests reproduce
+  the exact timing deterministically for SIGTERM and SIGINT.
 
 ### Security
 

@@ -55,7 +55,7 @@ DEFAULT_TIMEOUT_S = 600.0
 #: Seconds an interrupted workload gets to exit after the forwarded signal, before SIGKILL.
 INTERRUPT_GRACE_S = 10.0
 _DRAIN_TIMEOUT_S = 5.0
-#: Longest single wait between checks for a forwarded SIGTERM/SIGHUP; see :func:`_wait_for_exit`.
+#: Longest single wait between checks for a recorded signal; see :func:`_wait_for_exit`.
 _SIGNAL_POLL_S = 0.25
 #: Bytes of each of stdout and stderr kept in memory (and in the capsule); the rest
 #: is read and counted, never buffered (review capture-runners-10).
@@ -169,25 +169,34 @@ class _ForwardTarget:
 
     def __init__(self) -> None:
         self.pgid: int | None = None
-        #: The first forwarded signal ``nova capture`` received, if any.
+        #: The first SIGTERM, SIGHUP or SIGINT ``nova capture`` received, if any.
         self.received: int | None = None
 
     def attach(self, pgid: int) -> None:
         """Start forwarding to *pgid*; deliver a signal that arrived before it existed."""
         self.pgid = pgid
-        if self.received is not None:
-            _signal_group(pgid, self.received)
+        received = self.received
+        if received is not None and received in _FORWARDED_SIGNALS:
+            _signal_group(pgid, received)  # SIGINT reaches the group via _stop_group
         self.check()
 
     def check(self) -> None:
-        """End the capture with ``128 + signum`` once a forwarded signal has arrived."""
-        if self.received is not None:
-            raise SystemExit(128 + self.received)
+        """End the capture once a signal has arrived.
+
+        Ctrl-C (SIGINT) raises :class:`KeyboardInterrupt`, as Python's default
+        handler would; SIGTERM/SIGHUP exit ``128 + signum``.
+        """
+        if self.received is None:
+            return
+        if self.received == signal.SIGINT:
+            raise KeyboardInterrupt
+        raise SystemExit(128 + self.received)
 
 
 @contextmanager
 def _forward_termination() -> Iterator[_ForwardTarget]:
-    """While the workload runs, SIGTERM/SIGHUP to ``nova capture`` reach the workload too.
+    """While the workload runs, SIGTERM/SIGHUP to ``nova capture`` reach the workload too,
+    and Ctrl-C is acted on outside the standard library.
 
     The workload runs in its own session (so a timeout can kill its whole tree), so
     signals sent to ``nova capture`` — a scheduler's SIGTERM, ``kill``, a closing
@@ -198,12 +207,20 @@ def _forward_termination() -> Iterator[_ForwardTarget]:
     ``128 + signum`` and waits out the grace period. Signal handlers can be set only
     on the main thread; elsewhere this is a no-op.
 
-    The handler never raises. A Python signal handler runs between any two
-    bytecodes of the main thread, and an exception raised there once landed just
-    after ``Popen.wait`` had taken the Popen's internal wait lock and before the
-    ``try`` that releases it: the lock stayed held, so the grace-period wait could
-    never reap the workload and ``nova capture`` hung after forwarding the signal.
-    The exception is now raised by the supervisor, outside the standard library.
+    The handlers never raise for the first signal. A Python signal handler runs
+    between any two bytecodes of the main thread, and an exception raised there
+    once landed just after ``Popen.wait`` had taken the Popen's internal wait lock
+    and before the ``try`` that releases it: the lock stayed held, so the
+    grace-period wait could never reap the workload and ``nova capture`` hung after
+    forwarding the signal. The exception is now raised by the supervisor, outside
+    the standard library.
+
+    Ctrl-C takes the same route while Python's default SIGINT handler is in place
+    (an ignored or custom SIGINT handler is left alone): the first Ctrl-C is only
+    recorded, :meth:`_ForwardTarget.check` raises :class:`KeyboardInterrupt`, and
+    :meth:`LocalRunner._supervise` sends SIGINT to the workload's group as before
+    (``nova capture`` exits 130). Ctrl-C after any recorded signal goes to the
+    default handler, so a second Ctrl-C still abandons the grace-period wait.
 
     The handler is installed *before* the workload is spawned: installed after
     ``Popen`` returned, a signal landing in between killed ``nova capture`` outright
@@ -222,7 +239,14 @@ def _forward_termination() -> Iterator[_ForwardTarget]:
         if target.pgid is not None:  # no workload yet: attach() delivers it
             _signal_group(target.pgid, signum)
 
+    def interrupt(signum: int, frame: FrameType | None) -> None:
+        if target.received is not None:
+            signal.default_int_handler(signum, frame)  # a second Ctrl-C: escape
+        target.received = signum  # the supervisor raises KeyboardInterrupt
+
     previous = {sig: signal.signal(sig, forward) for sig in _FORWARDED_SIGNALS}
+    if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+        previous[signal.SIGINT] = signal.signal(signal.SIGINT, interrupt)
     try:
         yield target
     finally:
@@ -238,7 +262,8 @@ def _wait_for_exit(proc: subprocess.Popen[bytes], target: _ForwardTarget, timeou
     caller then stops the group after :data:`INTERRUPT_GRACE_S`).
 
     Raises:
-        SystemExit: a forwarded signal arrived (``128 + signum``).
+        KeyboardInterrupt: Ctrl-C arrived.
+        SystemExit: SIGTERM or SIGHUP arrived (``128 + signum``).
         subprocess.TimeoutExpired: the workload outlived *timeout*.
     """
     deadline = time.monotonic() + timeout
