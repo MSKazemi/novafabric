@@ -6,7 +6,9 @@
  * the `nova verify` command an auditor runs offline to check it independently.
  * The status is always text (icons are decorative), the list is an ordered
  * list of labelled articles, and the verdict never reads stronger than the
- * weakest check.
+ * weakest check. The summary (copy or download) is the shareable form: it uses
+ * `<capsule_dir>` and `<local path>` in place of this host's paths, and carries
+ * no access token.
  */
 import { useId, useState } from 'react';
 import { clsx } from 'clsx';
@@ -15,10 +17,14 @@ import CopyButton from '../../ui/CopyButton';
 import {
   STATUS_WORDS,
   buildTrustChecks,
+  summaryFilename,
   trustSummary,
   trustVerdict,
   type TrustStatus,
 } from './checks';
+
+const ACTION_CLASS =
+  'text-xs px-2 py-1 rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors';
 
 const STATUS_ICON: Record<TrustStatus, string> = {
   passed: '✓',
@@ -53,12 +59,29 @@ function CopySummary({ text }: { text: string }) {
     }
   }
   return (
-    <button
-      type="button"
-      onClick={copy}
-      className="text-xs px-2 py-1 rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors"
-    >
-      {copied ? 'Summary copied' : 'Copy summary'}
+    <>
+      <button type="button" onClick={copy} className={ACTION_CLASS}>
+        {copied ? 'Summary copied' : 'Copy summary'}
+      </button>
+      {/* Always present, so a screen reader announces the change; a focused button's new text is not spoken. */}
+      <span role="status" className="sr-only">{copied ? 'Verification summary copied to the clipboard.' : ''}</span>
+    </>
+  );
+}
+
+/** Saves the same summary as a `.txt` file: built in the browser, nothing is sent anywhere. */
+function DownloadSummary({ text, filename }: { text: string; filename: string }) {
+  function download() {
+    const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+  return (
+    <button type="button" onClick={download} className={ACTION_CLASS} data-testid="trust-summary-download">
+      Download summary
     </button>
   );
 }
@@ -75,6 +98,8 @@ export default function TrustChecks({
   const headingId = useId();
   const checks = buildTrustChecks(result, capsulePath);
   const verdict = trustVerdict(result, checks);
+  const summary = trustSummary(runId, result);
+  const summaryNoteId = `${headingId}-summary-note`;
 
   return (
     <section
@@ -92,7 +117,16 @@ export default function TrustChecks({
           </p>
           <p className="text-[10px] text-[var(--color-text-muted)]">{verdict.detail}</p>
         </div>
-        <CopySummary text={trustSummary(runId, result, checks, capsulePath)} />
+        <div className="space-y-1 text-right">
+          <div role="group" aria-label="Share this verification" aria-describedby={summaryNoteId} className="flex gap-2 justify-end">
+            <CopySummary text={summary} />
+            <DownloadSummary text={summary} filename={summaryFilename(runId)} />
+          </div>
+          <p id={summaryNoteId} className="text-[10px] text-[var(--color-text-faint)] max-w-[18rem]">
+            For a review ticket: every check with its status in words. Local paths read
+            &lt;capsule_dir&gt; or &lt;local path&gt;; no access token is included.
+          </p>
+        </div>
       </header>
 
       <p className="text-[10px] text-[var(--color-text-faint)]">
@@ -132,6 +166,10 @@ export default function TrustChecks({
                         <li key={i} className="break-all font-mono text-[10px]">{e}</li>
                       ))}
                     </ul>
+                  </dd>
+                  <dt className="text-[var(--color-text-faint)]">In --json output</dt>
+                  <dd className="min-w-0 break-all font-mono text-[10px] text-[var(--color-text-muted)]">
+                    {c.jsonFields.join(', ')}
                   </dd>
                   <dt className="text-[var(--color-text-faint)]">Check it yourself</dt>
                   <dd className="flex items-start gap-2 min-w-0">

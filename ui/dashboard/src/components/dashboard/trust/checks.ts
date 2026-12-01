@@ -40,6 +40,8 @@ export interface TrustCheck {
   evidence: string[];
   /** The exact `nova verify …` command an auditor runs offline for this check. */
   command: string;
+  /** The keys of that command's `--json` output that report this check. */
+  jsonFields: readonly string[];
 }
 
 /** Placeholder used when the capsule path is not known. */
@@ -70,7 +72,26 @@ export function verifyCommands(capsulePath?: string | null) {
   };
 }
 
-type Check = Omit<TrustCheck, 'command'>;
+/**
+ * The keys of `nova verify --json` that report each check — every one exists in
+ * that output (src/novafabric/cli/verify.py, the `_emit_json` payload), which
+ * tests/serve/test_run_verify_per_check_fields.py pins by reading this block.
+ */
+export const VERIFY_JSON_FIELDS: Record<string, readonly string[]> = {
+  'signature': ['signature_ok', 'pae_encoding', 'signing_intent'],
+  'timestamp-token': ['timestamp_ok', 'timestamp_present', 'timestamp_gen_time'],
+  'timestamp-trust': ['timestamp_trust', 'tsa_chain_checked', 'tsa_chain_ok'],
+  'log-inclusion': ['log_inclusion', 'log_integrity_ok', 'log_notes'],
+  'sealer-log': ['sealer_log'],
+  'manifest-binding': ['capsule_binding_ok', 'manifest_file', 'unsealed_manifests', 'unsealed_refs', 'binding_errors'],
+  'evidence-binding': ['capsule_binding_ok', 'binding_errors', 'first_divergence'],
+  'capsule-id': ['capsule_id_ok'],
+  'signer-identity': ['identity_trust', 'signer_subject', 'ca_chain_checked', 'ca_chain_ok'],
+  'capture-integrity': ['capture_tampered'],
+  'special-entries': ['special_entries'],
+};
+
+type Check = Omit<TrustCheck, 'command' | 'jsonFields'>;
 
 function signature(r: CapsuleVerifyResult): Check {
   const base = {
@@ -371,7 +392,7 @@ export function buildTrustChecks(r: CapsuleVerifyResult, capsulePath?: string | 
   ].map(fn => fn(r));
   return rows.map(row => {
     const sealed: Check = r.sealed === false ? { ...row, status: 'not_established', reason: NOT_SEALED } : row;
-    return { ...sealed, command: commands[COMMAND_FOR[row.id] ?? 'json'] };
+    return { ...sealed, command: commands[COMMAND_FOR[row.id] ?? 'json'], jsonFields: VERIFY_JSON_FIELDS[row.id] ?? [] };
   });
 }
 
@@ -395,7 +416,7 @@ export function trustVerdict(r: CapsuleVerifyResult, checks: TrustCheck[]): Trus
       headline: failed > 0
         ? `Verification failed: ${failed} of ${checks.length} checks failed.`
         : 'Verification failed: nova verify rejects this capsule.',
-      detail: 'nova verify exits 1 on this capsule. The errors the verifier reported are listed above.',
+      detail: 'nova verify exits 1 on this capsule. Each failed check says why; the errors the verifier reported are listed with the result.',
     };
   }
   if (r.valid === undefined) {
@@ -417,23 +438,134 @@ export function trustVerdict(r: CapsuleVerifyResult, checks: TrustCheck[]): Trus
   };
 }
 
-/** A plain-text summary a reviewer can paste into a ticket or report. */
-export function trustSummary(
-  runId: string,
-  r: CapsuleVerifyResult,
-  checks: TrustCheck[],
-  capsulePath?: string | null,
-): string {
+/** Replaces every local path in `text` (here: absolute POSIX, `~/…`, `C:\…`, `file://…`). */
+export const LOCAL_PATH = '<local path>';
+
+/** `file:` URIs, wherever they appear (the `:` before `//` keeps them out of the path rule). */
+const FILE_URI_RE = /\bfile:\/\/[^\s'"<>()[\],;]*/gi;
+/** A quoted local path, as Python error messages print one: up to the closing quote, spaces included. */
+const QUOTED_PATH_RE = /(['"])((?:~?\/|[A-Za-z]:\\)[^'"\n\r]*)\1/g;
+/**
+ * An unquoted local path. After the first token it absorbs each following
+ * space-separated token that continues the path (contains `/`, or `\` for a
+ * drive path), so `/home/a/my capsules/run 1/x.yaml` is redacted whole.
+ */
+const LOCAL_PATH_RE = new RegExp(
+  String.raw`(^|[\s'"(\[=,;])(` +
+    String.raw`~?\/[^\s'"()\[\],;:]+(?: +[^\s'"()\[\],;:/]*\/[^\s'"()\[\],;:]*)*` +
+    String.raw`|[A-Za-z]:\\[^\s'"()\[\],;]+(?: +[^\s'"()\[\],;\\]*\\[^\s'"()\[\],;]*)*` +
+    ')',
+  'g',
+);
+
+/**
+ * Removes local paths from text that leaves this host: `file://` URIs, quoted
+ * paths (spaces included), and unquoted absolute (`/home/…`), home-relative
+ * (`~/…`) or Windows drive paths that start at the beginning of the text or
+ * after a space, quote, bracket, `=`, `,` or `;`. Capsule-relative names
+ * (`.seal/manifest.dsse`, `outputs/x`), web URLs (`https://…`) and words such
+ * as `signer/TSA` are kept — unless they directly continue a redacted path.
+ */
+export function redactLocalPaths(text: string): string {
+  return text
+    .replace(FILE_URI_RE, LOCAL_PATH)
+    .replace(QUOTED_PATH_RE, (_m, quote: string) => `${quote}${LOCAL_PATH}${quote}`)
+    // A sentence-ending full stop after a path stays in the text.
+    .replace(LOCAL_PATH_RE, (_m, lead: string, path: string) =>
+      `${lead}${LOCAL_PATH}${/\.+$/.exec(path)?.[0] ?? ''}`,
+    );
+}
+
+/** Longest value, in characters, one summary field carries; longer ones are cut and say so. */
+export const MAX_SUMMARY_VALUE = 300;
+/** Most list items (errors, files a check looked at) one summary field carries. */
+export const MAX_SUMMARY_ITEMS = 20;
+
+/** C0 and C1 controls, DEL, Unicode line/paragraph separators and bidirectional controls. */
+// eslint-disable-next-line no-control-regex
+const UNSAFE_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+const ESCAPES: Record<string, string> = { '\n': '\\n', '\r': '\\r', '\t': '\\t' };
+
+/**
+ * One untrusted value (an id, subject, file name, reason or error that came
+ * from the capsule or the verifier) as a single safe line of text: local paths
+ * redacted first, then every control, line-break and bidi character shown as a
+ * visible escape (`\n`, `\r`, `\u001b`), then cut at `MAX_SUMMARY_VALUE`. A value
+ * can therefore never start a new line in the summary, fake a verdict, or carry
+ * terminal escape sequences into a ticket.
+ */
+export function summaryValue(value: unknown): string {
+  const escaped = redactLocalPaths(String(value ?? '')).replace(
+    UNSAFE_CHARS_RE,
+    ch => ESCAPES[ch] ?? `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  );
+  return escaped.length > MAX_SUMMARY_VALUE
+    ? `${escaped.slice(0, MAX_SUMMARY_VALUE)}… (${escaped.length - MAX_SUMMARY_VALUE} more characters cut)`
+    : escaped;
+}
+
+function summaryList(values: readonly string[]): string[] {
+  const shown = values.slice(0, MAX_SUMMARY_ITEMS).map(summaryValue);
+  return values.length > MAX_SUMMARY_ITEMS ? [...shown, `… and ${values.length - MAX_SUMMARY_ITEMS} more`] : shown;
+}
+
+/** A file name for the downloaded summary: the run id, reduced to safe characters. */
+export function summaryFilename(runId: string): string {
+  const id = runId.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^[._]+/, '').slice(0, 80) || 'run';
+  return `nova-verification-${id}.txt`;
+}
+
+/**
+ * A plain-text summary a reviewer can paste into a ticket or attach to a report.
+ *
+ * Safe to share: it is built only from the run id and the verification result —
+ * never the access token or any capture content — its commands use the
+ * `<capsule_dir>` placeholder instead of this host's capsule path, and every
+ * local path in a value is replaced with `<local path>`.
+ *
+ * Safe to read: the verdict is always the second line, written only from fixed
+ * text and counts, before any value from the capsule. Every such value (run id,
+ * capsule id, names, reasons, files, errors) passes `summaryValue`, so it stays
+ * on its own line, shows control characters as escapes and is length-capped;
+ * the capsule id is labelled as recorded. Each check keeps its status in words,
+ * so a check that did not run reads "Not established", never "Passed".
+ */
+export function trustSummary(runId: string, r: CapsuleVerifyResult): string {
+  const checks = buildTrustChecks(r);
   const verdict = trustVerdict(r, checks);
-  const commands = verifyCommands(capsulePath);
+  const commands = verifyCommands();
+  const count = (s: TrustStatus) => checks.filter(c => c.status === s).length;
+  const errors = r.errors ?? [];
   const lines = [
-    `NovaFabric verification of run ${runId}`,
-    verdict.headline,
+    'NovaFabric verification summary',
+    `Verdict: ${verdict.headline}`,
+    `Checks: ${count('passed')} passed, ${count('failed')} failed, ` +
+      `${count('not_established')} not established, ${count('not_applicable')} not applicable.`,
+    summaryValue(verdict.detail),
+    `Run: ${summaryValue(runId)}`,
+    ...(r.capsule_id
+      ? [`Capsule id (as recorded in .seal/log-entry.json, unverified; see the capsule_id check): ${summaryValue(r.capsule_id)}`]
+      : []),
+    r.configured
+      ? 'Checked by the dashboard server with its host’s novaseal.yaml (its logs and trust anchors).'
+      : 'Checked by the dashboard server from the capsule’s own files (no novaseal.yaml, local log or trust anchor).',
+    `Values quoted from the capsule or the verifier are shown as recorded, one line each: control characters as escapes such as \\n, cut after ${MAX_SUMMARY_VALUE} characters.`,
     '',
-    ...checks.map(c => `- ${c.name}: ${STATUS_WORDS[c.status]} — ${c.reason}`),
+    ...checks.flatMap((c, i) => [
+      `${i + 1}. ${summaryValue(c.name)}: ${STATUS_WORDS[c.status]}`,
+      `   Reason: ${summaryValue(c.reason)}`,
+      `   Looked at: ${summaryList(c.evidence).join('; ')}`,
+      `   In nova verify --json: ${c.jsonFields.join(', ')}`,
+      `   Check offline: ${c.command}`,
+    ]),
+    ...(errors.length > 0
+      ? ['', 'Errors the verifier reported (as recorded):', ...summaryList(errors).map(e => `- ${e}`)]
+      : []),
     '',
-    `Check it yourself, offline: ${commands.json}`,
+    `Check it yourself, offline, on your own copy of the capsule directory: ${commands.json}`,
     `Require every claim to be anchored: ${commands.strict}`,
+    'Replace each <…> with your own path or file. nova verify needs no server and no network.',
+    'A passed check states what the cryptography established about these files, not that their content is correct, compliant or certified.',
   ];
-  return lines.join('\n');
+  return redactLocalPaths(lines.join('\n'));
 }
