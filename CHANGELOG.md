@@ -376,6 +376,12 @@ longer forwards the submitting shell's environment (ADR-0270).
   `collector/go.mod` and `go.sum`, and `TestBuilderConfigVersionsMatchGoMod` fails it until the OCB
   config's `gomod:` pins and the `builder` install in `collector-ci.yml` follow; the version strings in
   prose are listed too, since no test reads them. `docs/ci.md` links to the list.
+- **Checking files downloaded from PyPI and the chart registry against a release manifest (#221,
+  experimental).** `docs/release-manifest.md` gains a recipe: download the wheel with `pip download`
+  and the chart `.tgz` with `helm pull` into an empty directory, then run `release_manifest.py
+  verify`. A listed file that was not downloaded is reported as missing by name (exit 4), distinct
+  from a file that differs (exit 1). No release publishes a manifest yet, so the recipe needs one
+  you trust from elsewhere. Test: `tests/test_release_manifest.py`.
 
 ### Fixed
 
@@ -666,6 +672,15 @@ longer forwards the submitting shell's environment (ADR-0270).
   platform that can open files relative to a directory descriptor (Linux, macOS). Tests in
   `tests/test_release_manifest.py` cover a symlinked `--dir`, a symlinked intermediate directory,
   and a directory or parent swapped during the check.
+- **`release_manifest.py generate` reads its directory the way `verify` does (#221).** It opens
+  `--dir` once, refusing a symlink as `--dir`, lists the directory and opens every file through
+  that open directory without following symlinks, and decides the type on the open file, so a file
+  swapped for a symlink, FIFO or directory after the listing is refused, and renaming or replacing
+  `--dir` or a parent mid-run does not change what is recorded. It now also refuses a directory
+  with more than 1,000 entries, a file larger than 16 GiB, and a file whose size or modification
+  time changes while it is hashed, so the size and SHA-256 recorded are those of the bytes read.
+  All refusals keep exit 1. `verify`'s behaviour is unchanged. Docs:
+  [Release manifest](docs/release-manifest.md#use-it). Tests: `tests/test_release_manifest.py`.
 
 ## [0.109.0] - 2026-11-22
 

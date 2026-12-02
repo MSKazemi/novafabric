@@ -49,6 +49,21 @@ digits, `.`, `_`, `+`, `-`, not starting with a dot or a dash); two names that d
 case; an empty directory; an image given by tag; a `--tag` that is not `v<version>`. The
 output file must be outside `--dir`.
 
+`generate` reads `--dir` the way `verify` does (below): it opens the directory once, refusing a
+symlink as `--dir` (pass the real path), and lists and opens every file relative to that open
+directory without following symlinks. The type is decided on the open file, so a file replaced by
+a symlink, a FIFO or a directory after the listing is refused, and renaming or replacing `--dir`,
+or a directory above it, while it runs does not change what is recorded. It also refuses, with
+exit 1:
+
+- a directory with more than 1,000 entries;
+- a file larger than 16 GiB;
+- a file whose size or modification time changes while it is hashed (a build still writing it,
+  for example). Run `generate` after the build has finished.
+
+The size and SHA-256 recorded are those of the bytes read. Entries are recorded in name order, so
+the order in which the files were written does not change the manifest.
+
 Check downloaded artifacts against it:
 
 ```bash
@@ -78,6 +93,33 @@ mismatch (exit 1). This needs a platform that can open files relative to a direc
 
 All problems are reported. When there is more than one kind, the exit code is the first that
 applies in the order 3, 1, 4, 5.
+
+### Check files downloaded from the public channels
+
+> **Status: experimental**, like `verify` itself. No release publishes a manifest yet, so this
+> recipe needs a manifest you trust from elsewhere (for example, one you generated from your own
+> build of the release tag). A manifest published with each release is **future design**
+> (issue #221).
+
+`verify` makes no network call. Download the release files first, with the tools of each channel,
+into one empty directory, keeping the file names the channel gives them:
+
+```bash
+V=0.110.0
+python -m pip download "novafabric==$V" --no-deps --only-binary=:all: -d downloaded/
+helm pull oci://ghcr.io/mskazemi/charts/novafabric --version "$V" -d downloaded/
+python3 scripts/release_manifest.py verify --manifest release-manifest.json --dir downloaded/
+```
+
+`helm pull` without `--untar` keeps the chart `.tgz`, which is the file the manifest hashes. A
+file you downloaded and that differs is exit 1. A file the manifest lists and you did not download
+(the sdist or the SBOM, for example) is reported as `MISSING` by name, exit 4: that
+says "not checked", not "wrong". Download every listed file to get exit 0. A file in the directory
+that the manifest does not list is exit 5, so start from an empty directory.
+
+This checks the files, not who published them. To check that the wheel and the image were built
+by the release workflow, use the attestation and signature checks of
+[Operator playbook §2](ops/playbook.md#2-check-the-release-artifacts-before-you-install-them).
 
 ## What it does not do (yet)
 
