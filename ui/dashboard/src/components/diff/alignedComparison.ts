@@ -363,6 +363,16 @@ export function describeDivergence(d: FirstDivergenceDetail): string {
   return `Step ${d.index}: ${what} ${d.reason}${aspects}`;
 }
 
+/**
+ * The first divergence as one spoken sentence, for the live region when a
+ * comparison loads: "First divergence is at step 3, a model call changed (request)."
+ * Worded apart from `describeDivergence` so the two never read as one text.
+ */
+export function announceDivergence(d: FirstDivergenceDetail): string {
+  const aspects = d.aspects.length > 0 ? ` (${d.aspects.join(', ')})` : '';
+  return `First divergence is at step ${d.index}, a ${d.eventType.replace('_', ' ')} ${d.reason}${aspects}.`;
+}
+
 /** How the step index was counted, so a per-stream position is never read as a time order. */
 export function describeTimeline(d: FirstDivergenceDetail): string {
   return d.timeline === 'started_at'
