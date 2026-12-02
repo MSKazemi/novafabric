@@ -42,9 +42,12 @@ on:
 permissions:
   contents: read
 
+# A pull request cancels its own older run when new commits land. Every other
+# run gets a group of its own commit, so a newer commit's run, or a re-run of an
+# older one, never cancels another commit's run.
 concurrency:
-  group: license-policy-${{ github.ref }}
-  cancel-in-progress: true
+  group: license-policy-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   license-policy:
@@ -61,6 +64,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
@@ -77,7 +81,7 @@ jobs:
         # --all-extras so the gate sees every optional dependency too; a
         # plain `uv sync` hides the extras' licenses entirely (the same
         # omission that made the unit job unable to pass — see BL-022).
-        run: uv sync --all-extras
+        run: uv sync --frozen --all-extras
 
       - name: License policy gate
         # --ignore novafabric: our own distribution is what we ship, not what

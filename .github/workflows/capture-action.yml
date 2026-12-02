@@ -22,9 +22,12 @@ on:
 permissions:
   contents: read
 
+# A pull request cancels its own older run when new commits land. Every other
+# run gets a group of its own commit, so a newer commit's run, or a re-run of an
+# older one, never cancels another commit's run.
 concurrency:
-  group: capture-action-${{ github.ref }}
-  cancel-in-progress: true
+  group: capture-action-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   success-path:
@@ -40,6 +43,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Write a workload
         run: |
@@ -80,6 +84,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Write a workload that exits non-zero
         run: |
