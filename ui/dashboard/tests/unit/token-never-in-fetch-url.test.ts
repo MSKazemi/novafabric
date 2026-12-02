@@ -114,13 +114,39 @@ describe('every non-streaming request sends the token as a header, never in the 
 
 const SRC = join(__dirname, '../../src');
 
-/** Code that writes a token into a URL: `?token=${…}`, `&token=…`, a params object or setter. */
-const TOKEN_IN_URL = [
-  /[?&]token=\$\{/,
-  /[?&]token='\s*\+/,
-  /URLSearchParams\(\{[^}]*\btoken\b/,
-  /\.(?:set|append)\(\s*['"]token['"]/,
+/**
+ * Code that writes a token into a URL. Matched against the whole file (comments
+ * stripped), not line by line, so a params object or call split over several
+ * lines is caught too:
+ *   - `?token=${…}`, `&token=${…}`, `` `token=${…}` ``, `'token=' + …`
+ *   - `new URLSearchParams({ …, token, … })` / `{ token: … }` (any layout)
+ *   - `.set('token', …)` / `.append("token", …)` (any layout)
+ */
+const TOKEN_IN_URL: RegExp[] = [
+  /\btoken=(?:\$\{|['"`]\s*\+)/g,
+  /URLSearchParams\(\s*\{[^}]*?\btoken\b[^}]*\}/g,
+  /\.(?:set|append)\(\s*['"`]token['"`]/g,
 ];
+
+/** Block comments and whole-line `//` comments removed, newlines kept (line numbers stay right). */
+function stripComments(text: string): string {
+  return text
+    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
+    .replace(/^\s*\/\/.*$/gm, '');
+}
+
+/** Every token-in-URL site in `text`, as `line: snippet`. */
+function tokenInUrlSites(text: string): string[] {
+  const code = stripComments(text);
+  const sites: Array<[number, string]> = [];
+  for (const re of TOKEN_IN_URL) {
+    for (const m of code.matchAll(re)) {
+      const line = code.slice(0, m.index).split('\n').length;
+      sites.push([line, m[0].replace(/\s+/g, ' ').slice(0, 80)]);
+    }
+  }
+  return sites.sort((a, b) => a[0] - b[0]).map(([line, snip]) => `${line}: ${snip}`);
+}
 
 /**
  * The only places a token may still go into a URL, each a transport that cannot
@@ -139,28 +165,65 @@ function sourceFiles(dir: string): string[] {
   for (const name of readdirSync(dir)) {
     const full = join(dir, name);
     if (statSync(full).isDirectory()) out.push(...sourceFiles(full));
-    else if (/\.(ts|tsx)$/.test(name) && !/\.test\.tsx?$/.test(name)) out.push(full);
+    else if (/\.(ts|tsx|astro)$/.test(name) && !/\.test\.tsx?$/.test(name)) out.push(full);
   }
   return out;
 }
 
-function isComment(line: string): boolean {
-  const t = line.trim();
-  return t.startsWith('//') || t.startsWith('*') || t.startsWith('/*');
-}
+describe('the scan itself catches the shapes it must', () => {
+  // The request() helper as it stood before #278: the token on its own line of a
+  // multi-line params object. A line-based scan missed it.
+  const OLD_REQUEST = `
+async function request<T>(path: string, query: Record<string, unknown> = {}): Promise<T> {
+  const { token, base } = getCfg();
+  const params = new URLSearchParams({
+    token,
+    ...Object.fromEntries(
+      Object.entries(query)
+        .filter(([, v]) => v !== undefined && v !== null)
+        .map(([k, v]) => [k, String(v)]),
+    ),
+  });
+  const res = await fetch(\`\${base}\${path}?\${params.toString()}\`);
+}`;
+
+  it('flags the multi-line params object of the old request() helper', () => {
+    expect(tokenInUrlSites(OLD_REQUEST)).toEqual([expect.stringMatching(/^4: URLSearchParams\(\{ token,/)]);
+  });
+
+  it.each([
+    ['template literal', 'fetch(`${base}/api/x?a=1&token=${encodeURIComponent(t)}`)'],
+    ['template literal split over lines', 'const u = `${base}/api/x?a=1\n  &token=${t}`;'],
+    ['string concatenation', "const u = base + '/api/x?token=' + t;"],
+    ['params object with a key', 'new URLSearchParams({ format,\n  token: t })'],
+    ['setter split over lines', "sp.set(\n  'token',\n  t)"],
+    ['append', 'sp.append("token", t)'],
+  ])('flags a %s', (_name, code) => {
+    expect(tokenInUrlSites(code)).toHaveLength(1);
+  });
+
+  it.each([
+    ['the header helper', 'fetch(url, withBearer(token))'],
+    ['a params object without the token', 'new URLSearchParams({ format })\nconst token = 1;'],
+    ['a comment', '// sends ?token=${t} on the stream\n/* sp.set("token", t) */'],
+    ['access_token in prose', 'const s = `access_token=${x}`;'],
+  ])('does not flag %s', (_name, code) => {
+    expect(tokenInUrlSites(code)).toEqual([]);
+  });
+});
 
 describe('source scan: no new token-in-URL site', () => {
   const hits: Record<string, string[]> = {};
   for (const file of sourceFiles(SRC)) {
     const rel = relative(SRC, file).split(sep).join('/');
-    readFileSync(file, 'utf8').split('\n').forEach((line, i) => {
-      if (isComment(line)) return;
-      if (TOKEN_IN_URL.some((re) => re.test(line))) (hits[rel] ??= []).push(`${i + 1}: ${line.trim()}`);
-    });
+    const sites = tokenInUrlSites(readFileSync(file, 'utf8'));
+    if (sites.length) hits[rel] = sites;
   }
 
-  it('scans the dashboard source (the glob is not empty)', () => {
-    expect(sourceFiles(SRC).length).toBeGreaterThan(50);
+  it('scans the dashboard source, .astro pages included (the glob is not empty)', () => {
+    const files = sourceFiles(SRC);
+    expect(files.length).toBeGreaterThan(50);
+    expect(files.some((f) => f.endsWith('.astro'))).toBe(true);
   });
 
   it('puts a token into a URL only where no header can be sent', () => {
