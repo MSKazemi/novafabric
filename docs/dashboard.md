@@ -296,9 +296,13 @@ or written.
     text *start time not recorded*, and counts them above the chart; before, such a call was
     drawn at offset 0, as if it ran first. A call with no recorded status is drawn grey
     (*outcome unknown*), as in the Events view, not red.
-  - Screen readers hear the selection politely (*Trace: tool call send_email selected.*);
-    focus stays where it was. No new keys: the call buttons are in the Tab order. The
-    Thread and Swimlane tabs do not follow the selection yet and say so.
+  - Screen readers hear the selection once, politely (*Trace: tool call send_email
+    selected.*, or why it is not drawn); choosing a call keeps focus on it. **Show in trace**
+    moves focus to the selected call's button and **Open in Events** to the event list, with
+    the selected event scrolled into view, since the clicked button is gone with the old
+    view. Opening either view from a link or the view switcher takes no focus. No new keys:
+    the call buttons are in the Tab order. The Thread and Swimlane tabs do not follow the
+    selection yet and say so.
 - **Not in this slice:** the failure reason in the run list rows (the run index has no error
   column yet), server-side failure-first ordering of the whole list, trace spans
   (`trace.jsonl`) as rows of the event list, the Thread and Swimlane tabs following the

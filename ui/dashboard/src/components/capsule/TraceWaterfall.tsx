@@ -39,6 +39,9 @@ export interface TraceSync {
   onSelect: (key: string) => void;
   /** Open the selected event's detail (the Events view). */
   onOpenDetail?: (key: string) => void;
+  /** Opened from the Events view: focus the selected row's button once (never on a plain URL load). */
+  focusSelected?: boolean;
+  onFocused?: () => void;
 }
 
 /** DOM id of a call row for an event key (used to scroll it into view). */
@@ -456,6 +459,8 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls, sync }: T
     }
     if (lastAnnounced.current === selectedKey) return;
     lastAnnounced.current = selectedKey;
+    // Arriving with focus: the focused button already speaks the selection.
+    if (selectedRow?.event && sync?.focusSelected) return;
     if (selectedRow?.event) {
       setAnnouncement(`Trace: ${selectedRow.event.label} selected${selectedRow.untimed ? ' (start time not recorded)' : ''}.`);
     } else if (notDrawn) {
@@ -473,11 +478,16 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls, sync }: T
     if (!el) return;
     scrollPending.current = null;
     if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' });
+    if (sync?.focusSelected) {
+      el.querySelector<HTMLButtonElement>('button[aria-current="true"]')?.focus();
+      sync.onFocused?.();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedRow, collapsed]);
 
   const liveRegion = sync ? <p className="sr-only" aria-live="polite">{announcement}</p> : null;
   const notDrawnNote = sync && notDrawn ? (
-    <p role="status" data-testid="trace-not-drawn" className="mb-2 rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] p-2 text-xs text-[var(--color-text-muted)]">
+    <p data-testid="trace-not-drawn" className="mb-2 rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] p-2 text-xs text-[var(--color-text-muted)]">
       The selected event is not drawn here. {notDrawn}
       {sync.onOpenDetail && (
         <>

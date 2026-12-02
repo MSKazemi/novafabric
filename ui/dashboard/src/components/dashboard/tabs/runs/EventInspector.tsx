@@ -256,9 +256,14 @@ export interface EventInspectorProps {
   onOpenIntegrity?: () => void;
   /** #268 — open the Trace view's Waterfall on this event (the selection is shared). */
   onShowInTrace?: (key: string) => void;
+  /** #268 — opened from the trace: focus the list and scroll the selection into view once. */
+  focusOnMount?: boolean;
+  onFocused?: () => void;
 }
 
-export default function EventInspector({ capsule, selectedKey, onSelectKey, onOpenIntegrity, onShowInTrace }: EventInspectorProps) {
+export default function EventInspector({
+  capsule, selectedKey, onSelectKey, onOpenIntegrity, onShowInTrace, focusOnMount, onFocused,
+}: EventInspectorProps) {
   const [localKey, setLocalKey] = useState('');
   const key = selectedKey ?? localKey;
   const select = (k: string) => { if (onSelectKey) onSelectKey(k); else setLocalKey(k); };
@@ -293,7 +298,14 @@ export default function EventInspector({ capsule, selectedKey, onSelectKey, onOp
 
   // Keep the keyboard selection in view (only after a key press: opening the
   // view must not scroll the page).
-  const scrollPending = useRef(false);
+  const scrollPending = useRef(!!focusOnMount);
+  useEffect(() => {
+    if (!focusOnMount) return;
+    listRef.current?.focus();
+    onFocused?.();
+    // Mount only: a plain URL load or view switch never takes focus.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useEffect(() => {
     if (!selected || !scrollPending.current) return;
     scrollPending.current = false;

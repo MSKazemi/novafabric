@@ -16,6 +16,11 @@
  *   marked as such; a call with no recorded status is "outcome unknown".
  * - The selected span's recorded parent is marked, not claimed as a cause.
  * - From the Events detail, "Show in trace" keeps the key and opens the Trace view.
+ * - A not-drawn selection is announced exactly once (the live region; the
+ *   visible note is not a second live region).
+ * - "Open in Events" / "Show in trace" move focus to the opened view's
+ *   selection (and scroll it into view) instead of dropping it to <body>; a
+ *   plain load of either view takes no focus.
  */
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -177,6 +182,13 @@ describe('TraceWaterfall synchronized selection', () => {
     renderWaterfall(c, sync);
     const note = screen.getByTestId('trace-not-drawn');
     expect(note).toHaveTextContent(NOT_DRAWN_TRANSPORT);
+    // Exactly one announcement: the polite live region, not also a role=status note.
+    expect(note).not.toHaveAttribute('role');
+    expect(note.closest('[aria-live],[role="status"],[role="alert"]')).toBeNull();
+    const live = [...document.querySelectorAll('[aria-live],[role="status"],[role="alert"]')]
+      .filter(el => (el.textContent ?? '').includes(NOT_DRAWN_TRANSPORT));
+    expect(live).toHaveLength(1);
+    expect(live[0]).toHaveAttribute('aria-live', 'polite');
     expect(document.querySelectorAll('[data-selected="true"]')).toHaveLength(0);
     await user.click(within(note).getByRole('button', { name: 'Open it in Events' }));
     expect(sync.onOpenDetail).toHaveBeenCalledWith('transport:W1');
@@ -202,6 +214,16 @@ describe('TraceWaterfall synchronized selection', () => {
     expect(screen.getByText('start time not recorded')).toBeInTheDocument();
     expect(screen.getByTestId('trace-untimed')).toHaveTextContent('1 call has no recorded start time');
     expect(document.querySelectorAll('[data-selected="true"]')).toHaveLength(0);
+  });
+
+  it('focuses the selected call once when opened from Events, without a second announcement', () => {
+    const c = makeCapsule();
+    const onFocused = vi.fn();
+    renderWaterfall(c, syncFor(c, 'tool:T2', { focusSelected: true, onFocused }));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /tool call send_email, failed/ }));
+    expect(onFocused).toHaveBeenCalledTimes(1);
+    expect(scrollSpy).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('Trace: tool call send_email selected.')).toBeNull();
   });
 
   it('stays read-only without a sync prop', () => {
@@ -230,6 +252,24 @@ describe('Events ↔ Trace in the run inspector', () => {
     expect(onShowInTrace).toHaveBeenCalledWith('tool:T1');
   });
 
+  it('focuses the list and scrolls the selected event into view when opened from the trace', () => {
+    const onFocused = vi.fn();
+    render(<EventInspector capsule={makeCapsule()} selectedKey="tool:T2" onSelectKey={() => {}} focusOnMount onFocused={onFocused} />);
+    const list = screen.getByRole('listbox');
+    expect(document.activeElement).toBe(list);
+    expect(onFocused).toHaveBeenCalledTimes(1);
+    const option = screen.getByRole('option', { selected: true });
+    expect(scrollSpy).toHaveBeenCalled();
+    expect(scrollSpy.mock.contexts.at(-1)).toBe(option);
+  });
+
+  it('takes no focus and does not scroll on a plain load', () => {
+    const before = document.activeElement;
+    render(<EventInspector capsule={makeCapsule()} selectedKey="tool:T2" onSelectKey={() => {}} />);
+    expect(document.activeElement).toBe(before);
+    expect(scrollSpy).not.toHaveBeenCalled();
+  });
+
   it('says a transport attempt is not in the trace instead of offering the link', () => {
     render(<EventInspector capsule={makeCapsule()} selectedKey="transport:W1" onSelectKey={() => {}} onShowInTrace={() => {}} />);
     expect(screen.queryByRole('button', { name: 'Show in trace (Waterfall)' })).toBeNull();
@@ -251,11 +291,31 @@ describe('Events ↔ Trace in the run inspector', () => {
     expect(setDetailView).toHaveBeenLastCalledWith('trace');
 
     rerender(<RunInspector {...props} detailView="trace" />);
-    expect(screen.getByRole('button', { name: /tool call read_file, ok/ })).toHaveAttribute('aria-current', 'true');
+    const selectedCall = screen.getByRole('button', { name: /tool call read_file, ok/ });
+    expect(selectedCall).toHaveAttribute('aria-current', 'true');
+    // Arrived from "Show in trace": focus is on the selected call, not <body>.
+    expect(document.activeElement).toBe(selectedCall);
     await user.click(screen.getByRole('button', { name: /tool call send_email, failed/ }));
     expect(onSelectEvent).toHaveBeenLastCalledWith('tool:T2');
     await user.click(screen.getByRole('button', { name: 'Open in Events' }));
     expect(onSelectEvent).toHaveBeenLastCalledWith('tool:T1');
     expect(setDetailView).toHaveBeenLastCalledWith('events');
+
+    rerender(<RunInspector {...props} detailView="events" />);
+    // Arrived from "Open in Events": the event list has focus.
+    expect(document.activeElement).toBe(screen.getByRole('listbox'));
+  });
+
+  it('takes no focus when a view is opened by a plain URL load', () => {
+    const props = {
+      selected: run, capsule: makeCapsule(), detailError: null, runs: [run], isDistributed: false,
+      setDetailView: vi.fn(), replayResult: null, secretsState: null, childrenState: null, forensicsState: null,
+      onSelect: () => {}, onAction: () => {}, selectedEventKey: 'tool:T1', onSelectEvent: vi.fn(),
+    };
+    const before = document.activeElement;
+    const { rerender } = render(<RunInspector {...props} detailView="trace" />);
+    expect(document.activeElement).toBe(before);
+    rerender(<RunInspector {...props} detailView="events" />);
+    expect(document.activeElement).toBe(before);
   });
 });

@@ -90,6 +90,10 @@ export default function RunInspector({
   onSelectEvent,
   onInvestigate,
 }: RunInspectorProps) {
+  // #268 — set by "Open in Events" / "Show in trace": the view they open takes
+  // focus once (its selected row), so focus does not fall to <body> when the
+  // clicked button unmounts. A plain URL load or view switch leaves it null.
+  const [arrival, setArrival] = useState<'events' | 'trace' | null>(null);
   return (
     <section className="min-h-[400px] overflow-y-auto">
       {!selected && (
@@ -231,7 +235,9 @@ export default function RunInspector({
                   selectedParentSpanId: sel.selectedParentSpanId,
                   notDrawn: sel.notDrawn,
                   onSelect: onSelectEvent,
-                  onOpenDetail: key => { onSelectEvent(key); setDetailView('events'); },
+                  onOpenDetail: key => { onSelectEvent(key); setArrival('events'); setDetailView('events'); },
+                  focusSelected: arrival === 'trace',
+                  onFocused: () => setArrival(null),
                 } : undefined}
               />
             );
@@ -242,7 +248,9 @@ export default function RunInspector({
               selectedKey={selectedEventKey}
               onSelectKey={onSelectEvent}
               onOpenIntegrity={() => setDetailView('integrity')}
-              onShowInTrace={onSelectEvent ? key => { onSelectEvent(key); setDetailView('trace'); } : undefined}
+              onShowInTrace={onSelectEvent ? key => { onSelectEvent(key); setArrival('trace'); setDetailView('trace'); } : undefined}
+              focusOnMount={arrival === 'events'}
+              onFocused={() => setArrival(null)}
             />
           )}
           {detailView === 'secrets' && (() => {
