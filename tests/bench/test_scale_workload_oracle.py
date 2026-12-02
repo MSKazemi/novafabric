@@ -6,9 +6,13 @@ every tampered copy -- a flipped byte, a forgery that also rewrites
 ``evidence_digests``, a deleted or duplicated capsule, a lineage-store edge
 removed, a forged or dropped model-call record, payload bytes injected into a
 capsule, the registry database or the audit log, a broken seal -- must make
-the oracle fail, so a broken proof can never report PASS. CI-sized: no
-network (model calls are answered by ``httpx.MockTransport``), no Docker, a
-few seconds.
+the oracle fail, so a broken proof can never report PASS. The same workload is
+also read back through the ``nova`` CLI (``nova validate``, ``nova lineage
+provenance``, ``nova verify --json``), and a second generation from the same
+seed must give the same content digest. CI-sized: no network (model calls are
+answered by ``httpx.MockTransport``), no Docker, a few seconds.
+
+A larger workload is opt-in: set ``NOVA_SCALE_WORKLOAD_RUNS=<n>`` (CI does not).
 """
 
 from __future__ import annotations
@@ -16,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import shutil
 import sqlite3
 import sys
@@ -254,6 +259,11 @@ def test_clean_workload_verifies_end_to_end(generated: Generated) -> None:
         "payload_leaks",
         "home_payload_leaks",
         "sealed",
+        # The CLI read-back is opt-in on verify(); off, it counts nothing.
+        "cli_validated",
+        "cli_lineage_matched",
+        "cli_seal_verified",
+        "not_verified",
     ):
         assert c[key] == 0, key
     # The home scan is not vacuous: it read the registry database.
@@ -301,6 +311,10 @@ def test_report_is_a_reproducibility_manifest(generated: Generated) -> None:
     assert report["harness"]["script_sha256"].startswith("sha256:")
     assert report["timing"]["samples"] == len(generated.plan.runs)
     assert report["capture"] == {"level": "standard", "sealed": False}
+    assert report["public_surfaces"] == {"checked": False, "commands": []}
+    assert report["timing"]["oracle_s"] is None
+    assert report["oracle_stopped_reason"] is None
+    assert report["limits"]["max_oracle_seconds"] == wl.Limits().max_oracle_seconds
     assert "not a threshold" in report["timing"]["method"]
     assert report["not_run"] == 0
     json.dumps(report)  # serialisable as written
@@ -544,6 +558,147 @@ def test_disk_budget_stops_between_runs_and_what_ran_verifies(
     assert report["verdict"] == "INCOMPLETE"
 
 
+# ------------------------------------------------- public surfaces (nova CLI)
+
+
+def _verify_public(g: Generated, *, sealed: bool = False) -> Any:
+    return wl.verify(
+        g.plan, g.out, g.gen.executed, db_path=g.db, sealed=sealed, public_surfaces=True
+    )
+
+
+def test_public_surfaces_agree_with_the_clean_workload(generated: Generated) -> None:
+    """``nova validate`` and ``nova lineage provenance`` read every capsule back."""
+    result = _verify_public(generated)
+    n = len(generated.plan.runs)
+    assert result.failures == []
+    assert result.ok
+    assert result.counts["cli_validated"] == n
+    assert result.counts["cli_lineage_matched"] == n
+    assert result.counts["cli_seal_verified"] == 0  # unsealed: nova verify is not run
+    assert result.counts["verified"] == n
+    # The CLI wrote nothing payload-bearing under the home it was pointed at.
+    assert result.counts["home_payload_leaks"] == 0
+
+
+def test_cli_lineage_reads_the_store_and_catches_a_missing_edge(
+    generated: Generated, tmp_path: Path
+) -> None:
+    g = _clone(generated, tmp_path / "t")
+    run_id = _capsule(g, 0).name
+    with sqlite3.connect(g.db) as con:
+        deleted = con.execute(
+            "DELETE FROM lineage_edges WHERE rowid IN (SELECT rowid FROM lineage_edges "
+            "WHERE capsule_run_id = ? LIMIT 1)",
+            (run_id,),
+        ).rowcount
+    assert deleted == 1
+    result = _verify_public(g)
+    assert result.counts["cli_lineage_matched"] == len(g.plan.runs) - 1
+    assert any(f["check"] == "cli_lineage" and f["run"] == 0 for f in result.failures)
+    _assert_fails(result, "cli_lineage")
+
+
+def test_cli_validate_catches_a_partial_record(generated: Generated, tmp_path: Path) -> None:
+    """A stream cut short mid-record (rebound, so the digest check passes) fails
+    ``nova validate`` and the oracle's own stream check, and never crashes it."""
+    g = _clone(generated, tmp_path / "t")
+    index = _success_run_with_files(g)
+    cap = _capsule(g, index)
+    with (cap / "tool-calls.jsonl").open("a") as fh:
+        fh.write('{"tool_name": "synthetic_to')
+    _rebind(cap, "tool-calls.jsonl")
+    result = _verify_public(g)
+    assert result.counts["tampered"] == 0
+    assert result.counts["cli_validated"] == len(g.plan.runs) - 1
+    failed = {f["check"] for f in result.failures if f["run"] == index}
+    assert {"cli_validate", "jsonl"} <= failed, result.failures
+    # The partial last line is reported once, not again as invalid JSON.
+    jsonl = [f for f in result.failures if f["run"] == index and f["check"] == "jsonl"]
+    assert len(jsonl) == 1, jsonl
+    _assert_fails(result, "cli_validate")
+
+
+def test_a_line_that_is_not_a_json_object_fails_the_oracle(
+    generated: Generated, tmp_path: Path
+) -> None:
+    g = _clone(generated, tmp_path / "t")
+    cap = _capsule(g, 0)
+    with (cap / "lineage.jsonl").open("a") as fh:
+        fh.write("[1, 2, 3]\n")
+    _rebind(cap, "lineage.jsonl")
+    result = _verify(g)
+    assert any(f["check"] == "jsonl" and f["run"] == 0 for f in result.failures)
+    _assert_fails(result, "jsonl")
+
+
+def test_jsonl_lines_split_on_newline_only(tmp_path: Path) -> None:
+    """U+2028 and U+0085 are legal inside a JSON string; they must not split a record."""
+    cap = tmp_path / "cap"
+    cap.mkdir()
+    record = {"edge_type": "consumed", "note": "a\u2028b\u0085c"}
+    (cap / "lineage.jsonl").write_text(
+        json.dumps(record, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    assert wl._jsonl_errors(cap) == []
+    assert wl._read_jsonl(cap / "lineage.jsonl") == [record]
+
+
+def test_oracle_budget_leaves_runs_not_verified_and_never_passes(
+    generated: Generated,
+) -> None:
+    """A spent oracle budget is INCOMPLETE: the unchecked runs are counted, not passed."""
+    n = len(generated.plan.runs)
+    result = wl.verify(
+        generated.plan, generated.out, generated.gen.executed, db_path=generated.db, max_seconds=0
+    )
+    assert result.counts["not_verified"] == n
+    assert result.counts["generated"] == result.counts["verified"] == 0
+    assert result.stopped_reason is not None and "oracle time budget" in result.stopped_reason
+    assert result.counts["home_files_scanned"] >= 1  # the home scan still ran
+    report = wl.build_report(generated.plan, generated.gen, result, limits=wl.Limits(), command=[])
+    assert report["verdict"] == "INCOMPLETE"
+    assert report["oracle_stopped_reason"] == result.stopped_reason
+
+
+def test_cli_crash_is_reported_not_raised(generated: Generated, tmp_path: Path) -> None:
+    """A command that raises (not exits) is a failure with the exception named."""
+    import click
+
+    cli = wl._NovaCli(generated.out / "home", generated.db)
+
+    def boom() -> None:
+        raise RuntimeError("synthetic crash")
+
+    cli._command = click.Command(
+        "nova",
+        callback=boom,
+        context_settings={"ignore_unknown_options": True, "allow_extra_args": True},
+    )
+    code, _out, crash = cli("validate", str(tmp_path))
+    assert code != 0
+    assert crash == "RuntimeError"
+
+
+def test_same_seed_regenerates_the_same_content(generated: Generated, tmp_path: Path) -> None:
+    """Reproducibility: a second generation of the same spec in a fresh home has
+    the same plan and the same content digest, though its run ids differ (the
+    capsules are content-identical, not byte-identical)."""
+    out = tmp_path / "again"
+    plan = wl.build_plan(SPEC)
+    with pytest.MonkeyPatch.context() as mp:
+        _env(mp, out / "home")
+        gen = wl.generate(plan, out)
+    again = Generated(plan=plan, out=out, gen=gen)
+    first, second = _verify(generated), _verify(again)
+    assert second.ok, second.failures
+    assert plan.digest == generated.plan.digest
+    assert second.observed_digest == first.observed_digest == first.expected_digest
+    assert {_capsule(again, i).name for i in gen.executed}.isdisjoint(
+        {_capsule(generated, i).name for i in generated.gen.executed}
+    )
+
+
 # ------------------------------------------------------------------- CLI
 
 
@@ -562,10 +717,35 @@ def test_cli_writes_a_passing_report(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert code == 0, report["failures"]
     assert report["verdict"] == "PASS"
     assert report["counts"]["verified"] == 2
+    # The command line always reads every capsule back through the nova CLI.
+    assert report["public_surfaces"] == {
+        "checked": True,
+        "commands": ["nova validate", "nova lineage provenance"],
+    }
+    assert report["counts"]["cli_validated"] == 2
+    assert report["counts"]["cli_lineage_matched"] == 2
+    assert isinstance(report["timing"]["oracle_s"], float)
     assert (out / "home" / "registry.db").is_file()  # lineage indexed inside --out
     # The report names no local path: the --out value is redacted.
     assert str(tmp_path) not in json.dumps(report)
     assert report["command"][1:3] == ["--out", "<out>"]
+
+
+def test_cli_oracle_budget_exits_incomplete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _cli_env(monkeypatch, tmp_path)
+    out = tmp_path / "wl"
+    code = wl.main(
+        ["--out", str(out), "--runs", "1", "--failure-rate", "0", "--max-oracle-seconds", "0"]
+    )
+    report = json.loads((out / wl.REPORT_NAME).read_text())
+    assert code == 3
+    assert report["verdict"] == "INCOMPLETE"
+    assert report["counts"]["not_verified"] == 1
+    assert report["stopped_reason"] is None  # generation finished; the oracle stopped
+    assert "oracle time budget" in report["oracle_stopped_reason"]
+    assert report["limits"]["max_oracle_seconds"] == 0
 
 
 def test_cli_seal_signs_every_capsule_and_the_oracle_checks_it(
@@ -579,6 +759,8 @@ def test_cli_seal_signs_every_capsule_and_the_oracle_checks_it(
     assert code == 0, report["failures"]
     assert report["capture"] == {"level": "standard", "sealed": True}
     assert report["counts"]["sealed"] == 2
+    assert report["counts"]["cli_seal_verified"] == 2  # nova verify --json agrees
+    assert "nova verify --json" in report["public_surfaces"]["commands"]
     assert (out / "home" / "novaseal.yaml").is_file()  # the key stayed inside --out
     assert (out / "home" / "keys").is_dir()
 
@@ -589,10 +771,13 @@ def test_cli_seal_signs_every_capsule_and_the_oracle_checks_it(
     with (cap / "trace.jsonl").open("a") as fh:
         fh.write(json.dumps({"forged": True}) + "\n")
     _rebind(cap, "trace.jsonl")
-    result = wl.verify(plan, out, [0, 1], sealed=True)
+    result = wl.verify(plan, out, [0, 1], sealed=True, public_surfaces=True)
     assert result.counts["tampered"] == 0
     assert result.counts["sealed"] == 1
     assert any(f["check"] == "seal" and f["run"] == 0 for f in result.failures)
+    # nova verify refuses it too: the seal no longer binds the capsule.
+    assert result.counts["cli_seal_verified"] == 1
+    assert any(f["check"] == "cli_verify" and f["run"] == 0 for f in result.failures)
     assert not result.ok
 
 
@@ -620,3 +805,36 @@ def test_redact_out_replaces_both_spellings() -> None:
     ]
     assert wl._redact_out(["--out=/home/u/x"]) == ["--out=<out>"]
     assert wl._redact_out(["--runs", "3"]) == ["--runs", "3"]
+
+
+# --------------------------------------------------------- opt-in larger size
+
+_LARGE_RUNS = os.environ.get("NOVA_SCALE_WORKLOAD_RUNS", "")
+
+
+@pytest.mark.skipif(
+    not _LARGE_RUNS.isdigit(),
+    reason="larger workload is opt-in: set NOVA_SCALE_WORKLOAD_RUNS=<runs> (CI does not)",
+)
+def test_opt_in_larger_workload_verifies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The same harness at a size you choose, sealed so ``nova verify`` is read back
+    too; still bounded by the spec limits."""
+    _cli_env(monkeypatch, tmp_path)
+    runs = int(_LARGE_RUNS)
+    out = tmp_path / "wl"
+    code = wl.main(
+        [
+            "--out", str(out), "--runs", str(runs), "--seal",
+            "--max-seconds", "1800", "--max-oracle-seconds", "1800",
+        ]
+    )  # fmt: skip
+    if not 1 <= runs <= wl.HARD_MAX_RUNS:
+        assert code == 2  # out of bounds: refused before anything is written
+        return
+    report = json.loads((out / wl.REPORT_NAME).read_text())
+    assert code in (0, 3), report["failures"]  # 3: a budget stopped it, what ran verified
+    assert report["failures_total"] == 0
+    executed = runs - report["not_run"]
+    assert report["counts"]["not_verified"] == 0
+    for key in ("verified", "sealed", "cli_validated", "cli_lineage_matched", "cli_seal_verified"):
+        assert report["counts"][key] == executed, key

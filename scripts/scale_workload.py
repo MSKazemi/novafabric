@@ -39,7 +39,10 @@ Three steps, each usable on its own:
    request and response digests, the file events, ``lineage.jsonl`` and the
    lineage store (``LineageStore.all_edges``). It also checks that no generated
    payload byte reached a capsule, the registry database or the audit log under
-   the workload's isolated home at the default capture level.
+   the workload's isolated home at the default capture level. With
+   ``public_surfaces=True`` (always, from the command line) it also reads every
+   capsule back through the ``nova`` CLI in-process -- ``nova validate``,
+   ``nova lineage provenance`` and, for a sealed workload, ``nova verify --json``.
 
 Stdlib plus NovaFabric's own dependencies; no network, no Docker, no service.
 The defaults are CI-sized (8 runs, well under a minute). Larger
@@ -373,10 +376,17 @@ def write_url_registry(home: Path) -> Path:
 
 @dataclass(frozen=True)
 class Limits:
-    """Budgets checked between runs; generation stops cleanly when one is spent."""
+    """Budgets checked between runs; generation stops cleanly when one is spent.
+
+    ``max_seconds`` bounds generation only. ``max_oracle_seconds`` is the
+    oracle's own budget (checks and CLI read-back), checked between capsules: when
+    it is spent, the capsules not yet checked are counted ``not_verified`` and the
+    verdict is ``INCOMPLETE``, never ``PASS``.
+    """
 
     max_bytes: int = 64 << 20
     max_seconds: float = 120.0
+    max_oracle_seconds: float = 300.0
 
 
 @dataclass
@@ -517,20 +527,63 @@ class OracleResult:
     failures: list[dict[str, Any]]
     expected_digest: str
     observed_digest: str
+    #: Why the oracle stopped before checking every executed run (its budget).
+    stopped_reason: str | None = None
 
     @property
     def ok(self) -> bool:
         return not self.failures and self.expected_digest == self.observed_digest
 
 
+#: The JSONL streams the oracle reads records from.
+_ORACLE_STREAMS = ("tool-calls.jsonl", "model-calls.jsonl", "file_events.jsonl", "lineage.jsonl")
+
+
 def _read_jsonl(path: Path) -> list[dict[str, Any]] | None:
+    """The JSON-object records of *path*; a line that is not one is skipped here
+    and reported by :func:`_jsonl_errors`, so a damaged stream fails, never crashes."""
     if not path.is_file() or path.is_symlink():
         return None
     out: list[dict[str, Any]] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            out.append(json.loads(line))
+    # Split on "\n" only: str.splitlines() also breaks on U+2028, U+0085 and
+    # friends, which are legal inside a JSON string.
+    for line in path.read_bytes().decode("utf-8", errors="replace").split("\n"):
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict):
+            out.append(record)
     return out
+
+
+def _jsonl_errors(capsule: Path) -> list[str]:
+    """Why a stream the oracle reads is damaged: a partial last line, or a line
+    that is not a JSON object. Empty when every stream is whole."""
+    errors: list[str] = []
+    for name in _ORACLE_STREAMS:
+        path = capsule / name
+        if not path.is_file() or path.is_symlink():
+            continue
+        lines = path.read_bytes().split(b"\n")
+        # A whole stream ends with "\n", so the last split piece is empty. Anything
+        # else is a partial record: reported once here, not again as bad JSON.
+        if lines[-1]:
+            errors.append(f"{name}: the last line has no newline (a partial record)")
+        lines.pop()
+        for number, line in enumerate(lines, start=1):
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line)
+            except ValueError:
+                record = None
+            if not isinstance(record, dict):
+                errors.append(f"{name}:{number} is not a JSON object")
+                break
+    return errors
 
 
 def _sha256_file(path: Path) -> str:
@@ -633,6 +686,105 @@ def _seal_error(capsule: Path) -> str | None:
     return None
 
 
+class _NovaCli:
+    """Run ``nova`` sub-commands in-process against the workload's isolated home.
+
+    The same Typer app the ``nova`` console script runs (``novafabric.cli.main``),
+    converted to its Click command once and invoked through Click's test runner,
+    so a few hundred calls pay neither interpreter start-up nor Typer's per-call
+    command build. Every call gets an explicit environment: the home, the
+    registry database and the audit log of the workload, never the caller's.
+    """
+
+    def __init__(self, home: Path, db_path: Path) -> None:
+        import typer
+        from click.testing import CliRunner
+
+        from novafabric.cli.main import app
+
+        self._command = typer.main.get_command(app)
+        self._runner = CliRunner()
+        self._env: dict[str, str | None] = {
+            "NOVAFABRIC_HOME": str(home),
+            "NOVAFABRIC_DB_PATH": str(db_path),
+            "NOVAFABRIC_AUDIT_LOG_PATH": str(home / "audit.jsonl"),
+            "NOVAFABRIC_CAPSULE_DIR": None,
+            # --seal-config is passed explicitly when the workload is sealed.
+            "NOVAFABRIC_SEAL_CONFIG": None,
+        }
+
+    def __call__(self, *args: str) -> tuple[int, str, str | None]:
+        """``(exit_code, stdout, crash)``; *crash* names an exception that was not an exit."""
+        # ``result.stdout`` is stdout alone (stderr is kept apart) from Click 8.2 on;
+        # uv.lock pins click 8.4.x, so a warning on stderr never breaks the JSON parse.
+        result = self._runner.invoke(self._command, list(args), env=self._env, prog_name="nova")
+        exc = result.exception
+        crash = None if exc is None or isinstance(exc, SystemExit) else type(exc).__name__
+        return result.exit_code, result.stdout, crash
+
+
+def _public_surface_errors(
+    cli: _NovaCli, cap: Path, run: RunPlan, *, sealed: bool, seal_config: Path | None
+) -> dict[str, str | None]:
+    """Read one capsule back through the ``nova`` CLI; ``{check: error-or-None}``.
+
+    ``cli_validate``: ``nova validate <capsule>`` exits 0. ``cli_lineage``:
+    ``nova lineage provenance <run_id> --kind run --depth 1 --edge-type consumed
+    --output json`` names exactly the planned consumed assets. ``cli_verify``
+    (sealed workloads only): ``nova verify --json <capsule>`` exits 0 and reports
+    the capsule sealed, valid and bound.
+    """
+    errors: dict[str, str | None] = {}
+
+    code, _out, crash = cli("validate", str(cap))
+    errors["cli_validate"] = (
+        None
+        if code == 0 and crash is None
+        else f"nova validate exited {code} ({crash or 'no crash'})"
+    )
+
+    code, out, crash = cli(
+        "lineage", "provenance", cap.name, "--kind", "run", "--depth", "1",
+        "--edge-type", "consumed", "--output", "json",
+    )  # fmt: skip
+    got: list[str] | None = None
+    if code == 0 and crash is None:
+        try:
+            nodes = json.loads(out)
+            got = sorted(
+                str(json.loads(n["payload"]).get("asset_ref"))
+                for n in nodes
+                if isinstance(n, dict) and n.get("kind") == "asset"
+            )
+        except (ValueError, TypeError, KeyError, AttributeError):
+            got = None
+    if got is None:
+        errors["cli_lineage"] = f"nova lineage provenance exited {code} ({crash or 'unparseable'})"
+    elif got != sorted(run.consumed):
+        errors["cli_lineage"] = f"nova lineage provenance names {got}"
+    else:
+        errors["cli_lineage"] = None
+
+    if sealed:
+        argv = ["verify", "--json", str(cap)]
+        if seal_config is not None:
+            argv[1:1] = ["--seal-config", str(seal_config)]
+        code, out, crash = cli(*argv)
+        try:
+            body = json.loads(out) if code in (0, 1) and crash is None else {}
+        except ValueError:
+            body = {}
+        bound = isinstance(body, dict) and all(
+            body.get(k) is True for k in ("sealed", "valid", "capsule_binding_ok")
+        )
+        errors["cli_verify"] = (
+            None
+            if code == 0 and bound
+            else f"nova verify exited {code} ({crash or 'not sealed, valid and bound'})"
+        )
+    return errors
+
+
 def _model_call_identity(record: dict[str, Any]) -> tuple[Any, ...]:
     """What the oracle compares of one recorded model call."""
     ext = record.get("extensions") or {}
@@ -673,6 +825,8 @@ def verify(
     home: Path | None = None,
     *,
     sealed: bool = False,
+    public_surfaces: bool = False,
+    max_seconds: float | None = None,
 ) -> OracleResult:
     """Check every executed run of *plan* under *out_dir* against the plan.
 
@@ -693,6 +847,18 @@ def verify(
     (signature and Merkle-log integrity, via NovaFabric's own verifier and the
     home's ``novaseal.yaml``) and that binds this capsule directory: the signed
     manifest and ``evidence_digests`` match the files on disk (``sealed``).
+
+    With *public_surfaces*, every durable capsule is also read back through the
+    ``nova`` CLI (:func:`_public_surface_errors`): ``nova validate``
+    (``cli_validated``), ``nova lineage provenance`` against the lineage index at
+    *db_path* (default ``<home>/registry.db``; ``cli_lineage_matched``) and, when
+    *sealed*, ``nova verify --json`` (``cli_seal_verified``). These run before the
+    home scan, so anything the CLI writes under the home is scanned too.
+
+    *max_seconds* bounds the per-capsule checks; it is checked between capsules.
+    When it is spent, the remaining runs are counted ``not_verified`` and left out
+    of both content digests, and ``stopped_reason`` says why (the verdict is then
+    ``INCOMPLETE``). The home scan still runs.
     """
     import yaml  # NovaFabric runtime dependency; capsule.yaml is YAML
 
@@ -712,20 +878,44 @@ def verify(
             "home_files_scanned",
             "home_payload_leaks",
             "sealed",
+            "cli_validated",
+            "cli_lineage_matched",
+            "cli_seal_verified",
+            "not_verified",
         ),
         0,
     )
     failures: list[dict[str, Any]] = []
     expected_ids: list[Any] = []
     observed_ids: list[Any] = []
+    t_start = time.monotonic()
+    stopped_reason: str | None = None
     edges_by_run = _store_edges(db_path)
     marker = PAYLOAD_MARKER.encode()
+    home_dir = home if home is not None else out_dir / "home"
+    cli = (
+        _NovaCli(home_dir, db_path if db_path is not None else home_dir / "registry.db")
+        if public_surfaces
+        else None
+    )
+    seal_config: Path | None = home_dir / "novaseal.yaml"
+    if seal_config is not None and not seal_config.is_file():
+        seal_config = None
+    surface_counts = {
+        "cli_validate": "cli_validated",
+        "cli_lineage": "cli_lineage_matched",
+        "cli_verify": "cli_seal_verified",
+    }
 
     def fail(run: int | None, check: str, detail: str) -> None:
         failures.append({"run": run, "check": check, "detail": detail[:300]})
 
     plan_by_index = {r.index: r for r in plan.runs}
-    for index in executed:
+    for position, index in enumerate(executed):
+        if max_seconds is not None and time.monotonic() - t_start >= max_seconds:
+            counts["not_verified"] = len(executed) - position
+            stopped_reason = f"oracle time budget reached ({max_seconds} s)"
+            break
         run = plan_by_index[index]
         counts["generated"] += 1
         want_status = "failure" if run.fails else "success"
@@ -778,6 +968,20 @@ def verify(
             else:
                 fail(index, "seal", seal_error)
 
+        if cli is not None:
+            surface = _public_surface_errors(
+                cli,
+                cap,
+                run,
+                sealed=sealed,
+                seal_config=seal_config,
+            )
+            for check, error in surface.items():
+                if error is None:
+                    counts[surface_counts[check]] += 1
+                else:
+                    fail(index, check, error)
+
         # Evidence bytes: recomputed here, compared with what the manifest binds.
         on_disk = _evidence_files(cap)
         tampered = False
@@ -828,6 +1032,8 @@ def verify(
             )
 
         # Tool calls: order, name and the argument digest the oracle recomputes.
+        for reason in _jsonl_errors(cap):
+            fail(index, "jsonl", reason)
         tool_records = _read_jsonl(cap / "tool-calls.jsonl") or []
         got_args = [
             (r.get("extensions") or {}).get("io.novafabric.arguments_digest") for r in tool_records
@@ -897,7 +1103,6 @@ def verify(
 
     # Content protection outside the capsules: registry database (+ WAL) and the
     # audit log under the isolated home. Read-only, bounded per file.
-    home_dir = home if home is not None else out_dir / "home"
     home_files = _regular_files(home_dir) if home_dir.is_dir() else []
     counts["home_files_scanned"] = len(home_files)
     if executed and not any(p.name == "registry.db" for p in home_files):
@@ -921,6 +1126,7 @@ def verify(
         failures=failures,
         expected_digest=digest(expected_ids),
         observed_digest=digest(observed_ids),
+        stopped_reason=stopped_reason,
     )
 
 
@@ -965,6 +1171,8 @@ def verdict_of(plan: Plan, gen: GenerationResult, oracle: OracleResult) -> str:
         return "FAIL"
     if gen.stopped_reason is not None or len(gen.executed) < len(plan.runs):
         return "INCOMPLETE"
+    if oracle.stopped_reason is not None or oracle.counts.get("not_verified", 0):
+        return "INCOMPLETE"
     return "PASS"
 
 
@@ -976,6 +1184,8 @@ def build_report(
     limits: Limits,
     command: Sequence[str],
     sealed: bool = False,
+    public_surfaces: bool = False,
+    oracle_s: float | None = None,
 ) -> dict[str, Any]:
     """The reproducibility manifest: identity, environment, counts, samples, verdict."""
     durations = sorted(gen.durations_s)
@@ -994,7 +1204,17 @@ def build_report(
         "command": list(command),
         "limits": asdict(limits),
         "capture": {"level": "standard", "sealed": sealed},
+        "public_surfaces": {
+            "checked": public_surfaces,
+            "commands": (
+                ["nova validate", "nova lineage provenance"]
+                + (["nova verify --json"] if sealed else [])
+                if public_surfaces
+                else []
+            ),
+        },
         "stopped_reason": gen.stopped_reason,
+        "oracle_stopped_reason": oracle.stopped_reason,
         "not_run": len(plan.runs) - len(gen.executed),
         "counts": oracle.counts,
         "content": {
@@ -1010,6 +1230,7 @@ def build_report(
             "p50_s": _percentile(durations, 50),
             "p95_s": _percentile(durations, 95),
             "p99_s": _percentile(durations, 99),
+            "oracle_s": None if oracle_s is None else round(oracle_s, 4),
         },
         "failures": oracle.failures[:MAX_REPORTED_FAILURES],
         "failures_total": len(oracle.failures),
@@ -1096,7 +1317,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--max-seconds",
         type=float,
         default=Limits.max_seconds,
-        help="stop generating after this much wall-clock time",
+        help="stop generating after this much wall-clock time (generation only; "
+        "the oracle has its own --max-oracle-seconds)",
+    )
+    parser.add_argument(
+        "--max-oracle-seconds",
+        type=float,
+        default=Limits.max_oracle_seconds,
+        help="stop checking after this much wall-clock time; capsules not yet checked "
+        "are counted not_verified and the verdict is INCOMPLETE",
     )
     parser.add_argument(
         "--seal",
@@ -1124,7 +1353,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         max_consumed=args.max_consumed,
         failure_rate=args.failure_rate,
     )
-    limits = Limits(max_bytes=args.max_bytes, max_seconds=args.max_seconds)
+    limits = Limits(
+        max_bytes=args.max_bytes,
+        max_seconds=args.max_seconds,
+        max_oracle_seconds=args.max_oracle_seconds,
+    )
     try:
         plan = build_plan(spec)
     except WorkloadError as exc:
@@ -1133,7 +1366,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     _isolate(out_dir, seal=args.seal)
     gen = generate(plan, out_dir, limits)
-    oracle = verify(plan, out_dir, gen.executed, sealed=args.seal)
+    t_oracle = time.monotonic()
+    oracle = verify(
+        plan,
+        out_dir,
+        gen.executed,
+        sealed=args.seal,
+        public_surfaces=True,
+        max_seconds=limits.max_oracle_seconds,
+    )
+    oracle_s = time.monotonic() - t_oracle
     report = build_report(
         plan,
         gen,
@@ -1141,6 +1383,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         limits=limits,
         command=["scripts/scale_workload.py", *_redact_out(argv or sys.argv[1:])],
         sealed=args.seal,
+        public_surfaces=True,
+        oracle_s=oracle_s,
     )
     (out_dir / REPORT_NAME).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     c = report["counts"]
