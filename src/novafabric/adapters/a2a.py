@@ -31,6 +31,8 @@ from novafabric.capture.record_roles import count_logical_model_calls_in_file
 from novafabric.capture.teardown import TeardownSteps, novafabric_version, open_capsule_writer
 
 _CAPTURE_METHODS = frozenset({"send_message", "send_message_streaming"})
+#: The capsule-root stream the A2A task envelopes are appended to.
+_TASKS_FILE = "a2a-tasks.jsonl"
 
 #: Correlates :meth:`NovaA2AInterceptor.before` with its matching ``after``.
 #:
@@ -161,11 +163,13 @@ class NovaA2AInterceptor:
 
         # Write A2A task input. Capture never breaks the call: on any failure the
         # hooks just installed are released and the call proceeds uncaptured.
+        # Through the capsule writer: locked, never via a link, and a failed
+        # write (disk full) leaves no partial line behind.
         try:
-            task_log = writer.capsule_dir / "a2a-tasks.jsonl"
-            with task_log.open("a") as f:
-                f.write(json.dumps({"direction": "request", "method": args.method,
-                                     "agent": agent_name, "input": _jsonable(args.input)}) + "\n")
+            writer.append_jsonl(_TASKS_FILE, {
+                "direction": "request", "method": args.method,
+                "agent": agent_name, "input": _jsonable(args.input),
+            })
         except Exception as exc:  # noqa: BLE001 — fail-open (I-3)
             from novafabric.capture.hooks import uninstall_all
             from novafabric.capture.hooks._fail_open import note_capture_failure
@@ -221,10 +225,10 @@ class NovaA2AInterceptor:
 
         # Write A2A task output
         def _append_task_response() -> None:
-            task_log = writer.capsule_dir / "a2a-tasks.jsonl"
-            with task_log.open("a") as f:
-                f.write(json.dumps({"direction": "response", "method": args.method,
-                                     "agent": agent_name, "result": _jsonable(args.result)}) + "\n")
+            writer.append_jsonl(_TASKS_FILE, {
+                "direction": "response", "method": args.method,
+                "agent": agent_name, "result": _jsonable(args.result),
+            })
 
         steps.do("a2a-tasks", _append_task_response)
 
@@ -284,7 +288,7 @@ class NovaA2AInterceptor:
             # adapter wrote fail `nova validate`. The A2A task stream is
             # third-party protocol data, so it belongs under `extensions`,
             # keyed by reverse DNS.
-            "extensions": {"io.a2aproject": {"tasks_ref": "a2a-tasks.jsonl"}},
+            "extensions": {"io.a2aproject": {"tasks_ref": _TASKS_FILE}},
             "inputs": [],
             "outputs": [],
             "model_call_count": model_call_count,

@@ -48,6 +48,7 @@ fail-closed — on any rejection **nothing is written**):
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -58,6 +59,12 @@ from novafabric._capsule_fs import (
     CapsuleEntryError,
     read_capsule_file,
     read_capsule_text_or_none,
+)
+from novafabric._capsule_incomplete import strict_append_refused
+from novafabric.capture._line_append import (
+    LOCK_WAIT_S,
+    StreamLockBusyError,
+    StrictAppendRefusedError,
 )
 from novafabric.eval.score_config import ScoreConfig, validate_score_against_config
 from novafabric.eval.score_config_catalog import find_config_for_score
@@ -105,10 +112,24 @@ class CapsuleNotFoundError(ScoreSubmissionError):
 
 
 class CapsuleUnusableError(ScoreSubmissionError):
-    """The capsule holds a symlink, or a file swapped for a FIFO or device (422).
+    """The capsule holds a symlink, a file swapped for a FIFO or device, or a
+    score log that cannot take another record (422).
 
     Its Merkle roots cannot be computed without following the link, so no
     subject can be checked against it and nothing is written.
+    """
+
+
+#: Seconds a caller is told to wait (``Retry-After``) after :class:`ScoresStreamBusyError`.
+RETRY_AFTER_S = max(1, math.ceil(LOCK_WAIT_S))
+
+
+class ScoresStreamBusyError(CapsuleUnusableError):
+    """Another writer held ``scores.jsonl``'s lock past the bounded wait (temporary).
+
+    Nothing was written; the same submission can be retried
+    (:data:`RETRY_AFTER_S`). The HTTP routes answer 503 with ``Retry-After``; as
+    a :class:`CapsuleUnusableError` it keeps that error's CLI exit code (2).
     """
 
 
@@ -257,6 +278,13 @@ def submit_request(
         raise CapsuleUnusableError(
             f"{SCORES_FILENAME} holds an unreadable record; nothing was written: {exc}"
         ) from exc
+    # read_scores skips a partial final record (an append cut short); the strict
+    # append refuses to follow one, so refuse up front (the same rule).
+    if strict_append_refused(root, SCORES_FILENAME):
+        raise CapsuleUnusableError(
+            f"{SCORES_FILENAME}: the last line is a partial record (an earlier append "
+            "was cut short) or cannot be checked; nothing was written"
+        )
 
     # Rule 6 — idempotency by score_id.
     for prior in existing:
@@ -299,7 +327,12 @@ def submit_request(
     if config is not None:
         validate_score_against_config(score, config)
 
-    append_score(scores_path, score)
+    try:
+        append_score(scores_path, score)
+    except StreamLockBusyError as exc:  # temporary: another writer holds the lock
+        raise ScoresStreamBusyError(str(exc)) from exc
+    except StrictAppendRefusedError as exc:  # cut short since the check above
+        raise CapsuleUnusableError(str(exc)) from exc
     return SubmitResult(score=score, idempotent_replay=False, config_bound=config is not None)
 
 

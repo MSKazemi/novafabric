@@ -23,6 +23,7 @@ appends, never overwrites.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -216,3 +217,27 @@ def test_supersedes_unknown_target_is_422(
     resp = _post(client, _body(supersedes=new_ulid()))
     assert resp.status_code == 422
     assert not _scores_path(capsule_dir).exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="flock is POSIX-only")
+def test_a_busy_scores_lock_is_503_with_retry_after(
+    client: TestClient, capsule_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import fcntl
+    import os
+
+    from novafabric.capture import _line_append
+
+    scores = _scores_path(capsule_dir)
+    scores.write_bytes(b"")
+    monkeypatch.setattr(_line_append, "LOCK_WAIT_S", 0.05)
+    holder = os.open(scores, os.O_WRONLY | os.O_APPEND)
+    try:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        resp = _post(client, _body())
+    finally:
+        os.close(holder)
+    assert resp.status_code == 503, resp.text
+    assert resp.headers["retry-after"] == "2"
+    assert "busy" in resp.text
+    assert scores.read_bytes() == b""

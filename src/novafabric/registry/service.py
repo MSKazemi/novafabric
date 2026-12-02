@@ -11,6 +11,7 @@ from typing import Any
 from novafabric._capsule_fs import open_capsule_member_for_write
 from novafabric.adapters.git import get_head_sha
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
+from novafabric.capture._line_append import append_line
 from novafabric.policy import (
     NoopEngine,
     PolicyInput,
@@ -336,7 +337,8 @@ def record_asset_consumption(
     with open_capsule_member_for_write(
         capsule_dir / "assets.jsonl", mode="a", operation="recording asset consumption"
     ) as fh:
-        fh.write(line.encode("utf-8"))
+        # Locked like the capture writers' appends; a failed write leaves no partial line.
+        append_line(fh, line.encode("utf-8"))
 
 
 def list_assets(

@@ -310,9 +310,19 @@ def _anchor_attestation(
         ).hexdigest(),
         "recorded_at": datetime.now(timezone.utc).isoformat(),
     }
+    from novafabric._capsule_fs import open_capsule_member_for_write
+    from novafabric.capture._line_append import append_line
+
     stream_path = capsule_dir / "attestations.jsonl"
-    with stream_path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n")
+    line = json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n"
+    with open_capsule_member_for_write(
+        stream_path, mode="a", operation="nova evidence attest-replay"
+    ) as fh:
+        # Never through a link; locked; a failed write leaves no partial line,
+        # and a stream ending in a partial record is refused (strict).
+        append_line(
+            fh, line.encode("utf-8"), strict=True, name=stream_path.name, path=stream_path
+        )
 
     checkpoint = anchor_capsule(capsule_dir, signer)
     console.print(
