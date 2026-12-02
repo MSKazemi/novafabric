@@ -215,8 +215,12 @@ keyboard tablist (←/→, Home/End):
   `novaseal.yaml` on the server the capsule is verified from its own files, as
   `nova verify` does, and the verdict says so ("verified from the capsule alone": no
   local Merkle log, no operator trust anchors). *Sealed but not verifiable here* appears
-  only against an older server that returns no checks. The bundled static dashboard
-  picks this up after the next dashboard rebuild.
+  only against an older server that returns no checks. The headline reads *Seal
+  verified* only when the server's verdict is valid, no component check (signature,
+  timestamp, log inclusion) reported a failure, and the per-check list below has no
+  failed check; a component the server did not check reads *not checked*, never *ok*.
+  A server that returns checks but no verdict gets *No verdict*. The bundled static
+  dashboard picks this up after the next dashboard rebuild.
 - **Lineage** — the run's spool-lineage edges as neighbours in both directions; click one
   to open it (even if it is not in the loaded list) or **Compare** it with this run.
 - **Secrets / Forensics / Children** — unchanged.
@@ -1497,7 +1501,8 @@ result on any runner.
     warm-up switches.
   - `tests/e2e/proof-status.spec.ts` checks that a tampered capsule (the signature
     verifies, an evidence file does not), a server that returns no verdict, and a
-    failed verify request never show *Seal verified* or *Every check passed*, and
+    failed verify request, and a `valid: true` verdict sent with a failed signature
+    check never show *Seal verified* or *Every check passed*, and
     that an aggregate the server refused is shown as refused, without the totals
     sent with it.
 

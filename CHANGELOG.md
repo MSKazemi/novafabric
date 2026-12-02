@@ -548,6 +548,7 @@ longer forwards the submitting shell's environment (ADR-0270).
   runs loaded through one status region; the lineage **Calls** and **Graph** controls give the
   reason they are disabled as their description, not only a hover tooltip; and the lineage
   overview drawing has a text alternative and no longer puts inert nodes in the `Tab` order.
+- **Dashboard Integrity view: the headline requires every component check (#261).** A run's **Integrity** headline now reads *Seal verified* only when the server's verdict is `valid: true`, no component check (DSSE signature, RFC 3161 timestamp, Merkle log inclusion) reported `false`, and the per-check Trust Center list has no failed check, so the headline and the list under it always agree. A verdict sent together with a failed component reads *Seal verification FAILED* and points to the failed check below it; a component the server did not check reads *not checked*, never a pass; checks with no verdict read *No verdict*, as in the Trust Center. New unit tests (`integrity-headline.test.tsx`) and a browser case in `proof-status.spec.ts`.
 
 ### Security
 

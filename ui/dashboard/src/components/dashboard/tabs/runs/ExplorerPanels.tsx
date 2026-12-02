@@ -93,6 +93,42 @@ export function CapsuleSummary({
 /** `ok: null` is "not checked" (e.g. no RFC 3161 token present) — not a failure. */
 type Check = { label: string; ok: boolean | null | undefined };
 
+export interface IntegrityHeadline {
+  kind: 'verified' | 'partial' | 'failed' | 'no-verdict';
+  text: string;
+}
+
+/**
+ * The one-line headline above the component checks. It reads "Seal verified"
+ * only when the server's verdict is `valid: true` AND no component check
+ * (signature, timestamp, log integrity) reported `false` AND the per-check
+ * Trust Center verdict found no failed check — so the headline and the list
+ * under it can never disagree. A component that is `null`/absent is "not
+ * checked": it is never counted as a pass, and on its own it is not a failure.
+ * Wording follows `trustVerdict` (trust/checks.ts).
+ */
+export function integrityHeadline(r: CapsuleVerifyResult, checks: readonly Check[]): IntegrityHeadline {
+  const tone = trustVerdict(r, buildTrustChecks(r)).tone;
+  const componentFailed = checks.some(c => c.ok === false);
+  if (r.valid === true && !componentFailed && tone !== 'failed') {
+    // `nova verify` exits 0 while some checks rest on nothing the verifier trusts:
+    // the headline must not read as if every check passed (issue #271).
+    return tone === 'partial'
+      ? { kind: 'partial', text: 'Seal verified by nova verify’s default rules — not every check is established (see each check below)' }
+      : { kind: 'verified', text: 'Seal verified' };
+  }
+  if (r.valid === true) {
+    return {
+      kind: 'failed',
+      text: 'Seal verification FAILED — the server reported the capsule valid, but a check below failed',
+    };
+  }
+  if (r.valid === undefined && !componentFailed && tone !== 'failed') {
+    return { kind: 'no-verdict', text: 'No verdict: the server did not return one.' };
+  }
+  return { kind: 'failed', text: 'Seal verification FAILED' };
+}
+
 export function IntegrityPanel({
   runId,
   verify = api.capsuleVerify,
@@ -147,9 +183,7 @@ export function IntegrityPanel({
         { label: 'Merkle log inclusion', ok: r.log_integrity_ok },
       ]
     : [];
-  // `nova verify` exits 0 while some checks rest on nothing the verifier trusts:
-  // the headline must not read as if every check passed (issue #271).
-  const partial = !!r && r.valid === true && trustVerdict(r, buildTrustChecks(r)).tone === 'partial';
+  const headline = r && checks.length > 0 ? integrityHeadline(r, checks) : null;
 
   return (
     <section aria-label="Seal verification" className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-3">
@@ -184,10 +218,17 @@ export function IntegrityPanel({
           <div className="space-y-2">
             <p
               data-testid="integrity-verdict"
-              className={clsx('text-xs font-medium', r?.valid ? 'text-[var(--color-status-success)]' : 'text-[var(--color-status-failure)]')}
+              data-headline={headline?.kind}
+              className={clsx(
+                'text-xs font-medium',
+                headline?.kind === 'verified' || headline?.kind === 'partial'
+                  ? 'text-[var(--color-status-success)]'
+                  : headline?.kind === 'failed'
+                    ? 'text-[var(--color-status-failure)]'
+                    : 'text-[var(--color-text-muted)]',
+              )}
             >
-              {r?.valid ? 'Seal verified' : 'Seal verification FAILED'}
-              {partial && ' by nova verify’s default rules — not every check is established (see each check below)'}
+              {headline?.text}
             </p>
             {r?.configured === false && (
               <p className="text-[10px] text-[var(--color-text-faint)]" data-testid="integrity-scope">

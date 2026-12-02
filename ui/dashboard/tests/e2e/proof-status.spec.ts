@@ -9,6 +9,7 @@
  * an aggregate can give that must never read green:
  *
  * - a tampered capsule (the signature verifies, an evidence file does not);
+ * - a verdict of `valid: true` sent with a failed signature check;
  * - a server that verified nothing and returned no verdict;
  * - a verify request that failed;
  * - an aggregate the server refused to compute, sent with totals anyway.
@@ -63,6 +64,20 @@ test('a tampered capsule reads as failed, even though its signature verifies', a
   await expect(page.getByTestId('trust-verdict')).toContainText('Verification failed');
   await expect(page.getByRole('article', { name: 'Evidence binding (per-file sha256)' })).toContainText('Failed');
   await expect(panel.getByText(/model-calls\.jsonl: sha256 does not match/).first()).toBeVisible();
+  await expectNothingVerified(page);
+});
+
+test('valid: true with a failed signature does not read as verified', async ({ page }) => {
+  const panel = await verifyWith(page, {
+    body: {
+      ...TAMPERED, valid: true, errors: [], signature_ok: false,
+      capsule_binding_ok: true, evidence_digests_ok: true, binding_errors: [],
+    },
+  });
+
+  await expect(panel.getByTestId('integrity-verdict')).toContainText('Seal verification FAILED');
+  await expect(page.getByTestId('trust-verdict')).toContainText('Verification failed');
+  await expect(page.getByRole('article', { name: 'Signature (DSSE ECDSA P-256)' })).toContainText('Failed');
   await expectNothingVerified(page);
 });
 
