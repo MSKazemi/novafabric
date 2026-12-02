@@ -46,6 +46,7 @@ listed are the values after this change.
 | `metadata_store_security_gate.yml` | PR *(paths)*, push *(paths)*, manual | `MetadataStore Security Gate` | ruff, mypy on `metadata_store/`, two RLS grep invariants, metadata-store tests (85% floor), SET LOCAL kill proof | 20 (**added**) | `contents: read` | yes | no |
 | `mcp-conformance.yml` | PR *(paths)*, push *(paths)* | `conformance` | MCP conformance vectors, Server Card validation, MCP proxy tests | 10 | `contents: read` | yes | no |
 | `dashboard.yml` | PR *(paths)*, push *(paths)* | `dashboard` | `packages/nova-dashboard`: type check, unit tests, build | 10 | `contents: read` | yes | no |
+| `dashboard-browser.yml` | PR *(paths)*, push *(paths)*, manual | `browser-gates` | `ui/dashboard` in Chromium (Playwright) against mocked responses: DOM, JS heap, DOM-node and listener budgets at 100,000 runs / 5,000 events (`ui/dashboard/browser-budget.json`), and no false verified or computed status. Measurements go to the job summary and an artifact | 20 | `contents: read` | yes | no |
 | `sdk-ts.yml` | PR *(paths)*, push *(paths)* | `sdk-ts` | TypeScript SDK: tsc, vitest, OpenAPI type drift, ESM/CJS consumption | 10 | `contents: read` | yes | no |
 | `docs.yml` | PR, push, manual | `links` | Every relative link in a public doc resolves; decisions index is current | 5 | `contents: read` | yes | no |
 | `capture-action.yml` | PR, push, sched (Mon), manual | `success-path`, `failure-path`, `artifact-survives-failure` | The repository's composite capture action: a passing and a crashing workload are both captured, and the capsule survives a failed step | 10 / 10 / 5 | `contents: read` | yes | no |
@@ -87,7 +88,7 @@ and fails when one of these comes back:
 | Helm in `helm-kind.yml` | `HELM_VERSION`, `HELM_SHA256` | Version plus sha256 of the tarball, `sha256sum -c` | By hand, from the `.sha256sum` file Helm publishes beside each tarball |
 | Go tools | `collector-ci.yml` | `go install …@vX.Y.Z`; the Go checksum database verifies the module | By hand (Dependabot does not read `go install` lines). The OCB `builder` version must equal `go.opentelemetry.io/collector/otelcol` in `collector/go.mod`; `TestBuilderConfigVersionsMatchGoMod` fails a Dependabot bump of `go.mod` until the builder pin and `collector/ocb/builder-config.yaml` follow. Every file to bump: [collector reference](collector-reference.md#ocb-build-config) |
 | `uvx` tools | `pip-audit.yml` (`pip-audit==2.10.1`), `publish-pypi.yml` (`twine==7.0.0`) | `--from "<tool>==X.Y.Z"` | By hand |
-| npm packages | `ci.yml`, `dashboard.yml`, `sdk-ts.yml` | `npm ci` against the committed `package-lock.json` | Dependabot `npm` entries |
+| npm packages | `ci.yml`, `dashboard.yml`, `dashboard-browser.yml`, `sdk-ts.yml` | `npm ci` against the committed `package-lock.json`; the Chromium build `dashboard-browser.yml` installs is the one that `@playwright/test` version names (`npx playwright install`) | Dependabot `npm` entries |
 | Python packages | every `uv sync` | `uv.lock` | Dependabot `uv` entries |
 | `uv` in CI | every `astral-sh/setup-uv` step in `.github/workflows/*.yml` and `.github/actions/capture/action.yml` | `version: "0.13.10"`, equal to the Dockerfile's `uv` stage tag | By hand, in the same pull request as the Dockerfile `uv` stage: Dependabot bumps that stage but does not read `setup-uv` inputs, so its uv pull request fails the guard until every `version:` matches |
 | Service images | `services:` of `ci.yml` and `nightly-scale-gates.yml` (`postgres:16`) and `metadata_store_security_gate.yml` (`postgres:16-alpine`) | Tag plus the `@sha256:` digest of the multi-arch index (16.16 when pinned); the tag stays for readability and for the runner pairing in `test_workflow_runner_images_are_pinned.py` | By hand: `docker buildx imagetools inspect postgres:16` (read-only) prints the index `Digest:`; keep the major equal to the runner's client tools |
@@ -194,8 +195,8 @@ so they are listed for review instead of fixed.
    `mcp-conformance.yml`, `nightly-scale-gates.yml`, `scorecard.yml` or `cla.yml`. Superseded
    pull-request runs of these keep running.
 6. **Path-filtered workflows cannot simply be made required checks.** These are `collector-ci.yml`,
-   `metadata_store_security_gate.yml`, `mcp-conformance.yml`, `dashboard.yml`, `sdk-ts.yml`,
-   `npm-audit.yml` and `release-toolchain.yml`. A workflow that is skipped by its path filter never
+   `metadata_store_security_gate.yml`, `mcp-conformance.yml`, `dashboard.yml`, `dashboard-browser.yml`,
+   `sdk-ts.yml`, `npm-audit.yml` and `release-toolchain.yml`. A workflow that is skipped by its path filter never
    reports, so a required check on it would leave unrelated pull requests pending. This bears on
    any future merge rules.
 7. **Fixed by #220: Dependabot now watches the composite actions.** The `github-actions` entry
