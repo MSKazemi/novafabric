@@ -410,6 +410,14 @@ Options:
     with the workload's exit code and prints `✗ capture integrity: ...`;
     `nova verify` and `nova validate` fail such a capsule. See
     [Run Capsule anatomy](./architecture/run-capsule.md#after-the-workload-runs-the-capsule-is-untrusted-input).
+  - **A capture that stops part way never leaves a capsule that passes as finished**
+    (**works today**). If the `nova capture` process is killed (even with SIGKILL, when
+    no handler runs) or a write fails with the disk full, the capsule has no
+    `capsule.yaml` or one that still carries `metadata.capture_incomplete`, and
+    `nova validate` and `nova verify` fail it (exit 1). A full disk (`ENOSPC`,
+    `EDQUOT`) while the capsule is written is reported in one line,
+    `✗ nova capture stopped: No space left on device (errno 28) ...`, exit 1. See
+    [If a capture stops part way](./architecture/run-capsule.md#if-a-capture-stops-part-way).
   - **Where an `extra_env` value is visible.** A value typed on the command line is in
     `nova capture`'s own argv, which every user on the host can read with `ps` for as
     long as the run lasts — including the whole time a batch job is queued and running.
@@ -1273,6 +1281,11 @@ the lookup also covers the framework-adapter defaults — `$NOVAFABRIC_HOME/runs
 with every matching path listed if the id exists in more than one of them (see
 §Framework Adapters, "Where adapter capsules land").
 
+A capsule whose capture stopped part way (no `capsule.yaml`, or one that still carries
+`metadata.capture_incomplete`) is still replayed, but `nova replay` first prints one
+`warning: <capsule>: incomplete capsule: ...` line on stderr (**works today**; see
+[If a capture stops part way](./architecture/run-capsule.md#if-a-capture-stops-part-way)).
+
 ```bash
 # By run id — what `nova capture` hands you
 nova replay 01HXAY7M5JZ8R7K4P9DPBYK2WX --mode forensic
@@ -1484,7 +1497,10 @@ Structurally compare two run capsules. Smart-routed: if both arguments contain `
 falls back to the asset registry diff (v0.1 behavior).
 
 Each argument is either a **run id** or a capsule directory path, resolved the same way
-as [`nova replay`](#nova-replay-capsule).
+as [`nova replay`](#nova-replay-capsule). An incomplete capsule (its capture stopped part
+way) is still compared, after one `warning: <capsule>: incomplete capsule: ...` line on
+stderr per such capsule; stdout (including `--output-format json`) is unchanged
+(**works today**).
 
 ```bash
 nova diff 01HXAY7M5JZ8R7K4P9DPBYK2WX 01HYBZ8N6KA9S8L5Q0EQCZL3XY
@@ -3806,7 +3822,7 @@ original checks green.
 
 Options:
 - `--seal-config PATH` — path to `novaseal.yaml` (default: `$NOVAFABRIC_HOME/novaseal.yaml`, i.e. `~/.novafabric/novaseal.yaml` only when `NOVAFABRIC_HOME` is unset; env: `NOVAFABRIC_SEAL_CONFIG`)
-- `--json` — **experimental** (ADR-0301). Print one JSON object instead of the text report; exit code unchanged. Capsule directories with the local backend only (otherwise exit 2). Fields: `valid`, `sealed`, `signature_ok`, `pae_encoding`, `timestamp_ok` (`null` when the capsule carries no RFC 3161 token), `timestamp_present`, `timestamp_strict`, `log_integrity_ok`, `log_inclusion`, `log_notes`, `capsule_binding_ok`, `capsule_id_ok`, `ca_chain_checked`, `ca_chain_ok` (`null` when no CA bundle was used), additive: `manifest_file`, `unsealed_manifests`, `unsealed_refs`, `binding_errors` (why the capsule binding failed), `tsa_chain_checked`, `tsa_chain_ok`, `identity_trust` (`none` · `self-asserted` · `local-ca-pinned` · `ca-anchored`), `identity_statement`, `signer_subject`, `local_seal_identity`, `signing_intent`, `errors`; additive (ADR-0297 Amendment 2): `timestamp_trust` (`anchored` · `unanchored` · `absent` · `invalid` — only `anchored` is trusted time; `timestamp_ok` stays token integrity), `timestamp_gen_time` and `tsa_subject` (the token's own claims, unverified unless anchored), `sealer_log` (`entry-found` · `missing` · `unverifiable-other-version` · `not-sealer-log` · `no-log` · `not-consulted`), `unanchored_claims`, `strict`; additive: `capture_tampered` (`null`, or the signed manifest's `metadata.capture_tampered` — the recorded workload replaced capsule paths with links or special files during capture; such a capsule is never `valid`, exit 1); additive (issue #74): `first_divergence` (`null`, or the first modified/missing evidence file — file granularity, see *First divergence* below)
+- `--json` — **experimental** (ADR-0301). Print one JSON object instead of the text report; exit code unchanged. Capsule directories with the local backend only (otherwise exit 2). Fields: `valid`, `sealed`, `signature_ok`, `pae_encoding`, `timestamp_ok` (`null` when the capsule carries no RFC 3161 token), `timestamp_present`, `timestamp_strict`, `log_integrity_ok`, `log_inclusion`, `log_notes`, `capsule_binding_ok`, `capsule_id_ok`, `ca_chain_checked`, `ca_chain_ok` (`null` when no CA bundle was used), additive: `manifest_file`, `unsealed_manifests`, `unsealed_refs`, `binding_errors` (why the capsule binding failed), `tsa_chain_checked`, `tsa_chain_ok`, `identity_trust` (`none` · `self-asserted` · `local-ca-pinned` · `ca-anchored`), `identity_statement`, `signer_subject`, `local_seal_identity`, `signing_intent`, `errors`; additive (ADR-0297 Amendment 2): `timestamp_trust` (`anchored` · `unanchored` · `absent` · `invalid` — only `anchored` is trusted time; `timestamp_ok` stays token integrity), `timestamp_gen_time` and `tsa_subject` (the token's own claims, unverified unless anchored), `sealer_log` (`entry-found` · `missing` · `unverifiable-other-version` · `not-sealer-log` · `no-log` · `not-consulted`), `unanchored_claims`, `strict`; additive: `capture_tampered` (`null`, or the signed manifest's `metadata.capture_tampered` — the recorded workload replaced capsule paths with links or special files during capture; such a capsule is never `valid`, exit 1); additive (issue #74): `first_divergence` (`null`, or the first modified/missing evidence file — file granularity, see *First divergence* below); additive (#273): `capture_incomplete` (`true` on an unsealed capsule whose capture stopped part way — see below; absent otherwise)
 - `--strict` — **experimental**. Also exit 1 when a passing check rests on a claim no anchor you trust vouches for, listed in `unanchored_claims`: `identity-self-asserted` (no `--ca-bundle`), `timestamp-unanchored` (a token without `--tsa-ca-bundle` / `tsa_ca_certs`), `log-head-unanchored` (inclusion shown only by the carried proof), `log-inclusion-not-checked`, `sealer-log-other-version`. A pass needs a CA-validated signer, a TSA-anchored timestamp or none, and the entry found in the sealer's log. Capsule directories with the local backend only (otherwise exit 2). Not an evidence failure: no seal-verify alert is raised
 - `--backend [local|sigstore]` — verification backend (default: `local`). Use `sigstore` to verify a Sigstore bundle stored alongside the capsule; requires `pip install novafabric[sigstore]`. The signature is checked over the capsule's `manifest.json`, else `capsule.json`, else `capsule.yaml` — the same file `nova serve`'s `POST /api/seal/sigstore/sign` signs (that route no longer accepts caller-supplied `manifest_json`)
 - `--capsule-id TEXT` — capsule ID for Sigstore bundle lookup (required when `--backend sigstore`)
@@ -3858,6 +3874,13 @@ members (`README.md`, `schemas/`, `manifest.json`): treat them as unverified. `-
 does not change that; it pins who signed, not what nobody signed.
 
 Exit codes: `0` (all checks pass), `1` (any check fails or .seal/ missing), `2` (usage error — e.g. `--json`/`--strict` on a ZIP, a file, `--check-redaction` or the sigstore backend).
+
+**A capsule whose capture stopped part way** (**works today**) — the `nova capture` process
+was killed, or a write failed with the disk full — has no `.seal/`, and no `capsule.yaml` or one
+that still carries `metadata.capture_incomplete`. `nova verify` then prints
+`✗ incomplete capsule: ...` (not the "sealing is opt-in" hint) and exits 1. A capture killed
+while it writes `.seal/` leaves a complete manifest but a partial seal, which fails verification
+(exit 1). See [If a capture stops part way](./architecture/run-capsule.md#if-a-capture-stops-part-way).
 
 Example output (a capsule sealed after `nova seal init` — no TSA configured, so no
 timestamp; abridged):
@@ -7393,6 +7416,15 @@ Smart routing:
   tree, at any depth and whenever it was planted: each is named on its own
   `✗ <path>: a <kind> inside the capsule` line (the first 20, then a count).
   Nothing is followed or opened, so a FIFO cannot hang `nova validate`.
+  A capsule whose capture stopped part way fails too (exit 1, **works today**):
+  its `capsule.yaml` still carries `metadata.capture_incomplete`, because the
+  `nova capture` process was killed or a write failed (for example with the disk
+  full) before the final manifest was written. See
+  [If a capture stops part way](./architecture/run-capsule.md#if-a-capture-stops-part-way).
+- If `path` is a **directory without `capsule.yaml`** (or `replay_result.yaml`): exit 1
+  with one line. When the directory holds capsule streams (`trace.jsonl`,
+  `model-calls.jsonl`, …) it is reported as an incomplete capsule — the capture
+  stopped before it wrote the manifest; otherwise as not a capsule directory.
 - If `path` does not exist but is a **run id**, the capsule of that id is validated,
   resolved in `$NOVAFABRIC_CAPSULE_DIR` (default `~/.novafabric/capsules/`).
 - Otherwise: validates `path` as an asset YAML spec (v0.1 behavior).

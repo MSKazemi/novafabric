@@ -337,6 +337,11 @@ def replay_cmd(
     except CapsuleRefError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1) from exc
+    from novafabric._capsule_incomplete import incomplete_capsule_warning  # noqa: PLC0415
+
+    incomplete = incomplete_capsule_warning(capsule, "nova replay")
+    if incomplete is not None:
+        typer.echo(incomplete, err=True)  # stderr: never mixed into a --json result
     if mode is ReplayMode.intervention and intervention_file is None:
         console.print(
             "[red]--mode intervention requires --intervention-file[/red]"

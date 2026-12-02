@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import os
 from enum import Enum
 from pathlib import Path
@@ -567,6 +568,22 @@ def capture_cmd(
             err=True,
         )
         raise typer.Exit(code=1) from exc
+    except OSError as exc:
+        # A full disk (or quota) while the capsule is written is an operational
+        # condition, not a bug: one actionable line, not a traceback (as B11 does
+        # before the workload starts). The capsule keeps metadata.capture_incomplete
+        # (or has no capsule.yaml), so `nova validate` and `nova verify` fail it.
+        if exc.errno not in _DISK_FULL_ERRNOS:
+            raise
+        console.print(
+            f"[red]✗ nova capture stopped:[/red] {escape(exc.strerror or str(exc))} "
+            f"(errno {exc.errno}) while writing under {escape(str(base_dir))}. A capsule "
+            "it did not finish has no capsule.yaml or carries "
+            "metadata.capture_incomplete, and `nova validate` and `nova verify` fail "
+            "it. Free space and capture again.",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=1) from exc
 
     status_icon = "[green]✓[/green]" if result.exit_code == 0 else "[red]✗[/red]"
     if result.runner_status == "failed_setup":
@@ -623,6 +640,12 @@ def capture_cmd(
             soft_wrap=True,
         )
         raise typer.Exit(code=REQUIRE_REPLAYABLE_EXIT)
+
+
+#: ``errno`` values that mean the capsule's filesystem is full (or over quota).
+_DISK_FULL_ERRNOS = frozenset(
+    e for e in (errno.ENOSPC, getattr(errno, "EDQUOT", None)) if e is not None
+)
 
 
 #: ``nova capture --require-replayable`` exit status when the capsule is not fully
