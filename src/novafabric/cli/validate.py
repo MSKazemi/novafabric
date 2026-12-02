@@ -17,7 +17,14 @@ from novafabric._capsule_fs import (
     read_capsule_member_or_none,
     read_required_capsule_member,
 )
-from novafabric._capsule_incomplete import capsule_streams_present, manifest_marks_incomplete
+from novafabric._capsule_incomplete import (
+    CAPSULE_STREAM_FILES,
+    capsule_streams_present,
+    manifest_marks_incomplete,
+    torn_jsonl_streams,
+    torn_stream_message,
+    unparseable_whole_lines,
+)
 from novafabric.cli._capsule_ref import (
     AmbiguousCapsuleRefError,
     CapsuleRefError,
@@ -214,6 +221,14 @@ def _validate_capsule(capsule_dir: Path) -> None:
     if incomplete_error is not None:
         errors.append(incomplete_error)
     errors.extend(_special_entry_errors(capsule_dir))
+    # A stream whose last append was cut short (disk full) ends in a partial
+    # record: say so, instead of leaving it to each reader to skip or crash on.
+    # lineage.jsonl is left to its own per-line check below (reported once).
+    errors.extend(
+        torn_stream_message(name)
+        for name in torn_jsonl_streams(capsule_dir)
+        if name != "lineage.jsonl"
+    )
 
     for fname in ("trace.jsonl", "model-calls.jsonl", "tool-calls.jsonl", "assets.jsonl"):
         if not os.path.lexists(capsule_dir / fname):
@@ -260,6 +275,16 @@ def _validate_capsule(capsule_dir: Path) -> None:
         errors.append(f"model-calls.jsonl: media integrity check failed: {exc}")
 
     _emit_capsule_validated(capsule_dir, errors)
+
+    # Advisory (never an error): whole lines of a capture stream that do not
+    # parse. Readers skip them (nova diff counts them), so say so here.
+    for name in CAPSULE_STREAM_FILES:
+        count, first = unparseable_whole_lines(capsule_dir, name)
+        if count:
+            console.print(
+                f"[yellow]⚠[/yellow] {name}: {count} line(s) are not valid JSON "
+                f"(first at line {first}); readers skip them"
+            )
 
     if errors:
         for err in errors:
@@ -399,7 +424,9 @@ def validate_cmd(
     directory) is a validation error (exit 1); it is never read through or
     waited on. So is a capsule whose capture stopped part way: a directory with
     capsule streams but no capsule.yaml, or a capsule.yaml that still carries
-    metadata.capture_incomplete (nova capture was killed, or a write failed).
+    metadata.capture_incomplete (nova capture was killed, or a write failed),
+    and so is a JSONL stream whose last line is a partial record (a write cut
+    short, e.g. with the disk full).
 
     Scope: single spec file.
 

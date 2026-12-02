@@ -110,6 +110,25 @@ as a finished run:
   `nova diff` still run on an incomplete capsule, but first print one
   `warning: <capsule>: incomplete capsule: ...` line on stderr. One module, `novafabric/_capsule_incomplete.py`, is
   the definition every one of these readers uses.
+- **A stream append never leaves half a record.** The JSONL streams are appended
+  to, not replaced, by more than one process (the capture orchestrator, the workload's
+  own hooks, the API and MCP proxies). Each capture writer holds an advisory exclusive
+  `flock` on the stream while it appends (waiting at most 2 s, so a process that never
+  lets go cannot stall capture), so records never interleave. If an append fails part
+  way (the disk fills mid-record) or is interrupted, the partial bytes are cut off
+  again before the failure is reported (the record is counted as dropped in
+  `capture-health.json`), so the next record starts on its own line
+  (`capture/_line_append.py`). Without the lock (Windows, a filesystem that refuses
+  `flock`, or the 2 s wait ran out) the cut is made only when no other process appended
+  after the partial bytes. A stream that still ends in a partial record (no newline at
+  its end, not valid JSON: a capsule from an older version, or a process killed
+  mid-write) is reported: `nova validate` fails with `<stream>: the last line is a
+  partial record ...` (exit 1), `nova replay` and `nova diff` print one `warning:` line
+  on stderr, and `nova serve`'s run detail skips the line and lists it under the
+  additive `unparsed_lines` field (`{"model-calls.jsonl": 1}`) instead of failing; the
+  forensics timeline lists skipped lines as a gap. A whole line that is not valid JSON
+  (a record glued onto a partial one by a writer that does not take the lock) is an
+  advisory `nova validate` warning (`<stream>: N line(s) are not valid JSON`).
 - **A full disk is an error, never a silent gap.** `ENOSPC` (or `EDQUOT`) from a
   capsule write ends the capture: the library raises `OSError`; `nova capture`
   prints one `✗ nova capture stopped: No space left on device (errno 28) ...` line

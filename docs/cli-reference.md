@@ -414,7 +414,9 @@ Options:
     (**works today**). If the `nova capture` process is killed (even with SIGKILL, when
     no handler runs) or a write fails with the disk full, the capsule has no
     `capsule.yaml` or one that still carries `metadata.capture_incomplete`, and
-    `nova validate` and `nova verify` fail it (exit 1). A full disk (`ENOSPC`,
+    `nova validate` and `nova verify` fail it (exit 1). An append to a JSONL stream
+    that fails part way leaves no partial record; a stream that still ends in one
+    fails `nova validate` (`<stream>: the last line is a partial record ...`). A full disk (`ENOSPC`,
     `EDQUOT`) while the capsule is written is reported in one line,
     `✗ nova capture stopped: No space left on device (errno 28) ...`, exit 1. See
     [If a capture stops part way](./architecture/run-capsule.md#if-a-capture-stops-part-way).
@@ -1285,6 +1287,8 @@ A capsule whose capture stopped part way (no `capsule.yaml`, or one that still c
 `metadata.capture_incomplete`) is still replayed, but `nova replay` first prints one
 `warning: <capsule>: incomplete capsule: ...` line on stderr (**works today**; see
 [If a capture stops part way](./architecture/run-capsule.md#if-a-capture-stops-part-way)).
+The same applies to a capsule one of whose JSONL streams ends in a partial record (an
+append cut short): the warning names the stream, and that record is not replayed.
 
 ```bash
 # By run id — what `nova capture` hands you

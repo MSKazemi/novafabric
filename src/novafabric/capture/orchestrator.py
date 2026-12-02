@@ -33,6 +33,7 @@ from novafabric.capture.env import (
     runner_context,
     slurm_context_from_runner,
 )
+from novafabric.capture.event_recorder import with_process_recorder_scope
 from novafabric.capture.finalize import (
     evidence_digests,
     extend_masker_results,
@@ -357,6 +358,7 @@ class CaptureOrchestrator:
         self._otel_capture_content = otel_capture_content
 
     @with_capsule_root_pins
+    @with_process_recorder_scope
     def run(
         self,
         command: list[str],
@@ -466,17 +468,19 @@ class CaptureOrchestrator:
         # --- Event recorder (file_events / network_events / human_approvals) ---
         # Set module-level singleton so wire-level hooks can call
         # get_current_recorder() without holding a reference to the orchestrator.
+        # install_process_recorder: released when run() exits by any path, an
+        # exception included (process_recorder_scope), not only at the end below.
         from novafabric.capture.event_recorder import (
             EventRecorder,
             clear_current_recorder,
-            set_current_recorder,
+            install_process_recorder,
         )
         _event_recorder = EventRecorder(
             capsule_dir=capsule_dir,
             run_id=run_id,
             capsule_id=run_id,
         )
-        set_current_recorder(_event_recorder)
+        install_process_recorder(_event_recorder)
 
         # --- ADR-0092 slice C (C0): capture→spool emission (opt-in) ---
         _spool_sink = None

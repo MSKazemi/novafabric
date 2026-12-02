@@ -7,6 +7,7 @@ from pathlib import Path
 
 from novafabric._capsule_fs import open_capsule_file_for_write, replace_capsule_file
 from novafabric.capture._jsonable import json_default, to_jsonable
+from novafabric.capture._line_append import append_line
 from novafabric.capture._tool_scope import mark_nested
 from novafabric.capture.log_level import validate_severity_fields
 
@@ -87,7 +88,8 @@ class CapsuleWriter:
             with open_capsule_file_for_write(
                 self.capsule_dir, filename, mode="a", operation="the capsule writer"
             ) as f:
-                f.write((line + "\n").encode("utf-8"))
+                # A failed write leaves no partial line (capture/_line_append.py).
+                append_line(f, (line + "\n").encode("utf-8"))
 
     def append_model_call(self, record: dict) -> None:  # type: ignore[type-arg]
         # ADR-0127: reject an out-of-domain severity at write; absent fields
