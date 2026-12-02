@@ -43,12 +43,45 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     return TestClient(create_app(token=TOKEN, capsule_dir=store, db_path=tmp_path / "r.db"))
 
 
+#: Non-GET calls the dashboard makes with ``fetch()``: ``postJson()`` (saved views),
+#: the evidence-cart export, ``deleteRequest()`` (saved views) and the
+#: dashboard-document export. Each is (method, path, JSON body or None).
+DASHBOARD_WRITES = [
+    ("POST", "/api/views", {"name": "header-only-278", "overwrite": True}),
+    ("POST", "/api/evidence/cart/export", {"items": [], "confirmed": True}),
+    ("DELETE", "/api/views/no-such-view-278", None),
+    ("GET", "/api/dashboards/no-such-dashboard-278/export", None),
+]
+
+
+def _assert_authenticated(response: object, label: str) -> None:
+    status_code = response.status_code  # type: ignore[attr-defined]
+    detail = (label, status_code, response.text[:200])  # type: ignore[attr-defined]
+    # The credential is accepted (no 401/403) and the route answered without a
+    # server error; a 404/409/422 for an absent object or an empty body is fine.
+    assert status_code not in (401, 403), detail
+    assert status_code < 500, detail
+    assert "token=" not in str(response.request.url)  # type: ignore[attr-defined]
+
+
 @pytest.mark.parametrize("path", DASHBOARD_GETS)
 def test_header_alone_is_accepted(client: TestClient, path: str) -> None:
-    response = client.get(path, headers=BEARER)
-    # Some routes answer 503/422 without an optional backend; none may refuse the credential.
-    assert response.status_code not in (401, 403), (path, response.status_code, response.text[:200])
-    assert "token=" not in str(response.request.url)
+    _assert_authenticated(client.get(path, headers=BEARER), path)
+
+
+@pytest.mark.parametrize(("method", "path", "body"), DASHBOARD_WRITES)
+def test_header_alone_is_accepted_on_writes_and_exports(
+    client: TestClient, method: str, path: str, body: dict[str, object] | None
+) -> None:
+    response = client.request(method, path, headers=BEARER, json=body)
+    _assert_authenticated(response, f"{method} {path}")
+
+
+@pytest.mark.parametrize(("method", "path", "body"), DASHBOARD_WRITES)
+def test_writes_without_a_credential_are_refused(
+    client: TestClient, method: str, path: str, body: dict[str, object] | None
+) -> None:
+    assert client.request(method, path, headers=LOCAL, json=body).status_code == 401
 
 
 @pytest.mark.parametrize("path", DASHBOARD_GETS)
@@ -61,21 +94,37 @@ def test_wrong_header_is_refused_even_with_no_query(client: TestClient) -> None:
     assert response.status_code == 401
 
 
-@pytest.mark.parametrize("origin", ["http://localhost:4321", "http://127.0.0.1:4322"])
-def test_cors_preflight_allows_the_authorization_header(client: TestClient, origin: str) -> None:
+@pytest.mark.parametrize(
+    ("origin", "method", "path", "requested"),
+    [
+        ("http://localhost:4321", "GET", "/api/runs", "authorization"),
+        ("http://127.0.0.1:4322", "GET", "/api/runs", "authorization"),
+        # postJson(): a JSON POST asks for both headers in one preflight.
+        ("http://localhost:4321", "POST", "/api/views", "authorization, content-type"),
+        ("http://127.0.0.1:4322", "DELETE", "/api/views/v1", "authorization"),
+    ],
+)
+def test_cors_preflight_allows_the_authorization_header(
+    client: TestClient, origin: str, method: str, path: str, requested: str
+) -> None:
     response = client.options(
-        "/api/runs",
+        path,
         headers={
             **LOCAL,
             "origin": origin,
-            "access-control-request-method": "GET",
-            "access-control-request-headers": "authorization",
+            "access-control-request-method": method,
+            "access-control-request-headers": requested,
         },
     )
     assert response.status_code == 200, response.text
-    allowed = response.headers.get("access-control-allow-headers", "").lower()
+    allowed = {
+        h.strip()
+        for h in response.headers.get("access-control-allow-headers", "").lower().split(",")
+    }
     # A literal "*" does not cover Authorization in the Fetch standard; it must be named.
-    assert "authorization" in allowed
+    for header in (h.strip() for h in requested.split(",")):
+        assert header in allowed, (header, allowed)
+    assert method in response.headers.get("access-control-allow-methods", "")
     assert response.headers.get("access-control-allow-origin") == origin
 
 
