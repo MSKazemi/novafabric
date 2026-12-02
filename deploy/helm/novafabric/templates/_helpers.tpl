@@ -47,9 +47,16 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 Container image reference. `image.digest` (sha256:<64 hex>) pins the image by
 content: the reference becomes repository:tag@digest, and the runtime pulls by
 digest, so a re-pushed tag cannot change what runs.
+
+A tag that already carries a digest ("0.109.0@sha256:...", the older way to pin)
+still works on its own; combined with image.digest it would render two digests,
+an invalid reference, so that pair is refused at render time.
 */}}
 {{- define "novafabric.image" -}}
 {{- $tag := .Values.image.tag | default .Chart.AppVersion | toString -}}
+{{- if and .Values.image.digest (contains "@" $tag) -}}
+{{- fail (printf "\n\nRefusing to render: image.tag %q already carries a digest and image.digest is also set.\n\nThe image reference would hold two digests, which no registry accepts. Keep one:\n\n  image:\n    tag: %q\n    digest: %q\n\nor leave image.digest empty and keep the digest in image.tag." $tag (splitList "@" $tag | first) .Values.image.digest) -}}
+{{- end -}}
 {{- if .Values.image.digest -}}
 {{- printf "%s:%s@%s" .Values.image.repository $tag .Values.image.digest -}}
 {{- else -}}

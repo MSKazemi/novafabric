@@ -280,6 +280,31 @@ def test_digest_pins_both_containers() -> None:
 
 
 @helm_required
+def test_a_digest_in_the_tag_still_works_alone() -> None:
+    """The older way to pin (``tag: "x@sha256:…"``) keeps rendering unchanged."""
+    result = _render("--set", f"image.tag=1.2.3@{DIGEST}")
+    assert result.returncode == 0, result.stderr
+    pod = _app(_docs(result.stdout))["spec"]["template"]["spec"]
+    images = {c["image"] for c in pod["containers"] + pod["initContainers"]}
+    assert images == {f"ghcr.io/mskazemi/novafabric:1.2.3@{DIGEST}"}
+
+
+@helm_required
+def test_a_digest_in_both_tag_and_digest_is_refused() -> None:
+    """Rendering both would give ``repo:tag@sha256:a@sha256:b``, which no registry pulls."""
+    other = "sha256:" + "f" * 64
+    result = _render("--set", f"image.tag=1.2.3@{DIGEST}", "--set", f"image.digest={other}")
+    assert result.returncode != 0
+    assert "already carries a digest" in result.stderr
+    assert '"1.2.3"' in result.stderr, "the message shows the tag without its digest"
+
+
+def test_template_guards_the_double_digest() -> None:
+    helpers = (TEMPLATES / "_helpers.tpl").read_text(encoding="utf-8")
+    assert '{{- if and .Values.image.digest (contains "@" $tag) -}}' in helpers
+
+
+@helm_required
 @pytest.mark.parametrize("digest", ["sha256:abc", "0.109.0", "SHA256:" + "a" * 64])
 def test_malformed_digest_is_refused(digest: str) -> None:
     result = _render("--set", f"image.digest={digest}")

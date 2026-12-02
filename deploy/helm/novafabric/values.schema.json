@@ -10,7 +10,7 @@
         "tag": {"type": ["string", "number"]},
         "digest": {
           "type": "string",
-          "description": "Empty, or sha256:<64 lowercase hex>.",
+          "description": "Empty, or sha256:<64 lowercase hex>. The chart refuses to render when image.tag also carries a digest (tag@sha256:...).",
           "pattern": "^(sha256:[a-f0-9]{64})?$"
         },
         "pullPolicy": {"type": "string", "enum": ["Always", "IfNotPresent", "Never"]}

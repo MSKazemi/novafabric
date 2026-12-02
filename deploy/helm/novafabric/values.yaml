@@ -9,7 +9,8 @@ image:
   # Optional content pin, "sha256:<64 hex>". When set the image reference is
   # repository:tag@digest and the runtime pulls by digest, so a re-pushed tag
   # cannot change what runs. Read the digest of a release from the registry
-  # (e.g. `crane digest` or `docker buildx imagetools inspect`).
+  # (e.g. `crane digest` or `docker buildx imagetools inspect`). Do not also put
+  # a digest in `tag` ("x@sha256:..."): the chart refuses to render that pair.
   digest: ""
   pullPolicy: IfNotPresent
 

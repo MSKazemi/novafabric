@@ -446,7 +446,7 @@ The chart ships a layered production values file,
 Postgres, the database password only from a Secret you create (`helm template` refuses
 anything else), a read-only root filesystem with an `emptyDir` at `/tmp`, seccomp
 `RuntimeDefault`, no Kubernetes API token in the pod, an ingress-only NetworkPolicy (HTTP port
-only), and explicit requests and a memory limit. It is rendered with real Helm in CI;
+only; checked by rendering, its enforcement is not tested in a live cluster), and explicit requests and a memory limit. It is rendered with real Helm in CI;
 installing it into a live cluster is not exercised by this repository's CI. Pin the image by
 content with `--set image.digest=sha256:<digest of the release>`; the chart's
 `values.schema.json` rejects a malformed digest or a wrongly typed value before rendering.
