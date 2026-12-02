@@ -169,13 +169,26 @@ export function IntegrityPanel({
 
   // A different run is a different verification — never show the last one's verdict.
   const currentRun = useRef(runId);
+  // #280: the button is disabled while it runs, which drops keyboard focus to <body>;
+  // when the answer lands it gets focus back (unless the user has moved on).
+  const verifyButton = useRef<HTMLButtonElement>(null);
+  const refocusVerify = useRef(false);
   useEffect(() => {
     currentRun.current = runId;
+    // A verify abandoned by switching runs must not pull focus back later.
+    refocusVerify.current = false;
     setState({ busy: false, result: null, error: null });
   }, [runId]);
 
+  useEffect(() => {
+    if (state.busy || !refocusVerify.current) return;
+    refocusVerify.current = false;
+    if (!document.activeElement || document.activeElement === document.body) verifyButton.current?.focus();
+  }, [state.busy]);
+
   async function run() {
     const asked = runId;
+    refocusVerify.current = document.activeElement === verifyButton.current;
     setState({ busy: true, result: null, error: null });
     try {
       const result = await verify(asked);
@@ -218,7 +231,7 @@ export function IntegrityPanel({
             nova verify — signature, timestamp and transparency-log inclusion
           </p>
         </div>
-        <Button size="sm" onClick={run} pending={state.busy}>
+        <Button ref={verifyButton} size="sm" onClick={run} pending={state.busy}>
           {r ? 'Verify again' : 'Verify seal'}
         </Button>
       </header>
