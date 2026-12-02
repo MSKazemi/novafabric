@@ -6,6 +6,18 @@ export interface PollingOptions {
   random?: () => number;
 }
 
+/** Shortest per-call deadline (ms); the deadline is max(interval, this). */
+export const POLL_DEADLINE_MIN_MS = 30_000;
+
+/**
+ * How long one polled call may take before it counts as failed: the poll
+ * interval, but at least `POLL_DEADLINE_MIN_MS`. Without a deadline, one request
+ * that never answers would stop polling for good.
+ */
+export function pollDeadlineMs(intervalMs: number): number {
+  return Math.max(intervalMs, POLL_DEADLINE_MIN_MS);
+}
+
 /**
  * Visibility- and network-aware polling.
  *
@@ -19,8 +31,10 @@ export interface PollingOptions {
  * - when `fn` returns a promise, waits for it before scheduling the next call
  *   (never two calls in flight), and after a REJECTED promise backs off with
  *   capped, jittered exponential delays (`nextPollDelay`), resetting to the
- *   normal interval on the next success. A `fn` that returns nothing is polled
- *   at the plain interval, as before.
+ *   normal interval on the next success. A promise still pending after
+ *   `pollDeadlineMs(intervalMs)` counts as a failure too, so a request that
+ *   never answers cannot stop polling. A `fn` that returns nothing (or a
+ *   promise that always resolves) is polled at the plain interval.
  *
  * Pass `enabled=false` to stop polling entirely.
  */
@@ -74,13 +88,18 @@ export function usePolling(
       }
       if (result && typeof (result as Promise<unknown>).then === 'function') {
         inFlight = true;
-        (result as Promise<unknown>).then(
-          () => { failures = 0; },
-          () => { failures += 1; },
-        ).finally(() => {
+        let settled = false;
+        const settle = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(deadline);
+          failures = ok ? 0 : failures + 1;
           inFlight = false;
           schedule();
-        });
+        };
+        // A call that never answers is a failure: back off and keep polling.
+        const deadline = setTimeout(() => settle(false), pollDeadlineMs(intervalMs));
+        (result as Promise<unknown>).then(() => settle(true), () => settle(false));
         return;
       }
       failures = 0;

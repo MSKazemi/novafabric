@@ -6,15 +6,20 @@
  * from 14:05", "paused — …", "offline — …" or "not updated since …".
  *
  * The last good `data` stays visible after a failed refresh (a transient error
- * must not blank a table), and the tracker labels it as not current. Never two
- * requests in flight: a manual `refresh()` during a poll joins the running one,
- * so an older response can never overwrite a newer one.
+ * must not blank a table), and the tracker labels it as not current.
+ *
+ * Every attempt has a deadline (`pollDeadlineMs(intervalMs)`): an attempt still
+ * pending then counts as failed (backoff applies, polling goes on) and its
+ * `AbortSignal` is aborted, for fetchers that accept one. A poll tick while an
+ * attempt runs joins it; a manual `refresh()` ("Retry now") starts a fresh
+ * attempt and supersedes the running one. Only the newest attempt may update
+ * state, so an older response can never overwrite a newer one.
  *
  * `enabled = false` (the user paused auto-refresh) stops the polling but keeps
  * the data and `refresh()`; switching back on refreshes at once.
  */
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
-import { usePolling, type PollingOptions } from './usePolling';
+import { pollDeadlineMs, usePolling, type PollingOptions } from './usePolling';
 import { INITIAL_POLL_TRACKER, reducePoll, type PollTracker } from './pollFreshness';
 
 export interface LivePollState<T> {
@@ -24,7 +29,10 @@ export interface LivePollState<T> {
   /** A refresh is in flight. */
   loading: boolean;
   tracker: PollTracker;
-  /** Refresh now. Resolves when done; never rejects (the failure is in `error`). */
+  /**
+   * Start a fresh attempt now (superseding one in flight). Resolves when done;
+   * never rejects (the failure is in `error`).
+   */
   refresh: () => Promise<void>;
 }
 
@@ -34,7 +42,7 @@ function initialTracker(paused: boolean): PollTracker {
 }
 
 export function useLivePoll<T>(
-  fetcher: () => Promise<T>,
+  fetcher: (signal: AbortSignal) => Promise<T>,
   intervalMs: number,
   enabled = true,
   opts: PollingOptions = {},
@@ -45,48 +53,90 @@ export function useLivePoll<T>(
   const fetcherRef = useRef(fetcher);
   fetcherRef.current = fetcher;
   const inFlight = useRef<Promise<void> | null>(null);
+  const attempt = useRef<{ id: number; abort: AbortController } | null>(null);
+  const attemptSeq = useRef(0);
   const mounted = useRef(true);
+  const intervalRef = useRef(intervalMs);
+  intervalRef.current = intervalMs;
 
-  // One request at a time. Rejects on failure so usePolling can back off.
-  const run = useCallback((): Promise<void> => {
-    if (inFlight.current) return inFlight.current;
+  /**
+   * One attempt with a deadline. `fresh` supersedes a running attempt (manual
+   * refresh); otherwise a running attempt is joined (poll tick). Rejects on
+   * failure or timeout so usePolling can back off.
+   */
+  const start = useCallback((fresh: boolean): Promise<void> => {
+    if (inFlight.current && !fresh) return inFlight.current;
+    attempt.current?.abort.abort();
+    const id = ++attemptSeq.current;
+    const abort = new AbortController();
+    attempt.current = { id, abort };
+    const isCurrent = () => mounted.current && attempt.current?.id === id;
+    // A superseded attempt hands its caller the newer attempt's outcome, so a
+    // poll tick waiting on it does not count a manual retry as a failure.
+    const newer = (): Promise<void> | null =>
+      mounted.current && attempt.current !== null && attempt.current.id !== id ? inFlight.current : null;
     dispatch({ type: 'poll-started' });
-    const p = fetcherRef.current().then(
-      (result) => {
-        if (!mounted.current) return;
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadlineMs = pollDeadlineMs(intervalRef.current);
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        abort.abort();
+        reject(new Error(`no answer within ${Math.round(deadlineMs / 1000)} s`));
+      }, deadlineMs);
+    });
+
+    const p = Promise.race([fetcherRef.current(abort.signal), deadline]).then(
+      (result): Promise<void> | void => {
+        if (!isCurrent()) return newer() ?? undefined;
         setData(result);
         setError(null);
         dispatch({ type: 'poll-ok', at: Date.now() });
       },
-      (e: unknown) => {
-        if (mounted.current) {
-          setError(e instanceof Error ? e.message : String(e));
-          dispatch({ type: 'poll-failed', at: Date.now() });
+      (e: unknown): Promise<void> => {
+        if (!isCurrent()) {
+          const next = newer();
+          if (next) return next;
+          throw e;
         }
+        setError(e instanceof Error ? e.message : String(e));
+        dispatch({ type: 'poll-failed', at: Date.now() });
         throw e;
       },
     ).finally(() => {
-      inFlight.current = null;
+      clearTimeout(timer);
+      if (attempt.current?.id === id) {
+        attempt.current = null;
+        inFlight.current = null;
+      }
     });
     inFlight.current = p;
     return p;
   }, []);
 
-  const refresh = useCallback(() => run().catch(() => undefined), [run]);
+  const run = useCallback(() => start(false), [start]);
+  const refresh = useCallback(() => start(true).catch(() => undefined), [start]);
+  const join = useCallback(() => start(false).catch(() => undefined), [start]);
 
   useEffect(() => {
     mounted.current = true;
-    void refresh();
-    return () => { mounted.current = false; };
-  }, [refresh]);
+    void join();
+    return () => {
+      mounted.current = false;
+      attempt.current?.abort.abort();
+      // A remount (React StrictMode) must start afresh, not join the aborted attempt.
+      attempt.current = null;
+      inFlight.current = null;
+    };
+  }, [join]);
 
   // Pause / resume. Resuming refreshes at once: the data may be old by now.
   const wasEnabled = useRef(enabled);
   useEffect(() => {
     dispatch({ type: enabled ? 'resumed' : 'paused' });
-    if (enabled && !wasEnabled.current) void refresh();
+    if (enabled && !wasEnabled.current) void join();
     wasEnabled.current = enabled;
-  }, [enabled, refresh]);
+  }, [enabled, join]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;

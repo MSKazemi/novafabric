@@ -6,7 +6,7 @@
  */
 import { act, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { usePolling } from '@/lib/usePolling';
+import { POLL_DEADLINE_MIN_MS, pollDeadlineMs, usePolling } from '@/lib/usePolling';
 import { useLivePoll } from '@/lib/useLivePoll';
 import { POLL_BACKOFF_MAX_MS, pollPhase } from '@/lib/pollFreshness';
 
@@ -138,6 +138,32 @@ describe('usePolling', () => {
     expect(fn).toHaveBeenCalledTimes(2);
   });
 
+  it('a call that never settles counts as failed at the deadline, and polling goes on', async () => {
+    const fn = vi.fn(() => new Promise<void>(() => {}));
+    renderHook(() => usePolling(fn, 1000, true, { random: () => 1 }));
+    act(() => { vi.advanceTimersByTime(1000); });
+    expect(fn).toHaveBeenCalledTimes(1);
+    act(() => { vi.advanceTimersByTime(pollDeadlineMs(1000) - 1); });
+    await flush();
+    expect(fn).toHaveBeenCalledTimes(1);
+    act(() => { vi.advanceTimersByTime(1); }); // deadline: failure 1 → next in 2 s
+    await flush();
+    act(() => { vi.advanceTimersByTime(2000); });
+    expect(fn).toHaveBeenCalledTimes(2);
+    // Second hang: failure 2 → next in 4 s.
+    act(() => { vi.advanceTimersByTime(pollDeadlineMs(1000)); });
+    await flush();
+    act(() => { vi.advanceTimersByTime(3999); });
+    expect(fn).toHaveBeenCalledTimes(2);
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(fn).toHaveBeenCalledTimes(3);
+  });
+
+  it('the deadline is the interval, but never under 30 s', () => {
+    expect(pollDeadlineMs(1000)).toBe(POLL_DEADLINE_MIN_MS);
+    expect(pollDeadlineMs(120_000)).toBe(120_000);
+  });
+
   it('stops entirely when disabled or unmounted', () => {
     const fn = vi.fn();
     const { rerender, unmount } = renderHook(({ on }) => usePolling(fn, 1000, on), { initialProps: { on: false } });
@@ -168,16 +194,70 @@ describe('useLivePoll', () => {
     expect(pollPhase(result.current.tracker, Date.now(), 1000)).toBe('retrying');
   });
 
-  it('a manual refresh during a poll joins it instead of racing it', async () => {
+  it('a poll tick during an attempt joins it; never two poll requests in flight', async () => {
     let release: (v: string) => void = () => {};
     const fetcher = vi.fn(() => new Promise<string>((r) => { release = r; }));
     const { result } = renderHook(() => useLivePoll(fetcher, 1000));
     expect(fetcher).toHaveBeenCalledTimes(1);
-    act(() => { void result.current.refresh(); void result.current.refresh(); });
+    act(() => { vi.advanceTimersByTime(5000); setHidden(true); setHidden(false); });
     expect(fetcher).toHaveBeenCalledTimes(1);
     release('x');
     await flush();
     expect(result.current.data).toBe('x');
+  });
+
+  it('a manual refresh ("Retry now") starts a fresh attempt; the older answer is ignored', async () => {
+    const resolvers: ((v: string) => void)[] = [];
+    const signals: AbortSignal[] = [];
+    const fetcher = vi.fn((signal: AbortSignal) => {
+      signals.push(signal);
+      return new Promise<string>((r) => { resolvers.push(r); });
+    });
+    const { result } = renderHook(() => useLivePoll(fetcher, 1000));
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    act(() => { void result.current.refresh(); });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(signals[0].aborted).toBe(true);
+    resolvers[1]('new');
+    await flush();
+    expect(result.current.data).toBe('new');
+    resolvers[0]('old'); // late answer from the superseded attempt
+    await flush();
+    expect(result.current.data).toBe('new');
+  });
+
+  it('an attempt that never answers fails at the deadline, and polling goes on', async () => {
+    const signals: AbortSignal[] = [];
+    let n = 0;
+    const fetcher = vi.fn((signal: AbortSignal) => {
+      signals.push(signal);
+      // First load answers; every later attempt hangs forever.
+      return ++n === 1 ? Promise.resolve('first') : new Promise<string>(() => {});
+    });
+    const { result } = renderHook(() => useLivePoll(fetcher, 1000, true, { random: () => 1 }));
+    await flush();
+    act(() => { vi.advanceTimersByTime(1000); }); // poll 2 starts and hangs
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(result.current.tracker.inFlight).toBe(true);
+
+    act(() => { vi.advanceTimersByTime(pollDeadlineMs(1000)); });
+    await flush();
+    expect(signals[1].aborted).toBe(true);
+    expect(result.current.tracker.inFlight).toBe(false);
+    expect(result.current.tracker.failures).toBe(1);
+    expect(result.current.error).toBe(`no answer within ${POLL_DEADLINE_MIN_MS / 1000} s`);
+    expect(result.current.data).toBe('first');
+    expect(pollPhase(result.current.tracker, Date.now(), 1000)).toBe('retrying');
+
+    // Backoff applies (1 failure → 2 s at random() = 1), then the next attempt starts.
+    act(() => { vi.advanceTimersByTime(1999); });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+
+    // "Retry now" during a hung attempt starts a fresh one instead of joining it.
+    act(() => { void result.current.refresh(); });
+    expect(fetcher).toHaveBeenCalledTimes(4);
   });
 
   it('pausing keeps the data and says "paused"; resuming refreshes at once', async () => {
@@ -216,6 +296,24 @@ describe('AlertsTab (polled, honest freshness)', () => {
     // The last good data is still in the table (jsdom lays out no virtual rows,
     // so check the row count the table exposes: header + 1 alert).
     expect(screen.getByRole('table')).toHaveAttribute('aria-rowcount', '2');
+  });
+
+  it('a refresh that never answers ends as "update failed", not stuck on "refreshing…"', async () => {
+    alertsRecent
+      .mockResolvedValueOnce({ alerts: [row], total: 1, alerting_configured: true })
+      .mockImplementation(() => new Promise(() => {}));
+    render(<AlertsTab />);
+    await flush();
+    expect(freshness()).toHaveTextContent('Alerts: live');
+    act(() => { vi.advanceTimersByTime(ALERTS_POLL_MS); });
+    await flush();
+    act(() => { vi.advanceTimersByTime(pollDeadlineMs(ALERTS_POLL_MS)); });
+    await flush();
+    expect(freshness()).toHaveTextContent('update failed — showing data from');
+    expect(screen.getByText(/Refresh failed \(no answer within 30 s\)/)).toBeInTheDocument();
+    const calls = alertsRecent.mock.calls.length;
+    act(() => { screen.getByRole('button', { name: 'Retry now' }).click(); });
+    expect(alertsRecent.mock.calls.length).toBe(calls + 1);
   });
 
   it('the pause button stops polling and the indicator says "paused"', async () => {

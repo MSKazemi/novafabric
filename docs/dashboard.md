@@ -1535,10 +1535,15 @@ authoritative, the stream is best effort.
 tab is hidden or the browser reports it is offline, and refreshes at once when
 the tab is visible or the network is back. A refresh that returns a promise is
 awaited before the next one is scheduled, so a slow server never has two
-requests from the same panel in flight. After a failed refresh the next one waits
-twice as long, then four times, and so on, capped at 5 minutes, with jitter so
-many tabs do not retry together; it never polls faster than the normal interval,
-and one success restores the normal interval.
+requests from the same panel in flight; a refresh still unanswered after the
+poll interval (at least 30 s) counts as failed, so a request that never answers
+cannot stop polling. Backoff applies only to a refresh that *reports* failure
+(its promise rejects or times out): the next one then waits twice as long, then
+four times, and so on, capped at 5 minutes, with jitter so many tabs do not retry
+together; it never polls faster than the normal interval, and one success
+restores the normal interval. Today only the Alerts tab reports failure this
+way. Home and the Infrastructure Collector and Backup cards handle their own
+errors and keep polling at their normal interval.
 
 The **Alerts** tab *(experimental — issue #282)* shows the same kind of
 freshness words next to its **Pause auto-refresh** / **Resume auto-refresh**
@@ -1549,7 +1554,7 @@ button (it refreshes every 15 s):
 | `loading…` | The first load has not finished. |
 | `live` · `last updated less than a minute ago` | The last refresh succeeded within the refresh window. |
 | `paused — showing data from HH:MM` | Auto-refresh is paused; the table is as of that time. |
-| `update failed — showing data from HH:MM` | The last refresh failed. The table keeps the last good rows, a notice above it gives the error and a **Retry now** button, and refreshes continue with backoff. |
+| `update failed — showing data from HH:MM` | The last refresh failed or got no answer within 30 s. The table keeps the last good rows, a notice above it gives the error and a **Retry now** button (which starts a fresh request), and refreshes continue with backoff. |
 | `offline — showing data from HH:MM` | The browser reports no network. Refreshing resumes when it is back. |
 | `not updated since HH:MM` | No refresh has succeeded for more than two intervals plus 5 s (for example right after the tab returns from the background); `refreshing…` while the catch-up refresh runs. |
 
