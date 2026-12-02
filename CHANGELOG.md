@@ -667,8 +667,9 @@ longer forwards the submitting shell's environment (ADR-0270).
   `tests/test_release_manifest.py` cover a symlinked `--dir`, a symlinked intermediate directory,
   and a directory or parent swapped during the check.
 - **CI workflows follow one security baseline, checked for every workflow (#217).** Every
-  `actions/checkout` outside the release and publish workflows now sets
-  `persist-credentials: false`. Twelve workflows that run on `main`, on a schedule or by hand now
+  `actions/checkout` now sets `persist-credentials: false`, the release workflows included
+  (except two that an open release pull request is changing). `publish-chart.yml` passes the
+  registry token to `helm registry login` through `env:`. Twelve workflows that run on `main`, on a schedule or by hand now
   group their runs by commit and let only a pull request cancel its own older run, as `ci.yml`
   already did: a newer commit on `main` no longer cancels an older commit's run, and re-running
   an older commit no longer cancels the newer one. `license-policy.yml`,

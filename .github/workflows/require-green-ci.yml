@@ -35,6 +35,7 @@ jobs:
           fetch-depth: 1
           sparse-checkout: scripts/require_green_ci.py
           sparse-checkout-cone-mode: false
+          persist-credentials: false
 
       - name: Wait for CI on this commit and require success
         env:

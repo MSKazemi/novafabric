@@ -23,9 +23,8 @@ Rules for **every** workflow:
    ``setup-uv`` with a ``cache-dependency-glob`` names ``uv.lock``, and ``actions/cache``
    keys on ``hashFiles(...)``.
 
-Three more rules hold for every workflow except :data:`RELEASE_REVIEWED`, the release and
-publish workflows, which are reviewed with the release process (a publish run is serialised
-per tag on purpose, which rule 7 does not describe):
+Three more rules hold for every workflow except :data:`HELD_BY_RELEASE_PR`, two release
+workflows owned by an open pull request; they apply to those once it lands:
 
 7. a ``concurrency`` group used by any event other than a pull request is keyed on the
    commit (``github.sha``) or the run (``github.run_id``), and only a pull request may
@@ -33,7 +32,7 @@ per tag on purpose, which rule 7 does not describe):
    the older commit's run (so it never got a result), and a re-run of an older commit
    cancelled the newer one;
 8. every ``actions/checkout`` sets ``persist-credentials: false``, so the job token is not
-   left in ``.git/config`` for later steps (none of these workflows pushes);
+   left in ``.git/config`` for later steps (no workflow pushes with git);
 9. no ``run:`` script interpolates ``${{ github.event.* }}``, ``${{ github.head_ref }}``,
    ``${{ inputs.* }}`` or ``${{ secrets.* }}``. The expression is pasted into the script
    before the shell parses it, so text from an issue, a branch name or a dispatch input
@@ -57,18 +56,13 @@ WORKFLOWS = REPO / ".github" / "workflows"
 #: Every workflow file. Rules 1-6 apply to all of them.
 ALL_WORKFLOWS = tuple(sorted(p.name for p in WORKFLOWS.glob("*.y*ml")))
 
-#: Release and publish workflows: reviewed with the release process, so rules 7 to 9
-#: are not applied to them here. Every other rule is.
-RELEASE_REVIEWED = frozenset(
-    {
-        "publish-chart.yml",
-        "publish-image.yml",
-        "publish-pypi.yml",
-        "release-toolchain.yml",
-        "release.yml",
-        "require-green-ci.yml",
-    }
-)
+#: Owned by the open release PR; rules 7 to 9 apply once it lands (then empty this set).
+#: Every other rule applies to them now.
+HELD_BY_RELEASE_PR = frozenset({"publish-image.yml", "release-toolchain.yml"})
+
+#: The only ``cancel-in-progress`` expression allowed on a workflow that runs on more than
+#: pull requests: a pull request cancels its own older run, and no other run is cancelled.
+ALLOWED_CANCEL_EXPRESSIONS = frozenset({"${{ github.event_name == 'pull_request' }}"})
 
 #: Upper bound for a job cap. GitHub's default is 360; a cap near it bounds nothing.
 MAX_TIMEOUT_MINUTES = 120
@@ -197,8 +191,12 @@ def concurrency_violations(text: str) -> list[str]:
                 f"{where}: cancel-in-progress: true lets a re-run cancel another run; use "
                 "${{ github.event_name == 'pull_request' }}"
             )
-        elif isinstance(cancel, str) and "pull_request" not in cancel:
-            out.append(f"{where}: cancel-in-progress {cancel!r} is not limited to pull requests")
+        elif isinstance(cancel, str):
+            if " ".join(cancel.split()) not in ALLOWED_CANCEL_EXPRESSIONS:
+                out.append(
+                    f"{where}: cancel-in-progress {cancel!r} is not exactly "
+                    "${{ github.event_name == 'pull_request' }}"
+                )
     return out
 
 
@@ -401,7 +399,13 @@ def test_empty_workflow_permissions_are_least_privilege() -> None:
         ("  group: x-${{ github.sha }}\n  cancel-in-progress: true\n", "lets a re-run cancel"),
         (
             "  group: x-${{ github.sha }}\n  cancel-in-progress: ${{ github.ref == 'x' }}\n",
-            "not limited to pull requests",
+            "is not exactly",
+        ),
+        # Names pull_request but inverted: every non-PR run would cancel.
+        (
+            "  group: x-${{ github.sha }}\n"
+            "  cancel-in-progress: ${{ github.event_name != 'pull_request' }}\n",
+            "is not exactly",
         ),
     ],
 )
@@ -520,8 +524,8 @@ def test_event_name_and_step_outputs_are_not_untrusted_data() -> None:
 def test_the_sweep_is_not_vacuous() -> None:
     assert len(ALL_WORKFLOWS) >= 20, ALL_WORKFLOWS
     assert {"ci.yml", "cla.yml", "scorecard.yml"} <= set(ALL_WORKFLOWS)
-    missing = sorted(RELEASE_REVIEWED - set(ALL_WORKFLOWS))
-    assert not missing, f"renamed or removed; update RELEASE_REVIEWED and docs/ci.md: {missing}"
+    missing = sorted(HELD_BY_RELEASE_PR - set(ALL_WORKFLOWS))
+    assert not missing, f"renamed or removed; update HELD_BY_RELEASE_PR and docs/ci.md: {missing}"
     checkouts = sum(
         _action(step) == "actions/checkout"
         for name in ALL_WORKFLOWS
@@ -548,7 +552,7 @@ def test_workflow_defaults_to_read_only(name: str) -> None:
     assert not found, f"{name}: " + "; ".join(found)
 
 
-@pytest.mark.parametrize("name", sorted(set(ALL_WORKFLOWS) - RELEASE_REVIEWED))
+@pytest.mark.parametrize("name", sorted(set(ALL_WORKFLOWS) - HELD_BY_RELEASE_PR))
 def test_workflow_runs_never_cancel_another_commit(name: str) -> None:
     found = concurrency_violations((WORKFLOWS / name).read_text())
     assert not found, f"{name}: " + "; ".join(found)
@@ -572,13 +576,13 @@ def test_workflow_caches_are_keyed_on_lockfiles(name: str) -> None:
     assert not found, f"{name}: " + "; ".join(found)
 
 
-@pytest.mark.parametrize("name", sorted(set(ALL_WORKFLOWS) - RELEASE_REVIEWED))
+@pytest.mark.parametrize("name", sorted(set(ALL_WORKFLOWS) - HELD_BY_RELEASE_PR))
 def test_checkout_does_not_persist_the_token(name: str) -> None:
     found = checkout_credential_violations((WORKFLOWS / name).read_text())
     assert not found, f"{name}: " + "; ".join(found)
 
 
-@pytest.mark.parametrize("name", sorted(set(ALL_WORKFLOWS) - RELEASE_REVIEWED))
+@pytest.mark.parametrize("name", sorted(set(ALL_WORKFLOWS) - HELD_BY_RELEASE_PR))
 def test_run_scripts_take_untrusted_values_through_env(name: str) -> None:
     found = run_expression_violations((WORKFLOWS / name).read_text())
     assert not found, f"{name}: " + "; ".join(found)

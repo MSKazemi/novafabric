@@ -128,8 +128,8 @@ Read from the GitHub API on 2026-11-27:
 
 ## Workflow security baseline (works today)
 
-Every file in `.github/workflows/` follows rules 1 to 6 below, and every file outside the
-release and publish workflows also follows rules 7 to 9 (as of 2026-12-02).
+Every file in `.github/workflows/` follows rules 1 to 6 below. Every file except
+`publish-image.yml` and `release-toolchain.yml` also follows rules 7 to 9 (as of 2026-12-02).
 `tests/docs/test_ci_workflow_hardening.py` reads every workflow file, so a new workflow is
 checked from its first commit. Each rule also has a negative test showing that the check
 catches a violation.
@@ -144,18 +144,20 @@ catches a violation.
 6. Dependency caches are keyed on a lockfile: `package-lock.json` for `setup-node`, `go.sum`
    for `setup-go`, `uv.lock` for `setup-uv`, and `hashFiles(...)` for `actions/cache`.
 
-Three more rules apply to every workflow except the release and publish workflows
-(`release.yml`, `publish-*.yml`, `release-toolchain.yml`, `require-green-ci.yml`), which are
-reviewed with the release process. A publish run is serialised per tag on purpose, which rule 7
-does not describe.
+Three more rules apply to every workflow except `publish-image.yml` and
+`release-toolchain.yml`. An open release pull request is changing those two files, and the
+rules will apply to them once it lands.
 
 7. A `concurrency:` group used by anything other than a pull request is keyed on the commit
    (`github.sha`) or the run (`github.run_id`). Only a pull request cancels its own older run,
    with `cancel-in-progress: ${{ github.event_name == 'pull_request' }}`. So every commit on
    `main` keeps its own result, and re-running an older commit's workflow does not cancel the
-   newer commit's run.
-8. Every `actions/checkout` sets `persist-credentials: false`. None of these workflows pushes,
-   so no later step needs the token in `.git/config`.
+   newer commit's run. The expression must be exactly that one. Runs of the same commit still
+   share a group: a push run and a manual run of one commit queue behind each other, and a
+   third queued run replaces the one still pending.
+8. Every `actions/checkout` sets `persist-credentials: false`. No workflow pushes with git
+   (`release.yml` creates the release with `gh`, which reads `GH_TOKEN`), so no later step needs
+   the token in `.git/config`.
 9. No `run:` script interpolates `${{ github.event.* }}`, `${{ github.head_ref }}`,
    `${{ inputs.* }}` or `${{ secrets.* }}`. Such a value goes through the step's `env:` and
    is used as `"$VAR"`.
@@ -191,8 +193,10 @@ The guard also requires every workflow to have a row in the matrix above. `setup
    `docs.yml`, `license-policy.yml`, `npm-audit.yml`, `pip-audit.yml` and `sdk-ts.yml`.
    `collector-ci.yml`, `metadata_store_security_gate.yml` and `mcp-conformance.yml` had no group
    at all, so a superseded pull-request run kept going. They now have the same group.
-6. **Checkouts no longer keep the job token (2026-12-02).** Every `actions/checkout` outside the
-   release and publish workflows now sets `persist-credentials: false`.
+6. **Checkouts no longer keep the job token (2026-12-02).** Every `actions/checkout` now sets
+   `persist-credentials: false`, except in the two workflows an open release pull request is
+   changing. `publish-chart.yml` now passes the registry token to `helm registry login`
+   through the step's `env:` and reads the user name from `$GITHUB_ACTOR`.
 7. **Locked installs (2026-12-02).** `license-policy.yml`, `metadata_store_security_gate.yml` and
    `mcp-conformance.yml` now run `uv sync --frozen --all-extras`, like every other job, so they
    install exactly `uv.lock`. `mcp-conformance.yml` now sets Python `3.12` like every other job,
