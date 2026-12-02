@@ -589,6 +589,28 @@ longer forwards the submitting shell's environment (ADR-0270).
   (`tests/capture/test_partial_capture_never_validates.py`,
   `tests/serve/test_run_list_capture_incomplete.py`).
 - **Dashboard Integrity view: the headline requires every component check (#261).** A run's **Integrity** headline now reads *Seal verified* only when the server's verdict is `valid: true`, no component check (DSSE signature, RFC 3161 timestamp, Merkle log inclusion) reported `false`, and the per-check Trust Center list has no failed check, so the headline and the list under it always agree. A verdict sent together with a failed component reads *Seal verification FAILED* and points to the failed check below it; a component the server did not check reads *not checked*, never a pass; checks with no verdict read *No verdict*, as in the Trust Center. New unit tests (`integrity-headline.test.tsx`) and a browser case in `proof-status.spec.ts`.
+- **Dashboard: copy buttons announce their result to screen readers.** The shared copy button
+  (CLI commands, ids and JSON documents across the views) changed only its name to "Copied to
+  clipboard", which screen readers do not speak for a focused button. It now says "Copied to
+  the clipboard." through an always-present polite live region, and "Clipboard unavailable.
+  Select the text and copy it manually." when the browser refuses or has no Clipboard API (the
+  button then reads **Copy manually**). The message belongs to the text that was copied, a
+  repeated copy is announced again, and the button keeps its name. Tests: `ui/dashboard/tests/unit/copy-button-announce.test.tsx`.
+- **Dashboard Run Explorer: the Events list mounts at most 1,000 rows** (#268, experimental).
+  **Show more** used to add 200 rows each time with no upper bound, and `End` or a link to a
+  late event mounted every row before it. The list is now a window of at most 1,000 rows:
+  **Show more** drops rows at the top, a new **Show earlier** brings them back, and the arrow
+  keys, `Home`, `End` and links move the window with the selection. When a paging button reaches
+  the end of the list and disappears, focus moves to the list. A run with more than 1,000
+  events says so and points to `model-calls.jsonl` and `tool-calls.jsonl` in the capsule. Tests:
+  `ui/dashboard/tests/unit/event-inspector-window.test.tsx`.
+- **Dashboard Trust Center: an unquoted local path whose last part has a space is redacted
+  whole** (#271, experimental). In the shareable verification summary,
+  `/home/a/My Documents: unreadable` used to read `<local path> Documents: unreadable`. Words
+  that read as the rest of the name (capitalised words, numbers before the end of the text or
+  a `:`, a final file name such as `run 1.yaml`) are now redacted with the path; lower-case
+  prose after a path (`… is stale`, `… differ`) is kept. Tests:
+  `ui/dashboard/tests/unit/trust-path-redaction.test.ts`.
 
 ### Security
 
