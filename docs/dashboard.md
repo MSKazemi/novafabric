@@ -66,10 +66,27 @@ their CLI equivalents: inspect (Runs tab, or `nova replay --mode forensic <run-i
 compare (Diff tab, or `nova diff <run-a> <run-b>`) and verify (`nova verify <capsule-dir>`, which applies
 only to capsules sealed by a configured NovaSeal).
 
-The panel shows **no sample or synthetic data**. A labelled sample mode is **future design** (issue #265),
-not implemented. Keyboard and screen-reader behaviour: every control has a visible label, the capture
-levels form a radio group (arrow keys move between them), copy and re-check results are announced
-through polite live regions, focus order follows the visual order, and the panel uses no animation.
+The capture guide itself shows no sample data. Keyboard and screen-reader behaviour: every control has a
+visible label, the capture levels form a radio group (arrow keys move between them), copy and re-check
+results are announced through polite live regions, focus order follows the visual order, and the panel
+uses no animation.
+
+**Sample mode (experimental, #265).** Nothing to capture yet? **Explore sample data** swaps the guide
+for three hand-written synthetic runs, so you can see what a run, its model calls and its tool calls look
+like before you install an agent. The samples are kept apart from real data:
+
+- A persistent banner (a region named *Sample mode: synthetic data, not your runs*) stays at the top of
+  the sample view, and every sample run and every call row carries a **Sample** text tag.
+- Sample IDs start with `sample-`, which no real run ID (a ULID) can, and no sample record carries a
+  content hash, seal or signature, so there is nothing to verify.
+- The samples ship inside the dashboard and load only when you open sample mode. Sample mode sends no
+  request, is not counted in the run count or any statistic, never appears in the Runs tab, and has no
+  export, evidence-bundle, seal or verify action.
+- **Leave sample mode** returns to the guide in one click, with your inputs kept, and moves focus back
+  to **Explore sample data**. Switching tab or reloading also ends sample mode; nothing is stored.
+
+On entry, focus moves to the banner heading so a screen reader announces the mode first. The server
+cannot serve sample data: sample mode exists only in the dashboard.
 
 ---
 

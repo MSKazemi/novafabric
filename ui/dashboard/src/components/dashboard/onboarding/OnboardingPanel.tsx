@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { Suspense, lazy, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { api } from '../../../lib/api';
 import type { Tab } from '../Sidebar';
 import {
@@ -9,6 +9,9 @@ import {
   buildCaptureCommand,
   type CaptureLevelId,
 } from './captureCommand';
+
+// Sample mode and its synthetic records load only when the user asks for them.
+const SampleExplorer = lazy(() => import('./sample/SampleExplorer'));
 
 interface OnboardingPanelProps {
   /** Called with the new run count when "Check for runs" finds at least one. */
@@ -28,8 +31,10 @@ const BUTTON =
  *
  * Read-only and copy-only: it builds a `nova capture` command for the user to paste
  * into their own terminal, and reads `/api/runs` and `/api/stats` (GET) to find the
- * capsule directory and to re-check for runs. It never executes anything, writes
- * nothing to the server, and shows no sample or synthetic data.
+ * capsule directory and to re-check for runs. It never executes anything and writes
+ * nothing to the server. Its guide shows no sample data; "Explore sample data" swaps it
+ * for the separately loaded, persistently labelled sample mode (`sample/`), which shows
+ * synthetic records only and returns here in one click.
  */
 export default function OnboardingPanel({ onRunsFound, onNavigate }: OnboardingPanelProps) {
   const ids = {
@@ -54,6 +59,17 @@ export default function OnboardingPanel({ onRunsFound, onNavigate }: OnboardingP
   const [copied, setCopied] = useState<{ command: string; message: string } | null>(null);
   const [checkMessage, setCheckMessage] = useState('');
   const [checking, setChecking] = useState(false);
+  const [sampleMode, setSampleMode] = useState(false);
+  const sampleButton = useRef<HTMLButtonElement>(null);
+  const returnFocusToSampleButton = useRef(false);
+
+  // Leaving sample mode puts focus back on the control that entered it.
+  useEffect(() => {
+    if (!sampleMode && returnFocusToSampleButton.current) {
+      returnFocusToSampleButton.current = false;
+      sampleButton.current?.focus();
+    }
+  }, [sampleMode]);
 
   // Where this server looks for capsules. Unknown (request failed) = say nothing about it.
   useEffect(() => {
@@ -113,6 +129,19 @@ export default function OnboardingPanel({ onRunsFound, onNavigate }: OnboardingP
 
   const levelNote = CAPTURE_LEVELS.find((l) => l.id === level)?.note ?? '';
 
+  if (sampleMode) {
+    return (
+      <Suspense fallback={<p role="status" className="mb-4 text-sm text-[var(--color-text-muted)]">Loading sample data…</p>}>
+        <SampleExplorer
+          onExit={() => {
+            returnFocusToSampleButton.current = true;
+            setSampleMode(false);
+          }}
+        />
+      </Suspense>
+    );
+  }
+
   return (
     <section
       aria-labelledby={ids.heading}
@@ -127,6 +156,14 @@ export default function OnboardingPanel({ onRunsFound, onNavigate }: OnboardingP
           Runs appear in this dashboard after <code className="font-mono text-[var(--color-text)]">nova capture</code> writes
           a Run Capsule. Build the command here and run it in your terminal: the dashboard reads capsules; it never starts a capture itself.
         </p>
+        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+          <button ref={sampleButton} type="button" onClick={() => setSampleMode(true)} className={BUTTON}>
+            Explore sample data
+          </button>
+          <span className="text-xs text-[var(--color-text-faint)]">
+            Nothing to capture yet? Look around on synthetic runs, labelled as samples and kept apart from yours.
+          </span>
+        </div>
       </div>
 
       <ol className="space-y-4">
