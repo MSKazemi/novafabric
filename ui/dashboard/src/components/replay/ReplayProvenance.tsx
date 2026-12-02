@@ -11,10 +11,10 @@
  * #255). A call the replay did not serve is a placeholder the run never recorded, so it
  * gets no link.
  */
-import { useId, type MouseEvent } from 'react';
+import { useId, useState, type MouseEvent } from 'react';
 import Badge from '../ui/primitives/Badge';
 import type { RecordedReplay, ReplayCallProvenance, ReplayabilityView } from '../../lib/api';
-import { applyInvestigation, investigationHref, isValidRunId } from '../../lib/investigationContext';
+import { applyInvestigation, isValidRunId } from '../../lib/investigationContext';
 import { notifyUrlStateChanged } from '../../lib/useUrlState';
 import { shellQuote } from './modes';
 import {
@@ -30,20 +30,100 @@ function isPlainLeftClick(e: MouseEvent): boolean {
 }
 
 /**
- * Open the recorded event in this run's Events view, in the app. The view is a history
- * entry (ADR-0232 D2), so Back returns to the replay workspace. Returns false, changing
- * nothing, when the context cannot be written (the link then navigates as a page load).
+ * `history.state` key naming the recorded replay (its `replay_dir`) a link was followed
+ * from, so Back reopens that entry rather than the newest. Kept in history state, not in
+ * the URL: it is a per-tab return hint, not part of a shareable view.
  */
-export function openRecordedEvent(runId: string, eventKey: string): boolean {
-  let params: URLSearchParams;
+export const REPLAY_RETURN_STATE_KEY = 'novafabricReplayReturn';
+
+/** The replay entry to reopen on Back, from `history.state`; null when none is recorded. */
+export function readReplayReturn(): string | null {
+  if (typeof window === 'undefined') return null;
+  const state: unknown = window.history.state;
+  if (!state || typeof state !== 'object') return null;
+  const value = (state as Record<string, unknown>)[REPLAY_RETURN_STATE_KEY];
+  return typeof value === 'string' && value !== '' ? value : null;
+}
+
+/**
+ * The link to the recorded event, built from the current query so a new tab or a copied
+ * link keeps the Runs list filters (`q`, `status`, …). `applyInvestigation` drops the
+ * connection token and other investigations' keys; null when the context is unusable.
+ */
+export function recordedEventHref(runId: string, eventKey: string): string | null {
+  const search = typeof window === 'undefined' ? '' : window.location.search;
+  const pathname = typeof window === 'undefined' ? '/dashboard/' : window.location.pathname;
   try {
-    params = applyInvestigation(new URLSearchParams(window.location.search), 'events', { runId, eventKey });
+    return `${pathname}?${applyInvestigation(new URLSearchParams(search), 'events', { runId, eventKey }).toString()}`;
   } catch {
-    return false;
+    return null;
   }
-  window.history.pushState({}, '', `${window.location.pathname}?${params.toString()}${window.location.hash}`);
+}
+
+/** The Events view's list (EventInspector), and its "event not in this capsule" notice. */
+const EVENTS_LIST_SELECTOR = '[role="listbox"][aria-label="Run events in recorded order"]';
+const EVENT_MISSING_SELECTOR = '[data-testid="event-missing"]';
+const FOCUS_POLL_MS = 16;
+const FOCUS_POLL_MAX = 60;
+
+/**
+ * After the in-app switch to the Events view, move focus there (WCAG 2.4.3): the link
+ * that had focus is gone with the replay workspace. Focus goes to the "not in this
+ * capsule" notice when the Events view shows one, else to the event list, whose active
+ * option is the linked event (scrolled into view). Bounded polling, since the view
+ * renders after the URL-state notification; it stops without moving focus when the
+ * user has already focused something else or left the Events view.
+ */
+export function focusEventsViewWhenShown(
+  origin: Element | null = null,
+  maxPolls: number = FOCUS_POLL_MAX,
+  intervalMs: number = FOCUS_POLL_MS,
+): void {
+  let polls = 0;
+  const tick = () => {
+    if (new URLSearchParams(window.location.search).get('view') !== 'events') return;
+    const active = document.activeElement;
+    // The link clicked may still hold focus until the view re-renders: that is not a
+    // choice the user made, so keep waiting; anything else focused is, so stop.
+    const focusFree = !active || active === document.body || !active.isConnected || active === origin;
+    if (!focusFree) return;
+    const missing = document.querySelector<HTMLElement>(EVENT_MISSING_SELECTOR);
+    const list = document.querySelector<HTMLElement>(EVENTS_LIST_SELECTOR);
+    if (missing) {
+      if (!missing.hasAttribute('tabindex')) missing.setAttribute('tabindex', '-1');
+      missing.focus();
+      return;
+    }
+    if (list) {
+      list.focus();
+      const option = list.querySelector<HTMLElement>('[role="option"][aria-selected="true"]');
+      if (option && typeof option.scrollIntoView === 'function') option.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    if (++polls < maxPolls) window.setTimeout(tick, intervalMs);
+  };
+  window.setTimeout(tick, 0);
+}
+
+/**
+ * Open the recorded event in this run's Events view, in the app. The view is a history
+ * entry (ADR-0232 D2), so Back returns to the replay workspace, with the entry the link
+ * was in (*replayDir*) open again. Returns false, changing nothing, when the context
+ * cannot be written (the link then navigates as a page load).
+ */
+export function openRecordedEvent(runId: string, eventKey: string, replayDir?: string): boolean {
+  const href = recordedEventHref(runId, eventKey);
+  if (href === null) return false;
+  const origin = document.activeElement;
+  if (replayDir) {
+    const prior: unknown = window.history.state;
+    const base = prior && typeof prior === 'object' ? (prior as Record<string, unknown>) : {};
+    window.history.replaceState({ ...base, [REPLAY_RETURN_STATE_KEY]: replayDir }, '', window.location.href);
+  }
+  window.history.pushState({}, '', `${href}${window.location.hash}`);
   // pushState does not fire popstate; the Runs tab reads `view` and `event` on this event.
   notifyUrlStateChanged();
+  focusEventsViewWhenShown(origin);
   return true;
 }
 
@@ -53,9 +133,12 @@ function noEventReason(call: ReplayCallProvenance): string {
   return 'no recorded event: the replay wrote this placeholder, the run never recorded this call';
 }
 
-function RecordedEventCell({ runId, call, index }: { runId: string; call: ReplayCallProvenance; index: number }) {
+function RecordedEventCell({ runId, call, index, replayDir }: {
+  runId: string; call: ReplayCallProvenance; index: number; replayDir: string;
+}) {
   const eventKey = recordedEventKey(call);
-  if (eventKey === null || !isValidRunId(runId)) {
+  const href = eventKey !== null && isValidRunId(runId) ? recordedEventHref(runId, eventKey) : null;
+  if (eventKey === null || href === null) {
     return (
       <span className="text-[var(--color-text-faint)]">
         <span aria-hidden="true">—</span>
@@ -65,12 +148,12 @@ function RecordedEventCell({ runId, call, index }: { runId: string; call: Replay
   }
   return (
     <a
-      href={investigationHref('events', { runId, eventKey })}
+      href={href}
       className={LINK}
       data-testid="replay-call-event-link"
       onClick={e => {
         if (!isPlainLeftClick(e)) return;
-        if (openRecordedEvent(runId, eventKey)) e.preventDefault();
+        if (openRecordedEvent(runId, eventKey, replayDir)) e.preventDefault();
       }}
     >
       Open in Events
@@ -134,7 +217,7 @@ function CallsTable({ replay, runId }: { replay: RecordedReplay; runId: string }
                 </td>
                 <td className="py-1 pr-3 font-mono text-[var(--color-text-muted)]">{call.surface ?? '—'}</td>
                 {runId !== '' && (
-                  <td className="py-1"><RecordedEventCell runId={runId} call={call} index={i} /></td>
+                  <td className="py-1"><RecordedEventCell runId={runId} call={call} index={i} replayDir={replay.replay_dir} /></td>
                 )}
               </tr>
             );
@@ -273,6 +356,9 @@ export default function ReplayProvenance({ view, loading, capsuleRef, runId = ''
   const replays = Array.isArray(view?.recorded_replays) ? view.recorded_replays : undefined;
   // Directories past the server's scan bound were never examined: an older replay may exist.
   const notScanned = typeof view?.recorded_replays_dirs_not_scanned === 'number' ? view.recorded_replays_dirs_not_scanned : 0;
+  // Back from a recorded event reopens the entry its link was in; otherwise the newest.
+  const [returnTo] = useState(readReplayReturn);
+  const reopen = returnTo !== null && replays?.some(r => r.replay_dir === returnTo) ? returnTo : null;
   return (
     <section aria-labelledby={headingId} className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-3">
       <h4 id={headingId} className="text-sm font-medium text-[var(--color-text)]">Recorded replays</h4>
@@ -297,7 +383,7 @@ export default function ReplayProvenance({ view, loading, capsuleRef, runId = ''
       )}
       {!loading && replays && replays.length > 0 && (
         <ul aria-label="Recorded replays" className="space-y-2">
-          {replays.map((r, i) => <ReplayEntry key={`${r.replay_dir}`} replay={r} capsuleRef={capsuleRef} runId={runId} open={i === 0} />)}
+          {replays.map((r, i) => <ReplayEntry key={`${r.replay_dir}`} replay={r} capsuleRef={capsuleRef} runId={runId} open={reopen === null ? i === 0 : r.replay_dir === reopen} />)}
         </ul>
       )}
       {!loading && (view?.recorded_replays_not_listed ?? 0) > 0 && (

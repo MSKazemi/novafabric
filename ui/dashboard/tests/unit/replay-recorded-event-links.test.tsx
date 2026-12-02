@@ -12,11 +12,21 @@
  * - The link carries stable IDs only: never the token, a prompt or a replay output.
  * - A plain click navigates in the app as a history entry (Back returns) and notifies the
  *   URL-state readers; a modified click is left to the browser.
+ * - The link is built from the current query, so a new tab keeps the Runs list filters, and
+ *   still drops the connection token.
+ * - After the in-app switch, focus moves to the Events view (its "not in this capsule" notice
+ *   when shown, else the event list), and never away from something the user focused.
+ * - Back reopens the recorded replay entry the link was followed from, not just the newest.
  * - The panel still starts nothing.
  */
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import ReplayProvenance, { openRecordedEvent } from '@/components/replay/ReplayProvenance';
+import ReplayProvenance, {
+  REPLAY_RETURN_STATE_KEY,
+  focusEventsViewWhenShown,
+  openRecordedEvent,
+  readReplayReturn,
+} from '@/components/replay/ReplayProvenance';
 import { recordedEventKey } from '@/components/replay/provenance';
 import { URL_STATE_CHANGED } from '@/lib/useUrlState';
 import type { RecordedReplay, ReplayCallProvenance, ReplayabilityView } from '@/lib/api';
@@ -202,5 +212,169 @@ describe('per-call links to the recorded event', () => {
     render(<ReplayProvenance view={view([replay(MIXED)])} loading={false} capsuleRef="/caps/R1" runId="R1" />);
     expect(screen.queryAllByRole('button').every(b => b.tagName === 'SUMMARY')).toBe(true);
     expect(document.querySelectorAll('button')).toHaveLength(0);
+  });
+
+  it('builds the link from the current query: filters kept, token dropped', () => {
+    window.history.replaceState({}, '', '/dashboard/?tab=runs&run=R1&view=replay-modes&q=agent&status=failed&token=secret');
+    render(<ReplayProvenance view={view([replay(MIXED)])} loading={false} capsuleRef="" runId="R1" />);
+    const href = screen.getAllByTestId('replay-call-event-link')[0].getAttribute('href') ?? '';
+    expect(href.startsWith('/dashboard/?')).toBe(true);
+    const params = new URL(href, 'http://x').searchParams;
+    expect(params.get('q')).toBe('agent');
+    expect(params.get('status')).toBe('failed');
+    expect(params.get('view')).toBe('events');
+    expect(params.get('event')).toBe('model:m-1');
+    expect(params.has('token')).toBe(false);
+  });
+});
+
+describe('focus after opening the recorded event (WCAG 2.4.3)', () => {
+  function eventsList(withMissing = false): { list: HTMLElement; missing: HTMLElement | null } {
+    const host = document.createElement('div');
+    host.setAttribute('data-testid', 'fake-events-view');
+    let missing: HTMLElement | null = null;
+    if (withMissing) {
+      missing = document.createElement('p');
+      missing.setAttribute('role', 'status');
+      missing.setAttribute('data-testid', 'event-missing');
+      missing.textContent = 'Event model:m-1 is not in this run\'s capsule.';
+      host.appendChild(missing);
+    }
+    const list = document.createElement('ul');
+    list.setAttribute('role', 'listbox');
+    list.setAttribute('aria-label', 'Run events in recorded order');
+    list.tabIndex = 0;
+    const option = document.createElement('li');
+    option.setAttribute('role', 'option');
+    option.setAttribute('aria-selected', 'true');
+    option.scrollIntoView = vi.fn();
+    list.appendChild(option);
+    host.appendChild(list);
+    document.body.appendChild(host);
+    return { list, missing };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    window.history.replaceState({}, '', '/dashboard/?tab=runs&run=R1&view=events&event=model:m-1');
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    document.querySelectorAll('[data-testid="fake-events-view"]').forEach(n => n.remove());
+    window.history.replaceState({}, '', '/');
+  });
+
+  it('focuses the event list once the Events view renders, with the linked event in view', () => {
+    focusEventsViewWhenShown();
+    vi.advanceTimersByTime(50);
+    expect(document.activeElement).toBe(document.body);
+    const { list } = eventsList();
+    vi.advanceTimersByTime(50);
+    expect(document.activeElement).toBe(list);
+    expect((list.firstChild as HTMLElement).scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+  });
+
+  it('focuses the "not in this capsule" notice when the Events view shows one', () => {
+    const { missing } = eventsList(true);
+    focusEventsViewWhenShown();
+    vi.advanceTimersByTime(20);
+    expect(document.activeElement).toBe(missing);
+    expect(missing?.getAttribute('tabindex')).toBe('-1');
+  });
+
+  it('keeps waiting while the clicked link still holds focus', () => {
+    const link = document.createElement('a');
+    link.href = '#';
+    document.body.appendChild(link);
+    link.focus();
+    focusEventsViewWhenShown(link);
+    vi.advanceTimersByTime(20);
+    const { list } = eventsList();
+    vi.advanceTimersByTime(20);
+    expect(document.activeElement).toBe(list);
+    link.remove();
+  });
+
+  it('never takes focus from something the user focused', () => {
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    focusEventsViewWhenShown();
+    input.focus();
+    eventsList();
+    vi.advanceTimersByTime(100);
+    expect(document.activeElement).toBe(input);
+    input.remove();
+  });
+
+  it('stops without moving focus when the Events view is not shown', () => {
+    window.history.replaceState({}, '', '/dashboard/?tab=runs&run=R1&view=inspect');
+    eventsList();
+    focusEventsViewWhenShown();
+    vi.advanceTimersByTime(100);
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('gives up after a bounded wait', () => {
+    focusEventsViewWhenShown(null, 3, 10);
+    vi.advanceTimersByTime(100);
+    const { list } = eventsList();
+    vi.advanceTimersByTime(100);
+    expect(document.activeElement).not.toBe(list);
+  });
+});
+
+describe('Back reopens the replay entry the link was followed from', () => {
+  const OLDER = replay(MIXED, { replay_id: 'RP0', replay_dir: '/home/u/.novafabric/replays/RP0' });
+  const NEWER = replay(MIXED);
+
+  afterEach(() => {
+    window.history.replaceState({}, '', '/');
+  });
+
+  it('records the entry in history state before navigating', () => {
+    window.history.replaceState({ other: 1 }, '', '/dashboard/?tab=runs&run=R1&view=replay-modes');
+    render(<ReplayProvenance view={view([NEWER, OLDER])} loading={false} capsuleRef="" runId="R1" />);
+    const replace = vi.spyOn(window.history, 'replaceState');
+    try {
+      const older = screen.getAllByRole('listitem').find(li => li.textContent?.includes('RP0')) as HTMLElement;
+      // Open the older entry, then follow its first served call.
+      (older.querySelector('details') as HTMLDetailsElement).open = true;
+      fireEvent.click(within(older).getAllByTestId('replay-call-event-link')[0], { button: 0 });
+      expect(replace).toHaveBeenCalledWith(
+        { other: 1, [REPLAY_RETURN_STATE_KEY]: '/home/u/.novafabric/replays/RP0' },
+        '',
+        expect.stringContaining('view=replay-modes'),
+      );
+    } finally {
+      replace.mockRestore();
+    }
+  });
+
+  it('opens the recorded entry (not the newest) when the workspace is shown again', () => {
+    window.history.replaceState(
+      { [REPLAY_RETURN_STATE_KEY]: '/home/u/.novafabric/replays/RP0' }, '', '/dashboard/?tab=runs&run=R1&view=replay-modes',
+    );
+    expect(readReplayReturn()).toBe('/home/u/.novafabric/replays/RP0');
+    const { container } = render(<ReplayProvenance view={view([NEWER, OLDER])} loading={false} capsuleRef="" runId="R1" />);
+    const details = container.querySelectorAll('details');
+    expect(details[0].open).toBe(false);
+    expect(details[1].open).toBe(true);
+  });
+
+  it('falls back to the newest entry when the recorded one is not listed', () => {
+    window.history.replaceState(
+      { [REPLAY_RETURN_STATE_KEY]: '/gone/RPX' }, '', '/dashboard/?tab=runs&run=R1&view=replay-modes',
+    );
+    const { container } = render(<ReplayProvenance view={view([NEWER, OLDER])} loading={false} capsuleRef="" runId="R1" />);
+    const details = container.querySelectorAll('details');
+    expect(details[0].open).toBe(true);
+    expect(details[1].open).toBe(false);
+  });
+
+  it('ignores a malformed history state', () => {
+    window.history.replaceState({ [REPLAY_RETURN_STATE_KEY]: 42 }, '', '/dashboard/');
+    expect(readReplayReturn()).toBeNull();
+    window.history.replaceState(null, '', '/dashboard/');
+    expect(readReplayReturn()).toBeNull();
   });
 });

@@ -388,13 +388,16 @@ URL (`view=replay-modes`), so a link opens on the same report.
 - **From a served call to its recorded event** — in the per-call table, a call *served
   from capsule* has **Open in Events**, which opens this run's Events view on the recorded
   event it was served from (`view=events&event=<stream>:<record id>`, the shared
-  investigation context) as a history entry, so Back returns to the replay workspace. A
+  investigation context) as a history entry, so Back returns to the replay workspace with
+  the same recorded replay open. Focus moves to the Events view's list, on the linked
+  event, or to its *not in this capsule* notice; it is never taken from something you
+  focused meanwhile. The link keeps the Runs list filters, so a new tab opens the same
+  view. A
   mocked replay capsule holds each served call as the recorded record itself, so its record
   ID is the run's. A call that ran live, was refused or was unmatched is a placeholder whose
   ID the replay minted: it has no link, and a screen reader is told why. If the run holds
   two records with the same ID the link opens the first, and an event the capsule does not
-  hold is reported as not found by the Events view. Focus is not moved into the Events view
-  yet. *(Experimental.)*
+  hold is reported as not found by the Events view. *(Experimental.)*
 
 The dashboard's *Dry-run policy check* action is `nova replay --mode forensic --dry-run`
 (tool policy decisions only); the mocked-mode check is the CLI's `--dry-run` on the
