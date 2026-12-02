@@ -8,6 +8,7 @@ import jsonschema  # type: ignore[import-untyped]
 import typer
 import yaml
 from rich.console import Console
+from rich.markup import escape
 
 from novafabric._capsule_fs import (
     CapsuleRequiredFileError,
@@ -138,6 +139,58 @@ def _capture_tamper_error(capsule_dir: Path) -> str | None:
     )
 
 
+def _capture_incomplete_error(capsule_dir: Path) -> str | None:
+    """An error when ``capsule.yaml`` is the in-progress manifest, not the final one.
+
+    ``nova capture`` writes ``metadata.capture_incomplete`` into the first
+    ``capsule.yaml`` and replaces it with the final manifest as its last write.
+    A capsule that still carries the key was left by a capture that stopped part
+    way (its process was killed, or a write failed, e.g. with the disk full).
+    """
+    from novafabric.capture.finalize import capture_incomplete_note  # noqa: PLC0415
+
+    try:
+        text = read_required_capsule_member(capsule_dir / "capsule.yaml", operation="nova validate")
+        manifest = yaml.safe_load(text or "")
+    except Exception:  # noqa: BLE001 — a bad manifest is reported by the schema check
+        return None
+    if capture_incomplete_note(manifest) is None:
+        return None
+    return (
+        "capsule.yaml: the capture did not finish writing this capsule "
+        "(metadata.capture_incomplete): it stopped before the final manifest was "
+        "written, so the evidence is incomplete"
+    )
+
+
+#: Files ``nova capture`` creates in a capsule before the workload starts. A
+#: directory that has one of them but no ``capsule.yaml`` is a capsule whose capture
+#: never reached its manifest.
+_CAPSULE_STREAMS = ("trace.jsonl", "model-calls.jsonl", "tool-calls.jsonl", "assets.jsonl")
+
+
+def _not_a_capsule_dir(path: Path) -> None:
+    """Fail a directory that holds no ``capsule.yaml`` with one clear line (exit 1).
+
+    Without this it fell through to the asset-spec check, which crashed on a
+    directory with a traceback.
+    """
+    if any(os.path.lexists(path / name) for name in _CAPSULE_STREAMS):
+        console.print(
+            f"[red]✗[/red] incomplete capsule: {escape(str(path))} has no capsule.yaml — the "
+            "capture stopped before it wrote the manifest (its process was killed, "
+            "or a write failed), so the evidence is incomplete",
+            soft_wrap=True,
+        )
+    else:
+        console.print(
+            f"[red]✗[/red] {escape(str(path))} is a directory with no capsule.yaml or "
+            "replay_result.yaml: not a capsule or replay directory",
+            soft_wrap=True,
+        )
+    raise typer.Exit(code=1)
+
+
 #: Most planted entries named one by one; the count is always given.
 _MAX_SPECIAL_REPORTED = 20
 
@@ -169,6 +222,9 @@ def _validate_capsule(capsule_dir: Path) -> None:
     tamper_error = _capture_tamper_error(capsule_dir)
     if tamper_error is not None:
         errors.append(tamper_error)
+    incomplete_error = _capture_incomplete_error(capsule_dir)
+    if incomplete_error is not None:
+        errors.append(incomplete_error)
     errors.extend(_special_entry_errors(capsule_dir))
 
     for fname in ("trace.jsonl", "model-calls.jsonl", "tool-calls.jsonl", "assets.jsonl"):
@@ -353,7 +409,9 @@ def validate_cmd(
     changes. Use in CI to gate spec files before merging. For a capsule
     directory, a required file that is present but unusable (a link, FIFO or
     directory) is a validation error (exit 1); it is never read through or
-    waited on.
+    waited on. So is a capsule whose capture stopped part way: a directory with
+    capsule streams but no capsule.yaml, or a capsule.yaml that still carries
+    metadata.capture_incomplete (nova capture was killed, or a write failed).
 
     Scope: single spec file.
 
@@ -409,6 +467,9 @@ def validate_cmd(
             "(a directory containing capsule.yaml)"
         )
         raise typer.Exit(code=2)
+
+    if spec_file.is_dir():
+        _not_a_capsule_dir(spec_file)
 
     try:
         spec = validate_spec(spec_file)

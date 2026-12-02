@@ -57,6 +57,35 @@ logger = logging.getLogger(__name__)
 #: The ``metadata`` key an in-process capsule uses to say why it is not sealed.
 FINALIZATION_ERROR_KEY = "finalization_error"
 
+#: The ``metadata`` key ``capsule.yaml`` carries from its first write until
+#: :func:`finalize_capsule` (or :func:`_record_unsealed`) writes the final manifest.
+#: ``capsule.yaml`` must exist before finalization (lineage, the C2PA marker and the
+#: OTel spans read it), so a capture stopped in between -- its process killed, or a
+#: write that failed with the disk full -- used to leave a manifest that read as a
+#: finished run. A capsule that still carries this key is incomplete, and
+#: ``nova validate`` and ``nova verify`` fail it. ``metadata`` values are free-form
+#: strings in the schema, so this is no format change.
+CAPTURE_INCOMPLETE_KEY = "capture_incomplete"
+CAPTURE_INCOMPLETE_NOTE = (
+    "capsule finalization had not completed when this manifest was written; "
+    "a capsule whose capture finished never carries this key"
+)
+
+
+def capture_incomplete_note(manifest: Any) -> str | None:
+    """``metadata.capture_incomplete`` of *manifest*, or None for a finished capsule."""
+    metadata = manifest.get("metadata") if isinstance(manifest, dict) else None
+    value = metadata.get(CAPTURE_INCOMPLETE_KEY) if isinstance(metadata, dict) else None
+    return str(value) if value else None
+
+
+def _marked_incomplete(manifest: dict[str, Any]) -> dict[str, Any]:
+    """A copy of *manifest* carrying the in-progress marker (the input is not mutated)."""
+    metadata = manifest.get("metadata")
+    merged = {**(metadata if isinstance(metadata, dict) else {})}
+    merged[CAPTURE_INCOMPLETE_KEY] = CAPTURE_INCOMPLETE_NOTE
+    return {**manifest, "metadata": merged}
+
 
 @dataclass(frozen=True)
 class FinalizeResult:
@@ -250,6 +279,12 @@ def write_redacted_manifest(
     ADR-0135 maskers see it after the built-in redaction; the built-in rules then
     run once more over the masker output (folded into the same ``capsule-yaml``
     target), so they keep the last word. Returns ``(manifest, proof)``.
+
+    The file written here is not yet the final manifest: it carries
+    ``metadata.capture_incomplete`` (:data:`CAPTURE_INCOMPLETE_KEY`) until
+    :func:`finalize_capsule` replaces it, so a capture stopped in between leaves a
+    capsule that reads as incomplete, never as a finished run. The returned
+    manifest does not carry the marker.
     """
     manifest, target, findings = scanner.redact_manifest(manifest)
     proof = merge_scan_results(proof, [target], findings)
@@ -260,7 +295,7 @@ def write_redacted_manifest(
         proof = extend_masker_results(proof, mf, me)
         manifest, rt, rf = scanner.redact_manifest(manifest)
         proof = scanner.fold_rescan(proof, rt, rf)
-    writer.write_text("capsule.yaml", yaml.dump(manifest, allow_unicode=True))
+    writer.write_text("capsule.yaml", yaml.dump(_marked_incomplete(manifest), allow_unicode=True))
     return manifest, proof
 
 
