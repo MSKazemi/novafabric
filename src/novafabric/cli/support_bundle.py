@@ -37,14 +37,17 @@ def support_bundle_cmd(
 ) -> None:
     """Write a redacted diagnostics tarball for support (experimental, ADR-0187).
 
-    Contains ONLY allowlisted members: MANIFEST.txt (what each file is and
-    why it is there), doctor.json, versions.json, env.txt
+    Contains ONLY allowlisted members: MANIFEST.txt (what each file is, why
+    it is there, its size and how many placeholders replaced something in
+    it), doctor.json, versions.json, env.txt
     (NOVAFABRIC_*/NOVA_* variable names only — never values), health.json,
     config.redacted.yaml (if a server config exists, with secret-keyed
     values redacted), the redacted tails of recent logs/*.log files (only if
     you keep logs in NOVAFABRIC_LOG_DIR or $NOVAFABRIC_HOME/logs), and a
     manifest.json with the SHA-256 of every member plus the rule versions.
     No collector reads tokens, keys, capsule payloads, prompts or responses.
+    Authorization and cookie header values, Bearer tokens, JSON Web Tokens
+    and private-key blocks are redacted too; a symlinked log file is skipped.
     Your home directory becomes ~, your user name after a home, scratch or
     tmp directory becomes [USER], and this host's name as a whole word
     becomes [HOSTNAME] (versions.json is left as is).

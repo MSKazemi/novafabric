@@ -19,6 +19,11 @@ from novafabric.storage import StorageInfo, get_backend
 
 console = Console()
 
+#: Where each failing check's symptom → check → fix table lives. Printed as a
+#: repository path, never a URL: the page ships with the source and the pointer
+#: has to work offline.
+TROUBLESHOOTING_DOC = "docs/ops/troubleshooting.md"
+
 
 def doctor_cmd(
     check_storage: Annotated[
@@ -172,6 +177,7 @@ def doctor_cmd(
             info = storage.info()
         except Exception as exc:  # noqa: BLE001
             console.print(f"[red]Error:[/red] {exc}")
+            _print_troubleshooting_pointer("Postgres DSN errors", "Missing optional extras")
             raise typer.Exit(1) from exc
 
         _print_storage_report(info)
@@ -192,7 +198,24 @@ def doctor_cmd(
         failed = True
 
     if failed:
+        _print_troubleshooting_pointer()
         raise typer.Exit(1)
+
+
+def _print_troubleshooting_pointer(*sections: str) -> None:
+    """After a failed check: where the fix is documented, and the offline handoff.
+
+    Every line is static text: no check output, path or value is repeated here,
+    so it is safe to paste into a ticket together with the command you ran.
+    """
+    console.print()
+    where = f" ({', '.join(repr(s) for s in sections)})" if sections else ""
+    console.print(f"[dim]Troubleshooting:[/dim] {TROUBLESHOOTING_DOC}{where}")
+    console.print(
+        "[dim]Need help from someone else?[/dim] [bold]nova support-bundle[/bold] writes a "
+        "redacted diagnostics archive on this computer (nothing is uploaded). "
+        "Read its MANIFEST.txt and logs/ before you share it."
+    )
 
 
 _STATUS_STYLE = {
@@ -386,9 +409,8 @@ def _print_extras_report() -> None:
         console.print(f"    {rich_install_command(extra)}")
     if len(incomplete) > 3:
         console.print(f"    [dim]… and {len(incomplete) - 3} more listed above[/dim]")
-    console.print(
-        "  [dim]Developing on the repo? `uv sync --all-extras` installs every one.[/dim]"
-    )
+    console.print("  [dim]Developing on the repo? `uv sync --all-extras` installs every one.[/dim]")
+    console.print(f"  [dim]See 'Missing optional extras' in {TROUBLESHOOTING_DOC}.[/dim]")
 
 
 def _legacy_token_count() -> int:

@@ -24,6 +24,11 @@ run against a live deployment: `--check-storage` creates no directory, database 
 `-wal`/`-shm` sidecar. When the SQLite database does not exist yet it says
 `does not exist — would be created on first use` and leaves it uncreated.
 
+When a check fails, `nova doctor` ends with `Troubleshooting: docs/ops/troubleshooting.md`
+(this page), naming the section for a storage error, and with the
+[support-bundle](#support-bundles-what-is-collected-and-what-to-review) handoff. Those lines are
+fixed text: they repeat no check output, path or value.
+
 ---
 
 ## Server unreachable (dashboard will not connect)
@@ -144,7 +149,9 @@ nova support-bundle -o diag.tar.gz --log-window-hours 6
 
 The archive is written to the current directory, or to `-o`, and goes nowhere else.
 Nothing is uploaded, and the dashboard can only copy the command text. Inside the
-archive, `MANIFEST.txt` lists every file and why it is there. The
+archive, `MANIFEST.txt` lists every file, why it is there, its size, and how many
+`[REDACTED]`, `[USER]` and `[HOSTNAME]` placeholders it holds, so you can see which files had
+something replaced before you open them. The
 [CLI reference](../cli-reference.md#nova-support-bundle-experimental-adr-0187) has the
 same table.
 
@@ -153,11 +160,16 @@ What is done for you:
 - Only allowlisted files are included. Environment variables appear by name only,
   and no collector reads tokens, keys, capsule payloads, prompts or responses.
 - Values under secret-like keys, known credential shapes and URL passwords are
-  replaced with `[REDACTED]`.
+  replaced with `[REDACTED]`. So are the value of an `Authorization` or cookie header,
+  `Bearer` tokens, JSON Web Tokens, and the body of a private-key block (ruleset `v5`).
+- Only regular `*.log` files are read. A symbolic link in the log directory is skipped, so
+  it cannot pull a file from elsewhere into the archive.
 - Your home directory becomes `~`. Your user name becomes `[USER]` after a home,
   scratch or tmp directory and in a `user=` field. This computer's host name becomes
   `[HOSTNAME]` where it stands as a whole word, so `serve-<host>.log` keeps it.
   Archive entries carry no owner name.
+- Every archive entry carries the bundle's creation time and the gzip header carries no
+  file name, so the archive's bytes depend only on what it holds and when it was made.
 
 What you still need to check, because redaction is pattern-based and is not a guarantee:
 

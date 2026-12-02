@@ -24,10 +24,16 @@ local-identity scrub (:mod:`novafabric.support_bundle._scrub` — home directory
 user name in a path, this host's name), tar entries carry no owner name or id,
 and ``MANIFEST.txt`` tells the human reading the archive what each file is, what
 was never collected, and what to check before sharing it.
+
+Handoff-review slice (2026-12-02): ``MANIFEST.txt`` also gives each file's size
+and how many redaction placeholders it holds, and the archive is reproducible —
+every entry and the gzip header carry the bundle's ``created_at`` time and no
+file name, so the same inputs at the same time give the same bytes.
 """
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import tarfile
@@ -46,9 +52,11 @@ from novafabric.support_bundle._collect import (
     collect_redacted_config,
     collect_versions,
 )
-from novafabric.support_bundle._redact import REDACTION_RULESET_VERSION
+from novafabric.support_bundle._redact import REDACTED, REDACTION_RULESET_VERSION
 from novafabric.support_bundle._scrub import (
+    HOST_PLACEHOLDER,
     LOCAL_SCRUB_VERSION,
+    USER_PLACEHOLDER,
     LocalIdentity,
     scrub_text,
     scrub_value,
@@ -148,6 +156,7 @@ def build_support_bundle(
     config_path: Path | None = None,
     staging_dir: Path | None = None,
     identity: LocalIdentity | None = None,
+    created_at: datetime | None = None,
 ) -> SupportBundleResult:
     """Build a redacted diagnostics tarball at *output_path*.
 
@@ -158,13 +167,21 @@ def build_support_bundle(
     ``staging_dir`` is exposed for tests; only allowlisted member names
     are ever taken from it (deny-by-default). ``identity`` overrides the
     home directory, user and host names scrubbed from every member (tests);
-    by default they are read from the running process.
+    by default they are read from the running process. ``created_at`` fixes
+    the bundle time (default: now, UTC); it is recorded in both manifests and
+    stamped on every archive entry, so two builds from the same inputs at the
+    same ``created_at`` are byte-identical.
     """
     resolved_identity = identity or LocalIdentity.current()
+    when = (created_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
     if staging_dir is not None:
-        return _build_in(staging_dir, output_path, log_window_hours, config_path, resolved_identity)
+        return _build_in(
+            staging_dir, output_path, log_window_hours, config_path, resolved_identity, when
+        )
     with tempfile.TemporaryDirectory(prefix="nova-support-bundle-") as tmp:
-        return _build_in(Path(tmp), output_path, log_window_hours, config_path, resolved_identity)
+        return _build_in(
+            Path(tmp), output_path, log_window_hours, config_path, resolved_identity, when
+        )
 
 
 def _build_in(
@@ -173,9 +190,11 @@ def _build_in(
     log_window_hours: int,
     config_path: Path | None,
     identity: LocalIdentity,
+    when: datetime,
 ) -> SupportBundleResult:
     staging.mkdir(parents=True, exist_ok=True)
-    created_at = datetime.now(timezone.utc).isoformat()
+    created_at = when.isoformat()
+    mtime = int(when.timestamp())
 
     _write_json(staging / "doctor.json", scrub_value(collect_doctor(), identity))
     # Not scrubbed: versions and platform strings hold no path, and a host named
@@ -205,8 +224,14 @@ def _build_in(
         for name in allowed
         if name not in (MANIFEST_TEXT_MEMBER, "manifest.json") and (staging / name).exists()
     ]
+    details = {name: _member_details((staging / name).read_bytes()) for name in present}
     (staging / MANIFEST_TEXT_MEMBER).write_text(
-        render_manifest_text(present, created_at=created_at, log_window_hours=log_window_hours),
+        render_manifest_text(
+            present,
+            created_at=created_at,
+            log_window_hours=log_window_hours,
+            details=details,
+        ),
         encoding="utf-8",
     )
 
@@ -233,13 +258,26 @@ def _build_in(
     manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
 
     # Deny-by-default assembly: only allowlisted names leave the staging dir.
+    # The gzip header gets the bundle time and no file name (gzip would
+    # otherwise record the output name and the wall clock), so the archive is
+    # reproducible from its inputs.
     output_path.parent.mkdir(parents=True, exist_ok=True)
     included: list[str] = []
-    with tarfile.open(output_path, "w:gz") as tar:
+
+    def _entry(info: tarfile.TarInfo) -> tarfile.TarInfo:
+        info = _anonymise_tarinfo(info)
+        info.mtime = mtime
+        return info
+
+    with (
+        output_path.open("wb") as raw,
+        gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=mtime) as compressed,
+        tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as tar,
+    ):
         for name in allowed:
             member = staging / name
             if member.exists():
-                tar.add(member, arcname=name, filter=_anonymise_tarinfo)
+                tar.add(member, arcname=name, filter=_entry)
                 included.append(name)
 
     return SupportBundleResult(
@@ -249,12 +287,43 @@ def _build_in(
     )
 
 
-def render_manifest_text(present: list[str], *, created_at: str, log_window_hours: int) -> str:
+#: The placeholders the redaction and the local scrub leave behind, in the
+#: order ``MANIFEST.txt`` reports them. (``~`` for the home directory is not
+#: counted: it is also an ordinary character.)
+_PLACEHOLDERS: tuple[str, ...] = (REDACTED, USER_PLACEHOLDER, HOST_PLACEHOLDER)
+
+
+def _member_details(data: bytes) -> tuple[int, dict[str, int]]:
+    """Size in bytes and placeholder counts of one member, for ``MANIFEST.txt``."""
+    text = data.decode("utf-8", errors="replace")
+    return len(data), {p: text.count(p) for p in _PLACEHOLDERS if p in text}
+
+
+def _detail_line(size: int, counts: dict[str, int]) -> str:
+    replaced = (
+        "placeholders: " + ", ".join(f"{n} x {p}" for p, n in counts.items())
+        if counts
+        else "no placeholders"
+    )
+    return f"{size} bytes; {replaced}"
+
+
+def render_manifest_text(
+    present: list[str],
+    *,
+    created_at: str,
+    log_window_hours: int,
+    details: dict[str, tuple[int, dict[str, int]]] | None = None,
+) -> str:
     """The body of ``MANIFEST.txt`` for a bundle holding *present* members.
 
     Plain text on purpose: the person deciding whether to share the archive
-    should not need a JSON viewer to find out what is in it.
+    should not need a JSON viewer to find out what is in it. *details* maps a
+    member to its size and placeholder counts (:func:`_member_details`); each
+    one known is printed under the member's line, so the reader can see which
+    files had something replaced before opening any of them.
     """
+    details = details or {}
     listed = [MANIFEST_TEXT_MEMBER, *present, "manifest.json"]
     width = max(len(name) for name in (*listed, *ALLOWED_MEMBERS)) + 2
     lines = [
@@ -271,6 +340,8 @@ def render_manifest_text(present: list[str], *, created_at: str, log_window_hour
     for name in listed:
         purpose = MEMBER_PURPOSES.get(name, _LOG_PURPOSE)
         lines.append(f"{name.ljust(width)}{purpose}")
+        if name in details:
+            lines.append(f"{'':{width}}({_detail_line(*details[name])})")
     absent = [name for name in ALLOWED_MEMBERS if name not in listed and name in _ABSENT_REASONS]
     if absent:
         lines += ["", "Not in this bundle", "------------------"]
@@ -282,12 +353,15 @@ def render_manifest_text(present: list[str], *, created_at: str, log_window_hour
         "- environment-variable values (env.txt lists names only)",
         "- the serve token, issued tokens, signing keys and certificates",
         "- Run Capsule payloads, prompts and responses: no collector opens a capsule",
+        "- log files that are symbolic links: only regular *.log files are read",
         "",
         "Redaction applied",
         "-----------------",
         f"- redaction ruleset {REDACTION_RULESET_VERSION}: values under secret-like keys "
-        "(token, secret, password, key, dsn, credential), known credential shapes and the "
-        "password in a URL (scheme://user:password@host) become [REDACTED]",
+        "(token, secret, password, key, dsn, credential, authorization, bearer, cookie, "
+        "passphrase, passwd), the value of an Authorization or Cookie header, "
+        "Bearer tokens, JSON Web Tokens, private-key blocks, known credential shapes and "
+        "the password in a URL (scheme://user:password@host) become [REDACTED]",
         f"- local identity scrub {LOCAL_SCRUB_VERSION}: your home directory becomes ~, the "
         "user name after a home, scratch or tmp directory or in a user= field becomes "
         "[USER], and this computer's host name, as a whole word, becomes [HOSTNAME] "

@@ -22,18 +22,26 @@ from typing import Any
 #: only to log lines, and adds URL userinfo (``scheme://user:password@``): a
 #: ``database_url`` or an OTLP endpoint with a password shipped verbatim under a
 #: key that names no secret (review storage-backup-14).
-REDACTION_RULESET_VERSION = "v4"
+#: v5 adds the HTTP credential carriers: ``authorization``/``bearer``/``cookie``/
+#: ``passphrase``/``passwd`` keys, the whole value of an ``Authorization`` or
+#: ``Cookie``/``Set-Cookie`` header (so ``Bearer <x>``, ``Basic <x>`` and every
+#: cookie pair go, not just the first word), a ``Bearer <token>`` anywhere, a JSON
+#: Web Token, and the body of a PEM private-key block.
+REDACTION_RULESET_VERSION = "v5"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
 
+#: The key-name fragments that mark a secret. v1 had the first six; v5 adds the
+#: HTTP credential carriers and two more password spellings.
+_DENY_FRAGMENTS = (
+    "token|secret|password|key|dsn|credential|authorization|bearer|cookie|passphrase|passwd"
+)
+
 #: Ruleset v1 — keys matching any of these fragments (case-insensitive)
 #: are redacted wholesale. Mirrors the secret classes of ADR-0187 D2 and
 #: the env-only secret precedent of ``novafabric.server.config``.
-DENY_KEY_PATTERN = re.compile(
-    r"(token|secret|password|key|dsn|credential)",
-    re.IGNORECASE,
-)
+DENY_KEY_PATTERN = re.compile(f"({_DENY_FRAGMENTS})", re.IGNORECASE)
 
 #: Ruleset v2 — line-level form of the same deny classes, for free-text log
 #: lines: any ``<something-token/secret/…> = value`` or ``…: value`` pair has
@@ -42,11 +50,50 @@ DENY_KEY_PATTERN = re.compile(
 _LINE_SECRET_RE = re.compile(
     r"""(
         [A-Za-z0-9_.\-]*                       # optional key prefix
-        (?:token|secret|password|key|dsn|credential)
+        (?:"""
+    + _DENY_FRAGMENTS
+    + r""")
         [A-Za-z0-9_.\-]*                       # optional key suffix
         ["']?\s*[=:]\s*                        # separator
     )(["']?)([^\s"',;]+)""",
     re.IGNORECASE | re.VERBOSE,
+)
+
+#: Ruleset v5 — an HTTP credential header. Its value is a scheme *and* a
+#: credential (``Bearer <x>``, ``Basic <x>``) or a list of cookies
+#: (``a=1; b=2``), so the key-driven rule above, which stops at the first space
+#: or ``;``, would redact the scheme and keep the credential. The whole value goes,
+#: up to a quote or the end of the line.
+_HEADER_SECRET_RE = re.compile(
+    r"""((?<![A-Za-z0-9_-])(?:proxy-)?(?:authorization|set-cookie|cookie)["']?\s*[:=]\s*["']?)"""
+    r"""[^"'\r\n]+""",
+    re.IGNORECASE,
+)
+
+#: Ruleset v5 — ``Bearer <token>`` outside a header (``curl -H``, an error message).
+_BEARER_RE = re.compile(r"(?<![A-Za-z0-9_])(bearer\s+)[A-Za-z0-9._~+/=\-]{8,}", re.IGNORECASE)
+
+#: Ruleset v5 — a JSON Web Token: three base64url segments, the first two of
+#: which start with ``eyJ`` (an encoded ``{"``). The double prefix keeps a
+#: false positive on hashes or ids out of reach.
+_JWT_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
+)
+
+#: Ruleset v5 — a PEM private-key block in one string (a config value, a
+#: multi-line log excerpt). The BEGIN and END lines stay so the reader can see
+#: what was there; the body goes. An unterminated block is redacted to the end
+#: when anything follows the BEGIN line (a lone BEGIN line is left as it is).
+_PEM_BLOCK_RE = re.compile(
+    r"(-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----)(?:.*?(-----END \2-----)|\s*\S.*\Z)",
+    re.DOTALL,
+)
+
+#: Ruleset v5 — the tail of a PEM private-key block whose BEGIN line is not in
+#: the text (a log tail that starts inside the block): the base64 lines before
+#: the END line, from the start of the text.
+_PEM_ORPHAN_BODY_RE = re.compile(
+    r"\A(?:[A-Za-z0-9+/=]{8,}[ \t]*\r?\n)+(?=-----END [A-Z0-9 ]*PRIVATE KEY-----)"
 )
 
 
@@ -112,7 +159,7 @@ def redact_value(value: Any) -> Any:
       (including nested structures) replaced by :data:`REDACTED`; other
       values are recursed into.
     - list/tuple: each element is recursed into.
-    - str: the line rules of :func:`redact_line` (ruleset v4) — a credential
+    - str: the line rules of :func:`redact_line` (ruleset v5) — a credential
       under a key that names no secret is still a credential.
     - other scalars: returned unchanged.
     """
@@ -146,7 +193,29 @@ def redact_line(line: str) -> str:
     and there is then nothing left for the value pass to match.
 
     Ruleset v4: a URL's userinfo password (``scheme://user:password@host``).
+
+    Ruleset v5: a PEM private-key body, the whole value of an ``Authorization``
+    or cookie header, ``Bearer <token>`` and a JSON Web Token. The header rule
+    runs before the key-driven rule, which would otherwise redact only the
+    scheme word (``Bearer``) and keep the credential after it.
     """
+    line = redact_private_key_blocks(line)
+    line = _HEADER_SECRET_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
+    line = _BEARER_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _LINE_SECRET_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", line)
     line = _URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}{REDACTED}@", line)
+    line = _JWT_RE.sub(REDACTED, line)
     return _VALUE_SECRET_RE.sub(REDACTED, line)
+
+
+def redact_private_key_blocks(text: str) -> str:
+    """Replace the body of every PEM private-key block in *text* (ruleset v5).
+
+    Works on multi-line text, so callers that redact line by line (the log
+    collector) run it over the whole text first: one line of a key body on its
+    own looks like any other base64 and no line rule can recognise it.
+    """
+    text = _PEM_ORPHAN_BODY_RE.sub(f"{REDACTED}\n", text)
+    return _PEM_BLOCK_RE.sub(
+        lambda m: f"{m.group(1)}\n{REDACTED}\n{m.group(3) or ''}".rstrip("\n"), text
+    )

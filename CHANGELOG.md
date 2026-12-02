@@ -224,6 +224,16 @@ longer forwards the submitting shell's environment (ADR-0270).
 - **CI: every job in four workflows has a timeout, and Scorecard's workflow token is read-only (developer tooling, #217).** The six `collector-ci.yml` jobs, the metadata-store security gate, the CLA job and the Scorecard job had no `timeout-minutes`, so a hung job held a runner for GitHub's 360-minute default. Each now has a cap sized from its slowest recent green run. `scorecard.yml` drops workflow-level `permissions: read-all` for `contents: read`; its job keeps the permissions it already declared. A pull request that edits `collector-ci.yml` now runs it. What each job checks is unchanged. `tests/docs/test_ci_workflow_hardening.py` fails if one of these four workflows loses a timeout, pins an action by tag, or widens its workflow-level permissions.
 - **The Docker Compose stack no longer ships demo passwords and refuses to start without real ones (action needed for Compose users).** `deploy/docker/docker-compose.yml` hardcoded `nova` (PostgreSQL, AGE) and `novapass` (ClickHouse) in passwords, DSNs and a healthcheck, so a first deployment kept them unless someone edited the file. Every credential is now a required variable (`NOVA_POSTGRES_PASSWORD`, `NOVA_CLICKHOUSE_PASSWORD`, `NOVA_AGE_PASSWORD`, written `${VAR:?message}`), and `docker compose` / `make *-up` stop with a message naming the fix until they are set. New `scripts/compose_bootstrap.py` (`make compose-bootstrap`, standard library only) writes random 256-bit values into the git-ignored `deploy/docker/.env` with mode `0600`, never prints them, never overwrites a value already set, refuses symlinks, and with `--check` fails on a missing secret, a loose file mode or a leftover demo value. `.dockerignore` now excludes `**/.env`. **Existing stacks:** the Postgres and AGE volumes keep the password they were initialised with, so put the old value into `deploy/docker/.env` before running the script and rotate it as described in `docs/installation.md` ("Upgrading a stack created before this change"); never `docker compose down -v`. A guard test (`tests/docs/test_compose_no_literal_secrets.py`) fails on any literal or defaulted credential in a compose file outside `tests/`. Refs #231.
 - **`nova --help` groups its 150 top-level commands into 11 panels.** The root help used to print every command in one flat `Commands` box, in registration order. It now shows them under Capture & replay, Inspect & compare, Lineage & provenance, Trust & evidence, Evaluation & assurance, Registry & promotion, Compliance & governance, Sector & agent evidence, Data governance & retention, Server & operations, and Setup & diagnostics, using Typer's `rich_help_panel`. The plain-text help (`TYPER_USE_RICH=0`) lists them in the same order. No command is renamed, removed, hidden or re-aliased, and no flag or default changes; every sub-command's own `--help` output is byte-identical. The panels live in `src/novafabric/cli/help_panels.py`, and `docs/cli-reference.md` shows the same table. `tests/cli/test_help_panels.py` fails for a top-level command with no panel or with two, and for a panel entry that names no command; `tests/docs/test_cli_reference_help_panels.py` keeps the reference table in step.
+- **`MANIFEST.txt` in a support bundle gives each file's size and redaction count, the archive
+  is reproducible, and a failing `nova doctor` check points to the fix (experimental, #312).**
+  Under each file, `MANIFEST.txt` now prints its size in bytes and how many `[REDACTED]`,
+  `[USER]` and `[HOSTNAME]` placeholders it holds, so you can see which files had something
+  replaced before you open them. Every archive entry and the gzip header carry the bundle's
+  `created_at` time, and the gzip header no longer records the output file name, so the same
+  inputs at the same time give the same bytes. A failing `nova doctor` check now ends with the
+  troubleshooting page to read (`docs/ops/troubleshooting.md`, with the section for a storage
+  error) and the local `nova support-bundle` handoff; `--check-extras` names the extras section.
+  Tests: `tests/test_support_bundle_handoff.py`, `tests/cli/test_doctor_troubleshooting_pointer.py`.
 
 ### Documentation
 
@@ -666,6 +676,16 @@ longer forwards the submitting shell's environment (ADR-0270).
   platform that can open files relative to a directory descriptor (Linux, macOS). Tests in
   `tests/test_release_manifest.py` cover a symlinked `--dir`, a symlinked intermediate directory,
   and a directory or parent swapped during the check.
+- **`nova support-bundle` redacts HTTP credentials, JSON Web Tokens and private keys (ruleset v5,
+  experimental, #312).** The whole value of an `Authorization`, `Proxy-Authorization`, `Cookie` or
+  `Set-Cookie` header is now redacted (the scheme word and every cookie pair, not just the first
+  word), as are `Bearer <token>` anywhere in a line, JSON Web Tokens, and the body of a PEM
+  private-key block (the BEGIN and END lines stay), in config values and in log tails, including
+  a tail that starts inside a block. Keys named `authorization`, `bearer`, `cookie`, `passphrase`
+  or `passwd` join the secret-key list. The log collector no longer follows a symbolic link named
+  `*.log`, and opens each log without following links. The audit-log state redaction and
+  `nova audit-log export` use the same ruleset and now record `adr0187-v5`. Tests:
+  `tests/test_support_bundle_handoff.py`.
 
 ## [0.109.0] - 2026-11-22
 
