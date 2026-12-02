@@ -615,13 +615,18 @@ longer forwards the submitting shell's environment (ADR-0270).
 - **A capsule stream append that fails part way leaves no partial record** (#273, works
   today). When the disk filled during an append to a capsule JSONL stream, the first bytes of
   the record could stay behind with no newline, and the next record written was glued onto
-  them, so both were lost. The capture writers now remove the partial bytes before reporting
-  the failed write (still counted in `capture-health.json`), unless another process appended
-  after them. Readers report a stream that still ends in a partial record (an older capsule,
-  or a process killed mid-write): `nova validate` fails it with `<stream>: the last line is a
-  partial record ...` (exit 1), `nova replay` and `nova diff` print one `warning:` line on
-  stderr, and `nova serve`'s `GET /api/runs/{run_id}` skips the unparseable line instead of
-  answering 500 and lists it in a new additive `unparsed_lines` field. Tests:
+  them, so both were lost. The capture writers (also used by the API and MCP proxies and the
+  workload's own hooks) now hold an advisory exclusive lock on the stream while they append,
+  bounded to 2 s, so their records never interleave, and they remove the partial bytes before
+  reporting the failed write (still counted in `capture-health.json`), including after an
+  interruption. Without the lock (Windows, or a filesystem that refuses `flock`), the partial
+  bytes are removed only when no other process appended after them. Readers report a stream
+  that still ends in a partial record (an older capsule, or a process killed mid-write):
+  `nova validate` fails it with `<stream>: the last line is a partial record ...` (exit 1) and
+  warns about any whole line that is not valid JSON, `nova replay` and `nova diff` print one
+  `warning:` line on stderr, `nova serve`'s `GET /api/runs/{run_id}` skips the unparseable
+  line instead of answering 500 and lists it in a new additive `unparsed_lines` field, and the
+  forensics timeline reports skipped lines as a gap. Tests:
   `tests/capture/test_partial_append_leaves_whole_lines.py`,
   `tests/test_torn_jsonl_final_line.py`.
 - **A capture that raises part way releases its event recorder** (#273, works today).

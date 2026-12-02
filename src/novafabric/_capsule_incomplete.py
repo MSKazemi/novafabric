@@ -18,7 +18,9 @@ The capture writers now remove such a partial record
 (:mod:`novafabric.capture._line_append`), but a capsule written before that, or
 by a process killed mid-write, can still end in one. :func:`torn_jsonl_streams`
 finds such a final line, and ``nova validate``, ``nova replay`` and
-``nova diff`` report it.
+``nova diff`` report it. A whole line that does not parse (a writer outside the
+capture writers glued its record onto a partial one) is counted by
+:func:`unparseable_whole_lines`, which ``nova validate`` warns about.
 """
 
 from __future__ import annotations
@@ -217,3 +219,31 @@ def torn_stream_message(name: str) -> str:
         "valid JSON): a write was cut short, e.g. with the disk full, and that "
         "record is lost"
     )
+
+
+def unparseable_whole_lines(capsule_dir: Path, name: str) -> tuple[int, int | None]:
+    """``(count, first line number)`` of newline-terminated lines of *name* that do not parse.
+
+    Blank lines are not counted, and neither is an unterminated final line
+    (:func:`torn_final_line` reports that one). The stream is read line by line,
+    never followed through a link. A missing or unreadable stream answers
+    ``(0, None)``. Never raises.
+    """
+    from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file  # noqa: PLC0415
+
+    count = 0
+    first: int | None = None
+    try:
+        with open_capsule_file(capsule_dir, name, operation="unparseable-line check") as f:
+            for number, raw in enumerate(f, start=1):
+                if not raw.endswith(b"\n") or not raw.strip():
+                    continue
+                try:
+                    json.loads(raw.decode("utf-8"))
+                except (UnicodeDecodeError, ValueError):
+                    count += 1
+                    if first is None:
+                        first = number
+    except (OSError, CapsuleEntryError, ValueError):
+        return 0, None
+    return count, first

@@ -10,7 +10,11 @@ a capsule written before that, or by a killed process, can still end in one:
 * ``nova replay`` / ``nova diff`` print one ``warning:`` line on stderr
   (``incomplete_capsule_warning``) instead of silently reading one record less;
 * ``nova serve``'s run detail skips the line instead of answering 500, and says
-  so in the additive ``unparsed_lines`` field.
+  so in the additive ``unparsed_lines`` field; the forensics timeline reports the
+  skipped lines as a gap.
+
+A whole line that does not parse (a record glued onto a partial one by a writer
+outside the capture writers) is an advisory ``nova validate`` warning.
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ from novafabric._capsule_incomplete import (
     torn_final_line,
     torn_jsonl_streams,
     torn_stream_message,
+    unparseable_whole_lines,
 )
 from novafabric.cli.main import app
 from novafabric.serve.capsule_loader import (
@@ -135,3 +140,40 @@ def test_serve_loader_skips_non_utf8_and_non_object_lines(tmp_path: Path) -> Non
     records, skipped = load_jsonl_counted(tmp_path, "trace.jsonl")
     assert records == [{"a": 1}, {"b": 2}]
     assert skipped == 2
+
+
+def test_unparseable_whole_lines_counts_only_terminated_lines(tmp_path: Path) -> None:
+    (tmp_path / "s.jsonl").write_bytes(b'{"a":1}\n{"b":2,"x{"c":3}\n\n\xff\n{"d":')
+    assert unparseable_whole_lines(tmp_path, "s.jsonl") == (2, 2)
+    assert unparseable_whole_lines(tmp_path, "missing.jsonl") == (0, None)
+
+
+def test_nova_validate_warns_about_a_glued_line(tmp_path: Path) -> None:
+    capsule = _capsule(tmp_path, b'{"model_call_id":"m1"}\n{"model_call_id":"m2","x{"m":3}\n')
+    result = CliRunner().invoke(app, ["validate", str(capsule)])
+    assert result.exception is None or isinstance(result.exception, SystemExit), result.output
+    flat = " ".join(result.output.split())
+    assert "model-calls.jsonl: 1 line(s) are not valid JSON (first at line 2)" in flat
+    assert "partial record" not in flat  # the stream ends in a whole line
+
+
+def test_nova_validate_reports_a_torn_lineage_line_once(tmp_path: Path) -> None:
+    capsule = _capsule(tmp_path, b"")
+    (capsule / "lineage.jsonl").write_bytes(b'{"edge":')
+    result = CliRunner().invoke(app, ["validate", str(capsule)])
+    flat = " ".join(result.output.split())
+    assert result.exit_code == 1, result.output
+    assert flat.count("lineage.jsonl") == 1, result.output
+
+
+def test_forensics_timeline_reports_skipped_lines_as_a_gap(tmp_path: Path) -> None:
+    from novafabric.serve.routers.forensics import _collect_evidence
+
+    capsule = _capsule(
+        tmp_path,
+        b'{"call_id":"c1","started_at":"2026-07-24T10:00:01+00:00"}\n{"call_id":"c2","sta',
+    )
+    manifest = {"run_id": "run-1", "created_at": "2026-07-24T10:00:00+00:00"}
+    events, gaps = _collect_evidence("run-1", capsule, manifest)
+    assert any("1 unparseable line(s) in model-calls.jsonl skipped" in g for g in gaps), gaps
+    assert any("c1" in e.detail for e in events)

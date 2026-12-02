@@ -5,8 +5,9 @@ fail. Through a buffered file object those bytes stayed in the stream as a line
 with no newline, and the next record written was glued onto it, so both records
 were lost to every reader. Both capture writers (``CapsuleWriter`` and
 ``EventRecorder``) now append through ``capture/_line_append.append_line``,
-which cuts the partial record off again -- unless another writer appended after
-it, whose record is never removed.
+which holds an advisory ``flock`` around the write (so cooperating writers in
+other processes never interleave) and cuts the partial record off again -- unless
+an unlocked writer appended after it, whose record is never removed.
 
 The unit tests inject the short write; one test lets the kernel do it for real
 with a file-size limit (``RLIMIT_FSIZE``) in a child process, which behaves like
@@ -34,9 +35,12 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX O_APPEND 
 
 
 def _short_write_then_enospc(
-    monkeypatch: pytest.MonkeyPatch, *, before_failing: Any = None
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    before_failing: Any = None,
+    error: BaseException | None = None,
 ) -> dict[str, int]:
-    """The next write stores half its bytes; the write after it fails with ENOSPC."""
+    """The next write stores half its bytes; the write after it fails (ENOSPC by default)."""
     real = os.write
     state = {"calls": 0}
 
@@ -46,7 +50,7 @@ def _short_write_then_enospc(
             return real(fd, bytes(data)[: len(data) // 2])
         if before_failing is not None:
             before_failing()
-        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        raise error if error is not None else OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
 
     monkeypatch.setattr(_line_append.os, "write", write)
     return state
@@ -76,10 +80,70 @@ def test_append_line_writes_a_whole_record(tmp_path: Path) -> None:
     assert path.read_bytes() == b'{"n":1}\n{"n":2}\n'
 
 
+def test_an_interruption_between_partial_writes_removes_the_partial_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(b'{"n":1}\n')
+    _short_write_then_enospc(monkeypatch, error=KeyboardInterrupt())
+    with open(path, "ab") as f, pytest.raises(KeyboardInterrupt):
+        _line_append.append_line(f, b'{"n":2,"pad":"' + b"k" * 64 + b'"}\n')
+    assert path.read_bytes() == b'{"n":1}\n'
+
+
+@pytest.mark.skipif(_line_append._fcntl is None, reason="flock is POSIX-only")
+def test_the_append_holds_an_exclusive_lock_while_it_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import fcntl
+
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(b"")
+    real = os.write
+    seen: list[bool] = []
+
+    def write(fd: int, data: Any) -> int:
+        # A second open file description (another writer) cannot take the lock now.
+        probe = os.open(path, os.O_WRONLY | os.O_APPEND)
+        try:
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            seen.append(False)
+        except BlockingIOError:
+            seen.append(True)
+        finally:
+            os.close(probe)
+        return real(fd, data)
+
+    monkeypatch.setattr(_line_append.os, "write", write)
+    with open(path, "ab") as f:
+        _line_append.append_line(f, b'{"n":1}\n')
+    assert seen == [True]
+    assert path.read_bytes() == b'{"n":1}\n'
+
+
+@pytest.mark.skipif(_line_append._fcntl is None, reason="flock is POSIX-only")
+def test_a_lock_held_forever_never_stalls_the_append(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import fcntl
+
+    path = tmp_path / "s.jsonl"
+    path.write_bytes(b"")
+    monkeypatch.setattr(_line_append, "LOCK_WAIT_S", 0.05)
+    holder = os.open(path, os.O_WRONLY | os.O_APPEND)
+    try:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        with open(path, "ab") as f:
+            _line_append.append_line(f, b'{"n":1}\n')  # appends unlocked after the wait
+    finally:
+        os.close(holder)
+    assert path.read_bytes() == b'{"n":1}\n'
+
+
 def test_append_line_never_cuts_another_writers_record(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Another process appended after the partial record: nothing is truncated."""
+    """An unlocked writer appended after the partial record: nothing is truncated."""
     path = tmp_path / "s.jsonl"
     path.write_bytes(b"")
 
@@ -99,6 +163,9 @@ def test_append_line_never_cuts_another_writers_record(
     data = path.read_bytes()
     assert data.endswith(b'{"other":1}\n'), data  # the other record survives
     assert data.startswith(b'{"n":2'), data  # our partial is left: readers report it
+    from novafabric._capsule_incomplete import unparseable_whole_lines
+
+    assert unparseable_whole_lines(tmp_path, "s.jsonl") == (1, 1)  # validate warns about it
 
 
 def test_capsule_writer_leaves_whole_lines_after_enospc(
