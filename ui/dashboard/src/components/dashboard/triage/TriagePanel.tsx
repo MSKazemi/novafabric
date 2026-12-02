@@ -5,7 +5,8 @@
  *
  * Read-only by construction: the only requests are `GET /api/runs/{id}` for
  * the runs the record itself names (so the server's own authorization decides
- * what is shown), and no command is executed from here. When a run cannot be
+ * what is shown) and the shared, cached `GET /api/version` capability read that
+ * decides whether a linked view is served; no command is executed from here. When a run cannot be
  * loaded the panel says so with the server's message — it never fills in a
  * status or a path it did not receive.
  */
@@ -15,6 +16,8 @@ import Drawer from '../../ui/primitives/Drawer';
 import Badge from '../../ui/primitives/Badge';
 import CopyButton from '../../ui/CopyButton';
 import { renderCommand, type TriageModel } from './triageModel';
+import EvidenceLinks from './EvidenceLinks';
+import type { InvestigationLinkContext, InvestigationTarget } from '../../../lib/investigationContext';
 
 /** At most this many linked runs are loaded; the rest are listed by id only. */
 export const MAX_LOADED_RUNS = 5;
@@ -35,6 +38,8 @@ export interface TriagePanelProps {
   onClose: () => void;
   /** Injected for tests; defaults to the dashboard API client. */
   loadRun?: (runId: string) => Promise<FullCapsule>;
+  /** In-app navigation for the evidence links; without it they navigate as normal page loads. */
+  onInvestigate?: (target: InvestigationTarget, ctx: InvestigationLinkContext) => void;
 }
 
 /** Same-page deep link to one run in the Runs tab. A full navigation, so Back returns here. */
@@ -83,7 +88,7 @@ export function loadSummary(ids: readonly string[], runs: Record<string, RunStat
 const sectionTitle = 'text-2xs font-mono uppercase tracking-wider text-[var(--color-text-faint)] mb-2';
 const linkClass = 'text-[var(--color-accent)] underline underline-offset-2 hover:no-underline focus-visible:outline focus-visible:outline-2';
 
-export default function TriagePanel({ model, onClose, loadRun = api.getRun }: TriagePanelProps) {
+export default function TriagePanel({ model, onClose, loadRun = api.getRun, onInvestigate }: TriagePanelProps) {
   const ids = {
     runs: useId(),
     verify: useId(),
@@ -154,15 +159,7 @@ export default function TriagePanel({ model, onClose, loadRun = api.getRun }: Tr
                 Claimed run <code className="font-mono">{model.claimedRun.runId}</code>
               </p>
               <p className="text-[var(--color-text-muted)]">{model.claimedRun.caveat}</p>
-              <p>
-                <a
-                  href={runHref(model.claimedRun.runId)}
-                  className={linkClass}
-                  aria-label={`Open claimed run (unverified): ${model.claimedRun.runId}, in the Runs tab`}
-                >
-                  Open claimed run (unverified)
-                </a>
-              </p>
+              <p className="text-[var(--color-text-muted)]">Its links are under “What this alert points to”.</p>
             </div>
           )}
           {model.unsafeRunIds.length > 0 && (
@@ -238,6 +235,8 @@ export default function TriagePanel({ model, onClose, loadRun = api.getRun }: Tr
             </p>
           )}
         </section>
+
+        <EvidenceLinks refs={model.evidenceRefs} onOpen={onInvestigate} />
 
         <section aria-labelledby={ids.verify}>
           <h4 id={ids.verify} className={sectionTitle}>Verification</h4>

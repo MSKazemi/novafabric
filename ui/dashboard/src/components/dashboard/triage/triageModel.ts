@@ -22,6 +22,7 @@
  */
 import type { AlertRow, IncidentView } from '../../../lib/api';
 import { shellQuote } from '../commands/commandRegistry';
+import { alertEvidenceRefs, type EvidenceRef } from './evidenceRefs';
 
 export interface TimelineEntry {
   /** ISO timestamp, or null when the record holds no time for this step. */
@@ -68,6 +69,8 @@ export interface TriageModel {
   firstDivergence: AlertRow['first_divergence'] | null;
   timeline: TimelineEntry[];
   commands: SafeCommand[];
+  /** Alerts: what the alert points to, as links or named missing ids (empty for incidents). */
+  evidenceRefs: EvidenceRef[];
 }
 
 /** Placeholder token replaced by a run's capsule directory once it is known. */
@@ -235,6 +238,7 @@ export function alertTriage(row: AlertRow): TriageModel {
     firstDivergence: row.first_divergence ?? null,
     timeline,
     commands,
+    evidenceRefs: alertEvidenceRefs(row, claimedId),
   };
 }
 
@@ -305,5 +309,6 @@ export function incidentTriage(inc: IncidentView, nowMs: number = Date.now()): T
     firstDivergence: null,
     timeline,
     commands,
+    evidenceRefs: [],
   };
 }

@@ -716,9 +716,30 @@ API: `GET /api/alerts/recent` rows carry three additive, nullable fields: `capsu
 `claimed_run_id` (unverified, as above) and `first_divergence`
 (`{path, reason, stream, divergent_files}`); see
 [Monitoring](ops/monitoring.md) (§ “Dashboard read endpoint”).
+**What this alert points to** *(experimental, second slice)*. For an alert, the panel lists
+four references, each either a link to another view of this dashboard or a sentence naming
+the id the alert does not carry:
+- **Run** — *Open in the Run Explorer*, only when the alert carries `claimed_run_id`; badged
+  **unverified**, for the reason above.
+- **Recorded event** — the same run's **Events** view with nothing selected. No alert names a
+  recorded event of a run (the seal check compares whole files), so the panel says so. The
+  alert's own id is its delivery record in the audit log (delivery rows) or its
+  `ops.*` event in the local events log (emitted rows), not an event of a run.
+- **Evidence (verification)** — the same run's **Integrity** checks. They check the capsule the
+  store holds for that run id, which may not be the directory that failed, and nothing is
+  verified until **Verify** is pressed there. The alert carries no evidence bundle id.
+- **Alert rule** — never a link: alerts carry no rule id; each `ops.*` type is raised by a
+  built-in source.
+
+Without a run id (every quota, rate-limit, policy, drift and backup alert, and seal alerts
+raised before the field existed) no link is built. Each link is checked against the
+server's `/api/version` capability list (`runs`): when the server does not serve the view,
+the link is replaced by why and how to enable it. While that answer is pending or unknown,
+the link is shown and the server answers.
 Not in this slice — **future design** (tracked in issue #276, not implemented): tenant-scoped
-alert feeds in server mode, linking an alert to the exact event inside a run, and adding run
-ids to an existing incident.
+alert feeds in server mode, linking an alert to the exact event inside a run, adding run
+ids to an existing incident, and acknowledge, silence or assign actions on an alert (these
+need an owner decision first).
 
 ### Honest aggregates and the Runs aggregate strip *(experimental — ADR-0234)*
 
@@ -1490,7 +1511,7 @@ keep working either way.
 - **Names start with the visible text** (WCAG 2.5.3), so speech-input users can say what they
   see: the replay workspace's start button reads "Run in dashboard: *mode* (asks for
   confirmation)" or "… (not permitted)", and the triage panel's claimed-run link reads "Open
-  claimed run (unverified): *run id*, in the Runs tab".
+  in the Run Explorer (unverified): Run *run id*".
 - **Triage panel loads are announced.** One polite status region in **Linked runs** says
   "Loading 2 linked runs…" and then "Loaded 1 of 2 linked runs; 1 could not be loaded." The
   per-run lines are not live regions of their own, so nothing is spoken twice.
