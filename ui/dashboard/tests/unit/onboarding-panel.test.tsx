@@ -44,9 +44,12 @@ describe('OnboardingPanel', () => {
     expect(screen.getByText(/does not run this command and sends nothing to the server/)).toBeTruthy();
   });
 
-  it('shows no sample or synthetic run', () => {
+  it('shows no sample record until sample mode is chosen', () => {
     render(<OnboardingPanel onRunsFound={() => {}} onNavigate={() => {}} />);
-    expect(screen.queryByText(/sample|synthetic|demo/i)).toBeNull();
+    expect(screen.queryByText('Sample')).toBeNull();
+    expect(screen.queryByText(/sample-run-/)).toBeNull();
+    expect(screen.queryByTestId('sample-mode')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Explore sample data' })).toBeTruthy();
   });
 
   it('builds the default command and adds --output-dir once the server names its capsule directory', async () => {
