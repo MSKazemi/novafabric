@@ -25,6 +25,9 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       serviceAccountName: {{ include "novafabric.serviceAccountName" . }}
+      # Neither container calls the Kubernetes API, so no API token is mounted
+      # unless serviceAccount.automount is set.
+      automountServiceAccountToken: {{ .Values.serviceAccount.automount }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       initContainers:
@@ -43,7 +46,7 @@ spec:
         # (PostgresMetadataStore.bootstrap via server/deps.py).
         # Dashboard mode (`nova serve`, SQLite registry) keeps the metadata track.
         - name: migrate
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          image: {{ include "novafabric.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
@@ -68,7 +71,7 @@ spec:
           {{- end }}
       containers:
         - name: nova
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          image: {{ include "novafabric.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}

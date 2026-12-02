@@ -57,6 +57,9 @@ the `release-toolchain` workflow, but no cluster install is exercised by this re
 | Database | `postgres.enabled: false` — no bundled evaluation Postgres |
 | Secrets | `externalDatabase.requireExistingSecret: true` — `helm template` **refuses** to render when `existingSecret` is empty, when `postgres.enabled=true`, or when `externalDatabase.password` is set. No chart-managed Secret is rendered. |
 | Container | non-root uid/gid 1000, `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, all capabilities dropped, `privileged: false`, seccomp `RuntimeDefault` (pod and container) |
+| API token | `serviceAccount.automount: false` — no Kubernetes API token is mounted (NovaFabric never calls the Kubernetes API) |
+| Network | `networkPolicy.enabled: true` — an ingress-only NetworkPolicy: the pod accepts traffic on its HTTP port only. `networkPolicy.ingressFrom: []` admits any source on that port; narrow it to your ingress controller. Enforced only by a CNI plugin that implements NetworkPolicy. The policy is checked by rendering it (`helm template` tests and the `release-toolchain` render); no CI job verifies its enforcement in a live cluster. |
+| Image | `image.digest: ""` — set it to the release's `sha256:` digest to pin by content (the file cannot carry one; the digest differs per release) |
 | Writable paths | `/data` (PVC) and an `emptyDir` at `/tmp` (`tmpVolume.sizeLimit: 1Gi`) in both the app and the migration container. The audit log (`NOVAFABRIC_AUDIT_LOG_PATH=/data/audit/audit.jsonl`) and signing keyring (`NOVAFABRIC_KEYRING_DIR=/data/keyring`) are moved off the read-only home directory. |
 | Resources | requests `250m` CPU / `512Mi`, limit `2Gi` memory, no CPU limit — estimates, not benchmarks ([sizing guide](../../../docs/ops/sizing-guide.md)) |
 | Persistence | PVC on, `20Gi` starting size |
@@ -72,7 +75,9 @@ What it does **not** provide, and you must:
   `/home/nova/.config/novafabric/server.yaml` (the image user's default config path; the
   commented example in the file has not been exercised in a cluster by this repository).
   Without it the server runs in local-token mode, auth still on.
-- **NetworkPolicy.** The chart has no NetworkPolicy template; apply one from your platform.
+- **Narrower network policy.** The chart's policy restricts ingress to the HTTP port only.
+  Set `networkPolicy.ingressFrom` to the peers that should reach it; egress (DNS, Postgres, the
+  OIDC issuer) is not restricted by the chart.
 - **Postgres operations** — backups, HA, and rotating the password (update the Secret, then
   `kubectl rollout restart deploy/<release>-novafabric`; the pod reads it at start).
 - **Upgrades.** `helm upgrade` refuses until `upgradeAcknowledged: true` is set
@@ -130,6 +135,8 @@ exist; mount a `server.yaml` with `extraVolumes` / `extraVolumeMounts` (see
 |---|---|---|
 | `image.repository` | `ghcr.io/mskazemi/novafabric` | Container image |
 | `image.tag` | `""` (chart appVersion) | Image tag |
+| `image.digest` | `""` | `sha256:<64 hex>`; when set the image is `repository:tag@digest` and is pulled by digest. A digest already in `image.tag` (`0.109.0@sha256:…`) still works alone, but `helm template` refuses the two together (the reference would carry two digests) |
+| `serviceAccount.automount` | `false` | Mount a Kubernetes API token into the pod (ServiceAccount and pod spec) |
 | `mode` | `server` | `server` (`nova server start`) or `dashboard` (`nova serve`) |
 | `dbRevision` | `head` | Alembic revision the init container migrates to |
 | `serve.port` | `4321` | Dashboard/API port (dashboard mode) |
@@ -146,9 +153,22 @@ exist; mount a `server.yaml` with `extraVolumes` / `extraVolumeMounts` (see
 | `tmpVolume.sizeLimit` | `""` | Size limit of that `/tmp` volume |
 | `extraVolumes` / `extraVolumeMounts` | `[]` | Extra pod volumes / nova-container mounts (e.g. `server.yaml`) |
 | `ingress.enabled` | `false` | Create an Ingress |
+| `networkPolicy.enabled` | `false` | Ingress-only NetworkPolicy: HTTP port only, from `networkPolicy.ingressFrom` peers (empty = any source); with the bundled Postgres, only the NovaFabric pod may reach port 5432. Tested by rendering only; the Kind job does not enable it |
+| `podDisruptionBudget.enabled` | `false` | PodDisruptionBudget with `maxUnavailable: 0` for the single pod: `kubectl drain` waits until you move the pod yourself (it also holds automated node upgrades) |
 | `resources` | requests 100m/256Mi | Pod resources |
 
 See [`values.yaml`](values.yaml) for the full list.
+
+## Values schema
+
+**Works today.** [`values.schema.json`](values.schema.json) is checked by Helm before it renders
+anything (`helm lint`, `helm template`, `helm install`, `helm upgrade`). It rejects values of the
+wrong type or outside a fixed set, for example `mode: Server`, a quoted `"false"` for a boolean
+(a non-empty string is *true* in a Go template), a malformed `image.digest`, or
+`server.workers: 0`. Unknown keys are allowed. The security posture itself (no plain-HTTP
+dashboard without the acknowledgement, the database password only from a Secret when
+`externalDatabase.requireExistingSecret` is set) is enforced by the render-time guards described
+above, which print how to fix the values.
 
 ## CI: Kind install, upgrade and rollback
 
@@ -204,7 +224,9 @@ kind delete cluster --name nova-helm-ci
 ## Security defaults
 
 - Runs as non-root (uid/gid/fsGroup 1000), `allowPrivilegeEscalation: false`,
-  all capabilities dropped.
+  all capabilities dropped, seccomp `RuntimeDefault` at pod level.
+- No Kubernetes API token is mounted (`serviceAccount.automount: false`, also on the bundled
+  Postgres pod); set it `true` only if you add something that needs the API.
 - No host networking, no privileged access, no node-level capabilities.
 - Schema migration runs in an init container. In server mode it runs
   `nova db upgrade --track registry --backend postgres --revision head` (`dbRevision`

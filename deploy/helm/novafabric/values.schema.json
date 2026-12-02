@@ -1,0 +1,152 @@
+{
+  "title": "NovaFabric chart values",
+  "description": "Type and shape checks that Helm runs before rendering (helm lint, template, install, upgrade). Security posture is enforced at render time by the guards in templates/_helpers.tpl, which print the fix; this schema only rejects values of the wrong type or outside a fixed set. Unknown keys are allowed.",
+  "type": "object",
+  "properties": {
+    "image": {
+      "type": "object",
+      "properties": {
+        "repository": {"type": "string", "minLength": 1},
+        "tag": {"type": ["string", "number"]},
+        "digest": {
+          "type": "string",
+          "description": "Empty, or sha256:<64 lowercase hex>. The chart refuses to render when image.tag also carries a digest (tag@sha256:...).",
+          "pattern": "^(sha256:[a-f0-9]{64})?$"
+        },
+        "pullPolicy": {"type": "string", "enum": ["Always", "IfNotPresent", "Never"]}
+      }
+    },
+    "imagePullSecrets": {"type": "array"},
+    "nameOverride": {"type": "string"},
+    "fullnameOverride": {"type": "string"},
+    "replicaCount": {"type": "integer", "minimum": 0},
+    "serviceAccount": {
+      "type": "object",
+      "properties": {
+        "create": {"type": "boolean"},
+        "name": {"type": "string"},
+        "annotations": {"type": "object"},
+        "automount": {"type": "boolean"}
+      }
+    },
+    "podSecurityContext": {
+      "type": "object",
+      "properties": {
+        "runAsNonRoot": {"type": "boolean"},
+        "runAsUser": {"type": "integer"},
+        "runAsGroup": {"type": "integer"},
+        "fsGroup": {"type": "integer"}
+      }
+    },
+    "securityContext": {
+      "type": "object",
+      "properties": {
+        "runAsNonRoot": {"type": "boolean"},
+        "privileged": {"type": "boolean"},
+        "allowPrivilegeEscalation": {"type": "boolean"},
+        "readOnlyRootFilesystem": {"type": "boolean"}
+      }
+    },
+    "tmpVolume": {
+      "type": "object",
+      "properties": {
+        "sizeLimit": {"type": "string"}
+      }
+    },
+    "mode": {"type": "string", "enum": ["server", "dashboard"]},
+    "dbRevision": {"type": "string"},
+    "serve": {
+      "type": "object",
+      "properties": {
+        "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "insecure": {"type": "boolean"},
+        "acknowledgeInsecureExposure": {"type": "string"},
+        "topology": {"type": "boolean"},
+        "tv5": {"type": "boolean"},
+        "extraArgs": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "server": {
+      "type": "object",
+      "properties": {
+        "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "workers": {"type": "integer", "minimum": 1}
+      }
+    },
+    "service": {
+      "type": "object",
+      "properties": {
+        "type": {"type": "string", "enum": ["ClusterIP", "NodePort", "LoadBalancer"]},
+        "port": {"type": "integer", "minimum": 1, "maximum": 65535}
+      }
+    },
+    "ingress": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "className": {"type": "string"},
+        "annotations": {"type": "object"},
+        "hosts": {"type": "array"},
+        "tls": {"type": "array"}
+      }
+    },
+    "networkPolicy": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "ingressFrom": {"type": "array", "items": {"type": "object"}}
+      }
+    },
+    "podDisruptionBudget": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "maxUnavailable": {
+          "type": ["integer", "string"],
+          "minimum": 0,
+          "pattern": "^[0-9]+%$"
+        }
+      }
+    },
+    "persistence": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "storageClass": {"type": "string"},
+        "accessMode": {"type": "string"},
+        "size": {"type": "string"}
+      }
+    },
+    "resources": {"type": "object"},
+    "postgres": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "image": {"type": "string"},
+        "auth": {"type": "object"},
+        "persistence": {"type": "object"},
+        "resources": {"type": "object"}
+      }
+    },
+    "externalDatabase": {
+      "type": "object",
+      "properties": {
+        "host": {"type": "string"},
+        "port": {"type": ["integer", "string"]},
+        "username": {"type": "string"},
+        "password": {"type": "string"},
+        "database": {"type": "string"},
+        "existingSecret": {"type": "string"},
+        "existingSecretPasswordKey": {"type": "string", "minLength": 1},
+        "requireExistingSecret": {"type": "boolean"}
+      }
+    },
+    "extraEnv": {"type": "array", "items": {"type": "object"}},
+    "extraVolumes": {"type": "array", "items": {"type": "object"}},
+    "extraVolumeMounts": {"type": "array", "items": {"type": "object"}},
+    "nodeSelector": {"type": "object"},
+    "tolerations": {"type": "array"},
+    "affinity": {"type": "object"},
+    "upgradeAcknowledged": {"type": "boolean"}
+  }
+}

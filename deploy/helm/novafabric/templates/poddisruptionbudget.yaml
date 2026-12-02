@@ -1,0 +1,25 @@
+{{- /*
+Optional PodDisruptionBudget (podDisruptionBudget.enabled, default false).
+
+The chart runs ONE replica (single writer over the data volume), so the only
+useful budget is maxUnavailable: 0: a voluntary eviction, such as `kubectl drain`,
+then waits until you move or delete the pod yourself instead of stopping the
+server unannounced. It does not protect against node failure.
+*/ -}}
+{{- if .Values.podDisruptionBudget.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "novafabric.fullname" . }}
+  labels:
+    {{- include "novafabric.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: {{ .Values.podDisruptionBudget.maxUnavailable }}
+  # The NovaFabric pod only, not the bundled Postgres (component=postgres).
+  selector:
+    matchLabels:
+      {{- include "novafabric.selectorLabels" . | nindent 6 }}
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: DoesNotExist
+{{- end }}
