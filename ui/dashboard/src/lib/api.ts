@@ -840,6 +840,12 @@ export interface StatsResult {
   run_count: number | null;
   failed_run_count: number | null;
   passed_run_count: number | null;
+  /**
+   * #273: runs whose capsule still carries `metadata.capture_incomplete` (also counted
+   * above by recorded status). Absent on older servers; `null` until a large store has
+   * been checked in full. Either way the count is unknown, never zero.
+   */
+  incomplete_run_count?: number | null;
   aggregate?: AggregateVerdict;
   asset_count: number;
   pending_eval_count: number;

@@ -133,6 +133,10 @@ def test_file_route_never_follows_a_link_planted_after_the_existence_check(
     real_open = _capsule_fs._open_regular_fd
 
     def racing(root: Path, rel: str, operation: str, error: type) -> int:  # type: ignore[type-arg]
+        # Only the route's file: the server's background stats refresh reads
+        # capsule.yaml through this same helper, and must not be raced.
+        if not str(rel).endswith("data.txt"):
+            return real_open(root, rel, operation, error)
         target = Path(root) / rel
         target.unlink()
         os.symlink(env.secret, target)
