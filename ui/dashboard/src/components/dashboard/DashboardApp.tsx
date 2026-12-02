@@ -559,7 +559,7 @@ function DashboardInner() {
           {tab === 'incidents' && <IncidentsTab onCountChange={handleCountChange('incidents')} />}
           {tab === 'spine' && <SpineTab onNavigate={handleTabChange} />}
           {tab === 'ops' && <OpsTab />}
-          {tab === 'alerts' && <AlertsTab />}
+          {tab === 'alerts' && <AlertsTab onInvestigate={handleOpenInvestigation} />}
             </TabCapabilityGate>
             </Suspense>
           </ErrorBoundary>

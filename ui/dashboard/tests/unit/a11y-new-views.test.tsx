@@ -123,9 +123,9 @@ function capsule(runId: string): FullCapsule {
 describe('triage panel (WCAG 2.5.3, 4.1.3)', () => {
   it('starts the claimed-run link\'s name with its visible text', () => {
     render(<TriagePanel model={alertTriage(sealAlert)} onClose={() => {}} loadRun={vi.fn()} />);
-    const link = screen.getByRole('link', { name: /^Open claimed run \(unverified\)/ });
-    expect(link).toHaveTextContent('Open claimed run (unverified)');
-    expect(link).toHaveAccessibleName('Open claimed run (unverified): run-1, in the Runs tab');
+    const link = screen.getByRole('link', { name: /^Open in the Run Explorer/ });
+    expect(link).toHaveTextContent('Open in the Run Explorer');
+    expect(link).toHaveAccessibleName('Open in the Run Explorer (unverified): Run run-1');
   });
 
   it('announces the outcome of the linked-run loads through one status region', async () => {

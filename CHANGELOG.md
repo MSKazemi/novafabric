@@ -264,6 +264,15 @@ longer forwards the submitting shell's environment (ADR-0270).
   (a digest, a token, a time or a bare file name, else `null`); reasons, signer subjects, errors, the files a check looked at, local
   paths and the access token are never in it. The file says it is a copy of the server's report,
   not an independent proof. No new route, request or dependency.
+- **Dashboard: alert triage links to the evidence an alert points to** (experimental, issue
+  #276, second slice). The triage panel lists, for each alert, its run, recorded event,
+  evidence (verification) and rule: a link to the Run Explorer, the run's Events view or its
+  Integrity checks only when the alert carries a run id (today only a seal alert's
+  `claimed_run_id`, so these links are badged unverified), and otherwise a sentence naming
+  the missing id. No alert carries a recorded-event key, evidence bundle id or rule id, and the
+  panel says so instead of guessing. Each link is checked against the `/api/version`
+  capability list and replaced by why and how to enable it when the server does not serve the
+  view (the shared, cached `/api/version` read). Read-only; no new route or dependency.
 
 ### Changed
 
