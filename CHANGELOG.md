@@ -217,7 +217,9 @@ longer forwards the submitting shell's environment (ADR-0270).
   the Home activity list, never as a plain `success`. The run detail explains what it means and
   gives the `nova validate <capsule_dir>` check with a copy button. The integrity headline and
   the Trust Center verdict (and its shareable summary) never read *Seal verified* or *Every
-  check passed.* for such a run. See `docs/dashboard.md` → *Incomplete captures*.
+  check passed.* for such a run. The Home header says *No failed runs* instead of *All runs
+  passing*, names recent incomplete captures, and its *passed* tile is now *recorded success*
+  (`GET /api/stats` counts by recorded status). See `docs/dashboard.md` → *Incomplete captures*.
 
 ### Changed
 

@@ -339,12 +339,21 @@ example with the disk full) leaves a `capsule.yaml` that still carries
   instead of *Seal verified*, and the per-check verdict and its copied or downloaded summary
   never read *Every check passed.* A failed verification still reads as failed. The checks
   themselves are shown unchanged: they cover only the files that were written.
-- **Home.** A recent-activity row reads *capture incomplete*, not the recorded status.
+- **Home.** A recent-activity row reads *capture incomplete*, not the recorded status. The
+  run counts come from `GET /api/stats`, which counts by recorded status only, so an incomplete
+  capture whose manifest recorded `success` is in its *recorded success* tile (formerly
+  *passed*). The header therefore says *No failed runs* (formerly *All runs passing*) and, when
+  any of the recent runs it lists is incomplete, adds *N recent captures incomplete*; older
+  incomplete runs are not counted there.
+- **Filters and failure triage go by recorded status.** The Runs status chips (a `success`
+  filter included) and *Failed runs first* select by the manifest's `status`, so an incomplete
+  capture that recorded `success` is listed under `success` and not among the failed runs; its
+  row still reads *Capture incomplete*.
 - The run is detected from the server's `capture_incomplete` field or from
   `metadata.capture_incomplete` in the returned manifest. An older server sends neither, and
   the dashboard then shows the run as before.
 - **Not in this slice:** the comparison, Evidence and Lineage views, a status filter for
-  incomplete runs, and capsules with no `capsule.yaml` at all (the run list lists only
+  incomplete runs, an incomplete-run count in `GET /api/stats`, and capsules with no `capsule.yaml` at all (the run list lists only
   directories that hold a `capsule.yaml`).
 
 ### Replay workspace *(experimental)*
