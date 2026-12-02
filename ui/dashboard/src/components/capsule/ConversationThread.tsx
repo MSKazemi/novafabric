@@ -9,6 +9,8 @@ import {
   type NormalizedModelCall,
   type NormalizedToolCall,
 } from '../../lib/traceUtils';
+import type { TraceRowEvent, TraceSync } from './TraceWaterfall';
+import { CallSelectionNotes, callRowId, outcomeWords, useCallSelection } from './callSelection';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -308,13 +310,18 @@ function AgentDivider({ agent, color }: { agent: string; color: string }) {
 interface ConversationThreadProps {
   modelCalls: unknown[];
   toolCalls: unknown[];
+  /**
+   * Selection shared with the Events view and the Waterfall (#268, third
+   * slice); omitted = read-only thread, as before.
+   */
+  sync?: TraceSync;
 }
 
 type EventItem =
   | { kind: 'model'; ts: number; data: NormalizedModelCall }
   | { kind: 'tool';  ts: number; data: NormalizedToolCall };
 
-export default function ConversationThread({ modelCalls, toolCalls }: ConversationThreadProps) {
+export default function ConversationThread({ modelCalls, toolCalls, sync }: ConversationThreadProps) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
 
   const toggleExpand = (id: string) => setExpanded(prev => {
@@ -348,10 +355,31 @@ export default function ConversationThread({ modelCalls, toolCalls }: Conversati
     return { events: evs, agentColors: colors };
   }, [modelCalls, toolCalls]);
 
+  // #268 — follow the shared `?event=` selection. A call is matched to its
+  // event by its record object (`data.raw`), as in the Waterfall.
+  const rows = sync?.rows;
+  const selectedKey = sync?.selectedKey ?? '';
+  const drawn = useMemo<TraceRowEvent | null>(() => {
+    if (!rows || !selectedKey) return null;
+    for (const ev of events) {
+      const row = rows.get(ev.data.raw);
+      if (row?.key === selectedKey) return row;
+    }
+    return null;
+  }, [rows, selectedKey, events]);
+  const notDrawn = sync && selectedKey && !drawn
+    ? (sync.notDrawn ?? 'The Thread lists recorded model and tool calls only.')
+    : null;
+  const announcement = useCallSelection('Thread', sync, drawn, notDrawn);
+  const notes = <CallSelectionNotes view="Thread" sync={sync} announcement={announcement} notDrawn={notDrawn} />;
+
   if (events.length === 0) {
     return (
-      <div className="p-8 text-center">
-        <p className="text-sm text-[var(--color-text-muted)]">No model or tool calls recorded in this capsule.</p>
+      <div>
+        {notes}
+        <div className="p-8 text-center">
+          <p className="text-sm text-[var(--color-text-muted)]">No model or tool calls recorded in this capsule.</p>
+        </div>
       </div>
     );
   }
@@ -363,6 +391,12 @@ export default function ConversationThread({ modelCalls, toolCalls }: Conversati
 
   return (
     <div className="space-y-3 py-2">
+      {notes}
+      {sync && (
+        <p className="text-[10px] text-[var(--color-text-muted)]" data-testid="thread-sync-help">
+          <strong>Select</strong> on a call selects the same event in Events and the other trace tabs; the link keeps it.
+        </p>
+      )}
       {events.map((ev, i) => {
         const id = ev.kind === 'model' ? ev.data.id : ev.data.id;
         const agent = (ev.kind === 'model' ? ev.data.agent : ev.data.agent) ?? UNKNOWN;
@@ -372,6 +406,9 @@ export default function ConversationThread({ modelCalls, toolCalls }: Conversati
         const showDivider = i === 0 || agent !== prevAgent;
         const previousAgent = prevAgent;
         prevAgent = agent;
+        const rowEvent = rows?.get(ev.data.raw);
+        const selectable = !!(sync && rowEvent);
+        const isSelected = selectable && rowEvent!.key === selectedKey;
 
         return (
           <div key={id || i}>
@@ -380,11 +417,50 @@ export default function ConversationThread({ modelCalls, toolCalls }: Conversati
               <AgentDivider agent={agent} color={color} />
             )}
 
-            {/* Timestamp */}
-            {ev.ts > 0 && (
-              <p className="text-[9px] font-mono text-[var(--color-text-faint)] mb-1.5 pl-10">
-                {new Date(ev.ts).toISOString().slice(11, 23)}
-              </p>
+            <div
+              id={rowEvent ? callRowId('Thread', rowEvent.key) : undefined}
+              data-selected={isSelected ? 'true' : undefined}
+              className={clsx(
+                'rounded',
+                isSelected && 'bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] outline outline-1 outline-[var(--color-accent)] p-1',
+              )}
+            >
+            {/* Timestamp, and the selection controls (#268) */}
+            {(ev.ts > 0 || selectable) && (
+              <div className="flex items-center gap-2 mb-1.5 pl-10">
+                {ev.ts > 0 && (
+                  <span className="text-[9px] font-mono text-[var(--color-text-faint)]">
+                    {new Date(ev.ts).toISOString().slice(11, 23)}
+                  </span>
+                )}
+                {selectable && (
+                  <button
+                    type="button"
+                    onClick={() => sync!.onSelect(rowEvent!.key)}
+                    aria-current={isSelected ? 'true' : undefined}
+                    aria-label={`Select ${rowEvent!.label}, ${outcomeWords(rowEvent!.outcome)}`}
+                    className={clsx(
+                      'text-[10px] rounded-sm px-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]',
+                      isSelected ? 'text-[var(--color-text)] font-medium' : 'text-[var(--color-accent)] hover:underline',
+                    )}
+                  >
+                    Select
+                  </button>
+                )}
+                {isSelected && (
+                  // Visual only: aria-current on the Select button already says it.
+                  <span aria-hidden="true" className="text-[9px] uppercase tracking-wider text-[var(--color-accent)]">selected</span>
+                )}
+                {isSelected && sync!.onOpenDetail && (
+                  <button
+                    type="button"
+                    onClick={() => sync!.onOpenDetail!(rowEvent!.key)}
+                    className="text-[10px] text-[var(--color-accent)] hover:underline rounded-sm px-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]"
+                  >
+                    Open in Events
+                  </button>
+                )}
+              </div>
             )}
 
             {ev.kind === 'model' ? (
@@ -402,6 +478,7 @@ export default function ConversationThread({ modelCalls, toolCalls }: Conversati
                 onToggle={() => toggleExpand(id || String(i))}
               />
             )}
+            </div>
 
             {/* Connector line between events in same agent group */}
             {i < events.length - 1 && (
