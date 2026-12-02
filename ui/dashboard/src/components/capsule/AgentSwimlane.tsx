@@ -7,8 +7,18 @@
  *
  * Degrades gracefully: when no agent attribution is present all calls appear
  * in a single "root" lane.
+ *
+ * With a `sync` (#268, third slice) each bar is a button that selects its
+ * event, shared with the Events view and the other trace tabs (`?event=`).
+ * The chart is one Tab stop (roving tabindex): the arrow keys move between
+ * bars (lane by lane, each lane in start order), Home/End jump to the ends,
+ * Enter or Space selects.
+ *
+ * Bars are opaque and their label uses `--color-bg`, which contrasts with
+ * both status fills in both themes (dark: 15.4:1 on success, 10.2:1 on
+ * failure; light: 5.2:1 and 6.2:1).
  */
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { clsx } from 'clsx';
 import {
   normalizeModelCall,
@@ -20,6 +30,8 @@ import {
   type NormalizedModelCall,
   type NormalizedToolCall,
 } from '../../lib/traceUtils';
+import type { TraceRowEvent, TraceSync } from './TraceWaterfall';
+import { CallSelectionNotes, callRowId, outcomeWords, useCallSelection } from './callSelection';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -136,11 +148,16 @@ function Bar({
   t0,
   totalMs,
   containerWidth,
+  sync,
+  tabKey,
 }: {
   bar: CallBar;
   t0: number;
   totalMs: number;
   containerWidth: number;
+  sync?: TraceSync;
+  /** The one bar in the Tab order (roving tabindex). */
+  tabKey?: string;
 }) {
   const startedMs = bar.kind === 'model' ? bar.data.startedMs : bar.data.startedMs;
   const durationMs = bar.kind === 'model' ? bar.data.durationMs : bar.data.durationMs;
@@ -153,19 +170,45 @@ function Bar({
   const finalWidthPct = Math.max(widthPct, minWidthPct);
 
   const label = callLabel(bar);
+  const event = sync?.rows.get(bar.data.raw);
+
+  if (sync && event) {
+    const isSelected = sync.selectedKey === event.key;
+    return (
+      <button
+        type="button"
+        id={callRowId('Swimlane', event.key)}
+        data-selected={isSelected ? 'true' : undefined}
+        aria-current={isSelected ? 'true' : undefined}
+        aria-label={`${event.label}, ${outcomeWords(event.outcome)}${startedMs > 0 ? '' : ', start time not recorded'}`}
+        tabIndex={event.key === tabKey ? 0 : -1}
+        onClick={() => sync.onSelect(event.key)}
+        className={clsx(
+          'absolute top-1/2 -translate-y-1/2 h-5 rounded flex items-center px-1 overflow-hidden hover:brightness-110',
+          'focus:outline-none focus-visible:z-20 focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-[var(--color-text)]',
+          ok ? 'bg-[var(--color-status-success)]' : 'bg-[var(--color-status-failure)]',
+          isSelected && 'z-10 ring-2 ring-offset-1 ring-[var(--color-accent)]',
+        )}
+        style={{ left: `${leftPct}%`, width: `${finalWidthPct}%`, minWidth: `${MIN_BAR_PX}px` }}
+        title={`${barTitle(bar)} — select this event (also in Events)`}
+      >
+        <span className="text-[9px] font-mono text-[var(--color-bg)] truncate leading-none">{label}</span>
+      </button>
+    );
+  }
 
   return (
     <div
       className={clsx(
-        'absolute top-1/2 -translate-y-1/2 h-5 rounded flex items-center px-1 overflow-hidden cursor-default transition-opacity hover:opacity-100',
+        'absolute top-1/2 -translate-y-1/2 h-5 rounded flex items-center px-1 overflow-hidden cursor-default hover:brightness-110',
         ok
-          ? 'bg-[var(--color-status-success)] opacity-75'
-          : 'bg-[var(--color-status-failure)] opacity-75',
+          ? 'bg-[var(--color-status-success)]'
+          : 'bg-[var(--color-status-failure)]',
       )}
       style={{ left: `${leftPct}%`, width: `${finalWidthPct}%`, minWidth: `${MIN_BAR_PX}px` }}
       title={barTitle(bar)}
     >
-      <span className="text-[9px] font-mono text-white truncate leading-none">{label}</span>
+      <span className="text-[9px] font-mono text-[var(--color-bg)] truncate leading-none">{label}</span>
     </div>
   );
 }
@@ -175,11 +218,15 @@ function SwimlaneRow({
   t0,
   totalMs,
   containerWidth,
+  sync,
+  tabKey,
 }: {
   lane: Lane;
   t0: number;
   totalMs: number;
   containerWidth: number;
+  sync?: TraceSync;
+  tabKey?: string;
 }) {
   return (
     <div className="flex items-stretch border-b border-[var(--color-border)] last:border-b-0">
@@ -215,6 +262,8 @@ function SwimlaneRow({
             t0={t0}
             totalMs={totalMs}
             containerWidth={containerWidth}
+            sync={sync}
+            tabKey={tabKey}
           />
         ))}
       </div>
@@ -256,9 +305,14 @@ function Ruler({ totalMs, labelWidth }: { totalMs: number; labelWidth: number })
 interface AgentSwimlaneProps {
   modelCalls: unknown[];
   toolCalls: unknown[];
+  /**
+   * Selection shared with the Events view and the Waterfall (#268, third
+   * slice); omitted = read-only swimlane, as before.
+   */
+  sync?: TraceSync;
 }
 
-export default function AgentSwimlane({ modelCalls, toolCalls }: AgentSwimlaneProps) {
+export default function AgentSwimlane({ modelCalls, toolCalls, sync }: AgentSwimlaneProps) {
   const { lanes, totalMs, t0 } = useMemo(
     () => buildLanes(
       modelCalls as Record<string, unknown>[],
@@ -267,12 +321,68 @@ export default function AgentSwimlane({ modelCalls, toolCalls }: AgentSwimlanePr
     [modelCalls, toolCalls],
   );
 
+  // #268 — follow the shared `?event=` selection, matched by record object.
+  const rows = sync?.rows;
+  const selectedKey = sync?.selectedKey ?? '';
+  const drawn = useMemo<TraceRowEvent | null>(() => {
+    if (!rows || !selectedKey) return null;
+    for (const lane of lanes) {
+      for (const bar of lane.bars) {
+        const row = rows.get(bar.data.raw);
+        if (row?.key === selectedKey) return row;
+      }
+    }
+    return null;
+  }, [rows, selectedKey, lanes]);
+  const notDrawn = sync && selectedKey && !drawn
+    ? (sync.notDrawn ?? 'The Swimlane draws a bar only when at least one call has a recorded start time.')
+    : null;
+  const announcement = useCallSelection('Swimlane', sync, drawn, notDrawn);
+  const notes = <CallSelectionNotes view="Swimlane" sync={sync} announcement={announcement} notDrawn={notDrawn} />;
+
+  // Roving tabindex: the chart is one Tab stop, on the selected bar when it is
+  // drawn, else on the bar the arrow keys last reached, else the first bar.
+  const order = useMemo<string[]>(() => {
+    if (!rows) return [];
+    const keys: string[] = [];
+    for (const lane of lanes) {
+      for (const bar of lane.bars) {
+        const row = rows.get(bar.data.raw);
+        if (row) keys.push(row.key);
+      }
+    }
+    return keys;
+  }, [rows, lanes]);
+  const [active, setActive] = useState('');
+  useEffect(() => { if (drawn) setActive(drawn.key); }, [drawn]);
+  const tabKey = order.includes(active) ? active : (order[0] ?? '');
+
+  function onChartKey(e: ReactKeyboardEvent<HTMLDivElement>) {
+    if (!sync || order.length === 0 || e.metaKey || e.ctrlKey || e.altKey) return;
+    const at = Math.max(0, order.indexOf(tabKey));
+    let to: number;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') to = Math.min(order.length - 1, at + 1);
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') to = Math.max(0, at - 1);
+    else if (e.key === 'Home') to = 0;
+    else if (e.key === 'End') to = order.length - 1;
+    else return;
+    e.preventDefault();
+    // Keep the keys in the chart: the Runs view binds keys to the run selection.
+    e.stopPropagation();
+    const key = order[to];
+    setActive(key);
+    document.getElementById(callRowId('Swimlane', key))?.focus();
+  }
+
   if (lanes.length === 0) {
     return (
-      <div className="p-8 text-center">
-        <p className="text-sm text-[var(--color-text-muted)]">
-          No model or tool calls with timestamps recorded in this capsule.
-        </p>
+      <div>
+        {notes}
+        <div className="p-8 text-center">
+          <p className="text-sm text-[var(--color-text-muted)]">
+            No model or tool calls with timestamps recorded in this capsule.
+          </p>
+        </div>
       </div>
     );
   }
@@ -285,6 +395,7 @@ export default function AgentSwimlane({ modelCalls, toolCalls }: AgentSwimlanePr
 
   return (
     <div>
+      {notes}
       {/* Stats */}
       <div className="flex items-center gap-4 px-2 py-2 mb-2 text-[10px] font-mono text-[var(--color-text-faint)]">
         <span>agents: <strong className="text-[var(--color-text)]">{lanes.length}</strong></span>
@@ -309,11 +420,20 @@ export default function AgentSwimlane({ modelCalls, toolCalls }: AgentSwimlanePr
         <span className="flex items-center gap-1 text-[9px] text-[var(--color-text-faint)]">
           <span className="w-3 h-2 rounded bg-[var(--color-status-failure)] inline-block" /> error
         </span>
-        <span className="text-[9px] text-[var(--color-text-faint)]">hover bar for details</span>
+        <span className="text-[9px] text-[var(--color-text-faint)]">
+          {sync
+            ? 'hover a bar for details; choose one to select that event in Events and the other trace tabs (keyboard: Tab into the chart, arrow keys move between bars, Enter selects)'
+            : 'hover bar for details'}
+        </span>
       </div>
 
       {/* Ruler + lanes */}
-      <div className="rounded border border-[var(--color-border)] overflow-hidden">
+      <div
+        className="rounded border border-[var(--color-border)] overflow-hidden"
+        role={sync ? 'group' : undefined}
+        aria-label={sync ? 'Calls by agent lane: arrow keys move between bars, Enter selects' : undefined}
+        onKeyDown={sync ? onChartKey : undefined}
+      >
         <Ruler totalMs={totalMs} labelWidth={LABEL_WIDTH} />
         {lanes.map(lane => (
           <SwimlaneRow
@@ -322,6 +442,8 @@ export default function AgentSwimlane({ modelCalls, toolCalls }: AgentSwimlanePr
             t0={t0}
             totalMs={totalMs}
             containerWidth={estimatedContainerWidth}
+            sync={sync}
+            tabKey={tabKey}
           />
         ))}
       </div>

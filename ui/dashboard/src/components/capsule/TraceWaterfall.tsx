@@ -42,7 +42,20 @@ export interface TraceSync {
   /** Opened from the Events view: focus the selected row's button once (never on a plain URL load). */
   focusSelected?: boolean;
   onFocused?: () => void;
+  /**
+   * Thread and Swimlane tabs: why they cannot show the selection (they draw
+   * calls without a root span, so only some of `notDrawn`'s reasons apply).
+   * Omitted = `notDrawn`.
+   */
+  notDrawnInCalls?: string | null;
+  /** The run's first observed failure, for "Jump to first failure"; omitted = no control. */
+  firstFailure?: FirstFailureTarget;
 }
+
+/** Where "Jump to first failure" goes, or why there is nowhere to go (#268, third slice). */
+export type FirstFailureTarget =
+  | { kind: 'found'; key: string; label: string }
+  | { kind: 'none'; message: string };
 
 /** DOM id of a call row for an event key (used to scroll it into view). */
 export function traceRowId(key: string): string {

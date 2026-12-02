@@ -1,6 +1,7 @@
 /**
  * Synchronized selection between the Events view and the Trace view's
- * waterfall (issue #268, second slice). Pure functions only.
+ * waterfall (issue #268, second slice), its Thread and Swimlane tabs and the
+ * "Jump to first failure" control (third slice). Pure functions only.
  *
  * Both views share one selection: the `?event=` key the Events view already
  * uses (`<stream>:<record id>`). The waterfall draws model and tool calls from
@@ -13,8 +14,10 @@
  * their own), and with no root span the waterfall draws nothing at all.
  */
 import type { FullCapsule } from '../../../../lib/api';
-import type { TraceRowEvent } from '../../../capsule/TraceWaterfall';
-import { STREAM_LABEL, runEventsFor, type RunEvent, type RunEventsModel } from './eventModel';
+import type { FirstFailureTarget, TraceRowEvent } from '../../../capsule/TraceWaterfall';
+import {
+  STREAM_LABEL, firstObservedFailure, runEventsFor, type RunEvent, type RunEventsModel,
+} from './eventModel';
 
 const ROWS_CACHE = new WeakMap<RunEventsModel, Map<object, TraceRowEvent>>();
 
@@ -87,4 +90,56 @@ export function traceSelection(capsule: FullCapsule, selectedKey: string): Trace
     selectedParentSpanId: selected.parentSpanId,
     notDrawn: notDrawnReason(selected, traceHasRootSpan(capsule.trace)),
   };
+}
+
+/**
+ * Why the Thread and Swimlane tabs cannot show the selection. They draw every
+ * model and tool call whether or not the trace has a root span, so only "not
+ * in this capsule" and "an HTTP attempt" apply.
+ */
+export function callViewsNotDrawn(state: TraceSelectionState): string | null {
+  return state.notDrawn === NOT_DRAWN_NO_ROOT ? null : state.notDrawn;
+}
+
+/**
+ * Said when no recorded call failed. Scoped to the calls on purpose: the run
+ * itself may still have failed (non-zero exit, killed, incomplete capture).
+ */
+export const NO_FAILED_EVENTS = 'No recorded model or tool call failed.';
+
+function plural(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/**
+ * The target of "Jump to first failure": the first observed failure of the
+ * event model (the earliest event by recorded `started_at` whose recorded
+ * `status` is not `success`, so `error`, `timeout`, `denied` or `partial`;
+ * an HTTP attempt inside an SDK call is not the run's failure). With none,
+ * the message says so plainly and names what was not counted.
+ */
+export function firstFailureTarget(capsule: FullCapsule): FirstFailureTarget {
+  const { events } = runEventsFor(capsule);
+  const first = firstObservedFailure(events);
+  if (first) return { kind: 'found', key: first.key, label: `${STREAM_LABEL[first.stream]} ${first.label}` };
+  if (events.length === 0) {
+    return {
+      kind: 'none',
+      message: capsule.capsule_available === false
+        ? 'The capsule files are not on disk, so no event can be checked for a failure.'
+        : 'No model or tool calls are recorded for this run, so there is no failed event to select.',
+    };
+  }
+  const notes = [NO_FAILED_EVENTS];
+  // Every failed event left is an HTTP attempt inside an SDK call (firstObservedFailure skips those).
+  const attempts = events.filter(ev => ev.outcome === 'failed').length;
+  if (attempts > 0) {
+    notes.push(`${plural(attempts, 'HTTP attempt', 'HTTP attempts')} inside an SDK call failed; `
+      + 'the SDK call records its own outcome.');
+  }
+  const unknown = events.filter(ev => ev.outcome === 'unknown').length;
+  if (unknown > 0) {
+    notes.push(`${plural(unknown, 'event has', 'events have')} no recorded status.`);
+  }
+  return { kind: 'none', message: notes.join(' ') };
 }

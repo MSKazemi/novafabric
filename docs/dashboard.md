@@ -328,12 +328,40 @@ or written.
     moves focus to the selected call's button and **Open in Events** to the event list, with
     the selected event scrolled into view, since the clicked button is gone with the old
     view. Opening either view from a link or the view switcher takes no focus. No new keys:
-    the call buttons are in the Tab order. The Thread and Swimlane tabs do not follow the
-    selection yet and say so.
+    the call buttons are in the Tab order.
+- **Thread and Swimlane follow the selection; Jump to first failure** (third slice). The
+  Trace view's **Thread** and **Swimlane** tabs share the same `event=` selection as the
+  Waterfall and the Events view, matched by record in the same way.
+  - In the Thread, each call has a **Select** button; the selected call is outlined, marked
+    *selected* and has **Open in Events** (screen readers hear it as the current item). In
+    the Swimlane, each bar is a button, and the chart is a single Tab stop: the arrow keys
+    move between bars (lane by lane, each lane in start order), `Home`/`End` jump to the
+    ends, and `Enter` or `Space` selects. The Tab stop sits on the selected bar. Bars are
+    opaque and their labels use the page background colour, which contrasts with both bar
+    colours in both themes (at least 5.2:1).
+  - A new selection is scrolled into view and said once, politely (*Thread: tool call
+    send_email selected.*). An HTTP attempt or an event this capsule does not hold is not
+    drawn there, and the tab says why. Unlike the Waterfall, these tabs draw calls even
+    when the capsule has no root trace span.
+  - **Jump to first failure**, at the right of the Trace view's tab bar, selects the run's
+    *first observed failure*: the earliest event by recorded `started_at` whose recorded
+    `status` is not `success` (the schemas allow `error`, `timeout`, `denied`, and `partial`
+    for model calls). A failed HTTP attempt inside an SDK call is not counted; its SDK call
+    records its own outcome. This is the same event the Events view's **Jump to first
+    failure** selects. The selection then shows in every view, and focus moves to the
+    selected call in the open tab, so the screen reader hears it once, from the focused
+    button. When no recorded call failed, both views show **No recorded model or tool call
+    failed.** instead of a button. It speaks of the calls only, because the run itself may
+    still have failed (a non-zero exit, a killed or incomplete capture; the failure banner
+    says so). It adds how many failed HTTP attempts and events without a recorded status
+    were not counted. A capsule with no calls, or whose files are missing, says that rather
+    than "no failures".
+  - Thread and Swimlane still colour a call by their own rule (status `success` or `ok`,
+    and an MCP result flagged `isError` is drawn red); the spoken outcome and the jump use
+    the Events view's rule above.
 - **Not in this slice:** the failure reason in the run list rows (the run index has no error
   column yet), server-side failure-first ordering of the whole list, trace spans
-  (`trace.jsonl`) as rows of the event list, the Thread and Swimlane tabs following the
-  selection, lineage/graph links scoped to one event, a Playwright journey, and measured
+  (`trace.jsonl`) as rows of the event list, lineage/graph links scoped to one event, a Playwright journey, and measured
   memory/interaction numbers on a 100K-run fixture (#261).
 
 ### Incomplete captures *(experimental — issue #273)*
@@ -1311,6 +1339,8 @@ Chronological sequence of every model call and tool call, styled as a conversati
 - **Expandable rows** — click any event to expand its full arguments (tool) or last
   message + completion text (model). Collapsed: shows first 200 chars inline.
 - **Timestamp** — ISO wall-clock time shown above each event (HH:MM:SS.mmm).
+- **Selection** *(experimental, #268)* — in the run inspector, **Select** on a call selects
+  the same event as the Events view and the Waterfall (`event=` in the URL).
 
 ### Swimlane tab
 
@@ -1323,6 +1353,9 @@ evidence-gathering phases visible at a glance.
 - **Outcome colours** — green = success, red = error/failure. Hover for details.
 - **Graceful degradation** — when no agent attribution is available, all calls
   appear in a single "root" lane with a hint linking to ADR-0035.
+- **Selection** *(experimental, #268)* — in the run inspector, each bar is a button that
+  selects the same event as the Events view and the Waterfall (`event=` in the URL). The
+  chart is one Tab stop; the arrow keys move between bars.
 
 ### Adding agent attribution to your agent code
 

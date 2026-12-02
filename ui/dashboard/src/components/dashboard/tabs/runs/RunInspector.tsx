@@ -2,7 +2,7 @@
  * Run detail area: parent/child hierarchy block, view switcher
  * (Inspect / Trace / Events / Secrets / Forensics / Replay modes / Children / Replay result) and the
  * per-view panes. A run that did not succeed opens with its failure reason first (#268); the Trace
- * waterfall and the Events view share the selected event (`?event=`, #268 second slice). Extracted verbatim from the former RunsTab monolith —
+ * waterfall, Thread and Swimlane tabs and the Events view share the selected event (`?event=`, #268 second and third slices). Extracted verbatim from the former RunsTab monolith —
  * behavior frozen.
  */
 import { useState } from 'react';
@@ -21,7 +21,7 @@ import ReplayWorkspace from '../../../replay/ReplayWorkspace';
 import EventInspector from './EventInspector';
 import { RunFailureBanner } from './FailurePanels';
 import { CaptureIncompleteBadge, CaptureIncompleteNotice, isCaptureIncomplete } from './CaptureIncomplete';
-import { traceSelection } from './traceSync';
+import { callViewsNotDrawn, firstFailureTarget, traceSelection } from './traceSync';
 import type { DetailView, ReplayResult, RunAction } from './types';
 import InvestigationLinks from '../../InvestigationLinks';
 import type { InvestigationLinkContext, InvestigationTarget } from '../../../../lib/investigationContext';
@@ -233,7 +233,7 @@ export default function RunInspector({
             />
           )}
           {detailView === 'trace' && (() => {
-            // #268 — the Waterfall and the Events view share the `?event=` selection.
+            // #268 — every trace tab and the Events view share the `?event=` selection.
             const sel = traceSelection(capsule, selectedEventKey ?? '');
             return (
               <TraceView
@@ -249,6 +249,8 @@ export default function RunInspector({
                   onOpenDetail: key => { onSelectEvent(key); setArrival('events'); setDetailView('events'); },
                   focusSelected: arrival === 'trace',
                   onFocused: () => setArrival(null),
+                  notDrawnInCalls: callViewsNotDrawn(sel),
+                  firstFailure: firstFailureTarget(capsule),
                 } : undefined}
               />
             );

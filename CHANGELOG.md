@@ -273,6 +273,20 @@ longer forwards the submitting shell's environment (ADR-0270).
   panel says so instead of guessing. Each link is checked against the `/api/version`
   capability list and replaced by why and how to enable it when the server does not serve the
   view (the shared, cached `/api/version` read). Read-only; no new route or dependency.
+- **Dashboard: the Trace view's Thread and Swimlane tabs follow the selected event, and Jump to
+  first failure works across views (#268, third slice, experimental).** Thread and Swimlane now
+  share the `event=` selection with the Waterfall and the Events view: a call (Thread: its
+  **Select** button; Swimlane: its bar) selects the same event, and a new selection is marked,
+  scrolled into view and announced once, politely. The Swimlane chart is one Tab stop (arrow
+  keys, `Home` and `End` move between bars), and its bars are now opaque with labels in the
+  page background colour, which contrast with the bar colours in both themes (they were white
+  on light fills in the dark theme). A selection a tab cannot draw (an HTTP attempt,
+  an event not in the capsule) is said instead of replaced. **Jump to first failure** in the Trace
+  view selects the earliest event whose recorded status is not `success` (a failed HTTP attempt
+  inside an SDK call is not counted) and moves focus to it. When no recorded call failed, the
+  Trace and Events views say *No recorded model or tool call failed.* (the run may still have
+  failed; the failure banner says so) and count the attempts and status-less events they left
+  out. No new route, request or dependency.
 
 ### Changed
 
