@@ -19,10 +19,32 @@ from novafabric.storage import StorageInfo, get_backend
 
 console = Console()
 
-#: Where each failing check's symptom → check → fix table lives. Printed as a
-#: repository path, never a URL: the page ships with the source and the pointer
-#: has to work offline.
+#: Where each failing check's symptom → check → fix table lives, as a path in
+#: the source tree. ``docs/`` is not in the wheel, so the pointer also gives the
+#: page's online copy, built from the ``Repository`` URL in the installed
+#: package metadata (no host is written here).
 TROUBLESHOOTING_DOC = "docs/ops/troubleshooting.md"
+
+
+def troubleshooting_url() -> str | None:
+    """The online copy of :data:`TROUBLESHOOTING_DOC`, or None without metadata.
+
+    Read from the installed distribution's ``Project-URL: Repository, …`` entry,
+    the same source ``pip show`` and PyPI use, so the host is never hardcoded.
+    Nothing is fetched: this only builds the text to print.
+    """
+    from importlib import metadata as importlib_metadata
+
+    try:
+        entries = importlib_metadata.metadata("novafabric").get_all("Project-URL") or []
+    except importlib_metadata.PackageNotFoundError:
+        return None
+    for entry in entries:
+        label, _, url = entry.partition(",")
+        url = url.strip().rstrip("/")
+        if label.strip().lower() == "repository" and url.startswith("https://"):
+            return f"{url}/blob/main/{TROUBLESHOOTING_DOC}"
+    return None
 
 
 def doctor_cmd(
@@ -211,6 +233,9 @@ def _print_troubleshooting_pointer(*sections: str) -> None:
     console.print()
     where = f" ({', '.join(repr(s) for s in sections)})" if sections else ""
     console.print(f"[dim]Troubleshooting:[/dim] {TROUBLESHOOTING_DOC}{where}")
+    online = troubleshooting_url()
+    if online:
+        console.print(f"[dim]Online copy:[/dim] {online}", soft_wrap=True)
     console.print(
         "[dim]Need help from someone else?[/dim] [bold]nova support-bundle[/bold] writes a "
         "redacted diagnostics archive on this computer (nothing is uploaded). "

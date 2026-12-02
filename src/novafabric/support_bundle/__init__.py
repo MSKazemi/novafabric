@@ -360,7 +360,8 @@ def render_manifest_text(
         f"- redaction ruleset {REDACTION_RULESET_VERSION}: values under secret-like keys "
         "(token, secret, password, key, dsn, credential, authorization, bearer, cookie, "
         "passphrase, passwd), the value of an Authorization or Cookie header, "
-        "Bearer tokens, JSON Web Tokens, private-key blocks, known credential shapes and "
+        "Bearer and Basic credentials, JSON Web Tokens, private-key blocks (PEM and PGP), "
+        "known credential shapes and "
         "the password in a URL (scheme://user:password@host) become [REDACTED]",
         f"- local identity scrub {LOCAL_SCRUB_VERSION}: your home directory becomes ~, the "
         "user name after a home, scratch or tmp directory or in a user= field becomes "

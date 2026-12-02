@@ -303,3 +303,115 @@ def test_an_offset_time_is_recorded_in_utc(fake_home: Path, tmp_path: Path) -> N
     build_support_bundle(out, created_at=when)
     manifest = json.loads(_read(out)[0]["manifest.json"])
     assert manifest["created_at"] == "2026-12-02T10:00:00+00:00"
+
+
+# ---------- review round: prefixed, quoted and tuple-shaped headers ----------
+
+#: base64("user:pass"-shaped), assembled at runtime.
+BASIC = "dXNlcjpz" + "M2NyZXRwYXNz"
+SESSION = "SESS" + "SECRET123"
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        (f"HTTP_AUTHORIZATION=Basic {BASIC}", f"HTTP_AUTHORIZATION={REDACTED}"),
+        (f"HTTP_COOKIE=theme=dark; sessionid={SESSION}", f"HTTP_COOKIE={REDACTED}"),
+        (f"X-Authorization: Basic {BASIC}", f"X-Authorization: {REDACTED}"),
+        (f"proxy_authorization: Basic {BASIC}", f"proxy_authorization: {REDACTED}"),
+        (f'Cookie: a="x"; sessionid={SESSION}', f"Cookie: {REDACTED}"),
+        (
+            f'Authorization: Digest username="bob", response="{SESSION}"',
+            f"Authorization: {REDACTED}",
+        ),
+        (
+            f'{{"headers": "{{\\"Authorization\\": \\"Basic {BASIC}\\"}}"}}',
+            f'{{"headers": "{{\\"Authorization\\": \\"{REDACTED}\\"}}"}}',
+        ),
+        (f"[('authorization', 'Basic {BASIC}')]", f"[('authorization', '{REDACTED}')]"),
+        (f"[(b'Cookie', b'sessionid={SESSION}')]", f"[(b'Cookie', b'{REDACTED}')]"),
+    ],
+)
+def test_prefixed_quoted_and_tuple_headers_lose_the_whole_value(line: str, expected: str) -> None:
+    assert redact_line(line) == expected
+
+
+def test_a_quoted_header_value_still_ends_at_its_closing_quote() -> None:
+    line = f'"Authorization": "Basic {BASIC}", "status": 401'
+    assert redact_line(line) == f'"Authorization": "{REDACTED}", "status": 401'
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"retrying with Basic {BASIC} against the proxy",
+        f"proxy rejected: basic {BASIC}== (401)",
+    ],
+)
+def test_a_basic_credential_outside_a_header_is_redacted(line: str) -> None:
+    assert BASIC not in redact_line(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'WWW-Authenticate: Basic realm="nova"',
+        "basic authentication is disabled",
+        "Basic Authentication",
+        "stage=authorization outcome=allow run=r-1",
+    ],
+)
+def test_the_basic_rule_leaves_prose_and_challenges_alone(line: str) -> None:
+    assert redact_line(line) == line
+
+
+def test_a_header_pair_in_a_list_has_its_value_redacted() -> None:
+    value = {
+        "headers": [["Authorization", f"Basic {BASIC}"], ["Cookie", f"sessionid={SESSION}"]],
+        "pairs": [("accept", "application/json")],
+    }
+    redacted = redact_value(value)
+    assert redacted["headers"] == [["Authorization", REDACTED], ["Cookie", REDACTED]]
+    assert redacted["pairs"] == [["accept", "application/json"]]
+
+
+# ---------- review round: key bodies the first pass missed ----------
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # short last line
+        f"{PEM_BODY[0]}\n{PEM_BODY[1]}\nAbC=\n-----END PRIVATE KEY-----\nnext line\n",
+        # blank line inside
+        f"{PEM_BODY[0]}\n\n{PEM_BODY[1]}\n-----END PRIVATE KEY-----\n",
+        # RFC 1421 headers of a legacy encrypted key
+        "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,ABCDEF0123456789\n\n"
+        f"{PEM_BODY[0]}\n{PEM_BODY[1]}\n-----END RSA PRIVATE KEY-----\n",
+    ],
+)
+def test_an_orphan_key_body_with_short_blank_or_header_lines_is_redacted(body: str) -> None:
+    redacted = redact_private_key_blocks(body)
+    for secret in PEM_BODY:
+        assert secret not in redacted
+    assert "AbC=" not in redacted
+    assert "DEK-Info" not in redacted
+
+
+def test_a_pgp_private_key_block_is_redacted() -> None:
+    text = (
+        "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\n"
+        + "\n".join(PEM_BODY)
+        + "\n-----END PGP PRIVATE KEY BLOCK-----\n"
+    )
+    redacted = redact_private_key_blocks(text)
+    for secret in PEM_BODY:
+        assert secret not in redacted
+    assert "-----END PGP PRIVATE KEY BLOCK-----" in redacted
+
+
+def test_an_orphan_pgp_key_body_is_redacted() -> None:
+    text = "\n".join(PEM_BODY) + "\n=AbCd\n-----END PGP PRIVATE KEY BLOCK-----\n"
+    redacted = redact_private_key_blocks(text)
+    for secret in PEM_BODY:
+        assert secret not in redacted

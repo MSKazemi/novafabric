@@ -25,7 +25,8 @@ run against a live deployment: `--check-storage` creates no directory, database 
 `does not exist — would be created on first use` and leaves it uncreated.
 
 When a check fails, `nova doctor` ends with `Troubleshooting: docs/ops/troubleshooting.md`
-(this page), naming the section for a storage error, and with the
+(this page), naming the section for a storage error, the page's online copy (from the
+package's `Repository` URL; `docs/` is not in the wheel), and the
 [support-bundle](#support-bundles-what-is-collected-and-what-to-review) handoff. Those lines are
 fixed text: they repeat no check output, path or value.
 
@@ -160,8 +161,9 @@ What is done for you:
 - Only allowlisted files are included. Environment variables appear by name only,
   and no collector reads tokens, keys, capsule payloads, prompts or responses.
 - Values under secret-like keys, known credential shapes and URL passwords are
-  replaced with `[REDACTED]`. So are the value of an `Authorization` or cookie header,
-  `Bearer` tokens, JSON Web Tokens, and the body of a private-key block (ruleset `v5`).
+  replaced with `[REDACTED]`. So are the value of an `Authorization` or cookie header (also
+  `HTTP_AUTHORIZATION`-style, quoted or tuple-shaped), `Bearer` and `Basic` credentials, JSON
+  Web Tokens, and the body of a PEM or PGP private-key block (ruleset `v5`).
 - Only regular `*.log` files are read. A symbolic link in the log directory is skipped, so
   it cannot pull a file from elsewhere into the archive.
 - Your home directory becomes `~`. Your user name becomes `[USER]` after a home,

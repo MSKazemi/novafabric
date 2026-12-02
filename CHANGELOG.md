@@ -232,8 +232,13 @@ longer forwards the submitting shell's environment (ADR-0270).
   `created_at` time, and the gzip header no longer records the output file name, so the same
   inputs at the same time give the same bytes. A failing `nova doctor` check now ends with the
   troubleshooting page to read (`docs/ops/troubleshooting.md`, with the section for a storage
-  error) and the local `nova support-bundle` handoff; `--check-extras` names the extras section.
-  Tests: `tests/test_support_bundle_handoff.py`, `tests/cli/test_doctor_troubleshooting_pointer.py`.
+  error), its online copy (built from the package's `Repository` URL), and the local
+  `nova support-bundle` handoff; `--check-extras` names the extras section. Because the dashboard
+  audit-state redaction and `nova audit-log export` share the support bundle's ruleset, they now
+  redact more as well, including some values that are not secrets: anything under a key containing
+  `authorization` or `cookie` (an `authorization` decision object, `cookie_policy`), and the rest
+  of a line after `authorization:`. Tests: `tests/test_support_bundle_handoff.py`,
+  `tests/cli/test_doctor_troubleshooting_pointer.py`.
 
 ### Documentation
 
@@ -677,11 +682,14 @@ longer forwards the submitting shell's environment (ADR-0270).
   `tests/test_release_manifest.py` cover a symlinked `--dir`, a symlinked intermediate directory,
   and a directory or parent swapped during the check.
 - **`nova support-bundle` redacts HTTP credentials, JSON Web Tokens and private keys (ruleset v5,
-  experimental, #312).** The whole value of an `Authorization`, `Proxy-Authorization`, `Cookie` or
-  `Set-Cookie` header is now redacted (the scheme word and every cookie pair, not just the first
-  word), as are `Bearer <token>` anywhere in a line, JSON Web Tokens, and the body of a PEM
-  private-key block (the BEGIN and END lines stay), in config values and in log tails, including
-  a tail that starts inside a block. Keys named `authorization`, `bearer`, `cookie`, `passphrase`
+  experimental, #312).** The whole value of an `Authorization`, `Cookie` or `Set-Cookie` header is
+  now redacted (the scheme word and every cookie pair, not just the first word), also under a
+  prefixed name (`HTTP_AUTHORIZATION`, `X-Authorization`, `proxy_authorization`, `HTTP_COOKIE`),
+  quoted or JSON-escaped, or as a `('authorization', '…')` pair; a value with quotes inside it is
+  redacted to the end of the line. So are `Bearer <token>` and `Basic <base64>` anywhere in a
+  line, the value of a `[name, value]` header pair in a list, JSON Web Tokens, and the body of a
+  PEM or PGP private-key block (the BEGIN and END lines stay), in config values and in log tails,
+  including a tail that starts inside a block. Keys named `authorization`, `bearer`, `cookie`, `passphrase`
   or `passwd` join the secret-key list. The log collector no longer follows a symbolic link named
   `*.log`, and opens each log without following links. The audit-log state redaction and
   `nova audit-log export` use the same ruleset and now record `adr0187-v5`. Tests:

@@ -83,3 +83,30 @@ def test_incomplete_extras_point_at_the_extras_section(monkeypatch: pytest.Monke
     result = runner.invoke(app, ["doctor", "--check-extras"])
     assert result.exit_code == 0, result.output
     assert f"See 'Missing optional extras' in {TROUBLESHOOTING_DOC}." in _flat(result.output)
+
+
+def test_the_pointer_gives_the_online_copy_from_package_metadata() -> None:
+    from novafabric.cli.doctor import troubleshooting_url
+
+    url = troubleshooting_url()
+    assert url is not None  # the test env installs novafabric with its Project-URLs
+    assert url.startswith("https://")
+    assert url.endswith(f"/blob/main/{TROUBLESHOOTING_DOC}")
+    result = runner.invoke(app, ["doctor", "--check-storage", "--backend", "no-such-backend"])
+    assert url in result.output.replace("\n", "")
+
+
+def test_no_online_copy_without_package_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    from importlib import metadata as importlib_metadata
+
+    from novafabric.cli import doctor
+
+    def _missing(_name: str) -> None:
+        raise importlib_metadata.PackageNotFoundError("novafabric")
+
+    monkeypatch.setattr(importlib_metadata, "metadata", _missing)
+    assert doctor.troubleshooting_url() is None
+    result = runner.invoke(app, ["doctor", "--check-storage", "--backend", "no-such-backend"])
+    assert result.exit_code == 1
+    assert "Online copy:" not in result.output
+    assert f"Troubleshooting: {TROUBLESHOOTING_DOC}" in _flat(result.output)

@@ -62,16 +62,41 @@ _LINE_SECRET_RE = re.compile(
 #: Ruleset v5 — an HTTP credential header. Its value is a scheme *and* a
 #: credential (``Bearer <x>``, ``Basic <x>``) or a list of cookies
 #: (``a=1; b=2``), so the key-driven rule above, which stops at the first space
-#: or ``;``, would redact the scheme and keep the credential. The whole value goes,
-#: up to a quote or the end of the line.
+#: or ``;``, would redact the scheme and keep the credential.
+#:
+#: The name may carry a prefix (``HTTP_AUTHORIZATION`` in a WSGI environ dump,
+#: ``X-Authorization``, ``proxy_authorization``, ``HTTP_COOKIE``) and may be
+#: quoted, also JSON-escaped (``\"Authorization\": \"…\"``). The separator is
+#: ``:``/``=``, or the comma of a quoted ``('authorization', '…')`` pair. A value
+#: that opens with a quote ends at the next quote; any other value runs to the end
+#: of the line, because quotes *inside* it (``Cookie: a="x"; sid=…``,
+#: ``Digest username="bob", response="…"``) do not end it.
 _HEADER_SECRET_RE = re.compile(
-    r"""((?<![A-Za-z0-9_-])(?:proxy-)?(?:authorization|set-cookie|cookie)["']?\s*[:=]\s*["']?)"""
-    r"""[^"'\r\n]+""",
-    re.IGNORECASE,
+    r"""(
+        (?<![A-Za-z0-9])
+        (?:[A-Za-z0-9]+[_-])*
+        (?:authorization|set[_-]cookie|cookie)
+        (?:
+            (?:\\?["'])?\s*[:=]\s*         # Name: value / "Name": "value" / NAME=value
+            | \\?["']\s*,\s*b?             # ('name', 'value') / (b'name', b'value')
+        )
+    )
+    (?:(\\?["'])[^"'\\\r\n]*|[^\r\n]+)""",
+    re.IGNORECASE | re.VERBOSE,
 )
 
 #: Ruleset v5 — ``Bearer <token>`` outside a header (``curl -H``, an error message).
 _BEARER_RE = re.compile(r"(?<![A-Za-z0-9_])(bearer\s+)[A-Za-z0-9._~+/=\-]{8,}", re.IGNORECASE)
+
+#: Ruleset v5 — ``Basic <base64>`` outside a recognised header (an escaped or
+#: tuple-shaped header dump, a list of header pairs). The credential must hold a
+#: digit, ``+``, ``/``, ``=`` or an upper-case letter after its first character, so
+#: prose such as "basic authentication" is left alone.
+_BASIC_RE = re.compile(
+    r"(?<![A-Za-z0-9_])((?i:basic)\s+)"
+    r"(?=[A-Za-z0-9+/][A-Za-z0-9+/]*[0-9+/=A-Z])"
+    r"[A-Za-z0-9+/]{8,}={0,2}(?![A-Za-z0-9+/=])"
+)
 
 #: Ruleset v5 — a JSON Web Token: three base64url segments, the first two of
 #: which start with ``eyJ`` (an encoded ``{"``). The double prefix keeps a
@@ -84,16 +109,20 @@ _JWT_RE = re.compile(
 #: multi-line log excerpt). The BEGIN and END lines stay so the reader can see
 #: what was there; the body goes. An unterminated block is redacted to the end
 #: when anything follows the BEGIN line (a lone BEGIN line is left as it is).
+#: An OpenPGP ``PRIVATE KEY BLOCK`` counts too.
 _PEM_BLOCK_RE = re.compile(
-    r"(-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----)(?:.*?(-----END \2-----)|\s*\S.*\Z)",
+    r"(-----BEGIN ([A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----)(?:.*?(-----END \2-----)|\s*\S.*\Z)",
     re.DOTALL,
 )
 
 #: Ruleset v5 — the tail of a PEM private-key block whose BEGIN line is not in
-#: the text (a log tail that starts inside the block): the base64 lines before
-#: the END line, from the start of the text.
+#: the text (a log tail that starts inside the block): every line before the END
+#: line, from the start of the text, as long as each is base64 (any length, so a
+#: short last line such as ``AbC=`` counts), blank, or an RFC 1421 header line
+#: (``Proc-Type: 4,ENCRYPTED``, ``DEK-Info: …``).
 _PEM_ORPHAN_BODY_RE = re.compile(
-    r"\A(?:[A-Za-z0-9+/=]{8,}[ \t]*\r?\n)+(?=-----END [A-Z0-9 ]*PRIVATE KEY-----)"
+    r"\A(?:(?:[A-Za-z0-9+/=]+|[A-Za-z][A-Za-z0-9-]*:[^\r\n]*|)[ \t]*\r?\n)+"
+    r"(?=-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----)"
 )
 
 
@@ -158,7 +187,9 @@ def redact_value(value: Any) -> Any:
     - dict: any key matching :data:`DENY_KEY_PATTERN` has its whole value
       (including nested structures) replaced by :data:`REDACTED`; other
       values are recursed into.
-    - list/tuple: each element is recursed into.
+    - list/tuple: each element is recursed into; a ``[name, value]`` pair
+      whose name matches :data:`DENY_KEY_PATTERN` (a header list such as
+      ``[["Cookie", "sid=…"]]``) has its value replaced, as a dict key would.
     - str: the line rules of :func:`redact_line` (ruleset v5) — a credential
       under a key that names no secret is still a credential.
     - other scalars: returned unchanged.
@@ -172,6 +203,8 @@ def redact_value(value: Any) -> Any:
                 redacted[key] = redact_value(val)
         return redacted
     if isinstance(value, (list, tuple)):
+        if len(value) == 2 and isinstance(value[0], str) and DENY_KEY_PATTERN.search(value[0]):
+            return [value[0], REDACTED]
         return [redact_value(item) for item in value]
     if isinstance(value, str):
         return redact_line(value)
@@ -195,13 +228,14 @@ def redact_line(line: str) -> str:
     Ruleset v4: a URL's userinfo password (``scheme://user:password@host``).
 
     Ruleset v5: a PEM private-key body, the whole value of an ``Authorization``
-    or cookie header, ``Bearer <token>`` and a JSON Web Token. The header rule
+    or cookie header, ``Bearer <token>``, ``Basic <base64>`` and a JSON Web Token. The header rule
     runs before the key-driven rule, which would otherwise redact only the
     scheme word (``Bearer``) and keep the credential after it.
     """
     line = redact_private_key_blocks(line)
-    line = _HEADER_SECRET_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
+    line = _HEADER_SECRET_RE.sub(lambda m: f"{m.group(1)}{m.group(2) or ''}{REDACTED}", line)
     line = _BEARER_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
+    line = _BASIC_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _LINE_SECRET_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", line)
     line = _URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}{REDACTED}@", line)
     line = _JWT_RE.sub(REDACTED, line)
