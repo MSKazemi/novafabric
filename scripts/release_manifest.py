@@ -25,7 +25,12 @@ place it is checked, not a manifest replaced together with the files.
 commit (and tag), each artifact's name, kind, size and SHA-256, and each
 container image by digest. The output is canonical JSON (sorted keys, no
 insignificant whitespace, ASCII only, one trailing newline) with no timestamp,
-so the same inputs always give the same bytes, and so the same digest.
+so the same inputs always give the same bytes, and so the same digest. It reads
+the directory the way ``verify`` does: opened once, every file opened relative
+to that open directory without following a symlink, the type decided on the
+open descriptor, at most ``MAX_ARTIFACTS`` entries and ``MAX_ARTIFACT_BYTES``
+per file, and a file that changes while it is hashed is refused, so the size
+and SHA-256 recorded are those of the bytes read.
 
 ``verify`` reads a manifest and a directory of downloaded artifacts, recomputes
 every size and SHA-256 and reports each problem by name. The directory is
@@ -83,6 +88,15 @@ EXIT_REFUSED = 1
 #: A manifest larger than this is refused unread (it lists a handful of files).
 MAX_MANIFEST_BYTES = 1 << 20
 
+#: Generate: a directory with more entries than this is refused (a release has
+#: a handful of artifacts; the bound keeps the listing and the manifest small).
+MAX_ARTIFACTS = 1000
+
+#: Generate: an artifact larger than this is refused (16 GiB, far above any
+#: wheel, chart or image archive, so that a runaway or sparse file is not hashed
+#: for hours).
+MAX_ARTIFACT_BYTES = 16 << 30
+
 _CHUNK = 1 << 20
 _HEX40 = re.compile(r"^[0-9a-f]{40}$")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -125,13 +139,23 @@ class UnsafePath(Exception):
     """A member path is absolute, empty, or has a '.', '..' or empty component."""
 
 
+class ArtifactTooLarge(Exception):
+    """The file is larger than the byte limit the caller set."""
+
+
+class ChangedWhileRead(Exception):
+    """The file's size or modification time changed while it was being hashed."""
+
+
 #: Open flags for reading an artifact: never follow a symlink in the last path
 #: component (ELOOP instead), never block on a FIFO swapped in after the listing,
-#: never leak the descriptor to a child process.
+#: never make a terminal device the controlling terminal, never leak the
+#: descriptor to a child process.
 _OPEN_FLAGS = (
     os.O_RDONLY
     | getattr(os, "O_NOFOLLOW", 0)
     | getattr(os, "O_NONBLOCK", 0)
+    | getattr(os, "O_NOCTTY", 0)
     | getattr(os, "O_CLOEXEC", 0)
 )
 
@@ -227,26 +251,52 @@ def open_beneath(dir_fd: int, relpath: str) -> int:
             os.close(fd)
 
 
-def hash_fd(fd: int, label: str) -> tuple[int, str]:
+def hash_fd(
+    fd: int, label: str, *, max_bytes: int | None = None, require_unchanged: bool = False
+) -> tuple[int, str]:
     """(size, SHA-256 hex) of the open regular file *fd*, read in chunks; closes *fd*.
 
     The type is decided by ``fstat`` on the descriptor, which is the object
     actually hashed: anything but a regular file raises :class:`NotRegularFile`.
+    With *max_bytes*, a file whose size or content is larger raises
+    :class:`ArtifactTooLarge` (checked before reading and again while reading,
+    so a growing file is caught). With *require_unchanged*, a file whose
+    size, modification time, status-change time or identity (device, inode)
+    differs before and after the read, or whose size differs from the bytes
+    read, raises :class:`ChangedWhileRead`: the size and hash returned are then
+    those of a file that held still while it was read. The status-change time
+    catches a same-size rewrite whose modification time was set back, since
+    setting it updates the status-change time.
     """
     try:
-        regular = stat.S_ISREG(os.fstat(fd).st_mode)
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode):
+            raise NotRegularFile(f"{label}: not a regular file")
+        if max_bytes is not None and before.st_size > max_bytes:
+            raise ArtifactTooLarge(
+                f"{label}: {before.st_size} bytes, over the {max_bytes}-byte limit"
+            )
     except BaseException:
         os.close(fd)
         raise
-    if not regular:
-        os.close(fd)
-        raise NotRegularFile(f"{label}: not a regular file")
     with os.fdopen(fd, "rb", closefd=True) as handle:
         digest = hashlib.sha256()
         size = 0
         while chunk := handle.read(_CHUNK):
-            digest.update(chunk)
             size += len(chunk)
+            if max_bytes is not None and size > max_bytes:
+                raise ArtifactTooLarge(f"{label}: grew past the {max_bytes}-byte limit while read")
+            digest.update(chunk)
+        if require_unchanged:
+            after = os.fstat(handle.fileno())
+            if (
+                after.st_size != before.st_size
+                or after.st_mtime_ns != before.st_mtime_ns
+                or after.st_ctime_ns != before.st_ctime_ns
+                or (after.st_dev, after.st_ino) != (before.st_dev, before.st_ino)
+                or size != before.st_size
+            ):
+                raise ChangedWhileRead(f"{label}: changed while it was being hashed")
     return size, digest.hexdigest()
 
 
@@ -314,6 +364,70 @@ def parse_image(reference: str) -> dict[str, str]:
 # --------------------------------------------------------------------------- generate
 
 
+def _refused_type(name: str) -> InputRefused:
+    return InputRefused(
+        f"{name!r} is not a regular file (symlink, directory or special file); "
+        "only regular files can be release artifacts"
+    )
+
+
+def list_artifact_names(dir_fd: int) -> list[str]:
+    """Names in the open directory *dir_fd*, sorted; at most :data:`MAX_ARTIFACTS`.
+
+    The listing stops reading as soon as the limit is passed. A name that is
+    not a plain file name, or two names that differ only in case, are refused.
+    """
+    names: list[str] = []
+    with os.scandir(dir_fd) as entries:
+        for entry in entries:
+            if len(names) >= MAX_ARTIFACTS:
+                raise InputRefused(f"--dir holds more than {MAX_ARTIFACTS} entries")
+            names.append(entry.name)
+    names.sort()
+    seen_folded: dict[str, str] = {}
+    for name in names:
+        try:
+            check_name(name)
+        except ManifestError as exc:
+            raise InputRefused(str(exc)) from exc
+        folded = name.casefold()
+        if folded in seen_folded:
+            raise InputRefused(
+                f"{name!r} and {seen_folded[folded]!r} differ only in case and would "
+                "collide on a case-insensitive filesystem"
+            )
+        seen_folded[folded] = name
+    return names
+
+
+def hash_artifact(dir_fd: int, name: str) -> tuple[int, str]:
+    """(size, SHA-256) of the regular file *name* directly in the open directory *dir_fd*.
+
+    The ``lstat`` through *dir_fd* only refuses early, so that a device or FIFO
+    is never opened; the decision is made on the open descriptor
+    (:func:`open_beneath` refuses a symlink, :func:`hash_fd` anything but a
+    regular file). The file must be at most :data:`MAX_ARTIFACT_BYTES` and must
+    not change while it is read. Raises :class:`InputRefused` naming the file.
+    """
+    try:
+        listed = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except OSError as exc:
+        raise InputRefused(f"{name!r} cannot be read: {exc.strerror or exc}") from exc
+    if not stat.S_ISREG(listed.st_mode):
+        raise _refused_type(name)
+    try:
+        fd = open_beneath(dir_fd, name)
+        return hash_fd(fd, name, max_bytes=MAX_ARTIFACT_BYTES, require_unchanged=True)
+    except (NotRegularFile, UnsafePath) as exc:
+        raise _refused_type(name) from exc
+    except ArtifactTooLarge as exc:
+        raise InputRefused(f"{exc}; a release artifact this large is refused") from exc
+    except ChangedWhileRead as exc:
+        raise InputRefused(f"{exc}; run generate after the build has finished writing") from exc
+    except OSError as exc:
+        raise InputRefused(f"{name!r} cannot be read: {exc.strerror or exc}") from exc
+
+
 def build_manifest(
     artifact_dir: Path,
     *,
@@ -321,13 +435,16 @@ def build_manifest(
     git_sha: str,
     tag: str | None,
     images: list[str],
-    exclude: Path | None = None,
 ) -> dict[str, Any]:
     """Inventory *artifact_dir* (top level, regular files only) into a manifest dict.
 
     Fails closed: a symlink, a sub-directory, a special file or a name that is
     not a plain file name is refused rather than skipped, so the manifest is
-    exactly the directory's content. *exclude* (a resolved path) is left out.
+    exactly the directory's content. The directory is opened once
+    (:func:`open_directory`, a symlink as *artifact_dir* is refused) and listed
+    and read through that descriptor only, as ``verify`` reads it, so renaming
+    or replacing *artifact_dir* or a directory above it while this runs does not
+    change what is inventoried.
     """
     if not _VERSION.fullmatch(version):
         raise InputRefused(f"--version {version!r} is not an X.Y.Z release version")
@@ -348,47 +465,18 @@ def build_manifest(
         image_entries[key] = entry
 
     try:
-        dir_stat = os.lstat(artifact_dir)
-    except OSError as exc:
-        raise InputRefused(f"--dir {artifact_dir}: {exc.strerror or exc}") from exc
-    if not stat.S_ISDIR(dir_stat.st_mode):
-        raise InputRefused(f"--dir {artifact_dir} is not a directory")
-
-    artifacts: list[dict[str, Any]] = []
-    seen_folded: dict[str, str] = {}
-    for entry_path in sorted(artifact_dir.iterdir(), key=lambda p: p.name):
-        if exclude is not None and entry_path.resolve() == exclude:
-            continue
-        name = entry_path.name
-        try:
-            check_name(name)
-        except ManifestError as exc:
-            raise InputRefused(str(exc)) from exc
-        mode = os.lstat(entry_path).st_mode
-        if not stat.S_ISREG(mode):
-            raise InputRefused(
-                f"{name!r} is not a regular file (symlink, directory or special file); "
-                "only regular files can be release artifacts"
+        dir_fd = open_directory(artifact_dir)
+    except DirectoryRefused as exc:
+        raise InputRefused(f"--dir {exc}") from exc
+    try:
+        artifacts: list[dict[str, Any]] = []
+        for name in list_artifact_names(dir_fd):
+            size, digest = hash_artifact(dir_fd, name)
+            artifacts.append(
+                {"name": name, "kind": artifact_kind(name), "size": size, "sha256": digest}
             )
-        folded = name.casefold()
-        if folded in seen_folded:
-            raise InputRefused(
-                f"{name!r} and {seen_folded[folded]!r} differ only in case and would "
-                "collide on a case-insensitive filesystem"
-            )
-        seen_folded[folded] = name
-        try:
-            size, digest = sha256_file(entry_path)
-        except NotRegularFile as exc:
-            raise InputRefused(
-                f"{name!r} is not a regular file (symlink, directory or special file); "
-                "only regular files can be release artifacts"
-            ) from exc
-        except OSError as exc:
-            raise InputRefused(f"{name!r} cannot be read: {exc.strerror or exc}") from exc
-        artifacts.append(
-            {"name": name, "kind": artifact_kind(name), "size": size, "sha256": digest}
-        )
+    finally:
+        os.close(dir_fd)
 
     if not artifacts:
         raise InputRefused(f"--dir {artifact_dir} holds no artifacts")

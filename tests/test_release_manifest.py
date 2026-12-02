@@ -26,6 +26,7 @@ import importlib.util
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -219,30 +220,6 @@ def test_sha256_file_refuses_a_fifo_without_blocking(tmp_path: Path) -> None:
         rm.sha256_file(fifo)
 
 
-def _swap_for_symlink_after_lstat(
-    monkeypatch: pytest.MonkeyPatch, victim: Path, replacement: Path
-) -> list[bool]:
-    """Make the first ``lstat`` of *victim* see a regular file, then swap in a symlink.
-
-    This is the race the open-time check closes: the listing says "regular
-    file", and by the time the file is opened it is a symlink to bytes outside
-    the directory.
-    """
-    real_lstat = os.lstat
-    swapped: list[bool] = []
-
-    def racing_lstat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
-        result = real_lstat(path, *args, **kwargs)
-        if not swapped and Path(path) == victim:
-            victim.unlink()
-            os.symlink(replacement, victim)
-            swapped.append(True)
-        return result
-
-    monkeypatch.setattr(rm.os, "lstat", racing_lstat)
-    return swapped
-
-
 def test_verify_refuses_a_file_swapped_for_a_symlink_after_the_directory_is_opened(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -388,18 +365,271 @@ def test_hash_fd_refuses_a_directory_descriptor(tmp_path: Path) -> None:
         rm.hash_fd(fd, "sub")
 
 
+def _swap_before_open(monkeypatch: pytest.MonkeyPatch, victim: str, swap: Any) -> list[bool]:
+    """Run *swap* once, after generate's type check and just before *victim* is opened.
+
+    This is the race the open-time check closes: the listing and the ``lstat``
+    say "regular file", and by the time the file is opened it is something else.
+    """
+    real_open_beneath = rm.open_beneath
+    done: list[bool] = []
+
+    def swapping(dir_fd: int, relpath: str) -> int:
+        if not done and relpath == victim:
+            swap()
+            done.append(True)
+        fd: int = real_open_beneath(dir_fd, relpath)
+        return fd
+
+    monkeypatch.setattr(rm, "open_beneath", swapping)
+    return done
+
+
 def test_generate_refuses_a_file_swapped_for_a_symlink_after_the_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     dist = _write_artifacts(tmp_path / "dist")
     name = f"novafabric-{VERSION}.tgz"
     outside = tmp_path / "outside.tgz"
-    outside.write_bytes(FIXTURE_FILES[name])
-    swapped = _swap_for_symlink_after_lstat(monkeypatch, dist / name, outside)
+    outside.write_bytes(FIXTURE_FILES[name])  # same bytes: only the type gives it away
+
+    def swap() -> None:
+        (dist / name).unlink()
+        os.symlink(outside, dist / name)
+
+    swapped = _swap_before_open(monkeypatch, name, swap)
     out = tmp_path / "m.json"
     assert rm.main(_gen_args(dist, out)) == rm.EXIT_REFUSED
     assert swapped == [True]
     assert not out.exists()
+
+
+def test_generate_refuses_a_file_swapped_for_a_fifo_after_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dist = _write_artifacts(tmp_path / "dist")
+    name = f"novafabric-{VERSION}.tgz"
+
+    def swap() -> None:
+        (dist / name).unlink()
+        os.mkfifo(dist / name)
+
+    swapped = _swap_before_open(monkeypatch, name, swap)
+    out = tmp_path / "m.json"
+    # O_NONBLOCK on the open and fstat on the descriptor: refused, never blocks.
+    assert rm.main(_gen_args(dist, out)) == rm.EXIT_REFUSED
+    assert swapped == [True]
+    assert not out.exists()
+
+
+def test_generate_refuses_a_fifo_in_the_artifact_dir(tmp_path: Path) -> None:
+    dist = _write_artifacts(tmp_path / "dist")
+    os.mkfifo(dist / "pipe")
+    out = tmp_path / "m.json"
+    assert rm.main(_gen_args(dist, out)) == rm.EXIT_REFUSED
+    assert not out.exists()
+
+
+def test_generate_refuses_a_symlinked_artifact_directory(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dist = _write_artifacts(tmp_path / "dist")
+    link = tmp_path / "dist-link"
+    os.symlink(dist, link)
+    out = tmp_path / "m.json"
+    assert rm.main(_gen_args(link, out)) == rm.EXIT_REFUSED
+    assert "symlink" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_generate_inventories_the_directory_it_opened_when_a_parent_is_swapped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A parent of --dir replaced by a symlink mid-run: the opened directory is still read."""
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    _write_artifacts(parent / "dist")
+    decoy_parent = tmp_path / "decoy"
+    decoy_parent.mkdir()
+    _tampered_copy(decoy_parent, "dist")
+
+    def swap() -> None:
+        parent.rename(tmp_path / "parent-original")
+        os.symlink(decoy_parent, parent)
+
+    done = _swap_on_first_member(monkeypatch, swap)
+    out = tmp_path / "m.json"
+    assert rm.main(_gen_args(parent / "dist", out)) == rm.EXIT_OK
+    assert done == [True]
+    by_name = {a["name"]: a for a in json.loads(out.read_bytes())["artifacts"]}
+    for name, data in FIXTURE_FILES.items():
+        assert by_name[name]["sha256"] == hashlib.sha256(data).hexdigest()
+
+
+def test_generate_inventories_the_directory_it_opened_when_the_directory_is_swapped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dist = _write_artifacts(tmp_path / "dist")
+    other = _tampered_copy(tmp_path, "other")
+
+    def swap() -> None:
+        dist.rename(tmp_path / "dist-original")
+        os.symlink(other, dist)
+
+    done = _swap_on_first_member(monkeypatch, swap)
+    out = tmp_path / "m.json"
+    assert rm.main(_gen_args(dist, out)) == rm.EXIT_OK
+    assert done == [True]
+    assert dist.is_symlink()
+    by_name = {a["name"]: a for a in json.loads(out.read_bytes())["artifacts"]}
+    # Every hash is of the original bytes, none of `other`'s tampered ones.
+    for name, data in FIXTURE_FILES.items():
+        assert by_name[name]["size"] == len(data)
+        assert by_name[name]["sha256"] == hashlib.sha256(data).hexdigest()
+    assert _verify(out, tmp_path / "dist-original") == rm.EXIT_OK
+
+
+def test_generate_refuses_an_oversized_artifact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dist = _write_artifacts(tmp_path / "dist")
+    monkeypatch.setattr(rm, "MAX_ARTIFACT_BYTES", 16)
+    out = tmp_path / "m.json"
+    assert rm.main(_gen_args(dist, out)) == rm.EXIT_REFUSED
+    assert "limit" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_generate_accepts_an_artifact_exactly_at_the_size_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dist = _write_artifacts(tmp_path / "dist")
+    monkeypatch.setattr(rm, "MAX_ARTIFACT_BYTES", max(len(d) for d in FIXTURE_FILES.values()))
+    assert rm.main(_gen_args(dist, tmp_path / "m.json")) == rm.EXIT_OK
+
+
+def test_generate_refuses_too_many_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dist = _write_artifacts(tmp_path / "dist")
+    monkeypatch.setattr(rm, "MAX_ARTIFACTS", len(FIXTURE_FILES) - 1)
+    out = tmp_path / "m.json"
+    assert rm.main(_gen_args(dist, out)) == rm.EXIT_REFUSED
+    assert "more than" in capsys.readouterr().err
+    assert not out.exists()
+    monkeypatch.setattr(rm, "MAX_ARTIFACTS", len(FIXTURE_FILES))
+    assert rm.main(_gen_args(dist, out)) == rm.EXIT_OK
+
+
+def _grow_on_fdopen(monkeypatch: pytest.MonkeyPatch, victim: Path, extra: bytes) -> list[bool]:
+    """Append *extra* to *victim* once, after its descriptor was fstat'ed and before it is read."""
+    real_fdopen = os.fdopen
+    grown: list[bool] = []
+
+    def growing(fd: int, *args: Any, **kwargs: Any) -> Any:
+        if not grown and os.path.samestat(os.fstat(fd), os.stat(victim)):
+            with victim.open("ab") as handle:
+                handle.write(extra)
+            grown.append(True)
+        return real_fdopen(fd, *args, **kwargs)
+
+    monkeypatch.setattr(rm.os, "fdopen", growing)
+    return grown
+
+
+def test_generate_refuses_a_file_that_changes_while_it_is_hashed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dist = _write_artifacts(tmp_path / "dist")
+    grown = _grow_on_fdopen(monkeypatch, dist / f"novafabric-{VERSION}.tgz", b"more")
+    out = tmp_path / "m.json"
+    assert rm.main(_gen_args(dist, out)) == rm.EXIT_REFUSED
+    assert grown == [True]
+    assert "changed while" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_generate_refuses_a_same_size_rewrite_with_its_mtime_set_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Size and mtime alone would pass this; the status-change time does not."""
+    dist = _write_artifacts(tmp_path / "dist")
+    name = f"novafabric-{VERSION}.tgz"
+    victim = dist / name
+    real_fdopen = os.fdopen
+    rewritten: list[bool] = []
+
+    def rewriting(fd: int, *args: Any, **kwargs: Any) -> Any:
+        if not rewritten and os.path.samestat(os.fstat(fd), os.stat(victim)):
+            original = os.stat(victim)
+            replacement = b"X" * original.st_size  # same size, other bytes
+            # The kernel's ctime clock is coarse (a few ms on older kernels), so
+            # rewrite until the status-change time has visibly moved.
+            for _ in range(400):
+                victim.write_bytes(replacement)
+                os.utime(victim, ns=(original.st_atime_ns, original.st_mtime_ns))
+                now = os.stat(victim)
+                if now.st_ctime_ns != original.st_ctime_ns:
+                    break
+                time.sleep(0.005)
+            assert now.st_size == original.st_size
+            assert now.st_mtime_ns == original.st_mtime_ns
+            assert now.st_ctime_ns != original.st_ctime_ns
+            rewritten.append(True)
+        return real_fdopen(fd, *args, **kwargs)
+
+    monkeypatch.setattr(rm.os, "fdopen", rewriting)
+    out = tmp_path / "m.json"
+    assert rm.main(_gen_args(dist, out)) == rm.EXIT_REFUSED
+    assert rewritten == [True]
+    assert "changed while" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_hash_fd_stops_reading_past_the_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    victim = tmp_path / "f.bin"
+    victim.write_bytes(b"abc")
+    grown = _grow_on_fdopen(monkeypatch, victim, b"d" * 10)
+    fd = os.open(victim, os.O_RDONLY)
+    # 3 bytes at fstat, so the up-front check passes; the read sees 13 and stops.
+    with pytest.raises(rm.ArtifactTooLarge):
+        rm.hash_fd(fd, "f.bin", max_bytes=5)
+    assert grown == [True]
+
+
+def test_hash_fd_limits_are_opt_in(tmp_path: Path) -> None:
+    """verify keeps its behaviour: no limit and no stability check unless asked."""
+    victim = tmp_path / "f.bin"
+    victim.write_bytes(b"abcdef")
+    with pytest.raises(rm.ArtifactTooLarge):
+        rm.hash_fd(os.open(victim, os.O_RDONLY), "f.bin", max_bytes=5)
+    assert rm.hash_fd(os.open(victim, os.O_RDONLY), "f.bin") == (
+        6,
+        hashlib.sha256(b"abcdef").hexdigest(),
+    )
+
+
+def test_downloaded_subset_of_public_assets_reports_exactly_what_was_not_downloaded(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The docs recipe: the wheel and chart fetched from public channels, nothing else.
+
+    The downloaded files verify; every listed file not fetched is MISSING (exit 4),
+    by name, so a reader can tell "not downloaded" from "differs" (exit 1).
+    """
+    _, out = _generate(tmp_path)
+    downloaded = tmp_path / "downloaded"
+    downloaded.mkdir()
+    fetched = [f"novafabric-{VERSION}-py3-none-any.whl", f"novafabric-{VERSION}.tgz"]
+    for name in fetched:
+        (downloaded / name).write_bytes(FIXTURE_FILES[name])
+    report = _verify_json(out, downloaded, capsys)
+    assert report["exit_code"] == rm.EXIT_MISSING
+    assert sorted(report["verified"]) == sorted(fetched)
+    assert sorted(report["missing"]) == sorted(set(FIXTURE_FILES) - set(fetched))
+    assert report["mismatched"] == [] and report["extra"] == []
 
 
 def test_missing_artifact(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
