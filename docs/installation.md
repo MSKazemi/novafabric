@@ -157,6 +157,54 @@ A variable exported in your shell overrides the file, so a secrets manager can
 inject the three variables instead of the script. `docker compose config`
 prints the resolved values, so treat its output as secret.
 
+### Preflight before `docker compose up` (experimental)
+
+`scripts/compose_preflight.py` checks the host and the stack's configuration
+before you start it, and changes nothing (Python 3 standard library only, so
+it runs on a host with nothing else installed):
+
+```bash
+python3 scripts/compose_preflight.py                  # default profile (or: make compose-preflight)
+python3 scripts/compose_preflight.py --profile prod   # the services make prod-up starts
+python3 scripts/compose_preflight.py --json           # machine-readable
+```
+
+It prints one line per check, **PASS**, **WARN**, **FAIL** or **SKIP**, with a
+one-line `fix:` under anything that needs one, and exits **1** only if a check
+FAILs (WARN and SKIP exit 0):
+
+| Check | FAIL when | WARN when |
+|---|---|---|
+| `docker`, `docker-daemon`, `compose` | no `docker` CLI; `docker info` fails or reports Windows containers; no Compose v2 plugin (`docker compose`) | `docker info` answers in an unexpected format |
+| `host-arch` | the host is not amd64 or arm64 (the platforms the image is published for) | |
+| `compose-file` | missing, unreadable, or an unrendered bundle template | |
+| `env-file` | the `.env` Compose reads is a symlink, not a regular file, unreadable, or readable by group or others | it does not exist |
+| `secret:<NAME>` | a required `${NAME:?...}` variable is unset or empty, or holds a placeholder or one of the old demonstration passwords | shorter than 16 characters, or contains characters (`@ : / ? # %` …) that break the DSN the compose file builds from it |
+| `port:<ip>:<port>` | something already accepts connections on a port an active service publishes | the port is published on every interface instead of `127.0.0.1`, cannot be probed, or uses a form the check cannot read |
+| `image:<service>` | | pinned by tag only, `latest` or no tag (a service built from this source tree passes) |
+| `data-dir` | `capsules/` or `nova/` is missing under `NOVA_DATA_DIR` (default `$HOME/novafabric-data`): Docker would create it owned by root, and the container user (uid 1000) could not write it | uid 1000 may not be able to write it (expected under rootless Docker or user-namespace remapping) |
+| `disk:data`, `disk:docker-root` | under 1 GiB free | under `--min-free-gib` (default 5) free |
+
+Values come from where Compose reads them: the `.env` next to the compose
+file (`--env-file` to name another), with a variable in your shell taking
+precedence; profiles from `--profile`, else `COMPOSE_PROFILES`.
+
+**Read-only and offline.** It never writes, creates, `chmod`s or deletes a
+file, never starts, stops or pulls anything, and never runs
+`docker compose config` (which prints secrets). The only commands it runs are
+`docker info` and `docker compose version`, against the local daemon. A port
+check is one TCP connect to the published address (loopback for `0.0.0.0` /
+`::`), closed at once; no host name is resolved and no registry is contacted,
+so it cannot tell whether an image exists upstream. Secrets are reported by
+name, source and length, never by value.
+
+Limits: it reads the compose file as text and understands the block style the
+two NovaFabric compose files use (short-form `ports:` entries, `image:`,
+`build:`, `profiles:`), reporting anything else as WARN rather than guessing.
+A port in use by this stack itself (already running) is reported as a FAIL.
+It does not check TLS, authentication or backups: the stack's dashboard
+listens on `127.0.0.1` only and has no TLS of its own.
+
 ### Upgrading a stack created before this change
 
 Earlier versions hardcoded the demo passwords `nova` (PostgreSQL, AGE) and
@@ -239,6 +287,19 @@ each problem: an image not pinned by tag and digest, or tagged `latest`; a
 password in the compose file or in a DSN; a credential value in `env.example`;
 a missing, extra or non-regular member; or a `SHA256SUMS` mismatch. It names
 variables, never their values.
+
+Before `docker compose up`, the read-only
+[Compose preflight](#preflight-before-docker-compose-up-experimental) checks an
+unpacked bundle too. The script is not inside the bundle yet, so run it from a
+source checkout (or a copy of `scripts/compose_preflight.py`) against the
+bundle's files:
+
+```bash
+python3 scripts/compose_preflight.py --compose-file /srv/novafabric-compose-0.110.0/compose.yaml
+```
+
+It reads `.env` next to that `compose.yaml` and FAILs on the unrendered
+template in `deploy/docker/release/`; point it at a built bundle.
 
 Not yet: publishing the bundle as a release asset, and an automated clean-host
 smoke (pull, config validation, start, health, evidence create/verify,
