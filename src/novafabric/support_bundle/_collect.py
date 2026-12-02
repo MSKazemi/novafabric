@@ -14,6 +14,7 @@ import dataclasses
 import os
 import platform
 import re
+import stat as stat_module
 import time
 from importlib import metadata as importlib_metadata
 from pathlib import Path
@@ -21,7 +22,11 @@ from typing import Any
 
 import yaml
 
-from novafabric.support_bundle._redact import redact_line, redact_value
+from novafabric.support_bundle._redact import (
+    redact_line,
+    redact_private_key_blocks,
+    redact_value,
+)
 from novafabric.support_bundle._scrub import LocalIdentity, scrub_value
 
 #: Default server config location (ADR-0029; mirrors
@@ -149,10 +154,13 @@ def collect_recent_logs(
     NovaFabric writes no log files by default, so collection is opt-in:
     the collector looks in *log_dir* if given, else ``$NOVAFABRIC_LOG_DIR``
     (read here only — no logging handlers are installed anywhere), else the
-    ``$NOVAFABRIC_HOME/logs`` convention. Only ``*.log`` files modified
-    within the last *window_hours* are considered (newest first); content
+    ``$NOVAFABRIC_HOME/logs`` convention. Only regular ``*.log`` files
+    modified within the last *window_hours* are considered (newest first); a
+    symbolic link is never followed, so a link named ``*.log`` cannot pull a
+    file from elsewhere (a key, a credentials file) into the bundle. Content
     is tail-truncated so the total raw bytes read stay within *max_bytes*;
-    every line passes :func:`novafabric.support_bundle._redact.redact_line`.
+    private-key blocks are redacted over the whole tail, then every line passes
+    :func:`novafabric.support_bundle._redact.redact_line`.
 
     Returns a mapping of bundle member name (``logs/<file>.log``) to text.
     When no eligible log files exist, the single member
@@ -173,11 +181,12 @@ def collect_recent_logs(
         if log_dir.is_dir():
             for entry in log_dir.glob("*.log"):
                 try:
-                    stat = entry.stat()
-                    if entry.is_file() and stat.st_mtime >= cutoff:
-                        candidates.append((stat.st_mtime, entry))
+                    info = entry.lstat()
                 except OSError:
                     continue
+                # lstat, not stat: a symlink (to a key, to /dev/zero) is skipped.
+                if stat_module.S_ISREG(info.st_mode) and info.st_mtime >= cutoff:
+                    candidates.append((info.st_mtime, entry))
     except OSError:
         candidates = []
 
@@ -211,10 +220,19 @@ def _no_logs_readme(log_dir: Path, window_hours: int) -> str:
 
 def _redacted_tail(path: Path, budget: int) -> tuple[str, int]:
     """Last ``budget`` raw bytes of *path*, line-redacted, with a truncation
-    marker when the file did not fit. Returns ``(text, raw_bytes_read)``."""
-    size = path.stat().st_size
-    truncated = size > budget
-    with path.open("rb") as handle:
+    marker when the file did not fit. Returns ``(text, raw_bytes_read)``.
+
+    Opened with ``O_NOFOLLOW`` and re-checked as a regular file on the open
+    descriptor, so a file swapped for a symlink after the directory scan is
+    refused (``OSError``) rather than read.
+    """
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat_module.S_ISREG(info.st_mode):
+            raise OSError(f"not a regular file: {path.name}")
+        size = info.st_size
+        truncated = size > budget
         if truncated:
             handle.seek(size - budget)
         data = handle.read(budget)
@@ -222,6 +240,8 @@ def _redacted_tail(path: Path, budget: int) -> tuple[str, int]:
     if truncated and "\n" in text:
         # Drop the (possibly partial) first line after seeking mid-file.
         text = text.split("\n", 1)[1]
+    # A key body is only recognisable across lines, so this pass sees the whole tail.
+    text = redact_private_key_blocks(text)
     lines = [redact_line(line) for line in text.splitlines()]
     body = "\n".join(lines) + ("\n" if lines else "")
     if truncated:

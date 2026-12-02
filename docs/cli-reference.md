@@ -8733,7 +8733,7 @@ computer only; nothing is uploaded. It contains ONLY allowlisted members:
 
 | Member | Why it is there |
 |---|---|
-| `MANIFEST.txt` | Plain-text table of contents: what each file is, what is missing and why, what is never collected, which rules ran, what to check before sharing |
+| `MANIFEST.txt` | Plain-text table of contents: what each file is, its size and how many `[REDACTED]`/`[USER]`/`[HOSTNAME]` placeholders it holds, what is missing and why, what is never collected, which rules ran, what to check before sharing |
 | `doctor.json` | Storage health as `nova doctor --check-storage` sees it (backend, schema version, migration state, row counts), or the error that stopped the check |
 | `versions.json` | NovaFabric, Python and OS versions, and which optional extras are fully installed |
 | `env.txt` | `NOVAFABRIC_*`/`NOVA_*` variable **names** only, never values |
@@ -8742,11 +8742,14 @@ computer only; nothing is uploaded. It contains ONLY allowlisted members:
 | `logs/*.log` | Redacted tails of `*.log` files modified within `--log-window-hours`, only if you keep logs in `NOVAFABRIC_LOG_DIR` or `$NOVAFABRIC_HOME/logs` (otherwise `logs/README.txt` says none were found) |
 | `manifest.json` | SHA-256 and size of every other member, the redaction ruleset version and the local scrub version |
 
-Two passes run on every member. **Redaction** (ruleset `v4`) replaces values
+Two passes run on every member. **Redaction** (ruleset `v5`) replaces values
 under secret-like keys, known credential shapes and the password of a URL's
-userinfo (`postgresql://nova:[REDACTED]@db/nova`) whatever key holds them; `v3`
-and earlier went by key names only, so a `database_url` with a password shipped
-verbatim. The **local identity scrub** (`v1`) replaces your home directory with `~`;
+userinfo (`postgresql://nova:[REDACTED]@db/nova`) whatever key holds them, plus
+the whole value of an `Authorization` or cookie header, `Bearer` and `Basic`
+credentials, JSON Web Tokens, the body of a PEM or PGP private-key block, signature
+and token parameters in a URL query and the password in `curl -u user:password`; `v3` and earlier went by key names
+only. Only regular `*.log` files are read; a symbolic link is skipped. Every
+archive entry carries the bundle's creation time and the gzip header no file name. The **local identity scrub** (`v1`) replaces your home directory with `~`;
 the name after any home prefix (`/home/`, `/Users/`, `C:\Users\`, also JSON-escaped
 or URL-encoded), your user name right after `/scratch/`, `/work/`, `/tmp/` or
 `/var/tmp/`, and your user name in a `user=` or `for user "…"` field with `[USER]`;
