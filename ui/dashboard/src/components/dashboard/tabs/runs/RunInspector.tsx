@@ -1,7 +1,8 @@
 /**
  * Run detail area: parent/child hierarchy block, view switcher
  * (Inspect / Trace / Events / Secrets / Forensics / Replay modes / Children / Replay result) and the
- * per-view panes. A run that did not succeed opens with its failure reason first (#268). Extracted verbatim from the former RunsTab monolith —
+ * per-view panes. A run that did not succeed opens with its failure reason first (#268); the Trace
+ * waterfall and the Events view share the selected event (`?event=`, #268 second slice). Extracted verbatim from the former RunsTab monolith —
  * behavior frozen.
  */
 import { useState } from 'react';
@@ -19,6 +20,7 @@ import { ForensicResultPane, SemanticResultPane, ExactResultPane } from './Repla
 import ReplayWorkspace from '../../../replay/ReplayWorkspace';
 import EventInspector from './EventInspector';
 import { RunFailureBanner } from './FailurePanels';
+import { traceSelection } from './traceSync';
 import type { DetailView, ReplayResult, RunAction } from './types';
 import InvestigationLinks from '../../InvestigationLinks';
 import type { InvestigationLinkContext, InvestigationTarget } from '../../../../lib/investigationContext';
@@ -215,19 +217,32 @@ export default function RunInspector({
               onCompareTo={onCompareTo ? (rA: string, rB: string) => onCompareTo([rA, rB]) : undefined}
             />
           )}
-          {detailView === 'trace' && (
-            <TraceView
-              trace={capsule.trace}
-              modelCalls={capsule.model_calls}
-              toolCalls={capsule.tool_calls}
-            />
-          )}
+          {detailView === 'trace' && (() => {
+            // #268 — the Waterfall and the Events view share the `?event=` selection.
+            const sel = traceSelection(capsule, selectedEventKey ?? '');
+            return (
+              <TraceView
+                trace={capsule.trace}
+                modelCalls={capsule.model_calls}
+                toolCalls={capsule.tool_calls}
+                sync={onSelectEvent ? {
+                  rows: sel.rows,
+                  selectedKey: selectedEventKey ?? '',
+                  selectedParentSpanId: sel.selectedParentSpanId,
+                  notDrawn: sel.notDrawn,
+                  onSelect: onSelectEvent,
+                  onOpenDetail: key => { onSelectEvent(key); setDetailView('events'); },
+                } : undefined}
+              />
+            );
+          })()}
           {detailView === 'events' && (
             <EventInspector
               capsule={capsule}
               selectedKey={selectedEventKey}
               onSelectKey={onSelectEvent}
               onOpenIntegrity={() => setDetailView('integrity')}
+              onShowInTrace={onSelectEvent ? key => { onSelectEvent(key); setDetailView('trace'); } : undefined}
             />
           )}
           {detailView === 'secrets' && (() => {

@@ -25,6 +25,7 @@ import {
   PROVENANCE_HELP, PROVENANCE_LABEL, STREAM_LABEL, firstObservedFailure, runEventsFor,
   type RunEvent,
 } from './eventModel';
+import { notDrawnReason, traceHasRootSpan } from './traceSync';
 
 /** Rows rendered at once; the rest load on request (or when the selection moves past them). */
 export const EVENT_PAGE = 200;
@@ -145,11 +146,14 @@ function RelatedButton({ id, byRecordId, onSelect }: {
   );
 }
 
-function EventDetail({ event, byRecordId, onSelect }: {
+function EventDetail({ event, byRecordId, onSelect, hasRootSpan, onShowInTrace }: {
   event: RunEvent;
   byRecordId: Map<string, RunEvent>;
   onSelect: (key: string) => void;
+  hasRootSpan: boolean;
+  onShowInTrace?: (key: string) => void;
 }) {
+  const notDrawn = notDrawnReason(event, hasRootSpan);
   const triggeredTools = [...byRecordId.values()].filter(
     ev => ev.stream === 'tool' && event.recordId !== null && ev.agentCallId === event.recordId,
   );
@@ -222,6 +226,17 @@ function EventDetail({ event, byRecordId, onSelect }: {
             </ul>
           </Field>
         )}
+        {onShowInTrace && (
+          <Field label="In the trace" source="derived">
+            {notDrawn
+              ? <NotRecorded>{notDrawn}</NotRecorded>
+              : (
+                <button type="button" onClick={() => onShowInTrace(event.key)} className="text-[var(--color-accent)] hover:underline text-left">
+                  Show in trace (Waterfall)
+                </button>
+              )}
+          </Field>
+        )}
       </dl>
       <p className="mt-2 text-[10px] text-[var(--color-text-faint)]">
         Related calls are joined on the ids the records carry (<code className="font-mono">agent_call_id</code>,{' '}
@@ -239,9 +254,11 @@ export interface EventInspectorProps {
   onSelectKey?: (key: string) => void;
   /** Open the Integrity view (seal verification). */
   onOpenIntegrity?: () => void;
+  /** #268 — open the Trace view's Waterfall on this event (the selection is shared). */
+  onShowInTrace?: (key: string) => void;
 }
 
-export default function EventInspector({ capsule, selectedKey, onSelectKey, onOpenIntegrity }: EventInspectorProps) {
+export default function EventInspector({ capsule, selectedKey, onSelectKey, onOpenIntegrity, onShowInTrace }: EventInspectorProps) {
   const [localKey, setLocalKey] = useState('');
   const key = selectedKey ?? localKey;
   const select = (k: string) => { if (onSelectKey) onSelectKey(k); else setLocalKey(k); };
@@ -452,7 +469,15 @@ export default function EventInspector({ capsule, selectedKey, onSelectKey, onOp
             )}
           </div>
           {selected
-            ? <EventDetail event={selected} byRecordId={byRecordId} onSelect={k => select(k)} />
+            ? (
+              <EventDetail
+                event={selected}
+                byRecordId={byRecordId}
+                onSelect={k => select(k)}
+                hasRootSpan={traceHasRootSpan(capsule.trace)}
+                onShowInTrace={onShowInTrace}
+              />
+            )
             : <p className="text-xs text-[var(--color-text-muted)]">Select an event to see where it came from.</p>}
         </div>
       )}
