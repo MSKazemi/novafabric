@@ -237,6 +237,14 @@ longer forwards the submitting shell's environment (ADR-0270).
   recorded edge per step, using the same one-direction walk as the hop count (provenance or
   blast radius) and saying so when only a mixed-direction path exists. A line above every entity view reads *Showing N of M nodes* for the loaded edges
   or the scoped neighbourhood. No new route, request or dependency.
+- **Dashboard keyboard-only journeys in the real-browser gate (#280, experimental).** `dashboard-browser.yml`
+  now also runs `tests/e2e/keyboard-journeys.spec.ts` in Chromium against the same mocked server: connect,
+  open a run from the list, open an event in **Events**, verify the seal in the Trust Center (**Integrity**),
+  open and close a confirmation dialog, and compare two runs in **Diff**, using only Tab, Shift+Tab, Enter,
+  Space, Escape and the arrow keys. Every Tab stop on the way must be on screen and drawn with a focus
+  indicator; focus must move into an opened view and come back when it closes; a dialog must keep Tab inside
+  and give focus back on Escape; each screen has one `h1` and a `main` landmark. No new dependency (no axe in
+  this gate).
 
 ### Changed
 
@@ -707,6 +715,16 @@ longer forwards the submitting shell's environment (ADR-0270).
   before the workload stopped) left it installed, so a later capture in the same process
   could record into the finished run's capsule. The recorder is now released on every exit
   path. Tests: `tests/capture/test_failed_capture_releases_recorder.py`.
+- **Dashboard keyboard focus (#280).** Found by the keyboard-only journeys: closing a confirmation dialog
+  (for example **Export evidence**) gave focus to the page instead of the button that opened it, because the
+  confirm button's `autoFocus` ran before the dialog noted where focus came from; `Esc` on an open run dropped
+  focus to the page and now returns it to that run's row in the list (or the main region when the row is not
+  shown); **Verify seal** dropped focus while it
+  ran and now gets it back when the answer lands (unless you moved on); **Compare selected** left focus on the
+  page and now moves it to the main region, where the Diff view opens; the Runs date filters did not draw the dashboard's focus outline
+  while Tab was on their calendar button, and now draw it whenever focus is inside them; the connect screen
+  had an `h1` but no `main` landmark. Tests:
+  `tests/unit/keyboard-focus-return.test.tsx`, `tests/e2e/keyboard-journeys.spec.ts`.
 
 ### Security
 

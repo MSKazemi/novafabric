@@ -1448,7 +1448,7 @@ is checked, and what is still missing.
 | `r` | outside fields | Refresh the current view |
 | `j` / `k` | Runs view | Move the run selection down / up |
 | `↑` / `↓`, `j` / `k`, `Home` / `End` | a run's Events list | Move between events; the keys stay in the list |
-| `Esc` | dialogs, Runs view | Close the innermost dialog; with no dialog open, clear the run selection |
+| `Esc` | dialogs, Runs view | Close the innermost dialog (focus goes back to the control that opened it); with no dialog open, clear the run selection (focus goes back to that run's row, or to the main region when the row is not shown) |
 | `Enter` / `Space` | Audit rows, Evidence run IDs | Open the row's detail |
 
 Single-key shortcuts (`g …`, `r`, `?`, `j`/`k`) never fire while you type in a field, while a
@@ -1466,7 +1466,9 @@ keep working either way.
   `h2`, and dialogs carry their own heading.
 - **Navigation is announced.** After the page has loaded, changing view by any route (sidebar,
   `g` shortcut, command palette) is announced politely as "*<View>* view". Focus stays where it was (on the sidebar button
-  you activated, for instance); use the skip link to jump to the content.
+  you activated, for instance); use the skip link to jump to the content. **Compare selected** in Runs
+  is the exception: its button leaves with the Runs view, so focus moves to the main region, where
+  the Diff view opens (the next `Tab` reaches its first control).
 - **Command palette.** The search field is a combobox over a listbox of commands. The highlighted
   entry is announced as you press `↑`/`↓`, and the number of results ("12 results", "No
   matches.") is a polite live region. Focus stays inside the palette and returns to where you
@@ -1529,6 +1531,14 @@ keep working either way.
   the showcase pages; `tests/e2e/dashboard-a11y.spec.ts` covers the authenticated `/dashboard`
   route against fixture data (seven views, palette, keyboard reference, skip link, shortcut
   toggle, reduced motion). **Playwright suites are not part of CI**; run them locally.
+- **Keyboard-only journeys in a real browser** *(experimental, runs in CI)*:
+  `tests/e2e/keyboard-journeys.spec.ts`, part of the `dashboard-browser.yml` gate (Chromium, mocked
+  server). It connects, opens a run from the list, opens an event in **Events**, verifies the seal in
+  **Integrity**, opens and closes a confirmation dialog, and compares two runs in **Diff** with Tab,
+  Shift+Tab, Enter, Space, Escape and the arrow keys only. It fails when a Tab stop on the way is off
+  screen or has no focus indicator (an outline, a ring or an accent border), when focus does not move
+  into an opened view or come back when it closes, when a dialog lets Tab out, or when a screen lacks
+  one `h1` and a `main` landmark. It does not run axe and does not cover the other views.
 - **Manual screen-reader walkthrough (NVDA / VoiceOver): not done yet.**
 
 ### Known gaps
@@ -1811,8 +1821,9 @@ result on any runner.
 
 - **Real-browser budgets** *(experimental, `dashboard-browser.yml` workflow,
   runs on pull requests and pushes that change `ui/dashboard/`)*. The job builds the
-  production site and runs two Playwright specs in Chromium against a mocked server
-  (route interception, no `nova serve`):
+  production site and runs Playwright specs in Chromium against a mocked server
+  (route interception, no `nova serve`); the third, `tests/e2e/keyboard-journeys.spec.ts`,
+  is described under [How this is checked](#how-this-is-checked):
   - `tests/e2e/browser-budget.spec.ts` uses a synthetic population of 100,000 runs
     and a 5,000-event capsule. It loads Runs pages up to the 500-run display limit
     and scrolls the list from top to bottom at 1440×900 and 390×844, opens the

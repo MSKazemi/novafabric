@@ -4,7 +4,7 @@ name: Dashboard browser gates
 # (issue #261, second slice). The `web` job in ci.yml builds the site, runs
 # vitest (jsdom) and checks the bundle-size budget; nothing ran the dashboard in
 # a browser. This job builds the same production site, serves it with
-# `astro preview` (the Playwright webServer), and runs two Playwright specs in
+# `astro preview` (the Playwright webServer), and runs three Playwright specs in
 # Chromium against a mocked server:
 #
 #   tests/e2e/browser-budget.spec.ts  mounted DOM, JS heap, DOM-node and listener
@@ -13,6 +13,9 @@ name: Dashboard browser gates
 #                                     ui/dashboard/browser-budget.json
 #   tests/e2e/proof-status.spec.ts    a tampered, unverified or refused answer
 #                                     never reads as verified or computed
+#   tests/e2e/keyboard-journeys.spec.ts  connect, run, Events, Integrity and Diff
+#                                     with the keyboard only (#280): visible
+#                                     focus, focus return, dialog trap
 #
 # Counts and bytes only, no wall-clock thresholds. Path-scoped like dashboard.yml
 # and not part of ci.yml, so it gates no release (see docs/ci.md).
@@ -77,7 +80,7 @@ jobs:
         working-directory: ui/dashboard
         run: npx playwright install --with-deps chromium
 
-      - name: Browser budgets and proof status (Playwright, Chromium)
+      - name: Browser budgets, proof status and keyboard journeys (Playwright, Chromium)
         working-directory: ui/dashboard
         run: npm run test:browser-gates
 

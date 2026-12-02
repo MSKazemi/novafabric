@@ -43,12 +43,24 @@ export function useFocusTrap(active: boolean, onClose?: () => void) {
   // it back to the first control — the user lost their place on each re-render.
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  // The element focused when the trap turned on, read during that render, before
+  // React commits. By the time the effect below runs, an `autoFocus` control in
+  // the dialog (ConfirmDialog's confirm button) already holds focus, and restoring
+  // *that* on close dropped focus to <body> instead of the opener (#280). Re-read
+  // on every inactive → active transition, not only on mount.
+  const openedFrom = useRef<HTMLElement | null>(null);
+  const wasActive = useRef(false);
+  if (active && !wasActive.current) {
+    openedFrom.current = typeof document === 'undefined' ? null : (document.activeElement as HTMLElement | null);
+  }
+  wasActive.current = active;
 
   useEffect(() => {
     if (!active) return;
     const container = containerRef.current;
     const token: TrapEntry = { el: container };
-    const previouslyFocused = document.activeElement as HTMLElement | null;
+    const focusedNow = document.activeElement as HTMLElement | null;
+    const previouslyFocused = focusedNow && container?.contains(focusedNow) ? openedFrom.current : focusedNow;
     const onTop = registerTrap(token);
 
     // Focus the first focusable element inside the dialog, or the dialog itself.

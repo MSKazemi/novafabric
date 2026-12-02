@@ -1,7 +1,8 @@
 import { defineConfig, devices } from '@playwright/test';
 
-// The real-browser gate (issue #261): tests/e2e/browser-budget.spec.ts and
-// tests/e2e/proof-status.spec.ts, run by .github/workflows/dashboard-browser.yml.
+// The real-browser gate (issue #261): tests/e2e/browser-budget.spec.ts,
+// tests/e2e/proof-status.spec.ts and tests/e2e/keyboard-journeys.spec.ts (#280),
+// run by .github/workflows/dashboard-browser.yml.
 // Separate from playwright.config.ts so the other e2e users keep their setup.
 //
 // It serves the ALREADY BUILT dist/ (run `npm run build` first) with
@@ -14,7 +15,7 @@ const PORT = Number(process.env.PW_PORT ?? 4329);
 
 export default defineConfig({
   testDir: './tests/e2e',
-  testMatch: ['browser-budget.spec.ts', 'proof-status.spec.ts'],
+  testMatch: ['browser-budget.spec.ts', 'proof-status.spec.ts', 'keyboard-journeys.spec.ts'],
   timeout: 60_000,
   expect: { timeout: 10_000 },
   fullyParallel: true,
