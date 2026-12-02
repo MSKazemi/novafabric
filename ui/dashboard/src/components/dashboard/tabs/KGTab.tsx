@@ -7,6 +7,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../../lib/api';
 import { FEATURE_EXTRAS, FEATURE_NEEDS, useExtraState } from '../../../lib/capabilities';
+import { FEATURE_CAPABILITY, isUnavailable, unavailableProps, useCapabilityState } from '../../../lib/featureGate';
 import FeatureUnavailable from '../../ui/FeatureUnavailable';
 import {
   AgentQueryPanel,
@@ -31,15 +32,20 @@ export default function KGTab() {
   // each fail. A missing `cachetools` alone does not gate them. The alias table
   // and the entity review queue are SQLite and stay visible either way.
   const kgExtra = useExtraState(FEATURE_EXTRAS.knowledgeGraph, FEATURE_NEEDS.knowledgeGraph);
+  // #283: and when /api/version says this server does not mount the KG routes
+  // at all, say that instead (`unknown` — an older server — changes nothing).
+  const kgRoute = useCapabilityState(FEATURE_CAPABILITY.knowledgeGraph.capability);
+  const routeMissing = isUnavailable(kgRoute);
 
   useEffect(() => {
+    if (routeMissing) return;
     api.kgStatus()
       .then(setStatus)
       .catch((e) => setStatusErr((e as Error).message));
     api.listRuns()
       .then((r) => setRunIds(r.runs.map((run) => run.run_id)))
       .catch(() => {});
-  }, []);
+  }, [routeMissing]);
 
   return (
     <div className="space-y-4">
@@ -62,7 +68,9 @@ export default function KGTab() {
         </div>
       </div>
 
-      {kgExtra.state === 'unavailable' ? (
+      {isUnavailable(kgRoute) ? (
+        <FeatureUnavailable {...unavailableProps(FEATURE_CAPABILITY.knowledgeGraph, kgRoute)} />
+      ) : kgExtra.state === 'unavailable' ? (
         <FeatureUnavailable
           feature="Capsule Knowledge Graph store"
           reason={`the KG store needs KuzuDB from the scale-kg extra, and this server is missing: ${kgExtra.missing.join(', ')}. Alias management and the entity review queue below do not need it.`}

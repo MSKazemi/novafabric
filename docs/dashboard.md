@@ -906,6 +906,46 @@ framework names, which suggested nine extras that do not exist.
 Not yet covered by this state (they still report a missing extra after the call): Reports PDF export
 (`compliance` extra) and the Policy tab's OPA check, which keeps its own "OPA not installed" warning.
 
+### Views the server does not mount *(experimental — issue #283, second slice)*
+
+The same state also covers a view whose **route** is not on the server, not only a missing extra. The
+dashboard decides this from one place: the `capabilities` list in `GET /api/version` (see
+[Version diagnostics](#version-diagnostics-and-about-this-console-experimental--issues-263-283-first-slice)),
+which the server reads off the routes it actually mounted. A gated view whose capability is absent is
+replaced by the "not available here" state before it calls anything, so it never meets a 404 it
+cannot explain.
+
+- **A flag-dependent capability left off** (`topology` without `--topology`) is configuration: the
+  state says the server was started without the flag and gives the full command, for example
+  `nova serve --experimental --topology`.
+- **Any other absent capability** means this server release does not mount the route: the state names
+  the server's release and the capability, and gives the upgrade command for the server host
+  (`pip install --upgrade 'novafabric>=<this dashboard's release>'`), then restart `nova serve`.
+- **No answer to rely on** — the server predates `/api/version` (404), the call failed, or the body
+  could not be read — is **unknown**: every view behaves exactly as before and calls its own route, so
+  an older server loses nothing it could serve. Optional extras keep their own source,
+  `GET /api/doctor` (above).
+
+| View | Capability | When absent | CLI equivalent |
+|---|---|---|---|
+| Header **Topology** button and the palette's **Open Live Topology** | `topology` | Shows the state under the button and opens nothing (the page would load and then fail on every call). The button's accessible name says it is not available; **Dismiss** or Escape returns focus to the button | — |
+| Infra tab → Maintenance → **Re-seed topology** | `topology` | Button disabled, state shown under it | — |
+| KG tab: store panels | `knowledge_graph` | One state replaces the store panels; alias management and the review queue stay | `nova kg status` |
+| Registry tab | `registry` | The tab shows the state | `nova list` |
+| Lineage tab | `lineage` | The tab shows the state | `nova lineage export-graph` |
+| Holds tab | `holds` | The tab shows the state | `nova hold list REGISTRY` (REGISTRY is the registry name) |
+| Incidents tab | `incidents` | The tab shows the state | `nova incident list` |
+| Dashboards tab | `dashboards` | The tab shows the state | `nova dashboard list` |
+| Analytics, Evidence, Reports and Alerts tabs | `analytics`, `evidence`, `reports`, `alerts` | The tab shows the state | — (no single command does the same job) |
+
+A CLI equivalent is listed only where one really does the same job, and each is checked against the
+CLI's own command tree (a unit test resolves every command and flag against the generated command
+registry, which a server-side test keeps in sync with `nova --help`).
+
+Not in this slice: panels inside a run (forensics timeline, trust radar and redaction X-ray, replay
+workspace), the backup status card, the query panel, saved views and the evidence-cart export still
+show the server's error when their route is absent. The sidebar does not mark unavailable tabs yet.
+
 ## Version diagnostics and "About this console" *(experimental — issues #263, #283, first slice)*
 
 The dashboard and the `nova serve` it talks to normally come from the same `novafabric` release: the
@@ -930,7 +970,7 @@ cannot be read, the dashboard tries again after 5 s, 30 s and 2 min, then stops 
 reloaded. It says, in words:
 
 - **What differs:** for example "the server (novafabric 0.108.0, API contract 1.0) does not serve: Replay workspace";
-- **What still works:** for example "Everything else works. That view will show an error from the server.";
+- **What still works:** for example "Everything else works. That view will say it is not available here, or show an error from the server.";
 - **What to do:** for example "Upgrade novafabric on the server host to 0.109.0 or later, then restart nova serve."
 
 | Situation | Shown as |

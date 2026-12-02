@@ -164,17 +164,21 @@ export function shouldNotify(d: ContractDiagnosis): boolean {
   return d.status !== 'compatible' && d.status !== 'unknown';
 }
 
-type ProbeEntry = { base: string; promise: Promise<VersionProbe> };
+type ProbeEntry = { base: string; promise: Promise<VersionProbe>; settled?: VersionProbe };
 let probeCache: ProbeEntry | null = null;
+
+function currentBase(): string {
+  try {
+    return getConnection().base;
+  } catch {
+    /* no connection helper (a stubbed api): one shared cache entry */
+    return '';
+  }
+}
 
 /** One read of `/api/version` per server, shared by every caller. */
 export function loadServerVersion(): Promise<VersionProbe> {
-  let base = '';
-  try {
-    base = getConnection().base;
-  } catch {
-    /* no connection helper (a stubbed api): one shared cache entry */
-  }
+  const base = currentBase();
   if (!probeCache || probeCache.base !== base) {
     const entry: ProbeEntry = {
       base,
@@ -190,11 +194,27 @@ export function loadServerVersion(): Promise<VersionProbe> {
             if (probeCache === entry) probeCache = null;
             return { kind: 'failed' };
           },
-        ),
+        )
+        .then((p) => {
+          entry.settled = p;
+          return p;
+        }),
     };
     probeCache = entry;
   }
   return probeCache.promise;
+}
+
+/**
+ * The cached answer for the current server, if one has already arrived —
+ * synchronously, so a view mounted after the first read starts from it
+ * instead of rendering once without it (no flash of a view the server does
+ * not serve). `null` while nothing is known yet.
+ */
+export function peekServerVersion(): VersionProbe | null {
+  const entry = probeCache;
+  if (!entry || entry.base !== currentBase()) return null;
+  return entry.settled ?? null;
 }
 
 /** Test seam: forget the cached probe. */
@@ -217,7 +237,10 @@ export const PROBE_RETRY_DELAYS_MS: readonly number[] = [5_000, 30_000, 120_000]
 export function useContractDiagnosis(
   retryDelaysMs: readonly number[] = PROBE_RETRY_DELAYS_MS,
 ): ContractDiagnosis | null {
-  const [d, setD] = useState<ContractDiagnosis | null>(null);
+  const [d, setD] = useState<ContractDiagnosis | null>(() => {
+    const known = peekServerVersion();
+    return known ? diagnoseContract(known) : null;
+  });
   // Keyed by value, so a caller passing a fresh array literal each render does
   // not restart the probe (which would turn the bounded retry into a loop).
   const delays = useRef(retryDelaysMs);
