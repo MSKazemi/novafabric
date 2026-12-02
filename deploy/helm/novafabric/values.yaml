@@ -6,6 +6,12 @@ image:
   repository: ghcr.io/mskazemi/novafabric
   # Defaults to .Chart.AppVersion when empty.
   tag: ""
+  # Optional content pin, "sha256:<64 hex>". When set the image reference is
+  # repository:tag@digest and the runtime pulls by digest, so a re-pushed tag
+  # cannot change what runs. Read the digest of a release from the registry
+  # (e.g. `crane digest` or `docker buildx imagetools inspect`). Do not also put
+  # a digest in `tag` ("x@sha256:..."): the chart refuses to render that pair.
+  digest: ""
   pullPolicy: IfNotPresent
 
 # Secrets for pulling from a private registry, e.g. [{ name: ghcr-creds }].
@@ -22,6 +28,9 @@ serviceAccount:
   create: true
   name: ""
   annotations: {}
+  # Mount a Kubernetes API token into the pod. NovaFabric never calls the
+  # Kubernetes API, so no token is mounted by default (ServiceAccount and pod).
+  automount: false
 
 # Pod- and container-level hardening. No-root by default (a standing project anti-pattern rule):
 # the app runs as uid/gid 1000 and writes only to the mounted data volume, whose
@@ -31,6 +40,10 @@ podSecurityContext:
   runAsUser: 1000
   runAsGroup: 1000
   fsGroup: 1000
+  # The container runtime's default syscall filter (Pod Security Standards
+  # "restricted" requires it).
+  seccompProfile:
+    type: RuntimeDefault
 
 securityContext:
   allowPrivilegeEscalation: false
@@ -120,6 +133,27 @@ ingress:
         - path: /
           pathType: Prefix
   tls: []
+
+# Optional NetworkPolicy (ingress only). When enabled, the NovaFabric pod accepts
+# traffic only on its HTTP port, from `ingressFrom` peers (empty = any source);
+# with the bundled Postgres, a second policy admits only the NovaFabric pod to
+# port 5432. Egress is not restricted (DNS, Postgres and the OIDC issuer are
+# cluster-specific). Enforced only by a CNI plugin that implements NetworkPolicy.
+networkPolicy:
+  enabled: false
+  # NetworkPolicyPeer list, e.g. your ingress controller's namespace:
+  #   - namespaceSelector:
+  #       matchLabels:
+  #         kubernetes.io/metadata.name: ingress-nginx
+  ingressFrom: []
+
+# Optional PodDisruptionBudget for the single NovaFabric pod. maxUnavailable: 0
+# makes a voluntary eviction (`kubectl drain`) wait until you move the pod
+# yourself, instead of stopping the server unannounced. It also blocks automated
+# node upgrades until you do, which is why it is off by default.
+podDisruptionBudget:
+  enabled: false
+  maxUnavailable: 0
 
 # Persistent volume for capsules + SQLite registry + embedded KuzuDB (mounted at
 # /data). Disable to use an ephemeral emptyDir (data lost on pod restart).

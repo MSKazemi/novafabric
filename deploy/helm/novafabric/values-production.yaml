@@ -15,12 +15,14 @@
 #   * read-only root filesystem, with an emptyDir at /tmp;
 #   * RuntimeDefault seccomp profile at pod and container level;
 #   * explicit requests and a memory limit;
+#   * an ingress-only NetworkPolicy: the pod accepts traffic on its HTTP port only
+#     (narrow networkPolicy.ingressFrom to your ingress controller);
 #   * the hash-chained audit log and the signing keyring on the data volume
 #     instead of $HOME.
 #
-# It does NOT configure ingress or TLS, OIDC, a NetworkPolicy (the chart has no
-# NetworkPolicy template), backups, or Postgres high availability. Those are the
-# operator's to provide; see deploy/helm/novafabric/README.md "Production values".
+# It does NOT configure ingress or TLS, OIDC, egress network policy, backups, or
+# Postgres high availability. Those are the operator's to provide; see
+# deploy/helm/novafabric/README.md "Production values".
 # Rendered in CI by the release-toolchain workflow; not exercised in a live cluster
 # by this repository's CI.
 
@@ -37,13 +39,16 @@ replicaCount: 1
 
 image:
   # Empty = Chart.yaml appVersion (equal to the released package version).
-  # Pinning a digest instead, e.g. "0.109.0@sha256:...", makes the deploy immune
-  # to a re-pushed tag.
   tag: ""
+  # Recommended: pin the release by digest ("sha256:<64 hex>") so a re-pushed
+  # tag cannot change what runs. Left empty because the digest is per release.
+  digest: ""
   pullPolicy: IfNotPresent
 
 serviceAccount:
   create: true
+  # No Kubernetes API token in the pod; NovaFabric never calls the API.
+  automount: false
 
 podSecurityContext:
   runAsNonRoot: true
@@ -76,6 +81,16 @@ server:
 service:
   type: ClusterIP
   port: 4321
+
+# Ingress-only NetworkPolicy: the pod accepts traffic on its HTTP port only.
+# Narrow ingressFrom to the peers that should reach it, e.g.
+#   ingressFrom:
+#     - namespaceSelector:
+#         matchLabels:
+#           kubernetes.io/metadata.name: ingress-nginx
+networkPolicy:
+  enabled: true
+  ingressFrom: []
 
 # Off here on purpose: the TLS and exposure policy is the operator's decision.
 # Enable it with your own ingressClassName, hosts and a `tls:` block.
