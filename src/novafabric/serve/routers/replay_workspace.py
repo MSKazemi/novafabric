@@ -23,6 +23,19 @@ shows their command to copy instead. A test pins this against the mounted routes
 credential holds it, so the dashboard can say why it cannot start one. It is a
 hint: the ``POST`` route enforces the scope itself.
 
+``recorded_replays`` lists the replay results already written for this run --
+``replay_result.yaml`` files whose ``replay_of_run_id`` is the run, found in the
+top-level directories of ``$NOVAFABRIC_HOME/replays`` (the default of
+``nova replay``) and of the capsule's parent directory (where the dashboard's own
+replay routes write). Each carries the recorded ``fidelity`` block verbatim (the
+verdict is never recomputed or upgraded here), the served / live / refused counters,
+and, for a mocked replay, one row per call from the replay capsule beside the result:
+``served`` from the capsule, or the placeholder the replay wrote (``live``,
+``refused``, ``unmatched``). Only names, ids and surfaces are returned -- never a
+request, a response or tool arguments. The scan, each file and the rows are bounded;
+directories past the scan bound are counted (``recorded_replays_dirs_not_scanned``), and
+only a result in a directory named after its ``replay_id`` is listed.
+
 Read-only and fail-open per answer: an error classifying the capsule, or a
 malformed ``replayability.json``, is reported in ``current_error`` /
 ``recorded_error`` rather than failing the request. Every member read is bounded
@@ -37,8 +50,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, Literal
 
@@ -103,6 +118,367 @@ class ModeAccess(BaseModel):
     permitted: bool
 
 
+#: Bound on one ``replay_result.yaml`` read while scanning for this run's replays.
+MAX_RESULT_BYTES: Final[int] = 1024 * 1024
+#: Bound on each replay-capsule call stream read for per-call provenance. A served
+#: record holds the full recorded call, so the bound is lower than the capsule's.
+MAX_REPLAY_STREAM_BYTES: Final[int] = 4 * 1024 * 1024
+#: Directories examined per scanned root, newest name first (replay ids are ULIDs). The
+#: rest are counted in ``recorded_replays_dirs_not_scanned``: a replay among them is not found.
+MAX_SCANNED_DIRS: Final[int] = 2000
+#: Bytes read from the end of a larger result first. ``replay_result.yaml`` is written with
+#: sorted keys, so ``replay_of_run_id`` sits in its last, small keys; a tail naming another
+#: run settles the file without reading the rest. Without the key there, the whole file is read.
+RESULT_TAIL_BYTES: Final[int] = 16 * 1024
+#: Replay results returned, newest first; the rest are counted in ``recorded_replays_not_listed``.
+MAX_LISTED_REPLAYS: Final[int] = 10
+#: Per-call rows returned per replay; the rest are counted in ``calls_not_listed``.
+MAX_CALL_ROWS: Final[int] = 200
+
+_RESULT_FILE: Final[str] = "replay_result.yaml"
+_REPLAY_CAPSULE_FILE: Final[str] = "capsule.yaml"
+_PLACEHOLDER_EXT: Final[str] = "io.novafabric.replay_placeholder"
+_REPLAY_SURFACE_EXT: Final[str] = "io.novafabric.replay_surface"
+
+#: Top-level result counters copied as recorded (ADR-0300 / ADR-0319); absent stays absent.
+_RESULT_COUNTERS: Final[tuple[str, ...]] = (
+    "model_calls_mocked",
+    "model_calls_available",
+    "model_calls_unmatched",
+    "model_calls_not_servable",
+    "tool_calls_mocked",
+    "tool_calls_available",
+    "tool_calls_recorded",
+    "tool_calls_live",
+    "tool_calls_unmatched",
+)
+#: ``replay_contract`` counters copied as recorded: what was not served, or not observed.
+_CONTRACT_COUNTERS: Final[tuple[str, ...]] = (
+    "model_calls_live",
+    "tool_calls_refused",
+    "tool_calls_not_interceptable",
+    "network_connections_live",
+    "network_connections_unserved",
+    "child_processes_unobserved",
+)
+
+CallProvenanceKind = Literal["served", "live", "refused", "unmatched", "unknown"]
+CallsState = Literal["present", "absent", "invalid", "over_limit"]
+
+
+class CallProvenance(BaseModel):
+    """One call of a mocked replay, as its replay capsule recorded it."""
+
+    stream: Literal["model", "tool"]
+    #: ``served``: the recorded record was served from the capsule. ``live`` /
+    #: ``refused`` / ``unmatched``: the replay's placeholder value, verbatim in kind.
+    #: ``unknown``: a placeholder value this server does not know (shown, not guessed).
+    provenance: CallProvenanceKind
+    placeholder: str | None = None
+    call_id: str | None = None
+    #: Tool name, or the requested model name (never the request or response).
+    name: str | None = None
+    provider: str | None = None
+    surface: str | None = None
+    mutation_class: str | None = None
+
+
+class RecordedReplay(BaseModel):
+    """One replay result already written for this run (read, never recomputed)."""
+
+    replay_id: str
+    replay_dir: str
+    mode: str | None = None
+    status: str | None = None
+    start_time: str | None = None
+    end_time: str | None = None
+    exit_code: int | None = None
+    divergence_reason: str | None = None
+    #: The result's ``fidelity`` block exactly as written; ``None`` when it has none
+    #: (modes other than ``mocked``, or a result older than the verdict).
+    fidelity: dict[str, Any] | None = None
+    #: Recorded counters (see :data:`_RESULT_COUNTERS` / :data:`_CONTRACT_COUNTERS`).
+    counts: dict[str, int | None] = {}
+    calls: list[CallProvenance] = []
+    calls_state: CallsState = "absent"
+    calls_not_listed: int = 0
+    calls_error: str | None = None
+
+
+def replays_root() -> Path:
+    """``$NOVAFABRIC_HOME/replays``, resolved per request (no import-time IO)."""
+    from novafabric._paths import default_replays_dir  # noqa: PLC0415
+
+    return default_replays_dir()
+
+
+def _candidate_dirs(root: Path) -> tuple[list[Path], int]:
+    """Real (non-link) child directories of *root*, newest name first, bounded.
+
+    Returns ``(dirs, not_scanned)``: the directories past :data:`MAX_SCANNED_DIRS`
+    are counted, never silently dropped.
+    """
+    try:
+        with os.scandir(root) as it:
+            names = [e.name for e in it if e.is_dir(follow_symlinks=False)]
+    except OSError:
+        return [], 0
+    names.sort(reverse=True)
+    kept = names[:MAX_SCANNED_DIRS]
+    return [root / n for n in kept], len(names) - len(kept)
+
+
+_RUN_ID_LINE: Final[re.Pattern[str]] = re.compile(
+    r"^replay_of_run_id:[ \t]*['\"]?([^'\"\r\n]*?)['\"]?[ \t]*$", re.MULTILINE
+)
+
+
+_PLAIN_ID: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def _read_result_text(path: Path, run_id: str) -> str | None:
+    """The text of the result at *path* unless it is plainly not a replay of *run_id*.
+
+    ``None`` when absent, not a regular file, over :data:`MAX_RESULT_BYTES`, or when a
+    bounded tail read already names another run. Opened without following a link.
+    """
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_RESULT_BYTES:
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode) or fst.st_size > MAX_RESULT_BYTES:
+            return None
+        # Only a plain id is compared on the raw line; any other is settled by YAML.
+        if fst.st_size > RESULT_TAIL_BYTES and _PLAIN_ID.fullmatch(run_id):
+            os.lseek(fd, fst.st_size - RESULT_TAIL_BYTES, os.SEEK_SET)
+            tail = os.read(fd, RESULT_TAIL_BYTES).decode("utf-8", errors="replace")
+            named = _RUN_ID_LINE.search(tail)
+            if named is not None and named.group(1) != run_id:
+                return None
+            os.lseek(fd, 0, os.SEEK_SET)
+        chunks: list[bytes] = []
+        remaining = MAX_RESULT_BYTES + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(remaining, 1024 * 1024))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        data = b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    if len(data) > MAX_RESULT_BYTES:  # grew while being read
+        return None
+    return data.decode("utf-8", errors="replace")
+
+
+def _read_bounded(path: Path, limit: int) -> str | None:
+    """*path* as text, ``None`` when absent or not a regular file; raises over *limit*."""
+    from novafabric._capsule_fs import read_required_capsule_member  # noqa: PLC0415
+
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    if st.st_size > limit:
+        raise _OverLimitError(OverLimit(member=path.name, size_bytes=st.st_size, max_bytes=limit))
+    return read_required_capsule_member(path, operation=_OPERATION, max_bytes=limit)
+
+
+def _int_or_none(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _str_or_none(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _counts(result: dict[str, Any]) -> dict[str, int | None]:
+    contract = result.get("replay_contract")
+    contract = contract if isinstance(contract, dict) else {}
+    out: dict[str, int | None] = {}
+    for key in _RESULT_COUNTERS:
+        if key in result:
+            out[key] = _int_or_none(result[key])
+    for key in _CONTRACT_COUNTERS:
+        if key in contract:
+            out[key] = _int_or_none(contract[key])
+    return out
+
+
+def _call_row(stream: Literal["model", "tool"], record: Any) -> CallProvenance | None:
+    if not isinstance(record, dict):
+        return None
+    ext = record.get("extensions")
+    ext = ext if isinstance(ext, dict) else {}
+    placeholder = ext.get(_PLACEHOLDER_EXT)
+    provenance: CallProvenanceKind
+    if placeholder is None:
+        provenance = "served"
+    elif placeholder in ("live", "refused", "unmatched"):
+        provenance = placeholder
+    else:
+        provenance = "unknown"
+    if stream == "model":
+        call_id = _str_or_none(record.get("model_call_id"))
+        name = _str_or_none(record.get("gen_ai.request.model"))
+        provider = _str_or_none(record.get("gen_ai.system"))
+    else:
+        call_id = _str_or_none(record.get("tool_call_id"))
+        name = _str_or_none(record.get("tool_name"))
+        provider = _str_or_none(record.get("tool_provider"))
+    return CallProvenance(
+        stream=stream,
+        provenance=provenance,
+        placeholder=None if placeholder is None else str(placeholder)[:64],
+        call_id=call_id,
+        name=name,
+        provider=provider,
+        surface=_str_or_none(ext.get(_REPLAY_SURFACE_EXT)),
+        mutation_class=_str_or_none(record.get("mutation_class")) if stream == "tool" else None,
+    )
+
+
+def _calls(replay_dir: Path) -> tuple[list[CallProvenance], CallsState, int, str | None]:
+    """Per-call provenance from a mocked replay's capsule, or why there is none."""
+    import yaml  # noqa: PLC0415
+
+    try:
+        manifest_text = _read_bounded(replay_dir / _REPLAY_CAPSULE_FILE, MAX_RESULT_BYTES)
+        if manifest_text is None:
+            return [], "absent", 0, None
+        manifest = yaml.safe_load(manifest_text)
+        if not isinstance(manifest, dict) or manifest.get("replay_mode") != "mocked":
+            # An intervention's counterfactual capsule holds substituted streams,
+            # not what the replay served: no per-call provenance to show.
+            return [], "absent", 0, None
+        rows: list[CallProvenance] = []
+        streams: tuple[tuple[Literal["model", "tool"], str], ...] = (
+            ("model", _MODEL_CALLS),
+            ("tool", _TOOL_CALLS),
+        )
+        for stream, member in streams:
+            text = _read_bounded(replay_dir / member, MAX_REPLAY_STREAM_BYTES)
+            for record in _jsonl(text):
+                row = _call_row(stream, record)
+                if row is not None:
+                    rows.append(row)
+    except _OverLimitError as over:
+        info = over.info
+        message = (
+            f"{info.member} is {info.size_bytes} bytes, over the {info.max_bytes}-byte bound "
+            "this view reads; no call was listed"
+        )
+        return [], "over_limit", 0, message
+    except Exception as exc:  # noqa: BLE001 -- unusable member: reported, never a 500
+        return [], "invalid", 0, _error_text(exc)
+    return rows[:MAX_CALL_ROWS], "present", max(0, len(rows) - MAX_CALL_ROWS), None
+
+
+def _parse_result(path: Path, run_id: str) -> dict[str, Any] | None:
+    """The result at *path* when it is a replay of *run_id*; ``None`` otherwise.
+
+    A replay result lives in a directory named after its ``replay_id`` (the replay
+    engine writes ``<base>/<replay_id>/replay_result.yaml``); a ``replay_result.yaml``
+    anywhere else -- inside a capsule, say -- is not listed.
+    """
+    import yaml  # noqa: PLC0415
+
+    text = _read_result_text(path, run_id)
+    if text is None or run_id not in text:  # cheap filter before parsing
+        return None
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return None
+    if not isinstance(doc, dict) or doc.get("replay_of_run_id") != run_id:
+        return None
+    if doc.get("replay_id") != path.parent.name:
+        return None
+    return doc
+
+
+def _recorded_replay(replay_dir: Path, doc: dict[str, Any]) -> RecordedReplay:
+    from novafabric.capture.secrets import redact_secrets_in_text  # noqa: PLC0415
+
+    calls, calls_state, not_listed, calls_error = _calls(replay_dir)
+    fidelity = doc.get("fidelity")
+    reason = _str_or_none(doc.get("divergence_reason"))
+    if reason is not None:
+        reason = redact_secrets_in_text(reason)[:_MAX_ERROR_CHARS]
+    return RecordedReplay(
+        replay_id=_str_or_none(doc.get("replay_id")) or replay_dir.name,
+        replay_dir=str(replay_dir),
+        mode=_str_or_none(doc.get("mode")),
+        status=_str_or_none(doc.get("status")),
+        start_time=_str_or_none(doc.get("start_time")),
+        end_time=_str_or_none(doc.get("end_time")),
+        exit_code=_int_or_none(doc.get("exit_code")),
+        divergence_reason=reason,
+        fidelity=fidelity if isinstance(fidelity, dict) else None,
+        counts=_counts(doc),
+        calls=calls,
+        calls_state=calls_state,
+        calls_not_listed=not_listed,
+        calls_error=calls_error,
+    )
+
+
+@dataclass
+class RecordedReplays:
+    """What :func:`recorded_replays` found for one run."""
+
+    listed: list[RecordedReplay] = field(default_factory=list)
+    #: Matching results beyond :data:`MAX_LISTED_REPLAYS`.
+    not_listed: int = 0
+    #: Directories past :data:`MAX_SCANNED_DIRS` per root: never examined.
+    dirs_not_scanned: int = 0
+    error: str | None = None
+
+
+def recorded_replays(run_id: str, roots: list[Path]) -> RecordedReplays:
+    """Replay results of *run_id* under *roots*, newest first."""
+    try:
+        seen: set[Path] = set()
+        found: list[tuple[str, Path, dict[str, Any]]] = []
+        not_scanned = 0
+        for root in roots:
+            try:
+                key = root.resolve()
+            except OSError:
+                continue
+            if key in seen:
+                continue
+            seen.add(key)
+            dirs, skipped = _candidate_dirs(root)
+            not_scanned += skipped
+            for child in dirs:
+                doc = _parse_result(child / _RESULT_FILE, run_id)
+                if doc is not None:
+                    found.append((str(doc.get("start_time") or ""), child, doc))
+        found.sort(key=lambda item: (item[0], item[1].name), reverse=True)
+        return RecordedReplays(
+            listed=[_recorded_replay(d, doc) for _, d, doc in found[:MAX_LISTED_REPLAYS]],
+            not_listed=max(0, len(found) - MAX_LISTED_REPLAYS),
+            dirs_not_scanned=not_scanned,
+        )
+    except Exception as exc:  # noqa: BLE001 -- reported to the user, never a 500
+        return RecordedReplays(error=_error_text(exc))
+
+
 class ReplayabilityResponse(BaseModel):
     """Body of ``GET /api/runs/{run_id}/replayability``."""
 
@@ -119,6 +495,14 @@ class ReplayabilityResponse(BaseModel):
     dashboard_modes: dict[str, bool]
     #: Per startable mode: the scope its route requires and whether the caller holds it.
     mode_access: dict[str, ModeAccess] = {}
+    #: Replay results already written for this run, newest first (read, never recomputed).
+    recorded_replays: list[RecordedReplay] = []
+    #: Matching results beyond :data:`MAX_LISTED_REPLAYS`.
+    recorded_replays_not_listed: int = 0
+    #: Directories never examined (past :data:`MAX_SCANNED_DIRS` per root): when non-zero,
+    #: an older replay of this run may exist and not be listed.
+    recorded_replays_dirs_not_scanned: int = 0
+    recorded_replays_error: str | None = None
 
 
 def _error_text(exc: BaseException) -> str:
@@ -233,10 +617,32 @@ def mode_access(held_scope: Any) -> dict[str, ModeAccess]:
     return out
 
 
-def replayability_view(run_id: str, cdir: Path, *, held_scope: Any = None) -> dict[str, Any]:
-    """The response body for *run_id*, whose capsule is *cdir* (pure read)."""
+def _capsule_run_id(run_id: str, cdir: Path) -> str:
+    """The run id replay results name (``replay_of_run_id`` is the manifest's ``run_id``)."""
+    try:
+        manifest = load_capsule_manifest(cdir)
+    except Exception:  # noqa: BLE001 -- reported by ``current_error``; match the route id
+        return run_id
+    found = manifest.get("run_id") if isinstance(manifest, dict) else None
+    return found if isinstance(found, str) and found else run_id
+
+
+def replayability_view(
+    run_id: str,
+    cdir: Path,
+    *,
+    held_scope: Any = None,
+    replay_roots: list[Path] | None = None,
+) -> dict[str, Any]:
+    """The response body for *run_id*, whose capsule is *cdir* (pure read).
+
+    *replay_roots* are the directories searched for this run's replay results;
+    by default ``$NOVAFABRIC_HOME/replays`` and the capsule's parent directory.
+    """
     current, current_error, over_limit = _current(cdir)
     recorded, recorded_state, recorded_error = _recorded(cdir)
+    roots = replay_roots if replay_roots is not None else [replays_root(), cdir.parent]
+    replays = recorded_replays(_capsule_run_id(run_id, cdir), roots)
     return ReplayabilityResponse(
         run_id=run_id,
         current=current,
@@ -247,6 +653,10 @@ def replayability_view(run_id: str, cdir: Path, *, held_scope: Any = None) -> di
         recorded_error=recorded_error,
         dashboard_modes=dict(DASHBOARD_STARTABLE_MODES),
         mode_access=mode_access(held_scope),
+        recorded_replays=replays.listed,
+        recorded_replays_not_listed=replays.not_listed,
+        recorded_replays_dirs_not_scanned=replays.dirs_not_scanned,
+        recorded_replays_error=replays.error,
     ).model_dump(mode="json")
 
 

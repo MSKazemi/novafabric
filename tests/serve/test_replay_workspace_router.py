@@ -283,3 +283,361 @@ class TestModeAccess:
         access = _get(client).json()["mode_access"]
         assert access and all(a["permitted"] for a in access.values())
         assert "mocked" not in access and "intervention" not in access
+
+
+# ── recorded replay results: outcome provenance (issue #269, second slice) ───────
+
+REPLAY_ID = "01KREPLAYRESULT00000000001"
+
+
+def _replay_result(run_id: str = RUN_ID, **overrides: object) -> dict[str, Any]:
+    """A mocked ``replay_result.yaml`` as ``ReplayEngine`` writes it."""
+    base: dict[str, Any] = {
+        "schema_version": "0.1.0",
+        "replay_id": REPLAY_ID,
+        "replay_of_run_id": run_id,
+        "mode": "mocked",
+        "status": "success",
+        "start_time": "2026-12-01T10:00:00+00:00",
+        "end_time": "2026-12-01T10:00:02+00:00",
+        "duration_ms": 2000,
+        "policy_flags_used": [],
+        "env_warnings": [],
+        "model_calls_mocked": 1,
+        "tool_calls_mocked": 1,
+        "tool_calls_live": 1,
+        "exit_code": 0,
+        "replay_contract": {
+            "model_calls_live": 1,
+            "tool_calls_not_interceptable": 2,
+            "child_processes_unobserved": 0,
+            "network_connections_live": 3,
+        },
+        "fidelity": {
+            "verdict": "diverged",
+            "normalization": "volatile-ids/1",
+            "checks": [
+                {"name": "exit_code", "equal": True, "recorded": 0, "replayed": 0},
+                {"name": "live_calls", "equal": False, "recorded": 0, "replayed": 2},
+            ],
+        },
+        "replay_capsule_ref": "capsule.yaml",
+    }
+    base.update(overrides)
+    return base
+
+
+_SECRET_PROMPT = "PROMPT-TEXT-MUST-NOT-LEAVE-THE-CAPSULE"
+
+
+def _write_replay(
+    root: Path,
+    result: dict[str, Any],
+    *,
+    name: str = REPLAY_ID,
+    replay_mode: str | None = "mocked",
+    models: list[Any] | None = None,
+    tools: list[Any] | None = None,
+) -> Path:
+    rdir = root / name
+    rdir.mkdir(parents=True)
+    (rdir / "replay_result.yaml").write_text(yaml.safe_dump(result))
+    if replay_mode is not None:
+        (rdir / "capsule.yaml").write_text(
+            yaml.safe_dump({"run_id": name, "replay_mode": replay_mode})
+        )
+        served_model = {
+            "model_call_id": "m-1",
+            "gen_ai.system": "openai",
+            "gen_ai.request.model": "gpt-4o-mini",
+            "gen_ai.request.messages": [{"role": "user", "content": _SECRET_PROMPT}],
+            "status": "success",
+        }
+        live_model = {
+            "model_call_id": "m-live",
+            "gen_ai.system": "mistral",
+            "extensions": {
+                "io.novafabric.replay_placeholder": "live",
+                "io.novafabric.replay_surface": "httpx",
+            },
+        }
+        served_tool = {
+            "tool_call_id": "t-1",
+            "tool_name": "search",
+            "arguments": {"q": _SECRET_PROMPT},
+            "mutation_class": "read",
+        }
+        refused_tool = {
+            "tool_call_id": "t-2",
+            "tool_name": "delete_file",
+            "mutation_class": "destructive",
+            "status": "denied",
+            "extensions": {
+                "io.novafabric.replay_placeholder": "refused",
+                "io.novafabric.replay_surface": "mcp",
+            },
+        }
+        model_rows = [served_model, live_model] if models is None else models
+        tool_rows = [served_tool, refused_tool] if tools is None else tools
+        (rdir / "model-calls.jsonl").write_text("".join(json.dumps(m) + "\n" for m in model_rows))
+        (rdir / "tool-calls.jsonl").write_text("".join(json.dumps(t) + "\n" for t in tool_rows))
+    return rdir
+
+
+@pytest.fixture
+def replays_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    from novafabric.serve.routers import replay_workspace
+
+    root = tmp_path / "replays"
+    root.mkdir()
+    monkeypatch.setattr(replay_workspace, "replays_root", lambda: root)
+    return root
+
+
+class TestRecordedReplays:
+    def test_none_recorded_is_an_empty_list(self, client: TestClient, replays_root: Path) -> None:
+        body = _get(client).json()
+        assert body["recorded_replays"] == []
+        assert body["recorded_replays_not_listed"] == 0
+        assert body["recorded_replays_error"] is None
+
+    def test_a_mocked_result_carries_its_verdict_counts_and_per_call_provenance(
+        self, client: TestClient, replays_root: Path
+    ) -> None:
+        rdir = _write_replay(replays_root, _replay_result())
+        (replay,) = _get(client).json()["recorded_replays"]
+        assert replay["replay_id"] == REPLAY_ID
+        assert replay["replay_dir"] == str(rdir)
+        assert replay["mode"] == "mocked"
+        assert replay["status"] == "success"
+        # The verdict is the recorded block, verbatim -- not recomputed.
+        assert replay["fidelity"] == _replay_result()["fidelity"]
+        assert replay["counts"]["model_calls_mocked"] == 1
+        assert replay["counts"]["model_calls_live"] == 1
+        assert replay["counts"]["tool_calls_not_interceptable"] == 2
+        assert replay["counts"]["network_connections_live"] == 3
+        assert "model_calls_not_servable" not in replay["counts"]  # absent stays absent
+        assert replay["calls_state"] == "present"
+        rows = {(c["stream"], c["call_id"]): c for c in replay["calls"]}
+        assert rows[("model", "m-1")]["provenance"] == "served"
+        assert rows[("model", "m-1")]["name"] == "gpt-4o-mini"
+        assert rows[("model", "m-live")]["provenance"] == "live"
+        assert rows[("model", "m-live")]["surface"] == "httpx"
+        assert rows[("tool", "t-1")]["provenance"] == "served"
+        assert rows[("tool", "t-2")]["provenance"] == "refused"
+        assert rows[("tool", "t-2")]["mutation_class"] == "destructive"
+
+    def test_no_request_response_or_argument_is_returned(
+        self, client: TestClient, replays_root: Path
+    ) -> None:
+        _write_replay(replays_root, _replay_result())
+        res = _get(client)
+        assert _SECRET_PROMPT not in res.text
+
+    def test_a_not_compared_verdict_is_never_upgraded(
+        self, client: TestClient, replays_root: Path
+    ) -> None:
+        fidelity = {
+            "verdict": "not_compared",
+            "normalization": "none",
+            "checks": [{"name": "exit_code", "equal": None, "recorded": None, "replayed": 0}],
+        }
+        _write_replay(replays_root, _replay_result(fidelity=fidelity))
+        (replay,) = _get(client).json()["recorded_replays"]
+        assert replay["fidelity"]["verdict"] == "not_compared"
+
+    def test_a_result_without_a_verdict_has_none(
+        self, client: TestClient, replays_root: Path
+    ) -> None:
+        result = _replay_result(mode="forensic")
+        del result["fidelity"]
+        _write_replay(replays_root, result, replay_mode=None)
+        (replay,) = _get(client).json()["recorded_replays"]
+        assert replay["fidelity"] is None
+        assert replay["calls_state"] == "absent"
+        assert replay["calls"] == []
+
+    def test_an_intervention_capsule_gives_no_per_call_provenance(
+        self, client: TestClient, replays_root: Path
+    ) -> None:
+        _write_replay(replays_root, _replay_result(mode="intervention"), replay_mode="intervention")
+        (replay,) = _get(client).json()["recorded_replays"]
+        assert replay["calls_state"] == "absent"
+
+    def test_another_runs_replay_is_not_listed(
+        self, client: TestClient, replays_root: Path
+    ) -> None:
+        _write_replay(replays_root, _replay_result(run_id=ADAPTER_RUN_ID))
+        assert _get(client).json()["recorded_replays"] == []
+        (other,) = _get(client, ADAPTER_RUN_ID).json()["recorded_replays"]
+        assert other["replay_id"] == REPLAY_ID
+
+    def test_a_replay_beside_the_capsule_is_found(
+        self, client: TestClient, capsule_dir: Path, replays_root: Path
+    ) -> None:
+        """The dashboard's own replay routes write into the capsule's parent directory."""
+        _write_replay(capsule_dir, _replay_result(mode="forensic"), replay_mode=None)
+        (replay,) = _get(client).json()["recorded_replays"]
+        assert replay["mode"] == "forensic"
+
+    def test_newest_first_and_bounded(
+        self, client: TestClient, replays_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from novafabric.serve.routers import replay_workspace
+
+        monkeypatch.setattr(replay_workspace, "MAX_LISTED_REPLAYS", 2)
+        for i in range(3):
+            _write_replay(
+                replays_root,
+                _replay_result(replay_id=f"R{i}", start_time=f"2026-12-0{i + 1}T00:00:00+00:00"),
+                name=f"R{i}",
+            )
+        body = _get(client).json()
+        assert [r["replay_id"] for r in body["recorded_replays"]] == ["R2", "R1"]
+        assert body["recorded_replays_not_listed"] == 1
+
+    def test_call_rows_are_bounded_and_counted(
+        self, client: TestClient, replays_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from novafabric.serve.routers import replay_workspace
+
+        monkeypatch.setattr(replay_workspace, "MAX_CALL_ROWS", 3)
+        _write_replay(replays_root, _replay_result())  # 4 calls
+        (replay,) = _get(client).json()["recorded_replays"]
+        assert len(replay["calls"]) == 3
+        assert replay["calls_not_listed"] == 1
+
+    def test_an_oversized_call_stream_lists_no_call(
+        self, client: TestClient, replays_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from novafabric.serve.routers import replay_workspace
+
+        rdir = _write_replay(replays_root, _replay_result())
+        size = (rdir / "model-calls.jsonl").stat().st_size
+        monkeypatch.setattr(replay_workspace, "MAX_REPLAY_STREAM_BYTES", size - 1)
+        (replay,) = _get(client).json()["recorded_replays"]
+        # A prefix would misstate provenance: no rows at all, and the reason says why.
+        assert replay["calls_state"] == "over_limit"
+        assert replay["calls"] == []
+        assert "model-calls.jsonl" in replay["calls_error"]
+        assert replay["fidelity"]["verdict"] == "diverged"
+
+    def test_malformed_and_linked_results_are_skipped_not_a_500(
+        self, client: TestClient, replays_root: Path, tmp_path: Path
+    ) -> None:
+        bad = replays_root / "01KBAD"
+        bad.mkdir()
+        (bad / "replay_result.yaml").write_text(f"replay_of_run_id: {RUN_ID}\n: : [unclosed")
+        outside = tmp_path / "outside"
+        _write_replay(outside, _replay_result())
+        (replays_root / "01KLINK").symlink_to(outside / REPLAY_ID)
+        res = _get(client)
+        assert res.status_code == 200
+        assert res.json()["recorded_replays"] == []
+
+    def test_a_linked_call_stream_is_not_followed(
+        self, client: TestClient, replays_root: Path
+    ) -> None:
+        rdir = _write_replay(replays_root, _replay_result())
+        (rdir / "tool-calls.jsonl").unlink()
+        (rdir / "tool-calls.jsonl").symlink_to(rdir / "model-calls.jsonl")
+        (replay,) = _get(client).json()["recorded_replays"]
+        assert replay["calls_state"] == "present"
+        assert {c["stream"] for c in replay["calls"]} == {"model"}
+
+    def test_a_malformed_replay_capsule_is_invalid_not_a_500(
+        self, client: TestClient, replays_root: Path
+    ) -> None:
+        rdir = _write_replay(replays_root, _replay_result())
+        (rdir / "capsule.yaml").write_text("replay_mode: [unclosed")
+        res = _get(client)
+        assert res.status_code == 200
+        (replay,) = res.json()["recorded_replays"]
+        assert replay["calls_state"] == "invalid"
+        assert replay["calls_error"]
+        assert replay["fidelity"]["verdict"] == "diverged"
+
+    def test_reading_replays_writes_nothing(
+        self, client: TestClient, replays_root: Path, capsule_dir: Path
+    ) -> None:
+        _write_replay(replays_root, _replay_result())
+        before = (_tree(replays_root), _tree(capsule_dir))
+        assert _get(client).status_code == 200
+        assert (_tree(replays_root), _tree(capsule_dir)) == before
+
+
+class TestRecordedReplayScanBounds:
+    def test_directories_past_the_scan_bound_are_counted_not_dropped(
+        self, client: TestClient, replays_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from novafabric.serve.routers import replay_workspace
+
+        monkeypatch.setattr(replay_workspace, "MAX_SCANNED_DIRS", 1)
+        # The older name sorts after the newer one and is past the bound.
+        _write_replay(replays_root, _replay_result(replay_id="01KOLD"), name="01KOLD")
+        (replays_root / "01KZZNEWER").mkdir()
+        body = _get(client).json()
+        assert body["recorded_replays"] == []
+        # replays root: 1 not scanned; the capsule directory's parent: 2 capsules, 1 not scanned.
+        assert body["recorded_replays_dirs_not_scanned"] == 2
+
+    def test_nothing_past_the_bound_reports_zero(
+        self, client: TestClient, replays_root: Path
+    ) -> None:
+        _write_replay(replays_root, _replay_result())
+        assert _get(client).json()["recorded_replays_dirs_not_scanned"] == 0
+
+    def test_a_result_not_in_its_replay_id_directory_is_not_listed(
+        self, client: TestClient, replays_root: Path
+    ) -> None:
+        """A ``replay_result.yaml`` inside some other directory (a capsule) is not a replay."""
+        _write_replay(replays_root, _replay_result(), name="01KSOMECAPSULE")
+        assert _get(client).json()["recorded_replays"] == []
+
+    def test_a_large_result_naming_another_run_in_its_tail_is_skipped(
+        self, client: TestClient, replays_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from novafabric.serve.routers import replay_workspace
+
+        monkeypatch.setattr(replay_workspace, "RESULT_TAIL_BYTES", 64)
+        # The run id appears early (an env warning) but the result is another run's.
+        other = _replay_result(
+            run_id=ADAPTER_RUN_ID, env_warnings=[{"key": "x", "message": RUN_ID}]
+        )
+        _write_replay(replays_root, other)
+        assert _get(client).json()["recorded_replays"] == []
+
+    def test_a_large_result_of_this_run_is_read_whole(
+        self, client: TestClient, replays_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from novafabric.serve.routers import replay_workspace
+
+        monkeypatch.setattr(replay_workspace, "RESULT_TAIL_BYTES", 64)
+        _write_replay(replays_root, _replay_result())
+        (replay,) = _get(client).json()["recorded_replays"]
+        assert replay["fidelity"]["verdict"] == "diverged"
+
+    def test_a_result_with_the_key_outside_the_tail_falls_back_to_a_full_read(
+        self, client: TestClient, replays_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from novafabric.serve.routers import replay_workspace
+
+        monkeypatch.setattr(replay_workspace, "RESULT_TAIL_BYTES", 64)
+        rdir = _write_replay(replays_root, _replay_result())
+        # Unsorted keys: replay_of_run_id first, a long tail after it.
+        doc = {"replay_of_run_id": RUN_ID, **_replay_result(), "zz_padding": "p" * 500}
+        (rdir / "replay_result.yaml").write_text(yaml.safe_dump(doc, sort_keys=False))
+        (replay,) = _get(client).json()["recorded_replays"]
+        assert replay["replay_id"] == REPLAY_ID
+
+    def test_an_oversized_result_is_skipped_not_a_500(
+        self, client: TestClient, replays_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from novafabric.serve.routers import replay_workspace
+
+        rdir = _write_replay(replays_root, _replay_result())
+        size = (rdir / "replay_result.yaml").stat().st_size
+        monkeypatch.setattr(replay_workspace, "MAX_RESULT_BYTES", size - 1)
+        res = _get(client)
+        assert res.status_code == 200
+        assert res.json()["recorded_replays"] == []
