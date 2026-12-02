@@ -1,0 +1,50 @@
+{
+  "_about": "Real-browser budgets for the embedded dashboard (issue #261, second slice), checked by tests/e2e/browser-budget.spec.ts (playwright.gates.config.ts) in the `browser-gates` job of .github/workflows/dashboard-browser.yml. Chromium only (Playwright's bundled build, pinned by package-lock.json). Every number is a count or a byte size read after a forced garbage collection (CDP HeapProfiler.collectGarbage, then Performance.getMetrics) or from the live DOM; nothing here is a wall-clock time. A failure names the metric, the measured value and the budget below. Raise a number only in the PR that needs it, and say why.",
+  "_measured": "Baseline: one local run of `npm run test:browser-gates` on 2026-12-02 (Linux x86-64, Node 24.21.0, @playwright/test 1.65.1, Chrome Headless Shell 159.0.8154.6, production build of this tree). Each budget is about 25% above the largest value measured, rounded up. Exceptions: maxRenderedEventRows is the code's own bound (two EVENT_PAGE pages of 200), not a measurement; heap growth is 2,000,000 bytes (about 2.5x the one laptop measurement of 788,360) because a single laptop run says little about the spread of a heap delta on a CI runner — tighten it once several CI runs have reported; and the DOM-node and listener growth metrics, whose baseline is near zero, carry a floor instead (200 nodes, 20 listeners). All three growth budgets are far below what one Runs tab left in memory per switch would add (a mounted Runs tab is about 1,100 elements). Every CI run writes its own values to the job summary and the `dashboard-browser-budget` artifact; when the runner's values differ, re-baseline from them.",
+  "fixture": {
+    "_about": "Synthetic, public-safe data generated in tests/e2e/fixtures/scale.ts. The server is mocked by Playwright route interception; no nova serve process runs.",
+    "serverRunTotal": 100000,
+    "runPageSize": 50,
+    "eventsInOneCapsule": 5000,
+    "navigationCycles": 10
+  },
+  "baseline": {
+    "runsList": {
+      "maxMountedRunRows": { "1440x900": 25, "390x844": 24 },
+      "maxMountedElements": { "1440x900": 1131, "390x844": 1228 },
+      "jsHeapUsedBytes": { "1440x900": 6839476, "390x844": 7030768 }
+    },
+    "eventsView": {
+      "maxRenderedEventRows": 400,
+      "maxMountedElements": 4028,
+      "jsHeapUsedBytes": 9718580
+    },
+    "navigation": {
+      "jsHeapUsedBytes": 6976972,
+      "jsHeapGrowthBytes": 788360,
+      "domNodeGrowth": 0,
+      "jsEventListenerGrowth": -3
+    }
+  },
+  "budget": {
+    "runsList": {
+      "_about": "Runs tab after loading pages up to the 500-run display limit and scrolling the list from top to bottom, at 1440x900 and 390x844. Maxima over every scroll step.",
+      "maxMountedRunRows": 32,
+      "maxMountedElements": 1540,
+      "jsHeapUsedBytes": 8800000
+    },
+    "eventsView": {
+      "_about": "Run detail, Events view, for one capsule with 5,000 model and tool calls, after one 'Show more'.",
+      "maxRenderedEventRows": 400,
+      "maxMountedElements": 5040,
+      "jsHeapUsedBytes": 12150000
+    },
+    "navigation": {
+      "_about": "Runs -> Registry -> Runs, loading three extra run pages on every visit. Growth is measured between the end of the warm-up (2 cycles) and the end of 10 more cycles; a component tree that is not released on unmount grows every number here once per cycle.",
+      "jsHeapUsedBytes": 8730000,
+      "jsHeapGrowthBytes": 2000000,
+      "domNodeGrowth": 200,
+      "jsEventListenerGrowth": 20
+    }
+  }
+}

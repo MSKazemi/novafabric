@@ -215,8 +215,12 @@ keyboard tablist (←/→, Home/End):
   `novaseal.yaml` on the server the capsule is verified from its own files, as
   `nova verify` does, and the verdict says so ("verified from the capsule alone": no
   local Merkle log, no operator trust anchors). *Sealed but not verifiable here* appears
-  only against an older server that returns no checks. The bundled static dashboard
-  picks this up after the next dashboard rebuild.
+  only against an older server that returns no checks. The headline reads *Seal
+  verified* only when the server's verdict is valid, no component check (signature,
+  timestamp, log inclusion) reported a failure, and the per-check list below has no
+  failed check; a component the server did not check reads *not checked*, never *ok*.
+  A server that returns checks but no verdict gets *No verdict*. The bundled static
+  dashboard picks this up after the next dashboard rebuild.
 - **Lineage** — the run's spool-lineage edges as neighbours in both directions; click one
   to open it (even if it is not in the loaded list) or **Compare** it with this run.
 - **Secrets / Forensics / Children** — unchanged.
@@ -1532,10 +1536,13 @@ setup. The limits are documented here so they are visible before they bite.
 | **NovaSeal Merkle log verify** is O(N) on either backend | `serve/app.py`, `nova seal log verify` | **Scale-S4 shipped v0.38.0** — set `NOVAFABRIC_SEAL_DB_PATH=postgresql://…` for the Postgres Merkle log. ⚠ Postgres removes the SQLite table scan but **not** the O(N) cost: the root is recomputed from every leaf either way (~1.9 s at 1M entries). The originally-published p99 < 200 ms figure was never met and is withdrawn by decision (ADR-0268): full recompute is the guarantee and its linear cost is documented — see `docs/releases/v0.38.0.md`. |
 | **SQLite registry** breaks at ~1M rows | No partitioning in SQLite | Flip `NOVAFABRIC_METADATA_BACKEND=postgres` — the Postgres tier (`PostgresMetadataStore`) is already implemented. |
 
-### Performance budgets *(experimental — issue #261, first slice)*
+<a id="performance-budgets-experimental--issue-261-first-slice"></a>
 
-Two kinds of regression gate run in CI today. Both count things, neither times
-anything, so the same commit gives the same result on any runner.
+### Performance budgets *(experimental — issue #261)*
+
+Three kinds of regression gate run in CI today. All of them count things or
+measure bytes, none times anything, so the same commit gives about the same
+result on any runner.
 
 - **Bundle-size budget** *(works today, CI `web` job)*. After the production
   build, `npm run check:bundle` (`ui/dashboard/scripts/check-bundle-budget.mjs`)
@@ -1559,11 +1566,44 @@ anything, so the same commit gives the same result on any runner.
   verification never read as passed while the request is pending, after it fails,
   or while the bundle is still loading.
 
-Not covered yet *(future design)*: measurements in a real browser (interaction
-latency, long tasks, heap growth over a long session, frame rate, network bytes),
-graph rendering at 1,000+ nodes, and the 390–1440 px width matrix. The Playwright
-suites under `ui/dashboard/tests/e2e` exist but do not run in CI; running them
-there needs a browser runner and a served build.
+- **Real-browser budgets** *(experimental, `dashboard-browser.yml` workflow,
+  runs on pull requests and pushes that change `ui/dashboard/`)*. The job builds the
+  production site and runs two Playwright specs in Chromium against a mocked server
+  (route interception, no `nova serve`):
+  - `tests/e2e/browser-budget.spec.ts` uses a synthetic population of 100,000 runs
+    and a 5,000-event capsule. It loads Runs pages up to the 500-run display limit
+    and scrolls the list from top to bottom at 1440×900 and 390×844, opens the
+    Events view and shows one more page, and switches Runs → Registry → Runs twelve
+    times. It reads mounted rows and elements from the live DOM, and the JS heap,
+    DOM-node and event-listener counts through the DevTools Protocol
+    (`Performance.getMetrics`) right after a forced garbage collection. Heap,
+    node and listener *growth* is measured over the last ten switches, after two
+    warm-up switches.
+  - `tests/e2e/proof-status.spec.ts` checks that a tampered capsule (the signature
+    verifies, an evidence file does not), a server that returns no verdict, and a
+    failed verify request, and a `valid: true` verdict sent with a failed signature
+    check never show *Seal verified* or *Every check passed*, and
+    that an aggregate the server refused is shown as refused, without the totals
+    sent with it.
+
+  The budgets live in `ui/dashboard/browser-budget.json`. A failure names the
+  metric, the measured value and the budget. The budgets are about 25% above one
+  measured baseline (recorded in the same file: for example 25 mounted run rows and
+  about 1,200 elements for 500 loaded runs, 4,028 elements in the Events view, a JS
+  heap of 7–10 MB, and 0.8 MB of heap growth over ten tab switches). Heap growth
+  has a wider 2 MB budget until CI runners have reported its spread; DOM-node and
+  listener growth, whose baseline is near zero, carry a small floor instead. Each run writes
+  the measured values to the job summary and to the `dashboard-browser-budget`
+  artifact. To run the gate yourself, from `ui/dashboard/`: `npm run build`, then
+  `npx playwright install chromium`, then `npm run test:browser-gates`
+  (`playwright.gates.config.ts` serves the built `dist/` with `astro preview` on
+  127.0.0.1).
+
+Not covered yet *(future design)*: interaction latency (INP), long tasks, frame
+rate and network bytes (all wall-clock or load dependent, so not stable enough for
+a CI gate yet), graph rendering at 1,000+ nodes, the 768 px and 1024 px widths,
+and a real `nova serve` backend instead of mocked responses. The other Playwright
+suites under `ui/dashboard/tests/e2e` still do not run in CI.
 
 ### Storage backends — three separate systems
 

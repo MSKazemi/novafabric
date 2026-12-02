@@ -61,8 +61,9 @@ checked against a seeded plan), see [Synthetic workload and verification oracle]
 - **Network + browser rendering** — TestClient is in-process; wire latency and
   React rendering are outside the gate. The frontend's own guards are
   virtualized tables and code-split tabs.
-  CI checks those guards by count, not by timing: a bundle-size budget and
-  bounded-DOM tests (see [Performance budgets](../dashboard.md#performance-budgets-experimental--issue-261-first-slice)).
+  CI checks those guards by count, not by timing: a bundle-size budget,
+  bounded-DOM tests, and real-browser DOM, heap and listener budgets in Chromium
+  against mocked responses (see [Performance budgets](../dashboard.md#performance-budgets-experimental--issue-261)).
 - **Postgres tier** — the `/v0` API's keyset path is exercised by the existing
   `postgres-scale` nightly job; this gate is deliberately SQLite-only to prove
   the *local-first* tier holds at 100K rows.
