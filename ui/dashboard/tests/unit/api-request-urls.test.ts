@@ -31,12 +31,13 @@ afterEach(() => {
 });
 
 describe('request() URL construction', () => {
-  it('sends the safety-case template and the token as separate query parameters', async () => {
+  it('sends the safety-case template as one query parameter and no token in the URL', async () => {
     await api.getRunSafetyCase('run-1', 'clymer-generic-v0');
     const url = new URL(fetched[0]);
     expect(fetched[0].match(/\?/g)).toHaveLength(1);
     expect(url.searchParams.get('template')).toBe('clymer-generic-v0');
-    expect(url.searchParams.get('token')).toBe('tok');
+    // #278: the token travels in the Authorization header (token-never-in-fetch-url.test.ts).
+    expect(url.searchParams.has('token')).toBe(false);
   });
 
   it('drops undefined and null query values instead of sending "undefined"', async () => {
@@ -49,7 +50,7 @@ describe('request() URL construction', () => {
 
   it('encodes each segment of a run file path', async () => {
     await api.getRunFile('run-1', 'sub dir/a#b?c.json');
-    expect(fetched[0]).toContain('/api/runs/run-1/file/sub%20dir/a%23b%3Fc.json?token=tok');
+    expect(fetched[0]).toBe('http://127.0.0.1:4321/api/runs/run-1/file/sub%20dir/a%23b%3Fc.json');
     const url = new URL(fetched[0]);
     expect(url.pathname).toBe('/api/runs/run-1/file/sub%20dir/a%23b%3Fc.json');
   });
