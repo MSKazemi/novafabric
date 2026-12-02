@@ -13,6 +13,7 @@ import {
   FRESHNESS_TICK_MS,
   describeFreshness,
   livePhase,
+  type FreshnessText,
   type FreshnessTone,
   type LiveTracker,
 } from '../../lib/freshness';
@@ -57,6 +58,21 @@ export default function FreshnessIndicator({
   const phase = livePhase(tracker, now);
   const f = describeFreshness(phase, tracker.currentAt, now, clock);
 
+  return <FreshnessBadge text={f} phase={phase} subject={subject} />;
+}
+
+export interface FreshnessBadgeProps {
+  text: FreshnessText;
+  /** Machine-readable state, exposed as `data-freshness` (tests, styling). */
+  phase: string;
+  subject: string;
+}
+
+/**
+ * The presentational part, shared with `PollFreshnessIndicator`: the state
+ * word in a polite live region, the ageing detail outside it.
+ */
+export function FreshnessBadge({ text: f, phase, subject }: FreshnessBadgeProps) {
   return (
     <span
       className="flex items-center gap-1 text-2xs font-mono"

@@ -946,6 +946,12 @@ export interface RunStreamStatus {
   retryInMs: number | null;
   /** The browser reports no network; the next attempt waits for its `online` event. */
   waitingForNetwork: boolean;
+  /**
+   * The tab is hidden; the next attempt waits until it is visible again
+   * (a background tab does not keep retrying a dead server). Optional: absent
+   * means false.
+   */
+  waitingForVisible?: boolean;
 }
 
 /**
@@ -958,7 +964,9 @@ export interface RunStreamStatus {
  * tabs do not reconnect in lockstep; the attempt counter resets only after a
  * connection has stayed up for `stableMs` or delivered an event, so a server
  * that accepts and immediately drops cannot cause a tight reconnect loop. While
- * the browser is offline no attempt is made until its `online` event.
+ * the browser is offline no attempt is made until its `online` event, and while
+ * the tab is hidden no attempt is made until it is visible again (an open
+ * connection is left open while hidden; only retries wait).
  * `onStatus` reports live connection state so the UI can show "reconnecting…".
  */
 /** Tunables for the exponential-backoff reconnect loop (exported for tests). */
@@ -1019,13 +1027,26 @@ export function openManagedRunStream(
   let hadFailure = false;
   let openedAt: number | null = null;
   let waitingForNetwork = false;
+  let waitingForVisible = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
 
   const browserOffline = (): boolean =>
     typeof navigator !== 'undefined' && navigator.onLine === false;
+  const pageHidden = (): boolean =>
+    typeof document !== 'undefined' && document.hidden === true;
 
   const report = (connected: boolean, retryInMs: number | null, reconnected = false): void => {
-    onStatus?.(connected, { connected, reconnected, attempt, retryInMs, waitingForNetwork });
+    onStatus?.(connected, {
+      connected, reconnected, attempt, retryInMs, waitingForNetwork, waitingForVisible,
+    });
+  };
+
+  /** True (and reported) when the attempt must wait for the tab to become visible. */
+  const deferWhileHidden = (): boolean => {
+    if (!pageHidden()) return false;
+    waitingForVisible = true;
+    report(false, null);
+    return true;
   };
 
   const scheduleRetry = (): void => {
@@ -1036,6 +1057,7 @@ export function openManagedRunStream(
       return;
     }
     waitingForNetwork = false;
+    if (deferWhileHidden()) return;
     const delay = jitteredBackoffDelay(attempt, random);
     timer = setTimeout(connect, delay);
     report(false, delay);
@@ -1050,6 +1072,9 @@ export function openManagedRunStream(
       return;
     }
     waitingForNetwork = false;
+    // The first connection opens even in a background tab; only retries wait.
+    if (hadFailure && deferWhileHidden()) return;
+    waitingForVisible = false;
     const current = new EventSource(url);
     es = current;
     current.onopen = () => {
@@ -1086,12 +1111,23 @@ export function openManagedRunStream(
   };
   if (typeof window !== 'undefined') window.addEventListener('online', onOnline);
 
+  const onVisibility = (): void => {
+    if (closed || !waitingForVisible || pageHidden() || es || timer) return;
+    waitingForVisible = false;
+    // Jittered, like onOnline: tabs revealed together must not stampede.
+    const delay = jitteredBackoffDelay(1, random);
+    timer = setTimeout(connect, delay);
+    report(false, delay);
+  };
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
+
   connect();
 
   return {
     close(): void {
       closed = true;
       if (typeof window !== 'undefined') window.removeEventListener('online', onOnline);
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
       if (timer) { clearTimeout(timer); timer = null; }
       if (es) { es.close(); es = null; }
     },
