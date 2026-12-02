@@ -57,7 +57,7 @@ function HoldRow({
           'shrink-0 text-[10px] font-mono px-2 py-1 rounded border',
           releasing
             ? 'border-[var(--color-border)] text-[var(--color-text-faint)] cursor-wait'
-            : 'border-[var(--color-status-failure)] text-[var(--color-status-failure)] hover:bg-[var(--color-status-failure)] hover:text-white',
+            : 'border-[var(--color-status-failure)] text-[var(--color-status-failure)] hover:bg-[var(--color-status-failure)] hover:text-[var(--color-on-status)]',
         )}
       >
         {releasing ? 'releasing…' : 'release'}
@@ -165,7 +165,7 @@ function PlaceHoldForm({ onCreated, registryNames }: { onCreated: () => void; re
             'text-xs font-mono px-3 py-1.5 rounded border',
             submitting || !registry.trim() || !reason.trim()
               ? 'border-[var(--color-border)] text-[var(--color-text-faint)] cursor-not-allowed'
-              : 'border-[var(--color-status-pending)] text-[var(--color-status-pending)] hover:bg-[var(--color-status-pending)] hover:text-[var(--color-bg)]',
+              : 'border-[var(--color-status-pending)] text-[var(--color-status-pending)] hover:bg-[var(--color-status-pending)] hover:text-[var(--color-on-status)]',
           )}
         >
           {submitting ? 'placing…' : 'place hold'}
