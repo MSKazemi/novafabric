@@ -237,6 +237,22 @@ longer forwards the submitting shell's environment (ADR-0270).
   recorded edge per step, using the same one-direction walk as the hop count (provenance or
   blast radius) and saying so when only a mixed-direction path exists. A line above every entity view reads *Showing N of M nodes* for the loaded edges
   or the scoped neighbourhood. No new route, request or dependency.
+- **`GET /api/stats` counts incomplete captures (#273, experimental).** A new optional field,
+  `incomplete_run_count`, counts the runs whose capsule still carries
+  `metadata.capture_incomplete` (the same check as the run list's `capture_incomplete`, so
+  the two agree); they stay in the counts by recorded status too. It reads the capsules, not
+  the runs index, which holds no metadata. It is `null` with the run counts when the index
+  is behind the disk. Each manifest's answer is kept against its file signature, so a
+  refresh re-reads only manifests that changed, and at most 2,000 manifests or 64 MiB per
+  refresh: a larger store reports `null` (not counted yet, never 0) until it has been
+  checked in full. The dashboard's Home tab uses it when present: *N captures incomplete*
+  for the whole store (never fewer than the recent runs it lists as incomplete) and an
+  *incomplete* tile on the *Debug & Investigate* card; with an older server (field absent)
+  or `null` it keeps the recent-runs wording.
+  Additive: no new route, no schema or CLI change. Docs: `docs/api-reference.md`,
+  `docs/dashboard.md` (*Incomplete captures*). Tests:
+  `tests/serve/test_stats_incomplete_count.py`,
+  `ui/dashboard/tests/unit/home-tab-incomplete-count.test.tsx`.
 
 ### Changed
 

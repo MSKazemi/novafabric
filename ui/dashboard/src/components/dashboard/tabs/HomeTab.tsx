@@ -32,6 +32,8 @@ interface HomeCounts {
   totalRuns: number | null;
   failedRuns: number | null;
   passedRuns: number | null;
+  /** #273: the server's store-wide count; `null` when it sent none (older server). */
+  incompleteRuns: number | null;
   runsRefusal: string | null;
   totalAssets: number;
   pendingEval: number;
@@ -96,7 +98,7 @@ function JourneyCard({
       <div className="text-xl mb-2">{icon}</div>
       <h3 className="text-sm font-semibold text-[var(--color-text)] mb-1">{title}</h3>
       <p className="text-xs text-[var(--color-text-faint)] leading-relaxed mb-3">{description}</p>
-      <div className="flex gap-4 pt-3 border-t border-[var(--color-border)]">
+      <div className="flex flex-wrap gap-x-4 gap-y-2 pt-3 border-t border-[var(--color-border)]">
         {stats.map((s) => (
           <div key={s.label}>
             <div className={clsx('text-base font-bold tabular-nums', toneClass[s.tone ?? 'normal'])}>
@@ -274,6 +276,7 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
         totalRuns: statsRes.run_count,
         failedRuns: statsRes.failed_run_count,
         passedRuns: statsRes.passed_run_count,
+        incompleteRuns: typeof statsRes.incomplete_run_count === 'number' ? statsRes.incomplete_run_count : null,
         runsRefusal: statsRes.aggregate && !statsRes.aggregate.computable
           ? `${statsRes.aggregate.reason ?? 'run counts unavailable'} — ${statsRes.aggregate.remedy ?? ''}`
           : null,
@@ -339,10 +342,17 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
       .catch(() => { /* leave null */ });
   }, []);
 
-  // #273: /api/stats counts by recorded status only, so a capture that stopped part way
-  // (recorded `success`) is in "passed" there. Only the recent runs listed below carry
-  // the flag; the header never says "all passing" and names the incomplete ones it sees.
+  // #273: /api/stats counts by recorded status, so a capture that stopped part way
+  // (recorded `success`) is in "recorded success" there. A current server also sends
+  // `incomplete_run_count` for the whole store, used when present. An older server does
+  // not: then only the recent runs listed below carry the flag, and the header names the
+  // incomplete ones it sees. Either way it never says "all passing". The stats may be up
+  // to 30 s older than the run list, so the store count never shows fewer than the
+  // recent runs flagged.
   const recentIncomplete = recentRuns.filter(r => r.capture_incomplete === true).length;
+  const serverIncomplete = counts?.incompleteRuns ?? null;
+  const storeIncomplete = serverIncomplete === null ? null : Math.max(serverIncomplete, recentIncomplete);
+  const anyIncomplete = (storeIncomplete ?? 0) > 0 || recentIncomplete > 0;
 
   return (
     <div className="space-y-4">
@@ -357,7 +367,11 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
             ) : (
               <StatusPill ok={counts.failedRuns === 0} label={counts.failedRuns === 0 ? 'No failed runs' : `${counts.failedRuns} failed run${counts.failedRuns === 1 ? '' : 's'}`} />
             )}
-            {recentIncomplete > 0 && (
+            {storeIncomplete !== null ? (storeIncomplete > 0 && (
+              <span data-testid="home-incomplete" title="Captures that stopped before their final manifest, in the whole store; nova validate fails them. They are also counted by recorded status.">
+                <StatusPill ok={false} label={`${storeIncomplete} capture${storeIncomplete === 1 ? '' : 's'} incomplete`} />
+              </span>
+            )) : recentIncomplete > 0 && (
               <span data-testid="home-recent-incomplete" title="A capture that stopped before its final manifest; nova validate fails it.">
                 <StatusPill ok={false} label={`${recentIncomplete} recent capture${recentIncomplete === 1 ? '' : 's'} incomplete`} />
               </span>
@@ -385,8 +399,12 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
           stats={[
             { value: counts?.totalRuns ?? '—', label: 'total runs' },
             { value: counts?.failedRuns ?? '—', label: 'failed', tone: (counts?.failedRuns ?? 0) > 0 ? 'failure' : 'normal' },
-            // Recorded status `success`, incomplete captures included (see recentIncomplete).
-            { value: counts?.passedRuns ?? '—', label: 'recorded success', tone: recentIncomplete > 0 ? 'normal' : 'success' },
+            // Recorded status `success`, incomplete captures included (see storeIncomplete).
+            { value: counts?.passedRuns ?? '—', label: 'recorded success', tone: anyIncomplete ? 'normal' : 'success' },
+            // Only with the server's store-wide count: a count of recent runs is not a total.
+            ...(storeIncomplete !== null
+              ? [{ value: storeIncomplete, label: 'incomplete', tone: storeIncomplete > 0 ? 'pending' as const : 'normal' as const }]
+              : []),
           ]}
           cta="Go to Runs"
           onClick={() => onNavigate('runs')}
