@@ -847,8 +847,11 @@ dashboard compares the response with the contract and capabilities it was built 
 also recorded as `info.x-nova-api-contract` in `api/openapi-dashboard.yaml`).
 
 **The notice** *(works today)*. When the two differ, a notice appears above the current view. It is a
-polite status region and never disables anything; the server still answers every action. It says, in
-words:
+labelled complementary region, not a live region: a screen reader hears one summary sentence once,
+through a separate polite announcement, and the notice's details and **Dismiss** button are never
+re-announced. It never disables anything; the server still answers every action. When the server
+cannot be read, the dashboard tries again after 5 s, 30 s and 2 min, then stops until the page is
+reloaded. It says, in words:
 
 - **What differs:** for example "the server (novafabric 0.108.0, API contract 1.0) does not serve: Replay workspace";
 - **What still works:** for example "Everything else works. That view will show an error from the server.";

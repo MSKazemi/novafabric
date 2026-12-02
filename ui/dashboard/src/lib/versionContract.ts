@@ -12,7 +12,7 @@
  * Capabilities are the primary signal; the contract version only names a
  * breaking change (MAJOR) or an additive one (MINOR).
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, getConnection, type ServerVersionInfo } from './api';
 
 /**
@@ -202,17 +202,44 @@ export function resetServerVersionCache(): void {
   probeCache = null;
 }
 
-/** React hook: the diagnosis, or null while loading. */
-export function useContractDiagnosis(): ContractDiagnosis | null {
+/**
+ * Delays before re-reading `/api/version` after a failed read (network error,
+ * refusal, malformed body). Bounded: after the last one the diagnosis stays
+ * `unknown` until the component remounts — never an unbounded poll.
+ */
+export const PROBE_RETRY_DELAYS_MS: readonly number[] = [5_000, 30_000, 120_000];
+
+/**
+ * React hook: the diagnosis, or null while loading. A failed read is retried
+ * after each of `retryDelaysMs` (one shared request per attempt via the cache);
+ * a 404 or a readable answer is final.
+ */
+export function useContractDiagnosis(
+  retryDelaysMs: readonly number[] = PROBE_RETRY_DELAYS_MS,
+): ContractDiagnosis | null {
   const [d, setD] = useState<ContractDiagnosis | null>(null);
+  // Keyed by value, so a caller passing a fresh array literal each render does
+  // not restart the probe (which would turn the bounded retry into a loop).
+  const delays = useRef(retryDelaysMs);
+  delays.current = retryDelaysMs;
+  const delaysKey = retryDelaysMs.join(',');
   useEffect(() => {
     let live = true;
-    loadServerVersion().then((p) => {
-      if (live) setD(diagnoseContract(p));
-    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const attempt = (n: number) => {
+      loadServerVersion().then((p) => {
+        if (!live) return;
+        setD(diagnoseContract(p));
+        if (p.kind === 'failed' && n < delays.current.length) {
+          timer = setTimeout(() => attempt(n + 1), delays.current[n]);
+        }
+      });
+    };
+    attempt(0);
     return () => {
       live = false;
+      if (timer) clearTimeout(timer);
     };
-  }, []);
+  }, [delaysKey]);
   return d;
 }

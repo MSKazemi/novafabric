@@ -81,11 +81,32 @@ export function explain(d: ContractDiagnosis): { differs: string; works: string;
   }
 }
 
-/** Non-blocking notice shown above the current view when versions differ. */
-export function VersionNotice() {
-  const d = useContractDiagnosis();
+/**
+ * Non-blocking notice shown above the current view when versions differ.
+ *
+ * The notice itself is a plain labelled region (`aside`), not a live region,
+ * so its Dismiss button and its detail lines are never re-announced. A
+ * separate visually hidden polite live region is mounted empty from the start
+ * and receives one summary sentence when a mismatch is first found, so a
+ * screen reader hears it once. A found mismatch is final (only failed reads
+ * are retried), and dismissing empties the region silently.
+ */
+export function VersionNotice({ retryDelaysMs }: { retryDelaysMs?: readonly number[] } = {}) {
+  const d = useContractDiagnosis(retryDelaysMs);
   const [dismissed, setDismissed] = useState<string | null>(readDismissed);
-  if (!d || !shouldNotify(d) || dismissed === signature(d)) return null;
+  const visible = !!d && shouldNotify(d) && dismissed !== signature(d);
+  const announcement = visible && d ? `Dashboard and server versions differ. ${explain(d).differs}` : '';
+  return (
+    <>
+      <p className="sr-only" aria-live="polite" aria-atomic="true" data-testid="version-announcement">
+        {announcement}
+      </p>
+      {visible && d && <NoticeBody d={d} onDismiss={setDismissed} />}
+    </>
+  );
+}
+
+function NoticeBody({ d, onDismiss }: { d: ContractDiagnosis; onDismiss: (sig: string) => void }) {
   const { differs, works, fix } = explain(d);
   const dismiss = () => {
     const sig = signature(d);
@@ -94,17 +115,18 @@ export function VersionNotice() {
     } catch {
       /* private mode: dismiss for this page only */
     }
-    setDismissed(sig);
+    onDismiss(sig);
   };
   return (
-    <section
-      role="status"
-      aria-label="Dashboard and server versions differ"
+    <aside
+      aria-labelledby="version-notice-heading"
       data-testid="version-notice"
       className="mx-4 mt-3 rounded border border-[color-mix(in_oklab,var(--color-status-pending)_40%,transparent)] bg-[color-mix(in_oklab,var(--color-status-pending)_8%,transparent)] px-3 py-2.5 text-[11px] text-[var(--color-text-muted)]"
     >
       <div className="flex items-start justify-between gap-3">
-        <p className="text-xs font-medium text-[var(--color-text)]">Dashboard and server versions differ</p>
+        <p id="version-notice-heading" className="text-xs font-medium text-[var(--color-text)]">
+          Dashboard and server versions differ
+        </p>
         <button
           type="button"
           onClick={dismiss}
@@ -130,7 +152,7 @@ export function VersionNotice() {
       <p className="mt-1.5 text-2xs text-[var(--color-text-faint)]">
         Full version details: press ? (About this console).
       </p>
-    </section>
+    </aside>
   );
 }
 

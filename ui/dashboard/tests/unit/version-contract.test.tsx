@@ -158,7 +158,7 @@ describe('VersionNotice', () => {
   it('explains what differs, what works and what to do — without blocking', async () => {
     serverVersion.mockResolvedValue(info({ version: '0.108.0', capabilities: ALWAYS.filter((c) => c !== 'replay_workspace') }));
     render(<VersionNotice />);
-    const notice = await screen.findByRole('status', { name: 'Dashboard and server versions differ' });
+    const notice = await screen.findByRole('complementary', { name: 'Dashboard and server versions differ' });
     expect(notice).toHaveTextContent('What differs:');
     expect(notice).toHaveTextContent('Replay workspace');
     expect(notice).toHaveTextContent('novafabric 0.108.0');
@@ -201,6 +201,74 @@ describe('VersionNotice', () => {
     render(<VersionNotice />);
     await screen.findByTestId('version-notice');
     expect(serverVersion).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('VersionNotice is not a live region', () => {
+  it('announces the mismatch once through a separate polite region; the notice and its button are outside it', async () => {
+    serverVersion.mockResolvedValue(info({ version: '0.108.0', capabilities: ALWAYS.filter((c) => c !== 'replay_workspace') }));
+    render(<VersionNotice />);
+    const live = screen.getByTestId('version-announcement');
+    // Mounted empty before the answer arrives, so the later text is announced.
+    expect(live).toHaveAttribute('aria-live', 'polite');
+    expect(live).toHaveTextContent('');
+    const notice = await screen.findByTestId('version-notice');
+    expect(live).toHaveTextContent('Dashboard and server versions differ.');
+    expect(live).toHaveTextContent('Replay workspace');
+    expect(notice.tagName).toBe('ASIDE');
+    expect(notice).not.toHaveAttribute('role', 'status');
+    expect(notice).not.toHaveAttribute('aria-live');
+    expect(notice.closest('[aria-live]')).toBeNull();
+    const button = screen.getByRole('button', { name: /dismiss/i });
+    expect(button.closest('[aria-live]')).toBeNull();
+    expect(live.contains(button)).toBe(false);
+  });
+
+  it('dismissing empties the announcement', async () => {
+    serverVersion.mockResolvedValue(info({ api_contract: '2.0' }));
+    render(<VersionNotice />);
+    await screen.findByTestId('version-notice');
+    fireEvent.click(screen.getByRole('button', { name: /dismiss/i }));
+    expect(screen.getByTestId('version-announcement')).toHaveTextContent('');
+  });
+});
+
+describe('a failed read is retried with a bounded backoff', () => {
+  const FAST = [10, 10] as const;
+
+  it('retries while mounted and shows the notice once the server answers', async () => {
+    serverVersion
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValue(info({ api_contract: '2.0' }));
+    render(<VersionNotice retryDelaysMs={FAST} />);
+    expect(await screen.findByTestId('version-notice')).toBeInTheDocument();
+    expect(serverVersion).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops after the last delay — no unbounded polling', async () => {
+    serverVersion.mockRejectedValue(new TypeError('Failed to fetch'));
+    render(<VersionNotice retryDelaysMs={FAST} />);
+    await waitFor(() => expect(serverVersion).toHaveBeenCalledTimes(1 + FAST.length));
+    await new Promise((r) => setTimeout(r, 60));
+    expect(serverVersion).toHaveBeenCalledTimes(1 + FAST.length);
+    expect(screen.queryByTestId('version-notice')).toBeNull();
+  });
+
+  it('a 404 is final and not retried', async () => {
+    serverVersion.mockRejectedValue(new Http404('404 Not Found'));
+    render(<VersionNotice retryDelaysMs={FAST} />);
+    await screen.findByTestId('version-notice');
+    await new Promise((r) => setTimeout(r, 40));
+    expect(serverVersion).toHaveBeenCalledTimes(1);
+  });
+
+  it('a pending retry is cancelled on unmount', async () => {
+    serverVersion.mockRejectedValue(new TypeError('Failed to fetch'));
+    const { unmount } = render(<VersionNotice retryDelaysMs={[200]} />);
+    await waitFor(() => expect(serverVersion).toHaveBeenCalledTimes(1));
+    unmount();
+    await new Promise((r) => setTimeout(r, 300)); // past the 200 ms retry
+    expect(serverVersion).toHaveBeenCalledTimes(1);
   });
 });
 
