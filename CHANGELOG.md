@@ -682,7 +682,8 @@ longer forwards the submitting shell's environment (ADR-0270).
   `[REDACTED]` (the access log stays off). In the dashboard source, the run summary's **Copy link**
   and the evidence cart's `added_from` drop `token`/`access_token`, and start-up strips `?token=`
   from the address bar even when storing it fails. The bundled dashboard picks this up at its next
-  rebuild. The API requests and the `/api/runs/stream` event stream still send `?token=`.
+  rebuild. API requests move the token to a header in a later entry of this section; the
+  `/api/runs/stream` event stream still sends `?token=`.
 - **`nova support-bundle` no longer shows who and where a bundle was made on, and says what is inside it (experimental).** The redaction rules removed credentials but not identity. `doctor.json` held the absolute registry path (`/home/<user>/…`), `logs/README.txt` the absolute log directory, and log lines the machine's host name. Every tar entry also carried the local account's user and group name, because `tarfile` records the owner. Each member is now scrubbed before it is written: the home directory becomes `~`, the name after a home prefix (`/home/`, `/Users/`, `C:\Users\`, also JSON-escaped or URL-encoded) and the current user name after `/scratch/`, `/work/`, `/tmp/` or `/var/tmp/` or in a `user=` field become `[USER]`, and this host's name, full and short, becomes `[HOSTNAME]` where it stands as a whole word (case-sensitive), in log file names too. The scrub is narrow so diagnostic text survives: a host named `linux` leaves `Linux-6.8` alone, a host joined by `-` or `_` is kept, and `versions.json` is not scrubbed. It is local-only (no DNS lookup). Tar entries carry uid/gid 0 and no owner names. The scrub is specific to the bundle, so audit-log and SIEM redaction are unchanged; `manifest.json` gains an additive `local_scrub_version` (`v1`). A new `MANIFEST.txt` member lists every file and why it is there, what is missing and why, what is never collected, which rules ran, and what to check before sharing. Remote host names, IP addresses and database user names are kept, because they are often the diagnosis. The command now ends with a review reminder. Its help text no longer says no secret can ever be included, and `--log-window-hours` is described as what it does: the window that selects which log files are collected. Tests: `tests/test_support_bundle_privacy.py`.
 - **CI installs one pinned uv, pulls service images by digest, and bounds the build backend
   (#220, works today).** Every `astral-sh/setup-uv` step, in the workflows and in the capture
@@ -716,6 +717,19 @@ longer forwards the submitting shell's environment (ADR-0270).
   time or status-change time changes while it is hashed, so the size and SHA-256 recorded are those of the bytes read.
   All refusals keep exit 1. `verify`'s behaviour is unchanged. Docs:
   [Release manifest](docs/release-manifest.md#use-it). Tests: `tests/test_release_manifest.py`.
+- **The dashboard sends its token in an `Authorization: Bearer` header, not in request URLs
+  (issue #278).** Every `fetch()` the dashboard makes (the shared API client's GET, POST and
+  DELETE helpers, the evidence-cart and dashboard-document exports, reports, the compliance-export
+  client, the run list's cost column, the Home cost card and the connect-time token check) now
+  carries the token as a header, so it no longer appears in those request URLs. Three transports
+  that cannot set a header keep `?token=`: the `/api/runs/stream` event stream (`EventSource`),
+  the evidence bundle download links, and the **Topology** button's new tab. The server already
+  accepted the header on every HTTP route and still accepts `?token=`, so older dashboards and
+  scripts keep working. The bundled dashboard picks this up at its next rebuild. Tests:
+  `ui/dashboard/tests/unit/token-never-in-fetch-url.test.ts` (each request helper, plus a source
+  scan with an exact allowlist of the three transports) and
+  `tests/serve/test_dashboard_header_only_auth.py` (header-only requests, the CORS preflight for
+  `Authorization`, `Referrer-Policy: no-referrer`).
 
 ## [0.109.0] - 2026-11-22
 
