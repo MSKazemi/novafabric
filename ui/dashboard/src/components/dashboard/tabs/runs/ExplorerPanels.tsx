@@ -21,7 +21,8 @@ import EmptyState from '../../../ui/EmptyState';
 import { ErrorBox, Loading } from '../../helpers';
 import type { RunAction } from './types';
 import TrustChecks from '../../trust/TrustChecks';
-import { buildTrustChecks, trustVerdict } from '../../trust/checks';
+import { CAPTURE_INCOMPLETE_VERDICT, buildTrustChecks, trustVerdict } from '../../trust/checks';
+import { CaptureIncompleteBadge, isCaptureIncomplete } from './CaptureIncomplete';
 
 function fmtDuration(ms: number | null | undefined): string {
   if (ms == null) return '—';
@@ -68,7 +69,13 @@ export function CapsuleSummary({
       className="mb-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-3 space-y-3"
     >
       <dl className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
-        <Fact label="Status" value={<StatusPill status={status} variant="label" />} mono={false} />
+        <Fact
+          label="Status"
+          value={isCaptureIncomplete(run, capsule)
+            ? <CaptureIncompleteBadge recordedStatus={status} />
+            : <StatusPill status={status} variant="label" />}
+          mono={false}
+        />
         <Fact label="Started" value={created ? new Date(created).toLocaleString() : '—'} />
         <Fact label="Duration" value={fmtDuration(duration)} />
         <Fact label="Exit code" value={exit ?? '—'} />
@@ -94,7 +101,7 @@ export function CapsuleSummary({
 type Check = { label: string; ok: boolean | null | undefined };
 
 export interface IntegrityHeadline {
-  kind: 'verified' | 'partial' | 'failed' | 'no-verdict';
+  kind: 'verified' | 'partial' | 'failed' | 'no-verdict' | 'capture-incomplete';
   text: string;
 }
 
@@ -106,8 +113,22 @@ export interface IntegrityHeadline {
  * under it can never disagree. A component that is `null`/absent is "not
  * checked": it is never counted as a pass, and on its own it is not a failure.
  * Wording follows `trustVerdict` (trust/checks.ts).
+ *
+ * A run whose capture stopped before its final manifest (#273) never reads
+ * "Seal verified": any headline but a failure becomes "Capture incomplete".
  */
-export function integrityHeadline(r: CapsuleVerifyResult, checks: readonly Check[]): IntegrityHeadline {
+export function integrityHeadline(
+  r: CapsuleVerifyResult,
+  checks: readonly Check[],
+  captureIncomplete = false,
+): IntegrityHeadline {
+  const headline = sealHeadline(r, checks);
+  return captureIncomplete && headline.kind !== 'failed'
+    ? { kind: 'capture-incomplete', text: CAPTURE_INCOMPLETE_VERDICT.headline }
+    : headline;
+}
+
+function sealHeadline(r: CapsuleVerifyResult, checks: readonly Check[]): IntegrityHeadline {
   const tone = trustVerdict(r, buildTrustChecks(r)).tone;
   const componentFailed = checks.some(c => c.ok === false);
   if (r.valid === true && !componentFailed && tone !== 'failed') {
@@ -133,11 +154,14 @@ export function IntegrityPanel({
   runId,
   verify = api.capsuleVerify,
   capsulePath,
+  captureIncomplete = false,
 }: {
   runId: string;
   verify?: (runId: string) => Promise<CapsuleVerifyResult>;
   /** The capsule directory, for the offline `nova verify` commands (issue #271). */
   capsulePath?: string | null;
+  /** #273: the capture stopped before its final manifest; no result reads as verified. */
+  captureIncomplete?: boolean;
 }) {
   const [state, setState] = useState<{ busy: boolean; result: CapsuleVerifyResult | null; error: string | null }>({
     busy: false, result: null, error: null,
@@ -183,7 +207,7 @@ export function IntegrityPanel({
         { label: 'Merkle log inclusion', ok: r.log_integrity_ok },
       ]
     : [];
-  const headline = r && checks.length > 0 ? integrityHeadline(r, checks) : null;
+  const headline = r && checks.length > 0 ? integrityHeadline(r, checks, captureIncomplete) : null;
 
   return (
     <section aria-label="Seal verification" className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-3">
@@ -198,6 +222,13 @@ export function IntegrityPanel({
           {r ? 'Verify again' : 'Verify seal'}
         </Button>
       </header>
+      {captureIncomplete && (
+        <p className="text-xs text-[var(--color-status-pending)]" data-testid="integrity-capture-incomplete">
+          <strong>Capture incomplete.</strong> The capture stopped before it wrote the final manifest, so{' '}
+          <code className="font-mono">nova validate</code> fails this capsule. A seal check covers only the files
+          that were written; no result below makes this a complete or verified capsule.
+        </p>
+      )}
       <div aria-live="polite">
         {state.busy && <Loading />}
         {state.error && <ErrorBox message={state.error} onRetry={run} />}
@@ -225,7 +256,9 @@ export function IntegrityPanel({
                   ? 'text-[var(--color-status-success)]'
                   : headline?.kind === 'failed'
                     ? 'text-[var(--color-status-failure)]'
-                    : 'text-[var(--color-text-muted)]',
+                    : headline?.kind === 'capture-incomplete'
+                      ? 'text-[var(--color-status-pending)]'
+                      : 'text-[var(--color-text-muted)]',
               )}
             >
               {headline?.text}
@@ -254,7 +287,7 @@ export function IntegrityPanel({
         )}
       </div>
       {/* Outside the live region: the per-check list is read on demand, not announced. */}
-      {r && <TrustChecks result={r} runId={runId} capsulePath={capsulePath} />}
+      {r && <TrustChecks result={r} runId={runId} capsulePath={capsulePath} captureIncomplete={captureIncomplete} />}
     </section>
   );
 }

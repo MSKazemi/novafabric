@@ -90,15 +90,18 @@ export default function TrustChecks({
   result,
   runId,
   capsulePath,
+  captureIncomplete = false,
 }: {
   result: CapsuleVerifyResult;
   runId: string;
   capsulePath?: string | null;
+  /** #273: the capture stopped before its final manifest; never "every check passed". */
+  captureIncomplete?: boolean;
 }) {
   const headingId = useId();
   const checks = buildTrustChecks(result, capsulePath);
-  const verdict = trustVerdict(result, checks);
-  const summary = trustSummary(runId, result);
+  const verdict = trustVerdict(result, checks, { captureIncomplete });
+  const summary = trustSummary(runId, result, captureIncomplete);
   const summaryNoteId = `${headingId}-summary-note`;
 
   return (
