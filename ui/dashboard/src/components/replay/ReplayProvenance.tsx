@@ -5,16 +5,83 @@
  * counters of what was not served or not observed, and — for a mocked replay — one
  * row per call from the replay capsule: served from the capsule, ran live, refused or
  * unmatched. Read-only: nothing here starts, repeats or deletes a replay.
+ *
+ * Third slice: a call served from the capsule links to the recorded event it was served
+ * from, in this run's Events view (the shared `?run=`/`?event=` investigation context,
+ * #255). A call the replay did not serve is a placeholder the run never recorded, so it
+ * gets no link.
  */
-import { useId } from 'react';
+import { useId, type MouseEvent } from 'react';
 import Badge from '../ui/primitives/Badge';
-import type { RecordedReplay, ReplayabilityView } from '../../lib/api';
+import type { RecordedReplay, ReplayCallProvenance, ReplayabilityView } from '../../lib/api';
+import { applyInvestigation, investigationHref, isValidRunId } from '../../lib/investigationContext';
+import { notifyUrlStateChanged } from '../../lib/useUrlState';
 import { shellQuote } from './modes';
-import { callsOf, checkOutcome, faithfulCaveats, notServedRows, provenanceLabel, verdictView } from './provenance';
+import {
+  callsOf, checkOutcome, faithfulCaveats, notServedRows, provenanceLabel, recordedEventKey, verdictView,
+} from './provenance';
 
 const LABEL = 'text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-mono';
+const LINK = 'text-[var(--color-accent)] hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-accent)] rounded';
 
-function CallsTable({ replay }: { replay: RecordedReplay }) {
+/** A modified click (new tab/window, download) is the browser's, not ours. */
+function isPlainLeftClick(e: MouseEvent): boolean {
+  return e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
+}
+
+/**
+ * Open the recorded event in this run's Events view, in the app. The view is a history
+ * entry (ADR-0232 D2), so Back returns to the replay workspace. Returns false, changing
+ * nothing, when the context cannot be written (the link then navigates as a page load).
+ */
+export function openRecordedEvent(runId: string, eventKey: string): boolean {
+  let params: URLSearchParams;
+  try {
+    params = applyInvestigation(new URLSearchParams(window.location.search), 'events', { runId, eventKey });
+  } catch {
+    return false;
+  }
+  window.history.pushState({}, '', `${window.location.pathname}?${params.toString()}${window.location.hash}`);
+  // pushState does not fire popstate; the Runs tab reads `view` and `event` on this event.
+  notifyUrlStateChanged();
+  return true;
+}
+
+/** Why a call row has no recorded event to open (read by screen readers). */
+function noEventReason(call: ReplayCallProvenance): string {
+  if (call.provenance === 'served') return 'no recorded event to open: the served record carries no record ID';
+  return 'no recorded event: the replay wrote this placeholder, the run never recorded this call';
+}
+
+function RecordedEventCell({ runId, call, index }: { runId: string; call: ReplayCallProvenance; index: number }) {
+  const eventKey = recordedEventKey(call);
+  if (eventKey === null || !isValidRunId(runId)) {
+    return (
+      <span className="text-[var(--color-text-faint)]">
+        <span aria-hidden="true">—</span>
+        <span className="sr-only">{eventKey === null ? noEventReason(call) : 'no run to open'}</span>
+      </span>
+    );
+  }
+  return (
+    <a
+      href={investigationHref('events', { runId, eventKey })}
+      className={LINK}
+      data-testid="replay-call-event-link"
+      onClick={e => {
+        if (!isPlainLeftClick(e)) return;
+        if (openRecordedEvent(runId, eventKey)) e.preventDefault();
+      }}
+    >
+      Open in Events
+      <span className="sr-only">
+        {`: the recorded ${call.stream} call ${index + 1}${call.name ? ` (${call.name})` : ''} this replay served`}
+      </span>
+    </a>
+  );
+}
+
+function CallsTable({ replay, runId }: { replay: RecordedReplay; runId: string }) {
   const calls = callsOf(replay);
   if (replay.calls_state === 'over_limit' || replay.calls_state === 'invalid') {
     return (
@@ -45,7 +112,8 @@ function CallsTable({ replay }: { replay: RecordedReplay }) {
             <th scope="col" className={`${LABEL} py-1 pr-3`}>Call</th>
             <th scope="col" className={`${LABEL} py-1 pr-3`}>Name</th>
             <th scope="col" className={`${LABEL} py-1 pr-3`}>Provenance</th>
-            <th scope="col" className={`${LABEL} py-1`}>Surface</th>
+            <th scope="col" className={`${LABEL} py-1 pr-3`}>Surface</th>
+            {runId !== '' && <th scope="col" className={`${LABEL} py-1`}>Recorded event</th>}
           </tr>
         </thead>
         <tbody>
@@ -64,7 +132,10 @@ function CallsTable({ replay }: { replay: RecordedReplay }) {
                   <Badge tone={label.tone}>{label.text}</Badge>
                   <span className="sr-only"> — {label.detail}</span>
                 </td>
-                <td className="py-1 font-mono text-[var(--color-text-muted)]">{call.surface ?? '—'}</td>
+                <td className="py-1 pr-3 font-mono text-[var(--color-text-muted)]">{call.surface ?? '—'}</td>
+                {runId !== '' && (
+                  <td className="py-1"><RecordedEventCell runId={runId} call={call} index={i} /></td>
+                )}
               </tr>
             );
           })}
@@ -79,7 +150,9 @@ function CallsTable({ replay }: { replay: RecordedReplay }) {
   );
 }
 
-function ReplayEntry({ replay, capsuleRef, open }: { replay: RecordedReplay; capsuleRef: string; open: boolean }) {
+function ReplayEntry({ replay, capsuleRef, runId, open }: {
+  replay: RecordedReplay; capsuleRef: string; runId: string; open: boolean;
+}) {
   const verdict = verdictView(replay);
   const caveats = faithfulCaveats(replay);
   const notServed = notServedRows(replay);
@@ -158,7 +231,14 @@ function ReplayEntry({ replay, capsuleRef, open }: { replay: RecordedReplay; cap
 
           <div>
             <h6 className={`${LABEL} mb-1`}>Per-call provenance</h6>
-            <CallsTable replay={replay} />
+            {runId !== '' && replay.calls_state === 'present' && callsOf(replay).length > 0 && (
+              <p className="mb-1 text-xs text-[var(--color-text-muted)] max-w-prose">
+                A call served from the capsule opens the recorded event it was served from in this
+                run&apos;s Events view (Back returns here). A call the replay did not serve has no
+                recorded event: the run never recorded it.
+              </p>
+            )}
+            <CallsTable replay={replay} runId={runId} />
           </div>
 
           <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
@@ -184,9 +264,11 @@ export interface ReplayProvenanceProps {
   loading: boolean;
   /** The original capsule's directory, for the compare command; '' hides that command. */
   capsuleRef: string;
+  /** The source run, for links from a served call to its recorded event; omitted = no links. */
+  runId?: string;
 }
 
-export default function ReplayProvenance({ view, loading, capsuleRef }: ReplayProvenanceProps) {
+export default function ReplayProvenance({ view, loading, capsuleRef, runId = '' }: ReplayProvenanceProps) {
   const headingId = useId();
   const replays = Array.isArray(view?.recorded_replays) ? view.recorded_replays : undefined;
   // Directories past the server's scan bound were never examined: an older replay may exist.
@@ -215,7 +297,7 @@ export default function ReplayProvenance({ view, loading, capsuleRef }: ReplayPr
       )}
       {!loading && replays && replays.length > 0 && (
         <ul aria-label="Recorded replays" className="space-y-2">
-          {replays.map((r, i) => <ReplayEntry key={`${r.replay_dir}`} replay={r} capsuleRef={capsuleRef} open={i === 0} />)}
+          {replays.map((r, i) => <ReplayEntry key={`${r.replay_dir}`} replay={r} capsuleRef={capsuleRef} runId={runId} open={i === 0} />)}
         </ul>
       )}
       {!loading && (view?.recorded_replays_not_listed ?? 0) > 0 && (
