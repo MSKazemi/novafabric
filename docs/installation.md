@@ -178,7 +178,7 @@ FAILs (WARN and SKIP exit 0):
 | `docker`, `docker-daemon`, `compose` | no `docker` CLI; `docker info` fails or reports Windows containers; no Compose v2 plugin (`docker compose`) | `docker info` answers in an unexpected format |
 | `host-arch` | the host is not amd64 or arm64 (the platforms the image is published for) | |
 | `compose-file` | missing, unreadable, or an unrendered bundle template | |
-| `env-file` | the `.env` Compose reads is a symlink, not a regular file, unreadable, or readable by group or others | it does not exist |
+| `env-file` | the `.env` Compose reads is a symlink, not a regular file, unreadable, readable by group or others, or has a line Compose cannot parse (reported by line number, never quoted) | it does not exist |
 | `secret:<NAME>` | a required `${NAME:?...}` variable is unset or empty, or holds a placeholder or one of the old demonstration passwords | shorter than 16 characters, or contains characters (`@ : / ? # %` …) that break the DSN the compose file builds from it |
 | `port:<ip>:<port>` | something already accepts connections on a port an active service publishes | the port is published on every interface instead of `127.0.0.1`, cannot be probed, or uses a form the check cannot read |
 | `image:<service>` | | pinned by tag only, `latest` or no tag (a service built from this source tree passes) |
@@ -187,7 +187,12 @@ FAILs (WARN and SKIP exit 0):
 
 Values come from where Compose reads them: the `.env` next to the compose
 file (`--env-file` to name another), with a variable in your shell taking
-precedence; profiles from `--profile`, else `COMPOSE_PROFILES`.
+precedence; profiles from `--profile`, else `COMPOSE_PROFILES`. The `.env`
+file is parsed with Compose's own rules (Docker docs, "Syntax for environment
+files"): an unquoted value ends at ` #`, a quoted value keeps its `#`, an
+`export` prefix and `KEY: value` are accepted, and unquoted and double-quoted
+values are interpolated. A secret whose value refers to a variable the
+preflight cannot resolve is a WARN (not checked).
 
 **Read-only and offline.** It never writes, creates, `chmod`s or deletes a
 file, never starts, stops or pulls anything, and never runs

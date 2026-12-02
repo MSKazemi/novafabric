@@ -382,6 +382,141 @@ def test_source_tree_stack_names_the_bootstrap_script(tmp_path: Path) -> None:
         assert "compose_bootstrap.py" in check.fix
 
 
+# ── .env syntax (docs.docker.com "Syntax for environment files"; compose-go dotenv) ──
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("K=val # comment", "val"),
+        ("K=val# not a comment", "val# not a comment"),
+        ("K=val\t# tab is not a space here", "val\t# tab is not a space here"),
+        ('K="val # not a comment" # comment', "val # not a comment"),
+        ("K='val # not a comment' # comment", "val # not a comment"),
+        ('K="val"# comment', "val"),
+        ("export K=val", "val"),
+        ("  export   K = val  ", "val"),
+        ("K: val", "val"),
+        ("K=", ""),
+        ('K=""', ""),
+        ("K=val\r\n", "val"),
+        ('K="a\\tb"', "a\tb"),
+        ("K='a\\tb'", "a\\tb"),
+        ("K=a\\tb", "a\\tb"),
+        ('K="say \\"hi\\""', 'say "hi"'),
+        ("K='it\\'s'", "it's"),
+        ('K="back\\\\slash"', "back\\slash"),
+        ('K="\\0123"', "S"),
+        ('K="\\012"', "\\012"),
+        ("K='multi\nline'", "multi\nline"),
+        ("A=x\nK=${A}y", "xy"),
+        ("A=x\nK=$A", "x"),
+        ("K=${UNSET:-fallback}", "fallback"),
+        ("K=${UNSET}", ""),
+        ("A=x\nK='${A}'", "${A}"),
+        ('A=x\nK="${A}"', "x"),
+        ("K=$$literal", "$literal"),
+        ("K=${UNSET:?boom}", None),
+        ("K=${A:-${B}}", None),
+    ],
+)
+def test_env_values_parse_like_compose(text: str, expected: str | None) -> None:
+    values = cp.parse_env(text)
+    assert "K" in values
+    assert values["K"] == expected
+
+
+@pytest.mark.parametrize(
+    "text", ["# K=commented out", "K", "  K  ", "OTHER=1\n#K=2", "   # K=indented comment"]
+)
+def test_env_lines_that_set_nothing(text: str) -> None:
+    assert "K" not in cp.parse_env(text)
+
+
+def test_env_interpolation_reads_the_shell() -> None:
+    assert cp.parse_env("K=${FROM_SHELL}x", {"FROM_SHELL": "s"}.get)["K"] == "sx"
+
+
+@pytest.mark.parametrize(
+    ("text", "line"),
+    [
+        ('K="never closed', 1),
+        ("A=1\nBAD KEY=2", 2),
+        ("A=1\n\n# c\nK!=1", 4),
+        ("=1", 1),
+    ],
+)
+def test_env_syntax_errors_name_the_line(text: str, line: int) -> None:
+    with pytest.raises(cp.EnvSyntaxError) as exc:
+        cp.parse_env(text)
+    assert exc.value.line == line
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        # The reviewer's case: an inline comment used to hide the demo value.
+        ("NOVA_POSTGRES_PASSWORD=novapass # demo", "FAIL"),
+        ("NOVA_POSTGRES_PASSWORD=nova # still the old demo value", "FAIL"),
+        # ...and to inflate a short value past the length check.
+        ("NOVA_POSTGRES_PASSWORD=shortpw # a long trailing comment here", "WARN"),
+        (f"NOVA_POSTGRES_PASSWORD={GOOD_SECRET} # generated", "PASS"),
+        (f"export NOVA_POSTGRES_PASSWORD='{GOOD_SECRET}'", "PASS"),
+        (f'NOVA_POSTGRES_PASSWORD="{GOOD_SECRET}" # quoted', "PASS"),
+        (f"NOVA_POSTGRES_PASSWORD: {GOOD_SECRET}", "PASS"),
+    ],
+)
+def test_secret_check_reads_env_file_comments_like_compose(
+    deployment: dict[str, Path], line: str, expected: str
+) -> None:
+    deployment["env"].write_text(line + "\n", encoding="utf-8")
+    assert _statuses(_run(deployment))["secret:NOVA_POSTGRES_PASSWORD"] == expected
+
+
+def test_unparseable_env_file_fails_without_echoing_it(deployment: dict[str, Path]) -> None:
+    deployment["env"].write_text(
+        'NOVA_POSTGRES_PASSWORD="hunter2-unterminated-secret\n', encoding="utf-8"
+    )
+    results = _run(deployment)
+    check = _by_name(results)["env-file"]
+    assert check.status == "FAIL"
+    assert "line 1" in check.detail
+    assert "hunter2" not in cp.render(results)
+
+
+def test_secret_from_an_unresolvable_variable_warns(deployment: dict[str, Path]) -> None:
+    deployment["env"].write_text("NOVA_POSTGRES_PASSWORD=${VAULT_PW:?unset}\n", encoding="utf-8")
+    assert _statuses(_run(deployment))["secret:NOVA_POSTGRES_PASSWORD"] == "WARN"
+    environ = {"HOME": str(deployment["root"]), "VAULT_PW": GOOD_SECRET}
+    statuses = _statuses(_run(deployment, environ=environ))
+    assert statuses["secret:NOVA_POSTGRES_PASSWORD"] == "PASS"
+
+
+def test_unresolvable_data_dir_is_skipped(deployment: dict[str, Path]) -> None:
+    deployment["env"].write_text(
+        f"NOVA_POSTGRES_PASSWORD={GOOD_SECRET}\nNOVA_DATA_DIR=${{UNSET:?x}}\n", encoding="utf-8"
+    )
+    assert _statuses(_run(deployment, data_dir=None))["data-dir"] == "SKIP"
+
+
+@pytest.mark.parametrize(
+    ("value", "env", "expected"),
+    [
+        ("${A:+set}", {"A": "1"}, "set"),
+        ("${A:+set}", {}, ""),
+        ("${A+set}", {"A": ""}, "set"),
+        ("${A-d}", {"A": ""}, ""),
+        ("${A:-d}", {"A": ""}, "d"),
+        ("${A?e}", {"A": ""}, ""),
+        ("${A:?e}", {"A": ""}, None),
+        ("$$A", {"A": "x"}, "$A"),
+        ("p$A-q", {"A": "x"}, "px-q"),
+    ],
+)
+def test_interpolate_forms(value: str, env: dict[str, str], expected: str | None) -> None:
+    assert cp.interpolate(value, env.get) == expected
+
+
 # ── Ports ────────────────────────────────────────────────────────────────────
 
 
@@ -514,6 +649,15 @@ def _st(mode: int, uid: int, gid: int) -> os.stat_result:
         (0o755, 0, 0, False),
         (0o777, 0, 0, True),
         (0o500, 1000, 1000, False),
+        # Only the matching class applies: owner bits for the owner, even when
+        # group or other bits would allow the write (the kernel never falls
+        # through to a later class).
+        (0o557, 1000, 1000, False),
+        (0o077, 1000, 1000, False),
+        (0o507, 0, 1000, False),
+        (0o570, 5, 1000, True),
+        (0o003, 5, 5, True),
+        (0o730, 1000, 0, True),
     ],
 )
 def test_writable_by_container_user(mode: int, uid: int, gid: int, writable: bool) -> None:

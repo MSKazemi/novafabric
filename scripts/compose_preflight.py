@@ -123,8 +123,29 @@ DOCKER_TIMEOUT_S = 15.0
 _DSN_UNSAFE = frozenset("@:/?#%[] \t")
 
 _REQUIRED_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*):?\?")
-_SIMPLE_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?-)([^${}]*))?\}")
-_ENV_ASSIGN_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$")
+# ``$$`` (a literal ``$``), ``${NAME}``, ``${NAME<op>arg}`` with op in :- - :? ? :+ +,
+# and unbraced ``$NAME``. A nested default (``${A:-${B}}``) is left unmatched.
+_VAR_REF_RE = re.compile(
+    r"\$(?:\$|\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-?+])([^${}]*))?\}|([A-Za-z_][A-Za-z0-9_]*))"
+)
+# Compose's .env parser (compose-go dotenv): whitespace that is not a line break,
+# the ``export`` prefix, and the escapes a double-quoted value expands.
+_ENV_SPACE = frozenset("\t\v\f\r \x85\xa0")
+_ENV_EXPORT_RE = re.compile(r"export\s+")
+_ENV_ESCAPE_RE = re.compile(r"\\(?:[abcfnrtv$\"\\]|0[0-7]{0,3})")
+_ENV_ESCAPES = {
+    "a": "\a",
+    "b": "\b",
+    "c": "\\c",  # listed by compose-go's regex but not a Go escape: kept as is
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+    "$": "$",
+    '"': '"',
+    "\\": "\\",
+}
 _KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_.-]*):(?:\s+(.*))?$")
 _PORT_RE = re.compile(
     r"^(?:(?P<ip>\[[0-9A-Fa-f:.]+\]|[0-9.]+):)?(?P<host>\d{1,5}):(?P<ctr>\d{1,5})"
@@ -254,15 +275,135 @@ def parse_compose(text: str) -> ComposeModel:
     )
 
 
-def parse_env(text: str) -> dict[str, str]:
-    """``KEY=value`` lines -> dict (comments skipped, one layer of quotes removed)."""
-    values: dict[str, str] = {}
-    for line in text.splitlines():
-        if line.lstrip().startswith("#"):
+class EnvSyntaxError(ValueError):
+    """Compose would refuse this .env file. Carries a line number, never a value."""
+
+    def __init__(self, line: int, problem: str) -> None:
+        super().__init__(f"line {line}: {problem}")
+        self.line = line
+        self.problem = problem
+
+
+def _expand_env_escape(match: re.Match[str]) -> str:
+    seq = match.group(0)[1:]
+    if seq.startswith("0"):
+        # compose-go rewrites \0ddd to Go's \ddd, which takes exactly three
+        # octal digits; anything shorter is not an escape and stays as written.
+        return chr(int(seq[1:], 8)) if len(seq) == 4 else match.group(0)
+    return _ENV_ESCAPES[seq]
+
+
+def parse_env(
+    text: str, lookup: Callable[[str], str | None] | None = None
+) -> dict[str, str | None]:
+    """Parse a Compose ``.env`` file the way ``docker compose`` does.
+
+    A port of compose-go's ``dotenv`` parser (compose-spec/compose-go,
+    ``dotenv/parser.go``), following the rules in the Docker docs, "Syntax for
+    environment files"
+    (https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/#env-file-syntax):
+
+    * a line whose first non-blank character is ``#`` is a comment;
+    * an optional ``export`` prefix; ``=`` or ``:`` separates key and value;
+      spaces around the value are ignored;
+    * unquoted: the value runs to the end of the line, and an inline comment
+      starts at `` #`` (a space before the ``#``): ``VAR=VAL # c`` is ``VAL``,
+      ``VAR=VAL# c`` is ``VAL# c``;
+    * quoted (``'`` or ``"``): the value runs to the matching unescaped quote
+      (it may span lines) and keeps any ``#``; whatever follows the closing
+      quote on that line is a comment; ``\\`` escapes the quote character;
+      a double-quoted value also expands ``\\n``, ``\\t``, ``\\\\`` and the
+      other escapes compose-go supports; a single-quoted value is literal;
+    * a bare ``KEY`` line (no separator) takes the value from the shell, so it
+      adds nothing here.
+
+    Unquoted and double-quoted values are interpolated (``${VAR}``, ``$VAR``,
+    defaults) from *lookup* (the shell environment) and then from keys earlier
+    in the file. A value this cannot resolve is stored as ``None``: the key is
+    set, but its value is unknown to the preflight.
+
+    Raises :class:`EnvSyntaxError` where Compose reports a parse error.
+    """
+    values: dict[str, str | None] = {}
+
+    def resolve(name: str) -> str | None:
+        found = lookup(name) if lookup is not None else None
+        return found if found is not None else values.get(name)
+
+    pos, end = 0, len(text)
+    while True:
+        while pos < end and text[pos].isspace():
+            pos += 1
+        if pos >= end:
+            break
+        if text[pos] == "#":
+            newline = text.find("\n", pos)
+            if newline == -1:
+                break
+            pos = newline
             continue
-        match = _ENV_ASSIGN_RE.match(line)
-        if match:
-            values[match.group(1)] = _unquote(match.group(2))
+        line = text.count("\n", 0, pos) + 1
+        export = _ENV_EXPORT_RE.match(text, pos)
+        if export:
+            pos += len("export")
+            while pos < end and text[pos] in _ENV_SPACE:
+                pos += 1
+
+        start, delim = pos, ""
+        while pos < end:
+            char = text[pos]
+            if char in "=:\n":
+                delim = char
+                break
+            if char in _ENV_SPACE or char in "_.-[]" or char.isalnum():
+                pos += 1
+                continue
+            raise EnvSyntaxError(line, "unexpected character in a variable name")
+        key = text[start:pos].rstrip()
+        if not key:
+            raise EnvSyntaxError(line, "key cannot be empty")
+        if " " in key:
+            raise EnvSyntaxError(line, "key cannot contain a space")
+        if delim in ("", "\n"):  # bare KEY: inherited from the shell
+            continue
+        pos += 1
+        while pos < end and text[pos] in _ENV_SPACE:
+            pos += 1
+
+        value: str | None
+        if pos < end and text[pos] in "\"'":
+            quote, chars, escaped, i = text[pos], [], False, pos + 1
+            while i < end:
+                char = text[i]
+                if char != quote:
+                    if not escaped and char == "\\":
+                        escaped = True
+                    else:
+                        if escaped:
+                            escaped = False
+                            chars.append("\\")
+                        chars.append(char)
+                    i += 1
+                    continue
+                if escaped:  # an escaped quote character
+                    escaped = False
+                    chars.append(char)
+                    i += 1
+                    continue
+                break
+            else:
+                raise EnvSyntaxError(line, "unterminated quoted value")
+            value = "".join(chars)
+            if quote == '"':
+                value = interpolate(_ENV_ESCAPE_RE.sub(_expand_env_escape, value), resolve)
+            pos = i + 1
+        else:
+            newline = text.find("\n", pos)
+            stop = end if newline == -1 else newline
+            raw = text[pos:stop].split(" #", 1)[0].rstrip()
+            value = interpolate(raw, resolve)
+            pos = stop
+        values[key] = value
     return values
 
 
@@ -273,19 +414,39 @@ def active_services(model: ComposeModel, profiles: Iterable[str]) -> list[Servic
 
 
 def interpolate(value: str, lookup: Callable[[str], str | None]) -> str | None:
-    """Resolve ``${VAR}``, ``${VAR:-d}``, ``${VAR-d}``; None if anything stays unresolved."""
+    """Resolve Compose interpolation in *value*; None if any of it cannot be resolved.
+
+    Handles ``$$``, ``$VAR``, ``${VAR}`` and the ``:-`` ``-`` ``:+`` ``+`` ``:?``
+    ``?`` forms (an unset plain variable becomes empty, as in Compose). A
+    required variable that is unset, or a form this does not parse (a nested
+    default), makes the whole value unresolved.
+    """
+    unresolved = False
 
     def repl(match: re.Match[str]) -> str:
-        name, op, default = match.group(1), match.group(2), match.group(3) or ""
+        nonlocal unresolved
+        if match.group(0) == "$$":
+            return "$"
+        name = match.group(1) or match.group(4)
+        op, arg = match.group(2), match.group(3) or ""
         found = lookup(name)
-        if op == ":-" and not found:
-            return default
-        if op == "-" and found is None:
-            return default
+        if op == ":-":
+            return found if found else arg
+        if op == "-":
+            return arg if found is None else found
+        if op == ":+":
+            return arg if found else ""
+        if op == "+":
+            return "" if found is None else arg
+        if op in (":?", "?") and (found is None or (op == ":?" and not found)):
+            unresolved = True
+            return ""
         return found or ""
 
-    out = _SIMPLE_VAR_RE.sub(repl, value)
-    return None if "$" in out else out
+    out = _VAR_REF_RE.sub(repl, value)
+    if unresolved or "$" in _VAR_REF_RE.sub("", value):
+        return None
+    return out
 
 
 # ── Process / host probes (mocked in tests) ──────────────────────────────────
@@ -455,7 +616,9 @@ def check_compose_file(path: Path) -> tuple[Check, ComposeModel | None]:
     return Check("compose-file", "PASS", f"{path}: services {names}"), model
 
 
-def read_env_file(path: Path) -> tuple[Check, dict[str, str]]:
+def read_env_file(
+    path: Path, environ: Mapping[str, str] | None = None
+) -> tuple[Check, dict[str, str | None]]:
     try:
         info = os.lstat(path)
     except FileNotFoundError:
@@ -482,7 +645,7 @@ def read_env_file(path: Path) -> tuple[Check, dict[str, str]]:
     if not stat.S_ISREG(info.st_mode):
         return Check("env-file", "FAIL", f"{path} is not a regular file"), {}
     try:
-        values = parse_env(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         return (
             Check(
@@ -490,6 +653,19 @@ def read_env_file(path: Path) -> tuple[Check, dict[str, str]]:
                 "FAIL",
                 f"{path} cannot be read ({type(exc).__name__})",
                 "run the preflight as the user who runs docker compose",
+            ),
+            {},
+        )
+    shell = environ if environ is not None else {}
+    try:
+        values = parse_env(text, shell.get)
+    except EnvSyntaxError as exc:
+        return (
+            Check(
+                "env-file",
+                "FAIL",
+                f"{path}: docker compose cannot parse {exc.args[0]}",
+                "fix that line (env-file syntax: docs.docker.com, 'Syntax for environment files')",
             ),
             {},
         )
@@ -509,7 +685,7 @@ def read_env_file(path: Path) -> tuple[Check, dict[str, str]]:
 
 def check_secrets(
     model: ComposeModel,
-    env_values: Mapping[str, str],
+    env_values: Mapping[str, str | None],
     environ: Mapping[str, str],
     fix_hint: str,
 ) -> list[Check]:
@@ -520,6 +696,16 @@ def check_secrets(
         else:
             value, source = env_values.get(name), ".env"
         label = f"secret:{name}"
+        if value is None and name in env_values and name not in environ:
+            checks.append(
+                Check(
+                    label,
+                    "WARN",
+                    f"{name} is set in .env from another variable this check cannot resolve; "
+                    "not checked",
+                )
+            )
+            continue
         if value is None or not value.strip():
             state = "is not set" if value is None else "is empty"
             checks.append(
@@ -666,12 +852,22 @@ def resolve_data_dir(lookup: Callable[[str], str | None], override: Path | None)
 
 
 def _writable_by_container(info: os.stat_result) -> bool:
+    """Can uid/gid 1000 create files in this directory (needs write + search)?
+
+    The kernel applies exactly one permission class: the owner bits when the
+    uid matches, else the group bits when the gid matches, else the other bits
+    (a matching class is never widened by a later one: an owner with ``r-x`` is
+    refused even when others have ``rwx``). The image's ``nova`` user has gid
+    1000 and no supplementary group. ACLs are not read.
+    """
     mode = stat.S_IMODE(info.st_mode)
-    return bool(
-        (info.st_uid == CONTAINER_UID and mode & stat.S_IWUSR and mode & stat.S_IXUSR)
-        or (info.st_gid == CONTAINER_GID and mode & stat.S_IWGRP and mode & stat.S_IXGRP)
-        or (mode & stat.S_IWOTH and mode & stat.S_IXOTH)
-    )
+    if info.st_uid == CONTAINER_UID:
+        bits = (mode >> 6) & 0o7
+    elif info.st_gid == CONTAINER_GID:
+        bits = (mode >> 3) & 0o7
+    else:
+        bits = mode & 0o7
+    return bits & 0o3 == 0o3
 
 
 def check_data_dir(data_dir: Path | None) -> Check:
@@ -841,7 +1037,7 @@ def run_preflight(
 
     file_check, model = check_compose_file(compose_file)
     results.append(file_check)
-    env_check, env_values = read_env_file(env_file)
+    env_check, env_values = read_env_file(env_file, environ)
     results.append(env_check)
 
     def lookup(name: str) -> str | None:
@@ -865,9 +1061,25 @@ def run_preflight(
         results += _guard("ports", lambda: check_ports(services, lookup, probe))
         results += _guard("images", lambda: check_images(services))
 
-    resolved_data = resolve_data_dir(lookup, data_dir)
-    results += _guard("data-dir", lambda: [check_data_dir(resolved_data)])
-    results += _guard("disk", lambda: [check_disk("data", resolved_data, min_free_bytes, free)])
+    unknown_data_dir = (
+        data_dir is None
+        and DATA_DIR_VAR not in environ
+        and DATA_DIR_VAR in env_values
+        and env_values[DATA_DIR_VAR] is None
+    )
+    if unknown_data_dir:
+        results.append(
+            Check(
+                "data-dir",
+                "SKIP",
+                f"{DATA_DIR_VAR} in .env refers to a variable this check cannot resolve; "
+                "pass --data-dir",
+            )
+        )
+    else:
+        resolved_data = resolve_data_dir(lookup, data_dir)
+        results += _guard("data-dir", lambda: [check_data_dir(resolved_data)])
+        results += _guard("disk", lambda: [check_disk("data", resolved_data, min_free_bytes, free)])
     docker_root = Path(daemon.root_dir) if daemon and daemon.root_dir else None
     if docker_root is not None:
         results += _guard(
