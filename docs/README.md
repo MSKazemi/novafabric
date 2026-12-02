@@ -151,7 +151,7 @@ implemented versus design intent.
 | [Data residency](ops/data-residency.md) | Jurisdiction-aware capsule placement — fail-closed regional routing + the deny-by-default cross-border read gate (experimental) |
 | [Cluster-scale migration](ops/cluster-scale-migration.md) | Migrating from SQLite + filesystem toward Postgres + object storage + graph DB |
 | [Synthetic workload & oracle](ops/synthetic-workload.md) | Seeded synthetic capsule/event/lineage workload written through the public SDK, checked by an independent oracle; PR-CI and nightly wiring, report format, honest limits (experimental) |
-| [Operator playbook (v0.109.0)](ops/playbook.md) | Numbered checklists from install to recovery: find your version, verify the PyPI wheel, image and chart (hashes, attestations, cosign identity), smoke-test in an isolated home, back up, restore, upgrade, roll back, and the common failures, each with its maturity label |
+| [Operator playbook (v0.109.0)](ops/playbook.md) | Numbered checklists from install to recovery: find your version, verify the PyPI wheel, image and chart (hashes, attestations, cosign identity), smoke-test in an isolated home, install single-host Docker Compose from `main` (bootstrap, preflight, health), back up, restore, upgrade, roll back, and the common failures, each with its maturity label |
 | [Lineage store migration](lineage/migration-guide.md) | Migrating the lineage store from SQLite to KuzuDB |
 
 ## Decide (evaluating NovaFabric)

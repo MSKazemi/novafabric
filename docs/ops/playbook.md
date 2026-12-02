@@ -8,6 +8,12 @@
 > Only the latest release is supported before v1.0 ([support policy](../support-policy.md)). If you
 > run a different version, read the release notes in [`docs/releases/`](../releases/) for every
 > version between yours and the one on this page before you follow it.
+>
+> **Refreshed on 2026-12-02 against `main`.** Work merged after v0.109.0 that is in no release yet is
+> marked **unreleased (main)**. It is not in the v0.109.0 wheel, image or chart, and reaches a release
+> only when the next version is tagged. The scripts it adds run from a source checkout of `main`.
+> §3a collects the parts an operator meets first. The unreleased Compose steps in §3a were checked
+> against the scripts' source and `--help`, not run against a live Docker host.
 
 This page puts the operator's job in order, as numbered checklists. Install, check the install, check
 the release artifacts, back up, restore, upgrade, roll back, and recover from the most common failures.
@@ -45,10 +51,10 @@ the same number before tagging. So one number names all four for a given release
 | Laptop, CI job, researcher (CLI only) | [Installation](../installation.md) "Light" + [Getting Started](../getting-started.md) Step 1 | **works today** |
 | Local dashboard | [Installation](../installation.md) "Desktop" + [Dashboard](../dashboard.md) | core **works today**, dashboard **experimental** |
 | Shared server on one host (Postgres) | [Server deployment](server-deployment.md) Scenario 2, then Scenarios 3/4 for auth | **experimental** |
-| Container / Compose | [Server deployment](server-deployment.md) Scenario 6. Compose secret handling changes in PR #345 (in review) | **experimental** |
+| Container / Compose | [Server deployment](server-deployment.md) Scenario 6. v0.109.0's source-tree compose file hardcodes demo passwords; on `main` it requires real secrets and adds a preflight and a versioned bundle, **unreleased (main)** (§3a) | **experimental** |
 | Kubernetes (Helm) | [Helm chart README](../../deploy/helm/novafabric/README.md) + [Server deployment](server-deployment.md) Scenario 5 | **experimental** |
 | Single host under systemd (Ansible) | No Ansible role in v0.109.0. One is proposed in PR #354 (in review) | not in v0.109.0 |
-| Air-gapped site | [Air-gapped install](air-gapped-install.md) §2 (wheel mirroring). A complete wheelhouse bundle and offline verifier are proposed in PR #353 (in review) | wheel mirroring **works today** |
+| Air-gapped site | [Air-gapped install](air-gapped-install.md) §2 (wheel mirroring). **Unreleased (main):** a signed bundle with a complete wheelhouse and a standard-library offline verifier ([Air-gapped install](air-gapped-install.md) §8), and an offline check of a whole air-gap release directory ([Installation](../installation.md#air-gap-release-directory-experimental)) | wheel mirroring **works today**; the bundle and directory check **experimental** |
 | HPC / SLURM / cluster capture | [Operator guide](../operator-guide.md) §3 + [Cluster-scale migration](cluster-scale-migration.md) | **experimental**, partial |
 
 For every path side by side (OS, services, storage, auth, TLS, backup, upgrade, and what CI actually
@@ -59,8 +65,12 @@ runs for each one), see the [deployment matrix](deployment-matrix.md).
 - Python **3.12**. `requires-python` is `>=3.12`, and every job in `ci.yml` runs 3.12 only.
 - PostgreSQL **16**, the service image the CI integration tier runs.
 - Linux x86_64. The image is also built for arm64 but is not tested there.
-- No Kubernetes version is tested. CI lints and packages the chart (`release-toolchain.yml`,
-  `publish-chart.yml`) but never installs it into a cluster.
+- No Kubernetes version is tested. v0.109.0's CI lints and packages the chart (`release-toolchain.yml`,
+  `publish-chart.yml`) but never installs it into a cluster. **Unreleased (main), experimental:**
+  `helm-kind.yml` installs the chart in server mode in a Kind cluster, then upgrades and rolls it back,
+  on pull requests that touch the chart or the server and nightly. The workflow pins no Kubernetes
+  version (it takes the default node image of `helm/kind-action` v1.15.2), and it does not upgrade from
+  the previous published chart, so this page still names no supported Kubernetes version.
 
 ---
 
@@ -92,7 +102,11 @@ For another version, derive the same values from the same sources (the commands 
 Do not copy them from this page. A signed, machine-readable release manifest that carries these values
 is not published today. It is tracked in issue #221 (open); an unsigned, offline generator and checker
 for such a manifest is in the repository as an experimental first step, not yet used by any release
-([Release manifest](../release-manifest.md)).
+([Release manifest](../release-manifest.md)). **Unreleased (main), experimental:**
+`scripts/verify_airgap_release.py` checks a whole air-gap directory (artifacts, Compose bundle, image
+archives) against such a manifest, offline
+([Installation](../installation.md#air-gap-release-directory-experimental)). The manifest is unsigned,
+so the check detects corruption and mix-ups, not a directory replaced together with its manifest.
 
 ### 2a. Python package
 
@@ -206,6 +220,41 @@ What does exist today:
    ([Helm README](../../deploy/helm/novafabric/README.md)).
 4. Do not expose `nova serve` (the dashboard) beyond loopback as a substitute for a server. It is not
    read-only ([Installation](../installation.md), "Desktop").
+
+### 3a. Single-host Docker Compose from `main` (unreleased (main), experimental)
+
+None of this is in v0.109.0. It applies to a checkout of `main`, and to the first release tagged
+after it. [Installation](../installation.md#docker-compose-stack-first-run) is the detailed page; this
+is the order to run it in. Every script below is Python 3 standard library only. The steps were
+checked against the scripts and the `Makefile`, not run against a live Docker host for this page.
+
+| Step | Command (repository root) | Expected result |
+|---|---|---|
+| 1. Generate the secrets | `python3 scripts/compose_bootstrap.py` (or `make compose-bootstrap`) | `compose-bootstrap: generated NOVA_POSTGRES_PASSWORD` (and the ClickHouse and AGE ones); `deploy/docker/.env` is mode `0600`. Values are never printed, and a value already set is kept |
+| 2. Check them | `python3 scripts/compose_bootstrap.py --check` | `compose-bootstrap: … is complete (mode 0600)`, exit 0. Exit 1 on a missing secret, a loose file mode or a leftover demo value |
+| 3. Create the data directories | `DATA="${NOVA_DATA_DIR:-$HOME/novafabric-data}"; mkdir -p "$DATA/capsules" "$DATA/nova"` | both exist. Use the `NOVA_DATA_DIR` Compose will see: if you set it only in `deploy/docker/.env`, export the same value in this shell first |
+| 3b. Hand them to the container user, when `id -u` is not `1000` | `sudo chown -R 1000:1000 "$DATA/capsules" "$DATA/nova"` | `ls -ln "$DATA"` shows owner `1000` on both. The container runs as uid 1000 (`deploy/docker/Dockerfile`); without this it cannot write its token and step 5 times out |
+| 4. Preflight, read-only | `python3 scripts/compose_preflight.py` (or `make compose-preflight`; add `--profile prod` for `make prod-up`) | one PASS / WARN / FAIL / SKIP line per check; exit 0 when nothing FAILs. Each FAIL carries a `fix:` line |
+| 5. Start | `make dev-up` | builds the image from the checkout, starts `postgres` and `nova`, waits for the dashboard token, then prints `Dashboard : http://localhost:4321/dashboard?token=…`. Treat that line as a secret |
+| 6. Check it | `docker compose -f deploy/docker/docker-compose.yml ps` | `postgres` and `nova` both report `healthy` |
+| 7. Probe liveness | `curl -fsS http://127.0.0.1:4321/livez` | `{"status":"ok"}`. The port is bound to `127.0.0.1` only |
+
+`make dev-up` builds the image from the source tree, so the image you run is not the signed one in §2b.
+To run the signed image instead, build the versioned Compose release bundle from its digest
+([Installation](../installation.md#compose-release-bundle-experimental)). No release publishes that
+bundle yet. Its `README.md` carries its own verify, install, upgrade and rollback steps, and
+`python3 scripts/compose_preflight.py --compose-file <bundle>/compose.yaml` checks an unpacked bundle.
+
+**Back up and upgrade the source-tree stack.** Dump PostgreSQL first:
+`docker compose -f deploy/docker/docker-compose.yml exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" --format=custom "$POSTGRES_DB"' > pre-upgrade.dump`.
+Then check out the new version, run steps 2 and 4 again, and `make dev-up`. The `nova` container
+migrates the database when it starts. Never use `docker compose down -v`, which deletes the volumes.
+A stack created before the secrets change still expects the old demo passwords. Follow
+[Installation](../installation.md#upgrading-a-stack-created-before-this-change) before step 1.
+
+**Roll back.** There is no schema downgrade (§8). Starting older code on a database a newer release
+migrated is not tested for Compose. If the older `nova` service does not become healthy, restore
+`pre-upgrade.dump` into a fresh PostgreSQL volume.
 
 ---
 
@@ -332,7 +381,8 @@ restore: experimental, not run for this page.**
    `nova backup verify` has passed on the set: recreate only the empty directory
    (`mkdir "<restored-capsule-dir>/inputs"`). `nova validate` and `nova verify` then both exit 0. Do not
    copy or edit any file inside the capsule.
-5. Rehearse it. A scripted single-host restore drill (runbook §1.8) is proposed in PR #341 (in review).
+5. Rehearse it. A scripted single-host restore drill is proposed in PR #341 (in review); the runbook
+   on `main` has no drill section yet.
 
 Moving capsules between instances, rather than restoring one: `nova export-blob` + `nova import`,
 **experimental** (runbook §1.7).
@@ -368,6 +418,11 @@ Scenario 5). Not run for this page.
 > database the server's schema guard reads. `nova server start` can then refuse with `E-SKEW-AHEAD`,
 > and its "upgrade the package" advice does not apply. Read [Upgrade guide](upgrade-guide.md) §4a
 > before you upgrade a container or Helm server deployment.
+>
+> **Fixed on `main`, unreleased (main).** In server mode the entrypoint and the chart's init container
+> now migrate only the registry track (`--track registry`). The fix does not repair a database the old
+> step already stamped `v005`: the pod stays in `Init:CrashLoopBackOff` until you follow
+> [Upgrade guide](upgrade-guide.md) §4b.
 
 ---
 
@@ -405,6 +460,10 @@ First moves for any incident ([Incident runbook](incident-runbook.md)):
 | `nova doctor --check-storage` says `Migrations pending` | `nova db upgrade --track registry --backend <sqlite\|postgres>` (needs the `server` extra; a new local home can stay as it is, §4 step 3) | [Upgrade guide](upgrade-guide.md) §4 |
 | Server refuses to start with `E-SKEW-BEHIND` | schema behind the code: same command as above | [Upgrade guide](upgrade-guide.md) §4a |
 | Server refuses with `E-SKEW-AHEAD` | old code on a newer schema (§8), or the container/Helm defect (§7) | [Upgrade guide](upgrade-guide.md) §4a |
+| Server refuses with `Database schema revision v005 is not known to this build` (the `E-SKEW-AHEAD` refusal), or after a chart upgrade the init container crash-loops with Alembic's `Can't locate revision` for `v005` | the database was stamped by the old container/Helm migration step (§7) | [Upgrade guide](upgrade-guide.md) §4b |
+| `make dev-up` prints `timed out waiting for novafabric-serve (60s)` (unreleased (main)) | `make dev-logs` for a permission error under `/data/nova`; `ls -ln "${NOVA_DATA_DIR:-$HOME/novafabric-data}"` for the owner | §3a step 3b, then `make dev-up` again |
+| `docker compose` stops with `NOVA_POSTGRES_PASSWORD is not set` (unreleased (main)) | the compose file has no password defaults: run `python3 scripts/compose_bootstrap.py` | §3a |
+| Compose preflight prints a FAIL (unreleased (main)) | apply the `fix:` line printed under it, then run it again | [Installation](../installation.md#preflight-before-docker-compose-up-experimental) |
 | `/readyz` fails, or the pod restart-loops | read the `checks` object in the `/readyz` body | [Incident runbook](incident-runbook.md) §1 |
 | Every request returns 401 | the local token is in `$NOVAFABRIC_HOME/.server-token`; under systemd/containers it is not printed | [Incident runbook](incident-runbook.md) §2 |
 | `nova verify` fails a check | read the itemised ✓/✗ lines. Treat a signature failure as an integrity incident | [Incident runbook](incident-runbook.md) §6 |
@@ -420,7 +479,10 @@ First moves for any incident ([Incident runbook](incident-runbook.md)):
 - **Release engineering** (cutting a tag, the CI-green gate): [release process](../release-process.md).
 - **A signed release manifest, post-publish verification from a clean runner, and yank/deprecate
   procedures:** issue #221 (open). Not available in v0.109.0.
-- **Ansible single-host install:** PR #354 (in review). **Complete air-gap wheelhouse with an offline
-  verifier:** PR #353 (in review). **Compose secrets bootstrap:** PR #345 (in review).
-  **Deployment matrix with per-path CI evidence:** [deployment-matrix.md](deployment-matrix.md). **CI workflow matrix:** PR #360
-  (in review). Until they merge, this page does not depend on any of them.
+- **Ansible single-host install:** PR #354 (in review). **Scripted backup/restore drill:** PR #341 (in
+  review). Until they merge, this page does not depend on either.
+- **Merged on `main` after v0.109.0, linked above, unreleased (main):** the complete air-gap wheelhouse
+  with an offline verifier ([Air-gapped install](air-gapped-install.md) §8), the Compose secrets
+  bootstrap, preflight and release bundle (§3a), and the Kind install smoke for the chart (§1).
+- **Reference pages:** [deployment matrix](deployment-matrix.md) (every path with its CI evidence) and
+  [CI workflows](../ci.md) (every workflow, what it gates).
