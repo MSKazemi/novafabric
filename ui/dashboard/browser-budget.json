@@ -1,6 +1,6 @@
 {
   "_about": "Real-browser budgets for the embedded dashboard (issue #261, second slice), checked by tests/e2e/browser-budget.spec.ts (playwright.gates.config.ts) in the `browser-gates` job of .github/workflows/dashboard-browser.yml. Chromium only (Playwright's bundled build, pinned by package-lock.json). Every number is a count or a byte size read after a forced garbage collection (CDP HeapProfiler.collectGarbage, then Performance.getMetrics) or from the live DOM; nothing here is a wall-clock time. A failure names the metric, the measured value and the budget below. Raise a number only in the PR that needs it, and say why.",
-  "_measured": "Baseline: one local run of `npm run test:browser-gates` on 2026-12-02 (Linux x86-64, Node 24.21.0, @playwright/test 1.65.1, Chrome Headless Shell 159.0.8154.6, production build of this tree). Each budget is about 25% above the largest value measured, rounded up. Exceptions: maxRenderedEventRows is the code's own bound (two EVENT_PAGE pages of 200), not a measurement; and the three growth metrics, whose baseline is near zero, carry a floor instead (heap growth 1,000,000 bytes, 200 DOM nodes, 20 listeners), each far below what one Runs tab left in memory per switch would add (a mounted Runs tab is about 1,100 elements). Every CI run writes its own values to the job summary and the `dashboard-browser-budget` artifact; when the runner's values differ, re-baseline from them.",
+  "_measured": "Baseline: one local run of `npm run test:browser-gates` on 2026-12-02 (Linux x86-64, Node 24.21.0, @playwright/test 1.65.1, Chrome Headless Shell 159.0.8154.6, production build of this tree). Each budget is about 25% above the largest value measured, rounded up. Exceptions: maxRenderedEventRows is the code's own bound (two EVENT_PAGE pages of 200), not a measurement; heap growth is 2,000,000 bytes (about 2.5x the one laptop measurement of 788,360) because a single laptop run says little about the spread of a heap delta on a CI runner — tighten it once several CI runs have reported; and the DOM-node and listener growth metrics, whose baseline is near zero, carry a floor instead (200 nodes, 20 listeners). All three growth budgets are far below what one Runs tab left in memory per switch would add (a mounted Runs tab is about 1,100 elements). Every CI run writes its own values to the job summary and the `dashboard-browser-budget` artifact; when the runner's values differ, re-baseline from them.",
   "fixture": {
     "_about": "Synthetic, public-safe data generated in tests/e2e/fixtures/scale.ts. The server is mocked by Playwright route interception; no nova serve process runs.",
     "serverRunTotal": 100000,
@@ -42,7 +42,7 @@
     "navigation": {
       "_about": "Runs -> Registry -> Runs, loading three extra run pages on every visit. Growth is measured between the end of the warm-up (2 cycles) and the end of 10 more cycles; a component tree that is not released on unmount grows every number here once per cycle.",
       "jsHeapUsedBytes": 8730000,
-      "jsHeapGrowthBytes": 1000000,
+      "jsHeapGrowthBytes": 2000000,
       "domNodeGrowth": 200,
       "jsEventListenerGrowth": 20
     }

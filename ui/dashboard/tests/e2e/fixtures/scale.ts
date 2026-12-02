@@ -147,6 +147,19 @@ export async function settle(page: Page): Promise<void> {
   );
 }
 
+/**
+ * The version-mismatch notice (`data-testid="version-notice"`, issue #263) must
+ * not be on screen while measuring: it would add elements and heap the budgets
+ * do not account for. Every gate test goes through `mockApi()`, so
+ * `GET /api/version` is answered by the shared `defaultRoutes()` table in
+ * fixtures/dashboard.ts — the one place to keep a matching-server answer. On a
+ * build without the version probe this passes trivially; once the probe exists
+ * it fails loudly if the mock ever lets the notice show.
+ */
+export async function expectNoVersionNotice(page: Page): Promise<void> {
+  await expect(page.getByTestId('version-notice')).toHaveCount(0);
+}
+
 /** Elements attached to the document right now (detached trees are not counted). */
 export function mountedElements(page: Page): Promise<number> {
   return page.evaluate(() => document.getElementsByTagName('*').length);

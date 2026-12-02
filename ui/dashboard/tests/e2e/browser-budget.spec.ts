@@ -23,6 +23,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { gotoDashboard, mockApi, revealTab, tabButton } from './fixtures/dashboard';
 import {
   BROWSER_BUDGET,
+  expectNoVersionNotice,
   heapAfterGc,
   largeCapsule,
   localeNumber,
@@ -102,6 +103,7 @@ for (const viewport of [
     await expect(page.locator(`[data-index="${RUNS_DISPLAY_LIMIT - 1}"]`)).toBeAttached();
     expect(maxRows).toBeGreaterThan(0);
 
+    await expectNoVersionNotice(page);
     const cdp = await openMetrics(page);
     const heap = await heapAfterGc(cdp);
     await cdp.detach();
@@ -133,6 +135,7 @@ test(`Events view renders a page of a ${fixture.eventsInOneCapsule.toLocaleStrin
   await expect(list.getByRole('option')).toHaveCount(2 * EVENT_PAGE);
   await settle(page);
 
+  await expectNoVersionNotice(page);
   const rows = await list.getByRole('option').count();
   const elements = await mountedElements(page);
   const cdp = await openMetrics(page);
@@ -166,6 +169,7 @@ test('switching Runs -> Registry -> Runs does not keep growing the heap, DOM nod
   const cdp = await openMetrics(page);
   // Warm-up: every lazy chunk both tabs need is loaded and parsed before the first reading.
   for (let i = 0; i < 2; i++) await cycle();
+  await expectNoVersionNotice(page);
   const before = await heapAfterGc(cdp);
   for (let i = 0; i < fixture.navigationCycles; i++) await cycle();
   const after = await heapAfterGc(cdp);

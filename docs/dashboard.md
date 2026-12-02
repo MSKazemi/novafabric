@@ -1510,8 +1510,9 @@ result on any runner.
   metric, the measured value and the budget. The budgets are about 25% above one
   measured baseline (recorded in the same file: for example 25 mounted run rows and
   about 1,200 elements for 500 loaded runs, 4,028 elements in the Events view, a JS
-  heap of 7–10 MB, and 0.8 MB of heap growth over ten tab switches). The growth
-  metrics, whose baseline is near zero, carry a small floor instead. Each run writes
+  heap of 7–10 MB, and 0.8 MB of heap growth over ten tab switches). Heap growth
+  has a wider 2 MB budget until CI runners have reported its spread; DOM-node and
+  listener growth, whose baseline is near zero, carry a small floor instead. Each run writes
   the measured values to the job summary and to the `dashboard-browser-budget`
   artifact. To run the gate yourself, from `ui/dashboard/`: `npm run build`, then
   `npx playwright install chromium`, then `npm run test:browser-gates`

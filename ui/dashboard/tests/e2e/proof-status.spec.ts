@@ -10,7 +10,8 @@
  *
  * - a tampered capsule (the signature verifies, an evidence file does not);
  * - a verdict of `valid: true` sent with a failed signature check;
- * - a server that verified nothing and returned no verdict;
+ * - a server that verified nothing and returned no verdict, and one that
+ *   returned component checks but no verdict;
  * - a verify request that failed;
  * - an aggregate the server refused to compute, sent with totals anyway.
  */
@@ -78,6 +79,21 @@ test('valid: true with a failed signature does not read as verified', async ({ p
   await expect(panel.getByTestId('integrity-verdict')).toContainText('Seal verification FAILED');
   await expect(page.getByTestId('trust-verdict')).toContainText('Verification failed');
   await expect(page.getByRole('article', { name: 'Signature (DSSE ECDSA P-256)' })).toContainText('Failed');
+  await expectNothingVerified(page);
+});
+
+test('component checks without a verdict read "No verdict", not verified', async ({ page }) => {
+  // Component fields present, `valid` absent: the Integrity headline renders and
+  // must say "No verdict", as the Trust Center does, never "Seal verified".
+  const panel = await verifyWith(page, {
+    body: { sealed: true, configured: true, signature_ok: true, timestamp_ok: null, log_integrity_ok: true },
+  });
+
+  const headline = panel.getByTestId('integrity-verdict');
+  await expect(headline).toContainText('No verdict');
+  await expect(headline).toHaveAttribute('data-headline', 'no-verdict');
+  await expect(page.getByTestId('trust-verdict')).toContainText('No verdict');
+  await expect(panel.getByText('RFC 3161 timestamp').locator('..')).toContainText('not checked');
   await expectNothingVerified(page);
 });
 
