@@ -600,6 +600,28 @@ two-hop neighbourhood of one run.
 - **Calls are not lineage edges.** The Calls level reads `model-calls.jsonl` and `tool-calls.jsonl` from the run's
   capsule (`GET /api/runs/{run_id}`). It never renders prompts, responses, tool arguments or tool results. Calls
   are a flat list ordered by start time, so this level has a table view only.
+- **Outline view (keyboard and screen-reader alternative).** At the **Runs & assets** level, **Outline**
+  (`lineage_view=outline`) lists the same drawn nodes as a tree. Scoped, the scope focus is the root, open one
+  level; unscoped, every drawn node is a root. Opening an item lists its relationships among the drawn edges,
+  outgoing first. Each item is read as its kind and id, then the edge that reached it as recorded
+  (for example *target of run:r1 → consumed → asset:a@1*), then its hop distance from the scope. A node
+  already higher in the same branch is listed but cannot be opened again. The tree has one **Tab** stop.
+  **Up**/**Down** move, **Right** opens an item or enters it, **Left** closes it or goes to its parent,
+  **Home**/**End** jump, and **Enter** or **Space** selects the node (the breadcrumb follows and the
+  toolbar offers **Scope to selected node**). Opening an item also announces how many relationships it has;
+  the open/closed and selected states are the tree's own. The toggle beside an item opens it with a pointer
+  and has a 24 px target. The
+  selection survives a level or view change: back at this level, the outline reopens the branch that leads
+  to the selected node, without moving keyboard focus. The outline has no animation. The Overview and
+  Calls levels have no outline; they use their table.
+- **Path in words.** With a scope and a selected node, a panel explains the path between the two over the
+  drawn edges (the same edges the outline opens), one recorded edge per step. It uses the same walk as the hop
+  count: every edge followed in its recorded direction (provenance) or every edge walked against it (blast
+  radius), whichever is shorter. Only when neither reaches the node does it show the shortest path that mixes
+  directions, and it says so, because that length can differ from the hop count. A path is a chain of recorded
+  associations, not of causes.
+- **Showing N of M nodes.** A line above the Runs & assets level states how many nodes the current view
+  shows out of how many are in the loaded edges or the scoped neighbourhood.
 
 Not in the dashboard yet: a link into this view from the Registry, collapsible groups inside
 a level, and live cluster topology (the separate `/topology/` view, see
