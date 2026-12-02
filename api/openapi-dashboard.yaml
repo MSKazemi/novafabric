@@ -1132,6 +1132,10 @@ components:
             $ref: '#/components/schemas/RecordedReplay'
           title: Recorded Replays
           type: array
+        recorded_replays_dirs_not_scanned:
+          default: 0
+          title: Recorded Replays Dirs Not Scanned
+          type: integer
         recorded_replays_error:
           anyOf:
           - type: string

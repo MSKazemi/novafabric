@@ -564,3 +564,80 @@ class TestRecordedReplays:
         before = (_tree(replays_root), _tree(capsule_dir))
         assert _get(client).status_code == 200
         assert (_tree(replays_root), _tree(capsule_dir)) == before
+
+
+class TestRecordedReplayScanBounds:
+    def test_directories_past_the_scan_bound_are_counted_not_dropped(
+        self, client: TestClient, replays_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from novafabric.serve.routers import replay_workspace
+
+        monkeypatch.setattr(replay_workspace, "MAX_SCANNED_DIRS", 1)
+        # The older name sorts after the newer one and is past the bound.
+        _write_replay(replays_root, _replay_result(replay_id="01KOLD"), name="01KOLD")
+        (replays_root / "01KZZNEWER").mkdir()
+        body = _get(client).json()
+        assert body["recorded_replays"] == []
+        # replays root: 1 not scanned; the capsule directory's parent: 2 capsules, 1 not scanned.
+        assert body["recorded_replays_dirs_not_scanned"] == 2
+
+    def test_nothing_past_the_bound_reports_zero(
+        self, client: TestClient, replays_root: Path
+    ) -> None:
+        _write_replay(replays_root, _replay_result())
+        assert _get(client).json()["recorded_replays_dirs_not_scanned"] == 0
+
+    def test_a_result_not_in_its_replay_id_directory_is_not_listed(
+        self, client: TestClient, replays_root: Path
+    ) -> None:
+        """A ``replay_result.yaml`` inside some other directory (a capsule) is not a replay."""
+        _write_replay(replays_root, _replay_result(), name="01KSOMECAPSULE")
+        assert _get(client).json()["recorded_replays"] == []
+
+    def test_a_large_result_naming_another_run_in_its_tail_is_skipped(
+        self, client: TestClient, replays_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from novafabric.serve.routers import replay_workspace
+
+        monkeypatch.setattr(replay_workspace, "RESULT_TAIL_BYTES", 64)
+        # The run id appears early (an env warning) but the result is another run's.
+        other = _replay_result(
+            run_id=ADAPTER_RUN_ID, env_warnings=[{"key": "x", "message": RUN_ID}]
+        )
+        _write_replay(replays_root, other)
+        assert _get(client).json()["recorded_replays"] == []
+
+    def test_a_large_result_of_this_run_is_read_whole(
+        self, client: TestClient, replays_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from novafabric.serve.routers import replay_workspace
+
+        monkeypatch.setattr(replay_workspace, "RESULT_TAIL_BYTES", 64)
+        _write_replay(replays_root, _replay_result())
+        (replay,) = _get(client).json()["recorded_replays"]
+        assert replay["fidelity"]["verdict"] == "diverged"
+
+    def test_a_result_with_the_key_outside_the_tail_falls_back_to_a_full_read(
+        self, client: TestClient, replays_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from novafabric.serve.routers import replay_workspace
+
+        monkeypatch.setattr(replay_workspace, "RESULT_TAIL_BYTES", 64)
+        rdir = _write_replay(replays_root, _replay_result())
+        # Unsorted keys: replay_of_run_id first, a long tail after it.
+        doc = {"replay_of_run_id": RUN_ID, **_replay_result(), "zz_padding": "p" * 500}
+        (rdir / "replay_result.yaml").write_text(yaml.safe_dump(doc, sort_keys=False))
+        (replay,) = _get(client).json()["recorded_replays"]
+        assert replay["replay_id"] == REPLAY_ID
+
+    def test_an_oversized_result_is_skipped_not_a_500(
+        self, client: TestClient, replays_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from novafabric.serve.routers import replay_workspace
+
+        rdir = _write_replay(replays_root, _replay_result())
+        size = (rdir / "replay_result.yaml").stat().st_size
+        monkeypatch.setattr(replay_workspace, "MAX_RESULT_BYTES", size - 1)
+        res = _get(client)
+        assert res.status_code == 200
+        assert res.json()["recorded_replays"] == []

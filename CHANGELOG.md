@@ -195,13 +195,16 @@ longer forwards the submitting shell's environment (ADR-0270).
   for the run (`$NOVAFABRIC_HOME/replays` and the capsule's parent directory, newest first),
   each with its fidelity verdict exactly as `replay_result.yaml` records it (`faithful`,
   `diverged`, `failed`, `not_compared`; a result without one says *no fidelity verdict* and is
-  never shown as faithful; a `faithful` verdict on a replay that served no call carries a note
-  that it covers only the process outcome), every check as recorded (`equal: null` reads *not
+  never shown as faithful; a `faithful` verdict is shown as a pass only when the result records
+  served calls and nothing not served or not observed, and otherwise carries a note naming
+  which), every check as recorded (`equal: null` reads *not
   compared*), the counters of what was not served or not observed, and, for a mocked replay,
   one row per call from the replay capsule: *served from capsule*, *ran live*, *refused* or
   *not served (unmatched)*, with names and surfaces only — never a prompt, response or tool
   argument. Served by an additive, optional `recorded_replays` field on
-  `GET /api/runs/{run_id}/replayability` (`read` scope; bounded reads, links never followed).
+  `GET /api/runs/{run_id}/replayability` (`read` scope; bounded reads, links never followed;
+  directories past the scan bound are counted in `recorded_replays_dirs_not_scanned`, and the
+  view then says older replays may not be listed).
   Read-only: the dashboard still starts no replay that runs the workload.
 
 ### Changed

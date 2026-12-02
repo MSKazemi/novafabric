@@ -6,8 +6,11 @@
  *   without one says so and is never shown as faithful, and an unknown verdict is shown
  *   verbatim with a neutral tone.
  * - `not_compared` and `equal: null` read "not compared", never "equal".
- * - A `faithful` verdict over a replay that served no call carries a caveat; the verdict
- *   text itself is unchanged.
+ * - A `faithful` verdict keeps its label but is not shown as a pass, and carries a caveat,
+ *   when the result served no call, does not record a served count, or records calls not
+ *   served or not observed (named with their counts).
+ * - A response without `counts`, `calls` or check lists renders instead of crashing.
+ * - Directories the server did not scan turn "none recorded" into "may not be listed".
  * - Each call is labelled served from the capsule / ran live / refused / unmatched, and
  *   an unknown placeholder is shown as recorded.
  * - Missing, oversized or unreadable per-call data is reported, never invented.
@@ -23,7 +26,7 @@ import {
   provenanceLabel,
   servedCount,
   verdictView,
-  zeroCallCaveat,
+  faithfulCaveats,
 } from '@/components/replay/provenance';
 import type { RecordedReplay, ReplayCallProvenance, ReplayabilityView, RunSummary } from '@/lib/api';
 
@@ -81,7 +84,7 @@ describe('verdictView', () => {
     for (const v of ['faithful', 'diverged', 'failed', 'not_compared']) {
       expect(verdictView(replay({ fidelity: { verdict: v } })).label).toBe(v);
     }
-    expect(verdictView(replay({ fidelity: { verdict: 'faithful' } })).tone).toBe('success');
+    expect(verdictView(replay({ fidelity: { verdict: 'faithful' }, counts: { model_calls_mocked: 1, tool_calls_mocked: 0 } })).tone).toBe('success');
     expect(verdictView(replay({ fidelity: { verdict: 'not_compared' } })).tone).toBe('pending');
     expect(verdictView(replay({ fidelity: { verdict: 'diverged' } })).tone).toBe('danger');
   });
@@ -104,23 +107,63 @@ describe('verdictView', () => {
   });
 });
 
-describe('zeroCallCaveat', () => {
+const CLEAN = { model_calls_mocked: 1, tool_calls_mocked: 1, model_calls_live: 0, tool_calls_live: 0 };
+
+describe('faithfulCaveats', () => {
+  it('is a full pass only when calls were served and nothing else is reported', () => {
+    const r = replay({ fidelity: { verdict: 'faithful' }, counts: CLEAN });
+    expect(faithfulCaveats(r)).toEqual([]);
+    expect(verdictView(r).tone).toBe('success');
+  });
+
   it('flags a faithful verdict over a replay that served no call', () => {
     const r = replay({ fidelity: { verdict: 'faithful' }, counts: { model_calls_mocked: 0, tool_calls_mocked: 0 }, calls: [] });
-    expect(zeroCallCaveat(r)).toMatch(/served no recorded model or tool call/);
-    // The verdict itself is left exactly as recorded.
+    const caveats = faithfulCaveats(r);
+    expect(caveats).toHaveLength(1);
+    expect(caveats[0]).toMatch(/served no recorded model or tool call/);
+    // The verdict itself is left exactly as recorded, but not shown as a pass.
     expect(verdictView(r).label).toBe('faithful');
+    expect(verdictView(r).tone).toBe('pending');
+  });
+
+  it('names every not-served or not-observed counter reported beside a faithful verdict', () => {
+    // The default fixture: 1 model call ran live, 2 tool calls on unintercepted surfaces.
+    const r = replay({ fidelity: { verdict: 'faithful' } });
+    const caveats = faithfulCaveats(r);
+    expect(caveats).toHaveLength(1);
+    expect(caveats[0]).toMatch(/1 model calls ran live/);
+    expect(caveats[0]).toMatch(/2 recorded tool calls on surfaces replay does not intercept/);
+    expect(verdictView(r).tone).toBe('pending');
+    // The gloss describes the verdict's checks only, never a claim about live calls.
+    expect(verdictView(r).meaning).not.toMatch(/live|unintercepted/);
+  });
+
+  it('says the served count is not recorded when neither counters nor call rows say', () => {
+    const r = replay({ fidelity: { verdict: 'faithful' }, counts: {}, calls: [], calls_state: 'absent' });
+    expect(servedCount(r)).toBeNull();
+    expect(faithfulCaveats(r)).toEqual([expect.stringMatching(/^Served count not recorded/)]);
+    expect(verdictView(r).tone).toBe('pending');
   });
 
   it('falls back to the call rows when the counters are not reported', () => {
     const r = replay({ fidelity: { verdict: 'faithful' }, counts: {}, calls: [call({ provenance: 'live', placeholder: 'live' })] });
     expect(servedCount(r)).toBeNull();
-    expect(zeroCallCaveat(r)).not.toBeNull();
+    expect(faithfulCaveats(r)[0]).toMatch(/served no recorded model or tool call/);
   });
 
-  it('says nothing when calls were served or the verdict is not faithful', () => {
-    expect(zeroCallCaveat(replay({ fidelity: { verdict: 'faithful' } }))).toBeNull();
-    expect(zeroCallCaveat(replay({ fidelity: { verdict: 'diverged' }, counts: { model_calls_mocked: 0, tool_calls_mocked: 0 } }))).toBeNull();
+  it('is empty for any verdict other than faithful', () => {
+    expect(faithfulCaveats(replay({ fidelity: { verdict: 'diverged' }, counts: { model_calls_mocked: 0, tool_calls_mocked: 0 } }))).toEqual([]);
+    expect(faithfulCaveats(replay({ fidelity: null }))).toEqual([]);
+  });
+
+  it('reads a response without counts or calls as not recorded, never crashing', () => {
+    const partial = { ...replay({ fidelity: { verdict: 'faithful' } }) } as Partial<RecordedReplay>;
+    delete partial.counts;
+    delete partial.calls;
+    const r = partial as RecordedReplay;
+    expect(servedCount(r)).toBeNull();
+    expect(notServedRows(r)).toEqual([]);
+    expect(faithfulCaveats(r)[0]).toMatch(/served no recorded|Served count not recorded/);
   });
 });
 
@@ -204,7 +247,9 @@ describe('ReplayProvenance', () => {
     const r = replay({ fidelity: { verdict: 'faithful', checks: [] }, counts: { model_calls_mocked: 0, tool_calls_mocked: 0 }, calls: [] });
     render(<ReplayProvenance view={view([r])} loading={false} capsuleRef="" />);
     expect(screen.getByText('fidelity: faithful')).toBeInTheDocument();
-    expect(screen.getByRole('note')).toHaveTextContent(/covers only the process outcome/);
+    const notes = screen.getAllByRole('note');
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toHaveTextContent(/covers only the process outcome/);
   });
 
   it('counts results and calls it did not list', () => {
@@ -229,5 +274,35 @@ describe('Replay workspace hook-up', () => {
     expect(await within(region).findByText('fidelity: diverged')).toBeInTheDocument();
     expect(load).toHaveBeenCalledTimes(1);
     expect(onAction).not.toHaveBeenCalled();
+  });
+});
+
+describe('ReplayProvenance: partial responses and scan bounds', () => {
+  it('renders a result without counts, calls or check lists', () => {
+    const partial = { ...replay({ fidelity: { verdict: 'faithful', checks: 'bad' as unknown as [] } }) } as Partial<RecordedReplay>;
+    delete partial.counts;
+    delete partial.calls;
+    render(<ReplayProvenance view={view([partial as RecordedReplay])} loading={false} capsuleRef="" />);
+    expect(screen.getByText('fidelity: faithful')).toBeInTheDocument();
+    expect(screen.getByText('Not reported by this result.')).toBeInTheDocument();
+    expect(screen.getByText('The replay capsule records no model or tool call.')).toBeInTheDocument();
+  });
+
+  it('names the counters beside a faithful verdict in the panel', () => {
+    render(<ReplayProvenance view={view([replay({ fidelity: { verdict: 'faithful', checks: [] } })])} loading={false} capsuleRef="" />);
+    expect(screen.getByRole('note')).toHaveTextContent(/1 model calls ran live/);
+  });
+
+  it('says older replays may not be listed instead of "none recorded" when directories were not scanned', () => {
+    render(<ReplayProvenance view={view([], { recorded_replays_dirs_not_scanned: 3 })} loading={false} capsuleRef="" />);
+    expect(screen.queryByText(/No replay of this run has been recorded/)).toBeNull();
+    expect(screen.getByRole('note')).toHaveTextContent(/3 older directories were not examined/);
+    expect(screen.getByRole('note')).toHaveTextContent(/older replays of this run may not be listed/);
+  });
+
+  it('ignores a non-list recorded_replays instead of crashing', () => {
+    const bad = view(undefined, { recorded_replays: 'nope' as unknown as RecordedReplay[] });
+    render(<ReplayProvenance view={bad} loading={false} capsuleRef="" />);
+    expect(screen.getByText(/does not report recorded replays/)).toBeInTheDocument();
   });
 });

@@ -10,11 +10,12 @@ import { useId } from 'react';
 import Badge from '../ui/primitives/Badge';
 import type { RecordedReplay, ReplayabilityView } from '../../lib/api';
 import { shellQuote } from './modes';
-import { checkOutcome, notServedRows, provenanceLabel, verdictView, zeroCallCaveat } from './provenance';
+import { callsOf, checkOutcome, faithfulCaveats, notServedRows, provenanceLabel, verdictView } from './provenance';
 
 const LABEL = 'text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-mono';
 
 function CallsTable({ replay }: { replay: RecordedReplay }) {
+  const calls = callsOf(replay);
   if (replay.calls_state === 'over_limit' || replay.calls_state === 'invalid') {
     return (
       <p role="alert" className="text-xs text-[var(--color-status-pending)]">
@@ -31,7 +32,7 @@ function CallsTable({ replay }: { replay: RecordedReplay }) {
       </p>
     );
   }
-  if (replay.calls.length === 0) {
+  if (calls.length === 0) {
     return <p className="text-xs text-[var(--color-text-muted)]">The replay capsule records no model or tool call.</p>;
   }
   return (
@@ -48,7 +49,7 @@ function CallsTable({ replay }: { replay: RecordedReplay }) {
           </tr>
         </thead>
         <tbody>
-          {replay.calls.map((call, i) => {
+          {calls.map((call, i) => {
             const label = provenanceLabel(call);
             return (
               <tr key={`${call.stream}-${call.call_id ?? i}-${i}`} className="border-t border-[var(--color-border)]">
@@ -80,10 +81,10 @@ function CallsTable({ replay }: { replay: RecordedReplay }) {
 
 function ReplayEntry({ replay, capsuleRef, open }: { replay: RecordedReplay; capsuleRef: string; open: boolean }) {
   const verdict = verdictView(replay);
-  const caveat = zeroCallCaveat(replay);
+  const caveats = faithfulCaveats(replay);
   const notServed = notServedRows(replay);
-  const checks = replay.fidelity?.checks ?? [];
-  const unchecked = replay.fidelity?.unchecked ?? [];
+  const checks = Array.isArray(replay.fidelity?.checks) ? replay.fidelity.checks : [];
+  const unchecked = Array.isArray(replay.fidelity?.unchecked) ? replay.fidelity.unchecked : [];
   // Mocked and intervention replays write a capsule beside the result (`nova diff` input).
   const canCompare = capsuleRef !== '' && (replay.mode === 'mocked' || replay.mode === 'intervention');
   return (
@@ -107,9 +108,9 @@ function ReplayEntry({ replay, capsuleRef, open }: { replay: RecordedReplay; cap
           {replay.fidelity?.reason && (
             <p className="text-xs text-[var(--color-text-muted)]">Reason: {replay.fidelity.reason}</p>
           )}
-          {caveat && (
-            <p role="note" className="text-xs text-[var(--color-status-pending)]">{caveat}</p>
-          )}
+          {caveats.map(c => (
+            <p key={c} role="note" className="text-xs text-[var(--color-status-pending)]">{c}</p>
+          ))}
           {unchecked.length > 0 && (
             <p className="text-xs text-[var(--color-text-muted)]">
               Not covered by the verdict (not recorded for this capsule):{' '}
@@ -187,7 +188,9 @@ export interface ReplayProvenanceProps {
 
 export default function ReplayProvenance({ view, loading, capsuleRef }: ReplayProvenanceProps) {
   const headingId = useId();
-  const replays = view?.recorded_replays;
+  const replays = Array.isArray(view?.recorded_replays) ? view.recorded_replays : undefined;
+  // Directories past the server's scan bound were never examined: an older replay may exist.
+  const notScanned = typeof view?.recorded_replays_dirs_not_scanned === 'number' ? view.recorded_replays_dirs_not_scanned : 0;
   return (
     <section aria-labelledby={headingId} className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-3">
       <h4 id={headingId} className="text-sm font-medium text-[var(--color-text)]">Recorded replays</h4>
@@ -204,7 +207,7 @@ export default function ReplayProvenance({ view, loading, capsuleRef }: ReplayPr
           Could not list recorded replays: {view.recorded_replays_error}. Whether any exist is unknown.
         </p>
       )}
-      {!loading && replays && replays.length === 0 && !view?.recorded_replays_error && (
+      {!loading && replays && replays.length === 0 && !view?.recorded_replays_error && notScanned === 0 && (
         <p className="text-xs text-[var(--color-text-muted)]">
           No replay of this run has been recorded where this server looks. A replay written with{' '}
           <code className="font-mono">--output-dir</code> elsewhere is not listed.
@@ -218,6 +221,13 @@ export default function ReplayProvenance({ view, loading, capsuleRef }: ReplayPr
       {!loading && (view?.recorded_replays_not_listed ?? 0) > 0 && (
         <p className="text-xs text-[var(--color-text-faint)]">
           {view?.recorded_replays_not_listed} older replay{view?.recorded_replays_not_listed === 1 ? '' : 's'} not listed.
+        </p>
+      )}
+      {!loading && notScanned > 0 && !view?.recorded_replays_error && (
+        <p role="note" className="text-xs text-[var(--color-status-pending)]">
+          {replays && replays.length === 0 ? 'No replay of this run was found in the directories examined, but ' : ''}
+          {notScanned} older director{notScanned === 1 ? 'y was' : 'ies were'} not examined (the server reads only the
+          newest names per directory), so older replays of this run may not be listed.
         </p>
       )}
     </section>

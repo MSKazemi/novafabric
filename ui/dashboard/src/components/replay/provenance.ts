@@ -5,7 +5,12 @@
  * recorded; nothing is recomputed. The fidelity verdict is shown exactly as written
  * (`faithful`, `diverged`, `failed`, `not_compared` — docs/architecture/replay-modes.md
  * "Fidelity verdict"). A result without a verdict has none: it is never shown as
- * faithful, and a faithful verdict over a replay that served no call says so.
+ * faithful. A faithful verdict is shown as a full pass only when the result also says
+ * calls were served and reports nothing not served or not observed; otherwise it keeps
+ * its label and gets a caveat naming what the result reports beside it.
+ *
+ * The response is read defensively: an older or partial server may omit `counts`,
+ * `calls` or a check list, and that must read as "not recorded", never crash.
  */
 import type { BadgeTone } from '../ui/primitives/Badge';
 import type { RecordedReplay, ReplayCallProvenance } from '../../lib/api';
@@ -20,7 +25,7 @@ export interface VerdictView {
 const VERDICTS: Record<string, { tone: BadgeTone; meaning: string }> = {
   faithful: {
     tone: 'success',
-    meaning: 'every computed check was equal: no divergence, no live or unintercepted call.',
+    meaning: 'no check that decides the verdict was recorded as unequal or left uncompared (the checks are listed below).',
   },
   diverged: {
     tone: 'danger',
@@ -38,7 +43,22 @@ const VERDICTS: Record<string, { tone: BadgeTone; meaning: string }> = {
   },
 };
 
-/** How to show *replay*'s verdict. No verdict, or an unknown one, is never success. */
+/** The recorded counters, or an empty map when the response carries none. */
+export function countsOf(replay: RecordedReplay): Record<string, number | null> {
+  const c = (replay as { counts?: unknown }).counts;
+  return c && typeof c === 'object' ? (c as Record<string, number | null>) : {};
+}
+
+/** The per-call rows, or an empty list when the response carries none. */
+export function callsOf(replay: RecordedReplay): ReplayCallProvenance[] {
+  const c = (replay as { calls?: unknown }).calls;
+  return Array.isArray(c) ? (c as ReplayCallProvenance[]) : [];
+}
+
+/**
+ * How to show *replay*'s verdict. No verdict, or an unknown one, is never success, and
+ * a faithful verdict with any caveat (see {@link faithfulCaveats}) is not shown as a pass.
+ */
 export function verdictView(replay: RecordedReplay): VerdictView {
   const verdict = replay.fidelity?.verdict;
   if (typeof verdict !== 'string' || verdict === '') {
@@ -55,28 +75,45 @@ export function verdictView(replay: RecordedReplay): VerdictView {
   if (!known) {
     return { label: verdict, tone: 'neutral', meaning: 'Unrecognised verdict, shown as recorded.' };
   }
-  return { label: verdict, tone: known.tone, meaning: known.meaning };
+  const tone = verdict === 'faithful' && faithfulCaveats(replay).length > 0 ? 'pending' : known.tone;
+  return { label: verdict, tone, meaning: known.meaning };
 }
 
 /** Calls the replay served from the capsule, by the recorded counters (null when unreported). */
 export function servedCount(replay: RecordedReplay): number | null {
-  const m = replay.counts.model_calls_mocked;
-  const t = replay.counts.tool_calls_mocked;
+  const counts = countsOf(replay);
+  const m = counts.model_calls_mocked;
+  const t = counts.tool_calls_mocked;
   if (typeof m !== 'number' && typeof t !== 'number') return null;
   return (typeof m === 'number' ? m : 0) + (typeof t === 'number' ? t : 0);
 }
 
 /**
- * A caveat for a `faithful` verdict over a replay that served no recorded call: the
- * verdict then rests on the outcome checks alone. The verdict itself is not changed.
+ * Caveats for a `faithful` verdict, each a sentence; empty for any other verdict. The
+ * verdict itself is never changed: these say what the result records beside it.
+ *
+ * - the result does not record how many calls were served (no counters, no call rows);
+ * - it records that none was served (the verdict then rests on the outcome checks);
+ * - it records calls not served or not observed (named, with their counts).
  */
-export function zeroCallCaveat(replay: RecordedReplay): string | null {
-  if (replay.fidelity?.verdict !== 'faithful') return null;
+export function faithfulCaveats(replay: RecordedReplay): string[] {
+  if (replay.fidelity?.verdict !== 'faithful') return [];
+  const caveats: string[] = [];
   const served = servedCount(replay);
-  const rowsServed = replay.calls_state === 'present' ? replay.calls.filter(c => c.provenance === 'served').length : null;
-  const none = served === 0 || (served === null && rowsServed === 0);
-  if (!none) return null;
-  return 'This replay served no recorded model or tool call, so the verdict covers only the process outcome (exit code, output, file effects) — not any call.';
+  const rowsServed = replay.calls_state === 'present'
+    ? callsOf(replay).filter(c => c.provenance === 'served').length
+    : null;
+  if (served === null && rowsServed === null) {
+    caveats.push('Served count not recorded: this result does not say whether any recorded call was served, so the verdict cannot be read as covering any call.');
+  } else if (served === 0 || (served === null && rowsServed === 0)) {
+    caveats.push('This replay served no recorded model or tool call, so the verdict covers only the process outcome (exit code, output, file effects) — not any call.');
+  }
+  const nonZero = notServedRows(replay).filter(r => r.value > 0);
+  if (nonZero.length > 0) {
+    const named = nonZero.map(r => `${r.value} ${r.label}`).join('; ');
+    caveats.push(`The result also records calls not served or not observed (${named}). The verdict is shown as recorded; read these counts before relying on it.`);
+  }
+  return caveats;
 }
 
 export interface ProvenanceLabel {
@@ -122,7 +159,7 @@ export const NOT_SERVED_COUNTERS: ReadonlyArray<{ key: string; label: string }> 
 /** `[label, value]` for every not-served counter the result reported, in order. */
 export function notServedRows(replay: RecordedReplay): Array<{ key: string; label: string; value: number }> {
   return NOT_SERVED_COUNTERS.flatMap(({ key, label }) => {
-    const value = replay.counts[key];
+    const value = countsOf(replay)[key];
     return typeof value === 'number' ? [{ key, label, value }] : [];
   });
 }

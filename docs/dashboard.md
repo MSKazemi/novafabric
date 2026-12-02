@@ -319,15 +319,21 @@ URL (`view=replay-modes`), so a link opens on the same report.
   10; older ones are counted), from the same read: each `replay_result.yaml` whose
   `replay_of_run_id` is this run, in the top-level directories of
   `$NOVAFABRIC_HOME/replays` (the default of `nova replay`) and of the capsule's parent
-  directory (where the dashboard's own replay routes write). A result written with
-  `--output-dir` elsewhere is not listed. For each: mode, process status, and the
+  directory (where the dashboard's own replay routes write), and only in a directory
+  named after its `replay_id`, as `nova replay` writes it. A result written with
+  `--output-dir` elsewhere is not listed. The server examines the 2,000 newest names in
+  each of those directories; when there are more, the view says that older replays may
+  not be listed instead of saying none was recorded. For each: mode, process status, and the
   **fidelity verdict exactly as the replay recorded it** — `faithful`, `diverged`,
   `failed` or `not_compared` — with every check as recorded (`equal: null` reads *not
   compared*, never *equal*; advisory checks are marked as never deciding the verdict) and
   any checks the verdict does not cover. A result with no verdict (forensic, semantic and
   exact replays, or a mocked result older than the verdict) says *no fidelity verdict*;
-  it is never shown as faithful. A `faithful` verdict on a replay that served no recorded
-  call keeps its label and carries a note that it covers only the process outcome.
+  it is never shown as faithful. A `faithful` verdict always keeps its label, but is
+  shown as a pass only when the result records served calls and nothing not served or
+  not observed; otherwise it carries a note saying which: no recorded call was served
+  (the verdict covers only the process outcome), the served count is not recorded, or
+  the result also records calls not served or not observed (each named, with its count).
   Then the counters of what was not served or not observed (calls that ran live, refused
   or unmatched calls, recorded tool calls on surfaces replay does not intercept, network
   connection attempts, unobserved child processes), and, for a mocked replay, **one row

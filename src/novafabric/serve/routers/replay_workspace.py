@@ -32,7 +32,9 @@ verdict is never recomputed or upgraded here), the served / live / refused count
 and, for a mocked replay, one row per call from the replay capsule beside the result:
 ``served`` from the capsule, or the placeholder the replay wrote (``live``,
 ``refused``, ``unmatched``). Only names, ids and surfaces are returned -- never a
-request, a response or tool arguments. The scan, each file and the rows are bounded.
+request, a response or tool arguments. The scan, each file and the rows are bounded;
+directories past the scan bound are counted (``recorded_replays_dirs_not_scanned``), and
+only a result in a directory named after its ``replay_id`` is listed.
 
 Read-only and fail-open per answer: an error classifying the capsule, or a
 malformed ``replayability.json``, is reported in ``current_error`` /
@@ -48,8 +50,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, Literal
 
@@ -119,8 +123,13 @@ MAX_RESULT_BYTES: Final[int] = 1024 * 1024
 #: Bound on each replay-capsule call stream read for per-call provenance. A served
 #: record holds the full recorded call, so the bound is lower than the capsule's.
 MAX_REPLAY_STREAM_BYTES: Final[int] = 4 * 1024 * 1024
-#: Directories examined per scanned root, newest name first (replay ids are ULIDs).
+#: Directories examined per scanned root, newest name first (replay ids are ULIDs). The
+#: rest are counted in ``recorded_replays_dirs_not_scanned``: a replay among them is not found.
 MAX_SCANNED_DIRS: Final[int] = 2000
+#: Bytes read from the end of a larger result first. ``replay_result.yaml`` is written with
+#: sorted keys, so ``replay_of_run_id`` sits in its last, small keys; a tail naming another
+#: run settles the file without reading the rest. Without the key there, the whole file is read.
+RESULT_TAIL_BYTES: Final[int] = 16 * 1024
 #: Replay results returned, newest first; the rest are counted in ``recorded_replays_not_listed``.
 MAX_LISTED_REPLAYS: Final[int] = 10
 #: Per-call rows returned per replay; the rest are counted in ``calls_not_listed``.
@@ -203,15 +212,75 @@ def replays_root() -> Path:
     return default_replays_dir()
 
 
-def _candidate_dirs(root: Path) -> list[Path]:
-    """Real (non-link) child directories of *root*, newest name first, bounded."""
+def _candidate_dirs(root: Path) -> tuple[list[Path], int]:
+    """Real (non-link) child directories of *root*, newest name first, bounded.
+
+    Returns ``(dirs, not_scanned)``: the directories past :data:`MAX_SCANNED_DIRS`
+    are counted, never silently dropped.
+    """
     try:
         with os.scandir(root) as it:
             names = [e.name for e in it if e.is_dir(follow_symlinks=False)]
     except OSError:
-        return []
+        return [], 0
     names.sort(reverse=True)
-    return [root / n for n in names[:MAX_SCANNED_DIRS]]
+    kept = names[:MAX_SCANNED_DIRS]
+    return [root / n for n in kept], len(names) - len(kept)
+
+
+_RUN_ID_LINE: Final[re.Pattern[str]] = re.compile(
+    r"^replay_of_run_id:[ \t]*['\"]?([^'\"\r\n]*?)['\"]?[ \t]*$", re.MULTILINE
+)
+
+
+_PLAIN_ID: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def _read_result_text(path: Path, run_id: str) -> str | None:
+    """The text of the result at *path* unless it is plainly not a replay of *run_id*.
+
+    ``None`` when absent, not a regular file, over :data:`MAX_RESULT_BYTES`, or when a
+    bounded tail read already names another run. Opened without following a link.
+    """
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_RESULT_BYTES:
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode) or fst.st_size > MAX_RESULT_BYTES:
+            return None
+        # Only a plain id is compared on the raw line; any other is settled by YAML.
+        if fst.st_size > RESULT_TAIL_BYTES and _PLAIN_ID.fullmatch(run_id):
+            os.lseek(fd, fst.st_size - RESULT_TAIL_BYTES, os.SEEK_SET)
+            tail = os.read(fd, RESULT_TAIL_BYTES).decode("utf-8", errors="replace")
+            named = _RUN_ID_LINE.search(tail)
+            if named is not None and named.group(1) != run_id:
+                return None
+            os.lseek(fd, 0, os.SEEK_SET)
+        chunks: list[bytes] = []
+        remaining = MAX_RESULT_BYTES + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(remaining, 1024 * 1024))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        data = b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    if len(data) > MAX_RESULT_BYTES:  # grew while being read
+        return None
+    return data.decode("utf-8", errors="replace")
 
 
 def _read_bounded(path: Path, limit: int) -> str | None:
@@ -320,13 +389,15 @@ def _calls(replay_dir: Path) -> tuple[list[CallProvenance], CallsState, int, str
 
 
 def _parse_result(path: Path, run_id: str) -> dict[str, Any] | None:
-    """The result at *path* when it is a replay of *run_id*; ``None`` otherwise."""
+    """The result at *path* when it is a replay of *run_id*; ``None`` otherwise.
+
+    A replay result lives in a directory named after its ``replay_id`` (the replay
+    engine writes ``<base>/<replay_id>/replay_result.yaml``); a ``replay_result.yaml``
+    anywhere else -- inside a capsule, say -- is not listed.
+    """
     import yaml  # noqa: PLC0415
 
-    try:
-        text = _read_bounded(path, MAX_RESULT_BYTES)
-    except Exception:  # noqa: BLE001 -- an oversized or unusable file is not this run's
-        return None
+    text = _read_result_text(path, run_id)
     if text is None or run_id not in text:  # cheap filter before parsing
         return None
     try:
@@ -334,6 +405,8 @@ def _parse_result(path: Path, run_id: str) -> dict[str, Any] | None:
     except yaml.YAMLError:
         return None
     if not isinstance(doc, dict) or doc.get("replay_of_run_id") != run_id:
+        return None
+    if doc.get("replay_id") != path.parent.name:
         return None
     return doc
 
@@ -364,13 +437,24 @@ def _recorded_replay(replay_dir: Path, doc: dict[str, Any]) -> RecordedReplay:
     )
 
 
-def recorded_replays(
-    run_id: str, roots: list[Path]
-) -> tuple[list[RecordedReplay], int, str | None]:
-    """Replay results of *run_id* under *roots*, newest first: ``(listed, not_listed, error)``."""
+@dataclass
+class RecordedReplays:
+    """What :func:`recorded_replays` found for one run."""
+
+    listed: list[RecordedReplay] = field(default_factory=list)
+    #: Matching results beyond :data:`MAX_LISTED_REPLAYS`.
+    not_listed: int = 0
+    #: Directories past :data:`MAX_SCANNED_DIRS` per root: never examined.
+    dirs_not_scanned: int = 0
+    error: str | None = None
+
+
+def recorded_replays(run_id: str, roots: list[Path]) -> RecordedReplays:
+    """Replay results of *run_id* under *roots*, newest first."""
     try:
         seen: set[Path] = set()
         found: list[tuple[str, Path, dict[str, Any]]] = []
+        not_scanned = 0
         for root in roots:
             try:
                 key = root.resolve()
@@ -379,15 +463,20 @@ def recorded_replays(
             if key in seen:
                 continue
             seen.add(key)
-            for child in _candidate_dirs(root):
+            dirs, skipped = _candidate_dirs(root)
+            not_scanned += skipped
+            for child in dirs:
                 doc = _parse_result(child / _RESULT_FILE, run_id)
                 if doc is not None:
                     found.append((str(doc.get("start_time") or ""), child, doc))
         found.sort(key=lambda item: (item[0], item[1].name), reverse=True)
-        listed = [_recorded_replay(d, doc) for _, d, doc in found[:MAX_LISTED_REPLAYS]]
-        return listed, max(0, len(found) - MAX_LISTED_REPLAYS), None
+        return RecordedReplays(
+            listed=[_recorded_replay(d, doc) for _, d, doc in found[:MAX_LISTED_REPLAYS]],
+            not_listed=max(0, len(found) - MAX_LISTED_REPLAYS),
+            dirs_not_scanned=not_scanned,
+        )
     except Exception as exc:  # noqa: BLE001 -- reported to the user, never a 500
-        return [], 0, _error_text(exc)
+        return RecordedReplays(error=_error_text(exc))
 
 
 class ReplayabilityResponse(BaseModel):
@@ -410,6 +499,9 @@ class ReplayabilityResponse(BaseModel):
     recorded_replays: list[RecordedReplay] = []
     #: Matching results beyond :data:`MAX_LISTED_REPLAYS`.
     recorded_replays_not_listed: int = 0
+    #: Directories never examined (past :data:`MAX_SCANNED_DIRS` per root): when non-zero,
+    #: an older replay of this run may exist and not be listed.
+    recorded_replays_dirs_not_scanned: int = 0
     recorded_replays_error: str | None = None
 
 
@@ -550,9 +642,7 @@ def replayability_view(
     current, current_error, over_limit = _current(cdir)
     recorded, recorded_state, recorded_error = _recorded(cdir)
     roots = replay_roots if replay_roots is not None else [replays_root(), cdir.parent]
-    replays, replays_not_listed, replays_error = recorded_replays(
-        _capsule_run_id(run_id, cdir), roots
-    )
+    replays = recorded_replays(_capsule_run_id(run_id, cdir), roots)
     return ReplayabilityResponse(
         run_id=run_id,
         current=current,
@@ -563,9 +653,10 @@ def replayability_view(
         recorded_error=recorded_error,
         dashboard_modes=dict(DASHBOARD_STARTABLE_MODES),
         mode_access=mode_access(held_scope),
-        recorded_replays=replays,
-        recorded_replays_not_listed=replays_not_listed,
-        recorded_replays_error=replays_error,
+        recorded_replays=replays.listed,
+        recorded_replays_not_listed=replays.not_listed,
+        recorded_replays_dirs_not_scanned=replays.dirs_not_scanned,
+        recorded_replays_error=replays.error,
     ).model_dump(mode="json")
 
 

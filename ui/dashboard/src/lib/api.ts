@@ -1207,6 +1207,8 @@ export interface ReplayabilityView {
   /** Replay results already written for this run, newest first (absent on older servers). */
   recorded_replays?: RecordedReplay[];
   recorded_replays_not_listed?: number;
+  /** Directories past the server's scan bound, never examined: older replays may exist. */
+  recorded_replays_dirs_not_scanned?: number;
   recorded_replays_error?: string | null;
 }
 /** One call of a recorded mocked replay, from its replay capsule (names only, never content). */
