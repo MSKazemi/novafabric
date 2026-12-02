@@ -804,6 +804,18 @@ longer forwards the submitting shell's environment (ADR-0270).
   checkout, Python and Node versions, lockfile-keyed caches, concurrency groups, checkout
   credentials and untrusted values pasted into `run:` scripts. Each check has a negative test.
   The rules are listed in `docs/ci.md` ("Workflow security baseline").
+- **The topology viewer removes the token from its URL and sends it as a header (#278).** The
+  `/topology/` app (`packages/nova-dashboard`) reads `?token=` once on start-up, keeps it in
+  memory, and removes `token` and `access_token` from the address bar with
+  `history.replaceState`. Its HTTP requests (`/topology/clusters`, `/topology/cluster-edges`,
+  `/topology/cluster-list`, `/api/tv5/windows`, `/api/tv5/snapshot/{id}`) now send
+  `Authorization: Bearer` with no token in the URL. The WebSockets `/topology/stream` and
+  `/api/tv5/ws` and the `EventSource` stream `/metrics/stream` keep `?token=`, because a browser
+  cannot set a header on them. Reloading the tab now needs the view to be opened again from the
+  dashboard. Viewer source only; the bundle shipped with `nova serve` picks it up at its next
+  `make topology-build`. Tests: `packages/nova-dashboard/test/auth/serve-token.test.ts` and
+  `viewer-requests.test.tsx`, which renders the table, treemap and 3D views under `jsdom` (new
+  dev dependency of that package, MIT, already used by `ui/dashboard`).
 
 ## [0.109.0] - 2026-11-22
 

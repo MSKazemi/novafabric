@@ -8,14 +8,12 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { computeTreemap, type ClusterRow } from "../../views/treemap.js";
+import { authFetch } from "../../auth/serveToken.js";
+import { clusterListUrl } from "../../api/endpoints.js";
 
 interface Props {
   token: string;
   onSelectCluster: (clusterId: number) => void;
-}
-
-function buildUrl(token: string): string {
-  return `${window.location.origin}/topology/cluster-list?token=${token}`;
 }
 
 function cellColor(agentCount: number): string {
@@ -32,7 +30,7 @@ export function TreemapView({ token, onSelectCluster }: Props): React.ReactEleme
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    void fetch(buildUrl(token))
+    void authFetch(token, clusterListUrl(window.location))
       .then((r) => {
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         return r.json();
