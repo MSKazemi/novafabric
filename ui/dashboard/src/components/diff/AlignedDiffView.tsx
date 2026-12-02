@@ -127,7 +127,9 @@ function StreamTable({
               // they stay out of the Tab order so a long diff is not a Tab trap.
               tabIndex={differs ? -1 : undefined}
               onKeyDown={differs ? e => onRowKeyDown(e, row.key) : undefined}
-              onClick={differs ? () => onRowClick(row.key) : undefined}
+              // A click that ends a text selection (e.g. a record id to copy) is
+              // not a toggle; Enter is unaffected.
+              onClick={differs ? () => { if (!window.getSelection()?.toString()) onRowClick(row.key); } : undefined}
               aria-expanded={differs && canExpand ? expanded : undefined}
               aria-current={row.isFirstDivergence ? 'step' : undefined}
               data-verdict={row.verdict}

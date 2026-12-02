@@ -284,6 +284,24 @@ describe('<AlignedDiffView> pair detail', () => {
     expect(screen.queryByTestId('pair-detail')).toBeNull();
   });
 
+  it('does not toggle the detail when a click ends a text selection in the row', () => {
+    render(<AlignedDiffView raw={apiResponse()} recordsA={RECORDS_A} recordsB={RECORDS_B} />);
+    const getSelection = vi.spyOn(window, 'getSelection').mockReturnValue({ toString: () => 'MC-2' } as Selection);
+    try {
+      fireEvent.click(row('model_calls-1'));
+      expect(screen.getByTestId('pair-detail')).toBeInTheDocument();
+      fireEvent.click(row('tool_calls-0'));
+      expect(screen.queryByRole('region', { name: 'Fields of Tool calls pair #0' })).toBeNull();
+      // Enter still toggles.
+      fireEvent.keyDown(row('model_calls-1'), { key: 'Enter' });
+      expect(screen.queryByTestId('pair-detail')).toBeNull();
+    } finally {
+      getSelection.mockRestore();
+    }
+    fireEvent.click(row('model_calls-1'));
+    expect(screen.getByTestId('pair-detail')).toBeInTheDocument();
+  });
+
   it('"Hide fields" closes the detail and returns focus to its row', () => {
     render(<AlignedDiffView raw={apiResponse()} recordsA={RECORDS_A} recordsB={RECORDS_B} />);
     fireEvent.click(screen.getByRole('button', { name: 'Hide fields' }));
