@@ -19,6 +19,33 @@ from novafabric.storage import StorageInfo, get_backend
 
 console = Console()
 
+#: Where each failing check's symptom → check → fix table lives, as a path in
+#: the source tree. ``docs/`` is not in the wheel, so the pointer also gives the
+#: page's online copy, built from the ``Repository`` URL in the installed
+#: package metadata (no host is written here).
+TROUBLESHOOTING_DOC = "docs/ops/troubleshooting.md"
+
+
+def troubleshooting_url() -> str | None:
+    """The online copy of :data:`TROUBLESHOOTING_DOC`, or None without metadata.
+
+    Read from the installed distribution's ``Project-URL: Repository, …`` entry,
+    the same source ``pip show`` and PyPI use, so the host is never hardcoded.
+    Nothing is fetched: this only builds the text to print.
+    """
+    from importlib import metadata as importlib_metadata
+
+    try:
+        entries = importlib_metadata.metadata("novafabric").get_all("Project-URL") or []
+    except importlib_metadata.PackageNotFoundError:
+        return None
+    for entry in entries:
+        label, _, url = entry.partition(",")
+        url = url.strip().rstrip("/")
+        if label.strip().lower() == "repository" and url.startswith("https://"):
+            return f"{url}/blob/main/{TROUBLESHOOTING_DOC}"
+    return None
+
 
 def doctor_cmd(
     check_storage: Annotated[
@@ -172,6 +199,7 @@ def doctor_cmd(
             info = storage.info()
         except Exception as exc:  # noqa: BLE001
             console.print(f"[red]Error:[/red] {exc}")
+            _print_troubleshooting_pointer("Postgres DSN errors", "Missing optional extras")
             raise typer.Exit(1) from exc
 
         _print_storage_report(info)
@@ -192,7 +220,27 @@ def doctor_cmd(
         failed = True
 
     if failed:
+        _print_troubleshooting_pointer()
         raise typer.Exit(1)
+
+
+def _print_troubleshooting_pointer(*sections: str) -> None:
+    """After a failed check: where the fix is documented, and the offline handoff.
+
+    Every line is static text: no check output, path or value is repeated here,
+    so it is safe to paste into a ticket together with the command you ran.
+    """
+    console.print()
+    where = f" ({', '.join(repr(s) for s in sections)})" if sections else ""
+    console.print(f"[dim]Troubleshooting:[/dim] {TROUBLESHOOTING_DOC}{where}")
+    online = troubleshooting_url()
+    if online:
+        console.print(f"[dim]Online copy:[/dim] {online}", soft_wrap=True)
+    console.print(
+        "[dim]Need help from someone else?[/dim] [bold]nova support-bundle[/bold] writes a "
+        "redacted diagnostics archive on this computer (nothing is uploaded). "
+        "Read its MANIFEST.txt and logs/ before you share it."
+    )
 
 
 _STATUS_STYLE = {
@@ -386,9 +434,8 @@ def _print_extras_report() -> None:
         console.print(f"    {rich_install_command(extra)}")
     if len(incomplete) > 3:
         console.print(f"    [dim]… and {len(incomplete) - 3} more listed above[/dim]")
-    console.print(
-        "  [dim]Developing on the repo? `uv sync --all-extras` installs every one.[/dim]"
-    )
+    console.print("  [dim]Developing on the repo? `uv sync --all-extras` installs every one.[/dim]")
+    console.print(f"  [dim]See 'Missing optional extras' in {TROUBLESHOOTING_DOC}.[/dim]")
 
 
 def _legacy_token_count() -> int:

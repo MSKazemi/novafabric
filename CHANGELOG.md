@@ -237,6 +237,21 @@ longer forwards the submitting shell's environment (ADR-0270).
 - **The Docker Compose stack no longer ships demo passwords and refuses to start without real ones (action needed for Compose users).** `deploy/docker/docker-compose.yml` hardcoded `nova` (PostgreSQL, AGE) and `novapass` (ClickHouse) in passwords, DSNs and a healthcheck, so a first deployment kept them unless someone edited the file. Every credential is now a required variable (`NOVA_POSTGRES_PASSWORD`, `NOVA_CLICKHOUSE_PASSWORD`, `NOVA_AGE_PASSWORD`, written `${VAR:?message}`), and `docker compose` / `make *-up` stop with a message naming the fix until they are set. New `scripts/compose_bootstrap.py` (`make compose-bootstrap`, standard library only) writes random 256-bit values into the git-ignored `deploy/docker/.env` with mode `0600`, never prints them, never overwrites a value already set, refuses symlinks, and with `--check` fails on a missing secret, a loose file mode or a leftover demo value. `.dockerignore` now excludes `**/.env`. **Existing stacks:** the Postgres and AGE volumes keep the password they were initialised with, so put the old value into `deploy/docker/.env` before running the script and rotate it as described in `docs/installation.md` ("Upgrading a stack created before this change"); never `docker compose down -v`. A guard test (`tests/docs/test_compose_no_literal_secrets.py`) fails on any literal or defaulted credential in a compose file outside `tests/`. Refs #231.
 - **`nova --help` groups its 150 top-level commands into 11 panels.** The root help used to print every command in one flat `Commands` box, in registration order. It now shows them under Capture & replay, Inspect & compare, Lineage & provenance, Trust & evidence, Evaluation & assurance, Registry & promotion, Compliance & governance, Sector & agent evidence, Data governance & retention, Server & operations, and Setup & diagnostics, using Typer's `rich_help_panel`. The plain-text help (`TYPER_USE_RICH=0`) lists them in the same order. No command is renamed, removed, hidden or re-aliased, and no flag or default changes; every sub-command's own `--help` output is byte-identical. The panels live in `src/novafabric/cli/help_panels.py`, and `docs/cli-reference.md` shows the same table. `tests/cli/test_help_panels.py` fails for a top-level command with no panel or with two, and for a panel entry that names no command; `tests/docs/test_cli_reference_help_panels.py` keeps the reference table in step.
 - **Dashboard polling backs off and pauses offline; the run stream stops retrying in hidden tabs (#282, experimental).** The shared `usePolling` hook now also pauses while the browser reports it is offline (refreshing at once on its `online` event, as it already did on becoming visible), waits for a promise-returning refresh before scheduling the next (never two in flight) but counts one still unanswered after the interval (at least 30 s) as failed, and after a refresh whose promise rejects or times out backs off exponentially with jitter, capped at 5 minutes and never faster than the normal interval (today only the Alerts tab reports failures this way; Home and the Infrastructure cards handle their own errors and keep their interval). `openManagedRunStream` no longer makes reconnect attempts while the tab is hidden (a healthy connection stays open); it retries within about a second of the tab becoming visible, and reports this as the optional `waitingForVisible` status field. No server route changed.
+- **`MANIFEST.txt` in a support bundle gives each file's size and redaction count, the archive
+  is reproducible, and a failing `nova doctor` check points to the fix (experimental, #312).**
+  Under each file, `MANIFEST.txt` now prints its size in bytes and how many `[REDACTED]`,
+  `[USER]` and `[HOSTNAME]` placeholders it holds, so you can see which files had something
+  replaced before you open them. Every archive entry and the gzip header carry the bundle's
+  `created_at` time, and the gzip header no longer records the output file name, so the same
+  inputs at the same time give the same bytes. A failing `nova doctor` check now ends with the
+  troubleshooting page to read (`docs/ops/troubleshooting.md`, with the section for a storage
+  error), its online copy (built from the package's `Repository` URL), and the local
+  `nova support-bundle` handoff; `--check-extras` names the extras section. Because the dashboard
+  audit-state redaction and `nova audit-log export` share the support bundle's ruleset, they now
+  redact more as well, including some values that are not secrets: anything under a key containing
+  `authorization` or `cookie` (an `authorization` decision object, `cookie_policy`), and the rest
+  of a line after `authorization:`. Tests: `tests/test_support_bundle_handoff.py`,
+  `tests/cli/test_doctor_troubleshooting_pointer.py`.
 
 ### Documentation
 
@@ -743,6 +758,25 @@ longer forwards the submitting shell's environment (ADR-0270).
   scan with an exact allowlist of the three transports) and
   `tests/serve/test_dashboard_header_only_auth.py` (header-only requests, the CORS preflight for
   `Authorization`, `Referrer-Policy: no-referrer`).
+- **`nova support-bundle` redacts HTTP credentials, JSON Web Tokens and private keys (ruleset v5,
+  experimental, #312).** The whole value of an `Authorization`, `Cookie` or `Set-Cookie` header is
+  now redacted (the scheme word and every cookie pair, not just the first word), also under a
+  prefixed name (`HTTP_AUTHORIZATION`, `X-Authorization`, `proxy_authorization`, `HTTP_COOKIE`),
+  quoted or JSON-escaped, or as a `('authorization', '…')` pair; a value with quotes inside it is
+  redacted to the end of the line. So are `Bearer <token>` and `Basic <base64>` anywhere in a
+  line, the value of a `[name, value]` header pair in a list, JSON Web Tokens, and the body of a
+  PEM or PGP private-key block (the BEGIN and END lines stay), in config values and in log tails,
+  including a tail that starts inside a block. When a logger wrote the body with a timestamp or
+  level on every line and the BEGIN line is not in the tail, the base64 at the end of each line
+  above the END marker is redacted and the prefixes stay (best effort). URL query parameters that
+  carry a signature or credential lose their value: `X-Amz-Signature`, `X-Amz-Credential`,
+  `X-Amz-Security-Token`, `X-Goog-Signature`, `X-Goog-Credential`, `sig`, `signature`, `token` and
+  `access_token`, after `?`, `&` or `;`. The password of `curl -u user:password` (also `--user`,
+  `--user=` and `--proxy-user`) is redacted and the user name kept. Keys named `authorization`, `bearer`, `cookie`, `passphrase`
+  or `passwd` join the secret-key list. The log collector no longer follows a symbolic link named
+  `*.log`, and opens each log without following links. The audit-log state redaction and
+  `nova audit-log export` use the same ruleset and now record `adr0187-v5`. Tests:
+  `tests/test_support_bundle_handoff.py`.
 
 ## [0.109.0] - 2026-11-22
 
