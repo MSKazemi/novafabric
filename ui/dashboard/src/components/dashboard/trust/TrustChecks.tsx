@@ -8,20 +8,25 @@
  * list of labelled articles, and the verdict never reads stronger than the
  * weakest check. The summary (copy or download) is the shareable form: it uses
  * `<capsule_dir>` and `<local path>` in place of this host's paths, and carries
- * no access token.
+ * no access token. The JSON download (./safeExport.ts) is the machine-readable
+ * copy: check names, statuses, digests and versions only, labelled as a copy of
+ * what the server reported, not an independent proof.
  */
 import { useId, useState } from 'react';
 import { clsx } from 'clsx';
 import type { CapsuleVerifyResult } from '../../../lib/api';
 import CopyButton from '../../ui/CopyButton';
 import {
+  NO_CLI_EQUIVALENT,
   STATUS_WORDS,
   buildTrustChecks,
   summaryFilename,
   trustSummary,
   trustVerdict,
+  validateCommand,
   type TrustStatus,
 } from './checks';
+import { verificationExportJson } from './safeExport';
 
 const ACTION_CLASS =
   'text-xs px-2 py-1 rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors';
@@ -69,20 +74,64 @@ function CopySummary({ text }: { text: string }) {
   );
 }
 
-/** Saves the same summary as a `.txt` file: built in the browser, nothing is sent anywhere. */
+/** Saves `text` as a file: built in the browser, nothing is sent anywhere. */
+function saveFile(text: string, filename: string, type: string) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+/** Saves the same summary as a `.txt` file. */
 function DownloadSummary({ text, filename }: { text: string; filename: string }) {
-  function download() {
-    const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(url);
-  }
   return (
-    <button type="button" onClick={download} className={ACTION_CLASS} data-testid="trust-summary-download">
+    <button
+      type="button"
+      onClick={() => saveFile(text, filename, 'text/plain;charset=utf-8')}
+      className={ACTION_CLASS}
+      data-testid="trust-summary-download"
+    >
       Download summary
     </button>
+  );
+}
+
+/** Saves the safe JSON copy; built on click, so its time is the time of the download. */
+function DownloadJson({ build, filename }: { build: () => string; filename: string }) {
+  return (
+    <button
+      type="button"
+      onClick={() => saveFile(build(), filename, 'application/json')}
+      className={ACTION_CLASS}
+      data-testid="trust-export-json"
+    >
+      Download JSON
+    </button>
+  );
+}
+
+/**
+ * The "Check it yourself" cell of one row: the offline command with a copy
+ * button, or — for a check the CLI does not re-check — a sentence saying so,
+ * never a stand-in command.
+ */
+export function CheckCommand({ command, noCommandReason }: { command: string | null; noCommandReason?: string }) {
+  if (command === null) {
+    return (
+      <dd className="min-w-0 text-[var(--color-text-muted)]" data-testid="trust-no-cli-equivalent">
+        {noCommandReason ?? NO_CLI_EQUIVALENT}
+      </dd>
+    );
+  }
+  return (
+    <dd className="flex items-start gap-2 min-w-0">
+      <code className="flex-1 min-w-0 break-all font-mono text-[10px] text-[var(--color-text)] bg-[var(--color-bg-sunken)] rounded px-1.5 py-1">
+        {command}
+      </code>
+      <CopyButton text={command} label="Copy" />
+    </dd>
   );
 }
 
@@ -124,10 +173,16 @@ export default function TrustChecks({
           <div role="group" aria-label="Share this verification" aria-describedby={summaryNoteId} className="flex gap-2 justify-end">
             <CopySummary text={summary} />
             <DownloadSummary text={summary} filename={summaryFilename(runId)} />
+            <DownloadJson
+              build={() => verificationExportJson(runId, result, { captureIncomplete })}
+              filename={summaryFilename(runId, 'json')}
+            />
           </div>
           <p id={summaryNoteId} className="text-[10px] text-[var(--color-text-faint)] max-w-[18rem]">
             For a review ticket: every check with its status in words. Local paths read
-            &lt;capsule_dir&gt; or &lt;local path&gt;; no access token is included.
+            &lt;capsule_dir&gt; or &lt;local path&gt;; no access token is included. The JSON is a
+            copy of what the server reported (names, statuses, digests, versions), not an
+            independent proof.
           </p>
         </div>
       </header>
@@ -140,6 +195,16 @@ export default function TrustChecks({
         shown with each check. <code className="font-mono">nova verify</code> needs no server and no network;
         replace each <code className="font-mono">&lt;…&gt;</code> with your own file.
       </p>
+
+      {captureIncomplete && (
+        <div className="flex items-start gap-2 min-w-0 text-[10px] text-[var(--color-text-faint)]" data-testid="trust-validate-command">
+          <span className="whitespace-nowrap pt-1">Check completeness yourself</span>
+          <code className="flex-1 min-w-0 break-all font-mono text-[10px] text-[var(--color-text)] bg-[var(--color-bg-sunken)] rounded px-1.5 py-1">
+            {validateCommand(capsulePath)}
+          </code>
+          <CopyButton text={validateCommand(capsulePath)} label="Copy" />
+        </div>
+      )}
 
       <ol className="space-y-2" aria-label="Verification checks">
         {checks.map((c) => {
@@ -172,15 +237,10 @@ export default function TrustChecks({
                   </dd>
                   <dt className="text-[var(--color-text-faint)]">In --json output</dt>
                   <dd className="min-w-0 break-all font-mono text-[10px] text-[var(--color-text-muted)]">
-                    {c.jsonFields.join(', ')}
+                    {c.jsonFields.length > 0 ? c.jsonFields.join(', ') : 'none'}
                   </dd>
                   <dt className="text-[var(--color-text-faint)]">Check it yourself</dt>
-                  <dd className="flex items-start gap-2 min-w-0">
-                    <code className="flex-1 min-w-0 break-all font-mono text-[10px] text-[var(--color-text)] bg-[var(--color-bg-sunken)] rounded px-1.5 py-1">
-                      {c.command}
-                    </code>
-                    <CopyButton text={c.command} label="Copy" />
-                  </dd>
+                  <CheckCommand command={c.command} noCommandReason={c.noCommandReason} />
                 </dl>
               </article>
             </li>

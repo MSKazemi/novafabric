@@ -38,8 +38,14 @@ export interface TrustCheck {
   reason: string;
   /** What the check looked at: capsule files, fields, anchors. */
   evidence: string[];
-  /** The exact `nova verify …` command an auditor runs offline for this check. */
-  command: string;
+  /**
+   * The exact `nova verify …` command an auditor runs offline to re-check this
+   * check, or `null` when the CLI has no equivalent (`noCommandReason` says so:
+   * a check is never given a generic command it does not answer).
+   */
+  command: string | null;
+  /** Set only when `command` is `null`: why there is no command, in words. */
+  noCommandReason?: string;
   /** The keys of that command's `--json` output that report this check. */
   jsonFields: readonly string[];
 }
@@ -377,22 +383,55 @@ function specialEntries(r: CapsuleVerifyResult): Check {
   return { ...base, status: 'passed', reason: 'No symlinks, FIFOs, sockets or devices in the capsule directory.' };
 }
 
-const COMMAND_FOR: Record<string, keyof ReturnType<typeof verifyCommands>> = {
+/** Shown in place of a command for a check the CLI does not re-check. */
+export const NO_CLI_EQUIVALENT =
+  'No CLI equivalent: nova verify does not report this check, so there is no command that re-checks it independently.';
+
+/**
+ * Which `verifyCommands` entry re-checks each check. Total on purpose: a check
+ * that is not listed here, or that has no `nova verify --json` key in
+ * `VERIFY_JSON_FIELDS`, gets no command (`NO_CLI_EQUIVALENT`) rather than a
+ * generic one that would not answer it. Checks that need an anchor point at the
+ * flag that supplies it.
+ */
+export const CLI_PROOF: Record<string, keyof ReturnType<typeof verifyCommands>> = {
+  'signature': 'json',
+  'timestamp-token': 'json',
   'timestamp-trust': 'tsaBundle',
+  'log-inclusion': 'json',
   'sealer-log': 'sealConfig',
+  'manifest-binding': 'json',
+  'evidence-binding': 'json',
+  'capsule-id': 'json',
   'signer-identity': 'caBundle',
+  'capture-integrity': 'json',
+  'special-entries': 'json',
 };
+
+const own = (table: object, key: string) => Object.prototype.hasOwnProperty.call(table, key);
+
+/** The offline command that re-checks one check, or why there is none. */
+export function cliProofFor(id: string, capsulePath?: string | null): Pick<TrustCheck, 'command' | 'noCommandReason'> {
+  if (!own(CLI_PROOF, id) || !own(VERIFY_JSON_FIELDS, id) || VERIFY_JSON_FIELDS[id].length === 0) {
+    return { command: null, noCommandReason: NO_CLI_EQUIVALENT };
+  }
+  return { command: verifyCommands(capsulePath)[CLI_PROOF[id]] };
+}
+
+/** `nova validate` re-checks a capture's completeness (`metadata.capture_incomplete`, #273). */
+export function validateCommand(capsulePath?: string | null): string {
+  return `nova validate ${shellQuote(capsulePath && capsulePath.trim() ? capsulePath : CAPSULE_PLACEHOLDER)}`;
+}
 
 /** Every check `nova verify <capsule-dir>` performs, with its own status. */
 export function buildTrustChecks(r: CapsuleVerifyResult, capsulePath?: string | null): TrustCheck[] {
-  const commands = verifyCommands(capsulePath);
   const rows = [
     signature, timestampToken, timestampTrust, logInclusion, sealerLog,
     manifestBinding, evidenceBinding, capsuleId, signerIdentity, captureIntegrity, specialEntries,
   ].map(fn => fn(r));
   return rows.map(row => {
     const sealed: Check = r.sealed === false ? { ...row, status: 'not_established', reason: NOT_SEALED } : row;
-    return { ...sealed, command: commands[COMMAND_FOR[row.id] ?? 'json'], jsonFields: VERIFY_JSON_FIELDS[row.id] ?? [] };
+    return { ...sealed, ...cliProofFor(row.id, capsulePath), jsonFields: own(VERIFY_JSON_FIELDS, row.id) ? VERIFY_JSON_FIELDS[row.id] : [] };
   });
 }
 
@@ -586,10 +625,10 @@ function summaryList(values: readonly string[]): string[] {
   return values.length > MAX_SUMMARY_ITEMS ? [...shown, `… and ${values.length - MAX_SUMMARY_ITEMS} more`] : shown;
 }
 
-/** A file name for the downloaded summary: the run id, reduced to safe characters. */
-export function summaryFilename(runId: string): string {
+/** A file name for a downloaded summary or export: the run id, reduced to safe characters. */
+export function summaryFilename(runId: string, extension: 'txt' | 'json' = 'txt'): string {
   const id = runId.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^[._]+/, '').slice(0, 80) || 'run';
-  return `nova-verification-${id}.txt`;
+  return `nova-verification-${id}.${extension}`;
 }
 
 /**
@@ -632,8 +671,8 @@ export function trustSummary(runId: string, r: CapsuleVerifyResult, captureIncom
       `${i + 1}. ${summaryValue(c.name)}: ${STATUS_WORDS[c.status]}`,
       `   Reason: ${summaryValue(c.reason)}`,
       `   Looked at: ${summaryList(c.evidence).join('; ')}`,
-      `   In nova verify --json: ${c.jsonFields.join(', ')}`,
-      `   Check offline: ${c.command}`,
+      `   In nova verify --json: ${c.jsonFields.length > 0 ? c.jsonFields.join(', ') : 'none'}`,
+      `   Check offline: ${c.command ?? c.noCommandReason ?? NO_CLI_EQUIVALENT}`,
     ]),
     ...(errors.length > 0
       ? ['', 'Errors the verifier reported (as recorded):', ...summaryList(errors).map(e => `- ${e}`)]
@@ -641,6 +680,7 @@ export function trustSummary(runId: string, r: CapsuleVerifyResult, captureIncom
     '',
     `Check it yourself, offline, on your own copy of the capsule directory: ${commands.json}`,
     `Require every claim to be anchored: ${commands.strict}`,
+    ...(captureIncomplete ? [`Check the capture is complete: ${validateCommand()}`] : []),
     'Replace each <…> with your own path or file. nova verify needs no server and no network.',
     'A passed check states what the cryptography established about these files, not that their content is correct, compliant or certified.',
   ];
