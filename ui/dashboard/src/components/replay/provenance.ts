@@ -14,6 +14,7 @@
  */
 import type { BadgeTone } from '../ui/primitives/Badge';
 import type { RecordedReplay, ReplayCallProvenance } from '../../lib/api';
+import { parseEventParam } from '../../lib/investigationContext';
 
 export interface VerdictView {
   /** The recorded verdict string, verbatim; null when the result has none. */
@@ -169,4 +170,22 @@ export function checkOutcome(equal: boolean | null | undefined): { text: string;
   if (equal === true) return { text: 'equal', tone: 'success' };
   if (equal === false) return { text: 'differs', tone: 'danger' };
   return { text: 'not compared', tone: 'pending' };
+}
+
+/**
+ * The `?event=` key of the source run's recorded event a call row was served from, or
+ * null when there is none to link to.
+ *
+ * A mocked replay capsule holds each served (or covered) call as the recorded record
+ * itself, so a `served` row's `call_id` is the source run's `model_call_id` /
+ * `tool_call_id`, and the Run Explorer keys that event `<stream>:<record id>`. A `live`,
+ * `refused` or `unmatched` row is a placeholder whose ID the replay minted: it names no
+ * recorded event, so it gets no link — a link would point at a call the run never
+ * recorded. A served row without an ID, or with one a link cannot carry, gets none either.
+ */
+export function recordedEventKey(call: ReplayCallProvenance): string | null {
+  if (call.provenance !== 'served') return null;
+  if (call.stream !== 'model' && call.stream !== 'tool') return null;
+  if (typeof call.call_id !== 'string' || call.call_id === '') return null;
+  return parseEventParam(`${call.stream}:${call.call_id}`);
 }
