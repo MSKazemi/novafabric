@@ -232,7 +232,8 @@ checked against the scripts and the `Makefile`, not run against a live Docker ho
 |---|---|---|
 | 1. Generate the secrets | `python3 scripts/compose_bootstrap.py` (or `make compose-bootstrap`) | `compose-bootstrap: generated NOVA_POSTGRES_PASSWORD` (and the ClickHouse and AGE ones); `deploy/docker/.env` is mode `0600`. Values are never printed, and a value already set is kept |
 | 2. Check them | `python3 scripts/compose_bootstrap.py --check` | `compose-bootstrap: … is complete (mode 0600)`, exit 0. Exit 1 on a missing secret, a loose file mode or a leftover demo value |
-| 3. Create the data directories | `mkdir -p "${NOVA_DATA_DIR:-$HOME/novafabric-data}"/capsules "${NOVA_DATA_DIR:-$HOME/novafabric-data}"/nova` | both exist and are writable by uid 1000, the container user |
+| 3. Create the data directories | `DATA="${NOVA_DATA_DIR:-$HOME/novafabric-data}"; mkdir -p "$DATA/capsules" "$DATA/nova"` | both exist. Use the `NOVA_DATA_DIR` Compose will see: if you set it only in `deploy/docker/.env`, export the same value in this shell first |
+| 3b. Hand them to the container user, when `id -u` is not `1000` | `sudo chown -R 1000:1000 "$DATA/capsules" "$DATA/nova"` | `ls -ln "$DATA"` shows owner `1000` on both. The container runs as uid 1000 (`deploy/docker/Dockerfile`); without this it cannot write its token and step 5 times out |
 | 4. Preflight, read-only | `python3 scripts/compose_preflight.py` (or `make compose-preflight`; add `--profile prod` for `make prod-up`) | one PASS / WARN / FAIL / SKIP line per check; exit 0 when nothing FAILs. Each FAIL carries a `fix:` line |
 | 5. Start | `make dev-up` | builds the image from the checkout, starts `postgres` and `nova`, waits for the dashboard token, then prints `Dashboard : http://localhost:4321/dashboard?token=…`. Treat that line as a secret |
 | 6. Check it | `docker compose -f deploy/docker/docker-compose.yml ps` | `postgres` and `nova` both report `healthy` |
@@ -459,7 +460,8 @@ First moves for any incident ([Incident runbook](incident-runbook.md)):
 | `nova doctor --check-storage` says `Migrations pending` | `nova db upgrade --track registry --backend <sqlite\|postgres>` (needs the `server` extra; a new local home can stay as it is, §4 step 3) | [Upgrade guide](upgrade-guide.md) §4 |
 | Server refuses to start with `E-SKEW-BEHIND` | schema behind the code: same command as above | [Upgrade guide](upgrade-guide.md) §4a |
 | Server refuses with `E-SKEW-AHEAD` | old code on a newer schema (§8), or the container/Helm defect (§7) | [Upgrade guide](upgrade-guide.md) §4a |
-| Server refuses with `SchemaSkewError: v005 is not known to this build`, or the init container crash-loops after a chart upgrade | the database was stamped by the old container/Helm migration step (§7) | [Upgrade guide](upgrade-guide.md) §4b |
+| Server refuses with `Database schema revision v005 is not known to this build` (the `E-SKEW-AHEAD` refusal), or after a chart upgrade the init container crash-loops with Alembic's `Can't locate revision` for `v005` | the database was stamped by the old container/Helm migration step (§7) | [Upgrade guide](upgrade-guide.md) §4b |
+| `make dev-up` prints `timed out waiting for novafabric-serve (60s)` (unreleased (main)) | `make dev-logs` for a permission error under `/data/nova`; `ls -ln "${NOVA_DATA_DIR:-$HOME/novafabric-data}"` for the owner | §3a step 3b, then `make dev-up` again |
 | `docker compose` stops with `NOVA_POSTGRES_PASSWORD is not set` (unreleased (main)) | the compose file has no password defaults: run `python3 scripts/compose_bootstrap.py` | §3a |
 | Compose preflight prints a FAIL (unreleased (main)) | apply the `fix:` line printed under it, then run it again | [Installation](../installation.md#preflight-before-docker-compose-up-experimental) |
 | `/readyz` fails, or the pod restart-loops | read the `checks` object in the `/readyz` body | [Incident runbook](incident-runbook.md) §1 |

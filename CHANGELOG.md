@@ -379,14 +379,14 @@ longer forwards the submitting shell's environment (ADR-0270).
 - **Operator playbook refreshed against `main` (refs #226).** `docs/ops/playbook.md` stays the v0.109.0
   playbook and now marks what merged after v0.109.0 as "unreleased (main)". A new §3a gives the
   single-host Docker Compose path in order, each step with its command and expected result: generate
-  and check the secrets, create the data directories, run the read-only preflight, start, check health
+  and check the secrets, create the data directories and hand them to the container user (uid 1000), run the read-only preflight, start, check health
   and `/livez`, then back up, upgrade and roll back. Pull requests the page called "in review" but
-  that have since merged (Compose secrets, air-gap wheelhouse, CI workflow matrix) now point at the
+  whose content has since landed on `main` (Compose secrets, air-gap wheelhouse, CI workflow matrix) now point at the
   pages that document them. The page also records that the container and Helm migration-track defect
   is fixed on `main` but a database already stamped `v005` still needs Upgrade guide §4b, that the
   chart is now installed in a Kind cluster by CI with no pinned Kubernetes version, and that the restore
   runbook has no drill section on `main` yet. The recovery table gains rows for the `v005` stamp, a
-  missing Compose secret and a preflight FAIL.
+  `make dev-up` token timeout, a missing Compose secret and a preflight FAIL.
 
 ### Fixed
 
