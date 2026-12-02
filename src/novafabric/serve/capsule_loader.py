@@ -13,14 +13,20 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import stat
+import threading
 from pathlib import Path
 from typing import Any
 
 import yaml
 
 from novafabric._capsule_fs import CapsuleEntryError, iter_capsule_dirs, read_capsule_file
-from novafabric._capsule_incomplete import capture_incomplete_note, manifest_marks_incomplete
+from novafabric._capsule_incomplete import (
+    _MAX_MANIFEST_BYTES,
+    capture_incomplete_note,
+    manifest_marks_incomplete,
+)
 from novafabric.capture.record_roles import split_model_calls
 
 _log = logging.getLogger(__name__)
@@ -175,6 +181,89 @@ def mark_capture_incomplete(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         ):
             row[CAPTURE_INCOMPLETE_FIELD] = True
     return rows
+
+
+#: Most ``capsule.yaml`` files one :meth:`IncompleteRunCounter.count` call reads.
+#: ``/api/stats`` is recomputed every few seconds; a store with more capsules than
+#: this is counted over several refreshes and reports ``None`` until it is.
+INCOMPLETE_COUNT_READS_PER_PASS = 2000
+
+#: Most manifest bytes one :meth:`IncompleteRunCounter.count` call reads (by the
+#: files' ``lstat`` sizes). With the read cap it bounds how long a call holds its
+#: lock, and the stats cache's lock when a request computes the stats.
+INCOMPLETE_COUNT_BYTES_PER_PASS = 64 * 1024 * 1024
+
+
+class IncompleteRunCounter:
+    """How many capsules still carry ``metadata.capture_incomplete``, for ``/api/stats``.
+
+    The runs-index path of ``/api/stats`` uses this; it applies the runs-index run
+    list's check (:func:`manifest_marks_incomplete` with the byte pre-filter, as
+    :func:`mark_capture_incomplete` does), so the count agrees with the rows that
+    list reads as *Capture incomplete*. (The filesystem fallback counts the
+    parsed summaries instead, which agree with its own run list.)
+
+    Each manifest's answer is kept against its ``lstat`` signature (inode, size,
+    mtime), so a refresh re-reads only manifests that changed: finalization
+    replaces ``capsule.yaml``, which changes the signature. Every call still
+    costs one ``lstat`` per listed capsule (the listing that precedes it already
+    makes two). At most *max_reads* manifests and *max_bytes* bytes are read
+    per call (a first read is always made, so a call makes progress); when a
+    call could not check every capsule it answers ``None`` (not counted yet;
+    absent is not zero) and the next call continues, so a store of N capsules
+    reaches a number after about N / *max_reads* refreshes.
+
+    A ``capsule.yaml`` that is not a regular file (a link) is not counted, as
+    the run list does not list it. One larger than the shared helper's bound
+    (4 MiB) is not read: the helper defines it as a final manifest (a marked
+    manifest is the small pre-digest one), and every run list reads it so too.
+    Thread-safe; never raises.
+    """
+
+    def __init__(
+        self,
+        max_reads: int = INCOMPLETE_COUNT_READS_PER_PASS,
+        max_bytes: int = INCOMPLETE_COUNT_BYTES_PER_PASS,
+    ) -> None:
+        self._max_reads = max_reads
+        self._max_bytes = max_bytes
+        self._seen: dict[Path, tuple[tuple[int, int, int], bool]] = {}
+        self._lock = threading.Lock()
+
+    def count(self, capsule_dirs: list[Path]) -> int | None:
+        """Incomplete captures among *capsule_dirs*, or ``None`` when not all were checked."""
+        with self._lock:
+            kept: dict[Path, tuple[tuple[int, int, int], bool]] = {}
+            reads = 0
+            bytes_read = 0
+            every_capsule_checked = True
+            total = 0
+            for d in capsule_dirs:
+                try:
+                    st = os.lstat(d / "capsule.yaml")
+                except (OSError, ValueError):
+                    continue  # gone since the listing: no longer a listed run
+                if not stat.S_ISREG(st.st_mode):
+                    continue  # a link or special file: the run list does not list it
+                signature = (st.st_ino, st.st_size, st.st_mtime_ns)
+                previous = self._seen.get(d)
+                if previous is not None and previous[0] == signature:
+                    marked = previous[1]
+                elif st.st_size > _MAX_MANIFEST_BYTES:
+                    marked = False  # a final manifest by the helper's rule; never read
+                elif reads and (
+                    reads >= self._max_reads or bytes_read + st.st_size > self._max_bytes
+                ):
+                    every_capsule_checked = False
+                    continue
+                else:
+                    reads += 1
+                    bytes_read += st.st_size
+                    marked = manifest_marks_incomplete(d, prefilter=True)
+                kept[d] = (signature, marked)
+                total += int(marked)
+            self._seen = kept  # capsules no longer listed are forgotten
+            return total if every_capsule_checked else None
 
 
 def summarize_manifest(capsule_dir: Path, m: dict[str, Any]) -> dict[str, Any]:

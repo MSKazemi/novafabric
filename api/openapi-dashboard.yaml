@@ -11386,6 +11386,23 @@ paths:
       description: 'Aggregate counts for the HomeTab.
 
 
+        ``incomplete_run_count`` counts the runs whose capsule still carries
+
+        ``metadata.capture_incomplete`` (the run list''s ``capture_incomplete``);
+
+        they are also counted by recorded status. From the runs index it is a
+
+        byte pre-filter over the manifests, as that run list does; from the
+
+        filesystem fallback it reads the parsed manifests, as that run list
+
+        does. It is ``null`` when the run counts are refused, and until a store
+
+        too large for one refresh (2,000 manifests or 64 MiB) has been checked
+
+        in full, which takes about N / 2,000 refreshes.
+
+
         Returns cached counts (approximate: true) when the 30-second cache
 
         is warm, or computes fresh counts on the first request. Conditional

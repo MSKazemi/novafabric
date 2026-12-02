@@ -71,6 +71,8 @@ from novafabric.serve.auth import (
 )
 from novafabric.serve.authz import build_authz_dependency, record_scope
 from novafabric.serve.capsule_loader import (
+    CAPTURE_INCOMPLETE_FIELD,
+    IncompleteRunCounter,
     confined_capsule_root,
     discover_capsule_dirs,
     discover_ingestable_dirs,
@@ -778,6 +780,8 @@ def create_app(
     # makes create_app() the isolated factory its docstring already claims.
     _run_bus = _RunEventBus()
     _stats_cache = _StatsCache()
+    # #273: per app, like the cache — remembers each manifest's marker check.
+    _incomplete_counter = IncompleteRunCounter()
 
     # Mutable holder so that topology startup hooks (defined later in the
     # topology_enabled block) are visible to _lifespan at runtime.  The
@@ -1198,6 +1202,7 @@ def create_app(
             cached = count_cached_runs(conn)
             run_count: int | None
             failed_count: int | None
+            incomplete_count: int | None
             if cached > 0:
                 # Fast path: query the index (O(1) SQL).
                 run_count = conn.execute("SELECT COUNT(*) FROM runs_cache").fetchone()[0]
@@ -1206,7 +1211,8 @@ def create_app(
                 ).fetchone()[0]
                 # ADR-0234 D2: an index behind the disk undercounts. A directory
                 # listing (no manifest parsing) is enough to tell.
-                on_disk = len(discover_capsule_dirs(capsule_dir))
+                listed = discover_capsule_dirs(capsule_dir)
+                on_disk = len(listed)
                 if on_disk > int(run_count or 0):
                     verdict = refuse(
                         AggregateCondition.TRUNCATED_SOURCE,
@@ -1221,14 +1227,23 @@ def create_app(
                         indexed=run_count,
                         on_disk=on_disk,
                     )
-                    run_count = failed_count = None
+                    # #273: the incomplete count is refused with the run counts —
+                    # it would count capsules the run list does not show yet.
+                    run_count = failed_count = incomplete_count = None
                 else:
                     verdict = computable(run_count, source="runs_cache")
+                    # #273: the index holds no metadata, so the capsules are read
+                    # (byte pre-filter, as the runs-index run list does; bounded).
+                    incomplete_count = _incomplete_counter.count(listed)
             else:
                 # Fallback: disk scan (first startup before index is built).
                 summaries = list_run_summaries(capsule_dir)
                 run_count = len(summaries)
                 failed_count = sum(1 for s in summaries if s.get("status") != "success")
+                # #273: from the parsed manifests, as the filesystem run list flags them.
+                incomplete_count = sum(
+                    1 for s in summaries if s.get(CAPTURE_INCOMPLETE_FIELD) is True
+                )
                 verdict = computable(run_count, source="capsule_scan")
 
             asset_count = conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
@@ -1251,6 +1266,11 @@ def create_app(
                 else None
             ),
             "aggregate": verdict.as_dict(),
+            # #273: captures that stopped part way (``capture_incomplete`` on the
+            # run list). They are also in the counts above, by recorded status.
+            # ``None`` with the run counts on a refusal, and while a large store
+            # has not been checked in full yet.
+            "incomplete_run_count": incomplete_count,
             "asset_count": asset_count,
             "pending_eval_count": pending_count,
             "production_asset_count": production_count,
@@ -1362,6 +1382,15 @@ def create_app(
     @app.get("/api/stats", dependencies=[Depends(verify_token)])
     async def get_stats(request: Request) -> Response:
         """Aggregate counts for the HomeTab.
+
+        ``incomplete_run_count`` counts the runs whose capsule still carries
+        ``metadata.capture_incomplete`` (the run list's ``capture_incomplete``);
+        they are also counted by recorded status. From the runs index it is a
+        byte pre-filter over the manifests, as that run list does; from the
+        filesystem fallback it reads the parsed manifests, as that run list
+        does. It is ``null`` when the run counts are refused, and until a store
+        too large for one refresh (2,000 manifests or 64 MiB) has been checked
+        in full, which takes about N / 2,000 refreshes.
 
         Returns cached counts (approximate: true) when the 30-second cache
         is warm, or computes fresh counts on the first request. Conditional

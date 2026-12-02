@@ -361,7 +361,13 @@ example with the disk full) leaves a `capsule.yaml` that still carries
   capture whose manifest recorded `success` is in its *recorded success* tile (formerly
   *passed*). The header therefore says *No failed runs* (formerly *All runs passing*) and, when
   any of the recent runs it lists is incomplete, adds *N recent captures incomplete*; older
-  incomplete runs are not counted there.
+  incomplete runs are not counted there. A server that sends `incomplete_run_count` on
+  `GET /api/stats` gives the count for the whole store instead: the header then reads *N
+  captures incomplete*, and the *Debug & Investigate* card adds an *incomplete* tile (never
+  fewer than the recent runs it lists as incomplete, since the counts can be up to 30 s
+  older than that list). The
+  recent-runs wording is used when the field is absent (an older server) or `null` (a large
+  store not yet checked in full); an unknown count is never shown as 0.
 - **Filters and failure triage go by recorded status.** The Runs status chips (a `success`
   filter included) and *Failed runs first* select by the manifest's `status`, so an incomplete
   capture that recorded `success` is listed under `success` and not among the failed runs; its
@@ -370,7 +376,7 @@ example with the disk full) leaves a `capsule.yaml` that still carries
   `metadata.capture_incomplete` in the returned manifest. An older server sends neither, and
   the dashboard then shows the run as before.
 - **Not in this slice:** the comparison, Evidence and Lineage views, a status filter for
-  incomplete runs, an incomplete-run count in `GET /api/stats`, and capsules with no `capsule.yaml` at all (the run list lists only
+  incomplete runs, and capsules with no `capsule.yaml` at all (the run list lists only
   directories that hold a `capsule.yaml`).
 
 ### Replay workspace *(experimental)*
