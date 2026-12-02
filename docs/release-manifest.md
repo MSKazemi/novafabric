@@ -141,8 +141,15 @@ checked offline instead of *not checked offline*.
 python3 verify_airgap_release.py --manifest release-manifest.json --dir novafabric-airgap/
 ```
 
-Reads are bounded: JSON documents up to 4 MiB, at most 10,000 entries per image archive, blobs
-hashed in 1 MiB chunks. An archive that fails the manifest check is not opened. The exit codes are
+Each image archive is read once, from start to end, by a strict tar reader that hashes every byte
+it reads; the archive counts only if that hash and size equal the manifest's, so what was
+inspected is exactly what the manifest lists, even if the file is replaced after the first check.
+The Compose bundle is checked the same way, from the one read that was hashed. Reads are bounded:
+at most one 512-byte tar block or 1 MiB at a time; a pax extended header or GNU long name over
+64 KiB is refused unread; sparse entries, global pax headers, links, devices and other entry
+types are refused before their content is read; at most 10,000 entries per archive; JSON
+documents up to 4 MiB, and at most 64 MiB of them kept in memory per archive. An archive that
+fails the manifest check is not opened. The exit codes are
 those of `verify` above: 1 also covers a failed Compose bundle or image check, 4 a missing Compose
 bundle, distribution or image archive, 5 an archive that holds an image the Compose bundle does
 not pin. `--json` adds `compose_bundle`, `images_checked_offline` (reference, archive, complete

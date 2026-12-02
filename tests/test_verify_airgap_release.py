@@ -159,11 +159,17 @@ def archive_members(
 
 
 def write_tar(
-    path: Path, members: dict[str, bytes | None], links: dict[str, str] | None = None
+    path: Path,
+    members: dict[str, bytes | None],
+    links: dict[str, str] | None = None,
+    pax: dict[str, dict[str, str]] | None = None,
+    global_pax: dict[str, str] | None = None,
 ) -> Path:
-    with tarfile.open(path, "w", format=tarfile.PAX_FORMAT) as tar:
+    """Write *members* (None = directory); *pax* adds extended-header records per member."""
+    with tarfile.open(path, "w", format=tarfile.PAX_FORMAT, pax_headers=global_pax or {}) as tar:
         for name, data in members.items():
             info = tarfile.TarInfo(name)
+            info.pax_headers = dict((pax or {}).get(name, {}))
             if data is None:
                 info.type = tarfile.DIRTYPE
                 tar.addfile(info)
@@ -176,6 +182,17 @@ def write_tar(
             info.linkname = target
             tar.addfile(info)
     return path
+
+
+def raw_header(name: str, typeflag: bytes, size: int = 0) -> bytes:
+    """One ustar header block with any type flag and a correct checksum."""
+    info = tarfile.TarInfo(name)
+    info.size = size
+    block = bytearray(info.tobuf(format=tarfile.USTAR_FORMAT))
+    block[156:157] = typeflag
+    block[148:156] = b" " * 8
+    block[148:156] = b"%06o\0 " % sum(block)
+    return bytes(block)
 
 
 # ── a complete release directory ──────────────────────────────────────────────
@@ -475,6 +492,98 @@ def test_a_tampered_archive_is_reported_once_and_not_parsed(
     assert report["exit_code"] == rm.EXIT_MISMATCH
     assert parsed == ["novafabric.oci.tar"]
     assert any(m.startswith("postgres.oci.tar: expected size") for m in report["mismatched"])
+
+
+def test_an_oversized_extended_header_is_refused_unread(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    release = make_release(tmp_path)
+    members = archive_members(release.nova)
+    big = {"comment": "x" * (va.MAX_EXTENDED_HEADER_BYTES + 1)}
+    _rewrite_archive(release, "novafabric.oci.tar", members, pax={"oci-layout": big})
+    report = run(release, capsys)
+    assert report["exit_code"] == rm.EXIT_MISMATCH
+    assert any("extended header of" in m and "limit" in m for m in report["mismatched"])
+
+
+def test_a_pax_sparse_entry_is_refused(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    release = make_release(tmp_path)
+    members = archive_members(release.nova)
+    sparse = {
+        "GNU.sparse.major": "1",
+        "GNU.sparse.minor": "0",
+        "GNU.sparse.name": "blobs/sha256/" + "2" * 64,
+        "GNU.sparse.realsize": str(1 << 40),
+    }
+    members["blobs/sha256/" + "2" * 64] = b"x"
+    _rewrite_archive(
+        release, "novafabric.oci.tar", members, pax={"blobs/sha256/" + "2" * 64: sparse}
+    )
+    report = run(release, capsys)
+    assert report["exit_code"] == rm.EXIT_MISMATCH
+    assert any("sparse entries are refused" in m for m in report["mismatched"])
+
+
+@pytest.mark.parametrize(("typeflag", "phrase"), [(b"S", "sparse"), (b"g", "global pax header")])
+def test_a_gnu_sparse_or_global_header_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], typeflag: bytes, phrase: str
+) -> None:
+    release = make_release(tmp_path)
+    path = release.directory / "novafabric.oci.tar"
+    write_tar(path, archive_members(release.nova))
+    data = path.read_bytes()
+    # Put the crafted header first; the rest of the archive follows unchanged.
+    path.write_bytes(raw_header("blobs/sha256/" + "3" * 64, typeflag) + data)
+    release.regenerate()
+    report = run(release, capsys)
+    assert report["exit_code"] == rm.EXIT_MISMATCH
+    assert any(phrase in m for m in report["mismatched"])
+
+
+def test_a_global_pax_header_written_by_tarfile_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    release = make_release(tmp_path)
+    _rewrite_archive(
+        release, "novafabric.oci.tar", archive_members(release.nova), global_pax={"comment": "x"}
+    )
+    report = run(release, capsys)
+    assert any("global pax header" in m for m in report["mismatched"])
+
+
+def test_the_bytes_inspected_are_the_bytes_hashed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An archive replaced after the manifest check, even by a valid one, is refused."""
+    release = make_release(tmp_path)
+    target = release.directory / "postgres.oci.tar"
+    # Same pinned image, different bytes: no directory entries.
+    members = {k: v for k, v in archive_members(release.postgres).items() if v is not None}
+    replacement = write_tar(tmp_path / "replacement.tar", members)
+    assert replacement.read_bytes() != target.read_bytes()
+    real = rm.verify_artifacts
+
+    def verify_then_replace(manifest: Any, dir_fd: int) -> Any:
+        result = real(manifest, dir_fd)
+        os.replace(replacement, target)
+        return result
+
+    monkeypatch.setattr(rm, "verify_artifacts", verify_then_replace)
+    report = run(release, capsys)
+    assert report["exit_code"] == rm.EXIT_MISMATCH
+    assert any(
+        m.startswith("postgres.oci.tar: changed after it was checked") for m in report["mismatched"]
+    )
+    assert all(i["archive"] != "postgres.oci.tar" for i in report["images_checked_offline"])
+
+
+def test_a_truncated_archive_is_refused(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    release = make_release(tmp_path)
+    path = release.directory / "novafabric.oci.tar"
+    path.write_bytes(path.read_bytes()[:700])
+    release.regenerate()
+    report = run(release, capsys)
+    assert any("not a readable uncompressed tar" in m for m in report["mismatched"])
 
 
 # ── compose bundle and manifest cross-checks ─────────────────────────────────

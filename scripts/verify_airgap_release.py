@@ -52,9 +52,17 @@ What it checks, all offline:
 
 Image checks are by content address: a blob is accepted only when its SHA-256
 equals the digest that names it, starting from the digest pinned in the
-verified Compose bundle. Reads are bounded: JSON documents are read up to
-``MAX_JSON_BYTES``, an image archive may hold at most ``MAX_IMAGE_MEMBERS``
-entries, and blobs are hashed in chunks.
+verified Compose bundle. Each image archive is read once, front to back, by a
+strict streaming tar reader that hashes every byte it reads; the archive
+counts only when that hash and size equal the manifest's, so the bytes
+inspected are the bytes listed. Reads are bounded: at most one tar block or
+1 MiB at a time; a pax extended header or GNU long name over
+``MAX_EXTENDED_HEADER_BYTES`` is refused unread; sparse entries, global pax
+headers, links, devices and other entry types are refused before their
+content is read; at most ``MAX_IMAGE_MEMBERS`` entries; JSON documents up to
+``MAX_JSON_BYTES``, and at most ``MAX_KEPT_JSON_BYTES`` of them per archive
+kept in memory. The Compose bundle is likewise checked from the one read of
+its bytes that was hashed.
 
 The release manifest is **not signed** in this version: this check detects a
 file that changed or is missing, not a directory replaced together with its
@@ -84,7 +92,7 @@ import os
 import re
 import stat
 import sys
-import tarfile
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
@@ -102,6 +110,10 @@ DOCKER_MANIFEST = "manifest.json"
 MAX_IMAGE_MEMBERS = 10_000
 #: Index, manifest and other JSON documents larger than this are refused unread.
 MAX_JSON_BYTES = 4 << 20
+#: Total size of the JSON blobs kept in memory for the checks of one archive.
+MAX_KEPT_JSON_BYTES = 64 << 20
+#: A pax extended header or GNU long name larger than this is refused unread.
+MAX_EXTENDED_HEADER_BYTES = 64 << 10
 #: How deep an index may nest other indexes.
 MAX_INDEX_DEPTH = 4
 #: How many unreferenced blobs to name in one problem line.
@@ -177,6 +189,10 @@ class ImageArchive:
     #: digests in index.json that the Compose bundle does not pin
     unpinned: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
+    #: SHA-256 and size of every byte read from the archive, in one sequential
+    #: pass: the bytes inspected. The caller compares them with the manifest.
+    sha256: str = ""
+    size: int = 0
 
 
 def _descriptor(obj: object, where: str) -> tuple[str, int]:
@@ -202,72 +218,271 @@ def _platform_label(descriptor: dict[str, Any]) -> str:
     return "/".join(parts)
 
 
-class _Layout:
-    """The members of one image archive, with every blob already hashed."""
+# ── a strict, streaming tar reader ──────────────────────────────────────────
+#
+# The archive is read once, front to back, in reads of at most one block or
+# _CHUNK bytes, and every byte read goes into one SHA-256: what is inspected is
+# exactly what is hashed. Only the entry types an OCI layout needs are
+# accepted (regular files, directories, a pax extended header or a GNU long
+# name for the next entry, each at most MAX_EXTENDED_HEADER_BYTES). Sparse
+# entries, global pax headers, links, devices and every other type are
+# refused before any of their content is read.
 
-    def __init__(self, tar: tarfile.TarFile, archive: ImageArchive) -> None:
-        self.tar = tar
-        self.archive = archive
-        self.blobs: dict[str, tarfile.TarInfo] = {}
-        self.files: dict[str, tarfile.TarInfo] = {}
+_BLOCK = 512
+_ZERO_BLOCK = bytes(_BLOCK)
+_PAX_RECORD = re.compile(rb"^([1-9][0-9]*) ")
 
-    def scan(self) -> None:
-        """Hash every blob against its name; refuse anything that is not layout."""
-        seen: set[str] = set()
+
+def _not_a_tar(why: str) -> ArchiveProblem:
+    return ArchiveProblem(f"not a readable uncompressed tar ({why})")
+
+
+def _number(field_bytes: bytes) -> int:
+    """A tar numeric field: NUL/space-terminated octal, or positive base-256."""
+    if field_bytes[0] & 0x80:
+        if field_bytes[0] == 0xFF:
+            raise _not_a_tar("negative number in a header")
+        return int.from_bytes(bytes([field_bytes[0] & 0x7F]) + field_bytes[1:], "big")
+    text = field_bytes.split(b"\0", 1)[0].strip(b" ")
+    try:
+        return int(text or b"0", 8)
+    except ValueError:
+        raise _not_a_tar("invalid number in a header") from None
+
+
+def _check_header(block: bytes) -> None:
+    stored = _number(block[148:156])
+    summed = block[:148] + b" " * 8 + block[156:]
+    if stored not in (sum(summed), sum(int.from_bytes([b], signed=True) for b in summed)):
+        raise _not_a_tar("header checksum mismatch")
+
+
+def _header_name(block: bytes) -> str:
+    name = block[0:100].split(b"\0", 1)[0]
+    if block[257:263] == b"ustar\0":  # POSIX ustar: the prefix field extends the name
+        prefix = block[345:500].split(b"\0", 1)[0]
+        if prefix:
+            name = prefix + b"/" + name
+    return _decode_name(name)
+
+
+def _decode_name(raw: bytes) -> str:
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise _not_a_tar("an entry name is not UTF-8") from None
+
+
+def _parse_pax(records: bytes) -> tuple[str | None, int | None]:
+    """(path, size) overrides from a pax extended header; refuses sparse records."""
+    path: str | None = None
+    size: int | None = None
+    pos = 0
+    while pos < len(records):
+        match = _PAX_RECORD.match(records[pos:])
+        length = int(match.group(1)) if match else 0
+        record = records[pos : pos + length]
+        if not match or len(record) != length or not record.endswith(b"\n"):
+            raise _not_a_tar("malformed pax extended header")
+        key, sep, value = record[len(match.group(0)) : -1].partition(b"=")
+        if not sep:
+            raise _not_a_tar("malformed pax extended header")
+        if key.startswith(b"GNU.sparse"):
+            raise ArchiveProblem("holds a sparse entry; sparse entries are refused")
+        if key == b"path":
+            path = _decode_name(value)
+        elif key == b"size":
+            if not value.isdigit():
+                raise _not_a_tar("invalid size in a pax extended header")
+            size = int(value)
+        pos += length
+    return path, size
+
+
+@dataclass
+class _Entry:
+    name: str
+    directory: bool
+    size: int
+
+
+class _TarStream:
+    """Sequential, bounded reads of one tar; hashes every byte it reads."""
+
+    def __init__(self, handle: IO[bytes]) -> None:
+        self.handle = handle
+        self.digest = hashlib.sha256()
+        self.size = 0
+
+    def read(self, n: int) -> bytes:
+        """Exactly *n* bytes (``n <= _CHUNK``), or fewer only at end of file."""
+        parts: list[bytes] = []
+        wanted = n
+        while wanted:
+            data = self.handle.read(wanted)
+            if not data:
+                break
+            parts.append(data)
+            wanted -= len(data)
+        data = b"".join(parts)
+        self.digest.update(data)
+        self.size += len(data)
+        return data
+
+    def exactly(self, n: int, what: str) -> bytes:
+        data = self.read(n)
+        if len(data) != n:
+            raise _not_a_tar(f"truncated {what}")
+        return data
+
+    def content(self, size: int, sink: Callable[[bytes], object] | None = None) -> None:
+        """Read *size* bytes of entry content and its padding, feeding *sink*."""
+        remaining = size
+        while remaining:
+            chunk = self.exactly(min(remaining, _CHUNK), "entry")
+            if sink is not None:
+                sink(chunk)
+            remaining -= len(chunk)
+        self.exactly(-size % _BLOCK, "entry padding")
+
+    def drain(self) -> None:
+        """Hash whatever follows the end-of-archive marker, to the end of the file."""
+        while self.read(_CHUNK):
+            pass
+
+    def entries(self) -> Iterator[_Entry]:
+        """Yield each entry's header; the caller must consume its content."""
         count = 0
-        for info in self.tar:
+        pending_path: str | None = None
+        pending_size: int | None = None
+        pending = False
+        while True:
+            block = self.read(_BLOCK)
+            if not block or block == _ZERO_BLOCK:
+                if pending:
+                    raise _not_a_tar("an extended header is not followed by an entry")
+                return
+            if len(block) != _BLOCK:
+                raise _not_a_tar("truncated header")
+            _check_header(block)
+            typeflag = block[156:157]
+            size = _number(block[124:136])
+            if typeflag in (b"x", b"L"):
+                if pending:
+                    raise _not_a_tar("consecutive extended headers are refused")
+                if size > MAX_EXTENDED_HEADER_BYTES:
+                    raise ArchiveProblem(
+                        f"an extended header of {size} bytes is over the "
+                        f"{MAX_EXTENDED_HEADER_BYTES}-byte limit"
+                    )
+                data = self.exactly(size, "extended header")
+                self.exactly(-size % _BLOCK, "extended header padding")
+                if typeflag == b"x":
+                    pending_path, pending_size = _parse_pax(data)
+                else:
+                    pending_path = _decode_name(data.split(b"\0", 1)[0])
+                pending = True
+                continue
+            if typeflag == b"S":
+                raise ArchiveProblem("holds a sparse entry; sparse entries are refused")
+            if typeflag == b"g":
+                raise ArchiveProblem("holds a global pax header; it is refused")
             count += 1
             if count > MAX_IMAGE_MEMBERS:
                 raise ArchiveProblem(f"holds more than {MAX_IMAGE_MEMBERS} entries")
-            name = info.name[2:] if info.name.startswith("./") else info.name
-            name = name.rstrip("/") if info.isdir() else name
+            name = pending_path if pending_path is not None else _header_name(block)
+            if pending_size is not None:
+                size = pending_size
+            pending_path, pending_size, pending = None, None, False
+            if typeflag == b"5" or (typeflag == b"\0" and name.endswith("/")):
+                if size:
+                    raise _not_a_tar(f"directory {name!r} has content")
+                yield _Entry(name=name, directory=True, size=0)
+            elif typeflag in (b"0", b"\0"):
+                yield _Entry(name=name, directory=False, size=size)
+            else:
+                raise ArchiveProblem(
+                    f"entry {name!r} is not a regular file (type {typeflag!r}; links, "
+                    "devices and other entry types are refused)"
+                )
+
+
+class _Layout:
+    """One sequential pass over an image archive: every blob hashed against its
+    name, the small JSON documents kept for the checks that follow."""
+
+    def __init__(self, archive: ImageArchive) -> None:
+        self.archive = archive
+        self.blobs: dict[str, int] = {}  # hex -> size, content verified
+        self.documents: dict[str, bytes] = {}  # hex -> bytes, for blobs that look like JSON
+        self.files: dict[str, bytes | None] = {}  # layout files; None = over MAX_JSON_BYTES
+        self.kept = 0
+
+    def scan(self, stream: _TarStream) -> None:
+        seen: set[str] = set()
+        for entry in stream.entries():
+            name = entry.name[2:] if entry.name.startswith("./") else entry.name
+            name = name.rstrip("/") if entry.directory else name
             if name in seen:
                 self.archive.problems.append(f"entry {name!r} appears more than once")
+                stream.content(entry.size)
                 continue
             seen.add(name)
-            if info.isdir():
+            if entry.directory:
                 if name not in _LAYOUT_DIRS and name not in ("", "."):
                     self.archive.problems.append(f"unexpected directory {name!r}")
                 continue
-            if not info.isreg():
-                self.archive.problems.append(
-                    f"entry {name!r} is not a regular file (links and devices are refused)"
-                )
-                continue
             blob = _BLOB_PATH.fullmatch(name)
             if blob is not None:
-                digest = self._hash(info)
-                if digest != blob.group(1):
-                    self.archive.problems.append(
-                        f"blob {blob.group(1)[:12]}… does not match its digest "
-                        f"(content hashes to {digest[:12]}…)"
-                    )
-                    continue
-                self.blobs[blob.group(1)] = info
+                self._blob(stream, blob.group(1), entry.size)
             elif name in (OCI_LAYOUT, OCI_INDEX, DOCKER_MANIFEST):
-                self.files[name] = info
+                if entry.size > MAX_JSON_BYTES:
+                    self.files[name] = None
+                    stream.content(entry.size)
+                else:
+                    parts: list[bytes] = []
+                    stream.content(entry.size, parts.append)
+                    self.files[name] = b"".join(parts)
             else:
                 self.archive.problems.append(f"unexpected entry {name!r}")
+                stream.content(entry.size)
 
-    def _hash(self, info: tarfile.TarInfo) -> str:
-        handle = self.tar.extractfile(info)
-        if handle is None:  # pragma: no cover - regular members always have a handle
-            raise ArchiveProblem(f"entry {info.name!r} cannot be read")
+    def _blob(self, stream: _TarStream, hex_digest: str, size: int) -> None:
         digest = hashlib.sha256()
-        while chunk := handle.read(_CHUNK):
-            digest.update(chunk)
-        return digest.hexdigest()
+        parts: list[bytes] = []
+        keep = size <= MAX_JSON_BYTES and self.kept + size <= MAX_KEPT_JSON_BYTES
 
-    def json(self, info: tarfile.TarInfo, label: str) -> Any:
-        if info.size > MAX_JSON_BYTES:
-            raise ArchiveProblem(f"{label} is larger than {MAX_JSON_BYTES} bytes")
-        handle = self.tar.extractfile(info)
-        if handle is None:  # pragma: no cover
-            raise ArchiveProblem(f"{label} cannot be read")
-        try:
-            return json.loads(handle.read(MAX_JSON_BYTES + 1))
-        except (ValueError, RecursionError) as exc:
-            raise ArchiveProblem(f"{label} is not valid JSON") from exc
+        def sink(chunk: bytes) -> None:
+            digest.update(chunk)
+            if keep and (parts or chunk.lstrip()[:1] in (b"{", b"[")):
+                parts.append(chunk)
+
+        stream.content(size, sink)
+        actual = digest.hexdigest()
+        if actual != hex_digest:
+            self.archive.problems.append(
+                f"blob {hex_digest[:12]}… does not match its digest "
+                f"(content hashes to {actual[:12]}…)"
+            )
+            return
+        self.blobs[hex_digest] = size
+        if parts:
+            self.documents[hex_digest] = b"".join(parts)
+            self.kept += size
+
+    def file_json(self, name: str) -> Any:
+        data = self.files.get(name)
+        if data is None:
+            raise ArchiveProblem(f"{name} is larger than {MAX_JSON_BYTES} bytes")
+        return _loads(data, name)
+
+    def blob_json(self, hex_digest: str, label: str) -> Any:
+        data = self.documents.get(hex_digest)
+        if data is None:
+            raise ArchiveProblem(
+                f"{label} is not a JSON document of at most {MAX_JSON_BYTES} bytes"
+            )
+        return _loads(data, label)
 
     def walk(self, descriptor: dict[str, Any], depth: int, reachable: set[str]) -> list[str]:
         """Complete platforms under *descriptor*; adds every blob it uses to *reachable*.
@@ -277,15 +492,15 @@ class _Layout:
         is present must have its config and every layer.
         """
         hex_digest, size = _descriptor(descriptor, "image")
-        info = self.blobs.get(hex_digest)
-        if info is None:
+        actual = self.blobs.get(hex_digest)
+        if actual is None:
             raise ArchiveProblem(f"blob {hex_digest[:12]}… is missing")
-        if info.size != size:
+        if actual != size:
             raise ArchiveProblem(
-                f"blob {hex_digest[:12]}… is {info.size} bytes, its descriptor says {size}"
+                f"blob {hex_digest[:12]}… is {actual} bytes, its descriptor says {size}"
             )
         reachable.add(hex_digest)
-        doc = self.json(info, f"blob {hex_digest[:12]}…")
+        doc = self.blob_json(hex_digest, f"blob {hex_digest[:12]}…")
         if not isinstance(doc, dict):
             raise ArchiveProblem(f"blob {hex_digest[:12]}… is not a JSON object")
         if isinstance(doc.get("manifests"), list):
@@ -301,14 +516,14 @@ class _Layout:
             parts = [doc["config"], *doc["layers"]]
             for part in parts:
                 part_hex, part_size = _descriptor(part, f"manifest {hex_digest[:12]}…")
-                part_info = self.blobs.get(part_hex)
-                if part_info is None:
+                part_actual = self.blobs.get(part_hex)
+                if part_actual is None:
                     raise ArchiveProblem(
                         f"manifest {hex_digest[:12]}… needs blob {part_hex[:12]}…, which is missing"
                     )
-                if part_info.size != part_size:
+                if part_actual != part_size:
                     raise ArchiveProblem(
-                        f"blob {part_hex[:12]}… is {part_info.size} bytes, "
+                        f"blob {part_hex[:12]}… is {part_actual} bytes, "
                         f"manifest {hex_digest[:12]}… says {part_size}"
                     )
                 reachable.add(part_hex)
@@ -320,68 +535,83 @@ class _Layout:
 
     def _config_platform(self, config: dict[str, Any]) -> str:
         config_hex, _ = _descriptor(config, "config")
-        doc = self.json(self.blobs[config_hex], f"config {config_hex[:12]}…")
+        doc = self.blob_json(config_hex, f"config {config_hex[:12]}…")
         if not isinstance(doc, dict):
             return "unknown"
         return f"{doc.get('os', 'unknown')}/{doc.get('architecture', 'unknown')}"
 
 
+def _loads(data: bytes, label: str) -> Any:
+    try:
+        return json.loads(data)
+    except (ValueError, RecursionError) as exc:
+        raise ArchiveProblem(f"{label} is not valid JSON") from exc
+
+
 def inspect_image_archive(handle: IO[bytes], name: str, pinned: set[str]) -> ImageArchive:
     """Check one image archive (an uncompressed tar of an OCI layout) offline.
 
-    *pinned* holds ``sha256:<hex>`` digests from the Compose bundle. Every
-    problem is collected in the result; nothing here needs the network.
+    *pinned* holds ``sha256:<hex>`` digests from the Compose bundle. The
+    archive is read once, from its start to its end, and ``sha256``/``size``
+    in the result cover exactly the bytes inspected. Every problem is
+    collected in the result; nothing here needs the network.
     """
     archive = ImageArchive(name=name)
+    stream = _TarStream(handle)
+    layout = _Layout(archive)
     try:
-        with tarfile.open(fileobj=handle, mode="r:") as tar:
-            layout = _Layout(tar, archive)
-            layout.scan()
-            for required in (OCI_LAYOUT, OCI_INDEX):
-                if required not in layout.files:
-                    archive.problems.append(f"{required} is missing; not an OCI image layout")
-            if archive.problems:
-                return archive
-            index = layout.json(layout.files[OCI_INDEX], OCI_INDEX)
-            roots = index.get("manifests") if isinstance(index, dict) else None
-            if not isinstance(roots, list) or not roots:
-                archive.problems.append(f"{OCI_INDEX} lists no image")
-                return archive
-            reachable: set[str] = set()
-            for position, root in enumerate(roots):
-                root_hex, _ = _descriptor(root, f"{OCI_INDEX} entry {position}")
-                digest = f"sha256:{root_hex}"
-                if digest not in pinned:
-                    archive.unpinned.append(digest)
-                    continue
-                try:
-                    platforms = layout.walk(root, 0, reachable)
-                except ArchiveProblem as exc:
-                    archive.problems.append(f"image {digest}: {exc}")
-                    continue
-                runnable = sorted({p for p in platforms if not p.startswith("unknown")})
-                if not runnable:
-                    archive.problems.append(
-                        f"image {digest}: no platform is complete (config and every layer)"
-                    )
-                    continue
-                archive.images[digest] = runnable
-            if not archive.unpinned:
-                stray = sorted(set(layout.blobs) - reachable)
-                if stray:
-                    shown = ", ".join(f"{h[:12]}…" for h in stray[:_LIST_LIMIT])
-                    archive.problems.append(
-                        f"{len(stray)} blob(s) belong to no pinned image: {shown}"
-                    )
-            if DOCKER_MANIFEST in layout.files and not archive.unpinned:
-                archive.problems += _check_docker_manifest(
-                    layout.json(layout.files[DOCKER_MANIFEST], DOCKER_MANIFEST), reachable
-                )
+        layout.scan(stream)
     except ArchiveProblem as exc:
         archive.problems.append(str(exc))
-    except (tarfile.TarError, EOFError) as exc:
-        archive.problems.append(f"not a readable uncompressed tar ({exc})")
+    stream.drain()
+    archive.sha256, archive.size = stream.digest.hexdigest(), stream.size
+    if archive.problems:
+        return archive
+    try:
+        _classify(layout, archive, pinned)
+    except ArchiveProblem as exc:
+        archive.problems.append(str(exc))
     return archive
+
+
+def _classify(layout: _Layout, archive: ImageArchive, pinned: set[str]) -> None:
+    for required in (OCI_LAYOUT, OCI_INDEX):
+        if required not in layout.files:
+            archive.problems.append(f"{required} is missing; not an OCI image layout")
+    if archive.problems:
+        return
+    index = layout.file_json(OCI_INDEX)
+    roots = index.get("manifests") if isinstance(index, dict) else None
+    if not isinstance(roots, list) or not roots:
+        archive.problems.append(f"{OCI_INDEX} lists no image")
+        return
+    reachable: set[str] = set()
+    for position, root in enumerate(roots):
+        root_hex, _ = _descriptor(root, f"{OCI_INDEX} entry {position}")
+        digest = f"sha256:{root_hex}"
+        if digest not in pinned:
+            archive.unpinned.append(digest)
+            continue
+        try:
+            platforms = layout.walk(root, 0, reachable)
+        except ArchiveProblem as exc:
+            archive.problems.append(f"image {digest}: {exc}")
+            continue
+        runnable = sorted({p for p in platforms if not p.startswith("unknown")})
+        if not runnable:
+            archive.problems.append(
+                f"image {digest}: no platform is complete (config and every layer)"
+            )
+            continue
+        archive.images[digest] = runnable
+    if archive.unpinned:
+        return
+    stray = sorted(set(layout.blobs) - reachable)
+    if stray:
+        shown = ", ".join(f"{h[:12]}…" for h in stray[:_LIST_LIMIT])
+        archive.problems.append(f"{len(stray)} blob(s) belong to no pinned image: {shown}")
+    if DOCKER_MANIFEST in layout.files:
+        archive.problems += _check_docker_manifest(layout.file_json(DOCKER_MANIFEST), reachable)
 
 
 def _check_docker_manifest(doc: Any, reachable: set[str]) -> list[str]:
@@ -524,6 +754,15 @@ def _check_contents(manifest: Any, dir_fd: int, report: AirgapReport) -> None:
                 archive = inspect_image_archive(handle, name, set(pinned))
         except (OSError, rm.NotRegularFile, rm.UnsafePath) as exc:
             base.mismatched.append(f"{name}: {exc}")
+            continue
+        expected = listed[name]
+        if (archive.size, archive.sha256) != (expected["size"], expected["sha256"]):
+            # The inspection read the file once, end to end, and hashed every
+            # byte; only bytes equal to the manifest's count.
+            base.mismatched.append(
+                f"{name}: changed after it was checked against the manifest; "
+                "the bytes inspected are not the bytes listed"
+            )
             continue
         base.mismatched += [f"{name}: {problem}" for problem in archive.problems]
         base.extra += [
