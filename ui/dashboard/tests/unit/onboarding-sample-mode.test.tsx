@@ -72,7 +72,8 @@ describe('OnboardingPanel sample mode', () => {
   it('shows a named banner region that says the data is synthetic', async () => {
     render(<OnboardingPanel onRunsFound={() => {}} onNavigate={() => {}} />);
     await enterSampleMode();
-    const banner = screen.getByRole('region', { name: /Sample mode: synthetic data, not your runs/ });
+    // The visible "Sample" tag in the heading is aria-hidden, so the name is not "Sample Sample mode…".
+    const banner = screen.getByRole('region', { name: 'Sample mode: synthetic data, not your runs' });
     expect(within(banner).getByText(/not counted in any dashboard statistic/)).toBeTruthy();
     expect(within(banner).getByText(/cannot be exported/)).toBeTruthy();
     expect(within(banner).getByRole('button', { name: 'Leave sample mode' })).toBeTruthy();
@@ -91,7 +92,7 @@ describe('OnboardingPanel sample mode', () => {
     for (const run of SAMPLE_RUNS) {
       fireEvent.click(screen.getByRole('button', { name: new RegExp(run.id) }));
       const detail = screen.getByTestId('sample-run-detail');
-      expect(within(within(detail).getByRole('heading', { level: 4 })).getByText('Sample')).toBeTruthy();
+      expect(within(within(detail).getByRole('heading', { level: 3 })).getByText('Sample')).toBeTruthy();
       expect(within(detail).getByText(run.id, { selector: 'span' })).toBeTruthy();
       const rows = within(detail).getAllByRole('row').filter((r) => within(r).queryAllByRole('columnheader').length === 0);
       expect(rows).toHaveLength(run.modelCalls.length + run.toolCalls.length);

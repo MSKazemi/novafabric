@@ -12,11 +12,16 @@ const BUTTON =
   `rounded border border-[var(--color-border-strong)] bg-[var(--color-bg)] px-3 py-1.5 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-bg-sunken)] ${FOCUS_RING}`;
 const CELL = 'px-2 py-1 text-left align-top';
 
-/** The text tag every sample record carries. Text, not colour, so it is announced and printed. */
-function SampleTag() {
+/**
+ * The text tag every sample record carries. Text, not colour, so it is announced and printed.
+ * `decorative` hides it from assistive technology where the surrounding text already says
+ * "Sample" (the banner heading), so the accessible name is not "Sample Sample mode…".
+ */
+function SampleTag({ decorative = false }: { decorative?: boolean }) {
   return (
     <span
       data-sample-tag=""
+      aria-hidden={decorative || undefined}
       className="inline-block shrink-0 rounded border border-[var(--color-status-pending)] bg-[var(--color-pending-tint)] px-1.5 py-px text-2xs font-semibold uppercase tracking-wide text-[var(--color-text)]"
     >
       Sample
@@ -31,10 +36,10 @@ function seconds(ms: number): string {
 function RunDetail({ run, headingId }: { run: SampleRun; headingId: string }) {
   return (
     <section aria-labelledby={headingId} data-testid="sample-run-detail" className="space-y-3">
-      <h4 id={headingId} className="flex flex-wrap items-center gap-2 text-sm font-semibold text-[var(--color-text)]">
+      <h3 id={headingId} className="flex flex-wrap items-center gap-2 text-sm font-semibold text-[var(--color-text)]">
         <SampleTag />
         <span className="font-mono">{run.id}</span>
-      </h4>
+      </h3>
       <p className="text-xs text-[var(--color-text-muted)]">{run.summary}</p>
       <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
         <dt className="text-[var(--color-text-muted)]">Command</dt>
@@ -140,7 +145,7 @@ export default function SampleExplorer({ onExit }: SampleExplorerProps) {
             tabIndex={-1}
             className="flex flex-wrap items-center gap-2 text-sm font-semibold text-[var(--color-text)] focus:outline-none"
           >
-            <SampleTag />
+            <SampleTag decorative />
             Sample mode: synthetic data, not your runs
           </h2>
           <p className="text-xs leading-relaxed text-[var(--color-text)]">
