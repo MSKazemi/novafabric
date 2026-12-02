@@ -268,6 +268,10 @@ jobs:
   # local filesystem only -- no service containers, no network. The budgets stop
   # generation cleanly between runs; a budget stop reports INCOMPLETE (exit 3),
   # which is a warning here, while any oracle failure (exit 1) fails the job.
+  # Two budgets inside the 20-minute job: --max-seconds 720 for generation and
+  # --max-oracle-seconds 240 for the checks and the `nova` CLI read-back (~0.4 s
+  # a capsule plus a few seconds of start-up), so the script stops and writes its
+  # report (INCOMPLETE, never PASS) before the job timeout can kill it.
   # Timings in the uploaded report are runner samples, not thresholds.
   synthetic-workload:
     runs-on: ubuntu-24.04
@@ -302,10 +306,11 @@ jobs:
         run: |
           set +e
           uv run python scripts/scale_workload.py --out "$RUNNER_TEMP/workload" \
-            --runs 250 --seed 260 --max-seconds 840 --max-bytes 536870912
+            --runs 250 --seed 260 --max-seconds 720 --max-oracle-seconds 240 \
+            --max-bytes 536870912
           code=$?
           if [ "$code" -eq 3 ]; then
-            echo "::warning::synthetic workload INCOMPLETE: a budget stopped generation; see the report"
+            echo "::warning::synthetic workload INCOMPLETE: a generation or oracle budget stopped it; see the report"
             exit 0
           fi
           exit "$code"

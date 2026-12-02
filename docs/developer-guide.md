@@ -333,6 +333,17 @@ uv run pytest tests/test_spec_validator.py -v
 uv run pytest -k test_validate -v
 ```
 
+### Synthetic workload and oracle (#260)
+
+**Works today** (the harness itself is labelled experimental: its report format may still
+change). For a reproducible, network-free fixture of many runs, use
+`scripts/scale_workload.py`: a fixed seed plans the runs, the public SDK writes each one as a
+real capsule in an isolated home under `--out`, and an oracle checks the read-back against the
+plan, including through `nova validate`, `nova lineage provenance` and (with `--seal`)
+`nova verify --json`. PR CI runs a 4-run version in `tests/bench/test_scale_workload_oracle.py`;
+set `NOVA_SCALE_WORKLOAD_RUNS=<n>` to run a larger one locally (CI does not). Timings in its
+report are samples, never thresholds. Details: [Synthetic workload](ops/synthetic-workload.md).
+
 ### Ruff (lint)
 
 ```bash
