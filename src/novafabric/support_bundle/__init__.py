@@ -361,6 +361,7 @@ def render_manifest_text(
         "(token, secret, password, key, dsn, credential, authorization, bearer, cookie, "
         "passphrase, passwd), the value of an Authorization or Cookie header, "
         "Bearer and Basic credentials, JSON Web Tokens, private-key blocks (PEM and PGP), "
+        "signature and token parameters in a URL query, the password of curl -u user:pass, "
         "known credential shapes and "
         "the password in a URL (scheme://user:password@host) become [REDACTED]",
         f"- local identity scrub {LOCAL_SCRUB_VERSION}: your home directory becomes ~, the "

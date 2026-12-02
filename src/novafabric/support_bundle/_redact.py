@@ -85,6 +85,27 @@ _HEADER_SECRET_RE = re.compile(
     re.IGNORECASE | re.VERBOSE,
 )
 
+#: Ruleset v5 — a signature or credential carried in a URL query string: the
+#: signed-URL parameters of S3 (``X-Amz-Signature``, ``X-Amz-Credential``,
+#: ``X-Amz-Security-Token``), GCS (``X-Goog-Signature``, ``X-Goog-Credential``),
+#: Azure SAS (``sig``) and the generic ``signature``/``token``/``access_token``.
+#: Only after ``?``, ``&`` or ``;``, so prose like "sig=" in a sentence is kept;
+#: the value runs to the next ``&``, ``#``, space or quote, so the other
+#: parameters stay readable.
+_QUERY_SECRET_RE = re.compile(
+    r"([?&;](?:x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|"
+    r"x-goog-credential|sig|signature|access_token|token)=)[^&#\s\"']+",
+    re.IGNORECASE,
+)
+
+#: Ruleset v5 — the password of ``curl -u user:password`` (also ``--user``,
+#: ``--proxy-user``, ``--user=``). The user name stays; ``-u user`` without a
+#: colon carries no password and is left alone. Not ``-U``: other tools use it
+#: for a plain user name (``psql -U nova``).
+_CLI_USER_PASSWORD_RE = re.compile(
+    r"""((?<!\S)(?:-u|--user|--proxy-user)(?:\s+|=)["']?[^\s:"']+:)[^\s"']+"""
+)
+
 #: Ruleset v5 — ``Bearer <token>`` outside a header (``curl -H``, an error message).
 _BEARER_RE = re.compile(r"(?<![A-Za-z0-9_])(bearer\s+)[A-Za-z0-9._~+/=\-]{8,}", re.IGNORECASE)
 
@@ -228,7 +249,9 @@ def redact_line(line: str) -> str:
     Ruleset v4: a URL's userinfo password (``scheme://user:password@host``).
 
     Ruleset v5: a PEM private-key body, the whole value of an ``Authorization``
-    or cookie header, ``Bearer <token>``, ``Basic <base64>`` and a JSON Web Token. The header rule
+    or cookie header, ``Bearer <token>``, ``Basic <base64>``, a JSON Web Token,
+    signature and token parameters in a URL query, and the password of
+    ``curl -u user:password``. The header rule
     runs before the key-driven rule, which would otherwise redact only the
     scheme word (``Bearer``) and keep the credential after it.
     """
@@ -236,6 +259,8 @@ def redact_line(line: str) -> str:
     line = _HEADER_SECRET_RE.sub(lambda m: f"{m.group(1)}{m.group(2) or ''}{REDACTED}", line)
     line = _BEARER_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _BASIC_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
+    line = _QUERY_SECRET_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
+    line = _CLI_USER_PASSWORD_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _LINE_SECRET_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", line)
     line = _URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}{REDACTED}@", line)
     line = _JWT_RE.sub(REDACTED, line)
@@ -250,6 +275,55 @@ def redact_private_key_blocks(text: str) -> str:
     own looks like any other base64 and no line rule can recognise it.
     """
     text = _PEM_ORPHAN_BODY_RE.sub(f"{REDACTED}\n", text)
-    return _PEM_BLOCK_RE.sub(
+    text = _PEM_BLOCK_RE.sub(
         lambda m: f"{m.group(1)}\n{REDACTED}\n{m.group(3) or ''}".rstrip("\n"), text
     )
+    return _redact_prefixed_orphan_body(text)
+
+
+#: An END line written by a logger, so after a timestamp or level prefix.
+_PREFIXED_PEM_END_RE = re.compile(r"\S.*-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
+
+#: The last whitespace-separated token of a line, when it is base64.
+_LAST_BASE64_TOKEN_RE = re.compile(r"(?<!\S)([A-Za-z0-9+/]+={0,2})[ \t\r]*$")
+
+#: A key body line written by a logger is 64 base64 characters; ordinary log
+#: lines rarely end in a token this long, except a hash, which is accepted
+#: over-redaction right before a private-key END marker.
+_MIN_PREFIXED_BODY_TOKEN = 16
+
+#: The short last line of a body: at least 4 characters, holding a digit, ``+``,
+#: ``/``, ``=`` or an upper-case letter after the first, so a log line ending in a
+#: plain word ("… done") right before the END marker is not taken for one.
+_LAST_BODY_LINE_TOKEN_RE = re.compile(r"[A-Za-z0-9+/](?=[A-Za-z0-9+/=]*[0-9+/=A-Z])[A-Za-z0-9+/=]*")
+
+
+def _redact_prefixed_orphan_body(text: str) -> str:
+    """Best effort: a key body whose BEGIN line is not in *text* and whose lines
+    each carry a log prefix (``2026-12-01 INFO MIIEv…``).
+
+    Walks back from each prefixed END line and replaces the trailing base64
+    token of the lines above it. The line right before END may hold the short
+    last line of the body (:data:`_LAST_BODY_LINE_TOKEN_RE`); every line above
+    that needs a token of at least
+    :data:`_MIN_PREFIXED_BODY_TOKEN` characters, so ordinary log lines ending in
+    a short word stop the walk. A line already reduced to ``[REDACTED]`` stops it
+    too, so a block the rules above handled is not walked again.
+    """
+    if "PRIVATE KEY" not in text or "-----END " not in text:
+        return text
+    lines = text.split("\n")
+    for end in range(len(lines)):
+        if not _PREFIXED_PEM_END_RE.search(lines[end]) or lines[end].startswith("-----END "):
+            continue
+        for k in range(end - 1, -1, -1):
+            match = _LAST_BASE64_TOKEN_RE.search(lines[k])
+            if match is None:
+                break
+            token = match.group(1)
+            if k < end - 1 and len(token) < _MIN_PREFIXED_BODY_TOKEN:
+                break
+            if k == end - 1 and (len(token) < 4 or not _LAST_BODY_LINE_TOKEN_RE.fullmatch(token)):
+                break
+            lines[k] = lines[k][: match.start(1)] + REDACTED + lines[k][match.end(1) :]
+    return "\n".join(lines)

@@ -689,7 +689,13 @@ longer forwards the submitting shell's environment (ADR-0270).
   redacted to the end of the line. So are `Bearer <token>` and `Basic <base64>` anywhere in a
   line, the value of a `[name, value]` header pair in a list, JSON Web Tokens, and the body of a
   PEM or PGP private-key block (the BEGIN and END lines stay), in config values and in log tails,
-  including a tail that starts inside a block. Keys named `authorization`, `bearer`, `cookie`, `passphrase`
+  including a tail that starts inside a block. When a logger wrote the body with a timestamp or
+  level on every line and the BEGIN line is not in the tail, the base64 at the end of each line
+  above the END marker is redacted and the prefixes stay (best effort). URL query parameters that
+  carry a signature or credential lose their value: `X-Amz-Signature`, `X-Amz-Credential`,
+  `X-Amz-Security-Token`, `X-Goog-Signature`, `X-Goog-Credential`, `sig`, `signature`, `token` and
+  `access_token`, after `?`, `&` or `;`. The password of `curl -u user:password` (also `--user`,
+  `--user=` and `--proxy-user`) is redacted and the user name kept. Keys named `authorization`, `bearer`, `cookie`, `passphrase`
   or `passwd` join the secret-key list. The log collector no longer follows a symbolic link named
   `*.log`, and opens each log without following links. The audit-log state redaction and
   `nova audit-log export` use the same ruleset and now record `adr0187-v5`. Tests:

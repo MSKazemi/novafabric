@@ -415,3 +415,104 @@ def test_an_orphan_pgp_key_body_is_redacted() -> None:
     redacted = redact_private_key_blocks(text)
     for secret in PEM_BODY:
         assert secret not in redacted
+
+
+# ---------- residuals: query-string signatures, curl -u, prefixed key bodies ----------
+
+QSIG = "QSIG" + "secretvalue0123"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"GET /b/o?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature={QSIG} HTTP/1.1",
+        f"GET /b/o?X-Amz-Credential={QSIG}%2F20261202%2Fus-east-1 HTTP/1.1",
+        f"https://store.example/o?X-Amz-Security-Token={QSIG}&x=1",
+        f"https://store.example/o?X-Goog-Signature={QSIG}&X-Goog-Expires=600",
+        f"https://acct.blob.example/c/b?sv=2022-11-02&sig={QSIG}&sp=r",
+        f"https://api.example/cb;signature={QSIG}",
+        f"ws://127.0.0.1:4321/api/events?token={QSIG}&run=r-1",
+        f"https://api.example/x?access_token={QSIG}",
+    ],
+)
+def test_query_string_signatures_and_tokens_are_redacted(line: str) -> None:
+    redacted = redact_line(line)
+    assert QSIG not in redacted
+    assert REDACTED in redacted
+
+
+def test_a_query_signature_keeps_the_parameters_around_it() -> None:
+    line = f"https://acct.blob.example/c/b?sv=2022-11-02&sig={QSIG}&sp=r"
+    assert redact_line(line) == f"https://acct.blob.example/c/b?sv=2022-11-02&sig={REDACTED}&sp=r"
+
+
+@pytest.mark.parametrize("line", ["the sig=value in a sentence", "signature=valid run=r-1"])
+def test_a_signature_word_outside_a_query_is_left_alone(line: str) -> None:
+    assert redact_line(line) == line
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        (f"curl -u admin:{QSIG} https://x", f"curl -u admin:{REDACTED} https://x"),
+        (f"curl --user admin:{QSIG} https://x", f"curl --user admin:{REDACTED} https://x"),
+        (f"curl --user=admin:{QSIG} https://x", f"curl --user=admin:{REDACTED} https://x"),
+        (f"curl --proxy-user 'p:{QSIG}' https://x", f"curl --proxy-user 'p:{REDACTED}' https://x"),
+    ],
+)
+def test_the_password_of_curl_user_is_redacted_and_the_user_kept(line: str, expected: str) -> None:
+    assert redact_line(line) == expected
+
+
+@pytest.mark.parametrize(
+    "line", ["curl -u admin https://x", "psql -U nova -h db.internal", "ls -U foo:bar"]
+)
+def test_a_user_flag_without_a_password_is_left_alone(line: str) -> None:
+    assert redact_line(line) == line
+
+
+def test_an_orphan_key_body_with_a_log_prefix_on_each_line_is_redacted() -> None:
+    text = (
+        "2026-12-01 INFO key follows\n"
+        f"2026-12-01 DEBUG {PEM_BODY[0]}\n"
+        f"2026-12-01 DEBUG {PEM_BODY[1]}\n"
+        "2026-12-01 DEBUG AbC=\n"
+        "2026-12-01 DEBUG -----END PRIVATE KEY-----\n"
+        "2026-12-01 INFO after\n"
+    )
+    redacted = redact_private_key_blocks(text)
+    for secret in (*PEM_BODY, "AbC="):
+        assert secret not in redacted
+    assert "2026-12-01 INFO key follows\n" in redacted  # the prefix and prose stay
+    assert redacted.count(f"2026-12-01 DEBUG {REDACTED}") == 3
+    assert redacted.endswith("2026-12-01 INFO after\n")
+
+
+def test_a_prefixed_block_with_its_begin_line_is_redacted() -> None:
+    text = (
+        "t0 INFO -----BEGIN RSA PRIVATE KEY-----\n"
+        f"t1 INFO {PEM_BODY[0]}\n"
+        f"t2 INFO {PEM_BODY[1]}\n"
+        "t3 INFO -----END RSA PRIVATE KEY-----\n"
+        "t4 INFO after\n"
+    )
+    redacted = redact_private_key_blocks(text)
+    for secret in PEM_BODY:
+        assert secret not in redacted
+    assert redacted.endswith("t4 INFO after\n")
+
+
+def test_the_prefixed_walk_stops_at_ordinary_log_lines() -> None:
+    # A plain word right before the END marker is not a body line, and the walk
+    # never reaches the lines above it.
+    text = "t0 INFO capsule abc123 validated\nt1 INFO done\nt2 INFO -----END PRIVATE KEY-----\n"
+    assert redact_private_key_blocks(text) == text
+
+
+def test_a_prefixed_key_body_in_a_log_file_is_redacted(tmp_path: Path) -> None:
+    (tmp_path / "app.log").write_text(
+        f"t1 DEBUG {PEM_BODY[0]}\nt2 DEBUG {PEM_BODY[1]}\nt3 DEBUG -----END PRIVATE KEY-----\n"
+    )
+    body = collect_recent_logs(24, log_dir=tmp_path)["logs/app.log"]
+    for secret in PEM_BODY:
+        assert secret not in body

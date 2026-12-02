@@ -8742,7 +8742,8 @@ Two passes run on every member. **Redaction** (ruleset `v5`) replaces values
 under secret-like keys, known credential shapes and the password of a URL's
 userinfo (`postgresql://nova:[REDACTED]@db/nova`) whatever key holds them, plus
 the whole value of an `Authorization` or cookie header, `Bearer` and `Basic`
-credentials, JSON Web Tokens and the body of a PEM or PGP private-key block; `v3` and earlier went by key names
+credentials, JSON Web Tokens, the body of a PEM or PGP private-key block, signature
+and token parameters in a URL query and the password in `curl -u user:password`; `v3` and earlier went by key names
 only. Only regular `*.log` files are read; a symbolic link is skipped. Every
 archive entry carries the bundle's creation time and the gzip header no file name. The **local identity scrub** (`v1`) replaces your home directory with `~`;
 the name after any home prefix (`/home/`, `/Users/`, `C:\Users\`, also JSON-escaped
