@@ -195,7 +195,7 @@ def satisfies(held: Scope, required: Scope) -> bool:
 #
 # Every HTTP route this app can mount, keyed by ``(method, path_template)`` —
 # the template exactly as FastAPI reports it on ``request.scope["route"].path``,
-# router prefixes included. 226 entries at the time of writing: 151 ``read``,
+# router prefixes included. 227 entries at the time of writing: 152 ``read``,
 # 31 ``admin``, 31 ``operate``, 7 ``public``, 6 ``audit``.
 #
 # How a route earned its classification, so the next person can apply the same
@@ -469,6 +469,7 @@ ROUTE_SCOPES: Final[dict[tuple[str, str], Scope]] = {
     ("GET", "/api/tv5/snapshot/{window_id}"): Scope.read,
     ("GET", "/api/tv5/windows"): Scope.read,
     ("POST", "/api/validate-spec"): Scope.read,
+    ("GET", "/api/version"): Scope.read,
     ("GET", "/docs/oauth2-redirect"): Scope.public,
     ("GET", "/livez"): Scope.public,
     ("GET", "/metrics"): Scope.read,

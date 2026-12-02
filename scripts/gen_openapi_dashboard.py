@@ -9,7 +9,11 @@ lesson. It is dumped from the FastAPI app built by
   the document is honest at every intermediate state of the annotation ratchet
   (``tests/serve/test_openapi_dashboard_contract.py``);
 - WebSocket routes (which OpenAPI 3.1 cannot express) are inventoried under
-  ``x-nova-websockets`` rather than pretended into paths.
+  ``x-nova-websockets`` rather than pretended into paths;
+- ``info.x-nova-api-contract`` and ``info.x-nova-capabilities`` record the
+  dashboard API contract version and the capability -> route map that
+  ``GET /api/version`` reports from (issue #263), so the dashboard's built-for
+  contract is checked against this file, not against a hand-copied number.
 
 Usage:
     uv run python scripts/gen_openapi_dashboard.py           # rewrite
@@ -28,6 +32,7 @@ import yaml
 from starlette.routing import WebSocketRoute
 
 from novafabric.serve.app import create_app
+from novafabric.serve.routers.version_contract import API_CONTRACT_VERSION, CAPABILITY_ROUTES
 
 _OUT = Path(__file__).resolve().parent.parent / "api" / "openapi-dashboard.yaml"
 
@@ -68,6 +73,10 @@ def render() -> str:
         "version": pkg_version("novafabric"),
         "description": _INFO_DESCRIPTION,
         "license": {"name": "Apache-2.0"},
+        "x-nova-api-contract": API_CONTRACT_VERSION,
+        "x-nova-capabilities": {
+            name: f"{method} {path}" for name, (method, path) in CAPABILITY_ROUTES.items()
+        },
     }
 
     pending = 0

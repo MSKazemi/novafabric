@@ -98,6 +98,7 @@ from novafabric.serve.routers.replay_workspace import build_replay_workspace_rou
 from novafabric.serve.routers.report_export import build_report_export_router
 from novafabric.serve.routers.saved_views import build_saved_views_router
 from novafabric.serve.routers.trust_surfaces import build_trust_surfaces_router
+from novafabric.serve.routers.version_contract import build_version_contract_router
 
 if TYPE_CHECKING:
     from novafabric.serve.evidence_verify import BundleVerdictCache
@@ -1146,6 +1147,7 @@ def create_app(
         CHECK_SKIPPED,
         check_migrations_sqlite,
         check_sqlite_db,
+        detect_git_sha,
         install_http_metrics_middleware,
         livez_payload,
         maybe_http_metrics,
@@ -3268,6 +3270,16 @@ def create_app(
 
     # ---------- Runs saved views = ADR-0130 `nova view` (ADR-0232 D4, experimental) ----------
     app.include_router(build_saved_views_router(verify_token, audit_append=audit.append))
+
+    # ---------- version identity + served capabilities (issues #263/#283) ----------
+    # The dashboard compares this with the API contract it was built for and
+    # explains a mismatch instead of failing on it. Capabilities are read off
+    # the mounted routes per request, so flag-dependent routes report truthfully.
+    app.include_router(
+        build_version_contract_router(
+            verify_token, package_version=_get_version, build_sha=detect_git_sha
+        )
+    )
 
     # ---------- Layer B mutations (per ADR-0027 §1) ----------
     # Safe mutations only: registry writes, eval runs, evidence exports.

@@ -1,0 +1,245 @@
+/**
+ * Version identity and API-contract diagnostics (#263, #283).
+ *
+ * The server reports, in `GET /api/version`, its novafabric release, the
+ * dashboard API contract it speaks (`MAJOR.MINOR`) and the capabilities it
+ * actually serves — read off its mounted routes, never claimed. This module
+ * compares that with what this dashboard was built for and produces a
+ * diagnosis the UI can explain in words: what differs, what still works, and
+ * what to upgrade. It never blocks the dashboard and never invents a
+ * capability: anything it cannot read is `unknown`, and `unknown` says nothing.
+ *
+ * Capabilities are the primary signal; the contract version only names a
+ * breaking change (MAJOR) or an additive one (MINOR).
+ */
+import { useEffect, useRef, useState } from 'react';
+import { api, getConnection, type ServerVersionInfo } from './api';
+
+/**
+ * The dashboard API contract this build was written against. Must equal
+ * `info.x-nova-api-contract` in `api/openapi-dashboard.yaml` (generated from
+ * the server's `API_CONTRACT_VERSION`) — a unit test and a pytest guard both
+ * fail when one side moves without the other.
+ */
+export const DASHBOARD_API_CONTRACT = '1.0';
+
+// Replaced at build time by astro.config.mjs (`vite.define`) with the
+// `version` in pyproject.toml — the novafabric release this bundle ships in,
+// not the internal npm package version.
+declare const __NOVA_BUILD_VERSION__: string | undefined;
+
+export const DASHBOARD_BUILD_VERSION: string =
+  typeof __NOVA_BUILD_VERSION__ === 'string' && __NOVA_BUILD_VERSION__ ? __NOVA_BUILD_VERSION__ : 'unknown';
+
+/**
+ * Capabilities this dashboard uses, with the words shown to people. Every key
+ * must be a key of `info.x-nova-capabilities` in `api/openapi-dashboard.yaml`
+ * (unit-tested), i.e. a capability the server knows how to report.
+ */
+export const CAPABILITY_LABELS: Readonly<Record<string, string>> = {
+  runs: 'Runs',
+  registry: 'Registry',
+  lineage: 'Lineage',
+  evidence: 'Evidence bundles',
+  evidence_cart: 'Evidence cart export',
+  holds: 'Legal holds',
+  alerts: 'Alerts',
+  incidents: 'Incidents',
+  analytics: 'Analytics',
+  query: 'Query panel',
+  saved_views: 'Saved views',
+  dashboards: 'Dashboards',
+  reports: 'Reports',
+  forensics_timeline: 'Forensics timeline',
+  trust_surfaces: 'Trust radar and redaction X-ray',
+  replay_workspace: 'Replay workspace',
+  backup_status: 'Backup status',
+  doctor_extras: 'Optional-extras report',
+  knowledge_graph: 'Knowledge graph',
+  topology: 'Live topology',
+  topology_live: '3D topology (TV-5)',
+};
+
+/** How to turn on a capability that depends on a `nova serve` flag. */
+export const FLAG_HINTS: Readonly<Record<string, string>> = {
+  topology: 'start nova serve with --topology',
+  topology_live: 'start nova serve with --tv5 (or --topology)',
+};
+
+export function capabilityLabel(name: string): string {
+  return CAPABILITY_LABELS[name] ?? name;
+}
+
+/** What one read of `/api/version` produced. */
+export type VersionProbe =
+  | { kind: 'ok'; info: ServerVersionInfo }
+  /** 404: the server has no `/api/version` — it predates this contract. */
+  | { kind: 'absent' }
+  /** Network error, refusal, malformed body: nothing can be said. */
+  | { kind: 'failed' };
+
+export type ContractStatus =
+  | 'compatible'
+  | 'server-older'
+  | 'server-newer'
+  | 'incompatible'
+  | 'unreported'
+  | 'unknown';
+
+export interface ContractDiagnosis {
+  status: ContractStatus;
+  dashboardVersion: string;
+  dashboardContract: string;
+  serverVersion: string | null;
+  serverContract: string | null;
+  buildSha: string | null;
+  /** Capabilities the server serves, as reported. */
+  served: string[];
+  /** Capabilities this dashboard uses that the server does not serve (a release difference). */
+  missing: string[];
+  /** Flag-dependent capabilities this server was not started with (configuration, not version). */
+  notEnabled: string[];
+  /** Capabilities the server serves that this dashboard does not know. */
+  unknownToDashboard: string[];
+}
+
+/** `MAJOR.MINOR` → numbers, or null when it is not that shape. */
+export function parseContract(v: unknown): { major: number; minor: number } | null {
+  if (typeof v !== 'string') return null;
+  const m = /^(\d+)\.(\d+)$/.exec(v.trim());
+  return m ? { major: Number(m[1]), minor: Number(m[2]) } : null;
+}
+
+const strings = (v: unknown): string[] | null =>
+  Array.isArray(v) && v.every((x) => typeof x === 'string') ? (v as string[]) : null;
+
+/** Pure: the diagnosis for one probe. */
+export function diagnoseContract(
+  probe: VersionProbe,
+  built: string = DASHBOARD_API_CONTRACT,
+  known: readonly string[] = Object.keys(CAPABILITY_LABELS),
+  dashboardVersion: string = DASHBOARD_BUILD_VERSION,
+): ContractDiagnosis {
+  const base: ContractDiagnosis = {
+    status: 'unknown',
+    dashboardVersion,
+    dashboardContract: built,
+    serverVersion: null,
+    serverContract: null,
+    buildSha: null,
+    served: [],
+    missing: [],
+    notEnabled: [],
+    unknownToDashboard: [],
+  };
+  if (probe.kind === 'failed') return base;
+  if (probe.kind === 'absent') return { ...base, status: 'unreported' };
+
+  const info = probe.info as Partial<ServerVersionInfo> | null;
+  const server = parseContract(info?.api_contract);
+  const mine = parseContract(built);
+  const served = strings(info?.capabilities);
+  // A body we cannot read is not evidence of anything.
+  if (!info || !server || !mine || !served) return base;
+  const flagDependent = strings(info.flag_dependent) ?? [];
+
+  const d: ContractDiagnosis = {
+    ...base,
+    serverVersion: typeof info.version === 'string' ? info.version : null,
+    serverContract: info.api_contract ?? null,
+    buildSha: typeof info.build_sha === 'string' && info.build_sha !== 'unknown' ? info.build_sha : null,
+    served,
+    missing: known.filter((c) => !served.includes(c) && !flagDependent.includes(c)),
+    notEnabled: known.filter((c) => !served.includes(c) && flagDependent.includes(c)),
+    unknownToDashboard: served.filter((c) => !known.includes(c)),
+  };
+  if (server.major !== mine.major) return { ...d, status: 'incompatible' };
+  if (server.minor < mine.minor || d.missing.length > 0) return { ...d, status: 'server-older' };
+  if (server.minor > mine.minor || d.unknownToDashboard.length > 0) return { ...d, status: 'server-newer' };
+  return { ...d, status: 'compatible' };
+}
+
+/** Whether a diagnosis deserves the (non-blocking) notice. */
+export function shouldNotify(d: ContractDiagnosis): boolean {
+  return d.status !== 'compatible' && d.status !== 'unknown';
+}
+
+type ProbeEntry = { base: string; promise: Promise<VersionProbe> };
+let probeCache: ProbeEntry | null = null;
+
+/** One read of `/api/version` per server, shared by every caller. */
+export function loadServerVersion(): Promise<VersionProbe> {
+  let base = '';
+  try {
+    base = getConnection().base;
+  } catch {
+    /* no connection helper (a stubbed api): one shared cache entry */
+  }
+  if (!probeCache || probeCache.base !== base) {
+    const entry: ProbeEntry = {
+      base,
+      promise: Promise.resolve()
+        .then(() => api.serverVersion())
+        .then(
+          (info): VersionProbe => ({ kind: 'ok', info }),
+          (e): VersionProbe => {
+            // ServeApiError carries the HTTP status; read it by shape so a
+            // stubbed api module (tests) cannot turn a 404 into a crash.
+            if ((e as { status?: unknown } | null)?.status === 404) return { kind: 'absent' };
+            // A transient failure must not stick: forget it so a later mount retries.
+            if (probeCache === entry) probeCache = null;
+            return { kind: 'failed' };
+          },
+        ),
+    };
+    probeCache = entry;
+  }
+  return probeCache.promise;
+}
+
+/** Test seam: forget the cached probe. */
+export function resetServerVersionCache(): void {
+  probeCache = null;
+}
+
+/**
+ * Delays before re-reading `/api/version` after a failed read (network error,
+ * refusal, malformed body). Bounded: after the last one the diagnosis stays
+ * `unknown` until the component remounts — never an unbounded poll.
+ */
+export const PROBE_RETRY_DELAYS_MS: readonly number[] = [5_000, 30_000, 120_000];
+
+/**
+ * React hook: the diagnosis, or null while loading. A failed read is retried
+ * after each of `retryDelaysMs` (one shared request per attempt via the cache);
+ * a 404 or a readable answer is final.
+ */
+export function useContractDiagnosis(
+  retryDelaysMs: readonly number[] = PROBE_RETRY_DELAYS_MS,
+): ContractDiagnosis | null {
+  const [d, setD] = useState<ContractDiagnosis | null>(null);
+  // Keyed by value, so a caller passing a fresh array literal each render does
+  // not restart the probe (which would turn the bounded retry into a loop).
+  const delays = useRef(retryDelaysMs);
+  delays.current = retryDelaysMs;
+  const delaysKey = retryDelaysMs.join(',');
+  useEffect(() => {
+    let live = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const attempt = (n: number) => {
+      loadServerVersion().then((p) => {
+        if (!live) return;
+        setD(diagnoseContract(p));
+        if (p.kind === 'failed' && n < delays.current.length) {
+          timer = setTimeout(() => attempt(n + 1), delays.current[n]);
+        }
+      });
+    };
+    attempt(0);
+    return () => {
+      live = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, [delaysKey]);
+  return d;
+}

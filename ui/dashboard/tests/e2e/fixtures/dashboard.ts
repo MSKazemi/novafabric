@@ -30,6 +30,25 @@ export type RouteTable = Record<string, RouteSpec>;
 
 export const HEALTH = { ok: true, version: 'e2e-fixture' };
 
+/**
+ * `GET /api/version` for a server that matches this dashboard (#263), so the
+ * version notice stays hidden. Keep `api_contract` and `capabilities` equal to
+ * `DASHBOARD_API_CONTRACT` and the non-flag keys of `CAPABILITY_LABELS` in
+ * `src/lib/versionContract.ts`; a mismatch only shows the notice.
+ */
+export const VERSION = {
+  service: 'nova-serve',
+  version: 'e2e-fixture',
+  build_sha: 'unknown',
+  api_contract: '1.0',
+  capabilities: [
+    'alerts', 'analytics', 'backup_status', 'dashboards', 'doctor_extras', 'evidence',
+    'evidence_cart', 'forensics_timeline', 'holds', 'incidents', 'knowledge_graph', 'lineage',
+    'query', 'registry', 'replay_workspace', 'reports', 'runs', 'saved_views', 'trust_surfaces',
+  ],
+  flag_dependent: ['topology', 'topology_live'],
+};
+
 export const STATS = {
   run_count: 3,
   failed_run_count: 1,
@@ -129,6 +148,7 @@ export const EVIDENCE = { bundles: [], count: 0, total: 0 };
 export function defaultRoutes(): RouteTable {
   return {
     '/api/health': { body: HEALTH },
+    '/api/version': { body: VERSION },
     '/api/runs': { body: RUNS_LIST },
     '/api/runs/search': { body: runSearchPage() },
     '/api/stats': { body: STATS },

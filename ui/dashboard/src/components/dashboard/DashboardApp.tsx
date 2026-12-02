@@ -10,6 +10,7 @@ function openTopology() {
 import Sidebar, { type Tab, ALL_TABS, NAV_GROUPS, SHORTCUT_TAB, TAB_SHORTCUT } from './Sidebar';
 import ConnectPanel from './ConnectPanel';
 import KeyboardHelp from '../ui/KeyboardHelp';
+import { AboutVersions, VersionNotice } from './VersionDiagnostics';
 import ErrorBoundary from '../ui/ErrorBoundary';
 import CommandPalette, { type Command } from '../ui/CommandPalette';
 import Icon from '../ui/primitives/Icon';
@@ -484,6 +485,8 @@ function DashboardInner() {
             </button>
           </div>
         </div>
+        {/* Non-blocking: explains a dashboard/server version difference (#263). */}
+        <VersionNotice />
         <div className="p-4 flex-1">
           {/* key={tab} remounts a fresh boundary + suspense on each navigation,
               so a crashed/loading tab never blocks switching away. */}
@@ -576,6 +579,7 @@ function DashboardInner() {
       {showHelp && (
         <KeyboardHelp
           onClose={() => setShowHelp(false)}
+          about={<AboutVersions />}
           tabShortcuts={NAV_GROUPS.flatMap(g =>
             g.items.map(i => ({ key: TAB_SHORTCUT[i.id] ?? '', label: i.label }))
           )}
