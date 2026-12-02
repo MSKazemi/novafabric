@@ -541,6 +541,23 @@ initialised with; follow
 [Upgrading a stack created before this change](../installation.md#upgrading-a-stack-created-before-this-change)
 rather than generating a new one over it.
 
+Before the first `docker compose up` (and after changing `.env` or the host), run
+the read-only Compose preflight (**experimental**):
+
+```bash
+python3 scripts/compose_preflight.py                 # add --profile prod for the full stack
+```
+
+It is the Compose counterpart of `nova doctor --check-server` above and needs no
+NovaFabric install: Docker Engine and the Compose v2 plugin, host architecture,
+the `.env` file's permissions, every required secret (set, not a placeholder or a
+demonstration value; never printed), the published ports (free, bound to
+`127.0.0.1`), the data directories (present, writable by the container's uid
+1000), free disk, and whether each image is pinned by digest. It exits **1** only
+on a FAIL, writes nothing, runs only `docker info` and `docker compose version`,
+and contacts no registry. Check-by-check detail:
+[Preflight before `docker compose up`](../installation.md#preflight-before-docker-compose-up-experimental).
+
 ### Helm
 
 ```bash

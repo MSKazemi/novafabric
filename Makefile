@@ -28,7 +28,7 @@ COMPOSE_AGE  := docker compose -f deploy/docker/docker-compose.yml --profile age
         eval-list-smoke policy-list-smoke \
         wave2-smoke collector-smoke \
         collector-build collector-test collector-spec-test spec-test \
-        compose-bootstrap dev-up dev-down dev-logs \
+        compose-bootstrap compose-preflight dev-up dev-down dev-logs \
         prod-up prod-down prod-logs \
         age-up age-down \
         docker-up docker-build docker-down docker-logs docker-token update _wait-token
@@ -102,6 +102,7 @@ help:
 	@echo ""
 	@echo "Docker stack:"
 	@echo "  compose-bootstrap Generate the stack's secrets into deploy/docker/.env (0600; run once, never prints them)"
+	@echo "  compose-preflight Read-only checks before *-up (Docker, .env, secrets, ports, data dir, disk, images)"
 	@echo "  dev-up            Build and start dev stack (Postgres + novafabric-serve)"
 	@echo "  dev-down          Stop dev stack"
 	@echo "  dev-logs          Follow live logs (dev stack)"
@@ -408,6 +409,12 @@ spec-test: collector-spec-test
 # fails closed until this has run (or the variables are exported).
 compose-bootstrap:
 	python3 scripts/compose_bootstrap.py
+
+# Read-only preflight before `docker compose up`: changes nothing, never prints
+# a secret, exits 1 only on a FAIL. Add a profile with
+# `python3 scripts/compose_preflight.py --profile prod`.
+compose-preflight:
+	python3 scripts/compose_preflight.py
 
 # dev — Postgres + novafabric-serve only (fast, ~512 MB)
 dev-up:
