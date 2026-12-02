@@ -1143,6 +1143,40 @@ components:
       - type
       title: ValidationError
       type: object
+    VersionContractResponse:
+      description: '``GET /api/version`` — what this server is and what it serves.'
+      properties:
+        api_contract:
+          title: Api Contract
+          type: string
+        build_sha:
+          title: Build Sha
+          type: string
+        capabilities:
+          items:
+            type: string
+          title: Capabilities
+          type: array
+        flag_dependent:
+          items:
+            type: string
+          title: Flag Dependent
+          type: array
+        service:
+          title: Service
+          type: string
+        version:
+          title: Version
+          type: string
+      required:
+      - service
+      - version
+      - build_sha
+      - api_contract
+      - capabilities
+      - flag_dependent
+      title: VersionContractResponse
+      type: object
     ViewsListResponse:
       properties:
         views:
@@ -1318,6 +1352,29 @@ info:
     name: Apache-2.0
   title: NovaFabric Dashboard API (serve)
   version: 0.109.0
+  x-nova-api-contract: '1.0'
+  x-nova-capabilities:
+    alerts: GET /api/alerts/recent
+    analytics: GET /api/analytics/summary
+    backup_status: GET /api/infra/backups
+    dashboards: GET /api/dashboards
+    doctor_extras: GET /api/doctor
+    evidence: GET /api/evidence
+    evidence_cart: POST /api/evidence/cart/export
+    forensics_timeline: GET /api/runs/{run_id}/forensics-timeline
+    holds: GET /api/holds
+    incidents: GET /api/incidents
+    knowledge_graph: GET /v1/kg/status
+    lineage: GET /api/lineage/edges
+    query: POST /api/query
+    registry: GET /api/assets
+    replay_workspace: GET /api/runs/{run_id}/replayability
+    reports: GET /api/reports/catalog
+    runs: GET /api/runs
+    saved_views: GET /api/views
+    topology: GET /api/topology/snapshot
+    topology_live: GET /api/tv5/windows
+    trust_surfaces: GET /api/runs/{run_id}/trust-radar
 openapi: 3.1.0
 paths:
   /:
@@ -11445,6 +11502,43 @@ paths:
           description: Validation Error
       summary: Validate Spec Endpoint
       x-nova-contract: pending
+  /api/version:
+    get:
+      description: Server version, dashboard API contract and the capabilities it serves.
+      operationId: dashboardGetVersion
+      parameters:
+      - in: query
+        name: token
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Token
+      - in: header
+        name: authorization
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VersionContractResponse'
+          description: Successful Response
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+          description: Validation Error
+      summary: Get Version
+      tags:
+      - meta
   /api/views:
     get:
       operationId: dashboardListSavedViews

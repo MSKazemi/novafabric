@@ -830,6 +830,54 @@ framework names, which suggested nine extras that do not exist.
 Not yet covered by this state (they still report a missing extra after the call): Reports PDF export
 (`compliance` extra) and the Policy tab's OPA check, which keeps its own "OPA not installed" warning.
 
+## Version diagnostics and "About this console" *(experimental — issues #263, #283, first slice)*
+
+The dashboard and the `nova serve` it talks to normally come from the same `novafabric` release: the
+wheel ships the dashboard it serves. They can still differ — a dashboard tab left open across a server
+upgrade, a cached copy of the page, or a development dashboard (`npm run dev`) pointed at an installed
+server. When they differ, the dashboard now says so instead of failing view by view.
+
+**Where the dashboard learns this.** `GET /api/version` (token required, `read` scope) returns the
+server's `novafabric` `version`, its `build_sha` (`unknown` when the build does not record one), the
+dashboard API contract it speaks (`api_contract`, `MAJOR.MINOR`), and the `capabilities` it serves.
+The capability list is read off the routes the running server has mounted, so a capability that needs a
+`nova serve` flag (`topology` needs `--topology`; `topology_live` needs `--tv5` or `--topology`) is
+listed only when the server was started with it. `flag_dependent` names those capabilities. The
+dashboard compares the response with the contract and capabilities it was built for (the contract is
+also recorded as `info.x-nova-api-contract` in `api/openapi-dashboard.yaml`).
+
+**The notice** *(works today)*. When the two differ, a notice appears above the current view. It is a
+polite status region and never disables anything; the server still answers every action. It says, in
+words:
+
+- **What differs:** for example "the server (novafabric 0.108.0, API contract 1.0) does not serve: Replay workspace";
+- **What still works:** for example "Everything else works. That view will show an error from the server.";
+- **What to do:** for example "Upgrade novafabric on the server host to 0.109.0 or later, then restart nova serve."
+
+| Situation | Shown as |
+|---|---|
+| Same contract, every capability this dashboard uses is served | nothing (compatible) |
+| A capability this dashboard uses is not served, or the server's contract MINOR is lower | server is older: names the missing views; upgrade the server |
+| The server serves capabilities this dashboard does not know, or its MINOR is higher | server is newer: the newer features are not shown; reload to get the bundled dashboard |
+| Different contract MAJOR | different major API contract: views may fail; use the dashboard `nova serve` serves, or the same release on both sides |
+| `GET /api/version` returns 404 | the server predates version reporting: upgrade it; `nova --version` on that host prints the installed release |
+| The call fails for any other reason, or the body cannot be read | nothing: no guess is shown |
+
+A capability that is off because of a `nova serve` flag is configuration, not a version difference: it
+does not raise the notice. **Dismiss** hides the notice for this browser session (until the server's
+version or contract changes).
+
+**About this console** *(works today)*. Press **?** (or the sidebar's **Keyboard shortcuts** button):
+the overlay ends with an "About this console" section listing the dashboard's release (the
+`pyproject.toml` version it was built from, not the internal npm package version) and API contract,
+the server's release, contract and build SHA, the compatibility verdict, the capabilities served, any
+flag-dependent capability that is not enabled with the flag that enables it, and the CLI fallback
+(`nova --version` on the server host).
+
+Not in this slice: the static-bundle digest of the dashboard build, a compatibility test matrix across
+releases (old dashboard with new server and the reverse are **not** tested, only the comparison logic
+is), and a written policy for when the contract version changes.
+
 ---
 
 ## What the dashboard does that the CLI cannot

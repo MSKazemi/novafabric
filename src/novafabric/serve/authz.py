@@ -469,6 +469,7 @@ ROUTE_SCOPES: Final[dict[tuple[str, str], Scope]] = {
     ("GET", "/api/tv5/snapshot/{window_id}"): Scope.read,
     ("GET", "/api/tv5/windows"): Scope.read,
     ("POST", "/api/validate-spec"): Scope.read,
+    ("GET", "/api/version"): Scope.read,
     ("GET", "/docs/oauth2-redirect"): Scope.public,
     ("GET", "/livez"): Scope.public,
     ("GET", "/metrics"): Scope.read,

@@ -7,7 +7,7 @@ the [Deprecation register](#deprecation-register-adr-0188)). The tables come fro
 `tests/docs/test_api_reference_matches_routes.py` fails CI when a row names a route the app does
 not mount, or a mounted route has no row.
 
-The `nova serve` dashboard server exposes **226 HTTP routes** and **2 WebSocket routes**: 208 in
+The `nova serve` dashboard server exposes **227 HTTP routes** and **2 WebSocket routes**: 209 in
 the generated tables, 15 in the hand-maintained
 [dashboards section](#dashboards-saved-views-filter-bar-evidence-cart-and-replay-workspace-experimental),
 and the 3 TV-5 HTTP routes plus both WebSockets in
@@ -15,7 +15,7 @@ and the 3 TV-5 HTTP routes plus both WebSockets in
 `nova serve` can mount across its flags. Some are conditional: `GET /` exists only when no dashboard
 is mounted; `--topology` adds `/api/topology/*`, `/topology/*`, `GET /metrics/stream` and
 `WS /topology/stream`; `--topology` or `--tv5` adds `/api/tv5/*`. The authorization table
-classifies all 226 HTTP routes. All require a valid auth token except the seven `public` routes: the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the interactive docs `GET /api/docs`, `GET /api/openapi.json` and `GET /docs/oauth2-redirect`, and `GET /` (the placeholder served when no dashboard is mounted). The multi-tenant `nova server` API is specified separately in `api/openapi.yaml`.
+classifies all 227 HTTP routes. All require a valid auth token except the seven `public` routes: the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the interactive docs `GET /api/docs`, `GET /api/openapi.json` and `GET /docs/oauth2-redirect`, and `GET /` (the placeholder served when no dashboard is mounted). The multi-tenant `nova server` API is specified separately in `api/openapi.yaml`.
 
 ## Authorization (ADR-0228, experimental)
 
@@ -232,7 +232,7 @@ localhost (close code **4403**) and that the `?token=` query parameter is the se
 cannot set headers on a WebSocket connect. A WebSocket to any other path is closed with code
 **1011**.
 
-## Health & meta  (9)
+## Health & meta  (10)
 
 | Method | Path | Summary |
 |---|---|---|
@@ -244,6 +244,7 @@ cannot set headers on a WebSocket connect. A WebSocket to any other path is clos
 | `GET` | `/api/openapi.json` | openapi |
 | `GET` | `/api/stats` | Aggregate counts for the HomeTab. |
 | `POST` | `/api/validate-spec` | Validate an asset YAML spec without registering — mirrors `nova validate <spec>`. |
+| `GET` | `/api/version` | Server `version`, `build_sha`, dashboard API contract (`api_contract`, `MAJOR.MINOR`) and the `capabilities` it serves, read off the mounted routes (flag-dependent ones listed in `flag_dependent`). `read` scope. Experimental (#263); see "Version diagnostics" in [dashboard.md](dashboard.md). |
 | `GET` | `/docs/oauth2-redirect` | swagger ui redirect |
 
 ## Runs & capsules  (34)
