@@ -820,6 +820,21 @@ full-graph view stays legible at scale. Clusters whose only member is a single
 agent (e.g. runs with no captured model calls) are collapsed into one "misc"
 super-node rather than scattered as visual noise.
 
+**Token handling** *(topology viewer source, issue #278; reaches the viewer bundled
+with `nova serve` at its next `make topology-build` rebuild)*. The dashboard's
+**Topology** button opens `/topology/?token=…`, because a new tab cannot carry an
+`Authorization` header. On start-up the viewer reads the token once, keeps it in
+memory only, and removes `token` and `access_token` from the address bar with
+`history.replaceState`, so the tab's history entry and a copied link no longer
+carry it. The URL the dashboard opened may still be in the browser's own history
+list. Because the token is not stored, reloading the tab shows a missing-token
+message: open the view again from the dashboard. Every HTTP request the viewer
+makes (`/topology/clusters`, `/topology/cluster-edges`, `/topology/cluster-list`,
+`/api/tv5/windows`, `/api/tv5/snapshot/{id}`) sends `Authorization: Bearer <token>`
+with no token in the URL. Three connections still carry `?token=`, because a
+browser cannot set a header on them: the WebSocket `/topology/stream`, the TV-5
+WebSocket `/api/tv5/ws`, and the `EventSource` metrics stream `/metrics/stream`.
+
 ---
 
 ## Capability matrix: dashboard vs CLI
