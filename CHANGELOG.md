@@ -448,6 +448,7 @@ longer forwards the submitting shell's environment (ADR-0270).
   A new guard, `tests/docs/test_deployment_matrix_references_exist.py`, fails when the page names a
   workflow or repository path that does not exist, and skips (naming the rows to rewrite) when a workflow
   the page calls "in review" has landed.
+- **Deployment matrix: Helm row matches the chart.** `docs/ops/deployment-matrix.md` now lists the chart's values schema, `image.digest` pinning, the optional ingress-only NetworkPolicy (on in `values-production.yaml`, checked by rendering only) and PodDisruptionBudget, the unmounted API token, and the `test_chart_hardening_options.py` render tests. (Refs #242)
 
 ### Fixed
 
