@@ -1,17 +1,10 @@
-"""Hardened CI workflows keep their job timeouts, SHA-pinned actions and read-only defaults (#217).
+"""Every CI workflow keeps the workflow security baseline (#217).
 
-``docs/ci.md`` records the CI audit for issue #217. It found nine jobs with no
-``timeout-minutes`` (a hung job then holds a runner for GitHub's 360-minute default) and
-one workflow granting ``read-all`` at workflow level. Those were fixed in the files listed
-in :data:`HARDENED`; this guard keeps them fixed.
+``docs/ci.md`` ("Workflow security baseline") lists the rules and records the CI audit for
+issue #217. This guard keeps them true for every file in ``.github/workflows/``, so a new
+workflow is checked from its first commit rather than after someone adds it to a list.
 
-Scope, stated rather than implied: only the workflows in :data:`HARDENED`. The other
-non-release workflows already carried timeouts and pins when the audit ran, and are left
-out so that a concurrent change to them is not blocked by this guard; the release and
-publish workflows are owner-reviewed and out of scope here.
-Add a file here once it meets all three rules below.
-
-Rules, per hardened workflow:
+Rules for **every** workflow:
 
 1. every job that runs on a runner has a positive integer ``timeout-minutes`` no larger
    than :data:`MAX_TIMEOUT_MINUTES` (a reusable-workflow call has no runner and is exempt);
@@ -19,12 +12,38 @@ Rules, per hardened workflow:
    ``# vX.Y.Z`` comment saying which release that SHA is (local ``./`` actions are exempt);
 3. workflow-level ``permissions`` is present and grants nothing beyond ``read``/``none``
    (``read-all`` and ``write-all`` are refused; write access belongs on the one job that
-   needs it).
+   needs it);
+4. a workflow started by ``pull_request_target`` checks nothing out: it runs with the base
+   repository's token, so it must never run code from the pull request;
+5. Python and Node versions given to ``setup-python``, ``setup-uv`` and ``setup-node`` match
+   the project: the ``requires-python`` floor of ``pyproject.toml`` and the Node major of
+   ``ui/dashboard/package.json`` ``engines``;
+6. dependency caches are keyed on a lockfile: ``setup-node`` with ``cache`` names a
+   ``package-lock.json``, ``setup-go`` names a ``go.sum`` (or turns its cache off),
+   ``setup-uv`` with a ``cache-dependency-glob`` names ``uv.lock``, and ``actions/cache``
+   keys on ``hashFiles(...)``.
+
+Three more rules hold for every workflow except :data:`HELD_BY_RELEASE_PR`, two release
+workflows owned by an open pull request; they apply to those once it lands:
+
+7. a ``concurrency`` group used by any event other than a pull request is keyed on the
+   commit (``github.sha``) or the run (``github.run_id``), and only a pull request may
+   cancel a run in progress. With one group per branch, a newer commit on ``main`` cancelled
+   the older commit's run (so it never got a result), and a re-run of an older commit
+   cancelled the newer one;
+8. every ``actions/checkout`` sets ``persist-credentials: false``, so the job token is not
+   left in ``.git/config`` for later steps (no workflow pushes with git);
+9. no ``run:`` script interpolates ``${{ github.event.* }}``, ``${{ github.head_ref }}``,
+   ``${{ inputs.* }}`` or ``${{ secrets.* }}``. The expression is pasted into the script
+   before the shell parses it, so text from an issue, a branch name or a dispatch input
+   would run as code. Pass the value through the step's ``env:`` and use ``"$VAR"``.
 """
 
 from __future__ import annotations
 
 import re
+import tomllib
+from json import loads
 from pathlib import Path
 from typing import Any
 
@@ -34,33 +53,72 @@ import yaml
 REPO = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO / ".github" / "workflows"
 
-#: Workflows hardened by the #217 audit. Each must satisfy every rule in this module.
-HARDENED = (
-    "cla.yml",
-    "collector-ci.yml",
-    "metadata_store_security_gate.yml",
-    "scorecard.yml",
-)
+#: Every workflow file. Rules 1-6 apply to all of them.
+ALL_WORKFLOWS = tuple(sorted(p.name for p in WORKFLOWS.glob("*.y*ml")))
+
+#: Owned by the open release PR; rules 7 to 9 apply once it lands (then empty this set).
+#: Every other rule applies to them now.
+HELD_BY_RELEASE_PR = frozenset({"publish-image.yml", "release-toolchain.yml"})
+
+#: The only ``cancel-in-progress`` expression allowed on a workflow that runs on more than
+#: pull requests: a pull request cancels its own older run, and no other run is cancelled.
+ALLOWED_CANCEL_EXPRESSIONS = frozenset({"${{ github.event_name == 'pull_request' }}"})
 
 #: Upper bound for a job cap. GitHub's default is 360; a cap near it bounds nothing.
 MAX_TIMEOUT_MINUTES = 120
 
+#: Events whose runs may cancel each other: a newer push to the same pull request
+#: supersedes the older run. Every other event keeps a result per commit.
+_PR_EVENTS = frozenset({"pull_request", "pull_request_target"})
+
 _USES = re.compile(r"^\s*(?:-\s+)?uses:\s*(?P<ref>[^\s#]+)\s*(?:#\s*(?P<comment>.*))?$")
 _PINNED = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$")
 _VERSION_COMMENT = re.compile(r"^v?\d+(?:\.\d+){0,2}\b")
+_EXPRESSION = re.compile(r"\$\{\{(?P<body>.*?)\}\}", re.S)
+_UNTRUSTED = re.compile(r"\b(?:github\.event\.|github\.head_ref\b|inputs\.|secrets\.)")
 
 
-def _load(text: str) -> dict[str, Any]:
+def _load(text: str) -> dict[Any, Any]:
     doc = yaml.safe_load(text) or {}
     assert isinstance(doc, dict), "a workflow must be a YAML mapping"
     return doc
 
 
+def _jobs(doc: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {name: (job or {}) for name, job in (doc.get("jobs") or {}).items()}
+
+
+def _steps(doc: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    return [
+        (name, step or {}) for name, job in _jobs(doc).items() for step in job.get("steps") or []
+    ]
+
+
+def _action(step: dict[str, Any]) -> str:
+    """``owner/repo`` of a step's ``uses:``, or ``""`` for a ``run:`` step."""
+    return str(step.get("uses") or "").split("@", 1)[0]
+
+
+def _with(step: dict[str, Any]) -> dict[str, Any]:
+    return step.get("with") or {}
+
+
+def _events(doc: dict[Any, Any]) -> set[str]:
+    # PyYAML reads the bare key `on` as the boolean True.
+    on = doc.get("on", doc.get(True))
+    if isinstance(on, str):
+        return {on}
+    if isinstance(on, list):
+        return {str(e) for e in on}
+    if isinstance(on, dict):
+        return {str(e) for e in on}
+    return set()
+
+
 def timeout_violations(text: str) -> list[str]:
     """Jobs that run on a runner without a sane ``timeout-minutes``."""
     out = []
-    for name, job in (_load(text).get("jobs") or {}).items():
-        job = job or {}
+    for name, job in _jobs(_load(text)).items():
         if "uses" in job:  # reusable-workflow call: the called job carries its own cap
             continue
         cap = job.get("timeout-minutes")
@@ -107,21 +165,160 @@ def permission_violations(text: str) -> list[str]:
     ]
 
 
+def concurrency_violations(text: str) -> list[str]:
+    """Concurrency groups that let one commit's run cancel or replace another commit's."""
+    doc = _load(text)
+    if not _events(doc) - _PR_EVENTS - {"workflow_call"}:
+        return []  # pull-request-only: superseding an older run is the intent
+    blocks = [("workflow", doc.get("concurrency"))]
+    blocks += [(f"job {name}", job.get("concurrency")) for name, job in _jobs(doc).items()]
+    out = []
+    for where, block in blocks:
+        if block is None:
+            continue
+        if isinstance(block, str):
+            group, cancel = block, False
+        else:
+            group, cancel = str(block.get("group", "")), block.get("cancel-in-progress", False)
+        per_run = "github.run_id" in group
+        if not (per_run or "github.sha" in group):
+            out.append(
+                f"{where}: group {group!r} is shared by every run on a branch; key the "
+                "non-pull-request runs on github.sha (or github.run_id)"
+            )
+        if cancel is True and not per_run:
+            out.append(
+                f"{where}: cancel-in-progress: true lets a re-run cancel another run; use "
+                "${{ github.event_name == 'pull_request' }}"
+            )
+        elif isinstance(cancel, str):
+            if " ".join(cancel.split()) not in ALLOWED_CANCEL_EXPRESSIONS:
+                out.append(
+                    f"{where}: cancel-in-progress {cancel!r} is not exactly "
+                    "${{ github.event_name == 'pull_request' }}"
+                )
+    return out
+
+
+def pull_request_target_violations(text: str) -> list[str]:
+    """A ``pull_request_target`` workflow that checks code out."""
+    doc = _load(text)
+    if "pull_request_target" not in _events(doc):
+        return []
+    return [
+        f"{job}: checks out code in a pull_request_target workflow"
+        for job, step in _steps(doc)
+        if _action(step) == "actions/checkout"
+    ]
+
+
+def toolchain_violations(text: str, python: str, node_major: str) -> list[str]:
+    """``setup-*`` versions that differ from the project's Python floor or Node major."""
+    out = []
+    for job, step in _steps(_load(text)):
+        action, args = _action(step), _with(step)
+        if action in ("actions/setup-python", "astral-sh/setup-uv") and "python-version" in args:
+            got = str(args["python-version"])
+            if got != python:
+                out.append(f"{job}: {action} python-version {got!r}, project floor is {python!r}")
+        if action == "actions/setup-node":
+            got = str(args.get("node-version", ""))
+            if got.split(".", 1)[0] != node_major:
+                out.append(f"{job}: setup-node node-version {got!r}, engines major is {node_major}")
+    return out
+
+
+def cache_violations(text: str) -> list[str]:
+    """Dependency caches that are not keyed on a lockfile."""
+    out = []
+    for job, step in _steps(_load(text)):
+        action, args = _action(step), _with(step)
+        if action == "actions/setup-node" and args.get("cache"):
+            if not str(args.get("cache-dependency-path", "")).endswith("package-lock.json"):
+                out.append(f"{job}: setup-node caches without a package-lock.json key")
+        elif action == "actions/setup-go" and args.get("cache", True) is not False:
+            if not str(args.get("cache-dependency-path", "")).endswith("go.sum"):
+                out.append(f"{job}: setup-go caches without a go.sum key")
+        elif action == "astral-sh/setup-uv" and "cache-dependency-glob" in args:
+            if "uv.lock" not in str(args["cache-dependency-glob"]):
+                out.append(f"{job}: setup-uv cache-dependency-glob does not name uv.lock")
+        elif action in ("actions/cache", "actions/cache/restore"):
+            if "hashFiles(" not in str(args.get("key", "")):
+                out.append(f"{job}: actions/cache key does not hash a lockfile")
+    return out
+
+
+def checkout_credential_violations(text: str) -> list[str]:
+    """``actions/checkout`` steps that leave the job token in ``.git/config``."""
+    return [
+        f"{job}: actions/checkout without persist-credentials: false"
+        for job, step in _steps(_load(text))
+        if _action(step) == "actions/checkout"
+        and _with(step).get("persist-credentials") is not False
+    ]
+
+
+def run_expression_violations(text: str) -> list[str]:
+    """``run:`` scripts that paste event data, inputs or secrets into the shell source."""
+    out = []
+    for job, step in _steps(_load(text)):
+        script = step.get("run")
+        if not isinstance(script, str):
+            continue
+        for match in _EXPRESSION.finditer(script):
+            body = match.group("body").strip()
+            if _UNTRUSTED.search(body):
+                out.append(f"{job}: run: interpolates ${{{{ {body} }}}}; pass it through env:")
+    return out
+
+
+def _python_floor() -> str:
+    spec = tomllib.loads((REPO / "pyproject.toml").read_text())["project"]["requires-python"]
+    match = re.fullmatch(r">=\s*(\d+\.\d+)", spec.strip())
+    assert match, f"requires-python {spec!r} is not a plain floor; update this guard"
+    return match.group(1)
+
+
+def _node_major() -> str:
+    engines = loads((REPO / "ui" / "dashboard" / "package.json").read_text())["engines"]["node"]
+    match = re.fullmatch(r">=\s*(\d+)(?:\.\d+)*", engines.strip())
+    assert match, f"ui/dashboard engines.node {engines!r} is not a plain floor; update this guard"
+    return match.group(1)
+
+
 # ---------------------------------------------------------------------------
 # The checks themselves are right: each catches what it exists to catch.
 # ---------------------------------------------------------------------------
 
 _GOOD = """
-on: push
+on:
+  push:
+  pull_request:
 permissions:
   contents: read
+concurrency:
+  group: x-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   a:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6.0.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui/dashboard/package-lock.json
+      - uses: actions/setup-python@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.1.0
+        with:
+          python-version: "3.12"
       - uses: ./.github/actions/capture
+      - env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: echo "$TITLE ${{ matrix.shard }} ${{ github.sha }}"
   gate:
     uses: ./.github/workflows/require-green-ci.yml
 """
@@ -131,6 +328,12 @@ def test_a_compliant_workflow_passes_every_check() -> None:
     assert timeout_violations(_GOOD) == []
     assert pin_violations(_GOOD) == []
     assert permission_violations(_GOOD) == []
+    assert concurrency_violations(_GOOD) == []
+    assert pull_request_target_violations(_GOOD) == []
+    assert toolchain_violations(_GOOD, "3.12", "22") == []
+    assert cache_violations(_GOOD) == []
+    assert checkout_credential_violations(_GOOD) == []
+    assert run_expression_violations(_GOOD) == []
 
 
 @pytest.mark.parametrize(
@@ -186,35 +389,206 @@ def test_empty_workflow_permissions_are_least_privilege() -> None:
     assert permission_violations("on: push\npermissions: {}\njobs: {}\n") == []
 
 
+@pytest.mark.parametrize(
+    ("block", "expected"),
+    [
+        # The shape that let a newer commit on main cancel an older one, and a re-run of
+        # an older commit cancel the newer one.
+        ("  group: x-${{ github.ref }}\n  cancel-in-progress: true\n", "shared by every run"),
+        ("  group: x-${{ github.ref }}\n  cancel-in-progress: false\n", "shared by every run"),
+        ("  group: x-${{ github.sha }}\n  cancel-in-progress: true\n", "lets a re-run cancel"),
+        (
+            "  group: x-${{ github.sha }}\n  cancel-in-progress: ${{ github.ref == 'x' }}\n",
+            "is not exactly",
+        ),
+        # Names pull_request but inverted: every non-PR run would cancel.
+        (
+            "  group: x-${{ github.sha }}\n"
+            "  cancel-in-progress: ${{ github.event_name != 'pull_request' }}\n",
+            "is not exactly",
+        ),
+    ],
+)
+def test_a_branch_wide_or_cancelling_group_is_caught(block: str, expected: str) -> None:
+    text = f"on: [push, pull_request]\nconcurrency:\n{block}jobs: {{}}\n"
+    found = concurrency_violations(text)
+    assert any(expected in f for f in found), found
+
+
+def test_a_job_level_group_is_checked_too() -> None:
+    text = (
+        "on: schedule\njobs:\n  a:\n    concurrency:\n      group: a-${{ github.ref }}\n"
+        "    steps: []\n"
+    )
+    assert concurrency_violations(text)
+
+
+def test_a_per_run_group_may_cancel_and_a_pr_only_workflow_is_exempt() -> None:
+    per_run = (
+        "on: [pull_request, schedule]\nconcurrency:\n"
+        "  group: x-${{ github.event.pull_request.number || github.run_id }}\n"
+        "  cancel-in-progress: true\njobs: {}\n"
+    )
+    pr_only = (
+        "on: pull_request\nconcurrency:\n  group: x-${{ github.ref }}\n"
+        "  cancel-in-progress: true\njobs: {}\n"
+    )
+    assert concurrency_violations(per_run) == []
+    assert concurrency_violations(pr_only) == []
+
+
+def test_a_checkout_under_pull_request_target_is_caught() -> None:
+    text = (
+        "on: pull_request_target\njobs:\n  a:\n    steps:\n"
+        "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n"
+    )
+    assert pull_request_target_violations(text)
+
+
+@pytest.mark.parametrize(
+    ("step", "expected"),
+    [
+        ("uses: actions/setup-python@x\n        with:\n          python-version: '3.13'\n", "3.13"),
+        ("uses: astral-sh/setup-uv@x\n        with:\n          python-version: '3.11'\n", "3.11"),
+        ("uses: actions/setup-node@x\n        with:\n          node-version: '20'\n", "'20'"),
+        ("uses: actions/setup-node@x\n", "''"),
+    ],
+)
+def test_a_drifted_toolchain_version_is_caught(step: str, expected: str) -> None:
+    text = f"jobs:\n  a:\n    steps:\n      - {step}"
+    found = toolchain_violations(text, "3.12", "22")
+    assert len(found) == 1 and expected in found[0], found
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        "uses: actions/setup-node@x\n        with:\n          cache: npm\n",
+        "uses: actions/setup-go@x\n        with:\n          go-version: '1.26'\n",
+        "uses: astral-sh/setup-uv@x\n        with:\n          cache-dependency-glob: '*.txt'\n",
+        "uses: actions/cache@x\n        with:\n          key: deps-${{ runner.os }}\n",
+    ],
+)
+def test_a_cache_not_keyed_on_a_lockfile_is_caught(step: str) -> None:
+    assert cache_violations(f"jobs:\n  a:\n    steps:\n      - {step}")
+
+
+def test_setup_go_with_its_cache_off_needs_no_key() -> None:
+    step = "uses: actions/setup-go@x\n        with:\n          cache: false\n"
+    assert cache_violations(f"jobs:\n  a:\n    steps:\n      - {step}") == []
+
+
+@pytest.mark.parametrize(
+    "with_block",
+    [
+        "",
+        "        with:\n          fetch-depth: 1\n",
+        "        with:\n          persist-credentials: true\n",
+    ],
+)
+def test_a_checkout_that_keeps_the_token_is_caught(with_block: str) -> None:
+    text = (
+        "jobs:\n  a:\n    steps:\n"
+        "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n"
+        + with_block
+    )
+    assert checkout_credential_violations(text)
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "github.event.issue.title",
+        "github.event.pull_request.head.ref",
+        "github.head_ref",
+        "inputs.tag",
+        "secrets.GITHUB_TOKEN",
+        "github.event.comment.body || 'x'",
+    ],
+)
+def test_untrusted_data_pasted_into_a_script_is_caught(expression: str) -> None:
+    text = f"jobs:\n  a:\n    steps:\n      - run: |\n          echo ${{{{ {expression} }}}}\n"
+    assert run_expression_violations(text), expression
+
+
+def test_event_name_and_step_outputs_are_not_untrusted_data() -> None:
+    script = "echo ${{ github.event_name }} ${{ steps.x.outputs.y }} ${{ env.GOPATH }}"
+    assert run_expression_violations(f"jobs:\n  a:\n    steps:\n      - run: {script}\n") == []
+
+
 # ---------------------------------------------------------------------------
-# The hardened workflows satisfy them.
+# The repository's workflows satisfy them.
 # ---------------------------------------------------------------------------
 
 
-def test_every_hardened_workflow_exists() -> None:
-    missing = [name for name in HARDENED if not (WORKFLOWS / name).is_file()]
-    assert not missing, f"renamed or removed; update HARDENED and docs/ci.md: {missing}"
+def test_the_sweep_is_not_vacuous() -> None:
+    assert len(ALL_WORKFLOWS) >= 20, ALL_WORKFLOWS
+    assert {"ci.yml", "cla.yml", "scorecard.yml"} <= set(ALL_WORKFLOWS)
+    missing = sorted(HELD_BY_RELEASE_PR - set(ALL_WORKFLOWS))
+    assert not missing, f"renamed or removed; update HELD_BY_RELEASE_PR and docs/ci.md: {missing}"
+    checkouts = sum(
+        _action(step) == "actions/checkout"
+        for name in ALL_WORKFLOWS
+        for _, step in _steps(_load((WORKFLOWS / name).read_text()))
+    )
+    assert checkouts >= 30, f"expected every checkout step, counted {checkouts}"
 
 
-@pytest.mark.parametrize("name", HARDENED)
-def test_hardened_workflow_jobs_have_timeouts(name: str) -> None:
+@pytest.mark.parametrize("name", ALL_WORKFLOWS)
+def test_workflow_jobs_have_timeouts(name: str) -> None:
     found = timeout_violations((WORKFLOWS / name).read_text())
     assert not found, f"{name}: " + "; ".join(found)
 
 
-@pytest.mark.parametrize("name", HARDENED)
-def test_hardened_workflow_actions_are_sha_pinned(name: str) -> None:
+@pytest.mark.parametrize("name", ALL_WORKFLOWS)
+def test_workflow_actions_are_sha_pinned(name: str) -> None:
     found = pin_violations((WORKFLOWS / name).read_text())
     assert not found, f"{name}: " + "; ".join(found)
 
 
-@pytest.mark.parametrize("name", HARDENED)
-def test_hardened_workflow_defaults_to_read_only(name: str) -> None:
+@pytest.mark.parametrize("name", ALL_WORKFLOWS)
+def test_workflow_defaults_to_read_only(name: str) -> None:
     found = permission_violations((WORKFLOWS / name).read_text())
     assert not found, f"{name}: " + "; ".join(found)
 
 
-@pytest.mark.parametrize("name", HARDENED)
-def test_the_ci_doc_lists_every_hardened_workflow(name: str) -> None:
-    """docs/ci.md is the matrix; a hardened workflow it does not list has no audit record."""
+@pytest.mark.parametrize("name", sorted(set(ALL_WORKFLOWS) - HELD_BY_RELEASE_PR))
+def test_workflow_runs_never_cancel_another_commit(name: str) -> None:
+    found = concurrency_violations((WORKFLOWS / name).read_text())
+    assert not found, f"{name}: " + "; ".join(found)
+
+
+@pytest.mark.parametrize("name", ALL_WORKFLOWS)
+def test_pull_request_target_never_checks_out_code(name: str) -> None:
+    found = pull_request_target_violations((WORKFLOWS / name).read_text())
+    assert not found, f"{name}: " + "; ".join(found)
+
+
+@pytest.mark.parametrize("name", ALL_WORKFLOWS)
+def test_workflow_toolchains_match_the_project(name: str) -> None:
+    found = toolchain_violations((WORKFLOWS / name).read_text(), _python_floor(), _node_major())
+    assert not found, f"{name}: " + "; ".join(found)
+
+
+@pytest.mark.parametrize("name", ALL_WORKFLOWS)
+def test_workflow_caches_are_keyed_on_lockfiles(name: str) -> None:
+    found = cache_violations((WORKFLOWS / name).read_text())
+    assert not found, f"{name}: " + "; ".join(found)
+
+
+@pytest.mark.parametrize("name", sorted(set(ALL_WORKFLOWS) - HELD_BY_RELEASE_PR))
+def test_checkout_does_not_persist_the_token(name: str) -> None:
+    found = checkout_credential_violations((WORKFLOWS / name).read_text())
+    assert not found, f"{name}: " + "; ".join(found)
+
+
+@pytest.mark.parametrize("name", sorted(set(ALL_WORKFLOWS) - HELD_BY_RELEASE_PR))
+def test_run_scripts_take_untrusted_values_through_env(name: str) -> None:
+    found = run_expression_violations((WORKFLOWS / name).read_text())
+    assert not found, f"{name}: " + "; ".join(found)
+
+
+@pytest.mark.parametrize("name", ALL_WORKFLOWS)
+def test_the_ci_doc_lists_every_workflow(name: str) -> None:
+    """docs/ci.md is the matrix; a workflow it does not list has no audit record."""
     assert f"`{name}`" in (REPO / "docs" / "ci.md").read_text(), f"add {name} to docs/ci.md"

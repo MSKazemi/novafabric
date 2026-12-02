@@ -30,6 +30,13 @@ on:
 permissions:
   contents: read
 
+# A pull request cancels its own older run when new commits land. Every other
+# run gets a group of its own commit, so a newer commit's run, or a re-run of an
+# older one, never cancels another commit's run.
+concurrency:
+  group: metadata-store-gate-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   security-gate:
     name: MetadataStore Security Gate
@@ -59,6 +66,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
@@ -75,7 +84,7 @@ jobs:
         # Fifth instance of the class BL-022 named for the `unit` job. The guard
         # in tests/packaging_metadata/ now covers every workflow that runs mypy
         # or pytest, so the sixth cannot land silently.
-        run: uv sync --all-extras
+        run: uv sync --frozen --all-extras
 
       - name: Ruff lint
         run: uv run ruff check src/ tests/ scripts/

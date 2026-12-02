@@ -51,6 +51,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Set up Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
@@ -85,9 +86,12 @@ jobs:
           echo "path=$RUNNER_TEMP/novafabric-$version.tgz" >> "$GITHUB_OUTPUT"
 
       - name: Log in to GHCR
+        # The token reaches the shell through env, not pasted into the script.
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | \
-            helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          echo "$REGISTRY_TOKEN" | \
+            helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
       - name: Push chart
         run: |
