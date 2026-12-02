@@ -80,7 +80,7 @@ export default function ReplayWorkspace({ run, capsulePath, onAction, load = api
         onRetry={() => setTick(t => t + 1)}
       />
 
-      <ReplayProvenance view={view} loading={current === null} capsuleRef={capsulePath} />
+      <ReplayProvenance view={view} loading={current === null} capsuleRef={capsulePath} runId={run.run_id} />
 
       <ul aria-label="Replay modes" className="grid gap-3 lg:grid-cols-2">
         {REPLAY_MODES.map(mode => {
