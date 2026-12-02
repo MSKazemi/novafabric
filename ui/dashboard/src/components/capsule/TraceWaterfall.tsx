@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useEffect, useRef, useState, useMemo } from 'react';
 import { clsx } from 'clsx';
 import {
   type RawSpan,
@@ -13,6 +13,42 @@ import {
   minOf,
 } from '../../lib/traceUtils';
 
+/** The event a drawn model/tool call row stands for (#268 synchronized selection). */
+export interface TraceRowEvent {
+  /** The shared `?event=` key. */
+  key: string;
+  /** Outcome as the Events view derives it, so both views agree on unknown. */
+  outcome: 'ok' | 'failed' | 'unknown';
+  /** Spoken label, e.g. "tool call read_file". */
+  label: string;
+}
+
+/**
+ * Optional selection shared with another view. Without it the waterfall is
+ * read-only, as before.
+ */
+export interface TraceSync {
+  /** Record object (an element of `modelCalls` / `toolCalls`) → its event. */
+  rows: ReadonlyMap<object, TraceRowEvent>;
+  /** Selected event key; '' = none. */
+  selectedKey: string;
+  /** The selected event's recorded `parent_span_id`: that span is marked. */
+  selectedParentSpanId: string | null;
+  /** Why a selected key has no row here; shown and announced instead of a highlight. */
+  notDrawn: string | null;
+  onSelect: (key: string) => void;
+  /** Open the selected event's detail (the Events view). */
+  onOpenDetail?: (key: string) => void;
+  /** Opened from the Events view: focus the selected row's button once (never on a plain URL load). */
+  focusSelected?: boolean;
+  onFocused?: () => void;
+}
+
+/** DOM id of a call row for an event key (used to scroll it into view). */
+export function traceRowId(key: string): string {
+  return `trace-row-${key.replace(/[^A-Za-z0-9_-]/g, '_')}`;
+}
+
 interface SpanNode {
   id: string;
   name: string;
@@ -23,14 +59,19 @@ interface SpanNode {
   agent?: string;
   children: SpanNode[];
   depth: number;
+  /** Model/tool call rows only: the event it stands for, when a sync map was given. */
+  event?: TraceRowEvent;
+  /** Model/tool call rows only: no usable recorded `started_at` (no bar is drawn). */
+  untimed?: boolean;
 }
 
 function buildTree(
   spans: RawSpan[],
   modelCalls: Record<string, unknown>[],
   toolCalls: Record<string, unknown>[],
-): { root: SpanNode | null; totalMs: number; agentColors: Map<string, string> } {
-  if (spans.length === 0) return { root: null, totalMs: 0, agentColors: new Map() };
+  rowEvents?: ReadonlyMap<object, TraceRowEvent>,
+): { root: SpanNode | null; totalMs: number; agentColors: Map<string, string>; untimed: number } {
+  if (spans.length === 0) return { root: null, totalMs: 0, agentColors: new Map(), untimed: 0 };
 
   // Build agent map from spans (uses nova.agent.id attribute or nearest ancestor name)
   const spanAgentMap = buildSpanAgentMap(spans);
@@ -145,9 +186,10 @@ function buildTree(
   if (root) {
     const syntheticChildren: SpanNode[] = [];
 
-    for (const mc of normModels) {
+    normModels.forEach((mc, i) => {
+      const event = rowEvents?.get(modelCalls[i]);
       syntheticChildren.push({
-        id: mc.id || `mc-${Math.random()}`,
+        id: event?.key ?? (mc.id || `model-#${i}`),
         name: mc.model || 'model-call',
         durationMs: mc.durationMs,
         kind: 'model',
@@ -156,12 +198,15 @@ function buildTree(
         agent: mc.agent,
         children: [],
         depth: 1,
+        event,
+        untimed: mc.startedMs <= 0,
       });
-    }
+    });
 
-    for (const tc of normTools) {
+    normTools.forEach((tc, i) => {
+      const event = rowEvents?.get(toolCalls[i]);
       syntheticChildren.push({
-        id: tc.id || `tc-${Math.random()}`,
+        id: event?.key ?? (tc.id || `tool-#${i}`),
         name: tc.toolName,
         durationMs: tc.durationMs,
         kind: 'tool',
@@ -170,19 +215,24 @@ function buildTree(
         agent: tc.agent,
         children: [],
         depth: 1,
+        event,
+        untimed: tc.startedMs <= 0,
       });
-    }
+    });
 
-    // Sort all synthetic children by start offset, then append to root
-    syntheticChildren.sort((a, b) => a.startOffset - b.startOffset);
-    // Merge with any existing span children (preserve span-tree children at depth 1+)
-    root.children = [...root.children, ...syntheticChildren].sort(
-      (a, b) => a.startOffset - b.startOffset,
-    );
+    // Timed calls are merged with the span-tree children by start offset.
+    // Calls with no recorded start time go last, in file order: placing them
+    // at offset 0 would claim they ran first.
+    const timed = syntheticChildren.filter(c => !c.untimed);
+    const untimedCalls = syntheticChildren.filter(c => c.untimed);
+    root.children = [
+      ...[...root.children, ...timed].sort((a, b) => a.startOffset - b.startOffset),
+      ...untimedCalls,
+    ];
+    return { root, totalMs: root.durationMs, agentColors, untimed: untimedCalls.length };
   }
 
-  const totalMs = root?.durationMs ?? 0;
-  return { root, totalMs, agentColors };
+  return { root, totalMs: 0, agentColors, untimed: 0 };
 }
 
 function SpanRow({
@@ -191,21 +241,32 @@ function SpanRow({
   collapsed,
   onToggle,
   agentColors,
+  sync,
 }: {
   node: SpanNode;
   rootDuration: number;
   collapsed: Set<string>;
   onToggle: (id: string) => void;
   agentColors: Map<string, string>;
+  sync?: TraceSync;
 }) {
   const isCollapsed = collapsed.has(node.id);
   const leftPct = rootDuration > 0 ? (node.startOffset / rootDuration) * 100 : 0;
   const widthPct = rootDuration > 0 ? Math.max((node.durationMs / rootDuration) * 100, 0.5) : 2;
   const hasChildren = node.children.length > 0;
-  const ok = spanStatusOk(node.status);
+  // A call row with an event takes the Events view's outcome: a call with no
+  // recorded status is unknown, not an error.
+  const outcome = node.event?.outcome ?? (spanStatusOk(node.status) ? 'ok' : 'failed');
+  const ok = outcome !== 'failed';
+  const unknown = outcome === 'unknown';
+  const selectable = !!(sync && node.event);
+  const isSelected = selectable && sync!.selectedKey === node.event!.key;
+  const isSelectedParent = !node.event && !!sync?.selectedParentSpanId && sync.selectedParentSpanId === node.id;
 
   // Bar colour: model calls use accent purple; tool calls use teal; spans use outcome colour
-  const barColor = node.kind === 'model'
+  const barColor = unknown
+    ? 'bg-[var(--color-text-faint)]'
+    : node.kind === 'model'
     ? (ok ? 'bg-purple-500' : 'bg-[var(--color-status-failure)]')
     : node.kind === 'tool'
     ? (ok ? 'bg-teal-500' : 'bg-[var(--color-status-failure)]')
@@ -223,7 +284,16 @@ function SpanRow({
 
   return (
     <>
-      <div className="flex items-center group hover:bg-[var(--color-bg-sunken)] transition-colors min-h-[28px]">
+      <div
+        id={node.event ? traceRowId(node.event.key) : undefined}
+        data-selected={isSelected ? 'true' : undefined}
+        className={clsx(
+          'flex items-center group transition-colors min-h-[28px]',
+          isSelected
+            ? 'bg-[color-mix(in_oklab,var(--color-accent)_14%,transparent)] outline outline-1 outline-[var(--color-accent)]'
+            : 'hover:bg-[var(--color-bg-sunken)]',
+        )}
+      >
         {/* Label column */}
         <div
           className="shrink-0 flex items-center gap-1 pr-2 truncate"
@@ -242,17 +312,44 @@ function SpanRow({
           )}
           {/* Outcome dot */}
           <span
-            className={clsx('w-1.5 h-1.5 rounded-full shrink-0', ok ? 'bg-[var(--color-status-success)]' : 'bg-[var(--color-status-failure)]')}
-          />
-          <span
             className={clsx(
-              'text-xs font-mono truncate',
-              node.depth === 0 ? 'font-medium text-[var(--color-text)]' : 'text-[var(--color-text-muted)]',
+              'w-1.5 h-1.5 rounded-full shrink-0',
+              unknown ? 'bg-[var(--color-text-faint)]' : ok ? 'bg-[var(--color-status-success)]' : 'bg-[var(--color-status-failure)]',
             )}
-            title={node.name}
-          >
-            {kindPrefix}{node.name}
-          </span>
+          />
+          {selectable ? (
+            <button
+              type="button"
+              onClick={() => sync!.onSelect(node.event!.key)}
+              aria-current={isSelected ? 'true' : undefined}
+              aria-label={`${node.event!.label}, ${unknown ? 'outcome unknown' : ok ? 'ok' : 'failed'}${node.untimed ? ', start time not recorded' : ''}`}
+              title={`${node.name}: select this event (also in Events)`}
+              className={clsx(
+                'text-xs font-mono truncate text-left rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]',
+                isSelected ? 'text-[var(--color-text)] font-medium' : 'text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:underline',
+              )}
+            >
+              {kindPrefix}{node.name}
+            </button>
+          ) : (
+            <span
+              className={clsx(
+                'text-xs font-mono truncate',
+                node.depth === 0 ? 'font-medium text-[var(--color-text)]' : 'text-[var(--color-text-muted)]',
+              )}
+              title={node.name}
+            >
+              {kindPrefix}{node.name}
+            </span>
+          )}
+          {isSelectedParent && (
+            <span
+              className="shrink-0 text-[9px] uppercase tracking-wider text-[var(--color-accent)]"
+              title="The selected event records this span as its parent_span_id"
+            >
+              parent of selected
+            </span>
+          )}
         </div>
 
         {/* Agent label column */}
@@ -268,14 +365,27 @@ function SpanRow({
           )}
         </div>
 
-        {/* Timeline bar */}
+        {/* Timeline bar — none for a call without a recorded start time */}
         <div className="flex-1 relative h-7 flex items-center">
-          <div
-            className={clsx('absolute h-3.5 rounded-sm opacity-75 group-hover:opacity-100 transition-opacity', barColor)}
-            style={{ left: `${leftPct}%`, width: `${widthPct}%`, minWidth: '3px' }}
-            title={`${node.name}: ${durationLabel} (offset ${node.startOffset}ms)${node.agent ? ` [${node.agent}]` : ''}`}
-          />
+          {node.untimed ? (
+            <span className="text-[10px] italic text-[var(--color-text-faint)] px-1">start time not recorded</span>
+          ) : (
+            <div
+              className={clsx('absolute h-3.5 rounded-sm opacity-75 group-hover:opacity-100 transition-opacity', barColor)}
+              style={{ left: `${leftPct}%`, width: `${widthPct}%`, minWidth: '3px' }}
+              title={`${node.name}: ${durationLabel} (offset ${node.startOffset}ms)${node.agent ? ` [${node.agent}]` : ''}`}
+            />
+          )}
         </div>
+        {isSelected && sync!.onOpenDetail && (
+          <button
+            type="button"
+            onClick={() => sync!.onOpenDetail!(node.event!.key)}
+            className="shrink-0 text-[10px] text-[var(--color-accent)] hover:underline px-1"
+          >
+            Open in Events
+          </button>
+        )}
 
         {/* Duration */}
         <div className="shrink-0 text-[10px] font-mono text-[var(--color-text-faint)] tabular-nums w-16 text-right pr-2">
@@ -291,6 +401,7 @@ function SpanRow({
           collapsed={collapsed}
           onToggle={onToggle}
           agentColors={agentColors}
+          sync={sync}
         />
       ))}
     </>
@@ -301,10 +412,13 @@ interface TraceWaterfallProps {
   trace: unknown[];
   modelCalls: unknown[];
   toolCalls: unknown[];
+  /** Selection shared with the Events view (#268); omitted = read-only waterfall. */
+  sync?: TraceSync;
 }
 
-export default function TraceWaterfall({ trace, modelCalls, toolCalls }: TraceWaterfallProps) {
+export default function TraceWaterfall({ trace, modelCalls, toolCalls, sync }: TraceWaterfallProps) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [announcement, setAnnouncement] = useState('');
 
   const toggle = (id: string) => setCollapsed(prev => {
     const next = new Set(prev);
@@ -312,19 +426,88 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls }: TraceWa
     return next;
   });
 
-  const { root, totalMs, agentColors } = useMemo(
+  const rowEvents = sync?.rows;
+  const { root, totalMs, agentColors, untimed } = useMemo(
     () => buildTree(
       trace as RawSpan[],
       modelCalls as Record<string, unknown>[],
       toolCalls as Record<string, unknown>[],
+      rowEvents,
     ),
-    [trace, modelCalls, toolCalls],
+    [trace, modelCalls, toolCalls, rowEvents],
   );
+
+  // Follow the shared selection: show its row (expanding the root if it was
+  // collapsed), scroll it into view and say so politely. Focus stays where it is.
+  const selectedKey = sync?.selectedKey ?? '';
+  const notDrawn = sync?.notDrawn ?? null;
+  const rootId = root?.id ?? null;
+  const selectedRow = useMemo(
+    () => (selectedKey && root ? root.children.find(c => c.event?.key === selectedKey) ?? null : null),
+    [selectedKey, root],
+  );
+  const lastAnnounced = useRef('');
+  useEffect(() => {
+    if (!selectedKey) { lastAnnounced.current = ''; return; }
+    if (selectedRow && rootId) {
+      setCollapsed(prev => {
+        if (!prev.has(rootId)) return prev;
+        const next = new Set(prev);
+        next.delete(rootId);
+        return next;
+      });
+    }
+    if (lastAnnounced.current === selectedKey) return;
+    lastAnnounced.current = selectedKey;
+    // Arriving with focus: the focused button already speaks the selection.
+    if (selectedRow?.event && sync?.focusSelected) return;
+    if (selectedRow?.event) {
+      setAnnouncement(`Trace: ${selectedRow.event.label} selected${selectedRow.untimed ? ' (start time not recorded)' : ''}.`);
+    } else if (notDrawn) {
+      setAnnouncement(`Trace: the selected event is not drawn. ${notDrawn}`);
+    }
+  }, [selectedKey, selectedRow, rootId, notDrawn]);
+  // Scroll once per new selection, after the row exists (the root may have
+  // just been expanded); later collapse/expand clicks do not scroll back.
+  const scrollPending = useRef<string | null>(null);
+  useEffect(() => { scrollPending.current = selectedRow?.event?.key ?? null; }, [selectedRow]);
+  useEffect(() => {
+    const key = scrollPending.current;
+    if (!key) return;
+    const el = document.getElementById(traceRowId(key));
+    if (!el) return;
+    scrollPending.current = null;
+    if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' });
+    if (sync?.focusSelected) {
+      el.querySelector<HTMLButtonElement>('button[aria-current="true"]')?.focus();
+      sync.onFocused?.();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedRow, collapsed]);
+
+  const liveRegion = sync ? <p className="sr-only" aria-live="polite">{announcement}</p> : null;
+  const notDrawnNote = sync && notDrawn ? (
+    <p data-testid="trace-not-drawn" className="mb-2 rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] p-2 text-xs text-[var(--color-text-muted)]">
+      The selected event is not drawn here. {notDrawn}
+      {sync.onOpenDetail && (
+        <>
+          {' '}
+          <button type="button" className="text-[var(--color-accent)] hover:underline" onClick={() => sync.onOpenDetail!(selectedKey)}>
+            Open it in Events
+          </button>
+        </>
+      )}
+    </p>
+  ) : null;
 
   if (!root) {
     return (
-      <div className="p-8 text-center">
-        <p className="text-sm text-[var(--color-text-muted)]">No trace spans recorded in this capsule.</p>
+      <div>
+        {liveRegion}
+        {notDrawnNote}
+        <div className="p-8 text-center">
+          <p className="text-sm text-[var(--color-text-muted)]">No trace spans recorded in this capsule.</p>
+        </div>
       </div>
     );
   }
@@ -340,6 +523,19 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls }: TraceWa
 
   return (
     <div>
+      {liveRegion}
+      {notDrawnNote}
+      {sync && (
+        <p className="px-2 mb-1 text-[10px] text-[var(--color-text-muted)]" data-testid="trace-sync-help">
+          Select a model or tool call to select the same event in Events; the link keeps it.
+          A bar shows the recorded start and duration; its position is not a claim that one call caused another.
+        </p>
+      )}
+      {untimed > 0 && (
+        <p className="px-2 mb-2 text-[10px] text-[var(--color-text-muted)]" data-testid="trace-untimed">
+          {untimed} call{untimed === 1 ? ' has' : 's have'} no recorded start time: listed last (model calls, then tool calls, each in file order), with no bar.
+        </p>
+      )}
       {/* Stats bar */}
       <div className="flex items-center gap-4 px-2 py-2 mb-2 text-[10px] font-mono text-[var(--color-text-faint)]">
         <span>total: <strong className="text-[var(--color-text)]">{totalMs}ms</strong></span>
@@ -408,6 +604,7 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls }: TraceWa
           collapsed={collapsed}
           onToggle={toggle}
           agentColors={agentColors}
+          sync={sync}
         />
       </div>
     </div>

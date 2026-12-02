@@ -1,6 +1,6 @@
 import { useState, useMemo } from 'react';
 import { clsx } from 'clsx';
-import TraceWaterfall from './TraceWaterfall';
+import TraceWaterfall, { type TraceSync } from './TraceWaterfall';
 import ConversationThread from './ConversationThread';
 import AgentSwimlane from './AgentSwimlane';
 
@@ -57,9 +57,11 @@ interface TraceViewProps {
   trace: unknown[];
   modelCalls: unknown[];
   toolCalls: unknown[];
+  /** Selection shared with the Events view (#268). Only the Waterfall follows it. */
+  sync?: TraceSync;
 }
 
-export default function TraceView({ trace, modelCalls, toolCalls }: TraceViewProps) {
+export default function TraceView({ trace, modelCalls, toolCalls, sync }: TraceViewProps) {
   const [activeTab, setActiveTab] = useState<TraceTab>('waterfall');
 
   const tabs: { id: TraceTab; label: string; desc: string }[] = [
@@ -90,8 +92,13 @@ export default function TraceView({ trace, modelCalls, toolCalls }: TraceViewPro
       </div>
 
       <div className="pt-2">
+        {sync?.selectedKey && activeTab !== 'waterfall' && (
+          <p className="mb-2 text-[10px] text-[var(--color-text-muted)]" data-testid="trace-tab-no-sync">
+            This tab does not follow the selected event; the Waterfall highlights it.
+          </p>
+        )}
         {activeTab === 'waterfall' && (
-          <TraceWaterfall trace={trace} modelCalls={modelCalls} toolCalls={toolCalls} />
+          <TraceWaterfall trace={trace} modelCalls={modelCalls} toolCalls={toolCalls} sync={sync} />
         )}
         {activeTab === 'thread' && (
           <ConversationThread modelCalls={modelCalls} toolCalls={toolCalls} />

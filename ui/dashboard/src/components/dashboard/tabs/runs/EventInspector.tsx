@@ -30,6 +30,7 @@ import {
   type RunEvent,
 } from './eventModel';
 import { clampWindow, showEarlier, showLater, windowIncluding, type RowWindow } from './eventWindow';
+import { notDrawnReason, traceHasRootSpan } from './traceSync';
 
 /** Rows added per "Show more" / "Show earlier"; the first page of a run. */
 export const EVENT_PAGE = 200;
@@ -152,11 +153,14 @@ function RelatedButton({ id, byRecordId, onSelect }: {
   );
 }
 
-function EventDetail({ event, byRecordId, onSelect }: {
+function EventDetail({ event, byRecordId, onSelect, hasRootSpan, onShowInTrace }: {
   event: RunEvent;
   byRecordId: Map<string, RunEvent>;
   onSelect: (key: string) => void;
+  hasRootSpan: boolean;
+  onShowInTrace?: (key: string) => void;
 }) {
+  const notDrawn = notDrawnReason(event, hasRootSpan);
   const triggeredTools = [...byRecordId.values()].filter(
     ev => ev.stream === 'tool' && event.recordId !== null && ev.agentCallId === event.recordId,
   );
@@ -229,6 +233,17 @@ function EventDetail({ event, byRecordId, onSelect }: {
             </ul>
           </Field>
         )}
+        {onShowInTrace && (
+          <Field label="In the trace" source="derived">
+            {notDrawn
+              ? <NotRecorded>{notDrawn}</NotRecorded>
+              : (
+                <button type="button" onClick={() => onShowInTrace(event.key)} className="text-[var(--color-accent)] hover:underline text-left">
+                  Show in trace (Waterfall)
+                </button>
+              )}
+          </Field>
+        )}
       </dl>
       <p className="mt-2 text-[10px] text-[var(--color-text-faint)]">
         Related calls are joined on the ids the records carry (<code className="font-mono">agent_call_id</code>,{' '}
@@ -246,9 +261,16 @@ export interface EventInspectorProps {
   onSelectKey?: (key: string) => void;
   /** Open the Integrity view (seal verification). */
   onOpenIntegrity?: () => void;
+  /** #268 — open the Trace view's Waterfall on this event (the selection is shared). */
+  onShowInTrace?: (key: string) => void;
+  /** #268 — opened from the trace: focus the list and scroll the selection into view once. */
+  focusOnMount?: boolean;
+  onFocused?: () => void;
 }
 
-export default function EventInspector({ capsule, selectedKey, onSelectKey, onOpenIntegrity }: EventInspectorProps) {
+export default function EventInspector({
+  capsule, selectedKey, onSelectKey, onOpenIntegrity, onShowInTrace, focusOnMount, onFocused,
+}: EventInspectorProps) {
   const [localKey, setLocalKey] = useState('');
   const key = selectedKey ?? localKey;
   const [failuresOnly, setFailuresOnly] = useState(false);
@@ -318,7 +340,14 @@ export default function EventInspector({ capsule, selectedKey, onSelectKey, onOp
 
   // Keep the keyboard selection in view (only after a key press: opening the
   // view must not scroll the page).
-  const scrollPending = useRef(false);
+  const scrollPending = useRef(!!focusOnMount);
+  useEffect(() => {
+    if (!focusOnMount) return;
+    listRef.current?.focus();
+    onFocused?.();
+    // Mount only: a plain URL load or view switch never takes focus.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useEffect(() => {
     if (!selected || !scrollPending.current) return;
     scrollPending.current = false;
@@ -518,7 +547,15 @@ export default function EventInspector({ capsule, selectedKey, onSelectKey, onOp
             )}
           </div>
           {selected
-            ? <EventDetail event={selected} byRecordId={byRecordId} onSelect={k => select(k)} />
+            ? (
+              <EventDetail
+                event={selected}
+                byRecordId={byRecordId}
+                onSelect={k => select(k)}
+                hasRootSpan={traceHasRootSpan(capsule.trace)}
+                onShowInTrace={onShowInTrace}
+              />
+            )
             : <p className="text-xs text-[var(--color-text-muted)]">Select an event to see where it came from.</p>}
         </div>
       )}
