@@ -277,7 +277,7 @@ describe('offline nova verify commands', () => {
     expect(cmd('timestamp-trust')).toContain('--tsa-ca-bundle');
     expect(cmd('sealer-log')).toContain('--seal-config');
     expect(cmd('signature')).toBe('nova verify --json /c/R1');
-    expect(checks.every(c => c.command.startsWith('nova verify ') && c.command.endsWith('/c/R1'))).toBe(true);
+    expect(checks.every(c => c.command?.startsWith('nova verify ') && c.command.endsWith('/c/R1'))).toBe(true);
   });
 
   it('names the nova verify --json keys that report each check', () => {
