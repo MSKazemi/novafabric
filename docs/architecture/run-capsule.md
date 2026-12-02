@@ -128,7 +128,32 @@ as a finished run:
   additive `unparsed_lines` field (`{"model-calls.jsonl": 1}`) instead of failing; the
   forensics timeline lists skipped lines as a gap. A whole line that is not valid JSON
   (a record glued onto a partial one by a writer that does not take the lock) is an
-  advisory `nova validate` warning (`<stream>: N line(s) are not valid JSON`).
+  advisory `nova validate` warning for any capsule-root `*.jsonl` stream
+  (`<stream>: N line(s) are not valid JSON (first at line M)`).
+  The capsule's other append-only streams are appended to the same way, and opened
+  without following links: `assets.jsonl` (also written by the registry's
+  asset-consumption record), `scores.jsonl`, `comments.jsonl`, `attestations.jsonl`,
+  `energy-samples.jsonl` (one append per flushed batch; while flushes fail at most
+  16 batches are kept, the oldest samples beyond that are dropped and one gap record
+  with `dropped_samples` is written by the next flush that succeeds), `a2a-tasks.jsonl`
+  and the `lineage.jsonl` edge a capsule migration adds.
+  Before an append, the writer reads the stream's last byte under the lock. When a
+  process was killed mid-record and the stream does not end in a newline:
+  - a stream whose readers skip a line that is not JSON (the capture streams,
+    `assets.jsonl`, `energy-samples.jsonl`, `a2a-tasks.jsonl`) gets a newline first,
+    in the same write as the record. The interrupted bytes become a line of their own
+    and the new record stays whole. `nova validate` then reports that line as the
+    warning above; while it was the final line it was an error.
+  - a stream whose reader rejects any line that is not JSON (`scores.jsonl`,
+    `comments.jsonl`, `attestations.jsonl`, the migration's `lineage.jsonl` edge)
+    refuses the append (`<stream>: the last line is a partial record ...; nothing was
+    written`), so the log stays readable: the score and comment readers skip a
+    partial *final* record and still reject any other invalid line. The append is
+    also refused when the last line cannot be read back to be checked (a stream its
+    owner may write but not read) or when another writer holds the lock for over 2 s.
+    A score submission is refused the same way (a busy lock is temporary: the score
+    endpoints answer 503 with `Retry-After: 2`), and `nova migrate` refuses a source
+    whose strict stream ends in a partial record before it copies anything.
 - **A full disk is an error, never a silent gap.** `ENOSPC` (or `EDQUOT`) from a
   capsule write ends the capture: the library raises `OSError`; `nova capture`
   prints one `✗ nova capture stopped: No space left on device (errno 28) ...` line

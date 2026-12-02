@@ -416,7 +416,10 @@ Options:
     `capsule.yaml` or one that still carries `metadata.capture_incomplete`, and
     `nova validate` and `nova verify` fail it (exit 1). An append to a JSONL stream
     that fails part way leaves no partial record; a stream that still ends in one
-    fails `nova validate` (`<stream>: the last line is a partial record ...`). A full disk (`ENOSPC`,
+    fails `nova validate` (`<stream>: the last line is a partial record ...`); a whole
+    line of a capsule `*.jsonl` stream that is not valid JSON (for example an
+    interrupted record a later append moved onto its own line) is an advisory
+    warning. A full disk (`ENOSPC`,
     `EDQUOT`) while the capsule is written is reported in one line,
     `✗ nova capture stopped: No space left on device (errno 28) ...`, exit 1. See
     [If a capture stops part way](./architecture/run-capsule.md#if-a-capture-stops-part-way).

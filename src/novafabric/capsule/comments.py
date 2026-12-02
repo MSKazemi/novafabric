@@ -49,6 +49,9 @@ from typing import Iterator
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from novafabric._capsule_fs import open_capsule_member_for_write
+from novafabric._capsule_incomplete import is_partial_record
+from novafabric.capture._line_append import append_line
 from novafabric.capture._ulid import new_ulid
 
 logger = logging.getLogger(__name__)
@@ -147,7 +150,9 @@ def read_comments(path: str | Path) -> list[Comment]:
     """Read and validate every ``Comment`` from a ``comments.jsonl`` file.
 
     Returns an empty list if the file does not exist (additive-first: a capsule
-    without a comment log is valid). Blank lines are skipped.
+    without a comment log is valid). Blank lines are skipped, and so is a final
+    line with no newline that is not JSON (a partial record an interrupted
+    append left behind); any other invalid line raises :class:`ValueError`.
     """
     return list(iter_comments(path))
 
@@ -157,27 +162,43 @@ def iter_comments(path: str | Path) -> Iterator[Comment]:
     p = Path(path)
     if not p.exists():
         return
-    with p.open("r", encoding="utf-8") as fh:
+    with p.open("r", encoding="utf-8", errors="surrogateescape") as fh:
         for line_no, raw in enumerate(fh, start=1):
             line = raw.strip()
             if not line:
                 continue
             try:
-                yield Comment.model_validate_json(line)
+                comment = Comment.model_validate_json(line)
             except Exception as exc:  # noqa: BLE001 - re-raise with file context
+                # Only the final line can lack its newline. Not JSON there: a
+                # partial record an append cut short left behind; it is lost, so
+                # it is skipped rather than making the whole log unreadable.
+                if not raw.endswith("\n") and is_partial_record(line):
+                    logger.warning(
+                        "comments_partial_final_line_skipped", extra={"path": str(p)}
+                    )
+                    return
                 raise ValueError(f"{p}:{line_no}: invalid Comment record: {exc}") from exc
+            yield comment
 
 
 def append_comment(path: str | Path, comment: Comment) -> None:
     """Append one ``Comment`` as a JSONL line, creating the file if needed.
 
     This is the **only** write operation on a comment log (append-only
-    invariant, ADR-0121 D3): there is no overwrite, edit, or delete API.
+    invariant, ADR-0121 D3): there is no overwrite, edit, or delete API. The
+    file is opened without following a link (a link or FIFO planted there is
+    refused). The append holds an advisory lock, a write that fails part way
+    (disk full) leaves no partial line behind, and a log that ends in a partial
+    record is refused with
+    :class:`~novafabric.capture._line_append.StreamEndsInPartialRecordError`
+    (:mod:`novafabric.capture._line_append`).
     """
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    with p.open("a", encoding="utf-8") as fh:
-        fh.write(comment.model_dump_json(exclude_none=True) + "\n")
+    line = (comment.model_dump_json(exclude_none=True) + "\n").encode("utf-8")
+    with open_capsule_member_for_write(p, mode="a", operation="append_comment") as fh:
+        append_line(fh, line, strict=True, name=p.name, path=p)
 
 
 # ── Reader-side semantics (threads + tombstones) ───────────────────────────────

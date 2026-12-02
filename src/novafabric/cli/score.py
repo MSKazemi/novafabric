@@ -36,6 +36,7 @@ from novafabric.eval.score_submission import (
     CapsuleNotFoundError,
     CapsuleUnusableError,
     IdempotencyConflictError,
+    ScoresStreamBusyError,
     ScoreSubmissionError,
     SubjectNotFoundError,
     SubmissionInvalidError,
@@ -56,6 +57,7 @@ score_app = typer.Typer(
 _ERROR_CODES: tuple[tuple[type[Exception], str], ...] = (
     (SubmissionInvalidError, "invalid_score"),
     (CapsuleNotFoundError, "capsule_not_found"),
+    (ScoresStreamBusyError, "stream_busy"),  # before its base, CapsuleUnusableError
     (CapsuleUnusableError, "capsule_unusable"),
     (SubjectNotFoundError, "subject_not_found"),
     (IdempotencyConflictError, "idempotency_conflict"),

@@ -8,15 +8,23 @@ The source directory is never modified.
 from __future__ import annotations
 
 import json
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from novafabric._capsule_fs import CapsuleLinkError, copy_capsule_tree, refuse_capsule_links
+from novafabric._capsule_fs import (
+    CapsuleLinkError,
+    copy_capsule_tree,
+    open_capsule_member_for_write,
+    refuse_capsule_links,
+)
+from novafabric._capsule_incomplete import STRICT_STREAM_FILES, strict_append_refused
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
 from novafabric._hashutil import sha256_file_prefixed
+from novafabric.capture._line_append import append_line
 from novafabric.capture._ulid import new_ulid
 from novafabric.lineage._types import LineageEdge
 
@@ -110,8 +118,27 @@ class CapsuleMigrator:
 
         # Never shutil.copytree: it follows links, so inputs/x -> ~/.ssh/id_rsa
         # copied the key into the output as a capsule file. Any link refuses.
+        # On a refusal copy_capsule_tree removes the partial output it made
+        # itself; a refusal before it created *output* (the source listing) must
+        # not touch a directory another process created since the check above,
+        # so nothing here removes anything until the copy has returned.
         copy_capsule_tree(source, output, operation=_OPERATION, error=CapsuleMigrationLinkError)
+        try:
+            files_updated = self._bump_versions(output)
+            edge_id = self._write_migration_edge(source, output)
+        except BaseException:
+            # Never leave a half-built output: a re-run would find it and refuse.
+            shutil.rmtree(output, ignore_errors=True)
+            raise
 
+        return MigrationResult(
+            source=source,
+            output=output,
+            files_updated=files_updated,
+            lineage_edge_id=edge_id,
+        )
+
+    def _bump_versions(self, output: Path) -> list[str]:
         files_updated: list[str] = []
 
         for name in _YAML_FILES:
@@ -127,15 +154,7 @@ class CapsuleMigrator:
         for jsonl_path in sorted(output.glob("*.jsonl")):
             if self._bump_jsonl_versions(jsonl_path):
                 files_updated.append(jsonl_path.name)
-
-        edge_id = self._write_migration_edge(source, output)
-
-        return MigrationResult(
-            source=source,
-            output=output,
-            files_updated=files_updated,
-            lineage_edge_id=edge_id,
-        )
+        return files_updated
 
     # ── Validation ────────────────────────────────────────────────────────────
 
@@ -183,6 +202,19 @@ class CapsuleMigrator:
                 rule=f"source schema_version must be {SOURCE_VERSION}",
                 spec_section="ADR-0034 §6",
             )
+        # A stream whose reader rejects a line that is not JSON must not end in
+        # a partial record: the migration would carry it into the output, where
+        # the next append is refused. Checked before anything is copied.
+        for name in STRICT_STREAM_FILES:
+            if strict_append_refused(source, name):
+                raise CapsuleMigrationError(
+                    f"{name}: the last line is a partial record (an earlier append was "
+                    "cut short) or cannot be checked; remove that line (nova validate "
+                    "shows it) and migrate again",
+                    field=name,
+                    rule="a strict capsule stream must not end in a partial record",
+                    spec_section="ADR-0034 §6",
+                )
 
     # ── Per-format bumpers ────────────────────────────────────────────────────
 
@@ -212,8 +244,15 @@ class CapsuleMigrator:
         return True
 
     def _bump_jsonl_versions(self, path: Path) -> bool:
-        raw = path.read_text()
-        lines = raw.splitlines()
+        # Split on "\n" only and keep the original final terminator: a stream
+        # ending in a partial record keeps it unterminated, so it is still
+        # reported (and refused by a strict append) rather than turned into a
+        # whole garbage line. surrogateescape keeps undecodable bytes as they are.
+        # Untouched lines are kept byte for byte; a line whose schema_version is
+        # bumped is re-serialized (json.dumps), so its spacing, a trailing "\r"
+        # and any invalid UTF-8 inside it are not kept exactly.
+        raw = path.read_bytes().decode("utf-8", "surrogateescape")
+        lines = raw.split("\n")
         updated = False
         new_lines: list[str] = []
         for line in lines:
@@ -233,10 +272,7 @@ class CapsuleMigrator:
             else:
                 new_lines.append(line)
         if updated:
-            content = "\n".join(new_lines)
-            if content and not content.endswith("\n"):
-                content += "\n"
-            path.write_text(content)
+            path.write_bytes("\n".join(new_lines).encode("utf-8", "surrogateescape"))
         return updated
 
     # ── Lineage edge ──────────────────────────────────────────────────────────
@@ -265,8 +301,11 @@ class CapsuleMigrator:
         )
 
         lineage_path = output / "lineage.jsonl"
-        with open(lineage_path, "a") as f:
-            f.write(json.dumps(edge.as_dict(), separators=(",", ":")) + "\n")
+        line = (json.dumps(edge.as_dict(), separators=(",", ":")) + "\n").encode()
+        with open_capsule_member_for_write(lineage_path, mode="a", operation=_OPERATION) as f:
+            # Never through a link; a failed write leaves no partial line, and a
+            # lineage.jsonl ending in a partial record is refused (strict).
+            append_line(f, line, strict=True, name="lineage.jsonl", path=lineage_path)
 
         # Ensure capsule.yaml references lineage.jsonl
         if not (capsule or {}).get("lineage_ref"):

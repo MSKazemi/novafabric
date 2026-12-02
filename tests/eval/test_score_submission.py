@@ -24,6 +24,7 @@ Golden request/response fixtures are schema-verified in the companion test.
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -302,3 +303,45 @@ def test_a_log_poisoned_before_this_fix_is_a_submission_error_not_a_crash(
         fh.write(json.dumps(poisoned) + "\n")
     with pytest.raises(ScoreSubmissionError, match="scores.jsonl"):
         _submit(capsule, db_path, value=0.5)
+
+
+def test_a_log_ending_in_a_partial_record_refuses_the_next_submission(
+    capsule: Path, db_path: Path
+) -> None:
+    # read_scores skips the partial final record; a submission must not glue a
+    # new record onto those bytes, so it refuses and writes nothing (#273).
+    _submit(capsule, db_path)
+    scores = capsule / SCORES_FILENAME
+    with scores.open("ab") as fh:
+        fh.write(b'{"score_id":"01HX')  # an append cut short
+    before = scores.read_bytes()
+    assert len(read_scores(scores, capsule_member=True)) == 1
+    with pytest.raises(ScoreSubmissionError, match="partial record"):
+        _submit(capsule, db_path, value=0.5)
+    assert scores.read_bytes() == before
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="flock is POSIX-only")
+def test_a_busy_scores_lock_is_a_temporary_refusal(
+    capsule: Path, db_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import fcntl
+    import os
+
+    from novafabric.capture import _line_append
+    from novafabric.eval.score_submission import CapsuleUnusableError, ScoresStreamBusyError
+
+    scores = capsule / SCORES_FILENAME
+    scores.write_bytes(b"")
+    monkeypatch.setattr(_line_append, "LOCK_WAIT_S", 0.05)
+    holder = os.open(scores, os.O_WRONLY | os.O_APPEND)
+    try:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        with pytest.raises(ScoresStreamBusyError, match="is busy.*try again") as raised:
+            _submit(capsule, db_path)
+    finally:
+        os.close(holder)
+    assert isinstance(raised.value, CapsuleUnusableError)  # same CLI exit code (2)
+    assert scores.read_bytes() == b""
+    _submit(capsule, db_path)  # the lock is free again: the same submission lands
+    assert len(read_scores(scores)) == 1
