@@ -423,6 +423,18 @@ longer forwards the submitting shell's environment (ADR-0270).
   chart is now installed in a Kind cluster by CI with no pinned Kubernetes version, and that the restore
   runbook has no drill section on `main` yet. The recovery table gains rows for the `v005` stamp, a
   `make dev-up` token timeout, a missing Compose secret and a preflight FAIL.
+- **Deployment matrix brought up to date with `main` and extended (#242).** `docs/ops/deployment-matrix.md`
+  had gone stale in five days: it still said no workflow installs the Helm chart into a cluster, that the
+  air-gap closure bundle was in review, and that Compose shipped example passwords. It now records the
+  Kind install/upgrade/rollback job, the offline closure bundle and air-gap directory check, the Compose
+  release bundle and preflight, and the browser gates. Two new sections list the versions CI pins or tests
+  (Python, Postgres images and digests, Kind and Kubernetes — not pinned — Helm, Go, the OpenTelemetry
+  Collector, Node) and the published artifacts per OS and architecture (the arm64 image is built but never
+  started in CI). Cloud rows are labelled **future design** per ROADMAP.md, measured latency figures are
+  quoted with their conditions (no cost figures exist), and each operations task links to its checklist.
+  A new guard, `tests/docs/test_deployment_matrix_references_exist.py`, fails when the page names a
+  workflow or repository path that does not exist, and skips (naming the rows to rewrite) when a workflow
+  the page calls "in review" has landed.
 
 ### Fixed
 
