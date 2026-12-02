@@ -1,0 +1,67 @@
+{{- /*
+Optional NetworkPolicy (networkPolicy.enabled, default false; values-production.yaml
+sets it true). Ingress only: the NovaFabric pod accepts traffic on its HTTP port
+alone, from networkPolicy.ingressFrom peers (empty = any source, port still
+restricted). Egress is not restricted, because the server needs DNS, Postgres and
+an OIDC issuer whose addresses the chart cannot know.
+
+With the bundled evaluation Postgres, a second policy lets only the NovaFabric pod
+reach port 5432.
+
+A NetworkPolicy is enforced only when the cluster's CNI plugin implements it.
+*/ -}}
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "novafabric.fullname" . }}
+  labels:
+    {{- include "novafabric.labels" . | nindent 4 }}
+spec:
+  # The bundled Postgres pod carries the same name/instance labels plus
+  # component=postgres; the DoesNotExist clause keeps it out of this policy.
+  podSelector:
+    matchLabels:
+      {{- include "novafabric.selectorLabels" . | nindent 6 }}
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: DoesNotExist
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: {{ if eq .Values.mode "server" }}{{ .Values.server.port }}{{ else }}{{ .Values.serve.port }}{{ end }}
+      {{- with .Values.networkPolicy.ingressFrom }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- if .Values.postgres.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "novafabric.postgresName" . }}
+  labels:
+    {{- include "novafabric.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgres
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "novafabric.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: postgres
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 5432
+      from:
+        - podSelector:
+            matchLabels:
+              {{- include "novafabric.selectorLabels" . | nindent 14 }}
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: DoesNotExist
+{{- end }}
+{{- end }}

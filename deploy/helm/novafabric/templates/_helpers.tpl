@@ -43,6 +43,20 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 {{- end }}
 
+{{/*
+Container image reference. `image.digest` (sha256:<64 hex>) pins the image by
+content: the reference becomes repository:tag@digest, and the runtime pulls by
+digest, so a re-pushed tag cannot change what runs.
+*/}}
+{{- define "novafabric.image" -}}
+{{- $tag := .Values.image.tag | default .Chart.AppVersion | toString -}}
+{{- if .Values.image.digest -}}
+{{- printf "%s:%s@%s" .Values.image.repository $tag .Values.image.digest -}}
+{{- else -}}
+{{- printf "%s:%s" .Values.image.repository $tag -}}
+{{- end -}}
+{{- end -}}
+
 {{/* Postgres service name (bundled instance). */}}
 {{- define "novafabric.postgresName" -}}
 {{- printf "%s-postgres" (include "novafabric.fullname" .) | trunc 63 | trimSuffix "-" }}

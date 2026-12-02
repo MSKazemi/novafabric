@@ -445,8 +445,11 @@ The chart ships a layered production values file,
 [`values-production.yaml`](../../deploy/helm/novafabric/values-production.yaml): no bundled
 Postgres, the database password only from a Secret you create (`helm template` refuses
 anything else), a read-only root filesystem with an `emptyDir` at `/tmp`, seccomp
-`RuntimeDefault`, and explicit requests and a memory limit. It is rendered with real Helm in
-CI; installing it into a live cluster is not exercised by this repository's CI.
+`RuntimeDefault`, no Kubernetes API token in the pod, an ingress-only NetworkPolicy (HTTP port
+only), and explicit requests and a memory limit. It is rendered with real Helm in CI;
+installing it into a live cluster is not exercised by this repository's CI. Pin the image by
+content with `--set image.digest=sha256:<digest of the release>`; the chart's
+`values.schema.json` rejects a malformed digest or a wrongly typed value before rendering.
 
 ```bash
 kubectl create secret generic nova-db --from-literal=password='<db password>'
@@ -457,7 +460,8 @@ helm install nova ./novafabric \
   --set externalDatabase.existingSecret=nova-db
 ```
 
-It leaves ingress/TLS, OIDC (`server.yaml`), NetworkPolicy and Postgres operations to you;
+It leaves ingress/TLS, OIDC (`server.yaml`), narrowing the NetworkPolicy to your ingress
+controller (`networkPolicy.ingressFrom`), egress policy and Postgres operations to you;
 the chart README's [Production values](../../deploy/helm/novafabric/README.md#production-values)
 section lists exactly what it sets and what it does not. Without the file, the equivalent
 database settings are:
