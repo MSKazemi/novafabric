@@ -30,7 +30,8 @@ export default function ConnectPanel({ onConnected, bootError, setBootError }: C
   }, [token, base, onConnected, setBootError]);
 
   return (
-    <div className="flex items-center justify-center h-full min-h-screen bg-[var(--color-bg)]">
+    // The connect screen's one landmark: without it the page had an h1 but no main region (#280).
+    <main className="flex items-center justify-center h-full min-h-screen bg-[var(--color-bg)]">
       <div className="w-full max-w-md rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-8 shadow-[var(--shadow-2)]">
         <div className="mb-6">
           <span className="flex items-center gap-2">
@@ -92,6 +93,6 @@ export default function ConnectPanel({ onConnected, bootError, setBootError }: C
         </form>
         {bootError && <SupportHandoff context="disconnected" />}
       </div>
-    </div>
+    </main>
   );
 }

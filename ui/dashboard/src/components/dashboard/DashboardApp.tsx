@@ -270,6 +270,9 @@ function DashboardInner() {
   const handleCompareTo = useCallback((ids: string[]) => {
     setDiffIds(ids);
     setTab('diff');
+    // #280: the button that asked for the comparison leaves with the Runs view;
+    // move focus into the main region so it does not fall to <body>.
+    document.getElementById('main-content')?.focus({ preventScroll: true });
     try {
       const p = new URLSearchParams(window.location.search);
       p.set('run_ids', ids.join(','));

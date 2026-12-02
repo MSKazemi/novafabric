@@ -217,6 +217,7 @@ export default function RunList({
                 {/* Run content — stacks select button + action buttons vertically */}
                 <div className="relative flex-1 flex flex-col min-w-0">
               <button
+                data-run-row={r.run_id}
                 onClick={() => {
                   onSelect(r);
                   writeResumeItem({

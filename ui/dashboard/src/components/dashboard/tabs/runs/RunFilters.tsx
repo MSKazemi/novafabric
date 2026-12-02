@@ -149,7 +149,9 @@ export default function RunFilters({
           <option value="shortest">shortest first</option>
         </select>
       </div>
-      {/* Date filter */}
+      {/* Date filter. Tab also stops on a date input's calendar button, where the input
+          matches neither :focus nor :focus-visible and the global ring is not drawn:
+          draw the ring on :focus-within (#280). */}
       <div className="flex gap-1.5 items-center flex-wrap text-[10px]">
         <label htmlFor="runs-since" className="text-[var(--color-text-faint)]">From</label>
         <input
@@ -157,7 +159,7 @@ export default function RunFilters({
           type="date"
           value={since}
           onChange={e => setSince(e.target.value)}
-          className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-1 py-0.5 font-mono"
+          className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-1 py-0.5 font-mono focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--color-accent)]"
         />
         <label htmlFor="runs-until" className="text-[var(--color-text-faint)]">To</label>
         <input
@@ -165,7 +167,7 @@ export default function RunFilters({
           type="date"
           value={until}
           onChange={e => setUntil(e.target.value)}
-          className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-1 py-0.5 font-mono"
+          className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-1 py-0.5 font-mono focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--color-accent)]"
         />
         {(since || until) && (
           <button

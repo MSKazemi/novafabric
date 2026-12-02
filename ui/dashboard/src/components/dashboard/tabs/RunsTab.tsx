@@ -207,7 +207,22 @@ export default function RunsTab({
       if (!runs || runs.length === 0) return;
       // Escape belongs to an open dialog (confirm, palette) — it must not also
       // drop the run selection underneath it.
-      if (e.key === 'Escape') { if (!modalDialogOpen()) setSelected(null); return; }
+      if (e.key === 'Escape') {
+        if (modalDialogOpen()) return;
+        const closing = selected?.run_id;
+        setSelected(null);
+        // #280: the inspector that held focus is gone — give focus back to the run's row,
+        // or to the main region when that row is not rendered (filtered or paged out).
+        if (closing) {
+          requestAnimationFrame(() => {
+            if (document.activeElement && document.activeElement !== document.body) return;
+            const rows = document.querySelectorAll<HTMLElement>('[data-run-row]');
+            const row = Array.from(rows).find(el => el.dataset.runRow === closing);
+            (row ?? document.getElementById('main-content'))?.focus();
+          });
+        }
+        return;
+      }
       // Ctrl/Cmd+K (palette) used to move the selection up as a side effect.
       if (ignoreSingleKeyShortcut(e)) return;
       if (e.key === 'j' || e.key === 'k') {
