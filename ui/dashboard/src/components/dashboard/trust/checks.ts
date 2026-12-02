@@ -448,15 +448,63 @@ const QUOTED_PATH_RE = /(['"])((?:~?\/|[A-Za-z]:\\)[^'"\n\r]*)\1/g;
 /**
  * An unquoted local path. After the first token it absorbs each following
  * space-separated token that continues the path (contains `/`, or `\` for a
- * drive path), so `/home/a/my capsules/run 1/x.yaml` is redacted whole.
+ * drive path), so `/home/a/my capsules/run 1/x.yaml` is redacted whole. Up to
+ * three more words without a separator are captured as a candidate tail;
+ * `pathTail` decides how many of them belong to a last component with a space.
  */
 const LOCAL_PATH_RE = new RegExp(
   String.raw`(^|[\s'"(\[=,;])(` +
     String.raw`~?\/[^\s'"()\[\],;:]+(?: +[^\s'"()\[\],;:/]*\/[^\s'"()\[\],;:]*)*` +
     String.raw`|[A-Za-z]:\\[^\s'"()\[\],;]+(?: +[^\s'"()\[\],;\\]*\\[^\s'"()\[\],;]*)*` +
-    ')',
+    ')' +
+    String.raw`((?: +[^\s'"()\[\]=,;:/\\]+){0,3})`,
   'g',
 );
+
+/** A file extension that starts with a letter (`ca.pem`, `run 1.yaml`; not `v1.2`). */
+const FILE_EXT_RE = /[A-Za-z0-9]\.[A-Za-z][A-Za-z0-9]{0,9}$/;
+/** Words that start ordinary prose after a path; a tail never contains one. */
+const PROSE_WORDS = new Set([
+  'a', 'an', 'and', 'are', 'as', 'at', 'be', 'but', 'by', 'for', 'from', 'has', 'have', 'if', 'in',
+  'into', 'is', 'it', 'no', 'not', 'of', 'on', 'or', 'the', 'then', 'to', 'was', 'were', 'with',
+]);
+
+/**
+ * How much of `tail` (the words after an unquoted path, each with its leading
+ * spaces) is the rest of a last path component that contains a space, as in
+ * `/home/a/My Documents` or `C:\Users\a\run 1.yaml`. Paths in messages
+ * carry no marker where they end, so this keeps to cases that read as a name:
+ * - the path's own last component has no file extension (`x.yaml bad` ends at
+ *   `x.yaml`), and no tail word is a common prose word (`at`, `is`, `the`, …);
+ * - and either the last tail word has a file extension and the words before it
+ *   start with a capital or a digit (`run 1.yaml`),
+ * - or every tail word starts with a capital or a digit and the tail runs to
+ *   the end of the text, a line break, `:`, `)`, `]`, a quote, `,`, `;` or a
+ *   sentence-ending `.` (`run 1: unreadable`, `My Documents.`),
+ * - or every tail word is a capitalised word (`My Documents expired`).
+ * Lower-case words that follow a path (`/srv/capsules differ`) stay visible.
+ */
+function pathTail(path: string, tail: string, after: string): string {
+  if (!tail) return '';
+  const last = path.split(/[\\/]/).pop() ?? '';
+  if (FILE_EXT_RE.test(last.replace(/\.+$/, ''))) return '';
+  const tokens = tail.match(/ +[^ ]+/g) ?? [];
+  const capOrDigit = (w: string) => /^[A-Z0-9]/.test(w);
+  for (let n = tokens.length; n >= 1; n--) {
+    const words = tokens.slice(0, n).map(t => t.trim());
+    if (words.some(w => PROSE_WORDS.has(w.replace(/\.+$/, '').toLowerCase()))) continue;
+    const lastWord = words[n - 1];
+    const rest = tokens.slice(n).join('') + after;
+    const kept = tokens.slice(0, n).join('');
+    if (words.slice(0, -1).every(capOrDigit) && FILE_EXT_RE.test(lastWord.replace(/\.+$/, ''))) return kept;
+    const ends = rest === ''
+      || /^[\r\n:)\]'",;]/.test(rest)
+      || (/\.$/.test(lastWord) && /^\s/.test(rest));
+    if (ends && words.every(capOrDigit)) return kept;
+    if (words.every(w => /^[A-Z][a-z]+$/.test(w.replace(/\.+$/, '')))) return kept;
+  }
+  return '';
+}
 
 /**
  * Removes local paths from text that leaves this host: `file://` URIs, quoted
@@ -470,10 +518,12 @@ export function redactLocalPaths(text: string): string {
   return text
     .replace(FILE_URI_RE, LOCAL_PATH)
     .replace(QUOTED_PATH_RE, (_m, quote: string) => `${quote}${LOCAL_PATH}${quote}`)
-    // A sentence-ending full stop after a path stays in the text.
-    .replace(LOCAL_PATH_RE, (_m, lead: string, path: string) =>
-      `${lead}${LOCAL_PATH}${/\.+$/.exec(path)?.[0] ?? ''}`,
-    );
+    // A sentence-ending full stop after a path stays in the text; tail words
+    // that are not part of the path are put back as they were.
+    .replace(LOCAL_PATH_RE, (m: string, lead: string, path: string, tail: string, offset: number, whole: string) => {
+      const kept = pathTail(path, tail, whole.slice(offset + m.length));
+      return `${lead}${LOCAL_PATH}${/\.+$/.exec(path + kept)?.[0] ?? ''}${tail.slice(kept.length)}`;
+    });
 }
 
 /** Longest value, in characters, one summary field carries; longer ones are cut and say so. */

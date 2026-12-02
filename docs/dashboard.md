@@ -272,7 +272,12 @@ or written.
   ends, and these keys stay in the list instead of moving the run selection. **Failed events
   only** narrows the list; **Jump to first failure** selects it and announces it to screen
   readers. Long runs render 200 rows at a time (**Show 200 more**); a linked event further
-  down is rendered without paging by hand.
+  down is rendered without paging by hand. The list never holds more than **1,000 rows at
+  once**: past that, **Show more** drops rows at the top and **Show earlier** brings them
+  back, and the arrow keys, `Home` and `End` move the window with the selection, so the
+  selected row is always in the list after a key press. A run with more than 1,000 events
+  says so under the list and points to the capsule's `model-calls.jsonl` and
+  `tool-calls.jsonl`, which hold every record.
 - **Not in this slice:** the failure reason in the run list rows (the run index has no error
   column yet), server-side failure-first ordering of the whole list, trace spans
   (`trace.jsonl`) in the event list, lineage/graph links scoped to one event, a Playwright
@@ -371,7 +376,13 @@ line, written before any value taken from the capsule; every such value (run and
 names, reasons, files, errors) stays on one line with control characters shown as escapes
 (`\n`, `\r`, `\u001b`) and is cut after 300 characters, and the capsule id is labelled *as
 recorded, unverified*, so a crafted capsule cannot add a line that looks like a verdict.
-`file://` URIs and quoted paths with spaces are redacted whole. A screen reader announces a
+`file://` URIs and quoted paths with spaces are redacted whole. An unquoted path whose last
+part has a space is redacted whole when it reads as a name: capitalised words or numbers
+that run to the end of the text, a `:`, a bracket, a quote, a comma or a full stop
+(`/home/a/My Documents: unreadable`, `…/run 1`), capitalised words anywhere (in
+`C:\Users\a\My Documents expired` only `expired` is kept), or a final file name
+(`…/run 1.yaml`). Lower-case words after a path (`/srv/capsules differ`, `… is stale`) stay
+in the text. A screen reader announces a
 successful copy through a status message.
 
 The rows come from additive fields on `POST /api/runs/{run_id}/verify` (see
@@ -1207,6 +1218,11 @@ keep working either way.
 - **Triage panel loads are announced.** One polite status region in **Linked runs** says
   "Loading 2 linked runs…" and then "Loaded 1 of 2 linked runs; 1 could not be loaded." The
   per-run lines are not live regions of their own, so nothing is spoken twice.
+- **Copy buttons announce the result.** The small copy buttons used across the views (CLI
+  commands, ids, JSON documents) say "Copied to the clipboard." through a polite live region,
+  or "Clipboard unavailable. Select the text and copy it manually." when the browser refuses
+  or has no Clipboard API (the button then reads **Copy manually**). The message belongs to
+  the text that was copied and goes away when that text changes; the button keeps its name.
 - **Lineage controls say why they are disabled.** **Calls** (no run in scope) and **Graph** (at
   the call level) carry the reason as their accessible description, not only as a hover
   tooltip. The lineage **overview** drawing is one image whose name lists the node kinds and
@@ -1230,7 +1246,8 @@ keep working either way.
   `tests/unit/form-control-names.test.ts`, `tests/unit/a11y-new-views.test.tsx` (status dots,
   label-in-name in the replay workspace and triage panel, triage load announcements) and
   `tests/unit/lineage-overview-graph-a11y.test.tsx` (overview text alternative, no dead tab
-  stops); `tests/unit/lineage-explorer.test.tsx` covers the disabled-control descriptions.
+  stops); `tests/unit/lineage-explorer.test.tsx` covers the disabled-control descriptions and
+  `tests/unit/copy-button-announce.test.tsx` the copy-button announcements.
 - **Playwright + axe** (`npm run test:a11y` in `ui/dashboard/`): `tests/e2e/a11y.spec.ts` covers
   the showcase pages; `tests/e2e/dashboard-a11y.spec.ts` covers the authenticated `/dashboard`
   route against fixture data (seven views, palette, keyboard reference, skip link, shortcut
@@ -1250,8 +1267,6 @@ keep working either way.
   alert/incident triage panel, the lineage explorer and the investigation links). Status pills,
   charts and panels in other views may still carry state by colour alone; the Registry list's
   status dot, for one, is still colour plus a hover title.
-- **Copy buttons do not announce success**: their name changes to "Copied to clipboard", which
-  most screen readers do not speak for a focused button.
 - **Details live in `title` tooltips** in places (e.g. the error list behind an *invalid*
   badge), which keyboard and screen-reader users often cannot reach.
 - **Shared data tables** (Audit, Alerts, Incidents, Storage) expose ARIA table, row, column-header
