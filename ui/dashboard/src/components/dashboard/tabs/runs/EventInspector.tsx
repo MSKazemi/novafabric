@@ -13,6 +13,10 @@
  * Keyboard: the list is a listbox. ↑/↓ (and j/k, unless single-key shortcuts
  * are off) move the selection, Home/End jump to the ends. Those keys are kept
  * inside the list, so they do not also move the run selection.
+ *
+ * Long runs: the list mounts a window of at most `EVENT_WINDOW_MAX` rows.
+ * "Show more" / "Show earlier" move it a page at a time, and a selection
+ * outside it (keys, a link, a related call) moves the window to that row.
  */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { clsx } from 'clsx';
@@ -25,9 +29,12 @@ import {
   PROVENANCE_HELP, PROVENANCE_LABEL, STREAM_LABEL, firstObservedFailure, runEventsFor,
   type RunEvent,
 } from './eventModel';
+import { clampWindow, showEarlier, showLater, windowIncluding, type RowWindow } from './eventWindow';
 
-/** Rows rendered at once; the rest load on request (or when the selection moves past them). */
+/** Rows added per "Show more" / "Show earlier"; the first page of a run. */
 export const EVENT_PAGE = 200;
+/** Most rows the list mounts at once, however many events the run holds. */
+export const EVENT_WINDOW_MAX = 1000;
 /** The raw record is shown up to this many characters. */
 const RAW_MAX_CHARS = 64 * 1024;
 
@@ -244,9 +251,11 @@ export interface EventInspectorProps {
 export default function EventInspector({ capsule, selectedKey, onSelectKey, onOpenIntegrity }: EventInspectorProps) {
   const [localKey, setLocalKey] = useState('');
   const key = selectedKey ?? localKey;
-  const select = (k: string) => { if (onSelectKey) onSelectKey(k); else setLocalKey(k); };
   const [failuresOnly, setFailuresOnly] = useState(false);
-  const [limit, setLimit] = useState(EVENT_PAGE);
+  // `anchor` is the selection the window was last set for; null follows the selection.
+  const [win, setWin] = useState<RowWindow & { anchor: string | null }>(
+    { start: 0, end: EVENT_PAGE, anchor: null },
+  );
   const [announcement, setAnnouncement] = useState('');
   const listRef = useRef<HTMLUListElement>(null);
 
@@ -268,11 +277,44 @@ export default function EventInspector({ capsule, selectedKey, onSelectKey, onOp
   const missing = key !== '' && !byKey.has(key);
   const selected: RunEvent | null = key === '' ? (firstFailure ?? events[0] ?? null) : (byKey.get(key) ?? null);
   const selIdx = selected ? visible.indexOf(selected) : -1;
-  const renderCount = Math.min(visible.length, Math.max(limit, selIdx + 1));
+  // The rows mounted now. A selection that changed from outside (a link, the
+  // first render) is brought in; after "Show more"/"Show earlier" the window
+  // stays where the user put it, even if the selection is no longer in it.
+  const shown = win.anchor !== null && win.anchor === (selected?.key ?? '')
+    ? clampWindow(win, visible.length, EVENT_WINDOW_MAX)
+    : windowIncluding(win, selIdx, visible.length, EVENT_WINDOW_MAX);
+  const selMounted = selIdx >= shown.start && selIdx < shown.end;
   const t0 = events.find(ev => ev.startedMs !== null)?.startedMs ?? null;
 
+  const resetWindow = () => setWin({ start: 0, end: EVENT_PAGE, anchor: null });
   // A new run starts with the first page again.
-  useEffect(() => { setLimit(EVENT_PAGE); setFailuresOnly(false); }, [capsule.run_id]);
+  useEffect(() => {
+    setWin({ start: 0, end: EVENT_PAGE, anchor: null });
+    setFailuresOnly(false);
+  }, [capsule.run_id]);
+
+  function select(k: string) {
+    const idx = visible.findIndex(ev => ev.key === k);
+    setWin({ ...windowIncluding(shown, idx, visible.length, EVENT_WINDOW_MAX), anchor: k });
+    if (onSelectKey) onSelectKey(k); else setLocalKey(k);
+  }
+
+  function page(next: RowWindow, buttonGone: boolean) {
+    setWin({ ...next, anchor: selected?.key ?? '' });
+    // The button just used disappears when the window reaches that end of the
+    // list; give focus to the list instead of letting it fall to the page.
+    if (buttonGone) listRef.current?.focus();
+  }
+
+  function pageEarlier() {
+    const next = showEarlier(shown, visible.length, EVENT_PAGE, EVENT_WINDOW_MAX);
+    page(next, next.start === 0);
+  }
+
+  function pageLater() {
+    const next = showLater(shown, visible.length, EVENT_PAGE, EVENT_WINDOW_MAX);
+    page(next, next.end >= visible.length);
+  }
 
   // Keep the keyboard selection in view (only after a key press: opening the
   // view must not scroll the page).
@@ -338,7 +380,7 @@ export default function EventInspector({ capsule, selectedKey, onSelectKey, onOp
               {firstFailure ? 'Jump to first failure' : 'No failed event'}
             </Button>
             <label className="inline-flex items-center gap-1 text-[10px] text-[var(--color-text-muted)]">
-              <input type="checkbox" checked={failuresOnly} onChange={e => setFailuresOnly(e.target.checked)} />
+              <input type="checkbox" checked={failuresOnly} onChange={e => { setFailuresOnly(e.target.checked); resetWindow(); }} />
               Failed events only
             </label>
           </div>
@@ -394,6 +436,16 @@ export default function EventInspector({ capsule, selectedKey, onSelectKey, onOp
       ) : (
         <div className="grid lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-3 items-start">
           <div className="min-w-0 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)]">
+            {shown.start > 0 && (
+              <div className="flex items-center justify-between gap-2 px-2 py-1.5 border-b border-[var(--color-border)] text-[10px] text-[var(--color-text-muted)]">
+                <span data-testid="event-window-above">
+                  {shown.start.toLocaleString()} earlier event{shown.start === 1 ? '' : 's'} not shown
+                </span>
+                <Button size="sm" variant="ghost" onClick={pageEarlier}>
+                  Show {Math.min(EVENT_PAGE, shown.start)} earlier
+                </Button>
+              </div>
+            )}
             {visible.length === 0 ? (
               <p className="p-3 text-xs text-[var(--color-text-muted)]">No event recorded a non-success status.</p>
             ) : (
@@ -402,17 +454,17 @@ export default function EventInspector({ capsule, selectedKey, onSelectKey, onOp
                 role="listbox"
                 aria-label="Run events in recorded order"
                 tabIndex={0}
-                aria-activedescendant={selected && selIdx >= 0 ? optionId(selected.key) : undefined}
+                aria-activedescendant={selected && selMounted ? optionId(selected.key) : undefined}
                 onKeyDown={onListKey}
                 className="max-h-[60vh] overflow-y-auto divide-y divide-[var(--color-border)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]"
               >
-                {visible.slice(0, renderCount).map((ev, i) => (
+                {visible.slice(shown.start, shown.end).map((ev, i) => (
                   <li
                     key={ev.key}
                     id={optionId(ev.key)}
                     role="option"
                     aria-selected={selected?.key === ev.key}
-                    aria-posinset={i + 1}
+                    aria-posinset={shown.start + i + 1}
                     aria-setsize={visible.length}
                     onClick={() => select(ev.key)}
                     className={clsx(
@@ -442,13 +494,27 @@ export default function EventInspector({ capsule, selectedKey, onSelectKey, onOp
                 ))}
               </ul>
             )}
-            {renderCount < visible.length && (
+            {(shown.start > 0 || shown.end < visible.length) && (
               <div className="flex items-center justify-between gap-2 px-2 py-1.5 border-t border-[var(--color-border)] text-[10px] text-[var(--color-text-muted)]">
-                <span data-testid="event-window">Showing {renderCount.toLocaleString()} of {visible.length.toLocaleString()} events</span>
-                <Button size="sm" variant="ghost" onClick={() => setLimit(renderCount + EVENT_PAGE)}>
-                  Show {Math.min(EVENT_PAGE, visible.length - renderCount)} more
-                </Button>
+                <span data-testid="event-window">
+                  {shown.start === 0
+                    ? <>Showing {shown.end.toLocaleString()} of {visible.length.toLocaleString()} events</>
+                    : <>Showing events {(shown.start + 1).toLocaleString()}–{shown.end.toLocaleString()} of {visible.length.toLocaleString()}</>}
+                </span>
+                {shown.end < visible.length && (
+                  <Button size="sm" variant="ghost" onClick={pageLater}>
+                    Show {Math.min(EVENT_PAGE, visible.length - shown.end)} more
+                  </Button>
+                )}
               </div>
+            )}
+            {visible.length > EVENT_WINDOW_MAX && (
+              <p className="px-2 pb-1.5 text-[10px] text-[var(--color-text-muted)]" data-testid="event-window-cap">
+                The list holds at most {EVENT_WINDOW_MAX.toLocaleString()} events at a time. <strong>Show earlier</strong> and{' '}
+                <strong>Show more</strong> move it; the arrow keys, Home and End move it with the selection;{' '}
+                <strong>Failed events only</strong> narrows it. Every record is in the capsule&apos;s{' '}
+                <code className="font-mono">model-calls.jsonl</code> and <code className="font-mono">tool-calls.jsonl</code>.
+              </p>
             )}
           </div>
           {selected
