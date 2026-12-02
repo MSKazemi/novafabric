@@ -394,34 +394,15 @@ def _capture_incomplete_message(capsule_dir: Path) -> str | None:
     ``capsule.yaml`` carries ``metadata.capture_incomplete`` until capture writes
     the final manifest, and a capsule with no ``capsule.yaml`` but its streams
     never got that far. Either way the capsule is not merely unsealed. Never
-    raises: an unreadable manifest is left to the caller's own checks.
+    raises (:mod:`novafabric._capsule_incomplete`).
     """
-    import os  # noqa: PLC0415
-
-    import yaml  # noqa: PLC0415
-
-    from novafabric._capsule_fs import read_capsule_member_or_none  # noqa: PLC0415
-    from novafabric.capture.finalize import capture_incomplete_note  # noqa: PLC0415
-
-    if not os.path.lexists(capsule_dir / "capsule.yaml"):
-        if any(os.path.lexists(capsule_dir / n) for n in ("trace.jsonl", "model-calls.jsonl")):
-            return (
-                "incomplete capsule: no capsule.yaml — the capture stopped before it "
-                "wrote the manifest (its process was killed, or a write failed)"
-            )
-        return None
-    try:
-        text = read_capsule_member_or_none(capsule_dir / "capsule.yaml", operation="nova verify")
-        manifest = yaml.safe_load(text or "")
-    except Exception:  # noqa: BLE001 — a link, special file or bad YAML is not this check's
-        return None
-    if capture_incomplete_note(manifest) is None:
-        return None
-    return (
-        "incomplete capsule: the capture did not finish writing it "
-        "(metadata.capture_incomplete) — it stopped before the final manifest was "
-        "written (its process was killed, or a write failed, e.g. with the disk full)"
+    from novafabric._capsule_incomplete import (  # noqa: PLC0415
+        incomplete_capsule_kind,
+        incomplete_capsule_message,
     )
+
+    kind = incomplete_capsule_kind(capsule_dir)
+    return None if kind is None else incomplete_capsule_message(kind)
 
 
 def _emit_json(payload: dict[str, Any]) -> None:

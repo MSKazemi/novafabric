@@ -77,6 +77,7 @@ from novafabric.serve.capsule_loader import (
     list_run_summaries,
     load_capsule_manifest,
     load_full_capsule,
+    mark_capture_incomplete,
 )
 from novafabric.serve.http_cache import conditional_json
 from novafabric.serve.pagination import clamp_limit, decode_keyset, encode_keyset
@@ -1420,6 +1421,9 @@ def create_app(
                         next_cursor = _encode_cursor(
                             page[-1]["created_at"], page[-1]["run_id"]
                         )
+                    # The cache holds no metadata: flag a capture that stopped part
+                    # way from its capsule (additive capture_incomplete field).
+                    mark_capture_incomplete(page)
                 else:
                     summaries = list_run_summaries(capsule_dir)
                     if since:
@@ -1812,7 +1816,7 @@ def create_app(
                             page[-1]["created_at"], page[-1]["run_id"]
                         )
                     return {
-                        "items": page,
+                        "items": mark_capture_incomplete(page),
                         "next_cursor": next_cursor,
                         "total_approx": total_approx,
                     }

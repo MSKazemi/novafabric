@@ -38,13 +38,16 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
-from novafabric.capture import capsule as capsule_mod
-from novafabric.capture.event_recorder import set_current_recorder
-from novafabric.capture.finalize import (
+from novafabric._capsule_incomplete import (
+    CAPSULE_STREAM_FILES,
     CAPTURE_INCOMPLETE_KEY,
     capture_incomplete_note,
-    write_redacted_manifest,
+    incomplete_capsule_kind,
+    manifest_marks_incomplete,
 )
+from novafabric.capture import capsule as capsule_mod
+from novafabric.capture.event_recorder import set_current_recorder
+from novafabric.capture.finalize import write_redacted_manifest
 from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.capture.secrets import SecretScannerV0
 from novafabric.cli.main import app
@@ -389,3 +392,85 @@ def test_nova_capture_does_not_swallow_other_os_errors(
     )
     assert isinstance(result.exception, OSError)
     assert result.exception.errno == errno.EIO
+
+
+# ── one definition of "incomplete", shared by every reader ───────────────────
+
+
+@pytest.mark.parametrize("stream", CAPSULE_STREAM_FILES)
+def test_validate_and_verify_agree_on_a_capsule_with_one_stream(
+    tmp_path: Path, stream: str
+) -> None:
+    capsule = tmp_path / "01CAPSULE"
+    capsule.mkdir()
+    (capsule / stream).write_text("")
+    assert incomplete_capsule_kind(capsule) == "no-manifest"
+    _assert_fails_as_incomplete(capsule)
+
+
+def test_the_kind_is_none_for_a_plain_or_missing_directory(tmp_path: Path) -> None:
+    assert incomplete_capsule_kind(tmp_path) is None
+    assert incomplete_capsule_kind(tmp_path / "missing") is None
+
+
+def _marked_capsule(base: Path, run_id: str = "01MARKED") -> Path:
+    """A capsule exactly as capture leaves it before finalization (real writer)."""
+    writer = capsule_mod.CapsuleWriter(run_id=run_id, base_dir=base)
+    writer.open()
+    write_redacted_manifest(
+        {"run_id": run_id, "status": "success", "created_at": "2026-12-02T10:00:00+00:00"},
+        scanner=SecretScannerV0(capsule_dir=writer.capsule_dir, run_id=run_id),
+        proof={},
+        writer=writer,
+        run_id=run_id,
+    )
+    return writer.capsule_dir
+
+
+def test_the_list_prefilter_matches_what_capture_writes(tmp_path: Path) -> None:
+    capsule = _marked_capsule(tmp_path)
+    assert manifest_marks_incomplete(capsule, prefilter=True)
+    assert manifest_marks_incomplete(capsule)
+    assert incomplete_capsule_kind(capsule) == "marker"
+
+
+def test_a_reformatted_marked_manifest_is_still_caught_without_the_prefilter(
+    tmp_path: Path,
+) -> None:
+    capsule = _marked_capsule(tmp_path)
+    manifest = _manifest(capsule)
+    (capsule / "capsule.yaml").write_text(yaml.dump(manifest, indent=4))
+    assert manifest_marks_incomplete(capsule)  # single-capsule commands parse it
+    _assert_fails_as_incomplete(capsule)
+
+
+def test_a_finished_capsule_is_never_flagged(tmp_path: Path) -> None:
+    result = CaptureOrchestrator(base_dir=tmp_path / "runs").run(_OK_WORKLOAD)
+    assert incomplete_capsule_kind(result.capsule_dir) is None
+    assert not manifest_marks_incomplete(result.capsule_dir, prefilter=True)
+
+
+def test_diff_and_replay_warn_on_an_incomplete_capsule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _enospc_on(monkeypatch, "capsule.yaml", nth=2)
+    base = tmp_path / "runs"
+    with pytest.raises(OSError):
+        CaptureOrchestrator(base_dir=base).run(_OK_WORKLOAD)
+    capsule = _only_capsule(base)
+    runner = CliRunner()
+
+    diffed = runner.invoke(app, ["diff", str(capsule), str(capsule), "--json"])
+    assert diffed.exception is None or isinstance(diffed.exception, SystemExit), diffed.output
+    assert "incomplete capsule" in _flat(diffed.stderr), diffed.output
+    assert "incomplete capsule" not in diffed.stdout  # the JSON result stays clean
+
+    replayed = runner.invoke(app, ["replay", "--dry-run", str(capsule)])
+    assert replayed.exception is None or isinstance(replayed.exception, SystemExit), replayed.output
+    assert "incomplete capsule" in _flat(replayed.stderr), replayed.output
+
+
+def test_diff_says_nothing_extra_for_finished_capsules(tmp_path: Path) -> None:
+    result = CaptureOrchestrator(base_dir=tmp_path / "runs").run(_OK_WORKLOAD)
+    diffed = CliRunner().invoke(app, ["diff", str(result.capsule_dir), str(result.capsule_dir)])
+    assert "incomplete capsule" not in diffed.output

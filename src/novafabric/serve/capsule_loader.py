@@ -20,6 +20,7 @@ from typing import Any
 import yaml
 
 from novafabric._capsule_fs import CapsuleEntryError, iter_capsule_dirs, read_capsule_file
+from novafabric._capsule_incomplete import capture_incomplete_note, manifest_marks_incomplete
 from novafabric.capture.record_roles import split_model_calls
 
 _log = logging.getLogger(__name__)
@@ -116,8 +117,40 @@ def load_jsonl(capsule_dir: Path, filename: str) -> list[dict[str, Any]]:
     return out
 
 
+#: Additive optional field of a run summary and of the run detail: present (and
+#: ``true``) only for a capsule whose capture stopped part way, so a run whose
+#: manifest says ``status: success`` is not shown as a finished success.
+CAPTURE_INCOMPLETE_FIELD = "capture_incomplete"
+
+
+def mark_capture_incomplete(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Add ``capture_incomplete: true`` to each row whose capsule carries the marker.
+
+    For rows from the runs cache, which holds no ``metadata``: each row's
+    ``capsule_path`` is checked with a byte pre-filter, so a page of finished
+    capsules costs one bounded read each and no YAML parse. A row that already
+    says, or names no capsule, is left as it is. Never raises.
+    """
+    for row in rows:
+        if CAPTURE_INCOMPLETE_FIELD in row:
+            continue
+        path = row.get("capsule_path")
+        if isinstance(path, str) and path and manifest_marks_incomplete(
+            Path(path), prefilter=True
+        ):
+            row[CAPTURE_INCOMPLETE_FIELD] = True
+    return rows
+
+
 def summarize_manifest(capsule_dir: Path, m: dict[str, Any]) -> dict[str, Any]:
     """The one-line run summary the dashboard list renders, from one manifest."""
+    summary = _summary_fields(capsule_dir, m)
+    if capture_incomplete_note(m) is not None:
+        summary[CAPTURE_INCOMPLETE_FIELD] = True
+    return summary
+
+
+def _summary_fields(capsule_dir: Path, m: dict[str, Any]) -> dict[str, Any]:
     return {
         "run_id": m.get("run_id", capsule_dir.name),
         "status": m.get("status"),
@@ -189,7 +222,7 @@ def load_full_capsule(capsule_dir: Path) -> dict[str, Any]:
     # hook's transport records (HTTP attempts under an SDK call) are kept,
     # additively, under ``transport_model_calls``.
     model_calls, transport = split_model_calls(load_jsonl(capsule_dir, "model-calls.jsonl"))
-    return {
+    detail: dict[str, Any] = {
         "run_id": manifest.get("run_id", capsule_dir.name),
         "capsule_path": str(capsule_dir.resolve()),
         "manifest": manifest,
@@ -202,3 +235,6 @@ def load_full_capsule(capsule_dir: Path) -> dict[str, Any]:
         "inputs": _list_dir_files(capsule_dir, "inputs"),
         "outputs": _list_dir_files(capsule_dir, "outputs"),
     }
+    if capture_incomplete_note(manifest) is not None:
+        detail[CAPTURE_INCOMPLETE_FIELD] = True
+    return detail

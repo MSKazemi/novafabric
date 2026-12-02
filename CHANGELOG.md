@@ -559,8 +559,15 @@ longer forwards the submitting shell's environment (ADR-0270).
   line and exits 1 instead of printing a traceback; other errors still propagate. Whole-file
   capsule writes were already replace-by-rename with `fsync`, so a failed write leaves the
   previous file and no temporary file. `metadata` values are free-form strings in the schema, so
-  the capsule format is unchanged. A resilience test pins all of this with real SIGKILLs and
-  injected `ENOSPC` (`tests/capture/test_partial_capture_never_validates.py`).
+  the capsule format is unchanged. The marker is visible wherever a run's status is shown:
+  `nova serve` adds an optional `"capture_incomplete": true` to such a run in `GET /api/runs`,
+  `GET /api/runs/search` and `GET /api/runs/{run_id}` (the `status` values are unchanged), and
+  `nova replay` and `nova diff` print a one-line warning on stderr before reading one. One module
+  (`novafabric/_capsule_incomplete.py`) defines "incomplete" for every reader, so `nova validate`
+  and `nova verify` give the same verdict on a directory holding any capsule stream. Resilience
+  tests pin all of this with real SIGKILLs and injected `ENOSPC`
+  (`tests/capture/test_partial_capture_never_validates.py`,
+  `tests/serve/test_run_list_capture_incomplete.py`).
 
 ### Security
 

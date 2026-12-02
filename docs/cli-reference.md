@@ -1281,6 +1281,11 @@ the lookup also covers the framework-adapter defaults — `$NOVAFABRIC_HOME/runs
 with every matching path listed if the id exists in more than one of them (see
 §Framework Adapters, "Where adapter capsules land").
 
+A capsule whose capture stopped part way (no `capsule.yaml`, or one that still carries
+`metadata.capture_incomplete`) is still replayed, but `nova replay` first prints one
+`warning: <capsule>: incomplete capsule: ...` line on stderr (**works today**; see
+[If a capture stops part way](./architecture/run-capsule.md#if-a-capture-stops-part-way)).
+
 ```bash
 # By run id — what `nova capture` hands you
 nova replay 01HXAY7M5JZ8R7K4P9DPBYK2WX --mode forensic
@@ -1492,7 +1497,10 @@ Structurally compare two run capsules. Smart-routed: if both arguments contain `
 falls back to the asset registry diff (v0.1 behavior).
 
 Each argument is either a **run id** or a capsule directory path, resolved the same way
-as [`nova replay`](#nova-replay-capsule).
+as [`nova replay`](#nova-replay-capsule). An incomplete capsule (its capture stopped part
+way) is still compared, after one `warning: <capsule>: incomplete capsule: ...` line on
+stderr per such capsule; stdout (including `--output-format json`) is unchanged
+(**works today**).
 
 ```bash
 nova diff 01HXAY7M5JZ8R7K4P9DPBYK2WX 01HYBZ8N6KA9S8L5Q0EQCZL3XY

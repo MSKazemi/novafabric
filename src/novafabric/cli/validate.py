@@ -17,6 +17,7 @@ from novafabric._capsule_fs import (
     read_capsule_member_or_none,
     read_required_capsule_member,
 )
+from novafabric._capsule_incomplete import capsule_streams_present, manifest_marks_incomplete
 from novafabric.cli._capsule_ref import (
     AmbiguousCapsuleRefError,
     CapsuleRefError,
@@ -147,14 +148,7 @@ def _capture_incomplete_error(capsule_dir: Path) -> str | None:
     A capsule that still carries the key was left by a capture that stopped part
     way (its process was killed, or a write failed, e.g. with the disk full).
     """
-    from novafabric.capture.finalize import capture_incomplete_note  # noqa: PLC0415
-
-    try:
-        text = read_required_capsule_member(capsule_dir / "capsule.yaml", operation="nova validate")
-        manifest = yaml.safe_load(text or "")
-    except Exception:  # noqa: BLE001 — a bad manifest is reported by the schema check
-        return None
-    if capture_incomplete_note(manifest) is None:
+    if not manifest_marks_incomplete(capsule_dir):
         return None
     return (
         "capsule.yaml: the capture did not finish writing this capsule "
@@ -163,19 +157,13 @@ def _capture_incomplete_error(capsule_dir: Path) -> str | None:
     )
 
 
-#: Files ``nova capture`` creates in a capsule before the workload starts. A
-#: directory that has one of them but no ``capsule.yaml`` is a capsule whose capture
-#: never reached its manifest.
-_CAPSULE_STREAMS = ("trace.jsonl", "model-calls.jsonl", "tool-calls.jsonl", "assets.jsonl")
-
-
 def _not_a_capsule_dir(path: Path) -> None:
     """Fail a directory that holds no ``capsule.yaml`` with one clear line (exit 1).
 
     Without this it fell through to the asset-spec check, which crashed on a
     directory with a traceback.
     """
-    if any(os.path.lexists(path / name) for name in _CAPSULE_STREAMS):
+    if capsule_streams_present(path):
         console.print(
             f"[red]✗[/red] incomplete capsule: {escape(str(path))} has no capsule.yaml — the "
             "capture stopped before it wrote the manifest (its process was killed, "
