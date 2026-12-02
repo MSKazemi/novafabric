@@ -16,7 +16,7 @@
  *   own; only a key press inside the tree does. There is no animation.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { findPath, outlineItemParts, relationsOf, type Relation } from '../../../../lib/lineageOutline';
+import { explainPath, outlineItemParts, relationsOf, type Relation } from '../../../../lib/lineageOutline';
 import { splitNodeId, type ScopeEdge } from '../../../../lib/lineageScope';
 
 export interface LineageOutlineProps {
@@ -93,11 +93,11 @@ function flatten(items: Item[], out: Item[] = []): Item[] {
 }
 
 /** The item keys to open so that `target` is visible under `root` along `path`. */
-function keysAlongPath(root: string, path: ReturnType<typeof findPath>): { open: string[]; leaf: string } | null {
+function keysAlongPath(root: string, path: ReturnType<typeof explainPath>): { open: string[]; leaf: string } | null {
   if (!path) return null;
   let key = rootKey(root);
   const open: string[] = [];
-  for (const step of path) {
+  for (const step of path.steps) {
     open.push(key);
     key = childKey(key, { edge: step.edge, other: step.to, direction: step.forward ? 'out' : 'in' });
   }
@@ -120,7 +120,7 @@ export default function LineageOutline({ nodeIds, edges, focus, hops, selected, 
     if (selected) {
       if (roots.includes(selected)) active = rootKey(selected);
       else if (focus && roots.length === 1) {
-        const along = keysAlongPath(focus, findPath(edges, focus, selected));
+        const along = keysAlongPath(focus, explainPath(edges, focus, selected));
         if (along) {
           for (const k of along.open) open.add(k);
           active = along.leaf;
@@ -134,6 +134,14 @@ export default function LineageOutline({ nodeIds, edges, focus, hops, selected, 
   const [expanded, setExpanded] = useState<Set<string>>(initial.open);
   const [activeKey, setActiveKey] = useState<string | null>(initial.active);
   const [announcement, setAnnouncement] = useState('');
+  const announceTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(announceTimer.current), []);
+  // Clear, then set on the next tick: the same sentence twice in a row is still announced.
+  const announce = useCallback((msg: string) => {
+    clearTimeout(announceTimer.current);
+    setAnnouncement('');
+    announceTimer.current = setTimeout(() => setAnnouncement(msg), 50);
+  }, []);
   const focusOnRender = useRef(false);
   const itemRefs = useRef(new Map<string, HTMLLIElement>());
   const labelPrefix = useId();
@@ -171,16 +179,16 @@ export default function LineageOutline({ nodeIds, edges, focus, hops, selected, 
     });
     // Closing a branch that holds the Tab stop moves the stop to the branch itself.
     if (!open) setActiveKey((k) => (k && k.startsWith(`${it.key}\u0000`) ? it.key : k));
-    const n = (rel.get(it.nodeId) ?? []).length;
-    setAnnouncement(open
-      ? `${it.nodeId} opened: ${n} relationship${n === 1 ? '' : 's'}.`
-      : `${it.nodeId} closed.`);
-  }, [rel]);
+    // The expanded state itself is announced by the screen reader (aria-expanded); only the
+    // number of children is news.
+    if (open) {
+      const n = (rel.get(it.nodeId) ?? []).length;
+      announce(`${n} relationship${n === 1 ? '' : 's'} among the drawn edges.`);
+    }
+  }, [rel, announce]);
 
-  const select = useCallback((it: Item) => {
-    onSelect(it.nodeId);
-    setAnnouncement(`Selected ${it.nodeId}. Use Scope to selected node in the toolbar to show only its neighbourhood.`);
-  }, [onSelect]);
+  // Selection is announced by the screen reader from aria-selected; nothing extra here.
+  const select = useCallback((it: Item) => onSelect(it.nodeId), [onSelect]);
 
   const onKeyDown = useCallback((e: KeyboardEvent<HTMLUListElement>) => {
     const cur = tabStop ? byKey.get(tabStop) : undefined;
@@ -256,12 +264,14 @@ export default function LineageOutline({ nodeIds, edges, focus, hops, selected, 
         className="outline-none focus-visible:[&>div]:outline focus-visible:[&>div]:outline-2 focus-visible:[&>div]:outline-[var(--color-accent)]"
       >
         <div
-          className={`flex items-start gap-1.5 rounded px-1.5 py-1 cursor-pointer ${isSel ? 'bg-[color-mix(in_oklab,var(--color-accent)_12%,transparent)]' : 'hover:bg-[var(--color-bg-sunken)]'}`}
+          className={`flex items-center gap-1 rounded px-1 py-1 cursor-pointer ${isSel ? 'bg-[color-mix(in_oklab,var(--color-accent)_12%,transparent)]' : 'hover:bg-[var(--color-bg-sunken)]'}`}
           style={{ paddingLeft: `${(it.level - 1) * 1.25 + 0.375}rem` }}
         >
           <span
             aria-hidden="true"
-            className="w-3 shrink-0 font-mono text-[var(--color-text-faint)]"
+            data-testid={it.expandable ? 'lineage-outline-toggle' : undefined}
+            // A 24 x 24 px hit area (WCAG 2.5.8), centred on the 12 px marker.
+            className="-my-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded font-mono text-[var(--color-text-faint)] hover:bg-[var(--color-bg-sunken)]"
             onClick={(e) => {
               if (!it.expandable) return;
               e.stopPropagation();

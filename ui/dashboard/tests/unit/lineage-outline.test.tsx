@@ -3,10 +3,12 @@
  * announces node kind, edge relationship and direction; the path between the scope and the
  * selected node in words; and the "showing N of M nodes" line.
  */
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LineageEdgeRecord } from '@/lib/fixtures';
+import { neighbourhood } from '@/lib/lineageScope';
 import {
+  explainPath,
   findPath,
   outlineItemLabel,
   pathSentences,
@@ -78,23 +80,53 @@ describe('pure helpers', () => {
     expect(outlineItemLabel({ nodeId: 'run:r1', isFocus: true, hop: 0 })).toBe('run r1, scope focus');
   });
 
-  it('finds the shortest path and says which steps walk against the recorded direction', () => {
-    const steps = findPath(SMALL, 'run:r2', 'run:r1')!;
-    expect(steps.map((s) => s.edge.edge_id)).toEqual(['e2', 'e1']);
-    expect(steps.map((s) => s.forward)).toEqual([true, false]);
-    expect(pathSentences(steps)).toEqual([
+  it('falls back to a mixed-direction path only when no one-direction path exists, and says so', () => {
+    const path = explainPath(SMALL, 'run:r2', 'run:r1')!;
+    expect(path.walk).toBe('mixed');
+    expect(path.steps.map((s) => s.edge.edge_id)).toEqual(['e2', 'e1']);
+    expect(path.steps.map((s) => s.forward)).toEqual([true, false]);
+    expect(pathSentences(path.steps)).toEqual([
       'From run:r2 to asset:a@1 along run:r2 → consumed → asset:a@1.',
       'From asset:a@1 to run:r1 along run:r1 → consumed → asset:a@1 (walked against its recorded direction).',
     ]);
-    expect(pathSummary('run:r2', 'run:r1', steps)).toBe('run:r1 is 2 edges from run:r2; 1 of the 2 edges is walked against its recorded direction.');
-    const back = findPath(SMALL, 'asset:a@1', 'run:r4')!;
-    expect(back.map((s) => s.edge.edge_id)).toEqual(['e1', 'e3', 'e4']);
-    expect(pathSummary('asset:a@1', 'run:r4', back)).toMatch(/every edge is walked against its recorded direction/);
+    expect(pathSummary('run:r2', 'run:r1', path)).toBe(
+      'No path from run:r2 to run:r1 keeps one direction throughout. The shortest path is 2 edges and mixes directions '
+      + '(1 of 2 walked against the recorded direction), so its length can differ from the hop count.',
+    );
+  });
+
+  it('walks against the recorded direction throughout when that is the blast-radius walk', () => {
+    const path = explainPath(SMALL, 'asset:a@1', 'run:r4')!;
+    expect(path.walk).toBe('in');
+    expect(path.steps.map((s) => s.edge.edge_id)).toEqual(['e1', 'e3', 'e4']);
+    expect(pathSummary('asset:a@1', 'run:r4', path)).toBe(
+      'run:r4 is 3 edges from asset:a@1, walking every edge against its recorded direction (the blast-radius walk the hop count uses).',
+    );
+  });
+
+  it('agrees with the hop count when a shorter path would change direction', () => {
+    // f -> a -> b -> x and x -> a: the undirected shortest path f-a-x is 2 edges, but the
+    // neighbourhood reaches x in 3 hops along the recorded direction. The panel must say 3.
+    const loop = [
+      edge('l1', 'run:f', 'consumed', 'asset:a'),
+      edge('l2', 'asset:a', 'derived_from', 'asset:b'),
+      edge('l3', 'asset:b', 'derived_from', 'asset:x'),
+      edge('l4', 'asset:x', 'derived_from', 'asset:a'),
+    ];
+    expect(neighbourhood(loop, 'run:f', 3).hops.get('asset:x')).toBe(3);
+    expect(findPath(loop, 'run:f', 'asset:x')).toHaveLength(2);
+    const path = explainPath(loop, 'run:f', 'asset:x')!;
+    expect(path.walk).toBe('out');
+    expect(path.steps.map((s) => s.edge.edge_id)).toEqual(['l1', 'l2', 'l3']);
+    expect(pathSummary('run:f', 'asset:x', path)).toBe(
+      'asset:x is 3 edges from run:f, following every edge in its recorded direction (the provenance walk the hop count uses).',
+    );
   });
 
   it('reports no path rather than inventing one', () => {
     expect(findPath(SMALL, 'run:r1', 'run:ghost')).toBeNull();
     expect(findPath([edge('x', 'run:a', 'consumed', 'asset:x'), edge('y', 'run:b', 'consumed', 'asset:y')], 'run:a', 'run:b')).toBeNull();
+    expect(explainPath(SMALL, 'run:r1', 'run:ghost')).toBeNull();
     expect(pathSummary('run:a', 'run:b', null)).toMatch(/^No path connects run:a and run:b/);
     expect(findPath(SMALL, 'run:r1', 'run:r1')).toEqual([]);
   });
@@ -184,18 +216,25 @@ describe('outline view', () => {
     key('Enter');
     expect(onNodeSelect).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'asset:a@1' }));
     expect(active()).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByTestId('lineage-outline-announcer')).toHaveTextContent('Selected asset:a@1.');
+    // aria-selected carries the selection; the live region does not repeat it.
+    expect(screen.getByTestId('lineage-outline-announcer')).toHaveTextContent('');
     // The toolbar then offers to scope to it.
     expect(screen.getByRole('button', { name: 'Scope to selected node' })).toBeInTheDocument();
   });
 
-  it('announces how many relationships an opened item has', () => {
+  it('announces how many relationships an opened item has', async () => {
     setUrl('lineage_focus=run:r1&lineage_depth=2&lineage_view=outline');
     renderExplorer(SMALL);
     active().focus();
     key('End'); // run:r3
     key('ArrowRight');
-    expect(screen.getByTestId('lineage-outline-announcer')).toHaveTextContent('run:r3 opened: 2 relationships.');
+    const live = screen.getByTestId('lineage-outline-announcer');
+    await waitFor(() => expect(live).toHaveTextContent('2 relationships among the drawn edges.'));
+    // Closing says nothing extra (aria-expanded does); reopening announces the count again.
+    key('ArrowLeft');
+    key('ArrowRight');
+    expect(live).toHaveTextContent('');
+    await waitFor(() => expect(live).toHaveTextContent('2 relationships among the drawn edges.'));
   });
 
   it('keeps the selected node across a level change and reopens its branch', () => {
@@ -246,7 +285,7 @@ describe('path and truncation lines', () => {
     key('ArrowDown'); // run:r4
     key('Enter');
     const path = screen.getByRole('region', { name: 'Path from run:r1 to run:r4' });
-    expect(path).toHaveTextContent('run:r4 is 2 edges from run:r1; every edge is walked against its recorded direction.');
+    expect(path).toHaveTextContent('run:r4 is 2 edges from run:r1, walking every edge against its recorded direction (the blast-radius walk the hop count uses).');
     const steps = within(path).getAllByRole('listitem').map((li) => li.textContent);
     expect(steps).toEqual([
       'From run:r1 to run:r3 along run:r3 → replayed_from → run:r1 (walked against its recorded direction).',
@@ -286,5 +325,40 @@ describe('scope changes', () => {
     expect(screen.getByRole('tree', { name: 'Lineage outline around run:r3' })).toBeInTheDocument();
     expect(items()[0]).toHaveAttribute('aria-expanded', 'true');
     expect(items()[0]).toHaveAttribute('aria-selected', 'true');
+  });
+});
+
+describe('path panel and hop count agree', () => {
+  it('reports the same distance as the item label when a shorter path changes direction', () => {
+    setUrl('lineage_focus=run:f&lineage_depth=3&lineage_view=outline');
+    renderExplorer([
+      edge('l1', 'run:f', 'consumed', 'asset:a'),
+      edge('l2', 'asset:a', 'derived_from', 'asset:b'),
+      edge('l3', 'asset:b', 'derived_from', 'asset:x'),
+      edge('l4', 'asset:x', 'derived_from', 'asset:a'),
+    ]);
+    active().focus();
+    key('ArrowDown'); // asset:a
+    key('ArrowRight');
+    key('ArrowRight'); // asset:b (outgoing first)
+    key('ArrowDown'); // run:f (incoming consumed, repeated)
+    key('ArrowDown'); // asset:x (incoming derived_from)
+    expect(active().dataset.nodeId).toBe('asset:x');
+    expect(active()).toHaveAccessibleName(/3 hops from scope/);
+    key('Enter');
+    expect(screen.getByRole('region', { name: 'Path from run:f to asset:x' })).toHaveTextContent(
+      'asset:x is 3 edges from run:f, following every edge in its recorded direction',
+    );
+  });
+
+  it('opens a branch from the 24 px toggle with the mouse', () => {
+    setUrl('lineage_focus=run:r1&lineage_depth=2&lineage_view=outline');
+    renderExplorer(SMALL);
+    const r3 = items().find((el) => el.dataset.nodeId === 'run:r3')!;
+    const toggle = within(r3).getByTestId('lineage-outline-toggle');
+    expect(toggle.className).toMatch(/\bh-6\b/);
+    expect(toggle.className).toMatch(/\bw-6\b/);
+    fireEvent.click(toggle);
+    expect(r3).toHaveAttribute('aria-expanded', 'true');
   });
 });

@@ -103,12 +103,17 @@ export interface PathStep {
   forward: boolean;
 }
 
+/** Which edges a path may walk: `out` follows recorded direction, `in` walks against it. */
+export type PathWalk = 'out' | 'in' | 'any';
+
 /**
- * The shortest path from `from` to `to` over `edges`, ignoring edge direction for reachability
- * but keeping it in every step. Deterministic: neighbours are tried in `relationsOf` order.
- * Returns `[]` when `from === to` and `null` when no path exists.
+ * The shortest path from `from` to `to` over `edges`. `walk` restricts the steps: `out` only
+ * follows edges in their recorded direction (source to target), `in` only walks them backwards,
+ * `any` ignores direction for reachability but keeps it in every step. Deterministic:
+ * neighbours are tried in `relationsOf` order. Returns `[]` when `from === to` and `null`
+ * when no such path exists.
  */
-export function findPath(edges: readonly ScopeEdge[], from: string, to: string): PathStep[] | null {
+export function findPath(edges: readonly ScopeEdge[], from: string, to: string, walk: PathWalk = 'any'): PathStep[] | null {
   if (from === to) return [];
   const rel = relationsOf(edges);
   if (!rel.has(from) || !rel.has(to)) return null;
@@ -119,6 +124,7 @@ export function findPath(edges: readonly ScopeEdge[], from: string, to: string):
     const next: string[] = [];
     for (const cur of frontier) {
       for (const r of rel.get(cur) ?? []) {
+        if (walk !== 'any' && r.direction !== walk) continue;
         if (seen.has(r.other)) continue;
         seen.add(r.other);
         prev.set(r.other, { edge: r.edge, from: cur, to: r.other, forward: r.direction === 'out' });
@@ -139,6 +145,32 @@ export function findPath(edges: readonly ScopeEdge[], from: string, to: string):
   return null;
 }
 
+/** A path and the walk that found it. */
+export interface ExplainedPath {
+  steps: PathStep[];
+  /**
+   * `out`: every edge followed in its recorded direction (the provenance walk); `in`: every
+   * edge walked against it (the blast-radius walk); `mixed`: no one-direction path exists.
+   */
+  walk: 'out' | 'in' | 'mixed';
+}
+
+/**
+ * The path the hop count agrees with. A scope's hop distance is the shorter of the provenance
+ * walk (edges followed source to target) and the blast-radius walk (target to source), never
+ * a walk that changes direction (`lineageScope.neighbourhood`). So try those two first and
+ * take the shorter (provenance on a tie); only when neither reaches `to`, fall back to the
+ * shortest path in either direction, and say so.
+ */
+export function explainPath(edges: readonly ScopeEdge[], from: string, to: string): ExplainedPath | null {
+  const out = findPath(edges, from, to, 'out');
+  const inn = findPath(edges, from, to, 'in');
+  if (out && (!inn || out.length <= inn.length)) return { steps: out, walk: 'out' };
+  if (inn) return { steps: inn, walk: 'in' };
+  const any = findPath(edges, from, to, 'any');
+  return any ? { steps: any, walk: 'mixed' } : null;
+}
+
 /** One sentence per step, each naming the edge as recorded. */
 export function pathSentences(steps: readonly PathStep[]): string[] {
   return steps.map((s) =>
@@ -146,18 +178,20 @@ export function pathSentences(steps: readonly PathStep[]): string[] {
 }
 
 /** The summary sentence for a path between two nodes, or for the lack of one. */
-export function pathSummary(from: string, to: string, steps: readonly PathStep[] | null): string {
-  if (steps === null) return `No path connects ${from} and ${to} in the loaded edges of this neighbourhood.`;
+export function pathSummary(from: string, to: string, path: ExplainedPath | null): string {
+  if (path === null) return `No path connects ${from} and ${to} in the drawn edges of this neighbourhood.`;
+  const { steps, walk } = path;
   if (steps.length === 0) return `${from} is the scope focus itself.`;
+  const n = `${steps.length} edge${steps.length === 1 ? '' : 's'}`;
+  if (walk === 'out') {
+    return `${to} is ${n} from ${from}, following every edge in its recorded direction (the provenance walk the hop count uses).`;
+  }
+  if (walk === 'in') {
+    return `${to} is ${n} from ${from}, walking every edge against its recorded direction (the blast-radius walk the hop count uses).`;
+  }
   const against = steps.filter((s) => !s.forward).length;
-  const dir = against === 0
-    ? 'every edge is walked in its recorded direction'
-    : against === steps.length
-      ? 'every edge is walked against its recorded direction'
-      : against === 1
-        ? `1 of the ${steps.length} edges is walked against its recorded direction`
-        : `${against} of the ${steps.length} edges are walked against their recorded direction`;
-  return `${to} is ${steps.length} edge${steps.length === 1 ? '' : 's'} from ${from}; ${dir}.`;
+  return `No path from ${from} to ${to} keeps one direction throughout. The shortest path is ${n} and mixes directions `
+    + `(${against} of ${steps.length} walked against the recorded direction), so its length can differ from the hop count.`;
 }
 
 /**

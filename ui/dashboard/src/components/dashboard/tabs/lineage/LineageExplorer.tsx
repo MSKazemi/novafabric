@@ -490,7 +490,7 @@ export default function LineageExplorer({
             })}
           </p>
           {focus && selected && selected !== focus && (
-            <LineagePath edges={scopedEdges} from={focus} to={selected} />
+            <LineagePath edges={bounded.edges} from={focus} to={selected} />
           )}
           <MoreControl
             hidden={hiddenForView}

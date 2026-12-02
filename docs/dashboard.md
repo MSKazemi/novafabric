@@ -541,13 +541,18 @@ two-hop neighbourhood of one run.
   already higher in the same branch is listed but cannot be opened again. The tree has one **Tab** stop.
   **Up**/**Down** move, **Right** opens an item or enters it, **Left** closes it or goes to its parent,
   **Home**/**End** jump, and **Enter** or **Space** selects the node (the breadcrumb follows and the
-  toolbar offers **Scope to selected node**). Opening an item and selecting one are announced. The
+  toolbar offers **Scope to selected node**). Opening an item also announces how many relationships it has;
+  the open/closed and selected states are the tree's own. The toggle beside an item opens it with a pointer
+  and has a 24 px target. The
   selection survives a level or view change: back at this level, the outline reopens the branch that leads
   to the selected node, without moving keyboard focus. The outline has no animation. The Overview and
   Calls levels have no outline; they use their table.
-- **Path in words.** With a scope and a selected node, a panel explains the shortest path between the two
-  over the loaded edges of the neighbourhood, one recorded edge per step, and says which steps walk an edge
-  against its recorded direction. A path is a chain of recorded associations, not of causes.
+- **Path in words.** With a scope and a selected node, a panel explains the path between the two over the
+  drawn edges (the same edges the outline opens), one recorded edge per step. It uses the same walk as the hop
+  count: every edge followed in its recorded direction (provenance) or every edge walked against it (blast
+  radius), whichever is shorter. Only when neither reaches the node does it show the shortest path that mixes
+  directions, and it says so, because that length can differ from the hop count. A path is a chain of recorded
+  associations, not of causes.
 - **Showing N of M nodes.** A line above the Runs & assets level states how many nodes the current view
   shows out of how many are in the loaded edges or the scoped neighbourhood.
 

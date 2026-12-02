@@ -218,9 +218,9 @@ longer forwards the submitting shell's environment (ADR-0270).
   its id, the edge that reached it as recorded (*source → relationship → target*) and, when
   scoped, its hop distance; a node already higher in the same branch is listed but not opened
   again. The selected node survives level and view changes: the outline reopens its branch.
-  With a scope and a selected node, the explorer explains the shortest path between them in
-  words, one recorded edge per step, and says which steps walk an edge against its recorded
-  direction. A line above every entity view reads *Showing N of M nodes* for the loaded edges
+  With a scope and a selected node, the explorer explains the path between them in words, one
+  recorded edge per step, using the same one-direction walk as the hop count (provenance or
+  blast radius) and saying so when only a mixed-direction path exists. A line above every entity view reads *Showing N of M nodes* for the loaded edges
   or the scoped neighbourhood. No new route, request or dependency.
 
 ### Changed
