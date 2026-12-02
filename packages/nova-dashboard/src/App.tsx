@@ -19,6 +19,13 @@ import { TV5Panel } from "./components/topology/TV5Panel.js";
 import { TreemapView } from "./components/topology/TreemapView.js";
 import { TableView } from "./components/topology/TableView.js";
 import type { TdpDeltaEvent, MetricSummaryEvent } from "./tdp/types.js";
+import { authFetch, getServeToken } from "./auth/serveToken.js";
+import {
+  clusterEdgesUrl,
+  clustersUrl,
+  metricsSseUrl,
+  topologyStreamWsUrl,
+} from "./api/endpoints.js";
 
 export type ViewMode = "cluster" | "callgraph" | "treemap" | "table" | "tv5";
 
@@ -33,29 +40,6 @@ const VIEW_MODES: Array<{ id: ViewMode; label: string }> = [
 // A graph mode renders into the shared Sigma container.
 const GRAPH_MODES: ViewMode[] = ["cluster", "callgraph"];
 
-// Token is injected into the page URL as ?token=...
-function getToken(): string {
-  const params = new URLSearchParams(window.location.search);
-  return params.get("token") ?? "";
-}
-
-function buildWsUrl(token: string): string {
-  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${proto}//${window.location.host}/topology/stream?token=${token}`;
-}
-
-function buildSseUrl(token: string): string {
-  return `${window.location.origin}/metrics/stream?token=${token}`;
-}
-
-function buildClustersUrl(token: string): string {
-  return `${window.location.origin}/topology/clusters?token=${token}`;
-}
-
-function buildClusterEdgesUrl(token: string): string {
-  return `${window.location.origin}/topology/cluster-edges?token=${token}`;
-}
-
 export default function App(): React.ReactElement {
   const containerRef = useRef<HTMLDivElement>(null);
   const rendererRef = useRef<SigmaRenderer | null>(null);
@@ -63,11 +47,16 @@ export default function App(): React.ReactElement {
   const [metrics, setMetrics] = useState<MetricSummaryEvent | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [mode, setMode] = useState<ViewMode>("cluster");
-  const token = getToken();
+  // Read from ?token= once, then kept in memory; the address bar no longer shows it (#278).
+  const token = getServeToken();
 
   useEffect(() => {
     if (!token) {
-      setError("Missing ?token= in URL. Start the server with nova serve --experimental --topology.");
+      setError(
+        "Missing serve token. Reopen this view with the Topology button in the dashboard: the " +
+          "token is removed from the address bar on start-up, so reloading this tab loses it. " +
+          "The server must run with nova serve --experimental --topology.",
+      );
       return;
     }
 
@@ -101,7 +90,7 @@ export default function App(): React.ReactElement {
     client.onMetricFrame((ev: MetricSummaryEvent) => setMetrics(ev));
 
     // Fetch initial cluster layer, then inter-cluster edges
-    void fetch(buildClustersUrl(token), {
+    void authFetch(token, clustersUrl(window.location), {
       headers: { Accept: "application/vnd.apache.arrow.stream" },
     })
       .then((r) => {
@@ -111,7 +100,7 @@ export default function App(): React.ReactElement {
       .then((buf) => {
         model.applyClusterLayer(new Uint8Array(buf));
         // Fetch inter-cluster edges after cluster nodes exist in graph
-        return fetch(buildClusterEdgesUrl(token));
+        return authFetch(token, clusterEdgesUrl(window.location));
       })
       .then((r) => r.json())
       .then((edges) => {
@@ -122,7 +111,8 @@ export default function App(): React.ReactElement {
       })
       .catch((e: unknown) => setError(String(e)));
 
-    client.connect(buildWsUrl(token), buildSseUrl(token));
+    // WebSocket and EventSource cannot set a header: these two keep ?token=.
+    client.connect(topologyStreamWsUrl(token, window.location), metricsSseUrl(token, window.location));
 
     return () => {
       client.disconnect();
