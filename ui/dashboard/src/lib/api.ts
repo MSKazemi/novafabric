@@ -513,6 +513,17 @@ async function deleteRequest<T>(path: string, query: Record<string, string> = {}
   return res.json() as Promise<T>;
 }
 
+/** `GET /api/version` (#263): release, API contract and served capabilities.
+ *  Read through lib/versionContract.ts; absent (404) on servers that predate it. */
+export interface ServerVersionInfo {
+  service: string;
+  version: string;
+  build_sha: string;
+  api_contract: string;
+  capabilities: string[];
+  flag_dependent: string[];
+}
+
 export async function ping(base: string): Promise<{ ok: boolean; version: string }> {
   const res = await fetch(`${base.replace(/\/$/, '')}/api/health`);
   if (!res.ok) throw new ServeApiError(res.status, 'health check failed');
@@ -1885,6 +1896,8 @@ export const api = {
       `/api/assets/${encodeURIComponent(name)}/${encodeURIComponent(version)}`,
       force ? { force: 'true' } : {},
     ),
+
+  serverVersion: () => request<ServerVersionInfo>('/api/version'),
 
   doctor: () =>
     request<{

@@ -23,6 +23,8 @@ interface KeyboardHelpProps {
   onClose: () => void;
   /** Stable per-tab navigation sequences (g-prefixed). */
   tabShortcuts?: TabShortcutEntry[];
+  /** Optional "About this console" section (versions, API contract). */
+  about?: ReactNode;
 }
 
 function Kbd({ children }: { children: ReactNode }) {
@@ -33,7 +35,7 @@ function Kbd({ children }: { children: ReactNode }) {
   );
 }
 
-export default function KeyboardHelp({ onClose, tabShortcuts }: KeyboardHelpProps) {
+export default function KeyboardHelp({ onClose, tabShortcuts, about }: KeyboardHelpProps) {
   // Move focus into the dialog, keep Tab inside it, restore focus on close.
   const panelRef = useFocusTrap(true, onClose);
   return (
@@ -84,6 +86,8 @@ export default function KeyboardHelp({ onClose, tabShortcuts }: KeyboardHelpProp
               </ul>
             </section>
           )}
+
+          {about}
         </div>
 
         <div className="px-5 py-3 border-t border-[var(--color-border)]">
