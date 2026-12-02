@@ -517,6 +517,24 @@ that run to the end of the text, a `:`, a bracket, a quote, a comma or a full st
 in the text. A screen reader announces a
 successful copy through a status message.
 
+Each row's command comes from one table of checks that `nova verify` re-checks; a check the
+CLI does not re-check would read *No CLI equivalent* rather than borrow a generic command
+(today every listed check has one). When the capture stopped part way, the list also offers
+`nova validate <capsule_dir>`, the command that re-checks completeness, with a copy button;
+the summary and the JSON export carry it too.
+
+**Download JSON** (a `nova-verification-<run>.json` file, built in the browser) is a
+machine-readable **copy of what the dashboard server reported — not an independent proof**,
+and its `notice` field says so; the proof is running the offline commands it lists on your own
+copy of the capsule. It carries only check ids, fixed check names and statuses, their `nova verify --json`
+keys, the verdict and counts, the server's `sealed`/`valid`/`configured` booleans, the
+`capsule_id` digest *as recorded* (with the status of the check that compares it), the trust
+levels and versions (`pae_encoding`, `identity_trust`, `timestamp_trust`, `log_inclusion`,
+`sealer_log`, the dashboard build) and the offline commands with `<capsule_dir>`. Every value
+taken from the server must look like a digest, a plain token or a time (the manifest binding's
+`manifest_file`: a bare file name such as `capsule.yaml`), or it is written as `null`. Reasons, signer subjects, errors, the files a check looked at, local paths, capture content and the
+access token are never in it.
+
 The rows come from additive fields on `POST /api/runs/{run_id}/verify` (see
 [API reference](api-reference.md)); a server that does not send a field shows that row as
 *not established*. Evidence Bundle ZIPs (`nova verify <bundle>.zip`), a machine-readable

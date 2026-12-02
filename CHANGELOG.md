@@ -237,6 +237,17 @@ longer forwards the submitting shell's environment (ADR-0270).
   recorded edge per step, using the same one-direction walk as the hop count (provenance or
   blast radius) and saying so when only a mixed-direction path exists. A line above every entity view reads *Showing N of M nodes* for the loaded edges
   or the scoped neighbourhood. No new route, request or dependency.
+- **Dashboard: Trust Center — independent CLI proof and a safe JSON export** (#271, experimental).
+  Each check's offline command now comes from one explicit table: a check `nova verify` does not
+  re-check reads *No CLI equivalent* instead of being given a generic command. A capture that
+  stopped part way also offers `nova validate <capsule_dir>` with a copy button. **Download JSON**
+  saves, from the browser, a copy of what the server reported: fixed check names, statuses, the
+  `nova verify --json` keys, the verdict, the recorded `capsule_id` digest, trust levels and
+  versions, and the offline commands with `<capsule_dir>` (plus `nova validate` for an incomplete
+  capture, also in the text summary). Every server value passes an allowlist
+  (a digest, a token, a time or a bare file name, else `null`); reasons, signer subjects, errors, the files a check looked at, local
+  paths and the access token are never in it. The file says it is a copy of the server's report,
+  not an independent proof. No new route, request or dependency.
 
 ### Changed
 
