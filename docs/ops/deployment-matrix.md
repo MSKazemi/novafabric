@@ -24,8 +24,8 @@ but skips (because it needs a live cluster, Docker Compose or a real SLURM
 scheduler) does not count. Those skips are listed as gaps. The trigger, timeout
 and permissions of every workflow are in the [CI workflow matrix](../ci.md).
 `tests/docs/test_deployment_matrix_references_exist.py` fails when this page
-names a workflow file or repository path that does not exist, or calls a
-workflow "in review" after it has landed on `main`.
+names a workflow file or repository path that does not exist, and skips with
+the rows to rewrite when a workflow this page calls "in review" has landed.
 
 ## Platform and access
 

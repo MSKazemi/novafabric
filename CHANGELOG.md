@@ -386,7 +386,8 @@ longer forwards the submitting shell's environment (ADR-0270).
   started in CI). Cloud rows are labelled **future design** per ROADMAP.md, measured latency figures are
   quoted with their conditions (no cost figures exist), and each operations task links to its checklist.
   A new guard, `tests/docs/test_deployment_matrix_references_exist.py`, fails when the page names a
-  workflow or repository path that does not exist, or keeps calling a workflow "in review" after it lands.
+  workflow or repository path that does not exist, and skips (naming the rows to rewrite) when a workflow
+  the page calls "in review" has landed.
 
 ### Fixed
 
