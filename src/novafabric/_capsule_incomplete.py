@@ -11,10 +11,19 @@ or one that still carries the key.
 This module is the one definition every reader uses (``nova validate``,
 ``nova verify``, ``nova replay``, ``nova diff``, ``nova serve``'s run list and run
 detail). It has no heavy imports, and every function here never raises.
+
+A JSONL stream can be cut short on its own, too: a record whose append failed
+part way (the disk filled) once left its first bytes behind with no newline.
+The capture writers now remove such a partial record
+(:mod:`novafabric.capture._line_append`), but a capsule written before that, or
+by a process killed mid-write, can still end in one. :func:`torn_jsonl_streams`
+finds such a final line, and ``nova validate``, ``nova replay`` and
+``nova diff`` report it.
 """
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from typing import Any, Literal
@@ -46,6 +55,13 @@ IncompleteKind = Literal["no-manifest", "marker"]
 #: pre-digest one (no ``evidence_digests`` map), so it is small; a larger file is a
 #: finalized manifest and is not read at all.
 _MAX_MANIFEST_BYTES = 4 * 1024 * 1024
+
+#: Most capsule-root ``*.jsonl`` streams :func:`torn_jsonl_streams` inspects.
+_MAX_STREAMS_CHECKED = 64
+
+#: Longest final line :func:`torn_jsonl_streams` reads back to parse. A longer
+#: unterminated final line is not reported (the check never reads a whole stream).
+_MAX_TAIL_BYTES = 16 * 1024 * 1024
 
 #: The marker as ``yaml.dump`` writes it: a two-space key under ``metadata:``. A
 #: cheap byte pre-filter so a list of finished capsules is never YAML-parsed for it.
@@ -121,12 +137,83 @@ def incomplete_capsule_warning(capsule_dir: Path, command: str) -> str | None:
 
     ``nova replay`` and ``nova diff`` still run on an incomplete capsule (what
     was recorded may be all there is), but their result rests on incomplete
-    evidence, so they say so first.
+    evidence, so they say so first. A capsule whose manifest is final but one of
+    whose streams ends in a partial record (:func:`torn_jsonl_streams`) is
+    warned about the same way: the partial record is not read.
     """
     kind = incomplete_capsule_kind(capsule_dir)
-    if kind is None:
-        return None
+    if kind is not None:
+        reason = incomplete_capsule_message(kind)
+    else:
+        torn = torn_jsonl_streams(capsule_dir)
+        if not torn:
+            return None
+        reason = "; ".join(torn_stream_message(n) for n in torn)
     return (
-        f"warning: {capsule_dir}: {incomplete_capsule_message(kind)}; "
+        f"warning: {capsule_dir}: {reason}; "
         f"{command} reads what was recorded, which may be incomplete"
+    )
+
+
+def torn_final_line(capsule_dir: Path, name: str) -> bool:
+    """True when JSONL stream *name* ends in a partial record.
+
+    A partial record is a final line with no newline after it that does not
+    parse as JSON: what an append cut short leaves behind, since every capture
+    writer ends each record with a newline. A final line without a newline that
+    *does* parse (a hand-written stream) is not partial. Opened without following
+    a link; a missing, linked or special file, or a final line longer than
+    :data:`_MAX_TAIL_BYTES`, answers False. Never raises.
+    """
+    from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file  # noqa: PLC0415
+
+    try:
+        with open_capsule_file(capsule_dir, name, operation="torn-line check") as f:
+            size = os.fstat(f.fileno()).st_size
+            if size == 0:
+                return False
+            f.seek(size - 1)
+            if f.read(1) == b"\n":
+                return False
+            start = max(0, size - _MAX_TAIL_BYTES)
+            f.seek(start)
+            tail = f.read(size - start)
+    except (OSError, CapsuleEntryError, ValueError):
+        return False
+    cut = tail.rfind(b"\n")
+    if cut < 0 and start > 0:
+        return False  # the final line is longer than the bound: not judged
+    last = tail[cut + 1 :]
+    if not last.strip():
+        return False
+    try:
+        json.loads(last.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return True
+    return False
+
+
+def torn_jsonl_streams(capsule_dir: Path) -> list[str]:
+    """Names of the capsule-root ``*.jsonl`` streams that end in a partial record.
+
+    Sorted; at most :data:`_MAX_STREAMS_CHECKED` streams are inspected. Never
+    raises (an unreadable directory answers ``[]``).
+    """
+    try:
+        with os.scandir(capsule_dir) as it:
+            names = sorted(
+                e.name for e in it
+                if e.name.endswith(".jsonl") and e.is_file(follow_symlinks=False)
+            )
+    except (OSError, ValueError):
+        return []
+    return [n for n in names[:_MAX_STREAMS_CHECKED] if torn_final_line(capsule_dir, n)]
+
+
+def torn_stream_message(name: str) -> str:
+    """The one-line explanation every command prints for a torn stream *name*."""
+    return (
+        f"{name}: the last line is a partial record (no newline at its end, not "
+        "valid JSON): a write was cut short, e.g. with the disk full, and that "
+        "record is lost"
     )

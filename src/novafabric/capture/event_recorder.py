@@ -29,18 +29,21 @@ filing into its own capsule — and no hook's signature changes to allow it.
 """
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import re
 import secrets
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, ParamSpec, TypeVar
 
 from novafabric._capsule_fs import open_capsule_file_for_write, replace_capsule_file
+from novafabric.capture._line_append import append_line
 from novafabric.capture.events import (
     EvaluatorEvent,
     FileEvent,
@@ -110,6 +113,9 @@ def _is_ai_api(url: str) -> bool:
 
 _current_recorder: EventRecorder | None = None
 _singleton_lock = threading.Lock()
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
 
 #: Upper bound on how far a lookup walks a scope chain. Each link is a capture
 #: nested inside another in the same task, so real depth is single digits; the
@@ -265,6 +271,59 @@ def clear_current_recorder(recorder: EventRecorder) -> bool:
             return False
         _current_recorder = None
         return True
+
+
+#: Recorders installed as the process singleton inside the current
+#: :func:`process_recorder_scope`; ``None`` outside one.
+_scope_installed: ContextVar[list[EventRecorder] | None] = ContextVar(
+    "novafabric_scope_installed_recorders", default=None
+)
+
+
+@contextmanager
+def process_recorder_scope() -> Iterator[None]:
+    """On exit -- normal or by any exception -- release the recorders installed inside.
+
+    A capture installs its recorder as the process singleton
+    (:func:`install_process_recorder`) and clears it at the end of a normal run.
+    A run that raised part way -- its runner failed, the disk filled while the
+    capsule was written, an interruption arrived before the workload stopped --
+    used to skip that clear, so the finished run's recorder stayed installed and
+    the next in-process capture (or test) filed its events into a dead capsule.
+    Each release goes through :func:`clear_current_recorder`, so a recorder some
+    other capture installed since is left alone.
+    """
+    installed: list[EventRecorder] = []
+    token = _scope_installed.set(installed)
+    try:
+        yield
+    finally:
+        _scope_installed.reset(token)
+        for recorder in reversed(installed):
+            clear_current_recorder(recorder)
+
+
+def with_process_recorder_scope(fn: Callable[_P, _R]) -> Callable[_P, _R]:
+    """Run *fn* inside its own :func:`process_recorder_scope`."""
+
+    @functools.wraps(fn)
+    def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        with process_recorder_scope():
+            return fn(*args, **kwargs)
+
+    return wrapper
+
+
+def install_process_recorder(recorder: EventRecorder) -> None:
+    """:func:`set_current_recorder`, released when the enclosing scope ends.
+
+    Outside a :func:`process_recorder_scope` this is :func:`set_current_recorder`
+    alone, and the caller stays responsible for the clear.
+    """
+    set_current_recorder(recorder)
+    installed = _scope_installed.get()
+    if installed is not None:
+        installed.append(recorder)
 
 
 def bind_capture(
@@ -480,7 +539,8 @@ class EventRecorder:
                 with open_capsule_file_for_write(
                     self._capsule_dir, filename, mode="a", operation="the event recorder"
                 ) as f:
-                    f.write(line.encode("utf-8"))
+                    # A failed write (disk full) leaves no partial line behind.
+                    append_line(f, line.encode("utf-8"))
         except Exception:
             # fail-open: never block the agent workflow — but never lose
             # the fact that an event was lost, either.

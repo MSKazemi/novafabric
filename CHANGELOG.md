@@ -612,6 +612,24 @@ longer forwards the submitting shell's environment (ADR-0270).
   a `:`, a final file name such as `run 1.yaml`) are now redacted with the path; lower-case
   prose after a path (`… is stale`, `… differ`) is kept. Tests:
   `ui/dashboard/tests/unit/trust-path-redaction.test.ts`.
+- **A capsule stream append that fails part way leaves no partial record** (#273, works
+  today). When the disk filled during an append to a capsule JSONL stream, the first bytes of
+  the record could stay behind with no newline, and the next record written was glued onto
+  them, so both were lost. The capture writers now remove the partial bytes before reporting
+  the failed write (still counted in `capture-health.json`), unless another process appended
+  after them. Readers report a stream that still ends in a partial record (an older capsule,
+  or a process killed mid-write): `nova validate` fails it with `<stream>: the last line is a
+  partial record ...` (exit 1), `nova replay` and `nova diff` print one `warning:` line on
+  stderr, and `nova serve`'s `GET /api/runs/{run_id}` skips the unparseable line instead of
+  answering 500 and lists it in a new additive `unparsed_lines` field. Tests:
+  `tests/capture/test_partial_append_leaves_whole_lines.py`,
+  `tests/test_torn_jsonl_final_line.py`.
+- **A capture that raises part way releases its event recorder** (#273, works today).
+  `CaptureOrchestrator.run` cleared its process-wide event recorder only at the end of a normal
+  run; a run that raised (the runner failed, a capsule write hit a full disk, an interruption
+  before the workload stopped) left it installed, so a later capture in the same process
+  could record into the finished run's capsule. The recorder is now released on every exit
+  path. Tests: `tests/capture/test_failed_capture_releases_recorder.py`.
 
 ### Security
 
