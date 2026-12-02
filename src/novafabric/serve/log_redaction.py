@@ -1,7 +1,9 @@
 """Keep the dashboard token out of ``nova serve``'s logs (issue #278).
 
-The dashboard still sends its token as ``?token=…`` (an ``EventSource`` cannot set
-an ``Authorization`` header), so every request line carries it. ``nova serve``
+The dashboard sends its token as ``Authorization: Bearer`` on every ``fetch()``,
+but its event stream (an ``EventSource`` cannot set a header), its evidence
+download links, its topology link and older clients still send ``?token=…``, so
+a request line can carry it. ``nova serve``
 runs uvicorn with its access log off and at ``warning`` level, which records no
 request line today. This filter is the second layer: if those loggers are turned
 up, or the app is run under another configuration, a ``…token=<value>`` in a log

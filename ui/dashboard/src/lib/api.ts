@@ -2,9 +2,11 @@
  * Typed fetch client for `nova serve --experimental`.
  *
  * The dashboard runs in the browser; it reads a session token from
- * localStorage (set on the connect page), passes it as ?token=… on every
- * request, and treats the local server as untrusted enough to validate
- * Host headers (handled server-side).
+ * localStorage (set on the connect page), sends it as an
+ * `Authorization: Bearer` header on every `fetch()` (never in the URL, #278;
+ * only the `EventSource` run stream still needs `?token=`), and treats the
+ * local server as untrusted enough to validate Host headers (handled
+ * server-side).
  *
  * All endpoints are read-only in v0.7 (Layer A per ADR-0027). Mutating
  * endpoints land in v0.8 / v0.9.
@@ -18,6 +20,7 @@ import type {
   DashboardWriteRequest,
   WidgetDataResponse,
 } from './dashboardTypes';
+import { queryString, withBearer } from './bearer';
 
 const TOKEN_KEY = 'novafabric.serve-token';
 const BASE_KEY = 'novafabric.serve-base';
@@ -380,15 +383,17 @@ async function request<T>(path: string, query: Record<string, unknown> = {}): Pr
   if (!token) throw new ServeApiError(401, 'no token configured — connect first');
   // An absent value is absent, not the string "undefined" (a default Cost view asked for run
   // "undefined" and showed $0 — review frontend-dashboard-07).
-  const params = new URLSearchParams({
-    token,
-    ...Object.fromEntries(
+  const params = new URLSearchParams(
+    Object.fromEntries(
       Object.entries(query)
         .filter(([, v]) => v !== undefined && v !== null)
         .map(([k, v]) => [k, String(v)]),
     ),
-  });
-  const res = await fetch(`${base}${path}${path.includes('?') ? '&' : '?'}${params.toString()}`);
+  );
+  const res = await fetch(
+    `${base}${path}${queryString(params, path.includes('?') ? '&' : '?')}`,
+    withBearer(token),
+  );
   if (res.status === 401) {
     // Stale or invalid token — wipe localStorage and notify the app to drop back to the connect screen.
     clearConnection();
@@ -410,12 +415,11 @@ async function request<T>(path: string, query: Record<string, unknown> = {}): Pr
 async function postJson<T>(path: string, body: unknown): Promise<T> {
   const { token, base } = getCfg();
   if (!token) throw new ServeApiError(401, 'no token configured — connect first');
-  const params = new URLSearchParams({ token });
-  const res = await fetch(`${base}${path}?${params.toString()}`, {
+  const res = await fetch(`${base}${path}`, withBearer(token, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
-  });
+  }));
   if (res.status === 401) {
     clearConnection();
     emitAuthChange();
@@ -465,12 +469,11 @@ export interface CartExportFailure {
 async function postCartExport(body: unknown): Promise<CartExportOk | CartExportFailure> {
   const { token, base } = getCfg();
   if (!token) throw new ServeApiError(401, 'no token configured — connect first');
-  const params = new URLSearchParams({ token });
-  const res = await fetch(`${base}/api/evidence/cart/export?${params.toString()}`, {
+  const res = await fetch(`${base}/api/evidence/cart/export`, withBearer(token, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
-  });
+  }));
   if (res.status === 401) {
     clearConnection();
     emitAuthChange();
@@ -495,8 +498,8 @@ async function postCartExport(body: unknown): Promise<CartExportOk | CartExportF
 async function deleteRequest<T>(path: string, query: Record<string, string> = {}): Promise<T> {
   const { token, base } = getCfg();
   if (!token) throw new ServeApiError(401, 'no token configured — connect first');
-  const params = new URLSearchParams({ token, ...query });
-  const res = await fetch(`${base}${path}?${params.toString()}`, { method: 'DELETE' });
+  const params = new URLSearchParams(query);
+  const res = await fetch(`${base}${path}${queryString(params)}`, withBearer(token, { method: 'DELETE' }));
   if (res.status === 401) {
     clearConnection();
     emitAuthChange();
@@ -533,7 +536,7 @@ export async function ping(base: string): Promise<{ ok: boolean; version: string
 /** Validate a token against an authenticated endpoint. Used at connect time to catch
  *  wrong/stale tokens before the user sees a 401 in some other tab. */
 export async function validateToken(base: string, token: string): Promise<void> {
-  const res = await fetch(`${base.replace(/\/$/, '')}/api/runs?token=${encodeURIComponent(token)}`);
+  const res = await fetch(`${base.replace(/\/$/, '')}/api/runs`, withBearer(token));
   if (res.status === 401) throw new ServeApiError(401, 'token rejected');
   if (!res.ok) throw new ServeApiError(res.status, `validation failed: ${res.statusText}`);
 }
@@ -1433,8 +1436,7 @@ export const api = {
     const { token, base } = getCfg();
     if (!token) throw new ServeApiError(401, 'no token configured — connect first');
     const prefix = kind === 'dashboard' ? '/api/dashboards' : '/api/dashboard-widgets';
-    const params = new URLSearchParams({ token });
-    const res = await fetch(`${base}${prefix}/${encodeURIComponent(id)}/export?${params.toString()}`);
+    const res = await fetch(`${base}${prefix}/${encodeURIComponent(id)}/export`, withBearer(token));
     if (res.status === 401) {
       clearConnection();
       emitAuthChange();
@@ -2396,11 +2398,11 @@ export const api = {
     ): Promise<{ columns: string[]; rows: Record<string, unknown>[]; count: number } | Blob> {
       const { token, base } = getCfg();
       if (!token) throw new ServeApiError(401, 'no token configured — connect first');
-      const sp = new URLSearchParams({ token, format });
+      const sp = new URLSearchParams({ format });
       for (const [k, v] of Object.entries(params)) {
         if (v !== undefined && v !== '') sp.set(k, v);
       }
-      const res = await fetch(`${base}/api/reports/${type}?${sp.toString()}`);
+      const res = await fetch(`${base}/api/reports/${type}?${sp.toString()}`, withBearer(token));
       if (!res.ok) {
         if (res.status === 401) { clearConnection(); emitAuthChange(); }
         throw new ServeApiError(res.status, `report ${type} failed: ${res.status}`);
@@ -2437,12 +2439,13 @@ export const api = {
     ): Promise<Blob> {
       const { token, base } = getCfg();
       if (!token) throw new ServeApiError(401, 'no token configured — connect first');
-      const sp = new URLSearchParams({ token, format });
+      const sp = new URLSearchParams({ format });
       for (const [k, v] of Object.entries(params)) {
         if (v !== undefined && v !== '') sp.set(k, v);
       }
       const res = await fetch(
         `${base}/api/reports/${encodeURIComponent(type)}/export?${sp.toString()}`,
+        withBearer(token),
       );
       if (!res.ok) {
         if (res.status === 401) { clearConnection(); emitAuthChange(); }

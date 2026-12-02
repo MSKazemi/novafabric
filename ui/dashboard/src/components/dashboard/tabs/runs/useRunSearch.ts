@@ -12,6 +12,7 @@
 import { useState, useEffect, useCallback, useRef, type Dispatch, type SetStateAction } from 'react';
 import { api, getConnection, openManagedRunStream, type RunStreamHandle } from '../../../../lib/api';
 import type { RunSummary } from '../../../../lib/api';
+import { withBearer } from '../../../../lib/bearer';
 import type { RunCostEntry, StatusFilter } from './types';
 import { LIVE_RUNS_MAX, appendBounded, chunk, isAtCap, prependBounded, pruneRecord } from '../../../../lib/boundedList';
 import type { LiveTracker } from '../../../../lib/freshness';
@@ -216,8 +217,8 @@ export function useRunSearch({
     const wanted = costIdsToFetch(runs, costAskedRef.current);
     let cancelled = false;
     for (const batch of chunk(wanted, COST_SUMMARY_BATCH)) {
-      const url = `${base}/api/runs/cost-summary?token=${encodeURIComponent(token)}&run_ids=${encodeURIComponent(batch.join(','))}`;
-      fetch(url)
+      const url = `${base}/api/runs/cost-summary?run_ids=${encodeURIComponent(batch.join(','))}`;
+      fetch(url, withBearer(token))
         .then(res => res.ok ? res.json() : null)
         .then((data: { costs?: Record<string, RunCostEntry> } | null) => {
           if (cancelled || data === null) return; // a superseded effect re-asks these ids

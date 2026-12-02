@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { clsx } from 'clsx';
 import { api, getConnection, type RunSummary } from '../../../lib/api';
+import { withBearer } from '../../../lib/bearer';
 import { relativeTime } from '../../../lib/time';
 import { usePolling } from '../../../lib/usePolling';
 import type { Tab } from '../Sidebar';
@@ -304,7 +305,7 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
   useEffect(() => {
     const { token, base } = getConnection();
     if (!token) return;
-    fetch(`${base}/api/cost/report?days=7&token=${encodeURIComponent(token)}`)
+    fetch(`${base}/api/cost/report?days=7`, withBearer(token))
       .then(r => r.ok ? r.json() : Promise.reject())
       .then((data: { ok?: boolean; totals?: { cost_usd: number | null } | null; by_model?: Array<{ calls: number }>; aggregate?: { computable: boolean; reason?: string } }) => {
         if (data.ok) {
