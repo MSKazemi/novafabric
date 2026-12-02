@@ -206,7 +206,9 @@ the run's actions: **Replay dry-run**, **Forensic replay**, **Export evidence** 
 the usual confirm dialog with its CLI equivalent) and **Copy link**. The view switcher is a
 keyboard tablist (←/→, Home/End):
 
-- **Inspect / Trace** — manifest, model and tool calls, waterfall (unchanged).
+- **Inspect / Trace** — manifest, model and tool calls, waterfall. The Trace view's
+  Waterfall shares the selected event with the Events view; see *Synchronized trace*
+  below.
 - **Events** — every model call, HTTP attempt and tool call in one list, with where each
   record came from; see *Failure-first run explorer and event inspector* below.
 - **Integrity** — runs `nova verify` on demand. The outcomes are kept distinct: *not
@@ -283,10 +285,39 @@ or written.
   earlier** reaches the end of the list and disappears, focus moves to the list. A run with more than 1,000 events
   says so under the list and points to the capsule's `model-calls.jsonl` and
   `tool-calls.jsonl`, which hold every record.
+- **Synchronized trace** (second slice). The Events view and the Trace view's **Waterfall**
+  share one selection, the same `event=` value in the URL, so a link opens either view on
+  the same event. Changing the event replaces the URL rather than adding a history entry,
+  as in the first slice.
+  - In the Events detail, *In the trace* has **Show in trace (Waterfall)**: it opens the Trace
+    view with that event's row highlighted and scrolled into view. An HTTP attempt has no
+    row (attempts are evidence inside an SDK call, not calls of their own), and a capsule
+    without a root trace span draws no calls; the field says which instead of a link.
+  - In the Waterfall, each model and tool call name is a button. Choosing one selects the
+    same event (the URL changes); the selected row is marked (`aria-current`) and has
+    **Open in Events** for its detail. The span the selected event records as its
+    `parent_span_id` is marked *parent of selected*: a recorded parent, not a cause.
+  - A row is matched to its event by the record the server returned, not by re-deriving an
+    id, so records with a repeated or missing id still map to the right event. With no
+    selection (`event=` empty) the Waterfall highlights nothing, even though the Events view
+    opens on the first observed failure. A link to an event this capsule does not hold
+    says so in both views.
+  - The Waterfall now lists a call without a recorded start time last, with no bar and the
+    text *start time not recorded*, and counts them above the chart; before, such a call was
+    drawn at offset 0, as if it ran first. A call with no recorded status is drawn grey
+    (*outcome unknown*), as in the Events view, not red.
+  - Screen readers hear the selection once, politely (*Trace: tool call send_email
+    selected.*, or why it is not drawn); choosing a call keeps focus on it. **Show in trace**
+    moves focus to the selected call's button and **Open in Events** to the event list, with
+    the selected event scrolled into view, since the clicked button is gone with the old
+    view. Opening either view from a link or the view switcher takes no focus. No new keys:
+    the call buttons are in the Tab order. The Thread and Swimlane tabs do not follow the
+    selection yet and say so.
 - **Not in this slice:** the failure reason in the run list rows (the run index has no error
   column yet), server-side failure-first ordering of the whole list, trace spans
-  (`trace.jsonl`) in the event list, lineage/graph links scoped to one event, a Playwright
-  journey, and measured memory/interaction numbers on a 100K-run fixture (#261).
+  (`trace.jsonl`) as rows of the event list, the Thread and Swimlane tabs following the
+  selection, lineage/graph links scoped to one event, a Playwright journey, and measured
+  memory/interaction numbers on a 100K-run fixture (#261).
 
 ### Replay workspace *(experimental)*
 
@@ -1060,6 +1091,11 @@ Renders the `trace.jsonl` span tree as an indented Gantt chart.
 - **Wall-clock concurrency** — each span's bar starts at its true wall-clock offset;
   concurrent spans overlap visually as they did at runtime.
 - **Timeline ruler** — 6-tick ruler across the full run duration.
+- **Calls** — model (◈) and tool (⚙) calls are drawn under the root span by their recorded
+  `started_at`; a call without one is listed last with no bar (*start time not recorded*).
+- **Selection** *(experimental, #268)* — in the run inspector, choosing a call selects the
+  same event as the Events view (`event=` in the URL); see *Failure-first run explorer and
+  event inspector* above.
 
 ### Thread tab
 
