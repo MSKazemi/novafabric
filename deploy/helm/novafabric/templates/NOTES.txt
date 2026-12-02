@@ -37,6 +37,12 @@ WARNING: persistence.enabled=false — capsules and the registry live in an
 emptyDir and are LOST when the pod restarts. Enable persistence for any real use.
 {{- end }}
 
+{{- if .Values.networkPolicy.enabled }}
+
+NOTE: a NetworkPolicy admits traffic to the pod on its HTTP port only{{ if not .Values.networkPolicy.ingressFrom }}, from any source (set networkPolicy.ingressFrom to narrow it){{ end }}.
+It is enforced only if the cluster's CNI plugin implements NetworkPolicy.
+{{- end }}
+
 {{- if .Values.postgres.enabled }}
 
 NOTE: a bundled single-replica Postgres is running for evaluation. For production,

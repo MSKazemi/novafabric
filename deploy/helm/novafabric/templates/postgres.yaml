@@ -21,6 +21,8 @@ spec:
         {{- include "novafabric.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: postgres
     spec:
+      # Postgres never calls the Kubernetes API.
+      automountServiceAccountToken: false
       containers:
         - name: postgres
           image: {{ .Values.postgres.image | quote }}

@@ -470,8 +470,10 @@ do not fork the capsule format for an enterprise or cloud variant.
   [Compose source](../deploy/docker/docker-compose.yml).
 - **Helm defaults to authenticated server mode**; its bundled PostgreSQL is
   for evaluation. `values-production.yaml` in the chart removes it, takes the
-  database password only from an existing Secret and hardens the pod; operators
-  still supply TLS, OIDC, network policy, Postgres backups and recovery checks. See
+  database password only from an existing Secret, hardens the pod (no Kubernetes
+  API token, seccomp `RuntimeDefault`, read-only root filesystem) and adds an
+  ingress-only NetworkPolicy; operators still supply TLS, OIDC, the allowed network
+  peers, Postgres backups and recovery checks. See
   [Helm deployment](../deploy/helm/novafabric/README.md#production-values).
 - Installation does not equal production validation, regulatory compliance
   certification or a managed hosted service.
