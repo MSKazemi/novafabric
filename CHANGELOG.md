@@ -552,13 +552,14 @@ longer forwards the submitting shell's environment (ADR-0270).
   clipboard", which screen readers do not speak for a focused button. It now says "Copied to
   the clipboard." through an always-present polite live region, and "Clipboard unavailable.
   Select the text and copy it manually." when the browser refuses or has no Clipboard API (the
-  button then reads **Copy manually**). The message belongs to the text that was copied, and the
-  button keeps its name. Tests: `ui/dashboard/tests/unit/copy-button-announce.test.tsx`.
+  button then reads **Copy manually**). The message belongs to the text that was copied, a
+  repeated copy is announced again, and the button keeps its name. Tests: `ui/dashboard/tests/unit/copy-button-announce.test.tsx`.
 - **Dashboard Run Explorer: the Events list mounts at most 1,000 rows** (#268, experimental).
   **Show more** used to add 200 rows each time with no upper bound, and `End` or a link to a
   late event mounted every row before it. The list is now a window of at most 1,000 rows:
   **Show more** drops rows at the top, a new **Show earlier** brings them back, and the arrow
-  keys, `Home`, `End` and links move the window with the selection. A run with more than 1,000
+  keys, `Home`, `End` and links move the window with the selection. When a paging button reaches
+  the end of the list and disappears, focus moves to the list. A run with more than 1,000
   events says so and points to `model-calls.jsonl` and `tool-calls.jsonl` in the capsule. Tests:
   `ui/dashboard/tests/unit/event-inspector-window.test.tsx`.
 - **Dashboard Trust Center: an unquoted local path whose last part has a space is redacted

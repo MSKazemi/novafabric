@@ -299,8 +299,21 @@ export default function EventInspector({ capsule, selectedKey, onSelectKey, onOp
     if (onSelectKey) onSelectKey(k); else setLocalKey(k);
   }
 
-  function page(next: RowWindow) {
+  function page(next: RowWindow, buttonGone: boolean) {
     setWin({ ...next, anchor: selected?.key ?? '' });
+    // The button just used disappears when the window reaches that end of the
+    // list; give focus to the list instead of letting it fall to the page.
+    if (buttonGone) listRef.current?.focus();
+  }
+
+  function pageEarlier() {
+    const next = showEarlier(shown, visible.length, EVENT_PAGE, EVENT_WINDOW_MAX);
+    page(next, next.start === 0);
+  }
+
+  function pageLater() {
+    const next = showLater(shown, visible.length, EVENT_PAGE, EVENT_WINDOW_MAX);
+    page(next, next.end >= visible.length);
   }
 
   // Keep the keyboard selection in view (only after a key press: opening the
@@ -428,7 +441,7 @@ export default function EventInspector({ capsule, selectedKey, onSelectKey, onOp
                 <span data-testid="event-window-above">
                   {shown.start.toLocaleString()} earlier event{shown.start === 1 ? '' : 's'} not shown
                 </span>
-                <Button size="sm" variant="ghost" onClick={() => page(showEarlier(shown, visible.length, EVENT_PAGE, EVENT_WINDOW_MAX))}>
+                <Button size="sm" variant="ghost" onClick={pageEarlier}>
                   Show {Math.min(EVENT_PAGE, shown.start)} earlier
                 </Button>
               </div>
@@ -489,7 +502,7 @@ export default function EventInspector({ capsule, selectedKey, onSelectKey, onOp
                     : <>Showing events {(shown.start + 1).toLocaleString()}–{shown.end.toLocaleString()} of {visible.length.toLocaleString()}</>}
                 </span>
                 {shown.end < visible.length && (
-                  <Button size="sm" variant="ghost" onClick={() => page(showLater(shown, visible.length, EVENT_PAGE, EVENT_WINDOW_MAX))}>
+                  <Button size="sm" variant="ghost" onClick={pageLater}>
                     Show {Math.min(EVENT_PAGE, visible.length - shown.end)} more
                   </Button>
                 )}

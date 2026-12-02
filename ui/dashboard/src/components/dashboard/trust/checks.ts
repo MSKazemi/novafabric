@@ -451,13 +451,17 @@ const QUOTED_PATH_RE = /(['"])((?:~?\/|[A-Za-z]:\\)[^'"\n\r]*)\1/g;
  * drive path), so `/home/a/my capsules/run 1/x.yaml` is redacted whole. Up to
  * three more words without a separator are captured as a candidate tail;
  * `pathTail` decides how many of them belong to a last component with a space.
+ * A tail word must end at a space, quote, bracket, `=`, `,`, `;`, the end of
+ * the text, or a `:` that is not followed by `/` or `\`. So it can never take
+ * the start of the next path (`C` of `C:\…`, `~` of `~/…`), which then stays
+ * free to be redacted on its own.
  */
 const LOCAL_PATH_RE = new RegExp(
   String.raw`(^|[\s'"(\[=,;])(` +
     String.raw`~?\/[^\s'"()\[\],;:]+(?: +[^\s'"()\[\],;:/]*\/[^\s'"()\[\],;:]*)*` +
     String.raw`|[A-Za-z]:\\[^\s'"()\[\],;]+(?: +[^\s'"()\[\],;\\]*\\[^\s'"()\[\],;]*)*` +
     ')' +
-    String.raw`((?: +[^\s'"()\[\]=,;:/\\]+){0,3})`,
+    String.raw`((?: +[^\s'"()\[\]=,;:/\\]+(?=[\s'"()\[\]=,;]|:(?![\\/])|$)){0,3})`,
   'g',
 );
 

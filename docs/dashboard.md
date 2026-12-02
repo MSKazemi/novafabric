@@ -275,7 +275,8 @@ or written.
   down is rendered without paging by hand. The list never holds more than **1,000 rows at
   once**: past that, **Show more** drops rows at the top and **Show earlier** brings them
   back, and the arrow keys, `Home` and `End` move the window with the selection, so the
-  selected row is always in the list after a key press. A run with more than 1,000 events
+  selected row is always in the list after a key press. When **Show more** or **Show
+  earlier** reaches the end of the list and disappears, focus moves to the list. A run with more than 1,000 events
   says so under the list and points to the capsule's `model-calls.jsonl` and
   `tool-calls.jsonl`, which hold every record.
 - **Not in this slice:** the failure reason in the run list rows (the run index has no error
@@ -1222,7 +1223,8 @@ keep working either way.
   commands, ids, JSON documents) say "Copied to the clipboard." through a polite live region,
   or "Clipboard unavailable. Select the text and copy it manually." when the browser refuses
   or has no Clipboard API (the button then reads **Copy manually**). The message belongs to
-  the text that was copied and goes away when that text changes; the button keeps its name.
+  the text that was copied and goes away when that text changes; copying the same text again
+  is announced again; the button keeps its name.
 - **Lineage controls say why they are disabled.** **Calls** (no run in scope) and **Graph** (at
   the call level) carry the reason as their accessible description, not only as a hover
   tooltip. The lineage **overview** drawing is one image whose name lists the node kinds and

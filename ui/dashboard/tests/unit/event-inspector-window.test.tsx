@@ -11,6 +11,8 @@
  *   always mounted after a key press, its `aria-posinset` is its position in the
  *   whole list, and `aria-activedescendant` never points at an unmounted row.
  * - A linked event past the first page is still shown.
+ * - When "Show more" / "Show earlier" reaches the end of the list and
+ *   disappears, keyboard focus moves to the list, not to the page.
  */
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
@@ -32,8 +34,15 @@ function longRun(n: number): FullCapsule {
   } as unknown as FullCapsule;
 }
 
-const options = () => screen.getAllByRole('option');
+// Role queries compute accessible names over every element; with up to 1,000
+// rows mounted they are too slow for a unit test, so these use selectors.
+const options = () => Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'));
 const selectedOption = () => options().find(o => o.getAttribute('aria-selected') === 'true');
+const listbox = () => document.querySelector<HTMLElement>('[role="listbox"][aria-label="Run events in recorded order"]')!;
+/** The paging button whose text matches, or null. */
+const pager = (text: RegExp | string) =>
+  Array.from(document.querySelectorAll('button')).find(b =>
+    typeof text === 'string' ? b.textContent?.trim() === text : text.test(b.textContent?.trim() ?? '')) ?? null;
 
 describe('eventWindow helpers', () => {
   it('clamps to the list and to the maximum', () => {
@@ -59,7 +68,9 @@ describe('eventWindow helpers', () => {
   });
 });
 
-describe('EventInspector window', () => {
+// Each test mounts up to 1,000 rows several times (about 4 s locally for the
+// longest), so the default 5 s timeout leaves too little headroom on CI.
+describe('EventInspector window', { timeout: 30_000 }, () => {
   it('never mounts more than EVENT_WINDOW_MAX rows and says where the rest are', () => {
     const total = EVENT_WINDOW_MAX + 3 * EVENT_PAGE;
     render(<EventInspector capsule={longRun(total)} />);
@@ -71,13 +82,13 @@ describe('EventInspector window', () => {
 
     // Page until the end: the window fills, then slides.
     for (let i = 0; i < total / EVENT_PAGE + 2; i++) {
-      const more = screen.queryByRole('button', { name: /^Show \d+ more$/ });
+      const more = pager(/^Show \d+ more$/);
       if (!more) break;
       fireEvent.click(more);
       expect(options().length).toBeLessThanOrEqual(EVENT_WINDOW_MAX);
     }
     expect(options()).toHaveLength(EVENT_WINDOW_MAX);
-    expect(screen.queryByRole('button', { name: /^Show \d+ more$/ })).toBeNull();
+    expect(pager(/^Show \d+ more$/)).toBeNull();
     expect(screen.getByTestId('event-window')).toHaveTextContent(
       `Showing events ${(total - EVENT_WINDOW_MAX + 1).toLocaleString()}–${total.toLocaleString()} of ${total.toLocaleString()}`,
     );
@@ -87,7 +98,7 @@ describe('EventInspector window', () => {
     expect(options()[0]).toHaveAttribute('aria-posinset', String(total - EVENT_WINDOW_MAX + 1));
     expect(options()[0]).toHaveAttribute('aria-setsize', String(total));
 
-    fireEvent.click(screen.getByRole('button', { name: `Show ${EVENT_PAGE} earlier` }));
+    fireEvent.click(pager(`Show ${EVENT_PAGE} earlier`)!);
     expect(options()).toHaveLength(EVENT_WINDOW_MAX);
     expect(options()[0]).toHaveAttribute('aria-posinset', String(total - EVENT_WINDOW_MAX - EVENT_PAGE + 1));
   });
@@ -95,7 +106,7 @@ describe('EventInspector window', () => {
   it('moves the window with End and Home, keeping the selected row mounted', () => {
     const total = EVENT_WINDOW_MAX * 3;
     render(<EventInspector capsule={longRun(total)} />);
-    const list = screen.getByRole('listbox', { name: 'Run events in recorded order' });
+    const list = listbox();
     list.focus();
 
     fireEvent.keyDown(list, { key: 'End' });
@@ -119,10 +130,10 @@ describe('EventInspector window', () => {
   it('drops aria-activedescendant when paging moves the selection out, and a key brings it back', () => {
     const total = EVENT_WINDOW_MAX * 2;
     render(<EventInspector capsule={longRun(total)} />);
-    const list = screen.getByRole('listbox', { name: 'Run events in recorded order' });
+    const list = listbox();
     expect(selectedOption()).toHaveTextContent('tool_0');
     for (let i = 0; i < EVENT_WINDOW_MAX / EVENT_PAGE + 1; i++) {
-      fireEvent.click(screen.getByRole('button', { name: /^Show \d+ more$/ }));
+      fireEvent.click(pager(/^Show \d+ more$/)!);
     }
     // tool_0 has slid out of the window: nothing is selected among mounted rows.
     expect(selectedOption()).toBeUndefined();
@@ -132,6 +143,37 @@ describe('EventInspector window', () => {
     fireEvent.keyDown(list, { key: 'ArrowDown' });
     expect(selectedOption()).toHaveTextContent('tool_1');
     expect(list).toHaveAttribute('aria-activedescendant', selectedOption()!.id);
+  });
+
+  it('moves focus to the list when the paging button it used disappears', () => {
+    const total = EVENT_PAGE * 2 + 5;
+    render(<EventInspector capsule={longRun(total)} />);
+    const list = listbox();
+
+    const more = pager(`Show ${EVENT_PAGE} more`)!;
+    more.focus();
+    fireEvent.click(more);
+    // Still more to show: the button stays and keeps focus.
+    expect(document.activeElement).toBe(pager('Show 5 more')!);
+
+    const last = pager('Show 5 more')!;
+    last.focus();
+    fireEvent.click(last);
+    expect(pager(/^Show \d+ more$/)).toBeNull();
+    expect(document.activeElement).toBe(list);
+  });
+
+  it('moves focus to the list when "Show earlier" reaches the top', () => {
+    const total = EVENT_WINDOW_MAX + EVENT_PAGE;
+    render(<EventInspector capsule={longRun(total)} />);
+    const list = listbox();
+    list.focus();
+    fireEvent.keyDown(list, { key: 'End' });
+    const earlier = pager(`Show ${EVENT_PAGE} earlier`)!;
+    earlier.focus();
+    fireEvent.click(earlier);
+    expect(pager(/^Show \d+ earlier$/)).toBeNull();
+    expect(document.activeElement).toBe(list);
   });
 
   it('shows a linked event far down the list inside a bounded window', () => {

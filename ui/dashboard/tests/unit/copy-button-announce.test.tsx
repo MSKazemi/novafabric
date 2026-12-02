@@ -13,6 +13,8 @@
  * - The "Copied" state ends after COPIED_MS, and an earlier click's timer does
  *   not cut a later confirmation short.
  * - The accessible name stays `<label> <text>` after a click.
+ * - Copying the same text twice changes the live region's text again, so the
+ *   second result is announced too.
  */
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -93,6 +95,29 @@ describe('CopyButton', () => {
     rerender(<CopyButton text="new command" />);
     await act(async () => { resolve(); });
     expect(announcement()).toHaveTextContent('');
+  });
+
+  it('changes the live region on a repeated copy of the same text', async () => {
+    setClipboard({ writeText: vi.fn().mockResolvedValue(undefined) });
+    render(<CopyButton text="nova doctor" />);
+    await click('Copy nova doctor');
+    const first = announcement().textContent;
+    await click('Copy nova doctor');
+    const second = announcement().textContent;
+    expect(second).not.toBe(first);
+    expect(announcement()).toHaveTextContent(COPY_OK_MESSAGE);
+    await click('Copy nova doctor');
+    expect(announcement().textContent).not.toBe(second);
+  });
+
+  it('changes the live region on a repeated failed copy too', async () => {
+    setClipboard(undefined);
+    render(<CopyButton text="nova doctor" />);
+    await click('Copy nova doctor');
+    const first = announcement().textContent;
+    await click('Copy nova doctor');
+    expect(announcement().textContent).not.toBe(first);
+    expect(announcement()).toHaveTextContent(COPY_FAILED_MESSAGE);
   });
 
   it('ends the Copied state after COPIED_MS, measured from the latest click', async () => {

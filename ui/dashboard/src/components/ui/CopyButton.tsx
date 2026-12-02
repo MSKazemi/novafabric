@@ -30,7 +30,9 @@ interface CopyOutcome {
  * the message for the current text). The "Copied" state ends after `COPIED_MS`
  * through a timer that clears only its own click's outcome, so an earlier
  * click's timer cannot cut a later confirmation short. A failure stays until the
- * next click or until the text changes.
+ * next click or until the text changes. A repeated copy of the same text
+ * alternates a trailing no-break space, so the region's text still changes and
+ * the result is announced again.
  *
  * The accessible name stays `<label> <text>` in every state, so the button can
  * still be found by the same name after a click; the result is spoken through
@@ -53,7 +55,11 @@ export default function CopyButton({ text, className, label = 'Copy' }: CopyButt
   const current = outcome && outcome.text === text ? outcome : null;
   const copied = current?.ok === true;
   const failed = current?.ok === false;
-  const message = current ? (current.ok ? COPY_OK_MESSAGE : COPY_FAILED_MESSAGE) : '';
+  // Every other click ends the message with a no-break space, so copying the
+  // same text twice still changes the live region and is announced again.
+  const message = current
+    ? `${current.ok ? COPY_OK_MESSAGE : COPY_FAILED_MESSAGE}${current.seq % 2 === 0 ? '\u00a0' : ''}`
+    : '';
 
   const handleCopy = useCallback(async () => {
     const copiedText = text;

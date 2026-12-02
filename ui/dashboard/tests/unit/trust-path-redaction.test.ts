@@ -33,4 +33,15 @@ describe('redactLocalPaths: last component with a space', () => {
   ])('keeps the prose after the path in %j', (input, expected) => {
     expect(redactLocalPaths(input)).toBe(expected);
   });
+
+  // A word after a path never takes the start of the next path (`C` of `C:\…`,
+  // `~` of `~/…`), so that path is still redacted on its own.
+  it.each([
+    ['error at /home/u/a.yaml and C:\\Users\\mohsen\\secret.pem', `error at ${LOCAL_PATH} and ${LOCAL_PATH}`],
+    ['read /home/u/x see ~/clients/acme/key.pem', `read ${LOCAL_PATH} see ${LOCAL_PATH}`],
+    ['/srv/a C:\\Users\\mohsen\\k', `${LOCAL_PATH} ${LOCAL_PATH}`],
+    ['copy /home/u/a.yaml to /srv/b.yaml', `copy ${LOCAL_PATH} to ${LOCAL_PATH}`],
+  ])('redacts both paths in %j', (input, expected) => {
+    expect(redactLocalPaths(input)).toBe(expected);
+  });
 });
