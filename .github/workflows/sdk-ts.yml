@@ -26,9 +26,12 @@ on:
       - ".github/workflows/sdk-ts.yml"
 
 # Cancel in-flight runs of the same ref when new commits land.
+# A pull request cancels its own older run when new commits land. Every other
+# run gets a group of its own commit, so a newer commit's run, or a re-run of an
+# older one, never cancels another commit's run.
 concurrency:
-  group: sdk-ts-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: sdk-ts-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Least privilege: every job here only reads the repository. Without this the
 # token inherits the repository default (OpenSSF Scorecard TokenPermissions).
@@ -49,6 +52,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
