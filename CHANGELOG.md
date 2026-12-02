@@ -791,6 +791,40 @@ longer forwards the submitting shell's environment (ADR-0270).
   while Tab was on their calendar button, and now draw it whenever focus is inside them; the connect screen
   had an `h1` but no `main` landmark. Tests:
   `tests/unit/keyboard-focus-return.test.tsx`, `tests/e2e/keyboard-journeys.spec.ts`.
+- **The capsule's other append-only streams also leave whole lines** (#273, works today).
+  Every other writer that appends to a capsule JSONL stream now appends the way the capture
+  writers do (advisory lock, and the bytes of a record whose write fails part way are removed
+  before the error is reported), and opens capsule streams without following links: the
+  registry's asset-consumption record (`assets.jsonl`), scores (`scores.jsonl`), review
+  comments (`comments.jsonl`), the replay attestation digest (`attestations.jsonl`), the energy
+  sampler (`energy-samples.jsonl`, one append per flushed batch, so a batch whose write failed
+  is kept and written once on the next flush; while flushes keep failing, at most 16 batches
+  are kept, older samples are dropped and the next successful flush writes one gap record with
+  `dropped_samples`), the A2A adapter's task log (`a2a-tasks.jsonl`, now through the capsule
+  writer) and the lineage edge `nova migrate` adds (`lineage.jsonl`). An append after an
+  interrupted write (a process killed mid-record) starts on a new line in the capture streams,
+  `assets.jsonl`, `energy-samples.jsonl` and `a2a-tasks.jsonl`: the interrupted bytes become a
+  line of their own and the new record stays whole; `nova validate` reports that line as a
+  warning (`<stream>: 1 line(s) are not valid JSON (first at line N)`), where it was an error
+  while it was the final line. `scores.jsonl`, `comments.jsonl`, `attestations.jsonl` and the
+  migration's `lineage.jsonl` edge refuse the append instead (`<stream>: the last line is a
+  partial record ...; nothing was written`), and the score and comment readers skip a partial
+  final record, so those logs stay readable; any other invalid line is still rejected. Such an
+  append is also refused, writing nothing, when the last line cannot be read back to be checked
+  (a stream its owner may write but not read) and when another writer holds the stream's lock
+  for over 2 s. A score submission is refused the same way; a busy lock is reported as
+  temporary: the score endpoints answer 503 with `Retry-After: 2`, and `nova score submit`
+  reports `stream_busy` (`... is busy ...; nothing was written, try again`). `nova migrate` refuses a source
+  capsule whose `scores.jsonl`, `comments.jsonl`, `attestations.jsonl` or `lineage.jsonl` ends
+  in a partial record before copying anything, keeps every other stream's final line exactly as
+  it was (an unterminated one stays unterminated; a bumped line is re-serialized), and removes
+  the output directory it created when a migration fails part way, so a re-run is not refused. `nova validate`'s advisory check for whole lines that
+  are not valid JSON now covers every capsule-root `*.jsonl` stream. The score reader splits
+  records on newlines only, so a score whose text holds U+2028 or U+0085 reads back.
+  `nova serve`'s `POST /api/runs/{run_id}/scores` and the REST API's
+  `POST /v0/capsules/{run_id}/scores` run the submission off the event loop.
+  Tests: `tests/capture/test_other_streams_leave_whole_lines.py`,
+  `tests/eval/test_score_submission.py`.
 
 ### Security
 

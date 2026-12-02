@@ -19,14 +19,18 @@ The capture writers now remove such a partial record
 by a process killed mid-write, can still end in one. :func:`torn_jsonl_streams`
 finds such a final line, and ``nova validate``, ``nova replay`` and
 ``nova diff`` report it. A whole line that does not parse (a writer outside the
-capture writers glued its record onto a partial one) is counted by
-:func:`unparseable_whole_lines`, which ``nova validate`` warns about.
+capture writers glued its record onto a partial one, or an interrupted record a
+later append moved off the final line by starting a new line after it) is
+counted by :func:`unparseable_whole_lines`, which ``nova validate`` warns about
+for every capsule-root ``*.jsonl`` stream (:func:`capsule_jsonl_streams`).
 """
 
 from __future__ import annotations
 
+import errno
 import json
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -61,9 +65,21 @@ _MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 #: Most capsule-root ``*.jsonl`` streams :func:`torn_jsonl_streams` inspects.
 _MAX_STREAMS_CHECKED = 64
 
-#: Longest final line :func:`torn_jsonl_streams` reads back to parse. A longer
-#: unterminated final line is not reported (the check never reads a whole stream).
-_MAX_TAIL_BYTES = 16 * 1024 * 1024
+#: Longest final line :func:`partial_final_line` reads back to parse. A longer
+#: unterminated final line is not judged (the check never reads a whole stream):
+#: :func:`torn_final_line` does not report it, and a strict append refuses it.
+MAX_TAIL_BYTES = 16 * 1024 * 1024
+_TAIL_CHUNK = 64 * 1024
+
+#: Capsule streams whose readers reject a whole line that is not JSON. An append
+#: to one never follows a partial final record (it is refused); see
+#: :mod:`novafabric.capture._line_append`.
+STRICT_STREAM_FILES: tuple[str, ...] = (
+    "scores.jsonl",
+    "comments.jsonl",
+    "attestations.jsonl",
+    "lineage.jsonl",
+)
 
 #: The marker as ``yaml.dump`` writes it: a two-space key under ``metadata:``. A
 #: cheap byte pre-filter so a list of finished capsules is never YAML-parsed for it.
@@ -157,6 +173,61 @@ def incomplete_capsule_warning(capsule_dir: Path, command: str) -> str | None:
     )
 
 
+def read_at_fd(fd: int) -> Callable[[int, int], bytes]:
+    """A ``read_at(offset, n)`` over *fd*: ``os.pread``, or ``lseek`` + ``read`` without it."""
+    pread = getattr(os, "pread", None)
+    if pread is not None:
+        return lambda offset, n: pread(fd, n, offset)
+
+    def _seek_read(offset: int, n: int) -> bytes:  # pragma: no cover - no pread (Windows)
+        os.lseek(fd, offset, os.SEEK_SET)
+        return os.read(fd, n)
+
+    return _seek_read
+
+
+def partial_final_line(read_at: Callable[[int, int], bytes], size: int) -> bool | None:
+    """Whether a stream of *size* bytes ends in a partial record -- the one shared rule.
+
+    *read_at(offset, n)* returns *n* bytes at *offset*. True: the final line has
+    no newline after it and is a partial record (:func:`is_partial_record`).
+    False: the stream is empty, ends in a newline, or its unterminated final line
+    is whole JSON. None: the unterminated final line is longer than
+    :data:`MAX_TAIL_BYTES`, so it is not judged. Reads backwards in 64 KiB
+    chunks. Raises what *read_at* raises, and ``OSError`` when the stream
+    shrinks while it is read.
+    """
+    if size <= 0 or read_at(size - 1, 1) == b"\n":
+        return False
+    chunks: list[bytes] = []
+    pos = size
+    read = 0
+    while pos > 0:
+        if read >= MAX_TAIL_BYTES:
+            return None
+        n = min(_TAIL_CHUNK, pos, MAX_TAIL_BYTES - read)
+        pos -= n
+        chunk = read_at(pos, n)
+        if len(chunk) != n:
+            raise OSError(errno.EIO, "the stream changed while its final line was read")
+        read += n
+        cut = chunk.rfind(b"\n")
+        if cut >= 0:
+            chunks.append(chunk[cut + 1 :])
+            break
+        chunks.append(chunk)
+    return is_partial_record(b"".join(reversed(chunks)))
+
+
+def _final_line_state(capsule_dir: Path, name: str) -> bool | None:
+    """:func:`partial_final_line` of capsule stream *name*, opened without a link. Raises."""
+    from novafabric._capsule_fs import open_capsule_file  # noqa: PLC0415
+
+    with open_capsule_file(capsule_dir, name, operation="torn-line check") as f:
+        fd = f.fileno()
+        return partial_final_line(read_at_fd(fd), os.fstat(fd).st_size)
+
+
 def torn_final_line(capsule_dir: Path, name: str) -> bool:
     """True when JSONL stream *name* ends in a partial record.
 
@@ -165,41 +236,56 @@ def torn_final_line(capsule_dir: Path, name: str) -> bool:
     writer ends each record with a newline. A final line without a newline that
     *does* parse (a hand-written stream) is not partial. Opened without following
     a link; a missing, linked or special file, or a final line longer than
-    :data:`_MAX_TAIL_BYTES`, answers False. Never raises.
+    :data:`MAX_TAIL_BYTES`, answers False. Never raises.
     """
-    from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file  # noqa: PLC0415
+    from novafabric._capsule_fs import CapsuleEntryError  # noqa: PLC0415
 
     try:
-        with open_capsule_file(capsule_dir, name, operation="torn-line check") as f:
-            size = os.fstat(f.fileno()).st_size
-            if size == 0:
-                return False
-            f.seek(size - 1)
-            if f.read(1) == b"\n":
-                return False
-            start = max(0, size - _MAX_TAIL_BYTES)
-            f.seek(start)
-            tail = f.read(size - start)
+        return _final_line_state(capsule_dir, name) is True
     except (OSError, CapsuleEntryError, ValueError):
         return False
-    cut = tail.rfind(b"\n")
-    if cut < 0 and start > 0:
-        return False  # the final line is longer than the bound: not judged
-    last = tail[cut + 1 :]
-    if not last.strip():
+
+
+def strict_append_refused(capsule_dir: Path, name: str) -> bool:
+    """True when a strict append to stream *name* would be refused.
+
+    The same rule as ``append_line(..., strict=True)``: the stream ends in a
+    partial record, or in an unterminated final line longer than
+    :data:`MAX_TAIL_BYTES`, or that final line cannot be read. A missing stream
+    answers False. Never raises.
+    """
+    from novafabric._capsule_fs import CapsuleEntryError  # noqa: PLC0415
+
+    try:
+        return _final_line_state(capsule_dir, name) is not False
+    except FileNotFoundError:
+        return False
+    except (OSError, CapsuleEntryError, ValueError):
+        return True
+
+
+def is_partial_record(line: bytes | str) -> bool:
+    """True when *line* -- a stream's final line, with no newline after it -- is a partial record.
+
+    The one rule every reader applies to an unterminated final line: it is a
+    partial record when it is not blank and does not parse as JSON (not UTF-8
+    counts as not parsing). An unterminated final line that parses is a whole
+    record (a hand-written stream). Never raises.
+    """
+    if not line.strip():
         return False
     try:
-        json.loads(last.decode("utf-8"))
+        json.loads(line.decode("utf-8") if isinstance(line, bytes) else line)
     except (UnicodeDecodeError, ValueError):
         return True
     return False
 
 
-def torn_jsonl_streams(capsule_dir: Path) -> list[str]:
-    """Names of the capsule-root ``*.jsonl`` streams that end in a partial record.
+def capsule_jsonl_streams(capsule_dir: Path) -> list[str]:
+    """Names of the capsule-root ``*.jsonl`` regular files (no link), sorted.
 
-    Sorted; at most :data:`_MAX_STREAMS_CHECKED` streams are inspected. Never
-    raises (an unreadable directory answers ``[]``).
+    At most :data:`_MAX_STREAMS_CHECKED` names. Never raises (an unreadable
+    directory answers ``[]``).
     """
     try:
         with os.scandir(capsule_dir) as it:
@@ -209,7 +295,16 @@ def torn_jsonl_streams(capsule_dir: Path) -> list[str]:
             )
     except (OSError, ValueError):
         return []
-    return [n for n in names[:_MAX_STREAMS_CHECKED] if torn_final_line(capsule_dir, n)]
+    return names[:_MAX_STREAMS_CHECKED]
+
+
+def torn_jsonl_streams(capsule_dir: Path) -> list[str]:
+    """Names of the capsule-root ``*.jsonl`` streams that end in a partial record.
+
+    Sorted; at most :data:`_MAX_STREAMS_CHECKED` streams are inspected
+    (:func:`capsule_jsonl_streams`). Never raises.
+    """
+    return [n for n in capsule_jsonl_streams(capsule_dir) if torn_final_line(capsule_dir, n)]
 
 
 def torn_stream_message(name: str) -> str:

@@ -11,6 +11,7 @@ Implements:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import secrets
@@ -61,6 +62,7 @@ from novafabric.server.errors import (
     ConflictError,
     NotFoundError,
     ValidationError,
+    error_response,
 )
 from novafabric.server.pagination import (
     InvalidCursorError,
@@ -884,9 +886,11 @@ async def submit_score(
 
     from novafabric.eval.score_config import ScoreConfigViolation
     from novafabric.eval.score_submission import (
+        RETRY_AFTER_S,
         CapsuleNotFoundError,
         CapsuleUnusableError,
         IdempotencyConflictError,
+        ScoresStreamBusyError,
         ScoreSubmissionRequest,
         SubjectNotFoundError,
         SubmissionInvalidError,
@@ -916,7 +920,8 @@ async def submit_score(
         raise BadRequestError(f"malformed score submission: {exc}")
 
     try:
-        result = submit_request(cdir, request, db_path=db_path)
+        # Off the event loop: the append may wait (bounded) for the stream lock.
+        result = await asyncio.to_thread(submit_request, cdir, request, db_path=db_path)
     except SubmissionInvalidError as exc:
         _audit("error", str(exc))
         raise BadRequestError(str(exc))
@@ -932,6 +937,11 @@ async def submit_score(
     except ScoreConfigViolation as exc:
         _audit("error", str(exc))
         raise ValidationError(str(exc), code="score_config_violation")
+    except ScoresStreamBusyError as exc:  # temporary: retry
+        _audit("error", str(exc))
+        busy = error_response(503, "stream_busy", str(exc))
+        busy.headers["Retry-After"] = str(RETRY_AFTER_S)
+        return busy
     except CapsuleUnusableError as exc:
         # Same code as a present-but-unusable capsule.yaml (_load_manifest).
         _audit("error", str(exc))

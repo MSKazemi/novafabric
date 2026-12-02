@@ -34,6 +34,7 @@ The signed *eval card* that a score references lives in ``eval/card.py`` (NF-002
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 from datetime import datetime, timezone
@@ -49,7 +50,11 @@ from novafabric._capsule_fs import (
     read_capsule_text,
     replace_capsule_file,
 )
+from novafabric._capsule_incomplete import is_partial_record
+from novafabric.capture._line_append import append_line
 from novafabric.capture._ulid import new_ulid
+
+logger = logging.getLogger(__name__)
 
 SCORE_SCHEMA_VERSION = "1.0.0"
 
@@ -166,13 +171,20 @@ def read_scores(path: str | Path, *, capsule_member: bool = False) -> list[Score
     """Read and validate every ``Score`` from a ``scores.jsonl`` file.
 
     Returns an empty list if the file does not exist (additive-first: a capsule
-    without a score log is valid, requirement 3). Blank lines are skipped.
+    without a score log is valid, requirement 3). Blank lines are skipped, and
+    so is a final line with no newline that is not JSON: a partial record an
+    interrupted append left behind (:func:`_skip_partial_final_line`). Any
+    other line that is not a valid ``Score`` raises :class:`ValueError`.
     """
     p = Path(path)
     if capsule_member:
         # A capsule's own scores.jsonl: never through a link, never a FIFO.
         try:
-            text = read_capsule_text(p.parent, p.name, operation="reading scores")
+            # surrogateescape: a record cut inside a multi-byte character is
+            # judged as a line below, not as an undecodable file.
+            text = read_capsule_text(
+                p.parent, p.name, operation="reading scores", errors="surrogateescape"
+            )
         except FileNotFoundError:
             return []
         except CapsuleEntryError as exc:
@@ -180,17 +192,39 @@ def read_scores(path: str | Path, *, capsule_member: bool = False) -> list[Score
     elif not p.exists():
         return []
     else:
-        text = p.read_text(encoding="utf-8")
+        text = p.read_text(encoding="utf-8", errors="surrogateescape")
     scores: list[Score] = []
-    for line_no, raw in enumerate(text.splitlines(), start=1):
+    # Only "\n" ends a record: str.splitlines would also split inside a JSON
+    # string at U+2028 / U+0085, which the JSON encoder writes unescaped.
+    lines = text.split("\n")
+    unterminated = lines[-1] != ""  # the final line has no newline after it
+    for line_no, raw in enumerate(lines, start=1):
         line = raw.strip()
         if not line:
             continue
         try:
             scores.append(Score.model_validate_json(line))
         except Exception as exc:  # noqa: BLE001 - re-raise with file context
+            if unterminated and line_no == len(lines) and _skip_partial_final_line(p, line):
+                continue
             raise ValueError(f"{p}:{line_no}: invalid Score record: {exc}") from exc
     return scores
+
+
+def _skip_partial_final_line(path: Path, line: str) -> bool:
+    """True (and logged) when *line*, the log's unterminated final line, is a partial record.
+
+    Every writer ends a record with a newline, and :func:`append_score` removes
+    the bytes of an append that failed part way; a final line with no newline
+    that is not JSON is what an append cut short some other way (its process
+    killed mid-write) leaves behind. That record is lost, so it is skipped
+    rather than making the whole log unreadable. Same rule as ``nova validate``
+    (:func:`novafabric._capsule_incomplete.is_partial_record`).
+    """
+    if not is_partial_record(line):
+        return False
+    logger.warning("scores_partial_final_line_skipped", extra={"path": str(path)})
+    return True
 
 
 def iter_scores(path: str | Path) -> Iterator[Score]:
@@ -198,15 +232,19 @@ def iter_scores(path: str | Path) -> Iterator[Score]:
     p = Path(path)
     if not p.exists():
         return
-    with p.open("r", encoding="utf-8") as fh:
+    with p.open("r", encoding="utf-8", errors="surrogateescape") as fh:
         for line_no, raw in enumerate(fh, start=1):
             line = raw.strip()
             if not line:
                 continue
             try:
-                yield Score.model_validate_json(line)
+                record = Score.model_validate_json(line)
             except Exception as exc:  # noqa: BLE001
+                # Only the final line can lack its newline: a partial record.
+                if not raw.endswith(("\n", "\r")) and _skip_partial_final_line(p, line):
+                    return
                 raise ValueError(f"{p}:{line_no}: invalid Score record: {exc}") from exc
+            yield record
 
 
 def effective_scores(scores: Iterable[Score]) -> list[Score]:
@@ -257,7 +295,9 @@ def append_score(path: str | Path, score: Score) -> None:
     p.parent.mkdir(parents=True, exist_ok=True)
     line = (score.model_dump_json(exclude_none=True) + "\n").encode("utf-8")
     with open_capsule_member_for_write(p, mode="a", operation="append_score") as fh:
-        fh.write(line)
+        # Locked; a failed write (disk full) leaves no partial line behind, and a
+        # log ending in a partial record is refused, never appended after (strict).
+        append_line(fh, line, strict=True, name=p.name, path=p)
 
 
 def write_scores(path: str | Path, scores: Iterable[Score]) -> None:

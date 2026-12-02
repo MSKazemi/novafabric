@@ -691,10 +691,16 @@ def open_capsule_file_for_write(
         raise ValueError(f"unknown write mode {mode!r}; use 'a', 'w' or 'x'") from None
     parts = _split_rel(rel)
     rel_s = "/".join(parts)
+    # An append opens read-write: the locked append reads the stream's last
+    # byte so a record never lands on a line an interrupted writer left open
+    # (capture/_line_append.py). A file its owner may write but not read is
+    # opened write-only, as before (that check is then skipped).
+    access = os.O_RDWR if mode == "a" else os.O_WRONLY
     flags = (
-        os.O_WRONLY | os.O_CREAT | mode_flag | _NOFOLLOW
+        access | os.O_CREAT | mode_flag | _NOFOLLOW
         | getattr(os, "O_NONBLOCK", 0) | _CLOEXEC
     )
+    write_only = (flags & ~os.O_RDWR) | os.O_WRONLY
     if os.open not in os.supports_dir_fd:  # pragma: no cover - non-POSIX fallback
         path = root
         for part in parts:
@@ -704,15 +710,29 @@ def open_capsule_file_for_write(
                     f"{rel_s} goes through a symlink ({part}); {operation} never follows one",
                     links=(rel_s,),
                 )
-        fd = _require_regular(os.open(path, flags, 0o666), rel_s)
+        try:
+            fd = os.open(path, flags, 0o666)
+        except PermissionError:
+            if flags == write_only:
+                raise
+            fd = os.open(path, write_only, 0o666)
+        fd = _require_regular(fd, rel_s)
         return os.fdopen(fd, "ab" if mode == "a" else "wb")
     dir_fd = _parent_dir_fd(root, parts, rel_s, operation, error)
     try:
         # Never O_TRUNC at open time: a hard-linked file gets its private copy
         # before anything is truncated or appended.
-        fd = _open_at(
-            parts[-1], flags & ~os.O_TRUNC, dir_fd, rel_s, operation, error, perms=0o666
-        )
+        try:
+            fd = _open_at(
+                parts[-1], flags & ~os.O_TRUNC, dir_fd, rel_s, operation, error, perms=0o666
+            )
+        except PermissionError:
+            if flags == write_only:
+                raise
+            fd = _open_at(
+                parts[-1], write_only & ~os.O_TRUNC, dir_fd, rel_s, operation, error,
+                perms=0o666,
+            )
         fd = _require_regular(fd, rel_s)
         try:
             if mode != "x" and os.fstat(fd).st_nlink > 1:
@@ -737,9 +757,10 @@ def _break_hard_link(fd: int, name: str, dir_fd: int, *, copy: bool) -> int:
     """
     old = os.fstat(fd)
     tmp = f".{name}.nf-tmp-{os.urandom(6).hex()}"
-    append = os.O_APPEND if copy else 0
+    # An append copy is read-write, like the descriptor it replaces.
+    access = os.O_RDWR | os.O_APPEND if copy else os.O_WRONLY
     new_fd = os.open(
-        tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW | _CLOEXEC | append, 0o666,
+        tmp, access | os.O_CREAT | os.O_EXCL | _NOFOLLOW | _CLOEXEC, 0o666,
         dir_fd=dir_fd,
     )
     try:

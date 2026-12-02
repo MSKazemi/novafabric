@@ -24,8 +24,11 @@ import json
 import logging
 import threading
 import time
+from collections import deque
 from pathlib import Path
 
+from novafabric._capsule_fs import CapsuleEntryError, open_capsule_member_for_write
+from novafabric.capture._line_append import append_line
 from novafabric.energy._readers import EnergyReader
 
 logger = logging.getLogger(__name__)
@@ -34,6 +37,10 @@ SAMPLES_FILE = "energy-samples.jsonl"
 
 #: default in-memory buffer size before a flush to disk
 _DEFAULT_BUFFER_MAX = 64
+
+#: Samples kept while flushes fail, as a multiple of ``buffer_max`` (the default
+#: ``max_pending``). Beyond it the oldest samples are dropped and counted.
+_PENDING_FACTOR = 16
 
 
 class EnergySampler:
@@ -50,6 +57,13 @@ class EnergySampler:
         Sampling period for the background loop, in milliseconds.
     buffer_max:
         Number of in-memory samples buffered before a flush to disk.
+    max_pending:
+        Most samples kept in memory while flushes fail (the disk is full, say);
+        default ``16 * buffer_max``. Past it the oldest sample is dropped and
+        counted, and the next flush that succeeds writes one gap marker first
+        (``gap: true``, ``domains_uj: {}``, ``dropped_samples: <n>``, at the
+        timestamp of the last dropped sample), so memory and the cost of each
+        retry stay bounded.
     """
 
     def __init__(
@@ -59,13 +73,21 @@ class EnergySampler:
         *,
         interval_ms: int = 1000,
         buffer_max: int = _DEFAULT_BUFFER_MAX,
+        max_pending: int | None = None,
     ) -> None:
         self.capsule_dir = Path(capsule_dir)
         self.reader = reader
         self.interval_ms = max(0, int(interval_ms))
         self.buffer_max = max(1, int(buffer_max))
         self._path = self.capsule_dir / SAMPLES_FILE
-        self._buffer: list[dict[str, object]] = []
+        self.max_pending = max(
+            self.buffer_max,
+            int(max_pending) if max_pending is not None else self.buffer_max * _PENDING_FACTOR,
+        )
+        self._buffer: deque[dict[str, object]] = deque()
+        #: Samples dropped while flushes failed, and the last one's timestamp.
+        self._dropped = 0
+        self._dropped_ts: object = None
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -110,6 +132,10 @@ class EnergySampler:
         if ranges:
             record["max_range_uj"] = ranges
         with self._lock:
+            if len(self._buffer) >= self.max_pending:
+                dropped = self._buffer.popleft()  # flushes keep failing: bound memory
+                self._dropped += 1
+                self._dropped_ts = dropped.get("ts")
             self._buffer.append(record)
             if len(self._buffer) >= self.buffer_max:
                 self._flush_locked()
@@ -124,12 +150,23 @@ class EnergySampler:
     def _flush_locked(self) -> None:
         if not self._buffer:
             return
+        # The whole buffer is one locked append: when a write fails part way
+        # (disk full) none of it stays in the stream, and the buffer is kept, so
+        # the next flush neither glues onto a partial line nor writes a sample twice.
+        records: list[dict[str, object]] = list(self._buffer)
+        if self._dropped:
+            records.insert(0, {
+                "ts": self._dropped_ts, "domains_uj": {}, "gap": True,
+                "dropped_samples": self._dropped,
+            })
+        body = "".join(json.dumps(record, separators=(",", ":")) + "\n" for record in records)
         try:
             self.capsule_dir.mkdir(parents=True, exist_ok=True)
-            with self._path.open("a") as fh:
-                for record in self._buffer:
-                    fh.write(json.dumps(record, separators=(",", ":")) + "\n")
-        except OSError:
+            with open_capsule_member_for_write(
+                self._path, mode="a", operation="the energy sampler"
+            ) as fh:
+                append_line(fh, body.encode("utf-8"))
+        except (OSError, CapsuleEntryError):
             logger.warning(
                 "energy sampler could not flush %d samples to %s",
                 len(self._buffer),
@@ -138,6 +175,8 @@ class EnergySampler:
             )
             return
         self._buffer.clear()
+        self._dropped = 0
+        self._dropped_ts = None
 
     # --- background thread -------------------------------------------------
 

@@ -18,7 +18,7 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
 )
 from novafabric._capsule_incomplete import (
-    CAPSULE_STREAM_FILES,
+    capsule_jsonl_streams,
     capsule_streams_present,
     manifest_marks_incomplete,
     torn_jsonl_streams,
@@ -276,14 +276,18 @@ def _validate_capsule(capsule_dir: Path) -> None:
 
     _emit_capsule_validated(capsule_dir, errors)
 
-    # Advisory (never an error): whole lines of a capture stream that do not
-    # parse. Readers skip them (nova diff counts them), so say so here.
-    for name in CAPSULE_STREAM_FILES:
+    # Advisory (never an error): whole lines of a capsule-root stream that do
+    # not parse -- a record glued onto a partial one, or an interrupted record a
+    # later append moved off the final line. lineage.jsonl has its own per-line
+    # check above. Bounded by capsule_jsonl_streams (at most 64 streams).
+    for name in capsule_jsonl_streams(capsule_dir):
+        if name == "lineage.jsonl":
+            continue
         count, first = unparseable_whole_lines(capsule_dir, name)
         if count:
             console.print(
                 f"[yellow]⚠[/yellow] {name}: {count} line(s) are not valid JSON "
-                f"(first at line {first}); readers skip them"
+                f"(first at line {first})"
             )
 
     if errors:

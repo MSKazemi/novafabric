@@ -4297,9 +4297,11 @@ def create_app(
 
         from novafabric.eval.score_config import ScoreConfigViolation  # noqa: PLC0415
         from novafabric.eval.score_submission import (  # noqa: PLC0415
+            RETRY_AFTER_S,
             CapsuleNotFoundError,
             CapsuleUnusableError,
             IdempotencyConflictError,
+            ScoresStreamBusyError,
             ScoreSubmissionRequest,
             SubjectNotFoundError,
             SubmissionInvalidError,
@@ -4326,7 +4328,8 @@ def create_app(
             )
 
         try:
-            result = submit_request(cdir, request, db_path=db_path)
+            # Off the event loop: the append may wait (bounded) for the stream lock.
+            result = await asyncio.to_thread(submit_request, cdir, request, db_path=db_path)
         except SubmissionInvalidError as exc:
             _audit("error", error=str(exc))
             raise HTTPException(status_code=400, detail=str(exc))
@@ -4339,6 +4342,11 @@ def create_app(
         except (SupersedesNotFoundError, ScoreConfigViolation) as exc:
             _audit("error", error=str(exc))
             raise HTTPException(status_code=422, detail=str(exc))
+        except ScoresStreamBusyError as exc:  # temporary: retry
+            _audit("error", error=str(exc))
+            raise HTTPException(
+                status_code=503, detail=str(exc), headers={"Retry-After": str(RETRY_AFTER_S)}
+            )
         except CapsuleUnusableError as exc:
             _audit("error", error=str(exc))
             raise HTTPException(status_code=422, detail=str(exc))
