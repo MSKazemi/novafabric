@@ -1,6 +1,8 @@
 /**
  * Lineage explorer: semantic zoom (overview -> runs & assets -> calls), a scoped neighbourhood
- * view (depth 1-3) entered from a run or asset, and a table view of the same nodes and edges.
+ * view (depth 1-3) entered from a run or asset, and two text alternatives to the graph: a
+ * table view and a keyboard-walkable outline (ARIA tree) of the same nodes and edges. When a
+ * node is selected inside a scope, the path from the scope to it is explained in words.
  *
  * Every level draws a bounded number of nodes; the rest are counted, never silently dropped.
  * The scope, depth, level and view live in the URL (`lineage_*`), so a scoped view is
@@ -36,9 +38,18 @@ import {
 import LineageGraph from '../../../lineage/LineageGraph';
 import CopyButton from '../../../ui/CopyButton';
 import { EdgeTable, NodeTable, type TableNode } from './LineageTable';
+import LineageOutline from './LineageOutline';
+import LineagePath from './LineagePath';
+import { shownSummary } from '../../../../lib/lineageOutline';
 import LineageOverviewGraph, { plural } from './LineageOverviewGraph';
 
-type ViewMode = 'graph' | 'table';
+type ViewMode = 'graph' | 'table' | 'outline';
+
+const VIEW_LABEL: Record<ViewMode, string> = { graph: 'Graph', table: 'Table', outline: 'Outline' };
+
+function parseView(raw: string): ViewMode {
+  return raw === 'table' || raw === 'outline' ? raw : 'graph';
+}
 
 const PILL = 'px-2.5 py-1 text-[11px] rounded border transition-colors disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]';
 const PILL_ON = 'border-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_15%,transparent)] text-[var(--color-accent)]';
@@ -120,6 +131,7 @@ type StoreCheck =
 
 const CALLS_BLOCKED = 'Scope to a run first: calls are read from one run\'s capsule.';
 const GRAPH_BLOCKED = 'The calls of one run are a flat list; they have a table view only.';
+const OUTLINE_BLOCKED = 'The overview and the calls level have no outline; use the table view.';
 
 /** Wait this long after the scope or depth last changed before querying the store. */
 export const STORE_CHECK_DEBOUNCE_MS = 300;
@@ -209,7 +221,7 @@ export default function LineageExplorer({
 
   const focus = focusRaw || null;
   const depth = parseDepth(depthRaw);
-  const view: ViewMode = viewRaw === 'table' ? 'table' : 'graph';
+  const view: ViewMode = parseView(viewRaw);
   const focusKind = focus ? splitNodeId(focus).kind : '';
   const runScope = focus && focusKind === 'run' ? splitNodeId(focus).ref : null;
   const requestedZoom = parseZoom(zoomRaw);
@@ -268,10 +280,13 @@ export default function LineageExplorer({
   // reason it is disabled is also given as its description (WCAG 1.3.1, 3.3.2).
   const callsBlockedId = useId();
   const graphBlockedId = useId();
+  const outlineBlockedId = useId();
 
   const cli = scopeCliCommands(focus, depth);
   const graphNodeCount = nodeIdsOf(bounded.edges).length;
   const hiddenForView = view === 'graph' ? bounded.totalNodes - graphNodeCount : bounded.hiddenNodes;
+  // The outline has no overview or call level; there it falls back to the table.
+  const effectiveView: ViewMode = zoom === 'call' ? 'table' : view === 'outline' && zoom !== 'entity' ? 'table' : view;
 
   return (
     <section aria-label="Lineage explorer" className="space-y-3">
@@ -280,6 +295,7 @@ export default function LineageExplorer({
         {/* Hidden: read only as the description of the disabled button that points at it. */}
         <span id={callsBlockedId} hidden>{CALLS_BLOCKED}</span>
         <span id={graphBlockedId} hidden>{GRAPH_BLOCKED}</span>
+        <span id={outlineBlockedId} hidden>{OUTLINE_BLOCKED}</span>
         <div role="group" aria-label="Zoom level" className="flex items-center gap-1">
           <span className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] mr-1">Level</span>
           {ZOOM_LEVELS.map((z) => {
@@ -302,20 +318,23 @@ export default function LineageExplorer({
         </div>
         <div role="group" aria-label="Presentation" className="flex items-center gap-1">
           <span className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] mr-1">View</span>
-          {(['graph', 'table'] as ViewMode[]).map((v) => {
-            const disabled = v === 'graph' && zoom === 'call';
+          {(['graph', 'table', 'outline'] as ViewMode[]).map((v) => {
+            const graphOff = v === 'graph' && zoom === 'call';
+            const outlineOff = v === 'outline' && zoom !== 'entity';
+            const disabled = graphOff || outlineOff;
+            const on = effectiveView === v;
             return (
               <button
                 key={v}
                 type="button"
-                aria-pressed={view === v || (zoom === 'call' && v === 'table')}
+                aria-pressed={on}
                 disabled={disabled}
-                title={disabled ? GRAPH_BLOCKED : undefined}
-                aria-describedby={disabled ? graphBlockedId : undefined}
+                title={graphOff ? GRAPH_BLOCKED : outlineOff ? OUTLINE_BLOCKED : undefined}
+                aria-describedby={graphOff ? graphBlockedId : outlineOff ? outlineBlockedId : undefined}
                 onClick={() => setViewRaw(v)}
-                className={`${PILL} ${view === v || (zoom === 'call' && v === 'table') ? PILL_ON : PILL_OFF}`}
+                className={`${PILL} ${on ? PILL_ON : PILL_OFF}`}
               >
-                {v === 'graph' ? 'Graph' : 'Table'}
+                {VIEW_LABEL[v]}
               </button>
             );
           })}
@@ -417,7 +436,7 @@ export default function LineageExplorer({
             Overview: {plural('node kind', ov.clusters.length)}, {plural('relationship type', ov.links.length)}
             {focus ? ' in this neighbourhood' : ''}. Choose a kind to see its runs, assets or artifacts.
           </p>
-          {view === 'graph' && <LineageOverviewGraph clusters={ov.clusters} links={ov.links} onPick={(k) => { setKindFilter(k); setZoomRaw('entity'); }} />}
+          {effectiveView === 'graph' && <LineageOverviewGraph clusters={ov.clusters} links={ov.links} onPick={(k) => { setKindFilter(k); setZoomRaw('entity'); }} />}
           <div role="group" aria-label="Zoom into a node kind" className="flex flex-wrap gap-2">
             {ov.clusters.map((c) => (
               <button
@@ -430,7 +449,7 @@ export default function LineageExplorer({
               </button>
             ))}
           </div>
-          {view === 'table' && (
+          {effectiveView === 'table' && (
             <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] overflow-x-auto">
               <table className="w-full text-xs">
                 <caption className="text-left px-3 py-2 text-[11px] text-[var(--color-text-muted)]">
@@ -462,6 +481,17 @@ export default function LineageExplorer({
 
       {zoom === 'entity' && (
         <div className="space-y-3">
+          <p className="text-[11px] text-[var(--color-text-muted)]" data-testid="lineage-shown-summary">
+            {shownSummary({
+              shown: bounded.totalNodes - hiddenForView,
+              total: bounded.totalNodes,
+              scope: focus ? { focus, depth } : null,
+              kindFilter,
+            })}
+          </p>
+          {focus && selected && selected !== focus && (
+            <LineagePath edges={scopedEdges} from={focus} to={selected} />
+          )}
           <MoreControl
             hidden={hiddenForView}
             noun="node"
@@ -483,6 +513,16 @@ export default function LineageExplorer({
                 ? 'No loaded edges in this neighbourhood.'
                 : 'No lineage edges yet. Run captures that consume registered assets to build the graph.'}
               onNodeSelect={handleGraphSelect}
+            />
+          ) : view === 'outline' ? (
+            <LineageOutline
+              key={`${focus ?? 'all'}:${depth}:${kindFilter}`}
+              nodeIds={bounded.nodeIds}
+              edges={bounded.edges}
+              focus={focus}
+              hops={scope?.hops}
+              selected={selected}
+              onSelect={selectFromTable}
             />
           ) : (
             <div className="space-y-3">
