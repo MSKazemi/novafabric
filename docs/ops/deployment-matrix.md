@@ -1,81 +1,148 @@
 # Deployment matrix: compatibility, operations and CI evidence
 
 This page compares every deployment path in the repository side by side:
-how mature it is, what it needs, how it is backed up and upgraded, and what
-CI actually runs for it. It does not replace the install guide.
+how mature it is, what it needs, which versions CI pins or tests, which
+artifacts are published for which OS and architecture, how each path is backed
+up and upgraded, and what CI actually runs for it. It is the one compatibility
+matrix for NovaFabric. It does not replace the install guide:
 [Installation options and software stack](../installation.md) is still the
-place to start; this page links back to it and to the runbooks it names.
+place to start, and the [operator playbook](playbook.md) holds the numbered
+install, back-up, restore, upgrade and roll-back checklists. This page links to
+them rather than repeating them.
 
 **How the cells were filled.** Each cell comes from code, a chart or Compose
 file, or a GitHub Actions workflow in this repository, read at `main`
-`8875b8b7` on 2026-11-27. A cell says **not verified** when nothing in the
+`6e7b579c` on 2026-12-02. A cell says **not verified** when nothing in the
 repository shows the claim one way or the other. Maturity uses the
-documentation labels: **works today**, **experimental**, **planned**,
-**future design**. A path that exists only in an open pull request is marked
-**in review, PR #N**. It is not available on `main`.
+documentation labels: **works today**, **experimental**, **planned** (only
+with a target in [ROADMAP.md](../../ROADMAP.md)), **future design**. A path
+that exists only in an open pull request is marked **in review, PR #N**. It is
+not available on `main`.
 
 **"CI exercises"** names the workflow file and job. A test that CI collects
 but skips (because it needs a live cluster, Docker Compose or a real SLURM
-scheduler) does not count. Those skips are listed as gaps.
+scheduler) does not count. Those skips are listed as gaps. The trigger, timeout
+and permissions of every workflow are in the [CI workflow matrix](../ci.md).
+`tests/docs/test_deployment_matrix_references_exist.py` fails when this page
+names a workflow file or repository path that does not exist, and skips with
+the rows to rewrite when a workflow this page calls "in review" has landed.
 
 ## Platform and access
 
 | Path | Maturity | OS / arch / Python | Required external services | Storage backend | Auth options | TLS |
 |---|---|---|---|---|---|---|
 | **Local CLI** — `pip install novafabric` | **works today** (package classifier `Development Status :: 4 - Beta`) | Python `>=3.12`; pure-Python wheel (`py3-none-any`). The only OS classifier is `POSIX :: Linux`. CI runs Python 3.12 on `ubuntu-24.04` x86_64 only. macOS, Windows, arm64 and Python 3.13+: **not verified** | None | Capsule directories on the local filesystem, plus a SQLite registry (`$NOVAFABRIC_HOME/registry.db`) | None (no listener); OS file permissions | Not applicable (no listener) |
-| **Local dashboard** — `novafabric[serve]`, `nova serve --experimental` | **experimental** (the `--experimental` flag is required) | Same as the local CLI. The frontend ships inside the wheel, so Node.js is not needed to run it | None | The same capsule directory and SQLite registry; DuckDB runs in-process for the topology view | A session token with `admin` scope, written to a mode-0600 file; narrower tokens are minted with `POST /api/admin/tokens`. No OIDC | Off by default. `--tls-cert`/`--tls-key` or `NOVA_TLS_CERT_PATH`/`NOVA_TLS_KEY_PATH`. Binds `127.0.0.1:4321` and refuses a non-loopback bind unless `--insecure` is given |
+| **Local dashboard** — `novafabric[serve]`, `nova serve --experimental` | **experimental** (the `--experimental` flag is required) | Same as the local CLI. The frontend ships inside the wheel (`src/novafabric/serve/static/`), so Node.js is not needed to run it | None | The same capsule directory and SQLite registry; DuckDB runs in-process for the topology view | A session token with `admin` scope, written to a mode-0600 file; narrower tokens are minted with `POST /api/admin/tokens`. No OIDC | Off by default. `--tls-cert`/`--tls-key` or `NOVA_TLS_CERT_PATH`/`NOVA_TLS_KEY_PATH`. Binds `127.0.0.1:4321` and refuses a non-loopback bind unless `--insecure` is given |
 | **Single-host pip server** — `novafabric[server]`, `nova server start` | **experimental**, single-tenant | Same as the local CLI | None for SQLite. Postgres is opt-in; CI tests against Postgres 16 | Capsule directory on the server filesystem; SQLite (default) or Postgres via `--backend postgres` | Local bearer token (default); OIDC/JWKS; API keys (`nova server api-key create`); offline ed25519 tokens (`nova server issue-token`); SAML assertion verification (experimental, partial); SCIM provisioning (off by default); `--insecure-no-auth` as an explicit opt-out | Native listener TLS through the `tls:` block or `NOVA_TLS_ENABLED`/`NOVA_TLS_CERT_PATH`/`NOVA_TLS_KEY_PATH`. It fails closed on a missing file or a group- or world-readable key. A reverse proxy also works |
-| **Docker Compose, default profile** — Postgres + `nova serve` | **experimental** | Image `python:3.12-slim` (pinned by digest). Built for `linux/amd64` and `linux/arm64` on release tags; only amd64 is built on pull requests; neither image is started in CI | Postgres 16 (`postgres:16-alpine`). The entrypoint waits for Postgres in **both** modes | Host bind mount `${NOVA_DATA_DIR:-~/novafabric-data}` (capsules + registry), named volumes `pg-data` and `kuzu-data`, metadata in Postgres | Dashboard mode (default): shared `admin` token in the container logs. `NOVA_MODE=server`: server auth as above; OIDC needs a mounted `server.yaml` | None configured. The dashboard runs with `--insecure` inside the container and is published on host `127.0.0.1:4321` only |
-| **Docker Compose, `prod` profile** — adds ClickHouse, NATS, Kafka, PgBouncer, JanusGraph | **experimental** (an integration/example stack) | As the default profile | ClickHouse 24.12, NATS 2.10, Kafka 3.9.0, PgBouncer v1.25.2-p0, JanusGraph 1.1.0 (images pinned in `docker-compose.yml`) | As the default profile, plus ClickHouse (cost data) and JanusGraph (lineage) volumes | As the default profile | None configured. Service ports are published on host loopback only |
-| **Docker Compose, `age` profile** — standalone Apache AGE | **experimental** | `apache/age:release_PG16_1.6.0` | Starts only the AGE service | Named volume `age-data` | Example Postgres credentials in the Compose file | None configured. Published on host `127.0.0.1:5433` |
-| **Helm chart** — `deploy/helm/novafabric` | **experimental** (chart README) | Image as above. The chart declares no `kubeVersion`; supported Kubernetes versions: **not verified** | A Kubernetes cluster and a storage class. Postgres is either the bundled single-replica `postgres:16-alpine` (evaluation only) or an external one (`externalDatabase.*`). An ingress controller if `ingress.enabled` | PVC at `/data` (`ReadWriteOnce`, 5Gi default) for capsules, SQLite and KuzuDB; Postgres for metadata (bundled PVC 8Gi) | `mode: server` (default): local bearer token at `$NOVAFABRIC_HOME/.server-token`, API keys, OIDC through a mounted `server.yaml`. `mode: dashboard`: shared `admin` token; refuses to render without `serve.insecure` and the acknowledgement value | At the Ingress (`ingress.tls`). Native listener TLS would need certificate files in the pod; the chart has no values key for extra volumes (**not verified** as a working setup) |
+| **Docker Compose, default profile** — Postgres + `nova serve`, from a source checkout | **experimental** | Image `python:3.12-slim` (pinned by digest). Published for `linux/amd64` and `linux/arm64` on release tags; see [published artifacts](#published-artifacts-and-platforms) | Postgres 16 (`postgres:16-alpine`, tag only, no digest). The entrypoint waits for Postgres in **both** modes | Host bind mount `${NOVA_DATA_DIR:-~/novafabric-data}` (capsules + registry), named volumes `pg-data` and `kuzu-data`, metadata in Postgres | Dashboard mode (default): shared `admin` token in the container logs. `NOVA_MODE=server`: server auth as above; OIDC needs a mounted `server.yaml`. Database passwords are required variables with no default (`scripts/compose_bootstrap.py` writes them to `deploy/docker/.env`, mode 0600) | None configured. The dashboard runs with `--insecure` inside the container and is published on host `127.0.0.1:4321` only |
+| **Docker Compose, `prod` profile** — adds ClickHouse, NATS, Kafka, PgBouncer, JanusGraph | **experimental** (an integration/example stack) | As the default profile | ClickHouse 24.12, NATS 2.10, Kafka 3.9.0, PgBouncer v1.25.2-p0, JanusGraph 1.1.0 (tags in `deploy/docker/docker-compose.yml`, no digests) | As the default profile, plus ClickHouse (cost data) and JanusGraph (lineage) volumes | As the default profile; the ClickHouse password is also a required variable | None configured. Service ports are published on host loopback only |
+| **Docker Compose, `age` profile** — standalone Apache AGE | **experimental** | `apache/age:release_PG16_1.6.0` | Starts only the AGE service | Named volume `age-data` | Password from the required `NOVA_AGE_PASSWORD` variable | None configured. Published on host `127.0.0.1:5433` |
+| **Compose release bundle** — `scripts/build_compose_bundle.py` (`deploy/docker/release/`) | **experimental**. The script that builds and checks the bundle works; no release workflow builds or publishes one ([installation](../installation.md#compose-release-bundle-experimental)) | The published image, pinned by tag **and** digest at bundle build time; Docker Engine with the Compose v2 plugin | Postgres 16 (`postgres:16-alpine`, digest pinned at build time) | As the default profile | As the default profile (dashboard on `127.0.0.1:4321`) | None configured |
+| **Helm chart** — `deploy/helm/novafabric` | **experimental** (chart README). `values-production.yaml` is **experimental**; its rendered settings are checked in CI, not installed | Image as above. The chart declares no `kubeVersion`. CI installs it into one Kind cluster whose Kubernetes version is not pinned (see [versions](#versions-ci-pins-or-tests)); other Kubernetes versions and managed services: **not verified** | A Kubernetes cluster and a storage class. Postgres is either the bundled single-replica `postgres:16-alpine` (evaluation only) or an external one (`externalDatabase.*`). An ingress controller if `ingress.enabled` | PVC at `/data` (`ReadWriteOnce`, 5Gi default, 20Gi in `values-production.yaml`) for capsules, SQLite and KuzuDB; Postgres for metadata (bundled PVC 8Gi) | `mode: server` (default): local bearer token at `$NOVAFABRIC_HOME/.server-token`, API keys, OIDC through a `server.yaml` mounted with `extraVolumes`/`extraVolumeMounts`. `mode: dashboard`: shared `admin` token; refuses to render without `serve.insecure` and the acknowledgement value | At the Ingress (`ingress.tls`). Native listener TLS needs certificate files in the pod (`extraVolumes`); **not verified** as a working setup |
 | **HPC / SLURM capture** — `nova capture --runner slurm` | **experimental** (ROADMAP v0.6 row). [Deployment topologies](../architecture/deployment-topologies.md) lists the runner as works today; the two pages disagree, and CI tests only mocked submission | Linux submit and compute nodes with `sbatch`, `scontrol` and `sacct`; Python `>=3.12` reachable from compute nodes. ROADMAP records a manual check on SLURM 23.11; other SLURM versions: **not verified** | A SLURM cluster; a filesystem shared by the submit and compute nodes (the runner copies no artifacts); `slurmdbd` for the `sacct` fallback | Capsule directory on the shared filesystem; SQLite registry on the submit side | The scheduler's own; NovaFabric adds none | Not applicable |
-| **HPC collector tier** — `deploy/hpc/` (prolog/epilog, NATS templates, Ansible playbook, test cluster) | **experimental** (ROADMAP.md, Phase 2 collector tier; `deploy/hpc/README.md` still says planned and gives no target). The `novafabric-hpc-hub` binary is a stub that exits "not implemented" (**future design**) | SLURM `>=22.05`, NATS Server `>=2.10` (prerequisites stated in the README); **not verified** on any cluster | SLURM, NATS JetStream, the Go spool forwarder | Node spool (`$NOVAFABRIC_HOME/spool`) → NATS JetStream; the server is not fed from it | **not verified** | **not verified** |
-| **Offline install** — wheel mirror + signed bundle format | Wheel mirroring: **works today** (standard `pip download` / `pip install --no-index`). Signed bundle: **experimental**, format and verifier only | As the local CLI. Wheels must match the target Python and platform | None at install time | As the profile you install | As the profile you install | As the profile you install |
+| **HPC collector tier** — `collector/` (Go) and `deploy/hpc/` (prolog/epilog, NATS templates, Ansible playbook, test cluster) | **experimental** (ROADMAP.md, Phase 2 collector tier; `deploy/hpc/README.md` still says planned and gives no target). The `novafabric-hpc-hub` binary is a stub that exits "not implemented" (**future design**) | Built with Go 1.26.11 on `ubuntu-24.04` x86_64 only. SLURM `>=22.05`, NATS Server `>=2.10` (prerequisites stated in the README); **not verified** on any cluster | SLURM, NATS JetStream, the Go spool forwarder | Node spool (`$NOVAFABRIC_HOME/spool`) → NATS JetStream; the server is not fed from it | **not verified** | **not verified** |
+| **Offline install, wheel mirror** — `pip download` / `pip install --no-index` | **works today** (standard Python packaging) | As the local CLI. Wheels must match the target Python and platform | None at install time | As the profile you install | As the profile you install | As the profile you install |
+| **Offline install, signed closure bundle** — `scripts/build_airgap_bundle.py` + the stdlib `verify_airgap_bundle.py` shipped inside it | **experimental** ([air-gapped install §8](air-gapped-install.md#8-signed-air-gap-bundle-with-a-complete-wheelhouse-adr-0249)). No release publishes a bundle | Python 3.12 on Linux x86_64 in CI; the verifier needs only the standard library plus `openssl` or `cryptography` | None at install time | As the profile you install | As the profile you install | As the profile you install |
+| **Air-gap directory check** — `scripts/verify_airgap_release.py` (release artifacts + Compose bundle + image archives) | **experimental** ([air-gapped install §8.5](air-gapped-install.md#85-compose-stack-images-experimental)) | Python 3 standard library | None | Not applicable | Not applicable | Not applicable |
 | **Ansible single-host role** | **in review, PR #354** | Not on `main` — see the PR | — | — | — | — |
 | **OpenTofu single-host module** (AWS EC2 and GCP Compute examples) | **in review, PR #356** | Not on `main` — see the PR | — | — | — | — |
-| **Air-gap closure bundle** (complete wheelhouse + offline verifier) | **in review, PR #353** | Not on `main` — see the PR | — | — | — | — |
 
 ## Operations and evidence
 
 | Path | Backup / restore | Upgrade path | What CI actually exercises | Known gaps |
 |---|---|---|---|---|
-| **Local CLI** | `nova backup create` / `nova backup verify` / `nova restore`, local profile (**experimental**): registry snapshot + capsules + redacted config, DSSE-signed when a local NovaSeal profile exists. Key material never goes into a set | `pip install -U novafabric`, then `nova doctor --check-storage`; run `nova db upgrade --track registry --backend sqlite` if it reports pending migrations. No supported schema downgrade; restore a pre-upgrade backup instead | `ci.yml`: `lint` (CLI `--version`/`--help` smoke), `unit` (6 shards, including `tests/backup/`), `golden-capsule` (wheel built and installed into a clean venv), `capture-overhead-gate`, `seal-latency-gate`. `publish-pypi.yml` on `v*` tags | No CI on macOS, Windows, arm64 or Python other than 3.12. Capsules can hold model prompts and responses by default ([installation](../installation.md#security-and-production-readiness-limits)) |
-| **Local dashboard** | As the local CLI (same files) | `pip install -U 'novafabric[serve]'`; otherwise as the local CLI | `ci.yml` `unit` (`tests/test_serve_*.py`, `tests/serve/`, `tests/cli/test_serve_printed_urls.py`); `dashboard.yml` (type-check, vitest, build; runs only when `packages/nova-dashboard/**` changes); `nightly-scale-gates.yml` `dashboard-scale` (100K-row SQLite p95 gate). Browser (Playwright) suites are not run in CI (`ci.yml` comment) | Not read-only: the `admin` token can delete runs and erase PII. Single-tenant: `NOVAFABRIC_SERVE_TENANCY=multi` is refused while any store is unsafe |
-| **Single-host pip server** | Local profile as above; `nova backup create --profile pg` adds a `pg_dump` member, and `nova restore` restores it with `pg_restore`. Restore needs the Postgres client tools on `PATH` | `pip install -U 'novafabric[server]'` → `nova db upgrade --track registry --backend postgres` → restart the single writer. The server refuses to start on a schema behind or ahead of the package (override: `NOVAFABRIC_ALLOW_SCHEMA_SKEW=1`). Steps: [upgrade guide §3](upgrade-guide.md#3-standard-upgrade--server-mode-postgres) | `ci.yml` `unit` (server, auth, RBAC, TLS — including a real HTTPS round trip in `tests/server/test_tls.py` — and the pg restore cycle against a testcontainers Postgres); `ci.yml` `integration` (Postgres 16 service, `alembic -c alembic-postgres.ini upgrade head`, `tests/integration/`); `metadata_store_security_gate.yml` (RLS checks on Postgres, on metadata-store path changes); `nightly-scale-gates.yml` `postgres-scale` | No service unit or process supervisor ships on `main` (the Ansible PR adds one). `--workers N` is not high availability; one writer only. Capsule bytes are served from the filesystem only; the object store is not wired into server routes. More than one organization is refused unless the operator accepts a shared capsule store |
-| **Docker Compose, default profile** | No backup service in the Compose file. `nova backup create` (including `--profile pg`) is in the image, but no workflow runs it against this stack: **not verified** | `docker compose ... up --build -d`; the entrypoint runs `nova db upgrade --backend postgres --revision head` on every start | `release-toolchain.yml` `image-toolchain`: builds the Dockerfile for amd64 without pushing, when `deploy/docker/**`, `pyproject.toml` or `uv.lock` change. `ci.yml` `unit`: static checks only (`tests/deploy/test_image_pins.py`, `tests/docs/test_force_include_reaches_the_docker_build.py`, `tests/packaging_metadata/test_dockerfile_nonroot.py`). **Nothing runs `docker compose up`** | Example credentials (`nova`/`nova`) are written into the Compose file (PR #345, in review, changes this). The entrypoint migrates only the default `metadata` track, while the server's schema guard checks the `registry` track; effect on an upgrade: **not verified** |
-| **Docker Compose, `prod` profile** | None for ClickHouse, NATS, Kafka or JanusGraph data | As the default profile | Image pins only (`tests/deploy/test_image_pins.py`); the profile is never started in CI | Example credentials (ClickHouse `novapass`). No Kafka client in `src/` (Kafka is only a service here). The `nova` service connects to Postgres directly, not through PgBouncer |
+| **Local CLI** | `nova backup create` / `nova backup verify` / `nova restore`, local profile (**experimental**): registry snapshot + capsules + redacted config, DSSE-signed when a local NovaSeal profile exists. Key material never goes into a set | `pip install -U novafabric`, then `nova doctor --check-storage`; run `nova db upgrade --track registry --backend sqlite` if it reports pending migrations. No supported schema downgrade; restore a pre-upgrade backup instead | `ci.yml`: `lint` (CLI `--version`/`--help` smoke), `unit` (6 shards, including `tests/backup/`), `golden-capsule` (wheel built and installed into a clean venv), `capture-overhead-gate`, `seal-latency-gate`. `capture-action.yml` (the composite capture action, success and failure paths). `publish-pypi.yml` on `v*` tags | No CI on macOS, Windows, arm64 or Python other than 3.12. Capsules can hold model prompts and responses by default ([installation](../installation.md#security-and-production-readiness-limits)). A CI backup/restore drill through the real CLI is **in review, PR #341** |
+| **Local dashboard** | As the local CLI (same files) | `pip install -U 'novafabric[serve]'`; otherwise as the local CLI | `ci.yml` `unit` (`tests/test_serve_*.py`, `tests/serve/`, `tests/cli/test_serve_printed_urls.py`); `ci.yml` `web` (`ui/dashboard`: type check, vitest, build, gzip bundle budget); `dashboard-browser.yml` `browser-gates` (Chromium against mocked API responses: DOM, heap and listener budgets, no false verified status; runs when `ui/dashboard/**` changes); `nightly-scale-gates.yml` `dashboard-scale` (100K-row SQLite p95 gates) | The browser gates use mocked responses, not a running `nova serve`. Not read-only: the `admin` token can delete runs and erase PII. Single-tenant: `NOVAFABRIC_SERVE_TENANCY=multi` is refused while any store is unsafe |
+| **Single-host pip server** | Local profile as above; `nova backup create --profile pg` adds a `pg_dump` member, and `nova restore` restores it with `pg_restore`. Restore needs the Postgres client tools on `PATH` | `pip install -U 'novafabric[server]'` → `nova db upgrade --track registry --backend postgres` → restart the single writer. The server refuses to start on a schema behind or ahead of the package (override: `NOVAFABRIC_ALLOW_SCHEMA_SKEW=1`). Steps: [upgrade guide §3](upgrade-guide.md#3-standard-upgrade--server-mode-postgres). Before starting, `nova doctor --check-server` runs a read-only deployment preflight (**experimental**) | `ci.yml` `unit` (server, auth, RBAC, TLS — including a real HTTPS round trip in `tests/server/test_tls.py` — the pg restore cycle against a testcontainers Postgres, and `tests/cli/test_doctor_server_preflight.py`); `ci.yml` `integration` (Postgres 16 service, `alembic -c alembic-postgres.ini upgrade head`, `tests/integration/`); `metadata_store_security_gate.yml` (RLS checks on Postgres, on metadata-store path changes); `nightly-scale-gates.yml` `postgres-scale` | No service unit or process supervisor ships on `main` (the Ansible role, PR #354, adds one). `--workers N` is not high availability; one writer only. Capsule bytes are served from the filesystem only; the object store is not wired into server routes. More than one organization is refused unless the operator accepts a shared capsule store |
+| **Docker Compose, default profile** | No backup service in the Compose file. `nova backup create` (including `--profile pg`) is in the image, but no workflow runs it against this stack: **not verified** | `docker compose ... up --build -d`; the entrypoint migrates on every start: the `registry` track in server mode (`NOVA_MODE=server`), the `metadata` track in dashboard mode. `scripts/compose_preflight.py` checks the host and the configuration first, read-only (**experimental**) | `release-toolchain.yml` `image-toolchain`: builds the Dockerfile for amd64 without pushing, when `deploy/docker/**`, `pyproject.toml` or `uv.lock` change. `ci.yml` `unit`: static and script checks only (`tests/deploy/test_image_pins.py`, `test_compose_bootstrap.py`, `test_compose_preflight.py`, `test_entrypoint_migrates_the_registry_track.py`, `tests/docs/test_compose_no_literal_secrets.py`, `tests/packaging_metadata/test_dockerfile_nonroot.py`). **Nothing runs `docker compose up`** | A stack created before the required-secrets change keeps the old password in its volume until you rotate it ([installation](../installation.md)). Teardown: never `docker compose down -v` (it deletes the volumes); no teardown checklist exists |
+| **Docker Compose, `prod` profile** | None for ClickHouse, NATS, Kafka or JanusGraph data | As the default profile | Image pins only (`tests/deploy/test_image_pins.py`); the profile is never started in CI | No Kafka client in `src/` (Kafka is only a service here). The `nova` service connects to Postgres directly, not through PgBouncer |
 | **Docker Compose, `age` profile** | None | Not covered | `ci.yml` `unit`: `tests/deploy/test_compose_profiles.py` (YAML structure), `tests/lineage/test_age_backend.py` (AGE in testcontainers). The live Compose test is opt-in and skipped (`NOVAFABRIC_RUN_DOCKER_COMPOSE_TESTS=1`) | Experimental lineage backend; not part of `prod` |
-| **Helm chart** | None in the chart (no CronJob, no Postgres backup). **not verified** | `helm upgrade`; the `migrate` init container runs `nova db upgrade --backend postgres --revision head`. Crossing v0.102.0 refuses until `upgradeAcknowledged: true`. Keep `replicaCount: 1` | `ci.yml` `unit`: `helm template` tests (`tests/deploy/test_secure_by_default_chart.py`, `tests/deploy/test_dashboard_mode_starts.py`; 27 passed on the snapshot run). `release-toolchain.yml` `chart-toolchain`: `helm lint` + `helm package` (Helm v3.16.4) on `deploy/helm/**` changes. `publish-chart.yml` on `v*` tags: lint, package, push to GHCR OCI. **No workflow installs the chart into a cluster** | `Chart.yaml` `appVersion` is `0.58.0`; only the release workflow overrides it, so a chart installed from a checkout without `image.tag` pulls an old image (PR #343, in review, addresses chart versioning). The bundled Postgres uses `nova`/`nova`. The README says to mount `server.yaml` for OIDC, but the chart template mounts only `/data`. Same `metadata`-track-only migration as Compose |
-| **HPC / SLURM capture** | As the local CLI, on the submit host. **not verified** on a cluster | As the local CLI; the environment must be visible from the compute nodes | `ci.yml` `unit`: `tests/test_runners_slurm.py` with mocked `sbatch`/`sacct` (34 passed, 2 skipped); `tests/test_example_hpc_slurm_job.py` (no-scheduler path). The live SLURM test is opt-in (`NOVAFABRIC_TEST_LIVE_SLURM=1`) and skipped; `nightly-scale-gates.yml` states live SLURM is still skipped there too | No live-scheduler run in CI. The capsule does not yet record the SLURM node list (ROADMAP). LSF and PBS runners are experimental and are not covered by this row |
-| **HPC collector tier** | **not verified** | **not verified** | `collector-ci.yml` (Go lint, unit, spec, build, govulncheck) when `collector/**` or `deploy/**` change; it builds the `novafabric-hpc-hub` stub and runs `--help` only. No SLURM or NATS cluster test | Hub signing is not implemented. The collector image is not published. The cluster event stream does not feed the server |
-| **Offline install** | As the profile you install | Mirror the new wheels, then upgrade as the profile you install | `ci.yml` `unit`: `tests/packaging_metadata/test_airgap_bundle.py` (bundle format: round trip, tamper detection, wrong key). **No workflow on `main` installs from a wheelhouse with the network off** | The bundle on `main` holds only the files you pass to it. Assembling the full closure is PR #353 |
-| **Ansible / OpenTofu / air-gap closure** | In review: PRs #354, #356, #353 | — | Each PR adds its own workflow (`ansible.yml`, `iac-validate.yml`, `airgap-bundle.yml`); none is on `main` | Not available until merged |
+| **Compose release bundle** | As the default profile | Build a bundle for the new version and start it with the same data directory; **not verified** | `ci.yml` `unit`: `tests/deploy/test_compose_bundle.py` (build and check the bundle, no Docker) | Not built by any release workflow, so no bundle is downloadable from a release page. Never started in CI |
+| **Helm chart** | None in the chart (no CronJob, no Postgres backup). **not verified** | `helm upgrade`; the `migrate` init container runs `nova db upgrade`: the `registry` track in `mode: server`, the `metadata` track in `mode: dashboard`. Crossing v0.102.0 refuses until `upgradeAcknowledged: true`. Keep `replicaCount: 1`. Roll back with `helm rollback` | `helm-kind.yml` `helm-smoke` (pull requests on chart, server, migration and packaging paths; nightly; manual): builds the image from the tree, installs the chart into a throwaway Kind cluster against an external Postgres, smokes `/livez`, `/readyz`, an authenticated `GET /v0/version` and the 401/403 paths, then `helm upgrade`, `helm rollback`, PVC survival and no-secret-in-logs checks (`scripts/helm_kind_smoke.sh`). `ci.yml` `unit`: `helm template` tests (`tests/deploy/test_secure_by_default_chart.py`, `test_dashboard_mode_starts.py`, `test_chart_migrates_the_registry_track.py`, `test_production_values.py`). `release-toolchain.yml` `chart-toolchain`: `helm lint` + `helm package`. `publish-chart.yml` on `v*` tags: lint, package, push to GHCR OCI | The Kind job does not upgrade from the previous **published** chart and image, and does not install `values-production.yaml` (workflow header). One Kind cluster, amd64 only. The bundled Postgres is for evaluation only. No teardown (`helm uninstall`) checklist exists |
+| **HPC / SLURM capture** | As the local CLI, on the submit host. **not verified** on a cluster | As the local CLI; the environment must be visible from the compute nodes | `ci.yml` `unit`: `tests/test_runners_slurm.py` with mocked `sbatch`/`sacct`; `tests/test_example_hpc_slurm_job.py` (no-scheduler path). The live SLURM test is opt-in (`NOVAFABRIC_TEST_LIVE_SLURM=1`) and skipped; `nightly-scale-gates.yml` states live SLURM is still out of scope there too | No live-scheduler run in CI. The capsule does not yet record the SLURM node list (ROADMAP). LSF and PBS runners are experimental and are not covered by this row |
+| **HPC collector tier** | **not verified** | **not verified** | `collector-ci.yml` (Go vet, govulncheck, `go test -race`, event-envelope corpus, build, licence check) when `collector/**` or `deploy/**` change. Its `Build Artifacts` job also builds the OpenTelemetry Collector Builder (OCB) distribution and runs `collector/scripts/ocb-smoke.sh` (an OTLP → debug pipeline). It runs `novafabric-hpc-hub --help` only. No SLURM or NATS cluster test | Hub signing is not implemented. No collector binary or image is published. The cluster event stream does not feed the server |
+| **Offline install** (wheel mirror and closure bundle) | As the profile you install | Mirror the new wheels (or build a new bundle), then upgrade as the profile you install | `airgap-bundle.yml` `core-bundle` (pull requests that touch the bundle scripts, and manual): builds a signed core bundle from the commit, verifies it with the shipped stdlib verifier on a Python without `cryptography`, refuses an extra member and a wrong key, then installs from the wheelhouse inside `unshare --net` (no route out) and runs `nova --version`, one `nova capture` and `nova validate`. `ci.yml` `unit`: `tests/packaging_metadata/test_airgap_bundle.py`, `test_airgap_closure.py`, `tests/test_verify_airgap_release.py` | Only the core install (no extras) is exercised offline. `airgap-bundle.yml` does not run on `main` or on a schedule. No release publishes a bundle |
+| **Ansible / OpenTofu** | In review: PRs #354, #356 | — | Each PR adds its own workflow (`ansible.yml`, `iac-validate.yml`); neither is on `main` | Not available until merged |
+
+## Versions CI pins or tests
+
+Only what a workflow or file on `main` states. "Not pinned" means CI uses
+whatever the runner or the action provides on the day.
+
+| Component | Version CI uses | Where it is set | Pinned? |
+|---|---|---|---|
+| Runner OS | `ubuntu-24.04`, x86_64, for every job | every `.github/workflows/*.yml` | Image label pinned (never `-latest`); patch level is GitHub's |
+| Python | 3.12 (the only version in any matrix; patch floats with the runner tool cache) | `python-version: "3.12"` in `ci.yml`, `nightly-scale-gates.yml`, `airgap-bundle.yml`, `publish-pypi.yml` and others | Minor only |
+| Python in the image | `python:3.12-slim` | `deploy/docker/Dockerfile` | Tag + digest |
+| `uv` | 0.13.10 | every `astral-sh/setup-uv` step; the Dockerfile `uv` stage | Exact |
+| Postgres (CI services) | `postgres:16` (16.16 when pinned) in `ci.yml` `integration` and `nightly-scale-gates.yml` `postgres-scale`; `postgres:16-alpine` in `metadata_store_security_gate.yml` | `services:` blocks | Tag + digest |
+| Postgres (Kind smoke) | `postgres:16-alpine` | `PG_IMAGE` in `scripts/helm_kind_smoke.sh` | Tag only |
+| Postgres (Compose, chart) | `postgres:16-alpine` | `deploy/docker/docker-compose.yml`, `deploy/helm/novafabric/values.yaml` | Tag only (the release bundle adds a digest at build time) |
+| Kubernetes / Kind | The Kind release and default node image of `helm/kind-action` v1.15.2 | `helm-kind.yml` | Action pinned by SHA; Kind and Kubernetes versions **not pinned** |
+| Helm | v3.22.1 (Kind smoke, sha256-verified); v3.16.4 (`chart-toolchain`, `publish-chart.yml`) | `helm-kind.yml`, `release-toolchain.yml`, `publish-chart.yml` | Exact |
+| Go | 1.26.11 (`go.mod` requires `go 1.26.5`) | `GO_VERSION` in `collector-ci.yml` | Exact |
+| OpenTelemetry Collector | `go.opentelemetry.io/collector/otelcol` v0.166.0; OCB `builder` v0.166.0 | `collector/go.mod`, `collector-ci.yml`, `collector/ocb/builder-config.yaml` | Exact (a Go test fails when they drift) |
+| Node.js | 22 with `check-latest: true` | `ci.yml` `web`, `dashboard.yml`, `dashboard-browser.yml` | Major only, floats on purpose |
+| Chromium | The build `@playwright/test` names | `dashboard-browser.yml` (`npx playwright install`) | Through `package-lock.json` |
+| SLURM, NATS, object storage | Not run against a real service in PR CI. `nightly-scale-gates.yml` `object-store-scale` uses SeaweedFS (`chrislusf/seaweedfs:4.48`, digest-pinned) as the S3-compatible store | `nightly-scale-gates.yml` | Tag + digest (SeaweedFS only) |
+
+How each pin is bumped: [CI workflow matrix, pinned build inputs](../ci.md#pinned-build-inputs-works-today).
+
+## Published artifacts and platforms
+
+Every release workflow first waits for `ci.yml` to be green on the tagged
+commit (`require-green-ci.yml`).
+
+| Artifact | Published by | OS / arch | Exercised before publishing |
+|---|---|---|---|
+| Python wheel and sdist (PyPI) | `publish-pypi.yml` on `v*` tags (`uv build`, `twine check`, SBOM, provenance) | Pure Python (`py3-none-any`); classifier `POSIX :: Linux`, Python 3.12 | Python 3.12 on `ubuntu-24.04` x86_64 (`ci.yml`) |
+| Container image (GHCR; Docker Hub only when a token is configured) | `publish-image.yml` on `v*` tags; cosign keyless signature, provenance, trivy CRITICAL gate | `linux/amd64`, `linux/arm64` | The same Dockerfile, amd64 only: `release-toolchain.yml` builds it, `helm-kind.yml` builds it from the tree and runs it in Kind. The arm64 image is built at release time but never started in CI: **not verified** |
+| Helm chart (GHCR OCI, `oci://ghcr.io/<owner>/charts`) | `publish-chart.yml` on `v*` tags | Architecture-neutral | `helm-kind.yml`, `chart-toolchain`, `helm template` tests |
+| GitHub Release notes | `release.yml` on `v*` tags | — | — |
+| Not published | Collector binaries and image, Compose release bundle, air-gap closure bundle | — | Built only in CI or by a maintainer script |
+
+To check what you downloaded, use the [operator playbook](playbook.md) (hashes,
+attestations, cosign identity) and the [release manifest](../release-manifest.md).
 
 ## Cloud providers
 
-| Provider | In this repository |
-|---|---|
-| On-premises or any Linux host | The rows above |
-| AWS | No example on `main`. An EC2 example is **in review, PR #356** |
-| Google Cloud | No example on `main`. A Compute Engine example is **in review, PR #356** |
-| Azure | No example; not planned in this repo |
+| Provider | In this repository | Maturity |
+|---|---|---|
+| On-premises or any Linux host | The rows above | As labelled per row |
+| AWS | No example on `main`. Issue #239 tracks an EC2 example; an EC2 example in OpenTofu is **in review, PR #356** | **future design** (ROADMAP.md gives no target) |
+| Google Cloud | No example on `main`. Issue #241 tracks a Compute Engine example; one is **in review, PR #356** | **future design** (ROADMAP.md gives no target) |
+| Azure | No example on `main` and none in review. Issue #240 tracks an Azure VM example | **future design** (ROADMAP.md gives no target) |
+| Managed Kubernetes (EKS, GKE, AKS) | No example; the chart is tested only in Kind | **future design** (epic #228) |
 
-No path above has been deployed to a managed Kubernetes service or a cloud
-VM by any workflow in this repository. No workflow creates cloud resources.
+No path above has been deployed to a managed Kubernetes service or a cloud VM
+by any workflow in this repository. No workflow creates cloud resources. The
+cloud KMS backends for NovaSeal (AWS KMS, Azure Key Vault, GCP KMS) are a
+signing feature, not a deployment path; see
+[NovaSeal configuration](../novaseal-configuration.md).
 
 ## Cost and resource sizing
 
 **Cloud cost is not measured.** This repository publishes no cost figures,
-and this page invents none. The only resource sizing the repository
-documents is:
+and this page invents none. The resource sizing the repository sets is:
 
 | Source | What it sets |
 |---|---|
 | [`deploy/helm/novafabric/values.yaml`](../../deploy/helm/novafabric/values.yaml) | `nova` container: requests `cpu: 100m`, `memory: 256Mi`; limit `memory: 1Gi` (no CPU limit). Bundled Postgres: requests `cpu: 100m`, `memory: 256Mi` (no limits). PVCs: data `5Gi`, Postgres `8Gi` |
+| [`deploy/helm/novafabric/values-production.yaml`](../../deploy/helm/novafabric/values-production.yaml) | `nova` container: requests `cpu: 250m`, `memory: 512Mi`; limit `memory: 2Gi`. Data PVC `20Gi` |
 | [`deploy/helm/janusgraph/values.yaml`](../../deploy/helm/janusgraph/values.yaml) | JanusGraph: requests `cpu: 500m`, `memory: 1Gi`; limits `cpu: 2`, `memory: 4Gi` |
 | [`deploy/docker/docker-compose.yml`](../../deploy/docker/docker-compose.yml) (header comment) | Default profile: "~512 MB RAM". No `mem_limit` or `deploy.resources` is set on any service |
-| [Sizing guide](sizing-guide.md) | Capsule and index storage per 1K / 100K / 1M runs, labelled **estimates** derived from the on-disk formats, not benchmarks. No published memory or CPU benchmark exists for either server process |
+| [Sizing guide](sizing-guide.md) | Capsule and index storage per 1K / 100K / 1M runs, labelled **estimates** derived from the on-disk formats, not benchmarks. No published memory or CPU benchmark exists for either server process ([§6](sizing-guide.md#6-memory-and-cpu-expectations)) |
+
+The measured figures that exist are latencies and overheads, not costs. Each
+holds only under the conditions its source states:
+
+| Figure | Value | Conditions | Source |
+|---|---|---|---|
+| Fixed cost of one full capture (`python -c pass`), p95 | CI gate: < 2 s | 60 rounds on a shared `ubuntu-24.04` runner, every pull request | `ci.yml` `capture-overhead-gate`; [SLO catalog](../slo.md) |
+| Same capture, median | 168.8 ms | One workstation (i7-13700, 24 threads), NovaFabric 0.100.1, 2026-08-05 | [Benchmarks §1](../benchmarks.md#1-capture-overhead) |
+| Absolute wall-clock overhead of a full capture, mean | 4.56 s | 30 repetitions per point on one 8-vCPU cloud VM, 2026-08-28; the VM is a benchmark host, not a tested deployment of any path above | [SLO catalog](../slo.md) (`capture.absolute-overhead.mean`) |
+| `NovaSeal.seal()` latency, median | CI gate: < 50 ms; 6.86 ms measured | Gate: 100 rounds on a shared runner. Measurement: the workstation above | `ci.yml` `seal-latency-gate`; [Benchmarks §2](../benchmarks.md#2-novaseal-signing-latency) |
+| Dashboard API at 100K runs, p95 | Gates of 100–300 ms per endpoint | In-process, SQLite, nightly | `nightly-scale-gates.yml` `dashboard-scale`; [SLO catalog](../slo.md) |
 
 When you estimate cost for your own environment, these are the cost drivers
 that the deployment shapes above consume. They are listed without numbers on
@@ -106,6 +173,19 @@ stays with you: a local token generated on the host, offline ed25519 tokens
 signed by your own key, or your OIDC identity provider. NovaFabric runs no
 identity service of its own.
 
+## Operations checklists
+
+This page does not repeat them. Each checklist carries its own maturity labels.
+
+| Task | Where |
+|---|---|
+| Fresh install | [Installation](../installation.md) · [Operator playbook §3–4](playbook.md#3-install) · [Server deployment](server-deployment.md) · [Air-gapped install](air-gapped-install.md) |
+| Back up and restore | [Backup & restore runbook](backup-restore.md) · [Operator playbook §5–6](playbook.md#5-back-up) |
+| Upgrade | [Upgrade guide](upgrade-guide.md) · [Operator playbook §7](playbook.md#7-upgrade) |
+| Roll back | [Upgrade guide §7 (downgrades)](upgrade-guide.md#7-downgrades--what-is-and-is-not-supported) · [Operator playbook §8](playbook.md#8-roll-back) |
+| Incidents and common failures | [Incident runbook](incident-runbook.md) · [Troubleshooting](troubleshooting.md) |
+| Destroy / teardown | No checklist on `main` for any path. For Compose, never `docker compose down -v` unless you mean to delete the data volumes |
+
 ## Evidence snapshot
 
 These are the runs this page was checked against. They show what passed on
@@ -113,19 +193,24 @@ those commits, not that every path above works.
 
 | Workflow | Run | Commit | Result |
 |---|---|---|---|
-| `ci.yml` (all 14 jobs, including `integration` and `golden-capsule`) | [45923424858](https://github.com/MSKazemi/novafabric/actions/runs/45923424858) | `8875b8b7` (main) | success |
-| `nightly-scale-gates.yml` (`postgres-scale`, `object-store-scale`, `dashboard-scale`) | [45812430319](https://github.com/MSKazemi/novafabric/actions/runs/45812430319) | `06675788` (main) | success |
-| `release-toolchain.yml` (image and chart toolchain) | [45647630640](https://github.com/MSKazemi/novafabric/actions/runs/45647630640) | `06675788` (main) | success |
+| `ci.yml` (all jobs, including `integration`, `golden-capsule` and `web`) | [46921856043](https://github.com/MSKazemi/novafabric/actions/runs/46921856043) | `6e7b579c` (main) | success |
+| `dashboard-browser.yml` | [46921855856](https://github.com/MSKazemi/novafabric/actions/runs/46921855856) | `6e7b579c` (main) | success |
+| `helm-kind.yml` (nightly) | [46754548860](https://github.com/MSKazemi/novafabric/actions/runs/46754548860) | `563923bf` (main) | success |
+| `nightly-scale-gates.yml` | [46733216419](https://github.com/MSKazemi/novafabric/actions/runs/46733216419) | `563923bf` (main) | success |
+| `collector-ci.yml` / `release-toolchain.yml` | [46843046439](https://github.com/MSKazemi/novafabric/actions/runs/46843046439) / [46843046532](https://github.com/MSKazemi/novafabric/actions/runs/46843046532) | `a39dc00d` (main) | success |
+| `airgap-bundle.yml` (pull-request only) | [46216160099](https://github.com/MSKazemi/novafabric/actions/runs/46216160099) | `8cf54567` (round-5 batch PR) | success |
 | `publish-image.yml` / `publish-chart.yml` / `publish-pypi.yml` | [45046197296](https://github.com/MSKazemi/novafabric/actions/runs/45046197296) / [45046197111](https://github.com/MSKazemi/novafabric/actions/runs/45046197111) / [45046196973](https://github.com/MSKazemi/novafabric/actions/runs/45046196973) | tag `v0.109.0` | success |
 
 Open pull requests that will change cells here when they merge: #341
-(single-host backup/restore drill in CI), #343 (Helm production values and
-chart versioning), #345 (real secrets in Compose), #353, #354, #356.
+(single-host backup/restore drill in CI), #354 (Ansible role), #356
+(OpenTofu module).
 
 ## Read next
 
 - [Installation options and software stack](../installation.md) — the install guide
+- [Operator playbook](playbook.md) — numbered checklists from install to recovery
 - [Deployment topologies](../architecture/deployment-topologies.md) — local, server and cluster tiers
 - [Server deployment](server-deployment.md) — step-by-step scenarios, including Helm
+- [CI workflow matrix](../ci.md) — every workflow's trigger, jobs, timeout and pins
 - [Backup & restore runbook](backup-restore.md) · [Upgrade guide](upgrade-guide.md) · [Sizing guide](sizing-guide.md)
 - [Air-gapped install](air-gapped-install.md) · [HPC deployment reference](../../deploy/hpc/README.md)
