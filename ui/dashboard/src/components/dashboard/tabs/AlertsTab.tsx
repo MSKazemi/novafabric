@@ -9,6 +9,7 @@ import { useLivePoll } from '../../../lib/useLivePoll';
 import PollFreshnessIndicator from '../../ui/PollFreshnessIndicator';
 import TriagePanel from '../triage/TriagePanel';
 import { alertTriage } from '../triage/triageModel';
+import type { InvestigationLinkContext, InvestigationTarget } from '../../../lib/investigationContext';
 
 // Operational alerts feed (ADR-0192). Reads /api/alerts/recent — the
 // hash-chained audit log's alert.delivery entries merged with recent ops.*
@@ -121,7 +122,12 @@ const COLUMNS: Column<AlertRow>[] = [
   },
 ];
 
-export default function AlertsTab() {
+export interface AlertsTabProps {
+  /** Opens a run view in the app from the triage panel's evidence links (#276). */
+  onInvestigate?: (target: InvestigationTarget, ctx: InvestigationLinkContext) => void;
+}
+
+export default function AlertsTab({ onInvestigate }: AlertsTabProps = {}) {
   const [auto, setAuto] = useState(true);
   // Issue #276: the alert whose triage panel is open (read-only drill-down).
   const [triage, setTriage] = useState<AlertRow | null>(null);
@@ -148,7 +154,7 @@ export default function AlertsTab() {
       icon="alerts"
       subtitle="Operational alerts (quota, rate-limit, policy, drift, seal, backup) and their delivery outcomes"
       cli={['nova audit-log export', 'nova events emit']}
-      help="Read-only feed from the hash-chained audit log + ops.* events. Configure outbound delivery server-side with NOVA_ALERTS_* (Slack/PagerDuty/email/webhook). Alerting is OFF by default (ADR-0192). Triage (per row, experimental) opens a read-only panel: the run the alert source recorded — or “no run linked” — a timeline, and copyable next commands; it runs nothing. The words next to the pause button say how current the table is (live, paused, update failed, offline); a failed refresh keeps the last good rows and retries with growing delays."
+      help="Read-only feed from the hash-chained audit log + ops.* events. Configure outbound delivery server-side with NOVA_ALERTS_* (Slack/PagerDuty/email/webhook). Alerting is OFF by default (ADR-0192). Triage (per row, experimental) opens a read-only panel: the run the alert source recorded — or “no run linked” — links to the run, its Events and Integrity views when the alert carries a run id (each missing id is named), a timeline, and copyable next commands; it runs nothing. The words next to the pause button say how current the table is (live, paused, update failed, offline); a failed refresh keeps the last good rows and retries with growing delays."
       actions={
         <>
           <PollFreshnessIndicator tracker={query.tracker} intervalMs={ALERTS_POLL_MS} subject="Alerts" />
@@ -230,7 +236,7 @@ export default function AlertsTab() {
           }
         />
       </div>
-      {triage && <TriagePanel model={alertTriage(triage)} onClose={closeTriage} />}
+      {triage && <TriagePanel model={alertTriage(triage)} onClose={closeTriage} onInvestigate={onInvestigate} />}
     </TabShell>
   );
 }

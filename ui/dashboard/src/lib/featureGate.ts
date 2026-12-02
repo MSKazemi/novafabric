@@ -78,6 +78,7 @@ export const CAPABILITY_SINCE: Readonly<Record<string, string>> = {
   knowledge_graph: '1.0',
   topology: '1.0',
   topology_live: '1.0',
+  runs: '1.0',
 };
 
 /** Whether contract `a` is older than contract `b` (both `MAJOR.MINOR`). */
@@ -291,6 +292,8 @@ export const TAB_CAPABILITY: Readonly<Record<string, GatedFeature>> = {
 export const FEATURE_CAPABILITY = {
   knowledgeGraph: { capability: 'knowledge_graph', feature: 'Capsule Knowledge Graph store', cli: 'nova kg status' },
   liveTopology: { capability: 'topology', feature: 'Live topology' },
+  // Linked from the alert triage panel (#276): Inspect, Events and Integrity all read /api/runs/….
+  runExplorer: { capability: 'runs', feature: 'Run Explorer' },
 } as const satisfies Readonly<Record<string, GatedFeature>>;
 
 /** The props FeatureUnavailable needs for an unavailable capability. */

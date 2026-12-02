@@ -33,7 +33,7 @@ const LINK = 'px-2 py-0.5 rounded border border-[var(--color-border)] text-[var(
 const CURRENT = 'px-2 py-0.5 rounded border border-[var(--color-accent)] text-[var(--color-text)] font-medium';
 
 /** A modified click (new tab/window, download) is the browser's, not ours. */
-function isPlainLeftClick(e: MouseEvent): boolean {
+export function isPlainLeftClick(e: MouseEvent): boolean {
   return e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
 }
 
