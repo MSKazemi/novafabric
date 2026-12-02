@@ -34,6 +34,13 @@ on:
 permissions:
   contents: read
 
+# A pull request cancels its own older run when new commits land. Every other
+# run gets a group of its own commit, so a newer commit's run, or a re-run of an
+# older one, never cancels another commit's run.
+concurrency:
+  group: mcp-conformance-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   conformance:
     runs-on: ubuntu-24.04
@@ -48,14 +55,16 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.13.10"  # keep equal to the uv stage in deploy/docker/Dockerfile
+          python-version: "3.12"  # the requires-python floor, as in every other job
 
       - name: Sync dependencies
-        run: uv sync --all-extras
+        run: uv sync --frozen --all-extras
 
       - name: Replay conformance vectors (R9)
         run: uv run nova mcp conformance tests/mcp_conformance/vectors/

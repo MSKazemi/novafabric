@@ -666,6 +666,19 @@ longer forwards the submitting shell's environment (ADR-0270).
   platform that can open files relative to a directory descriptor (Linux, macOS). Tests in
   `tests/test_release_manifest.py` cover a symlinked `--dir`, a symlinked intermediate directory,
   and a directory or parent swapped during the check.
+- **CI workflows follow one security baseline, checked for every workflow (#217).** Every
+  `actions/checkout` outside the release and publish workflows now sets
+  `persist-credentials: false`. Twelve workflows that run on `main`, on a schedule or by hand now
+  group their runs by commit and let only a pull request cancel its own older run, as `ci.yml`
+  already did: a newer commit on `main` no longer cancels an older commit's run, and re-running
+  an older commit no longer cancels the newer one. `license-policy.yml`,
+  `metadata_store_security_gate.yml` and `mcp-conformance.yml` now install with
+  `uv sync --frozen`, and `mcp-conformance.yml` sets Python 3.12 like every other job.
+  `tests/docs/test_ci_workflow_hardening.py` now reads every workflow file instead of four. It
+  checks timeouts, SHA pins, read-only default permissions, `pull_request_target` without a
+  checkout, Python and Node versions, lockfile-keyed caches, concurrency groups, checkout
+  credentials and untrusted values pasted into `run:` scripts. Each check has a negative test.
+  The rules are listed in `docs/ci.md` ("Workflow security baseline").
 
 ## [0.109.0] - 2026-11-22
 

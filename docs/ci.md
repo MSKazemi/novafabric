@@ -48,6 +48,8 @@ listed are the values after this change.
 | `dashboard.yml` | PR *(paths)*, push *(paths)* | `dashboard` | `packages/nova-dashboard`: type check, unit tests, build | 10 | `contents: read` | yes | no |
 | `dashboard-browser.yml` | PR *(paths)*, push *(paths)*, manual | `browser-gates` | `ui/dashboard` in Chromium (Playwright) against mocked responses: DOM, JS heap, DOM-node and listener budgets at 100,000 runs / 5,000 events (`ui/dashboard/browser-budget.json`), and no false verified or computed status. Measurements go to the job summary and an artifact | 20 | `contents: read` | yes | no |
 | `sdk-ts.yml` | PR *(paths)*, push *(paths)* | `sdk-ts` | TypeScript SDK: tsc, vitest, OpenAPI type drift, ESM/CJS consumption | 10 | `contents: read` | yes | no |
+| `airgap-bundle.yml` | PR *(paths)*, manual | `core-bundle` | Builds a signed air-gap bundle of the core install, verifies it with the bundled standard-library verifier, checks that it fails closed on a tampered or wrongly keyed bundle, and installs and runs `nova` from it with no network | 20 | `contents: read` | yes | no |
+| `helm-kind.yml` | PR *(paths)*, sched (daily), manual | `helm-smoke` | Installs the Helm chart into a throwaway Kind cluster, smokes the API with and without the token, then upgrades and rolls back | 40 | `contents: read` | yes | no |
 | `docs.yml` | PR, push, manual | `links` | Every relative link in a public doc resolves; decisions index is current | 5 | `contents: read` | yes | no |
 | `capture-action.yml` | PR, push, sched (Mon), manual | `success-path`, `failure-path`, `artifact-survives-failure` | The repository's composite capture action: a passing and a crashing workload are both captured, and the capsule survives a failed step | 10 / 10 / 5 | `contents: read` | yes | no |
 | `pip-audit.yml` | PR, push, sched (Tue), manual | `audit` | Locked Python dependencies: HIGH/CRITICAL advisories, with expiring waivers | 15 | `contents: read` | yes | no |
@@ -124,6 +126,44 @@ Read from the GitHub API on 2026-11-27:
   security patterns beyond govulncheck, which covers known-vulnerable dependencies.
   Nothing lints the workflows themselves.
 
+## Workflow security baseline (works today)
+
+Every file in `.github/workflows/` follows rules 1 to 6 below, and every file outside the
+release and publish workflows also follows rules 7 to 9 (as of 2026-12-02).
+`tests/docs/test_ci_workflow_hardening.py` reads every workflow file, so a new workflow is
+checked from its first commit. Each rule also has a negative test showing that the check
+catches a violation.
+
+1. Every job that runs on a runner has a `timeout-minutes` between 1 and 120.
+2. Every third-party `uses:` names a full commit SHA with a `# vX.Y.Z` comment.
+3. Workflow-level `permissions:` is present and grants only `read` or `none`. A job that needs
+   write access declares it on that job.
+4. A `pull_request_target` workflow (today only `cla.yml`) checks nothing out.
+5. `setup-python` and `setup-uv` use the `requires-python` floor of `pyproject.toml` (`3.12`).
+   `setup-node` uses the Node major from `ui/dashboard/package.json` `engines` (`22`).
+6. Dependency caches are keyed on a lockfile: `package-lock.json` for `setup-node`, `go.sum`
+   for `setup-go`, `uv.lock` for `setup-uv`, and `hashFiles(...)` for `actions/cache`.
+
+Three more rules apply to every workflow except the release and publish workflows
+(`release.yml`, `publish-*.yml`, `release-toolchain.yml`, `require-green-ci.yml`), which are
+reviewed with the release process. A publish run is serialised per tag on purpose, which rule 7
+does not describe.
+
+7. A `concurrency:` group used by anything other than a pull request is keyed on the commit
+   (`github.sha`) or the run (`github.run_id`). Only a pull request cancels its own older run,
+   with `cancel-in-progress: ${{ github.event_name == 'pull_request' }}`. So every commit on
+   `main` keeps its own result, and re-running an older commit's workflow does not cancel the
+   newer commit's run.
+8. Every `actions/checkout` sets `persist-credentials: false`. None of these workflows pushes,
+   so no later step needs the token in `.git/config`.
+9. No `run:` script interpolates `${{ github.event.* }}`, `${{ github.head_ref }}`,
+   `${{ inputs.* }}` or `${{ secrets.* }}`. Such a value goes through the step's `env:` and
+   is used as `"$VAR"`.
+
+The guard also requires every workflow to have a row in the matrix above. `setup-uv`'s
+`version: "0.13.10"` and the other pinned build inputs are checked by
+`tests/docs/test_build_inputs_are_pinned.py` (see above).
+
 ## Findings
 
 ### Fixed in this change (non-release workflows only)
@@ -139,12 +179,24 @@ Read from the GitHub API on 2026-11-27:
    forbids only workflow-level *write* permissions when `publish_results` is on.
 3. **A pull request that edited `collector-ci.yml` did not run it.** The `push` path filter listed
    the workflow file and the `pull_request` filter did not. Both list it now.
-4. `tests/docs/test_ci_workflow_hardening.py` guards items 1 and 2 for these four files. It checks
-   that every job has a bounded timeout, that every third-party action is pinned to a SHA with a
-   version comment, and that the workflow-level permissions are read-only. Its scope is
-   deliberately these four files. The other workflows passed the same checks when audited, and can
-   be added to its `HARDENED` list. The SHA-pin rule alone now covers every workflow and composite
-   action through `tests/docs/test_build_inputs_are_pinned.py` (#220).
+4. `tests/docs/test_ci_workflow_hardening.py` guards items 1 and 2. It first covered these four
+   files; it now covers every workflow (see
+   [Workflow security baseline](#workflow-security-baseline-works-today)).
+5. **Superseded runs on `main` (2026-12-02).** Nine workflows that run on pushes to `main`, on a
+   schedule or by hand used one concurrency group per branch with `cancel-in-progress: true`.
+   A newer commit's run cancelled the older commit's run, and re-running an older commit's
+   workflow cancelled the newer commit's run. They now use the same group as `ci.yml`: a pull
+   request cancels its own older run, and every other run is grouped by its commit. These are
+   `airgap-bundle.yml`, `capture-action.yml`, `dashboard.yml`, `dashboard-browser.yml`,
+   `docs.yml`, `license-policy.yml`, `npm-audit.yml`, `pip-audit.yml` and `sdk-ts.yml`.
+   `collector-ci.yml`, `metadata_store_security_gate.yml` and `mcp-conformance.yml` had no group
+   at all, so a superseded pull-request run kept going. They now have the same group.
+6. **Checkouts no longer keep the job token (2026-12-02).** Every `actions/checkout` outside the
+   release and publish workflows now sets `persist-credentials: false`.
+7. **Locked installs (2026-12-02).** `license-policy.yml`, `metadata_store_security_gate.yml` and
+   `mcp-conformance.yml` now run `uv sync --frozen --all-extras`, like every other job, so they
+   install exactly `uv.lock`. `mcp-conformance.yml` now sets Python `3.12` like every other job,
+   instead of whichever interpreter uv found on the runner.
 
 ### The OpenSSF Scorecard job is not failing chronically
 
@@ -184,16 +236,12 @@ so they are listed for review instead of fixed.
    - `mcp-conformance.yml` re-runs `tests/mcp_conformance` and the MCP proxy tests, which the unit
      shards run as well. Its CLI vector replay and Server Card validation are unique to it.
    - `collector-ci.yml` runs govulncheck twice (item 1).
-3. **Unfrozen installs.** `metadata_store_security_gate.yml`, `license-policy.yml` and
-   `mcp-conformance.yml` run `uv sync --all-extras` without `--frozen`. If `uv.lock` is stale, uv
-   then re-locks on the runner and installs the new resolution instead of failing. `ci.yml` `lint` catches a stale lock on the same commit,
-   so in practice this matters only for these jobs' own reproducibility. `mcp-conformance.yml` also
-   sets no Python version, so uv picks the runner's interpreter.
+3. **Fixed on 2026-12-02: unfrozen installs** (see item 7 of the fixed list above).
 4. **Fixed by #220: `uv` is pinned** in every `setup-uv` step, to the release the image uses (see
    [Pinned build inputs](#pinned-build-inputs-works-today)).
-5. **No `concurrency:` group** in `collector-ci.yml`, `metadata_store_security_gate.yml`,
-   `mcp-conformance.yml`, `nightly-scale-gates.yml`, `scorecard.yml` or `cla.yml`. Superseded
-   pull-request runs of these keep running.
+5. **Fixed on 2026-12-02 for the pull-request workflows** (see item 5 of the fixed list above).
+   `nightly-scale-gates.yml`, `scorecard.yml` and `cla.yml` still have no group. The first two
+   never run on a pull request, so they have no superseded run to cancel.
 6. **Path-filtered workflows cannot simply be made required checks.** These are `collector-ci.yml`,
    `metadata_store_security_gate.yml`, `mcp-conformance.yml`, `dashboard.yml`, `dashboard-browser.yml`,
    `sdk-ts.yml`, `npm-audit.yml` and `release-toolchain.yml`. A workflow that is skipped by its path filter never
@@ -229,5 +277,5 @@ Release and publish workflows were audited separately; findings are tracked priv
 | `tests/docs/test_release_workflow_is_idempotent.py` | `release.yml` failing when the release already exists |
 | `tests/docs/test_release_toolchain_matches_publish.py` | The rehearsal drifting from the publish workflows |
 | `tests/test_require_green_ci.py` | The release gate passing anything other than a successful `ci.yml` run |
-| `tests/docs/test_ci_workflow_hardening.py` | A missing or unbounded timeout, an unpinned action, or broad workflow permissions in the four workflows hardened by #217 |
+| `tests/docs/test_ci_workflow_hardening.py` | Any workflow breaking the [workflow security baseline](#workflow-security-baseline-works-today): a missing or unbounded timeout, an unpinned action, broad workflow permissions, a concurrency group that lets one commit's run cancel another's, a checkout under `pull_request_target`, a Python or Node version that differs from the project's, a cache not keyed on a lockfile, a checkout that keeps the token, untrusted data pasted into a `run:` script, a workflow missing from the matrix |
 | `tests/docs/test_build_inputs_are_pinned.py` | A tag-pinned action in any workflow or composite action, a Dockerfile image without tag and digest, an unverified or piped-to-shell download, an empty checksum `ARG`, an unversioned `uvx` or `go install`, an `npm install`, a composite action outside Dependabot's reach, a `setup-uv` step without an exact `version:` or with one that differs from the image's uv, a tag-only `services:`/`container:`/`docker run` image, an unbounded `[build-system] requires` (#220) |
