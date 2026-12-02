@@ -260,10 +260,13 @@ def hash_fd(
     actually hashed: anything but a regular file raises :class:`NotRegularFile`.
     With *max_bytes*, a file whose size or content is larger raises
     :class:`ArtifactTooLarge` (checked before reading and again while reading,
-    so a growing file is caught). With *require_unchanged*, a file whose size
-    or modification time differs before and after the read, or whose size
-    differs from the bytes read, raises :class:`ChangedWhileRead`: the size and
-    hash returned are then those of a file that held still while it was read.
+    so a growing file is caught). With *require_unchanged*, a file whose
+    size, modification time, status-change time or identity (device, inode)
+    differs before and after the read, or whose size differs from the bytes
+    read, raises :class:`ChangedWhileRead`: the size and hash returned are then
+    those of a file that held still while it was read. The status-change time
+    catches a same-size rewrite whose modification time was set back, since
+    setting it updates the status-change time.
     """
     try:
         before = os.fstat(fd)
@@ -289,6 +292,8 @@ def hash_fd(
             if (
                 after.st_size != before.st_size
                 or after.st_mtime_ns != before.st_mtime_ns
+                or after.st_ctime_ns != before.st_ctime_ns
+                or (after.st_dev, after.st_ino) != (before.st_dev, before.st_ino)
                 or size != before.st_size
             ):
                 raise ChangedWhileRead(f"{label}: changed while it was being hashed")

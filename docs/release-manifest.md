@@ -58,8 +58,8 @@ exit 1:
 
 - a directory with more than 1,000 entries;
 - a file larger than 16 GiB;
-- a file whose size or modification time changes while it is hashed (a build still writing it,
-  for example). Run `generate` after the build has finished.
+- a file whose size, modification time or status-change time changes while it is hashed (a
+  build still writing it, for example). Run `generate` after the build has finished.
 
 The size and SHA-256 recorded are those of the bytes read. Entries are recorded in name order, so
 the order in which the files were written does not change the manifest.
@@ -97,9 +97,14 @@ applies in the order 3, 1, 4, 5.
 ### Check files downloaded from the public channels
 
 > **Status: experimental**, like `verify` itself. No release publishes a manifest yet, so this
-> recipe needs a manifest you trust from elsewhere (for example, one you generated from your own
-> build of the release tag). A manifest published with each release is **future design**
-> (issue #221).
+> recipe needs a manifest made from the published files themselves, by someone you trust. A
+> manifest published with each release is **future design** (issue #221).
+>
+> A manifest made from your own rebuild of the release tag does not work for every file. The
+> chart `.tgz` that `helm package` writes records each file's modification time, so a chart
+> packaged from a fresh checkout never matches the published chart byte-for-byte, and `verify`
+> reports it as different (exit 1). Whether a rebuilt wheel or sdist matches depends on the build
+> settings and is not checked by this project.
 
 `verify` makes no network call. Download the release files first, with the tools of each channel,
 into one empty directory, keeping the file names the channel gives them:

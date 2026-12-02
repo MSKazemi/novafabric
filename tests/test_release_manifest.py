@@ -26,6 +26,7 @@ import importlib.util
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -544,6 +545,43 @@ def test_generate_refuses_a_file_that_changes_while_it_is_hashed(
     out = tmp_path / "m.json"
     assert rm.main(_gen_args(dist, out)) == rm.EXIT_REFUSED
     assert grown == [True]
+    assert "changed while" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_generate_refuses_a_same_size_rewrite_with_its_mtime_set_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Size and mtime alone would pass this; the status-change time does not."""
+    dist = _write_artifacts(tmp_path / "dist")
+    name = f"novafabric-{VERSION}.tgz"
+    victim = dist / name
+    real_fdopen = os.fdopen
+    rewritten: list[bool] = []
+
+    def rewriting(fd: int, *args: Any, **kwargs: Any) -> Any:
+        if not rewritten and os.path.samestat(os.fstat(fd), os.stat(victim)):
+            original = os.stat(victim)
+            replacement = b"X" * original.st_size  # same size, other bytes
+            # The kernel's ctime clock is coarse (a few ms on older kernels), so
+            # rewrite until the status-change time has visibly moved.
+            for _ in range(400):
+                victim.write_bytes(replacement)
+                os.utime(victim, ns=(original.st_atime_ns, original.st_mtime_ns))
+                now = os.stat(victim)
+                if now.st_ctime_ns != original.st_ctime_ns:
+                    break
+                time.sleep(0.005)
+            assert now.st_size == original.st_size
+            assert now.st_mtime_ns == original.st_mtime_ns
+            assert now.st_ctime_ns != original.st_ctime_ns
+            rewritten.append(True)
+        return real_fdopen(fd, *args, **kwargs)
+
+    monkeypatch.setattr(rm.os, "fdopen", rewriting)
+    out = tmp_path / "m.json"
+    assert rm.main(_gen_args(dist, out)) == rm.EXIT_REFUSED
+    assert rewritten == [True]
     assert "changed while" in capsys.readouterr().err
     assert not out.exists()
 

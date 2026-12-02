@@ -381,7 +381,8 @@ longer forwards the submitting shell's environment (ADR-0270).
   and the chart `.tgz` with `helm pull` into an empty directory, then run `release_manifest.py
   verify`. A listed file that was not downloaded is reported as missing by name (exit 4), distinct
   from a file that differs (exit 1). No release publishes a manifest yet, so the recipe needs one
-  you trust from elsewhere. Test: `tests/test_release_manifest.py`.
+  made from the published files themselves; the docs say why a chart rebuilt from the tag does not
+  match byte-for-byte. Test: `tests/test_release_manifest.py`.
 
 ### Fixed
 
@@ -677,8 +678,8 @@ longer forwards the submitting shell's environment (ADR-0270).
   that open directory without following symlinks, and decides the type on the open file, so a file
   swapped for a symlink, FIFO or directory after the listing is refused, and renaming or replacing
   `--dir` or a parent mid-run does not change what is recorded. It now also refuses a directory
-  with more than 1,000 entries, a file larger than 16 GiB, and a file whose size or modification
-  time changes while it is hashed, so the size and SHA-256 recorded are those of the bytes read.
+  with more than 1,000 entries, a file larger than 16 GiB, and a file whose size, modification
+  time or status-change time changes while it is hashed, so the size and SHA-256 recorded are those of the bytes read.
   All refusals keep exit 1. `verify`'s behaviour is unchanged. Docs:
   [Release manifest](docs/release-manifest.md#use-it). Tests: `tests/test_release_manifest.py`.
 
