@@ -352,8 +352,8 @@ only: it catches corruption in transit, not a substituted bundle, and says so.
   today that is `python-louvain`, so the `serve` and `all` extras fail closed
   at build time, naming it. Mirror those per §2 or build that wheel yourself.
 - **Python packages only.** The container image, the Helm chart, the docs site
-  and a CVE advisory snapshot are not in the bundle yet (below); mirror the
-  image and chart per §2.
+  and a CVE advisory snapshot are not in the closure bundle yet (below); mirror
+  the image and chart per §2. To carry the Compose stack's images, see §8.5.
 - **Optional features that need a network stay unavailable** inside the
   enclave regardless of how NovaFabric was installed (§5).
 
@@ -378,3 +378,17 @@ against Sigstore's online infrastructure by default (§5).
 
 The slice-1 form, `make airgap-bundle` (bundles `dist/` as named members, no
 dependency wheelhouse), still works, and the same verifier checks it.
+
+### 8.5 Compose stack images (experimental)
+
+**Status: experimental.** `scripts/verify_airgap_release.py` checks, offline, a
+directory holding a release's artifacts, the Compose bundle and one image
+archive (`*.oci.tar`, an OCI image layout such as `docker save` writes on the
+containerd image store) per image the Compose bundle pins: every file against
+an (unsigned) release manifest, and every archive's content against the
+digest the Compose bundle pins. See
+[Release manifest: check a complete air-gap directory](../release-manifest.md#check-a-complete-air-gap-directory-experimental).
+To sign that directory with your own ed25519 key, add its files to the bundle
+above as `--member <name>=<file>`, verify and extract it with §8.2, then run
+the check on the extracted directory. No release publishes such a directory
+yet.
