@@ -39,7 +39,7 @@ from fastapi import APIRouter, Depends, Request, Response
 
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.forensics.timeline import TimelineEvent, merge_timeline
-from novafabric.serve.capsule_loader import load_capsule_manifest, load_jsonl
+from novafabric.serve.capsule_loader import load_capsule_manifest, load_jsonl_counted
 from novafabric.serve.http_cache import conditional_json
 
 #: Bounded read per evidence source — a pathological trace does not turn
@@ -92,7 +92,10 @@ def _call_events(
 ) -> tuple[list[TimelineEvent], list[str], int]:
     events: list[TimelineEvent] = []
     gaps: list[str] = []
-    records = load_jsonl(cdir, filename)
+    records, unparseable = load_jsonl_counted(cdir, filename)
+    if unparseable:
+        # An honest gap: lines that could not be parsed are not events.
+        gaps.append(f"{kind}: {unparseable} unparseable line(s) in {filename} skipped")
     if filename == "model-calls.jsonl":
         # ADR-0305: one event per logical call, not one per wire attempt.
         records = logical_model_calls(records)

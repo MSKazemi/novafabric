@@ -299,6 +299,11 @@ success. The field is additive and optional: a finished run does not carry it, a
 once, bounded, without following a link; a directory with no `capsule.yaml` is not a
 listed run.
 
+`GET /api/runs/{run_id}` skips a JSONL line it cannot parse (for example a record cut short
+when the disk filled) instead of failing, and then adds `"unparsed_lines": {"<file>": <count>}`
+naming each stream and how many non-blank lines were left out (**works today**, additive and
+optional: absent when every line parsed).
+
 ### Content search on `GET /api/runs/search` — `scope` parameter (experimental, ADR-0204)
 
 `GET /api/runs/search` accepts an additive `scope=meta|content|all` query

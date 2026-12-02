@@ -97,24 +97,59 @@ def load_capsule_manifest(capsule_dir: Path) -> dict[str, Any]:
 
 
 def load_jsonl(capsule_dir: Path, filename: str) -> list[dict[str, Any]]:
-    """Parse a JSONL file relative to the capsule directory; empty list if missing."""
+    """Parse a JSONL file relative to the capsule directory; empty list if missing.
+
+    A line that is not UTF-8 JSON (a record cut short by a full disk, say) is
+    skipped and logged, never raised: see :func:`load_jsonl_counted`.
+    """
+    return load_jsonl_counted(capsule_dir, filename)[0]
+
+
+def load_jsonl_counted(capsule_dir: Path, filename: str) -> tuple[list[dict[str, Any]], int]:
+    """Records of a capsule JSONL file, and how many non-blank lines were skipped.
+
+    A line is skipped when it is not UTF-8, not JSON, or JSON that is not an
+    object. It used to raise, so one partial record (an append cut short by a
+    full disk) turned ``GET /api/runs/{run_id}`` into a 500. The count is
+    returned so the caller can say records were left out
+    (:data:`UNPARSED_LINES_FIELD`).
+    """
     try:
         raw = read_capsule_file(capsule_dir, filename, operation=_OPERATION)
     except FileNotFoundError:
-        return []
+        return [], 0
     except CapsuleEntryError as exc:
         _log.warning(
             "capsule_file_not_followed",
             extra={"capsule": str(capsule_dir), "file": filename, "reason": str(exc)},
         )
-        return []
+        return [], 0
     out: list[dict[str, Any]] = []
-    for line in raw.decode("utf-8").splitlines():
-        line = line.strip()
-        if not line:
+    skipped = 0
+    # Split on bytes: only \n / \r end a record (a JSON string may carry U+2028).
+    for line in raw.splitlines():
+        if not line.strip():
             continue
-        out.append(json.loads(line))
-    return out
+        try:
+            record = json.loads(line.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            skipped += 1
+            continue
+        if isinstance(record, dict):
+            out.append(record)
+        else:
+            skipped += 1
+    if skipped:
+        _log.warning(
+            "capsule_jsonl_lines_skipped",
+            extra={"capsule": str(capsule_dir), "file": filename, "count": skipped},
+        )
+    return out, skipped
+
+
+#: Additive optional field of the run detail: ``{file: count}`` of the JSONL
+#: lines that could not be parsed and were left out. Absent when none were.
+UNPARSED_LINES_FIELD = "unparsed_lines"
 
 
 #: Additive optional field of a run summary and of the run detail: present (and
@@ -221,20 +256,30 @@ def load_full_capsule(capsule_dir: Path) -> dict[str, Any]:
     # ADR-0305: ``model_calls`` holds one record per logical call; the wire
     # hook's transport records (HTTP attempts under an SDK call) are kept,
     # additively, under ``transport_model_calls``.
-    model_calls, transport = split_model_calls(load_jsonl(capsule_dir, "model-calls.jsonl"))
+    unparsed: dict[str, int] = {}
+
+    def _load(filename: str) -> list[dict[str, Any]]:
+        records, skipped = load_jsonl_counted(capsule_dir, filename)
+        if skipped:
+            unparsed[filename] = skipped
+        return records
+
+    model_calls, transport = split_model_calls(_load("model-calls.jsonl"))
     detail: dict[str, Any] = {
         "run_id": manifest.get("run_id", capsule_dir.name),
         "capsule_path": str(capsule_dir.resolve()),
         "manifest": manifest,
-        "trace": load_jsonl(capsule_dir, "trace.jsonl"),
+        "trace": _load("trace.jsonl"),
         "model_calls": model_calls,
         "transport_model_calls": transport,
-        "tool_calls": load_jsonl(capsule_dir, "tool-calls.jsonl"),
-        "lineage": load_jsonl(capsule_dir, "lineage.jsonl"),
-        "assets": load_jsonl(capsule_dir, "assets.jsonl"),
+        "tool_calls": _load("tool-calls.jsonl"),
+        "lineage": _load("lineage.jsonl"),
+        "assets": _load("assets.jsonl"),
         "inputs": _list_dir_files(capsule_dir, "inputs"),
         "outputs": _list_dir_files(capsule_dir, "outputs"),
     }
     if capture_incomplete_note(manifest) is not None:
         detail[CAPTURE_INCOMPLETE_FIELD] = True
+    if unparsed:
+        detail[UNPARSED_LINES_FIELD] = unparsed
     return detail
