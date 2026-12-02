@@ -57,8 +57,8 @@ export function ConfirmDialog({
             className={clsx(
               'px-3 py-1.5 rounded text-xs font-medium transition-colors',
               danger
-                ? 'bg-[var(--color-status-failure)] text-white hover:opacity-90'
-                : 'bg-[var(--color-accent)] text-white hover:opacity-90',
+                ? 'bg-[var(--color-status-failure)] text-[var(--color-on-status)] hover:opacity-90'
+                : 'bg-[var(--color-accent)] text-[var(--color-accent-fg)] hover:opacity-90',
             )}
           >
             {confirmLabel}
