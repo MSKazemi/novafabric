@@ -5,8 +5,8 @@ import DataTable, { type Column } from '../../ui/DataTable';
 import TruncationNotice from '../../ui/TruncationNotice';
 import Badge from '../../ui/primitives/Badge';
 import Button from '../../ui/primitives/Button';
-import { useQuery } from '../../../lib/useQuery';
-import { usePolling } from '../../../lib/usePolling';
+import { useLivePoll } from '../../../lib/useLivePoll';
+import PollFreshnessIndicator from '../../ui/PollFreshnessIndicator';
 import TriagePanel from '../triage/TriagePanel';
 import { alertTriage } from '../triage/triageModel';
 
@@ -20,6 +20,9 @@ const labelClass =
   'text-2xs font-mono uppercase tracking-wider text-[var(--color-text-faint)]';
 
 const ALERTS_LIMIT = 100;
+
+/** Auto-refresh interval while the tab is visible and the last poll succeeded. */
+export const ALERTS_POLL_MS = 15_000;
 
 const OUTCOME_LABEL: Record<string, string> = {
   emitted: 'emitted',
@@ -120,14 +123,14 @@ const COLUMNS: Column<AlertRow>[] = [
 
 export default function AlertsTab() {
   const [auto, setAuto] = useState(true);
-  const [tick, setTick] = useState(0);
   // Issue #276: the alert whose triage panel is open (read-only drill-down).
   const [triage, setTriage] = useState<AlertRow | null>(null);
   // Stable, so the 15 s poll's re-render does not re-run the drawer's focus trap.
   const closeTriage = useCallback(() => setTriage(null), []);
 
-  const query = useQuery(() => api.alertsRecent(ALERTS_LIMIT), [tick]);
-  usePolling(() => setTick((t) => t + 1), 15_000, auto);
+  // Issue #282: polled with backoff after failures, paused while the tab is
+  // hidden or offline; the last good data stays visible and is labelled stale.
+  const query = useLivePoll(() => api.alertsRecent(ALERTS_LIMIT), ALERTS_POLL_MS, auto);
   const data = query.data;
 
   const counts = useMemo(() => {
@@ -145,11 +148,18 @@ export default function AlertsTab() {
       icon="alerts"
       subtitle="Operational alerts (quota, rate-limit, policy, drift, seal, backup) and their delivery outcomes"
       cli={['nova audit-log export', 'nova events emit']}
-      help="Read-only feed from the hash-chained audit log + ops.* events. Configure outbound delivery server-side with NOVA_ALERTS_* (Slack/PagerDuty/email/webhook). Alerting is OFF by default (ADR-0192). Triage (per row, experimental) opens a read-only panel: the run the alert source recorded — or “no run linked” — a timeline, and copyable next commands; it runs nothing."
+      help="Read-only feed from the hash-chained audit log + ops.* events. Configure outbound delivery server-side with NOVA_ALERTS_* (Slack/PagerDuty/email/webhook). Alerting is OFF by default (ADR-0192). Triage (per row, experimental) opens a read-only panel: the run the alert source recorded — or “no run linked” — a timeline, and copyable next commands; it runs nothing. The words next to the pause button say how current the table is (live, paused, update failed, offline); a failed refresh keeps the last good rows and retries with growing delays."
       actions={
-        <Button size="sm" variant={auto ? 'secondary' : 'ghost'} onClick={() => setAuto((a) => !a)}>
-          {auto ? 'live' : 'paused'}
-        </Button>
+        <>
+          <PollFreshnessIndicator tracker={query.tracker} intervalMs={ALERTS_POLL_MS} subject="Alerts" />
+          <Button
+            size="sm"
+            variant={auto ? 'secondary' : 'ghost'}
+            onClick={() => setAuto((a) => !a)}
+          >
+            {auto ? 'Pause auto-refresh' : 'Resume auto-refresh'}
+          </Button>
+        </>
       }
     >
       <div className="space-y-4">
@@ -157,6 +167,17 @@ export default function AlertsTab() {
           <div className="rounded border border-[color-mix(in_oklab,var(--color-status-pending)_35%,transparent)] bg-[var(--color-pending-tint)] px-3 py-2 text-[11px] font-mono text-[var(--color-text-muted)]">
             Outbound alerting is not configured — events are recorded locally but not delivered.
             Set a <code>NOVA_ALERTS_*</code> endpoint to route Slack/PagerDuty/email/webhook.
+          </div>
+        )}
+        {data && query.error && (
+          <div className="flex items-center justify-between gap-3 rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-3 py-2 text-[11px] font-mono text-[var(--color-text-muted)]">
+            <span>
+              Refresh failed ({query.error}). The rows below are from the last successful refresh
+              and are not current.
+            </span>
+            <Button size="sm" variant="ghost" onClick={() => void query.refresh()}>
+              Retry now
+            </Button>
           </div>
         )}
         {data && (
@@ -179,8 +200,9 @@ export default function AlertsTab() {
           rows={data?.alerts ?? []}
           rowKey={(row) => row.id}
           loading={query.loading && !data}
-          error={query.error}
-          onRetry={query.reload}
+          // A failed refresh keeps the last good rows; the indicator says they are stale.
+          error={data ? null : query.error}
+          onRetry={() => void query.refresh()}
           rowHeight={36}
           rowActions={(row) => (
             <Button

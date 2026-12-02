@@ -1525,9 +1525,37 @@ reconnect at the same moment. The backoff resets only after a connection has
 stayed up for 10 s or delivered a run, so a server that accepts and drops at once
 cannot cause a reconnect loop, and at most one connection is open per list.
 While the browser reports it is offline no attempt is made; the next one follows
-its `online` event. The server can also drop pushed runs for a slow consumer
+its `online` event. While the browser tab is hidden no reconnect attempt is made
+either (an open connection stays open); the next attempt follows within about a
+second of the tab becoming visible again. The server can also drop pushed runs for a slow consumer
 (its per-connection queue holds 64); **↻ refresh** and the periodic reload are
 authoritative, the stream is best effort.
+
+**Polled panels.** Polling (shared `usePolling` hook) pauses while the browser
+tab is hidden or the browser reports it is offline, and refreshes at once when
+the tab is visible or the network is back. A refresh that returns a promise is
+awaited before the next one is scheduled, so a slow server never has two
+requests from the same panel in flight. After a failed refresh the next one waits
+twice as long, then four times, and so on, capped at 5 minutes, with jitter so
+many tabs do not retry together; it never polls faster than the normal interval,
+and one success restores the normal interval.
+
+The **Alerts** tab *(experimental — issue #282)* shows the same kind of
+freshness words next to its **Pause auto-refresh** / **Resume auto-refresh**
+button (it refreshes every 15 s):
+
+| Shown | Meaning |
+|---|---|
+| `loading…` | The first load has not finished. |
+| `live` · `last updated less than a minute ago` | The last refresh succeeded within the refresh window. |
+| `paused — showing data from HH:MM` | Auto-refresh is paused; the table is as of that time. |
+| `update failed — showing data from HH:MM` | The last refresh failed. The table keeps the last good rows, a notice above it gives the error and a **Retry now** button, and refreshes continue with backoff. |
+| `offline — showing data from HH:MM` | The browser reports no network. Refreshing resumes when it is back. |
+| `not updated since HH:MM` | No refresh has succeeded for more than two intervals plus 5 s (for example right after the tab returns from the background); `refreshing…` while the catch-up refresh runs. |
+
+As for the Runs list, only `live` uses the green dot, and only the state word
+is in the polite live region; a panel that keeps failing does not re-announce,
+because the words do not change until the state does.
 
 **Limits.** In-memory lists have a named maximum and drop their oldest entries,
 so a tab left open for hours does not grow without bound:
@@ -1545,10 +1573,12 @@ the oldest other run goes instead, so the selection and `j`/`k` keep their place
 The maxima are constants in `ui/dashboard/src/lib/boundedList.ts` (it also
 holds `PAGINATED_MAX_ITEMS`, the 2,000-row default of the shared
 `usePaginatedQuery` hook, which no tab uses yet); the
-freshness rules are in `ui/dashboard/src/lib/freshness.ts`, and the reconnect
-loop is `openManagedRunStream` in `ui/dashboard/src/lib/api.ts`.
+freshness rules are in `ui/dashboard/src/lib/freshness.ts` (stream) and
+`ui/dashboard/src/lib/pollFreshness.ts` (polling, with the backoff), and the
+reconnect loop is `openManagedRunStream` in `ui/dashboard/src/lib/api.ts`.
 
-Not covered yet: the stream pushes every new run into the list, even one that
+Not covered yet: freshness words on polled panels other than Alerts (Home,
+Infrastructure cards, Incidents, the global auto-refresh). The stream pushes every new run into the list, even one that
 does not match the current search or status filter, until the next reload.
 Clearing cached data on token revocation or a scope change, and a measured
 memory baseline for a long-running session, are not part of this work yet.
