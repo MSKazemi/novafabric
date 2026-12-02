@@ -57,7 +57,7 @@ export function explain(d: ContractDiagnosis): { differs: string; works: string;
             : `${server(d)} is older than ${dashboard(d)}.`,
         works:
           d.missing.length > 0
-            ? `Everything else works. ${d.missing.length === 1 ? 'That view' : 'Those views'} will show an error from the server.`
+            ? `Everything else works. ${d.missing.length === 1 ? 'That view' : 'Those views'} will say it is not available here, or show an error from the server.`
             : 'Views this dashboard uses are served; fields added since may be missing.',
         fix: `Upgrade novafabric on the server host to ${d.dashboardVersion === 'unknown' ? 'the release this dashboard came from' : d.dashboardVersion} or later, then restart nova serve.`,
       };

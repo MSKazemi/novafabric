@@ -112,10 +112,12 @@ describe('tab shells still render (smoke)', () => {
     expect(screen.getByText('Database operations')).toBeInTheDocument();
   });
 
-  it('KGTab renders its header and panels', () => {
+  it('KGTab renders its header and panels', async () => {
     renderWithToast(<KGTab />);
     expect(screen.getByText('Capsule Knowledge Graph')).toBeInTheDocument();
-    expect(screen.getByText('Multi-Layer Topology')).toBeInTheDocument();
+    // The store panels wait for the server's capability list (#283); this mock
+    // has none, so they render as before once that read is answered.
+    expect(await screen.findByText('Multi-Layer Topology')).toBeInTheDocument();
     expect(screen.getByText('KG Alias Management')).toBeInTheDocument();
   });
 

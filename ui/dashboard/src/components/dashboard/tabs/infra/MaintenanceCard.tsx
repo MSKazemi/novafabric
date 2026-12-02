@@ -4,6 +4,8 @@ import { api } from '../../../../lib/api';
 import { useMutation } from '../../../../lib/useMutation';
 import ActionButton from '../../../ui/ActionButton';
 import { BADGE_COLOR } from './badges';
+import { FEATURE_CAPABILITY, isUnavailable, unavailableProps, useCapabilityState } from '../../../../lib/featureGate';
+import FeatureUnavailable from '../../../ui/FeatureUnavailable';
 
 export default function MaintenanceCard() {
   // Each action is idempotent and lossless: reindex rebuilds a cache that is
@@ -16,6 +18,10 @@ export default function MaintenanceCard() {
   const reseed = useMutation(() => api.topologySeed(), {
     successMessage: (r) => `Topology seeded — +${r.agents_added ?? 0} agents, +${r.edges_added ?? 0} edges`,
   });
+  // #283: /api/topology/seed is mounted only with `nova serve --topology`; when
+  // /api/version says it is not, the button is disabled and the reason shown
+  // (and it stays disabled while the first read is outstanding).
+  const topology = useCapabilityState(FEATURE_CAPABILITY.liveTopology.capability);
   const kgRebuild = useMutation(() => api.kgIngestAll(), {
     successMessage: (r) => (r.ok ? 'Knowledge graph re-ingested' : `KG error: ${r.error ?? 'unknown'}`),
   });
@@ -44,6 +50,7 @@ export default function MaintenanceCard() {
         <ActionButton
           onClick={() => reseed.run()}
           pending={reseed.pending}
+          disabled={isUnavailable(topology) || topology.state === 'pending'}
           confirm={{ title: 'Re-seed topology?', body: 'Merges capsules on disk into the live topology store. Duplicate nodes are no-ops (idempotent). Requires --topology.', confirmLabel: 'Re-seed' }}
         >
           Re-seed topology
@@ -56,6 +63,11 @@ export default function MaintenanceCard() {
           Rebuild knowledge graph
         </ActionButton>
       </div>
+      {isUnavailable(topology) && (
+        <FeatureUnavailable
+          {...unavailableProps({ ...FEATURE_CAPABILITY.liveTopology, feature: 'Re-seed topology' }, topology)}
+        />
+      )}
       {(reindex.result?.error || reseed.result?.errors?.length) && (
         <p className="text-[10px] font-mono text-[var(--color-status-failure)] break-all">
           {reindex.result?.error ?? reseed.result?.errors?.join('; ')}
