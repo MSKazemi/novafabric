@@ -246,6 +246,51 @@ restart, persistence check). The rollback path in the bundle README (an older
 image starting against a schema a newer release migrated) is not tested;
 the README tells you to take a `pg_dump` before upgrading for that reason.
 
+## Air-gap release directory (experimental)
+
+**Status: experimental.** For a host with no network access, you can carry
+one directory with a NovaFabric wheel or sdist, the Compose release bundle
+above, one image archive per image it pins, and a
+[release manifest](release-manifest.md), and check all of it offline before
+you load or install anything. No release publishes such a directory yet; you
+assemble it on a connected machine:
+
+```bash
+mkdir novafabric-airgap
+cp dist/novafabric-0.110.0-py3-none-any.whl dist/novafabric-compose-0.110.0.tar.gz novafabric-airgap/
+# One OCI-layout archive per image the Compose bundle pins. On Docker with the
+# containerd image store, `docker save` writes this layout and keeps the registry
+# digest; saving by name:tag also records the name. The check below fails if the
+# saved digest is not the one the Compose bundle pins.
+docker pull ghcr.io/mskazemi/novafabric:0.110.0
+docker save -o novafabric-airgap/novafabric.oci.tar ghcr.io/mskazemi/novafabric:0.110.0
+docker pull postgres:16-alpine
+docker save -o novafabric-airgap/postgres.oci.tar postgres:16-alpine
+python3 scripts/release_manifest.py generate --dir novafabric-airgap \
+  --version 0.110.0 --git-sha "$(git rev-parse HEAD)" \
+  --image ghcr.io/mskazemi/novafabric@sha256:<64 hex> --out release-manifest.json
+```
+
+On the isolated host, with `release_manifest.py`, `build_compose_bundle.py`
+and `verify_airgap_release.py` in one directory:
+
+```bash
+python3 verify_airgap_release.py --manifest release-manifest.json --dir novafabric-airgap/
+```
+
+It checks every file against the manifest, re-checks the Compose bundle, and
+checks that each image archive holds, by content, a complete platform of the
+digest the Compose bundle pins. It exits 0 only when everything matches. The
+release manifest is **not signed**, so this detects corruption and mix-ups,
+not a directory replaced together with its manifest; to sign the directory
+with your own key, wrap it in the signed air-gap tar
+([Air-gapped installation §8.5](ops/air-gapped-install.md#85-compose-stack-images-experimental)).
+Details, bounds and exit codes:
+[Release manifest](release-manifest.md#check-a-complete-air-gap-directory-experimental).
+After the check, `docker load -i <archive>` imports each image. Loading the
+images and starting the Compose stack without registry access is not tested
+yet; the check covers the files only.
+
 ## Enterprise / regulated: select controls, not a separate product
 
 This is a **target operating profile**, not a shipping enterprise package (there is

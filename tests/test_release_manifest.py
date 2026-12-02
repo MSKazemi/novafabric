@@ -243,16 +243,149 @@ def _swap_for_symlink_after_lstat(
     return swapped
 
 
-def test_verify_refuses_a_file_swapped_for_a_symlink_after_the_check(
+def test_verify_refuses_a_file_swapped_for_a_symlink_after_the_directory_is_opened(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _, out = _generate(tmp_path)
     name = f"novafabric-{VERSION}.tar.gz"
+    victim = tmp_path / "dist" / name
     outside = tmp_path / "outside.tar.gz"
     outside.write_bytes(FIXTURE_FILES[name])  # same bytes: only the type gives it away
-    swapped = _swap_for_symlink_after_lstat(monkeypatch, tmp_path / "dist" / name, outside)
+    real_open_directory = rm.open_directory
+
+    def open_then_swap(path: Path) -> int:
+        fd: int = real_open_directory(path)
+        victim.unlink()
+        os.symlink(outside, victim)
+        return fd
+
+    monkeypatch.setattr(rm, "open_directory", open_then_swap)
     assert _verify(out, tmp_path / "dist") == rm.EXIT_MISMATCH
-    assert swapped == [True]
+    assert victim.is_symlink()
+
+
+# --------------------------------------------------------------------------- the directory
+
+
+def test_verify_refuses_a_symlinked_artifact_directory(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, out = _generate(tmp_path)
+    link = tmp_path / "dist-link"
+    os.symlink(tmp_path / "dist", link)
+    capsys.readouterr()
+    assert _verify(out, link) == rm.EXIT_USAGE
+    assert "symlink" in capsys.readouterr().err
+    with pytest.raises(rm.DirectoryRefused):
+        rm.verify_dir(out, link)
+    # The real directory still verifies.
+    assert _verify(out, tmp_path / "dist") == rm.EXIT_OK
+
+
+def test_verify_refuses_a_file_given_as_the_directory(tmp_path: Path) -> None:
+    _, out = _generate(tmp_path)
+    assert _verify(out, out) == rm.EXIT_USAGE
+
+
+def _tampered_copy(tmp_path: Path, name: str) -> Path:
+    """A directory with the same file names as dist/, every file altered."""
+    other = tmp_path / name
+    other.mkdir()
+    for artifact, data in FIXTURE_FILES.items():
+        (other / artifact).write_bytes(data[:-1] + b"Z")
+    return other
+
+
+def _swap_on_first_member(monkeypatch: pytest.MonkeyPatch, swap: Any) -> list[bool]:
+    """Run *swap* once, after the directory is open and before the first artifact is read."""
+    real_open_beneath = rm.open_beneath
+    done: list[bool] = []
+
+    def swapping(dir_fd: int, relpath: str) -> int:
+        if not done:
+            swap()
+            done.append(True)
+        fd: int = real_open_beneath(dir_fd, relpath)
+        return fd
+
+    monkeypatch.setattr(rm, "open_beneath", swapping)
+    return done
+
+
+def test_verify_reads_the_directory_it_opened_when_the_directory_is_swapped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, out = _generate(tmp_path)
+    dist = tmp_path / "dist"
+    other = _tampered_copy(tmp_path, "other")
+
+    def swap() -> None:
+        dist.rename(tmp_path / "dist-original")
+        os.symlink(other, dist)
+
+    done = _swap_on_first_member(monkeypatch, swap)
+    report = _verify_json(out, dist, capsys)
+    assert done == [True]
+    assert dist.is_symlink()
+    # Every file was read from the directory that was opened, none from `other`.
+    assert report["exit_code"] == rm.EXIT_OK
+    assert sorted(report["verified"]) == sorted(FIXTURE_FILES)
+
+
+def test_verify_reads_the_directory_it_opened_when_a_parent_is_swapped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    _write_artifacts(parent / "dist")
+    out = tmp_path / "m.json"
+    assert rm.main(_gen_args(parent / "dist", out)) == rm.EXIT_OK
+    decoy_parent = tmp_path / "decoy"
+    decoy_parent.mkdir()
+    _tampered_copy(decoy_parent, "dist")
+
+    def swap() -> None:
+        parent.rename(tmp_path / "parent-original")
+        os.symlink(decoy_parent, parent)
+
+    done = _swap_on_first_member(monkeypatch, swap)
+    assert _verify(out, parent / "dist") == rm.EXIT_OK
+    assert done == [True]
+
+
+def test_open_beneath_refuses_a_symlinked_intermediate_directory(tmp_path: Path) -> None:
+    (tmp_path / "real").mkdir()
+    (tmp_path / "real" / "f.bin").write_bytes(b"abc")
+    os.symlink(tmp_path / "real", tmp_path / "link")
+    dir_fd = rm.open_directory(tmp_path)
+    try:
+        with pytest.raises(rm.NotRegularFile):
+            rm.open_beneath(dir_fd, "link/f.bin")
+        with pytest.raises(rm.NotRegularFile):
+            rm.open_beneath(dir_fd, "real/f.bin/x")  # a file used as a directory
+        size, digest = rm.hash_fd(rm.open_beneath(dir_fd, "real/f.bin"), "real/f.bin")
+        assert (size, digest) == (3, hashlib.sha256(b"abc").hexdigest())
+    finally:
+        os.close(dir_fd)
+
+
+@pytest.mark.parametrize(
+    "relpath", ["", "/etc/passwd", "../x", "a/../b", "./a", "a//b", "a/", "a\\b"]
+)
+def test_open_beneath_refuses_unsafe_paths(tmp_path: Path, relpath: str) -> None:
+    dir_fd = rm.open_directory(tmp_path)
+    try:
+        with pytest.raises(rm.UnsafePath):
+            rm.open_beneath(dir_fd, relpath)
+    finally:
+        os.close(dir_fd)
+
+
+def test_hash_fd_refuses_a_directory_descriptor(tmp_path: Path) -> None:
+    (tmp_path / "sub").mkdir()
+    fd = os.open(tmp_path / "sub", os.O_RDONLY)
+    with pytest.raises(rm.NotRegularFile):
+        rm.hash_fd(fd, "sub")
 
 
 def test_generate_refuses_a_file_swapped_for_a_symlink_after_the_check(
