@@ -315,6 +315,35 @@ URL (`view=replay-modes`), so a link opens on the same report.
 - **Mocked — permissive** follows `nova replay --help`: a model call with no recorded
   response gets an empty reply, unsupported model surfaces run live. The report's
   *not servable* count covers both cases and does not split them, so the card names both.
+- **Recorded replays** — replay results already written for this run, newest first (up to
+  10; older ones are counted), from the same read: each `replay_result.yaml` whose
+  `replay_of_run_id` is this run, in the top-level directories of
+  `$NOVAFABRIC_HOME/replays` (the default of `nova replay`) and of the capsule's parent
+  directory (where the dashboard's own replay routes write), and only in a directory
+  named after its `replay_id`, as `nova replay` writes it. A result written with
+  `--output-dir` elsewhere is not listed. The server examines the 2,000 newest names in
+  each of those directories; when there are more, the view says that older replays may
+  not be listed instead of saying none was recorded. For each: mode, process status, and the
+  **fidelity verdict exactly as the replay recorded it** — `faithful`, `diverged`,
+  `failed` or `not_compared` — with every check as recorded (`equal: null` reads *not
+  compared*, never *equal*; advisory checks are marked as never deciding the verdict) and
+  any checks the verdict does not cover. A result with no verdict (forensic, semantic and
+  exact replays, or a mocked result older than the verdict) says *no fidelity verdict*;
+  it is never shown as faithful. A `faithful` verdict always keeps its label, but is
+  shown as a pass only when the result records served calls and nothing not served or
+  not observed; otherwise it carries a note saying which: no recorded call was served
+  (the verdict covers only the process outcome), the served count is not recorded, or
+  the result also records calls not served or not observed (each named, with its count).
+  Then the counters of what was not served or not observed (calls that ran live, refused
+  or unmatched calls, recorded tool calls on surfaces replay does not intercept, network
+  connection attempts, unobserved child processes), and, for a mocked replay, **one row
+  per call** from the replay capsule beside the result: *served from capsule*, *ran live*,
+  *refused* or *not served (unmatched)*, with the tool or model name, provider, mutation
+  class and surface — never a prompt, response or tool argument. Mocked and intervention
+  results also show the `nova diff` command that compares the run with its replay. The
+  server reads each result up to 1 MiB and each call stream up to 4 MiB and lists up to
+  200 calls; a stream over the bound lists no call and says why. This list is read-only:
+  it starts, repeats and deletes nothing. *(Experimental.)*
 
 The dashboard's *Dry-run policy check* action is `nova replay --mode forensic --dry-run`
 (tool policy decisions only); the mocked-mode check is the CLI's `--dry-run` on the
