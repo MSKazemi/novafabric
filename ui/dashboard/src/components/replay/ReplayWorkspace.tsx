@@ -6,7 +6,8 @@
  * `nova replay` command to copy. Opening it only reads (`GET …/replayability`); it
  * never starts a replay. Modes that execute nothing can be started through the Runs
  * tab's confirm dialog when the server reports them startable; modes that re-run the
- * workload are copy-only.
+ * workload are copy-only. Replay results already written for the run are listed with
+ * their recorded fidelity verdict and per-call provenance (read-only).
  */
 import { useCallback, useEffect, useId, useState } from 'react';
 import { api } from '../../lib/api';
@@ -14,6 +15,7 @@ import type { ReplayabilityView, RunSummary } from '../../lib/api';
 import type { RunAction } from '../dashboard/tabs/runs/types';
 import ModeCard from './ModeCard';
 import ReplayabilityReport from './ReplayabilityReport';
+import ReplayProvenance from './ReplayProvenance';
 import { REPLAY_MODES, mockedDryRunCommand, replayCommand, startBlockedReason, startableAction } from './modes';
 
 export interface ReplayWorkspaceProps {
@@ -77,6 +79,8 @@ export default function ReplayWorkspace({ run, capsulePath, onAction, load = api
         error={current?.error ?? null}
         onRetry={() => setTick(t => t + 1)}
       />
+
+      <ReplayProvenance view={view} loading={current === null} capsuleRef={capsulePath} />
 
       <ul aria-label="Replay modes" className="grid gap-3 lg:grid-cols-2">
         {REPLAY_MODES.map(mode => {

@@ -1204,6 +1204,54 @@ export interface ReplayabilityView {
   dashboard_modes: Record<string, boolean>;
   /** Per startable mode: the scope its route requires and whether this credential holds it. */
   mode_access?: Record<string, { required_scope: string | null; held_scope: string | null; permitted: boolean }>;
+  /** Replay results already written for this run, newest first (absent on older servers). */
+  recorded_replays?: RecordedReplay[];
+  recorded_replays_not_listed?: number;
+  recorded_replays_error?: string | null;
+}
+/** One call of a recorded mocked replay, from its replay capsule (names only, never content). */
+export interface ReplayCallProvenance {
+  stream: 'model' | 'tool';
+  provenance: 'served' | 'live' | 'refused' | 'unmatched' | 'unknown';
+  placeholder: string | null;
+  call_id: string | null;
+  name: string | null;
+  provider: string | null;
+  surface: string | null;
+  mutation_class: string | null;
+}
+/** A fidelity check exactly as `replay_result.yaml` records it (`equal: null` = not compared). */
+export interface ReplayFidelityCheck {
+  name: string;
+  equal: boolean | null;
+  advisory?: boolean;
+  note?: string;
+  [extra: string]: unknown;
+}
+export interface ReplayFidelity {
+  verdict: string;
+  normalization?: string;
+  checks?: ReplayFidelityCheck[];
+  unchecked?: string[];
+  reason?: string;
+  [extra: string]: unknown;
+}
+export interface RecordedReplay {
+  replay_id: string;
+  replay_dir: string;
+  mode: string | null;
+  status: string | null;
+  start_time: string | null;
+  end_time: string | null;
+  exit_code: number | null;
+  divergence_reason: string | null;
+  /** The recorded verdict block, verbatim; null when the result has none. */
+  fidelity: ReplayFidelity | null;
+  counts: Record<string, number | null>;
+  calls: ReplayCallProvenance[];
+  calls_state: 'present' | 'absent' | 'invalid' | 'over_limit';
+  calls_not_listed: number;
+  calls_error: string | null;
 }
 
 // Trust surfaces (ADR-0173 radar / ADR-0174 redaction x-ray), read-only.

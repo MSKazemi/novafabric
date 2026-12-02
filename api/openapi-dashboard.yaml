@@ -52,6 +52,59 @@ components:
       - runs
       title: AttributeRequest
       type: object
+    CallProvenance:
+      description: One call of a mocked replay, as its replay capsule recorded it.
+      properties:
+        call_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Call Id
+        mutation_class:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Mutation Class
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+        placeholder:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Placeholder
+        provenance:
+          enum:
+          - served
+          - live
+          - refused
+          - unmatched
+          - unknown
+          title: Provenance
+          type: string
+        provider:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Provider
+        stream:
+          enum:
+          - model
+          - tool
+          title: Stream
+          type: string
+        surface:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Surface
+      required:
+      - stream
+      - provenance
+      title: CallProvenance
+      type: object
     CartExportRequest:
       properties:
         accept_unresolved:
@@ -915,6 +968,88 @@ components:
       - q
       title: QueryPanelRequest
       type: object
+    RecordedReplay:
+      description: One replay result already written for this run (read, never recomputed).
+      properties:
+        calls:
+          default: []
+          items:
+            $ref: '#/components/schemas/CallProvenance'
+          title: Calls
+          type: array
+        calls_error:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Calls Error
+        calls_not_listed:
+          default: 0
+          title: Calls Not Listed
+          type: integer
+        calls_state:
+          default: absent
+          enum:
+          - present
+          - absent
+          - invalid
+          - over_limit
+          title: Calls State
+          type: string
+        counts:
+          additionalProperties:
+            anyOf:
+            - type: integer
+            - type: 'null'
+          default: {}
+          title: Counts
+          type: object
+        divergence_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Divergence Reason
+        end_time:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: End Time
+        exit_code:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Exit Code
+        fidelity:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Fidelity
+        mode:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Mode
+        replay_dir:
+          title: Replay Dir
+          type: string
+        replay_id:
+          title: Replay Id
+          type: string
+        start_time:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Start Time
+        status:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Status
+      required:
+      - replay_id
+      - replay_dir
+      title: RecordedReplay
+      type: object
     RedactRequest:
       properties:
         confirmed:
@@ -991,6 +1126,21 @@ components:
           - type: string
           - type: 'null'
           title: Recorded Error
+        recorded_replays:
+          default: []
+          items:
+            $ref: '#/components/schemas/RecordedReplay'
+          title: Recorded Replays
+          type: array
+        recorded_replays_error:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Recorded Replays Error
+        recorded_replays_not_listed:
+          default: 0
+          title: Recorded Replays Not Listed
+          type: integer
         recorded_state:
           enum:
           - present
