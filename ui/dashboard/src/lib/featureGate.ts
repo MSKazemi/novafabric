@@ -1,0 +1,327 @@
+/**
+ * Route-capability feature states (#283, second slice).
+ *
+ * Which views a server can answer is read from ONE place: the capability list
+ * in `GET /api/version` (lib/versionContract.ts), which the server derives from
+ * the routes it actually mounted. A view whose capability is absent shows the
+ * shared "not available here" state (components/ui/FeatureUnavailable.tsx)
+ * with the reason, how to enable it and — where one exists — the equivalent
+ * `nova` command, instead of calling a route that is not there.
+ *
+ * States:
+ *
+ *   - `available`   — the server lists the capability;
+ *   - `not-enabled` — absent, and the server says it depends on a
+ *                     `nova serve` flag (configuration, not a version gap);
+ *   - `not-served`  — absent and not flag-dependent: this server release does
+ *                     not mount the route;
+ *   - `pending`     — the FIRST read has not answered yet. A gated view waits
+ *                     (bounded by HOLD_MAX_MS) instead of calling its route and
+ *                     then being swapped out;
+ *   - `unknown`     — a server that predates `/api/version` (404), a failed or
+ *                     unreadable read, the hold expired, or a server whose API
+ *                     contract predates the capability's name. The view behaves
+ *                     exactly as it did before this module existed: it calls
+ *                     its route and the server answers. No older server loses
+ *                     a view it could serve.
+ *
+ * Every consumer shares one store (one read, one bounded retry chain), read
+ * through `useSyncExternalStore`.
+ *
+ * Optional-extra gating (sigstore, the KG store's KuzuDB) stays in
+ * lib/capabilities.ts: an installed Python extra is not a mounted route, and
+ * `/api/doctor` remains its source.
+ */
+import { useSyncExternalStore } from 'react';
+import { getConnection } from './api';
+import {
+  FLAG_HINTS,
+  PROBE_RETRY_DELAYS_MS,
+  capabilityLabel,
+  diagnoseContract,
+  loadServerVersion,
+  parseContract,
+  peekServerVersion,
+  type ContractDiagnosis,
+  type VersionProbe,
+} from './versionContract';
+
+export type CapabilityState =
+  | { state: 'available' }
+  | { state: 'not-enabled'; flag: string | null }
+  | { state: 'not-served'; serverVersion: string | null; dashboardVersion: string }
+  | { state: 'pending' }
+  | { state: 'unknown' };
+
+/** The `nova serve` flag that mounts each flag-dependent capability (see FLAG_HINTS). */
+export const ENABLE_FLAG: Readonly<Record<string, string>> = {
+  topology: '--topology',
+  topology_live: '--tv5',
+};
+
+/**
+ * The dashboard API contract (`MAJOR.MINOR`) in which each gated capability
+ * NAME first appeared in `/api/version`. A server speaking an older contract
+ * cannot have reported the name, so its absence there says nothing: `unknown`.
+ * A gated capability with no entry here is never called missing.
+ */
+export const CAPABILITY_SINCE: Readonly<Record<string, string>> = {
+  analytics: '1.0',
+  dashboards: '1.0',
+  registry: '1.0',
+  lineage: '1.0',
+  evidence: '1.0',
+  holds: '1.0',
+  reports: '1.0',
+  incidents: '1.0',
+  alerts: '1.0',
+  knowledge_graph: '1.0',
+  topology: '1.0',
+  topology_live: '1.0',
+};
+
+/** Whether contract `a` is older than contract `b` (both `MAJOR.MINOR`). */
+function contractOlder(a: string | null, b: string): boolean | null {
+  const x = parseContract(a);
+  const y = parseContract(b);
+  if (!x || !y) return null;
+  return x.major < y.major || (x.major === y.major && x.minor < y.minor);
+}
+
+/** Pure: the state of `capability` for one diagnosis (`null` = nothing known). */
+export function capabilityState(
+  d: ContractDiagnosis | null,
+  capability: string,
+  since: string | undefined = CAPABILITY_SINCE[capability],
+): CapabilityState {
+  // `unknown` covers a failed or malformed read; `unreported` is a server
+  // without /api/version. Neither is evidence a route is missing.
+  if (!d || d.status === 'unknown' || d.status === 'unreported') return { state: 'unknown' };
+  if (d.served.includes(capability)) return { state: 'available' };
+  // Absent from the list: evidence only if the server's contract knows the name.
+  if (!since || contractOlder(d.serverContract, since) !== false) return { state: 'unknown' };
+  if (d.notEnabled.includes(capability)) {
+    return { state: 'not-enabled', flag: ENABLE_FLAG[capability] ?? null };
+  }
+  return { state: 'not-served', serverVersion: d.serverVersion, dashboardVersion: d.dashboardVersion };
+}
+
+// ---------------------------------------------------------------------------
+// One shared store for every consumer.
+
+/** Longest a gated view waits for the first read before rendering as `unknown`. */
+export const HOLD_MAX_MS = 3_000;
+
+interface Snapshot {
+  diagnosis: ContractDiagnosis | null;
+  /** True until the first read answers (any answer) or HOLD_MAX_MS passes. */
+  firstReadPending: boolean;
+}
+
+const INITIAL: Snapshot = { diagnosis: null, firstReadPending: true };
+let snap: Snapshot = INITIAL;
+let storeBase: string | null = null;
+let generation = 0;
+let nextAttempt = 0;
+let lastKind: VersionProbe['kind'] | null = null;
+let inFlight = false;
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
+let holdTimer: ReturnType<typeof setTimeout> | undefined;
+const listeners = new Set<() => void>();
+
+function baseNow(): string {
+  try {
+    return getConnection().base;
+  } catch {
+    return ''; // a stubbed api module: one shared entry
+  }
+}
+
+function publish(next: Snapshot): void {
+  snap = next;
+  for (const l of [...listeners]) l();
+}
+
+function settle(p: VersionProbe): void {
+  lastKind = p.kind;
+  if (holdTimer) clearTimeout(holdTimer);
+  holdTimer = undefined;
+  publish({ diagnosis: diagnoseContract(p), firstReadPending: false });
+}
+
+function attempt(): void {
+  const gen = generation;
+  const n = nextAttempt++;
+  inFlight = true;
+  loadServerVersion().then((p) => {
+    if (gen !== generation) return;
+    inFlight = false;
+    // A failed retry never replaces a readable earlier answer.
+    if (p.kind === 'failed' && lastKind !== null && lastKind !== 'failed') return;
+    settle(p);
+    scheduleRetry(n);
+  });
+}
+
+function scheduleRetry(n: number): void {
+  // Bounded, and only while something is listening.
+  if (lastKind !== 'failed' || n >= PROBE_RETRY_DELAYS_MS.length || listeners.size === 0) return;
+  retryTimer = setTimeout(() => {
+    retryTimer = undefined;
+    attempt();
+  }, PROBE_RETRY_DELAYS_MS[n]);
+}
+
+/**
+ * Start (or keep) the shared read for the current server. Called on connect so
+ * the answer is usually in before any gated view mounts, and by every
+ * subscriber. Idempotent per server base.
+ */
+export function primeCapabilities(): void {
+  const base = baseNow();
+  if (storeBase === base) return;
+  resetCapabilityStore();
+  storeBase = base;
+  const known = peekServerVersion();
+  if (known) {
+    settle(known);
+    return;
+  }
+  const gen = generation;
+  holdTimer = setTimeout(() => {
+    holdTimer = undefined;
+    if (gen === generation && snap.firstReadPending) publish({ diagnosis: null, firstReadPending: false });
+  }, HOLD_MAX_MS);
+  attempt();
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  primeCapabilities();
+  // A chain paused because nothing listened resumes where it stopped (still bounded).
+  if (lastKind === 'failed' && !inFlight && !retryTimer && nextAttempt <= PROBE_RETRY_DELAYS_MS.length) {
+    scheduleRetry(nextAttempt - 1);
+  }
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0 && retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
+    }
+  };
+}
+
+const getSnapshot = (): Snapshot => snap;
+
+/** Test seam: forget everything, cancel timers. */
+export function resetCapabilityStore(): void {
+  generation++;
+  if (retryTimer) clearTimeout(retryTimer);
+  if (holdTimer) clearTimeout(holdTimer);
+  retryTimer = undefined;
+  holdTimer = undefined;
+  storeBase = null;
+  nextAttempt = 0;
+  lastKind = null;
+  inFlight = false;
+  snap = INITIAL;
+}
+
+/**
+ * Adopt an answer the version notice already read, without notifying anyone:
+ * safe during render, and it lets a view mounted later start from that answer
+ * instead of rendering one pending frame.
+ */
+function adoptSettledAnswer(): void {
+  const base = baseNow();
+  if (storeBase === base) return;
+  const known = peekServerVersion();
+  if (!known) return;
+  resetCapabilityStore();
+  storeBase = base;
+  lastKind = known.kind;
+  snap = { diagnosis: diagnoseContract(known), firstReadPending: false };
+}
+
+/** React hook: the state of one capability from the shared store (`pending` during the first read). */
+export function useCapabilityState(capability: string): CapabilityState {
+  adoptSettledAnswer();
+  const s = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  if (s.firstReadPending) return { state: 'pending' };
+  return capabilityState(s.diagnosis, capability);
+}
+
+/** Whether the view must be replaced by the "not available here" state. */
+export function isUnavailable(s: CapabilityState): s is Extract<CapabilityState, { state: 'not-enabled' | 'not-served' }> {
+  return s.state === 'not-enabled' || s.state === 'not-served';
+}
+
+/** A view gated on one capability, with the CLI command that does the same job. */
+export interface GatedFeature {
+  capability: string;
+  /** Human name shown in the state. Defaults to the capability's label. */
+  feature?: string;
+  /**
+   * The equivalent `nova` command, only where one really exists. Every entry
+   * is checked against the generated CLI registry (which a pytest guard keeps
+   * in sync with the real Typer tree): command path and every `--flag`.
+   * UPPERCASE words are placeholders for a value the reader supplies.
+   */
+  cli?: string;
+}
+
+/**
+ * Tabs whose primary view reads one capability's route. A tab not listed here
+ * is never gated (runs, home and the rest keep their own error handling).
+ * The KG tab is gated inside KGTab: only its store panels need the route.
+ */
+export const TAB_CAPABILITY: Readonly<Record<string, GatedFeature>> = {
+  analytics: { capability: 'analytics' },
+  dashboards: { capability: 'dashboards', cli: 'nova dashboard list' },
+  registry: { capability: 'registry', cli: 'nova list' },
+  lineage: { capability: 'lineage', cli: 'nova lineage export-graph' },
+  evidence: { capability: 'evidence' },
+  holds: { capability: 'holds', cli: 'nova hold list REGISTRY' },
+  reports: { capability: 'reports' },
+  incidents: { capability: 'incidents', cli: 'nova incident list' },
+  alerts: { capability: 'alerts' },
+};
+
+/** Gated surfaces that are not whole tabs. */
+export const FEATURE_CAPABILITY = {
+  knowledgeGraph: { capability: 'knowledge_graph', feature: 'Capsule Knowledge Graph store', cli: 'nova kg status' },
+  liveTopology: { capability: 'topology', feature: 'Live topology' },
+} as const satisfies Readonly<Record<string, GatedFeature>>;
+
+/** The props FeatureUnavailable needs for an unavailable capability. */
+export function unavailableProps(
+  f: GatedFeature,
+  s: Extract<CapabilityState, { state: 'not-enabled' | 'not-served' }>,
+): { feature: string; reason: string; enable: string; enableNote: string; cli?: string } {
+  const feature = f.feature ?? capabilityLabel(f.capability);
+  if (s.state === 'not-enabled') {
+    return {
+      feature,
+      reason: s.flag
+        ? `this server was started without ${s.flag}, so the routes behind this view are not mounted.`
+        : `this server was not started with the nova serve option that mounts this view (${FLAG_HINTS[f.capability] ?? 'see nova serve --help'}).`,
+      // `nova serve` refuses to start without --experimental (ADR-0027 gate).
+      enable: s.flag ? `nova serve --experimental ${s.flag}` : 'nova serve --help',
+      enableNote: 'stop nova serve and start it again with this flag, keeping your other options',
+      cli: f.cli,
+    };
+  }
+  const server = s.serverVersion ? `novafabric ${s.serverVersion}` : 'the server';
+  const known = s.dashboardVersion !== 'unknown';
+  const target = known ? `'novafabric>=${s.dashboardVersion}'` : 'novafabric';
+  const newer = known
+    ? `novafabric ${s.dashboardVersion}, the release this dashboard comes from`
+    : 'the novafabric release this dashboard comes from';
+  return {
+    feature,
+    reason: `${server} does not serve this view ("${f.capability}" is missing from its /api/version capability list); it is served by ${newer}.`,
+    enable: `pip install --upgrade ${target}`,
+    enableNote: 'on the server host, then restart nova serve',
+    cli: f.cli,
+  };
+}

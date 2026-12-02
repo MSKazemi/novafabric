@@ -1,19 +1,15 @@
 import { useEffect, useState, useCallback, useMemo, lazy, Suspense } from 'react';
 import { api, getConnection, clearConnection, ping, validateToken, onAuthChange, setConnection, ServeApiError } from '../../lib/api';
-
-function openTopology() {
-  const { token, base } = getConnection();
-  const origin = base || window.location.origin;
-  const url = `${origin}/topology/${token ? `?token=${encodeURIComponent(token)}` : ''}`;
-  window.open(url, '_blank', 'noopener,noreferrer');
-}
+// #283: the launcher checks /api/version before opening a view the server does not mount.
+import TopologyLauncher, { requestTopology } from './TopologyLauncher';
+import { TabCapabilityGate } from '../ui/CapabilityGate';
+import { TAB_CAPABILITY, primeCapabilities } from '../../lib/featureGate';
 import Sidebar, { type Tab, ALL_TABS, NAV_GROUPS, SHORTCUT_TAB, TAB_SHORTCUT } from './Sidebar';
 import ConnectPanel from './ConnectPanel';
 import KeyboardHelp from '../ui/KeyboardHelp';
 import { AboutVersions, VersionNotice } from './VersionDiagnostics';
 import ErrorBoundary from '../ui/ErrorBoundary';
 import CommandPalette, { type Command } from '../ui/CommandPalette';
-import Icon from '../ui/primitives/Icon';
 import { COMPLIANCE_GROUPS } from './tabs/compliance/groups';
 import { stripRunsViewParams } from './tabs/runs/viewState';
 import { notifyUrlStateChanged } from '../../lib/useUrlState';
@@ -196,6 +192,12 @@ function DashboardInner() {
     return unsubscribe;
   }, []);
 
+  // #283: start the one /api/version read as soon as we are connected, so it has
+  // usually answered before a gated view mounts (they wait for it, bounded).
+  useEffect(() => {
+    if (connected) primeCapabilities();
+  }, [connected]);
+
   // Populate sidebar counts on connect
   useEffect(() => {
     if (!connected) return;
@@ -374,7 +376,7 @@ function DashboardInner() {
     const actions: Command[] = [
       { id: 'act:refresh', label: 'Refresh data', group: 'Action', keywords: 'reload', run: () => setRefreshTick(t => t + 1) },
       { id: 'act:help', label: 'Keyboard shortcuts', group: 'Action', keywords: 'help keys', run: () => setShowHelp(true) },
-      { id: 'act:topology', label: 'Open Live Topology', group: 'Action', keywords: 'graph network', run: openTopology },
+      { id: 'act:topology', label: 'Open Live Topology', group: 'Action', keywords: 'graph network', run: requestTopology },
       { id: 'act:disconnect', label: 'Disconnect', group: 'Action', keywords: 'logout sign out', run: handleDisconnect },
     ];
     return [...navCommands, ...complianceCommands, ...actions];
@@ -473,16 +475,7 @@ function DashboardInner() {
                 connected
               </span>
             )}
-            <button
-              onClick={openTopology}
-              title="Open Live Topology view in a new tab"
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded border border-[var(--color-border)] text-2xs font-mono text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-accent)] hover:bg-[var(--color-accent-tint)] transition-colors"
-            >
-              <Icon name="topology" size={12} />
-              <span>Topology</span>
-              <Icon name="external" size={11} />
-              <span className="sr-only">(opens in a new tab)</span>
-            </button>
+            <TopologyLauncher />
           </div>
         </div>
         {/* Non-blocking: explains a dashboard/server version difference (#263). */}
@@ -492,6 +485,8 @@ function DashboardInner() {
               so a crashed/loading tab never blocks switching away. */}
           <ErrorBoundary key={tab} label={`The ${TAB_LABEL[tab] ?? tab} view hit an error.`}>
             <Suspense fallback={<Loading />}>
+            {/* #283: a tab whose route the server does not mount says so instead of failing. */}
+            <TabCapabilityGate gate={TAB_CAPABILITY[tab]}>
           {tab === 'home' && storeRunCount === 0 && (
             // Own boundary: loading the guide's chunk must not blank the Home tab.
             <Suspense fallback={null}>
@@ -565,6 +560,7 @@ function DashboardInner() {
           {tab === 'spine' && <SpineTab onNavigate={handleTabChange} />}
           {tab === 'ops' && <OpsTab />}
           {tab === 'alerts' && <AlertsTab />}
+            </TabCapabilityGate>
             </Suspense>
           </ErrorBoundary>
         </div>

@@ -157,7 +157,7 @@ const ALLOWED: Record<string, { count: number; why: string }> = {
   'lib/api.ts': { count: 2, why: 'EventSource for /api/runs/stream (plain and managed reconnecting stream)' },
   'components/evidence/EvidenceList.tsx': { count: 1, why: 'download link the browser follows' },
   'components/evidence/EvidenceDetail.tsx': { count: 1, why: 'download link the browser follows' },
-  'components/dashboard/DashboardApp.tsx': { count: 1, why: 'new tab on the separate /topology/ viewer' },
+  'components/dashboard/TopologyLauncher.tsx': { count: 1, why: 'new tab on the separate /topology/ viewer' },
 };
 
 function sourceFiles(dir: string): string[] {
