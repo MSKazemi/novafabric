@@ -48,7 +48,7 @@ or Merkle log, and never signs with your own key.
 | 0 | `PASS` | Every planned run was generated, and every one passed every check |
 | 1 | `FAIL` | At least one check failed (listed under `failures` in the report) |
 | 2 | — | Bad arguments, an out-of-range spec, or a non-empty `--out` |
-| 3 | `INCOMPLETE` | A budget stopped generation early. Every run that did execute was still verified |
+| 3 | `INCOMPLETE` | A budget stopped generation or the oracle early. No check failed, but not every planned run was generated and checked |
 
 ## What it generates
 
@@ -117,13 +117,34 @@ created for that run and lives only inside `--out`.
 | Lineage index | the planned consumed assets | `LineageStore.all_edges()` for the run |
 | Content protection | the payload marker | absent from every capsule file (`capsule.yaml` and `.seal/` included), and from every file under `<out>/home`: the registry database with its WAL files and the audit log. Files are read in 1 MiB chunks, never written; a file over 1 GiB fails the check instead of being skipped, and a scan that did not include `registry.db` fails as vacuous |
 | Seal (`--seal` only) | a seal that verifies and binds this directory | `.seal/` checked with NovaFabric's own NovaSeal verifier (signature, Merkle-log integrity) and capsule binding (the signed manifest and `evidence_digests` match the files on disk). Signature checking is the one check the oracle does not recompute independently |
+| Whole streams | every record the oracle reads is a complete JSON object | `tool-calls.jsonl`, `model-calls.jsonl`, `file_events.jsonl`, `lineage.jsonl`: a last line without a newline, or a line that is not a JSON object, fails the `jsonl` check (the oracle never crashes on it) |
+
+### Read-back through the `nova` CLI
+
+The command line also reads every durable capsule back through the public `nova` CLI, so a
+capsule the oracle accepts but the product rejects (or the other way round) fails the run. The
+commands run in-process: the same Typer app the `nova` console script runs, invoked through
+Click's test runner, with the workload's home, registry database and audit log as its
+environment. They run before the home scan, so anything they write under the home is scanned
+too.
+
+| Check | Command | Passes when | Count |
+|---|---|---|---|
+| `cli_validate` | `nova validate <capsule>` | it exits 0 | `cli_validated` |
+| `cli_lineage` | `nova lineage provenance <run_id> --kind run --depth 1 --edge-type consumed --output json` | it exits 0 and names exactly the planned consumed assets | `cli_lineage_matched` |
+| `cli_verify` (`--seal` only) | `nova verify --json --seal-config <home>/novaseal.yaml <capsule>` | it exits 0 and reports `sealed`, `valid` and `capsule_binding_ok` all true | `cli_seal_verified` |
+
+A command that raises instead of exiting is a failure that names the exception. From Python,
+`verify(..., public_surfaces=True)` runs the same checks; the default is off. The dashboard
+`/api` read path is not exercised.
 
 The report counts each outcome: `generated`, `acknowledged` (exactly one capsule directory),
 `durable` (a parseable manifest that names its run and carries `evidence_digests`), `indexed`
 (the lineage store holds exactly the planned edges), `verified` (every check passed),
 `failed_as_planned`, `missing`, `partial`, `duplicate`, `tampered`, `payload_leaks`,
-`home_files_scanned`, `home_payload_leaks` and `sealed` (capsules whose seal verified; 0 without
-`--seal`). Two
+`home_files_scanned`, `home_payload_leaks`, `sealed` (capsules whose seal verified; 0 without
+`--seal`), `cli_validated`, `cli_lineage_matched` and `cli_seal_verified` (above), and
+`not_verified` (runs the oracle's time budget left unchecked; see Bounds). Two
 digests sum the result up. `content.expected_digest` comes from the plan and
 `content.observed_digest` from the read-back. Neither depends on run ids or timestamps, so they
 are equal exactly when the stored content matches the plan.
@@ -131,6 +152,14 @@ are equal exactly when the stored content matches the plan.
 The oracle does not trust the manifest. An edit that also rewrites the matching
 `evidence_digests` entry gets past the digest check, but not the plan comparison, so it still
 fails.
+
+### What "reproducible" means here
+
+The same spec gives the same plan, the same `plan_digest` and, when every check passes, the same
+`content.observed_digest`. The capsules themselves are **content-identical, not
+byte-identical**: each generation gets new run ids, timestamps and durations, so
+`capsule.yaml`, the trace and the lineage rows differ byte for byte. Compare two generations by
+`plan_digest` and `content.observed_digest`, not by hashing the capsule directories.
 
 ## The report
 
@@ -141,9 +170,11 @@ fails.
 - `fixture`: seed, `plan_digest` and the full spec;
 - `harness`: the script's own sha256, git SHA, NovaFabric version, Python version, OS and
   architecture, and CPU count. It records no host name and no user paths;
-- `command`, `limits`, `capture` (`level` and whether `sealed`), `stopped_reason` and `not_run`;
+- `command`, `limits`, `capture` (`level` and whether `sealed`), `public_surfaces` (`checked`
+  and the `commands` run), `stopped_reason`, `oracle_stopped_reason` and `not_run`;
 - `bytes_written` and `timing`: the wall-clock seconds of each `@agent` call (capture plus
-  finalisation), with the sample count and nearest-rank p50/p95/p99. These are informational.
+  finalisation), with the sample count and nearest-rank p50/p95/p99, and `oracle_s`, the
+  wall-clock seconds of the whole check including the CLI read-back. These are informational.
   Nothing compares them with a threshold.
 
 ## Bounds
@@ -154,6 +185,13 @@ so one run can overshoot a budget before generation stops. When a budget stops i
 says `INCOMPLETE`, names the budget in `stopped_reason` and counts the runs that never ran in
 `not_run`.
 
+`--max-seconds` covers **generation only**. The oracle (every check, including the `nova` CLI
+read-back) has its own budget, `--max-oracle-seconds` (default 300 s), checked **between
+capsules**. When it is spent, the capsules not yet checked are counted in `not_verified` and
+left out of both content digests, `oracle_stopped_reason` names the budget, and the verdict is
+`INCOMPLETE`, never `PASS`. The home scan still runs. A run that sets a job timeout should keep
+the sum of the two budgets, plus a few seconds of start-up, under it.
+
 ## Where it runs in CI
 
 - **Every PR.** `tests/bench/test_scale_workload_oracle.py` generates 4 runs once per module.
@@ -163,13 +201,19 @@ says `INCOMPLETE`, names the budget in `stopped_reason` and counts the runs that
   record, payload bytes injected into a capsule, the registry database or the audit log, a home
   scan without the registry database, an unscannable file, and unsealed capsules checked as
   sealed. A 2-run `--seal` CLI run must verify, and a rebound forgery in it must fail the seal
-  check. It also covers the budget stops, the capture-level refusal, the missing-URL-registry
-  refusal and the CLI exit codes.
+  check and `nova verify`. The `nova` CLI read-back must agree on the clean workload and catch a
+  lineage edge missing from the index and a partial record. A second generation from the same
+  seed must give the same content digest with different run ids. It also covers the budget
+  stops (generation and oracle), the capture-level refusal, the missing-URL-registry refusal and the CLI exit codes.
+- **Opt-in, larger.** `NOVA_SCALE_WORKLOAD_RUNS=<n>` makes the same test file run the command
+  line at `<n>` runs with `--seal`, so `nova verify` is read back too (bounded by the spec
+  limits, `--max-seconds 1800`, `--max-oracle-seconds 1800`). CI does not set it. For
+  example: `NOVA_SCALE_WORKLOAD_RUNS=200 uv run pytest tests/bench/test_scale_workload_oracle.py -k opt_in`.
 - **Nightly.** The `synthetic-workload` job in
   [`.github/workflows/nightly-scale-gates.yml`](../../.github/workflows/nightly-scale-gates.yml)
-  runs 250 runs (seed 260) and uploads `workload-report.json` as the
-  `synthetic-workload-report` artifact. Any oracle failure fails the job. An `INCOMPLETE`
-  result is a warning.
+  runs 250 runs (seed 260) with `--max-seconds 720 --max-oracle-seconds 240` inside its
+  20-minute timeout, and uploads `workload-report.json` as the `synthetic-workload-report`
+  artifact. Any oracle failure fails the job. An `INCOMPLETE` result is a warning.
 
 ## What it does not cover
 
@@ -182,6 +226,8 @@ says `INCOMPLETE`, names the budget in `stopped_reason` and counts the runs that
 - **Real model providers.** Model calls go to one synthetic generic-wire host through
   `httpx.MockTransport`. The OpenAI and Anthropic SDK hooks, other HTTP client libraries,
   streamed responses and provider-specific body shapes are not exercised.
+- **The dashboard API.** The read-back goes through the `nova` CLI only; `nova serve` and its
+  `/api` routes are not exercised.
 - **The browser.** It renders nothing. For dashboard latency at 100K rows, see
   [Dashboard scale gate](dashboard-scale.md).
 - **A "rejected" count.** A local in-process write has no ingest step that can refuse a
