@@ -403,7 +403,30 @@ export interface TrustVerdict {
 }
 
 /** One sentence over all checks — never stronger than the weakest check allows. */
-export function trustVerdict(r: CapsuleVerifyResult, checks: TrustCheck[]): TrustVerdict {
+/**
+ * The verdict for a run whose capture stopped before its final manifest
+ * (`metadata.capture_incomplete`, #273). It replaces any verdict but a failure:
+ * a seal check can pass on the files that were written, and that must not read
+ * as a verified capsule.
+ */
+export const CAPTURE_INCOMPLETE_VERDICT: TrustVerdict = {
+  tone: 'partial',
+  headline: 'Capture incomplete: this is not a verified capsule.',
+  detail:
+    'The capture stopped before it wrote the final manifest, so nova validate fails this capsule. ' +
+    'The checks below cover only the files that were written; none of them makes the capture complete.',
+};
+
+export function trustVerdict(
+  r: CapsuleVerifyResult,
+  checks: TrustCheck[],
+  opts: { captureIncomplete?: boolean } = {},
+): TrustVerdict {
+  const verdict = sealVerdict(r, checks);
+  return opts.captureIncomplete && verdict.tone !== 'failed' ? CAPTURE_INCOMPLETE_VERDICT : verdict;
+}
+
+function sealVerdict(r: CapsuleVerifyResult, checks: TrustCheck[]): TrustVerdict {
   const count = (s: TrustStatus) => checks.filter(c => c.status === s).length;
   const failed = count('failed');
   const open = count('not_established');
@@ -584,9 +607,9 @@ export function summaryFilename(runId: string): string {
  * the capsule id is labelled as recorded. Each check keeps its status in words,
  * so a check that did not run reads "Not established", never "Passed".
  */
-export function trustSummary(runId: string, r: CapsuleVerifyResult): string {
+export function trustSummary(runId: string, r: CapsuleVerifyResult, captureIncomplete = false): string {
   const checks = buildTrustChecks(r);
-  const verdict = trustVerdict(r, checks);
+  const verdict = trustVerdict(r, checks, { captureIncomplete });
   const commands = verifyCommands();
   const count = (s: TrustStatus) => checks.filter(c => c.status === s).length;
   const errors = r.errors ?? [];

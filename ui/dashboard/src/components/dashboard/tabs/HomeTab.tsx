@@ -113,7 +113,9 @@ function JourneyCard({
 }
 
 function ActivityRow({ run }: { run: RunSummary }) {
-  const ok = run.status === 'success';
+  // #273: a capture that stopped part way is not a success, whatever status it recorded.
+  const incomplete = run.capture_incomplete === true;
+  const ok = run.status === 'success' && !incomplete;
   const relTime = run.created_at
     ? (() => {
         const ms = Date.now() - new Date(run.created_at).getTime();
@@ -130,7 +132,7 @@ function ActivityRow({ run }: { run: RunSummary }) {
         aria-hidden="true"
         className={clsx(
           'w-1.5 h-1.5 rounded-full shrink-0',
-          ok ? 'bg-[var(--color-status-success)]' : 'bg-[var(--color-status-failure)]',
+          ok ? 'bg-[var(--color-status-success)]' : incomplete ? 'bg-[var(--color-status-pending)]' : 'bg-[var(--color-status-failure)]',
         )}
       />
       <span className="flex-1 font-mono text-[var(--color-text-muted)] truncate">
@@ -141,9 +143,11 @@ function ActivityRow({ run }: { run: RunSummary }) {
         'shrink-0 text-[9px] uppercase tracking-wider px-1.5 py-px rounded',
         ok
           ? 'bg-[color-mix(in_oklab,var(--color-status-success)_12%,transparent)] text-[var(--color-status-success)]'
-          : 'bg-[color-mix(in_oklab,var(--color-status-failure)_12%,transparent)] text-[var(--color-status-failure)]',
-      )}>
-        {run.status ?? '—'}
+          : incomplete
+            ? 'bg-[color-mix(in_oklab,var(--color-status-pending)_12%,transparent)] text-[var(--color-status-pending)]'
+            : 'bg-[color-mix(in_oklab,var(--color-status-failure)_12%,transparent)] text-[var(--color-status-failure)]',
+      )} title={incomplete ? `Capture incomplete; recorded status: ${run.status ?? 'none'}` : undefined}>
+        {incomplete ? 'capture incomplete' : (run.status ?? '—')}
       </span>
     </div>
   );

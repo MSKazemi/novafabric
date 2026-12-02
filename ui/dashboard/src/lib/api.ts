@@ -177,6 +177,9 @@ export interface RunSummary {
   command: string[];
   novafabric_version: string | null;
   capsule_path: string;
+  /** #273: present (true) only when the capture stopped before its final manifest
+   *  (`metadata.capture_incomplete`); absent means not flagged, never "verified". */
+  capture_incomplete?: boolean;
 }
 
 // ---------- filter bar (ADR-0232 D1/D3, ADR-0233) ----------
@@ -240,6 +243,8 @@ export interface FullCapsule {
   assets: Array<Record<string, unknown>>;
   inputs: CapsuleFileMeta[];
   outputs: CapsuleFileMeta[];
+  /** #273: true when the capture stopped before its final manifest (as on RunSummary). */
+  capture_incomplete?: boolean;
 }
 
 export interface AssetSummary {

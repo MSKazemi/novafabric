@@ -319,6 +319,34 @@ or written.
   selection, lineage/graph links scoped to one event, a Playwright journey, and measured
   memory/interaction numbers on a 100K-run fixture (#261).
 
+### Incomplete captures *(experimental — issue #273)*
+
+A capture that stopped part way (its `nova capture` process was killed, or a write failed, for
+example with the disk full) leaves a `capsule.yaml` that still carries
+`metadata.capture_incomplete`. The server flags such a run with `capture_incomplete: true` on
+`GET /api/runs`, `GET /api/runs/search` and `GET /api/runs/{id}`, and `nova validate` and
+`nova verify` fail it. The dashboard shows it in the Runs and Home views:
+
+- **Run list.** The row reads **Capture incomplete** in text, in place of the status dot, so a
+  run whose manifest recorded `success` never shows a green "success" dot. Screen readers hear
+  "Capture incomplete (recorded status: success; not a finished capture)".
+- **Run detail.** The header shows the same badge next to the run id, the summary's *Status*
+  shows it instead of the recorded status, and a *Capture incomplete* block explains what it
+  means and gives the CLI check, `nova validate <capsule_dir>`, with this run's directory filled
+  in and a copy button.
+- **Integrity and Trust Center.** The panel says the capture is incomplete before you verify.
+  After a verification, the headline reads *Capture incomplete: this is not a verified capsule*
+  instead of *Seal verified*, and the per-check verdict and its copied or downloaded summary
+  never read *Every check passed.* A failed verification still reads as failed. The checks
+  themselves are shown unchanged: they cover only the files that were written.
+- **Home.** A recent-activity row reads *capture incomplete*, not the recorded status.
+- The run is detected from the server's `capture_incomplete` field or from
+  `metadata.capture_incomplete` in the returned manifest. An older server sends neither, and
+  the dashboard then shows the run as before.
+- **Not in this slice:** the comparison, Evidence and Lineage views, a status filter for
+  incomplete runs, and capsules with no `capsule.yaml` at all (the run list lists only
+  directories that hold a `capsule.yaml`).
+
 ### Replay workspace *(experimental)*
 
 The inspector's **Replay modes** view explains, for the selected run, what each

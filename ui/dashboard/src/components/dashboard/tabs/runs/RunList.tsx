@@ -19,6 +19,7 @@ import TruncationNotice from '../../../ui/TruncationNotice';
 import { writeResumeItem } from '../HomeTab';
 import type { RunAction, RunCostEntry, ValidationState } from './types';
 import { extractScenario } from './types';
+import { CaptureIncompleteBadge, isCaptureIncomplete } from './CaptureIncomplete';
 
 export interface RunListProps {
   visibleRuns: RunSummary[];
@@ -181,10 +182,12 @@ export default function RunList({
               if (!r) return null;
               const isChecked = checkedIds.includes(r.run_id);
               const atLimit = checkedIds.length >= 5 && !isChecked;
+              const incomplete = isCaptureIncomplete(r);
               return (
             <div
               key={r.run_id}
               data-index={virtualRow.index}
+              data-capture-incomplete={incomplete || undefined}
               ref={rowVirtualizer.measureElement}
               style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${virtualRow.start}px)` }}
               className={clsx(
@@ -219,7 +222,7 @@ export default function RunList({
                   writeResumeItem({
                     tab: 'runs',
                     label: `Inspecting run ${r.run_id.slice(0, 8)}`,
-                    meta: `${r.command.join(' ').slice(0, 40)} · ${r.status ?? '—'}`,
+                    meta: `${r.command.join(' ').slice(0, 40)} · ${incomplete ? 'capture incomplete' : (r.status ?? '—')}`,
                     icon: '🔍',
                   });
                 }}
@@ -227,10 +230,12 @@ export default function RunList({
               >
                 {/* Row: status + id + duration */}
                 <div className="flex items-center gap-2 mb-0.5">
-                  <StatusDot status={r.status} />
+                  {/* #273: an incomplete capture never shows its recorded status as a green dot. */}
+                  {!incomplete && <StatusDot status={r.status} />}
                   <div className="relative group flex-1 min-w-0 flex items-center">
                     <code className="font-mono text-xs text-[var(--color-text)] truncate">{r.run_id.slice(0, 16)}…</code>
                   </div>
+                  {incomplete && <CaptureIncompleteBadge recordedStatus={r.status} />}
                   <span className="text-[10px] text-[var(--color-text-faint)] font-mono shrink-0 tabular-nums">
                     {r.duration_ms != null ? `${r.duration_ms}ms` : '—'}
                   </span>
