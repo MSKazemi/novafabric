@@ -234,12 +234,13 @@ describe('TraceWaterfall synchronized selection', () => {
     expect(screen.getByText(/send_email/)).toBeInTheDocument();
   });
 
-  it('notes that Thread and Swimlane do not follow the selection', async () => {
+  it('carries the selection into the Thread tab (third slice: it follows it)', async () => {
     const user = userEvent.setup();
     const c = makeCapsule();
     render(<TraceView trace={c.trace} modelCalls={c.model_calls} toolCalls={c.tool_calls} sync={syncFor(c, 'tool:T1')} />);
     await user.click(screen.getByRole('button', { name: 'Thread' }));
-    expect(screen.getByTestId('trace-tab-no-sync')).toBeInTheDocument();
+    expect(screen.queryByTestId('trace-tab-no-sync')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Select tool call read_file, ok' })).toHaveAttribute('aria-current', 'true');
   });
 });
 

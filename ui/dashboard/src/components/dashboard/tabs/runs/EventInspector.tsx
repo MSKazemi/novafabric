@@ -30,7 +30,7 @@ import {
   type RunEvent,
 } from './eventModel';
 import { clampWindow, showEarlier, showLater, windowIncluding, type RowWindow } from './eventWindow';
-import { notDrawnReason, traceHasRootSpan } from './traceSync';
+import { firstFailureTarget, notDrawnReason, traceHasRootSpan } from './traceSync';
 
 /** Rows added per "Show more" / "Show earlier"; the first page of a run. */
 export const EVENT_PAGE = 200;
@@ -405,9 +405,13 @@ export default function EventInspector({
             </p>
           </div>
           <div className="flex items-center gap-1.5 flex-wrap">
-            <Button size="sm" variant="secondary" onClick={jumpToFirstFailure} disabled={!firstFailure}>
-              {firstFailure ? 'Jump to first failure' : 'No failed event'}
-            </Button>
+            {firstFailure ? (
+              <Button size="sm" variant="secondary" onClick={jumpToFirstFailure}>Jump to first failure</Button>
+            ) : (
+              <span className="text-[10px] text-[var(--color-text-muted)]" data-testid="event-no-failure">
+                {(() => { const t = firstFailureTarget(capsule); return t.kind === 'none' ? t.message : ''; })()}
+              </span>
+            )}
             <label className="inline-flex items-center gap-1 text-[10px] text-[var(--color-text-muted)]">
               <input type="checkbox" checked={failuresOnly} onChange={e => { setFailuresOnly(e.target.checked); resetWindow(); }} />
               Failed events only
