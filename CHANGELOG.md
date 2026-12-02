@@ -209,6 +209,7 @@ longer forwards the submitting shell's environment (ADR-0270).
   directories past the scan bound are counted in `recorded_replays_dirs_not_scanned`, and the
   view then says older replays may not be listed).
   Read-only: the dashboard still starts no replay that runs the workload.
+- **Dashboard performance budgets, second slice: real-browser gates (#261, experimental).** A new path-scoped workflow, `dashboard-browser.yml` (job `browser-gates`), builds the production site and runs two Playwright specs in Chromium against mocked responses. `tests/e2e/browser-budget.spec.ts` loads Runs pages up to the 500-run display limit of a 100,000-run synthetic population and scrolls the whole list at 1440×900 and 390×844, opens the Events view of a 5,000-event capsule, and switches Runs → Registry → Runs twelve times; it checks mounted rows and elements, and the JS heap, DOM-node and event-listener counts read through the DevTools Protocol after a forced garbage collection (growth over ten switches, after two warm-up switches). Counts and bytes only, no timings. Budgets live in `ui/dashboard/browser-budget.json`, about 25% above a recorded baseline (25 mounted run rows and about 1,200 elements for 500 loaded runs, a 7–10 MB JS heap, 0.8 MB heap growth over ten switches, budgeted at 2 MB until CI runners have reported its spread; the near-zero node and listener growth metrics carry a small floor), and every run writes the measured values to the job summary and the `dashboard-browser-budget` artifact. The gate has its own `playwright.gates.config.ts`, which serves the built `dist/` with `astro preview` bound to 127.0.0.1. `tests/e2e/proof-status.spec.ts` checks in the browser that a tampered capsule, a server that returns no verdict, and a failed verify request never read as verified, and that a refused aggregate is shown without the totals sent with it. Run it locally with `npm run test:browser-gates`. Docs: [Performance budgets](docs/dashboard.md#performance-budgets-experimental--issue-261), [CI workflows](docs/ci.md).
 
 ### Changed
 
@@ -587,6 +588,7 @@ longer forwards the submitting shell's environment (ADR-0270).
   tests pin all of this with real SIGKILLs and injected `ENOSPC`
   (`tests/capture/test_partial_capture_never_validates.py`,
   `tests/serve/test_run_list_capture_incomplete.py`).
+- **Dashboard Integrity view: the headline requires every component check (#261).** A run's **Integrity** headline now reads *Seal verified* only when the server's verdict is `valid: true`, no component check (DSSE signature, RFC 3161 timestamp, Merkle log inclusion) reported `false`, and the per-check Trust Center list has no failed check, so the headline and the list under it always agree. A verdict sent together with a failed component reads *Seal verification FAILED* and points to the failed check below it; a component the server did not check reads *not checked*, never a pass; checks with no verdict read *No verdict*, as in the Trust Center. New unit tests (`integrity-headline.test.tsx`) and a browser case in `proof-status.spec.ts`.
 
 ### Security
 
