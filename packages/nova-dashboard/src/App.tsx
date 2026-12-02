@@ -53,9 +53,9 @@ export default function App(): React.ReactElement {
   useEffect(() => {
     if (!token) {
       setError(
-        "Missing serve token. Open this view from the dashboard's Topology button, or add " +
-          "?token=<serve token> to the URL. The token is removed from the address bar after " +
-          "start-up, so a reload needs it again. Start the server with nova serve --experimental --topology.",
+        "Missing serve token. Reopen this view with the Topology button in the dashboard: the " +
+          "token is removed from the address bar on start-up, so reloading this tab loses it. " +
+          "The server must run with nova serve --experimental --topology.",
       );
       return;
     }

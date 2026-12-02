@@ -675,7 +675,9 @@ longer forwards the submitting shell's environment (ADR-0270).
   `/api/tv5/ws` and the `EventSource` stream `/metrics/stream` keep `?token=`, because a browser
   cannot set a header on them. Reloading the tab now needs the view to be opened again from the
   dashboard. Viewer source only; the bundle shipped with `nova serve` picks it up at its next
-  `make topology-build`. Tests: `packages/nova-dashboard/test/auth/serve-token.test.ts`.
+  `make topology-build`. Tests: `packages/nova-dashboard/test/auth/serve-token.test.ts` and
+  `viewer-requests.test.tsx`, which renders the table, treemap and 3D views under `jsdom` (new
+  dev dependency of that package, MIT, already used by `ui/dashboard`).
 
 ## [0.109.0] - 2026-11-22
 

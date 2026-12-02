@@ -143,6 +143,58 @@ describe("HTTP requests carry the token in a header, not the URL", () => {
   });
 });
 
+/** Drop block comments and `//` line comments (not the `//` of `ws://` or `${proto}//`). */
+function stripComments(text: string): string {
+  return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/[^\n]*/g, "$1");
+}
+
+/** A direct `fetch(` call in any layout (`fetch (`, `window.fetch(`), not `authFetch(`. */
+const DIRECT_FETCH = /\bfetch\s*\(/;
+
+/** The token put into a URL: a `?token=` / `&access_token=` literal or a searchParams write. */
+const TOKEN_IN_URL = [
+  /[?&](access_)?token=/,
+  /\.(set|append)\s*\(\s*["'`](access_)?token["'`]/,
+];
+
+function putsTokenInUrl(text: string): boolean {
+  const code = stripComments(text);
+  return TOKEN_IN_URL.some((re) => re.test(code));
+}
+
+describe("source guard patterns", () => {
+  it("catch the token in a URL in any layout", () => {
+    for (const sample of [
+      'const u = "/x?token=" + t;',
+      "const u = `/x?a=1&token=${t}`;",
+      "const u = `/x?access_token=${t}`;",
+      'url.searchParams.set("token", t);',
+      "url.searchParams.append(\n  'access_token',\n  t,\n);",
+      "params.set( `token` , t)",
+    ]) {
+      expect(putsTokenInUrl(sample), sample).toBe(true);
+    }
+  });
+
+  it("ignore comments and token-free code", () => {
+    for (const sample of [
+      "// opened as /topology/?token=…",
+      "/* builds ?token= for the socket */",
+      "const u = `${proto}//${host}/topology/stream`;",
+      'params.delete("token");',
+    ]) {
+      expect(putsTokenInUrl(sample), sample).toBe(false);
+    }
+  });
+
+  it("catch a direct fetch in any layout, not authFetch", () => {
+    for (const sample of ["fetch(url)", "fetch (url)", "window.fetch(\n url)", "await fetch\n(url)"]) {
+      expect(DIRECT_FETCH.test(stripComments(sample)), sample).toBe(true);
+    }
+    expect(DIRECT_FETCH.test("authFetch(token, url)")).toBe(false);
+  });
+});
+
 describe("source guard", () => {
   const srcDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src");
 
@@ -160,21 +212,20 @@ describe("source guard", () => {
   }));
 
   it("finds the viewer's sources", () => {
-    expect(files.map((f) => f.rel)).toContain("App.tsx");
+    expect(files.map((f) => f.rel)).toEqual(
+      expect.arrayContaining(["App.tsx", "api/endpoints.ts", "components/topology/TV5Panel.tsx"]),
+    );
   });
 
   it("no module calls fetch() directly; requests go through authFetch", () => {
     const offenders = files
-      .filter((f) => f.rel !== "auth/serveToken.ts" && /\bfetch\(/.test(f.text))
+      .filter((f) => f.rel !== "auth/serveToken.ts" && DIRECT_FETCH.test(stripComments(f.text)))
       .map((f) => f.rel);
     expect(offenders).toEqual([]);
   });
 
-  it("only the WebSocket / EventSource URL builders put the token in a query string", () => {
-    const offenders = files
-      .filter((f) => /token=\$\{/.test(f.text))
-      .map((f) => f.rel)
-      .sort();
-    expect(offenders).toEqual(["api/endpoints.ts", "components/topology/TV5Panel.tsx"]);
+  it("only api/endpoints.ts (the WebSocket / EventSource builders) puts the token in a URL", () => {
+    const offenders = files.filter((f) => putsTokenInUrl(f.text)).map((f) => f.rel);
+    expect(offenders).toEqual(["api/endpoints.ts"]);
   });
 });

@@ -8,6 +8,7 @@ import { OrbitControls, Text } from "@react-three/drei";
 import { TimeSlider } from "./TimeSlider.js";
 import { useTV5Store } from "./tv5Store.js";
 import { authFetch } from "../../auth/serveToken.js";
+import { tv5WsUrl } from "../../api/endpoints.js";
 
 /** Health color encoding: p99 latency → hue */
 export function latencyToColor(p99Ms: number): string {
@@ -162,21 +163,6 @@ interface SnapshotWindow {
   windowId: string;
   timestamp: number;
   tier: string;
-}
-
-/**
- * Appends the serve token as `?token=`. Used only for the TV-5 WebSocket, which cannot
- * carry an `Authorization` header (the server closes the socket with 4401 without the
- * token — review go-collector-ts-packages-08). The REST calls send the token as a
- * header through `authFetch` instead (#278).
- */
-export function tv5Url(path: string, token: string): string {
-  return `${path}${path.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`;
-}
-
-export function tv5WsUrl(token: string, loc: { protocol: string; host: string }): string {
-  const protocol = loc.protocol === "https:" ? "wss:" : "ws:";
-  return `${protocol}//${loc.host}${tv5Url("/api/tv5/ws", token)}`;
 }
 
 /** TV-5 panel with time-slider and 3D canvas. */
