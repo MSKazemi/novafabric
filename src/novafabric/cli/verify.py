@@ -225,6 +225,10 @@ def verify_cmd(
     in --json): signer CA-validated, timestamp absent or anchored, entry found in
     the sealer's log.
 
+    A capsule whose capture stopped part way (nova capture killed, or a write that
+    failed with the disk full) prints "incomplete capsule" and exits 1: it has no
+    capsule.yaml, or one that still carries metadata.capture_incomplete.
+
     Scope: single capsule.
 
     \b
@@ -329,6 +333,23 @@ def verify_cmd(
 
     seal_dir = capsule_dir / ".seal"
     if not seal_dir.exists():
+        incomplete = _capture_incomplete_message(capsule_dir)
+        if incomplete is not None:
+            # Not "seal it next time": the capture stopped before its last write.
+            if json_out:
+                _emit_json(
+                    {
+                        "capsule": capsule_dir.name,
+                        "valid": False,
+                        "sealed": False,
+                        "identity_trust": "none",
+                        "capture_incomplete": True,
+                        "error": incomplete,
+                    }
+                )
+                raise typer.Exit(code=1)
+            console.print(f"[red]✗[/red] {incomplete}", soft_wrap=True)
+            raise typer.Exit(code=1)
         if json_out:
             _emit_json(
                 {
@@ -365,6 +386,23 @@ def verify_cmd(
         )
     finally:
         console.quiet = previous_quiet
+
+
+def _capture_incomplete_message(capsule_dir: Path) -> str | None:
+    """Why an unsealed capsule is incomplete, or None when nothing says it is.
+
+    ``capsule.yaml`` carries ``metadata.capture_incomplete`` until capture writes
+    the final manifest, and a capsule with no ``capsule.yaml`` but its streams
+    never got that far. Either way the capsule is not merely unsealed. Never
+    raises (:mod:`novafabric._capsule_incomplete`).
+    """
+    from novafabric._capsule_incomplete import (  # noqa: PLC0415
+        incomplete_capsule_kind,
+        incomplete_capsule_message,
+    )
+
+    kind = incomplete_capsule_kind(capsule_dir)
+    return None if kind is None else incomplete_capsule_message(kind)
 
 
 def _emit_json(payload: dict[str, Any]) -> None:

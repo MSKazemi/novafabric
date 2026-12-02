@@ -547,6 +547,27 @@ longer forwards the submitting shell's environment (ADR-0270).
   runs loaded through one status region; the lineage **Calls** and **Graph** controls give the
   reason they are disabled as their description, not only a hover tooltip; and the lineage
   overview drawing has a text alternative and no longer puts inert nodes in the `Tab` order.
+- **A capsule from a capture that stopped part way never validates as a finished run** (#273,
+  first resilience slice). `capsule.yaml` is written once before finalization (lineage, the
+  C2PA marker and the OTel spans read it) and replaced with the final manifest at the end; its
+  first write now carries `metadata.capture_incomplete`, which only the final manifest drops.
+  When the `nova capture` process is killed (SIGKILL, so no handler runs) or a write fails with
+  the disk full, `nova validate` and `nova verify` fail the capsule (exit 1) and say the capture
+  did not finish — including a capsule directory that never got a `capsule.yaml`, which
+  `nova validate` used to answer with a traceback; `nova verify --json` adds
+  `"capture_incomplete": true`. `nova capture` reports a full disk (`ENOSPC`/`EDQUOT`) in one
+  line and exits 1 instead of printing a traceback; other errors still propagate. Whole-file
+  capsule writes were already replace-by-rename with `fsync`, so a failed write leaves the
+  previous file and no temporary file. `metadata` values are free-form strings in the schema, so
+  the capsule format is unchanged. The marker is visible wherever a run's status is shown:
+  `nova serve` adds an optional `"capture_incomplete": true` to such a run in `GET /api/runs`,
+  `GET /api/runs/search` and `GET /api/runs/{run_id}` (the `status` values are unchanged), and
+  `nova replay` and `nova diff` print a one-line warning on stderr before reading one. One module
+  (`novafabric/_capsule_incomplete.py`) defines "incomplete" for every reader, so `nova validate`
+  and `nova verify` give the same verdict on a directory holding any capsule stream. Resilience
+  tests pin all of this with real SIGKILLs and injected `ENOSPC`
+  (`tests/capture/test_partial_capture_never_validates.py`,
+  `tests/serve/test_run_list_capture_incomplete.py`).
 
 ### Security
 

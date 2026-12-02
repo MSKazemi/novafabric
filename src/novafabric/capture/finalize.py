@@ -43,6 +43,10 @@ from novafabric._capsule_fs import (
     open_capsule_file,
     replace_capsule_file,
 )
+from novafabric._capsule_incomplete import (
+    CAPTURE_INCOMPLETE_KEY,
+    CAPTURE_INCOMPLETE_NOTE,
+)
 from novafabric.capture.secrets import (
     ResidualSecretError,
     SecretScannerV0,
@@ -56,6 +60,19 @@ logger = logging.getLogger(__name__)
 
 #: The ``metadata`` key an in-process capsule uses to say why it is not sealed.
 FINALIZATION_ERROR_KEY = "finalization_error"
+
+#: ``capsule.yaml`` carries ``metadata.capture_incomplete`` from its first write
+#: (:func:`write_redacted_manifest`) until :func:`finalize_capsule` (or
+#: :func:`_record_unsealed`) writes the final manifest; see
+#: :mod:`novafabric._capsule_incomplete`, which every reader uses.
+
+
+def _marked_incomplete(manifest: dict[str, Any]) -> dict[str, Any]:
+    """A copy of *manifest* carrying the in-progress marker (the input is not mutated)."""
+    metadata = manifest.get("metadata")
+    merged = {**(metadata if isinstance(metadata, dict) else {})}
+    merged[CAPTURE_INCOMPLETE_KEY] = CAPTURE_INCOMPLETE_NOTE
+    return {**manifest, "metadata": merged}
 
 
 @dataclass(frozen=True)
@@ -250,6 +267,12 @@ def write_redacted_manifest(
     ADR-0135 maskers see it after the built-in redaction; the built-in rules then
     run once more over the masker output (folded into the same ``capsule-yaml``
     target), so they keep the last word. Returns ``(manifest, proof)``.
+
+    The file written here is not yet the final manifest: it carries
+    ``metadata.capture_incomplete`` (:data:`CAPTURE_INCOMPLETE_KEY`) until
+    :func:`finalize_capsule` replaces it, so a capture stopped in between leaves a
+    capsule that reads as incomplete, never as a finished run. The returned
+    manifest does not carry the marker.
     """
     manifest, target, findings = scanner.redact_manifest(manifest)
     proof = merge_scan_results(proof, [target], findings)
@@ -260,7 +283,7 @@ def write_redacted_manifest(
         proof = extend_masker_results(proof, mf, me)
         manifest, rt, rf = scanner.redact_manifest(manifest)
         proof = scanner.fold_rescan(proof, rt, rf)
-    writer.write_text("capsule.yaml", yaml.dump(manifest, allow_unicode=True))
+    writer.write_text("capsule.yaml", yaml.dump(_marked_incomplete(manifest), allow_unicode=True))
     return manifest, proof
 
 

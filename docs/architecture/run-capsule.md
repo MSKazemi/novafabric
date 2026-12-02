@@ -48,7 +48,7 @@ workload, so they treat the capsule as untrusted input (see
 | 2 | `outputs/<sha>.<ext>` | Media blobs, content-addressed | `capture/media.py` |
 | 3 | `env.lock` | Environment snapshot: `mode` (`deterministic` or `best-effort`), host, Python interpreter, installed packages | `capture/env.py:capture_environment` |
 | 4 | `replay.yaml` | Replay policy (`schemas/replay-policy.schema.json`); capture writes a minimal policy, which you can extend | `capture/replay.py:minimal_replay_policy` |
-| 5 | `capsule.yaml` | The run manifest, redacted as a data structure before it is written | orchestrator |
+| 5 | `capsule.yaml` | The run manifest, redacted as a data structure before it is written. This first write also carries `metadata.capture_incomplete`, which only row 9 removes (see [If a capture stops part way](#if-a-capture-stops-part-way)) | orchestrator |
 | 6 | `lineage.jsonl` | Typed lineage edges for this run | `lineage/_writer.py:LineageWriter` |
 | 7 | `capture-health.json` | Dropped-event counts, only when the recorder dropped events — the orchestrator's own and those the workload process handed off at exit — or when the workload tampered with a capsule path (`tampered_entries`). Written before the residual pass, so it is scanned and listed in `evidence_digests` | `capture/event_recorder.py:EventRecorder.finalize_health`, `capture/workload_health.py` |
 | 7 | `replayability.json` | What a strict mocked replay would do with the capsule (experimental; see the next table). Written for every finalized capsule, before the residual pass, so it is scanned and listed in `evidence_digests` | `capture/finalize.py:write_replayability` |
@@ -78,6 +78,47 @@ write order above; a file written after the digest step is not in
 | `attestations.jsonl` | `nova evidence attest-replay` appends one record per re-performance attestation (`cli/evidence.py`); experimental |
 | `scores.jsonl` | evaluation scores appended to the capsule (`eval/scores.py:SCORES_FILENAME`) |
 | `comments.jsonl` | the per-capsule comment log (`capsule/comments.py:COMMENTS_FILENAME`) |
+
+### If a capture stops part way
+
+**Works today.** A `nova capture` process can stop at any row of the write order:
+killed with SIGKILL (no signal handler runs, nothing is cleaned up), or a write
+that fails because the disk is full. A capsule left behind like that never passes
+as a finished run:
+
+- **Every whole-file write is atomic.** `capsule.yaml`, `env.lock`, the proof and
+  every other file written whole go to a temporary file in the same directory, are
+  `fsync`ed, and are renamed over the target (`_capsule_fs.replace_capsule_file`).
+  A write that fails removes its temporary file and leaves the previous file, so a
+  manifest is never truncated.
+- **The first `capsule.yaml` (row 5) says it is not final.** It carries
+  `metadata.capture_incomplete` (a free-form `metadata` string, so the schema is
+  unchanged). Only the final manifest (row 9), written after `redaction-proof.json`
+  and the evidence digests, drops it; the seal (row 10) signs that final manifest.
+- **What the commands report:**
+
+| Where the capture stopped | What is on disk | `nova validate` | `nova verify` |
+|---|---|---|---|
+| Before row 5 (during the workload, or before the manifest) | the streams, no `capsule.yaml` | exit 1: `incomplete capsule: ... has no capsule.yaml` | exit 1: `incomplete capsule: no capsule.yaml` |
+| Rows 5–9 | `capsule.yaml` with `metadata.capture_incomplete` | exit 1: `the capture did not finish writing this capsule` | exit 1: `incomplete capsule` (`--json`: `"capture_incomplete": true`) |
+| Row 10 (sealing configured) | the final manifest, a partial `.seal/` | passes: the evidence is complete | exit 1: a partial seal does not verify |
+| After row 10 | a finished capsule | passes | passes when sealed |
+
+- **Where it shows.** `nova serve` adds `"capture_incomplete": true` to such a run in
+  `GET /api/runs`, `GET /api/runs/search` and `GET /api/runs/{run_id}` (the `status` is
+  left as recorded; see the [API reference](../api-reference.md)). `nova replay` and
+  `nova diff` still run on an incomplete capsule, but first print one
+  `warning: <capsule>: incomplete capsule: ...` line on stderr. One module, `novafabric/_capsule_incomplete.py`, is
+  the definition every one of these readers uses.
+- **A full disk is an error, never a silent gap.** `ENOSPC` (or `EDQUOT`) from a
+  capsule write ends the capture: the library raises `OSError`; `nova capture`
+  prints one `✗ nova capture stopped: No space left on device (errno 28) ...` line
+  and exits 1.
+
+`tests/capture/test_partial_capture_never_validates.py` pins each row of `nova capture`
+with real SIGKILLs and injected `ENOSPC` errors. Framework adapters and the `@agent`
+decorator write their first manifest through the same function, so their capsules
+carry the same marker until finalization ends.
 
 ### After the workload runs: the capsule is untrusted input
 

@@ -171,6 +171,12 @@ def _capsule_diff(
             console.print(str(exc), style="red", markup=False)
             raise typer.Exit(code=EXIT_CANNOT_COMPARE) from exc
     capsule_a, capsule_b = resolved
+    from novafabric._capsule_incomplete import incomplete_capsule_warning  # noqa: PLC0415
+
+    for capsule in resolved:
+        incomplete = incomplete_capsule_warning(capsule, "nova diff")
+        if incomplete is not None:
+            typer.echo(incomplete, err=True)  # stderr: never mixed into --format json
 
     # ADR-0126 P2: --environment admits only capsules that recorded that value.
     # Fail closed — a capsule with no recorded environment is excluded too.
