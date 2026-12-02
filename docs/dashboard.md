@@ -1507,12 +1507,16 @@ result on any runner.
     sent with it.
 
   The budgets live in `ui/dashboard/browser-budget.json`. A failure names the
-  metric, the measured value and the budget. The first numbers are hypotheses with
-  wide headroom, derived from the limits the code already has; they were not
-  measured before this gate first ran in CI. Each run writes the measured values to
-  the job summary and to the `dashboard-browser-budget` artifact. To run the gate
-  yourself: `npm run build && npx playwright install chromium && npm run
-  test:browser-gates` from `ui/dashboard/`.
+  metric, the measured value and the budget. The budgets are about 25% above one
+  measured baseline (recorded in the same file: for example 25 mounted run rows and
+  about 1,200 elements for 500 loaded runs, 4,028 elements in the Events view, a JS
+  heap of 7–10 MB, and 0.8 MB of heap growth over ten tab switches). The growth
+  metrics, whose baseline is near zero, carry a small floor instead. Each run writes
+  the measured values to the job summary and to the `dashboard-browser-budget`
+  artifact. To run the gate yourself, from `ui/dashboard/`: `npm run build`, then
+  `npx playwright install chromium`, then `npm run test:browser-gates`
+  (`playwright.gates.config.ts` serves the built `dist/` with `astro preview` on
+  127.0.0.1).
 
 Not covered yet *(future design)*: interaction latency (INP), long tasks, frame
 rate and network bytes (all wall-clock or load dependent, so not stable enough for

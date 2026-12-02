@@ -79,7 +79,7 @@ for (const viewport of [
     // Load every page the list accepts. The list stops at its display limit and says so.
     const shown = await loadPages(page, 2 * Math.ceil(RUNS_DISPLAY_LIMIT / fixture.runPageSize));
     expect(shown).toBe(RUNS_DISPLAY_LIMIT);
-    await expect(page.getByText(/display limit reached/).first()).toBeVisible();
+    await expect(page.getByText(new RegExp(`Showing the latest ${RUNS_DISPLAY_LIMIT} runs \\(display limit\\)`)).first()).toBeVisible();
     await expect(page.getByRole('button', { name: 'Load more' })).toHaveCount(0);
 
     // Scroll the list from top to bottom one viewport at a time; keep the largest counts seen.
