@@ -59,11 +59,19 @@ Every listed file is re-hashed. The manifest itself may sit in the same director
 file there that the manifest does not list is reported. `--json` prints a machine-readable
 report.
 
+`verify` opens `--dir` once and reads every file relative to that open directory, one path
+component at a time and without following symlinks, so the whole check sees one directory: if
+`--dir` or a directory above it is renamed or replaced while the check runs, the files hashed are
+still the ones in the directory that was opened. A symlink given as `--dir` is refused (exit 2):
+pass the real path. A listed artifact that is a symlink, a directory or a special file is a
+mismatch (exit 1). This needs a platform that can open files relative to a directory descriptor
+(Linux, macOS).
+
 | Exit code | Meaning |
 |---|---|
 | 0 | every listed artifact is present with the recorded size and SHA-256, and nothing else is there |
 | 1 | an artifact differs: other size or hash, or not a regular file (a symlink, for example) |
-| 2 | usage error (for example, `--dir` is not a directory) |
+| 2 | usage error (for example, `--dir` is not a directory, or is a symlink) |
 | 3 | the manifest is malformed or unreadable: invalid JSON, a duplicated key, an unknown field, an unsupported `format_version`, an artifact name with a path separator, `..` or a leading dot, or not in canonical form |
 | 4 | an artifact listed in the manifest is missing |
 | 5 | the directory holds a file the manifest does not list |
@@ -76,11 +84,87 @@ applies in the order 3, 1, 4, 5.
 - **No signature.** An unsigned manifest detects a file that changed after the manifest was
   made. It does not detect someone who replaces the files and the manifest together.
   Signing is a later step.
-- **Images are not checked.** `verify` checks that each image reference has the right form and
-  lists it as *not checked offline*. Comparing a digest with a registry needs the network.
-  [Operator playbook §2b](ops/playbook.md#2b-container-image) shows how to check an image
-  signature today.
+- **Images are not checked by `verify`.** `verify` checks that each image reference has the
+  right form and lists it as *not checked offline*. Comparing a digest with a registry needs the
+  network. [Operator playbook §2b](ops/playbook.md#2b-container-image) shows how to check an
+  image signature today. When the image archives travel with the artifacts, the air-gap check
+  below compares their content with the pinned digests offline.
 - **No Helm OCI digest.** The manifest hashes the chart `.tgz` file. The digest of the chart in
   the OCI registry is a different value and is not recorded yet.
 - **No verification commands, provenance or attestation links** in the manifest yet.
 - **Not in any workflow.** No release job writes, signs, attaches or checks a manifest.
+
+## Check a complete air-gap directory (experimental)
+
+> **Status: experimental.** `scripts/verify_airgap_release.py` and its offline tests are in the
+> repository. No release publishes an air-gap directory, its image archives or a manifest for
+> it yet, and the manifest it reads is **not signed**.
+
+For an isolated network you carry one directory that holds everything an install needs, and
+check it there before using any of it. `verify_airgap_release.py` runs the `verify` check above
+and then checks what the files contain. It is standard library only, makes no network call and
+runs no Docker command. It loads `release_manifest.py` and `build_compose_bundle.py` from its own
+directory, so copy the three scripts together.
+
+The directory holds, at its top level, the files the release manifest lists:
+
+| File | Required | What is checked beyond size and SHA-256 |
+|---|---|---|
+| `novafabric-<version>-*.whl` or `novafabric-<version>.tar.gz` | at least one | that one of the manifest's version is listed |
+| `novafabric-compose-<version>.tar.gz` | yes | the Compose bundle's own `check` (pins, ports, credentials, `SHA256SUMS`), its version, and that `compose.yaml` and `bundle.json` name the same images; read once, from the bytes that were hashed |
+| `<anything>.oci.tar` | one per image the Compose bundle pins | see below |
+| other artifacts (Helm chart, SBOM) | no | none |
+| the release manifest | no | may sit in the directory |
+
+An image archive is an uncompressed tar of an OCI image layout: `oci-layout`, `index.json`,
+`blobs/sha256/<hex>`, and optionally `manifest.json`. `docker save` writes this layout when Docker
+uses the containerd image store (seen with Docker Engine 29), and the digest in its `index.json`
+is then the registry digest the Compose bundle pins. Any tool that writes an OCI layout and keeps the registry's manifest
+bytes works; one that rewrites the manifest (a format conversion, for example) produces another
+digest, and the check fails rather than accepting it. For each
+archive the check requires that:
+
+- every blob hashes to the digest in its name, and every entry is a regular file or one of the
+  `blobs/` directories (links, devices and other names are refused);
+- every image in `index.json` is one the Compose bundle pins;
+- the pinned index or manifest is present with the size its descriptor gives, and so are the
+  config and every layer of at least one platform. A multi-platform index usually lists more
+  platforms than were saved; the report names the complete ones;
+- no blob belongs to no pinned image, and `manifest.json` (what `docker load` reads on the classic
+  image store), when present, names only blobs of the pinned images.
+
+Every image the Compose bundle pins needs such an archive. A release-manifest image whose
+repository the Compose bundle also pins must carry the same digest; it is then reported as
+checked offline instead of *not checked offline*.
+
+```bash
+python3 verify_airgap_release.py --manifest release-manifest.json --dir novafabric-airgap/
+```
+
+Each image archive is read once, from start to end, by a strict tar reader that hashes every byte
+it reads; the archive counts only if that hash and size equal the manifest's, so what was
+inspected is exactly what the manifest lists, even if the file is replaced after the first check.
+The Compose bundle is checked the same way, from the one read that was hashed. Reads are bounded:
+at most one 512-byte tar block or 1 MiB at a time; a pax extended header or GNU long name over
+64 KiB is refused unread; sparse entries, global pax headers, links, devices and other entry
+types are refused before their content is read; at most 10,000 entries per archive; JSON
+documents up to 4 MiB, and at most 64 MiB of them kept in memory per archive. An archive that
+fails the manifest check is not opened. The exit codes are
+those of `verify` above: 1 also covers a failed Compose bundle or image check, 4 a missing Compose
+bundle, distribution or image archive, 5 an archive that holds an image the Compose bundle does
+not pin. `--json` adds `compose_bundle`, `images_checked_offline` (reference, archive, complete
+platforms) and `manifest_signature`.
+
+What this does not do yet:
+
+- **No signature.** `manifest_signature` is always *not checked*: like `verify`, this detects a
+  file that changed or is missing, not a directory replaced together with its manifest. To carry
+  the directory with a signature today, put its files in the signed air-gap tar of
+  [Air-gapped installation §8](ops/air-gapped-install.md#8-signed-air-gap-bundle-with-a-complete-wheelhouse-adr-0249)
+  (`build_airgap_bundle.py --member <name>=<file>` for each file, signed with your own ed25519
+  key), verify and extract it with `verify_airgap_bundle.py --public-key … --extract-to <dir>`,
+  then run this check on `<dir>`. Which key or identity signs official release manifests is not
+  decided.
+- **No load or install.** It does not run `docker load`, `pip install` or the Compose stack.
+- **No Helm OCI chart check** beyond the chart file's hash, and no wheelhouse of dependencies
+  (that is the closure bundle of Air-gapped installation §8).

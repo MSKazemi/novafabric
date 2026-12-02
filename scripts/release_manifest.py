@@ -28,9 +28,13 @@ insignificant whitespace, ASCII only, one trailing newline) with no timestamp,
 so the same inputs always give the same bytes, and so the same digest.
 
 ``verify`` reads a manifest and a directory of downloaded artifacts, recomputes
-every size and SHA-256 and reports each problem by name. Image digests are
-checked for form only: comparing them with a registry needs the network and is
-not done here.
+every size and SHA-256 and reports each problem by name. The directory is
+opened once and every artifact is opened relative to that open directory, so
+the files hashed are the ones in the directory as it was when the check began,
+even if its path is changed while the check runs. Image digests are checked
+for form only: comparing them with a registry needs the network and is not
+done here (``scripts/verify_airgap_release.py`` compares them with image
+archives that sit in the directory).
 
 Usage:
     python3 scripts/release_manifest.py generate --dir dist/ --version 0.110.0 \\
@@ -113,6 +117,14 @@ class NotRegularFile(Exception):
     """The path is a symlink, directory or special file at the moment it is opened."""
 
 
+class DirectoryRefused(Exception):
+    """The artifact directory is a symlink, not a directory, or cannot be opened."""
+
+
+class UnsafePath(Exception):
+    """A member path is absolute, empty, or has a '.', '..' or empty component."""
+
+
 #: Open flags for reading an artifact: never follow a symlink in the last path
 #: component (ELOOP instead), never block on a FIFO swapped in after the listing,
 #: never leak the descriptor to a child process.
@@ -122,6 +134,120 @@ _OPEN_FLAGS = (
     | getattr(os, "O_NONBLOCK", 0)
     | getattr(os, "O_CLOEXEC", 0)
 )
+
+
+#: Open flags for a directory: it must be a directory, and a symlink in the
+#: last path component is refused rather than followed.
+_DIR_FLAGS = (
+    os.O_RDONLY
+    | getattr(os, "O_DIRECTORY", 0)
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+)
+
+
+def open_directory(path: Path) -> int:
+    """Open the directory *path* once and return its descriptor.
+
+    A symlink as the last component is refused, and the type is confirmed by
+    ``fstat`` on the open descriptor. Every later read goes through this
+    descriptor (:func:`open_beneath`), so renaming or replacing *path*, or a
+    directory above it, after this call does not change what is read.
+    Raises :class:`DirectoryRefused`.
+    """
+    if os.open not in os.supports_dir_fd or os.listdir not in os.supports_fd:
+        raise DirectoryRefused(
+            "this platform cannot open files relative to a directory descriptor; "
+            "run the check on Linux or macOS"
+        )
+    try:
+        fd = os.open(path, _DIR_FLAGS)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise DirectoryRefused(
+                f"{path} is not a directory (a symlink to a directory is refused; "
+                "pass the directory's real path)"
+            ) from exc
+        raise DirectoryRefused(f"{path}: {exc.strerror or exc}") from exc
+    if not stat.S_ISDIR(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise DirectoryRefused(f"{path} is not a directory")
+    return fd
+
+
+def member_parts(relpath: str) -> list[str]:
+    """Split a ``/``-separated member path; refuse absolute paths and ``.``/``..``."""
+    parts = relpath.split("/")
+    if (
+        not relpath
+        or relpath.startswith("/")
+        or "\x00" in relpath
+        or "\\" in relpath
+        or any(part in ("", ".", "..") for part in parts)
+    ):
+        raise UnsafePath(
+            f"{relpath!r} is not a relative path of plain components "
+            "(absolute paths, backslashes and '.', '..' or empty components are refused)"
+        )
+    return parts
+
+
+def open_beneath(dir_fd: int, relpath: str) -> int:
+    """Open the regular file *relpath* below the open directory *dir_fd* for reading.
+
+    Each component is opened relative to the descriptor of the one before it
+    with ``O_NOFOLLOW``, so a symlink at any level below *dir_fd* is refused
+    (:class:`NotRegularFile`) and nothing outside *dir_fd* can be reached.
+    :class:`UnsafePath` for an absolute path or a ``.``/``..`` component;
+    ``OSError`` (``FileNotFoundError`` included) when it cannot be opened. The
+    caller owns the returned descriptor; :func:`hash_fd` checks its type.
+    """
+    parts = member_parts(relpath)
+    parent = dir_fd
+    opened: list[int] = []
+    try:
+        for part in parts[:-1]:
+            try:
+                parent = os.open(part, _DIR_FLAGS, dir_fd=parent)
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                    raise NotRegularFile(
+                        f"{relpath}: {part!r} is not a directory (symlinks are refused)"
+                    ) from exc
+                raise
+            opened.append(parent)
+        try:
+            return os.open(parts[-1], _OPEN_FLAGS, dir_fd=parent)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise NotRegularFile(f"{relpath}: is a symlink") from exc
+            raise
+    finally:
+        for fd in opened:
+            os.close(fd)
+
+
+def hash_fd(fd: int, label: str) -> tuple[int, str]:
+    """(size, SHA-256 hex) of the open regular file *fd*, read in chunks; closes *fd*.
+
+    The type is decided by ``fstat`` on the descriptor, which is the object
+    actually hashed: anything but a regular file raises :class:`NotRegularFile`.
+    """
+    try:
+        regular = stat.S_ISREG(os.fstat(fd).st_mode)
+    except BaseException:
+        os.close(fd)
+        raise
+    if not regular:
+        os.close(fd)
+        raise NotRegularFile(f"{label}: not a regular file")
+    with os.fdopen(fd, "rb", closefd=True) as handle:
+        digest = hashlib.sha256()
+        size = 0
+        while chunk := handle.read(_CHUNK):
+            digest.update(chunk)
+            size += len(chunk)
+    return size, digest.hexdigest()
 
 
 def artifact_kind(name: str) -> str:
@@ -160,15 +286,7 @@ def sha256_file(path: Path) -> tuple[int, str]:
         if exc.errno == errno.ELOOP:
             raise NotRegularFile(f"{path.name}: is a symlink") from exc
         raise
-    with os.fdopen(fd, "rb", closefd=True) as handle:
-        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-            raise NotRegularFile(f"{path.name}: not a regular file")
-        digest = hashlib.sha256()
-        size = 0
-        while chunk := handle.read(_CHUNK):
-            digest.update(chunk)
-            size += len(chunk)
-    return size, digest.hexdigest()
+    return hash_fd(fd, path.name)
 
 
 def check_name(name: object) -> str:
@@ -432,45 +550,48 @@ class VerifyReport:
         }
 
 
-def verify_dir(manifest_path: Path, artifact_dir: Path) -> VerifyReport:
-    """Check *artifact_dir* against the manifest at *manifest_path*."""
-    report = VerifyReport()
+@dataclass(frozen=True)
+class LoadedManifest:
+    """A parsed manifest, its exact bytes, and the identity of the file it came from."""
+
+    raw: bytes
+    data: dict[str, Any]
+    #: (st_dev, st_ino) of the manifest file, so a copy of the manifest inside
+    #: the artifact directory is not reported as an extra file.
+    identity: tuple[int, int]
+
+
+def load_manifest(manifest_path: Path) -> LoadedManifest:
+    """Read (bounded) and validate the manifest; :class:`ManifestError` on any defect."""
     try:
         with manifest_path.open("rb") as handle:
+            st = os.fstat(handle.fileno())
             raw = handle.read(MAX_MANIFEST_BYTES + 1)
     except OSError as exc:
-        report.malformed = f"cannot read manifest {manifest_path}: {exc.strerror or exc}"
-        return report
-    try:
-        manifest = parse_manifest(raw)
-    except ManifestError as exc:
-        report.malformed = str(exc)
-        return report
+        raise ManifestError(f"cannot read manifest {manifest_path}: {exc.strerror or exc}") from exc
+    return LoadedManifest(raw=raw, data=parse_manifest(raw), identity=(st.st_dev, st.st_ino))
 
-    manifest_resolved = manifest_path.resolve()
-    listed: dict[str, dict[str, Any]] = {a["name"]: a for a in manifest["artifacts"]}
+
+def verify_artifacts(manifest: LoadedManifest, dir_fd: int) -> VerifyReport:
+    """Check the directory open as *dir_fd* against *manifest*.
+
+    Every artifact is opened relative to *dir_fd* (:func:`open_beneath`) and
+    the listing comes from the same descriptor, so the whole check sees one
+    directory, whatever happens to its path meanwhile.
+    """
+    report = VerifyReport()
+    listed: dict[str, dict[str, Any]] = {a["name"]: a for a in manifest.data["artifacts"]}
     for name in sorted(listed):
         expected = listed[name]
-        path = artifact_dir / name
         try:
-            mode = os.lstat(path).st_mode
-        except FileNotFoundError:
-            report.missing.append(name)
-            continue
-        except OSError as exc:
-            report.mismatched.append(f"{name}: cannot be read ({exc.strerror or exc})")
-            continue
-        if not stat.S_ISREG(mode):
-            report.mismatched.append(
-                f"{name}: not a regular file (symlink, directory or special file)"
-            )
-            continue
-        try:
-            size, digest = sha256_file(path)
+            size, digest = hash_fd(open_beneath(dir_fd, name), name)
         except NotRegularFile:
             report.mismatched.append(
                 f"{name}: not a regular file (symlink, directory or special file)"
             )
+            continue
+        except UnsafePath as exc:  # parse_manifest already refuses these; kept fail-closed
+            report.mismatched.append(str(exc))
             continue
         except FileNotFoundError:
             report.missing.append(name)
@@ -486,15 +607,36 @@ def verify_dir(manifest_path: Path, artifact_dir: Path) -> VerifyReport:
             continue
         report.verified.append(name)
 
-    for entry_path in sorted(artifact_dir.iterdir(), key=lambda p: p.name):
-        if entry_path.name in listed:
+    for entry in sorted(os.listdir(dir_fd)):
+        if entry in listed:
             continue
-        if entry_path.resolve() == manifest_resolved:
-            continue
-        report.extra.append(entry_path.name)
+        try:
+            st = os.stat(entry, dir_fd=dir_fd)
+        except OSError:
+            st = None
+        if st is not None and (st.st_dev, st.st_ino) == manifest.identity:
+            continue  # the manifest itself, downloaded next to the artifacts
+        report.extra.append(entry)
 
-    report.images_unchecked = [f"{i['repository']}@{i['digest']}" for i in manifest["images"]]
+    report.images_unchecked = [f"{i['repository']}@{i['digest']}" for i in manifest.data["images"]]
     return report
+
+
+def verify_dir(manifest_path: Path, artifact_dir: Path) -> VerifyReport:
+    """Check *artifact_dir* against the manifest at *manifest_path*.
+
+    The directory is opened once (:func:`open_directory`); raises
+    :class:`DirectoryRefused` when it is a symlink, not a directory or unreadable.
+    """
+    dir_fd = open_directory(artifact_dir)
+    try:
+        try:
+            manifest = load_manifest(manifest_path)
+        except ManifestError as exc:
+            return VerifyReport(malformed=str(exc))
+        return verify_artifacts(manifest, dir_fd)
+    finally:
+        os.close(dir_fd)
 
 
 # --------------------------------------------------------------------------- CLI
@@ -541,10 +683,11 @@ def _cmd_generate(args: argparse.Namespace) -> int:
 
 def _cmd_verify(args: argparse.Namespace) -> int:
     artifact_dir: Path = args.dir
-    if not artifact_dir.is_dir():
-        print(f"error: --dir {artifact_dir} is not a directory", file=sys.stderr)
+    try:
+        report = verify_dir(args.manifest, artifact_dir)
+    except DirectoryRefused as exc:
+        print(f"error: --dir {exc}", file=sys.stderr)
         return EXIT_USAGE
-    report = verify_dir(args.manifest, artifact_dir)
     if args.json:
         print(json.dumps(report.as_dict(), indent=2, sort_keys=True))
         return report.exit_code()
