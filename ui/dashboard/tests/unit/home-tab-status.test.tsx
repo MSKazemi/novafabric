@@ -7,11 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const getStats = vi.fn();
 const listEvidence = vi.fn();
+const listRuns = vi.fn();
 
 vi.mock('@/lib/api', () => ({
   api: {
     getStats: (...a: unknown[]) => getStats(...a),
-    listRuns: vi.fn(async () => ({ runs: [] })),
+    listRuns: (...a: unknown[]) => listRuns(...a),
     listEvidence: (...a: unknown[]) => listEvidence(...a),
   },
   getConnection: () => ({ token: null, base: 'http://127.0.0.1:4321' }),
@@ -28,6 +29,8 @@ describe('HomeTab status', () => {
   beforeEach(() => {
     getStats.mockReset();
     listEvidence.mockReset();
+    listRuns.mockReset();
+    listRuns.mockResolvedValue({ runs: [] });
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline'); }));
   });
   afterEach(() => vi.unstubAllGlobals());
@@ -59,5 +62,34 @@ describe('HomeTab status', () => {
     await waitFor(() => expect(screen.getByText(/503 Service Unavailable/)).toBeTruthy());
     expect(screen.queryByText('Registry reachable')).toBeNull();
     expect(screen.queryByText('Registry OK')).toBeNull();
+  });
+
+  // #273: /api/stats counts by recorded status, so an incomplete capture with status
+  // `success` is in its "passed" count; the header must not read "All runs passing".
+  it('never says "All runs passing" and names recent incomplete captures', async () => {
+    getStats.mockResolvedValue(stats);
+    listEvidence.mockResolvedValue({ total: 0, count: 0, bundles: [] });
+    listRuns.mockResolvedValue({
+      runs: [{
+        run_id: 'R-inc', status: 'success', created_at: null, finished_at: null, duration_ms: null,
+        exit_code: 0, model_call_count: 0, tool_call_count: 0, mutating_tool_count: 0,
+        command: ['python', 'agent.py'], novafabric_version: null, capsule_path: '/c/R-inc',
+        capture_incomplete: true,
+      }],
+    });
+    render(<HomeTab onNavigate={() => {}} />);
+    await waitFor(() => expect(screen.getByTestId('home-recent-incomplete')).toHaveTextContent('1 recent capture incomplete'));
+    expect(screen.getByText('No failed runs')).toBeTruthy();
+    expect(screen.queryByText('All runs passing')).toBeNull();
+    expect(screen.getByText('recorded success')).toBeTruthy();
+    expect(screen.getByText('capture incomplete')).toBeTruthy(); // the activity row
+  });
+
+  it('shows no incomplete pill when no recent run is flagged', async () => {
+    getStats.mockResolvedValue(stats);
+    listEvidence.mockResolvedValue({ total: 0, count: 0, bundles: [] });
+    render(<HomeTab onNavigate={() => {}} />);
+    await waitFor(() => expect(screen.getByText('No failed runs')).toBeTruthy());
+    expect(screen.queryByTestId('home-recent-incomplete')).toBeNull();
   });
 });

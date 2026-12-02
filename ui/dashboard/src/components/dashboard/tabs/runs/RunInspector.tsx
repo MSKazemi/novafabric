@@ -20,6 +20,7 @@ import { ForensicResultPane, SemanticResultPane, ExactResultPane } from './Repla
 import ReplayWorkspace from '../../../replay/ReplayWorkspace';
 import EventInspector from './EventInspector';
 import { RunFailureBanner } from './FailurePanels';
+import { CaptureIncompleteBadge, CaptureIncompleteNotice, isCaptureIncomplete } from './CaptureIncomplete';
 import { traceSelection } from './traceSync';
 import type { DetailView, ReplayResult, RunAction } from './types';
 import InvestigationLinks from '../../InvestigationLinks';
@@ -111,7 +112,11 @@ export default function RunInspector({
           </p>
         </div>
       )}
-      {selected && capsule && (
+      {selected && capsule && (() => {
+        // #273: the capture stopped before its final manifest; said in words in the header.
+        const incomplete = isCaptureIncomplete(selected, capsule);
+        const recordedStatus = selected.status ?? ((capsule.manifest as Record<string, unknown>).status as string | undefined) ?? null;
+        return (
         <div>
           {capsule.capsule_available === false && (
             <div className="mb-3 rounded-lg border border-[color-mix(in_oklab,var(--color-status-pending)_40%,transparent)] bg-[var(--color-pending-tint)] p-3 text-sm text-[var(--color-text-muted)]">
@@ -163,7 +168,10 @@ export default function RunInspector({
 
           <header className="mb-3 flex items-center justify-between flex-wrap gap-3">
             <div>
-              <code className="font-mono text-sm text-[var(--color-text)] break-all">{capsule.run_id}</code>
+              <div className="flex items-center gap-2 flex-wrap">
+                <code className="font-mono text-sm text-[var(--color-text)] break-all">{capsule.run_id}</code>
+                {incomplete && <CaptureIncompleteBadge recordedStatus={recordedStatus} />}
+              </div>
               <p className="text-[10px] text-[var(--color-text-faint)] mt-0.5 font-mono break-all">{capsule.capsule_path}</p>
             </div>
             {/* View switcher — WAI-ARIA tabs with arrow-key navigation */}
@@ -193,13 +201,16 @@ export default function RunInspector({
             targets={['lineage']}
             onOpen={onInvestigate}
           />
+          {incomplete && <CaptureIncompleteNotice capsulePath={capsule.capsule_path} recordedStatus={recordedStatus} />}
           <RunFailureBanner
             run={selected}
             capsule={capsule}
             onInspectEvent={key => { onSelectEvent?.(key); setDetailView('events'); }}
           />
           <CapsuleSummary run={selected} capsule={capsule} onAction={onAction} />
-          {detailView === 'integrity' && <IntegrityPanel runId={selected.run_id} capsulePath={capsule.capsule_path} />}
+          {detailView === 'integrity' && (
+            <IntegrityPanel runId={selected.run_id} capsulePath={capsule.capsule_path} captureIncomplete={incomplete} />
+          )}
           {detailView === 'lineage' && (
             <LineageNeighbours
               runId={selected.run_id}
@@ -337,7 +348,8 @@ export default function RunInspector({
               : <ForensicResultPane result={replayResult.result} />
           )}
         </div>
-      )}
+        );
+      })()}
     </section>
   );
 }

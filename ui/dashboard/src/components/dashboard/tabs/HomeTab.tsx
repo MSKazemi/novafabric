@@ -114,7 +114,9 @@ function JourneyCard({
 }
 
 function ActivityRow({ run }: { run: RunSummary }) {
-  const ok = run.status === 'success';
+  // #273: a capture that stopped part way is not a success, whatever status it recorded.
+  const incomplete = run.capture_incomplete === true;
+  const ok = run.status === 'success' && !incomplete;
   const relTime = run.created_at
     ? (() => {
         const ms = Date.now() - new Date(run.created_at).getTime();
@@ -131,7 +133,7 @@ function ActivityRow({ run }: { run: RunSummary }) {
         aria-hidden="true"
         className={clsx(
           'w-1.5 h-1.5 rounded-full shrink-0',
-          ok ? 'bg-[var(--color-status-success)]' : 'bg-[var(--color-status-failure)]',
+          ok ? 'bg-[var(--color-status-success)]' : incomplete ? 'bg-[var(--color-status-pending)]' : 'bg-[var(--color-status-failure)]',
         )}
       />
       <span className="flex-1 font-mono text-[var(--color-text-muted)] truncate">
@@ -142,9 +144,11 @@ function ActivityRow({ run }: { run: RunSummary }) {
         'shrink-0 text-[9px] uppercase tracking-wider px-1.5 py-px rounded',
         ok
           ? 'bg-[color-mix(in_oklab,var(--color-status-success)_12%,transparent)] text-[var(--color-status-success)]'
-          : 'bg-[color-mix(in_oklab,var(--color-status-failure)_12%,transparent)] text-[var(--color-status-failure)]',
-      )}>
-        {run.status ?? '—'}
+          : incomplete
+            ? 'bg-[color-mix(in_oklab,var(--color-status-pending)_12%,transparent)] text-[var(--color-status-pending)]'
+            : 'bg-[color-mix(in_oklab,var(--color-status-failure)_12%,transparent)] text-[var(--color-status-failure)]',
+      )} title={incomplete ? `Capture incomplete; recorded status: ${run.status ?? 'none'}` : undefined}>
+        {incomplete ? 'capture incomplete' : (run.status ?? '—')}
       </span>
     </div>
   );
@@ -335,6 +339,11 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
       .catch(() => { /* leave null */ });
   }, []);
 
+  // #273: /api/stats counts by recorded status only, so a capture that stopped part way
+  // (recorded `success`) is in "passed" there. Only the recent runs listed below carry
+  // the flag; the header never says "all passing" and names the incomplete ones it sees.
+  const recentIncomplete = recentRuns.filter(r => r.capture_incomplete === true).length;
+
   return (
     <div className="space-y-4">
       {/* Status bar */}
@@ -346,7 +355,12 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
                 <StatusPill ok={false} label="Run counts withheld — index incomplete" />
               </span>
             ) : (
-              <StatusPill ok={counts.failedRuns === 0} label={counts.failedRuns === 0 ? 'All runs passing' : `${counts.failedRuns} failed run${counts.failedRuns === 1 ? '' : 's'}`} />
+              <StatusPill ok={counts.failedRuns === 0} label={counts.failedRuns === 0 ? 'No failed runs' : `${counts.failedRuns} failed run${counts.failedRuns === 1 ? '' : 's'}`} />
+            )}
+            {recentIncomplete > 0 && (
+              <span data-testid="home-recent-incomplete" title="A capture that stopped before its final manifest; nova validate fails it.">
+                <StatusPill ok={false} label={`${recentIncomplete} recent capture${recentIncomplete === 1 ? '' : 's'} incomplete`} />
+              </span>
             )}
             <StatusPill ok={counts.pendingEval === 0} label={counts.pendingEval === 0 ? 'No pending evals' : `${counts.pendingEval} pending eval`} />
             {/* Reachability only: the stats call just answered (or, if the latest poll
@@ -371,7 +385,8 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
           stats={[
             { value: counts?.totalRuns ?? '—', label: 'total runs' },
             { value: counts?.failedRuns ?? '—', label: 'failed', tone: (counts?.failedRuns ?? 0) > 0 ? 'failure' : 'normal' },
-            { value: counts?.passedRuns ?? '—', label: 'passed', tone: 'success' },
+            // Recorded status `success`, incomplete captures included (see recentIncomplete).
+            { value: counts?.passedRuns ?? '—', label: 'recorded success', tone: recentIncomplete > 0 ? 'normal' : 'success' },
           ]}
           cta="Go to Runs"
           onClick={() => onNavigate('runs')}
