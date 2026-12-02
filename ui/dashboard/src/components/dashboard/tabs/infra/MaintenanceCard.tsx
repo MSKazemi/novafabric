@@ -19,7 +19,8 @@ export default function MaintenanceCard() {
     successMessage: (r) => `Topology seeded — +${r.agents_added ?? 0} agents, +${r.edges_added ?? 0} edges`,
   });
   // #283: /api/topology/seed is mounted only with `nova serve --topology`; when
-  // /api/version says it is not, the button is disabled and the reason shown.
+  // /api/version says it is not, the button is disabled and the reason shown
+  // (and it stays disabled while the first read is outstanding).
   const topology = useCapabilityState(FEATURE_CAPABILITY.liveTopology.capability);
   const kgRebuild = useMutation(() => api.kgIngestAll(), {
     successMessage: (r) => (r.ok ? 'Knowledge graph re-ingested' : `KG error: ${r.error ?? 'unknown'}`),
@@ -49,7 +50,7 @@ export default function MaintenanceCard() {
         <ActionButton
           onClick={() => reseed.run()}
           pending={reseed.pending}
-          disabled={isUnavailable(topology)}
+          disabled={isUnavailable(topology) || topology.state === 'pending'}
           confirm={{ title: 'Re-seed topology?', body: 'Merges capsules on disk into the live topology store. Duplicate nodes are no-ops (idempotent). Requires --topology.', confirmLabel: 'Re-seed' }}
         >
           Re-seed topology

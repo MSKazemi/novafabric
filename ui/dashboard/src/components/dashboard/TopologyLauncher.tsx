@@ -14,7 +14,7 @@
  * The button is rendered only once connected, so its `/api/version` read
  * carries the token. The palette reaches it through `requestTopology()`.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { getConnection } from '../../lib/api';
 import {
   FEATURE_CAPABILITY,
@@ -57,8 +57,10 @@ export default function TopologyLauncher() {
   const [open, setOpen] = useState(false);
   const stateRef = useRef(state);
   stateRef.current = state;
-  const dismissRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
+  const titleId = useId();
+  const bodyId = useId();
 
   const launch = useCallback(() => {
     if (isUnavailable(stateRef.current)) setOpen(true);
@@ -75,17 +77,28 @@ export default function TopologyLauncher() {
   }, [launch]);
 
   useEffect(() => {
-    // The notice appears because someone asked for the view: move focus to it
-    // so a keyboard or screen-reader user lands on the explanation.
-    if (open) dismissRef.current?.focus();
+    // The explanation appears because someone asked for the view: focus the
+    // dialog itself, so a screen reader reads its name and the explanation
+    // (aria-labelledby / aria-describedby) before reaching Dismiss.
+    if (open) dialogRef.current?.focus();
   }, [open]);
 
-  const close = () => {
+  const close = useCallback(() => {
     setOpen(false);
     buttonRef.current?.focus();
-  };
+  }, []);
 
   const unavailable = isUnavailable(state);
+  useEffect(() => {
+    // The server became able to serve it (e.g. a later read): drop the stale
+    // explanation, and keep focus on the launcher rather than losing it.
+    if (open && !unavailable) {
+      const hadFocus = dialogRef.current?.contains(document.activeElement) ?? false;
+      setOpen(false);
+      if (hadFocus) buttonRef.current?.focus();
+    }
+  }, [open, unavailable]);
+
   return (
     <div className="relative">
       <button
@@ -94,6 +107,7 @@ export default function TopologyLauncher() {
         onClick={launch}
         title={topologyButtonTitle(state)}
         aria-expanded={unavailable ? open : undefined}
+        aria-haspopup={unavailable ? 'dialog' : undefined}
         className="flex items-center gap-1.5 px-2.5 py-1 rounded border border-[var(--color-border)] text-2xs font-mono text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-accent)] hover:bg-[var(--color-accent-tint)] transition-colors"
       >
         <Icon name="topology" size={12} />
@@ -109,8 +123,14 @@ export default function TopologyLauncher() {
       </button>
       {open && isUnavailable(state) && (
         <div
+          ref={dialogRef}
+          role="dialog"
+          aria-modal="false"
+          aria-labelledby={titleId}
+          aria-describedby={bodyId}
+          tabIndex={-1}
           data-testid="topology-unavailable"
-          className="absolute right-0 top-full mt-1 z-40 w-[28rem] max-w-[calc(100vw-2rem)] rounded border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-2 shadow-lg space-y-1.5"
+          className="absolute focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] right-0 top-full mt-1 z-40 w-[28rem] max-w-[calc(100vw-2rem)] rounded border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-2 shadow-lg space-y-1.5"
           onKeyDown={(e) => {
             if (e.key === 'Escape') {
               e.stopPropagation();
@@ -118,9 +138,13 @@ export default function TopologyLauncher() {
             }
           }}
         >
-          <FeatureUnavailable {...unavailableProps(FEATURE_CAPABILITY.liveTopology, state)} />
+          <p id={titleId} className="sr-only">
+            Live topology is not available on this server
+          </p>
+          <div id={bodyId}>
+            <FeatureUnavailable {...unavailableProps(FEATURE_CAPABILITY.liveTopology, state)} />
+          </div>
           <button
-            ref={dismissRef}
             type="button"
             onClick={close}
             className="text-2xs font-mono text-[var(--color-text-muted)] underline hover:text-[var(--color-text)]"

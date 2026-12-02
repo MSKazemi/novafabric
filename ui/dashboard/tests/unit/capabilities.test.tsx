@@ -192,9 +192,9 @@ describe('KG tab', () => {
     });
     render(<ToastProvider><KGTab /></ToastProvider>);
     await waitFor(() => expect(doctor).toHaveBeenCalled());
-    await new Promise((r) => setTimeout(r, 0));
+    // The store panels also wait for the server's capability list (#283).
+    expect(await screen.findByText('Multi-Layer Topology')).toBeInTheDocument();
     expect(screen.queryByTestId('feature-unavailable')).toBeNull();
-    expect(screen.getByText('Multi-Layer Topology')).toBeInTheDocument();
   });
 });
 

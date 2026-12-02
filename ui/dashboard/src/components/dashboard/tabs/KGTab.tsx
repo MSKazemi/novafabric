@@ -9,6 +9,7 @@ import { api } from '../../../lib/api';
 import { FEATURE_EXTRAS, FEATURE_NEEDS, useExtraState } from '../../../lib/capabilities';
 import { FEATURE_CAPABILITY, isUnavailable, unavailableProps, useCapabilityState } from '../../../lib/featureGate';
 import FeatureUnavailable from '../../ui/FeatureUnavailable';
+import { CapabilityPending } from '../../ui/CapabilityGate';
 import {
   AgentQueryPanel,
   EntityQueuePanel,
@@ -35,17 +36,18 @@ export default function KGTab() {
   // #283: and when /api/version says this server does not mount the KG routes
   // at all, say that instead (`unknown` — an older server — changes nothing).
   const kgRoute = useCapabilityState(FEATURE_CAPABILITY.knowledgeGraph.capability);
-  const routeMissing = isUnavailable(kgRoute);
+  // Held (no store call) until the first /api/version read answers.
+  const routeHeld = isUnavailable(kgRoute) || kgRoute.state === 'pending';
 
   useEffect(() => {
-    if (routeMissing) return;
+    if (routeHeld) return;
     api.kgStatus()
       .then(setStatus)
       .catch((e) => setStatusErr((e as Error).message));
     api.listRuns()
       .then((r) => setRunIds(r.runs.map((run) => run.run_id)))
       .catch(() => {});
-  }, [routeMissing]);
+  }, [routeHeld]);
 
   return (
     <div className="space-y-4">
@@ -70,6 +72,8 @@ export default function KGTab() {
 
       {isUnavailable(kgRoute) ? (
         <FeatureUnavailable {...unavailableProps(FEATURE_CAPABILITY.knowledgeGraph, kgRoute)} />
+      ) : kgRoute.state === 'pending' ? (
+        <CapabilityPending />
       ) : kgExtra.state === 'unavailable' ? (
         <FeatureUnavailable
           feature="Capsule Knowledge Graph store"

@@ -7,6 +7,9 @@
  * equivalent `nova` command — instead of calling a route that is not there.
  * A server without `/api/version`, or an unreadable answer, changes nothing.
  */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { load } from 'js-yaml';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -42,10 +45,14 @@ import {
   type VersionProbe,
 } from '@/lib/versionContract';
 import {
+  CAPABILITY_SINCE,
   ENABLE_FLAG,
   FEATURE_CAPABILITY,
+  HOLD_MAX_MS,
   TAB_CAPABILITY,
   capabilityState,
+  primeCapabilities,
+  resetCapabilityStore,
   unavailableProps,
   type GatedFeature,
 } from '@/lib/featureGate';
@@ -79,13 +86,33 @@ class Http404 extends Error {
 
 beforeEach(() => {
   resetServerVersionCache();
+  resetCapabilityStore();
   resetExtrasCache();
   serverVersion.mockReset();
   kgStatus.mockClear();
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
+
+/** A promise the test settles by hand. */
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+/** The capability names the server can report, from the generated contract. */
+function serverCapabilityNames(): string[] {
+  const text = readFileSync(join(__dirname, '../../../../api/openapi-dashboard.yaml'), 'utf8');
+  const spec = load(text) as { info: Record<string, unknown> };
+  return Object.keys(spec.info['x-nova-capabilities'] as Record<string, unknown>);
+}
 
 const without = (...caps: string[]) => ALWAYS.filter((c) => !caps.includes(c));
 
@@ -102,6 +129,15 @@ describe('capabilityState', () => {
   it('an absent always-served capability is not-served, naming both versions', () => {
     const s = capabilityState(diagnoseContract(ok({ capabilities: without('alerts') }), '1.0', undefined, '0.111.0'), 'alerts');
     expect(s).toEqual({ state: 'not-served', serverVersion: '0.110.0', dashboardVersion: '0.111.0' });
+  });
+
+  it('a name newer than the server\'s API contract is unknown, not missing', () => {
+    const d = diagnoseContract(ok({ capabilities: without('alerts') }));
+    expect(capabilityState(d, 'alerts', '1.1')).toEqual({ state: 'unknown' });
+    expect(capabilityState(d, 'alerts', '2.0')).toEqual({ state: 'unknown' });
+    expect(capabilityState(d, 'alerts', '1.0').state).toBe('not-served');
+    // A capability with no recorded contract is never called missing.
+    expect(capabilityState(d, 'something_new', undefined)).toEqual({ state: 'unknown' });
   });
 
   it('nothing known yet, an older server without /api/version, or a failed read is unknown', () => {
@@ -128,6 +164,7 @@ describe('unavailableProps', () => {
     expect(p.feature).toBe('Incidents');
     expect(p.reason).toContain('novafabric 0.110.0 does not serve this view');
     expect(p.reason).toContain('"incidents"');
+    expect(p.reason).toContain('served by novafabric 0.111.0, the release this dashboard comes from');
     expect(p.enable).toBe("pip install --upgrade 'novafabric>=0.111.0'");
     expect(p.cli).toBe('nova incident list');
   });
@@ -144,8 +181,22 @@ describe('the gate tables match what the server and the CLI really have', () => 
   const gates: GatedFeature[] = [...Object.values(TAB_CAPABILITY), ...Object.values(FEATURE_CAPABILITY)];
   const generated = new Map(GENERATED_COMMANDS.map((c) => [c.name, c]));
 
-  it('every gated capability is one the server can report', () => {
-    for (const g of gates) expect(Object.keys(CAPABILITY_LABELS)).toContain(g.capability);
+  it('every gated capability is one the server can report (generated x-nova-capabilities)', () => {
+    const names = serverCapabilityNames();
+    for (const g of gates) {
+      expect(names).toContain(g.capability);
+      expect(Object.keys(CAPABILITY_LABELS)).toContain(g.capability);
+    }
+  });
+
+  it('every gated capability records the API contract its name appeared in, no newer than this build', () => {
+    for (const g of gates) {
+      const since = CAPABILITY_SINCE[g.capability];
+      expect(since, g.capability).toMatch(/^\d+\.\d+$/);
+      const [maj, min] = since.split('.').map(Number);
+      const [bMaj, bMin] = DASHBOARD_API_CONTRACT.split('.').map(Number);
+      expect(maj < bMaj || (maj === bMaj && min <= bMin), g.capability).toBe(true);
+    }
   });
 
   it('every flag the gate tells people to pass is a real nova serve option', () => {
@@ -227,9 +278,71 @@ describe('CapabilityGate', () => {
   it('a failed read keeps the view', async () => {
     serverVersion.mockRejectedValue(new Error('network down'));
     const { unmount } = render(<CapabilityGate gate={TAB_CAPABILITY.alerts}>{child}</CapabilityGate>);
-    await waitFor(() => expect(serverVersion).toHaveBeenCalled());
-    expect(screen.getByText('the alerts view')).toBeTruthy();
+    expect(await screen.findByText('the alerts view')).toBeTruthy();
     unmount(); // cancels the bounded retry
+  });
+
+  it('a view mounted before the first read answers makes no call and never flashes', async () => {
+    const d = deferred<unknown>();
+    serverVersion.mockReturnValue(d.promise);
+    const view = vi.fn(() => <p>the incidents view</p>);
+    const View = () => view();
+    render(
+      <CapabilityGate gate={TAB_CAPABILITY.incidents}>
+        <View />
+      </CapabilityGate>,
+    );
+    expect(screen.getByTestId('capability-pending').textContent).toContain('Checking what this server serves');
+    expect(view).not.toHaveBeenCalled();
+    await act(async () => d.resolve(info({ capabilities: without('incidents') })));
+    expect(await screen.findByTestId('feature-unavailable')).toBeTruthy();
+    expect(view).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('capability-pending')).toBeNull();
+  });
+
+  it('the wait is bounded: a read that never answers renders the view as before', async () => {
+    vi.useFakeTimers();
+    serverVersion.mockReturnValue(new Promise(() => {}));
+    render(<CapabilityGate gate={TAB_CAPABILITY.alerts}>{child}</CapabilityGate>);
+    expect(screen.queryByText('the alerts view')).toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(HOLD_MAX_MS + 1);
+    });
+    expect(screen.getByText('the alerts view')).toBeTruthy();
+  });
+
+  it('every consumer shares one read and one bounded retry chain', async () => {
+    vi.useFakeTimers();
+    serverVersion.mockRejectedValue(new Error('network down'));
+    render(
+      <>
+        <CapabilityGate gate={TAB_CAPABILITY.alerts}><p>a</p></CapabilityGate>
+        <CapabilityGate gate={TAB_CAPABILITY.incidents}><p>b</p></CapabilityGate>
+        <TopologyLauncher />
+      </>,
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(serverVersion).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(serverVersion).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+    });
+    expect(serverVersion).toHaveBeenCalledTimes(4); // first read + 3 retries, then it stops
+  });
+
+  it('priming on connect starts the read before any view mounts', async () => {
+    serverVersion.mockResolvedValue(info({ capabilities: without('alerts') }));
+    primeCapabilities();
+    await waitFor(() => expect(serverVersion).toHaveBeenCalledTimes(1));
+    await act(async () => {});
+    render(<CapabilityGate gate={TAB_CAPABILITY.alerts}>{child}</CapabilityGate>);
+    expect(screen.getByTestId('feature-unavailable')).toBeTruthy();
+    expect(serverVersion).toHaveBeenCalledTimes(1);
   });
 
   it('starts from an answer already read, so an absent view never renders first', async () => {
@@ -279,10 +392,14 @@ describe('TopologyLauncher', () => {
     expect(note.textContent).toContain('started without --topology');
     expect(note.textContent).toContain('nova serve --experimental --topology');
     expect(button.getAttribute('aria-expanded')).toBe('true');
-    // Focus lands on the explanation; Escape returns it to the button.
-    const dismiss = screen.getByRole('button', { name: 'Dismiss' });
-    expect(document.activeElement).toBe(dismiss);
-    fireEvent.keyDown(dismiss, { key: 'Escape' });
+    expect(button.getAttribute('aria-haspopup')).toBe('dialog');
+    // Focus lands on a named dialog whose description is the explanation;
+    // Escape returns focus to the launcher.
+    const dialog = screen.getByRole('dialog', { name: 'Live topology is not available on this server' });
+    expect(document.activeElement).toBe(dialog);
+    const described = document.getElementById(dialog.getAttribute('aria-describedby')!);
+    expect(described?.textContent).toContain('started without --topology');
+    fireEvent.keyDown(dialog, { key: 'Escape' });
     expect(screen.queryByTestId('feature-unavailable')).toBeNull();
     expect(document.activeElement).toBe(button);
   });
@@ -315,6 +432,16 @@ describe('TopologyLauncher', () => {
 });
 
 describe('Maintenance: re-seed topology', () => {
+  it('is disabled while the first read is outstanding', () => {
+    serverVersion.mockReturnValue(new Promise(() => {}));
+    render(
+      <ToastProvider>
+        <MaintenanceCard />
+      </ToastProvider>,
+    );
+    expect((screen.getByRole('button', { name: /Re-seed topology/ }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('is disabled, with the reason, when the server was started without --topology', async () => {
     serverVersion.mockResolvedValue(info());
     render(
@@ -355,6 +482,17 @@ describe('KG tab', () => {
   it('reads the store as before when the server lists the capability', async () => {
     serverVersion.mockResolvedValue(info());
     render(<KGTab />);
+    await waitFor(() => expect(kgStatus).toHaveBeenCalled());
+  });
+
+  it('makes no store call while the first read is outstanding', async () => {
+    const d = deferred<unknown>();
+    serverVersion.mockReturnValue(d.promise);
+    render(<KGTab />);
+    expect(screen.getByTestId('capability-pending')).toBeTruthy();
+    expect(screen.queryByText('Multi-Layer Topology')).toBeNull();
+    expect(kgStatus).not.toHaveBeenCalled();
+    await act(async () => d.resolve(info()));
     await waitFor(() => expect(kgStatus).toHaveBeenCalled());
   });
 });

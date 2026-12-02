@@ -911,16 +911,23 @@ Not yet covered by this state (they still report a missing extra after the call)
 The same state also covers a view whose **route** is not on the server, not only a missing extra. The
 dashboard decides this from one place: the `capabilities` list in `GET /api/version` (see
 [Version diagnostics](#version-diagnostics-and-about-this-console-experimental--issues-263-283-first-slice)),
-which the server reads off the routes it actually mounted. A gated view whose capability is absent is
-replaced by the "not available here" state before it calls anything, so it never meets a 404 it
-cannot explain.
+which the server reads off the routes it actually mounted. The dashboard starts that read as soon as
+it is connected, and every gated view shares it (one request, one bounded retry chain). A gated view
+whose capability is absent is replaced by the "not available here" state before it calls anything, so
+it never meets a 404 it cannot explain. If a gated view opens before the first answer arrives (a
+restored tab or a deep link), it shows "Checking what this server serves…" and makes no call until
+the answer arrives, for at most 3 seconds; after that it renders as before.
 
 - **A flag-dependent capability left off** (`topology` without `--topology`) is configuration: the
   state says the server was started without the flag and gives the full command, for example
   `nova serve --experimental --topology`.
 - **Any other absent capability** means this server release does not mount the route: the state names
-  the server's release and the capability, and gives the upgrade command for the server host
+  the server's release, the missing capability, and the release this dashboard comes from (which
+  serves it), and gives the upgrade command for the server host
   (`pip install --upgrade 'novafabric>=<this dashboard's release>'`), then restart `nova serve`.
+- **A name the server could not know yet** is not treated as missing: each gated capability records the
+  API contract (`MAJOR.MINOR`) in which its name appeared, and a server speaking an older contract
+  gets **unknown** for it.
 - **No answer to rely on** — the server predates `/api/version` (404), the call failed, or the body
   could not be read — is **unknown**: every view behaves exactly as before and calls its own route, so
   an older server loses nothing it could serve. Optional extras keep their own source,
@@ -928,8 +935,8 @@ cannot explain.
 
 | View | Capability | When absent | CLI equivalent |
 |---|---|---|---|
-| Header **Topology** button and the palette's **Open Live Topology** | `topology` | Shows the state under the button and opens nothing (the page would load and then fail on every call). The button's accessible name says it is not available; **Dismiss** or Escape returns focus to the button | — |
-| Infra tab → Maintenance → **Re-seed topology** | `topology` | Button disabled, state shown under it | — |
+| Header **Topology** button and the palette's **Open Live Topology** | `topology` | Opens a small non-modal dialog under the button with the state, and opens nothing (the page would load and then fail on every call). The button's accessible name says it is not available; focus moves to the dialog, which is named and described by the explanation; **Dismiss** or Escape returns focus to the button | — |
+| Infra tab → Maintenance → **Re-seed topology** | `topology` | Button disabled, state shown under it (also disabled while the first read is outstanding) | — |
 | KG tab: store panels | `knowledge_graph` | One state replaces the store panels; alias management and the review queue stay | `nova kg status` |
 | Registry tab | `registry` | The tab shows the state | `nova list` |
 | Lineage tab | `lineage` | The tab shows the state | `nova lineage export-graph` |
