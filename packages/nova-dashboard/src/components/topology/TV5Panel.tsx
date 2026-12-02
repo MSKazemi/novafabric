@@ -7,6 +7,7 @@ import { Canvas } from "@react-three/fiber";
 import { OrbitControls, Text } from "@react-three/drei";
 import { TimeSlider } from "./TimeSlider.js";
 import { useTV5Store } from "./tv5Store.js";
+import { authFetch } from "../../auth/serveToken.js";
 
 /** Health color encoding: p99 latency → hue */
 export function latencyToColor(p99Ms: number): string {
@@ -164,9 +165,10 @@ interface SnapshotWindow {
 }
 
 /**
- * TV-5 endpoint URLs carry the serve token as `?token=` like every other request of the SPA
- * (the server answers 401 / closes the socket with 4401 without it — review
- * go-collector-ts-packages-08).
+ * Appends the serve token as `?token=`. Used only for the TV-5 WebSocket, which cannot
+ * carry an `Authorization` header (the server closes the socket with 4401 without the
+ * token — review go-collector-ts-packages-08). The REST calls send the token as a
+ * header through `authFetch` instead (#278).
  */
 export function tv5Url(path: string, token: string): string {
   return `${path}${path.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`;
@@ -194,7 +196,7 @@ export function TV5Panel({ token }: { token: string }) {
   const loadSnapshot = async (windowId: string) => {
     try {
       // Prefer msgpack if available; fall back to JSON
-      const resp = await fetch(tv5Url(`/api/tv5/snapshot/${encodeURIComponent(windowId)}`, token), {
+      const resp = await authFetch(token, `/api/tv5/snapshot/${encodeURIComponent(windowId)}`, {
         headers: { Accept: "application/msgpack, application/json;q=0.9" },
       });
       if (!resp.ok) return;
@@ -251,7 +253,7 @@ export function TV5Panel({ token }: { token: string }) {
 
   // Fetch available windows on mount
   useEffect(() => {
-    fetch(tv5Url("/api/tv5/windows", token))
+    authFetch(token, "/api/tv5/windows")
       .then((r) => {
         if (r.status === 404) {
           throw new Error("TV-5 router not mounted — restart the server (--topology implies --tv5 in v0.42+)");

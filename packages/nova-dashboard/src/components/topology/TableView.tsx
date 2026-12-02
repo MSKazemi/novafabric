@@ -13,14 +13,12 @@ import {
   type SortDir,
   type SortKey,
 } from "../../views/clusterTable.js";
+import { authFetch } from "../../auth/serveToken.js";
+import { clusterListUrl } from "../../api/endpoints.js";
 
 interface Props {
   token: string;
   onSelectCluster: (clusterId: number) => void;
-}
-
-function buildUrl(token: string): string {
-  return `${window.location.origin}/topology/cluster-list?token=${token}`;
 }
 
 const COLUMNS: Array<{ key: SortKey; label: string }> = [
@@ -37,7 +35,7 @@ export function TableView({ token, onSelectCluster }: Props): React.ReactElement
   const [sortDir, setSortDir] = useState<SortDir>("desc");
 
   useEffect(() => {
-    void fetch(buildUrl(token))
+    void authFetch(token, clusterListUrl(window.location))
       .then((r) => {
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         return r.json();
