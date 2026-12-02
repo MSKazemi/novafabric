@@ -435,7 +435,8 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
       {error && <ErrorBox message={error} />}
       {report && rawDiff != null && (
         <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-5">
-          <AlignedDiffView raw={rawDiff} />
+          {/* The capsules feed the selected pair's field detail (#270, third slice). */}
+          <AlignedDiffView raw={rawDiff} recordsA={capsuleA} recordsB={capsuleB} />
         </div>
       )}
       {report && (
