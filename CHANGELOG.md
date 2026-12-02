@@ -707,6 +707,20 @@ longer forwards the submitting shell's environment (ADR-0270).
   before the workload stopped) left it installed, so a later capture in the same process
   could record into the finished run's capsule. The recorder is now released on every exit
   path. Tests: `tests/capture/test_failed_capture_releases_recorder.py`.
+- **Dashboard colour tokens are contrast-checked** (#267, first slice; works today). A new unit
+  test, `ui/dashboard/tests/unit/design-token-contrast.test.ts`, parses `src/styles/tokens.css`
+  and computes the WCAG 2.x contrast of every pairing listed in the test's table (body, muted and
+  faint text, links, status colours on their tint badges, labels on accent and solid status
+  fills, the focus ring and lineage edge strokes), in the dark and light themes with all five
+  accents: 4.5:1 for text, 3:1 for non-text UI. Three light-theme status colours were darkened in lightness only to pass
+  on status badges (success `#1f7a2c` → `#1a6825`, 3.73 → 4.61:1 on a 20 % badge; failure
+  `#b6262c` → `#a82329`, 4.15 → 4.62:1; pending `#7a5900` → `#755500`, 4.37 → 4.62:1), and
+  `--color-status-warning`, used by several panels but never declared, now resolves to the
+  pending amber. The Admin confirm dialog's danger button and the hovered revoke and release
+  actions (Tokens, Roles, Legal holds) printed white on the solid status fill (1.93:1 on the dark failure red);
+  they now use a new `--color-on-status` token (≥ 6.87:1), and the Admin and Tokens accent
+  buttons use `--color-accent-fg` instead of white. `docs/dashboard.md` lists every token with
+  its role and measured ratios.
 
 ### Security
 

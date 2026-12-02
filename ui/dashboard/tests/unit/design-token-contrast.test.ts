@@ -1,0 +1,298 @@
+/**
+ * Contrast gate for the dashboard colour tokens (issue #267, first slice).
+ *
+ * Parses `src/styles/tokens.css` (no rendering, no browser), resolves every
+ * theme the dashboard ships (dark, light and the five accent presets in each)
+ * and computes the WCAG 2.x contrast ratio for every pairing in PAIRINGS:
+ *   - text (body, muted, faint, links, status colours): >= 4.5:1  (SC 1.4.3)
+ *   - non-text UI that carries meaning (focus ring, lineage edge strokes):
+ *     >= 3:1                                                     (SC 1.4.11)
+ *
+ * Translucent backgrounds (`color-mix(in oklab, X N%, transparent)`, the tint
+ * pattern used for badges and chips) are composited over the surface they sit
+ * on, the way the browser paints them.
+ *
+ * New colour tokens must be classified: a `--color-*` token that appears in
+ * no pairing and not in NOT_GATED fails the test, and so does a theme block
+ * this file does not know about (e.g. a future high-contrast theme).
+ */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+const STYLES = join(__dirname, '../../src/styles');
+const TOKENS_CSS = readFileSync(join(STYLES, 'tokens.css'), 'utf8');
+const GLOBAL_CSS = readFileSync(join(STYLES, 'global.css'), 'utf8');
+
+const TEXT = 4.5; // WCAG 2.x SC 1.4.3, normal-size text
+const NON_TEXT = 3; // WCAG 2.x SC 1.4.11, UI components and graphical objects
+
+/** The strongest status-colour background mix any component uses under status text. */
+const STRONGEST_BADGE_MIX = 20;
+
+const SURFACES = ['bg', 'bg-raised', 'bg-sunken'] as const;
+const ACCENTS = ['green', 'violet', 'cyan', 'amber', 'rose'] as const;
+const STATUSES = ['success', 'failure', 'pending', 'warning'] as const;
+const EDGES = [
+  'consumed', 'produced-by', 'replayed-from', 'derived-from', 'evaluated-by',
+  'attested-by', 'contains', 'delegated-to', 'spawned',
+] as const;
+const STATUS_TINT: Record<(typeof STATUSES)[number], string> = {
+  success: 'success-tint',
+  failure: 'danger-tint',
+  pending: 'pending-tint',
+  warning: 'pending-tint',
+};
+
+const tint = (token: string, pct: number) =>
+  `color-mix(in oklab, var(--color-${token}) ${pct}%, transparent)`;
+
+interface Pairing {
+  role: string;
+  /** Token name without `--color-`. */
+  fg: string;
+  /** Token name without `--color-`, or a raw CSS colour value. */
+  bg: string;
+  /** Surface a translucent `bg` is painted over. */
+  over?: (typeof SURFACES)[number];
+  min: number;
+}
+
+/**
+ * THE pairing table. Every declared text-on-background combination lives here;
+ * add a row when you add a token or start using one on a new background.
+ */
+const PAIRINGS: Pairing[] = [
+  ...SURFACES.flatMap((s): Pairing[] => [
+    { role: 'body text', fg: 'text', bg: s, min: TEXT },
+    { role: 'muted text', fg: 'text-muted', bg: s, min: TEXT },
+    { role: 'faint text (labels, captions, placeholders)', fg: 'text-faint', bg: s, min: TEXT },
+    { role: 'link / accent text', fg: 'accent', bg: s, min: TEXT },
+    { role: 'focus ring (2px outline) and focused-field border', fg: 'accent', bg: s, min: NON_TEXT },
+    ...STATUSES.map((st): Pairing => ({ role: `${st} status text`, fg: `status-${st}`, bg: s, min: TEXT })),
+    ...STATUSES.map((st): Pairing => ({
+      role: `${st} status text on its tint badge`, fg: `status-${st}`, bg: STATUS_TINT[st], over: s, min: TEXT,
+    })),
+    ...STATUSES.map((st): Pairing => ({
+      role: `${st} status text on the strongest badge mix (${STRONGEST_BADGE_MIX}%)`,
+      fg: `status-${st}`, bg: tint(`status-${st}`, STRONGEST_BADGE_MIX), over: s, min: TEXT,
+    })),
+    ...EDGES.map((e): Pairing => ({ role: `lineage edge stroke: ${e}`, fg: `edge-${e}`, bg: s, min: NON_TEXT })),
+  ]),
+  { role: 'button label on accent fill', fg: 'accent-fg', bg: 'accent', min: TEXT },
+  { role: 'button label on hovered accent fill', fg: 'accent-fg', bg: 'accent-hover', min: TEXT },
+  ...STATUSES.map((st): Pairing => ({
+    role: `label on a solid ${st} fill (danger buttons, hovered destructive actions)`,
+    fg: 'on-status', bg: `status-${st}`, min: TEXT,
+  })),
+  { role: 'accent badge text on accent tint', fg: 'accent', bg: 'accent-tint', over: 'bg-raised', min: TEXT },
+  { role: 'body text on strong accent tint', fg: 'text', bg: 'accent-tint-strong', over: 'bg-raised', min: TEXT },
+  { role: 'faint text on faint tint', fg: 'text-faint', bg: 'faint-tint', over: 'bg-raised', min: TEXT },
+];
+
+/** Colour tokens deliberately outside the gate, with the reason. */
+const NOT_GATED: Record<string, string> = {
+  border: 'decorative divider; measured and listed in docs/dashboard.md, below 3:1 (owner decision)',
+  'border-strong': 'decorative divider / hover outline; measured and listed in docs/dashboard.md, below 3:1 (owner decision)',
+  'bg-overlay': 'modal scrim; no text is painted directly on it',
+  'surface-hover': 'hover feedback on a control already identified by its text',
+  'surface-active': 'pressed feedback on a control already identified by its text',
+};
+
+// ─── WCAG 2.x maths ─────────────────────────────────────────────────────────
+
+type Rgba = [number, number, number, number]; // 0-255 channels, alpha 0-1
+
+/** sRGB channel to linear light. WCAG 2.x prints 0.03928; 0.04045 is the sRGB spec value (no 8-bit colour falls between them). */
+const linear = (c: number) => {
+  const v = c / 255;
+  return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+};
+const luminance = ([r, g, b]: Rgba) => 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+function contrast(a: Rgba, b: Rgba): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+/** Paint a translucent colour over an opaque one (source-over, sRGB, as browsers do). */
+const over = (top: Rgba, under: Rgba): Rgba => {
+  const a = top[3];
+  return [0, 1, 2].map((i) => top[i] * a + under[i] * (1 - a)).concat(1) as Rgba;
+};
+
+// ─── tokens.css parsing ─────────────────────────────────────────────────────
+
+interface Rule { media: string; selector: string; decls: Record<string, string> }
+
+function parseRules(css: string): Rule[] {
+  const rules: Rule[] = [];
+  const walk = (text: string, media: string) => {
+    let i = 0;
+    for (;;) {
+      const open = text.indexOf('{', i);
+      if (open === -1) return;
+      const head = text.slice(i, open).trim().replace(/\s+/g, ' ');
+      let depth = 1;
+      let j = open + 1;
+      for (; depth > 0 && j < text.length; j++) {
+        if (text[j] === '{') depth++;
+        else if (text[j] === '}') depth--;
+      }
+      const body = text.slice(open + 1, j - 1);
+      if (head.startsWith('@media')) walk(body, head);
+      else {
+        const decls: Record<string, string> = {};
+        for (const d of body.split(';')) {
+          const m = /^\s*(--[\w-]+)\s*:\s*([\s\S]+?)\s*$/.exec(d);
+          if (m) decls[m[1]] = m[2];
+        }
+        rules.push({ media, selector: head.replace(/"/g, "'").replace(/\s+/g, ''), decls });
+      }
+      i = j;
+    }
+  };
+  walk(css.replace(/\/\*[\s\S]*?\*\//g, ''), '');
+  return rules;
+}
+
+const RULES = parseRules(TOKENS_CSS);
+const LIGHT_MEDIA = '@media (prefers-color-scheme: light)';
+const AUTO_LIGHT = ":root:not([data-theme='dark'])";
+
+function block(media: string, selector: string): Record<string, string> {
+  const hits = RULES.filter((r) => r.media === media && r.selector === selector);
+  expect(hits, `${media} ${selector} in tokens.css`).toHaveLength(1);
+  return hits[0].decls;
+}
+const colourDecls = (decls: Record<string, string>) =>
+  Object.fromEntries(Object.entries(decls).filter(([k]) => k.startsWith('--color-')));
+
+const KNOWN_BLOCKS = new Set<string>([
+  '|@theme',
+  "|[data-theme='light']",
+  `${LIGHT_MEDIA}|${AUTO_LIGHT}`,
+  ...ACCENTS.flatMap((a) => [
+    `|[data-accent='${a}']`,
+    `|[data-theme='light'][data-accent='${a}']`,
+    `${LIGHT_MEDIA}|${AUTO_LIGHT}[data-accent='${a}']`,
+  ]),
+]);
+
+/** Token values for one theme + accent, in cascade order. */
+function themeVars(theme: 'dark' | 'light', accent: (typeof ACCENTS)[number]): Record<string, string> {
+  const base = block('', '@theme');
+  if (theme === 'dark') return { ...base, ...block('', `[data-accent='${accent}']`) };
+  return {
+    ...base,
+    ...block('', "[data-theme='light']"),
+    ...block('', `[data-theme='light'][data-accent='${accent}']`),
+  };
+}
+
+function parseColour(value: string, vars: Record<string, string>, depth = 0): Rgba {
+  if (depth > 10) throw new Error(`var() cycle at ${value}`);
+  const v = value.trim();
+  let m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(v);
+  if (m) {
+    const h = m[1].length === 3 ? [...m[1]].map((c) => c + c).join('') : m[1];
+    return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16)).concat(1) as Rgba;
+  }
+  m = /^var\((--[\w-]+)\)$/.exec(v);
+  if (m) {
+    if (!(m[1] in vars)) throw new Error(`${m[1]} is not declared`);
+    return parseColour(vars[m[1]], vars, depth + 1);
+  }
+  // A colour mixed with `transparent` keeps its own colour and takes the
+  // percentage as alpha (CSS Color 5, premultiplied interpolation).
+  m = /^color-mix\(in oklab,\s*(.+?)\s+(\d+(?:\.\d+)?)%,\s*transparent\)$/.exec(v);
+  if (m) {
+    const [r, g, b, a] = parseColour(m[1], vars, depth + 1);
+    return [r, g, b, a * (Number(m[2]) / 100)];
+  }
+  throw new Error(`unsupported colour value in the contrast test: ${v}`);
+}
+
+const tokenValue = (name: string, vars: Record<string, string>) =>
+  name.includes('(') ? name : `var(--color-${name})`;
+
+function ratio(p: Pairing, vars: Record<string, string>): number {
+  const fg = parseColour(tokenValue(p.fg, vars), vars);
+  let bg = parseColour(tokenValue(p.bg, vars), vars);
+  if (bg[3] < 1) {
+    if (!p.over) throw new Error(`${p.role}: translucent background needs 'over'`);
+    bg = over(bg, parseColour(`var(--color-${p.over})`, vars));
+  }
+  expect(fg[3], `${p.role}: foreground must be opaque`).toBe(1);
+  return contrast(fg, bg);
+}
+
+// ─── tests ──────────────────────────────────────────────────────────────────
+
+describe('contrast maths', () => {
+  it('matches the WCAG reference points', () => {
+    expect(contrast([0, 0, 0, 1], [255, 255, 255, 1])).toBeCloseTo(21, 5);
+    expect(contrast([255, 255, 255, 1], [255, 255, 255, 1])).toBeCloseTo(1, 5);
+    // #767676 on white is the classic 4.54:1 grey.
+    expect(contrast([0x76, 0x76, 0x76, 1], [255, 255, 255, 1])).toBeCloseTo(4.54, 2);
+  });
+
+  it('composites a translucent tint over its surface', () => {
+    expect(over([255, 0, 0, 0.1], [255, 255, 255, 1])).toEqual([255, 229.5, 229.5, 1]);
+  });
+
+  it('flags a failing pair (the gate is not vacuous)', () => {
+    const vars = { '--color-a': '#777777', '--color-b': '#ffffff' };
+    expect(ratio({ role: 'x', fg: 'a', bg: 'b', min: TEXT }, vars)).toBeLessThan(TEXT);
+  });
+});
+
+describe('tokens.css structure', () => {
+  it('has no theme block this test does not know about', () => {
+    const unknown = RULES.filter((r) => Object.keys(colourDecls(r.decls)).length > 0)
+      .map((r) => `${r.media}|${r.selector}`)
+      .filter((k) => !KNOWN_BLOCKS.has(k));
+    expect(unknown, 'add the new theme to themeVars/KNOWN_BLOCKS in this test').toEqual([]);
+  });
+
+  it('keeps the system light theme identical to the explicit light theme', () => {
+    expect(colourDecls(block(LIGHT_MEDIA, AUTO_LIGHT))).toEqual(colourDecls(block('', "[data-theme='light']")));
+    for (const a of ACCENTS) {
+      expect(block(LIGHT_MEDIA, `${AUTO_LIGHT}[data-accent='${a}']`), a).toEqual(
+        block('', `[data-theme='light'][data-accent='${a}']`),
+      );
+    }
+  });
+
+  it('classifies every colour token: gated by a pairing or listed in NOT_GATED', () => {
+    const declared = new Set(
+      RULES.flatMap((r) => Object.keys(colourDecls(r.decls))).map((k) => k.replace(/^--color-/, '')),
+    );
+    const used = new Set<string>();
+    for (const p of PAIRINGS) {
+      for (const v of [p.fg, p.bg, p.over ?? '']) {
+        if (!v) continue;
+        if (v.includes('(')) for (const m of v.matchAll(/--color-([\w-]+)/g)) used.add(m[1]);
+        else used.add(v);
+      }
+    }
+    const unclassified = [...declared].filter((t) => !used.has(t) && !(t in NOT_GATED));
+    expect(unclassified, 'add a PAIRINGS row or a NOT_GATED reason').toEqual([]);
+    const unknown = [...used].filter((t) => !declared.has(t));
+    expect(unknown, 'pairings must name declared tokens').toEqual([]);
+  });
+
+  it('draws the keyboard focus ring with the accent token gated above', () => {
+    expect(GLOBAL_CSS).toMatch(/:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--color-accent\)/);
+  });
+});
+
+describe.each(['dark', 'light'] as const)('%s theme', (theme) => {
+  describe.each(ACCENTS)('accent %s', (accent) => {
+    const vars = themeVars(theme, accent);
+    it('meets WCAG 2.x contrast for every pairing', () => {
+      const failures = PAIRINGS.map((p) => ({ p, r: ratio(p, vars) }))
+        .filter(({ p, r }) => r < p.min)
+        .map(({ p, r }) => `${p.role}: ${p.fg} on ${p.bg}${p.over ? ` over ${p.over}` : ''} = ${r.toFixed(2)}:1 < ${p.min}:1`);
+      expect(failures).toEqual([]);
+    });
+  });
+});

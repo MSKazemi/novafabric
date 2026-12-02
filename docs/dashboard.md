@@ -1513,8 +1513,57 @@ keep working either way.
   to ~0 ms and the Lineage graph's zoom-to-fit jumps instead of panning.
 - Text tokens measured against the page, raised and sunken backgrounds (WCAG contrast formula):
   dark theme ≥ 5.5:1 for the faintest text, light theme ≥ 5.7:1. The light-mode **cyan** accent
-  was darkened to `#0d7490` (4.47:1 → 4.84:1 on the sunken background). Tinted backgrounds
-  (`color-mix` status chips) were **not** measured.
+  was darkened to `#0d7490` (4.47:1 → 4.84:1 on the sunken background). Tinted status badges
+  are now measured too; see the token table below.
+
+### Colour tokens and measured contrast *(works today)*
+
+The colour tokens live in `ui/dashboard/src/styles/tokens.css`. The dashboard ships two themes,
+**dark** (default) and **light** (manual, or the system setting), each with five accent presets;
+there is **no high-contrast theme** and no `forced-colors` styling yet. A unit test
+(`tests/unit/design-token-contrast.test.ts`) parses that file and checks every pairing listed in
+its table (the rows below) in both themes and all five accents: **4.5:1** for text (WCAG 2.x SC 1.4.3) and **3:1** for focus
+indicators and lineage edge strokes (SC 1.4.11). A token that is in no pairing and not on the
+test's explicit not-gated list fails the test, so a new token has to be classified.
+
+Ratios are the **lowest** over the page, raised and sunken backgrounds (and over the five accents
+where the token depends on the accent). Translucent tints are composited over the surface they
+sit on: status tints over all three backgrounds, the accent and faint tints over the raised one.
+
+| Token | Role | Dark | Light |
+|---|---|---|---|
+| `--color-text` | body text | 15.14 | 16.55 |
+| `--color-text-muted` | secondary text | 8.00 | 7.89 |
+| `--color-text-faint` | labels, captions, placeholders | 5.53 | 5.78 |
+| `--color-text-faint` on `--color-faint-tint` | faint chip | 4.79 | 5.41 |
+| `--color-accent` | links and accent text | 9.16 | 4.84 |
+| `--color-accent` | focus ring and focused-field border (needs 3:1) | 9.16 | 4.84 |
+| `--color-accent` on `--color-accent-tint` | accent badge | 7.78 | 4.67 |
+| `--color-accent-fg` on `--color-accent` / `-hover` | button label | 9.61 | 5.36 |
+| `--color-on-status` on a solid status fill | danger-button and hovered destructive-action label | 10.24 | 6.87 |
+| `--color-text` on `--color-accent-tint-strong` | highlighted text | 9.59 | 13.58 |
+| `--color-status-success` | success text / on its tint / on a 20 % badge mix | 14.70 / 11.79 / 8.73 | 6.21 / 5.37 / 4.61 |
+| `--color-status-failure` | failure text / on its tint / on a 20 % badge mix | 9.76 / 8.24 / 6.56 | 6.45 / 5.48 / 4.62 |
+| `--color-status-pending` | pending text / on its tint / on a 20 % badge mix | 14.30 / 11.50 / 8.56 | 6.20 / 5.38 / 4.62 |
+| `--color-status-warning` | warning (medium risk, contested); same value as pending | as pending | as pending |
+| `--color-edge-*` (9 tokens) | lineage edge strokes (needs 3:1) | 7.80 | 4.64 |
+| `--color-border` | dividers (**not gated**) | 1.15–1.24 | 1.28–1.42 |
+| `--color-border-strong` | dividers, hover outlines (**not gated**) | 1.32–1.43 | 1.86–2.06 |
+
+20 % is the strongest status-colour background any component puts under status text. To meet
+4.5:1 on those badges, three light-theme status colours were darkened in HSL lightness only (same
+hue and saturation): success `#1f7a2c` → `#1a6825` (on a 20 % badge over the sunken background
+3.73 → 4.61:1), failure `#b6262c` → `#a82329` (4.15 → 4.62:1), pending `#7a5900` → `#755500`
+(4.37 → 4.62:1). The dark theme needed no change. `--color-status-warning` was referenced by
+the compliance, MCP-scan and Accountability Spine panels but never declared, so those labels
+lost their colour (text inherited the surrounding colour, tinted backgrounds were transparent);
+it is now declared as the pending amber. The Admin confirm dialog's danger button and the hovered
+**revoke** and **release** actions (Tokens, Roles, Legal holds) printed white on the solid failure
+fill, 1.93:1 on the dark theme's red; they and the hovered **place hold** button now use
+`--color-on-status` (dark text in the dark theme, white in the light theme), and the Admin and
+Tokens accent buttons use `--color-accent-fg` instead of white
+(1.28–2.06:1 on the dark accents before). The two border
+tokens stay below 3:1 (see Known gaps).
 
 ### How this is checked
 
@@ -1524,7 +1573,9 @@ keep working either way.
   label-in-name in the replay workspace and triage panel, triage load announcements) and
   `tests/unit/lineage-overview-graph-a11y.test.tsx` (overview text alternative, no dead tab
   stops); `tests/unit/lineage-explorer.test.tsx` covers the disabled-control descriptions and
-  `tests/unit/copy-button-announce.test.tsx` the copy-button announcements.
+  `tests/unit/copy-button-announce.test.tsx` the copy-button announcements;
+  `tests/unit/design-token-contrast.test.ts` computes the contrast of every colour-token pairing
+  listed in its table.
 - **Playwright + axe** (`npm run test:a11y` in `ui/dashboard/`): `tests/e2e/a11y.spec.ts` covers
   the showcase pages; `tests/e2e/dashboard-a11y.spec.ts` covers the authenticated `/dashboard`
   route against fixture data (seven views, palette, keyboard reference, skip link, shortcut
@@ -1556,6 +1607,11 @@ keep working either way.
   (it follows its button in tab order).
 - **Error toasts are polite, not assertive**, and a dismissed toast is not kept anywhere.
 - **No right-to-left or translated UI**; English only.
+- **Resting borders are below 3:1.** `--color-border` and `--color-border-strong` measure
+  1.15–2.06:1 (table above). Focused fields get the accent border (≥ 3:1), but where a resting
+  field outline is the only thing that shows a control's edge, it does not meet SC 1.4.11.
+  Raising the border tokens changes the look of every panel, so it is left for a design decision.
+- **No high-contrast theme and no `forced-colors` styling** *(not done)*.
 
 ---
 

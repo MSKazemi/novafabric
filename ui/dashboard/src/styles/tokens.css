@@ -27,6 +27,10 @@
   --color-status-success: #c4f0a8;
   --color-status-failure: #f0a8a8;
   --color-status-pending: #f0e0a8;
+  /* Warning (medium risk, contested) shares the pending amber in every theme. */
+  --color-status-warning: var(--color-status-pending);
+  /* Label text on a SOLID status fill (danger buttons, hovered destructive actions). */
+  --color-on-status: #0a0a0c;
 
   --font-sans: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace;
@@ -116,9 +120,10 @@
   --color-accent-hover: #265411;
   --color-accent-fg: #ffffff;
 
-  --color-status-success: #1f7a2c;
-  --color-status-failure: #b6262c;
-  --color-status-pending: #7a5900;  /* WCAG AA: ≥4.5:1 on tinted bg-sunken backgrounds */
+  --color-status-success: #1a6825;  /* ≥4.5:1 on its tint badges, up to a 20% mix */
+  --color-status-failure: #a82329;
+  --color-status-pending: #755500;  /* WCAG AA: ≥4.5:1 on tinted bg-sunken backgrounds */
+  --color-on-status: #ffffff;
 
   --color-edge-consumed: #1c5fc7;
   --color-edge-produced-by: #1f7a2c;
@@ -147,9 +152,10 @@
     --color-accent-hover: #265411;
     --color-accent-fg: #ffffff;
 
-    --color-status-success: #1f7a2c;
-    --color-status-failure: #b6262c;
-    --color-status-pending: #7a5900;  /* WCAG AA: ≥4.5:1 on tinted bg-sunken backgrounds */
+    --color-status-success: #1a6825;  /* ≥4.5:1 on its tint badges, up to a 20% mix */
+    --color-status-failure: #a82329;
+    --color-status-pending: #755500;  /* WCAG AA: ≥4.5:1 on tinted bg-sunken backgrounds */
+    --color-on-status: #ffffff;
 
     --color-edge-consumed: #1c5fc7;
     --color-edge-produced-by: #1f7a2c;

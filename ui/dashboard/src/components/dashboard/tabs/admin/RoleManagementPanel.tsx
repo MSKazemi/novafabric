@@ -149,7 +149,7 @@ export default function RoleManagementPanel({
           <button
             type="submit"
             disabled={revoking || !revokeSubject.trim()}
-            className="text-xs font-mono px-3 py-1.5 rounded border border-[var(--color-status-failure)] text-[var(--color-status-failure)] hover:bg-[var(--color-status-failure)] hover:text-white disabled:opacity-50 transition-colors"
+            className="text-xs font-mono px-3 py-1.5 rounded border border-[var(--color-status-failure)] text-[var(--color-status-failure)] hover:bg-[var(--color-status-failure)] hover:text-[var(--color-on-status)] disabled:opacity-50 transition-colors"
           >
             {revoking ? 'Revoking…' : 'Revoke'}
           </button>

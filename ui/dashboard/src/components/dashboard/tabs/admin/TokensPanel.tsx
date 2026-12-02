@@ -80,7 +80,7 @@ export function IssueTokenDialog({
             <div className="flex justify-end">
               <button
                 onClick={onClose}
-                className="px-3 py-1.5 rounded text-xs font-medium bg-[var(--color-accent)] text-white hover:opacity-90 transition-colors"
+                className="px-3 py-1.5 rounded text-xs font-medium bg-[var(--color-accent)] text-[var(--color-accent-fg)] hover:opacity-90 transition-colors"
               >
                 Done
               </button>
@@ -114,7 +114,7 @@ export function IssueTokenDialog({
               <button
                 type="submit"
                 disabled={submitting || !label.trim()}
-                className="px-3 py-1.5 rounded text-xs font-medium bg-[var(--color-accent)] text-white hover:opacity-90 disabled:opacity-50 transition-colors"
+                className="px-3 py-1.5 rounded text-xs font-medium bg-[var(--color-accent)] text-[var(--color-accent-fg)] hover:opacity-90 disabled:opacity-50 transition-colors"
               >
                 {submitting ? 'Issuing…' : 'Issue token'}
               </button>
@@ -186,7 +186,7 @@ export function TokenRow({
             <button
               onClick={() => setConfirming(true)}
               disabled={revoking}
-              className="text-[10px] font-mono px-2 py-1 rounded border border-[var(--color-status-failure)] text-[var(--color-status-failure)] hover:bg-[var(--color-status-failure)] hover:text-white disabled:opacity-50 transition-colors"
+              className="text-[10px] font-mono px-2 py-1 rounded border border-[var(--color-status-failure)] text-[var(--color-status-failure)] hover:bg-[var(--color-status-failure)] hover:text-[var(--color-on-status)] disabled:opacity-50 transition-colors"
             >
               {revoking ? 'revoking…' : 'revoke'}
             </button>
