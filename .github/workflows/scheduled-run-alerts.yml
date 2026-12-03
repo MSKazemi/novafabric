@@ -1,0 +1,119 @@
+name: Scheduled run alerts
+
+# A scheduled run that fails is easy to miss: nobody pushed anything, so nobody
+# is looking at the Actions tab. This workflow turns a failed scheduled run into
+# an issue, and closes that issue when the next scheduled run passes.
+#
+# - It watches the scheduled workflows by their `name:` (what `workflow_run`
+#   matches on). OpenSSF Scorecard is left out on purpose: it is an
+#   informational report, and an outage of its action's container image turns
+#   it red without saying anything about this code (docs/ci.md, Findings).
+# - It acts only on runs started by `schedule`. A manual run, a push run or a
+#   pull request run of the same workflow is ignored.
+# - On `failure`, `timed_out` or `startup_failure` it opens one issue per
+#   workflow, titled "Scheduled workflow failing: <name>" and labelled
+#   `scheduled-failure`, or comments on that issue when it is already open. On
+#   `success` it closes the open issue (and any duplicate) with a comment. Any other conclusion
+#   (cancelled, skipped, neutral) does nothing.
+# - Two alert jobs for the same workflow can run at once (see `concurrency:`),
+#   so after opening an issue it lists the open ones with that exact title and
+#   label again and closes every newer duplicate, pointing at the oldest.
+#
+# Nothing is checked out and nothing from the event is pasted into a script:
+# every value reaches the shell through `env:`. Only the one job may write
+# issues. tests/docs/test_ci_ok_and_scheduled_alerts.py keeps the watched list
+# equal to the scheduled workflows (minus Scorecard) and checks the rest.
+on:
+  workflow_run:
+    workflows:
+      - Backup/restore drill
+      - capture-action
+      - Helm Kind smoke
+      - license-policy
+      - Nightly scale & concurrency gates
+      - npm-audit
+      - pip-audit
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  alert:
+    if: >-
+      github.repository == 'MSKazemi/novafabric'
+      && github.event.workflow_run.event == 'schedule'
+      && contains(fromJSON('["failure", "timed_out", "startup_failure", "success"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    # The group is the watched workflow's name and `github.sha` (for a
+    # workflow_run event, the head of main when the alert starts), as the
+    # workflow security baseline asks of every non-pull-request group. Alerts
+    # for the same workflow and the same main commit run one at a time; alerts
+    # at different commits do not share a group and can overlap. The duplicate
+    # check after `gh issue create` covers that case.
+    concurrency:
+      group: scheduled-run-alerts-${{ github.event.workflow_run.name }}-${{ github.sha }}
+      cancel-in-progress: false
+
+    steps:
+      - name: Open, update or close the workflow's issue
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          LABEL: scheduled-failure
+          WATCHED: ${{ github.event.workflow_run.name }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          RUN_NUMBER: ${{ github.event.workflow_run.run_number }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          title="Scheduled workflow failing: $WATCHED"
+          # Open issues with exactly this title and the label, oldest first.
+          matching() {
+            gh issue list --state open --label "$LABEL" --limit 200 --json number,title \
+              | jq -r --arg t "$title" '[.[] | select(.title == $t) | .number] | sort | .[]'
+          }
+          listing=$(matching)
+          open=$(printf '%s\n' "$listing" | sed -n 1p)
+          run_line="[run $RUN_NUMBER, attempt $RUN_ATTEMPT]($RUN_URL) on commit $HEAD_SHA concluded \`$CONCLUSION\`."
+          case "$CONCLUSION" in
+            failure|timed_out|startup_failure)
+              if [ -n "$open" ]; then
+                gh issue comment "$open" --body "Still failing: $run_line"
+                echo "commented on issue #$open"
+              else
+                gh label create "$LABEL" --force --color B60205 \
+                  --description "A scheduled workflow run failed"
+                body="The scheduled workflow \`$WATCHED\` failed: $run_line
+
+          Opened by \`scheduled-run-alerts.yml\`. Each further failed scheduled run adds a comment here, and the next successful scheduled run closes this issue."
+                gh issue create --title "$title" --label "$LABEL" --body "$body"
+                # Another alert job may have opened the same issue meanwhile: keep the oldest.
+                listing=$(matching)
+                mapfile -t found <<<"$listing"
+                for dup in "${found[@]:1}"; do
+                  if gh issue close "$dup" --comment "Duplicate of #${found[0]}, which tracks this workflow."; then
+                    echo "closed duplicate issue #$dup"
+                  else
+                    echo "::warning::could not close duplicate issue #$dup (another alert job may have closed it)"
+                  fi
+                done
+              fi
+              ;;
+            success)
+              if [ -n "$open" ]; then
+                mapfile -t found <<<"$listing"
+                for number in "${found[@]}"; do
+                  gh issue close "$number" --comment "Passing again: $run_line"
+                  echo "closed issue #$number"
+                done
+              else
+                echo "no open issue for $WATCHED; nothing to do"
+              fi
+              ;;
+          esac

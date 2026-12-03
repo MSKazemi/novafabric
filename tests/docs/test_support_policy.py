@@ -59,6 +59,7 @@ _JOB_DOC_MARKERS: dict[str, list[str]] = {
     "browser-gates": ["`browser-gates`"],
     "integration": ["`integration`"],
     "golden-capsule": ["`golden-capsule`"],
+    "ci-ok": ["`ci-ok`"],
 }
 
 
