@@ -1,6 +1,6 @@
 # Server Deployment Guide
 
-This guide covers six deployment scenarios. Each scenario
+This guide covers seven deployment scenarios. Each scenario
 is labelled with its current implementation status per the [docs honesty
 rule](../../CONTRIBUTING.md#documentation-status-labels): **works today**, **experimental**, **planned**, or
 **future design**.
@@ -618,6 +618,53 @@ In server mode the chart's readiness/liveness probes hit `/readyz` and `/livez`
 (both modes expose them); `/readyz` gates traffic on database reachability and
 schema-skew. Provide OIDC config as a mounted `server.yaml` (the `oidc:` block) —
 `extraEnv` cannot enable OIDC, because no OIDC environment variables exist.
+
+---
+
+## Scenario 7 — Single host under systemd (Ansible role)
+
+**Status: experimental.** CI lints the role and syntax-checks its playbooks; it does
+not yet install it on a host or check that a re-run changes nothing.
+
+For a VM or on-premises server without Kubernetes,
+[`deploy/ansible/`](../../deploy/ansible/README.md) installs `nova server start` with
+an Ansible role:
+
+- a `novafabric` system user, and `novafabric[server]==<version>` in a virtualenv at
+  `/opt/novafabric/venv`; the version has no default, you pin it;
+- `/etc/novafabric/server.yaml` without secrets, and the DSN and tokens in a
+  `secrets.env` (mode 0600, root) filled from your ansible-vault. Only systemd reads
+  it: the service, and every `nova` command that needs a secret, which the role runs as
+  a transient unit (`systemd-run`). No secret is in an Ansible task's arguments or
+  environment;
+- a systemd unit with `NoNewPrivileges`, `ProtectSystem=strict` and
+  `ReadWritePaths=/var/lib/novafabric` (the data directory) as the only writable path;
+- on an upgrade (a different `novafabric_version`), a backup set with the installed
+  release first (on by default), then the service is stopped before pip replaces it;
+- both migration tracks on every run, before any restart: `nova db upgrade --backend
+  <backend>` (MetadataStore) first, then `nova db upgrade --track registry --backend
+  <backend>`, the same order as the Docker image and the Helm chart. A failed migration
+  is retried on the next run, so the new release never starts on the old schema; then a
+  wait for `/readyz`;
+- an opt-in daily `nova backup create` timer, a `restore.yml` that runs
+  `nova backup verify` and `nova restore`, and an `uninstall.yml` that keeps data and
+  backups.
+
+```bash
+cd deploy/ansible
+cp inventory.example.yml inventory.yml     # host + novafabric_version
+ansible-playbook -i inventory.yml site.yml --ask-vault-pass
+```
+
+Postgres stays yours: the role installs none and takes `novafabric_postgres_dsn` from
+your vault, with no default. The registry and the MetadataStore share that database, as
+in the chart. On a database an earlier chart or image migrated, the first MetadataStore
+run moves its stamp to `alembic_version_metadata` once
+([upgrade guide §4b](upgrade-guide.md#4b-the-metadatastore-version-table-and-the-one-time-stamp-move)).
+Ansible itself runs on your controller; it is not a NovaFabric dependency. TLS
+certificates, a reverse proxy and where backup sets are kept are also yours. The README
+lists every variable, the recovery steps and the rollback (restore the pre-upgrade set,
+then install the older release; an older release alone refuses the newer schema).
 
 ---
 

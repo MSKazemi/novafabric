@@ -27,7 +27,7 @@ WORKFLOWS = REPO / ".github" / "workflows"
 
 # Workflows that open pull requests add. The page says they are not on `main`; when one
 # lands, update the page's rows for that path and remove the name from this set.
-IN_REVIEW_WORKFLOWS = frozenset({"ansible.yml", "iac-validate.yml"})
+IN_REVIEW_WORKFLOWS = frozenset({"iac-validate.yml"})
 
 # Workflows that were renamed. The page still names them for history: the signing identity of
 # the releases they published, and the run evidence of those releases.
@@ -72,10 +72,9 @@ def test_in_review_workflows_have_not_landed() -> None:
     if landed:
         pytest.skip(
             f"{landed} now exist, but {PAGE.relative_to(REPO)} still lists them as in review: "
-            "rewrite the 'Ansible single-host role' / 'OpenTofu single-host module' rows "
-            "(Platform and access), the 'Ansible / OpenTofu' row (Operations and evidence) "
-            "and the Cloud providers rows from the merged workflow, then remove the names "
-            "from IN_REVIEW_WORKFLOWS."
+            "rewrite the 'OpenTofu single-host module' row (Platform and access), the "
+            "'OpenTofu single-host module' row (Operations and evidence) and the Cloud providers rows from the "
+            "merged workflow, then remove the names from IN_REVIEW_WORKFLOWS."
         )
 
 

@@ -313,6 +313,23 @@ longer forwards the submitting shell's environment (ADR-0270).
   wherever a `token=` value is: the `nova serve` log filter, and the support-bundle, audit and SIEM-export redaction,
   whose ruleset is now `v6` (`v5` plus the `ticket` query parameter). One new serve route: the authorization
   table now classifies 228.
+- **Single-host Ansible role for server mode (experimental)** (`deploy/ansible/`, #235). Installs
+  `novafabric[server]` at the exact `novafabric_version` you set (no default) into a virtualenv,
+  runs `nova server start` as a `novafabric` system user under a systemd unit with
+  `NoNewPrivileges`, `ProtectSystem=strict` and the data directory as its only writable path, and
+  keeps the DSN and tokens in a 0600 root-only `secrets.env` filled from your vault; only systemd reads
+  it, and every `nova` command that needs a secret runs as a transient unit (`systemd-run`), so no
+  secret is in a task's arguments or environment. Both migration tracks run on every play, before any
+  restart: the MetadataStore track first, then `--track registry`, as in the Docker image and the Helm
+  chart; with Postgres both share your database. A new `novafabric_version` is installed only after a
+  backup set taken with the installed release (`novafabric_backup_before_upgrade`, on by default) and
+  with the service stopped. Also an opt-in daily `nova backup create` timer, `restore.yml`
+  (`nova backup verify`, then `nova restore`) and `uninstall.yml`, which keeps data and backups.
+  Postgres stays yours: the role takes a DSN and has no default password. CI
+  (`.github/workflows/ansible.yml`) runs `ansible-lint` and `--syntax-check`; a run against a real
+  host, and a check that a second run changes nothing, are not in CI yet. ansible-core and
+  ansible-lint (GPL-3.0) are external command-line tools here, never a NovaFabric dependency; the
+  role ships no Python plugins, and a test enforces that.
 
 ### Changed
 
