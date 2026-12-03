@@ -197,6 +197,15 @@ class HttpMetrics:
             ["app", "route", "method"],
             registry=self.registry,
         )
+        # Plain HTTP requests authenticated by the deprecated ``?token=`` query
+        # parameter (serve only; the SSE stream routes are not counted).
+        self._query_token_requests = Counter(
+            "nova_query_token_requests_total",
+            "HTTP requests authenticated by the deprecated ?token= query parameter, "
+            "by route template.",
+            ["app", "route"],
+            registry=self.registry,
+        )
         # ---- second-slice inventory (ADR-0182 D4) --------------------------
         self._ingest_events = Counter(
             "nova_ingest_events_total",
@@ -238,6 +247,13 @@ class HttpMetrics:
         self._request_duration.labels(
             app=self.app_name, route=route, method=method
         ).observe(duration_s)
+
+    def observe_query_token(self, route: str) -> None:
+        """Count one request authenticated by a deprecated ``?token=`` query parameter.
+
+        *route* MUST be a route template (bounded label, like :meth:`observe`).
+        """
+        self._query_token_requests.labels(app=self.app_name, route=route).inc()
 
     def observe_ingest(self, encoding: str, outcome: str, count: int = 1) -> None:
         """Count *count* ingest events. Labels MUST stay bounded (spec D4)."""

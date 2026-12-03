@@ -164,8 +164,8 @@ What is done for you:
   replaced with `[REDACTED]`. So are the value of an `Authorization` or cookie header (also
   `HTTP_AUTHORIZATION`-style, quoted or tuple-shaped), `Bearer` and `Basic` credentials, JSON
   Web Tokens, the body of a PEM or PGP private-key block, signature and token parameters in
-  a URL query (`X-Amz-Signature`, `sig`, `token`, …), and the password in `curl -u user:password`
-  (ruleset `v5`).
+  a URL query (`X-Amz-Signature`, `sig`, `token`, `ticket`, …), and the password in
+  `curl -u user:password` (ruleset `v6`).
 - Only regular `*.log` files are read. A symbolic link in the log directory is skipped, so
   it cannot pull a file from elsewhere into the archive.
 - Your home directory becomes `~`. Your user name becomes `[USER]` after a home,

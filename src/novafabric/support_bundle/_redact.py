@@ -27,7 +27,9 @@ from typing import Any
 #: ``Cookie``/``Set-Cookie`` header (so ``Bearer <x>``, ``Basic <x>`` and every
 #: cookie pair go, not just the first word), a ``Bearer <token>`` anywhere, a JSON
 #: Web Token, and the body of a PEM private-key block.
-REDACTION_RULESET_VERSION = "v5"
+#: v6 adds the ``ticket`` query parameter (the single-use evidence-download ticket
+#: of ``nova serve``) to the URL-query credentials.
+REDACTION_RULESET_VERSION = "v6"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
@@ -88,13 +90,14 @@ _HEADER_SECRET_RE = re.compile(
 #: Ruleset v5 — a signature or credential carried in a URL query string: the
 #: signed-URL parameters of S3 (``X-Amz-Signature``, ``X-Amz-Credential``,
 #: ``X-Amz-Security-Token``), GCS (``X-Goog-Signature``, ``X-Goog-Credential``),
-#: Azure SAS (``sig``) and the generic ``signature``/``token``/``access_token``.
+#: Azure SAS (``sig``) and the generic ``signature``/``token``/``access_token``;
+#: v6 adds ``ticket`` (``nova serve``'s single-use download ticket).
 #: Only after ``?``, ``&`` or ``;``, so prose like "sig=" in a sentence is kept;
 #: the value runs to the next ``&``, ``#``, space or quote, so the other
 #: parameters stay readable.
 _QUERY_SECRET_RE = re.compile(
     r"([?&;](?:x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|"
-    r"x-goog-credential|sig|signature|access_token|token)=)[^&#\s\"']+",
+    r"x-goog-credential|sig|signature|access_token|token|ticket)=)[^&#\s\"']+",
     re.IGNORECASE,
 )
 
@@ -211,7 +214,7 @@ def redact_value(value: Any) -> Any:
     - list/tuple: each element is recursed into; a ``[name, value]`` pair
       whose name matches :data:`DENY_KEY_PATTERN` (a header list such as
       ``[["Cookie", "sid=…"]]``) has its value replaced, as a dict key would.
-    - str: the line rules of :func:`redact_line` (ruleset v5) — a credential
+    - str: the line rules of :func:`redact_line` (ruleset v6) — a credential
       under a key that names no secret is still a credential.
     - other scalars: returned unchanged.
     """
@@ -251,7 +254,7 @@ def redact_line(line: str) -> str:
     Ruleset v5: a PEM private-key body, the whole value of an ``Authorization``
     or cookie header, ``Bearer <token>``, ``Basic <base64>``, a JSON Web Token,
     signature and token parameters in a URL query, and the password of
-    ``curl -u user:password``. The header rule
+    ``curl -u user:password``. Ruleset v6: the ``ticket`` query parameter. The header rule
     runs before the key-driven rule, which would otherwise redact only the
     scheme word (``Bearer``) and keep the credential after it.
     """

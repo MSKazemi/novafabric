@@ -311,7 +311,7 @@ describe('evidence list keyboard path and spoken verdicts', () => {
     vi.spyOn(api, 'verifyEvidence').mockResolvedValue(result);
     render(<EvidenceList bundles={bundles} selectedId={null} onSelect={() => {}} onRefresh={() => {}} />);
     expect(screen.getByText('Manifest hash mismatch')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Download bundle for run r1' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Download bundle for run r1' })).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: 'Verify' }));
     await waitFor(() => expect(screen.getByText(/^invalid/)).toBeTruthy());

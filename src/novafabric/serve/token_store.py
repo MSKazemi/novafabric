@@ -197,6 +197,28 @@ def find_active(candidate: str) -> dict[str, Any] | None:
     return None
 
 
+def is_active_digest(token_digest: str) -> bool:
+    """True when a non-revoked record holds the token whose :func:`digest` is *token_digest*.
+
+    For a holder of the digest only, never of the token: a download ticket keeps
+    the digest of the issued token that minted it and re-checks it here, so
+    revoking that token also voids its outstanding tickets.
+    """
+    if not token_digest:
+        return False
+    wanted = token_digest.encode()
+    for record in load():
+        if record.get("revoked"):
+            continue
+        stored = record.get("token_digest")
+        if isinstance(stored, str) and hmac.compare_digest(stored.encode(), wanted):
+            return True
+        legacy = record.get("token")
+        if isinstance(legacy, str) and hmac.compare_digest(digest(legacy).encode(), wanted):
+            return True
+    return False
+
+
 def revoke(fp: str) -> bool:
     """Mark the record with fingerprint *fp* revoked. False if not found."""
     records = load()

@@ -11,7 +11,8 @@
  *      called with `fetch` stubbed, and every URL it built is checked;
  *   2. source — a scan of `src/` for code that writes a token into a URL, with
  *      an exact allowlist of the transports that cannot set a header
- *      (`EventSource`, a download link, a new tab on another page).
+ *      (`EventSource`, a new tab on another page). Evidence downloads use a
+ *      single-use ticket instead (`lib/evidenceDownload.ts`).
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
@@ -83,6 +84,7 @@ describe('every non-streaming request sends the token as a header, never in the 
     ['compliance export kinds', () => fetchExportKinds()],
     ['compliance export run', () => runExport('rocrate', { run_id: 'r' })],
     ['connect-time token validation', () => validateToken(BASE, TOKEN)],
+    ['evidence download ticket', () => api.mintEvidenceDownloadTicket('b1')],
   ];
 
   it.each(cases)('%s', async (_name, call) => {
@@ -155,8 +157,6 @@ function tokenInUrlSites(text: string): string[] {
  */
 const ALLOWED: Record<string, { count: number; why: string }> = {
   'lib/api.ts': { count: 2, why: 'EventSource for /api/runs/stream (plain and managed reconnecting stream)' },
-  'components/evidence/EvidenceList.tsx': { count: 1, why: 'download link the browser follows' },
-  'components/evidence/EvidenceDetail.tsx': { count: 1, why: 'download link the browser follows' },
   'components/dashboard/TopologyLauncher.tsx': { count: 1, why: 'new tab on the separate /topology/ viewer' },
 };
 

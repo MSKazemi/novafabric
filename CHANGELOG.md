@@ -297,6 +297,19 @@ longer forwards the submitting shell's environment (ADR-0270).
 - **Synthetic workload, third slice: read-back through the `nova` CLI (#260, experimental).** `scripts/scale_workload.py` now also reads every generated capsule back through the public CLI, in-process: `nova validate` must accept it, `nova lineage provenance <run_id> --kind run --depth 1 --edge-type consumed --output json` must name exactly the planned consumed assets from the workload's lineage index, and with `--seal`, `nova verify --json` must report it sealed, valid and bound. New report counts `cli_validated`, `cli_lineage_matched` and `cli_seal_verified`, a `public_surfaces` block naming the commands run, and an informational `timing.oracle_s`. A command that raises instead of exiting is a named failure. The oracle now has its own time budget, `--max-oracle-seconds` (default 300 s), separate from the generation budget `--max-seconds`: when it is spent, the capsules not yet checked are counted `not_verified`, `oracle_stopped_reason` names the budget and the verdict is `INCOMPLETE`, never `PASS`. The nightly `synthetic-workload` job now runs with `--max-seconds 720 --max-oracle-seconds 240`, so the script writes its report before the 20-minute job timeout. The oracle now fails, instead of crashing, on a damaged JSONL stream (a partial last line, reported once, or a line that is not a JSON object; check `jsonl`), and splits records on `\n` only, so a U+2028 inside a JSON string no longer splits a record. New PR-CI cases: the CLI read-back on the clean workload, a lineage edge missing from the index, a partial record and a rebound seal forgery (each refused by the CLI too), and a second generation from the same seed giving the same content digest with different run ids. A larger, sealed run is opt-in with `NOVA_SCALE_WORKLOAD_RUNS=<n>`; CI does not set it. No new `nova` command, dependency or route. See [`docs/ops/synthetic-workload.md`](docs/ops/synthetic-workload.md).
 - **Dashboard: open an incident from an alert (#276, experimental).** The alert triage panel ends with **Open incident from this alert…**, which opens the Incidents tab's form (now one shared component) in a dialog: the title is prefilled with the alert type and, when the alert carries `claimed_run_id`, the new **Linked run id** field is prefilled with it and badged **unverified** with the triage panel's caveat. Nothing changes until **Open incident** is pressed. Focus moves into the dialog and Esc returns it to the button. A credential without the `operate` scope sees the button disabled with the scope it needs and holds — read from a new additive `open_access` field on `GET /api/incidents`, which is now served with `Cache-Control: private, max-age=0` and `Vary: Authorization` so a browser never reuses one token's answer for another — and a server that does not serve incidents shows the shared "not available here" state with `nova incident open` as the CLI equivalent. Alerts get no acknowledge, silence or assign actions: they have no state of their own here, and those belong to the alert receiver. The Incidents tab's form can now set a linked run id too. No new route. Tests: `ui/dashboard/tests/unit/triage-open-incident.test.tsx`, `tests/serve/test_incident_writes_are_audited.py`.
 - **CI: a single-host backup/restore drill (#233, works today for the local profile).** `scripts/backup_restore_drill.py` runs a full recovery through the real `nova` CLI in a throwaway directory, with synthetic data only. It runs `nova seal init`, `nova register` and `nova capture`, then a refused `nova capsule delete` of the sealed capsule, which writes one real entry to the hash-chained audit log. Then `nova backup create`: the default set must hold no key material and must carry the audit log. It checks that `nova backup verify` passes and that a one-byte-tampered copy fails `nova backup verify` and is refused by `nova restore` for failing verification. Then it deletes the whole host (home, audit log, private keys) and runs `nova restore` into an empty home. Every capsule file must come back byte-identical, the audit log must match the set's copy and still hold that entry, `nova validate` and `nova verify --ca-bundle` must pass with no private key on the host, `nova inspect`/`nova list` must still show the asset, and a second restore over the non-empty home must be refused as not empty. The new `backup-restore-drill.yml` workflow runs it on pull requests that touch backup, registry, NovaSeal or capture-finalization code, nightly, and on demand. It has two jobs: this tree's wheel on both sides, and an upgrade job in which the newest PyPI release backs up and this tree restores. Each job uploads a JSON report and per-command logs; the report records where each `nova` was installed from (`direct_url.json`), so the upgrade job's report shows which side came from PyPI. Not exercised: crypto-shred replay on restore, `pg`/manifest-only sets and key material. Tests: `tests/backup/test_restore_drill_script.py`.
+- **Single-use download tickets for Evidence Bundles (experimental).** `POST /api/evidence/{bundle_id}/download-ticket`
+  (`read` scope, header-authenticated) returns a ticket that `GET /api/evidence/{bundle_id}/download?ticket=…`
+  accepts instead of the token: random (`secrets.token_urlsafe(32)`), bound to that bundle, valid once for 60 s,
+  stored and looked up only by its SHA-256 digest, in memory. Each minting credential holds at most 16 tickets (a
+  17th drops that credential's oldest, never anyone else's), with a global cap of 256 as the backstop. A used,
+  expired or evicted ticket is 401, a ticket for another bundle 403 (and spent), and a ticket whose minting issued
+  token has since been revoked 401. Downloads now send
+  `Cache-Control: private, no-store`. The dashboard's two evidence **Download** controls mint a ticket and then
+  navigate with `?ticket=`, so the token no longer enters the download URL, browser history or server logs
+  (dashboard source; reaches the bundled dashboard at its next `make bundle` rebuild). A `ticket=` value is redacted
+  wherever a `token=` value is: the `nova serve` log filter, and the support-bundle, audit and SIEM-export redaction,
+  whose ruleset is now `v6` (`v5` plus the `ticket` query parameter). One new serve route: the authorization
+  table now classifies 228.
 
 ### Changed
 
@@ -395,6 +408,14 @@ longer forwards the submitting shell's environment (ADR-0270).
   under 5 GiB, FAIL under 1 GiB) and secret-length (WARN under 16 characters) thresholds as
   heuristics. CI renders the stock chart with a throwaway password and checks that it refuses
   without one. Refs #223, #242.
+- **Deprecated: `?token=` on plain HTTP routes of `nova serve`.** A request that authenticates with the query
+  parameter still works, and its response now carries `Deprecation: @1796256000` (RFC 9745; 2026-12-03). It is
+  counted in the new `nova_query_token_requests_total{app,route}` metric (or, without `prometheus-client`,
+  logged at most once every ten minutes). A query token leaks through history, logs and `Referer`
+  (RFC 6750 §2.3, §5.3); send `Authorization: Bearer`. The SSE stream routes (`/api/runs/stream`,
+  `/metrics/stream`) and the WebSockets keep `?token=` without a signal, because a browser cannot send a header
+  there. A later minor release will refuse the query form outside the stream routes. The curl examples in the
+  feature tour and the dashboard guide now use the header.
 
 ### Documentation
 
@@ -5805,7 +5826,7 @@ are behaviour changes; read the upgrade notes.** Full narrative:
   `read` sees plus the audit trail, and can mutate nothing at any level. No new vocabulary was
   invented, because a fourth taxonomy is what guarantees drift.
 
-  Enforcement is **one declarative table of 227 routes** consulted by **one** app-level
+  Enforcement is **one declarative table of 228 routes** consulted by **one** app-level
   dependency — not 184 decorators inside the module ADR-0183 froze. A route missing from the
   table is **denied to everyone**, including the server token: in an evidence tool a loud
   failure beats a quiet disclosure, and defaulting to `read` would make a forgotten line a
