@@ -1189,6 +1189,18 @@ longer forwards the submitting shell's environment (ADR-0270).
   script), `packages/nova-dashboard/test/auth/serve-token.test.ts`,
   `packages/nova-dashboard/test/topology/label-font.test.ts`, `ui/dashboard/tests/unit/topology-launcher-url.test.ts`,
   `tests/packaging_metadata/test_shipped_fonts_carry_their_licence.py`.
+- **`nova serve` validates run identifiers as a single path segment on every run route.** The run routes
+  (`GET /api/runs/{run_id}` and every route that resolves a capsule through it, `DELETE /api/runs/{run_id}`,
+  `/api/runs/{run_id}/tree`, `/api/runs/{run_id}/run-lineage`), the `run_id` of `POST /api/compliance/export/{kind}`,
+  a bare `capsule_path` run id (`POST /api/lineage/import`, `GET /api/assure/{run_id}?capsule_path=` and the other
+  routes that take one), `GET /api/assets/{name}/diff` (name and both versions) and
+  `DELETE /api/admin/tokens/{fingerprint}` now apply the same rule as `nova server`'s `/v0` routes
+  (`novafabric._safe_path`): one name, never `.`, `..`, a separator, NUL or a control character. They answer
+  400 `invalid <field>` for any other value; the compliance-posture report returns no rows for one. A
+  `capsule_path` that contains `/` is still a path confined to the read roots. The shared delete core
+  (`novafabric.server.capsule_delete.execute_delete`) refuses such an id too (`invalid_run_id`) before it touches
+  the filesystem. Tests: `tests/serve/test_run_route_single_segment_ids.py`,
+  `tests/serve/test_v027_capsule_delete.py`, `tests/test_server_governed_capsule_delete.py`.
 
 ## [0.109.0] - 2026-11-22
 

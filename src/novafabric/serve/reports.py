@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from novafabric import _paths as _nf_paths
+from novafabric._safe_path import is_safe_path_segment
 from novafabric.serve.capsule_loader import list_run_summaries
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -804,7 +805,7 @@ def report_compliance_posture(
     the document; it defaults to the run id. Unknown run, invalid capsule, or
     an unavailable compliance module all degrade to empty rows — never a 500.
     """
-    if not run_id or "/" in run_id or ".." in run_id:
+    if not is_safe_path_segment(run_id):
         return COMPLIANCE_POSTURE_COLS, []
     try:
         from novafabric.compliance.export.annex_iv import AnnexIVExporter

@@ -864,3 +864,17 @@ def test_serve_retry_with_inconsistent_tombstone_is_409_not_404(
         assert "delete_inconsistent_pending" in again.text and str(tomb) in again.text
         missing = tc.delete("/api/runs/nope", params={"token": VALID_TOKEN}, headers=H)
         assert missing.status_code == 404
+
+
+@pytest.mark.parametrize("bad", [".", "..", "", "a/b", "/abs", "x\x00y"])
+def test_execute_delete_refuses_a_run_id_that_is_not_one_segment(
+    capsule_dir: Path, bad: str
+) -> None:
+    """execute_delete only ever removes a direct child of the capsule directory."""
+    _write_capsule(capsule_dir, "keep-me")
+    with pytest.raises(capsule_delete.DeleteFailedError) as info:
+        capsule_delete.execute_delete(capsule_dir, bad, None)
+    assert info.value.code == "invalid_run_id"
+    assert info.value.details == {"stage": "validate"}
+    assert (capsule_dir / "keep-me" / "capsule.yaml").is_file()
+    assert not (capsule_dir.parent / capsule_delete.TOMBSTONE_DIRNAME).exists()

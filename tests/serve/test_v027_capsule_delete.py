@@ -238,3 +238,26 @@ def test_delete_force_still_blocked_by_active_hold(
 
     assert r.status_code == 409
     assert (capsule_dir / run_id).is_dir()
+
+
+@pytest.mark.parametrize("encoded", ["%2E", "%2e", "%00", "a%5Cb"])
+def test_delete_refuses_a_run_id_that_is_not_one_segment(
+    client: TestClient, capsule_dir: Path, encoded: str
+) -> None:
+    """Only one safe path segment is a run id; the store and its other capsules stay."""
+    keep = _make_capsule(capsule_dir, "keep-me")
+    r = client.delete(f"/api/runs/{encoded}", params={"token": VALID_TOKEN}, headers=H)
+    assert r.status_code == 400, r.text
+    assert "invalid run_id" in r.json()["detail"]
+    assert (keep / "capsule.yaml").is_file()
+    assert capsule_dir.is_dir()
+
+
+def test_delete_one_run_leaves_its_siblings(client: TestClient, capsule_dir: Path) -> None:
+    """A legitimate id still deletes exactly that capsule."""
+    _make_capsule(capsule_dir, "run-gone")
+    keep = _make_capsule(capsule_dir, "run-stays")
+    r = client.delete("/api/runs/run-gone", params={"token": VALID_TOKEN}, headers=H)
+    assert r.status_code == 200, r.text
+    assert not (capsule_dir / "run-gone").exists()
+    assert (keep / "capsule.yaml").is_file()
