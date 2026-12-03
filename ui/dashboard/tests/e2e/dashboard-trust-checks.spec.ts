@@ -39,6 +39,7 @@ test('Integrity lists every nova verify check, and a self-asserted signer is not
     [`/api/runs/${RUN}/verify`]: { body: SELF_ASSERTED },
   });
   await gotoDashboard(page, `tab=runs&run=${RUN}&view=integrity`);
+  await expect(page.getByRole('button', { name: 'Verify seal' })).toBeVisible();
   await page.getByRole('button', { name: 'Verify seal' }).click();
 
   const list = page.getByRole('list', { name: 'Verification checks' });
@@ -67,6 +68,7 @@ test('an unsealed capsule shows no passed check', async ({ page }) => {
     },
   });
   await gotoDashboard(page, `tab=runs&run=${RUN}&view=integrity`);
+  await expect(page.getByRole('button', { name: 'Verify seal' })).toBeVisible();
   await page.getByRole('button', { name: 'Verify seal' }).click();
 
   const list = page.getByRole('list', { name: 'Verification checks' });

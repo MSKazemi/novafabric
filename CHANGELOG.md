@@ -395,6 +395,14 @@ longer forwards the submitting shell's environment (ADR-0270).
   under 5 GiB, FAIL under 1 GiB) and secret-length (WARN under 16 characters) thresholds as
   heuristics. CI renders the stock chart with a throwaway password and checks that it refuses
   without one. Refs #223, #242.
+- **Five more dashboard specs in the real-browser gate (#400, #280).** `browser-gates` in `ci.yml` now
+  also runs `dashboard-sidebar.spec.ts` (sidebar width, truncation, shortcut hint, group collapse),
+  `dashboard-onboarding.spec.ts` (first-run guide, copy-only command, axe),
+  `dashboard-triage.spec.ts` (read-only alert and incident triage), `dashboard-trust-checks.spec.ts`
+  (per-check verification list, axe) and `dashboard-diff-aligned.spec.ts` (aligned A/B comparison),
+  plus `error-boundary.spec.ts`, the Node-side check of the per-view error fallback. Each browser test
+  now first asserts that its view rendered (not an error fallback or loading state) before anything
+  else, so a broken view cannot pass by showing nothing. Docs: `docs/ci.md`.
 
 ### Documentation
 
@@ -949,6 +957,15 @@ longer forwards the submitting shell's environment (ADR-0270).
   counts what was recreated. The manifest format is unchanged, so sets made by v0.109.0 and earlier
   restore correctly too, and older binaries still read new sets. Tests:
   `tests/backup/test_restore_required_capsule_dirs.py`.
+- **Dashboard: the sidebar's `g <key>` shortcut hint no longer covers a row's badge or count (#400).**
+  The hint was absolutely positioned at the row's right edge, on top of the badge/count, so hovering
+  any of the 19 rows with one painted the hint 8 px over it; widening the sidebar had not fixed it.
+  The hint now has its own slot after the badge, invisible until hover, so the badge stays readable
+  and nothing in the row moves when the hint appears. It now also shows when a row has keyboard
+  focus. Screen readers see no change: the hint stays `aria-hidden`, and the row's title still names
+  the shortcut. Tests:
+  `ui/dashboard/tests/e2e/dashboard-sidebar.spec.ts` (measured in Chromium),
+  `ui/dashboard/tests/unit/sidebar-shortcut-hint.test.tsx`.
 
 ### Security
 

@@ -195,9 +195,9 @@ export default function Sidebar({
       aria-label="Dashboard navigation"
       className={clsx(
         'flex flex-col shrink-0 border-r border-[var(--color-border)] bg-[var(--color-bg-sunken)] transition-[width] duration-[var(--duration)] overflow-hidden',
-        // w-60 (15rem), not w-52 (13rem): at 13rem a row's badge/count sat flush
-        // against the hover shortcut hint with nothing between them, and long
-        // labels ran to the very edge. The extra 2rem buys real breathing room.
+        // w-60 (15rem), not w-52 (13rem): at 13rem long labels ran to the very
+        // edge. The hover shortcut hint has its own slot in each row (below), so
+        // the width is about label room, not about keeping the hint off the badge.
         collapsed ? 'w-11' : 'w-60',
       )}
     >
@@ -296,13 +296,15 @@ export default function Sidebar({
                     {!collapsed && (
                       <>
                         <span className="flex-1 text-left font-medium truncate">{item.label}</span>
-                        {/* The shortcut hint below is absolutely positioned at
-                            right-2 and takes no layout space, so this badge/count
-                            slot must stay clear of it. At the old w-52 it did not:
-                            measured 14px of hint-over-badge overlap on every row.
-                            The w-60 width is what keeps them apart —
-                            tests/e2e/dashboard-sidebar.spec.ts fails if that
-                            clearance is ever lost again. */}
+                        {/* The badge/count and the shortcut hint after it are
+                            both in flow. The hint used to be absolutely
+                            positioned at right-2, on top of this slot: it
+                            covered the badge by 8px on every row that has one,
+                            at any sidebar width. Now the hint always takes its
+                            own width (invisible until hover or keyboard focus),
+                            so the badge stays readable and nothing moves when
+                            the hint fades in.
+                            tests/e2e/dashboard-sidebar.spec.ts measures it. */}
                         {item.badge && <Badge className="shrink-0">{item.badge}</Badge>}
                         {count !== undefined && !item.badge && (
                           <span className={clsx(
@@ -314,7 +316,8 @@ export default function Sidebar({
                         )}
                         <span
                           aria-hidden="true"
-                          className="absolute right-2 text-2xs text-[var(--color-text-faint)] opacity-0 group-hover:opacity-60 font-mono transition-opacity"
+                          data-shortcut-hint=""
+                          className="shrink-0 text-2xs text-[var(--color-text-faint)] opacity-0 group-hover:opacity-60 group-focus-visible:opacity-60 font-mono transition-opacity"
                         >
                           {shortcut}
                         </span>
