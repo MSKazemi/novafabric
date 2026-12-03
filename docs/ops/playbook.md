@@ -409,7 +409,9 @@ minor at a time (**works today** as a release gate). Skipping minors is outside 
 4. Install the new version, pinned and checked (§2, §3): `python -m pip install -U "novafabric==<new>"`.
 5. Migrate the registry track: `nova db upgrade --track registry --backend postgres` (or
    `--backend sqlite`). Upgrade guide §4 explains why `--track registry` matters. The command needs the
-   `server` extra (§4 step 3).
+   `server` extra (§4 step 3). If `NOVAFABRIC_METADATA_DSN` names the same Postgres database, run
+   `nova db upgrade --backend postgres` (the MetadataStore track) first; each track keeps its own
+   version table (upgrade guide §4b).
 6. Start the writer again: `nova server start --backend postgres` (server mode) or
    `nova serve --experimental` (dashboard).
 7. Re-run §4 against the real home, and `nova validate` a recent capsule.
@@ -421,16 +423,13 @@ Scenario 5). A chart newer than v0.109.0 with the bundled Postgres also refuses 
 `postgres.auth.password` is set to the password the database already has (`nova` for the old
 default; [upgrade guide §6](upgrade-guide.md#6-version-specific-upgrade-notes)). Not run for this page.
 
-> **Known defect (container and Helm server mode).** The image entrypoint and the Helm init container
-> run `nova db upgrade --backend postgres`, which migrates the MetadataStore track against the same
-> database the server's schema guard reads. `nova server start` can then refuse with `E-SKEW-AHEAD`,
-> and its "upgrade the package" advice does not apply. Read [Upgrade guide](upgrade-guide.md) §4a
-> before you upgrade a container or Helm server deployment.
->
-> **Fixed on `main`, unreleased (main).** In server mode the entrypoint and the chart's init container
-> now migrate only the registry track (`--track registry`). The fix does not repair a database the old
-> step already stamped `v005`: the pod stays in `Init:CrashLoopBackOff` until you follow
-> [Upgrade guide](upgrade-guide.md) §4b.
+> **Container and Helm server mode migrate both tracks** (works today, unreleased). The image
+> entrypoint and the Helm init container run the MetadataStore track
+> (`nova db upgrade --backend postgres`) and then the registry track
+> (`nova db upgrade --track registry --backend postgres`) against the one database. Each track keeps
+> its own version table, so the server's schema guard reads only the registry stamp. A database an
+> earlier image or chart stamped `v005` is repaired on upgrade by a one-time stamp move; the move
+> refuses an ambiguous state instead of guessing ([Upgrade guide](upgrade-guide.md) §4b).
 
 ---
 
@@ -468,7 +467,8 @@ First moves for any incident ([Incident runbook](incident-runbook.md)):
 | `nova doctor --check-storage` says `Migrations pending` | `nova db upgrade --track registry --backend <sqlite\|postgres>` (needs the `server` extra; a new local home can stay as it is, §4 step 3) | [Upgrade guide](upgrade-guide.md) §4 |
 | Server refuses to start with `E-SKEW-BEHIND` | schema behind the code: same command as above | [Upgrade guide](upgrade-guide.md) §4a |
 | Server refuses with `E-SKEW-AHEAD` | old code on a newer schema (§8), or the container/Helm defect (§7) | [Upgrade guide](upgrade-guide.md) §4a |
-| Server refuses with `Database schema revision v005 is not known to this build` (the `E-SKEW-AHEAD` refusal), or after a chart upgrade the init container crash-loops with Alembic's `Can't locate revision` for `v005` | the database was stamped by the old container/Helm migration step (§7) | [Upgrade guide](upgrade-guide.md) §4b |
+| Server refuses with `Database schema revision v005 is not known to this build` (the `E-SKEW-AHEAD` refusal), or the init container crash-loops with Alembic's `Can't locate revision` for `v005` | the database was stamped by an old container/Helm migration step (§7) and the registry track ran before the MetadataStore track moved the stamp | Upgrade to a chart/image that migrates both tracks, or run `nova db upgrade --backend postgres` before the registry track: [Upgrade guide](upgrade-guide.md) §4b |
+| `nova db upgrade` or the init container fails with `Refusing to migrate: both alembic_version (…) and alembic_version_metadata (…) hold a MetadataStore stamp` (or `… expected exactly one`) | the two version tables disagree; the stamp move never guesses | Inspect both tables and keep one stamp: [Upgrade guide](upgrade-guide.md) §4b |
 | `make dev-up` prints `timed out waiting for novafabric-serve (60s)` (unreleased (main)) | `make dev-logs` for a permission error under `/data/nova`; `ls -ln "${NOVA_DATA_DIR:-$HOME/novafabric-data}"` for the owner | §3a step 3b, then `make dev-up` again |
 | `docker compose` stops with `NOVA_POSTGRES_PASSWORD is not set` (unreleased (main)) | the compose file has no password defaults: run `python3 scripts/compose_bootstrap.py` | §3a |
 | Compose preflight prints a FAIL (unreleased (main)) | apply the `fix:` line printed under it, then run it again | [Installation](../installation.md#preflight-before-docker-compose-up-experimental) |

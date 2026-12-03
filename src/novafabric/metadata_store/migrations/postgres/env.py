@@ -17,6 +17,12 @@ from alembic import context
 from sqlalchemy import create_engine
 
 from novafabric.metadata_store.dsn import to_sqlalchemy_url
+from novafabric.metadata_store.version_table import (
+    METADATA_VERSION_TABLE,
+    log_if_moved,
+    move_legacy_metadata_stamp,
+    script_revisions,
+)
 
 config = context.config  # noqa: F841 — Alembic expects this name to be accessible
 
@@ -37,9 +43,19 @@ def get_url() -> str:
 def run_migrations_online() -> None:
     engine = create_engine(get_url())
     with engine.connect() as connection:
-        context.configure(connection=connection, target_metadata=None)
+        context.configure(
+            connection=connection,
+            target_metadata=None,
+            version_table=METADATA_VERSION_TABLE,
+        )
+        # One transaction (Postgres DDL is transactional): the advisory lock the
+        # move takes first serializes concurrent init containers for the whole
+        # run; then a stamp an earlier build left in `alembic_version` (the
+        # registry track's table) is moved once, or the run refuses if ambiguous.
         with context.begin_transaction():
+            moved = move_legacy_metadata_stamp(connection, script_revisions(context.script))
             context.run_migrations()
+        log_if_moved(moved)  # after the commit: a rolled-back move is not announced
 
 
 run_migrations_online()

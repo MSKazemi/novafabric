@@ -36,16 +36,17 @@ spec:
         # .Values.dbRevision (default "head"): the server refuses to start when
         # stamped behind head, so pinning below head breaks a server-mode deploy.
         #
-        # Server mode migrates the REGISTRY track (`--track registry`), the one
+        # Server mode migrates BOTH tracks. Each keeps its own version table in
+        # this one database: the registry track `alembic_version` (the stamp
         # `nova server start`'s schema-skew guard checks against
-        # NOVAFABRIC_POSTGRES_DSN. It must not also run the MetadataStore track
-        # (`nova db upgrade`'s default) here: both tracks keep their stamp in the
-        # same `alembic_version` table of this one database, so the metadata head
-        # (v005) overwrote the registry stamp and the server refused to start
-        # (SchemaSkewError: v005 is not known to this build). The server creates
-        # the MetadataStore tables it uses itself, idempotently, on first use
-        # (PostgresMetadataStore.bootstrap via server/deps.py).
-        # Dashboard mode (`nova serve`, SQLite registry) keeps the metadata track.
+        # NOVAFABRIC_POSTGRES_DSN), the MetadataStore track
+        # `alembic_version_metadata`. The MetadataStore track runs first: on a
+        # database an earlier chart stamped with a MetadataStore revision in
+        # `alembic_version`, it moves that stamp to its own table once (and
+        # refuses an ambiguous state), which the registry track needs before it
+        # can run. dbRevision pins the registry track; the MetadataStore track
+        # goes to its head.
+        # Dashboard mode (`nova serve`, SQLite registry) runs the MetadataStore track.
         - name: migrate
           image: {{ include "novafabric.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
@@ -55,10 +56,12 @@ spec:
             - sh
             - -c
             - |
+              set -e
               echo "[nova] waiting for postgres at $PGHOST:$PGPORT ..."
               until pg_isready -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -q; do sleep 2; done
               echo "[nova] postgres ready; running migrations (--revision {{ .Values.dbRevision | default "head" }}) ..."
               {{- if eq .Values.mode "server" }}
+              nova db upgrade --backend postgres --revision "head"
               nova db upgrade --track registry --backend postgres --revision {{ .Values.dbRevision | default "head" | quote }}
               {{- else }}
               nova db upgrade --backend postgres --revision {{ .Values.dbRevision | default "head" | quote }}

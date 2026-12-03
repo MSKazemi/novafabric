@@ -2384,6 +2384,14 @@ sqlite|postgres` the database (default `sqlite`). Full table:
 | **Registry** (experimental; `assets`, `eval_results`, `lineage_*`) | SQLite | `alembic.ini` | `alembic/sqlite/versions/` |
 | | Postgres | `alembic-postgres.ini` | `alembic/postgres/versions/` |
 
+The two universes can share one database (server mode does), so each keeps its own
+version table: the registry universe Alembic's default `alembic_version`, the
+MetadataStore universe `alembic_version_metadata`. Both MetadataStore `env.py` files
+pass `version_table=METADATA_VERSION_TABLE` and first call
+`move_legacy_metadata_stamp()` (`src/novafabric/metadata_store/version_table.py`),
+which moves a stamp an earlier build left in `alembic_version` and refuses an
+ambiguous state. Keep both when you touch either `env.py`.
+
 From a checkout, the registry universe can also be driven with Alembic directly:
 
 ```bash

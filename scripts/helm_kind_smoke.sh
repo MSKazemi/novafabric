@@ -337,27 +337,32 @@ smoke() {
 }
 
 # One database holds both schemas: the registry track (the server's own Alembic
-# stamp) and the MetadataStore tables. Checked through the Postgres pod over the
-# local socket, so no password is passed.
+# stamp, in alembic_version) and the MetadataStore track (its stamp in
+# alembic_version_metadata). Checked through the Postgres pod over the local
+# socket, so no password is passed.
 psql_nova() {
   kc exec "deploy/$PG_NAME" -c postgres -- psql -v ON_ERROR_STOP=1 -At -U nova -d nova -c "$1"
 }
 
 check_database() {
-  local phase="$1" stamp present
+  local phase="$1" stamp meta_stamp present
   stamp=$(psql_nova "SELECT version_num FROM alembic_version")
   # Registry-track revisions are p0001, p0002, ...; the MetadataStore track's are
   # v001, v002, ... A v-stamp here is the defect that made the server refuse to start.
   [[ "$stamp" =~ ^p[0-9]+$ ]] \
     || die "$phase: alembic_version is '$stamp', expected a registry-track revision (p...)"
+  # The init container migrates the MetadataStore track too, into its own table.
+  meta_stamp=$(psql_nova "SELECT version_num FROM alembic_version_metadata")
+  [[ "$meta_stamp" =~ ^v[0-9]+$ ]] \
+    || die "$phase: alembic_version_metadata is '$meta_stamp', expected a MetadataStore revision (v...)"
   # The four tenant-scoped MetadataStore tables (metadata_store/postgres.py
   # _TENANT_TABLES; no registry-track table shares these names), with row-level
-  # security enabled and forced: the last thing bootstrap() applies, so a partial
-  # bootstrap does not pass.
+  # security enabled and forced (applied by the migrations, and again by the
+  # server's bootstrap() on first use).
   present=$(psql_nova "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relname IN ('runs', 'capsules', 'signatures', 'retention_policies') AND c.relrowsecurity AND c.relforcerowsecurity")
   [ "$present" = "4" ] \
-    || die "$phase: $present of the 4 MetadataStore tables exist with forced RLS after /metrics (lazy bootstrap)"
-  log "$phase: registry stamp $stamp; MetadataStore tables bootstrapped with forced RLS"
+    || die "$phase: $present of the 4 MetadataStore tables exist with forced RLS after /metrics"
+  log "$phase: registry stamp $stamp; MetadataStore stamp $meta_stamp; MetadataStore tables present with forced RLS"
 }
 
 write_marker() {

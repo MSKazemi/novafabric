@@ -163,7 +163,8 @@ def _read_stamp_postgres(dsn: str) -> tuple[Optional[str], str]:
 def postgres_application_tables(dsn: str) -> Optional[int]:
     """Count application tables in the target's ``public`` schema, or None.
 
-    ``alembic_version`` is excluded: it is bookkeeping, not schema. None means
+    ``alembic_version`` and ``alembic_version_metadata`` (the MetadataStore
+    track's stamp) are excluded: they are bookkeeping, not schema. None means
     "could not tell" (psycopg absent, unreachable, auth failure) and must never
     be treated as zero — the honesty rule forbids refusing on ignorance.
 
@@ -179,7 +180,8 @@ def postgres_application_tables(dsn: str) -> Optional[int]:
         with psycopg.connect(dsn, connect_timeout=2) as conn:
             row = conn.execute(
                 "SELECT count(*) FROM information_schema.tables "
-                "WHERE table_schema = 'public' AND table_name <> 'alembic_version'"
+                "WHERE table_schema = 'public' "
+                "AND table_name NOT IN ('alembic_version', 'alembic_version_metadata')"
             ).fetchone()
     except Exception:  # noqa: BLE001 — unreachable / auth failure / timeout
         return None
