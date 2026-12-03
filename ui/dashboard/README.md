@@ -94,6 +94,6 @@ npm run test:live       # Playwright against a real `nova serve` (skips if no br
                         # PW_CHANNEL=chrome uses installed Chrome; NOVA_E2E_PYTHON picks the interpreter)
 npm run test:e2e        # Playwright e2e
 npm run test:browser-gates  # after `npm run build`: DOM/heap budgets (browser-budget.json),
-                            # proof status and keyboard-only journeys in Chromium; the gate CI
-                            # runs (dashboard-browser.yml)
+                            # proof status, keyboard-only journeys, axe, Runs list and shell in
+                            # Chromium; the gate CI runs (`browser-gates` job in ci.yml)
 ```

@@ -18,7 +18,10 @@
  * Journeys: connect → open a run from the list → open an event in Events →
  * verify the seal in the Trust Center (Integrity) → compare two runs in Diff.
  *
- * No axe here: axe-core is MPL-2.0 and not a Tier A licence for this gate.
+ * No axe in this file: these checks read the browser's own focus state. The
+ * gate's axe scans live in `a11y.spec.ts` and `dashboard-a11y.spec.ts`
+ * (axe-core is MPL-2.0, allowed as dev-only test tooling by
+ * `scripts/check-licenses.mjs`; it never ships in `dist/`).
  */
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { TOKEN, gotoDashboard, mockApi } from './fixtures/dashboard';
@@ -231,8 +234,13 @@ test('open a run from the list, then an event in Events, with the keyboard only'
   await expect(runsTab).toHaveAttribute('aria-current', 'page');
   await expectPageStructure(page, 'Runs');
 
-  // The run list: open run-001.
+  // The run list: open run-001. Wait until the view has loaded first: the h1
+  // above lives in the shell and is there at once, while the Runs view is a
+  // lazy chunk that fills `main` a moment later. Tabbing before that walks off
+  // the end of the page (the browser's own "focus leaves the document" stop),
+  // which is the test racing the load, not a Tab stop a user could get stuck on.
   const row = page.getByRole('button', { name: /python job_1\.py/ });
+  await expect(row).toBeVisible();
   await tabTo(page, row, 'runs: run-001 in the list');
   await page.keyboard.press('Enter');
   const views = page.getByRole('tablist', { name: 'Run detail view' });
@@ -337,6 +345,8 @@ test('start a diff of two runs with the keyboard only', async ({ page }) => {
   // run-002, run-001), so run-002 comes before run-001 in Tab order.
   const pickA = page.getByRole('checkbox', { name: 'Select run run-001 for comparison' });
   const pickB = page.getByRole('checkbox', { name: 'Select run run-002 for comparison' });
+  // The list loads after the shell (see the run-list journey above): wait for it.
+  await expect(pickA).toBeVisible();
   await tabTo(page, pickB, 'runs: select run-002');
   await page.keyboard.press('Space');
   await expect(pickB).toBeChecked();

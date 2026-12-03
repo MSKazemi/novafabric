@@ -137,7 +137,7 @@ verdict a failed or absent check produces.
 
 | Key | Workflow | Required jobs | Events accepted | Max age | On failure | Status |
 |---|---|---|---|---|---|---|
-| `ci` | `ci.yml` | lint, unit (1–6/6), coverage, typecheck, seal-latency-gate, capture-overhead-gate, web, integration | push, dispatch | — | FAIL | implemented |
+| `ci` | `ci.yml` | lint, unit (1–6/6), coverage, typecheck, seal-latency-gate, capture-overhead-gate, web, browser-gates, integration | push, dispatch | — | FAIL | implemented |
 | `collector-ci` | `collector-ci.yml` | Lint, Vulnerability Scan, Unit Tests, Spec Corpus Validation, Build Artifacts, Security Scan | push | — | FAIL | implemented |
 | `pip-audit` | `pip-audit.yml` | pip-audit (locked deps) | push, schedule, dispatch | 24 h | FAIL | implemented |
 | `npm-audit` | `npm-audit.yml` | three package trees | push, schedule, dispatch | 24 h | FAIL | implemented, **needs evidence on the release SHA** |

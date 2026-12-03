@@ -28,7 +28,24 @@ export interface RouteSpec {
 /** Path → response. Keys are exact `URL.pathname` values. */
 export type RouteTable = Record<string, RouteSpec>;
 
-export const HEALTH = { ok: true, version: 'e2e-fixture' };
+/**
+ * `GET /api/health` with every field the real handler always sends
+ * (`src/novafabric/serve/app.py`). Home's System Health card reads `db_path`;
+ * the old two-field fixture crashed Home into its error boundary.
+ */
+export const HEALTH = {
+  ok: true,
+  service: 'nova-serve',
+  version: 'e2e-fixture',
+  experimental: true,
+  docs: '/api/docs',
+  backend_type: 'sqlite',
+  db_path: '~/.novafabric/registry.db',
+  keystore_ok: true,
+  opa_available: false,
+  novaseal_configured: false,
+  schema_version: '0.1.0',
+};
 
 /**
  * `GET /api/version` for a server that matches this dashboard (#263), so the

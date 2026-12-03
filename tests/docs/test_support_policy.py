@@ -56,6 +56,7 @@ _JOB_DOC_MARKERS: dict[str, list[str]] = {
     "seal-latency-gate": ["seal_latency", "NovaSeal p99"],
     "capture-overhead-gate": ["capture-overhead-gate"],
     "web": ["`web`"],
+    "browser-gates": ["`browser-gates`"],
     "integration": ["`integration`"],
     "golden-capsule": ["`golden-capsule`"],
 }

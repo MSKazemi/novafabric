@@ -72,6 +72,9 @@ locally as below:
   from the checkout, not the one `publish-pypi.yml` uploads. Synthetic fixtures and a
   loopback model only.
 - **`web`** — the Astro site + dashboard build and typecheck (`make site`).
+- **`browser-gates`** — the built dashboard in Chromium (Playwright, mocked API): DOM and heap
+  budgets, proof status, keyboard journeys, axe scans, Runs list and shell (`npm run build`, then
+  `npm run test:browser-gates` in `ui/dashboard/`).
 - **`integration`** — the testcontainers tier (`uv run pytest tests/integration` with
   Docker available; CI installs with `--all-extras`).
 
