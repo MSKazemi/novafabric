@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import textwrap
 from enum import Enum
 from pathlib import Path
 from typing import Annotated, Any
@@ -18,7 +19,7 @@ from novafabric.replay._fidelity import VERDICT_FAITHFUL as FIDELITY_FAITHFUL
 from novafabric.replay._flags import ReplayFlags
 from novafabric.replay._hermetic import HermeticUnavailableError
 from novafabric.replay._intervention import InterventionError
-from novafabric.replay._servability import describe_by_system
+from novafabric.replay._servability import describe_by_system, served_surface_help_items
 from novafabric.replay.environment_gate import (
     EXIT_ENVIRONMENT_MISMATCH,
     ReplayEnvironmentMismatchError,
@@ -208,10 +209,9 @@ def replay_cmd(
     """Re-run a captured run against recorded or mocked LLM responses.
 
     Five modes control how outbound calls are handled:
-      mocked       — re-runs the command (Python workloads). Serves recorded
-                     responses for OpenAI chat.completions and responses, and
-                     Anthropic messages calls (sync or async, streamed or not),
-                     and recorded results for MCP ClientSession.call_tool,
+      mocked       — re-runs the command (Python workloads). Serves the
+                     recorded model calls listed under "Model calls served"
+                     below, and recorded results for MCP ClientSession.call_tool,
                      for functions declared with
                      novafabric.capture.record.tool, for Google ADK tools
                      run with the NovaFabric tool plugin, for OpenAI
@@ -243,11 +243,15 @@ def replay_cmd(
     emits the counterfactual streams without re-running; exact reports them
     not eligible; forensic and semantic work as usual.
 
-    A capsule that records model calls mocked replay cannot serve (Ollama,
-    Hugging Face, other providers' raw HTTP, or a served surface whose response
-    was never recorded) is refused up front too (error.type
-    ModelSurfaceNotServable, exit 1, also under --dry-run, which lists each as
-    [LIVE] model call); --permissive runs it and reports model_calls_not_servable.
+    Model calls served by mocked replay from the capsule:
+    {served_model_surfaces}
+    A capsule that records a model call none of these serves (a call whose
+    response was not recorded, for example: NOVAFABRIC_CAPTURE_WIRE_RESPONSES=off,
+    an older capsule, a binary or non-UTF-8 body, a body over the size cap,
+    or a client the wire layer does not read, such as aiohttp) is
+    refused up front too (error.type ModelSurfaceNotServable, exit 1, also
+    under --dry-run, which lists each as [LIVE] model call); --permissive runs
+    it and reports model_calls_not_servable.
     LangChain tools and OpenAI Agents function tools NOT passed through
     wrap_tools are recorded by nova capture and served like wrapped ones
     declared unknown when the capsule holds their
@@ -548,6 +552,33 @@ def replay_cmd(
         return
     if result.status not in ("success", "dry_run"):
         raise typer.Exit(code=result.exit_code or 1)
+
+
+#: Placeholder in :func:`replay_cmd`'s docstring for the served model surfaces.
+SERVED_SURFACES_PLACEHOLDER = "{served_model_surfaces}"
+
+
+def render_served_surfaces(indent: str = "    ", width: int = 76) -> str:
+    """The served model surfaces of :data:`SERVED_SURFACES`, one wrapped ``-`` item
+    each, for ``nova replay --help``. Built from the table, so the help cannot
+    list a surface replay does not serve, or miss one it does."""
+    items = [
+        textwrap.fill(
+            summary,
+            width=width,
+            initial_indent=f"{indent}  - ",
+            subsequent_indent=f"{indent}    ",
+        )
+        for summary in served_surface_help_items()
+    ]
+    # The placeholder line already carries *indent*: drop it from the first item only.
+    return "\n".join(items)[len(indent) :]
+
+
+if replay_cmd.__doc__ is not None:  # None under ``python -OO``
+    replay_cmd.__doc__ = replay_cmd.__doc__.replace(
+        SERVED_SURFACES_PLACEHOLDER, render_served_surfaces()
+    )
 
 
 #: Exit code of ``--require-faithful`` when the verdict is not ``faithful`` (ADR-0321).

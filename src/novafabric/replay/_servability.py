@@ -3,7 +3,9 @@
 Capture records more model calls than mocked replay serves: the wire hook
 classifies an HTTP call to any registry host as a model call (Ollama,
 Hugging Face, other providers' raw HTTP) and writes it with ``gen_ai.system``
-set but no response. Before ADR-0319 mocked replay ignored such a record --
+set, with a response only where a row of :data:`SERVED_SURFACES` records one (a
+generic-wire body is ADR-0324). Before ADR-0319 mocked replay ignored a record
+it could not serve --
 neither served, counted nor refused -- and reported success while the call ran
 live. Every recorded model call now falls in exactly one class:
 
@@ -40,7 +42,18 @@ from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from novafabric.capture.hooks._wire_body import has_wire_response
+from novafabric.capture.hooks._bedrock import (
+    BEDROCK_CONVERSE_STREAM_SURFACE,
+    BEDROCK_CONVERSE_SURFACE,
+    BEDROCK_SYSTEM,
+)
+from novafabric.capture.hooks._ollama import OLLAMA_CHAT_SURFACE, OLLAMA_GENERATE_SURFACE
+from novafabric.capture.hooks._sdk_streams import (
+    ANTHROPIC_MESSAGES_SURFACE,
+    OPENAI_CHAT_SURFACE,
+    OPENAI_RESPONSES_SURFACE,
+)
+from novafabric.capture.hooks._wire_body import GENERIC_WIRE_SURFACE, has_wire_response
 from novafabric.capture.record_roles import ROLE_TRANSPORT, classify_model_calls
 from novafabric.replay._contract import (
     NO_COVERAGE,
@@ -74,16 +87,45 @@ UNKNOWN_SYSTEM = "unknown"
 MAX_LISTED_HOSTS = 10
 
 
+ServedStatus = Literal["works today", "experimental"]
+
+
+@dataclass(frozen=True)
+class ServedExample:
+    """One provider surface ``nova replay --help`` names as served.
+
+    ``label`` is the help text. ``gen_ai_system`` and ``api_surfaces`` say which
+    recorded calls it means (the ``gen_ai.system`` and ``io.novafabric.api_surface``
+    of a served record), so a test can check that its row really serves each one.
+    ``url`` is a request URL the vendored URL registry classifies as
+    ``gen_ai_system``, or ``None`` for a host the user adds with a registry
+    override (the label must then say so).
+    """
+
+    label: str
+    status: ServedStatus
+    gen_ai_system: str
+    api_surfaces: tuple[str, ...]
+    url: str | None
+
+
 @dataclass(frozen=True)
 class ServedSurface:
     """One model surface mocked replay serves from the capsule.
 
     ``serves(record)`` is True when *record* -- a logical model call -- holds a
     position this surface serves (a response, or a recorded error it raises).
+
+    ``examples`` are what ``nova replay --help`` names (see
+    :func:`served_surface_help_items`): with ``summary`` empty, each example is its
+    own help item; otherwise the row is one item, ``summary`` then its examples.
     """
 
     name: str
     serves: Callable[[dict[str, Any]], bool]
+    examples: tuple[ServedExample, ...]
+    summary: str = ""
+    status: ServedStatus = "works today"
 
 
 def _sdk_queue_position(record: dict[str, Any]) -> bool:
@@ -102,6 +144,36 @@ SERVED_SURFACES: tuple[ServedSurface, ...] = (
             "(urllib3) -- every queue of _contract.model_queues"
         ),
         serves=_sdk_queue_position,
+        examples=(
+            ServedExample(
+                label="OpenAI chat.completions and responses (sync or async, streamed or not)",
+                status="works today",
+                gen_ai_system="openai",
+                api_surfaces=(OPENAI_CHAT_SURFACE, OPENAI_RESPONSES_SURFACE),
+                url="https://api.openai.com/v1/chat/completions",
+            ),
+            ServedExample(
+                label="Anthropic messages (sync or async, streamed or not)",
+                status="works today",
+                gen_ai_system="anthropic",
+                api_surfaces=(ANTHROPIC_MESSAGES_SURFACE,),
+                url="https://api.anthropic.com/v1/messages",
+            ),
+            ServedExample(
+                label="Ollama /api/chat and /api/generate",
+                status="experimental",
+                gen_ai_system="ollama",
+                api_surfaces=(OLLAMA_CHAT_SURFACE, OLLAMA_GENERATE_SURFACE),
+                url="http://localhost:11434/api/chat",
+            ),
+            ServedExample(
+                label="AWS Bedrock Converse and ConverseStream",
+                status="experimental",
+                gen_ai_system=BEDROCK_SYSTEM,
+                api_surfaces=(BEDROCK_CONVERSE_SURFACE, BEDROCK_CONVERSE_STREAM_SURFACE),
+                url="https://bedrock-runtime.us-east-1.amazonaws.com/model/m/converse",
+            ),
+        ),
     ),
     ServedSurface(
         name=(
@@ -110,8 +182,75 @@ SERVED_SURFACES: tuple[ServedSurface, ...] = (
             "(ADR-0324, experimental)"
         ),
         serves=has_wire_response,
+        summary=(
+            "a call sent through httpx or requests to a model host in the URL "
+            "registry, from its recorded response bytes; for example"
+        ),
+        status="experimental",
+        examples=(
+            ServedExample(
+                label="Hugging Face Inference",
+                status="experimental",
+                gen_ai_system="huggingface",
+                api_surfaces=(GENERIC_WIRE_SURFACE,),
+                url="https://router.huggingface.co/v1/chat/completions",
+            ),
+            ServedExample(
+                label="Google Gemini",
+                status="experimental",
+                gen_ai_system="gcp.gemini",
+                api_surfaces=(GENERIC_WIRE_SURFACE,),
+                url="https://generativelanguage.googleapis.com/v1beta/models/m:generateContent",
+            ),
+            ServedExample(
+                label="Google Vertex AI",
+                status="experimental",
+                gen_ai_system="gcp.vertex_ai",
+                api_surfaces=(GENERIC_WIRE_SURFACE,),
+                url="https://us-central1-aiplatform.googleapis.com/v1/projects/p",
+            ),
+            ServedExample(
+                label="Mistral",
+                status="experimental",
+                gen_ai_system="mistral",
+                api_surfaces=(GENERIC_WIRE_SURFACE,),
+                url="https://api.mistral.ai/v1/chat/completions",
+            ),
+            ServedExample(
+                label="raw HTTP to OpenAI or Anthropic",
+                status="experimental",
+                gen_ai_system="openai",
+                api_surfaces=(GENERIC_WIRE_SURFACE,),
+                url="https://api.openai.com/v1/chat/completions",
+            ),
+            ServedExample(
+                label="OpenAI-compatible local servers (added with a registry override)",
+                status="experimental",
+                gen_ai_system="openai",
+                api_surfaces=(GENERIC_WIRE_SURFACE,),
+                url=None,
+            ),
+        ),
     ),
 )
+
+
+def _with_status(text: str, status: ServedStatus) -> str:
+    return f"experimental: {text}" if status == "experimental" else text
+
+
+def served_surface_help_items() -> tuple[str, ...]:
+    """What ``nova replay --help`` lists as served, built from :data:`SERVED_SURFACES`
+    in table order: one item per example of a row without a ``summary``, one item
+    per row with one. Experimental entries start with ``experimental:``."""
+    items: list[str] = []
+    for surface in SERVED_SURFACES:
+        if surface.summary:
+            labels = ", ".join(e.label for e in surface.examples)
+            items.append(_with_status(f"{surface.summary} {labels}", surface.status))
+        else:
+            items.extend(_with_status(e.label, e.status) for e in surface.examples)
+    return tuple(items)
 
 
 def is_servable(record: Any) -> bool:

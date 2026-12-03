@@ -143,9 +143,11 @@ class CapsuleNotReplayableError(Exception):
 
 class ModelSurfaceNotServableError(Exception):
     """A strict mocked replay refused to start: the capsule records model calls
-    mocked replay cannot serve (ADR-0319) -- an unserved surface (Ollama, Hugging
-    Face, other providers' raw HTTP) or a served surface whose response was never
-    recorded. Run anyway, each would reach the network under a "mocked" label.
+    mocked replay cannot serve (ADR-0319) -- a call no row of
+    ``_servability.SERVED_SURFACES`` serves, typically one whose response was never
+    recorded (wire responses switched off, an older capsule, a binary, non-UTF-8 or
+    over-cap body, a client the wire layer does not read). Run anyway, each would
+    reach the network under a "mocked" label.
 
     Not a divergence: nothing was re-run. Raised *before* anything is spawned;
     the engine records it as ``status: aborted`` with ``error.type:
