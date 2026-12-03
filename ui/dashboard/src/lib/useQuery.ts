@@ -8,13 +8,28 @@
  * Usage:
  *   const runs = useQuery(() => api.listRuns({ limit: 100 }), [refreshTick]);
  *   if (runs.error) return <ErrorBox message={runs.error} onRetry={runs.reload} />;
+ *
+ * A failed load keeps the last good `data` (a transient error must not blank a
+ * panel). The exception is a refusal (HTTP 403, `isRefusal`): the token may no
+ * longer read this panel, so `data` is cleared, `refusal` holds the server's
+ * reason and `error` the shared refusal wording (`refusalText`), so a caller
+ * that renders `error` shows the refusal without knowing about it. The next
+ * success (a reload, the refresh tick) restores the data and clears `refusal`;
+ * any other failure clears it too. A 401 ends the session in `api.ts`; network
+ * errors and 5xx keep the stale data.
  */
 import { useCallback, useEffect, useRef, useState, type DependencyList } from 'react';
+import { isRefusal, refusalText } from './freshness';
 
 export interface QueryState<T> {
   data: T | null;
   loading: boolean;
   error: string | null;
+  /**
+   * The server's reason when the last load was refused (HTTP 403); `data` was
+   * cleared and `error` carries the refusal wording. Null after any other outcome.
+   */
+  refusal: string | null;
   /** Re-run the query (keeps current data visible while reloading). */
   reload: () => void;
 }
@@ -23,6 +38,7 @@ export function useQuery<T>(fn: () => Promise<T>, deps: DependencyList = []): Qu
   const [data, setData] = useState<T | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [refusal, setRefusal] = useState<string | null>(null);
   const inflight = useRef(0);
   const [tick, setTick] = useState(0);
 
@@ -39,11 +55,20 @@ export function useQuery<T>(fn: () => Promise<T>, deps: DependencyList = []): Qu
       (result) => {
         if (cancelled || ticket !== inflight.current) return;
         setData(result);
+        setRefusal(null);
         setLoading(false);
       },
       (e: unknown) => {
         if (cancelled || ticket !== inflight.current) return;
-        setError(e instanceof Error ? e.message : String(e));
+        const message = e instanceof Error ? e.message : String(e);
+        if (isRefusal(e)) {
+          setData(null);
+          setRefusal(message);
+          setError(refusalText(message));
+        } else {
+          setRefusal(null);
+          setError(message);
+        }
         setLoading(false);
       },
     );
@@ -55,5 +80,5 @@ export function useQuery<T>(fn: () => Promise<T>, deps: DependencyList = []): Qu
 
   const reload = useCallback(() => setTick((t) => t + 1), []);
 
-  return { data, loading, error, reload };
+  return { data, loading, error, refusal, reload };
 }

@@ -13,9 +13,16 @@
  * nothing, so an endless scroll cannot grow memory without limit. A page that
  * does not fit is cut, and because no further page is then fetched the server
  * cursor is never reused past the cut. `reset()` (or a deps change) starts over.
+ *
+ * A failed page keeps the items already loaded, except a refusal (HTTP 403,
+ * `isRefusal`) on any page: the token may no longer read this list, so the
+ * items are cleared, `refusal` holds the server's reason and `error` the shared
+ * refusal wording (`refusalText`). The next successful first page (`reset()` or
+ * a deps change) restores the list; a 401 ends the session in `api.ts`.
  */
 import { useCallback, useEffect, useRef, useState, type DependencyList } from 'react';
 import { PAGINATED_MAX_ITEMS, appendBounded } from './boundedList';
+import { isRefusal, refusalText } from './freshness';
 
 export interface CursorPage<T> {
   items: T[];
@@ -41,6 +48,8 @@ export interface PaginatedState<T> {
   /** True only while fetching an ADDITIONAL page (initial load uses `loading`). */
   loadingMore: boolean;
   error: string | null;
+  /** The server's reason when the last page was refused (HTTP 403); the items were cleared. */
+  refusal: string | null;
   /** Total items server-side, when reported. */
   total: number | null;
   approximate: boolean;
@@ -73,6 +82,7 @@ export function usePaginatedQuery<T>(
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [refusal, setRefusal] = useState<string | null>(null);
   const [total, setTotal] = useState<number | null>(null);
   const [approximate, setApproximate] = useState(false);
   const [hasMore, setHasMore] = useState(false);
@@ -114,6 +124,7 @@ export function usePaginatedQuery<T>(
         setHasMore(more && !full);
         if (page.total !== undefined) setTotal(page.total ?? null);
         setApproximate(Boolean(page.approximate));
+        setRefusal(null);
       } else {
         const offset = append ? offsetRef.current : 0;
         const page = await src.fetch(offset, src.pageSize);
@@ -127,10 +138,27 @@ export function usePaginatedQuery<T>(
         if (page.total !== undefined) setTotal(page.total ?? null);
         setCapped(full);
         setHasMore(more && !full);
+        setRefusal(null);
       }
     } catch (e) {
       if (ticket !== inflight.current) return;
-      setError(e instanceof Error ? e.message : String(e));
+      const message = e instanceof Error ? e.message : String(e);
+      if (isRefusal(e)) {
+        // Drop every page held, not only the refused one; no further page is offered.
+        countRef.current = 0;
+        cursorRef.current = null;
+        offsetRef.current = 0;
+        setItems([]);
+        setTotal(null);
+        setApproximate(false);
+        setHasMore(false);
+        setCapped(false);
+        setRefusal(message);
+        setError(refusalText(message));
+      } else {
+        setRefusal(null);
+        setError(message);
+      }
     } finally {
       if (ticket === inflight.current) {
         setLoading(false);
@@ -152,5 +180,5 @@ export function usePaginatedQuery<T>(
 
   const reset = useCallback(() => setResetTick((t) => t + 1), []);
 
-  return { items, loading, loadingMore, error, total, approximate, hasMore, capped, maxItems, loadMore, reset };
+  return { items, loading, loadingMore, error, refusal, total, approximate, hasMore, capped, maxItems, loadMore, reset };
 }

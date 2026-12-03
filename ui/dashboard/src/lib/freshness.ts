@@ -9,11 +9,45 @@
  * and turns them into the words the UI shows:
  *
  *   live · connecting… · reconnected — refreshing… · reconnecting… ·
- *   offline — showing data from HH:MM · update failed — showing data from HH:MM
+ *   offline — showing data from HH:MM · update failed — showing data from HH:MM ·
+ *   access refused — nothing shown
  *
  * plus a secondary "last updated 2 min ago". Stale data is never labelled
- * "live". Pure functions, no React: tests/unit/freshness.test.ts.
+ * "live". A refusal (HTTP 403, on the list reload or on the stream's handshake)
+ * is the one failure that drops the list instead of keeping it, labelled.
+ * Pure functions, no React: tests/unit/freshness.test.ts.
  */
+
+/**
+ * A refusal (HTTP 403): the token is known but its scope may not read this.
+ * Every data-loading path drops the data it holds on one and shows the reason
+ * (`refusalText`) instead of keeping it on screen as "stale". Only a 403 is a
+ * refusal: a 422 (a validation refusal some panels render themselves), a 401
+ * (the session ends in `api.ts`) and every other failure are not.
+ *
+ * Structural on purpose (an `Error` carrying `status === 403`, which is what
+ * `ServeApiError` is): this module imports nothing, so the shared hooks keep
+ * working where `api.ts` is replaced by a test double.
+ */
+export function isRefusal(e: unknown): e is Error & { status: 403 } {
+  return e instanceof Error && (e as { status?: unknown }).status === 403;
+}
+
+/**
+ * The one wording for a refusal (HTTP 403), shared by every data-loading path
+ * (polled panels, `useQuery`, `usePaginatedQuery`, the Runs list and its
+ * stream): the state word of the freshness indicators ...
+ */
+export const REFUSED_LABEL = 'access refused — nothing shown';
+
+/**
+ * ... and the message that replaces a refused panel's content. `reason` is the
+ * server's own reason (its `detail`); `what` names what the token could not
+ * read ("alerts", "the runs list"). Shown instead of the data, never next to it.
+ */
+export function refusalText(reason: string, what = 'this panel'): string {
+  return `Access refused (${reason}). What was shown before was cleared; ask for a token whose scope can read ${what}.`;
+}
 
 /** A dropped stream counts as offline after this long without reconnecting. */
 export const OFFLINE_AFTER_MS = 30_000;
@@ -36,11 +70,19 @@ export interface LiveTracker {
   syncFailed: boolean;
   /** The browser reports no network (`navigator.onLine === false`). */
   browserOffline: boolean;
+  /**
+   * The last reload or stream handshake was refused (HTTP 403) and the list was
+   * cleared. Cleared by the next outcome of any other kind (a reload, an open
+   * stream, a failure that is not a refusal), so it never names the wrong cause.
+   * Optional: absent means false.
+   */
+  refused?: boolean;
 }
 
 export type LiveEvent =
   | { type: 'synced'; at: number }
   | { type: 'sync-failed'; at: number }
+  | { type: 'refused'; at: number }
   | { type: 'resync-started'; at: number }
   | { type: 'stream-open'; at: number; reconnected?: boolean }
   | { type: 'stream-message'; at: number }
@@ -54,7 +96,8 @@ export type LivePhase =
   | 'resyncing'
   | 'reconnecting'
   | 'offline'
-  | 'stale';
+  | 'stale'
+  | 'refused';
 
 export const INITIAL_LIVE_TRACKER: LiveTracker = {
   streamOpen: false,
@@ -64,6 +107,7 @@ export const INITIAL_LIVE_TRACKER: LiveTracker = {
   resyncing: false,
   syncFailed: false,
   browserOffline: false,
+  refused: false,
 };
 
 /** True while the list is both streamed and reloaded since the last gap. */
@@ -74,9 +118,12 @@ function isCurrent(s: LiveTracker): boolean {
 export function reduceLive(s: LiveTracker, e: LiveEvent): LiveTracker {
   switch (e.type) {
     case 'synced':
-      return { ...s, currentAt: e.at, resyncing: false, syncFailed: false };
+      return { ...s, currentAt: e.at, resyncing: false, syncFailed: false, refused: false };
     case 'sync-failed':
-      return { ...s, resyncing: false, syncFailed: true };
+      return { ...s, resyncing: false, syncFailed: true, refused: false };
+    case 'refused':
+      // The list was dropped: there is no "data from HH:MM" left to label.
+      return { ...s, resyncing: false, syncFailed: false, currentAt: null, refused: true };
     case 'resync-started':
       return { ...s, resyncing: true };
     case 'stream-open':
@@ -87,6 +134,7 @@ export function reduceLive(s: LiveTracker, e: LiveEvent): LiveTracker {
         everOpened: true,
         downSince: null,
         resyncing: e.reconnected ? true : s.resyncing,
+        refused: false,
       };
     case 'stream-message':
       // A pushed run only keeps the list current if nothing was missed before it.
@@ -116,6 +164,7 @@ export function reduceLive(s: LiveTracker, e: LiveEvent): LiveTracker {
 
 export function livePhase(s: LiveTracker, now: number): LivePhase {
   if (s.browserOffline) return 'offline';
+  if (s.refused) return 'refused';
   if (s.streamOpen) {
     if (s.resyncing) return 'resyncing';
     if (s.syncFailed) return 'stale';
@@ -198,6 +247,14 @@ export function describeFreshness(
         detail: updated,
         tone: 'bad',
         title: 'Reloading the list failed. Use refresh to try again; the list is not current.',
+      };
+    case 'refused':
+      return {
+        label: REFUSED_LABEL,
+        detail: null,
+        tone: 'bad',
+        title:
+          'The server refused this request (HTTP 403): the token in use may not read this list. The runs shown before were cleared; the live stream keeps retrying with growing delays and the list comes back on the next successful load.',
       };
     case 'connecting':
     default:

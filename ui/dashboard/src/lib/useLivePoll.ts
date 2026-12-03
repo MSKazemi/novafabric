@@ -28,12 +28,10 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { pollDeadlineMs, usePolling, type PollingOptions } from './usePolling';
 import { INITIAL_POLL_TRACKER, reducePoll, type PollTracker } from './pollFreshness';
-import { ServeApiError } from './api';
+import { isRefusal } from './freshness';
 
-/** A refusal (HTTP 403): the held data must go, not stay on screen as "stale". */
-export function isRefusal(e: unknown): boolean {
-  return e instanceof ServeApiError && e.status === 403;
-}
+/** A refusal (HTTP 403): the held data must go, not stay on screen as "stale". Lives in `freshness.ts`. */
+export { isRefusal };
 
 export interface LivePollState<T> {
   data: T | null;
