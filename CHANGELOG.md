@@ -396,6 +396,14 @@ longer forwards the submitting shell's environment (ADR-0270).
   under 5 GiB, FAIL under 1 GiB) and secret-length (WARN under 16 characters) thresholds as
   heuristics. CI renders the stock chart with a throwaway password and checks that it refuses
   without one. Refs #223, #242.
+- **Five more dashboard specs in the real-browser gate (#400, #280).** `browser-gates` in `ci.yml` now
+  also runs `dashboard-sidebar.spec.ts` (sidebar width, truncation, shortcut hint, group collapse),
+  `dashboard-onboarding.spec.ts` (first-run guide, copy-only command, axe),
+  `dashboard-triage.spec.ts` (read-only alert and incident triage), `dashboard-trust-checks.spec.ts`
+  (per-check verification list, axe) and `dashboard-diff-aligned.spec.ts` (aligned A/B comparison),
+  plus `error-boundary.spec.ts`, the Node-side check of the per-view error fallback. Each browser test
+  now first asserts that its view rendered (not an error fallback or loading state) before anything
+  else, so a broken view cannot pass by showing nothing. Docs: `docs/ci.md`.
 
 - **The MetadataStore Alembic track keeps its stamp in its own version table, and server mode migrates both tracks.** The registry track keeps `alembic_version`, which the server's schema-skew guard reads, unchanged. The MetadataStore track (`nova db upgrade`'s default) now stamps `alembic_version_metadata`. Before it migrates, it moves a stamp an earlier build left in `alembic_version` (exactly one MetadataStore revision there, nothing in its own table), copying and deleting in one transaction. It refuses, naming upgrade-guide §4b, when both tables hold a MetadataStore stamp or when `alembic_version` holds that revision next to other rows. In server mode the Docker entrypoint and the Helm chart's init container (now under `set -e`) run the MetadataStore track to its head first, then the registry track at `NOVA_DB_REVISION` / `dbRevision`. The MetadataStore tables are therefore created by the migrations: `runs` is partitioned and the knowledge-graph tables exist, where the server's own `bootstrap()` built neither. A missing `CREATE ROLE … BYPASSRLS` privilege now fails the init container rather than the first MetadataStore call. What changes for operators: upgrading a database the server bootstrapped itself rebuilds `runs` once, which needs a superuser or `BYPASSRLS` role. Rolling back a MetadataStore-only database to an older build needs the reverse stamp move in upgrade-guide §4b; server mode needs none. A move logs one WARNING line (`moved the MetadataStore stamp … (one-time)`), so it shows in the init-container log. Concurrent runs are serialized: on Postgres by a transaction-scoped advisory lock over the move and the migrations, on SQLite by taking the write lock (`BEGIN IMMEDIATE`) before the move. `nova backup create --profile pg` records the revision from `alembic_version_metadata`; its fallback to `alembic_version` accepts only a MetadataStore revision (`v…`), so a registry stamp is never recorded as one. Tests: `tests/metadata_store/test_metadata_version_table.py`, `tests/metadata_store/test_metadata_version_table_postgres.py`, `tests/backup/test_pg_metadata_revision_source.py`, `tests/deploy/test_entrypoint_migrates_the_registry_track.py`, `tests/deploy/test_chart_migrates_the_registry_track.py`. Refs #343.
 
@@ -952,6 +960,15 @@ longer forwards the submitting shell's environment (ADR-0270).
   counts what was recreated. The manifest format is unchanged, so sets made by v0.109.0 and earlier
   restore correctly too, and older binaries still read new sets. Tests:
   `tests/backup/test_restore_required_capsule_dirs.py`.
+- **Dashboard: the sidebar's `g <key>` shortcut hint no longer covers a row's badge or count (#400).**
+  The hint was absolutely positioned at the row's right edge, on top of the badge/count, so hovering
+  any of the 19 rows with one painted the hint 8 px over it; widening the sidebar had not fixed it.
+  The hint now has its own slot after the badge, invisible until hover, so the badge stays readable
+  and nothing in the row moves when the hint appears. It now also shows when a row has keyboard
+  focus. Screen readers see no change: the hint stays `aria-hidden`, and the row's title still names
+  the shortcut. Tests:
+  `ui/dashboard/tests/e2e/dashboard-sidebar.spec.ts` (measured in Chromium),
+  `ui/dashboard/tests/unit/sidebar-shortcut-hint.test.tsx`.
 
 - **A database that both Alembic tracks migrated no longer loses one track's stamp.** Both tracks wrote the default `alembic_version` table, so whichever ran second overwrote the other's stamp and the next run of the first failed with `Can't locate revision`. The containers worked around it by migrating only the registry track in server mode. A database an earlier chart or image stamped `v005` stayed in `Init:CrashLoopBackOff` until a manual repair; upgrading now repairs it, because the MetadataStore step moves `v005` to its own table and the registry step then creates the registry tables. The strict xfail in `tests/server/test_schema_skew_track_names.py` is now a passing test that migrates both tracks into one database and checks the guard. Refs #343.
 

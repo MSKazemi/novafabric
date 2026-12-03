@@ -70,6 +70,7 @@ test('an older server without first_divergence shows "not derivable", never iden
   await gotoDashboard(page, 'run_a=run-001&run_b=run-002');
 
   const view = page.getByTestId('aligned-diff');
+  await expect(view.getByRole('heading', { name: 'Aligned comparison' })).toBeVisible();
   await expect(view.getByText(/Not derivable\./)).toBeVisible();
   await expect(view.getByText('The runs differ.')).toBeVisible();
   await expect(view.getByText(/No differences/)).toHaveCount(0);

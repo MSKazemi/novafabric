@@ -643,6 +643,15 @@ jobs:
   #                              axe (serious/critical) on the site and the
   #                              dashboard views, Runs list truncation and
   #                              errors, shell boot, navigation and shortcuts
+  #   dashboard-sidebar.spec.ts  sidebar width, no truncated label, the shortcut
+  #                              hint never over a badge (hover or keyboard
+  #                              focus), group collapse
+  #   dashboard-onboarding, dashboard-triage, dashboard-trust-checks,
+  #   dashboard-diff-aligned (.spec.ts)
+  #                              first-run guide, read-only alert/incident
+  #                              triage, Integrity per-check list, aligned diff
+  #   error-boundary.spec.ts     Node only (opens no page): the per-view error
+  #                              fallback's contract
   #
   # Counts and bytes only, no wall-clock thresholds. Part of ci.yml (no path
   # filter), so a red gate blocks a release through require-green-ci.yml.

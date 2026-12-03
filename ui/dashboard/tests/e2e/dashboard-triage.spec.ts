@@ -31,6 +31,7 @@ const ALERTS = {
 test('alert triage targets the failed capsule, labels the claimed run unverified, posts nothing', async ({ page }) => {
   await mockApi(page, { '/api/alerts/recent': { body: ALERTS } });
   await gotoDashboard(page, 'tab=alerts');
+  await expect(page.getByRole('button', { name: 'Triage alert ops.seal.verify_failed about capsule:3f2a' })).toBeVisible();
   // From here on, the triage journey must not send a single non-GET API request,
   // and must not load the run the failed capsule merely claims.
   const posts: string[] = [];
@@ -63,6 +64,7 @@ test('alert triage targets the failed capsule, labels the claimed run unverified
 test('an alert without a recorded run says so instead of guessing', async ({ page }) => {
   await mockApi(page, { '/api/alerts/recent': { body: ALERTS } });
   await gotoDashboard(page, 'tab=alerts');
+  await expect(page.getByRole('button', { name: 'Triage alert ops.quota.breached about quota:capsules' })).toBeVisible();
   await page.getByRole('button', { name: 'Triage alert ops.quota.breached about quota:capsules' }).click();
   const panel = page.getByRole('dialog', { name: /Triage — ops.quota.breached/ });
   await expect(panel.getByText('No run linked — the alert source did not record a run id.')).toBeVisible();
@@ -75,6 +77,7 @@ test('incident triage opens from the row, and Open run lands on that run with Ba
     '/api/runs/run-001': { body: capsule('run-001') },
   });
   await gotoDashboard(page, 'tab=incidents');
+  await expect(page.getByRole('button', { name: 'Triage incident Fixture incident' })).toBeVisible();
   await page.getByRole('button', { name: 'Triage incident Fixture incident' }).click();
   const panel = page.getByRole('dialog', { name: /Triage — Fixture incident/ });
   await expect(panel.getByText('nova incident status inc-001')).toBeVisible();
