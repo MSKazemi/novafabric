@@ -967,6 +967,63 @@ export interface RunStreamStatus {
    * means false.
    */
   waitingForVisible?: boolean;
+  /**
+   * The server's reason when the last handshake was refused (HTTP 403): the
+   * token may no longer read the run list, so the caller must drop the runs it
+   * shows and show this instead. Cleared only by an open: while a refusal is
+   * known, later failed handshakes are not asked about again (each probe the
+   * server refuses is one more audited denial). Optional: absent means not refused.
+   */
+  refused?: string | null;
+}
+
+/** How long the refusal probe of a failed handshake may take (ms). */
+export const RUN_STREAM_PROBE_TIMEOUT_MS = 10_000;
+
+/**
+ * Why did the stream's handshake fail? `EventSource` reports every failure as a
+ * bare `error` event, with no HTTP status. So after a handshake that never
+ * opened, the same URL is asked once with `fetch` (token in the header, never
+ * the URL), which does see the status: a 403 resolves to the server's reason,
+ * anything else (an open stream, a 5xx, no answer) resolves to null. A 401
+ * ends the session exactly as every other request does (the connection is
+ * cleared and the app returns to the connect screen) and resolves to null.
+ * A stream that does open is cancelled at once; the probe never reads events.
+ * `signal` cancels the probe (the stream was closed or a newer handshake began).
+ * Never rejects.
+ */
+export async function probeRunStreamRefusal(
+  timeoutMs: number = RUN_STREAM_PROBE_TIMEOUT_MS,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const { token, base } = getCfg();
+  if (!token || typeof fetch !== 'function' || signal?.aborted) return null;
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), timeoutMs);
+  const cancel = () => abort.abort();
+  signal?.addEventListener('abort', cancel);
+  try {
+    const res = await fetch(`${base}/api/runs/stream`, withBearer(token, { signal: abort.signal }));
+    if (res.status === 401) {
+      clearConnection();
+      emitAuthChange();
+      return null;
+    }
+    if (res.status !== 403) return null;
+    let message = `${res.status} ${res.statusText}`.trim();
+    try {
+      message = bodyMessage(await res.json(), message);
+    } catch {
+      /* keep the status line */
+    }
+    return message;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', cancel);
+    abort.abort(); // an open stream is closed, not read
+  }
 }
 
 /**
@@ -1031,11 +1088,16 @@ export function jitteredBackoffDelay(
 export function openManagedRunStream(
   onRun: (run: RunSummary) => void,
   onStatus?: (connected: boolean, status: RunStreamStatus) => void,
-  opts: { random?: () => number } = {},
+  opts: {
+    random?: () => number;
+    /** Why a handshake failed: the server's reason on a 403, else null (tests inject one). */
+    probe?: (signal: AbortSignal) => Promise<string | null>;
+  } = {},
 ): RunStreamHandle {
   const { token, base } = getCfg();
   const url = `${base}/api/runs/stream?token=${encodeURIComponent(token ?? '')}`;
   const random = opts.random ?? Math.random;
+  const probe = opts.probe ?? ((signal: AbortSignal) => probeRunStreamRefusal(RUN_STREAM_PROBE_TIMEOUT_MS, signal));
   let es: EventSource | null = null;
   let closed = false;
   let attempt = 0;
@@ -1044,6 +1106,19 @@ export function openManagedRunStream(
   let waitingForNetwork = false;
   let waitingForVisible = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  /** The reason the last handshake was refused (HTTP 403); null otherwise. */
+  let refused: string | null = null;
+  /** The last reported state, so a late probe result can be re-reported as is. */
+  let lastConnected = false;
+  let lastRetryInMs: number | null = null;
+  /** Counts handshakes; a probe answers only for the handshake that started it. */
+  let handshake = 0;
+  /** The probe in flight, aborted by close() and by the next handshake. */
+  let probing: AbortController | null = null;
+  const stopProbe = (): void => {
+    probing?.abort();
+    probing = null;
+  };
 
   const browserOffline = (): boolean =>
     typeof navigator !== 'undefined' && navigator.onLine === false;
@@ -1051,9 +1126,32 @@ export function openManagedRunStream(
     typeof document !== 'undefined' && document.hidden === true;
 
   const report = (connected: boolean, retryInMs: number | null, reconnected = false): void => {
+    lastConnected = connected;
+    lastRetryInMs = retryInMs;
     onStatus?.(connected, {
-      connected, reconnected, attempt, retryInMs, waitingForNetwork, waitingForVisible,
+      connected, reconnected, attempt, retryInMs, waitingForNetwork, waitingForVisible, refused,
     });
+  };
+
+  /**
+   * Ask why a handshake failed. Retrying is not held up by it (the backoff is
+   * already scheduled). Only a 403 is reported, and only while no newer
+   * handshake has started; a newer handshake or close() aborts the probe.
+   */
+  const explainFailedHandshake = (id: number): void => {
+    stopProbe();
+    const ctl = new AbortController();
+    probing = ctl;
+    void probe(ctl.signal).then(
+      (reason) => {
+        if (probing === ctl) probing = null;
+        if (ctl.signal.aborted || closed || id !== handshake || es !== null) return;
+        if (!reason || reason === refused) return;
+        refused = reason;
+        report(lastConnected, lastRetryInMs);
+      },
+      () => { if (probing === ctl) probing = null; /* a probe that throws explains nothing */ },
+    );
   };
 
   /** True (and reported) when the attempt must wait for the tab to become visible. */
@@ -1090,13 +1188,16 @@ export function openManagedRunStream(
     // The first connection opens even in a background tab; only retries wait.
     if (hadFailure && deferWhileHidden()) return;
     waitingForVisible = false;
+    stopProbe(); // a newer handshake: the last one's probe no longer matters
     const current = new EventSource(url);
+    const id = ++handshake;
     es = current;
     current.onopen = () => {
       if (closed || es !== current) return;
       openedAt = Date.now();
       const reconnected = hadFailure;
       hadFailure = false;
+      refused = null;
       report(true, null, reconnected);
     };
     current.onmessage = (ev) => {
@@ -1106,6 +1207,9 @@ export function openManagedRunStream(
     };
     current.onerror = () => {
       if (closed || es !== current) return;
+      // A handshake that never opened may have been refused; a drop after an
+      // open was not (the server checks the token only at the handshake).
+      const neverOpened = openedAt === null;
       if (openedAt !== null && Date.now() - openedAt >= RUN_STREAM_BACKOFF.stableMs) attempt = 0;
       openedAt = null;
       current.close();
@@ -1113,6 +1217,9 @@ export function openManagedRunStream(
       hadFailure = true;
       attempt += 1;
       scheduleRetry();
+      // Ask once per refusal episode: while a refusal is known (until an open
+      // clears it), a failed handshake is not probed again.
+      if (neverOpened && refused === null) explainFailedHandshake(id);
     };
   }
 
@@ -1144,6 +1251,7 @@ export function openManagedRunStream(
       if (typeof window !== 'undefined') window.removeEventListener('online', onOnline);
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
       if (timer) { clearTimeout(timer); timer = null; }
+      stopProbe();
       if (es) { es.close(); es = null; }
     },
   };

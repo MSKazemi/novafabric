@@ -4,7 +4,8 @@
  */
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RunStreamStatus, RunSummary } from '@/lib/api';
+import { ServeApiError, type RunStreamStatus, type RunSummary } from '@/lib/api';
+import { refusalText } from '@/lib/freshness';
 
 const searchRuns = vi.fn();
 let pushRun: (r: RunSummary) => void = () => {};
@@ -120,6 +121,107 @@ describe('useRunSearch live list', () => {
     expect(runs).toHaveLength(LIVE_RUNS_MAX);
     expect(runs.some((r) => r.run_id === oldest)).toBe(true);
     expect(runs.some((r) => r.run_id === `old${LIVE_RUNS_MAX - 2}`)).toBe(false);
+  });
+});
+
+describe('useRunSearch on a refusal (HTTP 403)', () => {
+  beforeEach(() => { searchRuns.mockReset(); token = null; });
+  const REASON = "scope 'read' required for GET /api/runs/search; credential holds no recognised scope";
+
+  it('a refused reload clears the list and shows the refusal; the next success restores it', async () => {
+    searchRuns.mockResolvedValueOnce(page(['r1', 'r2']));
+    const { result, rerender } = renderHook((p: typeof props) => useRunSearch(p), { initialProps: props });
+    await waitFor(() => expect(result.current.runs).toHaveLength(2));
+
+    searchRuns.mockRejectedValueOnce(new ServeApiError(403, REASON));
+    rerender({ ...props, refreshTick: 1 });
+    await waitFor(() => expect(result.current.refusal).toBe(REASON));
+    expect(result.current.runs).toBeNull();
+    expect(result.current.error).toBe(refusalText(REASON, 'the runs list'));
+    expect(livePhase(result.current.liveTracker, Date.now())).toBe('refused');
+
+    searchRuns.mockResolvedValueOnce(page(['r3']));
+    rerender({ ...props, refreshTick: 2 });
+    await waitFor(() => expect(result.current.runs?.map((r) => r.run_id)).toEqual(['r3']));
+    expect(result.current.refusal).toBeNull();
+    expect(result.current.error).toBeNull();
+    expect(livePhase(result.current.liveTracker, Date.now())).not.toBe('refused');
+  });
+
+  it('while refused, runs pushed by a stream still open are dropped; a successful reload lets them in again', async () => {
+    searchRuns.mockResolvedValueOnce(page(['r1']));
+    const counts: number[] = [];
+    const { result, rerender } = renderHook((p: typeof props) => useRunSearch(p), {
+      initialProps: { ...props, onCountChange: (n: number) => counts.push(n) },
+    });
+    await waitFor(() => expect(result.current.runs).toHaveLength(1));
+    act(() => pushStatus(true, status(true))); // the stream is open (checked only at its handshake)
+
+    searchRuns.mockRejectedValueOnce(new ServeApiError(403, REASON));
+    rerender({ ...props, refreshTick: 1, onCountChange: (n: number) => counts.push(n) });
+    await waitFor(() => expect(result.current.refusal).toBe(REASON));
+    const countsBefore = counts.length;
+
+    act(() => pushRun({ run_id: 'pushed-while-refused' } as RunSummary));
+    expect(result.current.runs).toBeNull();
+    expect(counts).toHaveLength(countsBefore); // no count bump either
+
+    searchRuns.mockResolvedValueOnce(page(['r2']));
+    rerender({ ...props, refreshTick: 2, onCountChange: (n: number) => counts.push(n) });
+    await waitFor(() => expect(result.current.runs?.map((r) => r.run_id)).toEqual(['r2']));
+    act(() => pushRun({ run_id: 'r3' } as RunSummary));
+    expect(result.current.runs?.map((r) => r.run_id)).toEqual(['r3', 'r2']);
+  });
+
+  it('a 5xx reload keeps the list, labelled stale, and is not a refusal', async () => {
+    searchRuns.mockResolvedValueOnce(page(['r1']));
+    const { result, rerender } = renderHook((p: typeof props) => useRunSearch(p), { initialProps: props });
+    await waitFor(() => expect(result.current.runs).toHaveLength(1));
+    searchRuns.mockRejectedValueOnce(new ServeApiError(503, 'unavailable'));
+    rerender({ ...props, refreshTick: 1 });
+    await waitFor(() => expect(result.current.error).toBe('unavailable'));
+    expect(result.current.runs).toHaveLength(1);
+    expect(result.current.refusal).toBeNull();
+  });
+
+  it('a refused "Load more" page clears the whole list', async () => {
+    searchRuns
+      .mockResolvedValueOnce(page(['r1'], 'c1', 10))
+      .mockRejectedValueOnce(new ServeApiError(403, REASON));
+    const { result } = renderHook(() => useRunSearch(props));
+    await waitFor(() => expect(result.current.runs).toHaveLength(1));
+    await act(async () => { await result.current.loadMore(); });
+    expect(result.current.runs).toBeNull();
+    expect(result.current.refusal).toBe(REASON);
+    expect(result.current.hasMore).toBe(false);
+  });
+
+  it('a refused stream handshake clears the list once; the next open reloads and restores it', async () => {
+    searchRuns.mockResolvedValueOnce(page(['r1']));
+    const { result } = renderHook(() => useRunSearch(props));
+    await waitFor(() => expect(result.current.runs).toHaveLength(1));
+    act(() => pushStatus(true, status(true)));
+
+    act(() => pushStatus(false, status(false)));
+    act(() => pushStatus(false, { ...status(false), refused: REASON }));
+    expect(result.current.runs).toBeNull();
+    expect(result.current.refusal).toBe(REASON);
+    expect(result.current.error).toBe(refusalText(REASON, 'the runs list'));
+    expect(livePhase(result.current.liveTracker, Date.now())).toBe('refused');
+
+    // Later retries that are still refused do not re-clear a list restored meanwhile.
+    searchRuns.mockResolvedValueOnce(page(['r2']));
+    await act(async () => { await result.current.refresh(); });
+    expect(result.current.runs).toHaveLength(1);
+    act(() => pushStatus(false, { ...status(false), refused: REASON }));
+    expect(result.current.runs).toHaveLength(1);
+
+    // The stream opens again: the list reloads (no replay) and is restored.
+    searchRuns.mockResolvedValueOnce(page(['r3', 'r2']));
+    await act(async () => { pushStatus(true, { ...status(true, true), refused: null }); });
+    await waitFor(() => expect(result.current.runs?.map((r) => r.run_id)).toEqual(['r3', 'r2']));
+    expect(result.current.refusal).toBeNull();
+    expect(livePhase(result.current.liveTracker, Date.now())).toBe('live');
   });
 });
 

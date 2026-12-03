@@ -6,6 +6,7 @@ import TruncationNotice from '../../ui/TruncationNotice';
 import Badge from '../../ui/primitives/Badge';
 import Button from '../../ui/primitives/Button';
 import { useLivePoll } from '../../../lib/useLivePoll';
+import { refusalText } from '../../../lib/freshness';
 import PollFreshnessIndicator from '../../ui/PollFreshnessIndicator';
 import TriagePanel from '../triage/TriagePanel';
 import { alertTriage } from '../triage/triageModel';
@@ -212,7 +213,7 @@ export default function AlertsTab({ onInvestigate }: AlertsTabProps = {}) {
             data
               ? null
               : query.refusal !== null
-                ? `Access refused (${query.refusal}). The rows shown before were cleared; ask for a token whose scope can read alerts.`
+                ? refusalText(query.refusal, 'alerts')
                 : query.error
           }
           onRetry={() => void query.refresh()}

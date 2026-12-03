@@ -8,6 +8,19 @@
  * filter it, which is why this stays a bespoke hook rather than adopting
  * `usePaginatedQuery` (the shared hook owns its items internally and has no
  * external mutation path).
+ *
+ * A failed load keeps the runs already listed, labelled stale. A refusal
+ * (HTTP 403) does not: on a reload, a "Load more" page, or the live stream's
+ * handshake, the list is dropped (`runs` = null), `refusal` holds the server's
+ * reason and `error` the shared refusal wording, and the tracker says
+ * "access refused — nothing shown". The stream keeps retrying with backoff; its
+ * next open reloads the list, and the next successful load restores it.
+ *
+ * While refused, runs the stream pushes are dropped, not prepended: a stream
+ * opened before the refusal stays open (the server checks the token only at the
+ * handshake), and prepending to the cleared list would show rows under "access
+ * refused". The stream is deliberately not closed: dropping is enough, and the
+ * next successful reload is a full first page, so nothing dropped is missed.
  */
 import { useState, useEffect, useCallback, useRef, type Dispatch, type SetStateAction } from 'react';
 import { api, getConnection, openManagedRunStream, type RunStreamHandle } from '../../../../lib/api';
@@ -15,7 +28,7 @@ import type { RunSummary } from '../../../../lib/api';
 import { withBearer } from '../../../../lib/bearer';
 import type { RunCostEntry, StatusFilter } from './types';
 import { LIVE_RUNS_MAX, appendBounded, chunk, isAtCap, prependBounded, pruneRecord } from '../../../../lib/boundedList';
-import type { LiveTracker } from '../../../../lib/freshness';
+import { isRefusal, refusalText, type LiveTracker } from '../../../../lib/freshness';
 import { useLiveTracker } from '../../../../lib/useLiveTracker';
 
 const PAGE_SIZE = 50;
@@ -52,6 +65,8 @@ export interface RunSearchState {
   runs: RunSummary[] | null;
   setRuns: Dispatch<SetStateAction<RunSummary[] | null>>;
   error: string | null;
+  /** The server's reason when the list or its stream was refused (HTTP 403); `runs` was cleared. */
+  refusal: string | null;
   totalApprox: number;
   hasMore: boolean;
   loadingMore: boolean;
@@ -87,6 +102,7 @@ export function useRunSearch({
 }): RunSearchState {
   const [runs, setRuns] = useState<RunSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [refusal, setRefusal] = useState<string | null>(null);
   const [costMap, setCostMap] = useState<Record<string, RunCostEntry>>({});
 
   // Cursor-based pagination state (B-1)
@@ -112,6 +128,20 @@ export function useRunSearch({
   // frontend-dashboard-12).
   const generation = useRef(0);
 
+  /** True from a refusal until the next successful load: pushed runs are dropped. */
+  const refusedRef = useRef(false);
+
+  /** Drop the list and say why (HTTP 403); a later successful load restores it. */
+  const refuse = useCallback((reason: string) => {
+    refusedRef.current = true;
+    setRuns(null);
+    setNextCursor(null);
+    setHasMore(false);
+    setRefusal(reason);
+    setError(refusalText(reason, 'the runs list'));
+    dispatchLive({ type: 'refused', at: Date.now() });
+  }, [dispatchLive]);
+
   const refresh = useCallback(async () => {
     const mine = ++generation.current;
     setError(null);
@@ -125,20 +155,27 @@ export function useRunSearch({
         until: endOfDay(until),
       });
       if (mine !== generation.current) return;
+      refusedRef.current = false;
       setRuns(r.items);
       setNextCursor(r.next_cursor);
       setTotalApprox(r.total_approx);
       totalApproxRef.current = r.total_approx;
       setHasMore(r.next_cursor !== null);
       onCountChange?.(r.total_approx);
+      setRefusal(null);
       dispatchLive({ type: 'synced', at: Date.now() });
     } catch (e) {
       if (mine === generation.current) {
-        setError((e as Error).message);
-        dispatchLive({ type: 'sync-failed', at: Date.now() });
+        if (isRefusal(e)) {
+          refuse(e.message);
+        } else {
+          setRefusal(null);
+          setError((e as Error).message);
+          dispatchLive({ type: 'sync-failed', at: Date.now() });
+        }
       }
     }
-  }, [onCountChange, search, since, until, statusFilter, dispatchLive]);
+  }, [onCountChange, search, since, until, statusFilter, dispatchLive, refuse]);
   const refreshRef = useRef(refresh);
   useEffect(() => { refreshRef.current = refresh; }, [refresh]);
 
@@ -162,11 +199,14 @@ export function useRunSearch({
       setNextCursor(r.next_cursor);
       setHasMore(r.next_cursor !== null);
     } catch (e) {
-      if (mine === generation.current) setError((e as Error).message);
+      if (mine === generation.current) {
+        if (isRefusal(e)) refuse(e.message);
+        else setError((e as Error).message);
+      }
     } finally {
       setLoadingMore(false);
     }
-  }, [nextCursor, loadingMore, capped, search, since, until, statusFilter]);
+  }, [nextCursor, loadingMore, capped, search, since, until, statusFilter, refuse]);
 
   useEffect(() => { refresh(); }, [refresh, refreshTick]);
   // Keep ref current so the SSE callback (captured once) always calls the latest prop
@@ -176,9 +216,15 @@ export function useRunSearch({
   // (the oldest drop off the tail). The managed stream reconnects with jittered
   // backoff; an open after a gap reloads the list, because the stream does not
   // replay the runs it missed, and the freshness tracker says "refreshing…" until then.
+  // A refused handshake (HTTP 403) drops the list once, when the refusal starts;
+  // the stream keeps retrying, and its next open reloads the list.
+  const refuseRef = useRef(refuse);
+  useEffect(() => { refuseRef.current = refuse; }, [refuse]);
   useEffect(() => {
+    let streamRefused: string | null = null;
     const handle = openManagedRunStream(
       (newRun) => {
+        if (refusedRef.current) return; // refused: nothing may be shown until a load succeeds
         setRuns(prev => prependBounded(prev, newRun, LIVE_RUNS_MAX, r => r.run_id, selectedRef.current));
         dispatchLive({ type: 'stream-message', at: Date.now() });
         const next = totalApproxRef.current + 1;
@@ -188,6 +234,13 @@ export function useRunSearch({
       },
       (connected, status) => {
         setLiveConnected(connected);
+        const reason = status?.refused ?? null;
+        const refusedNow = reason !== null && reason !== streamRefused;
+        streamRefused = reason;
+        if (refusedNow) {
+          refuseRef.current(reason);
+          return;
+        }
         const at = Date.now();
         if (connected) {
           const reconnected = Boolean(status?.reconnected);
@@ -234,7 +287,7 @@ export function useRunSearch({
   }, [runs]);
 
   return {
-    runs, setRuns, error, totalApprox,
+    runs, setRuns, error, refusal, totalApprox,
     // At the cap there is no further page to load: the UI says "showing the latest N".
     hasMore: hasMore && !capped,
     loadingMore, liveConnected, liveTracker, capped, listMax: LIVE_RUNS_MAX,
