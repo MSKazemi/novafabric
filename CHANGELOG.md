@@ -325,6 +325,25 @@ longer forwards the submitting shell's environment (ADR-0270).
   `authorization` or `cookie` (an `authorization` decision object, `cookie_policy`), and the rest
   of a line after `authorization:`. Tests: `tests/test_support_bundle_handoff.py`,
   `tests/cli/test_doctor_troubleshooting_pointer.py`.
+- **`novafabric-spool-forwarder --max-bytes` is removed (experimental, unreleased binary).** The flag
+  bounded nothing: the spool's size bound applies when an event is written, and the forwarder only
+  reads. It was accepted with a start-up warning; giving it is now a usage error (exit `2`). No
+  collector binary has been released and nothing in `deploy/` passed it. The forwarder opens the
+  spool with the same 1 GiB bound as before. See `docs/collector-reference.md`.
+- **CI: `collector-ci.yml` steps that could not fail now gate, and the OTel and uv pins sync with
+  one command (developer tooling, #217, #220).** The licence step is a blocking `go-licenses check`
+  with an allowlist (Apache-2.0, BSD-2-Clause, BSD-3-Clause, MIT, ISC; the collector module itself
+  and the MPL-2.0 `hashicorp/go-version` are ignored), instead of `report … || true` plus a
+  ban-list grep that passed when the report failed. The `Security Scan` job's non-blocking
+  govulncheck copy is removed (the `Vulnerability Scan` job runs it, blocking). The `--help`
+  smoke tests run under `set -o pipefail` and check the usage exit code (`2`) and text instead of
+  ending `|| true`. New `make ocb-sync` (`scripts/ocb_sync.py`) rewrites the OCB config's upstream
+  pins and the CI builder pin from `collector/go.mod`, and `TestBuilderConfigVersionsMatchGoMod`
+  names it when they drift; Dependabot now groups `go.opentelemetry.io/collector*` as `otel`, one
+  pull request per OpenTelemetry release. New `scripts/sync_uv_pins.py` sets every
+  `astral-sh/setup-uv` `version:` under `.github/` to the Dockerfile's `uv` stage tag, and the pin
+  guard names it. Both scripts are stdlib-only and take `--check`. Tests:
+  `tests/docs/test_ocb_sync.py`, `tests/docs/test_sync_uv_pins.py`.
 
 ### Documentation
 

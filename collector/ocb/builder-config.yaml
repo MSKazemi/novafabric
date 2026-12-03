@@ -15,7 +15,8 @@
 # the otelcol version. A Go test (pkg/novasealbatchsigner,
 # TestBuilderConfigVersionsMatchGoMod) fails when this file, the builder pin in
 # .github/workflows/collector-ci.yml and go.mod drift apart, so bump all three
-# in the same change.
+# in the same change: after a go.mod bump, `make ocb-sync` (repository root,
+# scripts/ocb_sync.py) rewrites this file and the CI pin from go.mod.
 #
 # Unlike cmd/novafabric-collector, the generated binary uses the builder's
 # default telemetry factory (upstream otelconftelemetry).

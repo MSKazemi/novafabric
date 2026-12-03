@@ -111,9 +111,13 @@ Flags use Go's `flag` package, so `-spool` and `--spool` are the same flag.
 | `--subject-prefix P` | `nova.evidence` | `NOVAFABRIC_SPOOL_SUBJECT` | Each event goes to `<P>.<run_id>`; an event with no parseable `run_id` goes to `<P>.unknown` |
 | `--interval D` | `500ms` | — | Pause between drain passes (Go duration: `500ms`, `2s`) |
 | `--max-events N` | `1000` | — | Most events read and published in one pass |
-| `--max-bytes N` | `1073741824` (1 GiB) | — | Spool size bound. **No effect in this process**: the bound is enforced when an event is written, and the forwarder only reads. Accepted so existing command lines keep working; when it is given, the forwarder logs a `WARN` line at start saying so |
 
 A flag given on the command line overrides its environment variable.
+
+The forwarder has no spool size flag. The spool's size bound is enforced only when an
+event is written, and the forwarder only reads, so the earlier `--max-bytes` flag bounded
+nothing; it was removed before any collector binary was released. Giving it is now a usage
+error (exit `2`).
 
 **Other environment.** `NOVA_DLQ_DIR` set to a path makes the spool open a dead-letter
 directory there (created at start). The forwarder never writes to it, because only a
@@ -357,20 +361,29 @@ builder --config ocb/builder-config.yaml
 (`v0.166.0`), `v1.x` modules match `go.opentelemetry.io/collector/confmap` (`v1.72.0`).
 A Go test (`TestBuilderConfigVersionsMatchGoMod` in `collector/pkg/novasealbatchsigner`)
 fails when the config, the builder pin in `.github/workflows/collector-ci.yml` and
-`go.mod` disagree, so bump them together.
+`go.mod` disagree, so bump them together (`make ocb-sync`, below).
 
-Dependabot's `gomod` entry for `/collector` (`.github/dependabot.yml`, weekly, group
-`go-minor-patch`) bumps only `collector/go.mod` and `go.sum`. It does not read the OCB
-config or a `go install` line, so its OpenTelemetry pull request fails `Unit Tests` on
-that test until a maintainer pushes the rest to the same branch. The full set for one
+Dependabot's `gomod` entry for `/collector` (`.github/dependabot.yml`, weekly) puts every
+`go.opentelemetry.io/collector*` module in its own `otel` group, so one OpenTelemetry release
+arrives as one pull request. That pull request bumps only `collector/go.mod` and `go.sum`; it
+does not read the OCB config or a `go install` line, so it fails `Unit Tests` on that test until
+the rest follows. One command, run from the repository root on the Dependabot branch, does that:
+
+```bash
+make ocb-sync                       # rewrite the files below from collector/go.mod
+python3 scripts/ocb_sync.py --check # list the drift and exit 1, writing nothing
+```
+
+`make ocb-sync` runs `scripts/ocb_sync.py` (Python standard library only). The full set for one
 OpenTelemetry release:
 
-| File | What to change | Checked by the test |
-|---|---|---|
-| `collector/go.mod`, `collector/go.sum` | The OpenTelemetry modules (Dependabot does this) | source of truth |
-| `collector/ocb/builder-config.yaml` | Every `go.opentelemetry.io/collector/...` `gomod:` line: `v0.x` lines to the new `otelcol` version, `v1.x` lines to the new `confmap` version | yes |
-| `.github/workflows/collector-ci.yml` | `go install go.opentelemetry.io/collector/cmd/builder@<otelcol version>` in `Build Artifacts` (the only install of the builder) | yes |
-| `collector/ocb/builder-config.yaml` (header comment), this page (build commands above and the two versions in this paragraph) | The same versions, in prose | no: update by hand |
+| File | What to change | Rewritten by `make ocb-sync` | Checked by the test |
+|---|---|---|---|
+| `collector/go.mod`, `collector/go.sum` | The OpenTelemetry modules (Dependabot does this) | no: source of truth | source of truth |
+| `collector/ocb/builder-config.yaml` | Every `go.opentelemetry.io/collector/...` `gomod:` line: `v0.x` lines to the new `otelcol` version, `v1.x` lines to the new `confmap` version; the `builder@` command in the header comment | yes | yes (the `gomod:` lines) |
+| `.github/workflows/collector-ci.yml` | `go install go.opentelemetry.io/collector/cmd/builder@<otelcol version>` in `Build Artifacts` (the only install of the builder) | yes | yes |
+| This page | The `builder@` command in the build commands above | yes | no |
+| This page | The two versions in the "Versions." paragraph above | no: update by hand | no |
 
 Then build the distribution and run the smoke test below, so a change in the upstream
 API or telemetry defaults shows up before CI.
