@@ -138,6 +138,7 @@ implemented versus design intent.
 |---|---|
 | [Server deployment](ops/server-deployment.md) | Deployment scenarios from local SQLite to Postgres and Kubernetes |
 | [Deployment matrix](ops/deployment-matrix.md) | Every deployment path side by side: maturity, OS/Python, services, storage, auth, TLS, backup, upgrade, what CI actually runs for it, versions CI pins or tests, published artifacts per OS/arch, cloud status, known gaps, documented resource sizing |
+| [Infrastructure as code](ops/infrastructure-as-code.md) | OpenTofu templates for one server host: a provider-neutral cloud-init module and thin AWS/GCP examples, validated offline (experimental, never applied) |
 | [Server admin guide](ops/server-admin-guide.md) | Operating `nova server` in production — auth, tokens, RBAC, quotas, observability endpoints |
 | [Backup & restore runbook](ops/backup-restore.md) | `nova backup` / `nova restore`, verification, DR procedure (works today + planned sections) |
 | [Sizing guide](ops/sizing-guide.md) | Capacity planning — storage growth drivers, SQLite vs Postgres, rough sizing tables (estimates), single-writer limits |
