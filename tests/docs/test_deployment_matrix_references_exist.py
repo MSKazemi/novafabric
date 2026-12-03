@@ -27,7 +27,7 @@ WORKFLOWS = REPO / ".github" / "workflows"
 
 # Workflows that open pull requests add. The page says they are not on `main`; when one
 # lands, update the page's rows for that path and remove the name from this set.
-IN_REVIEW_WORKFLOWS = frozenset({"iac-validate.yml"})
+IN_REVIEW_WORKFLOWS: frozenset[str] = frozenset()
 
 # Workflows that were renamed. The page still names them for history: the signing identity of
 # the releases they published, and the run evidence of those releases.
