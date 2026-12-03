@@ -911,6 +911,10 @@
     "tab": "infra",
     "api": "/api/mcp/scan"
   },
+  "nova mcp serve": {
+    "status": "cli-only",
+    "reason": "Stdio server that an MCP client starts as its own process; the dashboard cannot be its client and is copy-only for process lifecycle."
+  },
   "nova mcp-proxy": {
     "status": "cli-only",
     "reason": "Long-running local proxy process; dashboard is copy-only for process lifecycle (ADR-0027 Layer C)."

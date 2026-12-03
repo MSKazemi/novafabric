@@ -261,7 +261,7 @@ app.command(
 app.add_typer(
     mcp_app,
     name="mcp",
-    help="Scan MCP servers for supply-chain risks.",
+    help="Scan MCP servers for supply-chain risks; serve local capsule evidence over MCP.",
 )
 app.command("api-proxy")(api_proxy_cmd)
 app.command("verify-envelope")(verify_envelope_cmd)

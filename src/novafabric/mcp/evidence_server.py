@@ -2,7 +2,10 @@
 
 Run it as::
 
+    nova mcp serve --scope ./runs [--scope DIR ...]
     python -m novafabric.mcp.evidence_server --scope ./runs [--scope DIR ...]
+
+(``nova mcp serve`` is a thin launcher that hands its arguments to :func:`main`.)
 
 An MCP client (an IDE assistant, an agent host) starts this process and talks
 newline-delimited JSON-RPC 2.0 over its stdin/stdout, the MCP stdio transport.
@@ -412,9 +415,13 @@ def _encode(response: dict[str, Any]) -> bytes:
     return data.encode("ascii") + b"\n"
 
 
-def _parser() -> argparse.ArgumentParser:
+#: The program name in usage and error lines when run as a module.
+_DEFAULT_PROG: Final[str] = "python -m novafabric.mcp.evidence_server"
+
+
+def _parser(prog: str = _DEFAULT_PROG) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="python -m novafabric.mcp.evidence_server",
+        prog=prog,
         description=(
             "Read-only MCP evidence server over stdio (experimental). Lists, summarizes "
             "and verifies the Run Capsules directly under the --scope directories. "
@@ -436,9 +443,13 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Entry point for ``python -m novafabric.mcp.evidence_server``."""
-    args = _parser().parse_args(argv)
+def main(argv: list[str] | None = None, *, prog: str = _DEFAULT_PROG) -> int:
+    """Entry point for ``python -m novafabric.mcp.evidence_server`` and ``nova mcp serve``.
+
+    *prog* only changes the program name in usage and error lines; parsing and
+    validation are the same for both launchers.
+    """
+    args = _parser(prog).parse_args(argv)
     logging.basicConfig(stream=sys.stderr, level=logging.WARNING)
     try:
         scope = EvidenceScope.from_paths(args.scope)
