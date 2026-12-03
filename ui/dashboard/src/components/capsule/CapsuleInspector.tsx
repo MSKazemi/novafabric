@@ -10,6 +10,7 @@ import {
   normalizeToolCall,
 } from '../../lib/traceUtils';
 import { runLabel, shortTs } from '../../lib/runUtils';
+import { FIELD_EDGE } from '../../lib/fieldClass';
 
 // ─── Error boundary ───────────────────────────────────────────────────────────
 
@@ -333,7 +334,7 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
                         onChange={e => setPickerSearch(e.target.value)}
                         onKeyDown={e => e.key === 'Escape' && setPickerOpen(false)}
                         placeholder="Filter runs…"
-                        className="w-full text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1 font-mono focus:border-[var(--color-accent)] focus:outline-none"
+                        className={`${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1 font-mono focus:outline-none`}
                       />
                     </div>
                     <ul className="max-h-52 overflow-y-auto divide-y divide-[var(--color-border)]">

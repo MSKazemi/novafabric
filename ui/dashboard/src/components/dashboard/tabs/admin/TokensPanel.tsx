@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { clsx } from 'clsx';
 import { api, type TokenRecord } from '../../../../lib/api';
 import { ConfirmDialog } from './helpers';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 export function IssueTokenDialog({
   onClose,
@@ -97,7 +98,7 @@ export function IssueTokenDialog({
                 value={label}
                 onChange={(e) => setLabel(e.target.value)}
                 placeholder="dashboard-issued"
-                className="w-full rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 text-xs font-mono text-[var(--color-text)] focus:outline-none focus:ring-1 focus:ring-[var(--color-accent)]"
+                className={`${FIELD_EDGE} w-full rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 text-xs font-mono text-[var(--color-text)] focus:outline-none focus:ring-1 focus:ring-[var(--color-accent)]`}
               />
             </div>
             {error && (

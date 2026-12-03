@@ -4,6 +4,7 @@ import { useCallback, useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 export default function StorageOpsCard({ runIds }: { runIds: string[] }) {
   const [endpoint, setEndpoint] = useState('');
@@ -68,14 +69,14 @@ export default function StorageOpsCard({ runIds }: { runIds: string[] }) {
             value={endpoint}
             onChange={(e) => setEndpoint(e.target.value)}
             placeholder="https://s3.amazonaws.com (optional)"
-            className="text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono"
+            className={`${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono`}
           />
           <input
             aria-label="S3 bucket name"
             value={bucket}
             onChange={(e) => setBucket(e.target.value)}
             placeholder="nova-capsules"
-            className="text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono"
+            className={`${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono`}
           />
         </div>
         <button
@@ -108,7 +109,7 @@ export default function StorageOpsCard({ runIds }: { runIds: string[] }) {
             suggestions={runIds}
             onEnter={inspect}
             placeholder="run_2026_..."
-            className="text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono flex-1"
+            className={`${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono flex-1`}
           />
           <button
             onClick={inspect}

@@ -13,6 +13,7 @@ import { useUrlState } from '../../../lib/useUrlState';
 import TabShell from './TabShell';
 import ActionButton from '../../ui/ActionButton';
 import DataTable, { type Column } from '../../ui/DataTable';
+import { FIELD_EDGE } from '../../../lib/fieldClass';
 
 interface ChainEntry { hash: string; run_id: string; timestamp: string; size_bytes: number }
 
@@ -132,7 +133,7 @@ export default function StorageTab() {
               value={runId}
               onChange={(e) => setRunId(e.target.value)}
               placeholder="01JABC…"
-              className="w-64 px-2 py-1 text-xs font-mono rounded border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text)]"
+              className={`${FIELD_EDGE} w-64 px-2 py-1 text-xs font-mono rounded bg-[var(--color-bg)] text-[var(--color-text)]`}
             />
           </label>
           <ActionButton onClick={() => inspect.run(rid)} pending={inspect.pending} disabled={!rid}>Inspect storage</ActionButton>

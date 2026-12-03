@@ -128,6 +128,8 @@ export default function CommandPalette({ commands, onClose, search }: Props) {
         className="w-full max-w-xl mx-4 rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-bg-raised)] shadow-2xl overflow-hidden"
         onClick={e => e.stopPropagation()}
       >
+        {/* Deliberately not FIELD_EDGE: the box fills the top of the modal palette, which
+            identifies it; the rule under it is a divider (see docs/dashboard.md). */}
         <input
           ref={inputRef}
           value={query}

@@ -4,6 +4,7 @@
 import { useCallback, useState } from 'react';
 import { api } from '../../../../lib/api';
 import CopyButton from '../../../ui/CopyButton';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 export default function LineageStoreProfilePanel() {
   const [target, setTarget] = useState('kuzudb-vertical');
@@ -49,7 +50,7 @@ export default function LineageStoreProfilePanel() {
           aria-label="Lineage store target"
           value={target}
           onChange={e => setTarget(e.target.value)}
-          className="text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono"
+          className={`${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono`}
         >
           <option value="kuzudb-vertical">kuzudb-vertical</option>
           <option value="janusgraph-minimal">janusgraph-minimal</option>
@@ -60,7 +61,7 @@ export default function LineageStoreProfilePanel() {
             value={nodeSize}
             onChange={(e) => setNodeSize(e.target.value)}
             placeholder="16g-ram-500g-nvme"
-            className="text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono"
+            className={`${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono`}
           />
         ) : (
           <input
@@ -70,7 +71,7 @@ export default function LineageStoreProfilePanel() {
             value={rf}
             onChange={(e) => setRf(Math.max(1, Number(e.target.value) || 1))}
             placeholder="3"
-            className="text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono"
+            className={`${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono`}
           />
         )}
         <input
@@ -78,7 +79,7 @@ export default function LineageStoreProfilePanel() {
           value={imageTag}
           onChange={(e) => setImageTag(e.target.value)}
           placeholder="latest"
-          className="text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono"
+          className={`${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono`}
         />
       </div>
       <button

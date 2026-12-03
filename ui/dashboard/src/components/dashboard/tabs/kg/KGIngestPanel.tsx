@@ -4,13 +4,14 @@ import { useCallback, useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 export default function KGIngestPanel({ capsuleDirs }: { capsuleDirs: string[] }) {
   const [capsulePath, setCapsulePath] = useState('');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; ingested?: number; written?: number; skipped?: number; novaseal_verified?: boolean; note?: string; error?: string } | null>(null);
 
-  const inputClass = 'w-full text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none';
+  const inputClass = `${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`;
 
   const handleIngest = useCallback(async () => {
     if (!capsulePath.trim()) return;

@@ -10,6 +10,7 @@ import FreshnessIndicator from '../../../ui/FreshnessIndicator';
 import type { LiveTracker } from '../../../../lib/freshness';
 import type { Tab } from '../../Sidebar';
 import type { StatusFilter, RunSort } from './types';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 export interface RunFiltersProps {
   visibleCount: number;
@@ -117,7 +118,7 @@ export default function RunFilters({
         onChange={e => setSearch(e.target.value)}
         onKeyDown={e => e.key === 'Enter' && refresh()}
         placeholder="Search run_id or command… (Enter to search)"
-        className="w-full text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none disabled:opacity-50"
+        className={`${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none disabled:opacity-50`}
       />
       {filterBar}
       <div className="flex gap-2 flex-wrap" role="group" aria-label="Run status">
@@ -142,7 +143,7 @@ export default function RunFilters({
       </div>
       <div className="flex items-center gap-2 text-[10px]">
         <select aria-label="Sort runs" value={sort} onChange={e => setSort(e.target.value as RunSort)}
-          className="w-full rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-1.5 py-1 font-mono">
+          className={`${FIELD_EDGE} w-full rounded bg-[var(--color-bg-sunken)] px-1.5 py-1 font-mono`}>
           <option value="newest">newest first</option>
           <option value="oldest">oldest first</option>
           <option value="longest">longest first</option>
@@ -159,7 +160,7 @@ export default function RunFilters({
           type="date"
           value={since}
           onChange={e => setSince(e.target.value)}
-          className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-1 py-0.5 font-mono focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--color-accent)]"
+          className={`${FIELD_EDGE} rounded bg-[var(--color-bg-sunken)] px-1 py-0.5 font-mono focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--color-accent)]`}
         />
         <label htmlFor="runs-until" className="text-[var(--color-text-faint)]">To</label>
         <input
@@ -167,7 +168,7 @@ export default function RunFilters({
           type="date"
           value={until}
           onChange={e => setUntil(e.target.value)}
-          className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-1 py-0.5 font-mono focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--color-accent)]"
+          className={`${FIELD_EDGE} rounded bg-[var(--color-bg-sunken)] px-1 py-0.5 font-mono focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--color-accent)]`}
         />
         {(since || until) && (
           <button

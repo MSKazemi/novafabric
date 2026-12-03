@@ -4,6 +4,7 @@ import { useCallback, useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
 import CopyButton from '../../../ui/CopyButton';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 interface MetricRow {
   name: string;
@@ -58,9 +59,9 @@ export default function EvalComparePanel() {
 
   const cliCmd = 'nova eval compare baseline.json candidate.json';
   const textareaClass =
-    'w-full text-[10px] rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-2 font-mono focus:border-[var(--color-accent)] focus:outline-none resize-y min-h-[80px]';
+    `${FIELD_EDGE} w-full text-[10px] rounded bg-[var(--color-bg-sunken)] px-2.5 py-2 font-mono focus:outline-none resize-y min-h-[80px]`;
   const inputClass =
-    'text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none w-20';
+    `${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none w-20`;
 
   return (
     <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-4">

@@ -5,8 +5,8 @@
  * theme the dashboard ships (dark, light and the five accent presets in each)
  * and computes the WCAG 2.x contrast ratio for every pairing in PAIRINGS:
  *   - text (body, muted, faint, links, status colours): >= 4.5:1  (SC 1.4.3)
- *   - non-text UI that carries meaning (focus ring, lineage edge strokes):
- *     >= 3:1                                                     (SC 1.4.11)
+ *   - non-text UI that carries meaning (focus ring, form-field borders,
+ *     lineage edge strokes): >= 3:1                              (SC 1.4.11)
  *
  * Translucent backgrounds (`color-mix(in oklab, X N%, transparent)`, the tint
  * pattern used for badges and chips) are composited over the surface they sit
@@ -69,6 +69,9 @@ const PAIRINGS: Pairing[] = [
     { role: 'faint text (labels, captions, placeholders)', fg: 'text-faint', bg: s, min: TEXT },
     { role: 'link / accent text', fg: 'accent', bg: s, min: TEXT },
     { role: 'focus ring (2px outline) and focused-field border', fg: 'accent', bg: s, min: NON_TEXT },
+    // A form field's resting border is the boundary that identifies it (SC 1.4.11).
+    // `s` covers the field fill (bg-sunken) and the surfaces a field sits on (bg, bg-raised).
+    { role: 'form field resting border (input, select, textarea)', fg: 'border-control', bg: s, min: NON_TEXT },
     ...STATUSES.map((st): Pairing => ({ role: `${st} status text`, fg: `status-${st}`, bg: s, min: TEXT })),
     ...STATUSES.map((st): Pairing => ({
       role: `${st} status text on its tint badge`, fg: `status-${st}`, bg: STATUS_TINT[st], over: s, min: TEXT,
@@ -92,7 +95,8 @@ const PAIRINGS: Pairing[] = [
 
 /** Colour tokens deliberately outside the gate, with the reason. */
 const NOT_GATED: Record<string, string> = {
-  border: 'decorative divider; measured and listed in docs/dashboard.md, below 3:1 (owner decision)',
+  border:
+    'panel, card, table-rule and divider edges only (decoration, outside SC 1.4.11); form fields use border-control, gated above',
   'border-strong': 'decorative divider / hover outline; measured and listed in docs/dashboard.md, below 3:1 (owner decision)',
   'bg-overlay': 'modal scrim; no text is painted directly on it',
   'surface-hover': 'hover feedback on a control already identified by its text',

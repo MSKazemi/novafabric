@@ -3,6 +3,7 @@
  */
 import { forwardRef, type InputHTMLAttributes } from 'react';
 import { clsx } from 'clsx';
+import { FIELD_BORDER_COLOR } from '../../../lib/fieldClass';
 
 export type InputProps = InputHTMLAttributes<HTMLInputElement> & {
   invalid?: boolean;
@@ -24,7 +25,7 @@ const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
         CONTROL_CLASSES,
         invalid
           ? 'border-[color-mix(in_oklab,var(--color-status-failure)_50%,transparent)]'
-          : 'border-[var(--color-border)]',
+          : FIELD_BORDER_COLOR,
         className,
       )}
       {...rest}

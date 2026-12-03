@@ -6,6 +6,7 @@ import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import { EU_TIER_CONFIG, NIST_IMPACT_CONFIG, VOCAB_OPTIONS } from './tiers';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 // ── Classification result display ─────────────────────────────────────────────
 
@@ -133,7 +134,7 @@ export default function ClassifyPanel({ runIds }: { runIds: string[] }) {
   }, [runId, vocabulary]);
 
   const inputClass =
-    'text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none';
+    `${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`;
 
   return (
     <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-4">

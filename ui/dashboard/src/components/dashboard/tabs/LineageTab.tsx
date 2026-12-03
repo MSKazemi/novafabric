@@ -9,6 +9,7 @@ import type { InvestigationLinkContext, InvestigationTarget } from '../../../lib
 import { ErrorBox, Loading } from '../helpers';
 import { SuggestInput } from '../../ui/SuggestInput';
 import CopyButton from '../../ui/CopyButton';
+import { FIELD_EDGE } from '../../../lib/fieldClass';
 
 const LIMIT_OPTIONS = [
   { label: '50', value: 50 },
@@ -150,7 +151,7 @@ function QueryPanel({ onClose, assets, runIds, edgeTypeFilter }: { onClose: () =
           suggestions={suggestions}
           onEnter={run}
           placeholder={refPlaceholder[mode]}
-          className="w-full text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none"
+          className={`${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none`}
         />
         {mode !== 'replay-chain' && mode !== 'time-travel' && (
           <input
@@ -160,7 +161,7 @@ function QueryPanel({ onClose, assets, runIds, edgeTypeFilter }: { onClose: () =
             value={depth}
             onChange={e => setDepth(e.target.value)}
             title="Max depth"
-            className="w-16 text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono text-center focus:border-[var(--color-accent)] focus:outline-none"
+            className={`${FIELD_EDGE} w-16 text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono text-center focus:outline-none`}
           />
         )}
         <button
@@ -181,7 +182,7 @@ function QueryPanel({ onClose, assets, runIds, edgeTypeFilter }: { onClose: () =
             type="datetime-local"
             value={at}
             onChange={e => setAt(e.target.value)}
-            className="flex-1 text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none"
+            className={`${FIELD_EDGE} flex-1 text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none`}
           />
           <input
             type="number"
@@ -190,7 +191,7 @@ function QueryPanel({ onClose, assets, runIds, edgeTypeFilter }: { onClose: () =
             value={depth}
             onChange={e => setDepth(e.target.value)}
             title="Max depth"
-            className="w-16 text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono text-center focus:border-[var(--color-accent)] focus:outline-none"
+            className={`${FIELD_EDGE} w-16 text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono text-center focus:outline-none`}
           />
         </div>
       )}
@@ -274,7 +275,7 @@ function LineageImportPanel({ runIds }: { runIds: string[] }) {
 
   const cliCmd = `nova lineage import ${capsulePath || '<capsule_path>'}`;
   const inputClass =
-    'text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none';
+    `${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`;
 
   return (
     <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-4">
@@ -401,7 +402,7 @@ function OpenLineageExportPanel({ runIds }: { runIds: string[] }) {
   };
 
   const inputClass =
-    'text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none w-full';
+    `${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none w-full`;
 
   const cliCmd = runId.trim()
     ? `nova lineage emit-openlineage ${runId.trim()}`
@@ -527,7 +528,7 @@ function ProvJsonExportPanel({ runIds }: { runIds: string[] }) {
             onChange={setRunId}
             suggestions={runIds}
             placeholder="run_id"
-            className="text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none w-full"
+            className={`${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none w-full`}
           />
         </div>
         <button
@@ -692,7 +693,7 @@ export default function LineageTab({
             <select
               value={limit}
               onChange={(e) => setLimit(Number(e.target.value))}
-              className="bg-[var(--color-surface)] border border-[var(--color-border)] rounded px-1 py-0.5 text-xs text-[var(--color-text)] cursor-pointer"
+              className={`${FIELD_EDGE} bg-[var(--color-surface)] rounded px-1 py-0.5 text-xs text-[var(--color-text)] cursor-pointer`}
             >
               {LIMIT_OPTIONS.map((o) => (
                 <option key={o.value} value={o.value}>{o.label}</option>
@@ -724,13 +725,13 @@ export default function LineageTab({
           value={nodeSearch}
           onChange={e => setNodeSearch(e.target.value)}
           placeholder="Search node name…"
-          className="flex-1 text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none"
+          className={`${FIELD_EDGE} flex-1 text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`}
         />
         <select
           aria-label="Filter lineage edges by type"
           value={edgeTypeFilter}
           onChange={e => setEdgeTypeFilter(e.target.value)}
-          className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-1.5 py-1.5 font-mono text-xs"
+          className={`${FIELD_EDGE} rounded bg-[var(--color-bg-sunken)] px-1.5 py-1.5 font-mono text-xs`}
         >
           <option value="all">all types</option>
           {edgeTypes.map(t => <option key={t} value={t}>{t}</option>)}

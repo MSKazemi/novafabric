@@ -2,6 +2,7 @@ import { useState, useCallback } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 // ---------- OWASP LLM Assurance panel (nova assure — E-10) ----------
 
@@ -65,14 +66,14 @@ export default function AssurancePanel({ runIds }: { runIds: string[] }) {
           suggestions={runIds}
           onEnter={run}
           placeholder="Run ID (e.g. 01ABC123…)"
-          className="w-full text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none"
+          className={`${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none`}
         />
         <input
           aria-label="Capsule path (optional)"
           value={capsulePath}
           onChange={e => setCapsulePath(e.target.value)}
           placeholder="Capsule path (optional — auto-resolved from run ID if blank)"
-          className="w-full text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none"
+          className={`${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none`}
         />
       </div>
       <button

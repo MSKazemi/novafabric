@@ -4,6 +4,7 @@
  * (including the by-id textarea read on submit).
  */
 import type { RegistrationSuggestion } from '../../../../lib/api';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 export default function SuggestionDraftDialog({
   suggestion,
@@ -47,7 +48,7 @@ export default function SuggestionDraftDialog({
             defaultValue={suggestion.draft_spec_yaml}
             id="suggestion-draft-yaml"
             rows={14}
-            className="mt-1 w-full rounded border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2 font-mono text-xs focus:border-[var(--color-accent)] focus:outline-none"
+            className={`${FIELD_EDGE} mt-1 w-full rounded bg-[var(--color-bg)] px-3 py-2 font-mono text-xs focus:outline-none`}
           />
         </label>
         <div className="flex gap-2 justify-end">

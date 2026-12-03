@@ -6,7 +6,14 @@
  * from 14:05", "paused — …", "offline — …" or "not updated since …".
  *
  * The last good `data` stays visible after a failed refresh (a transient error
- * must not blank a table), and the tracker labels it as not current.
+ * must not blank a table), and the tracker labels it as not current. The one
+ * exception is a refusal: a `ServeApiError` with status 403 means the token may
+ * no longer read this panel, so `data` is cleared and `refusal` holds the
+ * server's reason (the panel shows the refusal instead of rows it should no
+ * longer display). Any later outcome clears `refusal`; data cleared by a
+ * refusal comes back only with a success. A 401
+ * ends the session in `api.ts` before it gets here; network errors, timeouts
+ * and 5xx keep the stale data, labelled.
  *
  * Every attempt has a deadline (`pollDeadlineMs(intervalMs)`): an attempt still
  * pending then counts as failed (backoff applies, polling goes on) and its
@@ -21,6 +28,12 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { pollDeadlineMs, usePolling, type PollingOptions } from './usePolling';
 import { INITIAL_POLL_TRACKER, reducePoll, type PollTracker } from './pollFreshness';
+import { ServeApiError } from './api';
+
+/** A refusal (HTTP 403): the held data must go, not stay on screen as "stale". */
+export function isRefusal(e: unknown): boolean {
+  return e instanceof ServeApiError && e.status === 403;
+}
 
 export interface LivePollState<T> {
   data: T | null;
@@ -28,6 +41,12 @@ export interface LivePollState<T> {
   error: string | null;
   /** A refresh is in flight. */
   loading: boolean;
+  /**
+   * The server's reason when the LAST refresh was refused (HTTP 403); `data`
+   * was cleared. Set only by a 403; any other outcome (success, network error,
+   * timeout, 5xx) clears it, so it never names the wrong cause.
+   */
+  refusal: string | null;
   tracker: PollTracker;
   /**
    * Start a fresh attempt now (superseding one in flight). Resolves when done;
@@ -49,6 +68,7 @@ export function useLivePoll<T>(
 ): LivePollState<T> {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [refusal, setRefusal] = useState<string | null>(null);
   const [tracker, dispatch] = useReducer(reducePoll, !enabled, initialTracker);
   const fetcherRef = useRef(fetcher);
   fetcherRef.current = fetcher;
@@ -91,6 +111,7 @@ export function useLivePoll<T>(
         if (!isCurrent()) return newer() ?? undefined;
         setData(result);
         setError(null);
+        setRefusal(null);
         dispatch({ type: 'poll-ok', at: Date.now() });
       },
       (e: unknown): Promise<void> => {
@@ -99,8 +120,16 @@ export function useLivePoll<T>(
           if (next) return next;
           throw e;
         }
-        setError(e instanceof Error ? e.message : String(e));
-        dispatch({ type: 'poll-failed', at: Date.now() });
+        const message = e instanceof Error ? e.message : String(e);
+        setError(message);
+        if (isRefusal(e)) {
+          setData(null);
+          setRefusal(message);
+          dispatch({ type: 'poll-refused', at: Date.now() });
+        } else {
+          setRefusal(null);
+          dispatch({ type: 'poll-failed', at: Date.now() });
+        }
         throw e;
       },
     ).finally(() => {
@@ -152,5 +181,5 @@ export function useLivePoll<T>(
 
   usePolling(run, intervalMs, enabled, opts);
 
-  return { data, error, loading: tracker.inFlight, tracker, refresh };
+  return { data, error, loading: tracker.inFlight, refusal, tracker, refresh };
 }

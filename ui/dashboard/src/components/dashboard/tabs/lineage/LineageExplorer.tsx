@@ -42,6 +42,7 @@ import LineageOutline from './LineageOutline';
 import LineagePath from './LineagePath';
 import { shownSummary } from '../../../../lib/lineageOutline';
 import LineageOverviewGraph, { plural } from './LineageOverviewGraph';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 type ViewMode = 'graph' | 'table' | 'outline';
 
@@ -351,7 +352,7 @@ export default function LineageExplorer({
                   aria-label="Neighbourhood depth in hops"
                   value={depth}
                   onChange={(e) => setDepthRaw(e.target.value)}
-                  className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-1.5 py-1 font-mono text-xs"
+                  className={`${FIELD_EDGE} rounded bg-[var(--color-bg-sunken)] px-1.5 py-1 font-mono text-xs`}
                 >
                   {SCOPE_DEPTHS.map((d) => <option key={d} value={d}>{d}</option>)}
                 </select>

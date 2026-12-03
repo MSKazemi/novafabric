@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { api } from '../../../../lib/api';
 import ActionButton from '../../../ui/ActionButton';
 import { useMutation } from '../../../../lib/useMutation';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 /** Forward-secure per-node signing key ratchet (ADR-0089). */
 export default function RatchetPanel() {
@@ -30,7 +31,7 @@ export default function RatchetPanel() {
       <div className="flex flex-wrap items-end gap-2">
         <label className="flex flex-col gap-1 text-[10px] text-[var(--color-text-faint)]">
           Node ID
-          <input value={nodeId} onChange={(e) => setNodeId(e.target.value)} placeholder="node-a" className="w-48 px-2 py-1 text-xs font-mono rounded border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text)]" />
+          <input value={nodeId} onChange={(e) => setNodeId(e.target.value)} placeholder="node-a" className={`${FIELD_EDGE} w-48 px-2 py-1 text-xs font-mono rounded bg-[var(--color-bg)] text-[var(--color-text)]`} />
         </label>
         <ActionButton onClick={() => status.run(id)} pending={status.pending} disabled={!id}>Status</ActionButton>
         <ActionButton onClick={() => init.run(id)} pending={init.pending} disabled={!id} variant="primary">Init epoch 0</ActionButton>
