@@ -86,7 +86,7 @@ by `tests/docs/test_makefile_matches_ci_gate.py`.)
 
 ## 1c. What the tag run will be the first to execute
 
-`publish-pypi.yml`, `publish-image.yml` and `publish-chart.yml` fire only on a `v*` tag (PyPI
+`publish-pypi.yml`, `release-image.yml` and `publish-chart.yml` fire only on a `v*` tag (PyPI
 wheel + sdist, GHCR image, Helm chart). Nothing on a pull request runs them, so their actions are the one part of the pipeline a green PR says nothing about.
 
 `release-toolchain.yml` covers most of that gap: on any change to the publish path it runs the
@@ -95,15 +95,189 @@ release step passes, cosign installed and run, chart linted and packaged. Its ac
 held identical to the publish workflows by `tests/docs/test_release_toolchain_matches_publish.py`,
 because a smoke test pinned to different versions is a green check that proves nothing.
 
-Three things it still cannot cover, so a tag run is their first execution:
+Things it still cannot cover, so a tag run is their first execution:
 
 - **`docker/login-action`** — needs real registry credentials, which must never be exposed to a
   pull request. A login failure is at least loud and immediate.
 - **`cosign sign` and `actions/attest-build-provenance`** — both need the OIDC identity of a tag
   run. The installer is proven; the signing call is not.
 - **arm64** — the smoke build is `linux/amd64`, so emulation is exercised only at release.
+- **The copy to GHCR and Docker Hub** (see below) — `release-toolchain.yml` runs the real scan
+  gate and the real promotion script against fixtures and two local registries, never against
+  GHCR or Docker Hub.
 
-After a release, check those three in the run log rather than assuming them.
+After a release, check those in the run log rather than assuming them.
+
+### The image gate: scan the candidate before any production tag exists (experimental)
+
+*Status: experimental. The ordering below is implemented and covered by tests, but no tag run has
+executed it yet; the first tag run after it lands is its first real execution.*
+
+The gated workflow is `.github/workflows/release-image.yml`. It replaces `publish-image.yml`, which
+published every release up to and including v0.109.0 and pushed the image before scanning it. The
+new name matters: a manual dispatch runs the workflow file of the ref it is started on, and every
+tag up to v0.109.0 still carries `publish-image.yml`. Under its own path, that old file can be
+disabled for every tag at once (the first item under "Maintainer settings" below), without
+touching the gated workflow.
+
+`release-image.yml` does not push the image to a production registry before it has scanned it.
+Within the one `image` job, in this order (a credential-free `check-tags` step first fails a
+non-semver `v*` tag or an empty tag set in seconds, before the build). Steps 1 to 3 run on every
+run; steps 4 to 6 run only on a `v*` tag ref (see "What a manual dispatch does"):
+
+1. **Build once** (`linux/amd64` + `linux/arm64`, SBOM and provenance) into a throw-away registry
+   that lives only for the job, bound to loopback. No GHCR or Docker Hub login exists yet.
+2. **Scan that digest on each platform** with the pinned trivy
+   (`.github/actions/scan-candidate`). Fixable CRITICAL findings (the release scan policy), a scanner crash, a
+   timeout or a missing platform fail the job. trivy scans only the runner's platform unless told
+   otherwise, so each platform has its own gate step, and each writes a JSON report
+   (`trivy-report-linux-<arch>.json`).
+3. **Check the scan evidence** (`scripts/release_image.py check-reports`, no credential needed): a
+   passing gate step proves trivy exited 0, not what it scanned. Every shipped platform must have a
+   report that names the scanned digest, names the right architecture (trivy silently scans the
+   runner's platform when it cannot honour `--platform`, which would turn an "arm64" scan into a
+   clean amd64 report) and has no fixable CRITICAL finding.
+4. **Only then** log in, copy **that digest** to GHCR (and to Docker Hub when `DOCKERHUB_TOKEN` is
+   set) with `scripts/release_image.py promote`, and verify the destination bytes. `promote`
+   re-checks the reports itself, so the copy cannot happen without them. A rebuild never happens
+   after the scan.
+5. **Sign and attest** the promoted digest. A signature does not follow a copy between registries,
+   so it is made on the production digest.
+6. **Last, move the release tags** with `scripts/release_image.py tag`, in this order: the
+   immutable `X.Y.Z` first, then `X.Y`, then `latest`. Before writing `X.Y.Z` the script reads
+   where it points: a different digest stops the run before any tag moves, and the same digest is
+   left as it is (not written again). `X.Y.Z` is therefore never moved. On Docker Hub, a repository
+   immutable-tags rule for `^\d+\.\d+\.\d+$` can enforce the same at the registry; that rule is
+   a maintainer setting (see "Maintainer settings" below). GHCR has no equivalent setting, so on
+   GHCR this script check is the guard. The moving tags never go backwards: before moving `X.Y` or
+   `latest`, the script reads the `org.opencontainers.image.version` label of the image the tag
+   points at now (the build sets it from the release tag). If that version is newer than the one
+   being released, the tag is left where it is, with a notice in the run log, and the release
+   continues. So a backport `v1.2.5` cut after `v1.3.0` moves `1.2` but not `latest`. A tag whose
+   image has no such label, or a label that is not a version, is moved, with a notice.
+
+A failed scan therefore leaves no release tag, signature or attestation in any registry. The copy
+in step 4 is by digest alone (`DEST@sha256:...`), so no staging tag is visible. If the registry
+refuses that tagless manifest push, `promote` retries automatically, in the same run, under the
+digest-derived stage tag `scanned-<first 12 hex of the digest>`. That tag is outside the release
+namespace (it does not start with a digit and is not `latest`), the run log carries a warning
+naming it, and the destination bytes are verified as for the tagless copy. If the retry also fails,
+the step fails and names both errors. Because the fallback is in the script, it needs no workflow
+edit and so no new tag.
+
+If the job fails *after* step 4 and before step 6, the scanned digest sits in the registry
+untagged (or under its `scanned-…` stage tag if the fallback was used), signed or unsigned, and a
+re-run is safe. If it fails *during* step 6 some tags may have moved. Re-running the same workflow rebuilds
+the image, which gives a different digest, and the immutable `X.Y.Z` check then refuses it by
+design; resolve that by tagging the already-scanned digest by hand
+(`docker buildx imagetools create -t <repo>:<tag> <repo>@<digest>`) or by cutting the next patch
+version.
+
+#### What a manual dispatch does
+
+`workflow_dispatch` runs the same `image` job as a tag push, with no inputs and no way to skip the
+scan. What it does after the scan depends on the ref it is started on:
+
+- **From a `v*` tag ref cut after this change** (`gh workflow run release-image.yml --ref vX.Y.Z`):
+  the full release, identical to the tag push, including the immutable `X.Y.Z` and the `release`
+  environment. A tag up to and including v0.109.0 has no `release-image.yml`; its old
+  `publish-image.yml` must not be dispatched, and is disabled (see "Maintainer settings").
+- **From any other ref** (a branch): **scan-only**. The image is built from that commit into the
+  job's throw-away registry, scanned on both platforms, and the reports are checked (steps 1 to 3).
+  The run never logs in to GHCR or Docker Hub, and never promotes, signs, attests or tags anything;
+  every step that could is skipped on a ref that is not a `v*` tag. The run uses no environment, so
+  it needs no approval and never sees the Docker Hub token. Use it to check an image before
+  tagging; the reports are attached to the run as `trivy-report-<sha>`. Like every run, it first
+  waits for a green `ci.yml` run on that exact commit (the `ci-green` job accepts a push or a
+  manual `ci.yml` run, and push CI runs only on `main`), so start CI on the branch first:
+  `gh workflow run ci.yml --ref <branch>`, then dispatch the scan once it is green.
+
+A branch build therefore never carries a release signature. Verify a release image against the
+exact tag-ref identity of the workflow that published it, not a pattern that accepts any ref:
+
+- releases up to and including v0.109.0:
+  `https://github.com/MSKazemi/novafabric/.github/workflows/publish-image.yml@refs/tags/vX.Y.Z`;
+- releases after v0.109.0:
+  `https://github.com/MSKazemi/novafabric/.github/workflows/release-image.yml@refs/tags/vX.Y.Z`.
+
+See [server deployment](ops/server-deployment.md) and the [operator playbook](ops/playbook.md).
+
+#### If the job fails after the first tag moved
+
+The tag steps run GHCR first, then Docker Hub. If the Docker Hub step fails (token, rate limit,
+outage) the release is **half done**: GHCR carries `X.Y.Z`, `X.Y` and `latest`, the run is red, and
+Docker Hub does not have the release. The image was already scanned, signed and attested, so
+GHCR is consistent. Do **not** use "Re-run failed jobs" or re-run the workflow: that re-runs the
+whole `image` job including the build, which produces a different digest, and the `X.Y.Z` check
+then refuses it by design. The only recovery for a half-published release is a manual copy of the
+already-promoted, already-signed digest, done by a maintainer who has push access to the Docker Hub
+repository (`docker buildx imagetools create -t <hub-repo>:X.Y.Z <ghcr-repo>@<digest>`, then
+`X.Y` and `latest`), or cutting the next patch version. Nothing is rolled back automatically.
+
+Concurrency is per ref and commit (`release-image-<ref>-<sha>`, no cancellation). A `v*` tag cannot
+be moved (the repository's tag rules), so two runs of the same tag share a group and queue behind
+each other. Two **different** tags released at the same time run in parallel and race on `latest`
+and on `X.Y`; the last writer wins. This predates the image gate and is not changed by it.
+
+The scanner is pinned by hand to trivy `v0.76.2` in `.github/actions/scan-candidate/action.yml`
+(an action input that Dependabot does not bump); before the gate the action's default, `v0.70.0`,
+ran. A bump is a manual change that the `image-gate` job must pass.
+
+What is **not** yet proven (it executes for the first time in a real tag run): the copy to GHCR and
+to Docker Hub (including a tagless copy and the first push of a never-seen package), the
+classification of a missing tag as "not found" (the script reads imagetools' `: not found` message
+suffix; real GHCR and Docker Hub wording is unverified, and a mismatch would fail the release
+closed rather than pass it), `cosign sign` and the attestation on the promoted digest, the run time
+of the copy for the real image, the
+automatic `scanned-…` stage-tag retry against a real registry, and the `release` environment: the
+approval on a tag run, and the expression that gives a scan-only run no environment (it evaluates
+to an empty name; GitHub's documentation does not state how an empty name is treated, so the first
+branch dispatch shows it; the production steps are skipped on such a run by their own conditions
+either way).
+The `image-gate` job in `release-toolchain.yml` exercises the gate, the evidence check and the
+promotion on every pull request that touches the publish path, but only against fixtures and local
+registries. Its run on a GitHub-hosted runner
+([run 47073773302](https://github.com/MSKazemi/novafabric/actions/runs/47073773302)) proved two
+things the release job relies on: the `services:` registry bound to `127.0.0.1:5000` is reachable
+from the job, and `TRIVY_PLATFORM` reaches trivy through `aquasecurity/trivy-action` (the
+arm64-only vulnerable fixture fails on `linux/arm64` and passes on `linux/amd64`, and each report
+names its own architecture).
+
+The release-verdict policy ([release verdict design](release-verdict-design.md), #316) must accept a
+scan that runs inside `release-image.yml` itself, as a separate class of check or via a standalone
+candidate-scan run; that open design question is recorded there and is not decided by this change.
+
+`publish-chart.yml` is a separate workflow: a failed image gate does not stop the Helm chart for the
+same tag from publishing.
+
+#### Maintainer settings
+
+The workflows reference these settings; they live in the repository and registry settings, not in
+any file, so nothing in this repository shows whether they are configured. Check them in the
+settings pages before relying on them.
+
+- **First, at merge time: retire the old image workflow.**
+  `gh workflow disable publish-image.yml`, so only `release-image.yml` can publish images.
+  Check with `gh workflow list --all`: `publish-image.yml` must show `disabled_manually`.
+- **GitHub Environment `release`** (Settings → Environments). The `image` job of
+  `release-image.yml` runs in it on a `v*` tag ref, and the `chart` job of `publish-chart.yml`
+  always does. Settings to apply:
+  - Deployment branches and tags: **Selected branches and tags**, with the single tag rule `v*`
+    (no branch rules).
+  - Required reviewers: the maintainer. With a single maintainer, leave "Prevent self-review" off,
+    or no one can approve.
+  - Environment secret `DOCKERHUB_TOKEN`, moved from the repository secrets (delete the repository
+    secret afterwards), so that only a job in this environment can read it.
+  The candidate registry lives only as long as one job, so the approval is given before the build
+  starts, not after the scan.
+- **GitHub Environment `pypi`**: `publish-pypi.yml` publishes from it, and the PyPI Trusted
+  Publisher is bound to that name, so it is not renamed to `release`. Apply the same deployment
+  tag rule (`v*`) and required reviewer to it.
+- **Docker Hub immutable tags** (repository settings → General → Immutable tags): enable for the
+  rule `^\d+\.\d+\.\d+$`, so Docker Hub refuses to overwrite a released `X.Y.Z`. `latest` and `X.Y`
+  stay mutable. GHCR has no equivalent setting.
+- **Tag rules** (Settings → Rules): `refs/tags/v*` cannot be updated or deleted, which is what keeps
+  a release tag, and so its concurrency group, pointing at one commit.
 
 ## 2. Run ruff
 
@@ -168,11 +342,17 @@ git push origin main --tags
 ```
 
 A tag on a commit whose CI is red, cancelled or missing publishes **nothing**: the
-`ci-green` job in `release.yml`, `publish-pypi.yml`, `publish-image.yml` and
+`ci-green` job in `release.yml`, `publish-pypi.yml`, `release-image.yml` and
 `publish-chart.yml` (`.github/workflows/require-green-ci.yml`) waits up to 100 minutes
 for CI on that exact commit and fails closed otherwise. Fix CI (or re-run it if it was
 cancelled), then re-run the failed tag workflows from the Actions tab — the gate
 re-checks and the publish proceeds.
+
+The image job also fails closed on the vulnerability scan: when `release-image.yml` fails in its
+scan step, **no image tag for that version exists** in GHCR or Docker Hub (see §1c, "The image
+gate"). Fix the finding, then cut a new tag; a re-run of the failed tag run rebuilds the image and
+re-scans it, so it only helps if the finding came from the scanner database or a transient error.
+The trivy JSON reports for both platforms are attached to the run as `trivy-report-<sha>`.
 
 GitHub runs push CI only on the head of a push. If the tagged commit was not a head (it was
 pushed together with later commits), it has no CI run: start one with

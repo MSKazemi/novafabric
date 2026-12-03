@@ -59,7 +59,7 @@ What is in place today:
   capsule — the capsule records *that* redaction happened, so a reviewer can check it.
 - **Signed container images** — keyless [cosign](https://docs.sigstore.dev/) signing
   plus SLSA build provenance attestation and an SBOM attached as OCI artifacts
-  ([`publish-image.yml`](../.github/workflows/publish-image.yml)).
+  ([`release-image.yml`](../.github/workflows/release-image.yml)).
 - **Pinned deploy images** — [`deploy/IMAGE_PINS.md`](../deploy/IMAGE_PINS.md).
 - **OpenSSF Scorecard** runs in CI; the badge on the README is live, not decorative.
 - **Dependency licence policy** — default-deny on AGPL, SSPL, BSL, source-available,

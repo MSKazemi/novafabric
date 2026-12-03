@@ -96,7 +96,7 @@ commit (`require-green-ci.yml`).
 | Artifact | Published by | OS / arch | Exercised before publishing |
 |---|---|---|---|
 | Python wheel and sdist (PyPI) | `publish-pypi.yml` on `v*` tags (`uv build`, `twine check`, SBOM, provenance) | Pure Python (`py3-none-any`); classifier `POSIX :: Linux`, Python 3.12 | Python 3.12 on `ubuntu-24.04` x86_64 (`ci.yml`) |
-| Container image (GHCR; Docker Hub only when a token is configured) | `publish-image.yml` on `v*` tags; cosign keyless signature, provenance, trivy CRITICAL gate | `linux/amd64`, `linux/arm64` | The same Dockerfile, amd64 only: `release-toolchain.yml` builds it, `helm-kind.yml` builds it from the tree and runs it in Kind. The arm64 image is built at release time but never started in CI: **not verified** |
+| Container image (GHCR; Docker Hub only when a token is configured) | `release-image.yml` on `v*` tags (`publish-image.yml` up to v0.109.0); trivy CRITICAL gate per platform before any push, cosign keyless signature, provenance | `linux/amd64`, `linux/arm64` | The same Dockerfile, amd64 only: `release-toolchain.yml` builds it, `helm-kind.yml` builds it from the tree and runs it in Kind. The arm64 image is built at release time but never started in CI: **not verified** |
 | Helm chart (GHCR OCI, `oci://ghcr.io/<owner>/charts`) | `publish-chart.yml` on `v*` tags | Architecture-neutral | `helm-kind.yml`, `chart-toolchain`, `helm template` tests |
 | GitHub Release notes | `release.yml` on `v*` tags | — | — |
 | Not published | Collector binaries and image, Compose release bundle, air-gap closure bundle | — | Built only in CI or by a maintainer script |

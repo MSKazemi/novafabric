@@ -87,4 +87,4 @@ def test_the_sweep_is_not_vacuous() -> None:
     jobs = _jobs()
     assert len(jobs) > 30, f"expected the full workflow set, found {len(jobs)} jobs"
     names = {wf for wf, _, _ in jobs}
-    assert "ci.yml" in names and "publish-image.yml" in names
+    assert "ci.yml" in names and "release-image.yml" in names

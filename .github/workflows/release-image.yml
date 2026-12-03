@@ -1,0 +1,302 @@
+name: Publish container image
+
+# Builds the NovaFabric runtime image (deploy/docker/Dockerfile) and pushes a
+# multi-arch (amd64 + arm64) image to GHCR. Docker Hub is an optional mirror:
+# it is pushed only when the DOCKERHUB_TOKEN secret is configured, so this
+# workflow is a no-op for Docker Hub until the user opts in.
+#
+# GHCR auth uses the built-in GITHUB_TOKEN (OIDC) — no stored secret required,
+# mirroring the PyPI Trusted Publisher in publish-pypi.yml.
+#
+# Release order (issue #218) — nothing reaches a production registry before the
+# exact image has been scanned on every platform it ships:
+#   1. build the multi-arch CANDIDATE into a throw-away registry that lives and
+#      dies with this job (never GHCR, never Docker Hub);
+#   2. scan that digest once per platform — a finding, crash, timeout or missing
+#      platform fails the job;
+#   3. only then log in to the production registries and copy the SAME digest
+#      (no rebuild), verifying the manifest bytes after each copy;
+#   4. sign and attest the production digest;
+#   5. last, move the release tags (X.Y.Z, X.Y, latest) onto that digest.
+# Steps 3-5 run only on a v* tag ref. Any other run is scan-only (see below).
+#
+# Fires when a v* tag is pushed (same trigger as release.yml / publish-pypi.yml).
+on:
+  push:
+    tags:
+      - "v*"
+  # Manual run from the Actions tab. It runs the SAME job, so it cannot skip the
+  # scan. On a v* tag ref (`--ref vX.Y.Z`) it is a full re-publish of that tag; on
+  # any other ref it is SCAN-ONLY: build, scan and check the reports, and nothing
+  # else - no production login, copy, signature, attestation or tag.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One publish per ref and commit at a time. A v* tag cannot be moved (repository
+# tag ruleset), so runs of the same tag still queue behind each other.
+# cancel-in-progress is false on purpose: a cancelled run could stop between two
+# tag moves and leave a half-promoted release.
+concurrency:
+  group: release-image-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  ci-green:
+    # Nothing in this workflow publishes until CI has passed on this exact
+    # commit (ADR-0316) — v0.106.0 shipped while it was red.
+    if: github.repository == 'MSKazemi/novafabric'
+    uses: ./.github/workflows/require-green-ci.yml
+    permissions:
+      actions: read
+      contents: read
+
+  image:
+    needs: ci-green
+    name: Build candidate, scan, promote by digest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    # Publish only from the public repo. A tag pushed to the private mirror
+    # (MSKazemi/novafabric-private) must never publish images.
+    if: github.repository == 'MSKazemi/novafabric'
+    # A release run (a v* tag ref) runs in the `release` environment, whose
+    # protection rules (tag-only deployment policy, required reviewer, the
+    # DOCKERHUB_TOKEN secret) are maintainer settings listed in
+    # docs/release-process.md. A scan-only run (any other ref) uses no
+    # environment: it reaches no production registry and needs no approval.
+    environment: ${{ startsWith(github.ref, 'refs/tags/v') && 'release' || '' }}
+    permissions:
+      contents: read
+      # Required to push to GHCR with the built-in GITHUB_TOKEN.
+      packages: write
+      # Keyless cosign signing + SLSA provenance attestation use the OIDC token.
+      id-token: write
+      # actions/attest-build-provenance writes an attestation for the image.
+      attestations: write
+    env:
+      # Whether the DOCKERHUB_TOKEN secret exists toggles the optional Docker Hub
+      # mirror. Only that boolean lives in the job environment: the token itself is
+      # passed to the login step alone, so the build and scan steps above the gate
+      # never see it.
+      DOCKERHUB_MIRROR: ${{ secrets.DOCKERHUB_TOKEN != '' }}
+      CANDIDATE_REPO: localhost:5000/novafabric
+    services:
+      # The candidate registry. Pinned by digest; bound to loopback so nothing
+      # outside this job can read or write the unscanned image.
+      registry:
+        image: registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+        ports:
+          - 127.0.0.1:5000:5000
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          # Nothing in this job pushes to the repository; do not leave the token in
+          # .git/config for every later (third-party) step to read.
+          persist-credentials: false
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # The BuildKit container must reach the candidate registry on the host.
+          driver-opts: network=host
+
+      - name: Derive image tags and labels
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          # GHCR always; Docker Hub only when the mirror secret is present.
+          # DOCKERHUB_REPO repo variable overrides the default namespace/name.
+          # These are the PRODUCTION tags: they are consumed only after the gate.
+          images: |
+            ghcr.io/${{ github.repository }}
+            name=docker.io/${{ vars.DOCKERHUB_REPO || 'kazemi/novafabric' }},enable=${{ secrets.DOCKERHUB_TOKEN != '' }}
+          # latest=auto (default flavor) tags :latest for non-prerelease semver tags.
+          # A scan-only run (not a v* tag ref) derives no tags and writes none: the
+          # build pushes only to the candidate registry.
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      - name: Check the release tag set (fails before any build, copy or signature)
+        # A v* tag that is not semver, or a run that derived no tag for GHCR, must stop
+        # here in seconds, not after the copy. No registry, no credential. A scan-only
+        # run has no tag set to check: it never tags anything.
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          META_TAGS: ${{ steps.meta.outputs.tags }}
+          # Only a v* tag ref has an immutable X.Y.Z (the steps using it run only there).
+          IMMUTABLE: ${{ github.ref_type == 'tag' && steps.meta.outputs.version || '' }}
+        run: |
+          # An OCI repository name must be lowercase (see "Resolve the lowercase image reference").
+          repo=$(echo "ghcr.io/${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          python3 scripts/release_image.py check-tags \
+            --repo "$repo" --meta-tags "$META_TAGS" --immutable "$IMMUTABLE"
+
+      - name: Build candidate (local registry only)
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          # `push` targets the loopback candidate registry above — never a
+          # production registry. No production login exists yet at this point.
+          push: true
+          tags: ${{ env.CANDIDATE_REPO }}:candidate
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          # Attach an SBOM and SLSA build provenance to the image as OCI
+          # referrers — the provenance product attesting its own build.
+          sbom: true
+          provenance: mode=max
+
+      - name: Scan the candidate digest on every shipped platform (trivy gate)
+        # The release scan policy, applied to the exact digest that will be promoted and
+        # to BOTH platforms: trivy scans only the runner's platform unless told
+        # otherwise, so the previous single scan never looked at arm64.
+        uses: ./.github/actions/scan-candidate
+        with:
+          image-ref: ${{ env.CANDIDATE_REPO }}@${{ steps.build.outputs.digest }}
+
+      - name: Upload trivy scan reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-report-${{ github.sha }}
+          path: trivy-report-*.json
+          retention-days: 90
+
+      - name: Check the scan evidence (digest, architecture, no fixable CRITICAL)
+        # A green gate step proves trivy exited 0, not what it scanned. If
+        # TRIVY_PLATFORM never reached trivy, "arm64" would be a clean amd64 scan.
+        # This needs no credential, so it runs before any production login.
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          python3 scripts/release_image.py check-reports \
+            --digest "$DIGEST" --report-dir . \
+            --platform linux/amd64 --platform linux/arm64
+
+      # ---- Nothing above this line can write to a production registry. ------
+      # Every step below that can write to a production registry runs only on a v*
+      # tag ref; any other run (a manual dispatch from a branch) ends here, scan-only.
+
+      - name: Log in to GHCR
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Docker Hub
+        if: startsWith(github.ref, 'refs/tags/v') && env.DOCKERHUB_MIRROR == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          # Username is not sensitive; override with the DOCKERHUB_USERNAME repo
+          # variable if it ever changes.
+          username: ${{ vars.DOCKERHUB_USERNAME || 'kazemi' }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Resolve the lowercase image reference
+        # An OCI repository name MUST be lowercase, but `github.repository`
+        # preserves the owner's case ("MSKazemi/novafabric"). docker/metadata-action
+        # lowercases it for the build tags, which is why the push succeeds — but the
+        # raw expression does not, and v0.102.0's signing step died on it:
+        #   Error: signing [ghcr.io/MSKazemi/novafabric@sha256:...]:
+        #          parsing reference: could not parse reference
+        # The image shipped unsigned as a result. Resolve it once, here, and let
+        # every downstream step consume the same value.
+        id: image
+        run: |
+          echo "ref=$(echo "ghcr.io/${{ github.repository }}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
+      - name: Promote the scanned digest to GHCR (copy by digest, then verify)
+        # Tagless copy first (DEST@digest): no staging tag is visible. If the registry
+        # refuses the tagless manifest push, release_image.py retries in the same run
+        # with the non-release stage tag `scanned-<first 12 hex of the digest>`.
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGE: ${{ steps.image.outputs.ref }}
+        run: |
+          python3 scripts/release_image.py promote \
+            --src-repo "$CANDIDATE_REPO" --dest-repo "$IMAGE" \
+            --digest "$DIGEST" --report-dir . \
+            --platform linux/amd64 --platform linux/arm64
+
+      - name: Promote the scanned digest to Docker Hub (optional mirror)
+        if: startsWith(github.ref, 'refs/tags/v') && env.DOCKERHUB_MIRROR == 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGE: docker.io/${{ vars.DOCKERHUB_REPO || 'kazemi/novafabric' }}
+        run: |
+          python3 scripts/release_image.py promote \
+            --src-repo "$CANDIDATE_REPO" --dest-repo "$IMAGE" \
+            --digest "$DIGEST" --report-dir . \
+            --platform linux/amd64 --platform linux/arm64
+
+      - name: Install cosign
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          # Pinned: cosign-installer v4.1.3 changed its default to cosign v3.1.4. Keep the
+          # signing tool unchanged until a tag run has verified the new one (the signature
+          # layout moved once before, with cosign v3).
+          cosign-release: 'v3.0.6'
+
+      - name: Sign the image (keyless, Sigstore/Fulcio + Rekor)
+        # Signs the immutable digest, not the mutable tag. Keyless: the identity
+        # is this workflow's OIDC token, logged transparently to Rekor. A
+        # signature is attached to a digest in ONE registry and does not follow a
+        # copy, so this runs on the promoted production digest.
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          COSIGN_YES: "true"
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: cosign sign "${{ steps.image.outputs.ref }}@${DIGEST}"
+
+      - name: Attest build provenance (SLSA, GitHub-native)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.image.outputs.ref }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+      - name: Move release tags on GHCR (last step that publishes)
+        # X.Y.Z first: the script reads it back and refuses a different digest, so it is
+        # never moved. Then X.Y, then latest.
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGE: ${{ steps.image.outputs.ref }}
+          META_TAGS: ${{ steps.meta.outputs.tags }}
+          # Only a v* tag ref has an immutable X.Y.Z (the steps using it run only there).
+          IMMUTABLE: ${{ github.ref_type == 'tag' && steps.meta.outputs.version || '' }}
+        run: |
+          python3 scripts/release_image.py tag \
+            --repo "$IMAGE" --digest "$DIGEST" --meta-tags "$META_TAGS" \
+            --immutable "$IMMUTABLE" \
+            --platform linux/amd64 --platform linux/arm64
+
+      - name: Move release tags on Docker Hub (optional mirror)
+        if: startsWith(github.ref, 'refs/tags/v') && env.DOCKERHUB_MIRROR == 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGE: docker.io/${{ vars.DOCKERHUB_REPO || 'kazemi/novafabric' }}
+          META_TAGS: ${{ steps.meta.outputs.tags }}
+          # Only a v* tag ref has an immutable X.Y.Z (the steps using it run only there).
+          IMMUTABLE: ${{ github.ref_type == 'tag' && steps.meta.outputs.version || '' }}
+        run: |
+          python3 scripts/release_image.py tag \
+            --repo "$IMAGE" --digest "$DIGEST" --meta-tags "$META_TAGS" \
+            --immutable "$IMMUTABLE" \
+            --platform linux/amd64 --platform linux/arm64
