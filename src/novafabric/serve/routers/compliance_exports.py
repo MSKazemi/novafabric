@@ -47,6 +47,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
+from novafabric._safe_path import is_safe_path_segment
 from novafabric.serve.capsule_loader import (
     confined_capsule_root,
     discover_capsule_dirs,
@@ -593,9 +594,9 @@ def build_compliance_exports_router(
     )
 
     def _resolve_run_id(run_id: str) -> None:
-        # Mirrors serve.app._resolve_capsule semantics (400 on traversal,
-        # 404 when unknown) without the circular import.
-        if "/" in run_id or ".." in run_id:
+        # Mirrors serve.app._resolve_capsule semantics (400 unless one safe path
+        # segment, 404 when unknown) without the circular import.
+        if not is_safe_path_segment(run_id):
             raise HTTPException(status_code=400, detail="invalid run_id")
         candidate = capsule_dir / run_id
         if candidate.is_dir() and (candidate / "capsule.yaml").exists():
