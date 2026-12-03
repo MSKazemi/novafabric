@@ -49,8 +49,10 @@ BROKEN_SESSION_SET = REPO_ROOT / "tests" / "fixtures" / "broken_session_set.py"
 #: Anything that can write the tenant GUC: its name, the function spelling, and
 #: the libpq connection option (``options='-c name=value'`` / ``PGOPTIONS``).
 #: Matched against a *normalised* site (lower case, whitespace collapsed).
+# ``-c(?!hdir=)``: libpq's ``-c name=value`` option, but not OpenTofu/Terraform's
+# ``-chdir=DIR`` flag, which the same shape would otherwise match.
 _TENANT_WRITE = re.compile(
-    r"current_tenant_id|set_config|pgoptions|(?:^|[\s'\"=?&])-c\s*\S+\s*="
+    r"current_tenant_id|set_config|pgoptions|(?:^|[\s'\"=?&])-c(?!hdir=)\s*\S+\s*="
 )
 #: FR-13 adds the read side and the table switch: none of these may appear
 #: outside ``metadata_store/``.
@@ -368,6 +370,8 @@ SESSION_SCOPED_FORMS = {
         'sql.Identifier("app", "current_tenant_id"), sql.Literal(t)))',
     "libpq_options": 'psycopg.connect(dsn, options="-c app.current_tenant_id=" + t)',
     "libpq_options_fstring": 'psycopg.connect(dsn, options=f"-c {name}={t}")',
+    "libpq_options_nospace": 'psycopg.connect(dsn, options="-capp.current_tenant_id=" + t)',
+    "libpq_options_c_h_guc": 'psycopg.connect(dsn, options="-chdir_guc.x=" + t)',
     "pgoptions_env": 'os.environ["PGOPTIONS"] = opts',
     "sqlalchemy_func": "session.execute(select(func.set_config(name, t, False)))",
 }
@@ -391,6 +395,8 @@ def test_guard_flags_session_scoped_forms(tmp_path: Path, code: str) -> None:
         "# the GUC must be set with SET LOCAL app.current_tenant_id = x",
         '"""Docstring: never SET app.current_tenant_id session-wide."""',
         "subprocess.run([sys.executable, '-m', 'alembic', '-c', ini])",
+        "subprocess.run(['tofu', '-chdir=' + d, 'test'])",
+        'RUN = \'tofu -chdir="$dir" test\'',
     ],
 )
 def test_guard_allows_transaction_scoped_forms(tmp_path: Path, line: str) -> None:
@@ -453,3 +459,11 @@ def test_rls_guard_flags_every_spelling_outside(tmp_path: Path, code: str) -> No
     planted.parent.mkdir(parents=True)
     planted.write_text(code + "\n", encoding="utf-8")
     assert find_rls_primitives_outside(tmp_path, ("src",)), f"FR-13 guard missed: {code!r}"
+
+
+def test_rls_guard_ignores_an_opentofu_chdir_flag(tmp_path: Path) -> None:
+    """``tofu -chdir=DIR`` is not libpq's ``-c name=value`` (it once tripped the guard)."""
+    planted = tmp_path / "tests" / "docs" / "test_iac.py"
+    planted.parent.mkdir(parents=True)
+    planted.write_text('RUN = \'tofu -chdir="$dir" test\'\n', encoding="utf-8")
+    assert find_rls_primitives_outside(tmp_path, ("tests",)) == []
