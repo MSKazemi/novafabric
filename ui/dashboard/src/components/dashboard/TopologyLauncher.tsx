@@ -13,6 +13,7 @@
  *
  * The button is rendered only once connected, so its `/api/version` read
  * carries the token. The palette reaches it through `requestTopology()`.
+ * See `topologyUrl()` for how the viewer gets the token.
  */
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { getConnection } from '../../lib/api';
@@ -28,11 +29,32 @@ import Icon from '../ui/primitives/Icon';
 
 export const TOPOLOGY_EVENT = 'novafabric:launch-topology';
 
+/** The origin of `base`; an empty base is this page, an unparsable one is used as written. */
+function serverOrigin(base: string, pageOrigin: string): string {
+  if (!base) return pageOrigin;
+  try {
+    return new URL(base).origin;
+  } catch {
+    return base.replace(/\/$/, '');
+  }
+}
+
+/**
+ * The URL that opens the topology viewer for this connection (#278).
+ *
+ * Same origin as this page (the bundled case: `nova serve` serves both): no token in
+ * the URL, because the viewer reads this dashboard's stored connection itself. Another
+ * origin cannot read that storage, so the token goes along once as `?token=`; the
+ * viewer strips it from the address bar and keeps it for the tab's reloads.
+ */
+export function topologyUrl(conn: { token: string | null; base: string }, pageOrigin: string): string {
+  const origin = serverOrigin(conn.base, pageOrigin);
+  if (origin === pageOrigin || !conn.token) return `${origin}/topology/`;
+  return `${origin}/topology/?token=${encodeURIComponent(conn.token)}`;
+}
+
 export function openTopologyWindow(): void {
-  const { token, base } = getConnection();
-  const origin = base || window.location.origin;
-  const url = `${origin}/topology/${token ? `?token=${encodeURIComponent(token)}` : ''}`;
-  window.open(url, '_blank', 'noopener,noreferrer');
+  window.open(topologyUrl(getConnection(), window.location.origin), '_blank', 'noopener,noreferrer');
 }
 
 /**

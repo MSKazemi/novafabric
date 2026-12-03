@@ -11,7 +11,8 @@
 // What lands in the target:
 //   dashboard/      the client-only app shell (dist/dashboard/)
 //   _astro/         ONLY the files the dashboard shell reaches, transitively —
-//                   JS chunks, CSS, fonts, images (computed below, not a glob)
+//                   JS chunks, CSS, fonts, images (computed below, not a glob),
+//                   plus `<family>-OFL.txt`, the licence of each bundled font family
 //   favicon.svg     referenced by the shell
 //   index.html      product-local: forwards `/` to `/dashboard/`, keeping ?token=
 //   404.html        product-local not-found page (no marketing navigation)
@@ -23,6 +24,7 @@
 import {
   cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { assetClosure, missingShellRefs } from './dashboard-assets.mjs';
 
@@ -74,6 +76,17 @@ let bytes = 0;
 for (const name of [...needed].sort()) {
   cpSync(resolve(ASTRO, name), resolve(TARGET, '_astro', name));
   bytes += statSync(resolve(ASTRO, name)).size;
+}
+// The bundled fonts are licensed under the SIL Open Font License 1.1, which asks
+// that the licence travel with the font files: ship each family's text beside them.
+const FONT_LICENCES = {
+  'inter-': '@fontsource-variable/inter/LICENSE',
+  'jetbrains-mono-': '@fontsource/jetbrains-mono/LICENSE',
+};
+const requireFromRoot = createRequire(resolve(ROOT, 'package.json'));
+for (const [prefix, licence] of Object.entries(FONT_LICENCES)) {
+  if (![...needed].some((name) => name.startsWith(prefix) && /\.woff2?$/.test(name))) continue;
+  cpSync(requireFromRoot.resolve(licence), resolve(TARGET, '_astro', `${prefix}OFL.txt`));
 }
 if (existsSync(resolve(DIST, 'favicon.svg'))) {
   cpSync(resolve(DIST, 'favicon.svg'), resolve(TARGET, 'favicon.svg'));

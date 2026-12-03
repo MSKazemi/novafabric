@@ -8,6 +8,8 @@ site.
 Issue #278 adds ``script-src``: ``'self'`` plus the SHA-256 hash of each inline
 script in the HTML being served, never ``'unsafe-inline'``. The Swagger UI page
 (``/api/docs``) loads its script from a CDN, so it keeps the base policy only.
+It also adds ``default-src 'self'`` and a loopback-only ``connect-src``, and serves
+the topology viewer without ``'unsafe-eval'`` (only the run inspector's Ajv needs it).
 """
 
 from __future__ import annotations
@@ -65,8 +67,11 @@ def _assert_headers(headers: object) -> None:
     policy = headers[CSP]  # type: ignore[index]
     for directive in csp.BASE_DIRECTIVES:
         assert directive in policy, directive
-    assert "script-src 'self'" in policy
-    assert "'unsafe-inline'" not in policy
+    directives = _directives(policy)
+    assert directives["script-src"][0] == "'self'"
+    assert "'unsafe-inline'" not in directives["script-src"]
+    assert directives["default-src"] == ["'self'"]
+    assert directives["connect-src"] == list(csp.CONNECT_SOURCES)
 
 
 def test_api_responses_carry_the_security_headers(client: TestClient) -> None:
@@ -124,6 +129,178 @@ def test_a_caller_mounted_site_is_hashed_through_csp_static_dir(tmp_path: Path) 
     )
     res = TestClient(app).get(f"/api/runs?token={TOKEN}", headers=HOST)
     assert f"'{csp.script_hash(INLINE)}'" in res.headers[CSP]
+
+
+def test_connect_src_is_this_origin_and_loopback_only() -> None:
+    sources = _directives(csp.build_content_security_policy(()))["connect-src"]
+    assert sources[0] == "'self'"
+    for scheme in ("http", "https", "ws", "wss"):
+        for host in ("127.0.0.1", "localhost"):
+            assert f"{scheme}://{host}:*" in sources
+    # Nothing that would let a page reach an arbitrary host.
+    for source in sources[1:]:
+        assert re.fullmatch(r"(https?|wss?)://(127\.0\.0\.1|localhost):\*", source), source
+
+
+def test_every_fetch_directive_is_set_so_none_falls_back_open() -> None:
+    directives = _directives(csp.build_content_security_policy(()))
+    assert directives["default-src"] == ["'self'"]
+    assert directives["style-src"] == ["'self'", "'unsafe-inline'"]
+    assert directives["img-src"] == ["'self'", "data:", "blob:"]
+    assert directives["font-src"] == ["'self'", "data:"]
+    assert directives["worker-src"] == ["'self'"]
+    for name, sources in directives.items():
+        assert "*" not in sources, name
+        assert "https:" not in sources and "http:" not in sources, name
+
+
+def test_eval_is_allowed_only_off_the_topology_viewer() -> None:
+    with_eval = _directives(csp.build_content_security_policy(()))["script-src"]
+    without = _directives(csp.build_content_security_policy((), allow_eval=False))["script-src"]
+    assert "'unsafe-eval'" in with_eval
+    assert "'unsafe-eval'" not in without
+    assert csp.eval_free_path("/topology/")
+    assert csp.eval_free_path("/topology/assets/fa2-worker.js")
+    for path in ("/dashboard/", "/", "/api/runs", "/topologyx/", "/dashboard/topology/"):
+        assert not csp.eval_free_path(path), path
+
+
+def test_the_topology_viewer_is_served_without_unsafe_eval(tmp_path: Path) -> None:
+    capsules = tmp_path / "runs"
+    capsules.mkdir()
+    site = _site(tmp_path)
+    (site / "topology").mkdir()
+    (site / "topology" / "index.html").write_text(PAGE, encoding="utf-8")
+    client = TestClient(create_app(token=TOKEN, capsule_dir=capsules, static_dir=site))
+    viewer = client.get("/topology/", headers=HOST)
+    dashboard = client.get("/dashboard/", headers=HOST)
+    assert viewer.status_code == dashboard.status_code == 200
+    viewer_scripts = _directives(viewer.headers[CSP])["script-src"]
+    assert "'unsafe-eval'" not in viewer_scripts
+    assert f"'{csp.script_hash(INLINE)}'" in viewer_scripts
+    assert "'unsafe-eval'" in _directives(dashboard.headers[CSP])["script-src"]
+    _assert_headers(viewer.headers)
+
+
+#: A call of ``eval`` or the ``Function`` constructor: bare (``eval(``, ``Function(``,
+#: ``new Function(``), through a global (``window.``/``globalThis.``/``self.``), or the
+#: indirect ``(0, eval)(``; not a method or identifier that merely ends in "Function".
+_EVAL_CALL = re.compile(
+    r"(?:(?<![\w$.])|(?<=\bwindow\.)|(?<=\bglobalThis\.)|(?<=\bself\.))"
+    r"(?:eval|Function)\s*\("
+    r"|\(\s*0\s*,\s*(?:window\.|globalThis\.|self\.)?eval\s*\)\s*\("
+)
+
+#: Strings only Ajv's own build contains (its meta-schema reference and two of its
+#: internal error messages), so the eval caller is identified as Ajv, not as any chunk
+#: that happens to mention "ajv".
+_AJV_MARKERS = (
+    "ajv-validator/ajv/master/lib/refs/data.json",
+    "ajv implementation error",
+    "schema with key or id",
+)
+
+
+def test_the_eval_pattern_catches_every_spelling() -> None:
+    for sample in (
+        "eval(x)",
+        "new Function('a', b)",
+        "Function(`${a}`, b)(this)",
+        "window.eval(x)",
+        "globalThis.eval (x)",
+        "self.eval(x)",
+        "(0,eval)(x)",
+        "( 0 , eval ) (x)",
+        "(0, globalThis.eval)(x)",
+        "globalThis.Function(a)",
+        "window.Function(a)",
+        "x=new globalThis.Function(a)",
+    ):
+        assert _EVAL_CALL.search(sample), sample
+    for sample in (
+        "isFunction(x)",
+        "o.normalizationFunction(e)",
+        "obj.eval(x)",
+        "evaluate(x)",
+        "zoomToSizeRatioFunction(t)",
+        "typeof x === 'function'",
+    ):
+        assert not _EVAL_CALL.search(sample), sample
+
+
+def test_the_shipped_bundle_needs_eval_only_for_ajv() -> None:
+    # 'unsafe-eval' is justified by Ajv alone, and the viewer is served without it: a new
+    # eval/Function user in the dashboard, or any in the viewer, must fail here first.
+    if not SHIPPED_STATIC.is_dir():
+        pytest.skip("dashboard bundle not built in this checkout")
+    users = {
+        path.relative_to(SHIPPED_STATIC).as_posix(): path.read_text(
+            encoding="utf-8", errors="replace"
+        )
+        for path in sorted(SHIPPED_STATIC.rglob("*.js"))
+    }
+    assert users, "the shipped bundle has no scripts"
+    callers = {rel: text for rel, text in users.items() if _EVAL_CALL.search(text)}
+    assert callers, "no eval/Function caller found: drop 'unsafe-eval' or fix the pattern"
+    assert not [rel for rel in callers if csp.eval_free_path("/" + rel)], callers.keys()
+    not_ajv = [rel for rel, text in callers.items() if not all(m in text for m in _AJV_MARKERS)]
+    assert not_ajv == [], "an eval/Function caller that is not Ajv's build"
+
+
+#: Hosts that serve scripts, styles or fonts to other sites. The viewer must not load
+#: from any of them: it has to work offline, and its policy refuses them.
+_CDN_HOSTS = (
+    "cdn.jsdelivr.net",
+    "unpkg.com",
+    "cdnjs.cloudflare.com",
+    "fonts.googleapis.com",
+    "fonts.gstatic.com",
+    "esm.sh",
+    "cdn.skypack.dev",
+)
+
+#: An absolute URL whose path names a font, script, style, image, model or data file.
+_REMOTE_ASSET = re.compile(
+    r"(?:https?:)?//[A-Za-z0-9.-]+(?::\d+)?/[^\s\"'`)<>]*?"
+    r"\.(?:woff2?|ttf|otf|eot|m?js|css|json|wasm|png|jpe?g|gif|webp|svg|hdr|exr|glb|gltf|ktx2)\b",
+    re.IGNORECASE,
+)
+
+
+def test_the_shipped_topology_viewer_loads_nothing_from_another_host() -> None:
+    # The 3D view's text renderer used to fetch its font from a public CDN. The viewer
+    # now bundles the font and its build points the renderer's fallback at /topology/.
+    viewer = SHIPPED_STATIC / "topology"
+    if not viewer.is_dir():
+        pytest.skip("topology viewer bundle not built in this checkout")
+    files = sorted(p for p in viewer.rglob("*") if p.suffix in {".js", ".html", ".css"})
+    assert files, "the shipped viewer has no scripts"
+    offenders: list[str] = []
+    for path in files:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        rel = path.relative_to(SHIPPED_STATIC).as_posix()
+        offenders += [f"{rel}: {host}" for host in _CDN_HOSTS if host in text]
+        offenders += [f"{rel}: {m.group(0)}" for m in _REMOTE_ASSET.finditer(text)]
+    assert offenders == []
+    fonts = sorted(p.name for p in (viewer / "assets").glob("*.woff"))
+    assert fonts, "the 3D view's label font is not bundled"
+
+
+def test_the_remote_asset_pattern_catches_what_it_must() -> None:
+    for sample in (
+        "https://cdn.example.org/fonts/Roboto.woff",
+        '"//fonts.example.com/a.woff2"',
+        "fetch(`https://x.example/lib/a.min.js`)",
+        "http://127.0.0.1:9/env/studio.hdr",
+    ):
+        assert _REMOTE_ASSET.search(sample), sample
+    for sample in (
+        "http://www.w3.org/2000/svg",
+        "https://react.dev/errors/",
+        "/topology/assets/font.woff",
+        "https://github.com/pmndrs/react-three-fiber#readme",
+    ):
+        assert not _REMOTE_ASSET.search(sample), sample
 
 
 # ---------- the hashing itself ----------

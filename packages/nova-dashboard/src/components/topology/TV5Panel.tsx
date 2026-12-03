@@ -9,6 +9,7 @@ import { TimeSlider } from "./TimeSlider.js";
 import { useTV5Store } from "./tv5Store.js";
 import { authFetch } from "../../auth/serveToken.js";
 import { tv5WsUrl } from "../../api/endpoints.js";
+import { LABEL_FONT_URL } from "./labelFont.js";
 
 /** Health color encoding: p99 latency → hue */
 export function latencyToColor(p99Ms: number): string {
@@ -83,6 +84,7 @@ function NodeMesh({
       </mesh>
       {showLabel && (
         <Text
+          font={LABEL_FONT_URL}
           position={[0, 8, 0]}
           fontSize={4}
           color="#e2e8f0"

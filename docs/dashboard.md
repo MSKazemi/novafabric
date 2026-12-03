@@ -956,7 +956,7 @@ complementary lenses on the same data — pick the right one for the task:
 | **Call-graph** | 2D layered (dagre) layout following the directed run → model → tool flow | Reading call direction/hierarchy |
 | **Treemap** | Rectangles with area proportional to agent count | Spotting the biggest clusters at a glance |
 | **Table** | Sortable, searchable exact list of clusters | Precise lookup; the anti-hairball |
-| **3D (experimental)** | Three.js orbit view (TV-5); labels appear on hover/selection | Spatial exploration (not default) |
+| **3D (experimental)** | Three.js orbit view (TV-5); labels appear on hover/selection, drawn with a font bundled in the viewer (JetBrains Mono, Latin subset; a label with characters outside it is not drawn, and nothing is fetched from the internet) | Spatial exploration (not default) |
 
 Graph modes provide on-screen **+ / − / Fit** zoom controls. Labels are
 decluttered — only large, hovered, or selected nodes are labeled — so the
@@ -964,15 +964,28 @@ full-graph view stays legible at scale. Clusters whose only member is a single
 agent (e.g. runs with no captured model calls) are collapsed into one "misc"
 super-node rather than scattered as visual noise.
 
-**Token handling** *(topology viewer source, issue #278; reaches the viewer bundled
-with `nova serve` at its next `make topology-build` rebuild)*. The dashboard's
-**Topology** button opens `/topology/?token=…`, because a new tab cannot carry an
-`Authorization` header. On start-up the viewer reads the token once, keeps it in
-memory only, and removes `token` and `access_token` from the address bar with
-`history.replaceState`, so the tab's history entry and a copied link no longer
-carry it. The URL the dashboard opened may still be in the browser's own history
-list. Because the token is not stored, reloading the tab shows a missing-token
-message: open the view again from the dashboard. Every HTTP request the viewer
+**Token handling** *(issue #278; works today in the topology viewer bundled with
+`nova serve`; the dashboard's **Topology** button opens the token-free URL from its
+next `make bundle` rebuild, and until then still hands the token over in the URL,
+which the viewer accepts)*. When the viewer is served on the same origin as
+the dashboard (the bundled case: `nova serve` serves both), the **Topology** button
+opens `/topology/` with no token in the URL, and the viewer reads the dashboard's
+stored connection (`localStorage`, `novafabric.serve-token` / `novafabric.serve-base`).
+It uses that token only when the stored server URL is the viewer's own origin, so a
+token saved for another server is never sent to this one. When the dashboard is
+connected to a server on another origin, the button still opens
+`/topology/?token=…` there, because a new tab cannot carry an `Authorization` header
+and another origin cannot read the dashboard's storage. On start-up the viewer reads
+that token once, removes `token` and `access_token` from the address bar with
+`history.replaceState`, and keeps the token in the tab's `sessionStorage`. The order
+is: a token in the URL, then the tab's `sessionStorage` copy, then the dashboard's
+same-origin connection, so reloading the tab keeps working in both cases and keeps
+the token this tab was given even when the dashboard's stored one is older. When the
+server answers `401` (for example after `nova serve` restarted with a new token), the
+viewer removes the tab's copy, stops its streams, says the token was refused, and does
+not offer that token again on the page: connect the dashboard again and reopen the view. The URL the
+dashboard opened in the cross-origin case may still be in the browser's own history
+list. Every HTTP request the viewer
 makes (`/topology/clusters`, `/topology/cluster-edges`, `/topology/cluster-list`,
 `/api/tv5/windows`, `/api/tv5/snapshot/{id}`) sends `Authorization: Bearer <token>`
 with no token in the URL. Three connections still carry `?token=`, because a
@@ -1223,10 +1236,12 @@ A short list, for completeness — the dashboard is not strictly a subset:
 - **Localhost only** by default. `--host 0.0.0.0` is rejected without `--insecure`. With `--insecure`, serve over TLS: either first-party (`--tls-cert` / `--tls-key`, or `NOVA_TLS_CERT_PATH` / `NOVA_TLS_KEY_PATH`; ADR-0241) or behind a TLS-terminating reverse proxy.
 - **Token authentication.** A cryptographically random URL-safe token (`secrets.token_urlsafe(32)`) is generated at start-up and written to `$NOVAFABRIC_HOME/.serve-token` (mode 0600); the start-up panel prints the resolved path. It is **not** rotated on every restart — an existing token file is reused so a restart does not invalidate open browser sessions, and the token therefore survives on disk after the server exits until something deletes it. The token must be passed on every `/api/*` request, either as an `Authorization: Bearer …` header or as `?token=…`. When both are present the `Bearer` header is authoritative. (Bearer support was added in v0.97.0; this paragraph previously stated that Bearer headers were rejected, which has not been accurate since.)
 - **Browser security headers** *(works today)*. Every response carries `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer` — the last because the token may travel in `?token=` and must not leak to a linked site through the `Referer` header. Every response also carries a `Content-Security-Policy` with `object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`. Capsule-derived text (run labels, commands) is rendered as text, never as markup.
-- **Script policy** *(works today, issue #278)*. Every response except the Swagger UI page also carries `script-src 'self' 'unsafe-eval' 'sha256-…'` and `worker-src 'self' blob:`. The `sha256-…` entries are the hashes of the inline scripts in the dashboard HTML being served (Astro's island loader, the theme bootstrap, the `/` redirect). `nova serve` computes them from those files when it starts, so a rebuilt bundle takes effect on the next restart. There is no `'unsafe-inline'`: an injected `<script>`, an inline event handler (`onclick=…`), a `javascript:` URL or a script from another origin does not run. Two allowances remain, both needed by the bundle as built today. `'unsafe-eval'` is there because the run inspector validates a capsule in the browser with Ajv, which compiles schemas with `Function(…)`. `blob:` workers are there because the topology view's text renderer starts them. `style-src`, `img-src`, `connect-src` and `font-src` are not restricted, because the connect screen accepts a server URL other than the page's own origin. `/api/docs` (Swagger UI, which loads its script from a CDN) keeps the base policy only.
+- **Script and connection policy** *(works today, issue #278)*. Every response except the Swagger UI page also carries `default-src 'self'`, `script-src 'self' 'unsafe-eval' 'sha256-…'`, `worker-src 'self'`, `connect-src`, `style-src 'self' 'unsafe-inline'`, `img-src 'self' data: blob:` and `font-src 'self' data:`. The `sha256-…` entries are the hashes of the inline scripts in the dashboard HTML being served (Astro's island loader, the theme bootstrap, the `/` redirect). `nova serve` computes them from those files when it starts, so a rebuilt bundle takes effect on the next restart. There is no `'unsafe-inline'` for scripts: an injected `<script>`, an inline event handler (`onclick=…`), a `javascript:` URL or a script from another origin does not run. `'unsafe-eval'` is there because the run inspector validates a capsule in the browser with Ajv, which compiles schemas with `Function(…)`; nothing else in the bundle needs it, and the topology viewer's pages (`/topology/…`) are served without it. Workers load only from the serving origin: the topology view's layout worker comes from `/topology/assets/`, and its 3D text renderer typesets on the main thread. `connect-src` allows the page's own origin and any port on `127.0.0.1` and `localhost` over `http`, `https`, `ws` and `wss`: the connect screen accepts a server URL other than the page's own, and every `nova serve` answers only a loopback `Host`, so that is the whole set the dashboard can reach; the browser refuses a connection to any other host. Styles may be inline (Astro inlines small stylesheets; styles cannot run script), images may be `data:`/`blob:` (the chart PNG export), and fonts are the bundled ones. `/api/docs` (Swagger UI, which loads its script from a CDN) keeps the base policy only.
 - **Share links carry no token** *(dashboard source; reaches the bundled `nova serve` dashboard at its next `make bundle` rebuild, issue #278)*. The dashboard already removes `?token=` from the address bar when it starts. It now does that even if saving the token fails. The run summary's **Copy link** and the evidence cart's `added_from` (which is written into the exported bundle) also remove `token` and `access_token` from the query and the fragment themselves.
 - **Token in a header, not in request URLs** *(dashboard source; reaches the bundled `nova serve` dashboard at its next `make bundle` rebuild, issue #278)*. Every API request the dashboard makes with `fetch()` sends the token as `Authorization: Bearer …`, so the token is not part of those request URLs. Two transports cannot set a header and still send `?token=`: the `/api/runs/stream` event stream (`EventSource`) and the **Topology** button, which opens `/topology/?token=…` in a new tab because the topology app reads the token from its URL; the Topology tab still puts the token into the browser history. The evidence bundle **Download** buttons no longer do: each click mints a single-use ticket with the header (`POST /api/evidence/{bundle_id}/download-ticket`) and then navigates to the download with `?ticket=` (see [Evidence bundles](#download-button)). The server accepts both token forms; when both are present the header wins, and since 2026-12-03 a plain HTTP route answered for a `?token=` request carries a `Deprecation` header ([API reference](api-reference.md#token-on-plain-http-routes-is-deprecated)). `ui/dashboard/tests/unit/token-never-in-fetch-url.test.ts` fails if new dashboard code puts a token into any other URL.
 - **No token in server logs** *(works today, issue #278)*. `nova serve` runs uvicorn with the access log off and at `warning` level, so no request line is logged. As a second layer, a filter on uvicorn's loggers replaces the value of any `…token=` parameter, and of the evidence-download `ticket=`, with `[REDACTED]`, in case those loggers are ever turned up. The start-up panel still prints the dashboard URL with its token, because that is how you open the dashboard. If `nova serve` runs where stdout is collected (a container or a systemd journal), that log holds the token. Read it from `$NOVAFABRIC_HOME/.serve-token` instead, and treat the collected log as a secret.
+- **Token in a header, not in request URLs** *(dashboard source; reaches the bundled `nova serve` dashboard at its next `make bundle` rebuild, issue #278)*. Every API request the dashboard makes with `fetch()` sends the token as `Authorization: Bearer …`, so the token is not part of those request URLs. Three transports cannot set a header and still send `?token=`: the `/api/runs/stream` event stream (`EventSource`), the evidence bundle **Download** links, and the **Topology** button when the viewer is on another origin than the dashboard, which opens `/topology/?token=…` in a new tab (on the same origin it opens `/topology/` with no token; see the topology viewer's token handling above). The Download links and a cross-origin Topology tab still put the token into the browser history. The server accepts both forms; when both are present the header wins. `ui/dashboard/tests/unit/token-never-in-fetch-url.test.ts` fails if new dashboard code puts a token into any other URL.
+- **No token in server logs** *(works today, issue #278)*. `nova serve` runs uvicorn with the access log off and at `warning` level, so no request line is logged. As a second layer, a filter on uvicorn's loggers replaces the value of any `…token=` parameter with `[REDACTED]`, in case those loggers are ever turned up. The start-up panel still prints the dashboard URL with its token, because that is how you open the dashboard. If `nova serve` runs where stdout is collected (a container or a systemd journal), that log holds the token. Read it from `$NOVAFABRIC_HOME/.serve-token` instead, and treat the collected log as a secret.
 - **Scope-based authorization** *(experimental, v0.102.0, ADR-0228).* Authentication alone used to grant every endpoint: one token, and `DELETE /api/runs/{run_id}`, `POST /api/compliance/pii/erase` and `POST /api/admin/roles` were all reachable with it. Each route now carries one of four scopes and a credential is checked against it:
 
   | Scope | Covers | ADR-0027 layer |
@@ -1740,6 +1755,10 @@ fallback colour and now uses it too.
   A new field that bypasses `FIELD_EDGE` (or the `Input`/`Select`/`Textarea` primitives) is not
   caught by a test.
 - **No high-contrast theme and no `forced-colors` styling** *(not done)*.
+- **3D view labels in a browser without WebGL text rendering** *(known limit)*. The Live
+  Topology 3D view draws its labels with WebGL. When the browser cannot generate the label
+  glyphs that way, the text library falls back to a `blob:` worker, which the page's
+  `worker-src 'self'` refuses, so those labels are not drawn. The rest of the view works.
 
 ---
 
