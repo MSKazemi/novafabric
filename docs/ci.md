@@ -16,7 +16,7 @@ Related pages: [Release process](release-process.md) (how a tag becomes a releas
   `deletion` rules. No status check is required (GitHub API, `repos/MSKazemi/novafabric/rulesets`,
   read 2026-11-27). Every per-PR check below is therefore advisory: a reviewer has to read it.
 - **A release is blocked by exactly one workflow: `ci.yml`.** Every tag-triggered workflow
-  (`release.yml`, `publish-pypi.yml`, `publish-image.yml`, `publish-chart.yml`) first calls
+  (`release.yml`, `publish-pypi.yml`, `release-image.yml`, `publish-chart.yml`) first calls
   `require-green-ci.yml`. That job waits for the `ci.yml` run on the tagged commit and fails unless
   the run concluded `success`. No other workflow is consulted. `scripts/require_green_ci.py`
   carries a wider release manifest (`RELEASE_POLICY_V1`, covering Collector CI, the audits and the
@@ -58,12 +58,12 @@ listed are the values after this change.
 | `nightly-scale-gates.yml` | sched (daily 03:00 UTC), manual | `postgres-scale`, `object-store-scale`, `dashboard-scale`, `synthetic-workload` | Postgres and testcontainers tiers, S3-compatible object-store concurrency and WORM tier (SeaweedFS), 100K-row dashboard p95, 250-run seeded synthetic workload checked by its oracle ([synthetic workload](ops/synthetic-workload.md)) | 40 / 45 / 20 / 20 | `contents: read` | yes | no |
 | `scorecard.yml` | push, sched (Mon), `branch_protection_rule` | `Scorecard analysis` | Nothing: an OpenSSF Scorecard report, uploaded as SARIF to code scanning | 15 (**added**) | workflow: `contents: read` (**was `read-all`**); job: `security-events: write`, `id-token: write`, `contents: read`, `actions: read` | yes | no |
 | `cla.yml` | `pull_request_target`, `issue_comment` | `cla` | CLA signature status on human pull requests | 5 (**added**) | workflow: `{}`; job: `actions`, `contents`, `pull-requests`, `statuses` write (what the CLA action needs) | yes | no |
-| `release-toolchain.yml` | PR *(paths)*, push *(paths)*, manual | `image-toolchain`, `chart-toolchain` | Rehearses the image build/sign toolchain and the Helm chart lint/package without publishing | 30 / 10 | `contents: read` | yes | no |
+| `release-toolchain.yml` | PR *(paths)*, push *(paths)*, manual | `image-toolchain`, `chart-toolchain`, `image-gate` | Rehearses the image build/sign toolchain and the Helm chart lint/package without publishing; `image-gate` runs the release scan gate, evidence check and promotion on fixtures and two local registries | 30 / 10 / 20 | `contents: read` | yes | no |
 | `require-green-ci.yml` | `workflow_call` | `ci-green` | Waits for `ci.yml` on the tagged SHA and fails unless it succeeded | 110 | `actions: read`, `contents: read` | yes | called by every release workflow |
 | `release.yml` | tag `v*` | `ci-green` → `github-release` | Creates the GitHub Release from `docs/releases/<tag>.md` | 5 | workflow `contents: read`; job `contents: write` | yes | release |
 | `publish-pypi.yml` | tag `v*`, manual | `ci-green` → `build` → `publish` | Build, twine check, SBOM, SLSA provenance, PyPI trusted publishing (`pypi` environment) | 10 / 10 | workflow `contents: read`; jobs `id-token: write`, `attestations: write` | yes | release |
-| `publish-image.yml` | tag `v*`, manual | `ci-green` → `image` | Multi-arch image to GHCR (and Docker Hub when a token is set), cosign signature, provenance, trivy CRITICAL gate | 30 | workflow `contents: read`; job `packages`, `id-token`, `attestations` write | yes | release |
-| `publish-chart.yml` | tag `v*`, manual | `ci-green` → `chart` | Helm lint, package, push to GHCR OCI | 10 | workflow `contents: read`; job `packages: write` | yes | release |
+| `release-image.yml` | tag `v*`, manual | `ci-green` → `image` | Multi-arch candidate in a job-local registry, trivy CRITICAL gate per platform, then (on a `v*` tag ref only, in the `release` environment) copy by digest to GHCR (and Docker Hub when a token is set), cosign signature, provenance, release tags; a manual run on any other ref is scan-only | 60 | workflow `contents: read`; job `packages`, `id-token`, `attestations` write | yes | release |
+| `publish-chart.yml` | tag `v*`, manual | `ci-green` → `chart` | Helm lint, package, push to GHCR OCI (`release` environment) | 10 | workflow `contents: read`; job `packages: write` | yes | release |
 
 The `ci-green` jobs in the four release workflows are reusable-workflow calls. GitHub does not allow
 `timeout-minutes` on such a call; the 110-minute cap lives in the called job.
@@ -128,8 +128,8 @@ Read from the GitHub API on 2026-11-27:
 
 ## Workflow security baseline (works today)
 
-Every file in `.github/workflows/` follows rules 1 to 6 below. Every file except
-`publish-image.yml` and `release-toolchain.yml` also follows rules 7 to 9 (as of 2026-12-02).
+Every file in `.github/workflows/` follows rules 1 to 9 below, the release workflows
+`release-image.yml` and `release-toolchain.yml` included.
 `tests/docs/test_ci_workflow_hardening.py` reads every workflow file, so a new workflow is
 checked from its first commit. Each rule also has a negative test showing that the check
 catches a violation.
@@ -144,9 +144,7 @@ catches a violation.
 6. Dependency caches are keyed on a lockfile: `package-lock.json` for `setup-node`, `go.sum`
    for `setup-go`, `uv.lock` for `setup-uv`, and `hashFiles(...)` for `actions/cache`.
 
-Three more rules apply to every workflow except `publish-image.yml` and
-`release-toolchain.yml`. An open release pull request is changing those two files, and the
-rules will apply to them once it lands.
+Three more rules apply to every workflow:
 
 7. A `concurrency:` group used by anything other than a pull request is keyed on the commit
    (`github.sha`) or the run (`github.run_id`). Only a pull request cancels its own older run,
@@ -168,7 +166,7 @@ The guard also requires every workflow to have a row in the matrix above. `setup
 
 ## Findings
 
-### Fixed in this change (non-release workflows only)
+### Fixed in this change (release workflows: item 8)
 
 1. **Nine jobs had no `timeout-minutes`**, so a hung job held a runner for GitHub's 360-minute
    default. These were the six `collector-ci.yml` jobs, `metadata_store_security_gate.yml`, `cla.yml`
@@ -194,13 +192,17 @@ The guard also requires every workflow to have a row in the matrix above. `setup
    `collector-ci.yml`, `metadata_store_security_gate.yml` and `mcp-conformance.yml` had no group
    at all, so a superseded pull-request run kept going. They now have the same group.
 6. **Checkouts no longer keep the job token (2026-12-02).** Every `actions/checkout` now sets
-   `persist-credentials: false`, except in the two workflows an open release pull request is
-   changing. `publish-chart.yml` now passes the registry token to `helm registry login`
+   `persist-credentials: false`, in `release-image.yml` and `release-toolchain.yml` too since the
+   image scan gate (#218) landed. `publish-chart.yml` now passes the registry token to `helm registry login`
    through the step's `env:` and reads the user name from `$GITHUB_ACTOR`.
 7. **Locked installs (2026-12-02).** `license-policy.yml`, `metadata_store_security_gate.yml` and
    `mcp-conformance.yml` now run `uv sync --frozen --all-extras`, like every other job, so they
    install exactly `uv.lock`. `mcp-conformance.yml` now sets Python `3.12` like every other job,
    instead of whichever interpreter uv found on the runner.
+8. **Release workflows under rules 7 to 9 (#218).** `release-image.yml` uses the concurrency
+   group `release-image-${{ github.ref }}-${{ github.sha }}` with `cancel-in-progress: false`. A
+   `v*` tag cannot be moved, so runs of one tag still queue behind each other and a release is
+   never cancelled between two tag moves.
 
 ### The OpenSSF Scorecard job is not failing chronically
 

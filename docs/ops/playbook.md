@@ -82,7 +82,7 @@ What v0.109.0 publishes, and what each artifact carries:
 |---|---|---|---|
 | Wheel + sdist | PyPI `novafabric` | SHA-256 digests on PyPI; GitHub artifact attestation (SLSA build provenance) signed by `publish-pypi.yml`; uploaded by Trusted Publishing (OIDC, no stored token) | 2a: **works today** (run for this page) |
 | Wheel SBOM (CycloneDX) | artifact of the `publish-pypi.yml` run, not a release asset | none beyond the run itself. The step is `continue-on-error`, so a release can ship without one | download it from the Actions run |
-| Container image (amd64, arm64) | `ghcr.io/mskazemi/novafabric:<X.Y.Z>` | keyless cosign signature (Fulcio + Rekor) on the digest; GitHub attestation (SLSA provenance); BuildKit SBOM + provenance; trivy report as a run artifact; the workflow fails on a fixable CRITICAL finding, but only after the image is pushed and signed | 2b: **works today** (run for this page) |
+| Container image (amd64, arm64) | `ghcr.io/mskazemi/novafabric:<X.Y.Z>` | keyless cosign signature (Fulcio + Rekor) on the digest; GitHub attestation (SLSA provenance); BuildKit SBOM + provenance; trivy report as a run artifact; the workflow fails on a fixable CRITICAL finding, but only after the image is pushed and signed (v0.109.0 and earlier; from the next release the scan runs before any push, **experimental**, see [release process](../release-process.md)) | 2b: **works today** (run for this page) |
 | Helm chart | `oci://ghcr.io/mskazemi/charts/novafabric` | **no signature and no attestation.** The OCI digest is the only integrity handle | 2c: digest pinning only |
 | GitHub Release | `v<X.Y.Z>` on the repository | release notes only. **No files are attached** to the v0.109.0 Release | n/a |
 
@@ -150,8 +150,12 @@ This project documents no check for it. Step 3 is the documented one.
 
 ### 2b. Container image
 
-Use a cosign 3.x client. The release signs with cosign v3.0.6 (pinned in `publish-image.yml`), and the
-check below was run with that version.
+Use a cosign 3.x client. The release signs with cosign v3.0.6 (pinned in the image release workflow),
+and the check below was run with that version.
+
+The signing workflow depends on the release: `publish-image.yml` for v0.109.0 and earlier (the
+example below), `release-image.yml` for every later release. Put the right file name in both the
+identity and `--signer-workflow`.
 
 1. Check the signature with an exact identity, not a prefix match:
 
@@ -163,8 +167,7 @@ check below was run with that version.
    ```
 
    cosign prints the claims it checked and a JSON payload whose `docker-manifest-digest` is the image
-   digest. [Server deployment](server-deployment.md) Scenario 5 shows a looser variant that accepts
-   any workflow in the repository.
+   digest. [Server deployment](server-deployment.md) uses the same exact tag-ref identity.
 
 2. Check the build provenance:
 

@@ -170,7 +170,7 @@ def test_main_refuses_without_credentials(monkeypatch: pytest.MonkeyPatch) -> No
 # wiring: every publishing workflow is behind the gate
 # ---------------------------------------------------------------------------
 
-_RELEASE_WORKFLOWS = ["release.yml", "publish-pypi.yml", "publish-image.yml", "publish-chart.yml"]
+_RELEASE_WORKFLOWS = ["release.yml", "publish-pypi.yml", "release-image.yml", "publish-chart.yml"]
 _GATE = "./.github/workflows/require-green-ci.yml"
 
 

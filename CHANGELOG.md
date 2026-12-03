@@ -948,6 +948,41 @@ longer forwards the submitting shell's environment (ADR-0270).
   `viewer-requests.test.tsx`, which renders the table, treemap and 3D views under `jsdom` (new
   dev dependency of that package, MIT, already used by `ui/dashboard`).
 
+- **Experimental: the release image is scanned on both platforms before any production tag exists (#218).**
+  `publish-image.yml` used to push the image to GHCR and Docker Hub under its release tags, sign and attest it, and
+  only then run trivy, on the runner's platform only (run `45046197296` for v0.109.0: the push finished at
+  16:54:57Z and the gate ended at 16:55:25Z). The gated workflow is **renamed to `release-image.yml`**: a manual
+  dispatch runs the workflow file of the chosen ref, every tag up to v0.109.0 carries the old file, and a separate path
+  lets the old one be disabled for all of them at once (`gh workflow disable publish-image.yml`, the first maintainer
+  setting, done at merge time). The job now builds once into a loopback-only registry that exists for
+  the job, scans that digest on `linux/amd64` and `linux/arm64` (a finding, crash, timeout or missing platform fails
+  the job), checks that each platform's JSON report names the scanned digest and the right architecture, and only
+  then logs in, copies the same digest to GHCR and Docker Hub with a byte-for-byte check (`scripts/release_image.py`),
+  signs and attests the promoted digest, and moves the tags last: the immutable `X.Y.Z` first (read back; a
+  different digest stops the run, so it is never moved), then `X.Y`, then `latest`. A moving tag never goes
+  backwards: if the image it points at carries a newer `org.opencontainers.image.version`, it stays, with a notice
+  (a backport `1.2.5` after `1.3.0` moves `1.2`, not `latest`). The copy is tagless; if a
+  registry refuses the tagless manifest push, the same run retries under the non-release stage tag
+  `scanned-<first 12 hex of the digest>`. The promoted index may contain only image children with a unique, scanned
+  platform and BuildKit attestation manifests. A manual dispatch on a `v*` tag ref is the full release; on any other
+  ref it is **scan-only**: it builds, scans and checks the reports, and never logs in to a production registry,
+  promotes, signs, attests or tags. The image job (on a `v*` tag ref) and the chart job run in the GitHub Environment
+  `release`; its protection rules (tag-only deployment policy, required reviewer, the Docker Hub token as an
+  environment secret) and Docker Hub's immutable-tags rule for `X.Y.Z` are maintainer settings, listed under
+  "Maintainer settings" in `docs/release-process.md`; GHCR has no immutable-tag setting, so there the script check is
+  the guard. The concurrency group is per ref and commit with no cancellation, every checkout in the two release
+  workflows drops the job token, the tag set is validated before the build, and registry error text cannot forge
+  workflow commands. The scanner is pinned to trivy v0.76.2 by hand in `.github/actions/scan-candidate/action.yml`
+  (Dependabot does not bump it). A new `image-gate` job in `release-toolchain.yml` runs the real gate, evidence
+  check and promotion on fixtures and two local registries on every pull request that touches the publish path. The
+  trivy report artifact is now JSON (`trivy-report-linux-<arch>.json`). A fixable CRITICAL finding blocks
+  **container image publication** only; the PyPI package, the GitHub Release and the Helm chart run as independent
+  workflows. **Experimental:** the copy to GHCR and Docker Hub, cosign on the promoted digest and `TRIVY_PLATFORM`
+  through trivy-action are first executed by the next tag run. The release job timeout is 60 minutes (was 30).
+  Image signature verification in `docs/ops/server-deployment.md`, the playbook and the air-gap bundle README uses
+  the exact tag-ref identity: `publish-image.yml@refs/tags/vX.Y.Z` for v0.109.0 and earlier,
+  `release-image.yml@refs/tags/vX.Y.Z` for later releases.
+
 ## [0.109.0] - 2026-11-22
 
 **Replay that refuses rather than pretends: what it cannot serve, it names.**

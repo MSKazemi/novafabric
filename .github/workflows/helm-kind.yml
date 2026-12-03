@@ -83,7 +83,7 @@ jobs:
           # Into the runner's Docker daemon, so `kind load` can copy it to the node.
           load: true
           tags: ${{ env.IMAGE_REPO }}:${{ env.IMAGE_TAG }}
-          # Own scope so this job never evicts or reuses publish-image.yml's cache.
+          # Own scope so this job never evicts or reuses release-image.yml's cache.
           # Pull-request runs read the scope written by nightly runs on main.
           cache-from: type=gha,scope=helm-kind
           cache-to: type=gha,scope=helm-kind,mode=max
