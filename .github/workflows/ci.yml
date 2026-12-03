@@ -11,6 +11,9 @@ name: CI
 #   coverage    — combines the shards: 90% floor + proof every test ran once.
 #   integration — runs on every PR/push; spins up a Postgres 16 service.
 #   golden-capsule — EvidenceLab + replay-fidelity oracles from the built wheel (#225).
+#   web         — dashboard type check, vitest, build and bundle-size budget.
+#   browser-gates — the built dashboard in Chromium (Playwright, mocked API):
+#                 DOM/heap budgets, proof status, keyboard journeys, a11y (#261, #280, #400).
 on:
   push:
     branches: [main]
@@ -560,7 +563,7 @@ jobs:
   # --------------------------------------------------------------------------
   # Showcase site build
   # Confirms the Astro site (ui/dashboard/) builds cleanly and TypeScript types check.
-  # e2e tests require a running server so are not run here.
+  # The browser specs run in `browser-gates` below, against the same build.
   # --------------------------------------------------------------------------
   web:
     runs-on: ubuntu-24.04
@@ -620,6 +623,84 @@ jobs:
       - name: Dashboard bundle-size budget
         working-directory: ui/dashboard
         run: npm run check:bundle
+
+  # --------------------------------------------------------------------------
+  # Real-browser gates for the embedded dashboard (issues #261, #280, #400)
+  # Builds the same production site as `web`, serves it with `astro preview`
+  # (the Playwright webServer) and runs the specs listed in
+  # ui/dashboard/playwright.gates.config.ts in Chromium against a mocked server:
+  #
+  #   browser-budget.spec.ts     mounted DOM, JS heap, DOM-node and listener
+  #                              counts at 100,000 runs / 5,000 events, read
+  #                              after a forced GC; budgets in
+  #                              ui/dashboard/browser-budget.json
+  #   proof-status.spec.ts       a tampered, unverified or refused answer never
+  #                              reads as verified or computed
+  #   keyboard-journeys.spec.ts  connect, run, Events, Integrity and Diff with the
+  #                              keyboard only: visible focus, focus return,
+  #                              dialog trap
+  #   a11y, dashboard-a11y, dashboard-runs, dashboard-shell (.spec.ts)
+  #                              axe (serious/critical) on the site and the
+  #                              dashboard views, Runs list truncation and
+  #                              errors, shell boot, navigation and shortcuts
+  #
+  # Counts and bytes only, no wall-clock thresholds. Part of ci.yml (no path
+  # filter), so a red gate blocks a release through require-green-ci.yml.
+  # --------------------------------------------------------------------------
+  browser-gates:
+    runs-on: ubuntu-24.04
+    # CI and every other action belong to the PUBLIC repository. The private
+    # mirror carries the same .github/ tree, so without this it runs the whole
+    # suite again on billable minutes and leaves that repo permanently red.
+    if: github.repository == 'MSKazemi/novafabric'
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          # Same as the `web` job: Astro refuses to build below its engines floor.
+          node-version: "22"
+          check-latest: true
+          cache: "npm"
+          cache-dependency-path: ui/dashboard/package-lock.json
+
+      - name: Install web dependencies
+        working-directory: ui/dashboard
+        run: npm ci
+
+      - name: Build showcase site
+        working-directory: ui/dashboard
+        run: npm run build
+
+      # The browser build matches the @playwright/test version in package-lock.json.
+      - name: Install Chromium for Playwright
+        working-directory: ui/dashboard
+        run: npx playwright install --with-deps chromium
+
+      - name: Browser gates (Playwright, Chromium)
+        working-directory: ui/dashboard
+        run: npm run test:browser-gates
+
+      - name: Budget measurements to the job summary
+        if: always()
+        working-directory: ui/dashboard
+        run: node scripts/browser-budget-summary.mjs test-results >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload measurements and failure traces
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dashboard-browser-budget
+          path: ui/dashboard/test-results/
+          if-no-files-found: ignore
+          retention-days: 14
 
   # --------------------------------------------------------------------------
   # Integration tests

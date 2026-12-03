@@ -1659,10 +1659,12 @@ tokens stay below 3:1 (see Known gaps).
 - **Playwright + axe** (`npm run test:a11y` in `ui/dashboard/`): `tests/e2e/a11y.spec.ts` covers
   the showcase pages; `tests/e2e/dashboard-a11y.spec.ts` covers the authenticated `/dashboard`
   route against fixture data (seven views, palette, keyboard reference, skip link, shortcut
-  toggle, reduced motion). **Playwright suites are not part of CI**; run them locally.
+  toggle, reduced motion). Both run in CI as part of the `browser-gates` job of `ci.yml`
+  (serious and critical axe findings fail it); the other Playwright suites are not part of CI yet,
+  so run them locally.
 - **Keyboard-only journeys in a real browser** *(experimental, runs in CI)*:
-  `tests/e2e/keyboard-journeys.spec.ts`, part of the `dashboard-browser.yml` gate (Chromium, mocked
-  server). It connects, opens a run from the list, opens an event in **Events**, verifies the seal in
+  `tests/e2e/keyboard-journeys.spec.ts`, part of the `browser-gates` job of `ci.yml` (Chromium,
+  mocked server). It connects, opens a run from the list, opens an event in **Events**, verifies the seal in
   **Integrity**, opens and closes a confirmation dialog, and compares two runs in **Diff** with Tab,
   Shift+Tab, Enter, Space, Escape and the arrow keys only. It fails when a Tab stop on the way is off
   screen or has no focus indicator (an outline, a ring or an accent border), when focus does not move
@@ -1953,11 +1955,14 @@ result on any runner.
   verification never read as passed while the request is pending, after it fails,
   or while the bundle is still loading.
 
-- **Real-browser budgets** *(experimental, `dashboard-browser.yml` workflow,
-  runs on pull requests and pushes that change `ui/dashboard/`)*. The job builds the
+- **Real-browser budgets** *(experimental, the `browser-gates` job of `ci.yml`,
+  runs on every pull request and push and blocks a release when red)*. The job builds the
   production site and runs Playwright specs in Chromium against a mocked server
-  (route interception, no `nova serve`); the third, `tests/e2e/keyboard-journeys.spec.ts`,
-  is described under [How this is checked](#how-this-is-checked):
+  (route interception, no `nova serve`). The keyboard journeys and the axe specs are
+  described under [How this is checked](#how-this-is-checked); the gate also runs
+  `tests/e2e/dashboard-runs.spec.ts` (Runs list truncation notice, Load more, error
+  states) and `tests/e2e/dashboard-shell.spec.ts` (boot, navigation, `g` shortcuts,
+  command palette). The budget and proof-status specs:
   - `tests/e2e/browser-budget.spec.ts` uses a synthetic population of 100,000 runs
     and a 5,000-event capsule. It loads Runs pages up to the 500-run display limit
     and scrolls the list from top to bottom at 1440×900 and 390×844, opens the

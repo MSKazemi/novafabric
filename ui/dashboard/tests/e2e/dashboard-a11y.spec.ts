@@ -7,7 +7,7 @@
  * Lineage view, where React Flow's generated markup trips the same two rules
  * `a11y.spec.ts` documents. A violation is a finding to fix, not to disable.
  */
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { mockApi, gotoDashboard, tabButton } from './fixtures/dashboard';
 
@@ -18,21 +18,52 @@ async function seriousViolations(page: Page, disable: string[] = []) {
   return serious;
 }
 
-const VIEWS: Array<{ tab: string; disable?: string[] }> = [
-  { tab: 'home' },
-  { tab: 'runs' },
-  { tab: 'evidence' },
-  { tab: 'compliance' },
-  { tab: 'diff' },
-  { tab: 'audit' },
+const EDGE = (id: string, source: string, target: string) => ({
+  edge_id: id, edge_type: 'consumed', source, target, capsule_run_id: 'run-001',
+  confidence: 'declared', created_at: '2026-07-22T10:00:00Z', direction: 'forward',
+  schema_version: '1', emitter: { name: 'nova', version: '0.95.0' },
+});
+
+/** Data for the views whose routes the default fixture table does not answer. */
+const VIEW_ROUTES = {
+  '/api/lineage/edges': {
+    body: { count: 2, total: 2, edges: [EDGE('E1', 'asset:dataset/a', 'run:run-001'), EDGE('E2', 'run:run-001', 'asset:model/b')] },
+  },
+  '/api/audit': {
+    body: {
+      count: 1, next_cursor: null,
+      entries: [{ ts: '2026-07-22T10:00:00Z', action: 'serve.start', result: 'ok', cli_equivalent: 'nova serve' }],
+    },
+  },
+};
+
+/**
+ * Each view, and one element only that view renders once its data has loaded.
+ * axe runs only after that element is visible: an error boundary, an error
+ * banner or a loading fallback would otherwise pass the scan with nothing in it
+ * (the shell's h1 names the view even then).
+ */
+const VIEWS: Array<{ tab: string; ready: (page: Page) => Locator; disable?: string[] }> = [
+  { tab: 'home', ready: (p) => p.getByRole('heading', { name: 'System Health' }) },
+  { tab: 'runs', ready: (p) => p.getByRole('button', { name: /python job_1\.py/ }) },
+  { tab: 'evidence', ready: (p) => p.getByRole('region', { name: 'Evidence bundles' }) },
+  { tab: 'compliance', ready: (p) => p.getByRole('tablist', { name: 'Compliance areas' }) },
+  { tab: 'diff', ready: (p) => p.getByRole('searchbox', { name: 'Filter recent runs' }) },
+  { tab: 'audit', ready: (p) => p.getByRole('row', { name: /serve\.start/ }) },
   // Same React Flow exemptions as a11y.spec.ts, scoped to the one view that renders it.
-  { tab: 'lineage', disable: ['duplicate-id-active', 'aria-prohibited-attr'] },
+  {
+    tab: 'lineage',
+    ready: (p) => p.getByRole('region', { name: 'Lineage explorer' }),
+    disable: ['duplicate-id-active', 'aria-prohibited-attr'],
+  },
 ];
 
-for (const { tab, disable } of VIEWS) {
+for (const { tab, ready, disable } of VIEWS) {
   test(`a11y: /dashboard ?tab=${tab} has no serious or critical axe violations`, async ({ page }) => {
-    await mockApi(page);
+    await mockApi(page, VIEW_ROUTES);
     await gotoDashboard(page, tab === 'home' ? '' : `tab=${tab}`);
+    await expect(ready(page)).toBeVisible();
+    await expect(page.getByText(/view hit an error/)).toHaveCount(0);
     await page.waitForLoadState('networkidle');
     expect(await seriousViolations(page, disable)).toEqual([]);
   });

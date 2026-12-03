@@ -287,14 +287,13 @@ longer forwards the submitting shell's environment (ADR-0270).
   Trace and Events views say *No recorded model or tool call failed.* (the run may still have
   failed; the failure banner says so) and count the attempts and status-less events they left
   out. No new route, request or dependency.
-- **Dashboard keyboard-only journeys in the real-browser gate (#280, experimental).** `dashboard-browser.yml`
-  now also runs `tests/e2e/keyboard-journeys.spec.ts` in Chromium against the same mocked server: connect,
+- **Dashboard keyboard-only journeys in the real-browser gate (#280, experimental).** The browser gate
+  (`browser-gates`) now also runs `tests/e2e/keyboard-journeys.spec.ts` in Chromium against the same mocked server: connect,
   open a run from the list, open an event in **Events**, verify the seal in the Trust Center (**Integrity**),
   open and close a confirmation dialog, and compare two runs in **Diff**, using only Tab, Shift+Tab, Enter,
   Space, Escape and the arrow keys. Every Tab stop on the way must be on screen and drawn with a focus
   indicator; focus must move into an opened view and come back when it closes; a dialog must keep Tab inside
-  and give focus back on Escape; each screen has one `h1` and a `main` landmark. No new dependency (no axe in
-  this gate).
+  and give focus back on Escape; each screen has one `h1` and a `main` landmark. No new dependency.
 - **Synthetic workload, third slice: read-back through the `nova` CLI (#260, experimental).** `scripts/scale_workload.py` now also reads every generated capsule back through the public CLI, in-process: `nova validate` must accept it, `nova lineage provenance <run_id> --kind run --depth 1 --edge-type consumed --output json` must name exactly the planned consumed assets from the workload's lineage index, and with `--seal`, `nova verify --json` must report it sealed, valid and bound. New report counts `cli_validated`, `cli_lineage_matched` and `cli_seal_verified`, a `public_surfaces` block naming the commands run, and an informational `timing.oracle_s`. A command that raises instead of exiting is a named failure. The oracle now has its own time budget, `--max-oracle-seconds` (default 300 s), separate from the generation budget `--max-seconds`: when it is spent, the capsules not yet checked are counted `not_verified`, `oracle_stopped_reason` names the budget and the verdict is `INCOMPLETE`, never `PASS`. The nightly `synthetic-workload` job now runs with `--max-seconds 720 --max-oracle-seconds 240`, so the script writes its report before the 20-minute job timeout. The oracle now fails, instead of crashing, on a damaged JSONL stream (a partial last line, reported once, or a line that is not a JSON object; check `jsonl`), and splits records on `\n` only, so a U+2028 inside a JSON string no longer splits a record. New PR-CI cases: the CLI read-back on the clean workload, a lineage edge missing from the index, a partial record and a rebound seal forgery (each refused by the CLI too), and a second generation from the same seed giving the same content digest with different run ids. A larger, sealed run is opt-in with `NOVA_SCALE_WORKLOAD_RUNS=<n>`; CI does not set it. No new `nova` command, dependency or route. See [`docs/ops/synthetic-workload.md`](docs/ops/synthetic-workload.md).
 
 ### Changed
@@ -325,6 +324,15 @@ longer forwards the submitting shell's environment (ADR-0270).
   `authorization` or `cookie` (an `authorization` decision object, `cookie_policy`), and the rest
   of a line after `authorization:`. Tests: `tests/test_support_bundle_handoff.py`,
   `tests/cli/test_doctor_troubleshooting_pointer.py`.
+- **The dashboard's real-browser gate now runs in `ci.yml` and blocks a release (#421, #400).** The
+  `browser-gates` job (Chromium, Playwright, mocked API) moved out of its own path-filtered
+  workflow, which gated no release, into `ci.yml`: it runs on every pull request and push, and the
+  release workflows' `require-green-ci.yml` check waits for it like every other `ci.yml` job. The
+  old `dashboard-browser.yml` is removed, and `browser-gates` is a required `ci` job in the
+  release manifest's design (`RELEASE_POLICY_V1`, future design). The gate also runs a first batch of the older e2e specs:
+  `a11y.spec.ts` and `dashboard-a11y.spec.ts` (axe, serious and critical findings),
+  `dashboard-runs.spec.ts` and `dashboard-shell.spec.ts`. Docs: `docs/ci.md`,
+  `docs/release-process.md`, `docs/dashboard.md`, `docs/ops/deployment-matrix.md`.
 
 ### Documentation
 
@@ -825,6 +833,20 @@ longer forwards the submitting shell's environment (ADR-0270).
   `POST /v0/capsules/{run_id}/scores` run the submission off the event loop.
   Tests: `tests/capture/test_other_streams_leave_whole_lines.py`,
   `tests/eval/test_score_submission.py`.
+- **The keyboard-journey browser test no longer races the Runs view's load (#421, #280).** The
+  "open a run from the list" and "start a diff" journeys started pressing Tab as soon as the shell's
+  `h1` read "Runs", while the Runs view (a lazily loaded chunk) was still filling the page. On a
+  slow runner the Tab sequence walked off the end of the page before the list existed, and the
+  check reported "focus fell to the page body" (main run 47066202864, both attempts). The run rows
+  are keyed by run id and were never remounted; the journeys now wait for the list before tabbing
+  into it. Test: `ui/dashboard/tests/e2e/keyboard-journeys.spec.ts`.
+- **The dashboard axe scans check the rendered view, not an error panel (#421, #280).**
+  `dashboard-a11y.spec.ts` now waits for one element each view renders only after its data loads
+  before it runs axe. That exposed two vacuous scans: the shared e2e fixture's `/api/health` answer
+  lacked fields the server always sends, so Home crashed into its error boundary, and Lineage and
+  Audit showed only a "not mocked" error. The fixture now matches the server's health response and
+  the spec answers the Lineage and Audit routes. Tests: `ui/dashboard/tests/e2e/dashboard-a11y.spec.ts`,
+  `ui/dashboard/tests/e2e/fixtures/dashboard.ts`.
 
 ### Security
 

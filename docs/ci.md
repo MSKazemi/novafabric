@@ -41,12 +41,11 @@ listed are the values after this change.
 
 | Workflow | Trigger | Jobs | What it gates | Timeout (min) | Permissions | Pinned | Required |
 |---|---|---|---|---|---|---|---|
-| `ci.yml` | PR, push, manual | `lint`, `unit` ×6 shards, `coverage`, `typecheck`, `golden-capsule`, `seal-latency-gate`, `capture-overhead-gate`, `web`, `integration` | Lockfile sync, ruff, CLI smoke, the whole pytest suite (90% coverage floor, shard partition), mypy strict, wheel-installed EvidenceLab and replay oracles, seal median latency, capture p95, Astro site build and vitest, Postgres integration tier | 10 / 30 / 15 / 15 / 20 / 5 / 10 / 10 / 20 | `contents: read` | yes | **release gate** (via `require-green-ci.yml`); not a merge check |
+| `ci.yml` | PR, push, manual | `lint`, `unit` ×6 shards, `coverage`, `typecheck`, `golden-capsule`, `seal-latency-gate`, `capture-overhead-gate`, `web`, `browser-gates`, `integration` | Lockfile sync, ruff, CLI smoke, the whole pytest suite (90% coverage floor, shard partition), mypy strict, wheel-installed EvidenceLab and replay oracles, seal median latency, capture p95, Astro site build and vitest, the real-browser gates (see below), Postgres integration tier | 10 / 30 / 15 / 15 / 20 / 5 / 10 / 10 / 20 / 20 | `contents: read` | yes | **release gate** (via `require-green-ci.yml`); not a merge check |
 | `collector-ci.yml` | PR *(paths)*, push *(paths)* | `Lint`, `Vulnerability Scan`, `Unit Tests`, `Spec Corpus Validation`, `Build Artifacts`, `Security Scan` | Go collector: vet and a spool lock-primitive ban, govulncheck (blocking), `go test -race`, event-envelope corpus fields, binary build plus the OCB distribution build and smoke test, licence ban list | 10 / 10 / 15 / 5 / 20 / 15 (**added**) | `contents: read` | yes | no |
 | `metadata_store_security_gate.yml` | PR *(paths)*, push *(paths)*, manual | `MetadataStore Security Gate` | ruff, mypy on `metadata_store/`, two RLS grep invariants, metadata-store tests (85% floor), SET LOCAL kill proof | 20 (**added**) | `contents: read` | yes | no |
 | `mcp-conformance.yml` | PR *(paths)*, push *(paths)* | `conformance` | MCP conformance vectors, Server Card validation, MCP proxy tests | 10 | `contents: read` | yes | no |
 | `dashboard.yml` | PR *(paths)*, push *(paths)* | `dashboard` | `packages/nova-dashboard`: type check, unit tests, build | 10 | `contents: read` | yes | no |
-| `dashboard-browser.yml` | PR *(paths)*, push *(paths)*, manual | `browser-gates` | `ui/dashboard` in Chromium (Playwright) against mocked responses: DOM, JS heap, DOM-node and listener budgets at 100,000 runs / 5,000 events (`ui/dashboard/browser-budget.json`), no false verified or computed status, and keyboard-only journeys (connect, run, Events, Integrity, Diff) with visible focus and focus return. Measurements go to the job summary and an artifact | 20 | `contents: read` | yes | no |
 | `sdk-ts.yml` | PR *(paths)*, push *(paths)* | `sdk-ts` | TypeScript SDK: tsc, vitest, OpenAPI type drift, ESM/CJS consumption | 10 | `contents: read` | yes | no |
 | `airgap-bundle.yml` | PR *(paths)*, manual | `core-bundle` | Builds a signed air-gap bundle of the core install, verifies it with the bundled standard-library verifier, checks that it fails closed on a tampered or wrongly keyed bundle, and installs and runs `nova` from it with no network | 20 | `contents: read` | yes | no |
 | `helm-kind.yml` | PR *(paths)*, sched (daily), manual | `helm-smoke` | Installs the Helm chart into a throwaway Kind cluster, smokes the API with and without the token, then upgrades and rolls back | 40 | `contents: read` | yes | no |
@@ -76,6 +75,18 @@ on purpose, to pick up security releases. `uv` is pinned exactly: every `setup-u
 Python dependencies come from `uv.lock`. Most jobs install with
 `uv sync --frozen`, and `lint` checks with `uv lock --check` that the lock matches `pyproject.toml`.
 
+**The real-browser gates (`browser-gates` in `ci.yml`, works today).** The job builds `ui/dashboard`,
+serves the build with `astro preview` and runs the specs listed in
+`ui/dashboard/playwright.gates.config.ts` in Chromium (Playwright) against mocked API responses: DOM,
+JS heap, DOM-node and listener budgets at 100,000 runs / 5,000 events
+(`ui/dashboard/browser-budget.json`), no false verified or computed status, keyboard-only journeys
+(connect, run, Events, Integrity, Diff) with visible focus and focus return, axe scans (serious and
+critical findings) of the site and the dashboard views, the Runs list's truncation and error states,
+and the shell's boot, navigation and shortcuts. Measurements go to the job summary and the
+`dashboard-browser-budget` artifact. Until 2026-12-03 this job lived in its own path-filtered
+workflow and gated no release; it now runs on every pull request and push like the rest of `ci.yml`,
+so a red browser gate blocks a release through `require-green-ci.yml`.
+
 ## Pinned build inputs (works today)
 
 Issue #220. `tests/docs/test_build_inputs_are_pinned.py` checks every file the public git tracks
@@ -90,7 +101,7 @@ and fails when one of these comes back:
 | Helm in `helm-kind.yml` | `HELM_VERSION`, `HELM_SHA256` | Version plus sha256 of the tarball, `sha256sum -c` | By hand, from the `.sha256sum` file Helm publishes beside each tarball |
 | Go tools | `collector-ci.yml` | `go install …@vX.Y.Z`; the Go checksum database verifies the module | By hand (Dependabot does not read `go install` lines). The OCB `builder` version must equal `go.opentelemetry.io/collector/otelcol` in `collector/go.mod`; `TestBuilderConfigVersionsMatchGoMod` fails a Dependabot bump of `go.mod` until the builder pin and `collector/ocb/builder-config.yaml` follow. Every file to bump: [collector reference](collector-reference.md#ocb-build-config) |
 | `uvx` tools | `pip-audit.yml` (`pip-audit==2.10.1`), `publish-pypi.yml` (`twine==7.0.0`) | `--from "<tool>==X.Y.Z"` | By hand |
-| npm packages | `ci.yml`, `dashboard.yml`, `dashboard-browser.yml`, `sdk-ts.yml` | `npm ci` against the committed `package-lock.json`; the Chromium build `dashboard-browser.yml` installs is the one that `@playwright/test` version names (`npx playwright install`) | Dependabot `npm` entries |
+| npm packages | `ci.yml`, `dashboard.yml`, `sdk-ts.yml` | `npm ci` against the committed `package-lock.json`; the Chromium build the `ci.yml` `browser-gates` job installs is the one that `@playwright/test` version names (`npx playwright install`) | Dependabot `npm` entries |
 | Python packages | every `uv sync` | `uv.lock` | Dependabot `uv` entries |
 | `uv` in CI | every `astral-sh/setup-uv` step in `.github/workflows/*.yml` and `.github/actions/capture/action.yml` | `version: "0.13.10"`, equal to the Dockerfile's `uv` stage tag | By hand, in the same pull request as the Dockerfile `uv` stage: Dependabot bumps that stage but does not read `setup-uv` inputs, so its uv pull request fails the guard until every `version:` matches |
 | Service images | `services:` of `ci.yml` and `nightly-scale-gates.yml` (`postgres:16`) and `metadata_store_security_gate.yml` (`postgres:16-alpine`) | Tag plus the `@sha256:` digest of the multi-arch index (16.16 when pinned); the tag stays for readability and for the runner pairing in `test_workflow_runner_images_are_pinned.py` | By hand: `docker buildx imagetools inspect postgres:16` (read-only) prints the index `Digest:`; keep the major equal to the runner's client tools |
@@ -247,7 +258,7 @@ so they are listed for review instead of fixed.
    `nightly-scale-gates.yml`, `scorecard.yml` and `cla.yml` still have no group. The first two
    never run on a pull request, so they have no superseded run to cancel.
 6. **Path-filtered workflows cannot simply be made required checks.** These are `collector-ci.yml`,
-   `metadata_store_security_gate.yml`, `mcp-conformance.yml`, `dashboard.yml`, `dashboard-browser.yml`,
+   `metadata_store_security_gate.yml`, `mcp-conformance.yml`, `dashboard.yml`,
    `sdk-ts.yml`, `npm-audit.yml` and `release-toolchain.yml`. A workflow that is skipped by its path filter never
    reports, so a required check on it would leave unrelated pull requests pending. This bears on
    any future merge rules.
