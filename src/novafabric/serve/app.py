@@ -5299,12 +5299,20 @@ def create_app(
             elif format == "pccp":
                 # PCCP requires baseline + proposed capsule IDs; for dashboard
                 # use the same capsule as both, indicating single-capsule report.
-                baseline = body.get("baseline_run_id", run_id)
+                # The baseline is found exactly like run_id: one name (400 otherwise),
+                # a run in this server's capsule dir (404 if absent, 403 for a link
+                # resolving outside the read roots), and only that directory is read.
+                baseline = _require_path_segment(
+                    body.get("baseline_run_id") or run_id, "baseline_run_id"
+                )
+                baseline_path = _resolve_capsule(baseline, capsule_dir)
                 with tempfile.TemporaryDirectory() as tmp:
                     pccp_exp = PCCPExporter(
                         baseline_capsule_id=baseline,
                         proposed_capsule_id=run_id,
                         data_dir=capsule_path.parent,
+                        baseline_dir=baseline_path,
+                        proposed_dir=capsule_path,
                     )
                     out = pccp_exp.export(output_path=Path(tmp) / "pccp.json")
                     size = out.stat().st_size

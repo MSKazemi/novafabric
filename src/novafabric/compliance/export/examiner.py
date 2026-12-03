@@ -286,6 +286,10 @@ class PCCPExporter:
             data_dir=Path("capsules"),
         )
         out = exporter.export(output_path=Path("/tmp/pccp.json"))
+
+    A caller that has already found each capsule directory (``nova serve`` resolves
+    and confines both) passes them as *baseline_dir* / *proposed_dir*; the ids are
+    then only the names the document gives them.
     """
 
     def __init__(
@@ -293,10 +297,21 @@ class PCCPExporter:
         baseline_capsule_id: str,
         proposed_capsule_id: str,
         data_dir: Path,
+        *,
+        baseline_dir: Path | None = None,
+        proposed_dir: Path | None = None,
     ) -> None:
         self.baseline_capsule_id = baseline_capsule_id
         self.proposed_capsule_id = proposed_capsule_id
         self.data_dir = data_dir
+        self._dirs: dict[str, Path] = {}
+        if baseline_dir is not None:
+            self._dirs[baseline_capsule_id] = baseline_dir
+        if proposed_dir is not None:
+            self._dirs[proposed_capsule_id] = proposed_dir
+
+    def _capsule_dir(self, capsule_id: str) -> Path:
+        return self._dirs.get(capsule_id, self.data_dir / capsule_id)
 
     def _verified_risk_controls(self) -> list[str]:
         """Controls the two capsules themselves show: NovaSeal signing when both seals verify.
@@ -305,7 +320,10 @@ class PCCPExporter:
         fails verification: a broken seal is not "unsigned", and one unsealed capsule
         cannot hide it.
         """
-        dirs = [self.data_dir / self.baseline_capsule_id, self.data_dir / self.proposed_capsule_id]
+        dirs = [
+            self._capsule_dir(self.baseline_capsule_id),
+            self._capsule_dir(self.proposed_capsule_id),
+        ]
         return ["NovaSeal signing"] if all_seals_valid_or_refuse(dirs) else []
 
     def export(self, output_path: Path) -> Path:
@@ -361,7 +379,7 @@ class PCCPExporter:
     # ------------------------------------------------------------------
 
     def _load_capsule_manifest(self, capsule_id: str) -> dict[str, Any]:
-        capsule_dir = self.data_dir / capsule_id
+        capsule_dir = self._capsule_dir(capsule_id)
         if not capsule_dir.exists():
             # Try treating data_dir as the capsule dir directly for the given ID
             return _load_manifest(self.data_dir)

@@ -13,6 +13,7 @@ import json
 import time
 from pathlib import Path
 
+import pytest
 from _promote_capsule import make_capsule
 from typer.testing import CliRunner
 
@@ -154,6 +155,64 @@ def test_cli_propose_then_verify_binds_and_catches_a_change(tmp_path: Path) -> N
     assert runner.invoke(app, verify).exit_code == 0
     (capsule / "capsule.yaml").write_text("run_id: cap-cli-bound\nstatus: edited\n")
     assert runner.invoke(app, verify).exit_code == 10
+
+
+def test_cli_propose_approve_verify_take_a_capsule_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A path reference is stored under the capsule's run id, so every step finds it."""
+    monkeypatch.chdir(tmp_path)
+    capsule = make_capsule("cap-by-path", tmp_path / ".novafabric" / "runs")
+    rel = ".novafabric/runs/cap-by-path"
+    db, data = _policy_db(tmp_path), tmp_path / "data"
+    propose = runner.invoke(app, [
+        "seal", "propose", rel,
+        "--justification", "Ready for production after the full review cycle.",
+        "--key", str(FIXTURE_KEYS / "proposer.pem"),
+        "--cert", str(FIXTURE_KEYS / "proposer_cert.pem"),
+        "--db", str(db), "--data-dir", str(data),
+    ])
+    assert propose.exit_code == 0, propose.output
+    (uuid,) = PromoteBundleStore(data).list_proposals("cap-by-path")
+    assert sorted(p.name for p in (data / "promote").iterdir()) == ["cap-by-path"]
+    time.sleep(0.05)
+    for capsule_ref in (str(capsule), "cap-by-path"):
+        assert PromoteBundleStore(data).list_proposals("cap-by-path") == [uuid]
+        approve = runner.invoke(app, [
+            "seal", "approve", uuid, "--capsule-id", capsule_ref,
+            "--key", str(FIXTURE_KEYS / "approver.pem"),
+            "--cert", str(FIXTURE_KEYS / "approver_cert.pem"),
+            "--db", str(db), "--data-dir", str(data),
+        ], input="y\n")
+        assert approve.exit_code == 0, approve.output
+    for capsule_ref in (rel, str(capsule)):
+        verify = runner.invoke(app, [
+            "seal", "verify", capsule_ref, "--db", str(db), "--data-dir", str(data),
+        ])
+        assert verify.exit_code == 0, verify.output
+
+
+def test_cli_verify_of_a_path_that_names_no_capsule_exits_10(tmp_path: Path) -> None:
+    db = _policy_db(tmp_path)
+    res = runner.invoke(app, [
+        "seal", "verify", str(tmp_path / "no" / "capsule"),
+        "--db", str(db), "--data-dir", str(tmp_path),
+    ])
+    assert res.exit_code == 10, res.output
+    assert "must be a run id, not a path" in " ".join(res.output.split())
+
+
+def test_cli_approve_with_a_path_that_names_no_capsule_exits_1(tmp_path: Path) -> None:
+    res = runner.invoke(app, [
+        "seal", "approve", "00000000-0000-0000-0000-000000000000",
+        "--capsule-id", "../../somewhere/else",
+        "--key", str(FIXTURE_KEYS / "approver.pem"),
+        "--cert", str(FIXTURE_KEYS / "approver_cert.pem"),
+        "--data-dir", str(tmp_path),
+    ], input="y\n")
+    assert res.exit_code == 1, res.output
+    assert "must be a run id, not a path" in " ".join(res.output.split())
+    assert not (tmp_path / "promote").exists()
 
 
 def test_a_bypass_signed_for_other_content_does_not_skip_sod(tmp_path: Path) -> None:

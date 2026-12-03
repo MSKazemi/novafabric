@@ -14,6 +14,7 @@ from pathlib import Path
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from novafabric import _paths as _nf_paths
 from novafabric.promote.bundle_store import PromoteBundleStore
@@ -249,7 +250,9 @@ def seal_sign_cmd(
 
 @seal_app.command("propose")
 def seal_propose_cmd(
-    capsule_id: str = typer.Argument(..., help="Capsule ID to propose for promotion"),
+    capsule_id: str = typer.Argument(
+        ..., help="Run id of the capsule to propose, or the capsule directory path"
+    ),
     justification: str = typer.Option(..., "--justification", "-j", help="Promotion justification"),
     key: Path = typer.Option(..., "--key", help="Path to ECDSA P-256 private key PEM"),
     cert: Path = typer.Option(..., "--cert", help="Path to X.509 certificate PEM"),
@@ -308,6 +311,8 @@ def seal_propose_cmd(
 
     # Review cli-b-01: sign the capsule's real content digest, never a hash of its id.
     capsule_digest_hex = _capsule_digest_or_exit(capsule_id, "nothing was proposed")
+    # Bundles are keyed by the run id: a path reference is stored under its capsule's id.
+    capsule_id = _run_id_or_exit(capsule_id)
 
     # Build predicate
     predicate = build_proposal_predicate(
@@ -352,7 +357,9 @@ def seal_propose_cmd(
 @seal_app.command("approve")
 def seal_approve_cmd(
     proposal_uuid: str = typer.Argument(..., help="Proposal UUID to approve"),
-    capsule_id: str = typer.Option(..., "--capsule-id", help="Capsule ID"),
+    capsule_id: str = typer.Option(
+        ..., "--capsule-id", help="Run id of the capsule, or the capsule directory path"
+    ),
     key: Path = typer.Option(..., "--key", help="Path to ECDSA P-256 private key PEM"),
     cert: Path = typer.Option(..., "--cert", help="Path to X.509 certificate PEM"),
     db_path: Path | None = typer.Option(None, "--db", help=_DB_UNUSED_HELP),
@@ -375,6 +382,7 @@ def seal_approve_cmd(
       nova seal approve <proposal-uuid> --capsule-id <capsule-id> \\
         --key ~/.novafabric/keys/bob.key --cert ~/.novafabric/keys/bob.crt
     """
+    capsule_id = _run_id_or_exit(capsule_id)
     bundle_store = PromoteBundleStore(data_dir)
 
     # Fetch proposal
@@ -487,6 +495,21 @@ def _capsule_dir_or_absent(capsule_id: str) -> Path:
         return _nf_paths.default_capsule_dir() / capsule_id
 
 
+def _run_id_or_exit(capsule_ref: str, *, code: int = 1) -> str:
+    """The run id the bundle store keys *capsule_ref* by; exit *code* when it has none.
+
+    A path to a capsule directory gives that capsule's run id, so a proposal made
+    with a path is found again by id or by path. A path that names no capsule exits.
+    """
+    from novafabric.cli._capsule_ref import CapsuleRefError, capsule_run_id
+
+    try:
+        return capsule_run_id(capsule_ref)
+    except CapsuleRefError as exc:
+        err_console.print(f"[red]Error:[/red] {escape(str(exc))}")
+        raise typer.Exit(code=code) from exc
+
+
 def _capsule_digest_or_exit(capsule_id: str, consequence: str) -> str:
     """SHA-256 of the capsule's ``capsule.yaml``; exit 1 when there is no such capsule."""
     from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
@@ -510,7 +533,9 @@ def _parse_duration_hours(duration: str) -> int:
 
 @seal_app.command("verify")
 def seal_verify_cmd(
-    capsule_id: str = typer.Argument(..., help="Capsule ID to verify"),
+    capsule_id: str = typer.Argument(
+        ..., help="Run id of the capsule to verify, or the capsule directory path"
+    ),
     offline: bool = typer.Option(False, "--offline", help="Skip network checks"),
     db_path: Path | None = typer.Option(None, "--db", help=_DB_HELP),
     data_dir: Path = typer.Option(_DEFAULT_DATA_DIR, "--data-dir", help=_DATA_DIR_HELP),
@@ -540,16 +565,19 @@ def seal_verify_cmd(
       7  — timestamp ordering violation
       8  — missing approval bundle, or the approver signed decision=rejected
       9  — missing proposal bundle
-      10 — the capsule does not exist, or is not the one that was proposed
-           (its capsule.yaml changed since, or the proposal signed a hash of the id)
+      10 — the capsule does not exist (also: a path that names no capsule), or is
+           not the one that was proposed (its capsule.yaml changed since, or the
+           proposal signed a hash of the id)
     """
+    capsule_dir = _capsule_dir_or_absent(capsule_id)
+    capsule_id = _run_id_or_exit(capsule_id, code=10)
     policy_store = PolicyStore(_policy_db(db_path))
     bundle_store = PromoteBundleStore(data_dir)
 
     trust = _promote_trust(ca_bundle, insecure_self_signed)
     result = verify_sod(
         capsule_id, policy_store, bundle_store, offline=offline, trust=trust,
-        capsule_dir=_capsule_dir_or_absent(capsule_id),
+        capsule_dir=capsule_dir,
     )
 
     if result.passed:
@@ -564,7 +592,9 @@ def seal_verify_cmd(
 
 @seal_app.command("bypass")
 def seal_bypass_cmd(
-    capsule_id: str = typer.Argument(..., help="Capsule ID to bypass SoD for"),
+    capsule_id: str = typer.Argument(
+        ..., help="Run id of the capsule to bypass SoD for, or the capsule directory path"
+    ),
     reason: str = typer.Option(..., "--reason", "-r", help="Bypass reason (≥50 chars)"),
     duration: str = typer.Option(
         "24h", "--duration", help="Validity window: e.g. 24h, 7d (max 168h)"
@@ -650,6 +680,7 @@ def seal_bypass_cmd(
     valid_until_str = valid_until.isoformat()
 
     capsule_digest_hex = _capsule_digest_or_exit(capsule_id, "no bypass was created")
+    capsule_id = _run_id_or_exit(capsule_id)
 
     # The store's channels are what put_bypass delivers to: sign that configuration
     # (pending / not_configured), never a claimed "sent" (review r6).

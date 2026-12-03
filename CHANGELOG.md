@@ -1189,6 +1189,24 @@ longer forwards the submitting shell's environment (ADR-0270).
   script), `packages/nova-dashboard/test/auth/serve-token.test.ts`,
   `packages/nova-dashboard/test/topology/label-font.test.ts`, `ui/dashboard/tests/unit/topology-launcher-url.test.ts`,
   `tests/packaging_metadata/test_shipped_fonts_carry_their_licence.py`.
+- **Request ids that name a server directory are now checked as one safe name.** `nova server`'s
+  `GET /v0/seal/{capsule_id}/proposals` answers `400` when `capsule_id` is not one safe path segment (a
+  percent-encoded `..`, NUL), as `POST /v0/seal/{capsule_id}/verify` already did. The promote bundle store
+  refuses such an id on every write (`UnsafeBundleIdError`, before anything is staged or audited) and finds
+  nothing for it on every read. `nova serve`'s `POST /api/compliance/examiner/pccp` finds
+  `baseline_run_id` exactly like `run_id`: one name (`400`), a run in the server's capsule directory
+  (`404` otherwise), a link resolving outside the read roots refused (`403`); only that capsule is read.
+  Tests: `tests/test_server_seal_routes.py`, `tests/promote/test_bundle_store.py`,
+  `tests/serve/test_route_path_params_confined.py`.
+- **`nova seal propose`, `approve`, `verify` and `bypass` (experimental) take a capsule path as well as a
+  run id**, and `nova export-model-independence --capsule-id` does too. A path is resolved to the
+  capsule's run id (its directory's name) before the bundle store is used, so a proposal made with
+  `.novafabric/runs/01KZ…` is found by id or by path. Earlier releases stored it under the path
+  itself, where approve and verify by id never found it. **Proposals, approvals and bypasses created
+  with a path instead of a run id must be re-proposed**: they are not migrated and are no longer found.
+  A path that names no capsule exits `1` (`verify`: `10`; `export-model-independence`: `2`) with
+  "capsule id must be a run id, not a path". Docs: `docs/cli-reference.md` (`nova seal propose`,
+  `nova seal verify`). Tests: `tests/promote/test_maker_checker_binds_content.py`.
 
 ## [0.109.0] - 2026-11-22
 
