@@ -1106,15 +1106,15 @@ longer forwards the submitting shell's environment (ADR-0270).
   credentials and untrusted values pasted into `run:` scripts. Each check has a negative test.
   The rules are listed in `docs/ci.md` ("Workflow security baseline").
 - **The topology viewer removes the token from its URL and sends it as a header (#278).** The
-  `/topology/` app (`packages/nova-dashboard`) reads `?token=` once on start-up, keeps it in
-  memory, and removes `token` and `access_token` from the address bar with
+  `/topology/` app (`packages/nova-dashboard`) reads `?token=` once on start-up and removes
+  `token` and `access_token` from the address bar with
   `history.replaceState`. Its HTTP requests (`/topology/clusters`, `/topology/cluster-edges`,
   `/topology/cluster-list`, `/api/tv5/windows`, `/api/tv5/snapshot/{id}`) now send
   `Authorization: Bearer` with no token in the URL. The WebSockets `/topology/stream` and
   `/api/tv5/ws` and the `EventSource` stream `/metrics/stream` keep `?token=`, because a browser
-  cannot set a header on them. Reloading the tab now needs the view to be opened again from the
-  dashboard. Viewer source only; the bundle shipped with `nova serve` picks it up at its next
-  `make topology-build`. Tests: `packages/nova-dashboard/test/auth/serve-token.test.ts` and
+  cannot set a header on them. A reload keeps the token (the tab's `sessionStorage`, or the
+  dashboard's same-origin connection; see the Security entry for the tighter policy), and the
+  viewer bundle shipped with `nova serve` is rebuilt with this change. Tests: `packages/nova-dashboard/test/auth/serve-token.test.ts` and
   `viewer-requests.test.tsx`, which renders the table, treemap and 3D views under `jsdom` (new
   dev dependency of that package, MIT, already used by `ui/dashboard`).
 
@@ -1164,6 +1164,31 @@ longer forwards the submitting shell's environment (ADR-0270).
   shown with its brackets (`http://[::1]:8080/…`). Tests: `tests/query/test_parser_linear_time.py`,
   `tests/test_support_bundle_handoff.py`, `tests/test_capture_body_adapters.py`,
   `tests/events/test_event_sinks.py`, `packages/nova-sdk-ts/test/base-url.test.ts`.
+- **Tighter dashboard Content-Security-Policy; the topology viewer keeps its token across a reload without a
+  token in its URL; the 3D view's labels use a bundled font (#278, works today; the dashboard's Topology button
+  drops the token from the URL at the next `make bundle` rebuild).** `nova serve` now adds `default-src 'self'`,
+  a `connect-src` limited to the page's own origin and any port on `127.0.0.1` / `localhost` (HTTP(S) and
+  WebSocket: every `nova serve` answers only a loopback `Host`), `style-src 'self' 'unsafe-inline'`,
+  `img-src 'self' data: blob:` and `font-src 'self' data:`, and `worker-src` is now `'self'` only; the browser
+  refuses a connection to any other host. `'unsafe-eval'`, which only the run inspector's in-browser Ajv
+  validation needs, is no longer sent with the topology viewer's pages (`/topology/…`); a test fails if any
+  other script in the shipped bundle calls `eval` or `Function`. When the viewer is served on the dashboard's
+  own origin, the **Topology** button opens `/topology/` with no token in the URL and the viewer reads the
+  dashboard's stored connection, only when it was saved for that origin. On another origin the one-time
+  `?token=` hand-off stays: the viewer strips it from the address bar and keeps it in the tab's
+  `sessionStorage`, so a reload no longer drops it. The viewer reads the URL first, then that tab copy, then
+  the dashboard's entry. A `401` drops the tab copy, stops the viewer's streams with a message, and the
+  refused token is not offered again on that page. The 3D view's labels are drawn with JetBrains Mono (OFL-1.1,
+  Latin subset, 27 KB, loaded only when a label is shown) bundled in the viewer and typeset on the main thread,
+  instead of a font fetched from a public CDN; the build points the text renderer's fallback at the viewer's
+  own origin, so nothing is fetched from the internet. Each bundled font family now ships its OFL-1.1 text
+  beside the font files (`topology/assets/jetbrains-mono-OFL.txt`, `_astro/inter-OFL.txt`,
+  `_astro/jetbrains-mono-OFL.txt`). The shipped topology viewer bundle is rebuilt. Docs:
+  `docs/dashboard.md` (*Token handling*, *Script and connection policy*, the 3D view). Tests:
+  `tests/serve/test_security_headers.py` (including: no shipped viewer asset names a CDN or a remote font or
+  script), `packages/nova-dashboard/test/auth/serve-token.test.ts`,
+  `packages/nova-dashboard/test/topology/label-font.test.ts`, `ui/dashboard/tests/unit/topology-launcher-url.test.ts`,
+  `tests/packaging_metadata/test_shipped_fonts_carry_their_licence.py`.
 
 ## [0.109.0] - 2026-11-22
 

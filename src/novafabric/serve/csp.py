@@ -9,20 +9,31 @@ when the app is built, so a rebuilt bundle needs no hand-edited hash list: resta
 
 What the policy allows and why:
 
+* ``default-src 'self'``: anything not listed below (frames, media, manifests, …)
+  loads from the serving origin only.
 * ``script-src 'self'`` plus one ``'sha256-…'`` per inline script: bundled
   ``/_astro/*`` and ``/topology/assets/*`` chunks load; injected inline scripts,
   inline event handlers (``onclick=…``), ``javascript:`` URLs and scripts from any
   other origin do not.
-* ``'unsafe-eval'``: the run inspector validates a capsule in the browser with Ajv,
-  which compiles each JSON Schema with ``Function(…)``. Without it that check fails.
-  Dropping it needs validators precompiled at build time; until then it stays.
-* ``worker-src 'self' blob:``: the topology view starts a module worker from
-  ``/topology/assets/`` and its text renderer starts workers from ``blob:`` URLs.
-
-``style-src``, ``img-src``, ``connect-src`` and ``font-src`` are deliberately not set:
-the dashboard can be pointed at a server base URL other than its own origin, and
-restricting those is a separate decision. There is no ``default-src``, so none of
-them falls back to a restrictive value.
+* ``'unsafe-eval'``, on the dashboard pages only: the run inspector validates a
+  capsule in the browser with Ajv, which compiles each JSON Schema with
+  ``Function(…)``; it is the only use of ``Function``/``eval`` in the built bundle.
+  The topology viewer (``/topology/…``) has none, so its pages are served without it
+  (:data:`EVAL_FREE_PREFIXES`).
+* ``worker-src 'self'``: the topology view starts one module worker from
+  ``/topology/assets/``. Its 3D text renderer typesets on the main thread (its worker
+  would load code with ``importScripts(blob:…)``), so no ``blob:`` worker is needed.
+* ``connect-src``: the page's own origin plus any port on ``127.0.0.1`` and
+  ``localhost`` over HTTP(S) and WebSocket (:data:`CONNECT_SOURCES`). The connect
+  screen accepts a server URL other than the page's origin, but every ``nova serve``
+  answers only a loopback ``Host`` (the DNS-rebinding guard), so a loopback server on
+  another port is the only other place the dashboard can reach. Requests to any other
+  host are refused by the browser.
+* ``style-src 'self' 'unsafe-inline'``: Astro inlines small stylesheets as
+  ``<style>`` and components set ``style=`` attributes. Styles cannot run script.
+* ``img-src 'self' data: blob:``: the chart PNG export draws an SVG ``blob:`` URL.
+* ``font-src 'self' data:``: the bundled fonts are served from ``/_astro/``, and a
+  few small subsets are inlined in the stylesheet as ``data:`` URLs.
 """
 
 from __future__ import annotations
@@ -116,15 +127,42 @@ def inline_script_hashes(static_dir: Path | None) -> tuple[str, ...]:
     return tuple(sorted(hashes))
 
 
-def build_content_security_policy(script_hashes: Iterable[str]) -> str:
-    """The dashboard policy: :data:`BASE_DIRECTIVES` plus the script and worker rules."""
-    script_sources = ["'self'", "'unsafe-eval'"]
+#: Where the dashboard may open connections (``fetch``, ``EventSource``, WebSocket).
+#: CSP host-sources cannot name an IPv6 literal, so a page opened as ``http://[::1]:…``
+#: reaches its own origin through ``'self'`` only.
+CONNECT_SOURCES: tuple[str, ...] = (
+    "'self'",
+    *(
+        f"{scheme}://{host}:*"
+        for scheme in ("http", "https", "ws", "wss")
+        for host in ("127.0.0.1", "localhost")
+    ),
+)
+
+#: Path prefixes whose pages are served without ``'unsafe-eval'``: the topology
+#: viewer and its assets never call ``Function``/``eval``.
+EVAL_FREE_PREFIXES: tuple[str, ...] = ("/topology/",)
+
+
+def build_content_security_policy(script_hashes: Iterable[str], *, allow_eval: bool = True) -> str:
+    """The dashboard policy: :data:`BASE_DIRECTIVES` plus the fetch directives.
+
+    ``allow_eval=False`` leaves ``'unsafe-eval'`` out of ``script-src``.
+    """
+    script_sources = ["'self'"]
+    if allow_eval:
+        script_sources.append("'unsafe-eval'")
     script_sources += [f"'{h}'" for h in sorted(set(script_hashes))]
     return "; ".join(
         (
+            "default-src 'self'",
             *BASE_DIRECTIVES,
             "script-src " + " ".join(script_sources),
-            "worker-src 'self' blob:",
+            "worker-src 'self'",
+            "connect-src " + " ".join(CONNECT_SOURCES),
+            "style-src 'self' 'unsafe-inline'",
+            "img-src 'self' data: blob:",
+            "font-src 'self' data:",
         )
     )
 
@@ -132,3 +170,8 @@ def build_content_security_policy(script_hashes: Iterable[str]) -> str:
 def dashboard_content_security_policy(static_dir: Path | None) -> str:
     """:func:`build_content_security_policy` over the inline scripts of *static_dir*."""
     return build_content_security_policy(inline_script_hashes(static_dir))
+
+
+def eval_free_path(path: str) -> bool:
+    """Whether the page at *path* is served without ``'unsafe-eval'``."""
+    return path.startswith(EVAL_FREE_PREFIXES)

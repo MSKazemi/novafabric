@@ -19,7 +19,7 @@ import { TV5Panel } from "./components/topology/TV5Panel.js";
 import { TreemapView } from "./components/topology/TreemapView.js";
 import { TableView } from "./components/topology/TableView.js";
 import type { TdpDeltaEvent, MetricSummaryEvent } from "./tdp/types.js";
-import { authFetch, getServeToken } from "./auth/serveToken.js";
+import { authFetch, getServeToken, onServeTokenRejected } from "./auth/serveToken.js";
 import {
   clusterEdgesUrl,
   clustersUrl,
@@ -47,15 +47,16 @@ export default function App(): React.ReactElement {
   const [metrics, setMetrics] = useState<MetricSummaryEvent | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [mode, setMode] = useState<ViewMode>("cluster");
-  // Read from ?token= once, then kept in memory; the address bar no longer shows it (#278).
-  const token = getServeToken();
+  // The URL hand-off (stripped from the address bar), this tab's sessionStorage copy,
+  // or the dashboard's same-origin connection (#278). Read once: after a 401 the
+  // module stops offering the token, and the refusal message must stay on screen.
+  const [token] = useState(getServeToken);
 
   useEffect(() => {
     if (!token) {
       setError(
-        "Missing serve token. Reopen this view with the Topology button in the dashboard: the " +
-          "token is removed from the address bar on start-up, so reloading this tab loses it. " +
-          "The server must run with nova serve --experimental --topology.",
+        "Missing serve token. Connect the dashboard to this server, then open this view with " +
+          "its Topology button. The server must run with nova serve --experimental --topology.",
       );
       return;
     }
@@ -63,6 +64,19 @@ export default function App(): React.ReactElement {
     const model = new GraphologyModel();
     const client = new TDPClient();
     clientRef.current = client;
+
+    // A 401 on any request: stop the streams (no reconnect loop on a dead token) and
+    // say why. The token is not offered again on this page (#278).
+    let rejected = false;
+    const offRejected = onServeTokenRejected(() => {
+      rejected = true;
+      client.disconnect();
+      setError(
+        "The server refused the serve token (HTTP 401): it is out of date, for example " +
+          "because nova serve restarted. Connect the dashboard again, then reopen this view " +
+          "with its Topology button.",
+      );
+    });
 
     // FA2 worker for layout settling
     const worker = new Worker(new URL("./graph/fa2-worker.ts", import.meta.url), { type: "module" });
@@ -109,12 +123,15 @@ export default function App(): React.ReactElement {
         );
         rendererRef.current?.fit();
       })
-      .catch((e: unknown) => setError(String(e)));
+      .catch((e: unknown) => {
+        if (!rejected) setError(String(e));
+      });
 
     // WebSocket and EventSource cannot set a header: these two keep ?token=.
     client.connect(topologyStreamWsUrl(token, window.location), metricsSseUrl(token, window.location));
 
     return () => {
+      offRejected();
       client.disconnect();
       worker.terminate();
       renderer?.destroy();
