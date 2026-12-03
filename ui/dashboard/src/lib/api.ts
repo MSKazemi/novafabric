@@ -22,8 +22,9 @@ import type {
 } from './dashboardTypes';
 import { queryString, withBearer } from './bearer';
 
-const TOKEN_KEY = 'novafabric.serve-token';
-const BASE_KEY = 'novafabric.serve-base';
+/** The stored connection. The topology viewer reads the same keys (packages/nova-dashboard/src/auth/serveToken.ts). */
+export const TOKEN_KEY = 'novafabric.serve-token';
+export const BASE_KEY = 'novafabric.serve-base';
 
 /**
  * ADR-0234 D2 verdict, as every aggregate endpoint sends it. A refusal carries

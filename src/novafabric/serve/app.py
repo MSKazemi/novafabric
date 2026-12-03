@@ -975,9 +975,12 @@ def create_app(
     # Issue #278: script-src with the hashes of the inline scripts actually served,
     # computed once here (a rebuilt bundle takes effect on restart). The Swagger UI
     # page loads a CDN script and runs an inline bootstrap, so it keeps the base policy.
-    dashboard_csp = _csp.dashboard_content_security_policy(
+    _csp_hashes = _csp.inline_script_hashes(
         csp_static_dir if csp_static_dir is not None else static_dir
     )
+    dashboard_csp = _csp.build_content_security_policy(_csp_hashes)
+    # The topology viewer needs no 'unsafe-eval' (only the run inspector's Ajv does).
+    eval_free_csp = _csp.build_content_security_policy(_csp_hashes, allow_eval=False)
     swagger_paths = frozenset(
         p for p in (app.docs_url, app.swagger_ui_oauth2_redirect_url) if p
     )
@@ -987,8 +990,10 @@ def create_app(
         # Registered after the host guard, so it wraps that guard's 403s too; a
         # route that sets one of these headers itself keeps its own value.
         response = await call_next(request)
-        if request.url.path not in swagger_paths:
-            response.headers.setdefault("Content-Security-Policy", dashboard_csp)
+        path = request.url.path
+        if path not in swagger_paths:
+            policy = eval_free_csp if _csp.eval_free_path(path) else dashboard_csp
+            response.headers.setdefault("Content-Security-Policy", policy)
         for name, value in SECURITY_HEADERS.items():
             response.headers.setdefault(name, value)
         return response

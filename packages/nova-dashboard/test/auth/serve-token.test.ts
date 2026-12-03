@@ -1,6 +1,8 @@
 /**
  * #278 — the topology viewer reads the serve token from its URL once, removes it from
  * the address bar, and sends it as `Authorization: Bearer` on every HTTP request.
+ * Without a URL token it uses this tab's sessionStorage copy, then the dashboard's
+ * same-origin connection, so a reload keeps working. A 401 rejects the token.
  */
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
@@ -9,10 +11,19 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  DASHBOARD_BASE_KEY,
+  DASHBOARD_DEFAULT_BASE,
+  DASHBOARD_TOKEN_KEY,
+  SESSION_TOKEN_KEY,
   authFetch,
   consumeTokenFromUrl,
+  dashboardTokenFor,
   getServeToken,
+  isServeTokenRejected,
+  onServeTokenRejected,
+  rejectServeToken,
   resetServeTokenForTests,
+  resolveServeToken,
   withBearer,
 } from "../../src/auth/serveToken.js";
 import {
@@ -101,6 +112,244 @@ describe("getServeToken", () => {
     // StrictMode renders twice; the second read must not lose the token.
     expect(getServeToken()).toBe("s3cr3t");
     expect(history.replaceState).toHaveBeenCalledTimes(1);
+  });
+});
+
+/** An in-memory Storage stand-in. */
+function memStore(init: Record<string, string> = {}) {
+  const data = new Map(Object.entries(init));
+  return {
+    data,
+    getItem: vi.fn((k: string) => (data.has(k) ? data.get(k)! : null)),
+    setItem: vi.fn((k: string, v: string) => {
+      data.set(k, v);
+    }),
+    removeItem: vi.fn((k: string) => {
+      data.delete(k);
+    }),
+  };
+}
+
+function throwingStore() {
+  return {
+    getItem: vi.fn(() => {
+      throw new Error("blocked");
+    }),
+    setItem: vi.fn(() => {
+      throw new Error("blocked");
+    }),
+    removeItem: vi.fn(() => {
+      throw new Error("blocked");
+    }),
+  };
+}
+
+const ORIGIN = "http://127.0.0.1:4321";
+
+function page(search = "") {
+  return { origin: ORIGIN, pathname: "/topology/", search, hash: "" };
+}
+
+describe("dashboardTokenFor (same-origin dashboard connection)", () => {
+  it("uses the dashboard's token when its server is this origin", () => {
+    const local = memStore({ [DASHBOARD_TOKEN_KEY]: "dash", [DASHBOARD_BASE_KEY]: ORIGIN });
+    expect(dashboardTokenFor(ORIGIN, local)).toBe("dash");
+  });
+
+  it("matches on origin, not spelling (a trailing slash or path does not matter)", () => {
+    const local = memStore({ [DASHBOARD_TOKEN_KEY]: "dash", [DASHBOARD_BASE_KEY]: `${ORIGIN}/` });
+    expect(dashboardTokenFor(ORIGIN, local)).toBe("dash");
+  });
+
+  it("never uses a token saved for another server", () => {
+    for (const base of ["http://127.0.0.1:8080", "http://localhost:4321", "https://127.0.0.1:4321"]) {
+      const local = memStore({ [DASHBOARD_TOKEN_KEY]: "other", [DASHBOARD_BASE_KEY]: base });
+      expect(dashboardTokenFor(ORIGIN, local), base).toBe("");
+    }
+  });
+
+  it("an empty base means this origin; a missing base means the dashboard's default", () => {
+    expect(
+      dashboardTokenFor("http://127.0.0.1:9000", memStore({ [DASHBOARD_TOKEN_KEY]: "t", [DASHBOARD_BASE_KEY]: "" })),
+    ).toBe("t");
+    expect(dashboardTokenFor(DASHBOARD_DEFAULT_BASE, memStore({ [DASHBOARD_TOKEN_KEY]: "t" }))).toBe("t");
+    expect(dashboardTokenFor("http://127.0.0.1:9000", memStore({ [DASHBOARD_TOKEN_KEY]: "t" }))).toBe("");
+  });
+
+  it("gives nothing for no entry, an unparsable base, missing or blocked storage", () => {
+    expect(dashboardTokenFor(ORIGIN, memStore())).toBe("");
+    expect(
+      dashboardTokenFor(ORIGIN, memStore({ [DASHBOARD_TOKEN_KEY]: "t", [DASHBOARD_BASE_KEY]: "not a url" })),
+    ).toBe("");
+    expect(dashboardTokenFor(ORIGIN, null)).toBe("");
+    expect(dashboardTokenFor(ORIGIN, throwingStore())).toBe("");
+  });
+});
+
+describe("resolveServeToken: URL, then sessionStorage, then the dashboard's entry", () => {
+  it("a URL hand-off wins, is stripped, and is kept in sessionStorage for a reload", () => {
+    const hist = fakeHistory();
+    const local = memStore({ [DASHBOARD_TOKEN_KEY]: "dash", [DASHBOARD_BASE_KEY]: ORIGIN });
+    const session = memStore({ [SESSION_TOKEN_KEY]: "old" });
+    expect(resolveServeToken({ location: page("?token=handoff"), history: hist, local, session })).toBe(
+      "handoff",
+    );
+    expect(hist.replaceState).toHaveBeenCalledTimes(1);
+    expect(session.data.get(SESSION_TOKEN_KEY)).toBe("handoff");
+  });
+
+  it("a reload after a hand-off reads sessionStorage, with nothing in the URL", () => {
+    const session = memStore();
+    resolveServeToken({ location: page("?token=handoff"), history: fakeHistory(), local: null, session });
+    const hist = fakeHistory();
+    expect(resolveServeToken({ location: page(), history: hist, local: memStore(), session })).toBe("handoff");
+    expect(hist.replaceState).not.toHaveBeenCalled();
+  });
+
+  it("same origin: the dashboard's entry, and nothing is copied to sessionStorage", () => {
+    const local = memStore({ [DASHBOARD_TOKEN_KEY]: "dash", [DASHBOARD_BASE_KEY]: ORIGIN });
+    const session = memStore();
+    expect(resolveServeToken({ location: page(), history: fakeHistory(), local, session })).toBe("dash");
+    expect(session.setItem).not.toHaveBeenCalled();
+  });
+
+  it("this tab's handed-over token beats an older same-origin dashboard entry after a reload", () => {
+    const local = memStore({ [DASHBOARD_TOKEN_KEY]: "stale", [DASHBOARD_BASE_KEY]: ORIGIN });
+    const session = memStore();
+    resolveServeToken({ location: page("?token=fresh"), history: fakeHistory(), local, session });
+    // The reload: nothing in the URL, the dashboard's entry is still the old one.
+    expect(resolveServeToken({ location: page(), history: fakeHistory(), local, session })).toBe("fresh");
+  });
+
+  it("falls back to sessionStorage when the dashboard's entry is for another server", () => {
+    const local = memStore({ [DASHBOARD_TOKEN_KEY]: "other", [DASHBOARD_BASE_KEY]: "http://127.0.0.1:8080" });
+    const session = memStore({ [SESSION_TOKEN_KEY]: "mine" });
+    expect(resolveServeToken({ location: page(), history: fakeHistory(), local, session })).toBe("mine");
+  });
+
+  it("gives an empty token when there is none anywhere, and survives blocked storage", () => {
+    expect(resolveServeToken({ location: page(), history: fakeHistory(), local: null, session: null })).toBe("");
+    expect(
+      resolveServeToken({
+        location: page(),
+        history: fakeHistory(),
+        local: throwingStore(),
+        session: throwingStore(),
+      }),
+    ).toBe("");
+    expect(
+      resolveServeToken({
+        location: page("?token=t"),
+        history: fakeHistory(),
+        local: throwingStore(),
+        session: throwingStore(),
+      }),
+    ).toBe("t");
+  });
+
+  it("getServeToken reads the browser's storages", () => {
+    const local = memStore({ [DASHBOARD_TOKEN_KEY]: "dash", [DASHBOARD_BASE_KEY]: ORIGIN });
+    vi.stubGlobal("window", {
+      location: page(),
+      history: fakeHistory(),
+      localStorage: local,
+      sessionStorage: memStore(),
+    });
+    expect(getServeToken()).toBe("dash");
+  });
+});
+
+describe("a 401 rejects the token", () => {
+  it("authFetch on a 401 drops the tab's copy, stops offering the token and tells the listeners", async () => {
+    const session = memStore();
+    const location = page("?token=t1");
+    vi.stubGlobal("window", {
+      location,
+      history: { replaceState: vi.fn((_d: unknown, _u: string, url: string) => { location.search = url.includes("?") ? url.slice(url.indexOf("?")) : ""; }) },
+      localStorage: memStore(),
+      sessionStorage: session,
+    });
+    expect(getServeToken()).toBe("t1");
+    expect(session.data.get(SESSION_TOKEN_KEY)).toBe("t1");
+    const heard = vi.fn();
+    onServeTokenRejected(heard);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 401 })));
+
+    const res = await authFetch("t1", "/topology/clusters");
+
+    expect(res.status).toBe(401);
+    expect(session.data.has(SESSION_TOKEN_KEY)).toBe(false);
+    expect(getServeToken()).toBe("");
+    expect(isServeTokenRejected("t1")).toBe(true);
+    expect(heard).toHaveBeenCalledWith("t1");
+  });
+
+  it("a refused same-origin dashboard entry is not offered again on this page", async () => {
+    const local = memStore({ [DASHBOARD_TOKEN_KEY]: "dash", [DASHBOARD_BASE_KEY]: ORIGIN });
+    vi.stubGlobal("window", { location: page(), history: fakeHistory(), localStorage: local, sessionStorage: memStore() });
+    const fetchMock = vi.fn(async () => new Response("", { status: 401 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const token = getServeToken();
+    expect(token).toBe("dash");
+    await authFetch(token, "/topology/clusters");
+    // The next caller gets no token, so nothing is sent with the dead one again.
+    expect(getServeToken()).toBe("");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // The dashboard owns its entry; the viewer leaves it alone.
+    expect(local.data.get(DASHBOARD_TOKEN_KEY)).toBe("dash");
+  });
+
+  it("other answers reject nothing", async () => {
+    const heard = vi.fn();
+    onServeTokenRejected(heard);
+    for (const status of [200, 403, 404, 500]) {
+      vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status })));
+      await authFetch("ok", "/topology/clusters");
+    }
+    expect(heard).not.toHaveBeenCalled();
+    expect(isServeTokenRejected("ok")).toBe(false);
+  });
+
+  it("removes only its own token from sessionStorage, and survives blocked storage and a throwing listener", () => {
+    const session = memStore({ [SESSION_TOKEN_KEY]: "other" });
+    rejectServeToken("t", session);
+    expect(session.data.get(SESSION_TOKEN_KEY)).toBe("other");
+    const later = vi.fn();
+    onServeTokenRejected(() => {
+      throw new Error("boom");
+    });
+    onServeTokenRejected(later);
+    expect(() => rejectServeToken("u", throwingStore())).not.toThrow();
+    expect(later).toHaveBeenCalledWith("u");
+  });
+
+  it("an unsubscribed listener hears nothing", () => {
+    const fn = vi.fn();
+    const off = onServeTokenRejected(fn);
+    off();
+    rejectServeToken("t", memStore());
+    expect(fn).not.toHaveBeenCalled();
+  });
+});
+
+describe("the storage keys are the dashboard's", () => {
+  // The dashboard writes its connection in ui/dashboard/src/lib/api.ts; a rename on
+  // either side would silently send every same-origin viewer to the error screen.
+  const apiTs = readFileSync(
+    join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "ui", "dashboard", "src", "lib", "api.ts"),
+    "utf8",
+  );
+
+  it("pins the shared keys and default", () => {
+    expect(DASHBOARD_TOKEN_KEY).toBe("novafabric.serve-token");
+    expect(DASHBOARD_BASE_KEY).toBe("novafabric.serve-base");
+    expect(DASHBOARD_DEFAULT_BASE).toBe("http://127.0.0.1:4321");
+  });
+
+  it("matches what the dashboard declares", () => {
+    expect(apiTs).toMatch(/TOKEN_KEY = 'novafabric\.serve-token';/);
+    expect(apiTs).toMatch(/BASE_KEY = 'novafabric\.serve-base';/);
+    expect(apiTs).toContain(`localStorage.getItem(BASE_KEY) ?? '${DASHBOARD_DEFAULT_BASE}'`);
   });
 });
 
