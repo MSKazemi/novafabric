@@ -730,7 +730,8 @@ def test_every_setup_uv_installs_the_image_uv() -> None:
     """CI and the container image build with one uv release.
 
     Dependabot bumps the Dockerfile's ``uv`` stage but does not read ``setup-uv`` inputs,
-    so its uv pull request fails here until every ``version:`` is moved with it.
+    so its uv pull request fails here until every ``version:`` is moved with it:
+    ``scripts/sync_uv_pins.py`` does that in one command.
     """
     image = _DOCKERFILE_UV.search((REPO / "deploy" / "docker" / "Dockerfile").read_text())
     assert image, "deploy/docker/Dockerfile has no `FROM ghcr.io/astral-sh/uv:<tag>@sha256:` stage"
@@ -745,7 +746,9 @@ def test_every_setup_uv_installs_the_image_uv() -> None:
     drift = {k: v for k, v in versions.items() if v != image.group("tag")}
     assert not drift, (
         f"deploy/docker/Dockerfile builds with uv {image.group('tag')}; these setup-uv steps "
-        "install another release:\n  " + "\n  ".join(f"{k}: {v!r}" for k, v in drift.items())
+        "install another release:\n  "
+        + "\n  ".join(f"{k}: {v!r}" for k, v in drift.items())
+        + "\nRun `python3 scripts/sync_uv_pins.py` to set them all to the image's uv."
     )
 
 

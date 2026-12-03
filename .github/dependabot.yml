@@ -117,6 +117,13 @@ updates:
       interval: "weekly"
       day: "monday"
     groups:
+      # The OpenTelemetry Collector modules are one release train: one pull request
+      # per OTel release. Listed before go-minor-patch because a dependency joins the
+      # first group that matches. That pull request fails TestBuilderConfigVersionsMatchGoMod
+      # until the OCB config and builder pin follow: run `make ocb-sync` on its branch.
+      otel:
+        patterns:
+          - "go.opentelemetry.io/collector*"
       # ⚠ Do not read "minor-patch" as "low risk" for this ecosystem. PR #52 came
       # through this group carrying component, processor, receiver, exporter and
       # extension across a v0 -> v1 transition, and otelcol up 54 minor versions.

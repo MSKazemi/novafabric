@@ -86,72 +86,73 @@ const (
 	defaultEvidenceSubjectPrefix = "nova.evidence"
 )
 
-// maxBytesIgnoredMessage is logged at start when --max-bytes is given. The flag
-// is accepted but bounds nothing here: the spool size bound is enforced by the
-// writers (spool.Write), and the forwarder only reads.
-const maxBytesIgnoredMessage = "--max-bytes has no effect in novafabric-spool-forwarder: " +
-	"the spool size bound is enforced when an event is written, and the forwarder only reads"
+// spoolSizeBound is the size bound passed when the forwarder opens the spool.
+// The bound is enforced only when an event is written (spool.Write), and the
+// forwarder only reads and commits, so the value never limits anything here. It
+// keeps the 1 GiB the removed --max-bytes flag defaulted to; that flag only fed
+// this argument and was removed before any collector binary was released.
+const spoolSizeBound int64 = 1 << 30
 
-// flagGiven reports whether the named flag was set on the command line (as
-// opposed to left at its default), after fs.Parse.
-func flagGiven(fs *flag.FlagSet, name string) bool {
-	given := false
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == name {
-			given = true
-		}
-	})
-	return given
+// options holds the parsed command line.
+type options struct {
+	spoolDir  string
+	natsURL   string
+	stream    string
+	prefix    string
+	interval  time.Duration
+	maxEvents int
 }
 
-// warnIgnoredFlags logs a warning for each flag that is accepted but has no
-// effect in this process, when that flag was given on the command line. Today
-// that is --max-bytes only. It takes the parsed flag set and the logger so a
-// test can check what is logged.
-func warnIgnoredFlags(fs *flag.FlagSet, logger *slog.Logger, maxBytes int64) {
-	if flagGiven(fs, "max-bytes") {
-		logger.Warn(maxBytesIgnoredMessage, "max_bytes", maxBytes)
-	}
+// defineFlags registers every flag on fs and returns where their values land
+// after fs.Parse. Defaults come from the environment where one is documented.
+func defineFlags(fs *flag.FlagSet) *options {
+	o := &options{}
+	fs.StringVar(&o.spoolDir, "spool", os.Getenv("NOVAFABRIC_SPOOL_DIR"),
+		"Spool directory to drain (required; env NOVAFABRIC_SPOOL_DIR). Created if missing")
+	fs.StringVar(&o.natsURL, "nats", envOr("NOVA_NATS_URL", "nats://127.0.0.1:4222"),
+		"NATS server URL (env NOVA_NATS_URL)")
+	fs.StringVar(&o.stream, "stream", envOr("NOVAFABRIC_SPOOL_STREAM", defaultEvidenceStream),
+		"JetStream stream name, created or updated at start to cover <subject-prefix>.> (env NOVAFABRIC_SPOOL_STREAM)")
+	fs.StringVar(&o.prefix, "subject-prefix", envOr("NOVAFABRIC_SPOOL_SUBJECT", defaultEvidenceSubjectPrefix),
+		"JetStream subject prefix; each event goes to <prefix>.<run_id>, or <prefix>.unknown without a run_id (env NOVAFABRIC_SPOOL_SUBJECT)")
+	fs.DurationVar(&o.interval, "interval", 500*time.Millisecond, "Pause between drain passes (Go duration, e.g. 500ms, 2s)")
+	fs.IntVar(&o.maxEvents, "max-events", 1000, "Max events read and published per drain pass")
+	return o
 }
 
-func usage() {
-	out := flag.CommandLine.Output()
+// newFlagSet returns the command's flag set, every flag registered and the
+// usage text set. ExitOnError: -h exits 0, a flag error exits 2.
+func newFlagSet() (*flag.FlagSet, *options) {
+	fs := flag.NewFlagSet("novafabric-spool-forwarder", flag.ExitOnError)
+	opts := defineFlags(fs)
+	fs.Usage = func() { usage(fs) }
+	return fs, opts
+}
+
+func usage(fs *flag.FlagSet) {
+	out := fs.Output()
 	_, _ = fmt.Fprint(out, usageText)
-	flag.PrintDefaults()
+	fs.PrintDefaults()
 	_, _ = fmt.Fprint(out, usageFooter)
 }
 
 func main() {
-	spoolDir := flag.String("spool", os.Getenv("NOVAFABRIC_SPOOL_DIR"),
-		"Spool directory to drain (required; env NOVAFABRIC_SPOOL_DIR). Created if missing")
-	natsURL := flag.String("nats", envOr("NOVA_NATS_URL", "nats://127.0.0.1:4222"),
-		"NATS server URL (env NOVA_NATS_URL)")
-	stream := flag.String("stream", envOr("NOVAFABRIC_SPOOL_STREAM", defaultEvidenceStream),
-		"JetStream stream name, created or updated at start to cover <subject-prefix>.> (env NOVAFABRIC_SPOOL_STREAM)")
-	prefix := flag.String("subject-prefix", envOr("NOVAFABRIC_SPOOL_SUBJECT", defaultEvidenceSubjectPrefix),
-		"JetStream subject prefix; each event goes to <prefix>.<run_id>, or <prefix>.unknown without a run_id (env NOVAFABRIC_SPOOL_SUBJECT)")
-	interval := flag.Duration("interval", 500*time.Millisecond, "Pause between drain passes (Go duration, e.g. 500ms, 2s)")
-	maxEvents := flag.Int("max-events", 1000, "Max events read and published per drain pass")
-	maxBytes := flag.Int64("max-bytes", 1<<30,
-		"Spool size bound in bytes. No effect in this process: the bound is enforced when an event is written, and the forwarder only reads. Accepted so existing command lines keep working; a warning is logged when it is given")
-	flag.Usage = usage
-	flag.Parse()
+	fs, opts := newFlagSet()
+	_ = fs.Parse(os.Args[1:]) // ExitOnError: Parse exits on -h or a bad flag
 
-	warnIgnoredFlags(flag.CommandLine, slog.Default(), *maxBytes)
-
-	if *spoolDir == "" {
+	if opts.spoolDir == "" {
 		slog.Error("spool directory required (--spool or NOVAFABRIC_SPOOL_DIR)")
 		os.Exit(2)
 	}
 
-	store, err := hpc.NewSpoolStore(*spoolDir, *maxBytes, nil)
+	store, err := hpc.NewSpoolStore(opts.spoolDir, spoolSizeBound, nil)
 	if err != nil {
 		slog.Error("open spool", "error", err)
 		os.Exit(1)
 	}
 	defer func() { _ = store.Close() }()
 
-	pub, err := forwarder.NewNATSPublisher(*natsURL, *stream, *prefix)
+	pub, err := forwarder.NewNATSPublisher(opts.natsURL, opts.stream, opts.prefix)
 	if err != nil {
 		slog.Error("connect NATS JetStream", "error", err)
 		os.Exit(1)
@@ -162,8 +163,8 @@ func main() {
 	defer stop()
 
 	slog.Info("novafabric-spool-forwarder: draining",
-		"spool", *spoolDir, "nats", *natsURL, "stream", *stream, "subject_prefix", *prefix)
-	if err := forwarder.New(store, pub, *prefix).Run(ctx, *interval, *maxEvents); err != nil {
+		"spool", opts.spoolDir, "nats", opts.natsURL, "stream", opts.stream, "subject_prefix", opts.prefix)
+	if err := forwarder.New(store, pub, opts.prefix).Run(ctx, opts.interval, opts.maxEvents); err != nil {
 		slog.Error("forwarder exited with error (restart to re-read the in-flight batch)", "error", err)
 		os.Exit(1)
 	}
