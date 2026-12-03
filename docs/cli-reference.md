@@ -418,8 +418,10 @@ Options:
     that fails part way leaves no partial record; a stream that still ends in one
     fails `nova validate` (`<stream>: the last line is a partial record ...`); a whole
     line of a capsule `*.jsonl` stream that is not valid JSON (for example an
-    interrupted record a later append moved onto its own line) is an advisory
-    warning. A full disk (`ENOSPC`,
+    interrupted record a later append moved onto its own line) fails
+    `nova validate` in `scores.jsonl`, `comments.jsonl`, `attestations.jsonl` and
+    `lineage.jsonl` (the strict streams) and is an advisory warning
+    in any other stream. A full disk (`ENOSPC`,
     `EDQUOT`) while the capsule is written is reported in one line,
     `✗ nova capture stopped: No space left on device (errno 28) ...`, exit 1. See
     [If a capture stops part way](./architecture/run-capsule.md#if-a-capture-stops-part-way).
@@ -7428,6 +7430,23 @@ Smart routing:
   `nova capture` process was killed or a write failed (for example with the disk
   full) before the final manifest was written. See
   [If a capture stops part way](./architecture/run-capsule.md#if-a-capture-stops-part-way).
+  A capsule-root JSONL stream whose last line is a partial record fails as well
+  (`✗ <stream>: the last line is a partial record ...`). A whole line that is not
+  valid JSON depends on the stream (**works today**): in `scores.jsonl`,
+  `comments.jsonl`, `attestations.jsonl` and `lineage.jsonl` it fails validation
+  (exit 1, `✗ <stream>: N line(s) are not valid JSON (first at line M); a strict
+  stream holds only whole JSON records`). The score and comment readers, `nova diff`
+  and the query indexer refuse a `scores.jsonl` or `comments.jsonl` holding such a
+  line; `attestations.jsonl` is strict because its records are evidence written only
+  by its append path. The check is for JSON only: a line that is valid JSON but not a
+  valid score or comment record still validates (`lineage.jsonl` lines are also
+  checked against the lineage-edge schema). Each strict stream is checked by name,
+  however many other streams the capsule holds, and one that is present but cannot
+  be read fails too (`✗ <stream>: present but unreadable (...)`).
+  In any other capsule-root `*.jsonl` stream it is a warning
+  (`⚠ <stream>: N line(s) are not valid JSON (first at line M)`) and validation
+  still passes (exit 0), because those readers skip the line. Releases before this
+  change only warned for every stream.
 - If `path` is a **directory without `capsule.yaml`** (or `replay_result.yaml`): exit 1
   with one line. When the directory holds capsule streams (`trace.jsonl`,
   `model-calls.jsonl`, …) it is reported as an incomplete capsule — the capture

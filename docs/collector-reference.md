@@ -70,7 +70,11 @@ The subject filter is `nova.evidence.>`. Change the forwarder's name with `--str
 both to the same value. Unreleased: up to v0.109.0 the Python consumers defaulted to
 `nova-evidence`, and the default changes to `NOVA_EVIDENCE` in the next release (see
 CHANGELOG `[Unreleased]`). If you created a stream by that name yourself and relied on the old
-default, set `NOVA_NATS_STREAM=nova-evidence`.
+default, set `NOVA_NATS_STREAM=nova-evidence`. A consumer whose stream does not exist stops
+with an error that names the stream, `NOVA_NATS_STREAM` and the `NOVA_EVIDENCE` default:
+`nova collector rebuild` prints `✗ JetStream stream '<name>' does not exist on the NATS
+server ...` and exits 1, and `NATSJetStreamConsumer.start()` raises
+`EvidenceStreamNotFoundError`. Neither falls back to another stream.
 
 ## Building
 

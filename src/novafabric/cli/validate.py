@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 from pathlib import Path
 
 import jsonschema  # type: ignore[import-untyped]
@@ -18,9 +19,12 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
 )
 from novafabric._capsule_incomplete import (
+    STRICT_STREAM_FILES,
     capsule_jsonl_streams,
     capsule_streams_present,
     manifest_marks_incomplete,
+    scan_whole_lines,
+    torn_final_line,
     torn_jsonl_streams,
     torn_stream_message,
     unparseable_whole_lines,
@@ -210,6 +214,50 @@ def _special_entry_errors(capsule_dir: Path) -> list[str]:
     return errors
 
 
+def _strict_stream_errors(capsule_dir: Path) -> list[str]:
+    """Errors for the strict streams other than ``lineage.jsonl`` (checked on its own).
+
+    Each one present is checked by name, never through the 64-stream cap of
+    :func:`capsule_jsonl_streams`. A whole line that is not valid JSON is an
+    error: the score and comment readers, ``nova diff`` and the query indexer
+    refuse a ``scores.jsonl`` or ``comments.jsonl`` holding one, and
+    ``attestations.jsonl`` holds evidence records only its strict append path
+    writes. A strict stream present but unreadable is an error too, since it
+    cannot be checked. A link or special file at the name is left to the
+    special-entry check, which names it.
+    """
+    errors: list[str] = []
+    for name in STRICT_STREAM_FILES:
+        if name == "lineage.jsonl":
+            continue
+        path = capsule_dir / name
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            errors.append(
+                f"{name}: present but unreadable ({exc}); a strict stream must be checked"
+            )
+            continue
+        if stat.S_ISDIR(mode):
+            errors.append(f"{name}: present but not a regular file (a directory)")
+            continue
+        if not stat.S_ISREG(mode):
+            continue
+        count, first, unreadable = scan_whole_lines(capsule_dir, name)
+        if unreadable is not None:
+            errors.append(
+                f"{name}: present but unreadable ({unreadable}); a strict stream must be checked"
+            )
+        elif count:
+            errors.append(
+                f"{name}: {count} line(s) are not valid JSON (first at line {first}); "
+                "a strict stream holds only whole JSON records"
+            )
+    return errors
+
+
 def _validate_capsule(capsule_dir: Path) -> None:
     errors: list[str] = []
 
@@ -224,11 +272,11 @@ def _validate_capsule(capsule_dir: Path) -> None:
     # A stream whose last append was cut short (disk full) ends in a partial
     # record: say so, instead of leaving it to each reader to skip or crash on.
     # lineage.jsonl is left to its own per-line check below (reported once).
-    errors.extend(
-        torn_stream_message(name)
-        for name in torn_jsonl_streams(capsule_dir)
-        if name != "lineage.jsonl"
-    )
+    # The strict streams are checked by name, so a capsule holding many other
+    # streams (torn_jsonl_streams inspects at most 64) cannot hide one.
+    torn = set(torn_jsonl_streams(capsule_dir))
+    torn.update(n for n in STRICT_STREAM_FILES if torn_final_line(capsule_dir, n))
+    errors.extend(torn_stream_message(name) for name in sorted(torn) if name != "lineage.jsonl")
 
     for fname in ("trace.jsonl", "model-calls.jsonl", "tool-calls.jsonl", "assets.jsonl"):
         if not os.path.lexists(capsule_dir / fname):
@@ -256,6 +304,8 @@ def _validate_capsule(capsule_dir: Path) -> None:
                                     format_checker=jsonschema.FormatChecker())
             except json.JSONDecodeError as exc:
                 errors.append(f"lineage.jsonl line {i}: invalid JSON: {exc}")
+            except RecursionError:
+                errors.append(f"lineage.jsonl line {i}: invalid JSON: nested too deeply")
             except jsonschema.ValidationError as exc:
                 errors.append(f"lineage.jsonl line {i}: {exc.message}")
 
@@ -274,21 +324,28 @@ def _validate_capsule(capsule_dir: Path) -> None:
     except Exception as exc:  # noqa: BLE001 — surface, don't crash validation
         errors.append(f"model-calls.jsonl: media integrity check failed: {exc}")
 
-    _emit_capsule_validated(capsule_dir, errors)
-
-    # Advisory (never an error): whole lines of a capsule-root stream that do
-    # not parse -- a record glued onto a partial one, or an interrupted record a
-    # later append moved off the final line. lineage.jsonl has its own per-line
-    # check above. Bounded by capsule_jsonl_streams (at most 64 streams).
+    # Whole lines of a capsule-root stream that are not valid JSON -- a record
+    # glued onto a partial one, or an interrupted record a later append moved
+    # off the final line. In a strict stream it is an error (see
+    # _strict_stream_errors); elsewhere it stays advisory, because those
+    # readers skip such a line. An unterminated final line is not counted
+    # here: the torn-stream check above reports it. lineage.jsonl has its own
+    # per-line check above. Bounded by capsule_jsonl_streams (at most 64).
+    errors.extend(_strict_stream_errors(capsule_dir))
+    stream_warnings: list[str] = []
     for name in capsule_jsonl_streams(capsule_dir):
-        if name == "lineage.jsonl":
+        if name in STRICT_STREAM_FILES:
             continue
         count, first = unparseable_whole_lines(capsule_dir, name)
         if count:
-            console.print(
-                f"[yellow]⚠[/yellow] {name}: {count} line(s) are not valid JSON "
-                f"(first at line {first})"
+            stream_warnings.append(
+                f"{name}: {count} line(s) are not valid JSON (first at line {first})"
             )
+
+    _emit_capsule_validated(capsule_dir, errors)
+
+    for stream_warning in stream_warnings:
+        console.print(f"[yellow]⚠[/yellow] {stream_warning}")
 
     if errors:
         for err in errors:
@@ -430,7 +487,11 @@ def validate_cmd(
     capsule streams but no capsule.yaml, or a capsule.yaml that still carries
     metadata.capture_incomplete (nova capture was killed, or a write failed),
     and so is a JSONL stream whose last line is a partial record (a write cut
-    short, e.g. with the disk full).
+    short, e.g. with the disk full). A whole line that is not valid JSON is an
+    error in the strict streams scores.jsonl, comments.jsonl, attestations.jsonl
+    and lineage.jsonl, as is a strict stream present but unreadable, and a
+    warning (exit 0) in any other capsule-root JSONL stream. The check is for
+    JSON only: a valid JSON line that is not a valid record still passes.
 
     Scope: single spec file.
 

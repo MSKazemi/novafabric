@@ -13,7 +13,8 @@ Environment variables
     NATS server URL (default: ``nats://localhost:4222``).
 ``NOVA_NATS_STREAM``
     JetStream stream name (default: ``NOVA_EVIDENCE``, the stream the Go spool
-    forwarder creates).
+    forwarder creates). A stream that does not exist fails :meth:`start` with
+    :class:`~novafabric.evidence_fabric._nats_names.EvidenceStreamNotFoundError`.
 ``NOVA_NATS_SUBJECT``
     Subject filter for the consumer (default: ``nova.evidence.>``).
 ``NOVA_NATS_CONSUMER``
@@ -31,6 +32,7 @@ from typing import Any
 from novafabric.evidence_fabric._nats_names import (
     DEFAULT_EVIDENCE_STREAM,
     DEFAULT_EVIDENCE_SUBJECT,
+    EvidenceStreamNotFoundError,
 )
 
 logger = logging.getLogger(__name__)
@@ -47,6 +49,7 @@ _REDELIVERY_BACKOFF_S = 1.0
 try:
     import nats
     from nats.js.api import ConsumerConfig, DeliverPolicy
+    from nats.js.errors import NotFoundError as _JSNotFoundError
 
     _NATS_AVAILABLE = True
 except ImportError:  # pragma: no cover
@@ -139,15 +142,28 @@ class NATSJetStreamConsumer:
                 durable=self._consumer_name,
                 config=ConsumerConfig(deliver_policy=DeliverPolicy.NEW),
             )
+        except _JSNotFoundError as exc:
+            # A 404 here is the stream itself (a missing consumer is created):
+            # say so instead of failing later, or binding to some other stream.
+            await self._close_after_failed_start()
+            raise EvidenceStreamNotFoundError(
+                self._stream_name, getattr(exc, "description", None)
+            ) from exc
         except Exception:  # noqa: BLE001
-            # Consumer/stream may already exist or be pre-configured on the server.
+            # The consumer may already exist or be pre-configured on the server.
             pass
 
-        self._sub = await self._js.pull_subscribe(
-            self._subject,
-            durable=self._consumer_name,
-            stream=self._stream_name,
-        )
+        try:
+            self._sub = await self._js.pull_subscribe(
+                self._subject,
+                durable=self._consumer_name,
+                stream=self._stream_name,
+            )
+        except _JSNotFoundError as exc:
+            await self._close_after_failed_start()
+            raise EvidenceStreamNotFoundError(
+                self._stream_name, getattr(exc, "description", None)
+            ) from exc
         self._running = True
         self._task = asyncio.create_task(
             self._drain_loop(), name="nova-nats-jetstream-consumer"
@@ -157,6 +173,15 @@ class NATSJetStreamConsumer:
             self._nats_url,
             self._stream_name,
         )
+
+    async def _close_after_failed_start(self) -> None:
+        """Close the connection :meth:`start` opened before it failed (never raises)."""
+        nc, self._nc, self._js = self._nc, None, None
+        if nc is not None:
+            try:
+                await nc.close()
+            except Exception:  # noqa: BLE001 - the start error is the one to report
+                pass
 
     async def stop(self) -> None:
         """Stop pulling, drain in-flight messages, close NATS connection."""

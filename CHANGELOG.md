@@ -325,6 +325,19 @@ longer forwards the submitting shell's environment (ADR-0270).
   `authorization` or `cookie` (an `authorization` decision object, `cookie_policy`), and the rest
   of a line after `authorization:`. Tests: `tests/test_support_bundle_handoff.py`,
   `tests/cli/test_doctor_troubleshooting_pointer.py`.
+- **`nova validate` fails a whole line that is not valid JSON in a strict capsule stream (exit 1, #273).**
+  In `scores.jsonl`, `comments.jsonl` and `attestations.jsonl` such a line is now a validation error
+  (`✗ <stream>: N line(s) are not valid JSON (first at line M); ...`) instead of an advisory warning.
+  The score and comment readers, `nova diff` and the query indexer refuse a `scores.jsonl` or
+  `comments.jsonl` holding such a line, and `attestations.jsonl` holds evidence records only its append
+  path writes; `lineage.jsonl` already failed. The check is for JSON only: a line that is valid JSON
+  but not a valid score or comment record still validates. Each strict stream is checked by name,
+  however many other streams the capsule holds, and one that is present but unreadable fails too. A
+  line nested deeper than the JSON decoder allows counts as not valid JSON instead of crashing
+  `nova validate` with a traceback. Every other
+  capsule-root `*.jsonl` stream keeps the warning and exit 0, because its readers skip the line. A
+  final line with no newline is still reported once, as a partial record, and is not counted as a
+  whole line. **Behaviour change:** a CI step that runs `nova validate` on such a capsule now fails.
 
 ### Documentation
 
@@ -508,6 +521,12 @@ longer forwards the submitting shell's environment (ADR-0270).
   workflow or repository path that does not exist, and skips (naming the rows to rewrite) when a workflow
   the page calls "in review" has landed.
 - **Deployment matrix: Helm row matches the chart.** `docs/ops/deployment-matrix.md` now lists the chart's values schema, `image.digest` pinning, the optional ingress-only NetworkPolicy (on in `values-production.yaml`, checked by rendering only) and PodDisruptionBudget, the unmounted API token, and the `test_chart_hardening_options.py` render tests. (Refs #242)
+- **Support-bundle review recipe, and the Trust Center export sentence corrected.** `docs/ops/troubleshooting.md`
+  gains a short recipe for reviewing a support bundle before you share it: extract it into a review
+  directory with `tar -xzf`, read `MANIFEST.txt` (sizes and placeholder counts), and `grep` for
+  credentials, addresses and e-mail; it also says how to re-pack after removing a file. `docs/dashboard.md`
+  no longer says a machine-readable verification export is outside the Trust Center slices: the
+  **Download JSON** copy exists (experimental) and is described as a labelled copy of the server's report.
 
 ### Fixed
 
@@ -825,6 +844,12 @@ longer forwards the submitting shell's environment (ADR-0270).
   `POST /v0/capsules/{run_id}/scores` run the submission off the event loop.
   Tests: `tests/capture/test_other_streams_leave_whole_lines.py`,
   `tests/eval/test_score_submission.py`.
+- **An evidence consumer whose JetStream stream is missing says so (#273).** `NATSJetStreamConsumer.start()`
+  swallowed every error of its first subscribe, and `nova collector rebuild` passed on nats-py's bare 404.
+  Both now stop with one error naming the stream, the `NOVA_NATS_STREAM` variable and the `NOVA_EVIDENCE`
+  default, and telling a deployment that created the stream under the old consumer default to set
+  `NOVA_NATS_STREAM=nova-evidence` (`EvidenceStreamNotFoundError` from the consumer, which closes its
+  connection; `✗ ...` and exit 1 from the CLI). Neither falls back to another stream.
 
 ### Security
 
