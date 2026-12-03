@@ -6,7 +6,7 @@ name: CI
 # 87 source files clean under mypy strict).
 #
 # Jobs:
-#   lint        — lockfile check, ruff, CLI smoke; the fast signal.
+#   lint        — lockfile check, ruff, CLI smoke, API contract version; the fast signal.
 #   unit        — six duration-balanced shards of the suite (ADR-0316).
 #   coverage    — combines the shards: 90% floor + proof every test ran once.
 #   integration — runs on every PR/push; spins up a Postgres 16 service.
@@ -55,7 +55,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          # Full history and tags: the API contract step below compares with the
+          # latest release tag (`git describe`), which a depth-1 clone cannot see.
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Install uv
@@ -94,6 +96,14 @@ jobs:
         run: |
           uv run nova --version
           uv run nova --help > /dev/null
+
+      - name: Dashboard API contract version moves with the API
+        # Compares api/openapi-dashboard.yaml with the copy at the previous v*
+        # release tag: anything removed needs a MAJOR bump of
+        # API_CONTRACT_VERSION, anything added at least a MINOR one
+        # (docs/api-reference.md, "Dashboard API contract version"). Passes
+        # with a notice while the last release predates the contract version.
+        run: uv run python scripts/check_api_contract.py
 
   # --------------------------------------------------------------------------
   # Unit tests — six duration-balanced shards (ADR-0316)
