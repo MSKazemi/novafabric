@@ -380,9 +380,12 @@ restore: experimental, not run for this page.**
    `nova restore` reported success and `nova verify` still passes. Workaround, after
    `nova backup verify` has passed on the set: recreate only the empty directory
    (`mkdir "<restored-capsule-dir>/inputs"`). `nova validate` and `nova verify` then both exit 0. Do not
-   copy or edit any file inside the capsule.
-5. Rehearse it. A scripted single-host restore drill is proposed in PR #341 (in review); the runbook
-   on `main` has no drill section yet.
+   copy or edit any file inside the capsule. On `main` (unreleased), `nova restore` recreates a
+   capsule's missing `inputs/` and `outputs/` itself, for sets made by any version, so this step is
+   needed only with the v0.109.0 binary.
+5. Rehearse it with the scripted single-host restore drill, `scripts/backup_restore_drill.py` on
+   `main` (unreleased): [Backup & Restore Runbook](backup-restore.md) §1.8. CI runs it on every
+   change to the backup code, nightly, and once with the previous release making the set.
 
 Moving capsules between instances, rather than restoring one: `nova export-blob` + `nova import`,
 **experimental** (runbook §1.7).
@@ -479,8 +482,8 @@ First moves for any incident ([Incident runbook](incident-runbook.md)):
 - **Release engineering** (cutting a tag, the CI-green gate): [release process](../release-process.md).
 - **A signed release manifest, post-publish verification from a clean runner, and yank/deprecate
   procedures:** issue #221 (open). Not available in v0.109.0.
-- **Ansible single-host install:** PR #354 (in review). **Scripted backup/restore drill:** PR #341 (in
-  review). Until they merge, this page does not depend on either.
+- **Ansible single-host install:** PR #354 (in review). Until it merges, this page does not depend
+  on it.
 - **Merged on `main` after v0.109.0, linked above, unreleased (main):** the complete air-gap wheelhouse
   with an offline verifier ([Air-gapped install](air-gapped-install.md) §8), the Compose secrets
   bootstrap, preflight and release bundle (§3a), and the Kind install smoke for the chart (§1).

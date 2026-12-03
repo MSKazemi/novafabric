@@ -399,6 +399,19 @@ else `<target home>/capsules`. An existing capsule file is never overwritten
 without `--force`, which moves it aside under `.pre-restore-…/external/capsule-dir/`.
 Before this fix a Docker deployment's set recorded `capsules: absent`.
 
+**Required capsule directories (works today on `main`, unreleased):** a set holds
+regular files only, so an empty directory is never in it. A plain `nova capture`
+often leaves `inputs/` (and sometimes `outputs/`) empty, and `nova validate` requires
+both. After extraction, `nova restore` therefore recreates a missing `inputs/` or
+`outputs/` directly under each restored capsule: a directory under `capsules/`,
+`runs/` or the external capsule store that holds a restored `capsule.yaml`. A
+capsule nested inside another capsule's files is left alone. An existing entry of
+either name is never touched, and nothing is created anywhere else. The `extract`
+step's detail counts the directories it recreated. The manifest format is unchanged,
+so this also repairs sets made by v0.109.0 and earlier, and older binaries still
+read new sets. With the v0.109.0 binary, a capsule restored from such a set fails
+`nova validate` with `missing directory: inputs`; `mkdir <capsule>/inputs` repairs it.
+
 > **Custody note:** because `dek.db` (raw per-subject DEKs) travels in the
 > default set, a backup set is a **sensitive artifact** — store it encrypted
 > at rest with restricted access. Crypto-shred replay on restore guarantees

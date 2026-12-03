@@ -827,6 +827,16 @@ longer forwards the submitting shell's environment (ADR-0270).
   `POST /v0/capsules/{run_id}/scores` run the submission off the event loop.
   Tests: `tests/capture/test_other_streams_leave_whole_lines.py`,
   `tests/eval/test_score_submission.py`.
+- **`nova restore` gives each restored capsule its required `inputs/` and `outputs/` back (#233).** A backup
+  set holds regular files only, so a capsule's empty `inputs/` did not come back, and the restored capsule
+  failed `nova validate` (`missing directory: inputs`) while `nova restore` reported success. The new CI
+  restore drill found it. After extraction, restore now recreates a missing `inputs/` or `outputs/` directly
+  under each restored capsule (a directory under `capsules/`, `runs/` or the external capsule store holding
+  a restored `capsule.yaml`; a capsule nested in another capsule's files is left alone). An existing entry
+  of either name is never touched, nothing is created anywhere else, and the `extract` step's detail
+  counts what was recreated. The manifest format is unchanged, so sets made by v0.109.0 and earlier
+  restore correctly too, and older binaries still read new sets. Tests:
+  `tests/backup/test_restore_required_capsule_dirs.py`.
 
 ### Security
 
