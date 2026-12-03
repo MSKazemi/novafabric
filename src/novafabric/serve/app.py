@@ -69,7 +69,7 @@ from novafabric.serve.auth import (
     token_fingerprint,
     token_matches,
 )
-from novafabric.serve.authz import build_authz_dependency, record_scope
+from novafabric.serve.authz import build_authz_dependency, held_credential, record_scope
 from novafabric.serve.capsule_loader import (
     CAPTURE_INCOMPLETE_FIELD,
     IncompleteRunCounter,
@@ -81,6 +81,11 @@ from novafabric.serve.capsule_loader import (
     load_full_capsule,
     mark_capture_incomplete,
 )
+from novafabric.serve.download_tickets import (
+    DownloadTicketStore,
+    TicketBundleMismatchError,
+    TicketInvalidError,
+)
 from novafabric.serve.http_cache import conditional_json
 from novafabric.serve.pagination import clamp_limit, decode_keyset, encode_keyset
 from novafabric.serve.routers.admin_keys import build_admin_keys_router
@@ -90,6 +95,7 @@ from novafabric.serve.routers.backup_status import build_backup_status_router
 from novafabric.serve.routers.compliance_exports import build_compliance_exports_router
 from novafabric.serve.routers.cost_trio import build_cost_trio_router
 from novafabric.serve.routers.dashboards import build_dashboards_router
+from novafabric.serve.routers.download_tickets import build_download_tickets_router
 from novafabric.serve.routers.evidence_cart import build_evidence_cart_router
 from novafabric.serve.routers.filter_bar import build_filter_bar_router
 from novafabric.serve.routers.forensics import build_forensics_router
@@ -133,6 +139,21 @@ SECURITY_HEADERS: dict[str, str] = {
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
 }
+
+#: ``Deprecation`` value (RFC 9745: a structured-field Date, ``@<unix seconds>``) sent
+#: when a plain HTTP request authenticates with ``?token=``: 2026-12-03T00:00:00Z.
+#: Query tokens leak through history, logs and Referer (RFC 6750 §2.3, §5.3); a later
+#: minor release will refuse them outside the stream routes below.
+QUERY_TOKEN_DEPRECATION = "@1796256000"
+
+#: Routes whose clients cannot send a header (``EventSource``), so ``?token=`` stays
+#: supported there without a deprecation signal. WebSockets never reach the HTTP
+#: middleware that sends it.
+QUERY_TOKEN_STREAM_ROUTES: frozenset[str] = frozenset({"/api/runs/stream", "/metrics/stream"})
+
+#: At most one log line per this many seconds about query-token use when no metrics
+#: registry is available (prometheus-client absent).
+_QUERY_TOKEN_LOG_INTERVAL_S = 600.0
 
 
 def _effective_scope_label(record: dict[str, Any]) -> str:
@@ -1157,12 +1178,55 @@ def create_app(
         maybe_http_metrics,
         metrics_response,
         readiness_response,
+        resolve_route_template,
     )
 
     _http_metrics = maybe_http_metrics("serve")
     if _http_metrics is not None:
         app.state.http_metrics = _http_metrics
         install_http_metrics_middleware(app, _http_metrics)
+
+    # Phase 1 of retiring ``?token=`` on plain HTTP routes (RFC 6750 §2.3, §5.3): a
+    # request that authenticated with the query form gets a ``Deprecation`` header and
+    # is counted (``nova_query_token_requests_total``), or logged at most once per
+    # interval without prometheus-client. Behaviour is otherwise unchanged. The SSE
+    # routes keep ``?token=`` silently: an EventSource cannot send a header.
+    # -inf, not 0.0: time.monotonic() counts from boot, so a host up for less than
+    # the interval (a fresh CI runner or node) would otherwise never log the first use.
+    _query_token_last_log = [float("-inf")]
+
+    @app.middleware("http")
+    async def query_token_deprecation(request: Request, call_next):  # type: ignore[no-untyped-def]
+        # Create scope["state"] first, so the authz dependency's record lands in the
+        # dict this request object reads back.
+        _ = request.state
+        response = await call_next(request)
+        if (
+            "token" not in request.query_params
+            or extract_bearer(request.headers.get("authorization")) is not None
+            or held_credential(request) is None
+        ):
+            # No query token, a Bearer header (authoritative), or nothing admitted.
+            return response
+        route = resolve_route_template(request.scope)
+        if route in QUERY_TOKEN_STREAM_ROUTES:
+            return response
+        response.headers["Deprecation"] = QUERY_TOKEN_DEPRECATION
+        try:
+            if _http_metrics is not None:
+                _http_metrics.observe_query_token(route)
+            else:
+                now = time.monotonic()
+                if now - _query_token_last_log[0] >= _QUERY_TOKEN_LOG_INTERVAL_S:
+                    _query_token_last_log[0] = now
+                    logger.warning(
+                        "a request to %s authenticated with ?token=; the query form is "
+                        "deprecated on plain HTTP routes, send Authorization: Bearer",
+                        route,
+                    )
+        except Exception:  # noqa: BLE001 — observing must never break the request
+            logger.debug("query-token observation failed", exc_info=True)
+        return response
 
     @app.get("/livez", include_in_schema=False)
     async def livez() -> dict[str, str]:
@@ -2513,17 +2577,60 @@ def create_app(
         }
         return conditional_json(request, payload, max_age=30)
 
+    # Single-use download tickets: a browser download is a navigation and cannot
+    # send a header, so the dashboard mints a ticket (header-authenticated) and
+    # navigates with ``?ticket=`` instead of putting the token in the URL.
+    _download_tickets = DownloadTicketStore()
+    app.state.download_tickets = _download_tickets
+
+    def verify_download_credential(
+        bundle_id: str,
+        ticket: str | None = Query(default=None),
+        t: str | None = Query(default=None, alias="token"),
+        authorization: str | None = Header(default=None),
+    ) -> str:
+        """The token (header or query), or else a ticket minted for this bundle."""
+        if ticket is None or t or extract_bearer(authorization) is not None:
+            return verify_token(t, authorization)
+        try:
+            redeemed = _download_tickets.redeem(ticket, bundle_id)
+        except TicketBundleMismatchError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from None
+        except TicketInvalidError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)
+            ) from None
+        # An issued token revoked after minting voids its tickets. The server token
+        # has no record and cannot be revoked (credential_digest is None).
+        if redeemed.credential_digest is not None and not token_store.is_active_digest(
+            redeemed.credential_digest
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="the token that minted this download ticket has been revoked",
+            )
+        return redeemed.subject
+
+    def _issued_credential_digest(t: str | None, authorization: str | None) -> str | None:
+        """Digest of the issued token behind this request; None for the server token."""
+        candidate = extract_bearer(authorization) or t
+        if not candidate or _consteq(candidate, token):
+            return None
+        return token_store.digest(candidate) if token_store.find_active(candidate) else None
+
     @app.get(
         "/api/evidence/{bundle_id}/download",
-        dependencies=[Depends(verify_token)],
+        dependencies=[Depends(verify_download_credential)],
         response_model=None,
     )
     async def download_evidence_endpoint(bundle_id: str) -> Any:
         """Download the Evidence Bundle ZIP.
 
-        The file is opened without following a link and streamed from that
-        descriptor: a symlink, FIFO or other non-regular file is a 422, a missing
-        bundle a 404.
+        Authenticated by the token, or by ``?ticket=`` from
+        ``POST /api/evidence/{bundle_id}/download-ticket`` (single use, ~60 s,
+        this bundle only). The file is opened without following a link and
+        streamed from that descriptor: a symlink, FIFO or other non-regular file
+        is a 422, a missing bundle a 404. The response is never cached.
         """
         # FileResponse(path) re-opened the path at send time and followed links.
         from fastapi.responses import StreamingResponse  # noqa: PLC0415
@@ -2542,10 +2649,25 @@ def create_app(
             headers={
                 "Content-Disposition": f'attachment; filename="evidence-{bundle_id}.zip"',
                 "Content-Length": str(size),
+                "Cache-Control": "private, no-store",
             },
             # Closes the descriptor even when the client disconnects first.
             background=BackgroundTask(handle.close),
         )
+
+    def _check_downloadable(bundle_id: str) -> None:
+        """Raise the download route's own 400/404/422 before a ticket is minted."""
+        _validate_bundle_id(bundle_id)
+        _open_evidence_bundle(bundle_id).close()
+
+    app.include_router(
+        build_download_tickets_router(
+            verify_token,
+            store=_download_tickets,
+            check_bundle=_check_downloadable,
+            credential_digest=_issued_credential_digest,
+        )
+    )
 
     def _open_evidence_bundle(bundle_id: str) -> Any:
         """Open a validated bundle id's ZIP, never through a link; HTTP errors on refusal."""

@@ -773,14 +773,17 @@ Select a report on the left, set date-range and optional filters in the filter b
 export as **CSV**, **JSON**, or **PDF** (via browser print).
 
 Each report maps to a `GET /api/reports/<type>` endpoint; you can also fetch them
-directly:
+directly. Send the token in the `Authorization` header, not in the URL (`?token=` on these
+routes is deprecated and keeps the secret in your shell history and server logs):
 
 ```bash
 # Run history for the past 7 days, CSV format
-curl "http://127.0.0.1:4321/api/reports/run-history?token=<TOKEN>&from=2026-05-13&format=csv"
+curl -H "Authorization: Bearer <TOKEN>" \
+  "http://127.0.0.1:4321/api/reports/run-history?from=2026-05-13&format=csv"
 
 # Evidence inventory as JSON
-curl "http://127.0.0.1:4321/api/reports/evidence-inventory?token=<TOKEN>"
+curl -H "Authorization: Bearer <TOKEN>" \
+  "http://127.0.0.1:4321/api/reports/evidence-inventory"
 ```
 
 > The dashboard is **local-only**: it binds `127.0.0.1`, requires a session token, and

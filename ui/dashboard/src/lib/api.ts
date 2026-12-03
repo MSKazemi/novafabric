@@ -566,6 +566,14 @@ export interface EvidenceDetail {
   files: Array<{ path: string; size_bytes: number }>;
 }
 
+/** `POST /api/evidence/{bundle_id}/download-ticket`. `download_url` is server-relative. */
+export interface EvidenceDownloadTicket {
+  ticket: string;
+  bundle_id: string;
+  expires_in: number;
+  download_url: string;
+}
+
 export interface VerifyResult {
   bundle_id: string;
   run_id: string;
@@ -1640,6 +1648,12 @@ export const api = {
     request<EvidenceDetail>(`/api/evidence/${encodeURIComponent(bundle_id)}`),
   verifyEvidence: (bundle_id: string) =>
     postJson<VerifyResult>(`/api/evidence/${encodeURIComponent(bundle_id)}/verify`, {}),
+  /** Single-use, 60 s ticket for one bundle download (the token stays in the header). */
+  mintEvidenceDownloadTicket: (bundle_id: string) =>
+    postJson<EvidenceDownloadTicket>(
+      `/api/evidence/${encodeURIComponent(bundle_id)}/download-ticket`,
+      {},
+    ),
 
   // ---------- eval history (v0.9 — ADR-0038) ----------
   getEvalHistory: (assetId: string, limit = 20) =>

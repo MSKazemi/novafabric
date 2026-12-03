@@ -1,13 +1,14 @@
 """Keep the dashboard token out of ``nova serve``'s logs (issue #278).
 
 The dashboard sends its token as ``Authorization: Bearer`` on every ``fetch()``,
-but its event stream (an ``EventSource`` cannot set a header), its evidence
-download links, its topology link and older clients still send ``?token=…``, so
-a request line can carry it. ``nova serve``
+but its event stream (an ``EventSource`` cannot set a header), its topology
+link and older clients still send ``?token=…``, so a request line can carry it
+(evidence downloads use a single-use ``?ticket=`` instead, redacted the same way:
+short-lived and spent on use, but still a credential). ``nova serve``
 runs uvicorn with its access log off and at ``warning`` level, which records no
 request line today. This filter is the second layer: if those loggers are turned
-up, or the app is run under another configuration, a ``…token=<value>`` in a log
-line is written as ``…token=[REDACTED]``.
+up, or the app is run under another configuration, a ``…token=<value>`` or
+``ticket=<value>`` in a log line is written with ``[REDACTED]`` as its value.
 """
 
 from __future__ import annotations
@@ -23,16 +24,17 @@ REDACTED = "[REDACTED]"
 UVICORN_LOGGERS: tuple[str, ...] = ("uvicorn", "uvicorn.error", "uvicorn.access", "uvicorn.asgi")
 
 # Any query/form parameter whose name ends in "token" (token, access_token,
-# id_token, …), at the start of the text, after ?, &, ; or whitespace, or after a
-# quote. The value runs to the next &, #, whitespace or quote.
+# id_token, …), or the evidence-download ``ticket``, at the start of the text, after
+# ?, &, ; or whitespace, or after a quote. The value runs to the next &, #,
+# whitespace or quote.
 _TOKEN_PARAM_RE = re.compile(
-    r"((?:^|[?&;\s\"'])[A-Za-z0-9_.-]*token=)[^&#\s\"']+",
+    r"((?:^|[?&;\s\"'])(?:[A-Za-z0-9_.-]*token|ticket)=)[^&#\s\"']+",
     re.IGNORECASE,
 )
 
 
 def redact_token_query(text: str) -> str:
-    """*text* with the value of every ``…token=`` parameter replaced by ``[REDACTED]``."""
+    """*text* with the value of every ``…token=`` and ``ticket=`` parameter redacted."""
     return _TOKEN_PARAM_RE.sub(lambda m: m.group(1) + REDACTED, text)
 
 

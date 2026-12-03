@@ -250,11 +250,12 @@ def test_manifest_text_gives_each_file_its_size_and_placeholders(
     assert f"({len(contents['env.txt'])} bytes; no placeholders)" in lines[idx + 1]
 
 
-def test_manifest_text_names_the_v5_redaction_classes(fake_home: Path, tmp_path: Path) -> None:
+def test_manifest_text_names_the_v6_redaction_classes(fake_home: Path, tmp_path: Path) -> None:
     out = tmp_path / "bundle.tar.gz"
     build_support_bundle(out)
     text = _read(out)[0][MANIFEST_TEXT_MEMBER].decode()
-    assert "redaction ruleset v5" in text
+    assert "redaction ruleset v6" in text
+    assert "ticket parameters in a URL query" in text
     assert "Authorization or Cookie header" in text
     assert "private-key blocks" in text
     assert "symbolic links" in text
