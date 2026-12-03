@@ -13,6 +13,9 @@
 3. **Extract members** — path-traversal-safe: only paths listed in the
    manifest are extracted, absolute and ``..`` paths are rejected, and the
    normative key-material deny-filter applies again (defense in depth).
+   A set holds regular files only, so each restored capsule then gets back
+   the format's required ``inputs/`` and ``outputs/`` directories when they
+   are missing (an empty directory is not a member of any set).
 4. **Migrations** — the registry bootstrap DDL is idempotent and additive, so
    it is re-applied programmatically to bring an older snapshot to head.
 5. **Crypto-shred replay (NORMATIVE, ADR-0181 D4)** — every applied
@@ -86,6 +89,17 @@ _PRE_RESTORE_PREFIX = ".pre-restore-"
 
 #: Retention decision-log event type carrying RetentionActionRecord payloads.
 _RETENTION_EVENT = "retention.action"
+
+#: The directories every capsule must have, even when empty: ``nova validate``
+#: requires them, and the capture tamper sweep recreates the same set. A backup
+#: set holds regular-file members only, so an empty one never travels in it.
+CAPSULE_REQUIRED_DIRS: tuple[str, ...] = ("inputs", "outputs")
+
+#: A directory holding this file is a capsule root (the marker ``nova validate`` uses).
+_CAPSULE_MARKER = "capsule.yaml"
+
+#: Home-origin trees that hold capsules (``create._CAPSULE_DIRS``).
+_HOME_CAPSULE_TREES = ("capsules", "runs")
 
 
 class RestoreError(Exception):
@@ -274,6 +288,12 @@ def restore_backup(
     # --- 3. extract members (manifest-listed paths only) --------------------
     extracted = _extract_members(set_path, home, restorable, roots)
     detail = f"{extracted} member(s) extracted"
+    recreated = _recreate_required_capsule_dirs(home, restorable, roots)
+    if recreated:
+        detail += (
+            f"; {recreated} empty capsule director{'y' if recreated == 1 else 'ies'} "
+            f"recreated ({'/, '.join(CAPSULE_REQUIRED_DIRS)}/)"
+        )
     if skipped_keys:
         detail += (
             f"; {skipped_keys} key member(s) SKIPPED — pass --restore-keys to "
@@ -541,6 +561,69 @@ def _extract_members(
     if ratchet_dir.is_dir():
         os.chmod(ratchet_dir, 0o700)
     return count
+
+
+def _capsule_tree_root(member: BackupMember) -> Optional[PurePosixPath]:
+    """The capsule-tree prefix a member's path is under, or ``None``."""
+    path = PurePosixPath(member.path)
+    if member.origin == "home" and path.parts[:1] and path.parts[0] in _HOME_CAPSULE_TREES:
+        return PurePosixPath(path.parts[0])
+    if member.origin == CAPSULE_DIR_ORIGIN and member.path.startswith(f"{CAPSULE_DIR_ARC}/"):
+        return PurePosixPath(CAPSULE_DIR_ARC)
+    return None
+
+
+def _restored_capsule_roots(members: list[BackupMember]) -> list[BackupMember]:
+    """The ``capsule.yaml`` member of each restored capsule, outermost capsules only.
+
+    A capsule root is a directory strictly below a capsule tree (``capsules/``,
+    ``runs/``, ``external/capsule-dir/``) holding a restored ``capsule.yaml``. A
+    marker nested inside another capsule (a workload that wrote a capsule into
+    its ``outputs/``) is that capsule's data, not a root, and is left alone.
+    """
+    markers: dict[tuple[str, PurePosixPath], BackupMember] = {}
+    for member in members:
+        tree = _capsule_tree_root(member)
+        path = PurePosixPath(member.path)
+        if tree is None or path.name != _CAPSULE_MARKER or path.parent == tree:
+            continue
+        markers[(member.origin, path.parent)] = member
+    return [
+        member
+        for (origin, root), member in sorted(markers.items(), key=lambda kv: str(kv[0][1]))
+        if not any((origin, parent) in markers for parent in root.parents)
+    ]
+
+
+def _recreate_required_capsule_dirs(
+    home: Path, members: list[BackupMember], roots: dict[str, Optional[Path]]
+) -> int:
+    """Give each restored capsule back its required ``inputs/`` and ``outputs/``.
+
+    Only a directory that is missing is created, only directly under a restored
+    capsule root, and only when that root resolves inside its origin root. An
+    existing entry of any kind (a directory, or a file or link ``nova validate``
+    will report) is never touched. Returns the number of directories created.
+    """
+    created = 0
+    for marker in _restored_capsule_roots(members):
+        capsule = _dest_for(marker, home, roots).parent
+        origin_root = resolve_origin_root(
+            marker.origin, home, capsule_dir=roots.get("capsule_dir")
+        )
+        if not capsule.resolve().is_relative_to(origin_root.resolve()):
+            raise RestoreError(f"Capsule {marker.path!r} escapes {origin_root}")
+        made_here = False
+        for name in CAPSULE_REQUIRED_DIRS:
+            target = capsule / name
+            if os.path.lexists(target):
+                continue
+            target.mkdir()
+            created += 1
+            made_here = True
+        if made_here:
+            fsync_dir(capsule)
+    return created
 
 
 def _check_capsule_dir_member(
