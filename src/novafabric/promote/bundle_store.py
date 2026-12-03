@@ -9,7 +9,7 @@ import os
 import uuid
 from pathlib import Path
 
-from novafabric._safe_path import fsync_dir, fsync_file
+from novafabric._safe_path import fsync_dir, fsync_file, is_safe_path_segment
 from novafabric.promote.bypass_notify import (
     BypassEvent,
     BypassNotifier,
@@ -21,6 +21,7 @@ from novafabric.promote.exceptions import (
     BundleNotFoundError,
     BypassAuditError,
     BypassStoreError,
+    UnsafeBundleIdError,
 )
 
 logger = logging.getLogger(__name__)
@@ -114,6 +115,28 @@ def _audit_bypass_aborted(
     return True
 
 
+def _names_a_stored_bundle(*ids: str) -> bool:
+    """True when every id can name a directory or file of the store: one safe path segment.
+
+    A read with any other id (``..``, a separator, an absolute path, NUL) finds
+    nothing, so a request-supplied id can never reach a file outside the store.
+    """
+    return all(is_safe_path_segment(i) for i in ids)
+
+
+def _require_store_ids(**ids: str) -> None:
+    """Raise :class:`UnsafeBundleIdError` unless every id is one safe path segment.
+
+    Writers call it before anything is created, staged or audited.
+    """
+    for field, value in ids.items():
+        if not is_safe_path_segment(value):
+            raise UnsafeBundleIdError(
+                f"{field} {value!r} is not a run id: it must be one name without "
+                "'/', '\\' or '..', not a path to the capsule"
+            )
+
+
 class PromoteBundleStore:
     """Stores proposal and approval DSSE envelopes on the local filesystem.
 
@@ -121,6 +144,11 @@ class PromoteBundleStore:
 
         {base_dir}/promote/{capsule_id}/proposal/{uuid}.json
         {base_dir}/promote/{capsule_id}/approval/{proposal_uuid}.json
+
+    ``capsule_id`` is the capsule's run id and every UUID one name: an id that is
+    not one safe path segment is refused by the writers
+    (:class:`~novafabric.promote.exceptions.UnsafeBundleIdError`) and finds nothing
+    in the readers, so no id reaches a file outside ``{base_dir}/promote``.
     """
 
     def __init__(self, base_dir: Path, notifier: BypassNotifier | None = None) -> None:
@@ -154,7 +182,12 @@ class PromoteBundleStore:
     # ------------------------------------------------------------------
 
     def put_proposal(self, capsule_id: str, envelope_bytes: bytes) -> str:
-        """Write a proposal envelope; return the generated UUID."""
+        """Write a proposal envelope; return the generated UUID.
+
+        Raises:
+            UnsafeBundleIdError: *capsule_id* is not one safe path segment (a run id).
+        """
+        _require_store_ids(capsule_id=capsule_id)
         proposal_uuid = str(uuid.uuid4())
         path = self._proposal_path(capsule_id, proposal_uuid)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -165,7 +198,7 @@ class PromoteBundleStore:
     def get_proposal(self, capsule_id: str, proposal_uuid: str) -> bytes:
         """Read a proposal envelope; raises BundleNotFoundError."""
         path = self._proposal_path(capsule_id, proposal_uuid)
-        if not path.exists():
+        if not _names_a_stored_bundle(capsule_id, proposal_uuid) or not path.exists():
             raise BundleNotFoundError(
                 f"Proposal bundle not found: capsule={capsule_id!r} uuid={proposal_uuid!r}"
             )
@@ -174,6 +207,8 @@ class PromoteBundleStore:
 
     def list_proposals(self, capsule_id: str) -> list[str]:
         """Return sorted list of proposal UUIDs for *capsule_id*."""
+        if not _names_a_stored_bundle(capsule_id):
+            return []
         proposal_dir = self._base / "promote" / capsule_id / "proposal"
         if not proposal_dir.exists():
             return []
@@ -191,7 +226,12 @@ class PromoteBundleStore:
         envelope_bytes: bytes,
         proposal_uuid: str,
     ) -> str:
-        """Write an approval envelope linked to *proposal_uuid*; return the approval UUID."""
+        """Write an approval envelope linked to *proposal_uuid*; return the approval UUID.
+
+        Raises:
+            UnsafeBundleIdError: *capsule_id* or *proposal_uuid* is not one safe path segment.
+        """
+        _require_store_ids(capsule_id=capsule_id, proposal_uuid=proposal_uuid)
         approval_uuid = str(uuid.uuid4())
         path = self._approval_path(capsule_id, proposal_uuid)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -205,7 +245,7 @@ class PromoteBundleStore:
     def get_approval(self, capsule_id: str, proposal_uuid: str) -> bytes:
         """Read approval envelope for *proposal_uuid*; raises BundleNotFoundError."""
         path = self._approval_path(capsule_id, proposal_uuid)
-        if not path.exists():
+        if not _names_a_stored_bundle(capsule_id, proposal_uuid) or not path.exists():
             raise BundleNotFoundError(
                 f"Approval bundle not found: capsule={capsule_id!r} proposal={proposal_uuid!r}"
             )
@@ -260,8 +300,12 @@ class PromoteBundleStore:
 
         A failure to write the staging file raises :class:`BypassStoreError`
         before anything is audited. Both refusals share the base
-        :class:`~novafabric.promote.exceptions.BypassRefusedError`.
+        :class:`~novafabric.promote.exceptions.BypassRefusedError`. A *capsule_id*
+        that is not one safe path segment raises
+        :class:`~novafabric.promote.exceptions.UnsafeBundleIdError` before anything
+        is staged or audited.
         """
+        _require_store_ids(capsule_id=capsule_id)
         bypass_uuid = str(uuid.uuid4())
         path = self.bypass_path(capsule_id, bypass_uuid)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -333,7 +377,7 @@ class PromoteBundleStore:
     def get_bypass(self, capsule_id: str, bypass_uuid: str) -> bytes:
         """Read bypass envelope; raises BundleNotFoundError."""
         path = self._bypass_dir(capsule_id) / f"{bypass_uuid}.json"
-        if not path.exists():
+        if not _names_a_stored_bundle(capsule_id, bypass_uuid) or not path.exists():
             raise BundleNotFoundError(
                 f"Bypass not found: capsule={capsule_id!r} uuid={bypass_uuid!r}"
             )
@@ -342,6 +386,8 @@ class PromoteBundleStore:
 
     def list_bypasses(self, capsule_id: str) -> list[str]:
         """Return sorted list of bypass UUIDs for *capsule_id*."""
+        if not _names_a_stored_bundle(capsule_id):
+            return []
         d = self._bypass_dir(capsule_id)
         if not d.exists():
             return []
@@ -350,7 +396,7 @@ class PromoteBundleStore:
     def get_bypass_valid_until(self, capsule_id: str, bypass_uuid: str) -> str:
         """Return valid_until ISO string; raises BundleNotFoundError."""
         path = self._bypass_dir(capsule_id) / f"{bypass_uuid}.json"
-        if not path.exists():
+        if not _names_a_stored_bundle(capsule_id, bypass_uuid) or not path.exists():
             raise BundleNotFoundError(
                 f"Bypass not found: capsule={capsule_id!r} uuid={bypass_uuid!r}"
             )

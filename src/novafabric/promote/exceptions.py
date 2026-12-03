@@ -15,6 +15,15 @@ class BundleNotFoundError(Exception):
     """Raised when a proposal or approval bundle file is not found."""
 
 
+class UnsafeBundleIdError(ValueError):
+    """A capsule id or bundle UUID given to the bundle store is not one safe path segment.
+
+    The store keeps each bundle under ``promote/<capsule id>/.../<uuid>.json``, so
+    an id with a separator, ``..``, NUL or an absolute path would write outside its
+    own directory. Callers pass the capsule's run id, never a path to the capsule.
+    """
+
+
 class SoDError(Exception):
     """Raised on Separation-of-Duties violations during verification."""
 

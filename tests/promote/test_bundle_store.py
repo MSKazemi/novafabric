@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
 from novafabric.promote.bundle_store import PromoteBundleStore
-from novafabric.promote.exceptions import BundleNotFoundError
+from novafabric.promote.exceptions import BundleNotFoundError, UnsafeBundleIdError
 
 CAPSULE_ID = "cap-test-001"
 FAKE_ENVELOPE = b'{"payload":"dGVzdA","payloadType":"proposal","signatures":[]}'
@@ -53,3 +56,118 @@ def test_multiple_capsules_isolated(local_bundle_store: PromoteBundleStore) -> N
     uuid_b = local_bundle_store.put_proposal("cap-b", FAKE_ENVELOPE)
     assert uuid_a not in local_bundle_store.list_proposals("cap-b")
     assert uuid_b not in local_bundle_store.list_proposals("cap-a")
+
+
+
+# -- an id that is not one path segment never reaches a file outside the store ---------
+#
+# Each test plants a real, well-formed bundle file exactly where the unchecked join
+# would land, so a store that followed the id would return it.
+
+_PLANTED = b"PLANTED-OUTSIDE-THE-STORE"
+_PLANTED_DOC = json.dumps(
+    {"envelope": _PLANTED.decode(), "valid_until": "2999-01-01T00:00:00+00:00"}
+)
+
+
+def _plant(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_PLANTED_DOC, encoding="utf-8")
+    return path
+
+
+def _capsule_id_traversals(base: Path) -> list[tuple[str, Path]]:
+    """``(capsule_id, directory the store would read)`` for a ``..`` and an absolute id."""
+    # A real bundle makes <base>/promote exist, so "promote/.." resolves to <base>.
+    (base / "promote" / CAPSULE_ID).mkdir(parents=True, exist_ok=True)
+    outside = base.parent / f"{base.name}-elsewhere"
+    return [("..", base), (str(outside), outside)]
+
+
+def test_reads_never_follow_a_traversing_capsule_id(
+    local_bundle_store: PromoteBundleStore, tmp_path: Path
+) -> None:
+    for capsule_id, target in _capsule_id_traversals(tmp_path):
+        _plant(target / "proposal" / "planted.json")
+        _plant(target / "approval" / "planted.json")
+        _plant(target / "bypass" / "planted.json")
+
+        assert local_bundle_store.list_proposals(capsule_id) == []
+        assert local_bundle_store.list_bypasses(capsule_id) == []
+        for read in (
+            local_bundle_store.get_proposal,
+            local_bundle_store.get_approval,
+            local_bundle_store.get_bypass,
+            local_bundle_store.get_bypass_valid_until,
+        ):
+            with pytest.raises(BundleNotFoundError):
+                read(capsule_id, "planted")
+
+
+def test_reads_never_follow_a_traversing_bundle_uuid(
+    local_bundle_store: PromoteBundleStore, tmp_path: Path
+) -> None:
+    # Real bundle directories for CAPSULE_ID, so "<kind>/../../../x" resolves.
+    proposal_uuid = local_bundle_store.put_proposal(CAPSULE_ID, FAKE_ENVELOPE)
+    local_bundle_store.put_approval(CAPSULE_ID, FAKE_ENVELOPE, proposal_uuid)
+    (tmp_path / "promote" / CAPSULE_ID / "bypass").mkdir()
+    # <base>/promote/<capsule>/<kind>/../../../planted.json is <base>/planted.json.
+    _plant(tmp_path / "planted.json")
+    absolute = _plant(tmp_path.parent / f"{tmp_path.name}-abs" / "planted.json")
+    for uuid in ("../../../planted", str(absolute.with_suffix(""))):
+        for read in (
+            local_bundle_store.get_proposal,
+            local_bundle_store.get_approval,
+            local_bundle_store.get_bypass,
+            local_bundle_store.get_bypass_valid_until,
+        ):
+            with pytest.raises(BundleNotFoundError):
+                read(CAPSULE_ID, uuid)
+
+
+_UNSAFE_IDS = ["..", "../x", "/abs/x", "a/b", "nul\x00byte", "", "runs/01KZ"]
+
+
+@pytest.mark.parametrize("bad", _UNSAFE_IDS)
+def test_put_proposal_refuses_an_unsafe_capsule_id(
+    local_bundle_store: PromoteBundleStore, tmp_path: Path, bad: str
+) -> None:
+    before = sorted(tmp_path.rglob("*"))
+    with pytest.raises(UnsafeBundleIdError, match="not a run id"):
+        local_bundle_store.put_proposal(bad, FAKE_ENVELOPE)
+    assert sorted(tmp_path.rglob("*")) == before  # nothing created
+
+
+@pytest.mark.parametrize("bad", _UNSAFE_IDS)
+def test_put_approval_refuses_an_unsafe_capsule_id_or_proposal_uuid(
+    local_bundle_store: PromoteBundleStore, tmp_path: Path, bad: str
+) -> None:
+    before = sorted(tmp_path.rglob("*"))
+    with pytest.raises(UnsafeBundleIdError):
+        local_bundle_store.put_approval(bad, FAKE_ENVELOPE, "00000000-0000")
+    with pytest.raises(UnsafeBundleIdError):
+        local_bundle_store.put_approval(CAPSULE_ID, FAKE_ENVELOPE, bad)
+    assert sorted(tmp_path.rglob("*")) == before
+
+
+@pytest.mark.parametrize("bad", _UNSAFE_IDS)
+def test_put_bypass_refuses_an_unsafe_capsule_id_before_staging_or_auditing(
+    local_bundle_store: PromoteBundleStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    bad: str,
+) -> None:
+    import novafabric.promote.bundle_store as store_mod
+
+    def _no_audit(**_kwargs: object) -> None:
+        raise AssertionError("an unsafe id must be refused before the audit entry")
+
+    monkeypatch.setattr(store_mod, "_audit_bypass_created", _no_audit)
+    before = sorted(tmp_path.rglob("*"))
+    with pytest.raises(UnsafeBundleIdError):
+        local_bundle_store.put_bypass(bad, FAKE_ENVELOPE, "2999-01-01T00:00:00+00:00")
+    assert sorted(tmp_path.rglob("*")) == before
+
+
+def test_unsafe_bundle_id_error_is_a_value_error() -> None:
+    assert issubclass(UnsafeBundleIdError, ValueError)
