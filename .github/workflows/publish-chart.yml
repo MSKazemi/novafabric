@@ -59,7 +59,9 @@ jobs:
           version: v3.16.4
 
       - name: Lint chart
-        run: helm lint deploy/helm/novafabric
+        # The bundled Postgres has no default password; without one the
+        # templates' render-time guard only logs, and the lint checks nothing.
+        run: helm lint deploy/helm/novafabric --set postgres.auth.password=lint-only
 
       - name: Chart.yaml must match the tag
         # Chart.yaml's version/appVersion are kept equal to pyproject.toml on

@@ -17,11 +17,12 @@ for people):
 | `env.example` | The variables the stack reads; no credentials |
 | `bundle.json` | Machine-readable version and image references |
 | `SHA256SUMS` | SHA-256 of every other file, `sha256sum -c` format |
+| `compose_preflight.py` | Read-only host and configuration check, run before `docker compose up` (experimental) |
 | `README.md` | This file |
 
 Requirements: Docker Engine with the Compose v2 plugin (`docker compose`),
-Python 3 (only to generate the password below), outbound access to the image
-registries for the first pull.
+Python 3 (to generate the password and run the preflight below; standard
+library only), outbound access to the image registries for the first pull.
 
 ## 1. Verify the bundle
 
@@ -59,7 +60,8 @@ DATA="${NOVA_DATA_DIR:-$HOME/novafabric-data}"
 mkdir -p "$DATA/capsules" "$DATA/nova"
 sudo chown -R 1000:1000 "$DATA"   # skip if you are uid 1000 already
 
-# 3. Check the configuration without starting anything.
+# 3. Check the host and the configuration without starting anything.
+python3 compose_preflight.py --compose-file compose.yaml
 docker compose config --quiet
 
 # 4. Pull the pinned images and start.
@@ -70,6 +72,30 @@ docker compose ps        # both services should reach "healthy"
 
 If you set `NOVA_DATA_DIR`, put it in `.env` too, so every later
 `docker compose` command uses the same directory.
+
+### The preflight (experimental)
+
+`compose_preflight.py` prints one `PASS` / `WARN` / `FAIL` / `SKIP` line per
+check, each problem with a one-line `fix:`, and exits 1 only when a check
+FAILs (`--json` for machine-readable output). It checks Docker and the Compose
+plugin, the host architecture, that `.env` is a regular file only you can
+read, that `NOVA_POSTGRES_PASSWORD` is set and not a demonstration value, that
+the published port is free, that each image is pinned by digest, that the data
+directories exist and uid 1000 can write them, and the free disk space.
+
+It is read-only: it writes, creates and deletes nothing, starts or pulls
+nothing, contacts no registry, and never prints a secret value. The only
+commands it runs are `docker info` and `docker compose version`.
+
+Some thresholds are heuristics, not measured requirements:
+
+| Check | WARN | FAIL |
+|---|---|---|
+| Free disk under the data directory and Docker's root directory | under 5 GiB (change with `--min-free-gib`) | under 1 GiB |
+| Length of a secret such as `NOVA_POSTGRES_PASSWORD` | under 16 characters | empty, unset, a placeholder or a known demonstration value |
+
+Run it before the stack is up: once it runs, the dashboard port is in use and
+the port check reports FAIL.
 
 `docker compose config` (without `--quiet`) prints resolved values, including
 the password: treat its output as secret.
@@ -97,7 +123,9 @@ public interface.
    docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" --format=custom "$POSTGRES_DB"' > pre-upgrade.dump
    ```
 2. Unpack the new bundle into its own directory and verify it (step 1).
-3. Copy `.env` from the old bundle directory into the new one (keep mode 0600).
+3. Copy `.env` from the old bundle directory into the new one (keep mode 0600)
+   and run the preflight there (step 2.3; expect the port check to FAIL while
+   the old stack still runs).
 4. In the old directory: `docker compose down` (never `down -v`, which deletes the volumes).
 5. In the new directory: `docker compose pull && docker compose up -d`.
 

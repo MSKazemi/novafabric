@@ -428,8 +428,15 @@ gh attestation verify novafabric-<X.Y.Z>-py3-none-any.whl --repo MSKazemi/novafa
 
 ### Quick start (bundled Postgres, evaluation only)
 
+The bundled Postgres has no default password on `main` (the chart refuses to render without
+one; charts up to v0.109.0 defaulted to `nova`). Generate one and keep it: every later
+`helm upgrade` must pass the same value. Details, including upgrading an install that used the
+old default:
+[chart README, Database password](../../deploy/helm/novafabric/README.md#database-password).
+
 ```bash
-helm install nova oci://ghcr.io/mskazemi/charts/novafabric --version <X.Y.Z>
+helm install nova oci://ghcr.io/mskazemi/charts/novafabric --version <X.Y.Z> \
+  --set postgres.auth.password=$(openssl rand -hex 32)
 kubectl rollout status deploy/nova-novafabric
 kubectl port-forward svc/nova-novafabric 4321:4321
 # The default mode is `server` (REST API, no /dashboard). The local bearer token

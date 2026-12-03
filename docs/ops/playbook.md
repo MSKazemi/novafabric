@@ -411,7 +411,9 @@ minor at a time (**works today** as a release gate). Skipping minors is outside 
 Helm: `helm upgrade nova oci://ghcr.io/mskazemi/charts/novafabric --version <new>`, keeping
 `replicaCount: 1`. The init container migrates on rollout. A release older than v0.102.0 refuses to
 upgrade until you set `upgradeAcknowledged: true` ([Server deployment](server-deployment.md)
-Scenario 5). Not run for this page.
+Scenario 5). A chart newer than v0.109.0 with the bundled Postgres also refuses until
+`postgres.auth.password` is set to the password the database already has (`nova` for the old
+default; [upgrade guide §6](upgrade-guide.md#6-version-specific-upgrade-notes)). Not run for this page.
 
 > **Known defect (container and Helm server mode).** The image entrypoint and the Helm init container
 > run `nova db upgrade --backend postgres`, which migrates the MetadataStore track against the same

@@ -329,6 +329,35 @@ Also in v0.61: a new optional dependency in the `[server]` extra
 (`prometheus-client`, Apache-2.0). All other v0.61 changes are
 additive/opt-in.
 
+### Unreleased — Helm chart: the bundled Postgres has no default password
+
+**Status: works today** (on `main`, not yet in a release; the chart itself is
+experimental).
+
+The chart's bundled evaluation Postgres used to default to the password
+`nova`. `postgres.auth.password` is now empty, and with `postgres.enabled: true`
+`helm upgrade` refuses to render until you set it or name a Secret in
+`postgres.auth.existingSecret`. **Set it to the password the database already
+has** (`nova` if you never changed the old default):
+
+```bash
+helm upgrade nova deploy/helm/novafabric -f <your values file> --set postgres.auth.password=nova
+```
+
+Do not pick a new password here. Postgres applies `POSTGRES_PASSWORD` only when
+it first creates its data directory, so a new value changes the Secret but not
+the database, and the NovaFabric pod can no longer log in. To move off `nova`,
+change it inside Postgres first, then upgrade with the new value and restart
+the pod; the steps are in the chart README
+([Database password](../../deploy/helm/novafabric/README.md#database-password)).
+
+The same upgrade pins the bundled Postgres image to 16.16 by digest. The old
+`postgres:16-alpine` tag was not pinned, so an existing install may run an
+older 16.x; moving within major version 16 needs no dump and restore. The
+upgrade also runs that pod as the image's `postgres` user (uid 70) with no
+capabilities (experimental). Installs with
+`postgres.enabled: false` are not affected.
+
 Always read the release note for the version you are moving to
 ([`docs/releases/`](../releases/)) — breaking changes are called out under
 "Upgrade notes".

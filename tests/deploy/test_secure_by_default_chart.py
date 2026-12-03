@@ -27,15 +27,18 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 CHART = REPO / "deploy" / "helm" / "novafabric"
+
+#: The bundled Postgres has no default password; the chart refuses to render
+#: without one. A fixed test value, never a real credential.
+DB_PASSWORD = "chart-test-only"
+PASSWORD_ARGS = ("--set", f"postgres.auth.password={DB_PASSWORD}")
 ACK = "i-accept-serving-evidence-over-plain-http"
 
-helm_required = pytest.mark.skipif(
-    shutil.which("helm") is None, reason="helm is not installed"
-)
+helm_required = pytest.mark.skipif(shutil.which("helm") is None, reason="helm is not installed")
 
 
 def _render(*overrides: str) -> subprocess.CompletedProcess[str]:
-    cmd = ["helm", "template", "t", str(CHART)]
+    cmd = ["helm", "template", "t", str(CHART), "--set", f"postgres.auth.password={DB_PASSWORD}"]
     for override in overrides:
         cmd += ["--set", override]
     return subprocess.run(cmd, capture_output=True, text=True, check=False)
@@ -161,7 +164,12 @@ def _searchable_files() -> list[Path]:
     for root in ("docs", "deploy", "integrations"):
         for path in sorted((REPO / root).rglob("*")):
             if not path.is_file() or path.suffix not in {
-                ".md", ".yaml", ".yml", ".sh", ".txt", ".json"
+                ".md",
+                ".yaml",
+                ".yml",
+                ".sh",
+                ".txt",
+                ".json",
             }:
                 continue
             rel = path.relative_to(REPO).as_posix()
@@ -238,7 +246,7 @@ def test_an_upgrade_refuses_until_the_operator_states_their_intent() -> None:
     different port.
     """
     result = subprocess.run(
-        ["helm", "template", "t", str(CHART), "--is-upgrade"],
+        ["helm", "template", "t", str(CHART), "--is-upgrade", *PASSWORD_ARGS],
         capture_output=True,
         text=True,
         check=False,
@@ -251,7 +259,7 @@ def test_an_upgrade_refuses_until_the_operator_states_their_intent() -> None:
 def test_the_upgrade_message_carries_the_values_that_restore_the_old_behaviour() -> None:
     """A breaking-change message without the fix is a complaint, not a migration."""
     stderr = subprocess.run(
-        ["helm", "template", "t", str(CHART), "--is-upgrade"],
+        ["helm", "template", "t", str(CHART), "--is-upgrade", *PASSWORD_ARGS],
         capture_output=True,
         text=True,
         check=False,
@@ -265,7 +273,16 @@ def test_the_upgrade_message_carries_the_values_that_restore_the_old_behaviour()
 @helm_required
 def test_acknowledging_the_upgrade_lets_it_proceed() -> None:
     result = subprocess.run(
-        ["helm", "template", "t", str(CHART), "--is-upgrade", "--set", "upgradeAcknowledged=true"],
+        [
+            "helm",
+            "template",
+            "t",
+            str(CHART),
+            "--is-upgrade",
+            *PASSWORD_ARGS,
+            "--set",
+            "upgradeAcknowledged=true",
+        ],
         capture_output=True,
         text=True,
         check=False,

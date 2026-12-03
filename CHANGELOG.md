@@ -325,6 +325,34 @@ longer forwards the submitting shell's environment (ADR-0270).
   `authorization` or `cookie` (an `authorization` decision object, `cookie_policy`), and the rest
   of a line after `authorization:`. Tests: `tests/test_support_bundle_handoff.py`,
   `tests/cli/test_doctor_troubleshooting_pointer.py`.
+- **Helm chart: the bundled Postgres has no default password (action needed for Helm users);
+  Postgres is pinned by digest; the Compose release bundle ships the preflight.** The chart's
+  evaluation Postgres used the password `nova` unless you overrode it. `postgres.auth.password`
+  is now empty, and with `postgres.enabled: true` (the default) `helm template`, `helm install`
+  and `helm upgrade` fail until you set it
+  (`--set postgres.auth.password=$(openssl rand -hex 32)`), name a Secret you created in the new
+  `postgres.auth.existingSecret` (with `existingSecretPasswordKey`; no chart-managed Secret is
+  then rendered, and setting both is refused), or disable the bundled Postgres. The chart does
+  not generate a password: `lookup` is empty under `helm template` and most GitOps tools.
+  **Existing installs:** set `postgres.auth.password` to the password the database already has
+  (`nova` for the old default). Postgres applies the password only when it first creates its
+  data directory, so a new value would lock the server out; the chart README ("Database
+  password") shows how to change it inside Postgres first. The bundled Postgres pod now runs as
+  the image's `postgres` user (uid/gid/fsGroup 70) with no capabilities,
+  `allowPrivilegeEscalation: false` and seccomp `RuntimeDefault` (experimental; checked under
+  Docker on a fresh volume and on one created by the previous chart, not yet in a cluster; set
+  `postgres.podSecurityContext` and `postgres.securityContext` to `null` to drop them). The
+  Postgres image is `postgres:16-alpine@sha256:f2f9…b6d` (16.16) in the chart,
+  `deploy/docker/docker-compose.yml` and the release bundle template; a new Dependabot
+  `docker-compose` entry moves the Compose digests (majors ignored), and
+  `tests/deploy/test_chart_db_password.py` fails until the chart matches.
+  `scripts/build_compose_bundle.py` keeps a digest written in the template (a `--digest` still
+  replaces it) and now puts `compose_preflight.py` (mode 0755) into the bundle, listed in
+  `bundle.json` and `SHA256SUMS`; `check` refuses a bundle whose preflight is missing or not
+  executable. The bundle README runs it before `docker compose up` and labels its disk (WARN
+  under 5 GiB, FAIL under 1 GiB) and secret-length (WARN under 16 characters) thresholds as
+  heuristics. CI renders the stock chart with a throwaway password and checks that it refuses
+  without one. Refs #223, #242.
 
 ### Documentation
 

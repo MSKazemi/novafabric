@@ -1,3 +1,5 @@
+{{- include "novafabric.assertExistingSecret" . -}}
+{{- include "novafabric.assertDbPassword" . -}}
 {{- if .Values.postgres.enabled }}
 {{- $pg := include "novafabric.postgresName" . }}
 apiVersion: apps/v1
@@ -23,10 +25,18 @@ spec:
     spec:
       # Postgres never calls the Kubernetes API.
       automountServiceAccountToken: false
+      {{- with .Values.postgres.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: postgres
           image: {{ .Values.postgres.image | quote }}
           imagePullPolicy: IfNotPresent
+          {{- with .Values.postgres.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           env:
             - name: POSTGRES_USER
               value: {{ .Values.postgres.auth.username | quote }}
@@ -35,8 +45,8 @@ spec:
             - name: POSTGRES_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ printf "%s-db" (include "novafabric.fullname" .) }}
-                  key: password
+                  name: {{ include "novafabric.dbSecretName" . }}
+                  key: {{ include "novafabric.dbSecretPasswordKey" . }}
             # Use a subdir so the volume root (which may contain lost+found) is
             # never used as PGDATA.
             - name: PGDATA

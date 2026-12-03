@@ -174,11 +174,39 @@ resources:
 # externalDatabase at a managed Postgres.
 postgres:
   enabled: true
-  image: postgres:16-alpine
+  # Tag and digest of the multi-arch index (16.16). Keep it equal to the
+  # postgres image in deploy/docker/docker-compose.yml (a test checks this).
+  image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
   auth:
     username: nova
-    password: nova
+    # No default. With the bundled Postgres enabled, rendering fails until you
+    # set a password or existingSecret:
+    #   --set postgres.auth.password=$(openssl rand -hex 32)
+    # UPGRADING an install that used the old default: set the password the
+    # database already has (`nova`). Postgres applies POSTGRES_PASSWORD only
+    # when it first creates its data directory, so a new value here does not
+    # change the database; the server would then fail to log in.
+    password: ""
+    # Or read the password from a Secret you create (keeps it out of the Helm
+    # release record). Set either password or existingSecret, not both.
+    existingSecret: ""
+    existingSecretPasswordKey: password
     database: nova
+  # Runs as the image's own postgres user (uid 70 in the alpine image) with no
+  # capabilities. Set both to null to fall back to the image's root entrypoint,
+  # e.g. on a platform that assigns its own UIDs.
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 70
+    runAsGroup: 70
+    fsGroup: 70
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop: ["ALL"]
   persistence:
     enabled: true
     storageClass: ""

@@ -80,7 +80,9 @@ an invalid reference, so that pair is refused at render time.
 
 {{/* Name of the secret holding the DB password. */}}
 {{- define "novafabric.dbSecretName" -}}
-{{- if and (not .Values.postgres.enabled) .Values.externalDatabase.existingSecret }}
+{{- if and .Values.postgres.enabled .Values.postgres.auth.existingSecret }}
+{{- .Values.postgres.auth.existingSecret }}
+{{- else if and (not .Values.postgres.enabled) .Values.externalDatabase.existingSecret }}
 {{- .Values.externalDatabase.existingSecret }}
 {{- else }}
 {{- printf "%s-db" (include "novafabric.fullname" .) | trunc 63 | trimSuffix "-" }}
@@ -88,7 +90,9 @@ an invalid reference, so that pair is refused at render time.
 {{- end }}
 
 {{- define "novafabric.dbSecretPasswordKey" -}}
-{{- if and (not .Values.postgres.enabled) .Values.externalDatabase.existingSecret -}}
+{{- if and .Values.postgres.enabled .Values.postgres.auth.existingSecret -}}
+{{- .Values.postgres.auth.existingSecretPasswordKey | default "password" -}}
+{{- else if and (not .Values.postgres.enabled) .Values.externalDatabase.existingSecret -}}
 {{- .Values.externalDatabase.existingSecretPasswordKey -}}
 {{- else -}}
 password
@@ -200,7 +204,8 @@ into the chart-managed `<release>-db` Secret and Helm's own release record — i
 refused at render time:
 
   * postgres.enabled=true: the bundled evaluation Postgres takes its password
-    from postgres.auth.password (stock value: "nova");
+    from postgres.auth.password (no stock value; required for the bundled
+    Postgres, see novafabric.assertDbPassword);
   * externalDatabase.existingSecret empty: the chart would build the Secret
     from externalDatabase.password;
   * externalDatabase.password non-empty: unused once existingSecret is set, but
@@ -216,6 +221,31 @@ refused at render time:
 {{- end -}}
 {{- if .Values.externalDatabase.password -}}
 {{- fail "\n\nRefusing to render: externalDatabase.requireExistingSecret=true but externalDatabase.password is set.\n\nThe password is read from externalDatabase.existingSecret; a value here is unused\nbut is still stored in the Helm release record (`helm get values`). Remove it." -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The bundled Postgres has no default password. A literal default (it used to be
+"nova") ships the same credential to every install that never overrides it.
+
+The chart does not generate one with `lookup` either: `lookup` returns nothing
+under `helm template`, `--dry-run` and most GitOps controllers, so the password
+would change on every render, and on an existing volume a new password locks
+the server out (Postgres applies POSTGRES_PASSWORD only when it first creates
+its data directory). So rendering fails until the operator chooses one.
+
+Included by every template that would otherwise render with an empty password
+(deployment, secret-db, postgres): Helm renders templates independently, and
+the first failure wins.
+*/}}
+{{- define "novafabric.assertDbPassword" -}}
+{{- if .Values.postgres.enabled -}}
+{{- if and .Values.postgres.auth.password .Values.postgres.auth.existingSecret -}}
+{{- fail "\n\nRefusing to render: both postgres.auth.password and postgres.auth.existingSecret are set.\n\nThe password is read from postgres.auth.existingSecret; a value in\npostgres.auth.password is unused but is still stored in the Helm release record\n(`helm get values`). Remove one of them." -}}
+{{- end -}}
+{{- if not (or .Values.postgres.auth.password .Values.postgres.auth.existingSecret) -}}
+{{- fail "\n\nRefusing to render: the bundled Postgres has no password.\n\npostgres.auth.password has no default, so no two installs share a database\npassword. Set one, for example:\n\n  --set postgres.auth.password=$(openssl rand -hex 32)\n\nor name a Secret you created (keeps the password out of the release record):\n\n  kubectl create secret generic nova-pg --from-literal=password=<password>\n  --set postgres.auth.existingSecret=nova-pg\n\nor set postgres.enabled=false and use externalDatabase.\n\nUPGRADING an existing install: set postgres.auth.password to the password the\ndatabase already has (`nova` if you never changed the old default). Postgres\napplies the password only when it first creates its data directory, so a new\nvalue would not change the database and the server could no longer log in.\n\nSee deploy/helm/novafabric/README.md." -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

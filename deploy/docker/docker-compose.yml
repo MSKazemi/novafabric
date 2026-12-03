@@ -75,7 +75,10 @@ services:
   # ── Postgres — MetadataStore + lineage edge tables (always active) ──────────
 
   postgres:
-    image: postgres:16-alpine
+    # Tag + multi-arch index digest (16.16). Dependabot bumps it; keep it equal to
+    # deploy/docker/release/compose.yaml and the Helm chart's postgres.image
+    # (tests/deploy/test_compose_bundle.py and test_chart_db_password.py check).
+    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
     container_name: novafabric-postgres
     environment:
       POSTGRES_USER: nova

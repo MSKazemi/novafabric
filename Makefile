@@ -475,10 +475,10 @@ docker-build:
 
 # ── Helm chart (deploy/helm/novafabric) ─────────────────────────────────────
 helm-lint: ## Lint the NovaFabric Helm chart
-	helm lint deploy/helm/novafabric
+	helm lint deploy/helm/novafabric --set postgres.auth.password=lint-only
 
 helm-template: ## Render the chart (bundled + external-DB modes) to validate templates
-	helm template r deploy/helm/novafabric >/dev/null
+	helm template r deploy/helm/novafabric --set postgres.auth.password=render-only >/dev/null
 	helm template r deploy/helm/novafabric \
 		--set postgres.enabled=false \
 		--set externalDatabase.host=pg.example.com \
