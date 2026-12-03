@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
-import { api, getConnection } from '../../lib/api';
+import { api } from '../../lib/api';
+import { downloadEvidenceBundle } from '../../lib/evidenceDownload';
 import type { EvidenceDetail } from '../../lib/api';
 
 interface VerifyState {
@@ -32,16 +33,31 @@ export default function EvidenceDetailPanel({ bundleId, onBack }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [verify, setVerify] = useState<VerifyState>({ status: 'idle', message: '', details: [] });
   const [showFiles, setShowFiles] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
 
   useEffect(() => {
     setLoading(true);
     setError(null);
     setVerify({ status: 'idle', message: '', details: [] });
+    setDownloadError(null);
     api.getEvidenceDetail(bundleId)
       .then(setDetail)
       .catch((e) => setError(e instanceof Error ? e.message : String(e)))
       .finally(() => setLoading(false));
   }, [bundleId]);
+
+  async function handleDownload() {
+    setDownloading(true);
+    setDownloadError(null);
+    try {
+      await downloadEvidenceBundle(bundleId);
+    } catch (e) {
+      setDownloadError(`Download failed: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setDownloading(false);
+    }
+  }
 
   async function handleVerify() {
     if (!detail) return;
@@ -95,9 +111,6 @@ export default function EvidenceDetailPanel({ bundleId, onBack }: Props) {
     );
   }
 
-  const { base, token } = getConnection();
-  const downloadUrl = `${base}/api/evidence/${encodeURIComponent(bundleId)}/download?token=${encodeURIComponent(token ?? '')}`;
-
   return (
     <div className="flex flex-col h-full overflow-auto">
       {/* Header */}
@@ -112,13 +125,21 @@ export default function EvidenceDetailPanel({ bundleId, onBack }: Props) {
         <code className="text-xs font-mono text-[var(--color-text-faint)] truncate" title={detail.bundle_id}>
           {detail.bundle_id}
         </code>
-        <a
-          href={downloadUrl}
-          download={`evidence-${detail.bundle_id}.zip`}
-          className="ml-auto text-xs px-2 py-1 rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-bg-raised)] transition-colors"
+        {downloadError && (
+          <span role="alert" className="ml-auto text-xs text-[var(--color-status-failure)]">
+            {downloadError}
+          </span>
+        )}
+        {/* Mints a single-use ticket (header auth), then downloads with ?ticket= — never the token. */}
+        <button
+          type="button"
+          onClick={handleDownload}
+          disabled={downloading}
+          aria-busy={downloading || undefined}
+          className={`${downloadError ? '' : 'ml-auto '}text-xs px-2 py-1 rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-bg-raised)] transition-colors disabled:cursor-wait disabled:opacity-60`}
         >
-          ↓ Download
-        </a>
+          <span aria-hidden="true">↓</span> {downloading ? 'Preparing…' : 'Download'}
+        </button>
       </div>
 
       <div className="p-4 space-y-4 flex-1">

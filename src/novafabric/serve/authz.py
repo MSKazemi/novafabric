@@ -195,7 +195,7 @@ def satisfies(held: Scope, required: Scope) -> bool:
 #
 # Every HTTP route this app can mount, keyed by ``(method, path_template)`` —
 # the template exactly as FastAPI reports it on ``request.scope["route"].path``,
-# router prefixes included. 227 entries at the time of writing: 152 ``read``,
+# router prefixes included. 228 entries at the time of writing: 153 ``read``,
 # 31 ``admin``, 31 ``operate``, 7 ``public``, 6 ``audit``.
 #
 # How a route earned its classification, so the next person can apply the same
@@ -317,6 +317,9 @@ ROUTE_SCOPES: Final[dict[tuple[str, str], Scope]] = {
     ("GET", "/api/evidence/completeness/{run_id}"): Scope.read,
     ("GET", "/api/evidence/{bundle_id}"): Scope.read,
     ("GET", "/api/evidence/{bundle_id}/download"): Scope.read,
+    # Mints a single-use ticket the download route accepts instead of the token;
+    # same scope as the download it stands in for.
+    ("POST", "/api/evidence/{bundle_id}/download-ticket"): Scope.read,
     ("POST", "/api/evidence/{bundle_id}/verify"): Scope.read,
     ("POST", "/api/evidence/{run_id}"): Scope.operate,
     ("POST", "/api/evidence/{run_id}/bind"): Scope.operate,

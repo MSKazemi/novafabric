@@ -379,7 +379,8 @@ def serve_cmd(
     import uvicorn
 
     # Defence in depth (issue #278): the access log is off below, but should these
-    # loggers ever record a request line, a `?token=` value is written redacted.
+    # loggers ever record a request line, a `?token=` or `?ticket=` value is written
+    # redacted.
     from novafabric.serve.log_redaction import install_token_redaction
 
     install_token_redaction()

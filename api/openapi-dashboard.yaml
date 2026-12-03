@@ -476,6 +476,28 @@ components:
       - denominator
       title: DerivedColumn
       type: object
+    DownloadTicketResponse:
+      description: A ticket for one bundle download.
+      properties:
+        bundle_id:
+          title: Bundle Id
+          type: string
+        download_url:
+          title: Download Url
+          type: string
+        expires_in:
+          title: Expires In
+          type: integer
+        ticket:
+          title: Ticket
+          type: string
+      required:
+      - ticket
+      - bundle_id
+      - expires_in
+      - download_url
+      title: DownloadTicketResponse
+      type: object
     DryRunReplayRequest:
       properties:
         confirmed:
@@ -5283,11 +5305,75 @@ paths:
       description: 'Download the Evidence Bundle ZIP.
 
 
-        The file is opened without following a link and streamed from that
+        Authenticated by the token, or by ``?ticket=`` from
 
-        descriptor: a symlink, FIFO or other non-regular file is a 422, a missing
+        ``POST /api/evidence/{bundle_id}/download-ticket`` (single use, ~60 s,
 
-        bundle a 404.'
+        this bundle only). The file is opened without following a link and
+
+        streamed from that descriptor: a symlink, FIFO or other non-regular file
+
+        is a 422, a missing bundle a 404. The response is never cached.'
+      parameters:
+      - in: path
+        name: bundle_id
+        required: true
+        schema:
+          title: Bundle Id
+          type: string
+      - in: query
+        name: token
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Token
+      - in: query
+        name: ticket
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ticket
+      - in: header
+        name: authorization
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: {}
+          description: Successful Response
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+          description: Validation Error
+      summary: Download Evidence Endpoint
+      x-nova-contract: pending
+  /api/evidence/{bundle_id}/download-ticket:
+    post:
+      description: 'Mint a single-use ticket for downloading this Evidence Bundle.
+
+
+        ``GET /api/evidence/{bundle_id}/download?ticket=…`` accepts the ticket in
+
+        place of the token: once, within ``expires_in`` seconds, for this bundle
+
+        only. A used or expired ticket is 401, a ticket for another bundle 403.
+
+        A missing bundle is 404 and an unsafe id 400, as on the download route.
+
+        Revoking the issued token that minted a ticket voids the ticket (401).'
+      operationId: dashboardMintEvidenceDownloadTicket
       parameters:
       - in: path
         name: bundle_id
@@ -5315,7 +5401,8 @@ paths:
         '200':
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/DownloadTicketResponse'
           description: Successful Response
         '422':
           content:
@@ -5323,8 +5410,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
           description: Validation Error
-      summary: Download Evidence Endpoint
-      x-nova-contract: pending
+      summary: Mint Download Ticket
+      tags:
+      - evidence
   /api/evidence/{bundle_id}/verify:
     post:
       description: 'Verify an evidence bundle with the same verifier as ``nova verify <bundle>.zip``.

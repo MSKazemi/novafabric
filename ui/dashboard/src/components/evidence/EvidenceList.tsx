@@ -1,6 +1,7 @@
 import { useState, useCallback } from 'react';
 import { clsx } from 'clsx';
-import { api, getConnection } from '../../lib/api';
+import { api } from '../../lib/api';
+import { downloadEvidenceBundle } from '../../lib/evidenceDownload';
 import type { EvidenceSummary, VerifyResult } from '../../lib/api';
 import { contentBadge, signerBadge } from '../../lib/evidenceVerdict';
 import type { Tab } from '../dashboard/Sidebar';
@@ -57,9 +58,34 @@ interface Props {
 }
 
 export default function EvidenceList({ bundles, selectedId, onSelect, onRefresh, onNavigate }: Props) {
-  const { token, base } = getConnection();
   const [verifyResults, setVerifyResults] = useState<Record<string, VerifyResult>>({});
   const [verifying, setVerifying] = useState<Set<string>>(new Set());
+  const [downloading, setDownloading] = useState<Set<string>>(new Set());
+  const [downloadErrors, setDownloadErrors] = useState<Record<string, string>>({});
+
+  // Mints a single-use ticket (header auth), then downloads with ?ticket= — never the token.
+  const handleDownload = useCallback(async (bundleId: string) => {
+    setDownloading((prev) => new Set(prev).add(bundleId));
+    setDownloadErrors((prev) => {
+      const next = { ...prev };
+      delete next[bundleId];
+      return next;
+    });
+    try {
+      await downloadEvidenceBundle(bundleId);
+    } catch (e) {
+      setDownloadErrors((prev) => ({
+        ...prev,
+        [bundleId]: `Download failed: ${e instanceof Error ? e.message : String(e)}`,
+      }));
+    } finally {
+      setDownloading((prev) => {
+        const next = new Set(prev);
+        next.delete(bundleId);
+        return next;
+      });
+    }
+  }, []);
 
   const handleVerify = useCallback(async (bundleId: string) => {
     setVerifying((prev) => new Set(prev).add(bundleId));
@@ -158,7 +184,8 @@ export default function EvidenceList({ bundles, selectedId, onSelect, onRefresh,
             <tbody>
               {bundles.map((b) => {
                 const isSelected = b.bundle_id === selectedId;
-                const downloadUrl = `${base}/api/evidence/${encodeURIComponent(b.bundle_id)}/download?token=${encodeURIComponent(token ?? '')}`;
+                const isDownloading = downloading.has(b.bundle_id);
+                const downloadError = downloadErrors[b.bundle_id];
                 const isVerifying = verifying.has(b.bundle_id);
                 const result = verifyResults[b.bundle_id];
                 return (
@@ -248,15 +275,22 @@ export default function EvidenceList({ bundles, selectedId, onSelect, onRefresh,
                       className="px-3 py-2.5 text-center"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      <a
-                        href={downloadUrl}
-                        download={`evidence-${b.bundle_id}.zip`}
-                        title="Download bundle"
+                      <button
+                        type="button"
+                        onClick={() => handleDownload(b.bundle_id)}
+                        disabled={isDownloading}
+                        aria-busy={isDownloading || undefined}
+                        title={downloadError ?? 'Download bundle'}
                         aria-label={`Download bundle for run ${b.run_id}`}
-                        className="text-[var(--color-text-faint)] hover:text-[var(--color-accent)] transition-colors text-sm"
+                        className="text-[var(--color-text-faint)] hover:text-[var(--color-accent)] transition-colors text-sm disabled:cursor-wait"
                       >
-                        <span aria-hidden="true">↓</span>
-                      </a>
+                        <span aria-hidden="true">{isDownloading ? '…' : '↓'}</span>
+                      </button>
+                      {downloadError && (
+                        <span role="alert" className="block text-[10px] text-[var(--color-status-failure)]">
+                          {downloadError}
+                        </span>
+                      )}
                     </td>
                   </tr>
                 );
