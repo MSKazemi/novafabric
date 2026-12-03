@@ -140,9 +140,12 @@ _PEM_BLOCK_RE = re.compile(
 #: the text (a log tail that starts inside the block): every line before the END
 #: line, from the start of the text, as long as each is base64 (any length, so a
 #: short last line such as ``AbC=`` counts), blank, or an RFC 1421 header line
-#: (``Proc-Type: 4,ENCRYPTED``, ``DEK-Info: …``).
+#: (``Proc-Type: 4,ENCRYPTED``, ``DEK-Info: …``). The three line forms cannot
+#: match the same line, and a header line's ``[^\r\n]*`` already takes its
+#: trailing blanks, so each line is matched one way only: rejecting a long
+#: non-key text costs linear time, not time exponential in its line count.
 _PEM_ORPHAN_BODY_RE = re.compile(
-    r"\A(?:(?:[A-Za-z0-9+/=]+|[A-Za-z][A-Za-z0-9-]*:[^\r\n]*|)[ \t]*\r?\n)+"
+    r"\A(?:(?:[A-Za-z0-9+/=]+[ \t]*|[A-Za-z][A-Za-z0-9-]*:[^\r\n]*|[ \t]*)\r?\n)+"
     r"(?=-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----)"
 )
 
