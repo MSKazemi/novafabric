@@ -1177,6 +1177,13 @@ export interface IncidentView {
   overdue?: boolean;
 }
 
+/** Whether this credential may open an incident (`open_access` on `GET /api/incidents`; absent on older servers). */
+export interface IncidentOpenAccess {
+  required_scope: string | null;
+  held_scope: string | null;
+  permitted: boolean;
+}
+
 // ---------- Accountability Spine response shapes (ADR-0093/0094/0095) ----------
 export type EnergyConfidence = 'measured' | 'apportioned' | 'declared' | 'unknown';
 
@@ -2371,8 +2378,10 @@ export const api = {
   // ========== Dashboard CLI-coverage expansion (v0.55) ==========
 
   // nova incident open/list/status/export
-  incidentList: () =>
-    request<{ ok: boolean; count?: number; incidents: IncidentView[]; error?: string }>('/api/incidents'),
+  incidentList: (limit?: number) =>
+    request<{ ok: boolean; count?: number; incidents: IncidentView[]; error?: string; open_access?: IncidentOpenAccess }>(
+      '/api/incidents', limit ? { limit } : {},
+    ),
   incidentOpen: (args: { title: string; classification: string; severity: string; occurred_at?: string; aware_at?: string; run_ids?: string[] }) =>
     postJson<{ ok: boolean; incident?: IncidentView; error?: string }>('/api/incidents', args),
   incidentGet: (id: string) =>

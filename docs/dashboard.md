@@ -722,8 +722,8 @@ Registry, Risk, Storage or Spine, which still use their own `run_id` keys; a com
 context; and browser Back/Forward across tabs. A tab switch still replaces the URL, as before.
 
 ### Alert and incident triage panel *(experimental — issue #276)*
-From a row in **Alerts** or **Incidents**, the **Triage** button opens a read-only side panel
-(a dialog: focus moves into it, **Esc** closes it and returns focus to the button). It answers
+From a row in **Alerts** or **Incidents**, the **Triage** button opens a side panel — read-only
+apart from the one alert action described below — (a dialog: focus moves into it, **Esc** closes it and returns focus to the button). It answers
 three questions without leaving the page:
 - **Which run?** For an incident, the runs its `run_ids` name. Each is loaded with
   `GET /api/runs/{id}` (at most 5; the rest are listed by id) and shows its status, creation
@@ -749,7 +749,7 @@ three questions without leaving the page:
   `nova incident export <id> --format aim`. A run's capsule directory is filled in once the run
   loads; until then — or for a seal alert raised before the failed directory was recorded — a
   visible `<capsule-dir-of-…>` placeholder stands in. **Nothing is
-  executed from the panel** — it issues no POST, and every command and flag is checked against
+  executed from the panel** — it issues no POST unless you submit the incident form below, and every command and flag is checked against
   the generated CLI catalog by a unit test.
 **No guessing.** When a record links no run, the panel says so: *"No run linked — the alert
 source did not record a run id"* (or, for an incident, that it was opened without run ids).
@@ -762,7 +762,8 @@ and points every command at the failed capsule instead. A seal alert's subject
 `capsule:<id>` is the seal's capsule id, a digest of the signed payload, and is never turned
 into a run id. Alerts raised before this change carry none of these fields. Quota, rate-limit, policy, drift and backup alerts are
 about a system condition, not one run. An incident links runs only when it is opened with
-`nova incident open … --run-id <run>` (the dashboard's form does not set run ids yet).
+`nova incident open … --run-id <run>`, or with the dashboard form's **Linked run id** field
+(in **Incidents** → **Open incident**, or **Open incident from this alert**, below).
 **Verification status** is what the record says: a seal alert is shown as a *recorded* failure
 with its time; everything else reads **not checked here** — the panel never runs a check.
 API: `GET /api/alerts/recent` rows carry three additive, nullable fields: `capsule_dir`,
@@ -789,10 +790,27 @@ raised before the field existed) no link is built. Each link is checked against 
 server's `/api/version` capability list (`runs`): when the server does not serve the view,
 the link is replaced by why and how to enable it. While that answer is pending or unknown,
 the link is shown and the server answers.
+**Open incident from this alert** *(experimental)*. An alert's panel ends with one action:
+**Open incident from this alert…** opens the same form as **Incidents** → **Open incident** in
+a dialog (focus moves to its first field; **Esc** cancels and returns focus to the button).
+The title is prefilled with the alert type, and when the alert carries `claimed_run_id` the
+**Linked run id** field is prefilled with it, badged **unverified** with the same caveat as
+above — clear the field unless you have checked that run. Nothing changes until you press
+**Open incident**; the server then writes the incident (`POST /api/incidents`, the same record
+as `nova incident open`) and a dashboard audit record. The action needs the `operate` scope:
+the panel reads `open_access` from `GET /api/incidents` and, for a credential without it,
+shows the button disabled with the scope it needs and the scope it holds. When the server does
+not serve incidents (its `/api/version` capability list lacks `incidents`), the action is
+replaced by the shared "not available here" state with `nova incident open` as the CLI
+equivalent. When either answer is unknown (an older server), the button is offered and the
+server's own answer is shown if it refuses.
+**Not provided: acknowledge, silence or assign on an alert.** Alerts here are derived from the
+audit log and `ops.*` events and have no state of their own in NovaFabric; silencing,
+acknowledgement, escalation and assignment belong in your alert receiver (Alertmanager,
+PagerDuty, …), which gets the alert through the `NOVA_ALERTS_*` delivery.
 Not in this slice — **future design** (tracked in issue #276, not implemented): tenant-scoped
-alert feeds in server mode, linking an alert to the exact event inside a run, adding run
-ids to an existing incident, and acknowledge, silence or assign actions on an alert (these
-need an owner decision first).
+alert feeds in server mode, linking an alert to the exact event inside a run, and adding run
+ids to an existing incident.
 
 ### Honest aggregates and the Runs aggregate strip *(experimental — ADR-0234)*
 

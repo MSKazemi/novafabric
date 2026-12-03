@@ -14,8 +14,8 @@ import Button from '../../ui/primitives/Button';
 import EmptyState from '../../ui/EmptyState';
 import TriagePanel from '../triage/TriagePanel';
 import { incidentTriage } from '../triage/triageModel';
+import IncidentOpenForm from '../incidents/IncidentOpenForm';
 
-const SEVERITIES = ['critical', 'high', 'medium', 'low'];
 const NEXT_STATUS: Record<string, string | null> = { open: 'reported', reported: 'closed', closed: null };
 
 /** Human countdown from now to an ISO deadline. */
@@ -46,12 +46,6 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
   // Stable, so the 30 s clock's re-render does not re-run the drawer's focus trap.
   const closeTriage = useCallback(() => setTriage(null), []);
 
-  // Form state
-  const [title, setTitle] = useState('');
-  const [classification, setClassification] = useState('');
-  const [severity, setSeverity] = useState('high');
-  const [occurredAt, setOccurredAt] = useState('');
-
   const load = useCallback(() => {
     setLoading(true);
     setError(null);
@@ -72,15 +66,6 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
     return () => clearInterval(t);
   }, []);
 
-  const open = useMutation(
-    () => api.incidentOpen({
-      title: title.trim(),
-      classification: classification.trim(),
-      severity,
-      occurred_at: occurredAt || undefined,
-    }),
-    { successMessage: 'Incident opened', onSuccess: () => { setShowForm(false); setTitle(''); setClassification(''); load(); } },
-  );
   const transition = useMutation(
     (id: string, to: string) => api.incidentTransition(id, to),
     { successMessage: 'Incident advanced', onSuccess: load },
@@ -142,27 +127,7 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
       {showForm && (
         <section className="rounded border border-[var(--color-border)] p-4 space-y-2">
           <h3 className="text-xs font-semibold text-[var(--color-text-muted)] uppercase tracking-wider">New incident</h3>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-            <label className="flex flex-col gap-1 text-[10px] text-[var(--color-text-faint)]">
-              Title
-              <input value={title} onChange={(e) => setTitle(e.target.value)} className="px-2 py-1 text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text)]" />
-            </label>
-            <label className="flex flex-col gap-1 text-[10px] text-[var(--color-text-faint)]">
-              Classification
-              <input value={classification} onChange={(e) => setClassification(e.target.value)} placeholder="e.g. critical_infrastructure_disruption" className="px-2 py-1 text-xs font-mono rounded border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text)]" />
-            </label>
-            <label className="flex flex-col gap-1 text-[10px] text-[var(--color-text-faint)]">
-              Severity
-              <select value={severity} onChange={(e) => setSeverity(e.target.value)} className="px-2 py-1 text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text)]">
-                {SEVERITIES.map((s) => <option key={s} value={s}>{s}</option>)}
-              </select>
-            </label>
-            <label className="flex flex-col gap-1 text-[10px] text-[var(--color-text-faint)]">
-              Occurred at (ISO, optional)
-              <input value={occurredAt} onChange={(e) => setOccurredAt(e.target.value)} placeholder="2026-06-19T12:00:00Z" className="px-2 py-1 text-xs font-mono rounded border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text)]" />
-            </label>
-          </div>
-          <ActionButton onClick={() => open.run()} pending={open.pending} disabled={!title.trim() || !classification.trim()} variant="primary">Open incident</ActionButton>
+          <IncidentOpenForm onOpened={() => { setShowForm(false); load(); }} />
         </section>
       )}
 

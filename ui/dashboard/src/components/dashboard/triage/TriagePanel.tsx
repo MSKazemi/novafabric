@@ -3,12 +3,14 @@
  * exact run(s) it links to, its verification state, a timeline in words, and
  * the next safe actions as copyable CLI commands.
  *
- * Read-only by construction: the only requests are `GET /api/runs/{id}` for
+ * Read-only apart from one explicit action: the requests are `GET /api/runs/{id}` for
  * the runs the record itself names (so the server's own authorization decides
  * what is shown) and the shared, cached `GET /api/version` capability read that
  * decides whether a linked view is served; no command is executed from here. When a run cannot be
  * loaded the panel says so with the server's message — it never fills in a
- * status or a path it did not receive.
+ * status or a path it did not receive. The one write is on an alert's panel:
+ * "Open incident from this alert" (OpenIncidentFromAlert), which opens the
+ * incident form in a dialog and changes nothing until the operator submits it.
  */
 import { useEffect, useId, useState } from 'react';
 import { api, ServeApiError, type FullCapsule } from '../../../lib/api';
@@ -17,6 +19,7 @@ import Badge from '../../ui/primitives/Badge';
 import CopyButton from '../../ui/CopyButton';
 import { renderCommand, type TriageModel } from './triageModel';
 import EvidenceLinks from './EvidenceLinks';
+import OpenIncidentFromAlert from './OpenIncidentFromAlert';
 import type { InvestigationLinkContext, InvestigationTarget } from '../../../lib/investigationContext';
 
 /** At most this many linked runs are loaded; the rest are listed by id only. */
@@ -131,8 +134,10 @@ export default function TriagePanel({ model, onClose, loadRun = api.getRun, onIn
       <div className="space-y-6 text-xs">
         <p className="text-[var(--color-text-muted)]">
           {model.kind === 'alert' ? 'Alert' : 'Incident'}{' '}
-          <code className="font-mono text-[var(--color-text)]">{model.recordId}</code>. Read-only:
-          nothing on this panel runs a command or changes a record.
+          <code className="font-mono text-[var(--color-text)]">{model.recordId}</code>.{' '}
+          {model.kind === 'alert'
+            ? 'Nothing on this panel runs a command; the only record it can change is a new incident you open from it.'
+            : 'Read-only: nothing on this panel runs a command or changes a record.'}
         </p>
 
         <section aria-labelledby={ids.runs}>
@@ -317,6 +322,10 @@ export default function TriagePanel({ model, onClose, loadRun = api.getRun, onIn
             })}
           </ul>
         </section>
+
+        {model.kind === 'alert' && (
+          <OpenIncidentFromAlert eventType={model.title} alertId={model.recordId} claimedRun={model.claimedRun} />
+        )}
       </div>
     </Drawer>
   );
