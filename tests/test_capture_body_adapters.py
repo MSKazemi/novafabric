@@ -399,3 +399,21 @@ def test_adapt_body_falls_back_when_adapter_raises(monkeypatch) -> None:  # type
         assert result == body
     finally:
         unregister_adapter("test.broken.provider")
+
+
+def test_bedrock_url_matching_is_linear_on_a_long_repetitive_url() -> None:
+    """A long URL made of repeated host labels is searched in linear time."""
+    import time
+
+    from novafabric.capture.body_adapters import _resolve_adapter_name_for_url
+
+    url = "https://" + "bedrock-runtime." * 20_000 + "example/model/x/invoke"
+    started = time.perf_counter()
+    assert _resolve_adapter_name_for_url(url) is None
+    assert time.perf_counter() - started < 2.0
+    # A VPC-endpoint host (more labels between the prefix and the domain) still routes.
+    vpce = (
+        "https://vpce-0abc.bedrock-runtime.us-east-1.vpce.amazonaws.com"
+        "/model/anthropic.claude-3-haiku-20240307-v1:0/invoke"
+    )
+    assert _resolve_adapter_name_for_url(vpce) == "aws.bedrock.anthropic"

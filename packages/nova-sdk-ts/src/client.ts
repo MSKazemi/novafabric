@@ -197,6 +197,17 @@ type QueryValue = string | number | undefined;
 // Client
 // ---------------------------------------------------------------------------
 
+/**
+ * `url` without its trailing `/` characters. A loop rather than `/\/+$/`: that
+ * regex retries from every `/` in a long run that is not at the end, which is
+ * quadratic in the run's length.
+ */
+function stripTrailingSlashes(url: string): string {
+  let end = url.length;
+  while (end > 0 && url.charCodeAt(end - 1) === 0x2f) end -= 1;
+  return url.slice(0, end);
+}
+
 export class NovaFabricClient {
   private readonly baseUrl: string;
   private readonly token: string | TokenProvider | undefined;
@@ -209,7 +220,7 @@ export class NovaFabricClient {
           'Example: new NovaFabricClient({ baseUrl: "https://nova.example.com/v0" })',
       );
     }
-    this.baseUrl = options.baseUrl.replace(/\/+$/, "");
+    this.baseUrl = stripTrailingSlashes(options.baseUrl);
     this.token = options.token;
     // Bind to preserve `this` for the global fetch in browsers.
     this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);

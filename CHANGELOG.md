@@ -1130,6 +1130,19 @@ longer forwards the submitting shell's environment (ADR-0270).
   Image signature verification in `docs/ops/server-deployment.md`, the playbook and the air-gap bundle README uses
   the exact tag-ref identity: `publish-image.yml@refs/tags/vX.Y.Z` for v0.109.0 and earlier,
   `release-image.yml@refs/tags/vX.Y.Z` for later releases.
+- **Linear-time text matching in the query parser, the support-bundle key redactor, Bedrock URL routing and the
+  TypeScript SDK; webhook errors drop every spelling of the URL (works today).** Four regular expressions are
+  rewritten so that rejecting long malformed text costs time linear in its length: the `ratio(…)` select item and
+  the `FIELD OP VALUE` predicate in the query parser, the `AND` split of a `where` clause, and the orphan
+  private-key body rule of the support-bundle redactor. The Bedrock URL host match is bounded by the DNS name
+  length, and `@novafabric/sdk` trims a trailing `/` from `baseUrl` with a loop. Valid input parses exactly as
+  before; one malformed predicate changes: `FIELD <=` or `FIELD >=` with no value was read as `FIELD < "="`
+  and is now refused as an empty filter value. A failed webhook delivery's logged and returned error now
+  replaces the webhook URL in every spelling the HTTP client uses (a percent-encoded path or query, an
+  unencoded quote, a `user:password@` part, an IDNA host) with `scheme://host/…`, and an IPv6 webhook host is
+  shown with its brackets (`http://[::1]:8080/…`). Tests: `tests/query/test_parser_linear_time.py`,
+  `tests/test_support_bundle_handoff.py`, `tests/test_capture_body_adapters.py`,
+  `tests/events/test_event_sinks.py`, `packages/nova-sdk-ts/test/base-url.test.ts`.
 
 ## [0.109.0] - 2026-11-22
 

@@ -65,16 +65,27 @@ _PERCENTILE_RE = re.compile(r"^p[0-9]{1,2}\Z")
 #: ADR-0236 D3 — ``ratio(<operand>, <operand>) [AS alias]``. Operands are alias
 #: references (an aggregate's explicit alias, or its canonical expression text,
 #: which is its default alias) and are resolved against the same select list.
+#: Each operand is one run of ``[^,()]`` with at most one parenthesised group
+#: inside it; the surrounding whitespace stays in the group and is stripped by
+#: the caller. No two adjacent parts can match the same character, so a failed
+#: match costs linear time however long the text is.
 _DERIVED_RE = re.compile(
-    r"^\s*(?P<func>[A-Za-z_][A-Za-z0-9_]*)\s*\(\s*"
-    r"(?P<num>[^,()]*(?:\([^()]*\))?[^,()]*)\s*,\s*"
-    r"(?P<den>[^,()]*(?:\([^()]*\))?[^,()]*)\s*\)"
+    r"^\s*(?P<func>[A-Za-z_][A-Za-z0-9_]*)\s*\("
+    r"(?P<num>[^,()]*(?:\([^()]*\)[^,()]*)?),"
+    r"(?P<den>[^,()]*(?:\([^()]*\)[^,()]*)?)\)"
     r"\s*(?:AS\s+(?P<alias>[A-Za-z_][A-Za-z0-9_]*)\s*)?$"
 )
 _IN_PRED_RE = re.compile(r"^\s*(?P<field>[A-Za-z_][A-Za-z0-9_]*)\s+IN\s*\((?P<vals>.*)\)\s*$")
+#: ``FIELD OP`` and everything after it; :func:`parse_predicate` strips the value
+#: and refuses one that spans lines. (A lazy ``(.+?)\s*$`` value took quadratic
+#: time to reject a long run of whitespace followed by a second line.)
 _CMP_PRED_RE = re.compile(
-    r"^\s*(?P<field>[A-Za-z_][A-Za-z0-9_]*)\s*(?P<op>!=|<=|>=|=|<|>)\s*(?P<value>.+?)\s*$"
+    r"^\s*(?P<field>[A-Za-z_][A-Za-z0-9_]*)\s*(?P<op>!=|<=|>=|=|<|>)(?P<value>.*)\Z",
+    re.DOTALL,
 )
+#: ``AND`` between predicates. The look-behind starts a match only at the first
+#: whitespace character of a run, so a long run without ``AND`` is scanned once.
+_AND_SPLIT_RE = re.compile(r"(?<!\s)\s+AND\s+")
 _DURATION_RE = re.compile(r"^(?P<n>[0-9]+)(?P<unit>[dhms])\Z")
 _ISO_DURATION_RE = re.compile(
     r"^P(?:(?P<weeks>[0-9]+)W)?(?:(?P<days>[0-9]+)D)?"
@@ -245,7 +256,8 @@ def parse_predicate(text: str) -> Predicate:
         return Predicate(dimension=dimension, op="IN", values=values)
 
     cmp_match = _CMP_PRED_RE.match(text)
-    if cmp_match is None:
+    raw_value = cmp_match.group("value").strip() if cmp_match is not None else ""
+    if cmp_match is None or "\n" in raw_value:
         raise QueryParseError(
             f"invalid filter predicate: {text.strip()!r} (expected FIELD OP VALUE "
             f"with OP in {{{', '.join(OPERATORS)}, IN}})"
@@ -256,7 +268,7 @@ def parse_predicate(text: str) -> Predicate:
             f"unknown filter field {dimension!r}; allowed: {', '.join(DIMENSIONS)}"
         )
     op = cmp_match.group("op")
-    value = _unquote(cmp_match.group("value"))
+    value = _unquote(raw_value)
     if not value:
         raise QueryParseError(f"empty filter value in {text.strip()!r}")
     if dimension == "log_level":
@@ -269,7 +281,7 @@ def parse_where(value: str | list[str] | None) -> tuple[Predicate, ...]:
     if value is None:
         return ()
     if isinstance(value, str):
-        parts = [p for p in re.split(r"\s+AND\s+", value) if p.strip()]
+        parts = [p for p in _AND_SPLIT_RE.split(value) if p.strip()]
     else:
         parts = [p for p in value if str(p).strip()]
     return tuple(parse_predicate(str(part)) for part in parts)

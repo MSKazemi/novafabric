@@ -516,3 +516,26 @@ def test_a_prefixed_key_body_in_a_log_file_is_redacted(tmp_path: Path) -> None:
     body = collect_recent_logs(24, log_dir=tmp_path)["logs/app.log"]
     for secret in PEM_BODY:
         assert secret not in body
+
+
+def test_a_long_non_key_text_is_scanned_in_linear_time() -> None:
+    """Header-like lines ending in blanks never complete an orphan key body;
+    rejecting thousands of them must not take time exponential in their count."""
+    import time
+
+    text = "A:" + "\t\nA:" * 20_000
+    started = time.perf_counter()
+    assert redact_private_key_blocks(text) == text
+    assert time.perf_counter() - started < 2.0
+
+
+def test_an_orphan_body_with_trailing_blanks_on_header_lines_is_still_redacted() -> None:
+    text = (
+        "Proc-Type: 4,ENCRYPTED \t\nDEK-Info: AES-128-CBC,ABCDEF0123456789\t\n\n"
+        f"{PEM_BODY[0]}  \n{PEM_BODY[1]}\n-----END RSA PRIVATE KEY-----\n"
+    )
+    redacted = redact_private_key_blocks(text)
+    assert "DEK-Info" not in redacted
+    for secret in PEM_BODY:
+        assert secret not in redacted
+    assert "-----END RSA PRIVATE KEY-----" in redacted
