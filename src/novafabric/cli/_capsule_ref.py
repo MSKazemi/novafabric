@@ -51,8 +51,14 @@ from collections.abc import Callable
 from pathlib import Path
 
 from novafabric._paths import adapter_default_runs_dir, default_capsule_dir, project_runs_dir
+from novafabric._safe_path import is_safe_path_segment
 
-__all__ = ["AmbiguousCapsuleRefError", "CapsuleRefError", "resolve_capsule_ref"]
+__all__ = [
+    "AmbiguousCapsuleRefError",
+    "CapsuleRefError",
+    "capsule_run_id",
+    "resolve_capsule_ref",
+]
 
 
 class CapsuleRefError(ValueError):
@@ -150,6 +156,37 @@ def resolve_capsule_ref(
             return found
 
     raise CapsuleRefError(_not_found_message(str(ref), searched, looks_like_id=looks_like_id))
+
+
+def capsule_run_id(ref: str | Path, *, capsule_dir: Path | None = None) -> str:
+    """The run id a store keyed by capsule (the promote bundle store) uses for ``ref``.
+
+    A reference that names a capsule directory, by path or by id, gives that
+    directory's name (links resolved: ``runs/latest`` gives the run it points to),
+    which is how a bare id finds it again. So ``nova seal propose
+    .novafabric/runs/01KZ…`` and ``nova seal verify 01KZ…`` name the same bundles.
+    A bare id that names no capsule (or several) is returned as given, so a
+    command can still report on bundles whose capsule is gone.
+
+    Raises:
+        CapsuleRefError: ``ref`` is a path (not one safe name) that names no
+            capsule, or names a directory whose name cannot be a run id.
+    """
+    text = str(ref)
+    try:
+        found = resolve_capsule_ref(ref, capsule_dir=capsule_dir, notify=lambda _msg: None)
+    except CapsuleRefError:  # also AmbiguousCapsuleRefError: the id is still the key
+        if is_safe_path_segment(text):
+            return text
+        raise CapsuleRefError(
+            f"capsule id must be a run id, not a path: no capsule at {text}"
+        ) from None
+    name = found.resolve().name
+    if not is_safe_path_segment(name):
+        raise CapsuleRefError(
+            f"capsule id must be a run id: the directory name {name!r} of {text} is not one"
+        )
+    return name
 
 
 def _ambiguous_message(ref: str, matches: list[Path]) -> str:

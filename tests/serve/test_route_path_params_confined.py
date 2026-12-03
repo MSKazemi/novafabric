@@ -16,6 +16,8 @@ the filesystem unchecked:
 * ``run_id`` on ``/api/ingest-capsule``: an absolute path indexed a capsule
   from anywhere.
 * ``cart_id`` on ``/api/evidence/cart/export``: joined into the output name.
+* ``baseline_run_id`` on ``/api/compliance/examiner/pccp``: joined onto the
+  capsule dir, so an absolute or ``..`` value read a ``capsule.yaml`` elsewhere.
 
 Each one now refuses a ``..``, separator or absolute value (400/422). Values
 meant to be paths go through the read confinement (403 outside the roots).
@@ -213,3 +215,66 @@ def test_cart_export_accepts_a_plain_cart_id(env: Env) -> None:
 
 
 _CART_ITEM = {"kind": "run", "ref": RUN, "added_at": "2026-10-22T00:00:00Z"}
+
+
+# -- examiner PCCP baseline -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("baseline", [*BAD_SEGMENTS, "../outside/capsule"])
+def test_pccp_refuses_a_path_baseline_run_id(env: Env, baseline: str) -> None:
+    r = env.client.post(
+        "/api/compliance/examiner/pccp",
+        headers=H,
+        json={"run_id": RUN, "baseline_run_id": baseline},
+    )
+    assert r.status_code == 400, r.text[:200]
+    assert "baseline_run_id" in r.text
+
+
+def test_pccp_refuses_an_absolute_baseline_outside_the_capsule_dir(env: Env) -> None:
+    r = env.client.post(
+        "/api/compliance/examiner/pccp",
+        headers=H,
+        json={"run_id": RUN, "baseline_run_id": str(env.outside / "capsule")},
+    )
+    assert r.status_code == 400, r.text[:200]
+
+
+@pytest.mark.parametrize("body_extra", [{}, {"baseline_run_id": RUN}])
+def test_pccp_still_takes_a_run_id_baseline(env: Env, body_extra: dict[str, str]) -> None:
+    r = env.client.post(
+        "/api/compliance/examiner/pccp", headers=H, json={"run_id": RUN, **body_extra}
+    )
+    assert r.status_code == 200, r.text[:200]
+    assert r.json()["format"] == "pccp"
+
+
+def test_pccp_baseline_that_is_not_a_run_here_is_404(env: Env) -> None:
+    r = env.client.post(
+        "/api/compliance/examiner/pccp",
+        headers=H,
+        json={"run_id": RUN, "baseline_run_id": "01J9ZZNOSUCHBASELINE000001"},
+    )
+    assert r.status_code == 404, r.text[:200]
+
+
+def test_pccp_baseline_linked_outside_the_read_roots_is_refused(env: Env) -> None:
+    (env.capsules / "linked-baseline").symlink_to(env.outside / "capsule")
+    r = env.client.post(
+        "/api/compliance/examiner/pccp",
+        headers=H,
+        json={"run_id": RUN, "baseline_run_id": "linked-baseline"},
+    )
+    assert r.status_code == 403, r.text[:200]
+
+
+def test_pccp_takes_another_run_as_baseline(env: Env) -> None:
+    other = "01J9ZZPARAMCONFINE00000002"
+    (env.capsules / other).mkdir()
+    (env.capsules / other / "capsule.yaml").write_text(yaml.safe_dump({"run_id": other}))
+    r = env.client.post(
+        "/api/compliance/examiner/pccp",
+        headers=H,
+        json={"run_id": RUN, "baseline_run_id": other},
+    )
+    assert r.status_code == 200, r.text[:200]

@@ -6330,6 +6330,8 @@ Create a promotion proposal (maker step). Builds a `promote/proposal/v1` DSSE pr
 
 The proposal's `capsule_digest` is the SHA-256 of the capsule's `capsule.yaml` — which binds every evidence file through `evidence_digests` — so the capsule must exist in the capsule store (resolved like every `<capsule-id>` argument); an unknown id exits `1` and nothing is proposed. `nova seal bypass` signs the same digest. Releases up to v0.107.0 signed a hash of the id string, so an approval bound nothing about the capsule's content.
 
+`<capsule-id>` (and `--capsule-id` on `nova seal approve`) may also be the capsule directory path, for example `.novafabric/runs/01KZ…`. The bundles are stored under the capsule's run id — the name of its directory, links resolved — so `nova seal approve`, `nova seal verify` and `nova seal bypass` find them by id or by path. A path that names no capsule is refused ("capsule id must be a run id, not a path"); the bundle store itself refuses any id that is not one name. Proposals, approvals and bypasses created with a path instead of a run id by earlier releases are not found any more: re-propose them.
+
 ```bash
 nova seal propose capsule-abc123 \
   --justification "All eval gates green; p99 latency < 200ms. Ready for staging." \
@@ -6432,7 +6434,7 @@ Additional exit codes:
 - `2` — the `--ca-bundle` file cannot be read
 - `8` — no approval: the Approval bundle is missing, or the approver signed `decision: rejected` (releases up to v0.107.0 ignored the signed decision, so a rejection passed)
 - `9` — Proposal bundle not found for capsule
-- `10` — the capsule does not exist, or is not the one that was proposed: the proposal's (or a
+- `10` — the capsule does not exist (including a path that names no capsule), or is not the one that was proposed: the proposal's (or a
   bypass's) signed `capsule_digest` is not the SHA-256 of its `capsule.yaml` now — the capsule
   changed after approval, or the proposal predates content binding (it signed a hash of the id;
   the message says to re-propose). A bypass signed for other content is ignored.

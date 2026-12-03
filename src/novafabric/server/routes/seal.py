@@ -16,7 +16,12 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
-from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError, safe_child
+from novafabric._safe_path import (
+    PathEscapeError,
+    UnsafePathSegmentError,
+    require_path_segment,
+    safe_child,
+)
 from novafabric.promote.bundle_store import PromoteBundleStore
 from novafabric.promote.exceptions import BundleNotFoundError, PolicyNotFoundError
 from novafabric.promote.policy_store import PolicyStore
@@ -148,7 +153,16 @@ async def list_seal_proposals(
     capsule_id: str,
     _auth: Annotated[AuthContext, Depends(require_role(Role.reader))] = None,  # type: ignore[assignment]
 ) -> list[ProposalSummary]:
-    """List all proposals for a capsule with their approval status."""
+    """List all proposals for a capsule with their approval status.
+
+    ``capsule_id`` names a directory of the promote bundle store, so it must be
+    one safe path segment (no ``..``, separator or NUL): 400 otherwise, before
+    the store is read.
+    """
+    try:
+        capsule_id = require_path_segment(capsule_id, "capsule_id")
+    except UnsafePathSegmentError as exc:
+        raise BadRequestError(str(exc)) from exc
     data_dir = _data_dir()
     bundle_store = PromoteBundleStore(data_dir)
 

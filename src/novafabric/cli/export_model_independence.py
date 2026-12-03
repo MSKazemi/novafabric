@@ -38,7 +38,10 @@ def export_model_independence_cmd(
         list[str] | None,
         typer.Option(
             "--capsule-id",
-            help="Also read the NovaSeal DSSE maker-checker bundle for this capsule (repeatable).",
+            help=(
+                "Also read the NovaSeal DSSE maker-checker bundle for this capsule: its run id "
+                "or the capsule directory path (repeatable)."
+            ),
         ),
     ] = None,
     db: Annotated[
@@ -106,11 +109,11 @@ def export_model_independence_cmd(
     records: list[MakerCheckerRecord] = []
     try:
         records.extend(collect_registry_records(db or registry_db_path(), model))
-        for capsule_id in capsule_ids or []:
+        for capsule_ref in capsule_ids or []:
             assert resolved_policy_db is not None  # resolved above whenever capsule_ids
             rec = collect_seal_record(
-                capsule_id, data_dir=data_dir, policy_db=resolved_policy_db,
-                capsule_dir=_capsule_dir_or_absent(capsule_id),
+                _run_id_or_exit(capsule_ref), data_dir=data_dir, policy_db=resolved_policy_db,
+                capsule_dir=_capsule_dir_or_absent(capsule_ref),
             )
             if rec is not None:
                 records.append(rec)
@@ -146,6 +149,18 @@ def export_model_independence_cmd(
         )
     console.print(f"[dim]{escape(mif.banner)}[/dim]")
     raise typer.Exit(0)
+
+
+def _run_id_or_exit(capsule_ref: str) -> str:
+    """The run id the bundle store keys *capsule_ref* by (a path gives its capsule's id); exit 2
+    for a path that names no capsule."""
+    from novafabric.cli._capsule_ref import CapsuleRefError, capsule_run_id
+
+    try:
+        return capsule_run_id(capsule_ref)
+    except CapsuleRefError as exc:
+        err_console.print(f"[red]Error:[/red] {escape(str(exc))} (--capsule-id)")
+        raise typer.Exit(2) from exc
 
 
 def _capsule_dir_or_absent(capsule_id: str) -> Path:

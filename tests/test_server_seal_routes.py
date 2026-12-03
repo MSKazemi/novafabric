@@ -114,6 +114,20 @@ class TestSealProposals:
         assert r.status_code == 200
         assert r.json() == []
 
+    @pytest.mark.parametrize("capsule_id", ["%2E%2E", "%2e%2e", "a..b", "%00"])
+    def test_a_capsule_id_that_is_not_one_segment_is_refused(
+        self, client: TestClient, tmp_path: Path, capsule_id: str
+    ) -> None:
+        # "%2E%2E" reaches the route as ".."; joined into <home>/promote/../proposal
+        # it used to list the *.json files beside the promote store.
+        (tmp_path / "promote" / "cap-real").mkdir(parents=True)
+        (tmp_path / "proposal").mkdir()
+        (tmp_path / "proposal" / "outside-the-store.json").write_text('{"envelope": "x"}')
+        with patch("novafabric.server.routes.seal._data_dir", return_value=tmp_path):
+            r = client.get(f"/v0/seal/{capsule_id}/proposals")
+        assert r.status_code == 400, r.text[:200]
+        assert "outside-the-store" not in r.text
+
     def test_proposals_without_approval(
         self, client: TestClient, tmp_path: Path
     ) -> None:
