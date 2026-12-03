@@ -48,6 +48,9 @@ export default defineConfig({
     'dashboard-palette-run.spec.ts',
     'showcase.spec.ts',
     'run-stream-backoff.spec.ts',
+    // A refused run stream (HTTP 403 learned through the status probe) clears the
+    // list and keeps the session; a 503 keeps the list (#282).
+    'run-stream-refusal.spec.ts',
   ],
   timeout: 60_000,
   expect: { timeout: 10_000 },

@@ -97,8 +97,8 @@ the shell's boot, navigation and shortcuts, the sidebar's layout (no truncated l
 shortcut hint never over a badge, shown on hover and keyboard focus), first-run onboarding, read-only alert and incident triage, the
 Integrity view's per-check list, the aligned diff, the per-view error fallback, the Compliance hub's
 groups and `?sub=` links, the connect screen, chart PNG/SVG export, command-palette run selection,
-the static showcase pages and the run stream's reconnect backoff: every spec under
-`ui/dashboard/tests/e2e/`, 124 tests (about 5 minutes on one worker; the job uses Playwright's
+the static showcase pages, the run stream's reconnect backoff and its refusal on HTTP 403: every spec under
+`ui/dashboard/tests/e2e/`, 126 tests (about 5 minutes on one worker; the job uses Playwright's
 default worker count). Each browser test
 first asserts that its view rendered, so an error fallback or a loading state cannot pass. The job
 then installs `novafabric[serve]` (`uv sync --frozen --no-dev --extra serve`), builds with
