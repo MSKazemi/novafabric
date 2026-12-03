@@ -149,7 +149,10 @@ def load_state(node_id: str, state_dir: Path | None = None) -> RatchetState:
     try:
         return RatchetState.model_validate_json(path.read_text())
     except (OSError, ValueError) as exc:
-        raise RatchetError(f"corrupt ratchet state at {path}") from exc
+        # The file name only: this message reaches `nova serve` callers.
+        raise RatchetError(
+            f"corrupt ratchet state for node {node_id!r} ({path.name})"
+        ) from exc
 
 
 def init_ratchet(

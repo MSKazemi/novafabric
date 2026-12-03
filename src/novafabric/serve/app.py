@@ -108,6 +108,7 @@ from novafabric.serve.routers.report_export import build_report_export_router
 from novafabric.serve.routers.saved_views import build_saved_views_router
 from novafabric.serve.routers.trust_surfaces import build_trust_surfaces_router
 from novafabric.serve.routers.version_contract import build_version_contract_router
+from novafabric.serve.safe_errors import client_error_text, withheld_text
 
 if TYPE_CHECKING:
     from novafabric.serve.evidence_verify import BundleVerdictCache
@@ -1720,10 +1721,9 @@ def create_app(
         try:
             costs = await asyncio.get_event_loop().run_in_executor(None, _query)
         except Exception as exc:  # noqa: BLE001
-            logger.warning("runs/cost-summary: ClickHouse query failed: %s", exc)
             return {
                 "costs": {},
-                "error": str(exc),
+                "error": client_error_text(exc, where="ClickHouse cost query"),
                 "aggregate": refuse(
                     AggregateCondition.SOURCE_UNAVAILABLE,
                     reason=(
@@ -2221,7 +2221,10 @@ def create_app(
                 "log_integrity_ok": False,
                 "capsule_binding_ok": False,
                 "valid": False,
-                "errors": [f"NovaSeal config: {exc}"],
+                "errors": [
+                    "NovaSeal config: "
+                    + client_error_text(exc, where="loading the NovaSeal signing profile")
+                ],
             }
         configured = profile is not None
 
@@ -2257,7 +2260,7 @@ def create_app(
                 "log_integrity_ok": False,
                 "capsule_binding_ok": False,
                 "valid": False,
-                "errors": [str(exc)],
+                "errors": [client_error_text(exc, where="capsule verification")],
             }
 
         result = report.result
@@ -3162,7 +3165,7 @@ def create_app(
                 "capsule_path": capsule_path_str,
                 "imported": 0,
                 "skipped": 0,
-                "note": str(exc),
+                "note": client_error_text(exc, where="lineage import"),
             }
 
     @app.get("/api/lineage/{run_id}/emit-openlineage", dependencies=[Depends(verify_token)])
@@ -3178,7 +3181,7 @@ def create_app(
                 "run_id": run_id,
                 "event_count": 0,
                 "events": [],
-                "error": str(exc),
+                "error": client_error_text(exc, where="building OpenLineage events"),
             }
         return {"ok": True, "run_id": run_id, "event_count": len(events), "events": events}
 
@@ -3531,7 +3534,11 @@ def create_app(
             raise HTTPException(status_code=422, detail="spec_yaml required")
         import tempfile as _tempfile
 
-        from novafabric.registry.service import DuplicateAssetError, register_asset
+        from novafabric.registry.service import (
+            DuplicateAssetError,
+            RegistrationStatusError,
+            register_asset,
+        )
         from novafabric.spec.validator import SpecValidationError, validate_spec
 
         # Every outcome is in the dashboard audit, as for POST /api/assets — a
@@ -3566,8 +3573,14 @@ def create_app(
             return _audited({"ok": False, "error": str(exc)}, args)
         except DuplicateAssetError:
             return _audited({"ok": False, "error": "already registered"}, args)
-        except Exception as exc:
+        except RegistrationStatusError as exc:
+            # NovaFabric's own refusal of a `status:` other than development.
             return _audited({"ok": False, "error": str(exc)}, args)
+        except Exception as exc:
+            return _audited(
+                {"ok": False, "error": client_error_text(exc, where="asset registration")},
+                args,
+            )
 
     @app.post("/api/assets/{asset_id}/eval")
     async def eval_asset_by_id_endpoint(
@@ -3610,7 +3623,14 @@ def create_app(
         from novafabric.registry.service import AssetNotFoundError
 
         try:
-            result = run_evals(name, version, db_path=db_path)
+            result = run_evals(
+                name,
+                version,
+                db_path=db_path,
+                suite_error_text=lambda suite, exc: client_error_text(
+                    exc, where=f"eval suite {suite!r}"
+                ),
+            )
         except AssetNotFoundError as e:
             audit.append(
                 action="eval_asset",
@@ -3630,7 +3650,9 @@ def create_app(
                 result="error",
                 error=repr(e),
             )
-            raise HTTPException(status_code=500, detail=f"eval failed: {e}")
+            raise HTTPException(
+                status_code=500, detail=client_error_text(e, where="eval")
+            ) from e
 
         audit.append(
             action="eval_asset",
@@ -6198,7 +6220,7 @@ def create_app(
                 "edge_count": 0,
                 "note": f"Run `nova kg init --path {path}` to create the store.",
             }
-        return KGStore(path).get_status()
+        return _kg_status_public(KGStore(path).get_status())
 
     @app.get("/api/kg/agents/{agent_id}/edges", dependencies=[Depends(verify_token)])
     async def kg_agent_edges_endpoint(agent_id: str) -> dict[str, Any]:
@@ -6320,7 +6342,9 @@ def create_app(
         try:
             import novafabric.pii.dek.store  # noqa: F401, PLC0415
         except ImportError as exc:
-            return f"the DEK store (novafabric.pii.dek.store) cannot be imported: {exc}"
+            return client_error_text(
+                exc, where="importing the DEK store (novafabric.pii.dek.store)"
+            )
         return None
 
     @app.post("/api/compliance/erasure/request")
@@ -6566,7 +6590,7 @@ def create_app(
                 "ok": False,
                 "endpoint": endpoint_url,
                 "bucket": bucket,
-                "error": str(exc),
+                "error": client_error_text(exc, where="storage validation"),
                 "error_class": type(exc).__name__,
             }
 
@@ -6692,7 +6716,7 @@ def create_app(
                 return {
                     "ok": False,
                     "backend": "clickhouse",
-                    "error": str(exc),
+                    "error": client_error_text(exc, where="ClickHouse cost report"),
                     "run_id": run_id,
                     "days": days,
                     # ADR-0234 D2: unavailable is not zero.
@@ -6752,11 +6776,10 @@ def create_app(
                 )
                 _backend = "capsules"
             except Exception as exc:
-                logger.warning("cost/report: capsule fallback failed: %s", exc)
                 return {
                     "ok": False,
                     "backend": "capsules",
-                    "error": str(exc),
+                    "error": client_error_text(exc, where="capsule cost report"),
                     "run_id": run_id,
                     "days": days,
                     # ADR-0234 D2: a failed read is not a zero-cost window.
@@ -6929,7 +6952,8 @@ def create_app(
             from novafabric.kg.store import KGStore
         except ImportError as exc:
             return {
-                "ok": False, "db_path": str(kg_path), "error": str(exc),
+                "ok": False, "db_path": str(kg_path),
+                "error": client_error_text(exc, where="KG init"),
                 "note": "Install novafabric[scale-kg] to enable KG.",
             }
         try:
@@ -6941,7 +6965,10 @@ def create_app(
                 "note": "KG schema initialised (idempotent — safe to run again).",
             }
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "db_path": str(kg_path), "error": str(exc), "note": ""}
+            return {
+                "ok": False, "db_path": str(kg_path),
+                "error": client_error_text(exc, where="KG init"), "note": "",
+            }
 
     @app.post("/api/kg/ingest", dependencies=[Depends(verify_token)])
     async def kg_ingest_endpoint(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
@@ -6974,7 +7001,7 @@ def create_app(
             from novafabric.kg.store import KGStore
         except ImportError as exc:
             return {
-                "ok": False, "error": str(exc),
+                "ok": False, "error": client_error_text(exc, where="KG ingest"),
                 "note": "Install novafabric[scale-kg] to enable KG.",
             }
         try:
@@ -7026,7 +7053,10 @@ def create_app(
                 "note": "; ".join(notes),
             }
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "ingested": 0, "written": 0, "error": str(exc), "note": ""}
+            return {
+                "ok": False, "ingested": 0, "written": 0,
+                "error": client_error_text(exc, where="KG ingest"), "note": "",
+            }
 
     @app.post("/api/kg/detect", dependencies=[Depends(verify_token)])
     async def kg_detect_endpoint(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
@@ -7088,7 +7118,10 @@ def create_app(
             from novafabric.kg.spkg.provo_mapping import read_lineage_edges
             from novafabric.lineage._types import node_id_for
         except ImportError as exc:
-            return {"ok": False, "error": str(exc), "note": "Install novafabric[spkg]."}
+            return {
+                "ok": False, "error": client_error_text(exc, where="KG attack-path"),
+                "note": "Install novafabric[spkg].",
+            }
         s_kind, s_ref = _spkg_parse_entity(from_entity)
         t_kind, t_ref = _spkg_parse_entity(to_entity)
         store = SpkgGraphStore()
@@ -7129,7 +7162,10 @@ def create_app(
             from novafabric.kg.spkg.provo_mapping import read_lineage_edges
             from novafabric.lineage._types import node_id_for
         except ImportError as exc:
-            return {"ok": False, "error": str(exc), "note": "Install novafabric[spkg]."}
+            return {
+                "ok": False, "error": client_error_text(exc, where="KG blast-radius"),
+                "note": "Install novafabric[spkg].",
+            }
         kind, ref = _spkg_parse_entity(entity)
         store = SpkgGraphStore()
         try:
@@ -7188,7 +7224,7 @@ def create_app(
         except ImportError as exc:
             return {
                 "ok": False,
-                "error": str(exc),
+                "error": client_error_text(exc, where="KG ingest-all"),
                 "note": "Install novafabric[scale-kg] to enable KG.",
                 "total": len(dirs),
                 "newly_ingested": 0,
@@ -7246,7 +7282,7 @@ def create_app(
         except ImportError as exc:
             return {
                 "ok": False,
-                "error": str(exc),
+                "error": client_error_text(exc, where="KG status"),
                 "note": "Install `novafabric[scale-kg]` to enable KG.",
             }
         path = _kg_db_path()
@@ -7259,9 +7295,9 @@ def create_app(
         try:
             store = KGStore(db_path=path)
             status = store.get_status()
-            return {"ok": True, **status}
+            return {"ok": True, **_kg_status_public(status)}
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": client_error_text(exc, where="KG status")}
 
     @app.get("/v1/kg/query", dependencies=[Depends(verify_token)])
     async def v1_kg_query_endpoint(
@@ -7271,7 +7307,7 @@ def create_app(
         try:
             from novafabric.kg.store import KGStore  # noqa: PLC0415
         except ImportError as exc:
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": client_error_text(exc, where="KG query")}
         path = _kg_db_path()
         if not path.exists():
             return {"ok": False, "agent_id": agent_id, "models": [], "tools": []}
@@ -7281,7 +7317,10 @@ def create_app(
             tools = store.query_agent_tools(agent_id)
             return {"ok": True, "agent_id": agent_id, "models": models, "tools": tools}
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "agent_id": agent_id, "error": str(exc)}
+            return {
+                "ok": False, "agent_id": agent_id,
+                "error": client_error_text(exc, where="KG query"),
+            }
 
     @app.get("/api/kg/topology", dependencies=[Depends(verify_token)])
     async def kg_topology_endpoint(
@@ -7334,10 +7373,10 @@ def create_app(
                 _topology_cache_data = payload
                 _topology_cache_at = time.monotonic()
         except ImportError as exc:
-            payload = {"ok": False, "error": str(exc)}
+            payload = {"ok": False, "error": client_error_text(exc, where="KG topology")}
         except Exception as exc:  # noqa: BLE001
             payload = {
-                "ok": False, "error": str(exc),
+                "ok": False, "error": client_error_text(exc, where="KG topology"),
                 "nodes": [], "edges": [], "node_counts": {}, "edge_counts": {},
             }
         return conditional_json(request, payload, max_age=30)
@@ -7352,7 +7391,7 @@ def create_app(
         try:
             from novafabric.kg.store import KGStore  # noqa: PLC0415
         except ImportError as exc:
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": client_error_text(exc, where="KG audit")}
         path = _kg_db_path()
         if not path.exists():
             return {
@@ -7365,7 +7404,7 @@ def create_app(
             audit = store.get_audit()
             return {"ok": True, **audit}
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": client_error_text(exc, where="KG audit")}
 
     # ---------- B-2: KG Tier 2/3 — alias table + entity review queue ----------
 
@@ -7631,7 +7670,8 @@ def create_app(
         except Exception as exc:  # noqa: BLE001
             return {
                 "ok": False, "status": "ERROR",
-                "message": str(exc), "exit_code": 1, "run_id": run_id,
+                "message": client_error_text(exc, where="distributed capsule validation"),
+                "exit_code": 1, "run_id": run_id,
             }
 
     # ---------- v0.27.0: capsule delete ----------
@@ -7941,9 +7981,11 @@ def create_app(
                 "output": "",
             }
         except OpaSandboxError as exc:
+            # The refusal can wrap an OSError naming the opa binary: logged, not returned.
             return {
                 "ok": False, "exit_code": -1, "bundle_path": bundle_path,
-                "output": f"opa sandbox unavailable, refusing to run: {exc}",
+                "output": "opa sandbox unavailable, refusing to run: "
+                + client_error_text(exc, where="preparing the opa sandbox"),
             }
         try:
             proc = await asyncio.to_thread(
@@ -7962,7 +8004,10 @@ def create_app(
                 "output": f"timed out after {_POLICY_OPA_TIMEOUT_S:g}s",
             }
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "exit_code": -1, "bundle_path": bundle_path, "output": str(exc)}
+            return {
+                "ok": False, "exit_code": -1, "bundle_path": bundle_path,
+                "output": client_error_text(exc, where="opa test"),
+            }
 
     @app.get("/api/policy/recent-decisions", dependencies=[Depends(verify_token)])
     async def policy_recent_decisions_endpoint(
@@ -8256,7 +8301,7 @@ def create_app(
             report = checker.check_all(cap)
             return report.model_dump(mode="json")
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": client_error_text(exc, where="assurance check")}
 
     # ---------- MCP supply-chain risk scanner (E-9 / nova mcp scan) ----------
 
@@ -8269,7 +8314,7 @@ def create_app(
             report = scanner.scan(body.manifest)
             return report.model_dump_report()
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": client_error_text(exc, where="MCP scan")}
 
     # ---------- MCP risk-report (nova mcp risk-report — structured OWASP report) ----------
 
@@ -8298,9 +8343,13 @@ def create_app(
                 tmp_path.unlink(missing_ok=True)
             return {"ok": True, **report.model_dump_report()}
         except ImportError as exc:
-            return {"ok": False, "note": f"MCP scanner not available: {exc}"}
+            return {
+                "ok": False,
+                "note": "MCP scanner not available: "
+                + client_error_text(exc, where="MCP risk report"),
+            }
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "note": str(exc)}
+            return {"ok": False, "note": client_error_text(exc, where="MCP risk report")}
 
     # ---------- Adapter registry (ecosystem adapters — E-5..E-8 + v0.26.0) ----------
     #
@@ -8964,7 +9013,9 @@ def create_app(
                         "version": None,
                         "oci_digest": None,
                         "entry_point": ep.value,
-                        "error": str(exc),
+                        "error": client_error_text(
+                            exc, where=f"loading eval suite {ep.name!r}"
+                        ),
                     }
                 )
         return {"ok": True, "entry_point_group": ep_group, "suites": suites}
@@ -9205,7 +9256,10 @@ def create_app(
                             skipped += 1
                     except Exception as exc:  # noqa: BLE001
                         failed += 1
-                        errors.append(f"{entry.name}: {exc}")
+                        errors.append(
+                            f"{entry.name}: "
+                            + client_error_text(exc, where="AIBOM generation")
+                        )
             return {
                 "ok": failed == 0,
                 "written": written,
@@ -9866,7 +9920,7 @@ def create_app(
             return {
                 "ok": False,
                 "valid": False,
-                "errors": [str(exc)],
+                "errors": [client_error_text(exc, where="spec validation")],
                 "note": "Parse or validation error",
             }
 
@@ -9884,7 +9938,10 @@ def create_app(
                 "note": f"Report generated ({format_})",
             }
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "format": format_, "content": "", "note": str(exc)}
+            return {
+                "ok": False, "format": format_, "content": "",
+                "note": client_error_text(exc, where="report generation"),
+            }
 
     # ---------- v0.27.0: admin completions ----------
     # assign/revoke-role UI, flush-jwks, db-upgrade, capsule-migrate
@@ -9903,7 +9960,8 @@ def create_app(
         except Exception as exc:  # noqa: BLE001
             return {
                 "ok": False,
-                "note": f"Cache clear attempted (server may not be running): {exc}",
+                "note": "Cache clear attempted (server may not be running): "
+                + client_error_text(exc, where="JWKS cache flush"),
             }
 
     @app.post("/api/db/upgrade", dependencies=[Depends(verify_token)])
@@ -9932,7 +9990,10 @@ def create_app(
                 ),
             }
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "revision": revision, "note": str(exc)}
+            return {
+                "ok": False, "revision": revision,
+                "note": client_error_text(exc, where="database upgrade"),
+            }
 
     @app.post("/api/capsule-migrate", dependencies=[Depends(verify_token)])
     async def capsule_migrate_endpoint(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
@@ -9964,7 +10025,10 @@ def create_app(
                 "note": "Migration complete",
             }
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "source": source, "output": output, "note": str(exc)}
+            return {
+                "ok": False, "source": source, "output": output,
+                "note": client_error_text(exc, where="capsule migration"),
+            }
 
     # ==================================================================
     # Dashboard CLI-coverage expansion (incidents, diagnose, evidence
@@ -10031,7 +10095,10 @@ def create_app(
                 "incidents": [_incident_view(i) for i in incidents],
             }
         except Exception as exc:  # noqa: BLE001
-            payload = {"ok": False, "incidents": [], "error": str(exc)}
+            payload = {
+                "ok": False, "incidents": [],
+                "error": client_error_text(exc, where="listing incidents"),
+            }
         payload["open_access"] = _incident_open_access(request)
         # ``open_access`` depends on the credential, which travels in a header:
         # revalidate every time and key any cached copy on Authorization, so a
@@ -10130,13 +10197,21 @@ def create_app(
             )
             with IncidentStore() as store:
                 created = store.create(incident)
-        except Exception as exc:  # noqa: BLE001
-            # The exception class only: a validation message can echo the title.
+        except ValueError as exc:
+            # The caller's own fields failed validation (severity, a timestamp,
+            # the Incident model): the message describes their input. The audit
+            # record keeps the exception class only: the message can echo the title.
             _audit_incident(
                 action="incident_open", args={}, actor_fp=actor_fp,
                 cli_equivalent="nova incident open", error=type(exc).__name__,
             )
             return {"ok": False, "error": str(exc)}
+        except Exception as exc:  # noqa: BLE001
+            _audit_incident(
+                action="incident_open", args={}, actor_fp=actor_fp,
+                cli_equivalent="nova incident open", error=type(exc).__name__,
+            )
+            return {"ok": False, "error": client_error_text(exc, where="opening an incident")}
         _audit_incident(
             action="incident_open",
             args={"severity": created.severity.value, "run_id_count": len(created.run_ids)},
@@ -10150,14 +10225,18 @@ def create_app(
     @app.get("/api/incidents/{incident_id}", dependencies=[Depends(verify_token)])
     async def api_incidents_get(incident_id: str) -> dict[str, Any]:
         """Get one incident with computed Art. 73 deadlines."""
+        from novafabric.compliance.incident.models import IncidentNotFoundError
+
         try:
             from novafabric.compliance.incident.store import IncidentStore
 
             with IncidentStore() as store:
                 inc = store.get(incident_id)
             return {"ok": True, "incident": _incident_view(inc)}
-        except Exception as exc:  # noqa: BLE001
+        except IncidentNotFoundError as exc:
             return {"ok": False, "error": str(exc)}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": client_error_text(exc, where="reading an incident")}
 
     @app.post("/api/incidents/{incident_id}/transition")
     async def api_incidents_transition(
@@ -10188,14 +10267,21 @@ def create_app(
                 inc = store.get(incident_id)
                 from_status = inc.status.value
                 updated = store.save(inc.transitioned(target))
-        except Exception as exc:  # noqa: BLE001
-            known = isinstance(exc, (IncidentNotFoundError, IncidentTransitionError))
+        except (IncidentNotFoundError, IncidentTransitionError) as exc:
+            # NovaFabric's own messages: an unknown id or a refused transition.
             _audit_incident(
                 action="incident_transition", args=args, actor_fp=actor_fp,
-                incident_id=incident_id,
-                error=str(exc) if known else type(exc).__name__,
+                incident_id=incident_id, error=str(exc),
             )
             return {"ok": False, "error": str(exc)}
+        except Exception as exc:  # noqa: BLE001
+            _audit_incident(
+                action="incident_transition", args=args, actor_fp=actor_fp,
+                incident_id=incident_id, error=type(exc).__name__,
+            )
+            return {
+                "ok": False, "error": client_error_text(exc, where="an incident transition"),
+            }
         # From -> to captured at the mutation site, never re-read afterwards.
         _audit_incident(
             action="incident_transition",
@@ -10210,6 +10296,8 @@ def create_app(
     @app.get("/api/incidents/{incident_id}/export", dependencies=[Depends(verify_token)])
     async def api_incidents_export(incident_id: str, fmt: str = "aim") -> dict[str, Any]:
         """Export an incident as an OECD-AIM or NIS2 structured report."""
+        from novafabric.compliance.incident.models import IncidentNotFoundError
+
         try:
             from novafabric.compliance.incident.aim_export import (
                 build_aim_report,
@@ -10224,8 +10312,10 @@ def create_app(
             else:
                 report = build_aim_report(inc)
             return {"ok": True, "format": fmt, "report": report}
-        except Exception as exc:  # noqa: BLE001
+        except IncidentNotFoundError as exc:
             return {"ok": False, "error": str(exc)}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": client_error_text(exc, where="incident export")}
 
     # ---------- Diagnose — failure attribution (nova diagnose, ADR-0084) ----------
 
@@ -10233,13 +10323,20 @@ def create_app(
     async def api_diagnose(run_id: str) -> dict[str, Any]:
         """Attribute a failed run to its most likely responsible step."""
         try:
+            cap = _resolve_capsule(run_id, capsule_dir)
+        except HTTPException as exc:
+            # Our own refusal (unknown run, invalid id, a linked capsule).
+            return {"ok": False, "run_id": run_id, "error": str(exc.detail)}
+        try:
             from novafabric.diagnose import attribute_failure
 
-            cap = _resolve_capsule(run_id, capsule_dir)
             attribution = attribute_failure(cap)
             return {"ok": True, "run_id": run_id, "attribution": _dump(attribution)}
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "run_id": run_id, "error": str(exc)}
+            return {
+                "ok": False, "run_id": run_id,
+                "error": client_error_text(exc, where="failure attribution"),
+            }
 
     # ---------- Evidence assertions (nova evidence, ADR-0087) ----------
 
@@ -10247,13 +10344,20 @@ def create_app(
     async def api_evidence_completeness(run_id: str) -> dict[str, Any]:
         """Compute the completeness assertion for a capsule."""
         try:
+            cap = _resolve_capsule(run_id, capsule_dir)
+        except HTTPException as exc:
+            # Our own refusal (unknown run, invalid id, a linked capsule).
+            return {"ok": False, "run_id": run_id, "error": str(exc.detail)}
+        try:
             from novafabric.evidence.completeness import compute_completeness
 
-            cap = _resolve_capsule(run_id, capsule_dir)
             assertion = await asyncio.to_thread(compute_completeness, cap, run_id)
             return {"ok": True, "run_id": run_id, "assertion": _dump(assertion)}
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "run_id": run_id, "error": str(exc)}
+            return {
+                "ok": False, "run_id": run_id,
+                "error": client_error_text(exc, where="evidence completeness"),
+            }
 
     @app.post("/api/evidence/{run_id}/bind", dependencies=[Depends(verify_token)])
     async def api_evidence_bind(
@@ -10262,15 +10366,22 @@ def create_app(
         """Build criterion-evidence bindings for a capsule against a profile."""
         profile = _profile_arg(body.get("profile", "nist-ai-rmf"))
         try:
+            cap = _resolve_capsule(run_id, capsule_dir)
+        except HTTPException as exc:
+            # Our own refusal (unknown run, invalid id, a linked capsule).
+            return {"ok": False, "run_id": run_id, "error": str(exc.detail)}
+        try:
             from novafabric.evidence.binding import build_bindings
 
-            cap = _resolve_capsule(run_id, capsule_dir)
             # Blocking capsule IO stays off the event loop (review trust-evidence-05).
             bindings = await asyncio.to_thread(build_bindings, cap, profile)
             return {"ok": True, "run_id": run_id, "profile": profile,
                     "count": len(bindings), "bindings": [_dump(b) for b in bindings]}
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "run_id": run_id, "error": str(exc)}
+            return {
+                "ok": False, "run_id": run_id,
+                "error": client_error_text(exc, where="evidence binding"),
+            }
 
     # ---------- Seal ratchet (nova seal ratchet, ADR-0089) ----------
 
@@ -10278,6 +10389,8 @@ def create_app(
     async def api_ratchet_status(node_id: str) -> dict[str, Any]:
         """Show a node's current signing epoch and registry history (never its chain key)."""
         node_id = _require_path_segment(node_id, "node_id")
+        from novafabric.trust.novaseal.ratchet import RatchetError
+
         try:
             from novafabric.trust.novaseal.ratchet import EpochRegistry, load_state
 
@@ -10285,8 +10398,14 @@ def create_app(
             records = EpochRegistry().records(node_id)
             return {"ok": True, "state": _ratchet_state_public(state),
                     "registry_epochs": [r.epoch for r in records]}
-        except Exception as exc:  # noqa: BLE001
+        except RatchetError as exc:
+            # NovaFabric's own message (no state yet, corrupt state by file name).
             return {"ok": False, "node_id": node_id, "error": str(exc)}
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "ok": False, "node_id": node_id,
+                "error": client_error_text(exc, where="ratchet status"),
+            }
 
     @app.post("/api/seal/ratchet/init", dependencies=[Depends(verify_token)])
     async def api_ratchet_init(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
@@ -10295,13 +10414,21 @@ def create_app(
         if not node_id:
             raise HTTPException(status_code=422, detail="node_id is required")
         node_id = _require_path_segment(node_id, "node_id")
+        from novafabric.trust.novaseal.ratchet import RatchetError
+
         try:
             from novafabric.trust.novaseal.ratchet import init_ratchet
 
             state = init_ratchet(node_id)
             return {"ok": True, "state": _ratchet_state_public(state)}
-        except Exception as exc:  # noqa: BLE001
+        except RatchetError as exc:
+            # NovaFabric's own message (no state yet, corrupt state by file name).
             return {"ok": False, "node_id": node_id, "error": str(exc)}
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "ok": False, "node_id": node_id,
+                "error": client_error_text(exc, where="ratchet init"),
+            }
 
     @app.post("/api/seal/ratchet/rotate", dependencies=[Depends(verify_token)])
     async def api_ratchet_rotate(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
@@ -10312,13 +10439,21 @@ def create_app(
         if not node_id:
             raise HTTPException(status_code=422, detail="node_id is required")
         node_id = _require_path_segment(node_id, "node_id")
+        from novafabric.trust.novaseal.ratchet import RatchetError
+
         try:
             from novafabric.trust.novaseal.ratchet import rotate
 
             state = rotate(node_id)
             return {"ok": True, "state": _ratchet_state_public(state)}
-        except Exception as exc:  # noqa: BLE001
+        except RatchetError as exc:
+            # NovaFabric's own message (no state yet, corrupt state by file name).
             return {"ok": False, "node_id": node_id, "error": str(exc)}
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "ok": False, "node_id": node_id,
+                "error": client_error_text(exc, where="ratchet rotate"),
+            }
 
     # ---------- Ops — warm capture daemon status (nova daemon status) ----------
 
@@ -10342,7 +10477,10 @@ def create_app(
                     alive = False
             return {"ok": True, "alive": alive, "socket_path": str(path)}
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "alive": False, "error": str(exc)}
+            return {
+                "ok": False, "alive": False,
+                "error": client_error_text(exc, where="daemon status"),
+            }
 
     # ---------- System card (nova export-system-card, ADR-0085) ----------
 
@@ -10350,11 +10488,15 @@ def create_app(
     async def api_export_system_card(run_id: str) -> dict[str, Any]:
         """Generate and SEAL an auto-generated system/audit card."""
         try:
+            cap = _resolve_capsule(run_id, capsule_dir)
+        except HTTPException as exc:
+            # Our own refusal (unknown run, invalid id, a linked capsule).
+            return {"ok": False, "run_id": run_id, "error": str(exc.detail)}
+        try:
             from novafabric._paths import nova_home
             from novafabric.compliance.system_card import SystemCardGenerator
             from novafabric.evidence.signing import LocalSigner, generate_keypair
 
-            cap = _resolve_capsule(run_id, capsule_dir)
             keys_dir = nova_home() / "keys"
             priv = keys_dir / "ed25519.pem"
             if not priv.exists():
@@ -10365,7 +10507,10 @@ def create_app(
             sealed = generator.seal_card(card, signer)
             return {"ok": True, "run_id": run_id, "card": card, "sealed": sealed}
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "run_id": run_id, "error": str(exc)}
+            return {
+                "ok": False, "run_id": run_id,
+                "error": client_error_text(exc, where="system card export"),
+            }
 
     # ---------- Rebuild metadata DB (nova rebuild-metadata-db, FR-04) ----------
 
@@ -10383,6 +10528,8 @@ def create_app(
         # relative name (including the default) lands in $NOVAFABRIC_HOME/exports
         # rather than in whatever directory the server happened to start in.
         target_db = str(_confine_write(body.get("target_db") or "nova-metadata-rebuild.db"))
+        from novafabric.object_capsule_store.rebuild import RebuildSourceError
+
         try:
             from novafabric.object_capsule_store.backend_router import make_adapter
             from novafabric.object_capsule_store.rebuild import (
@@ -10401,8 +10548,11 @@ def create_app(
                 "time_to_replay_seconds": report.time_to_replay_seconds,
                 "integrity_warnings": list(report.integrity_warnings),
             }
-        except Exception as exc:  # noqa: BLE001
+        except RebuildSourceError as exc:
+            # NovaFabric's fixed refusal of a source that cannot hold the chain log.
             return {"ok": False, "error": str(exc)}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": client_error_text(exc, where="metadata DB rebuild")}
 
     for extra_router in extra_routers:
         app.include_router(extra_router)
@@ -10841,6 +10991,30 @@ def _confine_capsule_root(candidate: Path, capsule_dir: Path) -> Path:
             ),
         )
     return confined
+
+
+def _kg_status_public(status: dict[str, Any]) -> dict[str, Any]:
+    """The known fields of ``KGStore.get_status()``, its error text withheld.
+
+    The store reports a failure as ``error: str(exc)`` (the ``nova kg status``
+    CLI shows it); a response carries the fields below only, with the error
+    replaced by a reference to the server log.
+    """
+    # One constant key at a time, so no other value of the store's dict is copied.
+    public: dict[str, Any] = {}
+    if "store" in status:
+        public["store"] = status["store"]
+    if "store_health" in status:
+        public["store_health"] = status["store_health"]
+    if "edge_count" in status:
+        public["edge_count"] = status["edge_count"]
+    if "node_counts" in status:
+        public["node_counts"] = status["node_counts"]
+    if "db_path" in status:
+        public["db_path"] = status["db_path"]
+    if status.get("error"):
+        public["error"] = withheld_text(str(status["error"]), where="KG status")
+    return public
 
 
 def _resolve_capsule(run_id: str, capsule_dir: Path) -> Path:
