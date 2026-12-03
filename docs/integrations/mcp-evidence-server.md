@@ -20,8 +20,24 @@ It is a different thing from the other MCP surfaces in NovaFabric:
 
 ## Start it
 
-There is no `nova` sub-command for it yet. Run the module with the Python environment that has
-NovaFabric installed:
+`nova mcp serve` starts the server (works today, unreleased: it is on `main` and is not in v0.109.0
+or any earlier release). From a checkout of `main`, or an install of it:
+
+```bash
+uv run nova mcp serve --scope ~/.novafabric/capsules
+```
+
+Once a release includes the command, an MCP client can launch it straight from PyPI with
+[`uvx`](https://docs.astral.sh/uv/guides/tools/), without a separate install step (`novafabric` is
+the package's console script, an alias of `nova`):
+
+```bash
+uvx novafabric mcp serve --scope /abs/path/to/capsules
+```
+
+`nova mcp serve` is a thin launcher: it hands its arguments unchanged to the same server, which
+validates them, and it imports the server only when it runs, so `nova --help` does not load it.
+The module form keeps working and behaves the same:
 
 ```bash
 python -m novafabric.mcp.evidence_server --scope ~/.novafabric/capsules
@@ -32,8 +48,9 @@ child directories** are capsules (`~/.novafabric/capsules` is where `nova captur
 default). Repeat `--scope` to allow more than one directory, up to 16. Each is resolved once to its
 real path when the server starts. The filesystem root is refused.
 
-The process prints protocol messages on stdout and nothing else. Warnings and errors go to stderr.
-It exits 0 when the client closes stdin, and 2 when a `--scope` is not a usable directory.
+The process prints protocol messages on stdout and nothing else (no banner, no progress output).
+Warnings and errors go to stderr. It exits 0 when the client closes stdin, and 2 when `--scope` is
+missing or is not a usable directory, or an argument is not recognized.
 
 ### Client configuration
 
@@ -43,15 +60,20 @@ Most MCP clients take a command and its arguments. In the common `mcpServers` JS
 {
   "mcpServers": {
     "novafabric-evidence": {
-      "command": "python",
-      "args": ["-m", "novafabric.mcp.evidence_server", "--scope", "/abs/path/to/capsules"]
+      "command": "/abs/path/to/venv/bin/nova",
+      "args": ["mcp", "serve", "--scope", "/abs/path/to/capsules"]
     }
   }
 }
 ```
 
-Use the absolute path of the Python interpreter and of the scope directory: clients usually start
-the server without your shell's `PATH`, and a config file does not expand `~`. The test suite
+Use the absolute path of the `nova` executable in the environment where NovaFabric is installed
+from `main`, and of the scope directory: clients usually start the server without your shell's
+`PATH`, and a config file does not expand `~`. Once a release includes `nova mcp serve`, the
+entry can be `"command": "uvx"` with `"args": ["novafabric", "mcp", "serve", "--scope",
+"/abs/path/to/capsules"]` instead. `"command": "/abs/path/to/venv/bin/python"` with
+`"args": ["-m", "novafabric.mcp.evidence_server", "--scope", "/abs/path/to/capsules"]` also
+works. The test suite
 drives the server with the official MCP Python SDK client. Per-client setup (Claude Code, Claude
 Desktop, Cursor, VS Code), what was verified with each, and troubleshooting are in
 [MCP client setup](mcp-client-setup.md).
@@ -189,6 +211,6 @@ yet.
 ## Not in this slice
 
 The following are **not implemented**: structural diff and lineage tools, any tool that returns
-prompt or response content (even with an opt-in), a `nova` CLI entry point, per-call timeouts, the
+prompt or response content (even with an opt-in), per-call timeouts, the
 Streamable HTTP transport, and the 2026-07-28 protocol revision. Verification of a very large
 capsule runs to completion; there is no time limit on it yet.

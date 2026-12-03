@@ -1,4 +1,4 @@
-"""nova mcp — MCP supply-chain risk scanner (E-9)."""
+"""nova mcp — MCP supply-chain risk scanner (E-9) and the evidence server launcher."""
 from __future__ import annotations
 
 import json
@@ -11,7 +11,10 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
-app = typer.Typer(name="mcp", help="Scan MCP servers for supply-chain risks.")
+app = typer.Typer(
+    name="mcp",
+    help="Scan MCP servers for supply-chain risks; serve local capsule evidence over MCP.",
+)
 
 
 class ScanThreshold(str, Enum):
@@ -150,6 +153,55 @@ def risk_report_cmd(
         for f in tool.findings:
             console.print(f"    [{f.severity.value}] {f.category.value} — {f.message}")
             console.print(f"      Evidence: {f.evidence}")
+
+
+@app.command(
+    "serve",
+    context_settings={
+        "allow_extra_args": True,
+        "ignore_unknown_options": True,
+        # `-h` would otherwise pass through to the server's argparse help.
+        "help_option_names": ["-h", "--help"],
+    },
+)
+def serve_cmd(
+    ctx: typer.Context,
+    scope: Annotated[
+        Optional[list[str]],
+        typer.Option(
+            "--scope",
+            metavar="DIR",
+            help=(
+                "A directory whose direct child directories are capsules (for example "
+                "~/.novafabric/capsules). Repeat for more than one (at most 16). "
+                "Required: there is no default scope."
+            ),
+            show_default=False,
+        ),
+    ] = None,
+) -> None:
+    """Run the read-only MCP evidence server over stdio (experimental).
+
+    An MCP client starts this command and talks newline-delimited JSON-RPC on
+    its stdin/stdout. stdout carries protocol messages only; warnings and errors
+    go to stderr. It lists, summarizes and verifies the Run Capsules directly
+    under the --scope directories, and never writes, runs a subprocess, opens
+    the network or returns prompt or response content.
+
+    Same server as `python -m novafabric.mcp.evidence_server`: the arguments
+    are handed to it unchanged and validated there. Exits 0 when the client
+    closes stdin, 2 on a bad or missing --scope.
+
+    \b
+    Examples:
+      nova mcp serve --scope /abs/path/to/capsules
+      uvx novafabric mcp serve --scope /abs/path/to/capsules
+    """
+    # Imported here so `nova --help` and every other command never load the server.
+    from novafabric.mcp.evidence_server import main as evidence_server_main
+
+    argv = [arg for directory in scope or [] for arg in ("--scope", directory)]
+    raise typer.Exit(evidence_server_main([*argv, *ctx.args], prog="nova mcp serve"))
 
 
 card_app = typer.Typer(

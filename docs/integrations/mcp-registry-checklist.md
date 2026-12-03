@@ -15,11 +15,11 @@ before submitting, because they change; the items below were checked against the
 
 - [ ] **The server is in a published release.** *Not met.* It is on `main` only. The newest PyPI
   release, v0.109.0, does not contain `novafabric.mcp.evidence_server`.
-- [ ] **It can be started from the installed package alone.** *Not met.* Today it starts only as
-  `python -m novafabric.mcp.evidence_server --scope DIR`; there is no console script and no `nova`
-  sub-command for it (the [server reference](mcp-evidence-server.md#not-in-this-slice) lists the
-  CLI entry point as not implemented). A registry package entry describes how a client launches
-  the package, so this has to exist first.
+- [ ] **It can be started from the installed package alone.** *Met on `main`, not in a release.*
+  `nova mcp serve --scope DIR` launches it (see the [server reference](mcp-evidence-server.md#start-it)),
+  so a registry package entry can describe the launch as `uvx novafabric mcp serve --scope DIR`
+  through the package's `novafabric` console script. That launch works only once a published
+  release includes the command; check it against that release before submitting.
 - [ ] **The launch arguments in the metadata match `--help` of that release**, including that
   `--scope` is required and has no default. The metadata must not invent a default scope.
 - [ ] **The status label is decided.** Either the server is no longer experimental, or the listing

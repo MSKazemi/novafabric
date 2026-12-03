@@ -9,6 +9,11 @@ The server is not in any published release yet: the module ships after v0.109.0,
 `pip install novafabric` from PyPI does not include it. Install from a checkout of the `main`
 branch until a release includes it.
 
+The examples below start it with `nova mcp serve --scope DIR` (works today, unreleased), the CLI
+launch entry for the same server. Once a release includes it, `uvx novafabric mcp serve --scope
+DIR` launches it from PyPI with no separate install. `python -m novafabric.mcp.evidence_server
+--scope DIR` keeps working and is the form the client checks below were run with.
+
 ## What was verified, and with what
 
 Checked on 2026-11-28 on Linux with Python 3.12, from a wheel built from `main` and installed into
@@ -30,18 +35,20 @@ client version and what you ran is welcome.
 
 You need two absolute paths.
 
-1. **The Python interpreter of the environment where NovaFabric is installed.** MCP clients start
+1. **The `nova` executable of the environment where NovaFabric is installed.** MCP clients start
    the server themselves, usually without your shell's `PATH` or activated virtual environment, so
-   a bare `python` often finds an interpreter without NovaFabric. From the environment that has
-   NovaFabric, print the interpreter path and check that it can start the server:
+   a bare `nova` (or `python`) often finds nothing, or an install without the server. From the
+   environment that has NovaFabric, print the path and check that it can start the server:
 
    ```bash
-   python -c "import sys; print(sys.executable)"
-   /abs/path/to/venv/bin/python -m novafabric.mcp.evidence_server --help
+   command -v nova
+   /abs/path/to/venv/bin/nova mcp serve --help
    ```
 
-   The second command prints `usage: python -m novafabric.mcp.evidence_server [-h] --scope DIR`
-   and exits 0.
+   The second command prints `Usage: nova mcp serve [OPTIONS]` and exits 0. With the module form,
+   use the interpreter instead (`python -c "import sys; print(sys.executable)"`), and
+   `/abs/path/to/venv/bin/python -m novafabric.mcp.evidence_server --help` prints
+   `usage: python -m novafabric.mcp.evidence_server [-h] --scope DIR`.
 
 2. **The scope directory**, the directory whose *direct child directories* are capsules.
    `nova capture` writes to `$NOVAFABRIC_HOME/capsules`, which is `~/.novafabric/capsules` unless
@@ -55,7 +62,14 @@ matches the `serverInfo.name` the server reports, but any name works.
 
 ## Claude Code
 
-**Verified: connects** (Claude Code 2.1.332). Register the server and check it:
+Register the server with the `nova mcp serve` launcher:
+
+```bash
+claude mcp add novafabric-evidence -- /abs/path/to/venv/bin/nova mcp serve \
+  --scope /abs/path/to/capsules
+```
+
+**Verified: connects** (Claude Code 2.1.332) with the module form, which starts the same server:
 
 ```bash
 claude mcp add novafabric-evidence -- /abs/path/to/venv/bin/python \
@@ -69,7 +83,8 @@ claude mcp list
 Two details that matter:
 
 - **The `--` is required.** Everything after it is the server's command line. Without it,
-  `claude mcp add` reads `-m` as one of its own options and stops with `error: unknown option '-m'`.
+  `claude mcp add` reads the server's options as its own: with the module form it stops with
+  `error: unknown option '-m'`, and `--scope` would be taken as Claude Code's own `--scope`.
 - **`claude mcp add` has its own `-s, --scope`** (`local`, `user` or `project`): where Claude Code
   stores the entry. It is unrelated to the server's `--scope DIR`. Put Claude Code's options before
   the server name, for example `claude mcp add -s user novafabric-evidence -- …`.
@@ -107,12 +122,16 @@ paths. See [Connect to local MCP servers](https://modelcontextprotocol.io/docs/d
 {
   "mcpServers": {
     "novafabric-evidence": {
-      "command": "/abs/path/to/venv/bin/python",
-      "args": ["-m", "novafabric.mcp.evidence_server", "--scope", "/abs/path/to/capsules"]
+      "command": "/abs/path/to/venv/bin/nova",
+      "args": ["mcp", "serve", "--scope", "/abs/path/to/capsules"]
     }
   }
 }
 ```
+
+Once a release includes `nova mcp serve`, `"command": "uvx"` with `"args": ["novafabric", "mcp",
+"serve", "--scope", "/abs/path/to/capsules"]` works without a local install; `uvx` itself must
+then be on the client's `PATH` or given by absolute path.
 
 ## Cursor
 
@@ -280,6 +299,8 @@ Of the five lines in `requests.jsonl`, one is a notification, which gets no resp
 |---|---|
 | `claude mcp add` stops with `error: unknown option '-m'` | The `--` before the server command is missing. |
 | The client reports the server failed to connect or the connection closed (Claude Code: `✘ Failed to connect`) | The server exited at startup. Run the exact `command` and `args` from your config in a terminal; the reason is on stderr. The two common ones are below. |
+| The client gives up while `nova mcp serve` is still starting | `nova mcp serve` starts in about 3 s because it loads the whole `nova` CLI first; `python -m novafabric.mcp.evidence_server` starts in about 0.2 s. Raise the client's connect (startup) timeout, or use the module form. |
+| `nova mcp serve` reports there is no `serve` command | The installed release predates it (v0.109.0 and earlier). Install from `main`, or use the module form from an install of `main`. |
 | `No module named 'novafabric'`, or `No module named novafabric.mcp.evidence_server` | The first: the `command` is an interpreter without NovaFabric. The second: it has a release that predates the server (v0.109.0 and earlier). Use the absolute interpreter path from [Before you configure any client](#before-you-configure-any-client), from an install of `main`. |
 | `error: scope '…' is not a directory` (exit 2) | The path does not exist, or it starts with `~` or holds a variable the client did not expand. Use an absolute path. |
 | `error: scope '/' is the filesystem root` (exit 2) | Name the directory that holds your capsules instead. |
