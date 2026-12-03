@@ -1362,7 +1362,7 @@ Options:
 | Mode | Re-executes command? | Re-executes models? | Re-executes tools? | Output |
 |---|---|---|---|---|
 | `forensic` | No | No | No | Inspection report |
-| `mocked` | Yes (Python workloads) | OpenAI `chat.completions` and Responses API, Anthropic `messages` — sync or async, streamed or not: from the capsule. `parse`, legacy completions, Anthropic `messages.stream()`, `with_raw_response`: refused (live with `--permissive`). A capsule recording a model call no served surface can serve (Ollama, Hugging Face, other providers): refused before spawning (`ModelSurfaceNotServable`; live and reported with `--permissive`) | MCP `ClientSession.call_tool`: from the capsule, unmatched calls refused (live with `--permissive` only with `--allow-unknown-mutation`). Functions declared with `novafabric.capture.record.tool` (experimental, ADR-0306): from the capsule before the body runs, unmatched or unservable calls refused (live with `--permissive` only if an `--allow-*` flag permits the declared mutation class). Every other tool: **live** | Replay result with served/unmatched counters and any divergence |
+| `mocked` | Yes (Python workloads) | From the capsule: OpenAI `chat.completions` and Responses API, Anthropic `messages` — sync or async, streamed or not. Experimental: Ollama `/api/chat` and `/api/generate`; AWS Bedrock `Converse` / `ConverseStream`; a call sent through `httpx` or `requests` to a model host in the URL registry, from its recorded response bytes (for example Hugging Face Inference, Google Gemini, Google Vertex AI, Mistral, raw HTTP to OpenAI or Anthropic, and OpenAI-compatible local servers added with a registry override). `parse`, legacy completions, Anthropic `messages.stream()`, `with_raw_response`: refused (live with `--permissive`). A capsule recording a model call none of these serves (its response was not recorded): refused before spawning (`ModelSurfaceNotServable`; live and reported with `--permissive`) | MCP `ClientSession.call_tool`: from the capsule, unmatched calls refused (live with `--permissive` only with `--allow-unknown-mutation`). Functions declared with `novafabric.capture.record.tool` (experimental, ADR-0306): from the capsule before the body runs, unmatched or unservable calls refused (live with `--permissive` only if an `--allow-*` flag permits the declared mutation class). Every other tool: **live** | Replay result with served/unmatched counters and any divergence |
 | `semantic` | No | No | No | Similarity score (0–1.0) across model call responses |
 | `exact` | No | No | No | Eligibility check: deterministic env + seeded calls |
 | `intervention` | Yes | Substituted + recorded (warn on divergence) | **Live** (no tool dispatcher) | Counterfactual capsule marked `replay_mode: intervention` (experimental, ADR-0086) |
@@ -1387,10 +1387,13 @@ records `intervention.downstream_reexecuted: false`. `exact` reports it not elig
 `forensic` and `semantic` work as for any capsule. See
 [which capsules each mode accepts](architecture/replay-modes.md#which-capsules-each-mode-accepts).
 
-**Model calls replay cannot serve** (works today, new in v0.109.0; ADR-0319). A capsule that records a
-model call on a surface `mocked` does not serve — an Ollama, Hugging Face `InferenceClient`
-or other provider's HTTP call, which the wire hook records without a response — or a
-served-surface call whose response was not recorded, is refused before anything is
+**Model calls replay cannot serve** (works today, new in v0.109.0; ADR-0319). `nova replay --help`
+lists the model calls `mocked` serves; the list is generated from the replay engine's table
+of served surfaces, so it cannot drift from the code. A capsule that records a model call
+none of them serves — one whose response was not recorded, for example
+`NOVAFABRIC_CAPTURE_WIRE_RESPONSES=off`, a capsule recorded before the surface was served, a
+binary or non-UTF-8 body, a body over the size cap, or a client the wire layer does not read,
+such as `aiohttp` — is refused before anything is
 spawned: `status: aborted`, `error.type: ModelSurfaceNotServable` (count and endpoint
 host per `gen_ai.system`), exit 1, also under `--dry-run`. `--permissive` runs it — the
 call goes live — and reports `model_calls_not_servable` and

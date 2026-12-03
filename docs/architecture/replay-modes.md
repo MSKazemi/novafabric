@@ -155,8 +155,11 @@ before this change has no facet and is refused with the same message as before.
 
 **Model calls replay cannot serve** (works today, ADR-0319). Capture records an
 HTTP call to any model-registry host as a model call — Ollama, the Hugging Face
-`InferenceClient`, other providers' raw HTTP — with `gen_ai.system` set and no
-response. `replay/_servability.py:classify` puts every record of
+`InferenceClient`, other providers' raw HTTP — with `gen_ai.system` set. Since
+ADR-0320 (Ollama chat/generate) and ADR-0324 (generic wire, both experimental) it
+records the response too, and mocked replay serves it; a call whose response was
+not recorded (`NOVAFABRIC_CAPTURE_WIRE_RESPONSES=off`, an older capsule, a binary,
+non-UTF-8 or over-cap body, a client the wire layer does not read) has none. `replay/_servability.py:classify` puts every record of
 `model-calls.jsonl` in one class: **servable** (a surface in
 `SERVED_SURFACES` serves it: a recorded response or a recorded SDK error),
 **not servable** (a logical model call no surface serves, including a served
