@@ -1,0 +1,67 @@
+---
+# Bring both schema tracks to the installed release's head. Runs on EVERY play, after
+# the configuration is written and before the service is (re)started: a migration that
+# failed on an earlier run is retried here, and the server (whose schema-skew guard
+# refuses a schema behind the release) only starts after it succeeded.
+#
+# Both tracks, MetadataStore first, the order of the Docker image and the Helm chart.
+# Each keeps its own version table (alembic_version_metadata and alembic_version), so
+# with Postgres they share one database. On a database an earlier build stamped, the
+# MetadataStore track moves its stamp out of alembic_version once (upgrade guide §4b).
+#
+# Each command runs in a transient systemd unit that reads secrets.env itself; no
+# secret is in these tasks' arguments or environment. At head a migration changes
+# nothing, but `nova db upgrade` prints the same lines either way, so "changed" is
+# decided by a record of the release and backend the last completed migration ran for
+# (and by the one-time stamp-move message).
+
+- name: Read the record of the last completed migration
+  ansible.builtin.slurp:
+    src: "{{ novafabric_migration_record_path }}"
+  register: novafabric_migration_record_file
+  failed_when: false
+
+- name: Decide whether this release and backend were migrated before
+  ansible.builtin.set_fact:
+    novafabric_migration_pending: >-
+      {{ (novafabric_migration_record_file.content | default('') | b64decode | trim)
+         != novafabric_migration_record }}
+
+- name: Run the MetadataStore migrations
+  ansible.builtin.command:
+    argv: "{{ novafabric_systemd_run + ['--unit=' ~ novafabric_service_name ~ '-migrate-metadata', '--'] + novafabric_nova_argv }}"
+  vars:
+    novafabric_nova_argv:
+      - "{{ novafabric_nova_bin }}"
+      - db
+      - upgrade
+      - --backend
+      - "{{ novafabric_backend }}"
+  register: novafabric_migrate_metadata
+  changed_when: >-
+    novafabric_migration_pending | bool
+    or 'moved the MetadataStore stamp' in (novafabric_migrate_metadata.stdout ~ novafabric_migrate_metadata.stderr)
+  no_log: "{{ novafabric_no_log }}"
+
+- name: Run the registry migrations
+  ansible.builtin.command:
+    argv: "{{ novafabric_systemd_run + ['--unit=' ~ novafabric_service_name ~ '-migrate-registry', '--'] + novafabric_nova_argv }}"
+  vars:
+    novafabric_nova_argv:
+      - "{{ novafabric_nova_bin }}"
+      - db
+      - upgrade
+      - --track
+      - registry
+      - --backend
+      - "{{ novafabric_backend }}"
+  changed_when: novafabric_migration_pending | bool
+  no_log: "{{ novafabric_no_log }}"
+
+- name: Record the completed migration
+  ansible.builtin.copy:
+    content: "{{ novafabric_migration_record }}\n"
+    dest: "{{ novafabric_migration_record_path }}"
+    owner: root
+    group: root
+    mode: "0644"

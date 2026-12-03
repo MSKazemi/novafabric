@@ -53,7 +53,7 @@ the same number before tagging. So one number names all four for a given release
 | Shared server on one host (Postgres) | [Server deployment](server-deployment.md) Scenario 2, then Scenarios 3/4 for auth | **experimental** |
 | Container / Compose | [Server deployment](server-deployment.md) Scenario 6. v0.109.0's source-tree compose file hardcodes demo passwords; on `main` it requires real secrets and adds a preflight and a versioned bundle, **unreleased (main)** (§3a) | **experimental** |
 | Kubernetes (Helm) | [Helm chart README](../../deploy/helm/novafabric/README.md) + [Server deployment](server-deployment.md) Scenario 5 | **experimental** |
-| Single host under systemd (Ansible) | No Ansible role in v0.109.0. One is proposed in PR #354 (in review) | not in v0.109.0 |
+| Single host under systemd (Ansible) | [Ansible role](../../deploy/ansible/README.md) + [Server deployment](server-deployment.md) Scenario 7. Not in v0.109.0, **unreleased (main)** | **experimental** |
 | Air-gapped site | [Air-gapped install](air-gapped-install.md) §2 (wheel mirroring). **Unreleased (main):** a signed bundle with a complete wheelhouse and a standard-library offline verifier ([Air-gapped install](air-gapped-install.md) §8), and an offline check of a whole air-gap release directory ([Installation](../installation.md#air-gap-release-directory-experimental)) | wheel mirroring **works today**; the bundle and directory check **experimental** |
 | HPC / SLURM / cluster capture | [Operator guide](../operator-guide.md) §3 + [Cluster-scale migration](cluster-scale-migration.md) | **experimental**, partial |
 
@@ -487,10 +487,9 @@ First moves for any incident ([Incident runbook](incident-runbook.md)):
 - **Release engineering** (cutting a tag, the CI-green gate): [release process](../release-process.md).
 - **A signed release manifest, post-publish verification from a clean runner, and yank/deprecate
   procedures:** issue #221 (open). Not available in v0.109.0.
-- **Ansible single-host install:** PR #354 (in review). Until it merges, this page does not depend
-  on it.
 - **Merged on `main` after v0.109.0, linked above, unreleased (main):** the complete air-gap wheelhouse
   with an offline verifier ([Air-gapped install](air-gapped-install.md) §8), the Compose secrets
-  bootstrap, preflight and release bundle (§3a), and the Kind install smoke for the chart (§1).
+  bootstrap, preflight and release bundle (§3a), the Kind install smoke for the chart (§1), and the
+  single-host Ansible role (§1).
 - **Reference pages:** [deployment matrix](deployment-matrix.md) (every path with its CI evidence) and
   [CI workflows](../ci.md) (every workflow, what it gates).
