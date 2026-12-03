@@ -5,6 +5,7 @@ import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
 import CopyButton from '../../../ui/CopyButton';
 import { EU_TIER_CONFIG, NIST_IMPACT_CONFIG } from './tiers';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 export default function ManualClassifyPanel() {
   const [name, setName] = useState('');
@@ -42,9 +43,9 @@ export default function ManualClassifyPanel() {
   }, [name, description, useCaseDomain, deploymentContext, usesBiometrics, affectsFundamentalRights, isGeneralPurpose]);
 
   const inputClass =
-    'text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none';
+    `${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`;
   const textareaClass =
-    'w-full text-[10px] rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-2 font-mono focus:border-[var(--color-accent)] focus:outline-none resize-y min-h-[80px]';
+    `${FIELD_EDGE} w-full text-[10px] rounded bg-[var(--color-bg-sunken)] px-2.5 py-2 font-mono focus:outline-none resize-y min-h-[80px]`;
 
   const euTier = typeof result?.eu_ai_act_tier === 'string' ? result.eu_ai_act_tier : null;
   // The server's ClassificationResult names these `nist_rmf_impact` and `omb_flags` (a list);

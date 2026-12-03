@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { api } from '../../../../lib/api';
 import CopyButton from '../../../ui/CopyButton';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 export default function EuAiActExportPanel() {
   const [fromDate, setFromDate] = useState('');
@@ -52,7 +53,7 @@ export default function EuAiActExportPanel() {
             placeholder="2026-01-01T00:00:00Z"
             value={fromDate}
             onChange={e => setFromDate(e.target.value)}
-            className="text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none"
+            className={`${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none`}
           />
         </div>
         <div className="flex flex-col gap-1">
@@ -63,7 +64,7 @@ export default function EuAiActExportPanel() {
             placeholder="2026-12-31T23:59:59Z"
             value={toDate}
             onChange={e => setToDate(e.target.value)}
-            className="text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none"
+            className={`${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none`}
           />
         </div>
         <button

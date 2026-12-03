@@ -154,7 +154,7 @@ export default function AlertsTab({ onInvestigate }: AlertsTabProps = {}) {
       icon="alerts"
       subtitle="Operational alerts (quota, rate-limit, policy, drift, seal, backup) and their delivery outcomes"
       cli={['nova audit-log export', 'nova events emit']}
-      help="Read-only feed from the hash-chained audit log + ops.* events. Configure outbound delivery server-side with NOVA_ALERTS_* (Slack/PagerDuty/email/webhook). Alerting is OFF by default (ADR-0192). Triage (per row, experimental) opens a read-only panel: the run the alert source recorded — or “no run linked” — links to the run, its Events and Integrity views when the alert carries a run id (each missing id is named), a timeline, and copyable next commands; it runs nothing. The words next to the pause button say how current the table is (live, paused, update failed, offline); a failed refresh keeps the last good rows and retries with growing delays."
+      help="Read-only feed from the hash-chained audit log + ops.* events. Configure outbound delivery server-side with NOVA_ALERTS_* (Slack/PagerDuty/email/webhook). Alerting is OFF by default (ADR-0192). Triage (per row, experimental) opens a read-only panel: the run the alert source recorded — or “no run linked” — links to the run, its Events and Integrity views when the alert carries a run id (each missing id is named), a timeline, and copyable next commands; it runs nothing. The words next to the pause button say how current the table is (live, paused, update failed, offline); a failed refresh keeps the last good rows and retries with growing delays, but a refusal (HTTP 403) clears them and says access was refused."
       actions={
         <>
           <PollFreshnessIndicator tracker={query.tracker} intervalMs={ALERTS_POLL_MS} subject="Alerts" />
@@ -207,7 +207,14 @@ export default function AlertsTab({ onInvestigate }: AlertsTabProps = {}) {
           rowKey={(row) => row.id}
           loading={query.loading && !data}
           // A failed refresh keeps the last good rows; the indicator says they are stale.
-          error={data ? null : query.error}
+          // A refusal (403) clears them and says so here.
+          error={
+            data
+              ? null
+              : query.refusal !== null
+                ? `Access refused (${query.refusal}). The rows shown before were cleared; ask for a token whose scope can read alerts.`
+                : query.error
+          }
           onRetry={() => void query.refresh()}
           rowHeight={36}
           rowActions={(row) => (

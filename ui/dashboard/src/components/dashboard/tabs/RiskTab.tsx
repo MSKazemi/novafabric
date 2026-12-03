@@ -13,6 +13,7 @@ import { useMutation } from '../../../lib/useMutation';
 import { useUrlState } from '../../../lib/useUrlState';
 import TabShell from './TabShell';
 import ActionButton from '../../ui/ActionButton';
+import { FIELD_EDGE } from '../../../lib/fieldClass';
 
 function StatusChip({ status }: { status: string }) {
   const s = status.toLowerCase();
@@ -62,7 +63,7 @@ export default function RiskTab({ onNavigate }: { onNavigate?: (t: Tab) => void 
             value={runId}
             onChange={(e) => setRunId(e.target.value)}
             placeholder="01JABC…"
-            className="w-64 px-2 py-1 text-xs font-mono rounded border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text)]"
+            className={`${FIELD_EDGE} w-64 px-2 py-1 text-xs font-mono rounded bg-[var(--color-bg)] text-[var(--color-text)]`}
           />
         </label>
         <ActionButton onClick={() => assure.run(rid)} pending={assure.pending} disabled={disabled} variant="primary">Assure</ActionButton>

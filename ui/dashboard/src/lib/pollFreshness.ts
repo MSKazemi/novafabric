@@ -9,7 +9,10 @@
  *
  *   live · loading… · refreshing… · paused — showing data from HH:MM ·
  *   update failed — showing data from HH:MM · offline — showing data from HH:MM ·
- *   not updated since HH:MM
+ *   not updated since HH:MM · access refused — nothing shown
+ *
+ * The one exception to "keep the last good data" is a refusal (HTTP 403): the
+ * token may no longer read this panel, so what it showed is dropped, not kept.
  *
  * It also computes the next poll delay: the normal interval while healthy,
  * capped jittered exponential backoff after consecutive failures, so a dead
@@ -40,12 +43,19 @@ export interface PollTracker {
   paused: boolean;
   /** The browser reports no network (`navigator.onLine === false`). */
   browserOffline: boolean;
+  /**
+   * The last refresh was refused (HTTP 403): the data held before was dropped.
+   * Cleared by the next attempt that ends any other way (success or another
+   * kind of failure), so a later network error is not reported as a refusal.
+   */
+  refused: boolean;
 }
 
 export type PollEvent =
   | { type: 'poll-started' }
   | { type: 'poll-ok'; at: number }
   | { type: 'poll-failed'; at: number }
+  | { type: 'poll-refused'; at: number }
   | { type: 'paused' }
   | { type: 'resumed' }
   | { type: 'browser-offline' }
@@ -58,7 +68,8 @@ export type PollPhase =
   | 'paused'
   | 'retrying'
   | 'offline'
-  | 'stale';
+  | 'stale'
+  | 'refused';
 
 export const INITIAL_POLL_TRACKER: PollTracker = {
   lastSuccessAt: null,
@@ -66,6 +77,7 @@ export const INITIAL_POLL_TRACKER: PollTracker = {
   inFlight: false,
   paused: false,
   browserOffline: false,
+  refused: false,
 };
 
 export function reducePoll(s: PollTracker, e: PollEvent): PollTracker {
@@ -73,9 +85,14 @@ export function reducePoll(s: PollTracker, e: PollEvent): PollTracker {
     case 'poll-started':
       return s.inFlight ? s : { ...s, inFlight: true };
     case 'poll-ok':
-      return { ...s, inFlight: false, failures: 0, lastSuccessAt: e.at };
+      return { ...s, inFlight: false, failures: 0, lastSuccessAt: e.at, refused: false };
     case 'poll-failed':
-      return { ...s, inFlight: false, failures: s.failures + 1 };
+      // Not a refusal: back to the ordinary retrying phase. Data dropped by an
+      // earlier refusal stays dropped (lastSuccessAt stays null).
+      return { ...s, inFlight: false, failures: s.failures + 1, refused: false };
+    case 'poll-refused':
+      // Nothing is shown any more, so there is no "data from HH:MM" to label.
+      return { ...s, inFlight: false, failures: s.failures + 1, lastSuccessAt: null, refused: true };
     case 'paused':
       return s.paused ? s : { ...s, paused: true };
     case 'resumed':
@@ -96,6 +113,7 @@ export function staleAfterMs(intervalMs: number): number {
 
 export function pollPhase(s: PollTracker, now: number, intervalMs: number): PollPhase {
   if (s.browserOffline) return 'offline';
+  if (s.refused) return 'refused';
   if (s.paused) return s.lastSuccessAt === null && s.inFlight ? 'connecting' : 'paused';
   if (s.failures > 0) return 'retrying';
   if (s.lastSuccessAt === null) return 'connecting';
@@ -187,6 +205,14 @@ export function describePollFreshness(
         detail: updated,
         tone: 'bad',
         title: 'No refresh has succeeded for longer than the refresh interval; the data shown is not current.',
+      };
+    case 'refused':
+      return {
+        label: 'access refused — nothing shown',
+        detail: null,
+        tone: 'bad',
+        title:
+          'The server refused this request (HTTP 403): the token in use may not read this panel. The data shown before was cleared; retries continue with growing delays.',
       };
     case 'connecting':
     default:

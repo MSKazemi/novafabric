@@ -14,6 +14,7 @@ import Button from '../../ui/primitives/Button';
 import EmptyState from '../../ui/EmptyState';
 import TriagePanel from '../triage/TriagePanel';
 import { incidentTriage } from '../triage/triageModel';
+import { FIELD_EDGE } from '../../../lib/fieldClass';
 
 const SEVERITIES = ['critical', 'high', 'medium', 'low'];
 const NEXT_STATUS: Record<string, string | null> = { open: 'reported', reported: 'closed', closed: null };
@@ -145,21 +146,21 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
             <label className="flex flex-col gap-1 text-[10px] text-[var(--color-text-faint)]">
               Title
-              <input value={title} onChange={(e) => setTitle(e.target.value)} className="px-2 py-1 text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text)]" />
+              <input value={title} onChange={(e) => setTitle(e.target.value)} className={`${FIELD_EDGE} px-2 py-1 text-xs rounded bg-[var(--color-bg)] text-[var(--color-text)]`} />
             </label>
             <label className="flex flex-col gap-1 text-[10px] text-[var(--color-text-faint)]">
               Classification
-              <input value={classification} onChange={(e) => setClassification(e.target.value)} placeholder="e.g. critical_infrastructure_disruption" className="px-2 py-1 text-xs font-mono rounded border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text)]" />
+              <input value={classification} onChange={(e) => setClassification(e.target.value)} placeholder="e.g. critical_infrastructure_disruption" className={`${FIELD_EDGE} px-2 py-1 text-xs font-mono rounded bg-[var(--color-bg)] text-[var(--color-text)]`} />
             </label>
             <label className="flex flex-col gap-1 text-[10px] text-[var(--color-text-faint)]">
               Severity
-              <select value={severity} onChange={(e) => setSeverity(e.target.value)} className="px-2 py-1 text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text)]">
+              <select value={severity} onChange={(e) => setSeverity(e.target.value)} className={`${FIELD_EDGE} px-2 py-1 text-xs rounded bg-[var(--color-bg)] text-[var(--color-text)]`}>
                 {SEVERITIES.map((s) => <option key={s} value={s}>{s}</option>)}
               </select>
             </label>
             <label className="flex flex-col gap-1 text-[10px] text-[var(--color-text-faint)]">
               Occurred at (ISO, optional)
-              <input value={occurredAt} onChange={(e) => setOccurredAt(e.target.value)} placeholder="2026-06-19T12:00:00Z" className="px-2 py-1 text-xs font-mono rounded border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text)]" />
+              <input value={occurredAt} onChange={(e) => setOccurredAt(e.target.value)} placeholder="2026-06-19T12:00:00Z" className={`${FIELD_EDGE} px-2 py-1 text-xs font-mono rounded bg-[var(--color-bg)] text-[var(--color-text)]`} />
             </label>
           </div>
           <ActionButton onClick={() => open.run()} pending={open.pending} disabled={!title.trim() || !classification.trim()} variant="primary">Open incident</ActionButton>

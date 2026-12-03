@@ -1,5 +1,6 @@
 import { Suspense, lazy, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { api } from '../../../lib/api';
+import { FIELD_EDGE } from '../../../lib/fieldClass';
 import type { Tab } from '../Sidebar';
 import {
   CAPTURE_LEVELS,
@@ -22,7 +23,7 @@ interface OnboardingPanelProps {
 const FOCUS_RING =
   'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-accent)]';
 const CONTROL =
-  `w-full rounded border border-[var(--color-border-strong)] bg-[var(--color-bg)] px-2.5 py-1.5 text-sm text-[var(--color-text)] ${FOCUS_RING}`;
+  `${FIELD_EDGE} w-full rounded bg-[var(--color-bg)] px-2.5 py-1.5 text-sm text-[var(--color-text)] ${FOCUS_RING}`;
 const BUTTON =
   `rounded border border-[var(--color-border-strong)] px-3 py-1.5 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-bg-sunken)] disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS_RING}`;
 

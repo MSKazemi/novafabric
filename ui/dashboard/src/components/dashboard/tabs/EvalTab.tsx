@@ -11,6 +11,7 @@ import TabShell from './TabShell';
 import DataTable, { type Column } from '../../ui/DataTable';
 import ActionButton from '../../ui/ActionButton';
 import EmptyState from '../../ui/EmptyState';
+import { FIELD_EDGE } from '../../../lib/fieldClass';
 
 interface Suite {
   suite_id: string;
@@ -96,7 +97,7 @@ export default function EvalTab() {
               value={runId}
               onChange={(e) => setRunId(e.target.value)}
               placeholder="01JABC…"
-              className="w-56 px-2 py-1 text-xs font-mono rounded border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text)]"
+              className={`${FIELD_EDGE} w-56 px-2 py-1 text-xs font-mono rounded bg-[var(--color-bg)] text-[var(--color-text)]`}
             />
           </label>
           <label className="flex flex-col gap-1 text-[10px] text-[var(--color-text-faint)]">
@@ -104,7 +105,7 @@ export default function EvalTab() {
             <select
               value={suite}
               onChange={(e) => setSuite(e.target.value)}
-              className="w-44 px-2 py-1 text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text)]"
+              className={`${FIELD_EDGE} w-44 px-2 py-1 text-xs rounded bg-[var(--color-bg)] text-[var(--color-text)]`}
             >
               <option value="">Select suite…</option>
               {suites.map((s) => <option key={s.suite_id} value={s.suite_id}>{s.suite_id}</option>)}
@@ -150,7 +151,7 @@ export default function EvalTab() {
               onChange={(e) => setBaseline(e.target.value)}
               rows={4}
               placeholder='{"metrics": [...]}'
-              className="px-2 py-1 text-[10px] font-mono rounded border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text)]"
+              className={`${FIELD_EDGE} px-2 py-1 text-[10px] font-mono rounded bg-[var(--color-bg)] text-[var(--color-text)]`}
             />
           </label>
           <label className="flex flex-col gap-1 text-[10px] text-[var(--color-text-faint)]">
@@ -160,7 +161,7 @@ export default function EvalTab() {
               onChange={(e) => setCandidate(e.target.value)}
               rows={4}
               placeholder='{"metrics": [...]}'
-              className="px-2 py-1 text-[10px] font-mono rounded border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text)]"
+              className={`${FIELD_EDGE} px-2 py-1 text-[10px] font-mono rounded bg-[var(--color-bg)] text-[var(--color-text)]`}
             />
           </label>
         </div>
@@ -170,7 +171,7 @@ export default function EvalTab() {
             <input
               value={alpha}
               onChange={(e) => setAlpha(e.target.value)}
-              className="w-20 px-2 py-1 text-xs font-mono rounded border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text)]"
+              className={`${FIELD_EDGE} w-20 px-2 py-1 text-xs font-mono rounded bg-[var(--color-bg)] text-[var(--color-text)]`}
             />
           </label>
           <ActionButton

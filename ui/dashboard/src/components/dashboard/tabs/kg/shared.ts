@@ -6,6 +6,8 @@
 // Reference: the private design/adr/0067-capsule-knowledge-graph-v1.md
 // (public index: docs/decisions.md).
 
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
+
 export interface KGStatus {
   store: string;
   store_health: string;
@@ -38,7 +40,7 @@ export interface ToolEdge extends KGEdge { tool_id: string }
 export interface MCPServerEdge { server_id: string; server_name: string; call_count: number }
 
 export const inputClass =
-  'text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none';
+  `${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`;
 
 export const labelClass =
   'text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]';

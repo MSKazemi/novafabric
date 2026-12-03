@@ -15,6 +15,7 @@ import {
   type FairnessReport,
   type UsageBreakdown,
 } from '../../lib/api';
+import { FIELD_EDGE } from '../../lib/fieldClass';
 
 type Tool = 'attribute' | 'fairness' | 'usage-breakdown';
 
@@ -58,7 +59,7 @@ const TOOLS: Array<{ id: Tool; label: string; cli: string; sample: string }> = [
 ];
 
 const inputClass =
-  'text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none';
+  `${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`;
 
 type Result =
   | { tool: 'attribute'; data: SpendAttribution }

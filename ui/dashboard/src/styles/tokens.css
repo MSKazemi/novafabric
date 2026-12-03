@@ -5,6 +5,9 @@
   --color-bg-sunken: #050507;
   --color-border: #1f1f24;
   --color-border-strong: #2a2a32;
+  /* Resting edge of form fields (inputs, selects, textareas): >= 3:1 against bg,
+     bg-raised and bg-sunken (WCAG 2.2 SC 1.4.11). Not for panels or dividers. */
+  --color-border-control: #6b6b75;
 
   --color-text: #e6e6ea;
   --color-text-muted: #a8a8b3;
@@ -111,6 +114,7 @@
   --color-bg-sunken: #f3f3f5;
   --color-border: #d8d8dd;
   --color-border-strong: #b4b4bd;
+  --color-border-control: #7c7c85;    /* >= 3:1 on bg, bg-raised, bg-sunken */
 
   --color-text: #14141a;
   --color-text-muted: #4a4a55;        /* AAA contrast on bg-raised */
@@ -143,6 +147,7 @@
     --color-bg-sunken: #f3f3f5;
     --color-border: #d8d8dd;
     --color-border-strong: #b4b4bd;
+    --color-border-control: #7c7c85;
 
     --color-text: #14141a;
     --color-text-muted: #4a4a55;

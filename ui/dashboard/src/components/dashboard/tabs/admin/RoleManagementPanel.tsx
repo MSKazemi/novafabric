@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { api, type RolesListResult } from '../../../../lib/api';
 import { Panel, SectionHeading } from './helpers';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 const ROLES = ['reader', 'writer', 'admin', 'auditor'] as const;
 type RoleValue = (typeof ROLES)[number];
@@ -15,7 +16,7 @@ export default function RoleManagementPanel({
   onChanged: () => void;
 }) {
   const inputClass =
-    'w-full rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 text-xs font-mono text-[var(--color-text)] focus:outline-none focus:ring-1 focus:ring-[var(--color-accent)]';
+    `${FIELD_EDGE} w-full rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 text-xs font-mono text-[var(--color-text)] focus:outline-none focus:ring-1 focus:ring-[var(--color-accent)]`;
   const labelClass = 'block text-[10px] font-mono text-[var(--color-text-faint)] mb-1';
 
   const [assignSubject, setAssignSubject] = useState('');

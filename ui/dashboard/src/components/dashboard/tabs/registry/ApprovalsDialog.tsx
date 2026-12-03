@@ -5,6 +5,7 @@
  */
 import type { AssetSummary } from '../../../../lib/api';
 import type { ApprovalRecord } from './useRegistryActions';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 export default function ApprovalsDialog({
   asset,
@@ -93,7 +94,7 @@ export default function ApprovalsDialog({
               <select
                 value={role}
                 onChange={e => setRole(e.target.value)}
-                className="mt-1 w-full rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono text-xs"
+                className={`${FIELD_EDGE} mt-1 w-full rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono text-xs`}
               >
                 <option value="reviewer">reviewer</option>
                 <option value="security">security</option>
@@ -108,7 +109,7 @@ export default function ApprovalsDialog({
               onChange={e => setNote(e.target.value)}
               placeholder="e.g. reviewed model card, no issues found"
               rows={2}
-              className="mt-1 w-full rounded border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2 text-xs focus:border-[var(--color-accent)] focus:outline-none"
+              className={`${FIELD_EDGE} mt-1 w-full rounded bg-[var(--color-bg)] px-3 py-2 text-xs focus:outline-none`}
             />
           </label>
           <div className="flex gap-2 justify-end">

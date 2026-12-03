@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { clsx } from 'clsx';
 import { COMMANDS, JOURNEY_LABELS, type CommandDef, type Journey } from './commandRegistry';
+import { FIELD_EDGE } from '../../../lib/fieldClass';
 
 const JOURNEY_ORDER: Journey[] = ['debug', 'govern', 'audit', 'infra'];
 
@@ -58,7 +59,7 @@ export default function CommandList({
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Filter commands…"
           aria-label="Filter commands"
-          className="w-full rounded border border-[var(--color-border)] bg-[var(--color-bg-raised)] px-2.5 py-1.5 text-xs font-mono text-[var(--color-text)] placeholder:text-[var(--color-text-faint)] focus:outline-none focus:border-[var(--color-accent)]"
+          className={`${FIELD_EDGE} w-full rounded bg-[var(--color-bg-raised)] px-2.5 py-1.5 text-xs font-mono text-[var(--color-text)] placeholder:text-[var(--color-text-faint)] focus:outline-none`}
         />
         <div className="mt-1 px-1 text-[10px] text-[var(--color-text-faint)]">
           {total} of {COMMANDS.length} commands

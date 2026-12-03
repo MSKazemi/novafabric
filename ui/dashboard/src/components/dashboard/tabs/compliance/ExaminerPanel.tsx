@@ -2,6 +2,7 @@ import { useState, useCallback } from 'react';
 import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 // ---------- Examiner Export panel ----------
 
@@ -59,13 +60,13 @@ export default function ExaminerPanel({ runIds }: { runIds: string[] }) {
           suggestions={runIds}
           onEnter={run}
           placeholder="capsule run_id"
-          className="text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none"
+          className={`${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none`}
         />
         <select
           aria-label="Examiner format"
           value={format}
           onChange={(e) => setFormat(e.target.value as ExaminerFormat)}
-          className="text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none"
+          className={`${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none`}
         >
           {EXAMINER_FORMATS.map((f) => (
             <option key={f.value} value={f.value}>{f.label}</option>

@@ -10,6 +10,7 @@ import { api } from '../../../../lib/api';
 import type { CapsuleTreeNode } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import { SEVERITY_STYLE, SeverityBadge } from './severity';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 function TreeNodeRow({ node, depth }: { node: CapsuleTreeNode; depth: number }) {
   return (
@@ -67,7 +68,7 @@ export function CapsuleTreePanel({ runIds }: { runIds: string[] }) {
             suggestions={runIds}
             onEnter={load}
             placeholder="run_id"
-            className="w-full text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none"
+            className={`${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`}
           />
         </div>
         <button
@@ -143,7 +144,7 @@ export function RunSpoolLineagePanel({ runIds }: { runIds: string[] }) {
             suggestions={runIds}
             onEnter={query}
             placeholder="run_id"
-            className="w-full text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none"
+            className={`${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`}
           />
         </div>
         <button
@@ -265,7 +266,7 @@ export function ScanSecretsPanel({ runIds }: { runIds: string[] }) {
             suggestions={runIds}
             onEnter={scan}
             placeholder="run_id"
-            className="w-full text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none"
+            className={`${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`}
           />
         </div>
         <select
@@ -273,7 +274,7 @@ export function ScanSecretsPanel({ runIds }: { runIds: string[] }) {
           onChange={e => setFailOn(e.target.value)}
           aria-label="Fail threshold"
           title="Fail threshold — triggers FAIL when findings at or above this severity exist"
-          className="text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono"
+          className={`${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono`}
         >
           <option value="">fail-on: none</option>
           {(['critical', 'high', 'medium', 'low', 'info'] as const).map(s => (

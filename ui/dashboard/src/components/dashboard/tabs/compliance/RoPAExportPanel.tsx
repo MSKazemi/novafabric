@@ -3,6 +3,7 @@ import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 // ---------- GDPR RoPA export panel (nova export-ropa — cap-007) ----------
 
@@ -47,7 +48,7 @@ export default function RoPAExportPanel({ runIds }: { runIds: string[] }) {
           onChange={setRunId}
           suggestions={runIds}
           placeholder="run_id"
-          className="text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none w-full"
+          className={`${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none w-full`}
         />
         <input
           aria-label="Controller name (optional)"
@@ -55,7 +56,7 @@ export default function RoPAExportPanel({ runIds }: { runIds: string[] }) {
           value={controllerName}
           onChange={e => setControllerName(e.target.value)}
           placeholder="Controller name (GDPR Art.30(1)(a)) — optional"
-          className="text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 focus:border-[var(--color-accent)] focus:outline-none w-full"
+          className={`${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 focus:outline-none w-full`}
         />
         <input
           aria-label="Controller contact details (optional)"
@@ -63,7 +64,7 @@ export default function RoPAExportPanel({ runIds }: { runIds: string[] }) {
           value={controllerContact}
           onChange={e => setControllerContact(e.target.value)}
           placeholder="Controller contact details — optional"
-          className="text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 focus:border-[var(--color-accent)] focus:outline-none w-full"
+          className={`${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 focus:outline-none w-full`}
         />
       </div>
 

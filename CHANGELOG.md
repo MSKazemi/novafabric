@@ -825,6 +825,22 @@ longer forwards the submitting shell's environment (ADR-0270).
   `POST /v0/capsules/{run_id}/scores` run the submission off the event loop.
   Tests: `tests/capture/test_other_streams_leave_whole_lines.py`,
   `tests/eval/test_score_submission.py`.
+- **Dashboard: form fields have a 3:1 edge, and a refused refresh clears the panel**
+  (issues #267, #282). The resting border of every text input, select and textarea used
+  `--color-border`, 1.15–1.42:1 against the field and its panel, below WCAG 2.2 SC 1.4.11. A new
+  token, `--color-border-control` (`#6b6b75` dark, `#7c7c85` light), reaches at least 3.58:1 and
+  3.73:1 on every background in both themes and all accents, and the form fields take it through one
+  constant (`FIELD_EDGE` in `ui/dashboard/src/lib/fieldClass.ts`; the `Input`, `Select` and
+  `Textarea` primitives use its colour); panel, card and divider borders are unchanged, and so is
+  the command palette's search box, whose bottom rule is a divider inside the modal palette. The Cost
+  tab's *no published price* notice used an undeclared `--color-warning` with a hard-coded
+  fallback and now uses `--color-status-warning`. A polled panel (`useLivePoll`, the Alerts tab)
+  kept the rows it held after any failed refresh, including an HTTP 403; on a 403 it now clears
+  them, says `access refused — nothing shown` and shows the server's reason, while network
+  errors, timeouts and 5xx still keep the last good rows, labelled; a later failure of another
+  kind is reported as that failure, not as a refusal. Tests:
+  `ui/dashboard/tests/unit/design-token-contrast.test.ts`,
+  `ui/dashboard/tests/unit/resilient-polling.test.tsx`.
 
 ### Security
 

@@ -12,6 +12,7 @@ import { SuggestInput } from '../../../ui/SuggestInput';
 import TrustRadarGlyph from '../../../ui/TrustRadarGlyph';
 import { Badge, type BadgeTone } from '../../../ui/primitives';
 import PanelScaffold from '../../PanelScaffold';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 const VERDICT_TONE: Record<RadarVerdict, BadgeTone> = {
   attested: 'success',
@@ -56,7 +57,7 @@ export default function TrustRadarPanel({ runIds }: { runIds: string[] }) {
           suggestions={runIds}
           onEnter={() => runId.trim() && radar.run(runId.trim())}
           placeholder="capsule run_id"
-          className="w-full text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none"
+          className={`${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none`}
         />
       }
       onSubmit={() => runId.trim() && radar.run(runId.trim())}

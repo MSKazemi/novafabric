@@ -7,6 +7,7 @@ import type { Tab } from '../Sidebar';
 import ActionButton from '../../ui/ActionButton';
 import { useMutation } from '../../../lib/useMutation';
 import { ignoreSingleKeyShortcut } from '../../../lib/shortcuts';
+import { FIELD_EDGE } from '../../../lib/fieldClass';
 
 /** Audit-grade evidence assertions (nova evidence, ADR-0087). */
 function AssertionsPanel() {
@@ -21,7 +22,7 @@ function AssertionsPanel() {
       <div className="flex flex-wrap items-end gap-2">
         <label className="flex flex-col gap-1 text-[10px] text-[var(--color-text-faint)]">
           Run ID
-          <input value={runId} onChange={(e) => setRunId(e.target.value)} placeholder="01JABC…" className="w-56 px-2 py-1 text-xs font-mono rounded border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text)]" />
+          <input value={runId} onChange={(e) => setRunId(e.target.value)} placeholder="01JABC…" className={`${FIELD_EDGE} w-56 px-2 py-1 text-xs font-mono rounded bg-[var(--color-bg)] text-[var(--color-text)]`} />
         </label>
         <ActionButton onClick={() => completeness.run(rid)} pending={completeness.pending} disabled={!rid} variant="primary">Completeness</ActionButton>
         <ActionButton onClick={() => bind.run(rid)} pending={bind.pending} disabled={!rid}>Bind (NIST AI RMF)</ActionButton>

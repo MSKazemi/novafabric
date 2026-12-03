@@ -5,6 +5,7 @@ import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 interface MerkleLogResult {
   consistent: boolean;
@@ -20,7 +21,7 @@ export default function MerkleLogVerifyPanel({ runIds }: { runIds: string[] }) {
   const [error, setError] = useState<string | null>(null);
 
   const inputClass =
-    'w-full text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none';
+    `${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`;
 
   const verify = useCallback(async () => {
     setLoading(true);

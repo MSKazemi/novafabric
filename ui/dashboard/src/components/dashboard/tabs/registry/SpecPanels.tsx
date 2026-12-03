@@ -5,6 +5,7 @@
 import { useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 // ValidateSpecPanel — mirrors `nova validate <spec.yaml>`
 export function ValidateSpecPanel({ onFlash }: { onFlash: (tone: 'success' | 'error', text: string) => void }) {
@@ -26,7 +27,7 @@ export function ValidateSpecPanel({ onFlash }: { onFlash: (tone: 'success' | 'er
     }
   };
 
-  const inputClass = 'w-full rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-3 py-2 font-mono text-xs focus:border-[var(--color-accent)] focus:outline-none';
+  const inputClass = `${FIELD_EDGE} w-full rounded bg-[var(--color-bg-sunken)] px-3 py-2 font-mono text-xs focus:outline-none`;
 
   return (
     <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-3">
@@ -113,7 +114,7 @@ export function ReportPanel({ onFlash }: { onFlash: (tone: 'success' | 'error', 
           <select
             value={format}
             onChange={e => { setFormat(e.target.value as 'json' | 'markdown'); setResult(null); }}
-            className="mt-1 rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono text-xs"
+            className={`${FIELD_EDGE} mt-1 rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono text-xs`}
           >
             <option value="json">json</option>
             <option value="markdown">markdown</option>

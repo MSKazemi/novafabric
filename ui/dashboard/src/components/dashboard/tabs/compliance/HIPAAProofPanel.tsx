@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 // ---------- HIPAA Safe Harbor proof panel (nova export-hipaa-proof) ----------
 
@@ -49,7 +50,7 @@ export default function HIPAAProofPanel({ runIds }: { runIds: string[] }) {
             onChange={setRunId}
             suggestions={runIds}
             placeholder="run_id"
-            className="text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none w-full"
+            className={`${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none w-full`}
           />
         </div>
         <button

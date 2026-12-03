@@ -6,6 +6,7 @@
 import { useState } from 'react';
 import { clsx } from 'clsx';
 import { useSavedViews, type SavedView } from '../../lib/savedViews';
+import { FIELD_EDGE } from '../../lib/fieldClass';
 
 export default function SavedViewsBar<T>({
   namespace,
@@ -61,7 +62,7 @@ export default function SavedViewsBar<T>({
         onChange={(e) => setName(e.target.value)}
         onKeyDown={(e) => e.key === 'Enter' && doSave()}
         placeholder="save current as…"
-        className="text-[10px] font-mono rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-0.5 w-32 focus:border-[var(--color-accent)] focus:outline-none"
+        className={`${FIELD_EDGE} text-[10px] font-mono rounded bg-[var(--color-bg-sunken)] px-2 py-0.5 w-32 focus:outline-none`}
       />
       <button
         onClick={doSave}

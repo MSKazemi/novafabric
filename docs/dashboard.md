@@ -1603,7 +1603,7 @@ The colour tokens live in `ui/dashboard/src/styles/tokens.css`. The dashboard sh
 there is **no high-contrast theme** and no `forced-colors` styling yet. A unit test
 (`tests/unit/design-token-contrast.test.ts`) parses that file and checks every pairing listed in
 its table (the rows below) in both themes and all five accents: **4.5:1** for text (WCAG 2.x SC 1.4.3) and **3:1** for focus
-indicators and lineage edge strokes (SC 1.4.11). A token that is in no pairing and not on the
+indicators, form-field borders and lineage edge strokes (SC 1.4.11). A token that is in no pairing and not on the
 test's explicit not-gated list fails the test, so a new token has to be classified.
 
 Ratios are the **lowest** over the page, raised and sunken backgrounds (and over the five accents
@@ -1627,7 +1627,8 @@ sit on: status tints over all three backgrounds, the accent and faint tints over
 | `--color-status-pending` | pending text / on its tint / on a 20 % badge mix | 14.30 / 11.50 / 8.56 | 6.20 / 5.38 / 4.62 |
 | `--color-status-warning` | warning (medium risk, contested); same value as pending | as pending | as pending |
 | `--color-edge-*` (9 tokens) | lineage edge strokes (needs 3:1) | 7.80 | 4.64 |
-| `--color-border` | dividers (**not gated**) | 1.15–1.24 | 1.28–1.42 |
+| `--color-border-control` | resting border of text inputs, selects and textareas (needs 3:1; against the field fill and the surfaces a field sits on) | 3.58 | 3.73 |
+| `--color-border` | panel, card, table and divider edges (decorative, **not gated**) | 1.15–1.24 | 1.28–1.42 |
 | `--color-border-strong` | dividers, hover outlines (**not gated**) | 1.32–1.43 | 1.86–2.06 |
 
 20 % is the strongest status-colour background any component puts under status text. To meet
@@ -1642,8 +1643,23 @@ it is now declared as the pending amber. The Admin confirm dialog's danger butto
 fill, 1.93:1 on the dark theme's red; they and the hovered **place hold** button now use
 `--color-on-status` (dark text in the dark theme, white in the light theme), and the Admin and
 Tokens accent buttons use `--color-accent-fg` instead of white
-(1.28–2.06:1 on the dark accents before). The two border
-tokens stay below 3:1 (see Known gaps).
+(1.28–2.06:1 on the dark accents before).
+
+Form fields have their own edge token. A field's resting border is the boundary that identifies
+the control, so SC 1.4.11 applies to it; it used `--color-border` (1.15–1.42:1) until it got
+`--color-border-control` (`#6b6b75` dark, `#7c7c85` light: at least 3.58:1 and 3.73:1). Every
+text input, select and textarea takes it through one constant, `FIELD_EDGE` in
+`ui/dashboard/src/lib/fieldClass.ts` (the `Input`, `Select` and `Textarea` primitives use its
+colour part, `FIELD_BORDER_COLOR`, next to their invalid state); focus still turns the edge to the
+accent. Panels, cards, table rules and dividers keep `--color-border` and `--color-border-strong`,
+which stay below 3:1: they are decoration, which SC 1.4.11 does not cover. Checkboxes and radio
+buttons keep the browser's own rendering. One text field is a deliberate exception: the command
+palette's search box (**Ctrl/⌘ K**) has no outline of its own. It fills the top of the modal
+palette, which identifies it together with its placeholder and focus, and the rule under it
+(`--color-border`, about 1.2:1) is a divider between the box and the result list, not the
+field's edge. Warnings use `--color-status-warning` everywhere; the
+Cost tab's *no published price* notice used an undeclared `--color-warning` with a hard-coded
+fallback colour and now uses it too.
 
 ### How this is checked
 
@@ -1695,10 +1711,12 @@ tokens stay below 3:1 (see Known gaps).
   (it follows its button in tab order).
 - **Error toasts are polite, not assertive**, and a dismissed toast is not kept anywhere.
 - **No right-to-left or translated UI**; English only.
-- **Resting borders are below 3:1.** `--color-border` and `--color-border-strong` measure
-  1.15–2.06:1 (table above). Focused fields get the accent border (≥ 3:1), but where a resting
-  field outline is the only thing that shows a control's edge, it does not meet SC 1.4.11.
-  Raising the border tokens changes the look of every panel, so it is left for a design decision.
+- **Decorative borders stay below 3:1.** `--color-border` and `--color-border-strong` measure
+  1.15–2.06:1 (table above). They now draw only panels, cards, table rules, dividers and the
+  outline of buttons that carry a text label; form fields use `--color-border-control` (≥ 3:1),
+  except the command palette's search box (see above).
+  A new field that bypasses `FIELD_EDGE` (or the `Input`/`Select`/`Textarea` primitives) is not
+  caught by a test.
 - **No high-contrast theme and no `forced-colors` styling** *(not done)*.
 
 ---
@@ -1855,6 +1873,7 @@ button (it refreshes every 15 s):
 | `paused — showing data from HH:MM` | Auto-refresh is paused; the table is as of that time. |
 | `update failed — showing data from HH:MM` | The last refresh failed or got no answer within 30 s. The table keeps the last good rows, a notice above it gives the error and a **Retry now** button (which starts a fresh request), and refreshes continue with backoff. |
 | `offline — showing data from HH:MM` | The browser reports no network. Refreshing resumes when it is back. |
+| `access refused — nothing shown` | The server refused the refresh with HTTP 403 (the token's scope no longer covers this panel, for example after it was changed or replaced). Unlike every other failure, the rows held so far are **cleared**, not kept: the table is replaced by the refusal and the server's reason. Refreshes continue with backoff, and the rows come back on the next success. A 401 instead ends the session and returns to the connect screen. |
 | `not updated since HH:MM` | No refresh has succeeded for more than two intervals plus 5 s (for example right after the tab returns from the background); `refreshing…` while the catch-up refresh runs. |
 
 As for the Runs list, only `live` uses the green dot, and only the state word
@@ -1884,8 +1903,10 @@ reconnect loop is `openManagedRunStream` in `ui/dashboard/src/lib/api.ts`.
 Not covered yet: freshness words on polled panels other than Alerts (Home,
 Infrastructure cards, Incidents, the global auto-refresh). The stream pushes every new run into the list, even one that
 does not match the current search or status filter, until the next reload.
-Clearing cached data on token revocation or a scope change, and a measured
-memory baseline for a long-running session, are not part of this work yet.
+A panel on the shared polling hook (`useLivePoll`, Alerts today) clears its data
+when a refresh is refused (403); panels that load through other hooks, and the runs
+stream, are not covered by that rule yet. A measured memory baseline for a
+long-running session is not part of this work yet.
 
 ## Scale characteristics and known limits
 

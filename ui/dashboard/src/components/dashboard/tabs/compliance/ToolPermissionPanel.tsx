@@ -2,6 +2,7 @@ import { useState, useCallback } from 'react';
 import { api } from '../../../../lib/api';
 import type { ToolPermissionEventRecord } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 // ---------- Tool Permission Events panel ----------
 
@@ -64,7 +65,7 @@ export default function ToolPermissionPanel({ runIds }: { runIds: string[] }) {
           suggestions={runIds}
           onEnter={load}
           placeholder="capsule run_id"
-          className="flex-1 text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none"
+          className={`${FIELD_EDGE} flex-1 text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none`}
         />
         <button
           onClick={load}

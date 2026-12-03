@@ -9,6 +9,7 @@ import { SuggestInput } from '../../../ui/SuggestInput';
 import EmptyState from '../../../ui/EmptyState';
 import CopyButton from '../../../ui/CopyButton';
 import { fmt, truncate } from './helpers';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 interface ProposalCardProps {
   proposal: SealProposalSummary;
@@ -215,7 +216,7 @@ export default function ProposalsPanel({ runIds }: { runIds: string[] }) {
   }, [loadedFor]);
 
   const inputClass =
-    'w-full text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none';
+    `${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`;
 
   return (
     <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-4">

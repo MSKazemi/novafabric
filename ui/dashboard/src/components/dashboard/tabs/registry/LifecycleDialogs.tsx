@@ -9,6 +9,7 @@ import type { EvalHistoryEntry } from '../../EvalSparkline';
 import { relativeTime } from '../../../../lib/time';
 import ConfirmDialog from '../../ConfirmDialog';
 import { validTargetsFor } from './lifecycle';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 export function RegisterDialog({
   open,
@@ -64,7 +65,7 @@ export function RegisterDialog({
               onChange={e => setYaml(e.target.value)}
               placeholder={`name: my-prompt\nversion: 0.1.0\nasset_type: prompt\n...`}
               rows={10}
-              className="mt-1 w-full rounded border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2 font-mono text-xs focus:border-[var(--color-accent)] focus:outline-none"
+              className={`${FIELD_EDGE} mt-1 w-full rounded bg-[var(--color-bg)] px-3 py-2 font-mono text-xs focus:outline-none`}
             />
           </label>
         </div>
@@ -230,7 +231,7 @@ export function RollbackDialog({
             value={reason}
             onChange={e => setReason(e.target.value)}
             placeholder="e.g. regression in production"
-            className="mt-1 w-full rounded border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2 text-xs focus:border-[var(--color-accent)] focus:outline-none"
+            className={`${FIELD_EDGE} mt-1 w-full rounded bg-[var(--color-bg)] px-3 py-2 text-xs focus:outline-none`}
           />
         </label>
       )}
