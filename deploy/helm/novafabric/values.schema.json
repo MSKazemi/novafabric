@@ -123,7 +123,18 @@
       "properties": {
         "enabled": {"type": "boolean"},
         "image": {"type": "string"},
-        "auth": {"type": "object"},
+        "auth": {
+          "type": "object",
+          "properties": {
+            "username": {"type": "string"},
+            "password": {"type": "string"},
+            "existingSecret": {"type": "string"},
+            "existingSecretPasswordKey": {"type": "string", "minLength": 1},
+            "database": {"type": "string"}
+          }
+        },
+        "podSecurityContext": {"type": "object"},
+        "securityContext": {"type": "object"},
         "persistence": {"type": "object"},
         "resources": {"type": "object"}
       }

@@ -163,3 +163,30 @@ updates:
         update-types:
           - "version-update:semver-major"
           - "version-update:semver-minor"
+
+  # Compose service images. The postgres image in both compose files is pinned
+  # by tag and digest; Dependabot moves the digest when 16-alpine is rebuilt.
+  # One group, so both files change in one PR. The Helm chart's
+  # postgres.image is not a Dependabot manifest: copy the new digest there by
+  # hand (tests/deploy/test_chart_db_password.py fails until they match).
+  - package-ecosystem: "docker-compose"
+    directories:
+      - "/deploy/docker"
+      - "/deploy/docker/release"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    # Postgres only: the other Compose images are pinned on purpose by
+    # deploy/IMAGE_PINS.md (tests/deploy/test_image_pins.py).
+    allow:
+      - dependency-name: "postgres"
+    groups:
+      postgres:
+        patterns:
+          - "postgres"
+    ignore:
+      # A new Postgres major cannot open an existing data directory (it needs
+      # pg_upgrade or a dump and restore), so majors are a deliberate change.
+      - dependency-name: "postgres"
+        update-types:
+          - "version-update:semver-major"

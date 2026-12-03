@@ -256,7 +256,6 @@ maintainer (or you) builds it from a source checkout:
 ```bash
 python3 scripts/build_compose_bundle.py build --version 0.110.0 \
   --digest ghcr.io/mskazemi/novafabric=sha256:<64 hex> \
-  --digest postgres=sha256:<64 hex> \
   --out dist/
 python3 scripts/build_compose_bundle.py check dist/novafabric-compose-0.110.0.tar.gz
 ```
@@ -264,9 +263,12 @@ python3 scripts/build_compose_bundle.py check dist/novafabric-compose-0.110.0.ta
 The digests are inputs: the script never looks them up, makes no network
 call and runs no Docker command (standard library only). Take the NovaFabric
 digest from the release's signed image (`cosign verify` prints it as
-`docker-manifest-digest`, see the [Operator playbook](ops/playbook.md)) and
-the PostgreSQL digest from the registry you trust. A `--digests-file` with
-one `NAME=sha256:<hex>` per line works too.
+`docker-manifest-digest`, see the [Operator playbook](ops/playbook.md)). The
+PostgreSQL image is already pinned by tag and digest in the template (the same
+reference as `deploy/docker/docker-compose.yml` and the Helm chart, moved by
+Dependabot); `--digest postgres=sha256:<64 hex>` replaces it with a digest from
+the registry you trust. A `--digests-file` with one `NAME=sha256:<hex>` per
+line works too.
 
 The archive holds one directory, `novafabric-compose-<version>/`:
 
@@ -277,6 +279,7 @@ The archive holds one directory, `novafabric-compose-<version>/`:
 | `README.md` | Verify (`sha256sum -c`, optional `cosign verify`), install, dashboard access, upgrade and rollback steps |
 | `bundle.json` | Version and pinned image references |
 | `SHA256SUMS` | SHA-256 of every other file |
+| `compose_preflight.py` | The read-only [Compose preflight](#preflight-before-docker-compose-up-experimental), copied from `scripts/` with mode 0755 |
 
 Compared with the source-tree stack above, the bundle has no `prod` or `age`
 profile and no ClickHouse, NATS, Kafka, PgBouncer, JanusGraph or AGE service.
@@ -286,25 +289,25 @@ PostgreSQL.
 The build is deterministic: members sorted, a fixed mtime (`SOURCE_DATE_EPOCH`
 when set, else 0), uid/gid 0 and a gzip header without name or time, so two
 builds from the same inputs are byte-identical. A build fails when an image in
-the template has no digest. `check` (also run on every build) exits 1 and names
+the template has no digest and none is passed. `check` (also run on every build) exits 1 and names
 each problem: an image not pinned by tag and digest, or tagged `latest`; a
 `build:` section; a port published on anything but `127.0.0.1`; a literal
 password in the compose file or in a DSN; a credential value in `env.example`;
-a missing, extra or non-regular member; or a `SHA256SUMS` mismatch. It names
-variables, never their values.
+a missing, extra or non-regular member; a `compose_preflight.py` that is not
+executable; or a `SHA256SUMS` mismatch. It names variables, never their values.
 
-Before `docker compose up`, the read-only
-[Compose preflight](#preflight-before-docker-compose-up-experimental) checks an
-unpacked bundle too. The script is not inside the bundle yet, so run it from a
-source checkout (or a copy of `scripts/compose_preflight.py`) against the
-bundle's files:
+Before `docker compose up`, run the read-only
+[Compose preflight](#preflight-before-docker-compose-up-experimental) that
+ships in the bundle, from the unpacked bundle directory:
 
 ```bash
-python3 scripts/compose_preflight.py --compose-file /srv/novafabric-compose-0.110.0/compose.yaml
+python3 compose_preflight.py --compose-file compose.yaml
 ```
 
-It reads `.env` next to that `compose.yaml` and FAILs on the unrendered
-template in `deploy/docker/release/`; point it at a built bundle.
+It reads `.env` next to that `compose.yaml`. Its disk thresholds (WARN under
+5 GiB free, FAIL under 1 GiB) and its secret-length warning (under 16
+characters) are heuristics, not measured requirements. It FAILs on the
+unrendered template in `deploy/docker/release/`; point it at a built bundle.
 
 Not yet: publishing the bundle as a release asset, and an automated clean-host
 smoke (pull, config validation, start, health, evidence create/verify,

@@ -8,13 +8,18 @@ The bundle is a deterministic ``.tar.gz`` holding one directory,
   every ``image:`` is pinned as ``name:tag@sha256:<digest>``;
 * ``env.example`` — the variables the stack reads, with no credentials;
 * ``README.md`` — install, verify, upgrade and rollback steps;
+* ``compose_preflight.py`` — the read-only host and configuration preflight,
+  copied unchanged from ``scripts/`` (mode 0755);
 * ``bundle.json`` — the version and the pinned image references;
 * ``SHA256SUMS`` — ``sha256sum -c`` format, over every other file.
 
-Digests are never fetched: you pass one per image with ``--digest
-NAME=sha256:<64 hex>`` or ``--digests-file`` (one ``NAME=sha256:...`` per
-line). The script makes no network calls and runs no Docker command. A build
-with an image that has no digest fails.
+Digests are never fetched. A template image may carry its own digest
+(``postgres:16-alpine@sha256:...``, committed and bumped by Dependabot); every
+other image needs one passed with ``--digest NAME=sha256:<64 hex>`` or
+``--digests-file`` (one ``NAME=sha256:...`` per line). A digest passed for an
+image the template already pins replaces the template's. The script makes no
+network calls and runs no Docker command. A build with an image that has no
+digest fails.
 
 Deterministic output: members sorted, fixed mtime (``SOURCE_DATE_EPOCH`` when
 set, else 0), uid/gid 0, no user/group names, fixed modes, and a gzip header
@@ -64,12 +69,18 @@ ENV_NAME = "env.example"
 README_NAME = "README.md"
 INFO_NAME = "bundle.json"
 SUMS_NAME = "SHA256SUMS"
+PREFLIGHT_NAME = "compose_preflight.py"
+PREFLIGHT_SOURCE = REPO_ROOT / "scripts" / PREFLIGHT_NAME
 TEMPLATE_FILES = (COMPOSE_NAME, ENV_NAME, README_NAME)
-BUNDLE_FILES = frozenset({COMPOSE_NAME, ENV_NAME, README_NAME, INFO_NAME, SUMS_NAME})
+BUNDLE_FILES = frozenset(
+    {COMPOSE_NAME, ENV_NAME, README_NAME, INFO_NAME, SUMS_NAME, PREFLIGHT_NAME}
+)
+#: Bundle members packed executable; every other member is 0644.
+EXECUTABLE_FILES = frozenset({PREFLIGHT_NAME})
 TEMPLATE_NOTE = "#@"
 
-# Limits for `check` on an untrusted archive. A real bundle is five files of a
-# few KB each; these bounds are far above that and far below harm.
+# Limits for `check` on an untrusted archive. A real bundle is six files of a
+# few KB to ~50 KB each; these bounds are far above that and far below harm.
 MAX_ARCHIVE_BYTES = 8 * 1024 * 1024
 MAX_DECOMPRESSED_BYTES = 8 * 1024 * 1024
 MAX_MEMBER_BYTES = 1024 * 1024
@@ -157,14 +168,20 @@ def collect_digests(pairs: list[tuple[str, str]]) -> dict[str, str]:
 # ── Rendering ────────────────────────────────────────────────────────────────
 
 
-def _split_ref(ref: str) -> tuple[str, str]:
-    """``name:tag`` -> (name, tag); refuses a digest, a variable or no tag."""
-    if "@" in ref or "$" in ref:
-        raise BundleError(f"template image {ref!r} must be a plain name:tag")
+def _split_ref(ref: str) -> tuple[str, str, str | None]:
+    """``name:tag[@sha256:hex]`` -> (name, tag, digest or None).
+
+    Refuses a variable, no tag, or a malformed digest.
+    """
+    if "$" in ref:
+        raise BundleError(f"template image {ref!r} must be a literal name:tag")
+    ref, at, digest = ref.partition("@")
+    if at and not _DIGEST_RE.match(digest):
+        raise BundleError(f"template image {ref!r} has a malformed digest")
     name, sep, tag = ref.rpartition(":")
     if not sep or "/" in tag or not _NAME_RE.match(name) or not _TAG_RE.match(tag):
         raise BundleError(f"template image {ref!r} has no tag")
-    return name, tag
+    return name, tag, digest if at else None
 
 
 def render_compose(
@@ -183,10 +200,10 @@ def render_compose(
             continue
         match = _IMAGE_LINE_RE.match(line)
         if match:
-            name, tag = _split_ref(match.group("ref"))
+            name, tag, template_digest = _split_ref(match.group("ref"))
             if tag == "latest":
                 raise BundleError(f"image {name} uses the moving tag 'latest'")
-            digest = digests.get(name)
+            digest = digests.get(name, template_digest)
             if digest is None:
                 raise BundleError(
                     f"unpinned image: no digest given for {name} "
@@ -249,7 +266,7 @@ def pack(top: str, files: Mapping[str, bytes], mtime: int) -> bytes:
         for name in sorted(files):
             info = tarfile.TarInfo(f"{top}/{name}")
             info.size = len(files[name])
-            info.mode = 0o644
+            info.mode = 0o755 if name in EXECUTABLE_FILES else 0o644
             info.mtime = mtime
             tar.addfile(info, io.BytesIO(files[name]))
     out = io.BytesIO()
@@ -263,6 +280,7 @@ def build(
     digests: Mapping[str, str],
     template_dir: Path = TEMPLATE_DIR,
     mtime: int | None = None,
+    preflight: Path = PREFLIGHT_SOURCE,
 ) -> Bundle:
     version = validate_version(version)
     templates = {name: (template_dir / name).read_text(encoding="utf-8") for name in TEMPLATE_FILES}
@@ -272,6 +290,7 @@ def build(
         ENV_NAME: templates[ENV_NAME].encode(),
         README_NAME: render_readme(templates[README_NAME], version, pinned).encode(),
         INFO_NAME: bundle_info(version, pinned).encode(),
+        PREFLIGHT_NAME: preflight.read_bytes(),
     }
     files[SUMS_NAME] = sha256sums(files).encode()
     top = f"novafabric-compose-{version}"
@@ -388,7 +407,8 @@ def check_files(files: Mapping[str, bytes]) -> list[str]:
             f"{SUMS_NAME}: lists {name}, which is not in the bundle"
             for name in sorted(set(listed) - set(files))
         ]
-    for name in sorted(set(files) & BUNDLE_FILES):
+    # Not the preflight script: it names the marker in its own messages.
+    for name in sorted((set(files) & BUNDLE_FILES) - {PREFLIGHT_NAME}):
         text = files[name].decode("utf-8", errors="replace")
         for placeholder in sorted(set(_PLACEHOLDER_RE.findall(text))):
             problems.append(f"{name}: unrendered template placeholder {placeholder}")
@@ -455,6 +475,8 @@ def read_bundle(data: bytes) -> tuple[str, dict[str, bytes], list[str]]:
                 if not member.isreg():
                     problems.append(f"{name} is not a regular file")
                     continue
+                if name in EXECUTABLE_FILES and member.mode & 0o111 != 0o111:
+                    problems.append(f"{name} is not executable (mode {member.mode:04o})")
                 extracted = tar.extractfile(member)
                 if extracted is None:
                     problems.append(f"{name} cannot be read")

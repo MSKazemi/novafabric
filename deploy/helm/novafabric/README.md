@@ -10,17 +10,62 @@ default since v0.102.0) — or `nova serve`, the experimental dashboard
 
 ## Install
 
+The bundled evaluation Postgres has **no default password**: `helm install` refuses to render
+until you choose one. Generate it once and keep it (a later `helm upgrade` must pass the same
+value; see [Database password](#database-password)).
+
 From the published OCI chart (pushed to GHCR by the release workflow):
 
 ```bash
-helm install nova oci://ghcr.io/mskazemi/charts/novafabric --version <X.Y.Z>
+helm install nova oci://ghcr.io/mskazemi/charts/novafabric --version <X.Y.Z> \
+  --set postgres.auth.password=$(openssl rand -hex 32)
 ```
 
 From a checkout of the repo:
 
 ```bash
-helm install nova deploy/helm/novafabric
+helm install nova deploy/helm/novafabric \
+  --set postgres.auth.password=$(openssl rand -hex 32)
 ```
+
+## Database password
+
+**Works today.** `postgres.auth.password` is empty by default, so no two installs share a
+database password. With the bundled Postgres enabled (`postgres.enabled: true`, the default),
+`helm template`, `helm install` and `helm upgrade` fail with the fix unless one of these is set:
+
+- `postgres.auth.password`, for example `--set postgres.auth.password=$(openssl rand -hex 32)`.
+  The chart stores it in the `<release>-novafabric-db` Secret, and Helm keeps it in the release
+  record (`helm get values`).
+- `postgres.auth.existingSecret`: the name of a Secret you created
+  (`kubectl create secret generic nova-pg --from-literal=password=<password>`), with the key in
+  `postgres.auth.existingSecretPasswordKey` (default `password`). No chart-managed Secret is
+  rendered and the password stays out of the release record. Setting both is refused.
+- `postgres.enabled=false`, with an external database (`externalDatabase.*`).
+
+The chart does not generate a password for you: Helm's `lookup` returns nothing under
+`helm template`, `--dry-run` and most GitOps tools, so a generated password would change on
+every render.
+
+**Upgrading an install that used the old default.** Set `postgres.auth.password` to the
+password the database already has, which is `nova` if you never changed it:
+
+```bash
+helm upgrade nova deploy/helm/novafabric -f <your values file> --set postgres.auth.password=nova
+```
+
+Postgres applies `POSTGRES_PASSWORD` only when it first creates its data directory. A new value
+in the chart changes the Secret but not the database, and the server can then no longer log in.
+To move off `nova`, change it inside Postgres first (psql prompts for the new password and does
+not echo it):
+
+```bash
+kubectl exec -it deploy/nova-novafabric-postgres -- \
+  psql --username=nova --dbname=nova --command='\password nova'
+```
+
+then `helm upgrade` with the same new value in `postgres.auth.password` and restart the
+NovaFabric pod (`kubectl rollout restart deploy/nova-novafabric`).
 
 Then port-forward and call the API. In a container the local bearer token is
 not printed to the logs (only a fingerprint); read it from the pod:
@@ -147,6 +192,10 @@ exist; mount a `server.yaml` with `extraVolumes` / `extraVolumeMounts` (see
 | `persistence.enabled` | `true` | PVC for `/data` (capsules + registry + KuzuDB) |
 | `persistence.size` | `5Gi` | Data volume size |
 | `postgres.enabled` | `true` | Bundle a single-replica Postgres (eval only) |
+| `postgres.image` | `postgres:16-alpine@sha256:…` | Pinned by tag and digest; equal to the Compose files' postgres image (a test checks it) |
+| `postgres.auth.password` | `""` | Required while `postgres.enabled` unless `postgres.auth.existingSecret` is set; see [Database password](#database-password) |
+| `postgres.auth.existingSecret` / `existingSecretPasswordKey` | `""` / `password` | Read the bundled Postgres password from a Secret you created |
+| `postgres.podSecurityContext` / `postgres.securityContext` | uid/gid/fsGroup 70, no capabilities | Security context of the bundled Postgres pod; set both to `null` to drop them |
 | `externalDatabase.*` | — | External Postgres (used when `postgres.enabled=false`) |
 | `externalDatabase.requireExistingSecret` | `false` | Refuse to render unless the DB password comes from `existingSecret` |
 | `securityContext.readOnlyRootFilesystem` | `false` | When `true`, an `emptyDir` is mounted at `/tmp` |
@@ -227,6 +276,16 @@ kind delete cluster --name nova-helm-ci
   all capabilities dropped, seccomp `RuntimeDefault` at pod level.
 - No Kubernetes API token is mounted (`serviceAccount.automount: false`, also on the bundled
   Postgres pod); set it `true` only if you add something that needs the API.
+- **Experimental:** the bundled Postgres pod runs as the image's own `postgres` user (uid/gid 70
+  in the alpine image, `fsGroup: 70` with `fsGroupChangePolicy: OnRootMismatch`), with
+  `runAsNonRoot`, `allowPrivilegeEscalation: false`, all capabilities dropped and seccomp
+  `RuntimeDefault`. The image's entrypoint supports a non-root user that owns the data directory.
+  Checked under Docker with the same user, dropped capabilities and `no-new-privileges`, on a
+  fresh volume and on a volume first initialised by the root entrypoint (the previous chart);
+  not yet exercised in a Kubernetes cluster (the Kind job uses an external Postgres). On a
+  platform that assigns its own UIDs, set `postgres.podSecurityContext` and
+  `postgres.securityContext` to `null`.
+- The bundled Postgres image is pinned by digest (`postgres.image`).
 - No host networking, no privileged access, no node-level capabilities.
 - Schema migration runs in an init container. In server mode it runs
   `nova db upgrade --track registry --backend postgres --revision head` (`dbRevision`
@@ -250,8 +309,8 @@ kind delete cluster --name nova-helm-ci
   `Init:CrashLoopBackOff`. Follow the manual recovery in
   [upgrade guide §4b](../../../docs/ops/upgrade-guide.md#4b-recovering-a-database-stamped-v005-by-an-earlier-chart-or-entrypoint).
 - Readiness/liveness probes use `/readyz` and `/livez` (HTTP GET).
-- The stock `values.yaml` keeps a writable root filesystem and a bundled Postgres
-  whose password is the literal `nova`: an **evaluation** default. Use
+- The stock `values.yaml` keeps a writable root filesystem and a bundled single-replica
+  Postgres whose password you must supply: an **evaluation** default. Use
   [`values-production.yaml`](#production-values) for anything else.
 
 ## Versioning
