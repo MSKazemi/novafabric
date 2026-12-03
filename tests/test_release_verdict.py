@@ -263,7 +263,16 @@ def test_02_the_current_ci_only_decision_accepts_the_real_v0_109_0_commit() -> N
     assert gate.verdict(ci_only, waited=0, grace=300).state == "pass"  # the real gap
 
 
-HIST = tuple(s for s in gate.RELEASE_POLICY_V1 if s.implemented)  # the checks that exist today
+#: The checks that exist today, with `ci`'s job list as the v0.109.0 commit had it: `ci.yml`
+#: gained `browser-gates` later (#421), and REAL_JOBS records the real run, so the replay
+#: drops that job from the spec instead of inventing a job record the run never had.
+HIST = tuple(
+    dataclasses.replace(s, required_jobs=tuple(j for j in s.required_jobs if j != "browser-gates"))
+    if s.key == "ci"
+    else s
+    for s in gate.RELEASE_POLICY_V1
+    if s.implemented
+)
 
 
 def test_02b_the_proposed_decision_rejects_the_same_commit_naming_the_failed_job() -> None:
@@ -289,6 +298,14 @@ def test_02d_even_with_collector_green_the_real_commit_lacked_npm_audit_evidence
     assert decide(request(HIST), ev, policy=HIST, waited=0).state == "PENDING"
     final = decide(request(HIST), ev, policy=HIST, waited=TIMEOUT)
     assert final.state == "FAIL" and any("npm-audit" in r for r in final.reasons)
+
+
+def test_02e_the_current_manifest_requires_the_browser_gate_the_real_ci_run_lacked() -> None:
+    """`browser-gates` is a required ci.yml job now (#421); a ci run without it never passes."""
+    current = tuple(s for s in gate.RELEASE_POLICY_V1 if s.implemented)
+    assert "browser-gates" in spec_of("ci", current).required_jobs
+    v = decide(request(current), _historical_runs(), policy=current, waited=0)
+    assert any("required job 'browser-gates' is missing" in r for r in v.reasons), v.reasons
 
 
 # ============================ 3-4. audit checks =====================================

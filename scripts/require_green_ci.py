@@ -185,6 +185,7 @@ _CI_JOBS = (
     "seal-latency-gate",
     "capture-overhead-gate",
     "web",
+    "browser-gates",
     "integration",
 )
 _AUDIT_EVENTS = ("push", "schedule", "workflow_dispatch")
