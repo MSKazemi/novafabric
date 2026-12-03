@@ -83,7 +83,10 @@ JS heap, DOM-node and listener budgets at 100,000 runs / 5,000 events
 (`ui/dashboard/browser-budget.json`), no false verified or computed status, keyboard-only journeys
 (connect, run, Events, Integrity, Diff) with visible focus and focus return, axe scans (serious and
 critical findings) of the site and the dashboard views, the Runs list's truncation and error states,
-and the shell's boot, navigation and shortcuts. Measurements go to the job summary and the
+the shell's boot, navigation and shortcuts, the sidebar's layout (no truncated label, the hover
+shortcut hint never over a badge, shown on hover and keyboard focus), first-run onboarding, read-only alert and incident triage, the
+Integrity view's per-check list, the aligned diff, and the per-view error fallback. Each browser test
+first asserts that its view rendered, so an error fallback or a loading state cannot pass. Measurements go to the job summary and the
 `dashboard-browser-budget` artifact. Until 2026-12-03 this job lived in its own path-filtered
 workflow and gated no release; it now runs on every pull request and push like the rest of `ci.yml`,
 so a red browser gate blocks a release through `require-green-ci.yml`.

@@ -3,7 +3,7 @@ import { defineConfig, devices } from '@playwright/test';
 // The real-browser gate (issue #261): the `browser-gates` job of
 // .github/workflows/ci.yml, so a red gate blocks a release like every other
 // ci.yml job. It runs the specs in `testMatch` below (#261 budgets, #280
-// keyboard journeys, and the first batch of the older e2e specs, #400).
+// keyboard journeys, and the first two batches of the older e2e specs, #400).
 // Separate from playwright.config.ts so the other e2e users keep their setup.
 //
 // It serves the ALREADY BUILT dist/ (run `npm run build` first) with
@@ -20,14 +20,21 @@ export default defineConfig({
     'browser-budget.spec.ts',
     'proof-status.spec.ts',
     'keyboard-journeys.spec.ts',
-    // #400, first batch: accessibility (axe), Runs list, shell. Not yet
-    // dashboard-sidebar.spec.ts: its hover-hint test fails on the current UI
-    // (the `g <key>` hint overlaps every row's badge), which is a layout fix of
-    // its own; add the spec here with that fix.
+    // #400, first batch: accessibility (axe), Runs list, shell.
     'a11y.spec.ts',
     'dashboard-a11y.spec.ts',
     'dashboard-runs.spec.ts',
     'dashboard-shell.spec.ts',
+    // #400, second batch: sidebar layout (with the hint-over-badge fix),
+    // first-run onboarding, alert/incident triage, Trust Center checks, aligned
+    // diff. error-boundary.spec.ts opens no page: it checks the per-view
+    // ErrorBoundary's fallback contract in Node and is the only test of it.
+    'dashboard-sidebar.spec.ts',
+    'dashboard-onboarding.spec.ts',
+    'dashboard-triage.spec.ts',
+    'dashboard-trust-checks.spec.ts',
+    'dashboard-diff-aligned.spec.ts',
+    'error-boundary.spec.ts',
   ],
   timeout: 60_000,
   expect: { timeout: 10_000 },

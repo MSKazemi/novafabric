@@ -37,6 +37,7 @@ test.describe('first-run onboarding (#265)', () => {
     });
     await mockApi(page, EMPTY);
     await gotoDashboard(page);
+    await expect(panel(page)).toBeVisible();
 
     const input = panel(page).getByLabel('Command to capture');
     await input.focus();
@@ -62,6 +63,8 @@ test.describe('first-run onboarding (#265)', () => {
   test('refuses shell syntax instead of rewriting it', async ({ page }) => {
     await mockApi(page, EMPTY);
     await gotoDashboard(page);
+    await expect(panel(page)).toBeVisible();
+    await expect(page.getByTestId('onboarding-command')).toBeVisible();
 
     await panel(page).getByLabel('Command to capture').fill('python a.py | tee log');
     await expect(page.getByTestId('onboarding-command')).toHaveCount(0);
@@ -90,6 +93,7 @@ test.describe('first-run onboarding (#265)', () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await mockApi(page, EMPTY);
     await gotoDashboard(page);
+    await expect(page.getByTestId('onboarding-command')).toBeVisible();
     const box = await page.getByTestId('onboarding-command').boundingBox();
     expect(box).not.toBeNull();
     expect(box!.x + box!.width).toBeLessThanOrEqual(391);
