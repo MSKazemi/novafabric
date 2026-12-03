@@ -14,6 +14,8 @@ name: CI
 #   web         — dashboard type check, vitest, build and bundle-size budget.
 #   browser-gates — the built dashboard in Chromium (Playwright, mocked API):
 #                 DOM/heap budgets, proof status, keyboard journeys, a11y (#261, #280, #400).
+#   ci-ok       — one stable check name: fails unless every job above succeeded or was
+#                 skipped. The one status check a maintainer makes required (docs/ci.md).
 on:
   push:
     branches: [main]
@@ -773,3 +775,48 @@ jobs:
         env:
           NOVAFABRIC_TEST_POSTGRES_DSN: postgresql://postgres:test@localhost:5432/novafabric_test
         run: uv run pytest tests/integration/ -v
+
+  # --------------------------------------------------------------------------
+  # ci-ok — the one check to require. Branch protection and rulesets name a
+  # status check by job name, and this workflow's job list changes (shards,
+  # new gates). Requiring this single job keeps that setting stable: it needs
+  # every other job here and fails unless each one concluded `success` or
+  # `skipped`. A `failure` or a `cancelled` job fails it. `always()` makes it
+  # run (and report) even when a job it needs failed; without it, a failed
+  # dependency would skip this job, and a skipped required check counts as
+  # passing. No checkout: it reads only the results GitHub hands it.
+  # tests/docs/test_ci_ok_and_scheduled_alerts.py keeps `needs:` complete.
+  # --------------------------------------------------------------------------
+  ci-ok:
+    needs:
+      - lint
+      - unit
+      - coverage
+      - typecheck
+      - golden-capsule
+      - seal-latency-gate
+      - capture-overhead-gate
+      - web
+      - browser-gates
+      - integration
+    if: always() && github.repository == 'MSKazemi/novafabric'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Every needed job succeeded or was skipped
+        shell: bash
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          if [ "$(echo "$RESULTS" | jq 'length')" -eq 0 ]; then
+            echo "::error title=ci-ok::no job results to check"
+            exit 1
+          fi
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          bad=$(echo "$RESULTS" | jq -r '[to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key) (\(.value.result))"] | join(", ")')
+          if [ -n "$bad" ]; then
+            echo "::error title=ci-ok::not green: $bad"
+            exit 1
+          fi
+          echo "every needed job succeeded or was skipped"

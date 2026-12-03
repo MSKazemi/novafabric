@@ -182,11 +182,13 @@ _CI_JOBS = (
     *(f"unit ({n}/6)" for n in range(1, 7)),
     "coverage",
     "typecheck",
+    "golden-capsule",
     "seal-latency-gate",
     "capture-overhead-gate",
     "web",
     "browser-gates",
     "integration",
+    "ci-ok",
 )
 _AUDIT_EVENTS = ("push", "schedule", "workflow_dispatch")
 _DAY = 24 * 3600

@@ -77,6 +77,10 @@ locally as below:
   `npm run test:browser-gates` in `ui/dashboard/`).
 - **`integration`** — the testcontainers tier (`uv run pytest tests/integration` with
   Docker available; CI installs with `--all-extras`).
+- **`ci-ok`** — runs after all of the above, even when one of them failed, and fails unless every
+  one of them concluded `success` or `skipped`. It checks out nothing and runs no tests of its own:
+  it is the single, stable check name a maintainer can make a required status check on `main`
+  (see [CI workflows](ci.md#what-actually-gates-what-works-today)).
 
 This section exists so the documented release gate names every job in `ci.yml` — guarded by
 `tests/docs/test_support_policy.py`, which fails when a job is added there without being
@@ -116,9 +120,9 @@ executed it yet; the first tag run after it lands is its first real execution.*
 The gated workflow is `.github/workflows/release-image.yml`. It replaces `publish-image.yml`, which
 published every release up to and including v0.109.0 and pushed the image before scanning it. The
 new name matters: a manual dispatch runs the workflow file of the ref it is started on, and every
-tag up to v0.109.0 still carries `publish-image.yml`. Under its own path, that old file can be
-disabled for every tag at once (the first item under "Maintainer settings" below), without
-touching the gated workflow.
+tag up to v0.109.0 still carries `publish-image.yml`. That old file is no longer on `main`, so
+GitHub lists it as `deleted` and will not start it by hand (a manual run needs the workflow file on
+the default branch), while the gated workflow keeps its own name.
 
 `release-image.yml` does not push the image to a production registry before it has scanned it.
 Within the one `image` job, in this order (a credential-free `check-tags` step first fails a
@@ -181,7 +185,7 @@ scan. What it does after the scan depends on the ref it is started on:
 - **From a `v*` tag ref cut after this change** (`gh workflow run release-image.yml --ref vX.Y.Z`):
   the full release, identical to the tag push, including the immutable `X.Y.Z` and the `release`
   environment. A tag up to and including v0.109.0 has no `release-image.yml`; its old
-  `publish-image.yml` must not be dispatched, and is disabled (see "Maintainer settings").
+  `publish-image.yml` is retired (see "Maintainer settings").
 - **From any other ref** (a branch): **scan-only**. The image is built from that commit into the
   job's throw-away registry, scanned on both platforms, and the reports are checked (steps 1 to 3).
   The run never logs in to GHCR or Docker Hub, and never promotes, signs, attests or tags anything;
@@ -256,9 +260,11 @@ The workflows reference these settings; they live in the repository and registry
 any file, so nothing in this repository shows whether they are configured. Check them in the
 settings pages before relying on them.
 
-- **First, at merge time: retire the old image workflow.**
-  `gh workflow disable publish-image.yml`, so only `release-image.yml` can publish images.
-  Check with `gh workflow list --all`: `publish-image.yml` must show `disabled_manually`.
+- **Retired: `publish-image.yml` was removed from `main`; GitHub lists it as `deleted`.** A
+  workflow that is no longer on the default branch cannot be started by hand, and
+  `gh workflow disable` refuses it as not active. Release tags go only on commits that contain
+  `.github/workflows/release-image.yml`. A fix for an older release line first takes that workflow
+  onto the branch (cherry-pick it), then is tagged.
 - **GitHub Environment `release`** (Settings → Environments). The `image` job of
   `release-image.yml` runs in it on a `v*` tag ref, and the `chart` job of `publish-chart.yml`
   always does. Settings to apply:
@@ -333,6 +339,10 @@ package disagree, and `publish-chart.yml` refuses to publish a tag that does not
 match `Chart.yaml`.
 
 ## 7. Commit and tag
+
+Release tags go only on commits that contain `.github/workflows/release-image.yml`. A fix for an
+older release line first takes that workflow onto the branch (cherry-pick it), then is tagged.
+Check before tagging: `git cat-file -e HEAD:.github/workflows/release-image.yml`.
 
 ```bash
 git add CHANGELOG.md pyproject.toml deploy/helm/novafabric/Chart.yaml
