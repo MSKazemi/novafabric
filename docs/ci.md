@@ -15,6 +15,13 @@ Related pages: [Release process](release-process.md) (how a tag becomes a releas
   one ruleset, "main: no force-push or deletion", contains only the `non_fast_forward` and
   `deletion` rules. No status check is required (GitHub API, `repos/MSKazemi/novafabric/rulesets`,
   read 2026-11-27). Every per-PR check below is therefore advisory: a reviewer has to read it.
+- **`ci-ok` is the check to require (a maintainer setting, not enabled by any file).** The last job
+  of `ci.yml` needs every other job there, runs even when one of them failed (`if: always()`), and
+  fails unless each concluded `success` or `skipped`; a `failure` or `cancelled` job fails it. A
+  ruleset names required checks by job name, and `ci.yml`'s job list changes, so requiring only
+  `ci-ok` keeps that setting stable. To make it a merge check, the maintainer adds `ci-ok` as a
+  required status check in the `main` ruleset and gives the repository-admin role a bypass, so a
+  maintainer's direct push to `main` still works. Until that is done, the first bullet above holds.
 - **A release is blocked by exactly one workflow: `ci.yml`.** Every tag-triggered workflow
   (`release.yml`, `publish-pypi.yml`, `release-image.yml`, `publish-chart.yml`) first calls
   `require-green-ci.yml`. That job waits for the `ci.yml` run on the tagged commit and fails unless
@@ -41,7 +48,7 @@ listed are the values after this change.
 
 | Workflow | Trigger | Jobs | What it gates | Timeout (min) | Permissions | Pinned | Required |
 |---|---|---|---|---|---|---|---|
-| `ci.yml` | PR, push, manual | `lint`, `unit` ×6 shards, `coverage`, `typecheck`, `golden-capsule`, `seal-latency-gate`, `capture-overhead-gate`, `web`, `browser-gates`, `integration` | Lockfile sync, ruff, CLI smoke, dashboard API contract version against the previous release tag (`scripts/check_api_contract.py`; `lint` checks out full history for it), the whole pytest suite (90% coverage floor, shard partition), mypy strict, wheel-installed EvidenceLab and replay oracles, seal median latency, capture p95, Astro site build and vitest, the real-browser gates (see below), Postgres integration tier | 10 / 30 / 15 / 15 / 20 / 5 / 10 / 10 / 20 / 20 | `contents: read` | yes | **release gate** (via `require-green-ci.yml`); not a merge check |
+| `ci.yml` | PR, push, manual | `lint`, `unit` ×6 shards, `coverage`, `typecheck`, `golden-capsule`, `seal-latency-gate`, `capture-overhead-gate`, `web`, `browser-gates`, `integration`, `ci-ok` | Lockfile sync, ruff, CLI smoke, dashboard API contract version against the previous release tag (`scripts/check_api_contract.py`; `lint` checks out full history for it), the whole pytest suite (90% coverage floor, shard partition), mypy strict, wheel-installed EvidenceLab and replay oracles, seal median latency, capture p95, Astro site build and vitest, the real-browser gates (see below), Postgres integration tier; `ci-ok` fails unless every other job succeeded or was skipped | 10 / 30 / 15 / 15 / 20 / 5 / 10 / 10 / 20 / 20 / 5 | `contents: read` | yes | **release gate** (via `require-green-ci.yml`); `ci-ok` is the check a maintainer can require for merges (see above) |
 | `collector-ci.yml` | PR *(paths)*, push *(paths)* | `Lint`, `Vulnerability Scan`, `Unit Tests`, `Spec Corpus Validation`, `Build Artifacts`, `Security Scan` | Go collector: vet and a spool lock-primitive ban, govulncheck (blocking), `go test -race`, event-envelope corpus fields, binary build, `--help` smoke tests (blocking) plus the OCB distribution build and smoke test, licence allowlist (blocking, `go-licenses check`) | 10 / 10 / 15 / 5 / 20 / 15 (**added**) | `contents: read` | yes | no |
 | `metadata_store_security_gate.yml` | PR *(paths)*, push *(paths)*, manual | `MetadataStore Security Gate` | ruff, mypy on `metadata_store/`, two RLS grep invariants, metadata-store tests (85% floor), SET LOCAL kill proof | 20 (**added**) | `contents: read` | yes | no |
 | `mcp-conformance.yml` | PR *(paths)*, push *(paths)* | `conformance` | MCP conformance vectors, Server Card validation, MCP proxy tests | 10 | `contents: read` | yes | no |
@@ -64,6 +71,7 @@ listed are the values after this change.
 | `publish-pypi.yml` | tag `v*`, manual | `ci-green` → `build` → `publish` | Build, twine check, SBOM, SLSA provenance, PyPI trusted publishing (`pypi` environment) | 10 / 10 | workflow `contents: read`; jobs `id-token: write`, `attestations: write` | yes | release |
 | `release-image.yml` | tag `v*`, manual | `ci-green` → `image` | Multi-arch candidate in a job-local registry, trivy CRITICAL gate per platform, then (on a `v*` tag ref only, in the `release` environment) copy by digest to GHCR (and Docker Hub when a token is set), cosign signature, provenance, release tags; a manual run on any other ref is scan-only | 60 | workflow `contents: read`; job `packages`, `id-token`, `attestations` write | yes | release |
 | `publish-chart.yml` | tag `v*`, manual | `ci-green` → `chart` | Helm lint, package, push to GHCR OCI (`release` environment) | 10 | workflow `contents: read`; job `packages: write` | yes | release |
+| `scheduled-run-alerts.yml` | `workflow_run` (completed) of every scheduled workflow except Scorecard | `alert` | Nothing: when a **scheduled** run fails, times out or fails to start (`startup_failure`), opens one issue per workflow ("Scheduled workflow failing: <name>", label `scheduled-failure`) or comments on the open one; the next successful scheduled run closes it. Alerts for the same workflow and the same `main` commit run one at a time; overlapping alerts at different commits may both open an issue, so after opening one it closes any newer duplicate in favour of the oldest. Other events and conclusions are ignored. Experimental: no scheduled run has exercised it yet | 5 | workflow `{}`; job `issues: write` | yes | no |
 
 The `ci-green` jobs in the four release workflows are reusable-workflow calls. GitHub does not allow
 `timeout-minutes` on such a call; the 110-minute cap lives in the called job.
@@ -285,12 +293,15 @@ so they are listed for review instead of fixed.
 9. **The repository does not require SHA-pinned actions.** The setting is
     `sha_pinning_required: false` with `allowed_actions: all`. Every workflow pins today, but
     nothing outside the tests enforces it.
-10. **CI failures alert no one beyond GitHub's defaults.** A red scheduled run (the nightly gates,
-    the weekly audits, Scorecard) produces no issue and no notification other than GitHub's own email
-    to the person who last edited the schedule. The nightly `postgres-scale` job was red on 11
-    consecutive nights (2026-11-12 to 2026-11-22). The cause was `pg_restore` 17 on the
-    `ubuntu-latest` image sending `SET transaction_timeout` to a Postgres 16 server. It was fixed by
-    pinning the runner (#207).
+10. **Addressed for scheduled runs: a failed scheduled run now opens an issue.** Before
+    `scheduled-run-alerts.yml`, a red scheduled run (the nightly gates, the weekly audits) produced
+    no issue and no notification other than GitHub's own email to the person who last edited the
+    schedule. The nightly `postgres-scale` job was red on 11 consecutive nights (2026-11-12 to
+    2026-11-22). The cause was `pg_restore` 17 on the `ubuntu-latest` image sending
+    `SET transaction_timeout` to a Postgres 16 server. It was fixed by pinning the runner (#207).
+    The watcher covers every scheduled workflow except Scorecard (informational; see its finding
+    above). It is experimental until a scheduled failure has exercised it. A red push or
+    pull-request run still notifies only through GitHub's defaults.
 
 ### Release and publish workflows
 
@@ -309,3 +320,4 @@ Release and publish workflows were audited separately; findings are tracked priv
 | `tests/docs/test_ci_workflow_hardening.py` | Any workflow breaking the [workflow security baseline](#workflow-security-baseline-works-today): a missing or unbounded timeout, an unpinned action, broad workflow permissions, a concurrency group that lets one commit's run cancel another's, a checkout under `pull_request_target`, a Python or Node version that differs from the project's, a cache not keyed on a lockfile, a checkout that keeps the token, untrusted data pasted into a `run:` script, a workflow missing from the matrix |
 | `tests/docs/test_build_inputs_are_pinned.py` | A tag-pinned action in any workflow or composite action, a Dockerfile image without tag and digest, an unverified or piped-to-shell download, an empty checksum `ARG`, an unversioned `uvx` or `go install`, an `npm install`, a composite action outside Dependabot's reach, a `setup-uv` step without an exact `version:` or with one that differs from the image's uv, a tag-only `services:`/`container:`/`docker run` image, an unbounded `[build-system] requires` (#220) |
 | `tests/test_check_api_contract.py` | The `lint` job no longer running `scripts/check_api_contract.py` or no longer checking out full history (the guard needs the release tags); the guard itself letting a removal pass without a MAJOR bump or an addition without a bump (#263) |
+| `tests/docs/test_ci_ok_and_scheduled_alerts.py` | `ci-ok` not needing every other `ci.yml` job, missing `if: always()`, or passing a `failure`/`cancelled` result; `scheduled-run-alerts.yml` watching a list that differs from the scheduled workflows minus Scorecard, acting on non-scheduled runs, writing beyond `issues` or from more than its job, or pasting an expression into its script; both scripts are run against stubbed inputs |

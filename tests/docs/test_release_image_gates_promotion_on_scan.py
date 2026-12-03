@@ -559,18 +559,43 @@ def test_a_scan_only_run_still_builds_scans_and_checks_the_evidence() -> None:
         )
 
 
-def test_the_retired_workflow_path_is_gone_and_its_disable_step_is_documented() -> None:
+def test_the_retired_workflow_path_is_gone_and_its_retirement_is_documented() -> None:
     """The image workflow was renamed to ``release-image.yml``; the retired path stays gone.
 
-    Re-creating ``publish-image.yml`` on ``main`` would put the gated file under the retired,
-    disabled name and blur which workflow identity signed which release.
+    Re-creating ``publish-image.yml`` on ``main`` would put the gated file under the retired
+    name and blur which workflow identity signed which release. Once the file left the
+    default branch GitHub lists that workflow as ``deleted``: ``gh workflow disable`` refuses
+    it as not active, and a manual run needs the file on the default branch. So the first
+    maintainer setting is a done note, not a step to run.
     """
     assert not WORKFLOW.with_name("publish-image.yml").exists()
     doc = (ROOT / "docs" / "release-process.md").read_text(encoding="utf-8")
     settings = doc.split("#### Maintainer settings", 1)[1].split("\n## ", 1)[0]
-    first = settings.split("\n- ", 1)[1]
-    assert first.startswith("**First, at merge time: retire the old image workflow.**"), first[:80]
-    assert "gh workflow disable publish-image.yml" in first
+    first = " ".join(settings.split("\n- ", 1)[1].split("\n- ", 1)[0].split())
+    assert first.startswith(
+        "**Retired: `publish-image.yml` was removed from `main`; GitHub lists it as `deleted`.**"
+    ), first[:120]
+    assert "gh workflow disable publish-image.yml" not in doc
+    assert "disabled_manually" not in doc
+
+
+#: A push-triggered workflow runs from the file in the pushed commit, so the tagging rule is
+#: what keeps every release on the gated workflow.
+_TAG_RULE = (
+    "Release tags go only on commits that contain `.github/workflows/release-image.yml`. A fix "
+    "for an older release line first takes that workflow onto the branch (cherry-pick it), then "
+    "is tagged."
+)
+
+
+def test_the_tagging_rule_is_stated_in_the_checklist_and_the_maintainer_settings() -> None:
+    doc = (ROOT / "docs" / "release-process.md").read_text(encoding="utf-8")
+    tag_step = doc.split("## 7. Commit and tag", 1)[1].split("\n## ", 1)[0]
+    settings = doc.split("#### Maintainer settings", 1)[1].split("\n## ", 1)[0]
+    first_setting = settings.split("\n- ", 1)[1].split("\n- ", 1)[0]
+    for where, text in (("step 7", tag_step), ("maintainer settings", first_setting)):
+        assert _TAG_RULE in " ".join(text.split()), f"tagging rule missing from {where}"
+    assert "only `release-image.yml` can publish images" not in " ".join(doc.split())
 
 
 def test_only_a_release_run_enters_the_protected_release_environment() -> None:

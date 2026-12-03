@@ -264,10 +264,14 @@ def test_02_the_current_ci_only_decision_accepts_the_real_v0_109_0_commit() -> N
 
 
 #: The checks that exist today, with `ci`'s job list as the v0.109.0 commit had it: `ci.yml`
-#: gained `browser-gates` later (#421), and REAL_JOBS records the real run, so the replay
-#: drops that job from the spec instead of inventing a job record the run never had.
+#: gained `golden-capsule` (#225), `browser-gates` (#421) and `ci-ok` later, and REAL_JOBS
+#: records the real run, so the replay drops those jobs from the spec instead of inventing job
+#: records the run never had.
+_JOBS_ADDED_AFTER_V0_109_0 = frozenset({"golden-capsule", "browser-gates", "ci-ok"})
 HIST = tuple(
-    dataclasses.replace(s, required_jobs=tuple(j for j in s.required_jobs if j != "browser-gates"))
+    dataclasses.replace(
+        s, required_jobs=tuple(j for j in s.required_jobs if j not in _JOBS_ADDED_AFTER_V0_109_0)
+    )
     if s.key == "ci"
     else s
     for s in gate.RELEASE_POLICY_V1
@@ -306,6 +310,25 @@ def test_02e_the_current_manifest_requires_the_browser_gate_the_real_ci_run_lack
     assert "browser-gates" in spec_of("ci", current).required_jobs
     v = decide(request(current), _historical_runs(), policy=current, waited=0)
     assert any("required job 'browser-gates' is missing" in r for r in v.reasons), v.reasons
+
+
+@pytest.mark.parametrize("job_name", ["ci-ok", "golden-capsule"])
+def test_02f_the_current_manifest_requires_every_later_ci_job(job_name: str) -> None:
+    """`ci-ok` (the one ci.yml check to require) and `golden-capsule` are required ci.yml
+    jobs now; a ci run without either never passes."""
+    current = tuple(s for s in gate.RELEASE_POLICY_V1 if s.implemented)
+    assert job_name in spec_of("ci", current).required_jobs
+    v = decide(request(current), _historical_runs(), policy=current, waited=0)
+    assert any(f"required job '{job_name}' is missing" in r for r in v.reasons), v.reasons
+
+
+def test_02g_the_ci_entry_names_every_ci_yml_job() -> None:
+    """Every job of ci.yml is a required job of the ``ci`` entry (matrix jobs by shard name)."""
+    import yaml
+
+    names = {n.split(" (", 1)[0] for n in spec_of("ci").required_jobs}
+    jobs = set(yaml.safe_load((REPO / ".github" / "workflows" / "ci.yml").read_text())["jobs"])
+    assert names == jobs, f"missing: {sorted(jobs - names)}; unknown: {sorted(names - jobs)}"
 
 
 # ============================ 3-4. audit checks =====================================
