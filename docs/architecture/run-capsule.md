@@ -127,9 +127,15 @@ as a finished run:
   on stderr, and `nova serve`'s run detail skips the line and lists it under the
   additive `unparsed_lines` field (`{"model-calls.jsonl": 1}`) instead of failing; the
   forensics timeline lists skipped lines as a gap. A whole line that is not valid JSON
-  (a record glued onto a partial one by a writer that does not take the lock) is an
-  advisory `nova validate` warning for any capsule-root `*.jsonl` stream
-  (`<stream>: N line(s) are not valid JSON (first at line M)`).
+  (a record glued onto a partial one by a writer that does not take the lock) fails
+  `nova validate` (exit 1) in the strict streams `scores.jsonl`, `comments.jsonl`,
+  `attestations.jsonl` and `lineage.jsonl` (the score and comment readers, `nova diff` and
+  the query indexer refuse a `scores.jsonl` or `comments.jsonl` holding one;
+  `attestations.jsonl` holds evidence records only its append path writes), and so does
+  a strict stream that is present but unreadable. A line that is valid JSON but not a
+  valid record is not caught by this check. In any
+  other capsule-root `*.jsonl` stream it is an advisory warning
+  (`<stream>: N line(s) are not valid JSON (first at line M)`, exit 0).
   The capsule's other append-only streams are appended to the same way, and opened
   without following links: `assets.jsonl` (also written by the registry's
   asset-consumption record), `scores.jsonl`, `comments.jsonl`, `attestations.jsonl`,

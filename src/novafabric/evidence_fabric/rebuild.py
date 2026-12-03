@@ -34,6 +34,7 @@ from novafabric._safe_path import is_safe_path_segment
 from novafabric.evidence_fabric._nats_names import (
     DEFAULT_EVIDENCE_STREAM,
     DEFAULT_EVIDENCE_SUBJECT,
+    stream_not_found_message,
 )
 
 
@@ -220,6 +221,7 @@ class OffsetReplayRebuilder:
         try:
             import nats
             from nats.js.api import ConsumerConfig, DeliverPolicy
+            from nats.js.errors import NotFoundError
         except ImportError as exc:  # pragma: no cover - import guard
             raise RebuildError(
                 "nats-py is required: pip install 'novafabric[scale]'"
@@ -234,11 +236,20 @@ class OffsetReplayRebuilder:
         )
         try:
             js = nc.jetstream()
-            sub = await js.pull_subscribe(
-                self._subject,
-                stream=self._stream,
-                config=ConsumerConfig(deliver_policy=DeliverPolicy.ALL),
-            )
+            try:
+                sub = await js.pull_subscribe(
+                    self._subject,
+                    stream=self._stream,
+                    config=ConsumerConfig(deliver_policy=DeliverPolicy.ALL),
+                )
+            except NotFoundError as exc:
+                # The ephemeral consumer is always created, so a 404 is the
+                # stream: name it, never fall back to another stream.
+                raise RebuildError(
+                    stream_not_found_message(
+                        self._stream, getattr(exc, "description", None)
+                    )
+                ) from exc
             try:
                 while True:
                     try:

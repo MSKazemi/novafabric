@@ -12,6 +12,9 @@ default to this value.
 
 The UPPER_SNAKE form follows the stream names in ADR-0061 (``NOVA_CAPSULES``,
 ``NOVA_LINEAGE``). ``NOVA_NATS_STREAM`` / ``--stream`` still override it.
+
+A consumer whose stream does not exist fails with
+:func:`stream_not_found_message` (never a silent fallback to another stream).
 """
 
 from __future__ import annotations
@@ -21,3 +24,30 @@ DEFAULT_EVIDENCE_STREAM = "NOVA_EVIDENCE"
 
 #: Subject filter covering every run's evidence subject ``nova.evidence.<run_id>``.
 DEFAULT_EVIDENCE_SUBJECT = "nova.evidence.>"
+
+
+def stream_not_found_message(stream: str, detail: str | None = None) -> str:
+    """The one error every evidence consumer gives when JetStream has no *stream*.
+
+    Names the stream, the variable that chooses it and the default, and the
+    migration for a deployment that created the stream under the old consumer
+    default by hand. *detail* is the server's own description, when it gave one.
+    """
+    server = f" (server: {detail})" if detail else ""
+    return (
+        f"JetStream stream {stream!r} does not exist on the NATS server{server}. "
+        "The evidence consumers read the stream named by NOVA_NATS_STREAM "
+        f"(default {DEFAULT_EVIDENCE_STREAM}, the stream the spool forwarder creates) "
+        "and never fall back to another one. If you created the stream yourself "
+        "under the old consumer default, set "
+        "NOVA_NATS_STREAM=nova-evidence; otherwise start the spool forwarder "
+        "(it creates the stream) or create the stream with that name."
+    )
+
+
+class EvidenceStreamNotFoundError(RuntimeError):
+    """The configured evidence JetStream stream does not exist on the server."""
+
+    def __init__(self, stream: str, detail: str | None = None) -> None:
+        super().__init__(stream_not_found_message(stream, detail))
+        self.stream = stream

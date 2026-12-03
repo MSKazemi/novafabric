@@ -21,8 +21,11 @@ finds such a final line, and ``nova validate``, ``nova replay`` and
 ``nova diff`` report it. A whole line that does not parse (a writer outside the
 capture writers glued its record onto a partial one, or an interrupted record a
 later append moved off the final line by starting a new line after it) is
-counted by :func:`unparseable_whole_lines`, which ``nova validate`` warns about
-for every capsule-root ``*.jsonl`` stream (:func:`capsule_jsonl_streams`).
+counted by :func:`unparseable_whole_lines`. ``nova validate`` fails it in a
+:data:`STRICT_STREAM_FILES` stream (the score and comment readers refuse a
+file holding one; :func:`scan_whole_lines` also says when a stream could not be
+read) and warns about it in every other capsule-root ``*.jsonl`` stream
+(:func:`capsule_jsonl_streams`).
 """
 
 from __future__ import annotations
@@ -276,7 +279,8 @@ def is_partial_record(line: bytes | str) -> bool:
         return False
     try:
         json.loads(line.decode("utf-8") if isinstance(line, bytes) else line)
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        # RecursionError: nested deeper than the decoder allows -- not a record.
         return True
     return False
 
@@ -320,9 +324,22 @@ def unparseable_whole_lines(capsule_dir: Path, name: str) -> tuple[int, int | No
     """``(count, first line number)`` of newline-terminated lines of *name* that do not parse.
 
     Blank lines are not counted, and neither is an unterminated final line
-    (:func:`torn_final_line` reports that one). The stream is read line by line,
+    (:func:`torn_final_line` reports that one). A line nested deeper than the
+    JSON decoder allows counts as not parsing. The stream is read line by line,
     never followed through a link. A missing or unreadable stream answers
-    ``(0, None)``. Never raises.
+    ``(0, None)`` (:func:`scan_whole_lines` tells the two apart). Never raises.
+    """
+    count, first, _unreadable = scan_whole_lines(capsule_dir, name)
+    return count, first
+
+
+def scan_whole_lines(capsule_dir: Path, name: str) -> tuple[int, int | None, str | None]:
+    """:func:`unparseable_whole_lines` plus why a present stream could not be read.
+
+    Answers ``(count, first line number, None)`` for a stream read to its end
+    and for a missing one, and ``(0, None, reason)`` for a stream that is present
+    but could not be opened or read (permissions, a link or special file, an I/O
+    error) -- what ``nova validate`` fails for a strict stream. Never raises.
     """
     from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file  # noqa: PLC0415
 
@@ -335,10 +352,12 @@ def unparseable_whole_lines(capsule_dir: Path, name: str) -> tuple[int, int | No
                     continue
                 try:
                     json.loads(raw.decode("utf-8"))
-                except (UnicodeDecodeError, ValueError):
+                except (UnicodeDecodeError, ValueError, RecursionError):
                     count += 1
                     if first is None:
                         first = number
-    except (OSError, CapsuleEntryError, ValueError):
-        return 0, None
-    return count, first
+    except FileNotFoundError:
+        return 0, None, None
+    except (OSError, CapsuleEntryError, ValueError) as exc:
+        return 0, None, str(exc) or type(exc).__name__
+    return count, first, None
