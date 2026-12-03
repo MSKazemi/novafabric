@@ -2,10 +2,10 @@ name: Publish Helm chart
 
 # Lints, packages, and pushes the NovaFabric Helm chart as an OCI artifact to
 # GHCR, under THIS repository's owner namespace. One registry + one auth model
-# for both the container image (publish-image.yml) and the chart.
+# for both the container image (release-image.yml) and the chart.
 #
 # The namespace is derived from `github.repository_owner`, never hardcoded:
-# publish-image.yml already resolves `ghcr.io/${{ github.repository }}`, and a
+# release-image.yml already resolves `ghcr.io/${{ github.repository }}`, and a
 # hardcoded org path silently diverged from it when the repository moved —
 # v0.102.0's chart push failed with "unexpected status from HEAD request"
 # because a repo-scoped GITHUB_TOKEN cannot write another owner's package.
@@ -42,6 +42,10 @@ jobs:
     timeout-minutes: 10
     # Publish only from the public repo (never from the private mirror).
     if: github.repository == 'MSKazemi/novafabric'
+    # Every run of this job pushes to GHCR, so it always runs in the `release`
+    # environment; its protection rules (tag-only deployment policy, required
+    # reviewer) are maintainer settings listed in docs/release-process.md.
+    environment: release
     permissions:
       contents: read
       # Required to push the OCI chart to GHCR with the built-in GITHUB_TOKEN.

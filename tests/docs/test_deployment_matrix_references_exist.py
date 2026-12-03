@@ -29,6 +29,10 @@ WORKFLOWS = REPO / ".github" / "workflows"
 # lands, update the page's rows for that path and remove the name from this set.
 IN_REVIEW_WORKFLOWS = frozenset({"ansible.yml", "iac-validate.yml"})
 
+# Workflows that were renamed. The page still names them for history: the signing identity of
+# the releases they published, and the run evidence of those releases.
+RETIRED_WORKFLOWS = frozenset({"publish-image.yml"})  # now release-image.yml (up to v0.109.0)
+
 # Bare `*.yaml` names on the page that are configuration files, not workflows.
 NOT_WORKFLOWS = frozenset({"server.yaml", "values-production.yaml"})
 
@@ -45,7 +49,11 @@ def _backticked() -> set[str]:
 
 
 def test_every_named_workflow_exists() -> None:
-    named = {t for t in _backticked() if _WORKFLOW_NAME.fullmatch(t)} - NOT_WORKFLOWS
+    named = (
+        {t for t in _backticked() if _WORKFLOW_NAME.fullmatch(t)}
+        - NOT_WORKFLOWS
+        - RETIRED_WORKFLOWS
+    )
     missing = sorted(
         name for name in named - IN_REVIEW_WORKFLOWS if not (WORKFLOWS / name).is_file()
     )
@@ -94,3 +102,9 @@ def test_the_guard_reads_a_real_page() -> None:
     assert "helm-kind.yml" in tokens
     assert "ci.yml" in tokens
     assert any(_REPO_PATH.fullmatch(t) for t in tokens)
+
+
+def test_a_retired_workflow_is_really_gone() -> None:
+    """A name listed as retired must not exist again; otherwise the exemption hides a real row."""
+    back = sorted(name for name in RETIRED_WORKFLOWS if (WORKFLOWS / name).exists())
+    assert not back, f"retired workflow names exist again in .github/workflows/: {back}"

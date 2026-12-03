@@ -35,13 +35,17 @@ the files are intact, not who made them: compare the bundle's own checksum
 with the one published next to it on the release page when one is published.
 
 Optionally check the NovaFabric image signature (cosign 3.x; the image is
-signed keyless by the release workflow):
+signed keyless by the release workflow, `release-image.yml` for releases after
+v0.109.0):
 
 ```bash
 cosign verify "ghcr.io/mskazemi/novafabric:@VERSION@" \
-  --certificate-identity "https://github.com/MSKazemi/novafabric/.github/workflows/publish-image.yml@refs/tags/v@VERSION@" \
+  --certificate-identity "https://github.com/MSKazemi/novafabric/.github/workflows/release-image.yml@refs/tags/v@VERSION@" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
+
+For v0.109.0 and earlier the signer is `publish-image.yml` in place of
+`release-image.yml` in that identity.
 
 The `docker-manifest-digest` cosign prints must equal the digest in
 `compose.yaml`.

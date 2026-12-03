@@ -38,10 +38,18 @@ when a complete fix needs longer than the window.
 - CI runs `npm audit` against every tracked npm lockfile (`ui/dashboard/`,
   `packages/nova-dashboard/`, `packages/nova-sdk-ts/`) on lockfile changes
   and weekly, behind the same severity gate; HIGH/CRITICAL advisories fail the job.
-- Release container images are scanned with trivy; a CRITICAL finding with an
-  available fix fails the publish workflow. The scan runs **after** the image
-  has been pushed and signed, so a failed scan leaves that tagged image in the
-  registry: it flags the release, it does not keep the image out.
+- Release container images are built into a throw-away local registry and scanned with
+  trivy on each platform (linux/amd64 and linux/arm64) before any tag is pushed to GHCR
+  or Docker Hub; CRITICAL findings with an available fix block **container image
+  publication**. They do not block the PyPI package, the GitHub Release or the Helm chart,
+  which run as independent workflows. Only a run on a `v*` tag ref publishes; a manual run
+  on any other ref is scan-only. The gate is part of the workflow file of the tag being
+  released. The publishing jobs run in the GitHub Environment `release`, so a person can
+  approve each release run; its protection rules (tag-only deployment policy, required
+  reviewer, the Docker Hub token as an environment secret) are maintainer settings listed in
+  the [release process](docs/release-process.md). The GHCR push uses the job's own token, not
+  an environment secret. This ordering is **experimental** until a tag run has executed it
+  (see "The image gate" there).
 - The pip-audit and npm-audit jobs report their result on the pull request.
   `main` has no required-status-check rule, so a failing audit stops a merge
   by maintainer practice, not by a repository setting.

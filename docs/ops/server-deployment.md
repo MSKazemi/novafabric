@@ -404,7 +404,9 @@ NovaFabric ships to three channels from the public repository, each on a `v*` ta
 | **Helm chart (GHCR OCI)** | `oci://ghcr.io/mskazemi/charts/novafabric` | `helm install … oci://ghcr.io/mskazemi/charts/novafabric` |
 
 Images are multi-arch (`linux/amd64`, `linux/arm64`). Docker Hub is an optional
-mirror, populated only when a `DOCKERHUB_TOKEN` secret is configured on the repo.
+mirror, populated only when a `DOCKERHUB_TOKEN` secret is configured in the
+repository's `release` environment (an environment secret, readable only by the
+release jobs; see the [release process](../release-process.md), "Maintainer settings").
 
 ### Verifying release artifacts (supply chain)
 
@@ -412,9 +414,16 @@ Published images and wheels are signed and carry an SBOM + SLSA build
 provenance — the provenance platform attesting its own supply chain.
 
 ```bash
-# Image: keyless cosign signature (Sigstore/Fulcio + Rekor transparency log)
+# Image: keyless cosign signature (Sigstore/Fulcio + Rekor transparency log).
+# The exact identity is the release workflow on the release tag. Releases after
+# v0.109.0 are signed by release-image.yml (only a v* tag run signs; a run on any
+# other ref is scan-only):
 cosign verify ghcr.io/mskazemi/novafabric:<X.Y.Z> \
-  --certificate-identity-regexp '^https://github.com/MSKazemi/novafabric/' \
+  --certificate-identity 'https://github.com/MSKazemi/novafabric/.github/workflows/release-image.yml@refs/tags/v<X.Y.Z>' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+# Releases up to and including v0.109.0 were signed by publish-image.yml:
+cosign verify ghcr.io/mskazemi/novafabric:<X.Y.Z> \
+  --certificate-identity 'https://github.com/MSKazemi/novafabric/.github/workflows/publish-image.yml@refs/tags/v<X.Y.Z>' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
 # Image: SLSA build provenance + SBOM (attached as OCI referrers)

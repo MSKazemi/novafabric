@@ -79,7 +79,7 @@ CONTAINER_UID = 1000
 CONTAINER_GID = 1000
 
 #: Host architectures the published image is built for
-#: (``.github/workflows/publish-image.yml``: linux/amd64, linux/arm64).
+#: (``.github/workflows/release-image.yml``: linux/amd64, linux/arm64).
 SUPPORTED_ARCHES = frozenset({"x86_64", "amd64", "aarch64", "arm64"})
 
 #: Both compose files mount ``${NOVA_DATA_DIR:-${HOME}/novafabric-data}``.

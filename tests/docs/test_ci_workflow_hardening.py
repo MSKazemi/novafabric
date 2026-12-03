@@ -23,8 +23,8 @@ Rules for **every** workflow:
    ``setup-uv`` with a ``cache-dependency-glob`` names ``uv.lock``, and ``actions/cache``
    keys on ``hashFiles(...)``.
 
-Three more rules hold for every workflow except :data:`HELD_BY_RELEASE_PR`, two release
-workflows owned by an open pull request; they apply to those once it lands:
+Three more rules hold for every workflow except those in :data:`HELD_BY_RELEASE_PR` (now
+empty: the release workflows follow them too):
 
 7. a ``concurrency`` group used by any event other than a pull request is keyed on the
    commit (``github.sha``) or the run (``github.run_id``), and only a pull request may
@@ -56,9 +56,9 @@ WORKFLOWS = REPO / ".github" / "workflows"
 #: Every workflow file. Rules 1-6 apply to all of them.
 ALL_WORKFLOWS = tuple(sorted(p.name for p in WORKFLOWS.glob("*.y*ml")))
 
-#: Owned by the open release PR; rules 7 to 9 apply once it lands (then empty this set).
-#: Every other rule applies to them now.
-HELD_BY_RELEASE_PR = frozenset({"publish-image.yml", "release-toolchain.yml"})
+#: Workflows exempt from rules 7 to 9 while an open pull request changes them. Empty: every
+#: workflow, the release workflows included, follows all nine rules.
+HELD_BY_RELEASE_PR: frozenset[str] = frozenset()
 
 #: The only ``cancel-in-progress`` expression allowed on a workflow that runs on more than
 #: pull requests: a pull request cancels its own older run, and no other run is cancelled.
