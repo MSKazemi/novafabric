@@ -1752,8 +1752,14 @@ fallback colour and now uses it too.
   1.15–2.06:1 (table above). They now draw only panels, cards, table rules, dividers and the
   outline of buttons that carry a text label; form fields use `--color-border-control` (≥ 3:1),
   except the command palette's search box (see above).
-  A new field that bypasses `FIELD_EDGE` (or the `Input`/`Select`/`Textarea` primitives) is not
-  caught by a test.
+  A guard test (`ui/dashboard/tests/unit/field-edge-guard.test.ts`) scans `src/` for text inputs,
+  selects, textareas and the `Input`/`Select`/`Textarea` primitives, and fails when one uses
+  `--color-border` or `--color-border-strong` in any part of its class: each string and each
+  branch of a conditional is judged on its own, so a decorative token next to `FIELD_EDGE` fails
+  too. It follows a class kept in a `const` or built by a `function`, in the same file or through
+  the file's own import, up to three levels deep. Checkboxes and radios are skipped; the command
+  palette's search box is the one listed exception. A class the scan cannot read (passed in as a
+  prop or through spread props, or built by another package) is not checked.
 - **No high-contrast theme and no `forced-colors` styling** *(not done)*.
 - **3D view labels in a browser without WebGL text rendering** *(known limit)*. The Live
   Topology 3D view draws its labels with WebGL. When the browser cannot generate the label
@@ -1862,6 +1868,7 @@ grow only when you press **Load more**, and both stop at a display limit (below)
 | `reconnected — refreshing…` | The stream is back and the list is reloading (see below). Not yet current. |
 | `offline — showing data from HH:MM` | The browser reports no network, or the stream has been down for 30 s or more. The list shows what was loaded before, and the time it was last known to be current. |
 | `update failed — showing data from HH:MM` | Reloading the list failed while the stream was open. Press **↻ refresh** to retry. |
+| `Access refused (…)` in place of the list | The server refused a reload, a **Load more** page or the live stream's handshake with HTTP 403. The runs listed so far are **cleared**: the list and this header are replaced by the refusal, the server's reason and a **Retry** button. The stream keeps reconnecting with backoff; its next open reloads the list, and any successful load restores it. |
 
 Only `live` uses the green dot. The state word is in a polite live region
 (`role="status"`), so a screen reader announces it when it changes; the ageing
@@ -1888,6 +1895,18 @@ either (an open connection stays open); the next attempt follows within about a
 second of the tab becoming visible again. The server can also drop pushed runs for a slow consumer
 (its per-connection queue holds 64); **↻ refresh** and the periodic reload are
 authoritative, the stream is best effort.
+The browser's `EventSource` reports every failed handshake the same way, without
+the HTTP status, so after a handshake that never opened the dashboard asks the
+stream URL once more with `fetch` (token in the `Authorization` header) to read
+the status, and cancels that request at once if the stream answers. Only a 403
+counts as a refusal; a 5xx or no answer within 10 s is an ordinary failure, and a
+401 ends the session like any other request. Each refused request is an audited
+denial on the server, so while a refusal is known the dashboard does not ask
+again: it asks once per refusal, and again only after the stream has opened. The
+token is checked only at the handshake, so a stream that is already open is not
+cut off when its token's scope changes; the refusal shows at the next reconnect
+or reload, and until a load succeeds, runs that stream still pushes are dropped
+rather than shown under the refusal.
 
 **Polled panels.** Polling (shared `usePolling` hook) pauses while the browser
 tab is hidden or the browser reports it is offline, and refreshes at once when
@@ -1920,6 +1939,27 @@ button (it refreshes every 15 s):
 As for the Runs list, only `live` uses the green dot, and only the state word
 is in the polite live region; a panel that keeps failing does not re-announce,
 because the words do not change until the state does.
+
+**A refusal (HTTP 403) is handled the same way on every data-loading path**
+*(works today)*. A 403 means the token is valid but its scope may not read what
+the panel shows, so keeping the old rows on screen as "stale" would go on
+showing data the token can no longer read. Every path therefore drops the data
+it holds and shows the server's reason in one wording, *Access refused
+(reason). What was shown before was cleared; ask for a token whose scope can
+read …*:
+
+| Path | Panels | What a 403 does | How the data comes back |
+|---|---|---|---|
+| Polled (`useLivePoll`) | Alerts | Clears the rows; `access refused — nothing shown` | Polling goes on with backoff; the next success |
+| One-shot loads (`useQuery`) | Dashboards list, an open dashboard, each dashboard widget | Clears the panel; the refusal replaces it | The next load that succeeds (**Retry**, the refresh tick, or a write that re-reads) |
+| Paged loads (`usePaginatedQuery`) | Shared list hook | Clears every page held, not only the refused one; no further page is offered | The next successful first page |
+| Runs list and its live stream | Runs | Clears the list on a refused reload, **Load more** page or stream handshake; the refusal replaces it | The stream's next open reloads the list; any successful load (**Retry**) |
+
+Everything else is unchanged: a 401 answer to a request ends the session and returns to the connect
+screen, and network errors, timeouts and 5xx answers keep the last good data,
+labelled as not current. Panels that load their data with their own code rather
+than these shared paths (for example Home and the Infrastructure cards) do not
+follow this rule yet.
 
 **Limits.** In-memory lists have a named maximum and drop their oldest entries,
 so a tab left open for hours does not grow without bound:

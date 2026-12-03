@@ -19,7 +19,7 @@
  * server is not polled at full rate. Pure functions, no React:
  * tests/unit/poll-freshness.test.tsx.
  */
-import { agoText, clockText, type FreshnessText } from './freshness';
+import { REFUSED_LABEL, agoText, clockText, type FreshnessText } from './freshness';
 
 /** Hard cap on the delay between polls after repeated failures (ms). */
 export const POLL_BACKOFF_MAX_MS = 5 * 60_000;
@@ -208,7 +208,7 @@ export function describePollFreshness(
       };
     case 'refused':
       return {
-        label: 'access refused — nothing shown',
+        label: REFUSED_LABEL,
         detail: null,
         tone: 'bad',
         title:
