@@ -101,7 +101,7 @@ def test_full_pg_backup_restore_cycle(
             assert scoped.lookup_run(run_id, tenant) is not None
 
     with psycopg.connect(restore_target_dsn) as conn2:
-        row = conn2.execute("SELECT version_num FROM alembic_version").fetchone()
+        row = conn2.execute("SELECT version_num FROM alembic_version_metadata").fetchone()
         assert row is not None  # migrations at a real revision
 
 

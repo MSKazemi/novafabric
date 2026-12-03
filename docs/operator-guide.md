@@ -1606,20 +1606,23 @@ selected by `NOVA_MODE`:
 | `server` | `nova server start --backend postgres` — the multi-user REST API | On by default (OIDC via `NOVAFABRIC_SERVER_*`, else a generated local bearer token). The entrypoint never passes `--insecure-no-auth` |
 
 Both modes run an Alembic migration first and both expose `/livez`, which is
-what the Compose healthcheck probes. Server mode migrates the registry track
-(`nova db upgrade --track registry --backend postgres --revision
-${NOVA_DB_REVISION:-head}`), the one the server's schema-skew guard checks;
-dashboard mode migrates the MetadataStore track (`nova db upgrade --backend
-postgres --revision ${NOVA_DB_REVISION:-head}`). Running the MetadataStore track
-in server mode stamped the shared `alembic_version` table `v005`, and
-`nova server start` then refused with `SchemaSkewError`.
+what the Compose healthcheck probes. Server mode migrates both tracks: the
+MetadataStore track first (`nova db upgrade --backend postgres --revision head`),
+then the registry track (`nova db upgrade --track registry --backend postgres
+--revision ${NOVA_DB_REVISION:-head}`), the one the server's schema-skew guard
+checks. Each track keeps its own version table (`alembic_version_metadata` and
+`alembic_version`), so neither overwrites the other's stamp; a database an earlier
+image stamped `v005` in `alembic_version` has that stamp moved once
+([upgrade guide §4b](ops/upgrade-guide.md#4b-the-metadatastore-version-table-and-the-one-time-stamp-move)).
+Dashboard mode migrates the MetadataStore track only (`nova db upgrade --backend
+postgres --revision ${NOVA_DB_REVISION:-head}`).
 
 | Variable | Default | Effect |
 |---|---|---|
 | `NOVA_MODE` | `dashboard` | Selects the process above |
 | `NOVA_PORT` | `4321` (dashboard) / `7433` (server) | Listen port. The bundled `docker-compose.yml` publishes only `127.0.0.1:4321`, so with `NOVA_MODE=server` also set `NOVA_PORT=4321` or add your own port mapping |
 | `NOVA_WORKERS` | `1` | `nova server start --workers N` — uvicorn worker processes (server mode only; needs Postgres) |
-| `NOVA_DB_REVISION` | `head` | Alembic revision to upgrade to. The server refuses to start when stamped behind head, so pinning below head breaks a server-mode deploy |
+| `NOVA_DB_REVISION` | `head` | Alembic revision to upgrade to. In server mode it pins the registry track (`p0001`…) and the MetadataStore track goes to its head. The server refuses to start when stamped behind head, so pinning below head breaks a server-mode deploy |
 
 The Helm chart exposes the same switch as `mode: dashboard | server` with
 `server.workers` (see `deploy/helm/novafabric/values.yaml`). Unlike the Compose

@@ -117,6 +117,7 @@ _TABLE_ORDER = (
 _NOT_MIGRATED_BY_DESIGN: dict[str, str] = {
     "runs_cache": "a derived index, rebuilt from the capsules",
     "alembic_version": "schema bookkeeping of the source database",
+    "alembic_version_metadata": "the source's MetadataStore schema bookkeeping",
     "schema_version": "the source registry's own schema bookkeeping",
 }
 

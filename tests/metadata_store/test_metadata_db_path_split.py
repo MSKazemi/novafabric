@@ -74,7 +74,7 @@ def test_db_upgrade_never_migrates_the_registry_db(
     assert result.exception is None or isinstance(result.exception, SystemExit)
     assert _tables(registry) == before, "the metadata track wrote into the registry DB"
     meta = tmp_path / "home" / "metadata.db"
-    assert "alembic_version" in _tables(meta)
+    assert "alembic_version_metadata" in _tables(meta)
     # The operator who relied on the old meaning is told, not silently redirected.
     assert "NOVAFABRIC_METADATA_DB_PATH" in result.output
 
@@ -88,7 +88,7 @@ def test_db_upgrade_targets_the_metadata_variable(
     monkeypatch.delenv("NOVAFABRIC_DB_PATH", raising=False)
     result = runner.invoke(app, ["db", "upgrade"], env={"COLUMNS": "300"})
     assert result.exit_code == 0, result.output
-    assert "alembic_version" in _tables(target)
+    assert "alembic_version_metadata" in _tables(target)
     assert not (tmp_path / "home" / "metadata.db").exists()
     assert "NOVAFABRIC_DB_PATH" not in result.output
 
@@ -105,4 +105,4 @@ def test_programmatic_upgrade_ignores_the_registry_variable(
     ok, message = run_alembic_upgrade("sqlite", revision="head")
     assert ok, message
     assert not registry.exists()
-    assert "alembic_version" in _tables(tmp_path / "home" / "metadata.db")
+    assert "alembic_version_metadata" in _tables(tmp_path / "home" / "metadata.db")

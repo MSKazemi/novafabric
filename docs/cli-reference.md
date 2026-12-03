@@ -8132,6 +8132,13 @@ The registry-track migration trees are packaged into the wheel
 (`novafabric/migrations/registry/`), so `--track registry` works from an
 installed package, not only a source checkout.
 
+**Version tables** (works today, unreleased). The registry track stamps
+`alembic_version`; the MetadataStore track stamps `alembic_version_metadata`, so
+both can migrate the same database in either order. Before it migrates, the
+MetadataStore track moves a stamp an earlier build left in `alembic_version`, once,
+and refuses (non-zero exit, nothing changed) when the two tables disagree
+([upgrade guide §4b](ops/upgrade-guide.md#4b-the-metadatastore-version-table-and-the-one-time-stamp-move)).
+
 **Requires the `server` extra.** Both tracks run alembic and SQLAlchemy, which ship in
 `pip install 'novafabric[server]'`, not in the base install. Without them the command
 exits `2` before touching any database, names the missing modules and prints that install

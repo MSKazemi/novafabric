@@ -534,10 +534,12 @@ and, with `NOVA_WORKERS>1`, runs that many uvicorn workers (requires Postgres):
 
 The entrypoint waits for Postgres with `pg_isready` against `PGHOST` (default
 `postgres`) / `PGPORT` / `PGUSER`, then, in server mode, runs
+`nova db upgrade --backend postgres` (the MetadataStore track, which reads
+`NOVAFABRIC_METADATA_DSN`) and then
 `nova db upgrade --track registry --backend postgres` (the registry track, which
 reads `NOVAFABRIC_POSTGRES_DSN` and is what the server's schema-skew guard
-checks). The server creates the MetadataStore tables it uses (in
-`NOVAFABRIC_METADATA_DSN`) itself on first use, so set all of them:
+checks). Each track keeps its own version table, so both DSNs can name the same
+database. Set all of them:
 
 ```bash
 docker run -e NOVA_MODE=server \
@@ -590,22 +592,26 @@ helm install nova oci://ghcr.io/mskazemi/charts/novafabric --version <X.Y.Z> \
   --set externalDatabase.existingSecret=nova-db
 ```
 
-In server mode the chart's migration init container runs
-`nova db upgrade --track registry --backend postgres` — the registry track, which is
-what the server's schema-skew guard checks — and not the MetadataStore track. The
-chart used to run the bare `nova db upgrade --backend postgres` (MetadataStore track)
-against the same database; because both tracks share one `alembic_version` table,
-that stamped `v005` and `nova server start` refused with `SchemaSkewError`, so the
-stock chart crash-looped. A database already stamped that way is not repaired by
-the fixed chart. It stays in `Init:CrashLoopBackOff`; recover it manually
-([upgrade guide §4b](upgrade-guide.md#4b-recovering-a-database-stamped-v005-by-an-earlier-chart-or-entrypoint)). `dbRevision` is now a registry-track
-revision (`p0001`…) in server mode.
+In server mode the chart's migration init container runs both Alembic tracks
+against the one database: first `nova db upgrade --backend postgres --revision head`
+(the MetadataStore track), then `nova db upgrade --track registry --backend postgres`
+(the registry track, which the server's schema-skew guard checks; `dbRevision` pins
+this one, a registry-track revision such as `p0001`). Each track keeps its own
+version table, `alembic_version_metadata` and `alembic_version`, so neither
+overwrites the other's stamp (works today, unreleased). Earlier charts shared one
+`alembic_version` table: running the MetadataStore track stamped it `v005` and
+`nova server start` refused with `SchemaSkewError`, so a later chart ran only the
+registry track. A database stamped `v005` that way is repaired on upgrade: the
+MetadataStore step moves the stamp to its own table, then the registry step creates
+the registry tables
+([upgrade guide §4b](upgrade-guide.md#4b-the-metadatastore-version-table-and-the-one-time-stamp-move),
+which also lists the states it refuses and the reverse move for a rollback).
 
-The MetadataStore tables the server uses are created on first use by
-`PostgresMetadataStore.bootstrap()`, not by the init container. This needs a role
-that can `CREATE ROLE … BYPASSRLS`, or administrator-pre-created roles. Without it
-`/readyz` still passes and the first MetadataStore call fails. The bootstrapped
-`runs` table is not partitioned and has no knowledge-graph tables
+Because the init container now migrates the MetadataStore track, its tables exist
+before the server starts. A missing `CREATE ROLE … BYPASSRLS` privilege fails the
+init container instead of the first MetadataStore call. Upgrading a database the
+server bootstrapped itself rebuilds `runs` as a partitioned table, which needs a
+superuser or `BYPASSRLS` role once
 ([upgrade guide §4c](upgrade-guide.md#4c-metadatastore-tables-in-server-mode)).
 
 In server mode the chart's readiness/liveness probes hit `/readyz` and `/livez`
