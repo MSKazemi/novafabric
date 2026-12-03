@@ -5,6 +5,7 @@ import { ErrorBox, Loading } from '../helpers';
 import { SuggestInput } from '../../ui/SuggestInput';
 import EmptyState from '../../ui/EmptyState';
 import ConfirmDialog from '../../ui/ConfirmDialog';
+import { FIELD_EDGE } from '../../../lib/fieldClass';
 
 function HoldRow({
   hold,
@@ -127,7 +128,7 @@ function PlaceHoldForm({ onCreated, registryNames }: { onCreated: () => void; re
             suggestions={registryNames}
             placeholder="my-registry"
             required
-            className="w-full text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none"
+            className={`${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`}
           />
         </div>
         <div className="space-y-1">
@@ -141,7 +142,7 @@ function PlaceHoldForm({ onCreated, registryNames }: { onCreated: () => void; re
             onChange={e => setReason(e.target.value)}
             placeholder="SEC exam 2026"
             required
-            className="w-full text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none"
+            className={`${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`}
           />
         </div>
         <div className="space-y-1">
@@ -155,7 +156,7 @@ function PlaceHoldForm({ onCreated, registryNames }: { onCreated: () => void; re
             value={days}
             onChange={e => setDays(e.target.value)}
             placeholder="indefinite"
-            className="w-24 text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none"
+            className={`${FIELD_EDGE} w-24 text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`}
           />
         </div>
         <button

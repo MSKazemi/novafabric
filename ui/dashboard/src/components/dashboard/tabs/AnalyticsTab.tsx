@@ -4,6 +4,7 @@ import AggregateRefusal from '../AggregateRefusal';
 import TabShell from './TabShell';
 import ChartCard from '../../ui/ChartCard';
 import DataTable, { type Column } from '../../ui/DataTable';
+import { FIELD_EDGE } from '../../../lib/fieldClass';
 
 // Analytics tab — time-bucketed run metrics from /api/analytics/summary.
 // Charts are plain SVG on the dashboard tokens; series colors are
@@ -337,7 +338,7 @@ function CustomQueryPanel() {
           value={engine}
           onChange={(e) => setEngine(e.target.value)}
           placeholder="engine (auto)"
-          className="w-32 rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1 text-[10px] font-mono text-[var(--color-text)] focus:border-[var(--color-accent)] focus:outline-none"
+          className={`${FIELD_EDGE} w-32 rounded bg-[var(--color-bg-sunken)] px-2 py-1 text-[10px] font-mono text-[var(--color-text)] focus:outline-none`}
         />
       </div>
       <textarea
@@ -346,7 +347,7 @@ function CustomQueryPanel() {
         onChange={(e) => setText(e.target.value)}
         rows={6}
         spellCheck={false}
-        className="w-full rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono text-[11px] text-[var(--color-text)] focus:border-[var(--color-accent)] focus:outline-none"
+        className={`${FIELD_EDGE} w-full rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono text-[11px] text-[var(--color-text)] focus:outline-none`}
       />
       <div className="flex items-center gap-2">
         <button

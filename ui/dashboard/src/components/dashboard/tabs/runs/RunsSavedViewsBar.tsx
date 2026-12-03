@@ -18,6 +18,7 @@ import { clsx } from 'clsx';
 import { api, type RunsViewState, type ServerSavedView } from '../../../../lib/api';
 import { useSavedViews } from '../../../../lib/savedViews';
 import type { RunSort, StatusFilter } from './types';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 /** The shape the pre-D4 local views stored (E2). */
 export interface LocalRunsView {
@@ -173,7 +174,7 @@ export default function RunsSavedViewsBar({
           onKeyDown={e => e.key === 'Enter' && void save()}
           placeholder="save current as…"
           aria-label="Saved view name"
-          className="text-[10px] font-mono rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-0.5 w-32 focus:border-[var(--color-accent)] focus:outline-none"
+          className={`${FIELD_EDGE} text-[10px] font-mono rounded bg-[var(--color-bg-sunken)] px-2 py-0.5 w-32 focus:outline-none`}
         />
         <button
           type="button"

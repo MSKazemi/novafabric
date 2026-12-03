@@ -27,6 +27,7 @@ import {
 import CompareVersionsDialog from './registry/CompareVersionsDialog';
 import ApprovalsDialog from './registry/ApprovalsDialog';
 import SuggestionDraftDialog from './registry/SuggestionDraftDialog';
+import { FIELD_EDGE } from '../../../lib/fieldClass';
 
 export default function RegistryTab({
   onFlash,
@@ -170,13 +171,13 @@ export default function RegistryTab({
           value={search}
           onChange={e => setSearch(e.target.value)}
           placeholder="Search name, type, version…"
-          className="flex-1 text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none"
+          className={`${FIELD_EDGE} flex-1 text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`}
         />
         <select
           aria-label="Filter by status"
           value={statusFilter}
           onChange={e => setStatusFilter(e.target.value as typeof statusFilter)}
-          className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-1.5 py-1.5 font-mono text-xs"
+          className={`${FIELD_EDGE} rounded bg-[var(--color-bg-sunken)] px-1.5 py-1.5 font-mono text-xs`}
         >
           <option value="all">all status</option>
           <option value="development">development</option>

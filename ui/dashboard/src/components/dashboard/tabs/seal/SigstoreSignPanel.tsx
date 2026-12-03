@@ -7,6 +7,7 @@ import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import FeatureUnavailable from '../../../ui/FeatureUnavailable';
 import { FEATURE_EXTRAS, installCommand, useExtraState } from '../../../../lib/capabilities';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 export default function SigstoreSignPanel({ runIds }: { runIds: string[] }) {
   const [capsuleId, setCapsuleId] = useState('');
@@ -22,7 +23,7 @@ export default function SigstoreSignPanel({ runIds }: { runIds: string[] }) {
   const sigstoreMissing = sigstore.state === 'unavailable';
 
   const inputClass =
-    'w-full text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none';
+    `${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`;
 
   const sign = useCallback(async () => {
     const id = capsuleId.trim();

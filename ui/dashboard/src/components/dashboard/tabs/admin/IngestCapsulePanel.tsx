@@ -3,10 +3,11 @@
 import { useCallback, useState } from 'react';
 import { api } from '../../../../lib/api';
 import { CliRefRow, Panel, SectionHeading } from './helpers';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 export default function IngestCapsulePanel() {
   const inputClass =
-    'w-full rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 text-xs font-mono text-[var(--color-text)] focus:outline-none focus:ring-1 focus:ring-[var(--color-accent)] disabled:opacity-50';
+    `${FIELD_EDGE} w-full rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 text-xs font-mono text-[var(--color-text)] focus:outline-none focus:ring-1 focus:ring-[var(--color-accent)] disabled:opacity-50`;
   const labelClass = 'block text-[10px] font-mono text-[var(--color-text-faint)] mb-1';
 
   const [runId, setRunId] = useState('');

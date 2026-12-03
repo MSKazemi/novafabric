@@ -2,6 +2,7 @@ import { useState, useCallback } from 'react';
 import { clsx } from 'clsx';
 import { buildCommandString, JOURNEY_LABELS, type CommandDef, type CommandField, type Journey } from './commandRegistry';
 import { publicSiteUrl } from '../../../lib/links';
+import { FIELD_EDGE } from '../../../lib/fieldClass';
 
 const JOURNEY_BADGE: Record<Journey, string> = {
   debug:  'text-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_12%,transparent)]',
@@ -106,7 +107,7 @@ export default function CommandBuilder({ cmd }: { cmd: CommandDef }) {
                   id={`cmd-field-${field.key}`}
                   value={values[field.key] ?? field.defaultValue ?? ''}
                   onChange={(e) => setField(field.key, e.target.value)}
-                  className="w-full rounded border border-[var(--color-border)] bg-[var(--color-bg-raised)] px-3 py-1.5 text-sm text-[var(--color-text)] focus:outline-none focus:border-[var(--color-accent)]"
+                  className={`${FIELD_EDGE} w-full rounded bg-[var(--color-bg-raised)] px-3 py-1.5 text-sm text-[var(--color-text)] focus:outline-none`}
                 >
                   {field.options.map((o) => (
                     <option key={o} value={o}>{o}</option>
@@ -140,7 +141,7 @@ export default function CommandBuilder({ cmd }: { cmd: CommandDef }) {
                       value={values[field.key] ?? ''}
                       onChange={(e) => setField(field.key, e.target.value)}
                       placeholder={field.required ? '(required)' : '(optional)'}
-                      className="w-full rounded border border-[var(--color-border)] bg-[var(--color-bg-raised)] px-3 py-1.5 text-sm font-mono text-[var(--color-text)] placeholder:text-[var(--color-text-faint)] focus:outline-none focus:border-[var(--color-accent)]"
+                      className={`${FIELD_EDGE} w-full rounded bg-[var(--color-bg-raised)] px-3 py-1.5 text-sm font-mono text-[var(--color-text)] placeholder:text-[var(--color-text-faint)] focus:outline-none`}
                     />
                     {listId && (
                       <datalist id={listId}>

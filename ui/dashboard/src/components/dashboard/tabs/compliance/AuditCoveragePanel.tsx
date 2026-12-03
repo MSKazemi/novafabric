@@ -9,6 +9,7 @@ import { api } from '../../../../lib/api';
 import { useMutation } from '../../../../lib/useMutation';
 import PanelScaffold from '../../PanelScaffold';
 import { AUDIT_PROFILE_IDS, DEFAULT_AUDIT_PROFILE } from './auditProfiles';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 type CoverageEntry = {
   control_id: string;
@@ -87,7 +88,7 @@ export default function AuditCoveragePanel() {
             <select
               value={profile}
               onChange={e => setProfile(e.target.value)}
-              className="block text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono"
+              className={`${FIELD_EDGE} block text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono`}
             >
               {AUDIT_PROFILE_IDS.map(p => <option key={p} value={p}>{p}</option>)}
             </select>
@@ -99,7 +100,7 @@ export default function AuditCoveragePanel() {
               min={0} max={1} step={0.05}
               value={threshold}
               onChange={e => setThreshold(parseFloat(e.target.value))}
-              className="block text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono w-20"
+              className={`${FIELD_EDGE} block text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono w-20`}
             />
           </label>
         </div>

@@ -4,6 +4,7 @@ import { api } from '../../../lib/api';
 import DataTable, { type Column } from '../../ui/DataTable';
 import EmptyState from '../../ui/EmptyState';
 import { AUDIT_ENTRIES_MAX, appendBounded, isAtCap } from '../../../lib/boundedList';
+import { FIELD_EDGE } from '../../../lib/fieldClass';
 
 const PAGE_SIZE = 200;
 
@@ -202,13 +203,13 @@ export default function AuditTab({
           value={search}
           onChange={e => setSearch(e.target.value)}
           placeholder="Search action or CLI equivalent…"
-          className="flex-1 text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none"
+          className={`${FIELD_EDGE} flex-1 text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`}
         />
         <select
           aria-label="Filter audit entries by action"
           value={actionFilter}
           onChange={e => setActionFilter(e.target.value)}
-          className="px-2 py-1 rounded border border-[var(--color-border)] bg-[var(--color-bg)] text-xs text-[var(--color-text-muted)] focus:border-[var(--color-accent)] focus:outline-none"
+          className={`${FIELD_EDGE} px-2 py-1 rounded bg-[var(--color-bg)] text-xs text-[var(--color-text-muted)] focus:outline-none`}
         >
           {availableActions.map(a => (
             <option key={a} value={a}>{a === 'all' ? 'All actions' : a}</option>
@@ -218,7 +219,7 @@ export default function AuditTab({
           aria-label="Filter audit entries by result"
           value={resultFilter}
           onChange={e => setResultFilter(e.target.value as typeof resultFilter)}
-          className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-1.5 py-1.5 font-mono text-xs"
+          className={`${FIELD_EDGE} rounded bg-[var(--color-bg-sunken)] px-1.5 py-1.5 font-mono text-xs`}
         >
           <option value="all">all results</option>
           <option value="ok">ok only</option>

@@ -5,6 +5,7 @@ import { clsx } from 'clsx';
 import { api, type CapsuleVerifyResult } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 function CheckRow({ label, ok }: { label: string; ok: boolean | null | undefined }) {
   if (ok === undefined) return null;
@@ -57,7 +58,7 @@ export default function CapsuleVerifyPanel({ runIds }: { runIds: string[] }) {
   }, [runId]);
 
   const inputClass =
-    'text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none w-full';
+    `${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none w-full`;
 
   const cliCmd = runId.trim() ? `nova verify ${runId.trim()}` : 'nova verify <capsule_dir>';
 

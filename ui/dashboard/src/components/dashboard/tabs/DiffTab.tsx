@@ -16,6 +16,7 @@ import {
 import { ErrorBox } from '../helpers';
 import { runLabel, shortTs } from '../../../lib/runUtils';
 import { SuggestInput } from '../../ui/SuggestInput';
+import { FIELD_EDGE } from '../../../lib/fieldClass';
 
 function ExitDot({ exitCode }: { exitCode: number | null }) {
   const ok = exitCode === 0 || exitCode === null;
@@ -350,7 +351,7 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
           onChange={v => { setA(v); setReport(null); sessionStorage.removeItem(DIFF_SESSION_KEY); }}
           suggestions={runs?.map(r => r.run_id) ?? []}
           placeholder="run_a"
-          className="w-full rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2 font-mono text-sm focus:border-[var(--color-accent)] focus:outline-none"
+          className={`${FIELD_EDGE} w-full rounded-md bg-[var(--color-bg)] px-3 py-2 font-mono text-sm focus:outline-none`}
           required
         />
         <SuggestInput
@@ -359,7 +360,7 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
           onChange={v => { setB(v); setReport(null); sessionStorage.removeItem(DIFF_SESSION_KEY); }}
           suggestions={runs?.map(r => r.run_id) ?? []}
           placeholder="run_b"
-          className="w-full rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2 font-mono text-sm focus:border-[var(--color-accent)] focus:outline-none"
+          className={`${FIELD_EDGE} w-full rounded-md bg-[var(--color-bg)] px-3 py-2 font-mono text-sm focus:outline-none`}
           required
         />
         <div className="flex gap-2">
@@ -413,7 +414,7 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
               value={runSearch}
               onChange={e => setRunSearch(e.target.value)}
               placeholder="Filter runs…"
-              className="flex-1 text-[10px] rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1 font-mono focus:border-[var(--color-accent)] focus:outline-none"
+              className={`${FIELD_EDGE} flex-1 text-[10px] rounded bg-[var(--color-bg-sunken)] px-2 py-1 font-mono focus:outline-none`}
             />
           </div>
           <div className="max-h-52 overflow-y-auto space-y-0.5 pr-1">

@@ -13,6 +13,7 @@ import { useMutation } from '../../../lib/useMutation';
 import ActionButton from '../../ui/ActionButton';
 import Badge from '../../ui/primitives/Badge';
 import { isSafeRunId } from '../triage/triageModel';
+import { FIELD_EDGE } from '../../../lib/fieldClass';
 
 export const SEVERITIES = ['critical', 'high', 'medium', 'low'] as const;
 
@@ -31,7 +32,7 @@ export interface IncidentOpenFormProps {
 }
 
 const fieldLabel = 'flex flex-col gap-1 text-[10px] text-[var(--color-text-faint)]';
-const inputClass = 'px-2 py-1 text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text)]';
+const inputClass = `${FIELD_EDGE} px-2 py-1 text-xs rounded bg-[var(--color-bg)] text-[var(--color-text)]`;
 
 export default function IncidentOpenForm({
   onOpened,

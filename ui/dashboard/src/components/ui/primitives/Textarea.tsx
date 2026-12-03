@@ -3,6 +3,7 @@
  */
 import { forwardRef, type TextareaHTMLAttributes } from 'react';
 import { clsx } from 'clsx';
+import { FIELD_BORDER_COLOR } from '../../../lib/fieldClass';
 
 export type TextareaProps = TextareaHTMLAttributes<HTMLTextAreaElement> & {
   invalid?: boolean;
@@ -22,7 +23,7 @@ const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(function Textare
         'focus:outline-none focus:border-[var(--color-accent)] disabled:opacity-50',
         invalid
           ? 'border-[color-mix(in_oklab,var(--color-status-failure)_50%,transparent)]'
-          : 'border-[var(--color-border)]',
+          : FIELD_BORDER_COLOR,
         className,
       )}
       {...rest}

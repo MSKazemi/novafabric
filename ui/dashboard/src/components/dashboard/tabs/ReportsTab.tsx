@@ -4,6 +4,7 @@ import { api, type AggregateVerdict } from '../../../lib/api';
 import AggregateRefusal from '../AggregateRefusal';
 import ReportChart, { type ReportChartSpec } from '../ReportChart';
 import '../../../styles/reports-print.css';
+import { FIELD_EDGE } from '../../../lib/fieldClass';
 
 interface ReportDef {
   id: string;
@@ -331,7 +332,7 @@ export default function ReportsTab() {
                 <select
                   value={filterValues[f.key] ?? ''}
                   onChange={e => setFilterValues(p => ({ ...p, [f.key]: e.target.value }))}
-                  className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-1.5 py-0.5 text-xs text-[var(--color-text)] focus:border-[var(--color-accent)] focus:outline-none"
+                  className={`${FIELD_EDGE} rounded bg-[var(--color-bg-sunken)] px-1.5 py-0.5 text-xs text-[var(--color-text)] focus:outline-none`}
                 >
                   {(f.options ?? []).map(o => <option key={o} value={o}>{o || 'any'}</option>)}
                 </select>
@@ -340,7 +341,7 @@ export default function ReportsTab() {
                   type={f.type === 'date' ? 'date' : 'text'}
                   value={filterValues[f.key] ?? ''}
                   onChange={e => setFilterValues(p => ({ ...p, [f.key]: e.target.value }))}
-                  className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-1.5 py-0.5 text-xs font-mono text-[var(--color-text)] focus:border-[var(--color-accent)] focus:outline-none w-32"
+                  className={`${FIELD_EDGE} rounded bg-[var(--color-bg-sunken)] px-1.5 py-0.5 text-xs font-mono text-[var(--color-text)] focus:outline-none w-32`}
                   placeholder={f.type === 'date' ? 'YYYY-MM-DD' : ''}
                 />
               )}

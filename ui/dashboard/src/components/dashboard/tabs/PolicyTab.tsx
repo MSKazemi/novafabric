@@ -3,6 +3,7 @@ import { clsx } from 'clsx';
 import { api, type CaptureLevelInfo, type PolicyInput, type PolicyDecision } from '../../../lib/api';
 import { SuggestInput } from '../../ui/SuggestInput';
 import CopyButton from '../../ui/CopyButton';
+import { FIELD_EDGE } from '../../../lib/fieldClass';
 
 // DB-CAP-1 — Capture-level policy panel (v0.18.0, cap-004)
 function CaptureLevelPanel() {
@@ -70,7 +71,7 @@ function CaptureLevelPanel() {
                 aria-label="Change capture level to"
                 value={selected}
                 onChange={(e) => setSelected(e.target.value)}
-                className="text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono w-full"
+                className={`${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono w-full`}
               >
                 {Object.keys(data.tiers).map((lvl) => (
                   <option key={lvl} value={lvl}>{lvl}</option>
@@ -218,7 +219,7 @@ export default function PolicyTab() {
   };
 
   const inputClass =
-    'w-full text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none';
+    `${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`;
   const labelClass =
     'text-[10px] text-[var(--color-text-faint)] font-mono uppercase tracking-wider';
 
@@ -522,7 +523,7 @@ function PolicyTestPanel() {
           value={bundlePath}
           onChange={e => setBundlePath(e.target.value)}
           placeholder="bundle path (optional, uses default)"
-          className="flex-1 text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none"
+          className={`${FIELD_EDGE} flex-1 text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none`}
         />
         <button
           onClick={run}
@@ -589,7 +590,7 @@ function PolicyExplainPanel() {
     }
   }, [decisionId]);
 
-  const inputClass = 'flex-1 text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none';
+  const inputClass = `${FIELD_EDGE} flex-1 text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none`;
 
   return (
     <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-3">
@@ -678,7 +679,7 @@ function PolicyInventoryPanel() {
           value={namespace}
           onChange={e => setNamespace(e.target.value)}
           placeholder="namespace filter (optional)"
-          className="flex-1 text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none"
+          className={`${FIELD_EDGE} flex-1 text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none`}
         />
         <button
           onClick={load}
@@ -780,7 +781,7 @@ function PolicySignPanel() {
   }, [keyPath, certPath, proposers, approvers, bypassHours]);
 
   const inputClass =
-    'w-full text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none';
+    `${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`;
   const labelClass =
     'text-[10px] text-[var(--color-text-faint)] font-mono uppercase tracking-wider';
 

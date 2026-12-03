@@ -4,6 +4,7 @@ import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import ConfirmDialog from '../../../ui/ConfirmDialog';
 import { useLocalMru } from './useLocalMru';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 // ---------- DB-ERA-1: GDPR erasure panel (v0.18.0, cap-003) ----------
 
@@ -97,7 +98,7 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
             suggestions={[...new Set([...runIds, ...erasureSuggestions])]}
             onEnter={requestErasure}
             placeholder="subject-001 or run_..."
-            className="text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono w-full"
+            className={`${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono w-full`}
           />
         </div>
         <div className="space-y-1">
@@ -106,7 +107,7 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
             aria-label="Reason"
             value={reason}
             onChange={(e) => setReason(e.target.value)}
-            className="text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono w-full"
+            className={`${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono w-full`}
           >
             <option value="gdpr_art_17">gdpr_art_17 (right-to-be-forgotten)</option>
             <option value="dsar">dsar (data subject access request)</option>
@@ -171,7 +172,7 @@ export default function GdprErasurePanel({ runIds }: { runIds: string[] }) {
             suggestions={erasureSuggestions}
             onEnter={checkStatus}
             placeholder="subject-001 (leave blank for all)"
-            className="flex-1 text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono"
+            className={`${FIELD_EDGE} flex-1 text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono`}
           />
           <button
             onClick={checkStatus}

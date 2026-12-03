@@ -4,6 +4,7 @@
  * Extracted verbatim from the former RegistryTab monolith — behavior frozen.
  */
 import type { AssetDiffResult } from '../../../../lib/api';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 export default function CompareVersionsDialog({
   assetName,
@@ -56,7 +57,7 @@ export default function CompareVersionsDialog({
             <select
               value={fromVersion}
               onChange={e => { setFromVersion(e.target.value); setResult(null); setError(null); }}
-              className="mt-1 w-full rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono text-xs"
+              className={`${FIELD_EDGE} mt-1 w-full rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono text-xs`}
             >
               {versions.map(v => (
                 <option key={v} value={v}>{v}</option>
@@ -69,7 +70,7 @@ export default function CompareVersionsDialog({
             <select
               value={toVersion}
               onChange={e => { setToVersion(e.target.value); setResult(null); setError(null); }}
-              className="mt-1 w-full rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono text-xs"
+              className={`${FIELD_EDGE} mt-1 w-full rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono text-xs`}
             >
               {versions.map(v => (
                 <option key={v} value={v}>{v}</option>

@@ -9,6 +9,7 @@ import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
 import { useMutation } from '../../../../lib/useMutation';
 import PanelScaffold from '../../PanelScaffold';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 export default function AuditVerifyPanel() {
   const [reportJson, setReportJson] = useState('');
@@ -39,7 +40,7 @@ export default function AuditVerifyPanel() {
           onChange={e => setReportJson(e.target.value)}
           placeholder='{"report_id": "...", "profile": "nist-ai-rmf", ...}'
           rows={5}
-          className="w-full text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none"
+          className={`${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none`}
         />
       }
       onSubmit={() => void verify.run()}

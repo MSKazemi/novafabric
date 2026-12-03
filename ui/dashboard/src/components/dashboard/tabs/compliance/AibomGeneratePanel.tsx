@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 // ---------- AIBOM generate panel (nova aibom generate — cap-008) ----------
 
@@ -47,7 +48,7 @@ export default function AibomGeneratePanel({ runIds }: { runIds: string[] }) {
             suggestions={runIds}
             placeholder="run_id"
             disabled={all}
-            className="text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none w-full disabled:opacity-40 disabled:cursor-not-allowed"
+            className={`${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none w-full disabled:opacity-40 disabled:cursor-not-allowed`}
           />
         </div>
         <button

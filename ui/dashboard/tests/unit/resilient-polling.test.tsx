@@ -8,7 +8,8 @@ import { act, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { POLL_DEADLINE_MIN_MS, pollDeadlineMs, usePolling } from '@/lib/usePolling';
 import { useLivePoll } from '@/lib/useLivePoll';
-import { POLL_BACKOFF_MAX_MS, pollPhase } from '@/lib/pollFreshness';
+import { POLL_BACKOFF_MAX_MS, describePollFreshness, pollPhase } from '@/lib/pollFreshness';
+import { ServeApiError } from '@/lib/api';
 
 const alertsRecent = vi.fn();
 vi.mock('@/lib/api', async (orig) => ({
@@ -260,6 +261,82 @@ describe('useLivePoll', () => {
     expect(fetcher).toHaveBeenCalledTimes(4);
   });
 
+  it('a 403 clears the data it held and says access was refused; a later success restores it', async () => {
+    let n = 0;
+    const fetcher = vi.fn(() => {
+      n += 1;
+      if (n === 1) return Promise.resolve('secret rows');
+      if (n === 2) return Promise.reject(new ServeApiError(403, "scope 'read' required; credential holds 'audit'"));
+      return Promise.resolve('allowed again');
+    });
+    const { result } = renderHook(() => useLivePoll(fetcher, 1000, true, { random: () => 0 }));
+    await flush();
+    expect(result.current.data).toBe('secret rows');
+    expect(result.current.refusal).toBeNull();
+
+    act(() => { vi.advanceTimersByTime(1000); });
+    await flush();
+    expect(result.current.data).toBeNull();
+    expect(result.current.refusal).toBe("scope 'read' required; credential holds 'audit'");
+    expect(result.current.error).toBe("scope 'read' required; credential holds 'audit'");
+    const phase = pollPhase(result.current.tracker, Date.now(), 1000);
+    expect(phase).toBe('refused');
+    // No "showing data from HH:MM": nothing is shown any more.
+    expect(result.current.tracker.lastSuccessAt).toBeNull();
+    expect(describePollFreshness(phase, result.current.tracker.lastSuccessAt, Date.now(), 1000).label)
+      .toBe('access refused — nothing shown');
+
+    // Polling goes on (with backoff); a success clears the refusal.
+    act(() => { vi.advanceTimersByTime(2000); });
+    await flush();
+    expect(result.current.data).toBe('allowed again');
+    expect(result.current.refusal).toBeNull();
+    expect(pollPhase(result.current.tracker, Date.now(), 1000)).toBe('live');
+  });
+
+  it('a network error after a 403 is reported as a network error, not as a refusal', async () => {
+    let n = 0;
+    const fetcher = vi.fn(() => {
+      n += 1;
+      if (n === 1) return Promise.resolve('secret rows');
+      if (n === 2) return Promise.reject(new ServeApiError(403, 'forbidden'));
+      return Promise.reject(new TypeError('Failed to fetch'));
+    });
+    const { result } = renderHook(() => useLivePoll(fetcher, 1000, true, { random: () => 0 }));
+    await flush();
+    act(() => { vi.advanceTimersByTime(1000); });
+    await flush();
+    expect(result.current.refusal).toBe('forbidden');
+    expect(pollPhase(result.current.tracker, Date.now(), 1000)).toBe('refused');
+
+    act(() => { vi.advanceTimersByTime(2000); });
+    await flush();
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(result.current.refusal).toBeNull();
+    expect(result.current.error).toBe('Failed to fetch');
+    // The refused rows stay cleared; the phase is the ordinary retrying one.
+    expect(result.current.data).toBeNull();
+    const phase = pollPhase(result.current.tracker, Date.now(), 1000);
+    expect(phase).toBe('retrying');
+    expect(describePollFreshness(phase, result.current.tracker.lastSuccessAt, Date.now(), 1000).label)
+      .toBe('update failed — no data loaded yet');
+  });
+
+  it('network errors, timeouts and 5xx keep the stale data; only 403 clears it', async () => {
+    for (const err of [new TypeError('Failed to fetch'), new ServeApiError(503, 'unavailable'), new ServeApiError(500, 'boom')]) {
+      let n = 0;
+      const fetcher = vi.fn(() => (++n === 1 ? Promise.resolve('kept') : Promise.reject(err)));
+      const { result, unmount } = renderHook(() => useLivePoll(fetcher, 1000, true, { random: () => 0 }));
+      await flush();
+      act(() => { vi.advanceTimersByTime(1000); });
+      await flush();
+      expect(result.current.data, String(err)).toBe('kept');
+      expect(result.current.refusal).toBeNull();
+      expect(pollPhase(result.current.tracker, Date.now(), 1000)).toBe('retrying');
+      unmount();
+    }
+  });
+
   it('pausing keeps the data and says "paused"; resuming refreshes at once', async () => {
     const fetcher = vi.fn(() => Promise.resolve('d'));
     const { result, rerender } = renderHook(({ on }) => useLivePoll(fetcher, 1000, on), { initialProps: { on: true } });
@@ -314,6 +391,43 @@ describe('AlertsTab (polled, honest freshness)', () => {
     const calls = alertsRecent.mock.calls.length;
     act(() => { screen.getByRole('button', { name: 'Retry now' }).click(); });
     expect(alertsRecent.mock.calls.length).toBe(calls + 1);
+  });
+
+  it('a 403 clears the rows and shows the refusal instead of stale data', async () => {
+    alertsRecent
+      .mockResolvedValueOnce({ alerts: [row], total: 1, alerting_configured: true })
+      .mockRejectedValue(new ServeApiError(403, "scope 'read' required; credential holds 'audit'"));
+    render(<AlertsTab />);
+    await flush();
+    expect(screen.getByRole('table')).toHaveAttribute('aria-rowcount', '2');
+
+    act(() => { vi.advanceTimersByTime(ALERTS_POLL_MS); });
+    await flush();
+    expect(freshness()).toHaveTextContent('access refused — nothing shown');
+    expect(screen.getByText(/Access refused \(scope 'read' required; credential holds 'audit'\)/)).toBeInTheDocument();
+    // Not the "rows below are from the last successful refresh" notice: there are no rows.
+    expect(screen.queryByText(/rows below are from the last successful refresh/)).not.toBeInTheDocument();
+    expect(screen.queryByText('recent alerts')).not.toBeInTheDocument();
+  });
+
+  it('a network error after a 403 does not tell the user to fetch a new token', async () => {
+    alertsRecent
+      .mockResolvedValueOnce({ alerts: [row], total: 1, alerting_configured: true })
+      .mockRejectedValueOnce(new ServeApiError(403, 'forbidden'))
+      .mockRejectedValue(new TypeError('Failed to fetch'));
+    render(<AlertsTab />);
+    await flush();
+    act(() => { vi.advanceTimersByTime(ALERTS_POLL_MS); });
+    await flush();
+    expect(screen.getByText(/Access refused \(forbidden\)/)).toBeInTheDocument();
+
+    act(() => { vi.advanceTimersByTime(ALERTS_POLL_MS * 2); });
+    await flush();
+    expect(alertsRecent.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(freshness()).toHaveTextContent('update failed — no data loaded yet');
+    expect(screen.queryByText(/Access refused/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/token whose scope/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Failed to fetch/)).toBeInTheDocument();
   });
 
   it('the pause button stops polling and the indicator says "paused"', async () => {

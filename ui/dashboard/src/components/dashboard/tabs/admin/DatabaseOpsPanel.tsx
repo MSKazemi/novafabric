@@ -5,10 +5,11 @@ import { useCallback, useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
 import { CliRefRow, Panel, SectionHeading } from './helpers';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 function DbUpgradeSection() {
   const inputClass =
-    'rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 text-xs font-mono text-[var(--color-text)] focus:outline-none focus:ring-1 focus:ring-[var(--color-accent)]';
+    `${FIELD_EDGE} rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 text-xs font-mono text-[var(--color-text)] focus:outline-none focus:ring-1 focus:ring-[var(--color-accent)]`;
 
   const [revision, setRevision] = useState('head');
   const [result, setResult] = useState<{ ok: boolean; revision: string; output?: string; note: string } | null>(null);
@@ -69,7 +70,7 @@ function DbUpgradeSection() {
 
 function CapsuleMigrateSection() {
   const inputClass =
-    'w-full rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 text-xs font-mono text-[var(--color-text)] focus:outline-none focus:ring-1 focus:ring-[var(--color-accent)]';
+    `${FIELD_EDGE} w-full rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 text-xs font-mono text-[var(--color-text)] focus:outline-none focus:ring-1 focus:ring-[var(--color-accent)]`;
   const labelClass = 'block text-[10px] font-mono text-[var(--color-text-faint)] mb-1';
 
   const [source, setSource] = useState('');

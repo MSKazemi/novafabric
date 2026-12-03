@@ -14,6 +14,7 @@ import { useMutation } from '../../../lib/useMutation';
 import { useUrlState } from '../../../lib/useUrlState';
 import TabShell from './TabShell';
 import ActionButton from '../../ui/ActionButton';
+import { FIELD_EDGE } from '../../../lib/fieldClass';
 
 function ResultCard({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -93,7 +94,7 @@ export default function SpineTab({ onNavigate }: { onNavigate?: (t: Tab) => void
             value={runId}
             onChange={(e) => setRunId(e.target.value)}
             placeholder="01JABC…"
-            className="w-64 px-2 py-1 text-xs font-mono rounded border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text)]"
+            className={`${FIELD_EDGE} w-64 px-2 py-1 text-xs font-mono rounded bg-[var(--color-bg)] text-[var(--color-text)]`}
           />
         </label>
         <ActionButton onClick={loadEvidence} pending={energy.pending || ledger.pending} disabled={disabled} variant="primary">Load evidence</ActionButton>

@@ -17,6 +17,7 @@ import {
   type ExportKindSpec,
   type ExportRunResult,
 } from './exportApi';
+import { FIELD_EDGE } from '../../../lib/fieldClass';
 
 export default function GenericExportPanel({ runIds }: { runIds: string[] }) {
   const [kinds, setKinds] = useState<ExportKindSpec[] | null>(null);
@@ -150,7 +151,7 @@ export default function GenericExportPanel({ runIds }: { runIds: string[] }) {
               <select
                 value={selected}
                 onChange={e => selectKind(e.target.value)}
-                className="block w-full text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 focus:border-[var(--color-accent)] focus:outline-none"
+                className={`${FIELD_EDGE} block w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 focus:outline-none`}
               >
                 {kinds.map(k => (
                   <option key={k.kind} value={k.kind}>{k.label}</option>
@@ -164,7 +165,7 @@ export default function GenericExportPanel({ runIds }: { runIds: string[] }) {
                 onChange={setRunId}
                 suggestions={runIds}
                 placeholder="validate against a capsule (optional)"
-                className="text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none w-full"
+                className={`${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none w-full`}
               />
             </label>
           </div>
@@ -195,7 +196,7 @@ export default function GenericExportPanel({ runIds }: { runIds: string[] }) {
                         onChange={e => setField(f.key, e.target.value)}
                         placeholder='JSON — e.g. [] or {}'
                         rows={2}
-                        className="block w-full text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none"
+                        className={`${FIELD_EDGE} block w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none`}
                       />
                     ) : (
                       <input
@@ -203,7 +204,7 @@ export default function GenericExportPanel({ runIds }: { runIds: string[] }) {
                         value={String(values[f.key] ?? '')}
                         onChange={e => setField(f.key, e.target.value)}
                         placeholder={f.key}
-                        className="block w-full text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none"
+                        className={`${FIELD_EDGE} block w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none`}
                       />
                     )}
                   </label>

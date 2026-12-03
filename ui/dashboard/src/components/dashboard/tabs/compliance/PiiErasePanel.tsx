@@ -4,6 +4,7 @@ import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import ConfirmDialog from '../../../ui/ConfirmDialog';
 import { useLocalMru } from './useLocalMru';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 // ---------- PII DEK crypto-shredding panel (nova pii erase — ADR-0069) ----------
 
@@ -68,7 +69,7 @@ export default function PiiErasePanel({ runIds }: { runIds: string[] }) {
             onChange={setSubjectId}
             suggestions={[...mruSubjects, ...runIds]}
             placeholder="data subject identifier"
-            className="text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none w-full"
+            className={`${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none w-full`}
           />
         </div>
         <div className="w-44">
@@ -81,7 +82,7 @@ export default function PiiErasePanel({ runIds }: { runIds: string[] }) {
             min={1}
             value={retentionMonths}
             onChange={e => setRetentionMonths(Math.max(1, Number(e.target.value)))}
-            className="text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none w-full"
+            className={`${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none w-full`}
           />
         </div>
         <button

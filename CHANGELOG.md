@@ -852,6 +852,22 @@ longer forwards the submitting shell's environment (ADR-0270).
   `NOVA_NATS_STREAM=nova-evidence` (`EvidenceStreamNotFoundError` from the consumer, which closes its
   connection; `✗ ...` and exit 1 from the CLI). Neither falls back to another stream.
 - **`nova serve`: incident changes are audited.** `POST /api/incidents` and `POST /api/incidents/{incident_id}/transition` are `operate`-scoped state changes but wrote no dashboard audit record, so an incident opened or advanced from the dashboard was missing from `/api/audit`. Each authorised call now writes exactly one record — `incident_open` (incident id as `resource`, severity, run-id count, `current` status) or `incident_transition` (`prior` → `current` status) — including a body or transition the handler refuses (`result: "error"`; a body FastAPI rejects before the handler runs, such as one that is not a JSON object, writes none). The title and classification are never recorded. A caller without `operate` is still refused by the authorization layer, which writes its `authz.denied` record and nothing else. Tests: `tests/serve/test_incident_writes_are_audited.py`.
+- **Dashboard: form fields have a 3:1 edge, and a refused refresh clears the panel**
+  (issues #267, #282). The resting border of every text input, select and textarea used
+  `--color-border`, 1.15–1.42:1 against the field and its panel, below WCAG 2.2 SC 1.4.11. A new
+  token, `--color-border-control` (`#6b6b75` dark, `#7c7c85` light), reaches at least 3.58:1 and
+  3.73:1 on every background in both themes and all accents, and the form fields take it through one
+  constant (`FIELD_EDGE` in `ui/dashboard/src/lib/fieldClass.ts`; the `Input`, `Select` and
+  `Textarea` primitives use its colour); panel, card and divider borders are unchanged, and so is
+  the command palette's search box, whose bottom rule is a divider inside the modal palette. The Cost
+  tab's *no published price* notice used an undeclared `--color-warning` with a hard-coded
+  fallback and now uses `--color-status-warning`. A polled panel (`useLivePoll`, the Alerts tab)
+  kept the rows it held after any failed refresh, including an HTTP 403; on a 403 it now clears
+  them, says `access refused — nothing shown` and shows the server's reason, while network
+  errors, timeouts and 5xx still keep the last good rows, labelled; a later failure of another
+  kind is reported as that failure, not as a refusal. Tests:
+  `ui/dashboard/tests/unit/design-token-contrast.test.ts`,
+  `ui/dashboard/tests/unit/resilient-polling.test.tsx`.
 
 ### Security
 

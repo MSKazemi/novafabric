@@ -10,6 +10,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { clsx } from 'clsx';
 import { api, FILTER_DIMENSIONS, type FilterRunsResult, type FilterSuggestResult } from '../../../../lib/api';
+import { FIELD_BORDER_COLOR } from '../../../../lib/fieldClass';
 import CopyButton from '../../../ui/CopyButton';
 import { activeTerm, completeTerm, FILTER_SCOPES, SCOPE_LABEL, type FilterScope } from './viewState';
 
@@ -127,7 +128,7 @@ export default function FilterBar({
             'w-full text-xs rounded border bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none',
             error
               ? 'border-[var(--color-status-failure)]'
-              : 'border-[var(--color-border)] focus:border-[var(--color-accent)]',
+              : `${FIELD_BORDER_COLOR} focus:border-[var(--color-accent)]`,
           )}
         />
         {showList && (

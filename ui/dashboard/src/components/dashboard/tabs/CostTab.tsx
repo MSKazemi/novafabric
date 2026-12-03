@@ -4,6 +4,7 @@ import { api } from '../../../lib/api';
 import { SuggestInput } from '../../ui/SuggestInput';
 import ReportChart from '../ReportChart';
 import CostToolsPanel from '../CostToolsPanel';
+import { FIELD_EDGE } from '../../../lib/fieldClass';
 
 // DB-COST-1 — Cost report tab (v0.19.0, cap-002 / ADR-0066)
 // Stub-aware: degrades gracefully when NOVA_CLICKHOUSE_URL is unset.
@@ -33,7 +34,7 @@ interface CostReport {
 }
 
 const inputClass =
-  'text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none';
+  `${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`;
 
 const labelClass =
   'text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]';
@@ -115,8 +116,8 @@ function ReportPanel({ report }: { report: CostReport }) {
           not a measurement that the calls were free, so the figure must not be
           shown bare — the tokens above are real either way. */}
       {report.unpriced_models && report.unpriced_models.length > 0 && (
-        <div className="rounded border border-[var(--color-warning,#b45309)] bg-[var(--color-bg-sunken)] px-3 py-2 text-xs">
-          <span className="font-mono uppercase tracking-wider text-[var(--color-warning,#b45309)]">
+        <div className="rounded border border-[var(--color-status-warning)] bg-[var(--color-bg-sunken)] px-3 py-2 text-xs">
+          <span className="font-mono uppercase tracking-wider text-[var(--color-status-warning)]">
             no published price
           </span>
           <span className="ml-2 text-[var(--color-text-muted)]">

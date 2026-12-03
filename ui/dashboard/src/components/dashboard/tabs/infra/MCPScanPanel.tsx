@@ -3,6 +3,7 @@
 import { useCallback, useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 export default function MCPScanPanel() {
   const [manifestJson, setManifestJson] = useState('{\n  "name": "my-server",\n  "version": "1.0.0",\n  "tools": []\n}');
@@ -53,7 +54,7 @@ export default function MCPScanPanel() {
         value={manifestJson}
         onChange={e => setManifestJson(e.target.value)}
         rows={6}
-        className="w-full text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none resize-y"
+        className={`${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none resize-y`}
       />
       <button
         onClick={scan}

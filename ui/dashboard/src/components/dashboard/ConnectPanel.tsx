@@ -1,6 +1,7 @@
 import { useState, useCallback } from 'react';
 import { ping, validateToken, setConnection } from '../../lib/api';
 import SupportHandoff from './SupportHandoff';
+import { FIELD_EDGE } from '../../lib/fieldClass';
 
 interface ConnectPanelProps {
   onConnected: (info: { version: string; base: string }) => void;
@@ -58,7 +59,7 @@ export default function ConnectPanel({ onConnected, bootError, setBootError }: C
               value={base}
               onChange={(e) => setBase(e.target.value)}
               placeholder="http://127.0.0.1:4321"
-              className="mt-1 w-full rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2 font-mono text-sm focus:border-[var(--color-accent)] focus:outline-none"
+              className={`${FIELD_EDGE} mt-1 w-full rounded-md bg-[var(--color-bg)] px-3 py-2 font-mono text-sm focus:outline-none`}
               required
             />
           </label>
@@ -71,7 +72,7 @@ export default function ConnectPanel({ onConnected, bootError, setBootError }: C
               onChange={(e) => setToken(e.target.value)}
               placeholder="paste token from terminal"
               autoComplete="off"
-              className="mt-1 w-full rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2 font-mono text-sm focus:border-[var(--color-accent)] focus:outline-none"
+              className={`${FIELD_EDGE} mt-1 w-full rounded-md bg-[var(--color-bg)] px-3 py-2 font-mono text-sm focus:outline-none`}
               required
             />
             <p className="mt-1 text-2xs text-[var(--color-text-faint)]">Also at <code>$NOVAFABRIC_HOME/.serve-token</code> (mode 0600) — <code>~/.novafabric/.serve-token</code> when that variable is unset</p>

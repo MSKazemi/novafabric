@@ -6,6 +6,7 @@ import { api, type SealBypassResponse } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import { fmt } from './helpers';
+import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 export default function BypassSodPanel({ runIds }: { runIds: string[] }) {
   const [capsuleId, setCapsuleId] = useState('');
@@ -19,7 +20,7 @@ export default function BypassSodPanel({ runIds }: { runIds: string[] }) {
   const [error, setError] = useState<string | null>(null);
 
   const inputClass =
-    'w-full text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:border-[var(--color-accent)] focus:outline-none';
+    `${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`;
 
   const reasonLen = reason.length;
   const canSubmit = capsuleId.trim() && reasonLen >= 50 && keyPem.trim() && certPem.trim() && !loading;
