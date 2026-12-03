@@ -27,7 +27,7 @@ COMPOSE_AGE  := docker compose -f deploy/docker/docker-compose.yml --profile age
         init-smoke serve-compliance-smoke \
         eval-list-smoke policy-list-smoke \
         wave2-smoke collector-smoke \
-        collector-build collector-test collector-spec-test spec-test \
+        collector-build collector-test collector-spec-test spec-test ocb-sync \
         compose-bootstrap compose-preflight dev-up dev-down dev-logs \
         prod-up prod-down prod-logs \
         age-up age-down \
@@ -99,6 +99,7 @@ help:
 	@echo "  collector-test    Run Go collector tests (race detector)"
 	@echo "  collector-spec-test  Validate 1000 corpus events"
 	@echo "  spec-test         Alias for collector-spec-test"
+	@echo "  ocb-sync          Move the OCB config and CI builder pin to the OTel release in collector/go.mod"
 	@echo ""
 	@echo "Docker stack:"
 	@echo "  compose-bootstrap Generate the stack's secrets into deploy/docker/.env (0600; run once, never prints them)"
@@ -400,6 +401,12 @@ collector-spec-test:
 	$(MAKE) -C collector spec-test
 
 spec-test: collector-spec-test
+
+# After a Dependabot OpenTelemetry bump of collector/go.mod: rewrite the OCB config's
+# upstream pins and the collector-ci.yml builder pin to match (stdlib script; `--check`
+# lists the drift without writing). TestBuilderConfigVersionsMatchGoMod names this target.
+ocb-sync:
+	python3 scripts/ocb_sync.py
 
 # ── Docker stack ─────────────────────────────────────────────────────────────
 

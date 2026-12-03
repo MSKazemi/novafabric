@@ -42,7 +42,7 @@ listed are the values after this change.
 | Workflow | Trigger | Jobs | What it gates | Timeout (min) | Permissions | Pinned | Required |
 |---|---|---|---|---|---|---|---|
 | `ci.yml` | PR, push, manual | `lint`, `unit` ×6 shards, `coverage`, `typecheck`, `golden-capsule`, `seal-latency-gate`, `capture-overhead-gate`, `web`, `browser-gates`, `integration` | Lockfile sync, ruff, CLI smoke, the whole pytest suite (90% coverage floor, shard partition), mypy strict, wheel-installed EvidenceLab and replay oracles, seal median latency, capture p95, Astro site build and vitest, the real-browser gates (see below), Postgres integration tier | 10 / 30 / 15 / 15 / 20 / 5 / 10 / 10 / 20 / 20 | `contents: read` | yes | **release gate** (via `require-green-ci.yml`); not a merge check |
-| `collector-ci.yml` | PR *(paths)*, push *(paths)* | `Lint`, `Vulnerability Scan`, `Unit Tests`, `Spec Corpus Validation`, `Build Artifacts`, `Security Scan` | Go collector: vet and a spool lock-primitive ban, govulncheck (blocking), `go test -race`, event-envelope corpus fields, binary build plus the OCB distribution build and smoke test, licence ban list | 10 / 10 / 15 / 5 / 20 / 15 (**added**) | `contents: read` | yes | no |
+| `collector-ci.yml` | PR *(paths)*, push *(paths)* | `Lint`, `Vulnerability Scan`, `Unit Tests`, `Spec Corpus Validation`, `Build Artifacts`, `Security Scan` | Go collector: vet and a spool lock-primitive ban, govulncheck (blocking), `go test -race`, event-envelope corpus fields, binary build, `--help` smoke tests (blocking) plus the OCB distribution build and smoke test, licence allowlist (blocking, `go-licenses check`) | 10 / 10 / 15 / 5 / 20 / 15 (**added**) | `contents: read` | yes | no |
 | `metadata_store_security_gate.yml` | PR *(paths)*, push *(paths)*, manual | `MetadataStore Security Gate` | ruff, mypy on `metadata_store/`, two RLS grep invariants, metadata-store tests (85% floor), SET LOCAL kill proof | 20 (**added**) | `contents: read` | yes | no |
 | `mcp-conformance.yml` | PR *(paths)*, push *(paths)* | `conformance` | MCP conformance vectors, Server Card validation, MCP proxy tests | 10 | `contents: read` | yes | no |
 | `dashboard.yml` | PR *(paths)*, push *(paths)* | `dashboard` | `packages/nova-dashboard`: type check, unit tests, build | 10 | `contents: read` | yes | no |
@@ -99,11 +99,11 @@ and fails when one of these comes back:
 | `uv` in the image | `deploy/docker/Dockerfile`, stage `uv` | `ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357…` (the multi-arch index) | Same Dependabot `docker` entry: it reads the `FROM … AS uv` line. A `COPY --from=<image>` would not be seen, so the guard requires a tag and digest there too |
 | OPA binary in the image | `deploy/docker/Dockerfile`, `ARG OPA_VERSION`, `OPA_SHA256_AMD64`, `OPA_SHA256_ARM64` | Version plus the sha256 of each architecture's `opa_linux_<arch>_static`, checked with `sha256sum -c` before the binary is installed; `opa version` then runs in the build | By hand: set `OPA_VERSION`, then copy the two hashes from that release's `opa_linux_amd64_static.sha256` and `opa_linux_arm64_static.sha256` assets and compare them with the asset `digest` the GitHub API reports. Dependabot does not read `ARG` values |
 | Helm in `helm-kind.yml` | `HELM_VERSION`, `HELM_SHA256` | Version plus sha256 of the tarball, `sha256sum -c` | By hand, from the `.sha256sum` file Helm publishes beside each tarball |
-| Go tools | `collector-ci.yml` | `go install …@vX.Y.Z`; the Go checksum database verifies the module | By hand (Dependabot does not read `go install` lines). The OCB `builder` version must equal `go.opentelemetry.io/collector/otelcol` in `collector/go.mod`; `TestBuilderConfigVersionsMatchGoMod` fails a Dependabot bump of `go.mod` until the builder pin and `collector/ocb/builder-config.yaml` follow. Every file to bump: [collector reference](collector-reference.md#ocb-build-config) |
+| Go tools | `collector-ci.yml` | `go install …@vX.Y.Z`; the Go checksum database verifies the module | By hand (Dependabot does not read `go install` lines). The OCB `builder` version must equal `go.opentelemetry.io/collector/otelcol` in `collector/go.mod`; `TestBuilderConfigVersionsMatchGoMod` fails a Dependabot bump of `go.mod` (one `otel` group per OpenTelemetry release) until the builder pin and `collector/ocb/builder-config.yaml` follow; `make ocb-sync` (`scripts/ocb_sync.py`) rewrites both from `go.mod`, and `--check` lists the drift. Every file to bump: [collector reference](collector-reference.md#ocb-build-config) |
 | `uvx` tools | `pip-audit.yml` (`pip-audit==2.10.1`), `publish-pypi.yml` (`twine==7.0.0`) | `--from "<tool>==X.Y.Z"` | By hand |
 | npm packages | `ci.yml`, `dashboard.yml`, `sdk-ts.yml` | `npm ci` against the committed `package-lock.json`; the Chromium build the `ci.yml` `browser-gates` job installs is the one that `@playwright/test` version names (`npx playwright install`) | Dependabot `npm` entries |
 | Python packages | every `uv sync` | `uv.lock` | Dependabot `uv` entries |
-| `uv` in CI | every `astral-sh/setup-uv` step in `.github/workflows/*.yml` and `.github/actions/capture/action.yml` | `version: "0.13.10"`, equal to the Dockerfile's `uv` stage tag | By hand, in the same pull request as the Dockerfile `uv` stage: Dependabot bumps that stage but does not read `setup-uv` inputs, so its uv pull request fails the guard until every `version:` matches |
+| `uv` in CI | every `astral-sh/setup-uv` step in `.github/workflows/*.yml` and `.github/actions/capture/action.yml` | `version: "0.13.10"`, equal to the Dockerfile's `uv` stage tag | In the same pull request as the Dockerfile `uv` stage: Dependabot bumps that stage but does not read `setup-uv` inputs, so its uv pull request fails the guard until every `version:` matches. `python3 scripts/sync_uv_pins.py` rewrites every `setup-uv` `version:` under `.github/` (workflows and composite actions) to the stage's tag; `--check` lists the drift without writing. The capture action has no `uv-version` input: its callers get the same uv as CI |
 | Service images | `services:` of `ci.yml` and `nightly-scale-gates.yml` (`postgres:16`) and `metadata_store_security_gate.yml` (`postgres:16-alpine`) | Tag plus the `@sha256:` digest of the multi-arch index (16.16 when pinned); the tag stays for readability and for the runner pairing in `test_workflow_runner_images_are_pinned.py` | By hand: `docker buildx imagetools inspect postgres:16` (read-only) prints the index `Digest:`; keep the major equal to the runner's client tools |
 | `docker run` images | `nightly-scale-gates.yml` (`SEAWEEDFS_IMAGE`, `chrislusf/seaweedfs:4.48`) | Tag plus `@sha256:` digest, passed through the step `env:` | By hand, the same way |
 | Build backend | `[build-system] requires` of `pyproject.toml`, `packages/nova_worm_conformance/pyproject.toml` and `examples/plugin-hook-reference/pyproject.toml` | `hatchling>=1.33.0,<2`: a floor at the release current when pinned and a bound below the next major | By hand. This is a range, not an exact pin, on purpose: `requires` ships in the sdist and binds everyone who builds from it, so an exact pin would force distribution packagers onto one hatchling release. The bound keeps a new major from changing `uv build` unannounced |
@@ -237,20 +237,28 @@ here bounds the action's pull-retry loop.
 These change what a job checks, how it installs, or a file another open pull request is editing,
 so they are listed for review instead of fixed.
 
-1. **Steps that can never fail**, all in `collector-ci.yml`:
-   - The `Security Scan` govulncheck step ends `|| echo "Vulnerabilities found — review required"`.
-     It duplicates the blocking `Vulnerability Scan` job (same tool, same version) and can never fail.
-   - In the same job, `go-licenses report … || true` lets a failed report produce an empty file. The
-     ban-list grep then finds nothing and the step passes.
-   - In `Build Artifacts`, the `--help` smoke tests end `| head -3 || true`, so they can never fail.
-   - In `Unit Tests`, the 75% coverage check only prints a warning.
+1. **Steps that could never fail in `collector-ci.yml`: fixed on 2026-12-03, except the coverage
+   warning.**
+   - The `Security Scan` job's non-blocking govulncheck step is removed. It duplicated the
+     blocking `Vulnerability Scan` job (same tool, same version), which still runs it.
+   - The licence step was `go-licenses report … || true` plus a ban-list grep, so a failed report
+     passed. It is now a blocking `go-licenses check` with an allowlist (Apache-2.0, BSD-2-Clause,
+     BSD-3-Clause, MIT, ISC): a licence outside it, or one go-licenses cannot classify, fails the
+     job. Two prefixes are ignored: the collector module itself (Apache-2.0 through the
+     repository `LICENSE`; `collector/` has no copy, so go-licenses reports it as Unknown) and the
+     one accepted MPL-2.0 dependency, `github.com/hashicorp/go-version`.
+   - In `Build Artifacts`, the `--help` smoke tests ended `| head -3 || true`. Both binaries exit
+     `2` for `--help` by design (a usage exit), so the steps now run under `set -o pipefail`,
+     write the output to a file, fail on any other exit code and check that the usage text was
+     printed.
+   - In `Unit Tests`, the 75% coverage check still only prints a warning (unchanged).
 2. **Duplicated work.**
    - `metadata_store_security_gate.yml` re-runs `ruff check src/ tests/ scripts/`, the same command
      as `ci.yml` `lint`. It also runs `tests/metadata_store/`, which the `ci.yml` unit shards and the
      nightly `postgres-scale` job run too.
    - `mcp-conformance.yml` re-runs `tests/mcp_conformance` and the MCP proxy tests, which the unit
      shards run as well. Its CLI vector replay and Server Card validation are unique to it.
-   - `collector-ci.yml` runs govulncheck twice (item 1).
+   - `collector-ci.yml` ran govulncheck twice; fixed on 2026-12-03 (item 1).
 3. **Fixed on 2026-12-02: unfrozen installs** (see item 7 of the fixed list above).
 4. **Fixed by #220: `uv` is pinned** in every `setup-uv` step, to the release the image uses (see
    [Pinned build inputs](#pinned-build-inputs-works-today)).

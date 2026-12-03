@@ -31,10 +31,16 @@ func TestBuilderConfigImportsThisPackage(t *testing.T) {
 		"another module cannot import an internal package")
 }
 
+// ocbSyncHint ends every drift message below: one command rewrites the OCB
+// config and the CI builder pin from go.mod (scripts/ocb_sync.py).
+const ocbSyncHint = "run `make ocb-sync` from the repository root to rewrite " +
+	"collector/ocb/builder-config.yaml and the builder pin in .github/workflows/collector-ci.yml from collector/go.mod"
+
 // Every upstream component in the OCB config is pinned to the version that
 // collector/go.mod requires, so the generated distribution builds against the
 // same OpenTelemetry release the collector module is tested with. A Dependabot
-// bump of go.mod without the same bump here fails this test.
+// bump of go.mod without the same bump here fails this test; `make ocb-sync`
+// is the fix.
 func TestBuilderConfigVersionsMatchGoMod(t *testing.T) {
 	gomod := readFile(t, filepath.Join("..", "..", "go.mod"))
 	cfg := readFile(t, filepath.Join("..", "..", "ocb", "builder-config.yaml"))
@@ -51,7 +57,7 @@ func TestBuilderConfigVersionsMatchGoMod(t *testing.T) {
 		if strings.HasPrefix(version, "v1.") {
 			want = stable
 		}
-		assert.Equal(t, want, version, "%s in builder-config.yaml", module)
+		assert.Equal(t, want, version, "%s in builder-config.yaml; %s", module, ocbSyncHint)
 	}
 
 	// The builder CI installs must be the same OTel release: a builder older or
@@ -60,7 +66,7 @@ func TestBuilderConfigVersionsMatchGoMod(t *testing.T) {
 	builder := regexp.MustCompile(`go install go\.opentelemetry\.io/collector/cmd/builder@(v\S+)`).
 		FindAllStringSubmatch(ci, -1)
 	require.Len(t, builder, 1, "collector-ci.yml must install the OCB builder exactly once")
-	assert.Equal(t, unstable, builder[0][1], "OCB builder version in collector-ci.yml")
+	assert.Equal(t, unstable, builder[0][1], "OCB builder version in collector-ci.yml; %s", ocbSyncHint)
 }
 
 // The go.mod parser must not report a version for a module that is absent,

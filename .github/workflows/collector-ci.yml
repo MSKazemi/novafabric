@@ -125,7 +125,8 @@ jobs:
       # run time either way, so tracking the newest scanner buys nothing and
       # would let an upstream release change what this gate does without a
       # commit. Dependabot does NOT bump a `go install` line (it sat at v1.6.0
-      # while v1.9.0 shipped) — bump it by hand, together with the security job.
+      # while v1.9.0 shipped) — bump it by hand. This is the only govulncheck
+      # run: the Security Scan job's non-blocking copy of it was removed.
       - name: Install govulncheck
         run: go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
       - name: govulncheck ./...
@@ -220,15 +221,40 @@ jobs:
           GOPATH=${{ env.GOPATH }} go build -o bin/novafabric-collector ./cmd/novafabric-collector
           GOPATH=${{ env.GOPATH }} go build -o bin/novafabric-verifier ./cmd/novafabric-verifier
           GOPATH=${{ env.GOPATH }} go build -o bin/novafabric-hpc-hub ./cmd/novafabric-hpc-hub
+      # Both binaries print their usage for --help and exit 2: the verifier
+      # documents -h as a usage error, and the hpc-hub stub keeps the flag
+      # package's default. The steps fail on any other exit code, or when the
+      # usage text is not there. The output goes to a file first, so no pipe can
+      # end in SIGPIPE or hide the binary's exit code.
       - name: Smoke-test verifier --help
-        run: ./bin/novafabric-verifier --help 2>&1 | head -3 || true
+        run: |
+          set -o pipefail
+          rc=0
+          ./bin/novafabric-verifier --help > "$RUNNER_TEMP/verifier-help.txt" 2>&1 || rc=$?
+          if [ "$rc" -ne 2 ]; then
+            echo "::error::novafabric-verifier --help exited $rc, want 2 (usage)"
+            exit 1
+          fi
+          grep -q 'novafabric-verifier --batch FILE' "$RUNNER_TEMP/verifier-help.txt"
+          head -3 "$RUNNER_TEMP/verifier-help.txt"
       - name: Smoke-test hpc-hub --help
-        run: ./bin/novafabric-hpc-hub --help 2>&1 | head -3 || true
+        run: |
+          set -o pipefail
+          rc=0
+          ./bin/novafabric-hpc-hub --help > "$RUNNER_TEMP/hpc-hub-help.txt" 2>&1 || rc=$?
+          if [ "$rc" -ne 2 ]; then
+            echo "::error::novafabric-hpc-hub --help exited $rc, want 2 (usage)"
+            exit 1
+          fi
+          grep -q -- '-cluster-id' "$RUNNER_TEMP/hpc-hub-help.txt"
+          head -3 "$RUNNER_TEMP/hpc-hub-help.txt"
       # Build the OCB config (ocb/builder-config.yaml) so a config that no longer
       # compiles fails CI; nothing built it before. The builder version must equal
       # go.opentelemetry.io/collector/otelcol in go.mod, like every upstream pin in
       # the config: TestBuilderConfigVersionsMatchGoMod (pkg/novasealbatchsigner)
-      # fails when this line, the config and go.mod drift apart.
+      # fails when this line, the config and go.mod drift apart. After an
+      # OpenTelemetry bump of go.mod, `make ocb-sync` rewrites this line and the
+      # config (scripts/ocb_sync.py).
       - name: Build the OCB distribution
         run: |
           GOPATH=${{ env.GOPATH }} go install go.opentelemetry.io/collector/cmd/builder@v0.166.0
@@ -260,20 +286,24 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: collector/go.sum
-      - name: govulncheck
-        run: |
-          GOPATH=${{ env.GOPATH }} go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
-          ${{ env.GOPATH }}/bin/govulncheck ./... || echo "Vulnerabilities found — review required"
-      - name: License check (no AGPL/GPL/BSL)
+      # govulncheck runs once, blocking, in the Vulnerability Scan job.
+      #
+      # Blocking licence allowlist for every package the collector builds (test-only
+      # imports excluded, as before). A dependency under any other licence, or one
+      # go-licenses cannot classify, fails the step; the old `report … || true` plus
+      # a ban-list grep passed whenever the report itself failed. Two prefixes are
+      # ignored (their own dependencies are still checked):
+      # - github.com/MSKazemi/novafabric/collector: this module. It is Apache-2.0
+      #   (the repository LICENSE), but collector/ has no LICENSE file of its own,
+      #   so go-licenses reports it as Unknown.
+      # - github.com/hashicorp/go-version: MPL-2.0 (file-level copyleft), unmodified,
+      #   pulled in transitively via go.opentelemetry.io/collector/featuregate; the
+      #   one accepted exception (ADR-0024 amendment).
+      - name: License check (allowlist, blocking)
         run: |
           GOPATH=${{ env.GOPATH }} go install github.com/google/go-licenses@v1.6.0
-          ${{ env.GOPATH }}/bin/go-licenses report ./... 2>/dev/null > /tmp/licenses.txt || true
-          # Allowlisted MPL-2.0 transitive deps (see ADR-0024 amendment for
-          # hashicorp/go-version — file-level copyleft, unmodified, pulled in
-          # transitively via go.opentelemetry.io/collector/featuregate).
-          grep -v '^github\.com/hashicorp/go-version,' /tmp/licenses.txt > /tmp/licenses.filtered.txt
-          if grep -E '(AGPL|GPL-3|BSL-1\.1|MPL-2\.0|Elastic)' /tmp/licenses.filtered.txt; then
-            echo "ERROR: Prohibited license found"
-            exit 1
-          fi
+          ${{ env.GOPATH }}/bin/go-licenses check ./... \
+            --allowed_licenses=Apache-2.0,BSD-2-Clause,BSD-3-Clause,MIT,ISC \
+            --ignore github.com/MSKazemi/novafabric/collector \
+            --ignore github.com/hashicorp/go-version
           echo "License check passed"
