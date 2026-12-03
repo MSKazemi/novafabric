@@ -57,7 +57,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          version: "0.13.10"  # keep equal to the uv stage in deploy/docker/Dockerfile
+          version: "0.13.12"  # keep equal to the uv stage in deploy/docker/Dockerfile
           enable-cache: true
 
       - name: Set up Python (matches requires-python in pyproject.toml)
