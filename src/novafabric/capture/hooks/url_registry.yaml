@@ -41,8 +41,10 @@ patterns:
   # does not match. Every path on the router host is inference (the Hub itself is
   # huggingface.co), and an InferenceClient with an explicit provider posts to
   # /<provider>/... rather than /v1/ -- so the whole host is matched, not one path.
-  # Phase 1 is capture-only: the wire hook records the request (requested model, host class,
-  # status, timing), never the response, so the served provider and reported model are unknown.
+  # Phase 1 recorded only the request (requested model, host class, status, timing). Since
+  # ADR-0324 (generic wire, experimental) the httpx/requests wire hooks also record the
+  # response body, and mocked replay serves it; with NOVAFABRIC_CAPTURE_WIRE_RESPONSES=off
+  # the record is request-only and a strict replay refuses it (ModelSurfaceNotServable).
   # A custom `base_url` is not matched; add it via a registry override.
   - match: '^https://router\.huggingface\.co(:443)?/'
     match_kind: regex
@@ -60,8 +62,9 @@ patterns:
   # the start of the URL pin https and the whole host, as for Hugging Face above. Vertex is
   # regional (<location>-aiplatform.googleapis.com) or global (aiplatform.googleapis.com).
   # gen_ai_system follows the OpenTelemetry GenAI provider names (gcp.gemini, gcp.vertex_ai).
-  # Capture-only: the request is recorded, never the response, so mocked replay cannot serve
-  # these calls (a strict replay refuses them, ModelSurfaceNotServable). The whole host is
+  # The generic wire layer (ADR-0324, experimental) records the response too and mocked replay
+  # serves it; with NOVAFABRIC_CAPTURE_WIRE_RESPONSES=off the record is request-only and a strict
+  # replay refuses it (ModelSurfaceNotServable). The whole host is
   # matched, so a Vertex control-plane request (datasets, pipelines, endpoint listing) is
   # recorded as a model call too. gRPC transports (google-cloud-aiplatform's default) are not
   # HTTP and are not recorded; a strict replay reports them as unserved_network. A custom
