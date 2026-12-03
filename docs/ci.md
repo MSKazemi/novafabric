@@ -93,8 +93,20 @@ JS heap, DOM-node and listener budgets at 100,000 runs / 5,000 events
 critical findings) of the site and the dashboard views, the Runs list's truncation and error states,
 the shell's boot, navigation and shortcuts, the sidebar's layout (no truncated label, the hover
 shortcut hint never over a badge, shown on hover and keyboard focus), first-run onboarding, read-only alert and incident triage, the
-Integrity view's per-check list, the aligned diff, and the per-view error fallback. Each browser test
-first asserts that its view rendered, so an error fallback or a loading state cannot pass. Measurements go to the job summary and the
+Integrity view's per-check list, the aligned diff, the per-view error fallback, the Compliance hub's
+groups and `?sub=` links, the connect screen, chart PNG/SVG export, command-palette run selection,
+the static showcase pages and the run stream's reconnect backoff: every spec under
+`ui/dashboard/tests/e2e/`, 124 tests (about 5 minutes on one worker; the job uses Playwright's
+default worker count). Each browser test
+first asserts that its view rendered, so an error fallback or a loading state cannot pass. The job
+then installs `novafabric[serve]` (`uv sync --frozen --no-dev --extra serve`), builds with
+`npm run build:dashboard` so the package serves this commit's bundle, and runs the live smoke
+(`ui/dashboard/tests/live/serve-smoke.spec.ts`, 8 tests, about a minute) against a real
+`nova serve --experimental` over a throwaway home; `NOVA_E2E_REQUIRED=1` makes a missing
+interpreter fail the step instead of skipping it. The server's output, with every `token=` and
+`ticket=` value redacted, lands in the artifact as `live/nova-serve.log`. The vitest
+`ui/dashboard/tests/unit/browser-gate-spec-list.test.ts` (run by the `web` job) fails when a spec in
+`tests/e2e/` is neither listed in the gate config nor excluded there with a reason. Measurements go to the job summary and the
 `dashboard-browser-budget` artifact. Until 2026-12-03 this job lived in its own path-filtered
 workflow and gated no release; it now runs on every pull request and push like the rest of `ci.yml`,
 so a red browser gate blocks a release through `require-green-ci.yml`.

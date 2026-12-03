@@ -731,13 +731,14 @@ def report_api_key_inventory(
 
     ``status`` is derived (active/revoked/expired) — it is not a stored
     column. Never hashes, never secrets; missing store → empty rows.
+    It reads through the same ``list_keys`` as the Admin view, which needs no
+    PyJWT. Nothing here turns an import or programming error into "no keys":
+    the catch-all that used to wrap this call did exactly that on a
+    ``novafabric[serve]`` install, so it is gone.
     """
     from novafabric.serve.routers.admin_keys import api_key_rows
 
-    try:
-        rows = api_key_rows(db_path)
-    except Exception:  # noqa: BLE001
-        return API_KEY_INVENTORY_COLS, []
+    rows = api_key_rows(db_path)
     out: list[dict[str, Any]] = []
     for r in rows:
         roles = r.get("roles")

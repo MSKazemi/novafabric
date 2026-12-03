@@ -9,6 +9,10 @@ revokes keys from serve — those flows live behind the RBAC-gated
 from __future__ import annotations
 
 import hashlib
+import json
+import os
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -128,3 +132,63 @@ def test_empty_none_db_returns_empty(tmp_path: Path) -> None:
     r = client.get("/api/admin/api-keys", params={"token": TOKEN}, headers=H)
     assert r.status_code == 200
     assert r.json() == {"keys": [], "total": 0, "truncated": False}
+
+
+
+# Runs in a child interpreter where ``import jwt`` raises, as on a
+# ``novafabric[serve]`` install (PyJWT ships with the ``server`` extra). A child
+# keeps the module graph of this test process untouched.
+_NO_JWT_CHILD = r"""
+import json, sys
+sys.modules["jwt"] = None  # any `import jwt` now raises ImportError
+from pathlib import Path
+from fastapi.testclient import TestClient
+from novafabric.serve import reports
+from novafabric.serve.app import create_app
+
+db, capsules, token = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+client = TestClient(create_app(token=token, capsule_dir=capsules, db_path=db, static_dir=None))
+r = client.get(
+    "/api/admin/api-keys",
+    headers={"host": "127.0.0.1:4321", "Authorization": f"Bearer {token}"},
+)
+_, inventory = reports.report_api_key_inventory(db)
+print(json.dumps({
+    "status": r.status_code,
+    "body": r.json(),
+    "inventory": inventory,
+    "jwt_loaded": isinstance(sys.modules.get("jwt"), type(sys)),
+}))
+"""
+
+
+def test_serve_only_install_lists_real_keys_without_pyjwt(tmp_path: Path) -> None:
+    """Without PyJWT the Admin view and the key-inventory report still list the
+    keys a registry holds (one shared with a server deployment, say): never a
+    500 and never a false empty list. Found by the live `nova serve` smoke."""
+    db = tmp_path / "registry.db"
+    create_key("alice@x", ["reader"], actor="seed", db_path=db)
+    create_key("bob@x", ["admin"], actor="seed", db_path=db)
+    capsules = tmp_path / "capsules"
+    capsules.mkdir()
+    env = {**os.environ, "NOVAFABRIC_HOME": str(tmp_path / "home")}
+    env.pop("NOVAFABRIC_CAPSULE_DIR", None)
+
+    proc = subprocess.run(  # noqa: S603 — fixed interpreter and script
+        [sys.executable, "-c", _NO_JWT_CHILD, str(db), str(capsules), TOKEN],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=120,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+
+    assert out["jwt_loaded"] is False  # the child really ran without PyJWT
+    assert out["status"] == 200
+    assert out["body"]["total"] == 2
+    assert out["body"]["truncated"] is False
+    assert sorted(k["owner"] for k in out["body"]["keys"]) == ["alice@x", "bob@x"]
+    assert {k["status"] for k in out["body"]["keys"]} == {"active"}
+    assert sorted(r["name_or_owner"] for r in out["inventory"]) == ["alice@x", "bob@x"]
