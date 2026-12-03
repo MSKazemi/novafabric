@@ -571,8 +571,9 @@ access token are never in it.
 
 The rows come from additive fields on `POST /api/runs/{run_id}/verify` (see
 [API reference](api-reference.md)); a server that does not send a field shows that row as
-*not established*. Evidence Bundle ZIPs (`nova verify <bundle>.zip`), a machine-readable
-export and the Seal tab panels are not part of these slices. The bundled static dashboard picks this up after the
+*not established*. Evidence Bundle ZIPs (`nova verify <bundle>.zip`) and the Seal tab panels
+are not part of these slices; the only machine-readable output is the **Download JSON** copy
+above (**experimental**), a labelled copy of the server's report, not an independent proof. The bundled static dashboard picks this up after the
 next dashboard rebuild.
 
 ### Evidence cart *(experimental — ADR-0239)*

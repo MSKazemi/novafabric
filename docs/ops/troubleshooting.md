@@ -187,5 +187,22 @@ What you still need to check, because redaction is pattern-based and is not a gu
    `doctor.json` and `config.redacted.yaml`. They are kept on purpose because they are
    often the diagnosis. Remove them if your site treats them as confidential.
 
+A short review recipe for steps 2 to 4 (plain `tar` and `grep`; nothing here talks to
+the network):
+
+```bash
+mkdir bundle-review
+tar -xzf nova-support-bundle-<timestamp>.tar.gz -C bundle-review
+less bundle-review/MANIFEST.txt     # every file, why it is there, its size, its placeholder counts
+grep -rnIiE 'passw|secret|token|api[_-]?key|private key|bearer' bundle-review
+grep -rnIE '([0-9]{1,3}\.){3}[0-9]{1,3}|@[A-Za-z0-9.-]+\.[a-z]{2,}' bundle-review   # IPs, e-mail
+```
+
+A hit that already reads `[REDACTED]` was replaced for you; read every other hit in context.
+If you delete or edit a file, pack the reviewed directory instead of sending the original
+archive (`tar -czf reviewed.tar.gz -C bundle-review .`) and say what you removed:
+`manifest.json` still lists the original files and their SHA-256 digests, so it no longer
+matches the edited ones.
+
 A support bundle is troubleshooting material. It is not a Run Capsule or an Evidence
 Bundle, and it does not prove that anything was verified.
