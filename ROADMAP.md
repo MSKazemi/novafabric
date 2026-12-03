@@ -169,7 +169,7 @@ These are known limits left after the review batch in CHANGELOG `[0.108.0]` (and
 | Opt-in dual-approval hold release | ADR-0031 §3 promises "dual-approval if configured"; nothing implements it (release is `admin` now) | planned |
 | Erasure replay on restore | `nova pii erase` / the erasure queue write no `RETENTION_ACTION`, so a restore never replays those erasures; receipt paths are absolute | planned |
 | ~~Rollback evidence survives a SQLite→Postgres migration~~ | **Resolved:** `nova migrate-to-postgres` copies `asset_status_history` | resolved |
-| Per-track Alembic version table (ADR-0317, proposed) | Containers share one `alembic_version` table for the metadata and registry tracks, so `nova server start` can refuse with E-SKEW-AHEAD | owner decision |
+| Per-track Alembic version table | Registry keeps `alembic_version`; the MetadataStore track moves to its own version table by an idempotent one-time stamp move that refuses ambiguous states; container init runs both tracks | works today (unreleased) |
 | Capture tamper sweep under a live child | A process the workload leaves running can re-plant a link after the sweep (refused, never followed; capture may stop with an error) | documented limit |
 | Readers verify signatures | List and query views show a re-sealed capsule's own payload; only `nova verify` and the radar reject it | planned |
 | ~~`nova seal log verify` CLI read-only~~ | **Resolved in v0.108.0:** it opens the log read-only and exits `3` when none exists | resolved |

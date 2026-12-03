@@ -32,6 +32,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -540,6 +541,28 @@ def _run_pg_dump(dsn: str, dump_path: Path, *, snapshot: Optional[str] = None) -
 #: verification (ADR-0217 D5). Matches metadata_store.postgres._TENANT_TABLES.
 PG_COUNT_TABLES = ("runs", "capsules", "signatures", "retention_policies")
 
+#: Where the dump-time MetadataStore revision is read, first accepted value
+#: wins: the track's own version table, then ``alembic_version``. In the second
+#: table only a MetadataStore revision (``v001``…) counts: a database no build with
+#: the per-track version table has migrated keeps its MetadataStore stamp there,
+#: but in a database shared with the registry track that table holds the registry
+#: stamp (``p0003``), which must never be recorded as the MetadataStore revision.
+_PG_REVISION_SQL = (
+    "SELECT version_num FROM alembic_version_metadata",
+    "SELECT version_num FROM alembic_version",
+)
+_LEGACY_METADATA_REVISION = re.compile(r"v\d+")
+
+
+def _accepted_revision(source_index: int, value: object) -> Optional[str]:
+    """The revision read from ``_PG_REVISION_SQL[source_index]``, or None to keep looking."""
+    if not value:
+        return None
+    revision = str(value)
+    if source_index > 0 and not _LEGACY_METADATA_REVISION.fullmatch(revision):
+        return None
+    return revision
+
 
 def _collect_object_store(
     stage: Path,
@@ -689,12 +712,15 @@ def _dump_with_consistent_counts(
             _run_pg_dump(dsn, dump_path)
             return _pg_verification_fields(dsn)
         revision: Optional[str] = None
-        try:
-            with conn.transaction():
-                row = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-                revision = str(row[0]) if row else None
-        except psycopg.Error:
-            pass  # table may not exist on older deployments
+        for index, revision_sql in enumerate(_PG_REVISION_SQL):
+            try:
+                with conn.transaction():
+                    row = conn.execute(revision_sql).fetchone()
+            except psycopg.Error:
+                continue  # table may not exist on older deployments
+            revision = _accepted_revision(index, row[0] if row else None)
+            if revision is not None:
+                break
         counts: dict[str, int] = {}
         for table in PG_COUNT_TABLES:
             try:
@@ -724,13 +750,15 @@ def _pg_verification_fields(
     try:
         with psycopg.connect(dsn) as conn:
             revision: Optional[str] = None
-            try:
-                row = conn.execute(
-                    "SELECT version_num FROM alembic_version"
-                ).fetchone()
-                revision = str(row[0]) if row else None
-            except psycopg.Error:
-                conn.rollback()  # table may not exist on older deployments
+            for index, revision_sql in enumerate(_PG_REVISION_SQL):
+                try:
+                    row = conn.execute(revision_sql).fetchone()
+                except psycopg.Error:
+                    conn.rollback()  # table may not exist on older deployments
+                    continue
+                revision = _accepted_revision(index, row[0] if row else None)
+                if revision is not None:
+                    break
             counts: dict[str, int] = {}
             for table in PG_COUNT_TABLES:
                 try:

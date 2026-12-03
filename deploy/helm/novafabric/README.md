@@ -287,27 +287,29 @@ kind delete cluster --name nova-helm-ci
   `postgres.securityContext` to `null`.
 - The bundled Postgres image is pinned by digest (`postgres.image`).
 - No host networking, no privileged access, no node-level capabilities.
-- Schema migration runs in an init container. In server mode it runs
-  `nova db upgrade --track registry --backend postgres --revision head` (`dbRevision`
-  overrides the revision): the registry track is the one `nova server start` checks,
-  and the server refuses to start when it is stamped behind head. The MetadataStore
-  track is **not** run in server mode — both tracks share one `alembic_version`
-  table in the same database, and its stamp (`v005`) made the server refuse to start
-  with `SchemaSkewError` (fixed after v0.109.0). Dashboard mode still runs
-  `nova db upgrade --backend postgres`.
-- **`dbRevision` changed meaning in server mode.** It is now a registry-track
-  revision (`p0001`…). A pinned MetadataStore id such as `v001` makes the init
-  container fail.
-- In server mode the server creates the MetadataStore tables it uses on **first
-  use** (`PostgresMetadataStore.bootstrap()`). This needs a database role that can
-  `CREATE ROLE … BYPASSRLS`, or the two roles pre-created by an administrator. The
-  resulting `runs` table is not partitioned and there are no knowledge-graph tables,
-  unlike a migrated database. See
-  [upgrade guide §4c](../../../docs/ops/upgrade-guide.md#4c-metadatastore-tables-in-server-mode).
-- A database already stamped `v005` by an earlier chart is **not** repaired by
-  upgrading the chart: `--track registry` cannot locate `v005`, and the pod stays in
-  `Init:CrashLoopBackOff`. Follow the manual recovery in
-  [upgrade guide §4b](../../../docs/ops/upgrade-guide.md#4b-recovering-a-database-stamped-v005-by-an-earlier-chart-or-entrypoint).
+- Schema migration runs in an init container, under `set -e`. In server mode it runs
+  both Alembic tracks against the one database: first
+  `nova db upgrade --backend postgres --revision head` (the MetadataStore track),
+  then `nova db upgrade --track registry --backend postgres --revision head`
+  (`dbRevision` overrides this revision): the registry track is the one
+  `nova server start` checks, and the server refuses to start when it is stamped
+  behind head. Each track keeps its own version table (`alembic_version_metadata`
+  and `alembic_version`), so neither overwrites the other's stamp (unreleased).
+  Earlier charts shared one `alembic_version` table, so the MetadataStore stamp
+  (`v005`) made the server refuse to start with `SchemaSkewError`, and a later chart
+  ran only the registry track. Dashboard mode runs `nova db upgrade --backend postgres`.
+- **`dbRevision` in server mode** is a registry-track revision (`p0001`…). A pinned
+  MetadataStore id such as `v001` makes the init container fail. The MetadataStore
+  track always goes to its head.
+- Upgrading a database an earlier chart stamped `v005` repairs it: the MetadataStore
+  step moves the stamp to `alembic_version_metadata` once, then the registry step
+  creates the registry tables. The move refuses (and the init container fails) when
+  the two version tables disagree. Upgrading a database the server bootstrapped
+  itself (the registry-only chart) rebuilds `runs` as a partitioned table, which
+  needs a superuser or `BYPASSRLS` database role once. Both are described in
+  [upgrade guide §4b](../../../docs/ops/upgrade-guide.md#4b-the-metadatastore-version-table-and-the-one-time-stamp-move)
+  and [§4c](../../../docs/ops/upgrade-guide.md#4c-metadatastore-tables-in-server-mode),
+  with the reverse stamp move for a rollback.
 - Readiness/liveness probes use `/readyz` and `/livez` (HTTP GET).
 - The stock `values.yaml` keeps a writable root filesystem and a bundled single-replica
   Postgres whose password you must supply: an **evaluation** default. Use

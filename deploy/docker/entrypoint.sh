@@ -30,15 +30,19 @@ done
 echo "[nova] postgres ready."
 
 if [ "$NOVA_MODE" = "server" ]; then
-    # Server mode migrates the REGISTRY track, the one `nova server start`'s
-    # schema-skew guard checks against NOVAFABRIC_POSTGRES_DSN. It must not
-    # also run the MetadataStore track (`nova db upgrade`'s default): both
-    # tracks keep their stamp in the same `alembic_version` table, and in the
-    # bundled compose stack both DSNs name the same database, so the metadata
-    # head (v005) would overwrite the registry stamp and the server would
-    # refuse to start (SchemaSkewError: v005 is not known to this build). The
-    # server creates the MetadataStore tables it uses itself on first use.
-    echo "[nova] running schema migrations (nova db upgrade --track registry --backend postgres --revision ${NOVA_DB_REVISION})..."
+    # Server mode migrates BOTH tracks. Each keeps its own version table (the
+    # registry track `alembic_version`, which `nova server start`'s schema-skew
+    # guard checks against NOVAFABRIC_POSTGRES_DSN; the MetadataStore track
+    # `alembic_version_metadata`), so in the bundled compose stack, where both
+    # DSNs name the same database, neither overwrites the other's stamp.
+    # The MetadataStore track runs first: on a database an earlier image stamped
+    # with a MetadataStore revision in `alembic_version`, it moves that stamp to
+    # its own table once (refusing an ambiguous state), which the registry track
+    # needs before it can run. NOVA_DB_REVISION pins the registry track (the one
+    # the guard checks); the MetadataStore track goes to its head.
+    echo "[nova] running schema migrations (MetadataStore track: nova db upgrade --backend postgres --revision head)..."
+    nova db upgrade --backend postgres --revision head
+    echo "[nova] running schema migrations (registry track: nova db upgrade --track registry --backend postgres --revision ${NOVA_DB_REVISION})..."
     nova db upgrade --track registry --backend postgres --revision "$NOVA_DB_REVISION"
     NOVA_PORT="${NOVA_PORT:-7433}"
     echo "[nova] starting multi-user REST API server (OIDC/RBAC/Postgres) on 0.0.0.0:${NOVA_PORT} [workers=${NOVA_WORKERS:-1}] ..."

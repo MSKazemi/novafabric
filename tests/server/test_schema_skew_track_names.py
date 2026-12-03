@@ -7,14 +7,14 @@ following the fix text migrated a different schema and left the guarded
 registry database exactly as empty as before. Every remediation the guard
 prints must name the track the guard checks.
 
-Container migration path (audit "unconfirmed" item, confirmed by reading;
-pinned below as a strict xfail): the Docker entrypoint and the Helm init
-container run ``nova db upgrade --backend postgres`` — the MetadataStore track —
-against the SAME Postgres database the server's guard reads (both
-``NOVAFABRIC_METADATA_DSN`` and ``NOVAFABRIC_POSTGRES_DSN`` point at it), and
-both alembic tracks use the default ``alembic_version`` table. So the database
-is stamped with the MetadataStore head, a revision the registry track does not
-know, and the guard classifies it ``ahead_or_foreign``.
+Container migration path: the Docker entrypoint and the Helm init container
+migrate BOTH tracks in server mode against the SAME database the server's guard
+reads (``NOVAFABRIC_METADATA_DSN`` and ``NOVAFABRIC_POSTGRES_DSN`` point at it).
+That used to stamp the MetadataStore head into the shared ``alembic_version``
+table, a revision the registry track does not know, so the guard classified the
+database ``ahead_or_foreign``. The MetadataStore track now keeps its own version
+table (``alembic_version_metadata``), and the guard passes. The Postgres variant
+of this check lives in ``tests/metadata_store/test_metadata_version_table_postgres.py``.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ from novafabric.server import schema_skew
 from novafabric.server.schema_skew import (
     STATUS_AHEAD,
     STATUS_BEHIND,
+    STATUS_OK,
     SkewReport,
     compare_revisions,
     empty_backend_message,
@@ -54,42 +55,28 @@ def test_every_upgrade_remediation_names_the_registry_track(status: str) -> None
     assert "--track registry" in schema_skew.behind_message(report)
 
 
-def _metadata_track_head() -> str:
-    from alembic.config import Config
-    from alembic.script import ScriptDirectory
-
+def _metadata_track(backend: str) -> Path:
     import novafabric.metadata_store as ms
 
-    cfg = Config()
-    cfg.set_main_option(
-        "script_location", str(Path(ms.__file__).parent / "migrations" / "postgres")
-    )
-    head = ScriptDirectory.from_config(cfg).get_current_head()
-    assert head is not None
-    return head
+    return Path(ms.__file__).parent / "migrations" / backend
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "known defect, needs an ADR: the MetadataStore and registry alembic tracks "
-        "share one `alembic_version` table in the same Postgres database, so the "
-        "container/Helm migration step stamps a revision the server's guard "
-        "rejects (E-SKEW-AHEAD). Fix = a distinct version_table per track plus a "
-        "migration for databases already stamped."
-    ),
-)
 def test_a_database_migrated_by_the_container_entrypoint_passes_the_guard(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    stamped_by_entrypoint = _metadata_track_head()
-    monkeypatch.setattr(
-        schema_skew,
-        "_read_stamp_postgres",
-        lambda _dsn: (stamped_by_entrypoint, schema_skew._STAMPED),
-    )
-    report = compare_revisions("postgres", "postgresql://unused")
-    assert report.status != STATUS_AHEAD, (
-        f"stamp {stamped_by_entrypoint!r} (MetadataStore head) is foreign to the "
-        f"registry track (head {report.head_revision!r})"
-    )
+    """Both tracks in one database, in the container's order, then the guard."""
+    from alembic import command
+    from alembic.config import Config
+
+    from novafabric.migrations.registry_track import upgrade_registry_to_head
+
+    db = tmp_path / "shared.db"
+    monkeypatch.setenv("NOVAFABRIC_METADATA_DB_PATH", str(db))
+    cfg = Config()
+    cfg.set_main_option("script_location", str(_metadata_track("sqlite")))
+    command.upgrade(cfg, "head")  # the MetadataStore track runs first
+    upgrade_registry_to_head("sqlite", f"sqlite:///{db}")
+
+    report = compare_revisions("sqlite", db)
+    assert report.status == STATUS_OK, report
+    assert report.status != STATUS_AHEAD

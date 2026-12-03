@@ -103,6 +103,11 @@ alembic -c alembic-postgres.ini upgrade head
 # registry/server DB the server opens — a bare `nova db upgrade` migrates
 # the separate MetadataStore tier instead; ADR-0211 D5):
 nova db upgrade --track registry --backend postgres    # experimental
+# When NOVAFABRIC_METADATA_DSN names the same database (the Helm chart and
+# the compose stack), also migrate the MetadataStore track; each track keeps
+# its own version table. On a database an earlier build stamped, run this one
+# BEFORE the registry track (§4b):
+#   nova db upgrade --backend postgres
 
 # 4. Roll the writer: stop the old process, start the new one.
 #    Never run two writers at once (ADR-0180 fencing invariant).
@@ -129,6 +134,9 @@ NovaFabric maintains **two separate Alembic universes** — and they migrate
 |---|---|---|---|
 | `registry` | registry/server DB (`~/.novafabric/registry.db` / `NOVAFABRIC_POSTGRES_DSN`) — the DB the server lifespan opens and `nova backup create --profile pg` dumps | `NOVAFABRIC_HOME`, `NOVAFABRIC_POSTGRES_DSN` | `alembic/{sqlite,postgres}/versions/` (packaged into wheels as `novafabric/migrations/registry/`) |
 | `metadata` (default) | MetadataStore tier (`metadata.db` / `NOVAFABRIC_METADATA_DSN`) | `NOVAFABRIC_METADATA_DB_PATH`, `NOVAFABRIC_METADATA_DSN` (not `NOVAFABRIC_DB_PATH`, which names the registry DB) | `novafabric/metadata_store/migrations/` |
+
+Each track keeps its stamp in its own version table: the registry track in
+`alembic_version`, the MetadataStore track in `alembic_version_metadata` (§4b).
 
 Each registry backend also keeps its raw invocation:
 `alembic upgrade head` (SQLite, `alembic.ini`) or
@@ -175,95 +183,144 @@ Unsupported for normal operation; unset it after the incident.
 `/readyz`'s `migrations` check uses the same comparator and now returns real
 `ok`/`fail` for Postgres as well (previously hardcoded `unknown`).
 
-⚠ **Known defect — fixed for new databases, manual recovery for stamped ones.**
-The Helm chart's init container ran `nova db upgrade --backend postgres` (the
-MetadataStore track) against the same Postgres database the server's guard
-reads, and both Alembic tracks keep their stamp in the same `alembic_version`
-table. The database was therefore stamped with a MetadataStore revision (`v005`)
-that the registry track does not know, and `nova server start` refused with
-`SchemaSkewError` / `E-SKEW-AHEAD` — whose "upgrade the package" advice does not
-apply here. In server mode the chart now runs only
-`nova db upgrade --track registry --backend postgres`. The Docker image's
-entrypoint had the same defect and is fixed the same way (`deploy/docker/entrypoint.sh`). The structural
-fix, a distinct version table per track, is still open (pinned by
-`tests/server/test_schema_skew_track_names.py`).
+**Each track keeps its own version table** (works today, unreleased). The
+registry track keeps its stamp in `alembic_version`, the table the guard above
+reads. The MetadataStore track keeps its stamp in `alembic_version_metadata`. Both
+tracks can therefore migrate the same Postgres database, in either order, without
+overwriting each other's stamp. In server mode the Helm chart's init container and
+the Docker entrypoint run both tracks: first
+`nova db upgrade --backend postgres --revision head` (MetadataStore track), then
+`nova db upgrade --track registry --backend postgres` (registry track; `dbRevision` /
+`NOVA_DB_REVISION` pin this one). §4b describes the one-time stamp move that makes
+this work on databases an earlier build stamped.
+
+Earlier builds kept both stamps in `alembic_version`. When `NOVAFABRIC_METADATA_DSN`
+and `NOVAFABRIC_POSTGRES_DSN` named the same database, the chart's and the
+entrypoint's MetadataStore migration stamped it `v005`, a revision the registry
+track does not know, and `nova server start` refused with `SchemaSkewError` /
+`E-SKEW-AHEAD`. Later builds avoided that by running only the registry track in
+server mode, so the server created the MetadataStore tables itself (§4c).
 
 ---
 
-## 4b. Recovering a database stamped `v005` by an earlier chart or entrypoint
+## 4b. The MetadataStore version table and the one-time stamp move
 
-**Status: manual procedure; not exercised by this repository's CI.** Upgrading
-the chart does **not** repair such a database: its init container runs
-`--track registry`, Alembic cannot locate `v005` in the registry tree, and the
-pod stays in `Init:CrashLoopBackOff`. Recover explicitly:
+**Status: works today (unreleased).** Tested on SQLite and on Postgres 16:
+`tests/metadata_store/test_metadata_version_table.py` and
+`tests/metadata_store/test_metadata_version_table_postgres.py`.
 
-1. **Stop the writer and back up.** `kubectl scale deploy/<release>-novafabric --replicas=0`,
-   then, from a host with the PostgreSQL client tools,
-   `pg_dump --format=custom --file=nova-before-restamp.dump "$DSN"`. Keep the dump.
-2. **Confirm the state with `psql`** (for the chart's bundled Postgres:
-   `kubectl exec -it deploy/<release>-novafabric-postgres -- psql --username=<user> --dbname=<database>`, using `postgres.auth.username` / `postgres.auth.database`):
+Before it migrates, the MetadataStore track looks at both version tables in one
+transaction:
 
-   ```sql
-   SELECT version_num FROM alembic_version;
-   SELECT table_name FROM information_schema.tables
-    WHERE table_schema = 'public'
-      AND table_name IN ('schema_version', 'assets', 'eval_results',
-                         'lineage_nodes', 'lineage_edges', 'approvals');
-   ```
+| `alembic_version` holds | `alembic_version_metadata` holds | What the MetadataStore track does |
+|---|---|---|
+| no MetadataStore revision (absent, empty, or a registry revision such as `p0003`) | nothing | Nothing to move. Migrates from its base and stamps `alembic_version_metadata`. A registry stamp is left alone. |
+| exactly one row, a MetadataStore revision (`v001`…`v005`) | nothing | **Moves the stamp:** copies it into `alembic_version_metadata` and deletes it from `alembic_version` in the same transaction, then migrates from there. `alembic_version` is left empty, not dropped. |
+| no MetadataStore revision | a stamp | Already moved: nothing to do. |
+| a MetadataStore revision | a stamp | **Refuses** with `Refusing to migrate: both alembic_version (…) and alembic_version_metadata (…) hold a MetadataStore stamp`. Nothing is changed. |
+| a MetadataStore revision next to other rows | nothing | **Refuses** with `… expected exactly one`. Nothing is changed. |
 
-   Continue **only if** the first query returns exactly one row, a MetadataStore
-   revision (`v001`…`v005`), **and** the second query returns **no rows**. Those
-   six tables are everything the registry track creates (`alembic/postgres/versions/`
-   `0001`–`0003`). The old init container never created them, so they exist only if
-   something else did, for example a server started with
-   `NOVAFABRIC_ALLOW_SCHEMA_SKEW=1`, whose lineage backend creates `lineage_*`
-   itself.
-3. **Clear the foreign stamp:** `DELETE FROM alembic_version;`. The MetadataStore
-   tables and their data are untouched; only the bookkeeping row goes.
-4. **Restart:** `kubectl scale deploy/<release>-novafabric --replicas=1`. The init
-   container runs `nova db upgrade --track registry --backend postgres` from base,
-   creates the six registry tables and stamps the registry head; the server then
-   starts.
-5. **Afterwards, never run the bare `nova db upgrade --backend postgres` against
-   this database.** With the registry stamp in place, the MetadataStore track
-   fails because it cannot locate `p0003`. Clearing the stamp again to make it run
-   would re-apply `v001` over the existing tables.
+A move prints one line at WARNING to stderr, so it shows in the init-container
+log: `moved the MetadataStore stamp v005 from alembic_version to
+alembic_version_metadata (one-time)`. Concurrent runs (two init containers
+started together) wait for each other: on Postgres a transaction-scoped advisory
+lock covers the move and the migrations; on SQLite the move takes the write lock
+first (`BEGIN IMMEDIATE`). The second run then finds the stamp already moved.
 
-If step 2 shows any of the six registry tables, or a `p000N` row in
-`alembic_version`, **stop**. Stamping the registry head over tables of unknown
-shape, or dropping them, could lose lineage data. A safe procedure for that state
-needs a product decision (the per-track version table above) and is not
-documented here. Restore nothing; keep the dump and open an issue.
+A refusal fails `nova db upgrade` (and the chart's init container, whose script
+runs under `set -e`, so the registry track and the server never start on it). It
+never guesses which stamp describes the tables. Inspect both tables with `psql`:
+
+```sql
+SELECT version_num FROM alembic_version;
+SELECT version_num FROM alembic_version_metadata;
+SELECT table_name FROM information_schema.tables
+ WHERE table_schema = 'public'
+   AND table_name IN ('schema_version', 'assets', 'eval_results',
+                      'lineage_nodes', 'lineage_edges', 'approvals');
+```
+
+The third query lists the tables the registry track creates
+(`alembic/postgres/versions/`). Keep exactly one MetadataStore stamp (the one that
+matches the tables you have, after a `pg_dump` of the database), then run the
+migration again. If you cannot tell which one is right, stop, keep the dump, and
+open an issue.
+
+**Databases an earlier chart or entrypoint stamped `v005`.** These now recover on
+upgrade. The init container's first step moves `v005` to
+`alembic_version_metadata`, which leaves `alembic_version` empty; its second step
+runs the registry track from its base, creates the six registry tables and stamps
+the registry head, and the server starts. One state still stops the init
+container: if the third query above lists any registry table (for example
+`lineage_*`, created by a server started with `NOVAFABRIC_ALLOW_SCHEMA_SKEW=1`), the
+registry track's first migration fails on the existing table and rolls back. No
+data is changed. Keep the dump and open an issue: stamping the registry head over
+tables of unknown shape, or dropping them, could lose lineage data.
+
+**Rolling back to a build without the per-track table.** An older build looks for
+the MetadataStore stamp in `alembic_version` only.
+
+- **Server mode (chart or Docker image), back to the build just before this
+  change:** no SQL is needed. That build's init container runs only the registry
+  track, which reads `alembic_version` as before. It ignores
+  `alembic_version_metadata`, and the next upgrade finds the stamp already moved.
+- **A database only the MetadataStore track uses** (dashboard mode, or a separate
+  `NOVAFABRIC_METADATA_DSN` database), when the older build will run
+  `nova db upgrade` against it: move the stamp back first. Without that, the older
+  build finds no stamp and re-runs the MetadataStore migrations from `v001` over the
+  existing tables. Run this only when `SELECT count(*) FROM alembic_version;`
+  returns 0 or the table does not exist; otherwise the database is shared with the
+  registry track, and the older build cannot migrate it at all. After a `pg_dump`:
+
+  ```sql
+  BEGIN;
+  CREATE TABLE IF NOT EXISTS alembic_version (
+      version_num VARCHAR(32) NOT NULL,
+      CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num)
+  );
+  INSERT INTO alembic_version (version_num)
+      SELECT version_num FROM alembic_version_metadata;
+  DROP TABLE alembic_version_metadata;
+  COMMIT;
+  ```
+
+  Upgrading again later moves the stamp forward once more.
 
 ## 4c. MetadataStore tables in server mode
 
-**Status: works today (behaviour of the fixed chart).** With only the registry track
-migrated, the server creates the MetadataStore tables it uses on **first use**, not
-at startup: `PostgresMetadataStore.bootstrap()` (`server/deps.py`) runs `CREATE TABLE
-IF NOT EXISTS` for `runs`, `capsules`, `signatures` and `retention_policies`, creates
-the `novafabric_app` (NOBYPASSRLS) and `novafabric_migrator` (**BYPASSRLS**) roles if
-absent, enables row-level security with the `tenant_isolation` policy, and grants
-the app role its privileges, including `DELETE` on `runs`, `capsules` and
-`signatures`. Two consequences:
+**Status: works today (unreleased).** The init container now migrates the
+MetadataStore track (§4), so its tables exist before the server starts:
+`runs` partitioned by quarter (`v002`, re-keyed by `v004`), `capsules`,
+`signatures`, `retention_policies`, the `v003` knowledge-graph tables, row-level
+security with the `tenant_isolation` policy, and the `novafabric_app` /
+`novafabric_migrator` roles. The server still calls
+`PostgresMetadataStore.bootstrap()` (`server/deps.py`) on first use; on a migrated
+database its `CREATE … IF NOT EXISTS` statements change nothing.
 
-- **Privileges.** Creating those roles needs `CREATEROLE`. Under PostgreSQL's
-  `CREATE ROLE` rules, creating a role with `BYPASSRLS` also needs a creator that
-  is superuser or has `BYPASSRLS` itself. The old init container needed the same
-  thing for migration `v001`, but there a missing privilege failed the init
-  container. Now `/readyz` passes and the failure surfaces at the first
-  MetadataStore call. An upload still succeeds and logs
-  `capsule_metadata_index_failed`; other MetadataStore calls, such as the
-  tenant-scoped index delete, can fail. On managed Postgres without that
-  privilege, have an administrator pre-create both roles
+- **Privileges.** Migration `v001` creates the two roles if they are absent. That
+  needs `CREATEROLE`, and under PostgreSQL's `CREATE ROLE` rules creating a role
+  with `BYPASSRLS` also needs a creator that is superuser or has `BYPASSRLS`
+  itself. A missing privilege now fails the init container at deploy time, as it
+  did before the registry-only workaround, instead of surfacing at the first
+  MetadataStore call. On managed Postgres without that privilege, have an
+  administrator pre-create both roles
   (`CREATE ROLE novafabric_app NOLOGIN NOBYPASSRLS;`
-  `CREATE ROLE novafabric_migrator NOLOGIN BYPASSRLS;`). `bootstrap()` skips
+  `CREATE ROLE novafabric_migrator NOLOGIN BYPASSRLS;`). The migration skips
   existing roles.
-- **Shape.** `bootstrap()` builds a non-partitioned `runs` table. It has the
-  `(run_id, tenant_id, started_at)` primary key that `v004` produces, but not
-  `v002`'s quarterly partitions, and it creates no `v003` knowledge-graph tables
-  (`kg_alias_table`, `kg_entity_resolution_queue`). A database the MetadataStore
-  migrations built keeps those, which is the shape of a database stamped `v005`
-  by an earlier chart.
+- **Upgrading a database the server bootstrapped.** A server-mode database
+  deployed by the registry-only chart or image has a registry stamp and the
+  MetadataStore tables `bootstrap()` created: a non-partitioned `runs` table and no
+  knowledge-graph tables, with no MetadataStore stamp. The first MetadataStore
+  migration takes it over: `v001` keeps the existing tables, `v002` and `v004`
+  rebuild `runs` as a partitioned table and copy its rows across, and `v003` adds
+  the knowledge-graph tables. Tested with rows present
+  (`test_a_server_bootstrapped_database_is_taken_over_without_losing_rows`). The
+  copy reads every tenant's rows through forced row-level security, so the
+  migrating role must be superuser or have `BYPASSRLS` (the bundled Postgres user
+  is a superuser). With another role and rows present, `v002` fails with
+  `unrecognized configuration parameter "app.current_tenant_id"` and the whole
+  migration rolls back. Nothing is changed and the init container fails. Run
+  that first migration once as a role with `BYPASSRLS`, or as an administrator.
 
 ---
 
@@ -376,6 +433,10 @@ Honesty section. Supported:
   anything beyond one minor: restore the DB/home from backup and reinstall
   the matching version ([Backup & Restore Runbook](backup-restore.md);
   `nova restore` for local-profile sets, `pg_restore` for Postgres).
+- **Rolling back across the per-track version table** — an older build looks
+  for the MetadataStore stamp in `alembic_version`. Server mode needs no SQL;
+  a database only the MetadataStore track uses needs the reverse stamp move in
+  §4b before the older build runs `nova db upgrade` against it.
 
 Not supported:
 
