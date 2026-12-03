@@ -603,11 +603,11 @@ Mounted only when `nova serve` is started with `--topology`.
 
 | Method | Path | Summary |
 |---|---|---|
-| `GET` | `/api/incidents` | List the newest incidents with their nearest Art. 73 deadline. |
-| `POST` | `/api/incidents` | Open a new incident (forward-only lifecycle; never deleted). |
+| `GET` | `/api/incidents` | List the newest incidents with their nearest Art. 73 deadline. `open_access` (`required_scope`, `held_scope`, `permitted`) says whether this credential may open one; served with `Cache-Control: private, max-age=0` and `Vary: Authorization` (the ETag still gives a 304). |
+| `POST` | `/api/incidents` | Open a new incident (forward-only lifecycle; never deleted). Writes one dashboard audit record (`incident_open`: incident id, severity, run-id count, `current` status; never the title or classification), also for a body the handler refuses (a body FastAPI rejects before the handler, such as a non-object, writes none). |
 | `GET` | `/api/incidents/{incident_id}` | Get one incident with computed Art. 73 deadlines. |
 | `GET` | `/api/incidents/{incident_id}/export` | Export an incident as an OECD-AIM or NIS2 structured report. |
-| `POST` | `/api/incidents/{incident_id}/transition` | Advance an incident's lifecycle (open → reported → closed). |
+| `POST` | `/api/incidents/{incident_id}/transition` | Advance an incident's lifecycle (open → reported → closed). Writes one dashboard audit record (`incident_transition`: incident id, target status, `prior` → `current` status), also for a transition the handler refuses. |
 
 ## ingest-capsule  (1)
 

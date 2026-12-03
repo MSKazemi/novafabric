@@ -9875,7 +9875,9 @@ def create_app(
 
         S3 scale slice: the fetch + JSON parse is bounded in SQL via
         ``list_recent``; ``total`` is a cheap COUNT so the caller can tell
-        when older incidents were not returned.
+        when older incidents were not returned. ``open_access`` says whether
+        this credential may open one (``POST /api/incidents``), so the
+        dashboard can disable that action instead of meeting a 403.
         """
         try:
             from novafabric.compliance.incident.store import IncidentStore
@@ -9891,11 +9893,61 @@ def create_app(
             }
         except Exception as exc:  # noqa: BLE001
             payload = {"ok": False, "incidents": [], "error": str(exc)}
-        return conditional_json(request, payload, max_age=30)
+        payload["open_access"] = _incident_open_access(request)
+        # ``open_access`` depends on the credential, which travels in a header:
+        # revalidate every time and key any cached copy on Authorization, so a
+        # reconnect with another token never reuses this token's answer.
+        return conditional_json(request, payload, max_age=0, vary="Authorization")
 
-    @app.post("/api/incidents", dependencies=[Depends(verify_token)])
-    async def api_incidents_create(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
-        """Open a new incident (forward-only lifecycle; never deleted)."""
+    def _incident_open_access(request: Request) -> dict[str, Any]:
+        """The scope ``POST /api/incidents`` needs against the one this request holds."""
+        from novafabric.serve.authz import held_credential, required_scope, satisfies
+
+        required = required_scope("POST", "/api/incidents")
+        held = held_credential(request)
+        return {
+            "required_scope": None if required is None else required.value,
+            "held_scope": None if held is None else held.scope.value,
+            "permitted": (
+                required is not None and held is not None and satisfies(held.scope, required)
+            ),
+        }
+
+    # Both incident writes are `operate`-scoped state changes, so each authorised
+    # call leaves exactly one dashboard-audit record, like the Layer B
+    # mutations above. A caller without `operate` never reaches the handler: the authz
+    # dependency refuses it and records its own `authz.denied` line. The record
+    # carries ids, severity and status only — never the title or classification,
+    # which are operator free text.
+    def _audit_incident(
+        *,
+        action: str,
+        args: dict[str, Any],
+        actor_fp: str,
+        cli_equivalent: str = "",
+        incident_id: str | None = None,
+        prior: dict[str, Any] | None = None,
+        current: dict[str, Any] | None = None,
+        error: str | None = None,
+    ) -> None:
+        audit.append(
+            action=action,
+            args=args,
+            cli_equivalent=cli_equivalent,
+            actor_token_fp=actor_fp,
+            result="error" if error else "ok",
+            error=error,
+            resource=f"incident:{incident_id}" if incident_id else None,
+            prior=prior,
+            current=current,
+        )
+
+    @app.post("/api/incidents")
+    async def api_incidents_create(
+        body: dict[str, Any] = Body(...),
+        actor_fp: str = Depends(verify_token),
+    ) -> dict[str, Any]:
+        """Open a new incident (forward-only lifecycle; never deleted). Audited."""
         from datetime import datetime, timezone
 
         from novafabric.compliance.incident.models import (
@@ -9906,10 +9958,13 @@ def create_app(
 
         title = str(body.get("title", "")).strip()
         classification = str(body.get("classification", "")).strip()
-        if not title:
-            raise HTTPException(status_code=422, detail="title is required")
-        if not classification:
-            raise HTTPException(status_code=422, detail="classification is required")
+        for field, value in (("title", title), ("classification", classification)):
+            if not value:
+                _audit_incident(
+                    action="incident_open", args={}, actor_fp=actor_fp,
+                    cli_equivalent="nova incident open", error=f"{field} is required",
+                )
+                raise HTTPException(status_code=422, detail=f"{field} is required")
         try:
             severity = IncidentSeverity(str(body.get("severity", "medium")).lower())
             occurred_raw = body.get("occurred_at")
@@ -9936,11 +9991,22 @@ def create_app(
             )
             with IncidentStore() as store:
                 created = store.create(incident)
-            return {"ok": True, "incident": _incident_view(created)}
-        except HTTPException:
-            raise
         except Exception as exc:  # noqa: BLE001
+            # The exception class only: a validation message can echo the title.
+            _audit_incident(
+                action="incident_open", args={}, actor_fp=actor_fp,
+                cli_equivalent="nova incident open", error=type(exc).__name__,
+            )
             return {"ok": False, "error": str(exc)}
+        _audit_incident(
+            action="incident_open",
+            args={"severity": created.severity.value, "run_id_count": len(created.run_ids)},
+            actor_fp=actor_fp,
+            cli_equivalent="nova incident open",
+            incident_id=created.id,
+            current={"status": created.status.value},
+        )
+        return {"ok": True, "incident": _incident_view(created)}
 
     @app.get("/api/incidents/{incident_id}", dependencies=[Depends(verify_token)])
     async def api_incidents_get(incident_id: str) -> dict[str, Any]:
@@ -9954,28 +10020,53 @@ def create_app(
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": str(exc)}
 
-    @app.post("/api/incidents/{incident_id}/transition", dependencies=[Depends(verify_token)])
+    @app.post("/api/incidents/{incident_id}/transition")
     async def api_incidents_transition(
-        incident_id: str, body: dict[str, Any] = Body(...)
+        incident_id: str,
+        body: dict[str, Any] = Body(...),
+        actor_fp: str = Depends(verify_token),
     ) -> dict[str, Any]:
-        """Advance an incident's lifecycle (open → reported → closed)."""
-        from novafabric.compliance.incident.models import IncidentStatus
+        """Advance an incident's lifecycle (open → reported → closed). Audited."""
+        from novafabric.compliance.incident.models import (
+            IncidentNotFoundError,
+            IncidentStatus,
+            IncidentTransitionError,
+        )
         from novafabric.compliance.incident.store import IncidentStore
 
         to_status = str(body.get("to_status", "")).lower()
         try:
             target = IncidentStatus(to_status)
         except ValueError:
+            _audit_incident(
+                action="incident_transition", args={"incident_id": incident_id},
+                actor_fp=actor_fp, incident_id=incident_id, error="invalid status",
+            )
             raise HTTPException(status_code=422, detail=f"invalid status {to_status!r}")
+        args = {"incident_id": incident_id, "to_status": target.value}
         try:
             with IncidentStore() as store:
                 inc = store.get(incident_id)
+                from_status = inc.status.value
                 updated = store.save(inc.transitioned(target))
-            return {"ok": True, "incident": _incident_view(updated)}
-        except HTTPException:
-            raise
         except Exception as exc:  # noqa: BLE001
+            known = isinstance(exc, (IncidentNotFoundError, IncidentTransitionError))
+            _audit_incident(
+                action="incident_transition", args=args, actor_fp=actor_fp,
+                incident_id=incident_id,
+                error=str(exc) if known else type(exc).__name__,
+            )
             return {"ok": False, "error": str(exc)}
+        # From -> to captured at the mutation site, never re-read afterwards.
+        _audit_incident(
+            action="incident_transition",
+            args=args,
+            actor_fp=actor_fp,
+            incident_id=incident_id,
+            prior={"status": from_status},
+            current={"status": updated.status.value},
+        )
+        return {"ok": True, "incident": _incident_view(updated)}
 
     @app.get("/api/incidents/{incident_id}/export", dependencies=[Depends(verify_token)])
     async def api_incidents_export(incident_id: str, fmt: str = "aim") -> dict[str, Any]:

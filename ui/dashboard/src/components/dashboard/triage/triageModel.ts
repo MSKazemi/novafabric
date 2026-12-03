@@ -301,7 +301,7 @@ export function incidentTriage(inc: IncidentView, nowMs: number = Date.now()): T
     noRunReason: all.length ? null : 'No run linked — the incident was opened without run ids.',
     noRunHint: all.length
       ? null
-      : 'Incidents link runs only when opened: `nova incident open … --run-id <run>` (repeatable). The dashboard form does not set run ids yet.',
+      : 'Incidents link runs only when opened: the form\'s "Linked run id" field, or `nova incident open … --run-id <run>` (repeatable).',
     claimedRun: null,
     failedCapsule: null,
     unsafeRunIds,

@@ -294,6 +294,8 @@ export const FEATURE_CAPABILITY = {
   liveTopology: { capability: 'topology', feature: 'Live topology' },
   // Linked from the alert triage panel (#276): Inspect, Events and Integrity all read /api/runs/….
   runExplorer: { capability: 'runs', feature: 'Run Explorer' },
+  // "Open incident from this alert" in the alert triage panel (#276).
+  incidentOpen: { capability: 'incidents', feature: 'Opening an incident', cli: 'nova incident open' },
 } as const satisfies Readonly<Record<string, GatedFeature>>;
 
 /** The props FeatureUnavailable needs for an unavailable capability. */
