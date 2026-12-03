@@ -708,6 +708,81 @@ gate (they no longer carry `deprecated: true` in `api/openapi.yaml`).
 |---|---|---|---|---|---|
 | — | — | — | — | — | — |
 
+## Dashboard API contract version
+
+**Maturity:** the version and `GET /api/version` are experimental (#263); the CI guard below
+works today. The contract version names a compatibility break in the `nova serve` dashboard
+API. It is not a lifecycle promise: the deprecation windows above still apply only to the
+`nova server` API.
+
+`API_CONTRACT_VERSION` in `src/novafabric/serve/routers/version_contract.py` is a
+`MAJOR.MINOR` string (`1.0` today). `GET /api/version` reports it as `api_contract`, and the
+generator writes it into `api/openapi-dashboard.yaml` as `info.x-nova-api-contract`, next to
+the capability-to-route map (`info.x-nova-capabilities`). The dashboard compares it with the
+contract it was built for (`DASHBOARD_API_CONTRACT` in
+`ui/dashboard/src/lib/versionContract.ts`); see "Version diagnostics" in
+[dashboard.md](dashboard.md).
+
+**Policy.**
+
+| Change since the last release | Bump |
+|---|---|
+| An operation, a response field or a capability is **added** | **MINOR** (`1.0` → `1.1`) |
+| Anything the dashboard reads is **removed** or changes meaning (an operation, a response field, a capability, or the route a capability stands for) | **MAJOR** (`1.4` → `2.0`) |
+| Nothing the dashboard reads changed | none |
+
+`/api/version` keeps the `read` scope and keeps reporting `build_sha`; the capability list is
+not added to the public `/api/health`.
+
+**The guard** *(works today)*. `scripts/check_api_contract.py` runs in the `lint` job of
+`ci.yml`. It compares `api/openapi-dashboard.yaml` with the copy at the previous release tag
+and fails when:
+
+- an operation (`METHOD /path`), a response field or a capability was removed, or a capability
+  now points at a different route, and the MAJOR is not greater than the tag's;
+- anything was added and the version is not greater than the tag's;
+- the version is lower than the tag's.
+
+The baseline is the newest `v[0-9]*` tag reachable from the commit, excluding pre-release tags
+(any tag with a `-`, such as `v2.0.0-rc1`) and every tag on the commit itself. On a release
+tag's own CI run, the release is therefore compared with the release before it, not with
+itself.
+
+A response field is a property path inside an operation's declared **2xx** response schema,
+with `$ref` resolved (for example `GET /api/runs/{run_id}/replayability 200: recorded_replays`).
+Error responses are not compared: the fields of FastAPI's 422 `HTTPValidationError` come and go
+with request parameters. The message names each change and the version to bump to.
+
+What it can see is limited by the generated document (counts as of 2026-12-03):
+
+- **Response fields** are checked only for operations that declare a success-response schema:
+  18 of the 212 operations. 192 are still `x-nova-contract: pending` (no declared response
+  schema) and 2 are file downloads with no fields. For all of those, the guard checks only
+  that the operation still exists.
+- **WebSocket routes** are compared only as far as the generator lists them under
+  `x-nova-websockets`. Today that is only the catch-all `/{ws_path:path}`. The flag-dependent
+  `/api/tv5/ws` and `/topology/stream` are not listed, so the guard does not see them.
+- **Not checked at all:** request bodies and parameters, and a field whose type or meaning
+  changes while its path stays the same. Those still follow the policy; a reviewer has to
+  catch them.
+
+When the baseline tag has no `api/openapi-dashboard.yaml` or no `info.x-nova-api-contract`, or
+there is no earlier release tag, there is nothing to compare: the guard passes with a notice,
+and the first release that carries the file sets the baseline. A shallow clone fails instead of
+passing, because no tag is visible there.
+
+**How to bump.**
+
+1. Set `API_CONTRACT_VERSION` in `src/novafabric/serve/routers/version_contract.py`.
+2. Set `DASHBOARD_API_CONTRACT` in `ui/dashboard/src/lib/versionContract.ts` to the same value
+   (a vitest and `tests/serve/test_version_contract_router.py` fail while they differ).
+3. Regenerate the document: `uv run python scripts/gen_openapi_dashboard.py`.
+4. Run the guard: `uv run python scripts/check_api_contract.py` (or `--baseline <ref>` to
+   compare with another tag or commit).
+
+Bump once per release, not once per pull request: two pull requests that each add a field in
+the same release cycle both fit inside one MINOR bump over the tag.
+
 ## Interactive API docs
 
 When the server is running, the same route table is browsable interactively:

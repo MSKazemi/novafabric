@@ -34,8 +34,10 @@ from pydantic import BaseModel
 from novafabric.serve.introspect import iter_routes
 
 #: The dashboard API contract this server speaks, ``MAJOR.MINOR``.
-#: MINOR grows when routes or response fields are added; MAJOR changes only when
-#: an existing route or field the dashboard reads is removed or changes meaning.
+#: MINOR grows when routes, response fields or capabilities are added; MAJOR
+#: changes only when an existing route, field or capability the dashboard reads
+#: is removed or changes meaning. ``scripts/check_api_contract.py`` (CI ``lint``)
+#: enforces this against the previous release tag.
 #: The dashboard's copy (``DASHBOARD_API_CONTRACT`` in
 #: ``ui/dashboard/src/lib/versionContract.ts``) is checked against the value
 #: written into ``api/openapi-dashboard.yaml`` (``info.x-nova-api-contract``).

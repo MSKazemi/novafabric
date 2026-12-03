@@ -58,8 +58,9 @@ tag-triggered workflow first waits for `ci.yml` on the tagged commit and refuses
 publish unless it concluded `success` (see step 7). Check the Actions tab, or run
 locally as below:
 
-- **`lint`** — `uv lock --check`, `ruff check src tests scripts`, and the `nova`
-  CLI smoke test (steps 2 and 4); the fast signal, ~1–2 min.
+- **`lint`** — `uv lock --check`, `ruff check src tests scripts`, the `nova`
+  CLI smoke test (steps 2 and 4), and the dashboard API contract guard
+  (`uv run python scripts/check_api_contract.py`); the fast signal, ~1–2 min.
 - **`coverage`** — combines the `unit` shards' coverage and enforces the 90% floor
   over the union; fails if any test ran in no shard or in two.
 - **`capture-overhead-gate`** — capture-overhead p95 (`make benchmark-capture`; p95
@@ -331,6 +332,12 @@ appVersion: "x.y.z"
 `tests/docs/test_release_metadata_is_consistent.py` fails when the chart and the
 package disagree, and `publish-chart.yml` refuses to publish a tag that does not
 match `Chart.yaml`.
+
+If the dashboard API changed since the last release, check its contract version too:
+`uv run python scripts/check_api_contract.py` must pass. Anything added needs a MINOR bump of
+`API_CONTRACT_VERSION`, anything removed or changed in meaning a MAJOR one; the steps are in
+[API reference, "Dashboard API contract version"](api-reference.md#dashboard-api-contract-version).
+The tag you push becomes the baseline the next release is compared with.
 
 ## 7. Commit and tag
 
