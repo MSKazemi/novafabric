@@ -69,9 +69,10 @@ class UnknownAdapterError(ValueError):
 # ── Built-in Bedrock URL routing ─────────────────────────────────────────────
 
 # Bedrock URL pattern: /model/<modelId>/invoke or /model/<modelId>/invoke-with-response-stream
-# modelId starts with the provider prefix.
+# modelId starts with the provider prefix. The host part is bounded by the DNS
+# name limit (253), so a long URL is searched in linear time.
 _BEDROCK_URL_RE = re.compile(
-    r"bedrock-runtime\.[^/]+\.amazonaws\.com/model/([^/]+)/(?:invoke|converse)"
+    r"bedrock-runtime\.[^/]{1,253}\.amazonaws\.com/model/([^/]+)/(?:invoke|converse)"
 )
 _BEDROCK_PROVIDER_TO_ADAPTER = (
     # Order matters: longer prefix first wins so

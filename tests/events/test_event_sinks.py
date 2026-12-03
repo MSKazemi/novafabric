@@ -123,3 +123,68 @@ def test_redact_url_keeps_scheme_and_host_only() -> None:
     assert redact_url("https://user:pw@example.com:8443/") == "https://example.com:8443"
     assert redact_url("https://example.com/hook?token=abc") == "https://example.com/…"
     assert redact_url("not a url") == "<webhook url>"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        # httpx percent-encodes these paths, so the configured spelling never
+        # appears verbatim in its error message.
+        f"https://hooks.example.com/hook/{_SECRET}/café x",
+        f"https://HOOKS.example.com/hook?token={_SECRET} x",
+        # userinfo is kept by httpx in the error's URL
+        f"https://bot:{_SECRET}@hooks.example.com/hook",
+        # httpx leaves a ' unencoded, so the URL in the message holds a quote
+        f"https://hooks.example.com/p'q/{_SECRET}",
+        f"https://hooks.example.com/x?a='&t={_SECRET}",
+        # a quote and a re-encoded character in one URL: only pass 2 sees it
+        f"https://hooks.example.com/p'q/caf\u00e9/{_SECRET}",
+        f"http://[::1]:8080/hook/{_SECRET}?k=v",
+    ],
+    ids=[
+        "re-encoded-path",
+        "re-encoded-query",
+        "userinfo",
+        "quote-in-path",
+        "quote-in-query",
+        "quote-and-re-encoded",
+        "ipv6",
+    ],
+)
+def test_scrub_url_removes_every_spelling_of_the_url_from_an_httpx_error(url: str) -> None:
+    import httpx
+
+    from novafabric.events.hygiene import redact_url, scrub_url
+
+    request = httpx.Request("POST", url)
+    response = httpx.Response(404, request=request)
+    with pytest.raises(httpx.HTTPStatusError) as info:
+        response.raise_for_status()
+    scrubbed = scrub_url(str(info.value), url)
+    assert _SECRET not in scrubbed
+    assert f"for url '{redact_url(url)}'" in scrubbed  # replaced whole, quotes kept
+    # A URL on another host in the same text is left alone.
+    other = scrub_url("see https://docs.example.org/errors/404", url)
+    assert other == "see https://docs.example.org/errors/404"
+
+
+def test_scrub_url_replaces_a_url_whose_query_holds_a_quote_in_any_message() -> None:
+    from novafabric.events.hygiene import scrub_url
+
+    url = f"https://h.example/x?a='&t={_SECRET}"
+    for text in (f"Error for url '{url}'", f"failed: {url.upper()}", f"<{url}>"):
+        assert _SECRET.lower() not in scrub_url(text, url).lower(), text
+
+
+@pytest.mark.parametrize(
+    ("url", "shown"),
+    [
+        ("http://[::1]:8080/x", "http://[::1]:8080/…"),
+        ("http://[2001:DB8::1]/hook", "http://[2001:db8::1]/…"),
+        ("https://[fe80::1]", "https://[fe80::1]"),
+    ],
+)
+def test_redact_url_keeps_ipv6_brackets(url: str, shown: str) -> None:
+    from novafabric.events.hygiene import redact_url
+
+    assert redact_url(url) == shown
