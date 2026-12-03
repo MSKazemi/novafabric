@@ -1266,6 +1266,24 @@ longer forwards the submitting shell's environment (ADR-0270).
   A path that names no capsule exits `1` (`verify`: `10`; `export-model-independence`: `2`) with
   "capsule id must be a run id, not a path". Docs: `docs/cli-reference.md` (`nova seal propose`,
   `nova seal verify`). Tests: `tests/promote/test_maker_checker_binds_content.py`.
+- **`nova serve` keeps library and operating-system error text out of response bodies.** 56 error paths in
+  dashboard routes put `str(exc)` in the response (an `ok: false` body's `error`, `note`, `message`,
+  `output` or `errors`, an eval suite's `reason`, one `500` detail), so a failure in a database or
+  ClickHouse driver, an S3 client, a file read or an optional import could hand the caller a filesystem
+  path, SQL, a hostname or a connection string. Those routes now return a fixed text naming the operation
+  and a short reference (`… failed (details in the server log, error ref <hex>)`), built by one helper
+  (`novafabric.serve.safe_errors`) that never copies text from the exception. The exception's type, message
+  and traceback are logged at `ERROR` under the same reference, redacted with the support-bundle ruleset
+  (URL and libpq passwords, `token=`/`ticket=` values, bearer and basic credentials). NovaFabric's own
+  validation and refusal messages are still returned as written, each caught in its own `except` clause
+  (spec validation, registration status, incident not found or invalid transition, the caller's own
+  incident fields, ratchet state, metadata-rebuild source, an unknown run). `GET /api/kg/status` and
+  `GET /v1/kg/status` return only the store's known fields, with its error text withheld; the opa sandbox
+  refusal of `POST /api/policy/test` no longer quotes the underlying OS error. HTTP status codes, field
+  names and the `ok` flag are unchanged. An eval suite that raises is reported the same way in the route's
+  `reason` (the `nova eval` CLI still prints the exception), and a corrupt ratchet state file is named by
+  file name only. Docs: `docs/api-reference.md` (*Error text in responses*). Tests:
+  `tests/serve/test_safe_errors.py`.
 
 ## [0.109.0] - 2026-11-22
 

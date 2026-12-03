@@ -152,6 +152,23 @@ they answer **400** and change nothing:
 against an accidental click, not an authorization step: the scope check
 runs first.
 
+### Error text in responses (works today)
+
+Many routes answer a failure with `ok: false` and the reason in a field such as `error`, `note`,
+`message`, `output` or `errors`, instead of a 5xx. When the reason is one of NovaFabric's own
+validation or refusal messages (an invalid spec, an unknown run or incident, a refused
+registration status, a missing ratchet state, a refused rebuild source), the field carries that
+message. When the
+failure comes from a library or the operating system (a database or ClickHouse driver, an S3
+client, a file read, an optional extra that cannot be imported), the field carries a fixed text
+naming the operation and a short reference instead, for example
+`KG status failed (details in the server log, error ref 3f9c2a7d1e04)`. The exception's type,
+message and traceback are written to the `nova serve` log at `ERROR` under the same reference, so
+the operator can find them; the caller never receives paths, SQL, hostnames, connection strings or
+file contents from it. The log line is redacted with the support-bundle ruleset: a password in a
+URL or a libpq `password=`, `token=` and `ticket=` values, and bearer or basic credentials are
+written as `[REDACTED]`. Field names, status codes and the `ok` flag are unchanged.
+
 ## Aggregates and the honest-degradation rule (ADR-0234, experimental)
 
 > An aggregate that cannot be computed faithfully must refuse, and say why. It may not render an
@@ -306,7 +323,7 @@ cannot set headers on a WebSocket connect. A WebSocket to any other path is clos
 | `GET` | `/api/runs/{run_id}/trust-radar` | Trust guarantees for one capsule (ADR-0173). |
 | `POST` | `/api/runs/{run_id}/validate` | Validate a capsule's schema and required files. |
 | `POST` | `/api/runs/{run_id}/validate-distributed` | Validate a distributed parent capsule + its workers (nova run validate-distributed). |
-| `POST` | `/api/runs/{run_id}/verify` | Verify DSSE signature + RFC 3161 timestamp + Merkle log inclusion + the ADR-0251 capsule binding with the same function as `nova verify <capsule-dir>`. Without a `novaseal.yaml` on the host it verifies from the capsule alone, as `nova verify` does, and returns every check with `configured: false` (up to v0.106.0 it returned only `configured: false` and verified nothing). An unusable `novaseal.yaml` is `valid: false`. Opens configured logs read-only; creates nothing. Additive per-check fields (#271), named as in `nova verify --json` where it has them: `capsule_id_ok`, `manifest_file`, `manifest_present`, `manifest_ok`, `unsealed_manifests`, `unsealed_refs`, `evidence_digests_present`, `evidence_digests_ok`, `binding_errors`, `ca_chain_checked`, `ca_chain_ok`, `ca_chain_reason`, `tsa_chain_checked`, `tsa_chain_ok`, `tsa_chain_reason`, `identity_statement`, `pae_encoding`, `signing_intent`, `signing_intent_status`, `timestamp_present`, `timestamp_strict`, `log_notes`, `capture_tampered`, `special_entries`. `*_present: false` means that half of the binding did not run (not a pass); `*_chain_ok` is `null` when no anchor was configured. Omitted for an unsealed capsule, for an unusable `novaseal.yaml`, and when `verify_capsule` raises (the route then returns `valid: false` with the exception in `errors`). |
+| `POST` | `/api/runs/{run_id}/verify` | Verify DSSE signature + RFC 3161 timestamp + Merkle log inclusion + the ADR-0251 capsule binding with the same function as `nova verify <capsule-dir>`. Without a `novaseal.yaml` on the host it verifies from the capsule alone, as `nova verify` does, and returns every check with `configured: false` (up to v0.106.0 it returned only `configured: false` and verified nothing). An unusable `novaseal.yaml` is `valid: false`. Opens configured logs read-only; creates nothing. Additive per-check fields (#271), named as in `nova verify --json` where it has them: `capsule_id_ok`, `manifest_file`, `manifest_present`, `manifest_ok`, `unsealed_manifests`, `unsealed_refs`, `evidence_digests_present`, `evidence_digests_ok`, `binding_errors`, `ca_chain_checked`, `ca_chain_ok`, `ca_chain_reason`, `tsa_chain_checked`, `tsa_chain_ok`, `tsa_chain_reason`, `identity_statement`, `pae_encoding`, `signing_intent`, `signing_intent_status`, `timestamp_present`, `timestamp_strict`, `log_notes`, `capture_tampered`, `special_entries`. `*_present: false` means that half of the binding did not run (not a pass); `*_chain_ok` is `null` when no anchor was configured. Omitted for an unsealed capsule, for an unusable `novaseal.yaml`, and when `verify_capsule` raises (the route then returns `valid: false`, and `errors` names the failure and a server-log reference, see [Error text in responses](#error-text-in-responses-works-today)). |
 
 ### Runs whose capture stopped part way (works today)
 

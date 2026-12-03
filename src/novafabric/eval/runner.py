@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
 from importlib.metadata import entry_points
 from pathlib import Path
@@ -20,12 +21,18 @@ def run_evals(
     agent_version: str,
     db_path: Path | None = None,
     dataset_version: str | None = None,
+    suite_error_text: Callable[[str, BaseException], str] | None = None,
 ) -> dict[str, Any]:
     """Run an asset's eval suites and persist versioned provenance (ADR-0085).
 
     ``dataset_version`` (optional) pins the eval dataset version into every result
     so a stored result can be tied back to exactly what was measured. The asset's
     own version is always pinned. Both are additive and backward-compatible.
+
+    ``suite_error_text`` (optional) builds the ``reason`` recorded when a suite
+    raises, from the suite name and the exception. The default puts the
+    exception's message in the reason; ``nova serve`` passes one that keeps
+    library and OS error text out of the HTTP response.
     """
     asset = get_asset(agent_name, agent_version, db_path=db_path)
     # Pin the asset version actually resolved (not the caller's ref, which may be
@@ -67,11 +74,16 @@ def run_evals(
                     )
                 suite_results.append(result)
             except Exception as exc:
+                reason = (
+                    suite_error_text(suite_name, exc)
+                    if suite_error_text is not None
+                    else f"suite raised exception: {exc}"
+                )
                 suite_results.append(
                     {
                         "suite_name": suite_name,
                         "passed": False,
-                        "reason": f"suite raised exception: {exc}",
+                        "reason": reason,
                     }
                 )
 

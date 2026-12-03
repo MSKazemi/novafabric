@@ -1,0 +1,78 @@
+"""Error text that is safe to put in a ``nova serve`` response body.
+
+Many dashboard endpoints answer a failure with ``{"ok": false, "error": ...}``.
+When the failure comes from a library or the operating system (``sqlite3``, a
+database driver, a ClickHouse or S3 client, ``OSError``, an import of an
+optional extra), its text can carry server internals: filesystem paths, SQL,
+hostnames, connection strings with credentials, or file contents. That text is
+never put in a response. :func:`client_error_text` logs it under a short random
+reference and returns a fixed text naming the operation and the reference, so an
+operator can find the details in the ``nova serve`` log and a caller sees none
+of them.
+
+The returned text is never derived from the exception. A route that returns one
+of NovaFabric's own validation or refusal messages catches that exception class
+in its own ``except`` clause and builds the response there.
+
+The log line is redacted with the support-bundle ruleset
+(:func:`novafabric.support_bundle._redact.redact_line`): a password in a URL's
+userinfo or a libpq ``password=``, ``token=``/``ticket=`` query values, bearer
+and basic credentials and other known credential shapes are masked in the
+message and in every line of the formatted traceback.
+"""
+
+from __future__ import annotations
+
+import logging
+import secrets
+import traceback
+
+__all__ = ["client_error_text", "redacted_exception_text", "withheld_text"]
+
+logger = logging.getLogger(__name__)
+
+
+def _reference() -> str:
+    return secrets.token_hex(6)
+
+
+def _redact(text: str) -> str:
+    from novafabric.support_bundle._redact import redact_line
+
+    return "\n".join(redact_line(line) for line in text.splitlines())
+
+
+def redacted_exception_text(exc: BaseException) -> str:
+    """*exc* formatted as a traceback (with its chained causes), every line redacted."""
+    formatted = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    return _redact(formatted.rstrip("\n"))
+
+
+def client_error_text(exc: BaseException, *, where: str) -> str:
+    """Log *exc* under a fresh reference and return text that is safe for a caller.
+
+    The exception's type, message and traceback are logged at ERROR, redacted.
+    The returned text says *where* the failure happened and gives the reference;
+    it never contains anything taken from *exc*.
+    """
+    ref = _reference()
+    logger.error(
+        "nova serve: %s failed [error ref %s]\n%s", where, ref, redacted_exception_text(exc)
+    )
+    if isinstance(exc, ImportError):
+        return (
+            f"{where} failed: an optional dependency could not be imported "
+            f"(details in the server log, error ref {ref})"
+        )
+    return f"{where} failed (details in the server log, error ref {ref})"
+
+
+def withheld_text(detail: str, *, where: str) -> str:
+    """Log *detail*, an error text built elsewhere, and return a safe replacement.
+
+    For a failure reported as a string by code that already caught the
+    exception (no traceback is left to log). *detail* is redacted in the log.
+    """
+    ref = _reference()
+    logger.error("nova serve: %s failed [error ref %s]: %s", where, ref, _redact(detail))
+    return f"{where} failed (details in the server log, error ref {ref})"
