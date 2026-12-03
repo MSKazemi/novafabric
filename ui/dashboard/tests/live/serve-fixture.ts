@@ -10,16 +10,21 @@
  *   - every NOVAFABRIC_* / NOVA_* variable inherited from the shell is dropped
  *     and replaced by paths inside a fresh mkdtemp dir, so the live data tree
  *     can never be read or written;
- *   - the server process and the temp dir are always removed in `stop()`.
+ *   - the server process and the temp dir are always removed in `stop()`;
+ *   - the server's output goes to `logFile` (when given) only after every
+ *     `token=` / `ticket=` value and the token itself are redacted: `nova serve`
+ *     prints its URLs with the full token even without a TTY.
  *
  * Environment:
  *   NOVA_E2E_PYTHON   interpreter with novafabric installed
  *                     (default: ../../.venv/bin/python, else python3)
+ *   NOVA_E2E_REQUIRED "1" turns a skip into a failure (the CI browser-gates job
+ *                     sets it, so a missing interpreter cannot pass silently)
  *   PW_CHANNEL        use an installed browser (e.g. "chrome") instead of
  *                     Playwright's bundled Chromium
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -31,6 +36,31 @@ export interface LiveServer {
   token: string;
   home: string;
   stop: () => Promise<void>;
+}
+
+export interface StartOptions {
+  /** Where to write the server's redacted stdout+stderr when it stops (a CI artifact). */
+  logFile?: string;
+}
+
+/** Keep at most this much server output (the tail), so a chatty run stays bounded. */
+const LOG_LIMIT_BYTES = 2 * 1024 * 1024;
+
+/**
+ * The server output with credentials removed. `nova serve` prints
+ * `.../dashboard?token=<token>` in its startup panel; COLUMNS (set on the child)
+ * keeps that on one line, and any token left after the regex is replaced too.
+ * If the token could still be reassembled from the text (a wrapped line), the
+ * log is withheld rather than written.
+ */
+export function redactServeLog(text: string, token: string): string {
+  let out = text.replace(/([?&](?:token|ticket)=)[^\s&#│"']+/g, '$1<redacted>');
+  if (token) out = out.split(token).join('<redacted>');
+  const squashed = out.replace(/[\s│]+/g, '');
+  if (token && squashed.includes(token)) {
+    return '[nova serve log withheld: the session token could not be redacted from it]\n';
+  }
+  return out;
 }
 
 /** Why the suite cannot run here, or null when it can. */
@@ -82,6 +112,10 @@ function cleanEnv(home: string): NodeJS.ProcessEnv {
   env.NOVAFABRIC_HOME = home;
   env.NOVAFABRIC_CAPSULE_DIR = join(home, 'capsules');
   env.NOVAFABRIC_DB_PATH = join(home, 'registry.db');
+  // The audit-log path does not follow NOVAFABRIC_HOME: without this, a local
+  // run appends the seeded captures and the server's actions to the developer's
+  // real audit log.
+  env.NOVAFABRIC_AUDIT_LOG_PATH = join(home, 'audit.jsonl');
   env.NOVAFABRIC_SUGGEST = '0';
   return env;
 }
@@ -101,11 +135,27 @@ async function waitHealthy(base: string, child: ChildProcess, ms: number): Promi
   throw new Error(`nova serve did not become healthy within ${ms} ms`);
 }
 
-export async function startServer(capsules = 2): Promise<LiveServer> {
+export async function startServer(capsules = 2, opts: StartOptions = {}): Promise<LiveServer> {
   const py = pythonBin();
   const home = mkdtempSync(join(tmpdir(), 'nova-live-e2e-'));
   const env = cleanEnv(home);
   let child: ChildProcess | null = null;
+  let token = '';
+  const chunks: Buffer[] = [];
+  let logged = 0;
+  const keep = (b: Buffer) => {
+    chunks.push(b);
+    logged += b.length;
+    while (logged > LOG_LIMIT_BYTES && chunks.length > 1) logged -= chunks.shift()!.length;
+  };
+  const writeLog = () => {
+    if (!opts.logFile) return;
+    // The token file may not exist yet if startup failed; read it if it does.
+    const tokenPath = join(home, '.serve-token');
+    const tok = token || (existsSync(tokenPath) ? readFileSync(tokenPath, 'utf8').trim() : '');
+    mkdirSync(dirname(opts.logFile), { recursive: true });
+    writeFileSync(opts.logFile, redactServeLog(Buffer.concat(chunks).toString('utf8'), tok));
+  };
   const stop = async () => {
     if (child && child.exitCode === null) {
       child.kill('SIGTERM');
@@ -120,6 +170,7 @@ export async function startServer(capsules = 2): Promise<LiveServer> {
         });
       });
     }
+    writeLog();
     rmSync(home, { recursive: true, force: true });
   };
   try {
@@ -137,11 +188,15 @@ export async function startServer(capsules = 2): Promise<LiveServer> {
     child = spawn(
       py,
       ['-m', 'novafabric.cli.main', 'serve', '--experimental', '--no-browser', '--port', String(port)],
-      { env, stdio: 'ignore' },
+      // Wide COLUMNS: the startup panel then prints each URL on one line, so the
+      // token in it is one string the redaction can find.
+      { env: { ...env, COLUMNS: '240' }, stdio: ['ignore', 'pipe', 'pipe'] },
     );
+    child.stdout?.on('data', keep);
+    child.stderr?.on('data', keep);
     const base = `http://127.0.0.1:${port}`;
     await waitHealthy(base, child, 120_000);
-    const token = readFileSync(join(home, '.serve-token'), 'utf8').trim();
+    token = readFileSync(join(home, '.serve-token'), 'utf8').trim();
     return { base, token, home, stop };
   } catch (e) {
     await stop();

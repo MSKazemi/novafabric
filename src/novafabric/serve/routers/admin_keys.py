@@ -25,7 +25,8 @@ Response shape (exact):
 
 ``limit`` (default 500, max 2000) bounds the page at the SQL layer.
 Never hashes, never secrets. Empty or missing DB →
-``{"keys": [], "total": 0, "truncated": false}`` (never a 500).
+``{"keys": [], "total": 0, "truncated": false}`` (never a 500). The key-store
+read path needs no PyJWT, so a ``novafabric[serve]`` install lists real keys.
 """
 
 from __future__ import annotations

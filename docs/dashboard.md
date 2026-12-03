@@ -1711,8 +1711,8 @@ fallback colour and now uses it too.
   the showcase pages; `tests/e2e/dashboard-a11y.spec.ts` covers the authenticated `/dashboard`
   route against fixture data (seven views, palette, keyboard reference, skip link, shortcut
   toggle, reduced motion). Both run in CI as part of the `browser-gates` job of `ci.yml`
-  (serious and critical axe findings fail it); the other Playwright suites are not part of CI yet,
-  so run them locally.
+  (serious and critical axe findings fail it), as does every other spec under `tests/e2e/` and
+  the live smoke in `tests/live/` (see *Real-browser budgets* under Performance budgets below).
 - **Keyboard-only journeys in a real browser** *(experimental, runs in CI)*:
   `tests/e2e/keyboard-journeys.spec.ts`, part of the `browser-gates` job of `ci.yml` (Chromium,
   mocked server). It connects, opens a run from the list, opens an event in **Events**, verifies the seal in
@@ -2062,7 +2062,16 @@ result on any runner.
   described under [How this is checked](#how-this-is-checked); the gate also runs
   `tests/e2e/dashboard-runs.spec.ts` (Runs list truncation notice, Load more, error
   states) and `tests/e2e/dashboard-shell.spec.ts` (boot, navigation, `g` shortcuts,
-  command palette). The budget and proof-status specs:
+  command palette). Every other spec under `tests/e2e/` runs in the same gate (sidebar,
+  onboarding, triage, Integrity checks, aligned diff, the Compliance hub's groups and `?sub=`
+  links, the connect screen, chart PNG/SVG export, command-palette run selection, the showcase
+  pages, the run stream's reconnect backoff). After them the job runs
+  `tests/live/serve-smoke.spec.ts` (`npm run test:live`) against a **real**
+  `nova serve --experimental` from a `novafabric[serve]` install: it serves the bundle the job
+  just built, over a throwaway home with two seeded captures, and walks Home, Runs, Evidence,
+  Compliance, Dashboards and the other tabs, failing on any console error or HTTP error
+  response. In CI a missing interpreter fails that step instead of skipping it. The budget and
+  proof-status specs:
   - `tests/e2e/browser-budget.spec.ts` uses a synthetic population of 100,000 runs
     and a 5,000-event capsule. It loads Runs pages up to the 500-run display limit
     and scrolls the list from top to bottom at 1440×900 and 390×844, opens the
@@ -2090,13 +2099,14 @@ result on any runner.
   artifact. To run the gate yourself, from `ui/dashboard/`: `npm run build`, then
   `npx playwright install chromium`, then `npm run test:browser-gates`
   (`playwright.gates.config.ts` serves the built `dist/` with `astro preview` on
-  127.0.0.1).
+  127.0.0.1). The live smoke needs `uv sync --extra serve` at the repository root
+  and `npm run build:dashboard` (which also rewrites the tracked bundle under
+  `src/novafabric/serve/static/`), then `npm run test:live`.
 
 Not covered yet *(future design)*: interaction latency (INP), long tasks, frame
 rate and network bytes (all wall-clock or load dependent, so not stable enough for
-a CI gate yet), graph rendering at 1,000+ nodes, the 768 px and 1024 px widths,
-and a real `nova serve` backend instead of mocked responses. The other Playwright
-suites under `ui/dashboard/tests/e2e` still do not run in CI.
+a CI gate yet), graph rendering at 1,000+ nodes, and the 768 px and 1024 px widths.
+The real `nova serve` smoke checks that views render without errors, not budgets.
 
 ### Storage backends — three separate systems
 

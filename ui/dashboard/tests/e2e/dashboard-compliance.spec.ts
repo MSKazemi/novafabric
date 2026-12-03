@@ -21,8 +21,19 @@ test.beforeEach(async ({ page }) => {
   await mockApi(page);
 });
 
+/**
+ * Open the Compliance hub and wait until it really rendered: its group tablist
+ * is there and no per-view error fallback replaced it. Everything else in a
+ * test runs only after this.
+ */
+async function openCompliance(page: import('@playwright/test').Page, query = ''): Promise<void> {
+  await gotoDashboard(page, `tab=compliance${query ? `&${query}` : ''}`);
+  await expect(page.getByRole('tablist', { name: 'Compliance areas' })).toBeVisible();
+  await expect(page.getByText(/view hit an error/)).toHaveCount(0);
+}
+
 test('defaults to the Frameworks group with no ?sub= in the URL', async ({ page }) => {
-  await gotoDashboard(page, 'tab=compliance');
+  await openCompliance(page);
 
   await expect(tabButton(page, 'Compliance')).toHaveAttribute('aria-current', 'page');
   await expect(segment(page, 'Frameworks')).toHaveAttribute('aria-selected', 'true');
@@ -31,7 +42,7 @@ test('defaults to the Frameworks group with no ?sub= in the URL', async ({ page 
 });
 
 test('the SegmentedControl switches sub-groups and updates ?sub=', async ({ page }) => {
-  await gotoDashboard(page, 'tab=compliance');
+  await openCompliance(page);
 
   await segment(page, 'Privacy').click();
 
@@ -49,7 +60,7 @@ test('the SegmentedControl switches sub-groups and updates ?sub=', async ({ page
 });
 
 test('a direct ?tab=compliance&sub=privacy deep link lands on Privacy', async ({ page }) => {
-  await gotoDashboard(page, 'tab=compliance&sub=privacy');
+  await openCompliance(page, 'sub=privacy');
 
   await expect(segment(page, 'Privacy')).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByRole('heading', { name: 'GDPR Subject Proof' })).toBeVisible();
@@ -57,14 +68,14 @@ test('a direct ?tab=compliance&sub=privacy deep link lands on Privacy', async ({
 });
 
 test('an unknown ?sub= value falls back to the default group', async ({ page }) => {
-  await gotoDashboard(page, 'tab=compliance&sub=nonsense');
+  await openCompliance(page, 'sub=nonsense');
 
   await expect(segment(page, 'Frameworks')).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByRole('heading', { name: 'EU AI Act Annex IV' })).toBeVisible();
 });
 
 test('every declared compliance group is reachable from the hub', async ({ page }) => {
-  await gotoDashboard(page, 'tab=compliance');
+  await openCompliance(page);
 
   for (const [label, sub, panel] of [
     ['Audits', 'audits', 'Compliance Audit'],

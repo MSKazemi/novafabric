@@ -431,6 +431,21 @@ longer forwards the submitting shell's environment (ADR-0270).
   there. A later minor release will refuse the query form outside the stream routes. The curl examples in the
   feature tour and the dashboard guide now use the header.
 
+- **Every dashboard end-to-end spec now runs in the real-browser gate, plus a live `nova serve` smoke.**
+  The `browser-gates` job of `ci.yml` adds the last six specs under `ui/dashboard/tests/e2e/`
+  (Compliance hub groups and `?sub=` links, the connect screen, chart PNG/SVG export,
+  command-palette run selection, the showcase pages, the run stream's reconnect backoff): 124 tests,
+  about 5 minutes on one worker. Each browser test first checks that its view rendered. Two specs were stale and now
+  match the product: the connect screen's server URL defaults to `nova serve`'s port 4321, and the
+  showcase's **Exact** replay tab is selectable (it reports why a byte-exact re-run is not possible). The
+  backoff spec polls instead of sleeping. The job then installs `novafabric[serve]`, builds with
+  `npm run build:dashboard` and runs `tests/live/serve-smoke.spec.ts` against a real
+  `nova serve --experimental`; `NOVA_E2E_REQUIRED=1` turns its skip into a failure in CI. The live
+  fixture now also keeps the audit log inside its throwaway home, and writes the server's output,
+  with every `token=` and `ticket=` value redacted, to the job artifact. A new vitest
+  (`tests/unit/browser-gate-spec-list.test.ts`) fails when a spec under `tests/e2e/` is neither in the
+  gate's list nor excluded with a reason. Refs #400, #280.
+
 ### Documentation
 
 - **MCP client setup guides and a registry checklist for the evidence server (#248, experimental).** `docs/integrations/mcp-client-setup.md` gives stdio configuration for Claude Code, Claude Desktop, Cursor, VS Code and any other stdio client, with a per-client verification table: plain JSON-RPC and the MCP Python SDK 1.30.0 were exercised end to end, Claude Code 2.1.332 was checked to connect (`claude mcp list` reports it connected; tool calls inside a conversation were not exercised), and Claude Desktop, Cursor and VS Code are marked not verified. It says what the server exposes and never returns, what metadata still reaches a hosted model, how evidence verification differs from `nova mcp-proxy` recording, and has an offline walkthrough (run with networking disabled) in which `verify_capsule` returns `valid: true` for a freshly sealed capsule and `valid: false` for one edited after sealing, plus a troubleshooting table. `docs/integrations/mcp-registry-checklist.md` lists what must be true before a registry listing (a release containing the server, a launchable entry point, claim review, namespace and PyPI ownership marker, version parity) and marks which items are not met; nothing is submitted. The server reference now links the guide and lists `idempotentHint: true`. Docs only.
@@ -999,6 +1014,13 @@ longer forwards the submitting shell's environment (ADR-0270).
 - **`nova replay --help` lists the model calls mocked replay actually serves.** The help still named Ollama and Hugging Face as surfaces mocked replay cannot serve. It now lists, from the capsule: OpenAI `chat.completions` and `responses` and Anthropic `messages` (works today); and, experimental, Ollama `/api/chat` and `/api/generate`, AWS Bedrock `Converse` / `ConverseStream`, and calls sent through `httpx` or `requests` to a model host in the URL registry, served from their recorded response bytes (for example Hugging Face Inference, Google Gemini, Google Vertex AI, Mistral, raw HTTP to OpenAI or Anthropic, and OpenAI-compatible local servers added with a registry override). The list is rendered from the replay engine's table of served surfaces, whose rows now name these examples. The refusal paragraph gives examples of what is refused: a model call whose response was not recorded (response recording off, an older capsule, a binary or non-UTF-8 body, a body over the size cap, a client the wire layer does not read). `docs/cli-reference.md`, `docs/python-api.md`, `docs/architecture/replay-modes.md`, the `ModelSurfaceNotServableError` docstring and the Hugging Face and Gemini comments in the vendored URL registry (comments only) are aligned. Test: `tests/replay/test_replay_help_lists_served_surfaces.py` derives every provider the help names from the table and checks that the help shows it, that its row serves a record of that provider and surface, that experimental entries are labelled, and that its host is one the vendored URL registry classifies (a host it calls `unknown` is never recorded).
 
 - **Dashboard: every panel clears its data on HTTP 403, not only Alerts; a guard keeps form fields on the 3:1 edge.** A refusal means the token's scope may no longer read a panel, so its rows must not stay on screen as "stale". Panels loaded through the shared one-shot and paged hooks (the Dashboards list, an open dashboard, each widget) and the Runs list (a reload, a **Load more** page, or the live stream's handshake) now drop what they show and give the server's reason in one shared wording; the next successful load restores the data. `EventSource` does not expose the HTTP status of a failed handshake, so the stream asks its URL once with `fetch` (token in the header) after a handshake that never opened, and cancels the request if the stream answers; it asks once per refusal (each refused request is an audited denial), and a 401 there ends the session like any other request. While the Runs list is refused, runs an already-open stream pushes are dropped instead of shown under the refusal. A 401 still ends the session; network errors, timeouts and 5xx still keep the last data, labelled. A new guard test fails when a text input, select or textarea (or an `Input`/`Select`/`Textarea` primitive) names the decorative `--color-border` in any part of its class, following class constants and helper functions through their imports; the command palette's search box is the one listed exception. Tests: `ui/dashboard/tests/unit/refusal-query-hooks.test.tsx`, `run-stream-refusal.test.ts`, `run-search-live.test.tsx`, `field-edge-guard.test.ts`, `ui/dashboard/tests/e2e/run-stream-refusal.spec.ts`. Refs #282, #267.
+- **The dashboard's Admin view lists API keys on a `novafabric[serve]` install instead of a 500.**
+  `/api/admin/api-keys` failed because the key store imported PyJWT (from the `server` extra) at module
+  load, although only key verification uses it. That import now happens inside `verify_key`, so listing
+  and counting keys need no PyJWT and a registry shared with a server deployment shows its real keys.
+  The API-key inventory report no longer turns such a failure into an empty report. Found by the live
+  `nova serve` smoke; test: `tests/serve/test_admin_keys_endpoint.py` (runs the route and the report in
+  a child interpreter where `import jwt` fails).
 ### Security
 
 - **Pinned and verified build inputs for the container image and CI (#220, works today).** The

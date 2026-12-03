@@ -13,7 +13,9 @@ name: CI
 #   golden-capsule — EvidenceLab + replay-fidelity oracles from the built wheel (#225).
 #   web         — dashboard type check, vitest, build and bundle-size budget.
 #   browser-gates — the built dashboard in Chromium (Playwright, mocked API):
-#                 DOM/heap budgets, proof status, keyboard journeys, a11y (#261, #280, #400).
+#                 DOM/heap budgets, proof status, keyboard journeys, a11y and every
+#                 other tests/e2e spec (#261, #280, #400); then a live smoke
+#                 against a real `nova serve` (tests/live).
 #   ci-ok       — one stable check name: fails unless every job above succeeded or was
 #                 skipped. The one status check a maintainer makes required (docs/ci.md).
 on:
@@ -664,6 +666,19 @@ jobs:
   #                              triage, Integrity per-check list, aligned diff
   #   error-boundary.spec.ts     Node only (opens no page): the per-view error
   #                              fallback's contract
+  #   dashboard-compliance, dashboard-v08, chart-export, dashboard-palette-run,
+  #   showcase (.spec.ts)        Compliance hub sub-groups and ?sub= links, the
+  #                              connect screen, chart PNG/SVG export, palette
+  #                              run selection never showing another run, the
+  #                              static showcase pages
+  #   run-stream-backoff.spec.ts Node only (opens no page): the run stream's
+  #                              reconnect backoff
+  #
+  # Then tests/live/serve-smoke.spec.ts (playwright.live.config.ts) against a
+  # REAL `nova serve --experimental` from a `novafabric[serve]` install, serving
+  # the bundle this job just built (`build:dashboard` copies it into the
+  # package), over a throwaway NOVAFABRIC_HOME seeded with two captures.
+  # NOVA_E2E_REQUIRED=1 turns its "no interpreter" skip into a failure.
   #
   # Counts and bytes only, no wall-clock thresholds. Part of ci.yml (no path
   # filter), so a red gate blocks a release through require-green-ci.yml.
@@ -696,9 +711,28 @@ jobs:
         working-directory: ui/dashboard
         run: npm ci
 
-      - name: Build showcase site
+      # The live smoke below starts a real `nova serve`. Only the `serve` extra,
+      # as a user installs it, so a route that needs another extra shows up here.
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.10"  # keep equal to the uv stage in deploy/docker/Dockerfile
+          enable-cache: true
+
+      - name: Set up Python (matches requires-python in pyproject.toml)
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install novafabric with the serve extra
+        run: uv sync --frozen --no-dev --extra serve
+
+      # build:dashboard = the site build (dist/, served to the mocked specs) plus
+      # a copy of the dashboard into src/novafabric/serve/static/, which the live
+      # `nova serve` then serves: both halves test this commit's bundle.
+      - name: Build showcase site and the served dashboard
         working-directory: ui/dashboard
-        run: npm run build
+        run: npm run build:dashboard
 
       # The browser build matches the @playwright/test version in package-lock.json.
       - name: Install Chromium for Playwright
@@ -708,6 +742,12 @@ jobs:
       - name: Browser gates (Playwright, Chromium)
         working-directory: ui/dashboard
         run: npm run test:browser-gates
+
+      - name: Live smoke against a real nova serve (Playwright, Chromium)
+        working-directory: ui/dashboard
+        env:
+          NOVA_E2E_REQUIRED: "1"
+        run: npm run test:live
 
       - name: Budget measurements to the job summary
         if: always()

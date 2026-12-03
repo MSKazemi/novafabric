@@ -45,9 +45,13 @@ import secrets
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from novafabric.server.auth import AuthContext
+if TYPE_CHECKING:
+    # Annotation only. novafabric.server.auth imports PyJWT, which ships with the
+    # `server` extra; verify_key imports it at call time, so listing and counting
+    # keys (the dashboard's Admin view) also work on a `novafabric[serve]` install.
+    from novafabric.server.auth import AuthContext
 
 logger = logging.getLogger(__name__)
 
@@ -463,6 +467,8 @@ def verify_key(
             now,
             _lastused_interval_seconds(lastused_interval_seconds),
         )
+        from novafabric.server.auth import AuthContext  # noqa: PLC0415 — see the TYPE_CHECKING import
+
         roles = json.loads(row["roles"])
         # ADR-0208: surface the key's workspace binding as attribution
         # context (metering consumes it; it is still not enforced).

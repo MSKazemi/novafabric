@@ -23,6 +23,8 @@ test('live run result from Home opens that run, including an ID outside the init
     });
   });
   await gotoDashboard(page);
+  // Render first: Home's own content, not an error fallback or a loading state.
+  await expect(page.getByRole('heading', { name: 'System Health' })).toBeVisible();
 
   await page.keyboard.press('Control+k');
   const palette = page.getByRole('dialog', { name: 'Command palette' });

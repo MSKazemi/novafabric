@@ -7,9 +7,14 @@ import { defineConfig, devices } from '@playwright/test';
 //   npm run test:live            # skips (does not fail) when no browser / no novafabric
 //   PW_CHANNEL=chrome npm run test:live   # use an installed Chrome
 //
-// Not part of any default CI job.
+// CI: a step of the `browser-gates` job in .github/workflows/ci.yml, with
+// NOVA_E2E_REQUIRED=1 so it fails instead of skipping.
 export default defineConfig({
   testDir: './tests/live',
+  // Its own subdirectory: Playwright empties outputDir at the start of a run,
+  // and in CI this runs after the browser gates, whose budget measurements in
+  // test-results/ the job summary and artifact still need.
+  outputDir: './test-results/live',
   timeout: 90_000,
   expect: { timeout: 15_000 },
   fullyParallel: false,
