@@ -1,4 +1,15 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
+
+// The static showcase pages (canned fixtures, no API). Each test opens its page
+// through `openShowcase`, which asserts the page's h1 before anything else, so
+// an error page or a half-built one cannot pass. `networkidle` then waits for
+// the `client:visible` islands' scripts, so a click reaches a hydrated island.
+
+async function openShowcase(page: Page, path: string, heading: string): Promise<void> {
+  await page.goto(path);
+  await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible();
+  await page.waitForLoadState('networkidle');
+}
 
 // ─── Shared: each showcase page must load without JS errors ──────────────────
 
@@ -16,31 +27,28 @@ for (const { path, heading } of SHOWCASE_ROUTES) {
     page.on('console', (msg) => {
       if (msg.type() === 'error') errors.push(msg.text());
     });
-    await page.goto(path);
-    await page.waitForLoadState('networkidle');
+    page.on('pageerror', (err) => errors.push(String(err)));
+    await openShowcase(page, path, heading);
     expect(errors).toEqual([]);
   });
 
   test(`showcase ${path}: h1 heading is present`, async ({ page }) => {
-    await page.goto(path);
-    await page.waitForLoadState('networkidle');
-    await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible();
+    await openShowcase(page, path, heading);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1);
   });
 }
 
 // ─── Lineage ─────────────────────────────────────────────────────────────────
 
 test('showcase lineage: React Flow canvas renders', async ({ page }) => {
-  await page.goto('/showcase/lineage');
-  await page.waitForLoadState('networkidle');
+  await openShowcase(page, '/showcase/lineage', 'Lineage graph');
   // React Flow renders a <div> with class containing "react-flow"
   const canvas = page.locator('.react-flow');
   await expect(canvas).toBeVisible();
 });
 
 test('showcase lineage: at least one node is rendered', async ({ page }) => {
-  await page.goto('/showcase/lineage');
-  await page.waitForLoadState('networkidle');
+  await openShowcase(page, '/showcase/lineage', 'Lineage graph');
   // React Flow nodes have class "react-flow__node"
   const nodes = page.locator('.react-flow__node');
   await expect(nodes.first()).toBeVisible();
@@ -49,8 +57,7 @@ test('showcase lineage: at least one node is rendered', async ({ page }) => {
 // ─── Capsule ──────────────────────────────────────────────────────────────────
 
 test('showcase capsule: inspector renders without crashing', async ({ page }) => {
-  await page.goto('/showcase/capsule');
-  await page.waitForLoadState('networkidle');
+  await openShowcase(page, '/showcase/capsule', 'Run capsule inspector');
   // The "On your machine" subheading indicates the static content loaded
   await expect(page.getByRole('heading', { level: 2, name: /On your machine/i })).toBeVisible();
 });
@@ -58,54 +65,54 @@ test('showcase capsule: inspector renders without crashing', async ({ page }) =>
 // ─── Replay ───────────────────────────────────────────────────────────────────
 
 test('showcase replay: mode tab strip renders', async ({ page }) => {
-  await page.goto('/showcase/replay');
-  await page.waitForLoadState('networkidle');
+  await openShowcase(page, '/showcase/replay', 'Replay & structural diff');
   const tablist = page.getByRole('tablist', { name: 'Replay modes' });
   await expect(tablist).toBeVisible();
 });
 
 test('showcase replay: Mocked tab is selected by default', async ({ page }) => {
-  await page.goto('/showcase/replay');
-  await page.waitForLoadState('networkidle');
+  await openShowcase(page, '/showcase/replay', 'Replay & structural diff');
   const mockedTab = page.getByRole('tab', { name: 'Mocked' });
   await expect(mockedTab).toHaveAttribute('aria-selected', 'true');
 });
 
 test('showcase replay: switching to Forensic tab shows forensic pane', async ({ page }) => {
-  await page.goto('/showcase/replay');
-  await page.waitForLoadState('networkidle');
+  await openShowcase(page, '/showcase/replay', 'Replay & structural diff');
   await page.getByRole('tab', { name: 'Forensic' }).click();
   await expect(page.getByRole('tab', { name: 'Forensic' })).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByText(/Forensic summary/i)).toBeVisible();
 });
 
-test('showcase replay: Exact tab is disabled', async ({ page }) => {
-  await page.goto('/showcase/replay');
-  await page.waitForLoadState('networkidle');
+// Exact is a selectable mode: it never replays, it reports whether a
+// byte-exact re-run would be possible (for a remote-LLM run: no, with reasons).
+test('showcase replay: Exact tab reports eligibility instead of replaying', async ({ page }) => {
+  await openShowcase(page, '/showcase/replay', 'Replay & structural diff');
   const exactTab = page.getByRole('tab', { name: 'Exact' });
-  await expect(exactTab).toBeDisabled();
+  await expect(exactTab).toBeEnabled();
+  await exactTab.click();
+  await expect(exactTab).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByRole('heading', { level: 3, name: /^Exact eligibility/ })).toBeVisible();
+  await expect(page.getByText('exact_eligible:')).toContainText('false');
 });
 
 // ─── Registry ─────────────────────────────────────────────────────────────────
 
 test('showcase registry: asset list renders', async ({ page }) => {
-  await page.goto('/showcase/registry');
-  await page.waitForLoadState('networkidle');
-  await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
-  // The static registry showcase renders either a table or a list of assets
-  await expect(page.locator('body')).not.toBeEmpty();
+  await openShowcase(page, '/showcase/registry', 'Asset registry');
+  // The browser island rendered: the selected asset's name@version heading
+  // (absent when the island shows its empty state instead).
+  await expect(page.getByRole('heading', { level: 3, name: /@/ })).toBeVisible();
 });
 
 // ─── Evidence ─────────────────────────────────────────────────────────────────
 
-test('showcase evidence: bundle header is present', async ({ page }) => {
-  await page.goto('/showcase/evidence');
-  await page.waitForLoadState('networkidle');
-  await expect(page.getByRole('heading', { level: 1, name: 'Evidence bundle' })).toBeVisible();
+test('showcase evidence: the bundle viewer island renders', async ({ page }) => {
+  await openShowcase(page, '/showcase/evidence', 'Evidence bundle');
+  await expect(page.getByRole('heading', { level: 3, name: 'Bundle contents' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 3, name: 'Verify in your browser' })).toBeVisible();
 });
 
 test('showcase evidence: "On your machine" section is visible', async ({ page }) => {
-  await page.goto('/showcase/evidence');
-  await page.waitForLoadState('networkidle');
+  await openShowcase(page, '/showcase/evidence', 'Evidence bundle');
   await expect(page.getByRole('heading', { level: 2, name: /On your machine/i })).toBeVisible();
 });

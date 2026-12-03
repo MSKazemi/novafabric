@@ -2,7 +2,8 @@ import { test, expect } from '@playwright/test';
 import { nextBackoffDelay, openManagedRunStream, RUN_STREAM_BACKOFF } from '../../src/lib/api';
 
 // These tests exercise the managed-reconnect logic (D2b) as pure units — no
-// browser required, so they run under the default Playwright Node worker.
+// browser required, so they run under the default Playwright Node worker and
+// open no page (like error-boundary.spec.ts), so no render-first check applies.
 
 test.describe('nextBackoffDelay (D2b)', () => {
   test('starts at the base delay (1s) on the first retry', () => {
@@ -80,9 +81,12 @@ test.describe('openManagedRunStream reconnect (D2b)', () => {
     expect(status).toContain(false);
     expect(es0.closed).toBe(true);
 
-    // Backoff resumed: wait past the first delay (1s) and confirm a reconnect.
-    await new Promise((res) => setTimeout(res, RUN_STREAM_BACKOFF.baseMs + 100));
-    expect(FakeEventSource.instances.length).toBeGreaterThanOrEqual(2);
+    // Backoff resumed: a new EventSource appears after the first delay (1s).
+    // Polled, not a fixed sleep. Twice the base delay: a reconnect that waited
+    // for the second step (2s) or longer would miss it.
+    await expect
+      .poll(() => FakeEventSource.instances.length, { timeout: RUN_STREAM_BACKOFF.baseMs * 2 })
+      .toBeGreaterThanOrEqual(2);
 
     handle.close();
     // The active EventSource is torn down on close.

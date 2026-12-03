@@ -3,8 +3,12 @@ import { defineConfig, devices } from '@playwright/test';
 // The real-browser gate (issue #261): the `browser-gates` job of
 // .github/workflows/ci.yml, so a red gate blocks a release like every other
 // ci.yml job. It runs the specs in `testMatch` below (#261 budgets, #280
-// keyboard journeys, and the first two batches of the older e2e specs, #400).
+// keyboard journeys, and every older e2e spec, #400): all of tests/e2e/.
+// tests/unit/browser-gate-spec-list.test.ts fails when a spec in tests/e2e/ is
+// neither listed here nor excluded there with a reason.
 // Separate from playwright.config.ts so the other e2e users keep their setup.
+// The same job also runs tests/live/ against a real `nova serve`, through
+// playwright.live.config.ts.
 //
 // It serves the ALREADY BUILT dist/ (run `npm run build` first) with
 // `astro preview`, bound explicitly to 127.0.0.1: a bare `astro preview` listens
@@ -35,6 +39,15 @@ export default defineConfig({
     'dashboard-trust-checks.spec.ts',
     'dashboard-diff-aligned.spec.ts',
     'error-boundary.spec.ts',
+    // #400, third batch: the Compliance hub's sub-groups, the connect screen,
+    // chart image export, command-palette run selection, the static showcase
+    // pages, and the run stream's reconnect backoff (Node only, opens no page).
+    'dashboard-compliance.spec.ts',
+    'dashboard-v08.spec.ts',
+    'chart-export.spec.ts',
+    'dashboard-palette-run.spec.ts',
+    'showcase.spec.ts',
+    'run-stream-backoff.spec.ts',
   ],
   timeout: 60_000,
   expect: { timeout: 10_000 },

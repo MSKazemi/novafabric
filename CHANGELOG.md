@@ -431,6 +431,21 @@ longer forwards the submitting shell's environment (ADR-0270).
   there. A later minor release will refuse the query form outside the stream routes. The curl examples in the
   feature tour and the dashboard guide now use the header.
 
+- **Every dashboard end-to-end spec now runs in the real-browser gate, plus a live `nova serve` smoke.**
+  The `browser-gates` job of `ci.yml` adds the last six specs under `ui/dashboard/tests/e2e/`
+  (Compliance hub groups and `?sub=` links, the connect screen, chart PNG/SVG export,
+  command-palette run selection, the showcase pages, the run stream's reconnect backoff): 124 tests,
+  about 5 minutes on one worker. Each browser test first checks that its view rendered. Two specs were stale and now
+  match the product: the connect screen's server URL defaults to `nova serve`'s port 4321, and the
+  showcase's **Exact** replay tab is selectable (it reports why a byte-exact re-run is not possible). The
+  backoff spec polls instead of sleeping. The job then installs `novafabric[serve]`, builds with
+  `npm run build:dashboard` and runs `tests/live/serve-smoke.spec.ts` against a real
+  `nova serve --experimental`; `NOVA_E2E_REQUIRED=1` turns its skip into a failure in CI. The live
+  fixture now also keeps the audit log inside its throwaway home, and writes the server's output,
+  with every `token=` and `ticket=` value redacted, to the job artifact. A new vitest
+  (`tests/unit/browser-gate-spec-list.test.ts`) fails when a spec under `tests/e2e/` is neither in the
+  gate's list nor excluded with a reason. Refs #400, #280.
+
 ### Documentation
 
 - **MCP client setup guides and a registry checklist for the evidence server (#248, experimental).** `docs/integrations/mcp-client-setup.md` gives stdio configuration for Claude Code, Claude Desktop, Cursor, VS Code and any other stdio client, with a per-client verification table: plain JSON-RPC and the MCP Python SDK 1.30.0 were exercised end to end, Claude Code 2.1.332 was checked to connect (`claude mcp list` reports it connected; tool calls inside a conversation were not exercised), and Claude Desktop, Cursor and VS Code are marked not verified. It says what the server exposes and never returns, what metadata still reaches a hosted model, how evidence verification differs from `nova mcp-proxy` recording, and has an offline walkthrough (run with networking disabled) in which `verify_capsule` returns `valid: true` for a freshly sealed capsule and `valid: false` for one edited after sealing, plus a troubleshooting table. `docs/integrations/mcp-registry-checklist.md` lists what must be true before a registry listing (a release containing the server, a launchable entry point, claim review, namespace and PyPI ownership marker, version parity) and marks which items are not met; nothing is submitted. The server reference now links the guide and lists `idempotentHint: true`. Docs only.
@@ -995,6 +1010,14 @@ longer forwards the submitting shell's environment (ADR-0270).
   `ui/dashboard/tests/unit/sidebar-shortcut-hint.test.tsx`.
 
 - **A database that both Alembic tracks migrated no longer loses one track's stamp.** Both tracks wrote the default `alembic_version` table, so whichever ran second overwrote the other's stamp and the next run of the first failed with `Can't locate revision`. The containers worked around it by migrating only the registry track in server mode. A database an earlier chart or image stamped `v005` stayed in `Init:CrashLoopBackOff` until a manual repair; upgrading now repairs it, because the MetadataStore step moves `v005` to its own table and the registry step then creates the registry tables. The strict xfail in `tests/server/test_schema_skew_track_names.py` is now a passing test that migrates both tracks into one database and checks the guard. Refs #343.
+
+- **The dashboard's Admin view lists API keys on a `novafabric[serve]` install instead of a 500.**
+  `/api/admin/api-keys` failed because the key store imported PyJWT (from the `server` extra) at module
+  load, although only key verification uses it. That import now happens inside `verify_key`, so listing
+  and counting keys need no PyJWT and a registry shared with a server deployment shows its real keys.
+  The API-key inventory report no longer turns such a failure into an empty report. Found by the live
+  `nova serve` smoke; test: `tests/serve/test_admin_keys_endpoint.py` (runs the route and the report in
+  a child interpreter where `import jwt` fails).
 
 ### Security
 

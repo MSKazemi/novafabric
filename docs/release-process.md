@@ -74,8 +74,9 @@ locally as below:
   loopback model only.
 - **`web`** — the Astro site + dashboard build and typecheck (`make site`).
 - **`browser-gates`** — the built dashboard in Chromium (Playwright, mocked API): DOM and heap
-  budgets, proof status, keyboard journeys, axe scans, Runs list and shell (`npm run build`, then
-  `npm run test:browser-gates` in `ui/dashboard/`).
+  budgets, proof status, keyboard journeys, axe scans and every other `tests/e2e` spec
+  (`npm run build`, then `npm run test:browser-gates` in `ui/dashboard/`), then a live smoke
+  against a real `nova serve` (`npm run test:live`).
 - **`integration`** — the testcontainers tier (`uv run pytest tests/integration` with
   Docker available; CI installs with `--all-extras`).
 - **`ci-ok`** — runs after all of the above, even when one of them failed, and fails unless every
