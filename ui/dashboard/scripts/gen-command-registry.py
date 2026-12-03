@@ -19,6 +19,7 @@ introspection and fails if the checked-in file drifts from the CLI.
 from __future__ import annotations
 
 import json
+import typing
 from pathlib import Path
 
 import click
@@ -79,9 +80,17 @@ def journey_for(path: str) -> str:
 def field_type(p: click.Parameter) -> str:
     if getattr(p, "is_flag", False):
         return "toggle"
-    if isinstance(p.type, click.Choice):
+    # Typer >= 0.29 options carry no click ``type``: coercion moved to
+    # ``type_descriptor``, whose annotation still says int/float.
+    ptype = getattr(p, "type", None)
+    if ptype is None:
+        annotation = getattr(getattr(p, "type_descriptor", None), "annotation", None)
+        if typing.get_origin(annotation) in (list, tuple):  # a repeatable option
+            annotation = next(iter(typing.get_args(annotation)), None)
+        return "number" if annotation in (int, float) else "text"
+    if isinstance(ptype, click.Choice):
         return "select"
-    tname = getattr(p.type, "name", "text")
+    tname = getattr(ptype, "name", "text")
     if tname in {"integer", "int", "float"}:
         return "number"
     return "text"

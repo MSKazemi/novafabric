@@ -1109,6 +1109,37 @@ a suite with no vectors proves nothing).
 The `mcp-conformance` CI lane runs this plus `nova mcp card validate` on every
 PR touching `proxy/`, `capture/hooks/_mcp.py`, `mcp/`, or `tests/mcp_conformance/`.
 
+### nova mcp serve (experimental, unreleased)
+
+Run the read-only [MCP evidence server](integrations/mcp-evidence-server.md) over stdio. An MCP
+client starts this command and talks newline-delimited JSON-RPC 2.0 on its stdin and stdout; the
+server lists, summarizes and verifies the Run Capsules directly under the `--scope` directories.
+Works today on `main`; it is not in v0.109.0 or any earlier release.
+
+```
+nova mcp serve --scope DIR [--scope DIR ...]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--scope DIR` | _(required)_ | A directory whose direct child directories are capsules, for example `~/.novafabric/capsules`. Repeat for more than one (at most 16). There is no default scope. |
+
+```bash
+# From a checkout of main
+uv run nova mcp serve --scope ~/.novafabric/capsules
+
+# For an MCP client, once a release includes the command (the `novafabric` console script)
+uvx novafabric mcp serve --scope /abs/path/to/capsules
+```
+
+stdout carries JSON-RPC messages only: no banner and no Rich output. Warnings and errors go to
+stderr. The command is a thin launcher: it hands its arguments unchanged to the server, which
+validates them, and it imports the server only when it runs, so `nova --help` does not load it.
+`python -m novafabric.mcp.evidence_server --scope DIR` starts the same server and keeps working.
+
+Exit codes: `0` (the client closed stdin), `2` (`--scope` missing or not a usable directory, or an
+unrecognized argument). Client setup: [Connecting an MCP client](integrations/mcp-client-setup.md).
+
 ---
 
 ## Phase 3 — Distributed run commands (v0.15.0, ADR-0044/0045/0046)
