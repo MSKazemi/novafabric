@@ -52,6 +52,7 @@ from novafabric._capsule_fs import (
     read_capsule_text_or_none,
     read_required_capsule_text,
 )
+from novafabric._safe_path import is_safe_path_segment
 from novafabric.registry.runs_cache import (
     count_cached_runs,
 )
@@ -1052,10 +1053,13 @@ def create_app(
         """Resolve a ``capsule_path`` field: a bare run id, or a confined directory path.
 
         A bare id (no ``/``) names a capsule under the server's capsule dir, as it
-        always did; ``.`` and ``..`` are not ids. Anything else is a filesystem
+        always did, and must be one safe path segment (never ``.``, ``..``, ``\\``,
+        NUL or a control character; 400 otherwise). Anything else is a filesystem
         path and goes through the read allowlist, then must be a directory.
         """
-        if "/" not in capsule_path_str and capsule_path_str not in (".", ".."):
+        if "/" not in capsule_path_str:
+            if not is_safe_path_segment(capsule_path_str):
+                raise HTTPException(status_code=400, detail="invalid capsule_path")
             if require_manifest:
                 return _resolve_capsule(capsule_path_str, capsule_dir)
             target = _confine_read(capsule_dir / capsule_path_str)
@@ -2370,17 +2374,14 @@ def create_app(
     ) -> dict[str, Any]:
         import json as _json
 
-        # Path-traversal guard — reject any name or version containing / or ..
+        # Each value must be one safe path segment (no '/', '\\', '..', '.', NUL).
         for param, val in (
             ("name", name),
             ("from_version", from_version),
             ("to_version", to_version),
         ):
-            if "/" in val or ".." in val:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"invalid {param}: must not contain '/' or '..'",
-                )
+            if not is_safe_path_segment(val):
+                raise HTTPException(status_code=400, detail=f"invalid {param}")
 
         from novafabric.registry.service import AssetNotFoundError
         from novafabric.registry.service import get_asset as _get_asset
@@ -4784,7 +4785,7 @@ def create_app(
     ) -> dict[str, Any]:
         """Revoke a token by fingerprint."""
 
-        if "/" in fingerprint or ".." in fingerprint:
+        if not is_safe_path_segment(fingerprint):
             raise HTTPException(status_code=400, detail="invalid fingerprint")
         # ADR-0252: revocation now takes effect, because verify_token reads this
         # store. It also rewrites at 0600 — the old rewrite created its temp file
@@ -7634,13 +7635,16 @@ def create_app(
         actor_fp: str = Depends(verify_token),
     ) -> dict[str, Any]:
         """Delete a capsule directory, subject to legal holds and retention policy."""
-        if not run_id or ".." in run_id or "/" in run_id:
-            raise HTTPException(status_code=400, detail="invalid run_id")
-
         # ADR-0206 P2: the governed pipeline shared with ``DELETE /v0/capsules``
         # — holds (always win, even with force), WORM, NovaSeal seal, then a
         # recoverable capsule + runs-cache delete (see capsule_delete.execute_delete).
         from novafabric.server import capsule_delete, capsule_index  # noqa: PLC0415
+
+        # One safe path segment, the same rule as DELETE /v0/capsules and every
+        # other run route: never ``.``, ``..``, a separator, NUL or a control
+        # character, so the id can only name a direct child of the capsule dir.
+        if not is_safe_path_segment(run_id):
+            raise HTTPException(status_code=400, detail="invalid run_id")
 
         cap_dir = capsule_dir / run_id
         if not cap_dir.is_dir():
@@ -9263,7 +9267,7 @@ def create_app(
             CapsuleTreeAssembler,
         )
 
-        if "/" in run_id or ".." in run_id:
+        if not is_safe_path_segment(run_id):
             raise HTTPException(status_code=400, detail="invalid run_id")
 
         def _node_dict(n: CapsuleNode) -> dict[str, Any]:
@@ -9294,7 +9298,7 @@ def create_app(
         """List spool lineage edges for a distributed run — nova run lineage."""
         from novafabric.capsule.schema import EdgeType  # noqa: PLC0415
 
-        if "/" in run_id or ".." in run_id:
+        if not is_safe_path_segment(run_id):
             raise HTTPException(status_code=400, detail="invalid run_id")
 
         filter_types: set[str] | None = None
@@ -10833,7 +10837,7 @@ def _confine_capsule_root(candidate: Path, capsule_dir: Path) -> Path:
 
 def _resolve_capsule(run_id: str, capsule_dir: Path) -> Path:
     """Find the capsule directory for a run_id; 404 if absent, 403 if linked or out of roots."""
-    if "/" in run_id or ".." in run_id or run_id in ("", "."):
+    if not is_safe_path_segment(run_id):
         raise HTTPException(status_code=400, detail="invalid run_id")
     candidate = capsule_dir / run_id
     if candidate.is_symlink() and candidate.is_dir():

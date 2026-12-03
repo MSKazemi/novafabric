@@ -89,7 +89,9 @@ class DeleteFailedError(Exception):
     ``delete_inconsistent`` — rollback itself failed; ``details`` names the
     tombstone (``*.inconsistent``, never reaped) holding the capsule bytes so
     an operator can restore it; ``delete_inconsistent_pending`` — a retry was
-    refused because such a tombstone already exists for the run id.
+    refused because such a tombstone already exists for the run id;
+    ``invalid_run_id`` — the run id is not one safe path segment, so nothing
+    was touched.
     """
 
     def __init__(self, message: str, code: str, details: dict[str, object]) -> None:
@@ -424,7 +426,17 @@ def execute_delete(
 
     One ``run.index_delete`` audit entry is written when MetadataStore rows
     were actually removed.
+
+    *run_id* must be one safe path segment (:func:`is_valid_run_id`), so the
+    path removed is always a direct child of *capsule_dir*. Routes check it
+    first; this check is the last line before the filesystem is touched.
     """
+    if not is_valid_run_id(run_id):
+        raise DeleteFailedError(
+            f"refusing to delete {run_id!r}: not a single capsule name",
+            code="invalid_run_id",
+            details={"stage": "validate"},
+        )
     reap_tombstones(capsule_dir, conn=conn, store=store, tenant_id=tenant_id)
     pending = inconsistent_tombstones(capsule_dir, run_id)
     if pending:
