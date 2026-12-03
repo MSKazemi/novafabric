@@ -31,8 +31,9 @@ startup — retrieve it from the container logs.
 
 ## Procedure — Kubernetes (Helm)
 ```bash
-# Evaluation (bundled single-replica Postgres):
-helm install nova oci://ghcr.io/mskazemi/charts/novafabric --version <X.Y.Z>
+# Evaluation (bundled single-replica Postgres; it has no default password, keep this one):
+helm install nova oci://ghcr.io/mskazemi/charts/novafabric --version <X.Y.Z> \
+  --set postgres.auth.password=$(openssl rand -hex 32)
 kubectl rollout status deploy/nova-novafabric
 kubectl port-forward svc/nova-novafabric 4321:4321
 # open http://localhost:4321/dashboard  (token printed in `kubectl logs`)

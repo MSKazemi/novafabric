@@ -27,6 +27,10 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 CHART = REPO / "deploy" / "helm" / "novafabric"
+
+#: The bundled Postgres has no default password; the chart refuses to render
+#: without one. A fixed test value, never a real credential.
+DB_PASSWORD = "chart-test-only"
 ACK = "i-accept-serving-evidence-over-plain-http"
 
 helm_required = pytest.mark.skipif(shutil.which("helm") is None, reason="helm is not installed")
@@ -48,7 +52,7 @@ def test_server_deps_still_bootstrap_the_metadata_store() -> None:
 
 
 def _migrate_script(*overrides: str) -> str:
-    cmd = ["helm", "template", "t", str(CHART)]
+    cmd = ["helm", "template", "t", str(CHART), "--set", f"postgres.auth.password={DB_PASSWORD}"]
     for override in overrides:
         cmd += ["--set", override]
     result = subprocess.run(cmd, capture_output=True, text=True, check=False)

@@ -31,6 +31,10 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 CHART = REPO / "deploy" / "helm" / "novafabric"
+
+#: The bundled Postgres has no default password; the chart refuses to render
+#: without one. A fixed test value, never a real credential.
+DB_PASSWORD = "chart-test-only"
 STOCK = CHART / "values.yaml"
 PROD = CHART / "values-production.yaml"
 SCHEMA = CHART / "values.schema.json"
@@ -233,7 +237,8 @@ def test_schema_rejects_wrong_types_and_values(
 
 
 def _render(*args: str) -> subprocess.CompletedProcess[str]:
-    cmd = ["helm", "template", "t", str(CHART), *args]
+    cmd = ["helm", "template", "t", str(CHART), "--set", f"postgres.auth.password={DB_PASSWORD}"]
+    cmd += args
     return subprocess.run(cmd, capture_output=True, text=True, check=False)
 
 

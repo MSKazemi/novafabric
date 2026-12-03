@@ -26,6 +26,10 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 CHART = REPO / "deploy" / "helm" / "novafabric"
+
+#: The bundled Postgres has no default password; the chart refuses to render
+#: without one. A fixed test value, never a real credential.
+DB_PASSWORD = "chart-test-only"
 PROD = CHART / "values-production.yaml"
 STOCK = CHART / "values.yaml"
 TOOLCHAIN = REPO / ".github" / "workflows" / "release-toolchain.yml"
@@ -272,7 +276,10 @@ def test_refuses_a_password_in_values() -> None:
 @helm_required
 def test_stock_values_render_no_tmp_volume() -> None:
     result = subprocess.run(
-        ["helm", "template", "t", str(CHART)], capture_output=True, text=True, check=False
+        ["helm", "template", "t", str(CHART), "--set", f"postgres.auth.password={DB_PASSWORD}"],
+        capture_output=True,
+        text=True,
+        check=False,
     )
     assert result.returncode == 0, result.stderr
     (app,) = [

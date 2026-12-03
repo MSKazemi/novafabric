@@ -31,6 +31,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "build_compose_bundle.py"
 TEMPLATE_DIR = REPO_ROOT / "deploy" / "docker" / "release"
 MAIN_COMPOSE = REPO_ROOT / "deploy" / "docker" / "docker-compose.yml"
+PREFLIGHT = REPO_ROOT / "scripts" / "compose_preflight.py"
 
 
 def _load() -> ModuleType:
@@ -139,10 +140,82 @@ def test_env_example_holds_no_credential() -> None:
     assert cbb.check_env_example(env) == []
 
 
-def test_template_postgres_tag_matches_the_source_tree_stack() -> None:
+def test_template_postgres_tag_and_digest_match_the_source_tree_stack() -> None:
     main = yaml.safe_load(MAIN_COMPOSE.read_text(encoding="utf-8"))
     template = yaml.safe_load((TEMPLATE_DIR / cbb.COMPOSE_NAME).read_text(encoding="utf-8"))
-    assert template["services"]["postgres"]["image"] == main["services"]["postgres"]["image"]
+    image = template["services"]["postgres"]["image"]
+    assert image == main["services"]["postgres"]["image"]
+    assert re.fullmatch(r"postgres:16-alpine@sha256:[0-9a-f]{64}", image), image
+
+
+def _template_postgres_digest() -> str:
+    template = yaml.safe_load((TEMPLATE_DIR / cbb.COMPOSE_NAME).read_text(encoding="utf-8"))
+    return str(template["services"]["postgres"]["image"]).partition("@")[2]
+
+
+def test_the_template_digest_is_used_when_none_is_passed() -> None:
+    files = _files(cbb.build(VERSION, {NOVA: DIGEST_A}).data)
+    compose = yaml.safe_load(files[cbb.COMPOSE_NAME])
+    pinned = f"postgres:16-alpine@{_template_postgres_digest()}"
+    assert compose["services"]["postgres"]["image"] == pinned
+    assert pinned in json.loads(files[cbb.INFO_NAME])["images"]
+
+
+def test_a_passed_digest_replaces_the_template_digest() -> None:
+    compose = yaml.safe_load(_files(_build().data)[cbb.COMPOSE_NAME])
+    assert compose["services"]["postgres"]["image"] == f"postgres:16-alpine@{DIGEST_B}"
+    assert _template_postgres_digest() != DIGEST_B
+
+
+# ── The preflight ships in the bundle ────────────────────────────────────────
+
+
+def test_the_preflight_is_a_bundle_member_copied_unchanged() -> None:
+    files = _files(_build().data)
+    assert cbb.PREFLIGHT_NAME == "compose_preflight.py"
+    assert cbb.PREFLIGHT_NAME in cbb.BUNDLE_FILES
+    assert files[cbb.PREFLIGHT_NAME] == PREFLIGHT.read_bytes()
+    info = json.loads(files[cbb.INFO_NAME])
+    assert cbb.PREFLIGHT_NAME in info["files"]
+    sums = files[cbb.SUMS_NAME].decode()
+    assert f"{hashlib.sha256(PREFLIGHT.read_bytes()).hexdigest()}  {cbb.PREFLIGHT_NAME}" in sums
+
+
+def test_the_preflight_is_packed_executable_and_nothing_else_is() -> None:
+    with tarfile.open(fileobj=io.BytesIO(_build().data), mode="r:gz") as tar:
+        modes = {m.name.split("/", 1)[-1]: m.mode for m in tar.getmembers() if m.isfile()}
+    assert modes.pop(cbb.PREFLIGHT_NAME) == 0o755
+    assert set(modes.values()) == {0o644}
+
+
+def test_the_preflight_names_the_placeholder_marker_without_failing_the_check() -> None:
+    """The script's own message mentions @PLACEHOLDER@; that is not a template leak."""
+    assert b"@PLACEHOLDER@" in PREFLIGHT.read_bytes()
+    assert cbb.check_bundle(_build().data) == []
+
+
+def test_check_refuses_a_preflight_that_is_not_executable() -> None:
+    files = _files(_build().data)
+    raw = io.BytesIO()
+    top = f"novafabric-compose-{VERSION}"
+    with tarfile.open(fileobj=raw, mode="w") as tar:
+        directory = tarfile.TarInfo(top)
+        directory.type = tarfile.DIRTYPE
+        tar.addfile(directory)
+        for name in sorted(files):
+            info = tarfile.TarInfo(f"{top}/{name}")
+            info.size = len(files[name])
+            info.mode = 0o644
+            tar.addfile(info, io.BytesIO(files[name]))
+    problems = cbb.check_bundle(gzip.compress(raw.getvalue()))
+    assert any(f"{cbb.PREFLIGHT_NAME} is not executable" in p for p in problems), problems
+
+
+def test_check_refuses_a_bundle_without_the_preflight() -> None:
+    files = _files(_build().data)
+    del files[cbb.PREFLIGHT_NAME]
+    problems = cbb.check_bundle(_repack(files))
+    assert f"missing file: {cbb.PREFLIGHT_NAME}" in problems
 
 
 # ── Determinism ──────────────────────────────────────────────────────────────
@@ -160,7 +233,8 @@ def test_archive_metadata_is_fixed() -> None:
     for member in members:
         assert (member.uid, member.gid, member.uname, member.gname) == (0, 0, "", "")
         assert member.mtime == 0
-        assert member.mode == (0o755 if member.isdir() else 0o644)
+        executable = member.isdir() or member.name.endswith("/" + cbb.PREFLIGHT_NAME)
+        assert member.mode == (0o755 if executable else 0o644)
 
 
 def test_source_date_epoch_sets_the_member_mtime(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -231,6 +305,19 @@ def test_build_refuses_a_template_with_a_demo_credential(tmp_path: Path) -> None
     )
     with pytest.raises(cbb.BundleError, match="carries a value"):
         cbb.build(VERSION, DIGESTS, template_dir=templates)
+
+
+def test_build_refuses_a_template_with_a_malformed_digest(tmp_path: Path) -> None:
+    templates = _copy_templates(tmp_path)
+    compose = templates / cbb.COMPOSE_NAME
+    compose.write_text(
+        compose.read_text(encoding="utf-8").replace(
+            _template_postgres_digest(), "sha256:" + "Z" * 64
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(cbb.BundleError, match="malformed digest"):
+        cbb.build(VERSION, {NOVA: DIGEST_A}, template_dir=templates)
 
 
 def test_build_refuses_a_template_with_a_latest_tag(tmp_path: Path) -> None:

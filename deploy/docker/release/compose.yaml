@@ -1,8 +1,10 @@
 #@ TEMPLATE for scripts/build_compose_bundle.py. Not runnable as is: the build
 #@ replaces @VERSION@ with the release version, appends the @sha256:<digest>
-#@ you pass to every image, and drops these #@ lines. It refuses an image it
-#@ has no digest for. tests/deploy/test_compose_bundle.py keeps the postgres
-#@ tag in step with deploy/docker/docker-compose.yml.
+#@ you pass to every image that has none here (a digest you pass replaces the
+#@ one written here), and drops these #@ lines. It refuses an image it has no
+#@ digest for. The postgres image is pinned here (Dependabot bumps it), and
+#@ tests/deploy/test_compose_bundle.py keeps it, tag and digest, in step with
+#@ deploy/docker/docker-compose.yml.
 # NovaFabric @VERSION@ — single-host Docker Compose release bundle
 #
 # Every image below is pinned by tag AND digest; Docker pulls the digest.
@@ -25,7 +27,7 @@ name: novafabric
 services:
 
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
     environment:
       POSTGRES_USER: nova
       POSTGRES_PASSWORD: ${NOVA_POSTGRES_PASSWORD:?NOVA_POSTGRES_PASSWORD is not set - see README.md in this bundle}

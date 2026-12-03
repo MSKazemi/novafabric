@@ -1,6 +1,7 @@
 {{- include "novafabric.assertSecurePosture" . -}}
 {{- include "novafabric.assertUpgradeAcknowledged" . -}}
 {{- include "novafabric.assertExistingSecret" . -}}
+{{- include "novafabric.assertDbPassword" . -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

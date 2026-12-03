@@ -30,7 +30,8 @@ Claude Code through it. Examples:
 - **"Deploy the NovaFabric dashboard to my Kubernetes cluster."**
   Claude runs, roughly:
   ```bash
-  helm install nova oci://ghcr.io/mskazemi/charts/novafabric --version <X.Y.Z>
+  helm install nova oci://ghcr.io/mskazemi/charts/novafabric --version <X.Y.Z> \
+    --set postgres.auth.password=$(openssl rand -hex 32)
   kubectl rollout status deploy/nova-novafabric
   kubectl port-forward svc/nova-novafabric 4321:4321
   # token: kubectl logs deploy/nova-novafabric | grep -i token
