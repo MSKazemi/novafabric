@@ -52,22 +52,23 @@ def _if_none_match_matches(header: str | None, etag: str) -> bool:
     return False
 
 
-def conditional_json(request: Request, payload: Any, *, max_age: int = 30) -> Response:
+def conditional_json(
+    request: Request, payload: Any, *, max_age: int = 30, vary: str | None = None
+) -> Response:
     """Return a 304 when the client's ETag matches, else a 200 with ETag.
 
     *max_age* seconds populates ``Cache-Control: private, max-age=…`` so a
     browser can serve the response from its own cache without a round trip
     until it expires. ``private`` keeps per-user dashboard data out of shared
-    proxies.
+    proxies. A payload that depends on the credential passes ``max_age=0``
+    (revalidate every time; the ETag still saves the body) and
+    ``vary="Authorization"``, so a browser never answers a request made with
+    another token from a response cached for this one.
     """
     etag = compute_etag(payload)
-    cache_control = f"private, max-age={max_age}"
+    headers = {"ETag": etag, "Cache-Control": f"private, max-age={max_age}"}
+    if vary:
+        headers["Vary"] = vary
     if _if_none_match_matches(request.headers.get("if-none-match"), etag):
-        return Response(
-            status_code=304,
-            headers={"ETag": etag, "Cache-Control": cache_control},
-        )
-    return JSONResponse(
-        content=payload,
-        headers={"ETag": etag, "Cache-Control": cache_control},
-    )
+        return Response(status_code=304, headers=headers)
+    return JSONResponse(content=payload, headers=headers)

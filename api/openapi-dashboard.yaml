@@ -6001,7 +6001,11 @@ paths:
 
         ``list_recent``; ``total`` is a cheap COUNT so the caller can tell
 
-        when older incidents were not returned.'
+        when older incidents were not returned. ``open_access`` says whether
+
+        this credential may open one (``POST /api/incidents``), so the
+
+        dashboard can disable that action instead of meeting a 403.'
       parameters:
       - in: query
         name: limit
@@ -6043,7 +6047,7 @@ paths:
       summary: Api Incidents List
       x-nova-contract: pending
     post:
-      description: Open a new incident (forward-only lifecycle; never deleted).
+      description: Open a new incident (forward-only lifecycle; never deleted). Audited.
       parameters:
       - in: query
         name: token
@@ -6181,7 +6185,7 @@ paths:
       x-nova-contract: pending
   /api/incidents/{incident_id}/transition:
     post:
-      description: Advance an incident's lifecycle (open → reported → closed).
+      description: Advance an incident's lifecycle (open → reported → closed). Audited.
       parameters:
       - in: path
         name: incident_id
