@@ -20,13 +20,14 @@ Offline and read-only: no network, no log is created (ADR-0297 S2).
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import json
 import logging
 import os
 import stat
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
@@ -159,6 +160,9 @@ class AnchorCheck:
     gen_time: str | None = None
     signer_subject: str | None = None
     chain_subjects: tuple[str, ...] = ()
+    #: ISO time a signer chain was validated at, when that was a trusted timestamp's
+    #: genTime rather than the time of verification (ADR-0327). ``None`` means "now".
+    validated_at: str | None = None
 
 
 @dataclass
@@ -621,6 +625,7 @@ def signer_chain_check(
     *,
     crl_dir: Path | None = None,
     crl_strict: bool = False,
+    validation_time: datetime.datetime | None = None,
 ) -> AnchorCheck:
     """Bind the DSSE signature to a CA-validated signer certificate (ADR-0055).
 
@@ -628,6 +633,13 @@ def signer_chain_check(
     its own embedded certificate *and* that certificate chains to the bundle.
     With *crl_dir* (ADR-0070 §3) the path is revocation-checked against local
     CRLs, never fetched; an unusable CRL directory fails closed.
+
+    *validation_time* is the instant the chain is validated at (default: now).
+    Pass only the genTime of a timestamp token that :func:`tsa_chain_check` has
+    verified against the verifier's own TSA anchors (ADR-0327): it proves the
+    signature existed then, so a certificate that has expired since still
+    verifies. Revocation is evaluated as of that instant; a ``keyCompromise``
+    revocation counts whenever it was issued (ADR-0070 §3).
     """
     from novafabric.trust.novaseal.crl import (  # noqa: PLC0415
         CrlStoreError,
@@ -642,22 +654,55 @@ def signer_chain_check(
     try:
         anchors = load_ca_bundle(bundle_path.read_bytes())
         store = load_crl_directory(crl_dir) if crl_dir is not None else None
+        if store is not None and validation_time is not None:
+            # Revocation as of genTime, CRL currency judged now (as the TSA chain does,
+            # ADR-0070): judged at genTime, every CRL synced since reads "stale", so a
+            # certificateHold in the current CRL would be skipped and --crl-strict would
+            # fail every timestamped capsule.
+            store = replace(store, freshness_time=datetime.datetime.now(datetime.UTC))
         outcome = verify_dsse_signer_chain(
-            dsse_bytes, anchors, crl_store=store, crl_strict=crl_strict
+            dsse_bytes,
+            anchors,
+            crl_store=store,
+            crl_strict=crl_strict,
+            validation_time=validation_time,
         )
     except OSError as exc:
         return AnchorCheck(False, f"cannot read CA bundle {bundle_path}: {exc}")
     except (X509ChainError, CrlStoreError) as exc:
         return AnchorCheck(False, str(exc))
+    at = validation_time.isoformat() if validation_time is not None else None
+    suffix = f" (validated at the trusted timestamp {at})" if at is not None else ""
     if not outcome.valid:
-        return AnchorCheck(False, outcome.reason, revocation=outcome.revocation)
+        return AnchorCheck(
+            False, outcome.reason + suffix, revocation=outcome.revocation, validated_at=at
+        )
     return AnchorCheck(
         True,
-        "chain: " + " <- ".join(outcome.chain_subjects),
+        "chain: " + " <- ".join(outcome.chain_subjects) + suffix,
         revocation=outcome.revocation,
         anchor=_anchor_by_fingerprint(anchors, outcome.trust_anchor_fingerprint),
         chain_subjects=tuple(outcome.chain_subjects),
+        validated_at=at,
     )
+
+
+def trusted_signing_time(tsa_check: AnchorCheck | None) -> datetime.datetime | None:
+    """The genTime to validate the signer chain at, or ``None`` for "now" (ADR-0327).
+
+    Only a token that passed :func:`tsa_chain_check` counts: its signature, EKU and
+    chain verified against the verifier's own TSA anchors, and its message imprint
+    is the SHA-256 of ``manifest.dsse``, so it proves this envelope existed at
+    genTime. A token checked against nothing, or one that failed, is ignored, and so
+    is a genTime later than now.
+    """
+    if tsa_check is None or not tsa_check.ok or tsa_check.gen_time is None:
+        return None
+    when = datetime.datetime.fromisoformat(tsa_check.gen_time)
+    when = when if when.tzinfo is not None else when.replace(tzinfo=datetime.UTC)
+    # A genTime in the future (a skewed or misbehaving TSA) proves nothing about the
+    # past and could validate a not-yet-valid certificate: validate now instead.
+    return when if when <= datetime.datetime.now(datetime.UTC) else None
 
 
 def tsa_chain_check(
@@ -777,13 +822,6 @@ def verify_capsule(
     chain_bundle = ca_bundle if ca_bundle is not None else getattr(profile, "ca_bundle", None)
     crl_directory = crl_dir if crl_dir is not None else getattr(profile, "crl_dir", None)
     strict_crl = crl_strict or bool(getattr(profile, "crl_strict", False))
-    chain_check = (
-        signer_chain_check(
-            dsse_bytes, Path(chain_bundle), crl_dir=crl_directory, crl_strict=strict_crl
-        )
-        if chain_bundle is not None
-        else None
-    )
     tsa_paths = _tsa_anchor_paths(profile, tsa_ca_bundle)
     tsa_check = (
         tsa_chain_check(
@@ -794,6 +832,19 @@ def verify_capsule(
             crl_strict=strict_crl,
         )
         if tsa_paths
+        else None
+    )
+    # ADR-0327: a verified timestamp fixes when the envelope was signed, so the
+    # signer chain is validated then, not now; without one it is validated now.
+    chain_check = (
+        signer_chain_check(
+            dsse_bytes,
+            Path(chain_bundle),
+            crl_dir=crl_directory,
+            crl_strict=strict_crl,
+            validation_time=trusted_signing_time(tsa_check),
+        )
+        if chain_bundle is not None
         else None
     )
 

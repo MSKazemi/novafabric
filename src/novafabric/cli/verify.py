@@ -613,6 +613,11 @@ def _verify_capsule_dir(
                 "capsule_id_ok": capsule_id_ok,
                 "ca_chain_checked": chain_check is not None,
                 "ca_chain_ok": chain_ok if chain_check is not None else None,
+                # Additive (ADR-0327): the trusted timestamp the chain was validated
+                # at, or null when it was validated at the time of verification.
+                "ca_chain_validated_at": (
+                    chain_check.validated_at if chain_check is not None else None
+                ),
                 "tsa_chain_checked": tsa_check is not None,
                 "tsa_chain_ok": tsa_ok if tsa_check is not None else None,
                 "identity_trust": result.identity_trust,
