@@ -29,7 +29,7 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | **rejected** | Considered and declined; kept as provenance. |
 
 
-**308 decisions recorded** — **292** accepted · **13** proposed · **3** superseded.
+**309 decisions recorded** — **293** accepted · **13** proposed · **3** superseded.
 
 | ADR | Title | Status | Date |
 |---|---|---|---|
@@ -341,3 +341,4 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | `ADR-0324` | Generic wire-level record and serve for HTTP model surfaces | accepted | 2026-11-21 |
 | `ADR-0325` | Replayability is checked when the capsule is written | accepted | 2026-11-21 |
 | `ADR-0326` | Capture content defaults | accepted | 2026-11-23 |
+| `ADR-0327` | Signer chain validated at the trusted timestamp | accepted | 2026-12-04 |

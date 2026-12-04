@@ -11186,6 +11186,10 @@ def _per_check_fields(report: Any) -> dict[str, Any]:
         "ca_chain_checked": report.chain_check is not None,
         "ca_chain_ok": report.chain_ok if report.chain_check is not None else None,
         "ca_chain_reason": report.chain_check.reason if report.chain_check is not None else None,
+        # ADR-0327: the trusted timestamp the chain was validated at; null means "now".
+        "ca_chain_validated_at": (
+            report.chain_check.validated_at if report.chain_check is not None else None
+        ),
         "tsa_chain_checked": report.tsa_check is not None,
         "tsa_chain_ok": report.tsa_ok if report.tsa_check is not None else None,
         "tsa_chain_reason": report.tsa_check.reason if report.tsa_check is not None else None,

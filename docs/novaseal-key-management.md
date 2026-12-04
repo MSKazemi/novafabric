@@ -342,8 +342,11 @@ expired TSA certificate's entry cannot revoke it; the nonce is reported, not re-
 > issues its certificate from the **same** local CA, and appends a `key_rotation`
 > entry (`old_keyid`, `new_keyid`) to the Merkle log. Verifiers who pinned
 > `keys/novaseal/ca.crt.pem` keep validating old and new capsules. `--new-ca` also
-> replaces the CA and breaks that continuity. The leaf is valid 5 years and
-> `--ca-bundle` validates at verification time, so rotate before it expires. After a
+> replaces the CA and breaks that continuity. The leaf is valid 5 years.
+> `--ca-bundle` validates at verification time, unless an RFC 3161 token that verifies
+> against `--tsa-ca-bundle` covers the seal: the chain is then validated at its genTime,
+> so the capsule outlives the leaf. Without a trusted timestamp, rotate before the leaf
+> expires. A `keyCompromise` revocation still fails every capsule. After a
 > suspected compromise, destroy the archived private keys by hand. The procedure
 > below applies to operator-managed keys.
 
