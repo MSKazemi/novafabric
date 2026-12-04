@@ -309,9 +309,15 @@ def _validate_capsule(capsule_dir: Path) -> None:
             except jsonschema.ValidationError as exc:
                 errors.append(f"lineage.jsonl line {i}: {exc.message}")
 
+    # An absent inputs/ or outputs/ is an empty one: git, zip tools, object stores and
+    # backup sets carry files only, so an empty directory never survives the trip, and a
+    # file it held would be missing from the seal's evidence digests instead. Anything
+    # else at that name -- a file, or a link (capsule readers never follow one) -- is
+    # still an error.
     for dname in ("inputs", "outputs"):
-        if not (capsule_dir / dname).is_dir():
-            errors.append(f"missing directory: {dname}")
+        path = capsule_dir / dname
+        if path.is_symlink() or (os.path.lexists(path) and not path.is_dir()):
+            errors.append(f"not a directory: {dname}")
 
     # ADR-0125: integrity-check content-addressed media on model calls —
     # each MediaPart block must validate against media-part.schema.json, its

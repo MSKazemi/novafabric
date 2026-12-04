@@ -403,7 +403,10 @@ class EvidenceBundleBuilder:
             if not (capsule_dir / name).exists():
                 missing.append(name)
         for dname in REQUIRED_CAPSULE_DIRS:
-            if not (capsule_dir / dname).is_dir():
+            # Absent means empty (git and zip drop empty directories), as in nova validate;
+            # a file at that name is still refused.
+            path = capsule_dir / dname
+            if os.path.lexists(path) and not path.is_dir():
                 missing.append(f"{dname}/")
         if missing:
             raise CapsuleValidationError(

@@ -13,6 +13,13 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **`nova validate` accepts a capsule whose empty `inputs/` or `outputs/` was dropped.** git,
+  zip tools, object stores and backup sets carry files only, so a capsule committed to git and
+  cloned (most runs have an empty `inputs/`) failed with `missing directory: inputs`. An absent
+  directory now counts as empty, in `nova validate` and when building an Evidence Bundle; a file
+  or a symlink at that name is still an error (`not a directory: inputs`). In a sealed capsule, a
+  file deleted from the directory is still caught by the seal's evidence digests.
+
 - **CI: the CLA check runs again on pull requests.** Since 2 December 2026 GitHub blocks the
   `pull_request_target` event in public repositories unless an Actions event policy allows it,
   so every CLA run failed at startup. The repository now has a policy that allows the event for

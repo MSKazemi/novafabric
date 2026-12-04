@@ -384,7 +384,8 @@ restore: experimental, not run for this page.**
    `nova backup verify` has passed on the set: recreate only the empty directory
    (`mkdir "<restored-capsule-dir>/inputs"`). `nova validate` and `nova verify` then both exit 0. Do not
    copy or edit any file inside the capsule. From v0.110.0, `nova restore` recreates a
-   capsule's missing `inputs/` and `outputs/` itself, for sets made by any version, so this step is
+   capsule's missing `inputs/` and `outputs/` itself, for sets made by any version, and from
+   v0.111.0 `nova validate` treats an absent `inputs/` or `outputs/` as empty, so this step is
    needed only with the v0.109.0 binary.
 5. Rehearse it with the scripted single-host restore drill, `scripts/backup_restore_drill.py` (new in
    v0.110.0): [Backup & Restore Runbook](backup-restore.md) §1.8. CI runs it on every
