@@ -54,6 +54,16 @@ COPY scripts/pypi_readme_hook.py scripts/pypi_readme_hook.py
 
 RUN uv build --wheel --no-sources
 
+# The image's dependencies are the ones uv.lock pins, the set CI tested, not the newest
+# PyPI release of each: on 2026-12-04 opentelemetry-api 1.46.0 broke every FastAPI
+# request for four hours, and an image built then failed its Helm smoke. `--locked`
+# fails the build when uv.lock is out of date with pyproject.toml.
+ARG NOVA_IMAGE_EXTRAS="server,serve,clickhouse,lineage-kuzu,lineage-migration"
+RUN set -eu; \
+    set --; \
+    for extra in $(echo "$NOVA_IMAGE_EXTRAS" | tr ',' ' '); do set -- "$@" --extra "$extra"; done; \
+    uv export --locked --no-hashes --no-emit-project --no-dev "$@" -o dist/constraints.txt
+
 # ── stage 2: runtime ─────────────────────────────────────────────────────────
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
@@ -100,9 +110,10 @@ COPY --from=builder /build/dist/ ./dist/
 # no new extra here: `serve` pins all three (it owns the Live Topology
 # Dashboard's cluster store, Arrow ADS encoder and Louvain pass), and
 # `lineage-migration` pins pyarrow as well.
+ARG NOVA_IMAGE_EXTRAS="server,serve,clickhouse,lineage-kuzu,lineage-migration"
 RUN WHL=$(ls dist/novafabric-*.whl) \
-    && uv pip install --system \
-       "${WHL}[server,serve,clickhouse,lineage-kuzu,lineage-migration]" \
+    && uv pip install --system --constraint dist/constraints.txt \
+       "${WHL}[${NOVA_IMAGE_EXTRAS}]" \
     && rm -rf dist/
 
 # Non-root by default (a standing project anti-pattern rule; found 2026-09-04 as the
