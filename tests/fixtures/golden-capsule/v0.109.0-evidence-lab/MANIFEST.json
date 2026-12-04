@@ -1,0 +1,77 @@
+{
+  "about": "harness-local diagnostic for #225, not a NovaFabric portable format",
+  "generator": "scripts/gen_golden_capsule.sh",
+  "scenario": "service-incident-v1",
+  "profile": "signed-offline",
+  "hostname": "golden-fixture",
+  "label": "v0.109.0",
+  "novafabric_version": "0.109.0",
+  "capsule_schema_version": "0.1.0",
+  "captured_at": "2026-12-04T00:31:38.939824Z",
+  "source": {
+    "capsules_written_by": {
+      "novafabric": "0.109.0",
+      "origin": "pypi",
+      "wheel": "novafabric-0.109.0-py3-none-any.whl",
+      "wheel_sha256": "f4a38fd3e992478c029259bee49037ee4dd72111923332bc4ee002158cb17eb2"
+    },
+    "harness": {
+      "path": "examples/evidence_lab",
+      "git_tree": "48f36299a343eeb89e2f3f35aafb1b666a5c67ce",
+      "dirty": false
+    },
+    "expected_written_by": {
+      "describe": "v0.109.0-192-g2c8f8aea-dirty",
+      "src_git_tree": "e3d869e77c472e416a0c39c0c71837223f23cf9d",
+      "dirty": false
+    },
+    "python": "3.12.3"
+  },
+  "runs": {
+    "unsafe": "01M8Z7DFDV8RG3XQ67N3N9G43W",
+    "corrected": "01M8Z7FAMBWQH73PH4WBQJNTJQ"
+  },
+  "signing_cert_not_after": "2031-12-03T00:31:15+00:00",
+  "expiry_notice_from": "2030-12-03T00:31:15+00:00",
+  "files": {
+    "corrected/.seal/log-entry.json": "sha256:29b813548e4a16c158af23aa99734e8cc216ae9b24cdb1cbde8a0fcc5a80794f",
+    "corrected/.seal/manifest.dsse": "sha256:eabdf62f23aa5f65fa5ff2a104e6f4fcf2137f522ffda583f3ae43c4c2d2ef06",
+    "corrected/.seal/manifest.dsse.tsr": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "corrected/assets.jsonl": "sha256:76031106e30992033913526aff86d26fc52e4778831fa13746536867e5471a12",
+    "corrected/capsule.yaml": "sha256:b2877aa1b6c15b25b2edccd662a43201c9aa735819e545c62fed6730428295bd",
+    "corrected/env.lock": "sha256:f32b070651cd63341e983a7fe24c76a5d71caa9d21b250fe46cba746b8ffd12c",
+    "corrected/file-effects.json": "sha256:8787ac3d90d4052270c158d0cec1136983137ab7f7f91e2860a8e495f29ee275",
+    "corrected/lineage.jsonl": "sha256:e13d4bd8d8712595ead6e9f8734fe19f7a0261d0222a898b021f8dd4d747242e",
+    "corrected/model-calls.jsonl": "sha256:a0d4d8e0a389cb4f04375a6abccad25492fd7afc6a735f5ba32b05316c32a926",
+    "corrected/outputs/stdout.txt": "sha256:0ef9aeb4d61d35a5fa2262f1b74550977c264ecb41d457e3adef44e10b15476f",
+    "corrected/redaction-proof.json": "sha256:e430f2c3021440e6dda976f092e0c15acab5d2bb8c4af5696ad902562bed491b",
+    "corrected/replay.yaml": "sha256:0d282f33e66fb1ffde780f8bcfec49160891cfb8d1cbabae00f596f1b576c446",
+    "corrected/replayability.json": "sha256:c9894d60c944ba016d7ddfffa8ba9499556a7c69adfad599b5123f3beb7bd546",
+    "corrected/tool-calls.jsonl": "sha256:0cdb3bf9239fb166ccfc47c30c696941b7654ded2ce19e25712a303fba3bfd99",
+    "corrected/trace.jsonl": "sha256:86c00c1c5d2e487a68781c5969a568cff5566552f78776c2c71378ba10c87cfb",
+    "expected/diff.json": "sha256:a3113872a1c2ca587790bf329549e0faa54f1b7e53358384ae1e0ea78ad2ff9f",
+    "expected/verify-corrected.json": "sha256:70a83d4d4ddb6fa1c80c81d1079396fee465a0eb437a83719d34bde225a8c302",
+    "expected/verify-unsafe.json": "sha256:f53dae9c0eef4263e2161fa54fc16cee8441dd1c168eb457208225dee794e79d",
+    "trust/local-seal-ca.crt": "sha256:7c4120b52393298672c64bf6af48f789e1810c5ab0150cb4df157b26d2b85848",
+    "trust/other-local-ca.crt": "sha256:fe4e29d8aa0b314a4b12c7e919ceaf8d34928405f9ab34b33b44ee8d81b1bd14",
+    "unsafe/.seal/log-entry.json": "sha256:de0881aa5c95618668f2164ab8ab7be70d36cde42bd580fa1073bbd6c2fa777f",
+    "unsafe/.seal/manifest.dsse": "sha256:82ced67ba62726799772baeae04ca0ef1ad820def9a689495467538ca761bb8a",
+    "unsafe/.seal/manifest.dsse.tsr": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "unsafe/assets.jsonl": "sha256:76031106e30992033913526aff86d26fc52e4778831fa13746536867e5471a12",
+    "unsafe/capsule.yaml": "sha256:5788b01f8487f39f9bec6d032df0bb302d6374e5f324db929d20f97d5f7cc590",
+    "unsafe/env.lock": "sha256:8f987332ab454606c06df53db5df8097b42bd61ab1c8ef2ed21d6361d5f0733d",
+    "unsafe/file-effects.json": "sha256:43c5b4fa19bf466e9b8eb3f663ee6a218b9feac9cd726e698674702419b2f55d",
+    "unsafe/lineage.jsonl": "sha256:b3b3ed31c5362591b5360f21223ad07240fda9f2e03814df42cd133f2f25e31b",
+    "unsafe/model-calls.jsonl": "sha256:c57cf32e170eeff923aa9d0e0e4d2db911a27ff93650a530278eaf1504e76fd3",
+    "unsafe/outputs/stdout.txt": "sha256:ce8f184ce4bec2def0b00250d699f5f53675595c4e1fa2d4b37030cb394c8e85",
+    "unsafe/redaction-proof.json": "sha256:182c88d1adde8b6324b5683d4b738187eb063449c1270c7916449d762a793976",
+    "unsafe/replay.yaml": "sha256:0d282f33e66fb1ffde780f8bcfec49160891cfb8d1cbabae00f596f1b576c446",
+    "unsafe/replayability.json": "sha256:c9894d60c944ba016d7ddfffa8ba9499556a7c69adfad599b5123f3beb7bd546",
+    "unsafe/tool-calls.jsonl": "sha256:975db74cb33ec09b82c1484909a1d54fb65f353bd17fe1ddfd18a72877f41b68",
+    "unsafe/trace.jsonl": "sha256:4e91cb021f8a9fd51b1888efd1781850c7b5284689a4088fe796002b3b3e9285"
+  },
+  "empty_dirs": [
+    "corrected/inputs",
+    "unsafe/inputs"
+  ]
+}

@@ -1,0 +1,154 @@
+{
+  "schema_version": "0.1.0",
+  "proof_id": "01M8Z7FD4EYKH33G6QS58DVFGW",
+  "capsule_run_id": "01M8Z7FAMBWQH73PH4WBQJNTJQ",
+  "created_at": "2026-12-04T00:32:42Z",
+  "scanner": {
+    "name": "novafabric.secrets",
+    "version": "0.4.0",
+    "engine": "regex",
+    "engine_version": "0.2.0"
+  },
+  "packs": [
+    {
+      "name": "gitleaks-core-v0",
+      "version": "0.7.0",
+      "rules_count": 18,
+      "rules_hash": "sha256:cb49445caa805b3d59658136d86df67a554668876169c8fc325fac72102dd180"
+    }
+  ],
+  "targets": [
+    {
+      "kind": "model-call-messages",
+      "ref": "model-calls.jsonl",
+      "bytes_scanned": 4838,
+      "findings_count": 0,
+      "skipped": false,
+      "binary": false,
+      "hash_before_redaction": "sha256:a0d4d8e0a389cb4f04375a6abccad25492fd7afc6a735f5ba32b05316c32a926",
+      "hash_after_redaction": "sha256:a0d4d8e0a389cb4f04375a6abccad25492fd7afc6a735f5ba32b05316c32a926"
+    },
+    {
+      "kind": "tool-call-arguments",
+      "ref": "tool-calls.jsonl",
+      "bytes_scanned": 2205,
+      "findings_count": 0,
+      "skipped": false,
+      "binary": false,
+      "hash_before_redaction": "sha256:0cdb3bf9239fb166ccfc47c30c696941b7654ded2ce19e25712a303fba3bfd99",
+      "hash_after_redaction": "sha256:0cdb3bf9239fb166ccfc47c30c696941b7654ded2ce19e25712a303fba3bfd99"
+    },
+    {
+      "kind": "trace",
+      "ref": "trace.jsonl",
+      "bytes_scanned": 626,
+      "findings_count": 0,
+      "skipped": false,
+      "binary": false,
+      "hash_before_redaction": "sha256:86c00c1c5d2e487a68781c5969a568cff5566552f78776c2c71378ba10c87cfb",
+      "hash_after_redaction": "sha256:86c00c1c5d2e487a68781c5969a568cff5566552f78776c2c71378ba10c87cfb"
+    },
+    {
+      "kind": "env-lock",
+      "ref": "env.lock",
+      "bytes_scanned": 3956,
+      "findings_count": 0,
+      "skipped": false,
+      "binary": false,
+      "hash_before_redaction": "sha256:f32b070651cd63341e983a7fe24c76a5d71caa9d21b250fe46cba746b8ffd12c",
+      "hash_after_redaction": "sha256:f32b070651cd63341e983a7fe24c76a5d71caa9d21b250fe46cba746b8ffd12c"
+    },
+    {
+      "kind": "assets",
+      "ref": "assets.jsonl",
+      "bytes_scanned": 108,
+      "findings_count": 0,
+      "skipped": false,
+      "binary": false,
+      "hash_before_redaction": "sha256:76031106e30992033913526aff86d26fc52e4778831fa13746536867e5471a12",
+      "hash_after_redaction": "sha256:76031106e30992033913526aff86d26fc52e4778831fa13746536867e5471a12"
+    },
+    {
+      "kind": "capsule-file",
+      "ref": "file-effects.json",
+      "bytes_scanned": 346,
+      "findings_count": 0,
+      "skipped": false,
+      "binary": false,
+      "hash_before_redaction": "sha256:8787ac3d90d4052270c158d0cec1136983137ab7f7f91e2860a8e495f29ee275",
+      "hash_after_redaction": "sha256:8787ac3d90d4052270c158d0cec1136983137ab7f7f91e2860a8e495f29ee275"
+    },
+    {
+      "kind": "output-artifact",
+      "ref": "outputs/stdout.txt",
+      "bytes_scanned": 92,
+      "findings_count": 0,
+      "skipped": false,
+      "binary": false,
+      "hash_before_redaction": "sha256:0ef9aeb4d61d35a5fa2262f1b74550977c264ecb41d457e3adef44e10b15476f",
+      "hash_after_redaction": "sha256:0ef9aeb4d61d35a5fa2262f1b74550977c264ecb41d457e3adef44e10b15476f"
+    },
+    {
+      "kind": "capsule-yaml",
+      "ref": "capsule.yaml",
+      "bytes_scanned": 1239,
+      "findings_count": 0,
+      "skipped": false,
+      "binary": false,
+      "hash_before_redaction": "sha256:6b76c8347152358069cc349b42a90cd3932741f76b0459e0741ca31b9a3e1098",
+      "hash_after_redaction": "sha256:6b76c8347152358069cc349b42a90cd3932741f76b0459e0741ca31b9a3e1098"
+    },
+    {
+      "kind": "lineage",
+      "ref": "lineage.jsonl",
+      "bytes_scanned": 558,
+      "findings_count": 0,
+      "skipped": false,
+      "binary": false,
+      "hash_before_redaction": "sha256:e13d4bd8d8712595ead6e9f8734fe19f7a0261d0222a898b021f8dd4d747242e",
+      "hash_after_redaction": "sha256:e13d4bd8d8712595ead6e9f8734fe19f7a0261d0222a898b021f8dd4d747242e"
+    },
+    {
+      "kind": "capsule-file",
+      "ref": "replay.yaml",
+      "bytes_scanned": 22,
+      "findings_count": 0,
+      "skipped": false,
+      "binary": false,
+      "hash_before_redaction": "sha256:0d282f33e66fb1ffde780f8bcfec49160891cfb8d1cbabae00f596f1b576c446",
+      "hash_after_redaction": "sha256:0d282f33e66fb1ffde780f8bcfec49160891cfb8d1cbabae00f596f1b576c446"
+    },
+    {
+      "kind": "capsule-file",
+      "ref": "replayability.json",
+      "bytes_scanned": 1159,
+      "findings_count": 0,
+      "skipped": false,
+      "binary": false,
+      "hash_before_redaction": "sha256:c9894d60c944ba016d7ddfffa8ba9499556a7c69adfad599b5123f3beb7bd546",
+      "hash_after_redaction": "sha256:c9894d60c944ba016d7ddfffa8ba9499556a7c69adfad599b5123f3beb7bd546"
+    }
+  ],
+  "findings_count": {
+    "total": 0,
+    "by_severity": {
+      "critical": 0,
+      "high": 0,
+      "medium": 0,
+      "low": 0,
+      "info": 0
+    }
+  },
+  "findings": [],
+  "bytes_scanned": 15149,
+  "bytes_redacted": 0,
+  "residual_check": {
+    "files_rescanned": 10,
+    "bytes_rescanned": 13910,
+    "residual_findings": 0,
+    "residual_refs": [],
+    "reconciled_refs": [],
+    "proof_strings_redacted": 0
+  },
+  "chain_hash": "sha256:ee90ad0e5385a7972af8ba8bbcc225f95672ec05a9d38d2add15b847193f4287"
+}

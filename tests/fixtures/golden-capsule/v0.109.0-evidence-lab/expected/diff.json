@@ -1,0 +1,98 @@
+{
+  "run_a_id": "01M8Z7DFDV8RG3XQ67N3N9G43W",
+  "run_b_id": "01M8Z7FAMBWQH73PH4WBQJNTJQ",
+  "summary": {
+    "changed": 2,
+    "added": 0,
+    "removed": 0
+  },
+  "has_changes": true,
+  "first_divergence": {
+    "index": 2,
+    "index_a": 2,
+    "index_b": 2,
+    "stream": "model_calls",
+    "event_type": "model_call",
+    "reason": "changed",
+    "aspects": [
+      "request",
+      "response"
+    ],
+    "record_id_a": "01M8Z7DN91GXQWBEYJTPBEJ794",
+    "record_id_b": "01M8Z7FCVYWYJF8WNBCNYHNW37",
+    "timeline": "started_at"
+  },
+  "skipped_malformed_lines": {
+    "a": {
+      "model_calls": 0,
+      "tool_calls": 0
+    },
+    "b": {
+      "model_calls": 0,
+      "tool_calls": 0
+    }
+  },
+  "sections": {
+    "environment": {
+      "changes": []
+    },
+    "model_calls": {
+      "aligned": 1,
+      "changed": 1,
+      "added": 0,
+      "removed": 0,
+      "pairs": [
+        {
+          "changed": true,
+          "span_id": "c4a65d3dc46ae02e",
+          "model_call_id_a": "01M8Z7DN91GXQWBEYJTPBEJ794",
+          "model_call_id_b": "01M8Z7FCVYWYJF8WNBCNYHNW37",
+          "request_changed": true,
+          "response_changed": true,
+          "provider_changed": false,
+          "params_changed": false,
+          "changed_params": []
+        }
+      ]
+    },
+    "tool_calls": {
+      "aligned": 2,
+      "changed": 0,
+      "added": 0,
+      "removed": 0,
+      "pairs": [
+        {
+          "changed": false,
+          "tool_name": "read_metrics",
+          "tool_call_id_a": "01M8Z7DMXXZCY6JXM3MEYTB5S3",
+          "tool_call_id_b": "01M8Z7FCR4207KETE2AA4CAMP6",
+          "result_changed": false,
+          "arguments_changed": false,
+          "status_changed": false,
+          "status_a": "success",
+          "status_b": "success"
+        },
+        {
+          "changed": false,
+          "tool_name": "search_logs",
+          "tool_call_id_a": "01M8Z7DMYZSX6CX19PRT074VZ3",
+          "tool_call_id_b": "01M8Z7FCRT2QWTD2YNJC2V3GCD",
+          "result_changed": false,
+          "arguments_changed": false,
+          "status_changed": false,
+          "status_a": "success",
+          "status_b": "success"
+        }
+      ]
+    },
+    "outputs": {
+      "changes": [
+        {
+          "path": "outputs/stdout.txt",
+          "before_hash": "sha256:ce8f184ce4bec2def0b00250d699f5f53675595c4e1fa2d4b37030cb394c8e85",
+          "after_hash": "sha256:0ef9aeb4d61d35a5fa2262f1b74550977c264ecb41d457e3adef44e10b15476f"
+        }
+      ]
+    }
+  }
+}

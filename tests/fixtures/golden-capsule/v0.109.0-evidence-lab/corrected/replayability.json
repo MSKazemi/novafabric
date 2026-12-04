@@ -1,0 +1,41 @@
+{
+  "classifier_version": "0.109.0",
+  "model_calls": {
+    "covered": 0,
+    "live": 0,
+    "not_servable": 0,
+    "recorded": 1,
+    "servable": 1
+  },
+  "reasons": [
+    {
+      "cause": "payload_not_recorded",
+      "code": "tool_result_not_servable",
+      "count": 2,
+      "detail": "a strict replay starts and refuses each call when it is made (tool_result_not_servable): arguments and result were not recorded: payload capture was off at capture time (capture level below forensic) -- re-capture with payload capture enabled (NOVA_CAPTURE_LEVEL=forensic) to make this tool servable",
+      "refuses_strict": false,
+      "summary": "2 tool calls whose payload was not recorded (read_metrics, search_logs)",
+      "tools": [
+        "read_metrics",
+        "search_logs"
+      ]
+    }
+  ],
+  "reexecution": {
+    "guard": null,
+    "reexecutable": true,
+    "source": "command"
+  },
+  "refusal": null,
+  "replayable": "partial",
+  "schema": "novafabric.replayability/1",
+  "strict_mocked": "start",
+  "tool_calls": {
+    "covered": 0,
+    "not_intercepted": 0,
+    "not_servable": 2,
+    "observed_only": 0,
+    "recorded": 2,
+    "servable": 0
+  }
+}
