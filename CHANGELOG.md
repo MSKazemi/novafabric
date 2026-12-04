@@ -11,6 +11,19 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+## [0.110.0] - 2026-12-04
+
+**Operable on one host and checkable end to end.** A deployment, hardening and dashboard release. Server mode
+gains a Helm production starting point, a Compose release bundle with a preflight, an Ansible role and an
+OpenTofu module (all experimental); `nova serve` validates every run identifier as one path segment, keeps
+tokens out of URLs and logs, and keeps library and OS error text out of responses; the release image is
+scanned on both platforms before any production tag exists (experimental: this release's tag run is its first
+execution); the dashboard gains a Run Explorer, an aligned
+diff, a Trust Center, a replay workspace and alert triage, and every dashboard end-to-end spec now gates a
+release. **Several entries change behaviour** (`nova validate` on a garbled stream line, the Helm chart's
+Postgres password, the MetadataStore version table, `?token=` deprecation, promote bundles stored under a
+path). Full notes and upgrade steps: [docs/releases/v0.110.0.md](docs/releases/v0.110.0.md).
+
 ### Added
 
 - **Dashboard: failure-first Run Explorer and a provenance-aware event inspector, first slice (#268, experimental).** Read-only; it uses only what `GET /api/runs/search` and `GET /api/runs/{id}` already return, with no backend, schema or CLI change.
@@ -816,7 +829,8 @@ longer forwards the submitting shell's environment (ADR-0270).
   CI and `go.mod` disagree. **Experimental**; nothing publishes the binary.
 - **`novafabric-spool-forwarder --max-bytes` says it has no effect.** The flag bounds nothing in
   the forwarder (the spool writers enforce the size bound); it is still accepted, and the
-  forwarder now logs a `WARN` line at start when it is given. `-h` says the same.
+  forwarder now logs a `WARN` line at start when it is given. `-h` says the same. (Superseded in
+  this release: the flag is now removed, see *Changed*.)
 - **`deploy/k8s/configmap-collector.yaml` uses the current telemetry metrics form.** Its
   `service::telemetry::metrics::address` key is rejected by current OTel releases; it is now a
   Prometheus pull reader on `0.0.0.0:8888`. `deploy/k8s/README.md` lists what still stops the
@@ -1038,7 +1052,7 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 - **`nova replay --help` lists the model calls mocked replay actually serves.** The help still named Ollama and Hugging Face as surfaces mocked replay cannot serve. It now lists, from the capsule: OpenAI `chat.completions` and `responses` and Anthropic `messages` (works today); and, experimental, Ollama `/api/chat` and `/api/generate`, AWS Bedrock `Converse` / `ConverseStream`, and calls sent through `httpx` or `requests` to a model host in the URL registry, served from their recorded response bytes (for example Hugging Face Inference, Google Gemini, Google Vertex AI, Mistral, raw HTTP to OpenAI or Anthropic, and OpenAI-compatible local servers added with a registry override). The list is rendered from the replay engine's table of served surfaces, whose rows now name these examples. The refusal paragraph gives examples of what is refused: a model call whose response was not recorded (response recording off, an older capsule, a binary or non-UTF-8 body, a body over the size cap, a client the wire layer does not read). `docs/cli-reference.md`, `docs/python-api.md`, `docs/architecture/replay-modes.md`, the `ModelSurfaceNotServableError` docstring and the Hugging Face and Gemini comments in the vendored URL registry (comments only) are aligned. Test: `tests/replay/test_replay_help_lists_served_surfaces.py` derives every provider the help names from the table and checks that the help shows it, that its row serves a record of that provider and surface, that experimental entries are labelled, and that its host is one the vendored URL registry classifies (a host it calls `unknown` is never recorded).
 
-- **Dashboard: every panel clears its data on HTTP 403, not only Alerts; a guard keeps form fields on the 3:1 edge.** A refusal means the token's scope may no longer read a panel, so its rows must not stay on screen as "stale". Panels loaded through the shared one-shot and paged hooks (the Dashboards list, an open dashboard, each widget) and the Runs list (a reload, a **Load more** page, or the live stream's handshake) now drop what they show and give the server's reason in one shared wording; the next successful load restores the data. `EventSource` does not expose the HTTP status of a failed handshake, so the stream asks its URL once with `fetch` (token in the header) after a handshake that never opened, and cancels the request if the stream answers; it asks once per refusal (each refused request is an audited denial), and a 401 there ends the session like any other request. While the Runs list is refused, runs an already-open stream pushes are dropped instead of shown under the refusal. A 401 still ends the session; network errors, timeouts and 5xx still keep the last data, labelled. A new guard test fails when a text input, select or textarea (or an `Input`/`Select`/`Textarea` primitive) names the decorative `--color-border` in any part of its class, following class constants and helper functions through their imports; the command palette's search box is the one listed exception. Tests: `ui/dashboard/tests/unit/refusal-query-hooks.test.tsx`, `run-stream-refusal.test.ts`, `run-search-live.test.tsx`, `field-edge-guard.test.ts`, `ui/dashboard/tests/e2e/run-stream-refusal.spec.ts`. Refs #282, #267.
+- **Dashboard: the shared data views clear their data on HTTP 403, not only Alerts; a guard keeps form fields on the 3:1 edge.** A refusal means the token's scope may no longer read a panel, so its rows must not stay on screen as "stale". Panels loaded through the shared one-shot and paged hooks (the Dashboards list, an open dashboard, each widget) and the Runs list (a reload, a **Load more** page, or the live stream's handshake) now drop what they show and give the server's reason in one shared wording; the next successful load restores the data. `EventSource` does not expose the HTTP status of a failed handshake, so the stream asks its URL once with `fetch` (token in the header) after a handshake that never opened, and cancels the request if the stream answers; it asks once per refusal (each refused request is an audited denial), and a 401 there ends the session like any other request. While the Runs list is refused, runs an already-open stream pushes are dropped instead of shown under the refusal. A 401 still ends the session; network errors, timeouts and 5xx still keep the last data, labelled. A new guard test fails when a text input, select or textarea (or an `Input`/`Select`/`Textarea` primitive) names the decorative `--color-border` in any part of its class, following class constants and helper functions through their imports; the command palette's search box is the one listed exception. Tests: `ui/dashboard/tests/unit/refusal-query-hooks.test.tsx`, `run-stream-refusal.test.ts`, `run-search-live.test.tsx`, `field-edge-guard.test.ts`, `ui/dashboard/tests/e2e/run-stream-refusal.spec.ts`. Refs #282, #267.
 - **The dashboard's Admin view lists API keys on a `novafabric[serve]` install instead of a 500.**
   `/api/admin/api-keys` failed because the key store imported PyJWT (from the `server` extra) at module
   load, although only key verification uses it. That import now happens inside `verify_key`, so listing

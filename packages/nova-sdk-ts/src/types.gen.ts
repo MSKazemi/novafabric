@@ -860,6 +860,10 @@ export interface paths {
         /**
          * List Seal Proposals
          * @description List all proposals for a capsule with their approval status.
+         *
+         *     ``capsule_id`` names a directory of the promote bundle store, so it must be
+         *     one safe path segment (no ``..``, separator or NUL): 400 otherwise, before
+         *     the store is read.
          */
         get: operations["list_seal_proposals_v0_seal__capsule_id__proposals_get"];
         put?: never;

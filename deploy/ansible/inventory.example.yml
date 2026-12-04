@@ -6,7 +6,7 @@ novafabric_servers:
     nova01:
       ansible_host: 192.0.2.10
   vars:
-    novafabric_version: "0.109.0"   # the exact release; the role has no default
+    novafabric_version: "0.110.0"   # the exact release; the role has no default
     novafabric_backend: sqlite      # or postgres, with novafabric_postgres_dsn in the vault
     novafabric_host: 127.0.0.1
     novafabric_port: 7433

@@ -145,7 +145,7 @@ The ones you are most likely to set:
 
 | Variable | Default | Notes |
 |---|---|---|
-| `novafabric_version` | none (required) | exact release, for example `"0.109.0"` |
+| `novafabric_version` | none (required) | exact release, for example `"0.110.0"` |
 | `novafabric_backend` | `sqlite` | `postgres` needs `novafabric_postgres_dsn` |
 | `novafabric_host` / `novafabric_port` | `127.0.0.1` / `7433` | a port below 1024 adds `CAP_NET_BIND_SERVICE` and nothing else |
 | `novafabric_workers` | `1` | more than 1 needs Postgres |

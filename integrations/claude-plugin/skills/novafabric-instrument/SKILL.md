@@ -91,9 +91,8 @@ Run each step, read its output, and confirm it before moving on.
 8. **Optional: let Claude Code read the capsules** through NovaFabric's MCP evidence
    server (**experimental**). It is read-only and offline: it lists, summarizes and
    verifies the capsules directly under the directories passed with `--scope`, and never
-   returns prompt or response content. It works today from an install of the repository's
-   `main` branch, and is **not in a published release yet** (v0.109.0 and earlier have no
-   `nova mcp serve`); from the next release, `uvx novafabric mcp serve --scope <dir>`
+   returns prompt or response content. It is new in v0.110.0 (v0.109.0 and earlier have no
+   `nova mcp serve`); with v0.110.0 or later on PyPI, `uvx novafabric mcp serve --scope <dir>`
    starts it without a local install. Register it with absolute paths:
    ```bash
    claude mcp add novafabric-evidence -- /abs/path/to/venv/bin/nova mcp serve \

@@ -67,8 +67,8 @@ claude plugin validate integrations/claude-plugin # the plugin and its skills
 
 - **"Let Claude read my capsules."** Claude can register NovaFabric's read-only MCP
   evidence server with Claude Code (`claude mcp add … nova mcp serve --scope <dir>`),
-  after asking. **Experimental**, and not in a published release yet: it needs an install
-  of `main` today; `uvx novafabric mcp serve` works from the next release. It never
+  after asking. **Experimental**, new in v0.110.0: it needs NovaFabric 0.110.0 or later
+  (`uvx novafabric mcp serve` launches it from PyPI). It never
   returns prompt or response content. This plugin does not bundle or start the server.
   See [MCP client setup](https://github.com/MSKazemi/novafabric/blob/main/docs/integrations/mcp-client-setup.md).
 

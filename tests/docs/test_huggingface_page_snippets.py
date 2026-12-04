@@ -1,6 +1,6 @@
 """The Hugging Face integration page only shows code that can be true.
 
-``docs/integrations/huggingface.md`` is experimental and unreleased, which makes drift the main risk:
+``docs/integrations/huggingface.md`` is experimental, which makes drift the main risk:
 a renamed function or keyword would leave the page teaching code that cannot run. This does not
 execute the snippets (several need ``smolagents`` or a live Hub); it checks, statically, that every
 Python block parses, every ``novafabric`` name it imports exists, every keyword argument it passes to

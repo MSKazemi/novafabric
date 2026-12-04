@@ -13,13 +13,14 @@ before submitting, because they change; the items below were checked against the
 
 ## 1. A release a registry client can install and start
 
-- [ ] **The server is in a published release.** *Not met.* It is on `main` only. The newest PyPI
-  release, v0.109.0, does not contain `novafabric.mcp.evidence_server`.
-- [ ] **It can be started from the installed package alone.** *Met on `main`, not in a release.*
+- [ ] **The server is in a published release.** *Met once v0.110.0 is on PyPI.* v0.110.0 is the
+  first release that contains `novafabric.mcp.evidence_server`; v0.109.0 does not. Check PyPI before
+  submitting.
+- [ ] **It can be started from the installed package alone.** *Met in v0.110.0.*
   `nova mcp serve --scope DIR` launches it (see the [server reference](mcp-evidence-server.md#start-it)),
   so a registry package entry can describe the launch as `uvx novafabric mcp serve --scope DIR`
-  through the package's `novafabric` console script. That launch works only once a published
-  release includes the command; check it against that release before submitting.
+  through the package's `novafabric` console script. Check that launch against the published
+  release before submitting.
 - [ ] **The launch arguments in the metadata match `--help` of that release**, including that
   `--scope` is required and has no default. The metadata must not invent a default scope.
 - [ ] **The status label is decided.** Either the server is no longer experimental, or the listing
@@ -65,8 +66,8 @@ All of these must name the same version on the day of submission:
 - [ ] `version` and the package `version` in the registry metadata;
 - [ ] `serverInfo.version` in the server's `initialize` answer (it reports `novafabric.__version__`);
 - [ ] the GitHub Release and tag;
-- [ ] the install line in the README and in [the client guide](mcp-client-setup.md), which today
-  says to install from `main` and must be changed to the release.
+- [ ] the install line in the README and in [the client guide](mcp-client-setup.md) (the guide
+  names `novafabric>=0.110.0`).
 
 ## 5. Evidence to keep with the submission
 

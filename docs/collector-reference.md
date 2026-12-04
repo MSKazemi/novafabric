@@ -67,9 +67,9 @@ release tag for the `collector/` module yet; you build them from a checkout.
 creates it, and `nova collector rebuild` and `NATSJetStreamConsumer` read it by default.
 The subject filter is `nova.evidence.>`. Change the forwarder's name with `--stream` or
 `NOVAFABRIC_SPOOL_STREAM`, and the consumers' with `--stream` or `NOVA_NATS_STREAM`; set
-both to the same value. Unreleased: up to v0.109.0 the Python consumers defaulted to
-`nova-evidence`, and the default changes to `NOVA_EVIDENCE` in the next release (see
-CHANGELOG `[Unreleased]`). If you created a stream by that name yourself and relied on the old
+both to the same value. Changed in v0.110.0: up to v0.109.0 the Python consumers defaulted to
+`nova-evidence`; from v0.110.0 the default is `NOVA_EVIDENCE` (see
+CHANGELOG `[0.110.0]`). If you created a stream by that name yourself and relied on the old
 default, set `NOVA_NATS_STREAM=nova-evidence`. A consumer whose stream does not exist stops
 with an error that names the stream, `NOVA_NATS_STREAM` and the `NOVA_EVIDENCE` default:
 `nova collector rebuild` prints `✗ JetStream stream '<name>' does not exist on the NATS

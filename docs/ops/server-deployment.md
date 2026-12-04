@@ -437,7 +437,7 @@ gh attestation verify novafabric-<X.Y.Z>-py3-none-any.whl --repo MSKazemi/novafa
 
 ### Quick start (bundled Postgres, evaluation only)
 
-The bundled Postgres has no default password on `main` (the chart refuses to render without
+The bundled Postgres has no default password from chart v0.110.0 on (the chart refuses to render without
 one; charts up to v0.109.0 defaulted to `nova`). Generate one and keep it: every later
 `helm upgrade` must pass the same value. Details, including upgrading an install that used the
 old default:
@@ -598,7 +598,7 @@ against the one database: first `nova db upgrade --backend postgres --revision h
 (the registry track, which the server's schema-skew guard checks; `dbRevision` pins
 this one, a registry-track revision such as `p0001`). Each track keeps its own
 version table, `alembic_version_metadata` and `alembic_version`, so neither
-overwrites the other's stamp (works today, unreleased). Earlier charts shared one
+overwrites the other's stamp (works today, new in v0.110.0). Earlier charts shared one
 `alembic_version` table: running the MetadataStore track stamped it `v005` and
 `nova server start` refused with `SchemaSkewError`, so a later chart ran only the
 registry track. A database stamped `v005` that way is repaired on upgrade: the

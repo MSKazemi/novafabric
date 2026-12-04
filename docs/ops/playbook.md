@@ -9,11 +9,12 @@
 > run a different version, read the release notes in [`docs/releases/`](../releases/) for every
 > version between yours and the one on this page before you follow it.
 >
-> **Refreshed on 2026-12-02 against `main`.** Work merged after v0.109.0 that is in no release yet is
-> marked **unreleased (main)**. It is not in the v0.109.0 wheel, image or chart, and reaches a release
-> only when the next version is tagged. The scripts it adds run from a source checkout of `main`.
-> §3a collects the parts an operator meets first. The unreleased Compose steps in §3a were checked
-> against the scripts' source and `--help`, not run against a live Docker host.
+> **Refreshed on 2026-12-02 against `main`, which became v0.110.0 (2026-12-04).** Work merged after
+> v0.109.0 is marked **new in v0.110.0**. It is not in the v0.109.0 wheel, image or chart that the
+> checks above were run against; the hashes, digests and signer identities in §2 are still
+> v0.109.0's (the v0.110.0 image is signed by `release-image.yml`, see §2b). The scripts it adds run from a
+> source checkout of the v0.110.0 tag. §3a collects the parts an operator meets first. The Compose steps
+> in §3a were checked against the scripts' source and `--help`, not run against a live Docker host.
 
 This page puts the operator's job in order, as numbered checklists. Install, check the install, check
 the release artifacts, back up, restore, upgrade, roll back, and recover from the most common failures.
@@ -51,10 +52,10 @@ the same number before tagging. So one number names all four for a given release
 | Laptop, CI job, researcher (CLI only) | [Installation](../installation.md) "Light" + [Getting Started](../getting-started.md) Step 1 | **works today** |
 | Local dashboard | [Installation](../installation.md) "Desktop" + [Dashboard](../dashboard.md) | core **works today**, dashboard **experimental** |
 | Shared server on one host (Postgres) | [Server deployment](server-deployment.md) Scenario 2, then Scenarios 3/4 for auth | **experimental** |
-| Container / Compose | [Server deployment](server-deployment.md) Scenario 6. v0.109.0's source-tree compose file hardcodes demo passwords; on `main` it requires real secrets and adds a preflight and a versioned bundle, **unreleased (main)** (§3a) | **experimental** |
+| Container / Compose | [Server deployment](server-deployment.md) Scenario 6. v0.109.0's source-tree compose file hardcodes demo passwords; from v0.110.0 it requires real secrets and adds a preflight and a versioned bundle, **new in v0.110.0** (§3a) | **experimental** |
 | Kubernetes (Helm) | [Helm chart README](../../deploy/helm/novafabric/README.md) + [Server deployment](server-deployment.md) Scenario 5 | **experimental** |
-| Single host under systemd (Ansible) | [Ansible role](../../deploy/ansible/README.md) + [Server deployment](server-deployment.md) Scenario 7. Not in v0.109.0, **unreleased (main)** | **experimental** |
-| Air-gapped site | [Air-gapped install](air-gapped-install.md) §2 (wheel mirroring). **Unreleased (main):** a signed bundle with a complete wheelhouse and a standard-library offline verifier ([Air-gapped install](air-gapped-install.md) §8), and an offline check of a whole air-gap release directory ([Installation](../installation.md#air-gap-release-directory-experimental)) | wheel mirroring **works today**; the bundle and directory check **experimental** |
+| Single host under systemd (Ansible) | [Ansible role](../../deploy/ansible/README.md) + [Server deployment](server-deployment.md) Scenario 7. Not in v0.109.0, **new in v0.110.0** | **experimental** |
+| Air-gapped site | [Air-gapped install](air-gapped-install.md) §2 (wheel mirroring). **New in v0.110.0:** a signed bundle with a complete wheelhouse and a standard-library offline verifier ([Air-gapped install](air-gapped-install.md) §8), and an offline check of a whole air-gap release directory ([Installation](../installation.md#air-gap-release-directory-experimental)) | wheel mirroring **works today**; the bundle and directory check **experimental** |
 | HPC / SLURM / cluster capture | [Operator guide](../operator-guide.md) §3 + [Cluster-scale migration](cluster-scale-migration.md) | **experimental**, partial |
 
 For every path side by side (OS, services, storage, auth, TLS, backup, upgrade, and what CI actually
@@ -66,7 +67,7 @@ runs for each one), see the [deployment matrix](deployment-matrix.md).
 - PostgreSQL **16**, the service image the CI integration tier runs.
 - Linux x86_64. The image is also built for arm64 but is not tested there.
 - No Kubernetes version is tested. v0.109.0's CI lints and packages the chart (`release-toolchain.yml`,
-  `publish-chart.yml`) but never installs it into a cluster. **Unreleased (main), experimental:**
+  `publish-chart.yml`) but never installs it into a cluster. **New in v0.110.0, experimental:**
   `helm-kind.yml` installs the chart in server mode in a Kind cluster, then upgrades and rolls it back,
   on pull requests that touch the chart or the server and nightly. The workflow pins no Kubernetes
   version (it takes the default node image of `helm/kind-action` v1.15.2), and it does not upgrade from
@@ -102,7 +103,7 @@ For another version, derive the same values from the same sources (the commands 
 Do not copy them from this page. A signed, machine-readable release manifest that carries these values
 is not published today. It is tracked in issue #221 (open); an unsigned, offline generator and checker
 for such a manifest is in the repository as an experimental first step, not yet used by any release
-([Release manifest](../release-manifest.md)). **Unreleased (main), experimental:**
+([Release manifest](../release-manifest.md)). **New in v0.110.0, experimental:**
 `scripts/verify_airgap_release.py` checks a whole air-gap directory (artifacts, Compose bundle, image
 archives) against such a manifest, offline
 ([Installation](../installation.md#air-gap-release-directory-experimental)). The manifest is unsigned,
@@ -224,10 +225,9 @@ What does exist today:
 4. Do not expose `nova serve` (the dashboard) beyond loopback as a substitute for a server. It is not
    read-only ([Installation](../installation.md), "Desktop").
 
-### 3a. Single-host Docker Compose from `main` (unreleased (main), experimental)
+### 3a. Single-host Docker Compose (new in v0.110.0, experimental)
 
-None of this is in v0.109.0. It applies to a checkout of `main`, and to the first release tagged
-after it. [Installation](../installation.md#docker-compose-stack-first-run) is the detailed page; this
+None of this is in v0.109.0. It applies to a checkout of the v0.110.0 tag (or later). [Installation](../installation.md#docker-compose-stack-first-run) is the detailed page; this
 is the order to run it in. Every script below is Python 3 standard library only. The steps were
 checked against the scripts and the `Makefile`, not run against a live Docker host for this page.
 
@@ -383,11 +383,11 @@ restore: experimental, not run for this page.**
    `nova restore` reported success and `nova verify` still passes. Workaround, after
    `nova backup verify` has passed on the set: recreate only the empty directory
    (`mkdir "<restored-capsule-dir>/inputs"`). `nova validate` and `nova verify` then both exit 0. Do not
-   copy or edit any file inside the capsule. On `main` (unreleased), `nova restore` recreates a
+   copy or edit any file inside the capsule. From v0.110.0, `nova restore` recreates a
    capsule's missing `inputs/` and `outputs/` itself, for sets made by any version, so this step is
    needed only with the v0.109.0 binary.
-5. Rehearse it with the scripted single-host restore drill, `scripts/backup_restore_drill.py` on
-   `main` (unreleased): [Backup & Restore Runbook](backup-restore.md) §1.8. CI runs it on every
+5. Rehearse it with the scripted single-host restore drill, `scripts/backup_restore_drill.py` (new in
+   v0.110.0): [Backup & Restore Runbook](backup-restore.md) §1.8. CI runs it on every
    change to the backup code, nightly, and once with the previous release making the set.
 
 Moving capsules between instances, rather than restoring one: `nova export-blob` + `nova import`,
@@ -423,7 +423,7 @@ Scenario 5). A chart newer than v0.109.0 with the bundled Postgres also refuses 
 `postgres.auth.password` is set to the password the database already has (`nova` for the old
 default; [upgrade guide §6](upgrade-guide.md#6-version-specific-upgrade-notes)). Not run for this page.
 
-> **Container and Helm server mode migrate both tracks** (works today, unreleased). The image
+> **Container and Helm server mode migrate both tracks** (works today, new in v0.110.0). The image
 > entrypoint and the Helm init container run the MetadataStore track
 > (`nova db upgrade --backend postgres`) and then the registry track
 > (`nova db upgrade --track registry --backend postgres`) against the one database. Each track keeps
@@ -469,9 +469,9 @@ First moves for any incident ([Incident runbook](incident-runbook.md)):
 | Server refuses with `E-SKEW-AHEAD` | old code on a newer schema (§8), or the container/Helm defect (§7) | [Upgrade guide](upgrade-guide.md) §4a |
 | Server refuses with `Database schema revision v005 is not known to this build` (the `E-SKEW-AHEAD` refusal), or the init container crash-loops with Alembic's `Can't locate revision` for `v005` | the database was stamped by an old container/Helm migration step (§7) and the registry track ran before the MetadataStore track moved the stamp | Upgrade to a chart/image that migrates both tracks, or run `nova db upgrade --backend postgres` before the registry track: [Upgrade guide](upgrade-guide.md) §4b |
 | `nova db upgrade` or the init container fails with `Refusing to migrate: both alembic_version (…) and alembic_version_metadata (…) hold a MetadataStore stamp` (or `… expected exactly one`) | the two version tables disagree; the stamp move never guesses | Inspect both tables and keep one stamp: [Upgrade guide](upgrade-guide.md) §4b |
-| `make dev-up` prints `timed out waiting for novafabric-serve (60s)` (unreleased (main)) | `make dev-logs` for a permission error under `/data/nova`; `ls -ln "${NOVA_DATA_DIR:-$HOME/novafabric-data}"` for the owner | §3a step 3b, then `make dev-up` again |
-| `docker compose` stops with `NOVA_POSTGRES_PASSWORD is not set` (unreleased (main)) | the compose file has no password defaults: run `python3 scripts/compose_bootstrap.py` | §3a |
-| Compose preflight prints a FAIL (unreleased (main)) | apply the `fix:` line printed under it, then run it again | [Installation](../installation.md#preflight-before-docker-compose-up-experimental) |
+| `make dev-up` prints `timed out waiting for novafabric-serve (60s)` (new in v0.110.0) | `make dev-logs` for a permission error under `/data/nova`; `ls -ln "${NOVA_DATA_DIR:-$HOME/novafabric-data}"` for the owner | §3a step 3b, then `make dev-up` again |
+| `docker compose` stops with `NOVA_POSTGRES_PASSWORD is not set` (new in v0.110.0) | the compose file has no password defaults: run `python3 scripts/compose_bootstrap.py` | §3a |
+| Compose preflight prints a FAIL (new in v0.110.0) | apply the `fix:` line printed under it, then run it again | [Installation](../installation.md#preflight-before-docker-compose-up-experimental) |
 | `/readyz` fails, or the pod restart-loops | read the `checks` object in the `/readyz` body | [Incident runbook](incident-runbook.md) §1 |
 | Every request returns 401 | the local token is in `$NOVAFABRIC_HOME/.server-token`; under systemd/containers it is not printed | [Incident runbook](incident-runbook.md) §2 |
 | `nova verify` fails a check | read the itemised ✓/✗ lines. Treat a signature failure as an integrity incident | [Incident runbook](incident-runbook.md) §6 |
@@ -487,7 +487,7 @@ First moves for any incident ([Incident runbook](incident-runbook.md)):
 - **Release engineering** (cutting a tag, the CI-green gate): [release process](../release-process.md).
 - **A signed release manifest, post-publish verification from a clean runner, and yank/deprecate
   procedures:** issue #221 (open). Not available in v0.109.0.
-- **Merged on `main` after v0.109.0, linked above, unreleased (main):** the complete air-gap wheelhouse
+- **New in v0.110.0, linked above:** the complete air-gap wheelhouse
   with an offline verifier ([Air-gapped install](air-gapped-install.md) §8), the Compose secrets
   bootstrap, preflight and release bundle (§3a), the Kind install smoke for the chart (§1), and the
   single-host Ansible role (§1).
