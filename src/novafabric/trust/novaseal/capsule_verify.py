@@ -27,7 +27,7 @@ import logging
 import os
 import stat
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
@@ -654,6 +654,12 @@ def signer_chain_check(
     try:
         anchors = load_ca_bundle(bundle_path.read_bytes())
         store = load_crl_directory(crl_dir) if crl_dir is not None else None
+        if store is not None and validation_time is not None:
+            # Revocation as of genTime, CRL currency judged now (as the TSA chain does,
+            # ADR-0070): judged at genTime, every CRL synced since reads "stale", so a
+            # certificateHold in the current CRL would be skipped and --crl-strict would
+            # fail every timestamped capsule.
+            store = replace(store, freshness_time=datetime.datetime.now(datetime.UTC))
         outcome = verify_dsse_signer_chain(
             dsse_bytes,
             anchors,
@@ -687,12 +693,16 @@ def trusted_signing_time(tsa_check: AnchorCheck | None) -> datetime.datetime | N
     Only a token that passed :func:`tsa_chain_check` counts: its signature, EKU and
     chain verified against the verifier's own TSA anchors, and its message imprint
     is the SHA-256 of ``manifest.dsse``, so it proves this envelope existed at
-    genTime. A token checked against nothing, or one that failed, is ignored.
+    genTime. A token checked against nothing, or one that failed, is ignored, and so
+    is a genTime later than now.
     """
     if tsa_check is None or not tsa_check.ok or tsa_check.gen_time is None:
         return None
     when = datetime.datetime.fromisoformat(tsa_check.gen_time)
-    return when if when.tzinfo is not None else when.replace(tzinfo=datetime.UTC)
+    when = when if when.tzinfo is not None else when.replace(tzinfo=datetime.UTC)
+    # A genTime in the future (a skewed or misbehaving TSA) proves nothing about the
+    # past and could validate a not-yet-valid certificate: validate now instead.
+    return when if when <= datetime.datetime.now(datetime.UTC) else None
 
 
 def tsa_chain_check(

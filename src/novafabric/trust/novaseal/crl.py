@@ -44,8 +44,8 @@ its ``genTime``, but any CRL synced today has ``thisUpdate`` after ``genTime``. 
 :attr:`CrlStore.freshness_time` to the verification instant judges CRL currency *now*
 while revocation entries are still evaluated as of the validation time — so a CRL
 that is current now answers "was this certificate revoked at ``genTime``?". Without
-it (the default, used by the signer chain, which is validated at "now" anyway) both
-are the same instant.
+it (the default, used by a signer chain validated at "now") both are the same instant.
+A signer chain validated at a trusted timestamp's genTime sets it too (ADR-0327).
 
 Bounded input: at most :data:`DEFAULT_MAX_CRL_FILES` candidate files (more is a
 :class:`CrlStoreError` — fail closed rather than silently truncate) and

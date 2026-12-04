@@ -14,6 +14,9 @@ Acceptance criteria:
   now: the expired leaf fails exactly as before.
 * A genTime after the leaf expired fails: the timestamp does not extend a certificate.
 * A ``keyCompromise`` revocation published after genTime still fails the chain.
+* CRL currency is judged now while revocation is evaluated as of genTime: a certificate
+  on hold in today's CRL fails, and ``crl_strict`` with current CRLs passes.
+* A genTime in the future is ignored (the chain is validated now).
 * ``nova verify --json`` reports ``ca_chain_validated_at``.
 """
 
@@ -295,3 +298,53 @@ def test_cli_json_reports_the_validation_time(
     doc = json.loads(result.output)
     assert doc["ca_chain_ok"] is True
     assert doc["ca_chain_validated_at"] == SIGNED_AT.isoformat()
+
+
+def _crls(tmp_path: Path, pki: Pki, *revoked: Revoked) -> Path:
+    """Current CRLs for the signer PKI (issued today), with *revoked* on the intermediate's."""
+    crl_dir = tmp_path / "crls"
+    crl_dir.mkdir(exist_ok=True)
+    (crl_dir / "intermediate.crl").write_bytes(crl_der(make_crl(pki.intermediate, revoked)))
+    (crl_dir / "root.crl").write_bytes(crl_der(make_crl(pki.root)))
+    (crl_dir / "tsa-root.crl").write_bytes(crl_der(make_crl(pki.tsa_root)))
+    return crl_dir
+
+
+def test_a_hold_in_the_current_crl_fails_at_the_trusted_timestamp(
+    tmp_path: Path, pki: Pki, sealed: tuple[Path, bytes]
+) -> None:
+    """Attack review F1: CRL currency judged at genTime skipped today's certificateHold."""
+    capsule_dir, dsse = sealed
+    ca, tsa_ca = _bundles(tmp_path, pki)
+    _stamp(capsule_dir, pki, dsse, SIGNED_AT)
+    hold = Revoked(
+        pki.leaf.cert.serial_number, SIGNED_AT - 50 * DAY, x509.ReasonFlags.certificate_hold
+    )
+    report = verify_capsule(
+        capsule_dir, ca_bundle=ca, tsa_ca_bundle=tsa_ca, crl_dir=_crls(tmp_path, pki, hold)
+    )
+    assert report.chain_check is not None and not report.chain_check.ok, report.chain_check.reason
+
+
+def test_strict_crls_that_are_current_now_pass_at_the_trusted_timestamp(
+    tmp_path: Path, pki: Pki, sealed: tuple[Path, bytes]
+) -> None:
+    """Attack review F2: with currency judged at genTime every current CRL read stale."""
+    capsule_dir, dsse = sealed
+    ca, tsa_ca = _bundles(tmp_path, pki)
+    _stamp(capsule_dir, pki, dsse, SIGNED_AT)
+    report = verify_capsule(
+        capsule_dir,
+        ca_bundle=ca,
+        tsa_ca_bundle=tsa_ca,
+        crl_dir=_crls(tmp_path, pki),
+        crl_strict=True,
+    )
+    assert report.chain_check is not None and report.chain_check.ok, report.chain_check.reason
+    assert report.chain_check.validated_at == SIGNED_AT.isoformat()
+
+
+def test_a_future_gen_time_is_ignored() -> None:
+    """Attack review F4: a skewed TSA must not validate a not-yet-valid certificate."""
+    future = datetime.datetime.now(datetime.UTC) + 20 * DAY
+    assert trusted_signing_time(AnchorCheck(True, "ok", gen_time=future.isoformat())) is None

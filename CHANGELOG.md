@@ -19,7 +19,8 @@ longer forwards the submitting shell's environment (ADR-0270).
   signer chain at the token's genTime instead of now. A capsule sealed by a local identity
   (leaf valid 5 years) no longer fails after the leaf expires. Without a trusted timestamp
   nothing changes. Revocation is evaluated as of genTime; a `keyCompromise` revocation still
-  fails the chain whenever it was published. `nova verify --json` and
+  fails the chain whenever it was published, and CRL currency is judged at verification time.
+  A genTime later than now is ignored. `nova verify --json` and
   `POST /api/runs/{run_id}/verify` add `ca_chain_validated_at` (`null` = verification time).
 
 ## [0.110.0] - 2026-12-04
