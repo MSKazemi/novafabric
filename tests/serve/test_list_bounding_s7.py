@@ -39,7 +39,7 @@ from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-s7-bounding"
 HEADERS = {"host": "127.0.0.1:4321"}
-AUTH = {"token": VALID_TOKEN}
+AUTH_HEADERS = {**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 def _make_client(tmp_path: Path, db: Path | None = None) -> TestClient:
@@ -85,7 +85,7 @@ class TestRunsSearchKeyset:
 
     def _get(self, client: TestClient, **params: str | int) -> dict:
         r = client.get(
-            "/api/runs/search", params={**AUTH, **params}, headers=HEADERS
+            "/api/runs/search", params=params, headers=AUTH_HEADERS
         )
         assert r.status_code == 200
         return r.json()
@@ -120,7 +120,7 @@ class TestRunsSearchKeyset:
 
     def test_limit_over_cap_rejected(self, client: TestClient) -> None:
         r = client.get(
-            "/api/runs/search", params={**AUTH, "limit": 9999}, headers=HEADERS
+            "/api/runs/search", params={"limit": 9999}, headers=AUTH_HEADERS
         )
         assert r.status_code == 422
 
@@ -166,8 +166,8 @@ class TestPolicyRecentDecisions:
         _write_audit(audit_file, 5)
         r = client.get(
             "/api/policy/recent-decisions",
-            params={**AUTH, "limit": 2},
-            headers=HEADERS,
+            params={"limit": 2},
+            headers=AUTH_HEADERS,
         )
         assert r.status_code == 200
         body = r.json()
@@ -185,11 +185,11 @@ class TestPolicyRecentDecisions:
         seen: list[str] = []
         cursor: int | None = None
         for _ in range(10):
-            params: dict = {**AUTH, "limit": 2}
+            params: dict = {"limit": 2}
             if cursor is not None:
                 params["cursor"] = cursor
             body = client.get(
-                "/api/policy/recent-decisions", params=params, headers=HEADERS
+                "/api/policy/recent-decisions", params=params, headers=AUTH_HEADERS
             ).json()
             seen.extend(body["decision_ids"])
             cursor = body["next_cursor"]
@@ -203,8 +203,8 @@ class TestPolicyRecentDecisions:
         _write_audit(audit_file, 3)
         body = client.get(
             "/api/policy/recent-decisions",
-            params={**AUTH, "limit": 50},
-            headers=HEADERS,
+            params={"limit": 50},
+            headers=AUTH_HEADERS,
         ).json()
         assert len(body["decision_ids"]) == 3
         assert body["truncated"] is False
@@ -214,8 +214,8 @@ class TestPolicyRecentDecisions:
         client, _ = stack
         r = client.get(
             "/api/policy/recent-decisions",
-            params={**AUTH, "limit": 999},
-            headers=HEADERS,
+            params={"limit": 999},
+            headers=AUTH_HEADERS,
         )
         assert r.status_code == 422
 
@@ -226,15 +226,15 @@ class TestPolicyRecentDecisions:
         client, _ = stack
         r = client.get(
             "/api/policy/recent-decisions",
-            params={**AUTH, "cursor": "garbage"},
-            headers=HEADERS,
+            params={"cursor": "garbage"},
+            headers=AUTH_HEADERS,
         )
         assert r.status_code == 422
 
     def test_missing_log_keeps_shape(self, stack: tuple[TestClient, Path]) -> None:
         client, _ = stack
         body = client.get(
-            "/api/policy/recent-decisions", params=AUTH, headers=HEADERS
+            "/api/policy/recent-decisions", headers=AUTH_HEADERS
         ).json()
         assert body == {"decision_ids": [], "next_cursor": None, "truncated": False}
 
@@ -258,11 +258,11 @@ class TestPolicyExplain:
         seen: list[str] = []
         cursor: int | None = None
         for _ in range(10):
-            params: dict = {**AUTH, "decision_id": "dec-same", "limit": 2}
+            params: dict = {"decision_id": "dec-same", "limit": 2}
             if cursor is not None:
                 params["cursor"] = cursor
             body = client.get(
-                "/api/policy/explain", params=params, headers=HEADERS
+                "/api/policy/explain", params=params, headers=AUTH_HEADERS
             ).json()
             assert body["ok"] is True
             assert body["decision_id"] == "dec-same"
@@ -280,14 +280,14 @@ class TestPolicyExplain:
         _write_audit(audit_file, 3, decision_id="dec-x")
         body = client.get(
             "/api/policy/explain",
-            params={**AUTH, "decision_id": "dec-x", "limit": 2},
-            headers=HEADERS,
+            params={"decision_id": "dec-x", "limit": 2},
+            headers=AUTH_HEADERS,
         ).json()
         assert body["truncated"] is True
         body = client.get(
             "/api/policy/explain",
-            params={**AUTH, "decision_id": "dec-x", "limit": 100},
-            headers=HEADERS,
+            params={"decision_id": "dec-x", "limit": 100},
+            headers=AUTH_HEADERS,
         ).json()
         assert body["truncated"] is False
         assert body["next_cursor"] is None
@@ -296,8 +296,8 @@ class TestPolicyExplain:
         client, _ = stack
         r = client.get(
             "/api/policy/explain",
-            params={**AUTH, "decision_id": "x", "limit": 1001},
-            headers=HEADERS,
+            params={"decision_id": "x", "limit": 1001},
+            headers=AUTH_HEADERS,
         )
         assert r.status_code == 422
 
@@ -307,8 +307,8 @@ class TestPolicyExplain:
         client, _ = stack
         body = client.get(
             "/api/policy/explain",
-            params={**AUTH, "decision_id": "abc"},
-            headers=HEADERS,
+            params={"decision_id": "abc"},
+            headers=AUTH_HEADERS,
         ).json()
         assert body["ok"] is False
         assert body["entries"] == []
@@ -369,7 +369,7 @@ class TestLineageEdgesBounding:
 
     def _get(self, client: TestClient, **params: str | int) -> dict:
         r = client.get(
-            "/api/lineage/edges", params={**AUTH, **params}, headers=HEADERS
+            "/api/lineage/edges", params=params, headers=AUTH_HEADERS
         )
         assert r.status_code == 200
         return r.json()
@@ -411,7 +411,7 @@ class TestLineageEdgesBounding:
 
     def test_limit_over_cap_rejected(self, client: TestClient) -> None:
         r = client.get(
-            "/api/lineage/edges", params={**AUTH, "limit": 999999}, headers=HEADERS
+            "/api/lineage/edges", params={"limit": 999999}, headers=AUTH_HEADERS
         )
         assert r.status_code == 422
 
@@ -453,7 +453,7 @@ class TestEntityQueueBounding:
         client, queue_db = stack
         self._enqueue(queue_db, 5)
         r = client.get(
-            "/api/kg/entity-queue", params={**AUTH, "limit": 2}, headers=HEADERS
+            "/api/kg/entity-queue", params={"limit": 2}, headers=AUTH_HEADERS
         )
         assert r.status_code == 200
         body = r.json()
@@ -469,7 +469,7 @@ class TestEntityQueueBounding:
         client, queue_db = stack
         self._enqueue(queue_db, 3)
         body = client.get(
-            "/api/kg/entity-queue", params=AUTH, headers=HEADERS
+            "/api/kg/entity-queue", headers=AUTH_HEADERS
         ).json()
         assert body["count"] == 3
         assert body["total"] == 3
@@ -478,7 +478,7 @@ class TestEntityQueueBounding:
     def test_limit_over_cap_rejected(self, stack: tuple[TestClient, Path]) -> None:
         client, _ = stack
         r = client.get(
-            "/api/kg/entity-queue", params={**AUTH, "limit": 1001}, headers=HEADERS
+            "/api/kg/entity-queue", params={"limit": 1001}, headers=AUTH_HEADERS
         )
         assert r.status_code == 422
 
@@ -515,7 +515,7 @@ class TestAdminTokensBounding:
 
     def test_bounded_newest_first_with_truncated(self, client: TestClient) -> None:
         r = client.get(
-            "/api/admin/tokens", params={**AUTH, "limit": 2}, headers=HEADERS
+            "/api/admin/tokens", params={"limit": 2}, headers=AUTH_HEADERS
         )
         assert r.status_code == 200
         body = r.json()
@@ -532,11 +532,11 @@ class TestAdminTokensBounding:
         seen: list[str] = []
         cursor: int | None = None
         for _ in range(10):
-            params: dict = {**AUTH, "limit": 2}
+            params: dict = {"limit": 2}
             if cursor is not None:
                 params["cursor"] = cursor
             body = client.get(
-                "/api/admin/tokens", params=params, headers=HEADERS
+                "/api/admin/tokens", params=params, headers=AUTH_HEADERS
             ).json()
             seen.extend(t["fingerprint"] for t in body["tokens"])
             cursor = body["next_cursor"]
@@ -547,13 +547,13 @@ class TestAdminTokensBounding:
 
     def test_limit_over_cap_rejected(self, client: TestClient) -> None:
         r = client.get(
-            "/api/admin/tokens", params={**AUTH, "limit": 5000}, headers=HEADERS
+            "/api/admin/tokens", params={"limit": 5000}, headers=AUTH_HEADERS
         )
         assert r.status_code == 422
 
     def test_malformed_byte_cursor_rejected(self, client: TestClient) -> None:
         r = client.get(
-            "/api/admin/tokens", params={**AUTH, "cursor": "junk"}, headers=HEADERS
+            "/api/admin/tokens", params={"cursor": "junk"}, headers=AUTH_HEADERS
         )
         assert r.status_code == 422
 
@@ -580,7 +580,7 @@ class TestAdminApiKeysBounding:
             create_key(f"user{i}@x", ["reader"], actor="seed", db_path=db)
         client = _make_client(tmp_path, db)
         r = client.get(
-            "/api/admin/api-keys", params={**AUTH, "limit": 2}, headers=HEADERS
+            "/api/admin/api-keys", params={"limit": 2}, headers=AUTH_HEADERS
         )
         assert r.status_code == 200
         body = r.json()
@@ -597,7 +597,7 @@ class TestAdminApiKeysBounding:
         create_key("solo@x", ["reader"], actor="seed", db_path=db)
         client = _make_client(tmp_path, db)
         body = client.get(
-            "/api/admin/api-keys", params=AUTH, headers=HEADERS
+            "/api/admin/api-keys", headers=AUTH_HEADERS
         ).json()
         assert body["total"] == 1
         assert body["truncated"] is False
@@ -605,7 +605,7 @@ class TestAdminApiKeysBounding:
     def test_limit_over_cap_rejected(self, tmp_path: Path) -> None:
         client = _make_client(tmp_path, tmp_path / "registry.db")
         r = client.get(
-            "/api/admin/api-keys", params={**AUTH, "limit": 9999}, headers=HEADERS
+            "/api/admin/api-keys", params={"limit": 9999}, headers=AUTH_HEADERS
         )
         assert r.status_code == 422
 
@@ -637,7 +637,7 @@ class TestAssetEvalHistoryBounding:
 
     def test_bounded_with_total_and_truncated(self, client: TestClient) -> None:
         r = client.get(
-            "/api/assets/a1", params={**AUTH, "eval_limit": 3}, headers=HEADERS
+            "/api/assets/a1", params={"eval_limit": 3}, headers=AUTH_HEADERS
         )
         assert r.status_code == 200
         body = r.json()
@@ -649,14 +649,14 @@ class TestAssetEvalHistoryBounding:
         assert body["id"] == "a1"  # existing keys preserved
 
     def test_not_truncated_within_default(self, client: TestClient) -> None:
-        body = client.get("/api/assets/a1", params=AUTH, headers=HEADERS).json()
+        body = client.get("/api/assets/a1", headers=AUTH_HEADERS).json()
         assert len(body["eval_results"]) == 7
         assert body["eval_results_total"] == 7
         assert body["eval_results_truncated"] is False
 
     def test_limit_over_cap_rejected(self, client: TestClient) -> None:
         r = client.get(
-            "/api/assets/a1", params={**AUTH, "eval_limit": 501}, headers=HEADERS
+            "/api/assets/a1", params={"eval_limit": 501}, headers=AUTH_HEADERS
         )
         assert r.status_code == 422
 

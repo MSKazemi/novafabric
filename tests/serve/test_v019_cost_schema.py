@@ -22,7 +22,7 @@ from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-1234567890abcdef"
 HEADERS = {"host": "127.0.0.1:4321"}
-TOKEN_Q = f"token={VALID_TOKEN}"
+AUTH_HEADERS = {**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 @pytest.fixture
@@ -71,7 +71,7 @@ def client(capsule_dir: Path, tmp_path: Path) -> Iterator[TestClient]:
 
 class TestCostRoutes:
     def test_pricing_returns_known_models(self, client: TestClient) -> None:
-        res = client.get(f"/api/cost/pricing?{TOKEN_Q}", headers=HEADERS)
+        res = client.get("/api/cost/pricing", headers=AUTH_HEADERS)
         assert res.status_code == 200
         body = res.json()
         models = {row["model"] for row in body["pricing"]}
@@ -94,7 +94,7 @@ class TestCostRoutes:
         monkeypatch.setenv(
             "NOVA_EVIDENCE_DUCKDB_PATH", str(tmp_path / "test_ev.duckdb")
         )
-        res = client.get(f"/api/cost/report?{TOKEN_Q}", headers=HEADERS)
+        res = client.get("/api/cost/report", headers=AUTH_HEADERS)
         assert res.status_code == 200
         body = res.json()
         # Local self-contained fallback: ok=True and an empty by_model list.
@@ -119,7 +119,7 @@ class TestCostRoutes:
         """
         monkeypatch.setenv("NOVA_CLICKHOUSE_URL", "http://clickhouse:8123")
         res = client.get(
-            f"/api/cost/report?run_id=run_xyz&days=14&{TOKEN_Q}", headers=HEADERS
+            "/api/cost/report?run_id=run_xyz&days=14", headers=AUTH_HEADERS
         )
         assert res.status_code == 200
         body = res.json()
@@ -131,7 +131,7 @@ class TestCostRoutes:
 
     def test_report_days_validation(self, client: TestClient) -> None:
         # days out of range → 422
-        res = client.get(f"/api/cost/report?days=9999&{TOKEN_Q}", headers=HEADERS)
+        res = client.get("/api/cost/report?days=9999", headers=AUTH_HEADERS)
         assert res.status_code == 422
 
     def test_pricing_requires_auth(self, client: TestClient) -> None:
@@ -146,7 +146,7 @@ class TestSchemaRoutes:
     def test_list_returns_all_event_types(self, client: TestClient) -> None:
         # 25 baseline (ADR-0066) + 8 extended span taxonomy (ADR-0082)
         # + 1 EndpointRouted (ADR-0220) = 34.
-        res = client.get(f"/api/schema/list?{TOKEN_Q}", headers=HEADERS)
+        res = client.get("/api/schema/list", headers=AUTH_HEADERS)
         assert res.status_code == 200
         body = res.json()
         assert body["event_type_count"] == 34
@@ -159,7 +159,7 @@ class TestSchemaRoutes:
         assert "VectorRetrievalCompleted" in body["event_types"]
 
     def test_list_returns_categorised_events(self, client: TestClient) -> None:
-        res = client.get(f"/api/schema/list?{TOKEN_Q}", headers=HEADERS)
+        res = client.get("/api/schema/list", headers=AUTH_HEADERS)
         assert res.status_code == 200
         body = res.json()
         cats = body["categories"]
@@ -169,7 +169,7 @@ class TestSchemaRoutes:
         assert "ModelCallCompleted" in cats["Model calls"]
 
     def test_list_returns_pydantic_models(self, client: TestClient) -> None:
-        res = client.get(f"/api/schema/list?{TOKEN_Q}", headers=HEADERS)
+        res = client.get("/api/schema/list", headers=AUTH_HEADERS)
         assert res.status_code == 200
         body = res.json()
         names = {m["name"] for m in body["pydantic_models"]}
@@ -180,7 +180,7 @@ class TestSchemaRoutes:
             assert len(m["fields"]) > 0
 
     def test_list_schema_version_is_1_0_0(self, client: TestClient) -> None:
-        res = client.get(f"/api/schema/list?{TOKEN_Q}", headers=HEADERS)
+        res = client.get("/api/schema/list", headers=AUTH_HEADERS)
         assert res.status_code == 200
         assert res.json()["schema_version"] == "1.0.0"
 

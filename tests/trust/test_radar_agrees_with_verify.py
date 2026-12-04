@@ -259,8 +259,7 @@ def test_serve_verify_endpoint_reports_a_tampered_capsule_invalid(
     with TestClient(api) as client:
         body = client.post(
             f"/api/runs/{a.name}/verify",
-            params={"token": token},
-            headers={"host": "127.0.0.1:4321"},
+            headers={"host": "127.0.0.1:4321", "Authorization": f"Bearer {token}"},
         ).json()
     assert body["signature_ok"] is True
     assert body["capsule_binding_ok"] is False

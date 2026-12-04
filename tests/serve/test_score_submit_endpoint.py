@@ -98,7 +98,7 @@ def _body(**over: Any) -> dict[str, Any]:
 
 def _post(client: TestClient, body: dict[str, Any], run_id: str = RUN_ID):
     return client.post(
-        f"/api/runs/{run_id}/scores?token={VALID_TOKEN}", json=body, headers=HEADERS
+        f"/api/runs/{run_id}/scores", json=body, headers={**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"}
     )
 
 

@@ -42,7 +42,6 @@ from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-1234567890abcdef"
 HEADERS = {"host": "127.0.0.1:4321"}
-TOKEN_Q = f"token={VALID_TOKEN}"
 SUBJECT = "seeded-erasure-subject@example.com"
 
 
@@ -119,15 +118,16 @@ def _dek_exists(home: Path, subject: str = SUBJECT) -> bool:
 
 def _post(client: TestClient, body: dict):  # -> httpx.Response
     return client.post(
-        f"/api/compliance/erasure/request?{TOKEN_Q}", json=body, headers=HEADERS
+        "/api/compliance/erasure/request", json=body, headers={**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"}
     )
 
 
 def _status(client: TestClient, **params: str) -> dict:
     query = "&".join(f"{k}={v}" for k, v in params.items())
-    sep = "&" if query else ""
+    sep = "?" if query else ""
     res = client.get(
-        f"/api/compliance/erasure/status?{TOKEN_Q}{sep}{query}", headers=HEADERS
+        f"/api/compliance/erasure/status{sep}{query}",
+        headers={**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"},
     )
     assert res.status_code == 200
     return res.json()

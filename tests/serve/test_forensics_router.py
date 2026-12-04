@@ -29,7 +29,7 @@ from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-1234567890abcdef"
 HEADERS = {"host": "127.0.0.1:4321"}
-TOKEN_Q = f"token={VALID_TOKEN}"
+AUTH_HEADERS = {**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"}
 RUN_ID = "01FORENSICSTEST0000000001"
 
 
@@ -96,7 +96,7 @@ class TestAuth:
 
 class TestHappyPath:
     def test_timeline_ordered_and_bounded(self, client: TestClient) -> None:
-        res = client.get(f"/api/runs/{RUN_ID}/forensics-timeline?{TOKEN_Q}", headers=HEADERS)
+        res = client.get(f"/api/runs/{RUN_ID}/forensics-timeline", headers=AUTH_HEADERS)
         assert res.status_code == 200
         body = res.json()
         assert body["incident_id"] == RUN_ID
@@ -109,7 +109,7 @@ class TestHappyPath:
         assert "does not establish causation" in body["honesty_line"]
 
     def test_lineage_gap_always_reported(self, client: TestClient) -> None:
-        res = client.get(f"/api/runs/{RUN_ID}/forensics-timeline?{TOKEN_Q}", headers=HEADERS)
+        res = client.get(f"/api/runs/{RUN_ID}/forensics-timeline", headers=AUTH_HEADERS)
         gaps = res.json()["gaps"]
         assert any("lineage" in g for g in gaps)
 
@@ -120,7 +120,7 @@ class TestHappyPath:
         (cdir / "model-calls.jsonl").write_text(
             json.dumps({"call_id": "no_ts", "model": "gpt-4o-mini"}) + "\n"
         )
-        res = client.get(f"/api/runs/{RUN_ID}/forensics-timeline?{TOKEN_Q}", headers=HEADERS)
+        res = client.get(f"/api/runs/{RUN_ID}/forensics-timeline", headers=AUTH_HEADERS)
         assert res.status_code == 200
         body = res.json()
         assert not any(e["kind"] == "model-call" for e in body["events"])
@@ -131,7 +131,7 @@ class TestHappyPath:
         (cdir / "capsule.yaml").write_text(
             yaml.safe_dump(_manifest(finished_at=None, status="running"))
         )
-        res = client.get(f"/api/runs/{RUN_ID}/forensics-timeline?{TOKEN_Q}", headers=HEADERS)
+        res = client.get(f"/api/runs/{RUN_ID}/forensics-timeline", headers=AUTH_HEADERS)
         assert res.status_code == 200
         kinds = [e["kind"] for e in res.json()["events"]]
         assert kinds.count("run") == 1
@@ -139,9 +139,9 @@ class TestHappyPath:
 
 class TestErrors:
     def test_unknown_run_is_404(self, client: TestClient) -> None:
-        res = client.get(f"/api/runs/does-not-exist/forensics-timeline?{TOKEN_Q}", headers=HEADERS)
+        res = client.get("/api/runs/does-not-exist/forensics-timeline", headers=AUTH_HEADERS)
         assert res.status_code == 404
 
     def test_path_traversal_is_400(self, client: TestClient) -> None:
-        res = client.get(f"/api/runs/..%2F..%2Fetc/forensics-timeline?{TOKEN_Q}", headers=HEADERS)
+        res = client.get("/api/runs/..%2F..%2Fetc/forensics-timeline", headers=AUTH_HEADERS)
         assert res.status_code in (400, 404)

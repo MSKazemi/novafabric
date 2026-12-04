@@ -673,8 +673,7 @@ class TestTimestampAbsence:
         with TestClient(api) as client:
             res = client.post(
                 f"/api/runs/{capsule.name}/verify",
-                params={"token": token},
-                headers={"host": "127.0.0.1:4321"},
+                headers={"host": "127.0.0.1:4321", "Authorization": f"Bearer {token}"},
             )
         assert res.status_code == 200, res.text
         body = res.json()

@@ -30,7 +30,6 @@ from novafabric.serve.app import create_app
 from novafabric.trust.novaseal import KeyConfig, NovaSeal
 
 TOKEN = "audit-coverage-token"
-AUTH = {"token": TOKEN}
 HOST = {"host": "127.0.0.1:4321"}
 KINDS = ["valid", "absent", "tampered_member", "tampered_manifest", "corrupt_envelope",
          "seal_symlink", "seal_regular_file"]
@@ -108,7 +107,7 @@ def _make(store: Path, kind: str, work: Path, name: str = "cap") -> Path:
 def _coverage(client: TestClient, threshold: float = 0.0) -> dict:  # type: ignore[type-arg]
     resp = client.get(
         "/api/compliance/audit/coverage",
-        params={**AUTH, "profile": "iso42001", "threshold": threshold}, headers=HOST,
+        params={"profile": "iso42001", "threshold": threshold}, headers={**HOST, "Authorization": f"Bearer {TOKEN}"},
     )
     assert resp.status_code == 200, resp.text
     return resp.json()  # type: ignore[no-any-return]
@@ -153,7 +152,7 @@ def test_the_report_route_carries_the_finding(
     client, store = stack
     cap = _make(store, "tampered_member", tmp_path / "w")
     resp = client.post(
-        "/api/compliance/audit/report", params=AUTH, headers=HOST,
+        "/api/compliance/audit/report", headers={**HOST, "Authorization": f"Bearer {TOKEN}"},
         json={"run_id": cap.name, "profile": "iso42001"},
     )
     assert resp.status_code == 200, resp.text

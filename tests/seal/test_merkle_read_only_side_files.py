@@ -109,7 +109,7 @@ def test_the_route_leaves_the_directory_as_it_found_it(
     )
 
     before = _listing(logs)
-    body = client.get("/api/seal/log/verify", params={"token": TOKEN}, headers=HOST).json()
+    body = client.get("/api/seal/log/verify", headers={**HOST, "Authorization": f"Bearer {TOKEN}"}).json()
 
     assert body["consistent"] is True
     assert _listing(logs) == before == ["merkle.db"]

@@ -19,6 +19,7 @@ from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-1234567890abcdef"
 LOCALHOST_HEADERS = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**LOCALHOST_HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"}
 _FIXTURE_RUN_ID = "01TEST00000000000000000001"
 
 
@@ -86,12 +87,12 @@ def test_runs_without_token_returns_401(client: TestClient) -> None:
 
 
 def test_runs_with_wrong_token_returns_401(client: TestClient) -> None:
-    res = client.get("/api/runs?token=wrong-token", headers=LOCALHOST_HEADERS)
+    res = client.get("/api/runs", headers={**LOCALHOST_HEADERS, "Authorization": "Bearer wrong-token"})
     assert res.status_code == 401
 
 
 def test_runs_with_correct_token_returns_200(client: TestClient) -> None:
-    res = client.get(f"/api/runs?token={VALID_TOKEN}", headers=LOCALHOST_HEADERS)
+    res = client.get("/api/runs", headers=AUTH_HEADERS)
     assert res.status_code == 200
 
 
@@ -121,8 +122,8 @@ def test_suggest_register_requires_token(client: TestClient) -> None:
 
 def test_suggest_register_returns_suggestions_shape(client: TestClient) -> None:
     res = client.get(
-        f"/api/runs/suggest-register?token={VALID_TOKEN}",
-        headers=LOCALHOST_HEADERS,
+        "/api/runs/suggest-register",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200
     body = res.json()
@@ -134,8 +135,8 @@ def test_suggest_register_returns_suggestions_shape(client: TestClient) -> None:
 def test_suggest_register_not_swallowed_by_run_id_wildcard(client: TestClient) -> None:
     """Ensure the route is declared before {run_id} so it isn't matched as a run lookup."""
     res = client.get(
-        f"/api/runs/suggest-register?token={VALID_TOKEN}",
-        headers=LOCALHOST_HEADERS,
+        "/api/runs/suggest-register",
+        headers=AUTH_HEADERS,
     )
     # Must NOT return 404 (which would mean {run_id}="suggest-register" matched first)
     assert res.status_code != 404
@@ -144,7 +145,7 @@ def test_suggest_register_not_swallowed_by_run_id_wildcard(client: TestClient) -
 # ---------- Runs ----------
 
 def test_list_runs_returns_fixture_capsule(client: TestClient, capsule_dir: Path) -> None:
-    res = client.get(f"/api/runs?token={VALID_TOKEN}", headers=LOCALHOST_HEADERS)
+    res = client.get("/api/runs", headers=AUTH_HEADERS)
     assert res.status_code == 200
     body = res.json()
     assert body["count"] == 1
@@ -157,8 +158,8 @@ def test_list_runs_returns_fixture_capsule(client: TestClient, capsule_dir: Path
 
 def test_get_run_returns_full_capsule(client: TestClient) -> None:
     res = client.get(
-        f"/api/runs/01TEST00000000000000000001?token={VALID_TOKEN}",
-        headers=LOCALHOST_HEADERS,
+        "/api/runs/01TEST00000000000000000001",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200
     body = res.json()
@@ -171,16 +172,16 @@ def test_get_run_returns_full_capsule(client: TestClient) -> None:
 
 def test_get_run_unknown_id_returns_404(client: TestClient) -> None:
     res = client.get(
-        f"/api/runs/01NONEXISTENT0000000000000?token={VALID_TOKEN}",
-        headers=LOCALHOST_HEADERS,
+        "/api/runs/01NONEXISTENT0000000000000",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 404
 
 
 def test_get_run_path_traversal_blocked(client: TestClient) -> None:
     res = client.get(
-        f"/api/runs/..%2F..%2Fetc%2Fpasswd?token={VALID_TOKEN}",
-        headers=LOCALHOST_HEADERS,
+        "/api/runs/..%2F..%2Fetc%2Fpasswd",
+        headers=AUTH_HEADERS,
     )
     # Either 400 (validation rejected) or 404 (resolution failed); both are safe.
     assert res.status_code in (400, 404)
@@ -188,8 +189,8 @@ def test_get_run_path_traversal_blocked(client: TestClient) -> None:
 
 def test_get_run_file_blocks_path_traversal(client: TestClient) -> None:
     res = client.get(
-        f"/api/runs/01TEST00000000000000000001/file/..%2F..%2Fetc%2Fpasswd?token={VALID_TOKEN}",
-        headers=LOCALHOST_HEADERS,
+        "/api/runs/01TEST00000000000000000001/file/..%2F..%2Fetc%2Fpasswd",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code in (400, 404)
 
@@ -197,7 +198,7 @@ def test_get_run_file_blocks_path_traversal(client: TestClient) -> None:
 # ---------- Assets ----------
 
 def test_list_assets_against_empty_registry(client: TestClient) -> None:
-    res = client.get(f"/api/assets?token={VALID_TOKEN}", headers=LOCALHOST_HEADERS)
+    res = client.get("/api/assets", headers=AUTH_HEADERS)
     assert res.status_code == 200
     body = res.json()
     assert body["count"] == 0
@@ -206,8 +207,8 @@ def test_list_assets_against_empty_registry(client: TestClient) -> None:
 
 def test_get_unknown_asset_returns_404(client: TestClient) -> None:
     res = client.get(
-        f"/api/assets/nonexistent/1.0.0?token={VALID_TOKEN}",
-        headers=LOCALHOST_HEADERS,
+        "/api/assets/nonexistent/1.0.0",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 404
 
@@ -237,9 +238,9 @@ def test_eval_by_asset_id_uses_serve_db(capsule_dir: Path, tmp_path: Path) -> No
     app = create_app(token=VALID_TOKEN, capsule_dir=capsule_dir, db_path=db_path, static_dir=None)
     with TestClient(app) as c:
         res = c.post(
-            f"/api/assets/{asset_id}/eval?token={VALID_TOKEN}",
+            f"/api/assets/{asset_id}/eval",
             json={"confirmed": True},
-            headers=LOCALHOST_HEADERS,
+            headers=AUTH_HEADERS,
         )
     # 200 proves run_evals saw the asset in the serve DB, not a foreign default DB.
     # (Before the fix this returned 404 "Asset not found".)
@@ -251,7 +252,7 @@ def test_eval_by_asset_id_uses_serve_db(capsule_dir: Path, tmp_path: Path) -> No
 
 def test_lineage_edges_empty_when_no_table(client: TestClient) -> None:
     res = client.get(
-        f"/api/lineage/edges?token={VALID_TOKEN}", headers=LOCALHOST_HEADERS
+        "/api/lineage/edges", headers=AUTH_HEADERS
     )
     # Endpoint may return either an empty list (no table yet) or the
     # auto-initialised empty table. Either is acceptable.
@@ -263,8 +264,8 @@ def test_lineage_edges_empty_when_no_table(client: TestClient) -> None:
 
 def test_provenance_unknown_ref_returns_empty(client: TestClient) -> None:
     res = client.get(
-        f"/api/lineage/provenance/asset:nonexistent@0.0.0?token={VALID_TOKEN}",
-        headers=LOCALHOST_HEADERS,
+        "/api/lineage/provenance/asset:nonexistent@0.0.0",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200
     assert res.json()["ancestors"] == []
@@ -272,8 +273,8 @@ def test_provenance_unknown_ref_returns_empty(client: TestClient) -> None:
 
 def test_blast_radius_unknown_ref_returns_empty(client: TestClient) -> None:
     res = client.get(
-        f"/api/lineage/blast-radius/asset:nonexistent@0.0.0?token={VALID_TOKEN}",
-        headers=LOCALHOST_HEADERS,
+        "/api/lineage/blast-radius/asset:nonexistent@0.0.0",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200
     assert res.json()["descendants"] == []
@@ -281,8 +282,8 @@ def test_blast_radius_unknown_ref_returns_empty(client: TestClient) -> None:
 
 def test_replay_chain_unknown_run_returns_empty(client: TestClient) -> None:
     res = client.get(
-        f"/api/lineage/replay-chain/01NONEXISTENT0000000000000?token={VALID_TOKEN}",
-        headers=LOCALHOST_HEADERS,
+        "/api/lineage/replay-chain/01NONEXISTENT0000000000000",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200
     assert res.json()["chain"] == []
@@ -293,8 +294,8 @@ def test_replay_chain_unknown_run_returns_empty(client: TestClient) -> None:
 def test_post_to_get_endpoint_returns_405(client: TestClient) -> None:
     """Layer A is read-only; non-GET methods must be rejected."""
     res = client.post(
-        f"/api/runs?token={VALID_TOKEN}",
-        headers=LOCALHOST_HEADERS,
+        "/api/runs",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 405
 
@@ -321,8 +322,8 @@ def test_health_version_unknown_when_package_not_found(
 
 def test_get_run_file_serves_jsonl(client: TestClient) -> None:
     res = client.get(
-        f"/api/runs/01TEST00000000000000000001/file/trace.jsonl?token={VALID_TOKEN}",
-        headers=LOCALHOST_HEADERS,
+        "/api/runs/01TEST00000000000000000001/file/trace.jsonl",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200
     body = res.json()
@@ -334,8 +335,8 @@ def test_get_run_file_serves_text(client: TestClient, capsule_dir: Path) -> None
     run_dir = capsule_dir / _FIXTURE_RUN_ID
     (run_dir / "env.lock").write_text("python=3.12\n")
     res = client.get(
-        f"/api/runs/{_FIXTURE_RUN_ID}/file/env.lock?token={VALID_TOKEN}",
-        headers=LOCALHOST_HEADERS,
+        f"/api/runs/{_FIXTURE_RUN_ID}/file/env.lock",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200
     assert "python" in res.text
@@ -343,16 +344,16 @@ def test_get_run_file_serves_text(client: TestClient, capsule_dir: Path) -> None
 
 def test_get_run_file_not_found(client: TestClient) -> None:
     res = client.get(
-        f"/api/runs/01TEST00000000000000000001/file/does-not-exist.txt?token={VALID_TOKEN}",
-        headers=LOCALHOST_HEADERS,
+        "/api/runs/01TEST00000000000000000001/file/does-not-exist.txt",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 404
 
 
 def test_get_run_file_rejects_dotfile(client: TestClient) -> None:
     res = client.get(
-        f"/api/runs/01TEST00000000000000000001/file/.hidden?token={VALID_TOKEN}",
-        headers=LOCALHOST_HEADERS,
+        "/api/runs/01TEST00000000000000000001/file/.hidden",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 400
 
@@ -361,9 +362,8 @@ def test_get_run_file_rejects_dotfile(client: TestClient) -> None:
 
 def test_diff_endpoint_returns_501_or_200(client: TestClient) -> None:
     res = client.get(
-        f"/api/diff?run_a=01TEST00000000000000000001&run_b=01TEST00000000000000000001"
-        f"&token={VALID_TOKEN}",
-        headers=LOCALHOST_HEADERS,
+        "/api/diff?run_a=01TEST00000000000000000001&run_b=01TEST00000000000000000001",
+        headers=AUTH_HEADERS,
     )
     # Returns 200 when DiffEngine is importable, 501 when not installed.
     assert res.status_code in (200, 501)
@@ -415,8 +415,8 @@ def test_lineage_edges_with_populated_db(
     app = _ca(token=VALID_TOKEN, capsule_dir=capsule_dir, db_path=db, static_dir=None)
     with _TC(app) as c:
         res = c.get(
-            f"/api/lineage/edges?token={VALID_TOKEN}",
-            headers=LOCALHOST_HEADERS,
+            "/api/lineage/edges",
+            headers=AUTH_HEADERS,
         )
     assert res.status_code == 200
     body = res.json()
@@ -470,8 +470,8 @@ def test_resolve_capsule_via_manifest_run_id(
     app = _ca(token=VALID_TOKEN, capsule_dir=capsule_dir, db_path=empty_db, static_dir=None)
     with _TC(app) as c:
         res = c.get(
-            f"/api/runs/THEREAL-RUN-ID-FROM-MANIFEST?token={VALID_TOKEN}",
-            headers=LOCALHOST_HEADERS,
+            "/api/runs/THEREAL-RUN-ID-FROM-MANIFEST",
+            headers=AUTH_HEADERS,
         )
     assert res.status_code == 200
     assert res.json()["run_id"] == "THEREAL-RUN-ID-FROM-MANIFEST"
@@ -519,8 +519,8 @@ def test_lineage_edges_with_invalid_payload(tmp_path: Path, capsule_dir: Path) -
     app = _ca(token=VALID_TOKEN, capsule_dir=capsule_dir, db_path=db, static_dir=None)
     with _TC(app) as c:
         res = c.get(
-            f"/api/lineage/edges?token={VALID_TOKEN}",
-            headers=LOCALHOST_HEADERS,
+            "/api/lineage/edges",
+            headers=AUTH_HEADERS,
         )
     assert res.status_code == 200
     body = res.json()
@@ -537,9 +537,8 @@ def test_diff_returns_501_when_engine_not_importable(
 
     monkeypatch.setitem(sys.modules, "novafabric.diff._engine", None)  # type: ignore[arg-type]
     res = client.get(
-        f"/api/diff?run_a=01TEST00000000000000000001&run_b=01TEST00000000000000000001"
-        f"&token={VALID_TOKEN}",
-        headers=LOCALHOST_HEADERS,
+        "/api/diff?run_a=01TEST00000000000000000001&run_b=01TEST00000000000000000001",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 501
 
@@ -568,8 +567,8 @@ def test_create_app_with_static_dir_mounts_files(
 def test_resolve_capsule_rejects_dotdot_in_run_id(client: TestClient) -> None:
     # A run_id containing ".." triggers the path-traversal guard in _resolve_capsule.
     res = client.get(
-        f"/api/runs/..EVIL?token={VALID_TOKEN}",
-        headers=LOCALHOST_HEADERS,
+        "/api/runs/..EVIL",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 400
 
@@ -598,9 +597,8 @@ def test_diff_returns_200_with_model_dump(
     sys.modules.pop("novafabric.diff._engine", None)
 
     res = client.get(
-        f"/api/diff?run_a=01TEST00000000000000000001&run_b=01TEST00000000000000000001"
-        f"&token={VALID_TOKEN}",
-        headers=LOCALHOST_HEADERS,
+        "/api/diff?run_a=01TEST00000000000000000001&run_b=01TEST00000000000000000001",
+        headers=AUTH_HEADERS,
     )
     # 200 with model_dump serialisation, or 501 if already blocked. Both are safe.
     assert res.status_code in (200, 501)
@@ -625,8 +623,8 @@ def test_get_run_file_bad_subdir_returns_400(client: TestClient) -> None:
     """A two-part path with an unrecognised subdirectory is rejected."""
     run_id = _FIXTURE_RUN_ID
     res = client.get(
-        f"/api/runs/{run_id}/file/baddir/somefile.txt?token={VALID_TOKEN}",
-        headers=LOCALHOST_HEADERS,
+        f"/api/runs/{run_id}/file/baddir/somefile.txt",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 400
     assert "inputs/ and outputs/" in res.json()["detail"]
@@ -636,8 +634,8 @@ def test_get_run_file_dotfile_in_valid_subdir_returns_400(client: TestClient) ->
     """A two-part path with a hidden filename in a valid subdir is rejected."""
     run_id = _FIXTURE_RUN_ID
     res = client.get(
-        f"/api/runs/{run_id}/file/inputs/.hidden?token={VALID_TOKEN}",
-        headers=LOCALHOST_HEADERS,
+        f"/api/runs/{run_id}/file/inputs/.hidden",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 400
 
@@ -737,8 +735,8 @@ def test_policy_check_returns_decision_when_opa_not_found(
     monkeypatch.setattr(OpaEngine, "evaluate", _raise_not_found)
 
     res = client.post(
-        f"/api/policy/check?token={VALID_TOKEN}",
-        headers=LOCALHOST_HEADERS,
+        "/api/policy/check",
+        headers=AUTH_HEADERS,
         json=_POLICY_INPUT,
     )
     assert res.status_code == 200
@@ -763,8 +761,8 @@ def test_policy_check_returns_decision_for_unknown_action(
 
     unknown_input = {**_POLICY_INPUT, "action": "unknown_action_xyz"}
     res = client.post(
-        f"/api/policy/check?token={VALID_TOKEN}",
-        headers=LOCALHOST_HEADERS,
+        "/api/policy/check",
+        headers=AUTH_HEADERS,
         json=unknown_input,
     )
     assert res.status_code == 200
@@ -775,8 +773,8 @@ def test_policy_check_returns_decision_for_unknown_action(
 def test_policy_check_invalid_body_returns_422(client: TestClient) -> None:
     """Missing required fields in the body must return 422 (validation error)."""
     res = client.post(
-        f"/api/policy/check?token={VALID_TOKEN}",
-        headers=LOCALHOST_HEADERS,
+        "/api/policy/check",
+        headers=AUTH_HEADERS,
         json={"action": "promote"},  # missing subject and resource
     )
     assert res.status_code == 422
@@ -801,8 +799,8 @@ def test_policy_check_proxies_engine_decision(
     monkeypatch.setattr(OpaEngine, "evaluate", _allow)
 
     res = client.post(
-        f"/api/policy/check?token={VALID_TOKEN}",
-        headers=LOCALHOST_HEADERS,
+        "/api/policy/check",
+        headers=AUTH_HEADERS,
         json=_POLICY_INPUT,
     )
     assert res.status_code == 200
@@ -838,8 +836,8 @@ def test_policy_check_passes_policy_source_to_engine(
 
     rego = "package novafabric.authz\ndefault allow := true"
     res = client.post(
-        f"/api/policy/check?token={VALID_TOKEN}",
-        headers=LOCALHOST_HEADERS,
+        "/api/policy/check",
+        headers=AUTH_HEADERS,
         json={**_POLICY_INPUT, "policy_source": rego},
     )
     assert res.status_code == 200
@@ -854,7 +852,7 @@ def test_policy_check_passes_policy_source_to_engine(
 
 def test_storage_stats_not_configured(client: TestClient) -> None:
     """When no object store env vars are set, /api/storage/stats returns configured=False."""
-    res = client.get(f"/api/storage/stats?token={VALID_TOKEN}", headers=LOCALHOST_HEADERS)
+    res = client.get("/api/storage/stats", headers=AUTH_HEADERS)
     assert res.status_code == 200
     assert res.json()["configured"] is False
 
@@ -864,7 +862,7 @@ def test_storage_stats_configured_no_wal(
 ) -> None:
     """When NOVA_OBJECT_STORE_PATH is set but the WAL dir doesn't exist, stats return None counts."""
     monkeypatch.setenv("NOVA_OBJECT_STORE_PATH", str(tmp_path / "store"))
-    res = client.get(f"/api/storage/stats?token={VALID_TOKEN}", headers=LOCALHOST_HEADERS)
+    res = client.get("/api/storage/stats", headers=AUTH_HEADERS)
     assert res.status_code == 200
     data = res.json()
     assert data["configured"] is True
@@ -874,7 +872,7 @@ def test_storage_stats_configured_no_wal(
 def test_manifest_chain_not_configured(client: TestClient) -> None:
     """When the local WAL dir does not exist, /api/storage/manifest-chain returns configured=False."""
     res = client.get(
-        f"/api/storage/manifest-chain?token={VALID_TOKEN}", headers=LOCALHOST_HEADERS
+        "/api/storage/manifest-chain", headers=AUTH_HEADERS
     )
     assert res.status_code == 200
     assert res.json()["configured"] is False
@@ -882,14 +880,14 @@ def test_manifest_chain_not_configured(client: TestClient) -> None:
 
 def test_infra_collector_not_detected(client: TestClient) -> None:
     """When no collector is running on localhost, /api/infra/collector returns detected=False."""
-    res = client.get(f"/api/infra/collector?token={VALID_TOKEN}", headers=LOCALHOST_HEADERS)
+    res = client.get("/api/infra/collector", headers=AUTH_HEADERS)
     assert res.status_code == 200
     assert res.json()["detected"] is False
 
 
 def test_admin_tokens_empty(client: TestClient) -> None:
     """With no tokens file present, /api/admin/tokens returns an empty list."""
-    res = client.get(f"/api/admin/tokens?token={VALID_TOKEN}", headers=LOCALHOST_HEADERS)
+    res = client.get("/api/admin/tokens", headers=AUTH_HEADERS)
     assert res.status_code == 200
     data = res.json()
     assert "tokens" in data
@@ -899,7 +897,7 @@ def test_admin_tokens_empty(client: TestClient) -> None:
 def test_revoke_token_invalid_fingerprint(client: TestClient) -> None:
     """A fingerprint containing '..' is rejected with 400 (path traversal guard)."""
     res = client.delete(
-        f"/api/admin/tokens/..evil?token={VALID_TOKEN}", headers=LOCALHOST_HEADERS
+        "/api/admin/tokens/..evil", headers=AUTH_HEADERS
     )
     assert res.status_code == 400
 
@@ -907,7 +905,7 @@ def test_revoke_token_invalid_fingerprint(client: TestClient) -> None:
 def test_revoke_token_not_found(client: TestClient) -> None:
     """Revoking a fingerprint that doesn't exist in the tokens file returns 404."""
     res = client.delete(
-        f"/api/admin/tokens/nonexistent1234?token={VALID_TOKEN}", headers=LOCALHOST_HEADERS
+        "/api/admin/tokens/nonexistent1234", headers=AUTH_HEADERS
     )
     assert res.status_code == 404
 
@@ -923,8 +921,7 @@ def test_capsule_verify_requires_token(client: TestClient) -> None:
 def test_capsule_verify_unknown_run_returns_404(client: TestClient) -> None:
     res = client.post(
         "/api/runs/NOSUCHRUN_XYZ/verify",
-        params={"token": VALID_TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 404
 
@@ -933,8 +930,7 @@ def test_capsule_verify_existing_run_returns_sealed_field(client: TestClient) ->
     """Fixture capsule has no .seal/ so sealed=False; response must include 'sealed' key."""
     res = client.post(
         f"/api/runs/{_FIXTURE_RUN_ID}/verify",
-        params={"token": VALID_TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200
     assert "sealed" in res.json()
@@ -952,8 +948,7 @@ def test_lineage_emit_openlineage_requires_token(client: TestClient) -> None:
 def test_lineage_emit_openlineage_unknown_run_returns_404(client: TestClient) -> None:
     res = client.get(
         "/api/lineage/NOSUCHRUN_XYZ/emit-openlineage",
-        params={"token": VALID_TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 404
 
@@ -962,8 +957,7 @@ def test_lineage_emit_openlineage_existing_run_returns_events_shape(client: Test
     """Fixture capsule returns ok + events list (may be empty or ok=False on import error)."""
     res = client.get(
         f"/api/lineage/{_FIXTURE_RUN_ID}/emit-openlineage",
-        params={"token": VALID_TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200
     data = res.json()
@@ -988,8 +982,7 @@ def test_register_from_yaml_empty_body_returns_422(client: TestClient) -> None:
     res = client.post(
         "/api/assets/register-from-yaml",
         json={"spec_yaml": ""},
-        params={"token": VALID_TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 422
 
@@ -998,8 +991,7 @@ def test_register_from_yaml_invalid_spec_returns_ok_false(client: TestClient) ->
     res = client.post(
         "/api/assets/register-from-yaml",
         json={"spec_yaml": "this_is_not_valid: yaml: for: an: asset: spec"},
-        params={"token": VALID_TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200
     assert res.json()["ok"] is False
@@ -1013,8 +1005,7 @@ def test_register_from_yaml_invalid_spec_returns_ok_false(client: TestClient) ->
 def test_kg_aliases_list_no_db_returns_ok_empty(client: TestClient) -> None:
     res = client.get(
         "/api/kg/aliases",
-        params={"token": VALID_TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200
     data = res.json()
@@ -1039,8 +1030,7 @@ def test_kg_aliases_register_and_list(client: TestClient, tmp_path: Path) -> Non
         res = client.post(
             "/api/kg/aliases",
             json={"alias": "gpt4", "canonical": "openai/gpt-4", "entity_type": "model"},
-            params={"token": VALID_TOKEN},
-            headers=LOCALHOST_HEADERS,
+            headers=AUTH_HEADERS,
         )
         assert res.status_code == 200
         data = res.json()
@@ -1049,8 +1039,7 @@ def test_kg_aliases_register_and_list(client: TestClient, tmp_path: Path) -> Non
 
         res2 = client.get(
             "/api/kg/aliases",
-            params={"token": VALID_TOKEN},
-            headers=LOCALHOST_HEADERS,
+            headers=AUTH_HEADERS,
         )
         assert res2.status_code == 200
         data2 = res2.json()
@@ -1068,8 +1057,7 @@ def test_kg_aliases_register_missing_fields_returns_ok_false(client: TestClient)
     res = client.post(
         "/api/kg/aliases",
         json={"alias": "incomplete"},
-        params={"token": VALID_TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200
     assert res.json()["ok"] is False
@@ -1082,8 +1070,8 @@ def test_kg_aliases_register_missing_fields_returns_ok_false(client: TestClient)
 def test_v1_kg_query_no_kg_returns_ok_empty(client: TestClient) -> None:
     res = client.get(
         "/v1/kg/query",
-        params={"token": VALID_TOKEN, "agent_id": "agent-001"},
-        headers=LOCALHOST_HEADERS,
+        params={"agent_id": "agent-001"},
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200
     data = res.json()
@@ -1105,8 +1093,7 @@ def test_v1_kg_query_requires_token(client: TestClient) -> None:
 def test_v1_kg_audit_no_kg_returns_ok_false(client: TestClient) -> None:
     res = client.get(
         "/v1/kg/audit",
-        params={"token": VALID_TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200
     data = res.json()
@@ -1124,8 +1111,7 @@ def test_v1_kg_audit_requires_token(client: TestClient) -> None:
 def test_kg_entity_queue_list_returns_ok(client: TestClient) -> None:
     res = client.get(
         "/api/kg/entity-queue",
-        params={"token": VALID_TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200
     data = res.json()
@@ -1137,8 +1123,7 @@ def test_kg_entity_queue_list_returns_ok(client: TestClient) -> None:
 def test_kg_entity_queue_stats_returns_ok(client: TestClient) -> None:
     res = client.get(
         "/api/kg/entity-queue/stats",
-        params={"token": VALID_TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200
     data = res.json()
@@ -1183,8 +1168,8 @@ def test_get_run_missing_capsule_degrades_to_metadata(
     )
     with TestClient(app) as c:
         res = c.get(
-            f"/api/runs/01GHOST0000000000000000001?token={VALID_TOKEN}",
-            headers=LOCALHOST_HEADERS,
+            "/api/runs/01GHOST0000000000000000001",
+            headers=AUTH_HEADERS,
         )
     assert res.status_code == 200
     body = res.json()
@@ -1200,8 +1185,8 @@ def test_get_run_missing_capsule_degrades_to_metadata(
 def test_get_run_unknown_and_uncached_still_404(client: TestClient) -> None:
     """A run neither on disk nor in the index still returns 404."""
     res = client.get(
-        f"/api/runs/01UNKNOWN000000000000000001?token={VALID_TOKEN}",
-        headers=LOCALHOST_HEADERS,
+        "/api/runs/01UNKNOWN000000000000000001",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 404
 
@@ -1235,8 +1220,8 @@ def test_diff_endpoint_exposes_summary_and_has_changes(
     sys.modules["novafabric.diff._engine"] = diff_engine_mod
 
     res = client.get(
-        f"/api/diff?run_a={_FIXTURE_RUN_ID}&run_b={_FIXTURE_RUN_ID}&token={VALID_TOKEN}",
-        headers=LOCALHOST_HEADERS,
+        f"/api/diff?run_a={_FIXTURE_RUN_ID}&run_b={_FIXTURE_RUN_ID}",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200
     body = res.json()
@@ -1270,8 +1255,8 @@ def test_diff_endpoint_surfaces_skipped_malformed_lines(
     sys.modules["novafabric.diff._engine"] = diff_engine_mod
 
     res = client.get(
-        f"/api/diff?run_a={_FIXTURE_RUN_ID}&run_b={_FIXTURE_RUN_ID}&token={VALID_TOKEN}",
-        headers=LOCALHOST_HEADERS,
+        f"/api/diff?run_a={_FIXTURE_RUN_ID}&run_b={_FIXTURE_RUN_ID}",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200
     assert res.json()["skipped_malformed_lines"]["b"] == {"model_calls": 0, "tool_calls": 3}

@@ -20,8 +20,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-cli-coverage"
-TOKEN_Q = f"token={VALID_TOKEN}"
 H = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**H, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 @pytest.fixture
@@ -42,8 +42,8 @@ class TestIncidents:
     def test_open_list_get_transition_export(self, client: TestClient) -> None:
         # Open
         r = client.post(
-            f"/api/incidents?{TOKEN_Q}",
-            headers=H,
+            "/api/incidents",
+            headers=AUTH_HEADERS,
             json={
                 "title": "Unexpected tool use",
                 "classification": "unauthorized_tool_use",
@@ -60,56 +60,56 @@ class TestIncidents:
         assert inc["status"] == "open"
 
         # List
-        r = client.get(f"/api/incidents?{TOKEN_Q}", headers=H)
+        r = client.get("/api/incidents", headers=AUTH_HEADERS)
         assert r.status_code == 200
         assert any(i["id"] == incident_id for i in r.json()["incidents"])
 
         # Get one
-        r = client.get(f"/api/incidents/{incident_id}?{TOKEN_Q}", headers=H)
+        r = client.get(f"/api/incidents/{incident_id}", headers=AUTH_HEADERS)
         assert r.json()["incident"]["id"] == incident_id
 
         # Transition open -> reported
         r = client.post(
-            f"/api/incidents/{incident_id}/transition?{TOKEN_Q}",
-            headers=H,
+            f"/api/incidents/{incident_id}/transition",
+            headers=AUTH_HEADERS,
             json={"to_status": "reported"},
         )
         assert r.json()["incident"]["status"] == "reported"
 
         # Export (AIM + NIS2)
-        r = client.get(f"/api/incidents/{incident_id}/export?{TOKEN_Q}&fmt=aim", headers=H)
+        r = client.get(f"/api/incidents/{incident_id}/export?fmt=aim", headers=AUTH_HEADERS)
         assert r.json()["ok"] is True
         assert r.json()["report"]["report_type"] == "oecd-aim"
-        r = client.get(f"/api/incidents/{incident_id}/export?{TOKEN_Q}&fmt=nis2", headers=H)
+        r = client.get(f"/api/incidents/{incident_id}/export?fmt=nis2", headers=AUTH_HEADERS)
         assert r.json()["ok"] is True
 
     def test_open_requires_title_and_classification(self, client: TestClient) -> None:
-        r = client.post(f"/api/incidents?{TOKEN_Q}", headers=H, json={"title": "x"})
+        r = client.post("/api/incidents", headers=AUTH_HEADERS, json={"title": "x"})
         assert r.status_code == 422
 
 
 class TestRatchet:
     def test_init_then_status(self, client: TestClient) -> None:
         r = client.post(
-            f"/api/seal/ratchet/init?{TOKEN_Q}", headers=H, json={"node_id": "node-a"}
+            "/api/seal/ratchet/init", headers=AUTH_HEADERS, json={"node_id": "node-a"}
         )
         assert r.status_code == 200, r.text
         assert r.json()["ok"] is True
         assert r.json()["state"]["epoch"] == 0
 
-        r = client.get(f"/api/seal/ratchet/status?{TOKEN_Q}&node_id=node-a", headers=H)
+        r = client.get("/api/seal/ratchet/status?node_id=node-a", headers=AUTH_HEADERS)
         assert r.json()["ok"] is True
         assert r.json()["state"]["node_id"] == "node-a"
 
     def test_init_requires_node_id(self, client: TestClient) -> None:
-        r = client.post(f"/api/seal/ratchet/init?{TOKEN_Q}", headers=H, json={})
+        r = client.post("/api/seal/ratchet/init", headers=AUTH_HEADERS, json={})
         assert r.status_code == 422
 
     def test_rotate_requires_confirmation(self, client: TestClient) -> None:
         # api.ratchetRotate always sends confirmed=true; a bare call without it 400s.
         r = client.post(
-            f"/api/seal/ratchet/rotate?{TOKEN_Q}",
-            headers=H,
+            "/api/seal/ratchet/rotate",
+            headers=AUTH_HEADERS,
             json={"node_id": "node-a"},
         )
         assert r.status_code == 400
@@ -117,7 +117,7 @@ class TestRatchet:
 
 class TestDaemonStatus:
     def test_status_read_only(self, client: TestClient) -> None:
-        r = client.get(f"/api/ops/daemon-status?{TOKEN_Q}", headers=H)
+        r = client.get("/api/ops/daemon-status", headers=AUTH_HEADERS)
         assert r.status_code == 200
         body = r.json()
         assert body["ok"] is True
@@ -126,12 +126,12 @@ class TestDaemonStatus:
 
 class TestDiagnoseAndEvidence:
     def test_diagnose_missing_capsule_degrades(self, client: TestClient) -> None:
-        r = client.get(f"/api/runs/nope/diagnose?{TOKEN_Q}", headers=H)
+        r = client.get("/api/runs/nope/diagnose", headers=AUTH_HEADERS)
         assert r.status_code == 200
         assert r.json()["ok"] is False
 
     def test_completeness_missing_capsule_degrades(self, client: TestClient) -> None:
-        r = client.get(f"/api/evidence/completeness/nope?{TOKEN_Q}", headers=H)
+        r = client.get("/api/evidence/completeness/nope", headers=AUTH_HEADERS)
         assert r.status_code == 200
         assert r.json()["ok"] is False
 
@@ -139,7 +139,7 @@ class TestDiagnoseAndEvidence:
 class TestRebuildGate:
     def test_rebuild_requires_confirmation(self, client: TestClient) -> None:
         r = client.post(
-            f"/api/admin/rebuild-metadata-db?{TOKEN_Q}", headers=H, json={}
+            "/api/admin/rebuild-metadata-db", headers=AUTH_HEADERS, json={}
         )
         assert r.status_code == 400
 

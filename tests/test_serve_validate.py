@@ -16,6 +16,7 @@ from novafabric.serve.app import create_app
 
 VALID_TOKEN = "validate-test-token-dc7-1234"
 HEADERS = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 @pytest.fixture
@@ -67,8 +68,8 @@ def test_validate_valid_capsule(client: TestClient, capsule_dir: Path) -> None:
     """A real capsule produced by CaptureOrchestrator should validate cleanly."""
     run_id = _make_real_capsule(capsule_dir)
     res = client.post(
-        f"/api/runs/{run_id}/validate?token={VALID_TOKEN}",
-        headers=HEADERS,
+        f"/api/runs/{run_id}/validate",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200, res.text
     body = res.json()
@@ -84,8 +85,8 @@ def test_validate_broken_capsule(client: TestClient, capsule_dir: Path) -> None:
     run_id = "01BROKEN000000000000000001"
     _make_broken_capsule(capsule_dir, run_id)
     res = client.post(
-        f"/api/runs/{run_id}/validate?token={VALID_TOKEN}",
-        headers=HEADERS,
+        f"/api/runs/{run_id}/validate",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200, res.text
     body = res.json()
@@ -105,8 +106,8 @@ def test_validate_broken_capsule_reports_missing_files(
     run_id = "01BROKEN000000000000000002"
     _make_broken_capsule(capsule_dir, run_id)
     res = client.post(
-        f"/api/runs/{run_id}/validate?token={VALID_TOKEN}",
-        headers=HEADERS,
+        f"/api/runs/{run_id}/validate",
+        headers=AUTH_HEADERS,
     )
     body = res.json()
     assert body["valid"] is False
@@ -127,8 +128,8 @@ def test_validate_path_traversal_rejected(client: TestClient) -> None:
     Both 400 and 404 are acceptable rejections.
     """
     res = client.post(
-        f"/api/runs/../../etc/passwd/validate?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/runs/../../etc/passwd/validate",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code in (400, 404)
 
@@ -137,8 +138,7 @@ def test_validate_run_id_with_slash_rejected(client: TestClient) -> None:
     """run_id containing '/' must be rejected with 400."""
     res = client.post(
         "/api/runs/some%2Fpath/validate",
-        params={"token": VALID_TOKEN},
-        headers=HEADERS,
+        headers=AUTH_HEADERS,
     )
     # FastAPI URL-decodes the path; the endpoint's _resolve_capsule checks for /
     # After URL-decoding, "some/path" contains "/" so _resolve_capsule returns 400,
@@ -151,8 +151,8 @@ def test_validate_run_id_with_slash_rejected(client: TestClient) -> None:
 def test_validate_nonexistent_run_returns_404(client: TestClient) -> None:
     """A run_id that doesn't exist in the capsule dir must return 404."""
     res = client.post(
-        f"/api/runs/nonexistent-run-id-dc7/validate?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/runs/nonexistent-run-id-dc7/validate",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 404
 
@@ -191,8 +191,8 @@ def test_validate_capsule_missing_trace_reports_error(
     (target / "trace.jsonl").unlink()
 
     res = client.post(
-        f"/api/runs/{run_id}/validate?token={VALID_TOKEN}",
-        headers=HEADERS,
+        f"/api/runs/{run_id}/validate",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200
     body = res.json()

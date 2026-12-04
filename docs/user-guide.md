@@ -1965,9 +1965,9 @@ unchanged.)
 
 **Security model:**
 - Localhost only by default (binds `127.0.0.1`)
-- Session token required on every `/api/*` request — either as
-  `?token=<token>` or as an `Authorization: Bearer <token>` header (when the
-  header is present it is authoritative)
+- Session token required on every `/api/*` request as an `Authorization: Bearer <token>`
+  header (since v0.111.0 `?token=` is refused outside the live-stream routes; the
+  dashboard link below is a page, which reads the token in the browser)
 - DNS-rebinding defence (`Host` header validated)
 - CORS restricted to `localhost` and `127.0.0.1` origins
 - Every write action is confirm-gated and audit-logged

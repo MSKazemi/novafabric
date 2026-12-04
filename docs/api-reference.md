@@ -54,22 +54,24 @@ The audit fingerprint of the server token (`actor_token_fp` in route records,
 characters of a domain-separated SHA-256 of the token. It is stable, and it is never a prefix of
 the token.
 
-### `?token=` on plain HTTP routes is deprecated
+### `?token=` is refused on plain HTTP routes
 
-**Works today (experimental):** a request to a plain HTTP route that authenticates with the
-`?token=` query parameter still succeeds, and the response now carries
-`Deprecation: @1796256000` (RFC 9745: deprecated since 2026-12-03T00:00:00Z). A token in a URL
-ends up in browser history, server and proxy logs, and `Referer` (RFC 6750 §2.3 and §5.3); a
-header does not. Each such request is counted in `nova_query_token_requests_total{app="serve",route=…}`
+**Behaviour change in v0.111.0 (experimental):** a plain HTTP request whose only credential is
+the `?token=` query parameter gets **401** with `WWW-Authenticate: Bearer error="invalid_request"`
+and the detail "?token= is not accepted on this route (since v0.111.0); send the token as
+Authorization: Bearer <token>". v0.110.0 announced this with a `Deprecation` header. A token in a
+URL ends up in browser history, server and proxy logs, and `Referer` (RFC 6750 §2.3 and §5.3); a
+header does not. Each refusal is counted in `nova_query_token_requests_total{app="serve",route=…}`
 on `/metrics` (without `prometheus-client`, one warning is logged at most every ten minutes). A
-`Bearer` header is authoritative and is never flagged, and a refused query token gets its usual 401.
+request with a `Bearer` header is unaffected; a stray `?token=` next to it is ignored.
 
-The stream routes keep `?token=` without a signal, because the browser APIs behind them cannot
-send a header: `GET /api/runs/stream` and `GET /metrics/stream` (Server-Sent Events) and the two
-WebSockets (`/topology/stream`, `/api/tv5/ws`).
+The stream routes keep `?token=`, because the browser APIs behind them cannot send a header:
+`GET /api/runs/stream` and `GET /metrics/stream` (Server-Sent Events) and the two WebSockets
+(`/topology/stream`, `/api/tv5/ws`). Page links such as `/dashboard?token=…` and
+`/topology/?token=…` keep working: the page is public and the browser app reads the token from
+the address bar, removes it, and sends it as a header.
 
-**Planned:** a later minor release will refuse `?token=` outside the stream routes. Send
-`Authorization: Bearer <token>` from scripts and `curl`. For a browser download, which cannot
+Send `Authorization: Bearer <token>` from scripts and `curl`. For a browser download, which cannot
 send a header, mint a single-use ticket with `POST /api/evidence/{bundle_id}/download-ticket` and
 follow its `download_url` (`?ticket=`, valid once for 60 s, for that bundle only).
 
@@ -421,7 +423,7 @@ always reported as a gap, never fabricated. Each source is capped
 | `GET` | `/api/evidence` | List Evidence Bundles (`*.zip` in the evidence directory), newest first. Only regular files are listed: a symlink or other special file named `*.zip` is skipped and not counted in `total`. `verified` is the verdict of the same verifier as `POST …/verify` under the operator trust list, cached per archive SHA-256 (a file-identity key reused a stale verdict on filesystems with 1 s timestamps; review r8); `run_ids` are the runs its verified run statements sign, `run_id` the signed run when exactly one verifies (else the bundle id), `signer_trust` as in `…/verify`, `members_signed` as in `…/verify`. `timestamp` comes from the bytes that were verified. `manifest.json` is read with a 64 MiB bound. Before 2026-10-23 `verified` compared a bare hash with the prefixed `manifest_hash` and was always false, and `run_id` was the unsigned manifest label. |
 | `GET` | `/api/evidence/completeness/{run_id}` | Compute the completeness assertion for a capsule. |
 | `GET` | `/api/evidence/{bundle_id}` | Bundle detail: manifest, decoded run statement, member list — the bundle's own content, shown as data — plus `verified`, `run_ids`, `run_id`, `signer_trust`, `members_signed` and `unsigned_members` from the shared verifier (as in the list). The archive is copied once into a private snapshot and the verdict and everything shown come from that copy, so a bundle rewritten in place during the request never shows forged content beside `verified: true` (review r8). `signing_key_fingerprint` is the `sha256:` fingerprint (SHA-256 of the SubjectPublicKeyInfo DER, as in `…/verify`'s `signer_fingerprints`) of the key whose signatures verified, `null` when none did or several keys signed; `signer_fingerprints` lists them. Before review r8 it hashed a `signatures/run.intoto.json.cert` member no bundle has, so it was always `null`. `run_id` is never the manifest's unsigned label. The ZIP is opened without following a link; a symlink, FIFO or other non-regular file returns 422, a missing bundle 404, a `manifest.json` over 64 MiB (or a run envelope over 16 MiB, or an archive over 1 GiB) 413. |
-| `GET` | `/api/evidence/{bundle_id}/download` | Stream the bundle ZIP (`Content-Length` set, `Cache-Control: private, no-store`). Authenticated by the token (`Authorization: Bearer`, or the deprecated `?token=`) **or** by `?ticket=` from `POST …/download-ticket`: a used, expired or evicted ticket returns 401, as does one whose minting issued token was revoked; a ticket minted for another bundle returns 403 (and is spent). Read from a descriptor opened without following a link; a symlink, FIFO or other non-regular file returns 422 and no bytes, a missing bundle 404. |
+| `GET` | `/api/evidence/{bundle_id}/download` | Stream the bundle ZIP (`Content-Length` set, `Cache-Control: private, no-store`). Authenticated by the token (`Authorization: Bearer`; `?token=` is refused since v0.111.0) **or** by `?ticket=` from `POST …/download-ticket`: a used, expired or evicted ticket returns 401, as does one whose minting issued token was revoked; a ticket minted for another bundle returns 403 (and is spent). Read from a descriptor opened without following a link; a symlink, FIFO or other non-regular file returns 422 and no bytes, a missing bundle 404. |
 | `POST` | `/api/evidence/{bundle_id}/download-ticket` | Mint a single-use download ticket (`read` scope; send the token as `Authorization: Bearer`). Returns `ticket`, `bundle_id`, `expires_in` (60) and `download_url` (server-relative, ticket included). The ticket is random (`secrets.token_urlsafe(32)`), bound to this bundle, accepted once within 60 s, stored and looked up only by its SHA-256 digest in memory, and lost on restart. Each minting credential holds at most 16 tickets (a 17th drops that credential's own oldest ticket), with a global cap of 256 as the backstop. Revoking the issued token that minted a ticket voids it; the server token has no record and cannot be revoked. A missing bundle returns 404 and an unsafe id 400, as on the download route; the response is `Cache-Control: private, no-store`. A `ticket=` value is redacted from `nova serve`'s logs and from support bundles like a `token=` value. |
 | `POST` | `/api/evidence/{bundle_id}/verify` | Verify an evidence bundle with the same verifier as `nova verify <bundle>.zip`: every artifact digest, no missing, extra or duplicate member, `manifest_hash`, every attestation's DSSE signature, and each signed subject recomputed from the bundle's own content, plus the RFC 3161 token and the local NovaSeal log. The verifying key ships inside the bundle, so `valid: true` proves consistency, not origin. `signer_trust` is `anchored` only when every signer is in the operator's trust list (`NOVAFABRIC_EVIDENCE_TRUSTED_KEYS`, default `$NOVAFABRIC_HOME/evidence-trusted-keys.pem`); `unanchored` means no trust list is configured; `untrusted` (with `valid: false`) means a signer is not in it. A key in the request is never used. `run_ids` lists every run a verified run statement signs and `run_id` is that run when exactly one verified, else `null`; a manifest `subject`, label or top-level `run_id` that no verified statement signs fails the bundle. `members_signed` is true when the bundle's members statement (`attestations/bundle.intoto.json`) covers every member and the manifest's fields; then a rewritten, added or removed member fails `valid`. A bundle exported before that statement existed can be `valid` with `members_signed: false`, and `unsigned_members` names what no signature covers (always `README.md`, `schemas/` and `manifest.json`) — signed content only, never fully verified ([details](architecture/sealing-and-verification.md#every-member-is-signed-works-today-review-r8)). The local NovaSeal log is checked only for signed runs. An unusable configured trust list returns 500, a link or non-ZIP 422, a bundle over 1 GiB uncompressed (or a `manifest.json` over 64 MiB) 413. |
 | `POST` | `/api/evidence/{run_id}` | export evidence endpoint |
@@ -861,14 +863,11 @@ document omits `GET /livez`, `GET /readyz` and `GET /metrics` (registered with
   `invalid_format`). Read-only (registry opened `mode=ro`, membership lookup included); a
   locked/unreadable registry → `503` (`usage_store_unavailable`), never an empty 200; not
   audited.
-- Requests to `/api/*` require the **session token**, in either of two forms (v0.97.0):
-  a `?token=<token>` query parameter, or an `Authorization: Bearer <token>` header —
-  **when the header carries a Bearer credential it is authoritative** and the query
-  parameter is ignored (an absent or non-Bearer header falls back to `?token=`).
-  The query form is **deprecated on plain HTTP routes** (responses carry a `Deprecation`
-  header; see [`?token=` on plain HTTP routes is deprecated](#token-on-plain-http-routes-is-deprecated))
-  and stays supported on the SSE and WebSocket stream routes; use the header for scripts and
-  `curl`, so the secret stays out of shell history, proxy logs, and `Referer`. The seven `public` routes are open: the probes `GET /api/health`, `GET /livez`
+- Requests to `/api/*` require the **session token** as an `Authorization: Bearer <token>`
+  header. Since v0.111.0 the `?token=<token>` query parameter is **refused on plain HTTP
+  routes** (see [`?token=` is refused on plain HTTP routes](#token-is-refused-on-plain-http-routes))
+  and stays supported only on the SSE and WebSocket stream routes, so the secret stays out of
+  shell history, proxy logs, and `Referer`. The seven `public` routes are open: the probes `GET /api/health`, `GET /livez`
   and `GET /readyz`, the interactive docs (`GET /api/docs`, `GET /api/openapi.json`,
   `GET /docs/oauth2-redirect`) and the no-dashboard placeholder `GET /` (`/metrics` requires
   the token). The server binds to `127.0.0.1` and rejects

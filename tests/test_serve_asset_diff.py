@@ -14,6 +14,7 @@ from novafabric.serve.app import create_app
 
 VALID_TOKEN = "dc6-asset-diff-test-token-1234"
 HEADERS = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 # ---------- Fixtures ----------
@@ -94,8 +95,8 @@ spec:
 
 def _register(client: TestClient, yaml_text: str) -> None:
     res = client.post(
-        f"/api/assets?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets",
+        headers=AUTH_HEADERS,
         json={"spec_yaml": yaml_text, "confirmed": True},
     )
     assert res.status_code == 200, f"register failed: {res.text}"
@@ -108,8 +109,8 @@ def test_diff_with_differences_returns_200_and_correct_payload(client: TestClien
     _register(client, _YAML_V2)
 
     res = client.get(
-        f"/api/assets/diff-tool/diff?from_version=1.0.0&to_version=2.0.0&token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets/diff-tool/diff?from_version=1.0.0&to_version=2.0.0",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200, res.text
     body = res.json()
@@ -139,8 +140,8 @@ def test_diff_same_version_identical_returns_identical_true(client: TestClient) 
     _register(client, _YAML_V3_A)
 
     res = client.get(
-        f"/api/assets/same-model/diff?from_version=1.0.0&to_version=1.0.0&token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets/same-model/diff?from_version=1.0.0&to_version=1.0.0",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200, res.text
     body = res.json()
@@ -153,8 +154,8 @@ def test_diff_same_version_identical_returns_identical_true(client: TestClient) 
 
 def test_diff_unknown_asset_returns_404(client: TestClient) -> None:
     res = client.get(
-        f"/api/assets/nonexistent-asset/diff?from_version=1.0.0&to_version=2.0.0&token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets/nonexistent-asset/diff?from_version=1.0.0&to_version=2.0.0",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 404, res.text
 
@@ -162,22 +163,22 @@ def test_diff_unknown_asset_returns_404(client: TestClient) -> None:
 def test_diff_missing_query_param_returns_422(client: TestClient) -> None:
     # Missing to_version
     res = client.get(
-        f"/api/assets/diff-agent/diff?from_version=1.0.0&token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets/diff-agent/diff?from_version=1.0.0",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 422
 
     # Missing from_version
     res = client.get(
-        f"/api/assets/diff-agent/diff?to_version=2.0.0&token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets/diff-agent/diff?to_version=2.0.0",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 422
 
     # Missing both
     res = client.get(
-        f"/api/assets/diff-agent/diff?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets/diff-agent/diff",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 422
 
@@ -185,8 +186,8 @@ def test_diff_missing_query_param_returns_422(client: TestClient) -> None:
 def test_diff_path_traversal_in_name_returns_400(client: TestClient) -> None:
     # URL-encoded ../ in the name path segment
     res = client.get(
-        f"/api/assets/..%2F../diff?from_version=1.0.0&to_version=2.0.0&token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets/..%2F../diff?from_version=1.0.0&to_version=2.0.0",
+        headers=AUTH_HEADERS,
     )
     # 404 is acceptable if FastAPI path routing rejects the encoded path before our handler
     assert res.status_code in (400, 404)
@@ -194,16 +195,16 @@ def test_diff_path_traversal_in_name_returns_400(client: TestClient) -> None:
 
 def test_diff_dotdot_in_name_returns_400(client: TestClient) -> None:
     res = client.get(
-        f"/api/assets/..evil../diff?from_version=1.0.0&to_version=2.0.0&token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets/..evil../diff?from_version=1.0.0&to_version=2.0.0",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 400
 
 
 def test_diff_slash_in_version_returns_400(client: TestClient) -> None:
     res = client.get(
-        f"/api/assets/diff-agent/diff?from_version=1.0/0&to_version=2.0.0&token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets/diff-agent/diff?from_version=1.0/0&to_version=2.0.0",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 400
 

@@ -796,7 +796,6 @@ from novafabric.serve.app import create_app  # noqa: E402
 
 _SERVE_TOKEN = "test-serve-token-abcdef1234"
 _SERVE_HEADERS = {"host": "127.0.0.1:4321"}
-_SERVE_TOKEN_Q = f"token={_SERVE_TOKEN}"
 
 
 def _make_capsule_dir(base: Path) -> Path:
@@ -850,7 +849,7 @@ class TestCostReportEndpointDuckDB:
         )
         with TestClient(app) as client:
             resp = client.get(
-                f"/api/cost/report?days=7&{_SERVE_TOKEN_Q}", headers=_SERVE_HEADERS
+                "/api/cost/report?days=7", headers={**_SERVE_HEADERS, "Authorization": f"Bearer {_SERVE_TOKEN}"}
             )
 
         assert resp.status_code == 200
@@ -897,7 +896,7 @@ class TestCostReportEndpointDuckDB:
         )
         with TestClient(app) as client:
             resp = client.get(
-                f"/api/cost/report?days=7&{_SERVE_TOKEN_Q}", headers=_SERVE_HEADERS
+                "/api/cost/report?days=7", headers={**_SERVE_HEADERS, "Authorization": f"Bearer {_SERVE_TOKEN}"}
             )
 
         assert resp.status_code == 200

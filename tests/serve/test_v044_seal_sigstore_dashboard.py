@@ -22,8 +22,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-v044-sigstore"
-TOKEN_Q = f"token={VALID_TOKEN}"
 H = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**H, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 @pytest.fixture
@@ -47,7 +47,7 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
 
 def test_sigstore_sign_missing_capsule_id_returns_422(client: TestClient) -> None:
     """POST /api/seal/sigstore/sign without capsule_id must return 422."""
-    r = client.post(f"/api/seal/sigstore/sign?{TOKEN_Q}", json={}, headers=H)
+    r = client.post("/api/seal/sigstore/sign", json={}, headers=AUTH_HEADERS)
     assert r.status_code == 422
     body = r.json()
     assert "capsule_id" in body.get("detail", "").lower()
@@ -64,9 +64,9 @@ def test_sigstore_sign_no_sigstore_installed_returns_501(
         {"novafabric.trust.novaseal.sigstore_signer": None},  # type: ignore[dict-item]
     ):
         r = client.post(
-            f"/api/seal/sigstore/sign?{TOKEN_Q}",
+            "/api/seal/sigstore/sign",
             json={"capsule_id": "test-capsule-001"},
-            headers=H,
+            headers=AUTH_HEADERS,
         )
     # The route catches ImportError and returns 501.
     assert r.status_code == 501
@@ -81,7 +81,7 @@ def test_sigstore_sign_no_sigstore_installed_returns_501(
 
 def test_sigstore_verify_missing_capsule_id_returns_422(client: TestClient) -> None:
     """POST /api/seal/sigstore/verify without capsule_id must return 422."""
-    r = client.post(f"/api/seal/sigstore/verify?{TOKEN_Q}", json={}, headers=H)
+    r = client.post("/api/seal/sigstore/verify", json={}, headers=AUTH_HEADERS)
     assert r.status_code == 422
     body = r.json()
     assert "capsule_id" in body.get("detail", "").lower()
@@ -95,9 +95,9 @@ def test_sigstore_verify_no_bundle_returns_ok_false(
     monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "nova_home"))
 
     r = client.post(
-        f"/api/seal/sigstore/verify?{TOKEN_Q}",
+        "/api/seal/sigstore/verify",
         json={"capsule_id": "capsule-without-bundle-xyz"},
-        headers=H,
+        headers=AUTH_HEADERS,
     )
 
     # If sigstore extra is not installed the endpoint returns 501 — skip gracefully.

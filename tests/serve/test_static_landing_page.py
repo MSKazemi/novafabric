@@ -28,7 +28,7 @@ def _app(tmp_path: Path, **kwargs: object):
 def test_placeholder_served_when_nobody_mounts_static(tmp_path: Path) -> None:
     """Default behaviour is unchanged: no static anywhere -> honest placeholder."""
     client = TestClient(_app(tmp_path), base_url="http://localhost")
-    resp = client.get("/", params={"token": "t0ken"})
+    resp = client.get("/", headers={"Authorization": "Bearer t0ken"})
     assert resp.status_code == 200
     assert resp.json()["dashboard_static"].startswith("missing")
 
@@ -58,7 +58,7 @@ def test_caller_mounted_static_actually_serves_the_landing_page(tmp_path: Path) 
     app = _app(tmp_path, static_mounted_by_caller=True)
     app.mount("/", StaticFiles(directory=str(static), html=True, check_dir=False), name="site")
 
-    resp = TestClient(app, base_url="http://localhost").get("/", params={"token": "t0ken"})
+    resp = TestClient(app, base_url="http://localhost").get("/", headers={"Authorization": "Bearer t0ken"})
     assert resp.status_code == 200
     assert "NovaFabric" in resp.text
     assert "dashboard_static" not in resp.text  # the placeholder never wins
@@ -75,6 +75,6 @@ def test_api_routes_still_win_over_the_static_mount(tmp_path: Path) -> None:
     app = _app(tmp_path, static_mounted_by_caller=True)
     app.mount("/", StaticFiles(directory=str(static), html=True, check_dir=False), name="site")
 
-    resp = TestClient(app, base_url="http://localhost").get("/api/runs", params={"token": "t0ken"})
+    resp = TestClient(app, base_url="http://localhost").get("/api/runs", headers={"Authorization": "Bearer t0ken"})
     assert resp.status_code == 200
     assert "<h1>" not in resp.text  # served by the API, not the static catch-all

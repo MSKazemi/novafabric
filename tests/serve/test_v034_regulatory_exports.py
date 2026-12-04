@@ -28,8 +28,7 @@ from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-1234567890abcdef"
 HEADERS = {"host": "127.0.0.1:4321"}
-AUTH = HEADERS
-TOKEN_Q = f"token={VALID_TOKEN}"
+AUTH = {**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"}
 RUN_ID = "01REGTEST00000000000000001"
 
 
@@ -84,7 +83,7 @@ class TestEuAiActStatus:
     ) -> None:
         monkeypatch.delenv("NOVA_EUAIACT_HIGH_RISK", raising=False)
         monkeypatch.delenv("NOVA_EUAIACT_PROVIDER", raising=False)
-        res = client.get(f"/api/compliance/euaiact/status?{TOKEN_Q}", headers=AUTH)
+        res = client.get("/api/compliance/euaiact/status", headers=AUTH)
         assert res.status_code == 200
         body = res.json()
         assert body["ok"] is True
@@ -99,7 +98,7 @@ class TestEuAiActStatus:
     ) -> None:
         monkeypatch.delenv("NOVA_EUAIACT_HIGH_RISK", raising=False)
         monkeypatch.delenv("NOVA_EUAIACT_PROVIDER", raising=False)
-        res = client.get(f"/api/compliance/euaiact/status?{TOKEN_Q}", headers=AUTH)
+        res = client.get("/api/compliance/euaiact/status", headers=AUTH)
         body = res.json()
         assert body["provider_mode"] is False
         assert body["retention_months"] == 6  # deployer default
@@ -110,7 +109,7 @@ class TestEuAiActStatus:
         self, client: TestClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("NOVA_EUAIACT_PROVIDER", "true")
-        res = client.get(f"/api/compliance/euaiact/status?{TOKEN_Q}", headers=AUTH)
+        res = client.get("/api/compliance/euaiact/status", headers=AUTH)
         body = res.json()
         assert body["provider_mode"] is True
         assert body["retention_months"] == 120  # applied: Art. 18(1) documentation horizon
@@ -140,7 +139,7 @@ class TestEuAiActExport:
         )
         with TestClient(app) as c:
             res = c.post(
-                f"/api/compliance/euaiact/export?{TOKEN_Q}",
+                "/api/compliance/euaiact/export",
                 json={},
                 headers=AUTH,
             )
@@ -156,7 +155,7 @@ class TestEuAiActExport:
         monkeypatch.delenv("NOVA_EUAIACT_HIGH_RISK", raising=False)
         monkeypatch.delenv("NOVA_EUAIACT_PROVIDER", raising=False)
         res = client.post(
-            f"/api/compliance/euaiact/export?{TOKEN_Q}",
+            "/api/compliance/euaiact/export",
             json={},
             headers=AUTH,
         )
@@ -176,14 +175,14 @@ class TestEuAiActExport:
         # months in both modes; the 10-year figure is Art. 18(1) documentation.
         monkeypatch.delenv("NOVA_EUAIACT_PROVIDER", raising=False)
         deployer = client.post(
-            f"/api/compliance/euaiact/export?{TOKEN_Q}", json={}, headers=AUTH
+            "/api/compliance/euaiact/export", json={}, headers=AUTH
         ).json()
         assert deployer["retention_months"] == 6
         assert deployer["log_retention_floor_months"] == 6
         assert deployer["documentation_retention_months"] is None
         monkeypatch.setenv("NOVA_EUAIACT_PROVIDER", "true")
         provider = client.post(
-            f"/api/compliance/euaiact/export?{TOKEN_Q}", json={}, headers=AUTH
+            "/api/compliance/euaiact/export", json={}, headers=AUTH
         ).json()
         assert provider["mode"] == "provider"
         assert provider["retention_months"] == 120
@@ -192,7 +191,7 @@ class TestEuAiActExport:
 
     def test_accepts_from_date_to_date_params(self, client: TestClient) -> None:
         res = client.post(
-            f"/api/compliance/euaiact/export?{TOKEN_Q}",
+            "/api/compliance/euaiact/export",
             json={"from_date": "2026-01-01T00:00:00", "to_date": "2026-12-31T23:59:59"},
             headers=AUTH,
         )
@@ -202,7 +201,7 @@ class TestEuAiActExport:
 
     def test_invalid_date_format_returns_422(self, client: TestClient) -> None:
         res = client.post(
-            f"/api/compliance/euaiact/export?{TOKEN_Q}",
+            "/api/compliance/euaiact/export",
             json={"from_date": "not-a-date"},
             headers=AUTH,
         )
@@ -232,7 +231,7 @@ class TestRoCrateExport:
             lambda capsule_dir, output_path: _write_minimal_zip(output_path),
         )
         res = client.post(
-            f"/api/compliance/export/rocrate?{TOKEN_Q}",
+            "/api/compliance/export/rocrate",
             json={"run_id": RUN_ID},
             headers=AUTH,
         )
@@ -248,7 +247,7 @@ class TestRoCrateExport:
 
     def test_404_on_unknown_run_id(self, client: TestClient) -> None:
         res = client.post(
-            f"/api/compliance/export/rocrate?{TOKEN_Q}",
+            "/api/compliance/export/rocrate",
             json={"run_id": "nonexistent-run-id"},
             headers=AUTH,
         )
@@ -256,7 +255,7 @@ class TestRoCrateExport:
 
     def test_missing_run_id_returns_422(self, client: TestClient) -> None:
         res = client.post(
-            f"/api/compliance/export/rocrate?{TOKEN_Q}",
+            "/api/compliance/export/rocrate",
             json={},
             headers=AUTH,
         )
@@ -283,7 +282,7 @@ class TestLineageExportProv:
             lambda capsule_dir: {"prefixes": {}, "entity": {}, "activity": {}, "wasDerivedFrom": {}},
         )
         res = client.post(
-            f"/api/lineage/export-prov?{TOKEN_Q}",
+            "/api/lineage/export-prov",
             json={"run_id": RUN_ID},
             headers=AUTH,
         )
@@ -296,7 +295,7 @@ class TestLineageExportProv:
 
     def test_404_on_unknown_run_id(self, client: TestClient) -> None:
         res = client.post(
-            f"/api/lineage/export-prov?{TOKEN_Q}",
+            "/api/lineage/export-prov",
             json={"run_id": "nonexistent-run-id"},
             headers=AUTH,
         )
@@ -304,7 +303,7 @@ class TestLineageExportProv:
 
     def test_missing_run_id_returns_422(self, client: TestClient) -> None:
         res = client.post(
-            f"/api/lineage/export-prov?{TOKEN_Q}",
+            "/api/lineage/export-prov",
             json={},
             headers=AUTH,
         )
@@ -331,7 +330,7 @@ class TestC2PAExport:
             lambda capsule_dir, output_path, **kwargs: _write_c2pa_stub(output_path),
         )
         res = client.post(
-            f"/api/compliance/export/c2pa?{TOKEN_Q}",
+            "/api/compliance/export/c2pa",
             json={"run_id": RUN_ID},
             headers=AUTH,
         )
@@ -354,7 +353,7 @@ class TestC2PAExport:
 
         monkeypatch.setattr("novafabric.evidence.c2pa_exporter.export_c2pa", _fake_export)
         res = client.post(
-            f"/api/compliance/export/c2pa?{TOKEN_Q}",
+            "/api/compliance/export/c2pa",
             json={"run_id": RUN_ID, "include_training_mining": True},
             headers=AUTH,
         )
@@ -363,7 +362,7 @@ class TestC2PAExport:
 
     def test_404_on_unknown_run_id(self, client: TestClient) -> None:
         res = client.post(
-            f"/api/compliance/export/c2pa?{TOKEN_Q}",
+            "/api/compliance/export/c2pa",
             json={"run_id": "nonexistent-run-id"},
             headers=AUTH,
         )
@@ -371,7 +370,7 @@ class TestC2PAExport:
 
     def test_missing_run_id_returns_422(self, client: TestClient) -> None:
         res = client.post(
-            f"/api/compliance/export/c2pa?{TOKEN_Q}",
+            "/api/compliance/export/c2pa",
             json={},
             headers=AUTH,
         )

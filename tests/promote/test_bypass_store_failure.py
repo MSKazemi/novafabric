@@ -152,9 +152,9 @@ def test_serve_answers_503_and_records_the_attempt_when_the_store_fails(
     _fail_rename(monkeypatch)
 
     res = client.post(  # type: ignore[attr-defined]
-        f"/api/seal/run-r8/bypass?token={token}",
+        "/api/seal/run-r8/bypass",
         json={"reason": REASON, "duration_hours": 2, "key_pem": key_pem, "cert_pem": cert_pem},
-        headers={"host": "127.0.0.1:4321"},
+        headers={"host": "127.0.0.1:4321", "Authorization": f"Bearer {token}"},
     )
 
     assert res.status_code == 503, res.text

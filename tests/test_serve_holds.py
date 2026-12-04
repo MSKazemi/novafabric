@@ -12,6 +12,7 @@ from novafabric.serve.app import create_app
 
 LOCALHOST_HEADERS = {"host": "127.0.0.1:4321"}
 TOKEN = "test-token-holds"
+AUTH_HEADERS = {**LOCALHOST_HEADERS, "Authorization": f"Bearer {TOKEN}"}
 
 
 @pytest.fixture(autouse=True)
@@ -34,7 +35,7 @@ def _make_client(tmp_path: Path) -> tuple[TestClient, Path]:
 
 def test_list_holds_empty(tmp_path: Path) -> None:
     tc, _ = _make_client(tmp_path)
-    r = tc.get("/api/holds", params={"token": TOKEN}, headers=LOCALHOST_HEADERS)
+    r = tc.get("/api/holds", headers=AUTH_HEADERS)
     assert r.status_code == 200
     data = r.json()
     assert data["total_active"] == 0
@@ -45,8 +46,7 @@ def test_create_hold(tmp_path: Path) -> None:
     tc, _ = _make_client(tmp_path)
     r = tc.post(
         "/api/holds",
-        params={"token": TOKEN},
-        headers={**LOCALHOST_HEADERS, "content-type": "application/json"},
+        headers={**LOCALHOST_HEADERS, "content-type": "application/json", "Authorization": f"Bearer {TOKEN}"},
         json={"registry": "reg1", "reason": "SEC exam 2026", "duration_days": 90},
     )
     assert r.status_code == 200
@@ -68,11 +68,10 @@ def test_create_and_list_hold(tmp_path: Path) -> None:
     tc, _ = _make_client(tmp_path)
     tc.post(
         "/api/holds",
-        params={"token": TOKEN},
-        headers={**LOCALHOST_HEADERS, "content-type": "application/json"},
+        headers={**LOCALHOST_HEADERS, "content-type": "application/json", "Authorization": f"Bearer {TOKEN}"},
         json={"registry": "reg2", "reason": "legal hold"},
     )
-    r = tc.get("/api/holds", params={"token": TOKEN}, headers=LOCALHOST_HEADERS)
+    r = tc.get("/api/holds", headers=AUTH_HEADERS)
     assert r.status_code == 200
     data = r.json()
     assert data["total_active"] == 1
@@ -86,23 +85,21 @@ def test_release_hold(tmp_path: Path) -> None:
     tc, _ = _make_client(tmp_path)
     create_r = tc.post(
         "/api/holds",
-        params={"token": TOKEN},
-        headers={**LOCALHOST_HEADERS, "content-type": "application/json"},
+        headers={**LOCALHOST_HEADERS, "content-type": "application/json", "Authorization": f"Bearer {TOKEN}"},
         json={"registry": "reg3", "reason": "test hold"},
     )
     hold_id = create_r.json()["hold_id"]
 
     release_r = tc.post(
         f"/api/holds/{hold_id}/release",
-        params={"token": TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert release_r.status_code == 200
     assert release_r.json()["released"] is True
     assert release_r.json()["hold_id"] == hold_id
 
     # After release, list should show no active holds
-    list_r = tc.get("/api/holds", params={"token": TOKEN}, headers=LOCALHOST_HEADERS)
+    list_r = tc.get("/api/holds", headers=AUTH_HEADERS)
     assert list_r.json()["total_active"] == 0
 
 
@@ -110,8 +107,7 @@ def test_release_nonexistent_hold(tmp_path: Path) -> None:
     tc, _ = _make_client(tmp_path)
     r = tc.post(
         "/api/holds/hold-nonexistent/release",
-        params={"token": TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 404
 
@@ -120,8 +116,7 @@ def test_create_hold_path_traversal(tmp_path: Path) -> None:
     tc, _ = _make_client(tmp_path)
     r = tc.post(
         "/api/holds",
-        params={"token": TOKEN},
-        headers={**LOCALHOST_HEADERS, "content-type": "application/json"},
+        headers={**LOCALHOST_HEADERS, "content-type": "application/json", "Authorization": f"Bearer {TOKEN}"},
         json={"registry": "../etc/evil", "reason": "test"},
     )
     assert r.status_code == 400
@@ -131,8 +126,7 @@ def test_release_hold_path_traversal(tmp_path: Path) -> None:
     tc, _ = _make_client(tmp_path)
     r = tc.post(
         "/api/holds/../etc/release",
-        params={"token": TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     # FastAPI path parameter will not match ../etc, so 404 or 400 both acceptable
     assert r.status_code in (400, 404, 422)

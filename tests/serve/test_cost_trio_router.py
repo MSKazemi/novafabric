@@ -26,7 +26,7 @@ from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-1234567890abcdef"
 HEADERS = {"host": "127.0.0.1:4321"}
-TOKEN_Q = f"token={VALID_TOKEN}"
+AUTH_HEADERS = {**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 @pytest.fixture
@@ -59,8 +59,8 @@ class TestAuth:
 class TestAttribute:
     def test_productive_vs_wasted(self, client: TestClient) -> None:
         res = client.post(
-            f"/api/cost/attribute?{TOKEN_Q}",
-            headers=HEADERS,
+            "/api/cost/attribute",
+            headers=AUTH_HEADERS,
             json={
                 "runs": [
                     {"run_id": "r1", "status": "success", "cost": 3.0},
@@ -78,8 +78,8 @@ class TestAttribute:
 
     def test_custom_productive_statuses(self, client: TestClient) -> None:
         res = client.post(
-            f"/api/cost/attribute?{TOKEN_Q}",
-            headers=HEADERS,
+            "/api/cost/attribute",
+            headers=AUTH_HEADERS,
             json={
                 "runs": [{"run_id": "r1", "status": "partial", "cost": 2.0}],
                 "productive_statuses": ["partial"],
@@ -90,7 +90,7 @@ class TestAttribute:
 
     def test_empty_runs_all_zero(self, client: TestClient) -> None:
         res = client.post(
-            f"/api/cost/attribute?{TOKEN_Q}", headers=HEADERS, json={"runs": []}
+            "/api/cost/attribute", headers=AUTH_HEADERS, json={"runs": []}
         )
         assert res.status_code == 200
         assert res.json()["total_spend"] == 0.0
@@ -98,8 +98,8 @@ class TestAttribute:
 
     def test_bad_run_is_422(self, client: TestClient) -> None:
         res = client.post(
-            f"/api/cost/attribute?{TOKEN_Q}",
-            headers=HEADERS,
+            "/api/cost/attribute",
+            headers=AUTH_HEADERS,
             json={"runs": [{"status": "success", "cost": 1.0}]},  # missing run_id
         )
         assert res.status_code == 422
@@ -108,8 +108,8 @@ class TestAttribute:
 class TestFairness:
     def test_report_shape(self, client: TestClient) -> None:
         res = client.post(
-            f"/api/cost/fairness?{TOKEN_Q}",
-            headers=HEADERS,
+            "/api/cost/fairness",
+            headers=AUTH_HEADERS,
             json={"totals": {"cost": {"a": 3.0, "b": 1.0}}},
         )
         assert res.status_code == 200
@@ -122,8 +122,8 @@ class TestFairness:
 
     def test_dimensions_sorted(self, client: TestClient) -> None:
         res = client.post(
-            f"/api/cost/fairness?{TOKEN_Q}",
-            headers=HEADERS,
+            "/api/cost/fairness",
+            headers=AUTH_HEADERS,
             json={"totals": {"energy": {"a": 1.0}, "cost": {"a": 1.0}}},
         )
         assert res.status_code == 200
@@ -134,8 +134,8 @@ class TestFairness:
 class TestUsageBreakdown:
     def test_composition(self, client: TestClient) -> None:
         res = client.post(
-            f"/api/cost/usage-breakdown?{TOKEN_Q}",
-            headers=HEADERS,
+            "/api/cost/usage-breakdown",
+            headers=AUTH_HEADERS,
             json={"usage_totals": {"input_tokens": 60, "output_tokens": 40}},
         )
         assert res.status_code == 200
@@ -145,8 +145,8 @@ class TestUsageBreakdown:
 
     def test_empty_totals_safe(self, client: TestClient) -> None:
         res = client.post(
-            f"/api/cost/usage-breakdown?{TOKEN_Q}",
-            headers=HEADERS,
+            "/api/cost/usage-breakdown",
+            headers=AUTH_HEADERS,
             json={"usage_totals": {}},
         )
         assert res.status_code == 200

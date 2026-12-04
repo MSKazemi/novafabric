@@ -24,6 +24,7 @@ from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-topo-abc123xyz"
 LOCALHOST_HEADERS = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**LOCALHOST_HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 @pytest.fixture
@@ -66,14 +67,14 @@ def test_clusters_endpoint_requires_auth(topo_client: TestClient) -> None:
 
 def test_clusters_endpoint_not_enabled_returns_404(plain_client: TestClient) -> None:
     res = plain_client.get(
-        f"/topology/clusters?token={VALID_TOKEN}", headers=LOCALHOST_HEADERS
+        "/topology/clusters", headers=AUTH_HEADERS
     )
     assert res.status_code == 404
 
 
 def test_clusters_endpoint_returns_arrow_ipc(topo_client: TestClient) -> None:
     res = topo_client.get(
-        f"/topology/clusters?token={VALID_TOKEN}", headers=LOCALHOST_HEADERS
+        "/topology/clusters", headers=AUTH_HEADERS
     )
     assert res.status_code == 200
     assert res.headers["content-type"] == "application/vnd.apache.arrow.stream"
@@ -100,14 +101,14 @@ def test_cluster_list_endpoint_requires_auth(topo_client: TestClient) -> None:
 
 def test_cluster_list_endpoint_not_enabled_returns_404(plain_client: TestClient) -> None:
     res = plain_client.get(
-        f"/topology/cluster-list?token={VALID_TOKEN}", headers=LOCALHOST_HEADERS
+        "/topology/cluster-list", headers=AUTH_HEADERS
     )
     assert res.status_code == 404
 
 
 def test_cluster_list_endpoint_returns_json(topo_client: TestClient) -> None:
     res = topo_client.get(
-        f"/topology/cluster-list?token={VALID_TOKEN}", headers=LOCALHOST_HEADERS
+        "/topology/cluster-list", headers=AUTH_HEADERS
     )
     assert res.status_code == 200
     assert res.headers["content-type"].startswith("application/json")

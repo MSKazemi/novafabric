@@ -48,6 +48,7 @@ from novafabric.serve.app import create_app
 
 TOKEN = "test-token"
 HOST = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**HOST, "Authorization": f"Bearer {TOKEN}"}
 RUN_ATT = "attestations/run.intoto.json"
 LINEAGE_ATT = "attestations/lineage.intoto.json"
 CAPSULE = "run-capsule/"
@@ -230,7 +231,7 @@ def _install(
 
 
 def _serve(client: TestClient, bundle_id: str) -> dict[str, Any]:
-    r = client.post(f"/api/evidence/{bundle_id}/verify", params={"token": TOKEN}, headers=HOST)
+    r = client.post(f"/api/evidence/{bundle_id}/verify", headers=AUTH_HEADERS)
     assert r.status_code == 200, r.text
     body: dict[str, Any] = r.json()
     return body
@@ -321,8 +322,8 @@ def test_a_key_in_the_request_is_never_an_anchor(
     _install(exported, attacker, genuine, evidence_dir, "b1")
     r = client.post(
         "/api/evidence/b1/verify",
-        params={"token": TOKEN, "public_key": exported.public_key.read_text()},
-        headers=HOST,
+        params={"public_key": exported.public_key.read_text()},
+        headers=AUTH_HEADERS,
         json={"public_key": exported.public_key.read_text(), "trusted_keys": ["x"]},
     )
     assert r.status_code == 200
@@ -386,7 +387,7 @@ def test_an_unusable_configured_anchor_fails_closed(
         trust.write_bytes(content)
     monkeypatch.setenv("NOVAFABRIC_EVIDENCE_TRUSTED_KEYS", str(trust))
     _install(exported, attacker, genuine, evidence_dir, "b4")
-    r = client.post("/api/evidence/b4/verify", params={"token": TOKEN}, headers=HOST)
+    r = client.post("/api/evidence/b4/verify", headers=AUTH_HEADERS)
     assert r.status_code == 500
     assert "trust list" in r.json()["detail"]
 
@@ -403,7 +404,7 @@ def test_a_fifo_trust_list_never_hangs(
     os.mkfifo(fifo)
     monkeypatch.setenv("NOVAFABRIC_EVIDENCE_TRUSTED_KEYS", str(fifo))
     _install(exported, attacker, genuine, evidence_dir, "b5")
-    r = client.post("/api/evidence/b5/verify", params={"token": TOKEN}, headers=HOST)
+    r = client.post("/api/evidence/b5/verify", headers=AUTH_HEADERS)
     assert r.status_code == 500
 
 
@@ -412,7 +413,7 @@ def test_a_symlinked_bundle_is_refused(
 ) -> None:
     real = _install(exported, attacker, genuine, tmp_path, "elsewhere")
     (evidence_dir / "linked.zip").symlink_to(real)
-    r = client.post("/api/evidence/linked/verify", params={"token": TOKEN}, headers=HOST)
+    r = client.post("/api/evidence/linked/verify", headers=AUTH_HEADERS)
     assert r.status_code == 422
 
 
@@ -425,7 +426,7 @@ def test_an_oversized_bundle_is_refused_not_loaded(
 ) -> None:
     monkeypatch.setattr(evidence_verify, "MAX_VERIFY_UNCOMPRESSED_BYTES", 1024)
     _install(exported, attacker, genuine, evidence_dir, "big")
-    r = client.post("/api/evidence/big/verify", params={"token": TOKEN}, headers=HOST)
+    r = client.post("/api/evidence/big/verify", headers=AUTH_HEADERS)
     assert r.status_code == 413
     assert "nova verify" in r.json()["detail"]
 

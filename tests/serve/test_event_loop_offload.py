@@ -23,7 +23,6 @@ from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-1234567890abcdef"
 HEADERS = {"host": "127.0.0.1:4321"}
-TOKEN_Q = f"token={VALID_TOKEN}"
 
 
 @pytest.fixture
@@ -57,7 +56,7 @@ class TestEventLoopOffload:
         results: dict[str, float] = {}
 
         def call_stats() -> None:
-            client.get(f"/api/stats?{TOKEN_Q}", headers=HEADERS)
+            client.get("/api/stats", headers={**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"})
 
         t = threading.Thread(target=call_stats, daemon=True)
         t.start()
@@ -80,5 +79,5 @@ class TestEventLoopOffload:
         """The runs read path moved into a worker thread; the whole sqlite
         connection lifecycle must live there (thread-bound connections)."""
         for path in ("/api/runs", "/api/runs/search"):
-            resp = client.get(f"{path}?{TOKEN_Q}", headers=HEADERS)
+            resp = client.get(f"{path}", headers={**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"})
             assert resp.status_code == 200, f"{path}: {resp.status_code}"

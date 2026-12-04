@@ -16,6 +16,7 @@ from novafabric.serve.app import create_app  # noqa: E402
 
 LOCALHOST_HEADERS = {"host": "127.0.0.1:4321"}
 TOKEN = "test-token-roles-da1"
+AUTH_HEADERS = {**LOCALHOST_HEADERS, "Authorization": f"Bearer {TOKEN}"}
 
 
 def _make_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
@@ -56,8 +57,7 @@ def test_list_empty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     tc = _make_client(tmp_path, monkeypatch)
     r = tc.get(
         "/api/admin/roles",
-        params={"token": TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200
     data = r.json()
@@ -78,14 +78,12 @@ def test_list_includes_effective_now_flag(
     tc = _make_client(tmp_path, monkeypatch)
     tc.post(
         "/api/admin/roles",
-        params={"token": TOKEN},
         json={"subject": "alice@example.com", "role": "writer"},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     r = tc.get(
         "/api/admin/roles",
-        params={"token": TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200
     roles = r.json()["roles"]
@@ -100,16 +98,14 @@ def test_list_effective_now_false_when_oidc_configured(
     tc = _make_client(tmp_path, monkeypatch)
     tc.post(
         "/api/admin/roles",
-        params={"token": TOKEN},
         json={"subject": "alice@example.com", "role": "writer"},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     monkeypatch.setenv("NOVA_OIDC_ISSUER", "https://issuer.example.com")
 
     r = tc.get(
         "/api/admin/roles",
-        params={"token": TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200
     data = r.json()
@@ -124,9 +120,8 @@ def test_assign_success(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     tc = _make_client(tmp_path, monkeypatch)
     r = tc.post(
         "/api/admin/roles",
-        params={"token": TOKEN},
         json={"subject": "alice@example.com", "role": "writer"},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 201
     body = r.json()
@@ -141,23 +136,20 @@ def test_assign_idempotent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     payload = {"subject": "alice@example.com", "role": "writer"}
     r1 = tc.post(
         "/api/admin/roles",
-        params={"token": TOKEN},
         json=payload,
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     r2 = tc.post(
         "/api/admin/roles",
-        params={"token": TOKEN},
         json=payload,
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r1.status_code == 201
     assert r2.status_code == 201
 
     r_list = tc.get(
         "/api/admin/roles",
-        params={"token": TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     roles = r_list.json()["roles"]
     matching = [
@@ -183,9 +175,8 @@ def test_assign_invalid_role_rejected(
     tc = _make_client(tmp_path, monkeypatch)
     r = tc.post(
         "/api/admin/roles",
-        params={"token": TOKEN},
         json={"subject": "alice@example.com", "role": "superduper"},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     # Pydantic validates the enum and rejects unknown roles with 422
     assert r.status_code == 422
@@ -197,9 +188,8 @@ def test_assign_writes_audit_entry(
     tc = _make_client(tmp_path, monkeypatch)
     tc.post(
         "/api/admin/roles",
-        params={"token": TOKEN},
         json={"subject": "alice@example.com", "role": "writer"},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     entries = _read_audit(tmp_path)
     matching = [
@@ -227,23 +217,20 @@ def test_revoke_success(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     tc = _make_client(tmp_path, monkeypatch)
     tc.post(
         "/api/admin/roles",
-        params={"token": TOKEN},
         json={"subject": "alice@example.com", "role": "writer"},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     # Need a second admin so we are not blocked by the lockout invariant; we are
     # revoking writer here so the lockout guard does not apply, but include it
     # anyway for realism.
     tc.post(
         "/api/admin/roles",
-        params={"token": TOKEN},
         json={"subject": "admin@example.com", "role": "admin"},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     r = tc.delete(
         "/api/admin/roles/alice@example.com/writer",
-        params={"token": TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200
     body = r.json()
@@ -258,8 +245,7 @@ def test_revoke_missing_returns_404(
     tc = _make_client(tmp_path, monkeypatch)
     r = tc.delete(
         "/api/admin/roles/ghost@example.com/reader",
-        params={"token": TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 404
 
@@ -280,14 +266,12 @@ def test_revoke_last_admin_blocked_returns_409(
     # Only one admin assignment exists; no OIDC configured.
     tc.post(
         "/api/admin/roles",
-        params={"token": TOKEN},
         json={"subject": "solo@example.com", "role": "admin"},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     r = tc.delete(
         "/api/admin/roles/solo@example.com/admin",
-        params={"token": TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 409
     assert "last admin" in r.json()["detail"].lower()
@@ -299,14 +283,12 @@ def test_revoke_writes_audit_entry(
     tc = _make_client(tmp_path, monkeypatch)
     tc.post(
         "/api/admin/roles",
-        params={"token": TOKEN},
         json={"subject": "alice@example.com", "role": "writer"},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     tc.delete(
         "/api/admin/roles/alice@example.com/writer",
-        params={"token": TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     entries = _read_audit(tmp_path)
     matching = [

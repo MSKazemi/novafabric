@@ -32,6 +32,7 @@ from novafabric.trust.novaseal import KeyConfig, NovaSeal
 
 TOKEN = "test-token-verify-creates-nothing"
 HOST = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**HOST, "Authorization": f"Bearer {TOKEN}"}
 RUN_ID = "01HVERIFYCREATESNOTHING000"
 
 
@@ -170,7 +171,7 @@ def test_evidence_verify_never_creates_the_merkle_log(
 ) -> None:
     absent = _profile_with_absent_log(env, monkeypatch)
     _bundle_for_run(env["evidence"], "b1")
-    r = _client(env).post("/api/evidence/b1/verify", params={"token": TOKEN}, headers=HOST)
+    r = _client(env).post("/api/evidence/b1/verify", headers=AUTH_HEADERS)
     assert r.status_code == 200, r.text
     assert not absent.exists(), "verification created a Merkle log"
     assert not absent.parent.exists(), "verification created the log's directory"
@@ -190,7 +191,7 @@ def test_evidence_verify_reports_a_tampered_local_log_entry(
     entry["entry"]["capsule_id"] = "0" * 64
     entry_file.write_text(json.dumps(entry))
     body = _client(env).post(
-        "/api/evidence/b2/verify", params={"token": TOKEN}, headers=HOST
+        "/api/evidence/b2/verify", headers=AUTH_HEADERS
     ).json()
     assert body["log_integrity_ok"] is False
     assert body["valid"] is False
@@ -200,7 +201,7 @@ def test_evidence_verify_reports_a_tampered_local_log_entry(
 
 
 def test_run_verify_without_profile_verifies_from_the_capsule(env: dict[str, Path]) -> None:
-    r = _client(env).post(f"/api/runs/{RUN_ID}/verify", params={"token": TOKEN}, headers=HOST)
+    r = _client(env).post(f"/api/runs/{RUN_ID}/verify", headers=AUTH_HEADERS)
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["sealed"] is True
@@ -220,7 +221,7 @@ def test_run_verify_without_profile_fails_a_tampered_capsule(env: dict[str, Path
     manifest["status"] = "success-FORGED"
     (env["capsule"] / "capsule.yaml").write_text(yaml.safe_dump(manifest))
     body = _client(env).post(
-        f"/api/runs/{RUN_ID}/verify", params={"token": TOKEN}, headers=HOST
+        f"/api/runs/{RUN_ID}/verify", headers=AUTH_HEADERS
     ).json()
     assert body["valid"] is False
     assert body["capsule_binding_ok"] is False
@@ -236,7 +237,7 @@ def test_run_verify_with_a_broken_profile_fails_like_the_cli(
     broken.write_text("profile: local\n")  # missing cert_path / key_path
     monkeypatch.setenv("NOVAFABRIC_SEAL_CONFIG", str(broken))
     body = _client(env).post(
-        f"/api/runs/{RUN_ID}/verify", params={"token": TOKEN}, headers=HOST
+        f"/api/runs/{RUN_ID}/verify", headers=AUTH_HEADERS
     ).json()
     assert body["valid"] is False
     assert body["configured"] is True
@@ -250,7 +251,7 @@ def test_run_verify_with_profile_creates_no_log(
 ) -> None:
     absent = _profile_with_absent_log(env, monkeypatch)
     body = _client(env).post(
-        f"/api/runs/{RUN_ID}/verify", params={"token": TOKEN}, headers=HOST
+        f"/api/runs/{RUN_ID}/verify", headers=AUTH_HEADERS
     ).json()
     assert body["configured"] is True
     assert body["valid"] is True

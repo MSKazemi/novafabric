@@ -102,13 +102,13 @@ def test_slow_bypass_webhook_does_not_block_other_requests(
 
             async def bypass() -> int:
                 r = await client.post(
-                    f"/api/seal/run-001/bypass?token={TOKEN}",
+                    "/api/seal/run-001/bypass",
                     json={
                         "reason": REASON,
                         "duration_hours": 2,
                         "key_pem": key_pem,
                         "cert_pem": cert_pem,
-                    },
+                    }, headers={"Authorization": f"Bearer {TOKEN}"},
                 )
                 done["bypass"] = time.monotonic()
                 return r.status_code

@@ -26,7 +26,6 @@ from novafabric.serve.app import (
 )
 
 TOKEN = "testtoken"
-AUTH = {"token": TOKEN}
 LOCALHOST_HEADERS = {"host": "127.0.0.1:4321"}
 
 
@@ -80,7 +79,7 @@ def test_spoofed_tmp_health_file_is_ignored(
     monkeypatch.setenv("NOVA_COLLECTOR_METRICS_URL", "http://127.0.0.1:19999/metrics")
     monkeypatch.setattr(os, "geteuid", lambda: os.stat(spoof).st_uid + 1)
 
-    resp = client.get("/api/infra/collector", params=AUTH, headers=LOCALHOST_HEADERS)
+    resp = client.get("/api/infra/collector", headers={**LOCALHOST_HEADERS, "Authorization": f"Bearer {TOKEN}"})
     assert resp.status_code == 200
     assert resp.json()["detected"] is False
 
@@ -94,7 +93,7 @@ def test_owned_tmp_health_file_is_still_read(
     monkeypatch.setattr(serve_app, "_DEFAULT_COLLECTOR_HEALTH", str(health))
     monkeypatch.delenv("NOVA_COLLECTOR_HEALTH_FILE", raising=False)
 
-    resp = client.get("/api/infra/collector", params=AUTH, headers=LOCALHOST_HEADERS)
+    resp = client.get("/api/infra/collector", headers={**LOCALHOST_HEADERS, "Authorization": f"Bearer {TOKEN}"})
     assert resp.status_code == 200
     data = resp.json()
     assert data["detected"] is True

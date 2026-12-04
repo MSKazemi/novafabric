@@ -41,8 +41,7 @@ def serve_client(tmp_path: Path) -> TestClient:
     return TestClient(app, raise_server_exceptions=False)
 
 
-def _url(path: str, token: str = _TOKEN) -> str:
-    return f"{path}?token={token}"
+_AUTH = {**_LOCALHOST, "Authorization": f"Bearer {_TOKEN}"}
 
 
 # ---------------------------------------------------------------------------
@@ -56,7 +55,10 @@ class TestServeGetPolicy:
         assert r.status_code == 401
 
     def test_non_localhost_host_returns_403(self, serve_client: TestClient) -> None:
-        r = serve_client.get(_url("/api/seal/policy"), headers={"host": "evil.example.com"})
+        r = serve_client.get(
+            "/api/seal/policy",
+            headers={"host": "evil.example.com", "Authorization": f"Bearer {_TOKEN}"},
+        )
         assert r.status_code == 403
 
     def test_no_policy_returns_200_unconfigured(
@@ -67,7 +69,7 @@ class TestServeGetPolicy:
         db = tmp_path / "empty.db"
         db.touch()
         monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", str(db))
-        r = serve_client.get(_url("/api/seal/policy"), headers=_LOCALHOST)
+        r = serve_client.get("/api/seal/policy", headers=_AUTH)
         assert r.status_code == 200
         body = r.json()
         assert body["configured"] is False
@@ -89,7 +91,7 @@ class TestServeGetPolicy:
         ps.close()
 
         monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", str(db))
-        r = serve_client.get(_url("/api/seal/policy"), headers=_LOCALHOST)
+        r = serve_client.get("/api/seal/policy", headers=_AUTH)
 
         assert r.status_code == 200
         body = r.json()
@@ -118,7 +120,7 @@ class TestServeGetPolicy:
         ps.close()
 
         monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", str(db))
-        r = serve_client.get(_url("/api/seal/policy"), headers=_LOCALHOST)
+        r = serve_client.get("/api/seal/policy", headers=_AUTH)
 
         assert r.status_code == 200
         body = r.json()
@@ -135,7 +137,7 @@ class TestServeListProposals:
         self, serve_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path))
-        r = serve_client.get(_url("/api/seal/cap-001/proposals"), headers=_LOCALHOST)
+        r = serve_client.get("/api/seal/cap-001/proposals", headers=_AUTH)
         assert r.status_code == 200
         assert r.json() == []
 
@@ -164,7 +166,7 @@ class TestServeListProposals:
         )
         bs.put_proposal("cap-001", env_bytes)
 
-        r = serve_client.get(_url("/api/seal/cap-001/proposals"), headers=_LOCALHOST)
+        r = serve_client.get("/api/seal/cap-001/proposals", headers=_AUTH)
         assert r.status_code == 200
         items = r.json()
         assert len(items) == 1
@@ -213,7 +215,7 @@ class TestServeListProposals:
         )
         bs.put_approval("cap-approve", approval_bytes, proposal_uuid)
 
-        r = serve_client.get(_url("/api/seal/cap-approve/proposals"), headers=_LOCALHOST)
+        r = serve_client.get("/api/seal/cap-approve/proposals", headers=_AUTH)
         assert r.status_code == 200
         items = r.json()
         assert len(items) == 1
@@ -238,7 +240,7 @@ class TestServeVerifySeal:
 
         mock_result = VerifyResult(passed=True, exit_code=0, message="SoD verification passed")
         with patch("novafabric.promote.verifier.verify_sod", return_value=mock_result):
-            r = serve_client.post(_url("/api/seal/cap-pass/verify"), headers=_LOCALHOST)
+            r = serve_client.post("/api/seal/cap-pass/verify", headers=_AUTH)
 
         assert r.status_code == 200
         body = r.json()
@@ -260,7 +262,7 @@ class TestServeVerifySeal:
             message="proposer and approver are the same identity",
         )
         with patch("novafabric.promote.verifier.verify_sod", return_value=mock_result):
-            r = serve_client.post(_url("/api/seal/cap-fail/verify"), headers=_LOCALHOST)
+            r = serve_client.post("/api/seal/cap-fail/verify", headers=_AUTH)
 
         assert r.status_code == 200
         body = r.json()
@@ -280,7 +282,7 @@ class TestServeVerifySeal:
 
         mock_result = VerifyResult(passed=False, exit_code=9, message="No proposal found")
         with patch("novafabric.promote.verifier.verify_sod", return_value=mock_result):
-            r = serve_client.post(_url("/api/seal/cap-empty/verify"), headers=_LOCALHOST)
+            r = serve_client.post("/api/seal/cap-empty/verify", headers=_AUTH)
 
         assert r.status_code == 200
         body = r.json()

@@ -660,6 +660,7 @@ def test_audit_failure_never_undoes_delete(
 
 VALID_TOKEN = "test-token-governed-del"
 H = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**H, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 def _serve_client(tmp_path: Path, capsule_dir: Path) -> TestClient:
@@ -683,7 +684,7 @@ def test_serve_delete_removes_runs_cache_row(
     capsule_index.upsert_capsule(conn, capsule_dir, "srv1", {"status": "success"})
     conn.close()
     with _serve_client(tmp_path, capsule_dir) as tc:
-        r = tc.delete("/api/runs/srv1", params={"token": VALID_TOKEN}, headers=H)
+        r = tc.delete("/api/runs/srv1", headers=AUTH_HEADERS)
     assert r.status_code == 200, r.text
     assert not (capsule_dir / "srv1").exists()
     assert _cache_count(db, "srv1") == 0
@@ -701,7 +702,7 @@ def test_serve_delete_refuses_sealed_and_worm(
     with _serve_client(tmp_path, capsule_dir) as tc:
         for rid in ("sealed1", "worm1"):
             r = tc.delete(
-                f"/api/runs/{rid}", params={"token": VALID_TOKEN, "force": "true"}, headers=H
+                f"/api/runs/{rid}", params={"force": "true"}, headers=AUTH_HEADERS
             )
             assert r.status_code == 409, r.text
             assert (capsule_dir / rid).is_dir()
@@ -718,7 +719,7 @@ def test_serve_delete_corrupt_worm_db_refuses_even_with_force(
     (reg / "worm.db").write_bytes(b"not a sqlite database")
     with _serve_client(tmp_path, capsule_dir) as tc:
         resp = tc.delete(
-            "/api/runs/srv1", params={"token": VALID_TOKEN, "force": "true"}, headers=H
+            "/api/runs/srv1", params={"force": "true"}, headers=AUTH_HEADERS
         )
     assert resp.status_code == 409, resp.text
     assert "worm_state_unavailable" in resp.text
@@ -856,13 +857,13 @@ def test_serve_retry_with_inconsistent_tombstone_is_409_not_404(
         with monkeypatch.context() as m:
             m.setattr(os, "rename", rename)
             m.setattr(capsule_index, "remove_run", bad_remove)
-            first = tc.delete("/api/runs/srvi", params={"token": VALID_TOKEN}, headers=H)
+            first = tc.delete("/api/runs/srvi", headers=AUTH_HEADERS)
         assert first.status_code == 500, first.text
         tomb = capsule_delete.inconsistent_tombstones(capsule_dir, "srvi")[0]
-        again = tc.delete("/api/runs/srvi", params={"token": VALID_TOKEN}, headers=H)
+        again = tc.delete("/api/runs/srvi", headers=AUTH_HEADERS)
         assert again.status_code == 409, again.text
         assert "delete_inconsistent_pending" in again.text and str(tomb) in again.text
-        missing = tc.delete("/api/runs/nope", params={"token": VALID_TOKEN}, headers=H)
+        missing = tc.delete("/api/runs/nope", headers=AUTH_HEADERS)
         assert missing.status_code == 404
 
 

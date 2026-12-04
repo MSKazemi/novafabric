@@ -57,9 +57,9 @@ def test_oversized_json_is_413_and_writes_nothing(
     body = json.dumps(payload).encode()
     monkeypatch.setattr(genai_ingest, "MAX_OTLP_TRACES_BYTES", len(body) - 1)
     resp = client.post(
-        f"/api/otlp/v1/traces?token={TOKEN}",
+        "/api/otlp/v1/traces",
         content=body,
-        headers={**HEADERS, "content-type": "application/json"},
+        headers={**HEADERS, "content-type": "application/json", "Authorization": f"Bearer {TOKEN}"},
     )
     assert resp.status_code == 413, resp.text
     assert list(capsules.iterdir()) == []
@@ -72,9 +72,9 @@ def test_body_at_the_cap_is_accepted(
     body = json.dumps(payload).encode()
     monkeypatch.setattr(genai_ingest, "MAX_OTLP_TRACES_BYTES", len(body))
     resp = client.post(
-        f"/api/otlp/v1/traces?token={TOKEN}",
+        "/api/otlp/v1/traces",
         content=body,
-        headers={**HEADERS, "content-type": "application/json"},
+        headers={**HEADERS, "content-type": "application/json", "Authorization": f"Bearer {TOKEN}"},
     )
     assert resp.status_code == 200, resp.text
 
@@ -89,9 +89,9 @@ def test_oversized_protobuf_without_content_length_is_413(
             yield b"\x00" * 32
 
     resp = client.post(
-        f"/api/otlp/v1/traces?token={TOKEN}",
+        "/api/otlp/v1/traces",
         content=chunks(),
-        headers={**HEADERS, "content-type": "application/x-protobuf"},
+        headers={**HEADERS, "content-type": "application/x-protobuf", "Authorization": f"Bearer {TOKEN}"},
     )
     assert resp.status_code == 413, resp.text
 

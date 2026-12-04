@@ -18,8 +18,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-v027riskrpt"
-TOKEN_Q = f"token={VALID_TOKEN}"
 H = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**H, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 @pytest.fixture
@@ -43,8 +43,8 @@ class TestMCPRiskReportEndpoint:
     def test_missing_manifest_returns_422(self, client: TestClient) -> None:
         """Body with no 'manifest' key must return 422."""
         r = client.post(
-            f"/api/mcp/risk-report?{TOKEN_Q}",
-            headers=H,
+            "/api/mcp/risk-report",
+            headers=AUTH_HEADERS,
             json={},
         )
         assert r.status_code == 422
@@ -63,8 +63,8 @@ class TestMCPRiskReportEndpoint:
             ],
         }
         r = client.post(
-            f"/api/mcp/risk-report?{TOKEN_Q}",
-            headers=H,
+            "/api/mcp/risk-report",
+            headers=AUTH_HEADERS,
             json={"manifest": manifest},
         )
         assert r.status_code == 200
@@ -82,8 +82,8 @@ class TestMCPRiskReportEndpoint:
             "tools": [],
         }
         r = client.post(
-            f"/api/mcp/risk-report?{TOKEN_Q}",
-            headers=H,
+            "/api/mcp/risk-report",
+            headers=AUTH_HEADERS,
             json={"manifest": manifest},
         )
         assert r.status_code == 200
@@ -117,8 +117,8 @@ class TestMCPRiskReportEndpoint:
             ],
         }
         r = client.post(
-            f"/api/mcp/risk-report?{TOKEN_Q}",
-            headers=H,
+            "/api/mcp/risk-report",
+            headers=AUTH_HEADERS,
             json={"manifest": manifest},
         )
         assert r.status_code == 200

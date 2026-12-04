@@ -31,6 +31,7 @@ from novafabric.serve.auth import token_fingerprint  # noqa: E402
 
 TOKEN = "prefix-leak-server-token-0123456789"
 H = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**H, "Authorization": f"Bearer {TOKEN}"}
 REGISTER_YAML = """\
 novafabric_spec_version: "1"
 asset_type: model
@@ -110,8 +111,7 @@ def test_fingerprint_handles_non_ascii_and_empty_tokens() -> None:
 def test_audit_log_carries_the_digest_fingerprint_not_a_prefix(client: TestClient) -> None:
     res = client.post(
         "/api/assets",
-        params={"token": TOKEN},
-        headers=H,
+        headers=AUTH_HEADERS,
         json={"spec_yaml": REGISTER_YAML, "confirmed": True},
     )
     assert res.status_code == 200, res.text
@@ -125,7 +125,7 @@ def test_audit_log_carries_the_digest_fingerprint_not_a_prefix(client: TestClien
 
 
 def test_session_token_fingerprint_is_the_digest(client: TestClient) -> None:
-    res = client.get("/api/admin/tokens", params={"token": TOKEN}, headers=H)
+    res = client.get("/api/admin/tokens", headers=AUTH_HEADERS)
     assert res.status_code == 200, res.text
     fp = res.json()["session_token_fingerprint"]
     assert fp == token_fingerprint(TOKEN)
@@ -135,11 +135,10 @@ def test_session_token_fingerprint_is_the_digest(client: TestClient) -> None:
 def test_audit_endpoint_and_siem_view_never_carry_a_prefix(client: TestClient) -> None:
     client.post(
         "/api/assets",
-        params={"token": TOKEN},
-        headers=H,
+        headers=AUTH_HEADERS,
         json={"spec_yaml": REGISTER_YAML, "confirmed": True},
     )
-    res = client.get("/api/audit", params={"token": TOKEN}, headers=H)
+    res = client.get("/api/audit", headers=AUTH_HEADERS)
     assert res.status_code == 200
     assert TOKEN[:8] not in res.text
     from novafabric.audit.siem_export import to_ocsf

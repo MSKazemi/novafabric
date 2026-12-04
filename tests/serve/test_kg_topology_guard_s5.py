@@ -23,7 +23,7 @@ from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-1234567890abcdef"
 HEADERS = {"host": "127.0.0.1:4321"}
-TOKEN_Q = f"token={VALID_TOKEN}"
+AUTH_HEADERS = {**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 @pytest.fixture
@@ -39,20 +39,20 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
 
 class TestEndpointBounds:
     def test_max_nodes_over_cap_rejected(self, client: TestClient) -> None:
-        r = client.get(f"/api/kg/topology?max_nodes=99999&{TOKEN_Q}", headers=HEADERS)
+        r = client.get("/api/kg/topology?max_nodes=99999", headers=AUTH_HEADERS)
         assert r.status_code == 422
 
     def test_max_nodes_zero_rejected(self, client: TestClient) -> None:
-        r = client.get(f"/api/kg/topology?max_nodes=0&{TOKEN_Q}", headers=HEADERS)
+        r = client.get("/api/kg/topology?max_nodes=0", headers=AUTH_HEADERS)
         assert r.status_code == 422
 
     def test_max_edges_over_cap_rejected(self, client: TestClient) -> None:
-        r = client.get(f"/api/kg/topology?max_edges=999999&{TOKEN_Q}", headers=HEADERS)
+        r = client.get("/api/kg/topology?max_edges=999999", headers=AUTH_HEADERS)
         assert r.status_code == 422
 
     def test_in_range_accepted(self, client: TestClient) -> None:
         # KG may be uninitialised (ok:false) — the point is the request validates.
-        r = client.get(f"/api/kg/topology?max_nodes=10&max_edges=10&{TOKEN_Q}", headers=HEADERS)
+        r = client.get("/api/kg/topology?max_nodes=10&max_edges=10", headers=AUTH_HEADERS)
         assert r.status_code == 200
 
 

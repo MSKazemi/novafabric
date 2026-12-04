@@ -19,6 +19,7 @@ from novafabric.serve.app import create_app
 
 TOKEN = "testtoken"
 H = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**H, "Authorization": f"Bearer {TOKEN}"}
 
 
 def _seed(db: Path) -> None:
@@ -67,8 +68,8 @@ def test_requires_token(client: TestClient) -> None:
 def test_daily_buckets_aggregate_runs(client: TestClient) -> None:
     r = client.get(
         "/api/analytics/summary",
-        params={"token": TOKEN, "since": "2026-07-01", "until": "2026-07-31"},
-        headers=H,
+        params={"since": "2026-07-01", "until": "2026-07-31"},
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200
     data = r.json()
@@ -88,8 +89,8 @@ def test_daily_buckets_aggregate_runs(client: TestClient) -> None:
 def test_totals_block(client: TestClient) -> None:
     r = client.get(
         "/api/analytics/summary",
-        params={"token": TOKEN, "since": "2026-07-01", "until": "2026-07-31"},
-        headers=H,
+        params={"since": "2026-07-01", "until": "2026-07-31"},
+        headers=AUTH_HEADERS,
     )
     totals = r.json()["totals"]
     assert totals["run_count"] == 3
@@ -100,8 +101,8 @@ def test_totals_block(client: TestClient) -> None:
 def test_window_filter_excludes_outside_runs(client: TestClient) -> None:
     r = client.get(
         "/api/analytics/summary",
-        params={"token": TOKEN, "since": "2026-07-15", "until": "2026-07-31"},
-        headers=H,
+        params={"since": "2026-07-15", "until": "2026-07-31"},
+        headers=AUTH_HEADERS,
     )
     data = r.json()
     assert data["totals"]["run_count"] == 1
@@ -115,7 +116,7 @@ def test_empty_index_returns_empty_shape(tmp_path: Path) -> None:
         token=TOKEN, capsule_dir=base, db_path=tmp_path / "r.db", static_dir=None
     )
     c = TestClient(app)
-    r = c.get("/api/analytics/summary", params={"token": TOKEN}, headers=H)
+    r = c.get("/api/analytics/summary", headers=AUTH_HEADERS)
     assert r.status_code == 200
     data = r.json()
     assert data["buckets"] == []
@@ -128,7 +129,7 @@ def test_empty_index_returns_empty_shape(tmp_path: Path) -> None:
 
 
 def _get(c: TestClient, **params: str) -> dict:
-    r = c.get("/api/analytics/summary", params={"token": TOKEN, **params}, headers=H)
+    r = c.get("/api/analytics/summary", params=params, headers=AUTH_HEADERS)
     assert r.status_code == 200, r.text
     return r.json()
 

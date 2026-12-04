@@ -24,7 +24,7 @@ from novafabric.trust.novaseal.merkle import MerkleLog, open_existing_merkle_log
 
 TOKEN = "seal-log-verify-token"
 HOST = {"host": "127.0.0.1:4321"}
-AUTH = {"token": TOKEN}
+AUTH_HEADERS = {**HOST, "Authorization": f"Bearer {TOKEN}"}
 CAPSULE_ID = hashlib.sha256(b"a sealed manifest").hexdigest()
 KEYID = hashlib.sha256(b"a signer certificate").hexdigest()
 
@@ -60,7 +60,7 @@ def test_a_missing_log_is_404_and_nothing_is_created(
 ) -> None:
     absent = tmp_path / "never" / "created" / "merkle.db"
     monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", str(absent))
-    r = client.get("/api/seal/log/verify", params=AUTH, headers=HOST)
+    r = client.get("/api/seal/log/verify", headers=AUTH_HEADERS)
     assert r.status_code == 404, r.text
     assert "no novaseal merkle log" in r.json()["detail"].lower()
     assert not absent.parent.exists(), "verification created the log's directory"
@@ -69,7 +69,7 @@ def test_a_missing_log_is_404_and_nothing_is_created(
 def test_the_default_log_is_not_created_either(client: TestClient, tmp_path: Path) -> None:
     home = tmp_path / "home"
     before = sorted(p.name for p in home.iterdir())
-    r = client.get("/api/seal/log/verify", params=AUTH, headers=HOST)
+    r = client.get("/api/seal/log/verify", headers=AUTH_HEADERS)
     assert r.status_code == 404, r.text
     assert sorted(p.name for p in home.iterdir()) == before
 
@@ -81,7 +81,7 @@ def test_an_existing_log_verifies_without_being_written(
     _sealed_log(db)
     before = _digest(db)
     monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", str(db))
-    body = client.get("/api/seal/log/verify", params=AUTH, headers=HOST).json()
+    body = client.get("/api/seal/log/verify", headers=AUTH_HEADERS).json()
     assert body["consistent"] is True
     assert body["entry_count"] == 2
     assert _digest(db) == before
@@ -111,7 +111,7 @@ def test_capsule_included_is_an_exact_match(
     _sealed_log(db)
     monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", str(db))
     body = client.get(
-        "/api/seal/log/verify", params={**AUTH, "capsule_id": capsule_id}, headers=HOST
+        "/api/seal/log/verify", params={"capsule_id": capsule_id}, headers=AUTH_HEADERS
     ).json()
     assert body["capsule_included"] is included
 
@@ -120,7 +120,7 @@ def test_a_postgres_log_is_refused_clearly_without_leaking_the_password(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", "postgresql://nova:S3cretPw@127.0.0.1:1/seal")
-    r = client.get("/api/seal/log/verify", params=AUTH, headers=HOST)
+    r = client.get("/api/seal/log/verify", headers=AUTH_HEADERS)
     assert r.status_code == 501, r.text
     assert "S3cretPw" not in r.text
     assert "nova seal log verify" in r.json()["detail"]
@@ -132,7 +132,7 @@ def test_a_file_that_is_not_a_log_is_422(
     bogus = tmp_path / "bogus.db"
     bogus.write_bytes(b"not a database at all" * 100)
     monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", str(bogus))
-    r = client.get("/api/seal/log/verify", params=AUTH, headers=HOST)
+    r = client.get("/api/seal/log/verify", headers=AUTH_HEADERS)
     assert r.status_code == 422, r.text
 
 

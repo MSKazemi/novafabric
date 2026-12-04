@@ -38,7 +38,7 @@ def test_migrated_holds_route_still_requires_token(tmp_path: Path) -> None:
     assert tc.get("/api/holds", headers=LOCALHOST_HEADERS).status_code == 401
     assert (
         tc.get(
-            "/api/holds", params={"token": TOKEN}, headers=LOCALHOST_HEADERS
+            "/api/holds", headers={**LOCALHOST_HEADERS, "Authorization": f"Bearer {TOKEN}"}
         ).status_code
         == 200
     )

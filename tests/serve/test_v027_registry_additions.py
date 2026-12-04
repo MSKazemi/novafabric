@@ -19,8 +19,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-v027reg"
-TOKEN_Q = f"token={VALID_TOKEN}"
 H = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**H, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 VALID_SPEC_YAML = """\
 novafabric_spec_version: "1"
@@ -68,9 +68,9 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
 def test_validate_spec_valid(client: TestClient) -> None:
     """A fully valid spec YAML returns ok=True and valid=True."""
     resp = client.post(
-        f"/api/validate-spec?{TOKEN_Q}",
+        "/api/validate-spec",
         json={"spec_yaml": VALID_SPEC_YAML},
-        headers=H,
+        headers=AUTH_HEADERS,
     )
     assert resp.status_code == 200
     data = resp.json()
@@ -82,9 +82,9 @@ def test_validate_spec_valid(client: TestClient) -> None:
 def test_validate_spec_model_valid(client: TestClient) -> None:
     """A valid model spec returns ok=True and valid=True."""
     resp = client.post(
-        f"/api/validate-spec?{TOKEN_Q}",
+        "/api/validate-spec",
         json={"spec_yaml": VALID_MODEL_SPEC},
-        headers=H,
+        headers=AUTH_HEADERS,
     )
     assert resp.status_code == 200
     data = resp.json()
@@ -97,9 +97,9 @@ def test_validate_spec_missing_required_field(client: TestClient) -> None:
     # Missing novafabric_spec_version, spec block, etc.
     bad_spec = "name: incomplete-model\nasset_type: model\n"
     resp = client.post(
-        f"/api/validate-spec?{TOKEN_Q}",
+        "/api/validate-spec",
         json={"spec_yaml": bad_spec},
-        headers=H,
+        headers=AUTH_HEADERS,
     )
     assert resp.status_code == 200
     data = resp.json()
@@ -112,9 +112,9 @@ def test_validate_spec_bad_yaml(client: TestClient) -> None:
     """Malformed YAML returns ok or valid=False with an errors list (does not 500)."""
     bad_yaml = "name: broken\n  bad_indent: [\n"
     resp = client.post(
-        f"/api/validate-spec?{TOKEN_Q}",
+        "/api/validate-spec",
         json={"spec_yaml": bad_yaml},
-        headers=H,
+        headers=AUTH_HEADERS,
     )
     assert resp.status_code == 200
     data = resp.json()
@@ -125,9 +125,9 @@ def test_validate_spec_bad_yaml(client: TestClient) -> None:
 def test_validate_spec_missing_body_field(client: TestClient) -> None:
     """Sending an empty spec_yaml returns HTTP 422."""
     resp = client.post(
-        f"/api/validate-spec?{TOKEN_Q}",
+        "/api/validate-spec",
         json={"spec_yaml": ""},
-        headers=H,
+        headers=AUTH_HEADERS,
     )
     assert resp.status_code == 422
 
@@ -149,7 +149,7 @@ def test_validate_spec_requires_token(client: TestClient) -> None:
 
 def test_asset_report_json(client: TestClient) -> None:
     """Requesting json format returns ok=True and non-empty content."""
-    resp = client.get(f"/api/report?{TOKEN_Q}&format=json", headers=H)
+    resp = client.get("/api/report?format=json", headers=AUTH_HEADERS)
     assert resp.status_code == 200
     data = resp.json()
     assert data["ok"] is True
@@ -160,7 +160,7 @@ def test_asset_report_json(client: TestClient) -> None:
 
 def test_asset_report_markdown(client: TestClient) -> None:
     """Requesting markdown format returns ok=True and non-empty content."""
-    resp = client.get(f"/api/report?{TOKEN_Q}&format=markdown", headers=H)
+    resp = client.get("/api/report?format=markdown", headers=AUTH_HEADERS)
     assert resp.status_code == 200
     data = resp.json()
     assert data["ok"] is True
@@ -171,7 +171,7 @@ def test_asset_report_markdown(client: TestClient) -> None:
 
 def test_asset_report_default_format(client: TestClient) -> None:
     """Omitting the format parameter defaults to json."""
-    resp = client.get(f"/api/report?{TOKEN_Q}", headers=H)
+    resp = client.get("/api/report", headers=AUTH_HEADERS)
     assert resp.status_code == 200
     data = resp.json()
     assert data["ok"] is True

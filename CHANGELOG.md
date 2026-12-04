@@ -11,6 +11,18 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+### Changed — BREAKING
+
+- **`nova serve`: `?token=` is refused on plain HTTP routes** (ADR-0228 phase 2; v0.110.0 sent
+  a `Deprecation` header). A request whose only credential is the `?token=` query parameter now
+  gets 401 with `WWW-Authenticate: Bearer error="invalid_request"` and a detail naming the fix.
+  **Upgrade:** send `Authorization: Bearer <token>` from scripts and `curl`; for a browser
+  download, use `POST /api/evidence/{bundle_id}/download-ticket`. Unchanged: the SSE routes
+  `/api/runs/stream` and `/metrics/stream`, the WebSockets `/topology/stream` and `/api/tv5/ws`,
+  and page links such as `/dashboard?token=…`, which the browser app reads and turns into a
+  header. `nova_query_token_requests_total` now counts refusals. The `QUERY_TOKEN_DEPRECATION`
+  constant is removed.
+
 ### Fixed
 
 - **CI: the CLA check runs again on pull requests.** Since 2 December 2026 GitHub blocks the

@@ -35,7 +35,6 @@ from novafabric.serve.routers.replay_workspace import (  # noqa: E402
 
 VALID_TOKEN = "test-token-1234567890abcdef"
 HEADERS = {"host": "127.0.0.1:4321"}
-TOKEN_Q = f"token={VALID_TOKEN}"
 RUN_ID = "01KREPLAYWORKSPACE00000001"
 ADAPTER_RUN_ID = "01KREPLAYWORKSPACE00000002"
 
@@ -108,7 +107,7 @@ def client(capsule_dir: Path, tmp_path: Path) -> Iterator[TestClient]:
 
 
 def _get(client: TestClient, run_id: str = RUN_ID) -> Any:
-    return client.get(f"/api/runs/{run_id}/replayability?{TOKEN_Q}", headers=HEADERS)
+    return client.get(f"/api/runs/{run_id}/replayability", headers={**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"})
 
 
 def _tree(root: Path) -> list[tuple[str, int]]:

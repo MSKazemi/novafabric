@@ -18,8 +18,8 @@ from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.serve.app import create_app
 
 TOKEN = "audit-route-token"
-AUTH = {"token": TOKEN}
 HOST = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**HOST, "Authorization": f"Bearer {TOKEN}"}
 
 
 @pytest.fixture()
@@ -46,7 +46,7 @@ def test_the_report_scans_exactly_the_requested_capsule(
     target = _capture(store)
     _capture(store)  # another capsule in the same store
     resp = client.post(
-        "/api/compliance/audit/report", params=AUTH, headers=HOST,
+        "/api/compliance/audit/report", headers=AUTH_HEADERS,
         json={"run_id": target.name, "profile": "nist-ai-rmf"},
     )
     assert resp.status_code == 200, resp.text
@@ -73,8 +73,8 @@ def test_store_wide_routes_scan_the_servers_capsule_store(
     _capture(store)
     if route == "coverage":
         resp = client.get(
-            "/api/compliance/audit/coverage", params={**AUTH, "profile": "eu-ai-act-high-risk"},
-            headers=HOST,
+            "/api/compliance/audit/coverage", params={"profile": "eu-ai-act-high-risk"},
+            headers=AUTH_HEADERS,
         )
         assert resp.status_code == 200, resp.text
         assert resp.json()["capsule_count"] == 2
@@ -85,7 +85,7 @@ def test_store_wide_routes_scan_the_servers_capsule_store(
         import zipfile
 
         resp = client.post(
-            "/api/compliance/audit/bundle", params=AUTH, headers=HOST,
+            "/api/compliance/audit/bundle", headers=AUTH_HEADERS,
             json={"profile": "eu-ai-act-high-risk"},
         )
         assert resp.status_code == 200, resp.text

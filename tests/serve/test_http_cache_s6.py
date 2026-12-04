@@ -26,7 +26,6 @@ from novafabric.serve.http_cache import (  # noqa: E402
 
 VALID_TOKEN = "test-token-1234567890abcdef"
 HEADERS = {"host": "127.0.0.1:4321"}
-TOKEN_Q = f"token={VALID_TOKEN}"
 
 
 def _request(if_none_match: str | None = None) -> Request:
@@ -83,15 +82,15 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
 
 class TestAnalyticsConditionalGet:
     def test_first_call_has_etag_then_304(self, client: TestClient) -> None:
-        r1 = client.get(f"/api/analytics/summary?{TOKEN_Q}", headers=HEADERS)
+        r1 = client.get("/api/analytics/summary", headers={**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"})
         assert r1.status_code == 200
         etag = r1.headers.get("ETag")
         assert etag
         assert "max-age" in r1.headers.get("Cache-Control", "")
 
         r2 = client.get(
-            f"/api/analytics/summary?{TOKEN_Q}",
-            headers={**HEADERS, "If-None-Match": etag},
+            "/api/analytics/summary",
+            headers={**HEADERS, "If-None-Match": etag, "Authorization": f"Bearer {VALID_TOKEN}"},
         )
         assert r2.status_code == 304
         assert r2.content == b""
@@ -115,14 +114,14 @@ HOT_POLLED_ENDPOINTS = [
 class TestHotEndpointsConditionalGet:
     @pytest.mark.parametrize("path", HOT_POLLED_ENDPOINTS)
     def test_200_with_etag_then_304(self, client: TestClient, path: str) -> None:
-        r1 = client.get(f"{path}?{TOKEN_Q}", headers=HEADERS)
+        r1 = client.get(f"{path}", headers={**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"})
         assert r1.status_code == 200, f"{path}: {r1.status_code}"
         etag = r1.headers.get("ETag")
         assert etag, f"{path} has no ETag"
         assert "max-age" in r1.headers.get("Cache-Control", ""), path
 
         r2 = client.get(
-            f"{path}?{TOKEN_Q}", headers={**HEADERS, "If-None-Match": etag}
+            f"{path}", headers={**HEADERS, "If-None-Match": etag, "Authorization": f"Bearer {VALID_TOKEN}"}
         )
         assert r2.status_code == 304, f"{path}: expected 304, got {r2.status_code}"
         assert r2.content == b"", path
@@ -130,6 +129,6 @@ class TestHotEndpointsConditionalGet:
     @pytest.mark.parametrize("path", HOT_POLLED_ENDPOINTS)
     def test_stale_etag_still_200(self, client: TestClient, path: str) -> None:
         r = client.get(
-            f"{path}?{TOKEN_Q}", headers={**HEADERS, "If-None-Match": '"stale"'}
+            f"{path}", headers={**HEADERS, "If-None-Match": '"stale"', "Authorization": f"Bearer {VALID_TOKEN}"}
         )
         assert r.status_code == 200, path

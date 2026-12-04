@@ -276,7 +276,7 @@ def test_serve_doctor_reports_the_resolved_log_and_redacts_a_dsn(
     def novaseal_row() -> dict[str, object]:
         with TestClient(api) as client:
             res = client.get(
-                "/api/doctor", params={"token": token}, headers={"host": "127.0.0.1:4321"}
+                "/api/doctor", headers={"host": "127.0.0.1:4321", "Authorization": f"Bearer {token}"}
             )
         assert res.status_code == 200, res.text
         assert SECRET not in res.text

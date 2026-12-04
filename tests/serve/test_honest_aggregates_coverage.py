@@ -89,7 +89,7 @@ def complete(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestCl
 
 
 def _get(c: TestClient, path: str, **params: str) -> object:
-    return c.get(path, params={"token": TOKEN, **params}, headers=H)
+    return c.get(path, params=params, headers={**H, "Authorization": f"Bearer {TOKEN}"})
 
 
 # ---------------------------------------------------------------------------
