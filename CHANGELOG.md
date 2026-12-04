@@ -13,6 +13,11 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **Tests: the throw-away OCI registry is pinned.** The release-image tests started
+  `registry:2` by tag, so each runner could pull a different image from rate-limited Docker Hub.
+  They now use the digest the release workflows already pin, and
+  `tests/deploy/test_registry_image_pin.py` keeps the tests and workflows on one digest.
+
 - **CI: the CLA check runs again on pull requests.** Since 2 December 2026 GitHub blocks the
   `pull_request_target` event in public repositories unless an Actions event policy allows it,
   so every CLA run failed at startup. The repository now has a policy that allows the event for
