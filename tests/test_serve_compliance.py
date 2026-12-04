@@ -298,7 +298,10 @@ def test_annex_iv_raises_422_on_export_failure(
             headers=LOCALHOST_HEADERS,
         )
     assert r.status_code == 422
-    assert "export boom" in r.json().get("detail", "")
+    detail = r.json().get("detail", "")
+    # The library's text stays in the server log; the caller gets a reference.
+    assert "export boom" not in detail
+    assert detail.startswith("Annex IV export failed") and "error ref" in detail
 
 
 def test_nis2_raises_422_on_export_failure(
@@ -318,7 +321,9 @@ def test_nis2_raises_422_on_export_failure(
             headers=LOCALHOST_HEADERS,
         )
     assert r.status_code == 422
-    assert "nis2 boom" in r.json().get("detail", "")
+    detail = r.json().get("detail", "")
+    assert "nis2 boom" not in detail
+    assert detail.startswith("NIS2 export failed") and "error ref" in detail
 
 
 # ---------- GDPR RoPA export (nova export-ropa) ----------
