@@ -90,6 +90,7 @@ from novafabric.query import (
     validate_query_object,
 )
 from novafabric.serve.routers.query_panel import ROW_CAP, _cli_equivalent
+from novafabric.serve.safe_errors import client_error_text
 
 #: Same constraint the schemas put on ``id`` (the one field that reaches a
 #: path). Enforced here too so a bad id is a 422 before the store sees it.
@@ -667,7 +668,9 @@ def build_dashboards_router(
             raise _refuse(exc) from exc
         except OSError as exc:
             _audit("error", f"write failed: {exc}")
-            raise HTTPException(status_code=500, detail=f"write failed: {exc}") from exc
+            raise HTTPException(
+                status_code=500, detail=client_error_text(exc, where="dashboard write")
+            ) from exc
         ident.update(kind=result["kind"], id=result["id"])
         _audit(
             "ok",

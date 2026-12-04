@@ -3763,7 +3763,7 @@ def create_app(
                 )
                 raise HTTPException(
                     status_code=500,
-                    detail=f"Failed to auto-generate signing key at {key_path}: {e}",
+                    detail=client_error_text(e, where="auto-generating the signing key"),
                 )
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -4100,7 +4100,9 @@ def create_app(
                 result="error",
                 error=repr(e),
             )
-            raise HTTPException(status_code=500, detail=f"forensic replay failed: {e}")
+            raise HTTPException(
+                status_code=500, detail=client_error_text(e, where="forensic replay")
+            )
 
         if hasattr(result, "model_dump"):
             report = result.model_dump(mode="json")
@@ -4146,7 +4148,9 @@ def create_app(
                 result="error",
                 error=repr(e),
             )
-            raise HTTPException(status_code=500, detail=f"dry-run replay failed: {e}")
+            raise HTTPException(
+                status_code=500, detail=client_error_text(e, where="dry-run replay")
+            )
 
         if hasattr(result, "model_dump"):
             report = result.model_dump(mode="json")
@@ -4203,7 +4207,9 @@ def create_app(
                 result="error",
                 error=repr(e),
             )
-            raise HTTPException(status_code=500, detail=f"semantic replay failed: {e}")
+            raise HTTPException(
+                status_code=500, detail=client_error_text(e, where="semantic replay")
+            )
 
         if hasattr(result, "model_dump"):
             report = result.model_dump(mode="json")
@@ -4252,7 +4258,7 @@ def create_app(
                 result="error",
                 error=repr(e),
             )
-            raise HTTPException(status_code=500, detail=f"exact replay failed: {e}")
+            raise HTTPException(status_code=500, detail=client_error_text(e, where="exact replay"))
 
         if hasattr(result, "model_dump"):
             report = result.model_dump(mode="json")
@@ -4291,7 +4297,9 @@ def create_app(
             )
             return data
         except Exception as e:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=f"failed to read proof: {e}")
+            raise HTTPException(
+                status_code=500, detail=client_error_text(e, where="reading the redaction proof")
+            )
 
     @app.post("/api/runs/{run_id}/redact")
     async def redact_endpoint(
@@ -4324,7 +4332,7 @@ def create_app(
                 result="error",
                 error=repr(e),
             )
-            raise HTTPException(status_code=500, detail=f"redact failed: {e}")
+            raise HTTPException(status_code=500, detail=client_error_text(e, where="redaction"))
 
         # Preserve any prior unsafe_skips
         if proof_path.exists():
@@ -4557,7 +4565,7 @@ def create_app(
 
         try:
             policy_input = PolicyInput.model_validate(body)
-        except Exception as exc:
+        except ValueError as exc:  # pydantic.ValidationError: the caller's input
             raise HTTPException(status_code=422, detail=f"invalid policy input: {exc}")
 
         try:
@@ -5002,7 +5010,9 @@ def create_app(
                 capsule_dir=capsule_path,
             )
         except Exception as exc:
-            raise HTTPException(status_code=422, detail=f"Annex IV export failed: {exc}") from exc
+            raise HTTPException(
+                status_code=422, detail=client_error_text(exc, where="Annex IV export")
+            ) from exc
 
         complete_count = sum(1 for e in document.elements if e.completeness_flag == "complete")
         return {
@@ -5040,7 +5050,9 @@ def create_app(
                 phase=phase,
             )
         except Exception as exc:
-            raise HTTPException(status_code=422, detail=f"NIS2 export failed: {exc}") from exc
+            raise HTTPException(
+                status_code=422, detail=client_error_text(exc, where="NIS2 export")
+            ) from exc
 
         missing_count = sum(1 for e in report.completeness_summary if e.status == "missing")
         return {
@@ -5094,7 +5106,7 @@ def create_app(
         except Exception as exc:
             raise HTTPException(
                 status_code=500,
-                detail=f"Subject proof lookup failed: {exc}",
+                detail=client_error_text(exc, where="subject proof lookup"),
             ) from exc
 
         return {
@@ -5172,7 +5184,7 @@ def create_app(
         except Exception as exc:
             raise HTTPException(
                 status_code=500,
-                detail=f"classification failed: {exc}",
+                detail=client_error_text(exc, where="classification"),
             ) from exc
 
         return {
@@ -5259,7 +5271,7 @@ def create_app(
         except Exception as exc:
             raise HTTPException(
                 status_code=500,
-                detail=f"audit scan failed: {exc}",
+                detail=client_error_text(exc, where="audit scan"),
             ) from exc
 
         return {
@@ -5378,13 +5390,12 @@ def create_app(
             # A capsule whose .seal fails verification is refused: the request conflicts
             # with the capsule's state, it is not a server fault.
             raise HTTPException(
-                status_code=409,
-                detail=f"examiner export failed: {exc}",
+                status_code=409, detail=f"examiner export failed: {exc}"
             ) from exc
         except Exception as exc:
             raise HTTPException(
                 status_code=500,
-                detail=f"examiner export failed: {exc}",
+                detail=client_error_text(exc, where="examiner export"),
             ) from exc
 
     # ---------- NovaSeal maker-checker (SealTab) ----------
@@ -5403,7 +5414,11 @@ def create_app(
         try:
             return default_policy_db()
         except PolicyDbLocationError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            # The message names server configuration (seal config paths, a redacted DSN).
+            raise HTTPException(
+                status_code=422,
+                detail=withheld_text(str(exc), where="locating the promotion-policy store"),
+            ) from exc
 
     def _novaseal_db_check() -> dict[str, Any]:
         """The /api/doctor ``novaseal_db`` row: the log capture seals into (audit M2).
@@ -5611,7 +5626,10 @@ def create_app(
         try:
             bundle = signer.sign_artifact(artifact_bytes)
         except RuntimeError as exc:
-            raise HTTPException(status_code=500, detail=str(exc))
+            # Sigstore client text can carry identity-provider URLs and token errors.
+            raise HTTPException(
+                status_code=500, detail=client_error_text(exc, where="Sigstore signing")
+            ) from exc
 
         bundle_path = SigstoreBundleStore.store_bundle(capsule_id, bundle, home)
         log_index: int | None = None
@@ -5841,7 +5859,7 @@ def create_app(
             authorized_by = (
                 str(attrs[0].value) if attrs else cert_obj.subject.rfc4514_string()
             )
-        except Exception as exc:
+        except ValueError as exc:  # the caller's PEM did not parse
             raise HTTPException(
                 status_code=422, detail=f"Failed to parse certificate: {exc}"
             ) from exc
@@ -5896,7 +5914,7 @@ def create_app(
             )
         except Exception as exc:
             raise HTTPException(
-                status_code=422, detail=f"Signing error: {exc}"
+                status_code=422, detail=client_error_text(exc, where="signing")
             ) from exc
         finally:
             key_path.unlink(missing_ok=True)
@@ -6025,7 +6043,10 @@ def create_app(
             log = open_existing_merkle_log(location, read_only=True)
         except (MerkleError, sqlite3.DatabaseError) as exc:
             raise HTTPException(
-                status_code=422, detail=f"{location} is not a readable NovaSeal Merkle log: {exc}"
+                status_code=422, detail=withheld_text(
+                    f"{location} is not a readable NovaSeal Merkle log: {exc}",
+                    where="reading the NovaSeal Merkle log",
+                )
             ) from exc
         if log is None:
             raise HTTPException(
@@ -6040,7 +6061,10 @@ def create_app(
             included = log.has_entry_for_capsule_id(capsule_id) if capsule_id else None
         except sqlite3.DatabaseError as exc:
             raise HTTPException(
-                status_code=422, detail=f"{location} is not a readable NovaSeal Merkle log: {exc}"
+                status_code=422, detail=withheld_text(
+                    f"{location} is not a readable NovaSeal Merkle log: {exc}",
+                    where="reading the NovaSeal Merkle log",
+                )
             ) from exc
         finally:
             log.close()
@@ -7748,7 +7772,13 @@ def create_app(
                 result="error",
                 error=str(exc),
             )
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            # The message carries server paths and the wrapped OS / index error: keep the
+            # stable code a client branches on, withhold the prose (it is in the log).
+            raise HTTPException(
+                status_code=500,
+                detail=f"{exc.code}: "
+                + withheld_text(str(exc), where=f"deleting capsule {run_id!r}"),
+            ) from exc
         finally:
             conn.close()
         audit.append(
@@ -7781,7 +7811,10 @@ def create_app(
         except UnregisterBlockedError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=500,
+                detail=client_error_text(exc, where="DELETE /api/assets/{name}/{version}"),
+            ) from exc
         audit.append(
             action="unregister_asset",
             args={"name": name, "version": version, "force": force},
@@ -8157,7 +8190,9 @@ def create_app(
             )
             report = engine.scan()
         except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=f"audit scan failed: {exc}") from exc
+            raise HTTPException(
+                status_code=500, detail=client_error_text(exc, where="audit scan")
+            ) from exc
         return {
             "profile": profile,
             "overall_score": report.overall_score,
@@ -8205,7 +8240,9 @@ def create_app(
             )
             report = engine.scan()
         except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=f"audit scan failed: {exc}") from exc
+            raise HTTPException(
+                status_code=500, detail=client_error_text(exc, where="audit scan")
+            ) from exc
 
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -8250,7 +8287,7 @@ def create_app(
         if isinstance(report_data, str):
             try:
                 report_data = _json.loads(report_data)
-            except Exception as exc:  # noqa: BLE001
+            except (ValueError, RecursionError) as exc:  # the caller's own JSON
                 raise HTTPException(
                     status_code=422, detail=f"report is not valid JSON: {exc}"
                 ) from exc
@@ -8541,7 +8578,10 @@ def create_app(
                 "note": "ADR-0076 — EU AI Act Art.12 compliance mode",
             }
         except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=500,
+                detail=client_error_text(exc, where="GET /api/compliance/euaiact/status"),
+            ) from exc
 
     @app.post("/api/compliance/euaiact/export", dependencies=[Depends(verify_token)])
     async def euaiact_export_endpoint(
@@ -8587,7 +8627,10 @@ def create_app(
                 "mode": "provider" if cfg.provider_mode else "deployer",
             }
         except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=500,
+                detail=client_error_text(exc, where="POST /api/compliance/euaiact/export"),
+            ) from exc
 
     @app.post("/api/compliance/export/rocrate", dependencies=[Depends(verify_token)])
     async def compliance_export_rocrate_endpoint(
@@ -8626,7 +8669,10 @@ def create_app(
         except HTTPException:
             raise
         except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=500,
+                detail=client_error_text(exc, where="POST /api/compliance/export/rocrate"),
+            ) from exc
 
     @app.post("/api/lineage/export-prov", dependencies=[Depends(verify_token)])
     async def lineage_export_prov_endpoint(
@@ -8653,7 +8699,10 @@ def create_app(
                 "note": "W3C PROV-JSON lineage export",
             }
         except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=500,
+                detail=client_error_text(exc, where="POST /api/lineage/export-prov"),
+            ) from exc
 
     @app.post("/api/compliance/export/c2pa", dependencies=[Depends(verify_token)])
     async def compliance_export_c2pa_endpoint(
@@ -8686,7 +8735,10 @@ def create_app(
                 "note": "C2PA v2.3 — ADR-0074 / EU AI Act Art.50",
             }
         except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=500,
+                detail=client_error_text(exc, where="POST /api/compliance/export/c2pa"),
+            ) from exc
 
     # ---------- GDPR RoPA export (nova export-ropa — cap-007) ----------
 
@@ -8730,7 +8782,10 @@ def create_app(
         except CapsuleSealInvalidError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=500,
+                detail=client_error_text(exc, where="POST /api/compliance/export/ropa"),
+            ) from exc
 
     # ---------- AI-SBOM export (nova export-aibom — cap-008) ----------
 
@@ -8774,7 +8829,10 @@ def create_app(
                 "note": "CycloneDX 1.7 AI-SBOM (ML-BOM) — cap-008 / EU CRA 2026-09-11",
             }
         except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=500,
+                detail=client_error_text(exc, where="POST /api/compliance/export/aibom"),
+            ) from exc
 
     # ---------- NIST AI RMF export (nova export-nist-rmf — cap-009) ----------
 
@@ -8808,7 +8866,10 @@ def create_app(
                 "note": "NIST AI RMF 1.0 (NIST AI 100-1) — cap-009",
             }
         except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=500,
+                detail=client_error_text(exc, where="POST /api/compliance/export/nist-rmf"),
+            ) from exc
 
     # ---------- PII DEK crypto-shredding (nova pii erase — ADR-0069) ----------
 
@@ -8908,7 +8969,10 @@ def create_app(
                 "error": "no DEK found",
             }
         except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=500,
+                detail=client_error_text(exc, where="POST /api/compliance/pii/erase"),
+            ) from exc
 
     # ---------- HIPAA Safe Harbor proof (nova export-hipaa-proof) ----------
 
@@ -8950,7 +9014,10 @@ def create_app(
                 ],
             }
         except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=500,
+                detail=client_error_text(exc, where="POST /api/compliance/export/hipaa-proof"),
+            ) from exc
 
     # ---------- AIBOM status (nova aibom status — cap-008) ----------
 
@@ -9043,7 +9110,9 @@ def create_app(
         except EvalSuiteError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=500, detail=client_error_text(exc, where="POST /api/eval/run")
+            ) from exc
         return {"ok": True, "result": result.model_dump(mode="json")}
 
     @app.get("/api/policy/list", dependencies=[Depends(verify_token)])
@@ -9082,7 +9151,9 @@ def create_app(
                 ]
                 store.close()
             except Exception as exc:  # noqa: BLE001
-                raise HTTPException(status_code=500, detail=str(exc)) from exc
+                raise HTTPException(
+                    status_code=500, detail=client_error_text(exc, where="GET /api/policy/list")
+                ) from exc
         return {
             "ok": True,
             "bundle_path": str(bundle_path),
@@ -9146,7 +9217,9 @@ def create_app(
                 payload, POLICY_PAYLOAD_TYPE, key_path, cert_path
             )
         except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=400, detail=f"signing error: {exc}") from exc
+            raise HTTPException(
+                status_code=400, detail=client_error_text(exc, where="signing")
+            ) from exc
         store = PolicyStore(db_path_policy)
         version = store.put(envelope.decode("utf-8"))
         store.close()
@@ -9216,7 +9289,10 @@ def create_app(
         try:
             result = RiskTierClassifier().classify(record)
         except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=500,
+                detail=client_error_text(exc, where="POST /api/governance/classify-manual"),
+            ) from exc
         return {"ok": True, "classification": result.model_dump(mode="json")}
 
     @app.post("/api/aibom/generate", dependencies=[Depends(verify_token)])
@@ -9272,7 +9348,9 @@ def create_app(
         try:
             wrote = _generate_one(cdir)
         except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=500, detail=client_error_text(exc, where="POST /api/aibom/generate")
+            ) from exc
         return {
             "ok": True,
             "written": 1 if wrote else 0,
@@ -9344,7 +9422,9 @@ def create_app(
         try:
             tree = CapsuleTreeAssembler(capsule_dir).assemble_tree(run_id)
         except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=500, detail=client_error_text(exc, where="GET /api/runs/{run_id}/tree")
+            ) from exc
         return {
             "ok": True,
             "root": _node_dict(tree.root),

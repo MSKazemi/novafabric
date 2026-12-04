@@ -11,6 +11,20 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+### Security
+
+- **`nova serve`: no error response repeats a library or OS exception's text.** About 40 routes
+  answered a failure with the raw text of a caught `Exception`, `OSError`, `RuntimeError` or
+  `sqlite3` error, which can carry server paths, SQL, hostnames or connection strings: the replay
+  modes, the compliance and examiner exports, the audit scans, signing, dashboard writes, the
+  Merkle-log reader, capsule delete and asset unregister. They now return "<operation> failed
+  (details in the server log, error ref <id>)" and log the redacted exception under that
+  reference. Capsule delete keeps its stable code (`delete_failed: …`). NovaFabric's own
+  validation and refusal messages are unchanged, and three handlers that parse the caller's own
+  input (report JSON, a PEM certificate, a policy input) now catch only the parse error and keep
+  its text. A test (`tests/serve/test_no_raw_exception_in_http_detail.py`) refuses any new
+  `HTTPException` detail built from a broad or library exception in `serve/` or `server/`.
+
 ### Fixed
 
 - **CI: the CLA check runs again on pull requests.** Since 2 December 2026 GitHub blocks the
