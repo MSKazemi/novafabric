@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from deploy._oci_registry import REGISTRY_IMAGE
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "release_image.py"
 INDEX = "application/vnd.oci.image.index.v1+json"
@@ -167,7 +168,7 @@ def oci_registries() -> Iterator[tuple[Registry, Registry]]:
                     name,
                     "-p",
                     "127.0.0.1::5000",
-                    "registry:2",
+                    REGISTRY_IMAGE,
                 ],
                 capture_output=True,
                 text=True,
