@@ -153,7 +153,7 @@ implemented versus design intent.
 | [Data residency](ops/data-residency.md) | Jurisdiction-aware capsule placement — fail-closed regional routing + the deny-by-default cross-border read gate (experimental) |
 | [Cluster-scale migration](ops/cluster-scale-migration.md) | Migrating from SQLite + filesystem toward Postgres + object storage + graph DB |
 | [Synthetic workload & oracle](ops/synthetic-workload.md) | Seeded synthetic capsule/event/lineage workload written through the public SDK, checked by an independent oracle; PR-CI and nightly wiring, report format, honest limits (experimental) |
-| [Operator playbook (v0.109.0)](ops/playbook.md) | Numbered checklists from install to recovery: find your version, verify the PyPI wheel, image and chart (hashes, attestations, cosign identity), smoke-test in an isolated home, install single-host Docker Compose from `main` (bootstrap, preflight, health), back up, restore, upgrade, roll back, and the common failures, each with its maturity label |
+| [Operator playbook (v0.109.0, v0.110.0 changes marked)](ops/playbook.md) | Numbered checklists from install to recovery: find your version, verify the PyPI wheel, image and chart (hashes, attestations, cosign identity), smoke-test in an isolated home, install single-host Docker Compose from `main` (bootstrap, preflight, health), back up, restore, upgrade, roll back, and the common failures, each with its maturity label |
 | [Lineage store migration](lineage/migration-guide.md) | Migrating the lineage store from SQLite to KuzuDB |
 
 ## Decide (evaluating NovaFabric)
@@ -174,8 +174,8 @@ implemented versus design intent.
 | [Integrations index](integrations/README.md) | The front door for "how do I run this alongside X" — and an honest list of what has no guide yet |
 | [GitHub Actions](integrations/github-actions.md) | Capturing a CI step as a capsule and uploading it as a build artifact (inputs, outputs, and what happens when the step fails) |
 | [Hugging Face](integrations/huggingface.md) | **Experimental, new in v0.109.0.** `smolagents` capture, Inference Providers capture, Hub revision receipts and evaluation receipts, with exactly what each does not record |
-| [MCP evidence server](integrations/mcp-evidence-server.md) | **Experimental, unreleased.** A read-only stdio MCP server that lists, summarizes and verifies local capsules offline |
-| [MCP client setup](integrations/mcp-client-setup.md) | **Experimental, unreleased.** Connecting Claude Code and other stdio clients to the evidence server, with what was verified per client, an offline sealed-versus-tampered check and troubleshooting |
+| [MCP evidence server](integrations/mcp-evidence-server.md) | **Experimental, new in v0.110.0.** A read-only stdio MCP server that lists, summarizes and verifies local capsules offline |
+| [MCP client setup](integrations/mcp-client-setup.md) | **Experimental, new in v0.110.0.** Connecting Claude Code and other stdio clients to the evidence server, with what was verified per client, an offline sealed-versus-tampered check and troubleshooting |
 | [MCP Registry submission checklist](integrations/mcp-registry-checklist.md) | **Planned.** What must be true before the evidence server is listed in a registry; not submitted |
 
 ## Extend

@@ -547,7 +547,7 @@ wheels = [
 
 [[package]]
 name = "novafabric"
-version = "0.109.0"
+version = "0.110.0"
 source = { editable = "../../" }
 dependencies = [
     { name = "cryptography" },
@@ -587,9 +587,9 @@ requires-dist = [
     { name = "duckdb", marker = "extra == 'query'", specifier = ">=1.5.5" },
     { name = "duckdb", marker = "extra == 'scale'", specifier = ">=1.5.5" },
     { name = "duckdb", marker = "extra == 'serve'", specifier = ">=1.5.5" },
-    { name = "fastapi", marker = "extra == 'federation'", specifier = ">=0.115" },
-    { name = "fastapi", marker = "extra == 'serve'", specifier = ">=0.115" },
-    { name = "fastapi", marker = "extra == 'server'", specifier = ">=0.115" },
+    { name = "fastapi", marker = "extra == 'federation'", specifier = ">=0.163.2" },
+    { name = "fastapi", marker = "extra == 'serve'", specifier = ">=0.163.2" },
+    { name = "fastapi", marker = "extra == 'server'", specifier = ">=0.163.2" },
     { name = "fastavro", marker = "extra == 'avro'", specifier = ">=1.12.2" },
     { name = "fastavro", marker = "extra == 'scale'", specifier = ">=1.12.2" },
     { name = "google-adk", marker = "extra == 'google-adk'", specifier = ">=2.6.2" },
@@ -634,7 +634,7 @@ requires-dist = [
     { name = "signxml", marker = "extra == 'saml'", specifier = ">=5.1.0" },
     { name = "sigstore", marker = "extra == 'sigstore'", specifier = ">=4.5.0" },
     { name = "sqlalchemy", marker = "extra == 'server'", specifier = ">=2.0" },
-    { name = "typer", specifier = ">=0.27.1,<0.28" },
+    { name = "typer", specifier = ">=0.27.1,<0.30" },
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'serve'", specifier = ">=0.52.1" },
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'server'", specifier = ">=0.52.1" },
     { name = "watchdog", marker = "extra == 'watch'", specifier = ">=4.0.0" },
@@ -648,14 +648,14 @@ dev = [
     { name = "boto3", specifier = ">=1.43.10" },
     { name = "clickhouse-connect", specifier = ">=0.8.0" },
     { name = "duckdb", specifier = ">=1.5.5" },
-    { name = "fastapi", specifier = ">=0.115" },
+    { name = "fastapi", specifier = ">=0.163.2" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "hypothesis", specifier = ">=6.115" },
     { name = "langchain-core", specifier = ">=1.8.3" },
     { name = "langgraph", specifier = ">=1.2.23" },
     { name = "lxml", specifier = ">=5.2.1" },
     { name = "moto", specifier = ">=5.0" },
-    { name = "mutmut", specifier = ">=3.0,<3.9" },
+    { name = "mutmut", specifier = ">=3.0,<3.10" },
     { name = "mypy", specifier = ">=1.14" },
     { name = "novafabric", editable = "../../" },
     { name = "openai", specifier = ">=2.37.0" },

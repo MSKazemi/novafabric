@@ -1109,12 +1109,12 @@ a suite with no vectors proves nothing).
 The `mcp-conformance` CI lane runs this plus `nova mcp card validate` on every
 PR touching `proxy/`, `capture/hooks/_mcp.py`, `mcp/`, or `tests/mcp_conformance/`.
 
-### nova mcp serve (experimental, unreleased)
+### nova mcp serve (experimental, new in v0.110.0)
 
 Run the read-only [MCP evidence server](integrations/mcp-evidence-server.md) over stdio. An MCP
 client starts this command and talks newline-delimited JSON-RPC 2.0 on its stdin and stdout; the
 server lists, summarizes and verifies the Run Capsules directly under the `--scope` directories.
-Works today on `main`; it is not in v0.109.0 or any earlier release.
+Works today, new in v0.110.0; it is not in v0.109.0 or any earlier release.
 
 ```
 nova mcp serve --scope DIR [--scope DIR ...]
@@ -8168,7 +8168,7 @@ The registry-track migration trees are packaged into the wheel
 (`novafabric/migrations/registry/`), so `--track registry` works from an
 installed package, not only a source checkout.
 
-**Version tables** (works today, unreleased). The registry track stamps
+**Version tables** (works today, new in v0.110.0). The registry track stamps
 `alembic_version`; the MetadataStore track stamps `alembic_version_metadata`, so
 both can migrate the same database in either order. Before it migrates, the
 MetadataStore track moves a stamp an earlier build left in `alembic_version`, once,
@@ -9050,7 +9050,7 @@ failed).
 | `NOVAFABRIC_HPC_STORAGE` | — | Set to `spool` to use the JSONL spool as NATS leaf store (no local NVMe) |
 | `NOVAFABRIC_EPILOG_FLUSH_TIMEOUT` | `50` | Slurm Epilog flush timeout in seconds (must stay below Slurm's `PrologEpilogTimeout`) |
 | `NOVA_NATS_URL` | — | NATS server URL for `NATSJetStreamConsumer` (Evidence Fabric Tier 2); e.g. `nats://nats:4222`. Requires `pip install novafabric[nats]` (v0.29.0) |
-| `NOVA_NATS_STREAM` | `NOVA_EVIDENCE` | NATS JetStream stream name for the Evidence Fabric consumer and `nova collector rebuild`; matches the spool forwarder's default stream (v0.29.0). Unreleased: the default changes from `nova-evidence` to `NOVA_EVIDENCE` in the next release, see CHANGELOG `[Unreleased]` |
+| `NOVA_NATS_STREAM` | `NOVA_EVIDENCE` | NATS JetStream stream name for the Evidence Fabric consumer and `nova collector rebuild`; matches the spool forwarder's default stream (v0.29.0). Changed in v0.110.0: the default was `nova-evidence` up to v0.109.0, see CHANGELOG `[0.110.0]` |
 | `NOVA_NATS_SUBJECT` | `nova.evidence.>` | NATS subject filter for Evidence Fabric consumer (v0.29.0) |
 | `NOVA_NATS_CONSUMER` | `nova-evidence-consumer` | NATS durable consumer name for Evidence Fabric consumer (v0.29.0) |
 | `NOVA_CLICKHOUSE_URL` | — | ClickHouse HTTP URL for `ClickHouseAccumulator` (Evidence Fabric Tier 2); e.g. `http://clickhouse:8123`. Requires `pip install novafabric[clickhouse]`. Also enables `nova cost report` (v0.29.0) |

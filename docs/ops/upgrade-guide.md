@@ -183,7 +183,7 @@ Unsupported for normal operation; unset it after the incident.
 `/readyz`'s `migrations` check uses the same comparator and now returns real
 `ok`/`fail` for Postgres as well (previously hardcoded `unknown`).
 
-**Each track keeps its own version table** (works today, unreleased). The
+**Each track keeps its own version table** (works today, new in v0.110.0). The
 registry track keeps its stamp in `alembic_version`, the table the guard above
 reads. The MetadataStore track keeps its stamp in `alembic_version_metadata`. Both
 tracks can therefore migrate the same Postgres database, in either order, without
@@ -205,7 +205,7 @@ server mode, so the server created the MetadataStore tables itself (§4c).
 
 ## 4b. The MetadataStore version table and the one-time stamp move
 
-**Status: works today (unreleased).** Tested on SQLite and on Postgres 16:
+**Status: works today (new in v0.110.0).** Tested on SQLite and on Postgres 16:
 `tests/metadata_store/test_metadata_version_table.py` and
 `tests/metadata_store/test_metadata_version_table_postgres.py`.
 
@@ -288,7 +288,7 @@ the MetadataStore stamp in `alembic_version` only.
 
 ## 4c. MetadataStore tables in server mode
 
-**Status: works today (unreleased).** The init container now migrates the
+**Status: works today (new in v0.110.0).** The init container now migrates the
 MetadataStore track (§4), so its tables exist before the server starts:
 `runs` partitioned by quarter (`v002`, re-keyed by `v004`), `capsules`,
 `signatures`, `retention_policies`, the `v003` knowledge-graph tables, row-level
@@ -386,9 +386,9 @@ Also in v0.61: a new optional dependency in the `[server]` extra
 (`prometheus-client`, Apache-2.0). All other v0.61 changes are
 additive/opt-in.
 
-### Unreleased — Helm chart: the bundled Postgres has no default password
+### v0.110.0 — Helm chart: the bundled Postgres has no default password
 
-**Status: works today** (on `main`, not yet in a release; the chart itself is
+**Status: works today** (new in v0.110.0; the chart itself is
 experimental).
 
 The chart's bundled evaluation Postgres used to default to the password

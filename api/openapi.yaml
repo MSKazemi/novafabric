@@ -755,7 +755,7 @@ info:
     name: Apache-2.0
     url: https://www.apache.org/licenses/LICENSE-2.0
   title: NovaFabric Multi-User REST API
-  version: 0.109.0
+  version: 0.110.0
 openapi: 3.1.0
 paths:
   /.well-known/mcp.json:
@@ -2634,7 +2634,14 @@ paths:
       - seal
   /v0/seal/{capsule_id}/proposals:
     get:
-      description: List all proposals for a capsule with their approval status.
+      description: 'List all proposals for a capsule with their approval status.
+
+
+        ``capsule_id`` names a directory of the promote bundle store, so it must be
+
+        one safe path segment (no ``..``, separator or NUL): 400 otherwise, before
+
+        the store is read.'
       operationId: list_seal_proposals_v0_seal__capsule_id__proposals_get
       parameters:
       - in: path

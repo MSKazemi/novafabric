@@ -399,7 +399,7 @@ else `<target home>/capsules`. An existing capsule file is never overwritten
 without `--force`, which moves it aside under `.pre-restore-…/external/capsule-dir/`.
 Before this fix a Docker deployment's set recorded `capsules: absent`.
 
-**Required capsule directories (works today on `main`, unreleased):** a set holds
+**Required capsule directories (works today, new in v0.110.0):** a set holds
 regular files only, so an empty directory is never in it. A plain `nova capture`
 often leaves `inputs/` (and sometimes `outputs/`) empty, and `nova validate` requires
 both. After extraction, `nova restore` therefore recreates a missing `inputs/` or

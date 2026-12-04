@@ -1,17 +1,16 @@
 # Connecting an MCP client to the evidence server
 
-**Status: experimental** (unreleased). This page shows how to point an MCP client at the read-only
+**Status: experimental** (new in v0.110.0). This page shows how to point an MCP client at the read-only
 [MCP evidence server](mcp-evidence-server.md), what the client can and cannot get from it, and how
 to check offline that it tells a sealed capsule from a tampered one. Each client section says
 whether it was verified, and how.
 
-The server is not in any published release yet: the module ships after v0.109.0, so
-`pip install novafabric` from PyPI does not include it. Install from a checkout of the `main`
-branch until a release includes it.
+The server first ships in v0.110.0: install `novafabric>=0.110.0`. v0.109.0 and earlier releases
+do not include it.
 
-The examples below start it with `nova mcp serve --scope DIR` (works today, unreleased), the CLI
-launch entry for the same server. Once a release includes it, `uvx novafabric mcp serve --scope
-DIR` launches it from PyPI with no separate install. `python -m novafabric.mcp.evidence_server
+The examples below start it with `nova mcp serve --scope DIR` (works today, new in v0.110.0), the CLI
+launch entry for the same server. `uvx novafabric mcp serve --scope DIR` launches it from PyPI
+(v0.110.0 or later) with no separate install. `python -m novafabric.mcp.evidence_server
 --scope DIR` keeps working and is the form the client checks below were run with.
 
 ## What was verified, and with what
@@ -300,8 +299,8 @@ Of the five lines in `requests.jsonl`, one is a notification, which gets no resp
 | `claude mcp add` stops with `error: unknown option '-m'` | The `--` before the server command is missing. |
 | The client reports the server failed to connect or the connection closed (Claude Code: `✘ Failed to connect`) | The server exited at startup. Run the exact `command` and `args` from your config in a terminal; the reason is on stderr. The two common ones are below. |
 | The client gives up while `nova mcp serve` is still starting | `nova mcp serve` starts in about 3 s because it loads the whole `nova` CLI first; `python -m novafabric.mcp.evidence_server` starts in about 0.2 s. Raise the client's connect (startup) timeout, or use the module form. |
-| `nova mcp serve` reports there is no `serve` command | The installed release predates it (v0.109.0 and earlier). Install from `main`, or use the module form from an install of `main`. |
-| `No module named 'novafabric'`, or `No module named novafabric.mcp.evidence_server` | The first: the `command` is an interpreter without NovaFabric. The second: it has a release that predates the server (v0.109.0 and earlier). Use the absolute interpreter path from [Before you configure any client](#before-you-configure-any-client), from an install of `main`. |
+| `nova mcp serve` reports there is no `serve` command | The installed release predates it (v0.109.0 and earlier). Install v0.110.0 or later. |
+| `No module named 'novafabric'`, or `No module named novafabric.mcp.evidence_server` | The first: the `command` is an interpreter without NovaFabric. The second: it has a release that predates the server (v0.109.0 and earlier). Use the absolute interpreter path from [Before you configure any client](#before-you-configure-any-client), from an install of v0.110.0 or later. |
 | `error: scope '…' is not a directory` (exit 2) | The path does not exist, or it starts with `~` or holds a variable the client did not expand. Use an absolute path. |
 | `error: scope '/' is the filesystem root` (exit 2) | Name the directory that holds your capsules instead. |
 | `list_capsules` returns `count: 0` | The scope is one level too high or too low. It must be the directory whose direct children are capsule directories, such as `~/.novafabric/capsules`, not `~/.novafabric` and not one capsule. |

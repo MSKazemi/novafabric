@@ -100,8 +100,11 @@ def test_no_surface_states_the_old_stream_name(rel: str) -> None:
         f"{rel}:{n}: {line.strip()}"
         for n, line in enumerate(text.splitlines(), 1)
         if _OLD_STREAM_NAME.search(line)
-        # The migration note names the old default on purpose.
+        # The migration note names the old default on purpose (before the release it says
+        # the default changes; from v0.110.0 it says what the default was).
         and "the default changes" not in line
+        and "the default was" not in line
+        and "the default is `NOVA_EVIDENCE`" not in line
         and "relied on the old" not in line
         and "NOVA_NATS_STREAM=nova-evidence" not in line
     ]

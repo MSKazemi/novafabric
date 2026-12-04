@@ -10,7 +10,7 @@
 #   novafabric_scim_token     optional; only when SCIM is enabled in the config.
 #
 # The package version has no default either: set novafabric_version to the exact
-# release you want (for example "0.109.0"). The role refuses to run without it.
+# release you want (for example "0.110.0"). The role refuses to run without it.
 
 # --- Package -----------------------------------------------------------------
 novafabric_package_name: novafabric

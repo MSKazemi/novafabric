@@ -294,7 +294,7 @@ kind delete cluster --name nova-helm-ci
   (`dbRevision` overrides this revision): the registry track is the one
   `nova server start` checks, and the server refuses to start when it is stamped
   behind head. Each track keeps its own version table (`alembic_version_metadata`
-  and `alembic_version`), so neither overwrites the other's stamp (unreleased).
+  and `alembic_version`), so neither overwrites the other's stamp (new in v0.110.0).
   Earlier charts shared one `alembic_version` table, so the MetadataStore stamp
   (`v005`) made the server refuse to start with `SchemaSkewError`, and a later chart
   ran only the registry track. Dashboard mode runs `nova db upgrade --backend postgres`.

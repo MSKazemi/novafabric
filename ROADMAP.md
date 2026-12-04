@@ -83,15 +83,22 @@ Ten more accepted-ADR slices, all **experimental**, none changing `schemas/run-c
 | 0306 slice 1 | Python functions declared with `record.tool` are captured as `transport: python` tool records and served by mocked replay before the body runs, one-to-one, fail-closed (`tool_result_not_servable`), `--permissive` gated by the safety ladder; per-surface tool counters; indexed tool matcher | `novafabric.capture.record.tool`, `replay_contract.tool_calls_by_surface` / `tool_calls_refused`, `docs/architecture/replay-modes.md#support-matrix` | **experimental** (v0.105.0). Payloads kept only at `forensic`/`air_gapped`; non-JSON results not servable; nested boundaries not servable in v0.105.0 (served since slice 4, v0.106.0); ~~slice 2~~ shipped (row below), slice 3 (framework seams) planned, ~~slice 4~~ landed in v0.106.0 (row below) |
 | 0306 slice 2 | `replay.yaml` `tool_overrides` enforced inside the mocked replay on MCP and `record.tool` (one decision shared with `--dry-run`, pinned dry-run == replay over every override × surface × flag); a capsule's restriction holds even under `--permissive`, its permission needs the operator's ladder flag; a strict replay refuses to start when an `allow: false` cannot be enforced (`ToolOverrideUnenforceable`, exit 3); `--permissive` runs an unmatched MCP call live only with `--allow-unknown-mutation` (behaviour change) | `nova replay` (`--permissive`, `--allow-*`, `--dry-run`), `replay_contract.tool_overrides`, divergence `override_unenforceable` | **experimental** (v0.105.0). Overrides are not enforced in `--mode intervention` (no tool dispatcher); a capsule-supplied class is never used to permit; slice 3 (framework seams) planned; ~~nested coverage, echo check, redact-then-hash for MCP~~ landed in v0.106.0 as slice 4 (row below) |
 
-### On `main`, not yet released — in the next release
+### Landed — v0.110.0 (2026-12-04)
 
-Implemented and merged on `main` after v0.109.0, so not in any published release yet. A row moves
-to a *Landed* section when the release that contains it is tagged (detail: CHANGELOG `[Unreleased]`).
-
-| Item | Surface | Status |
-|---|---|---|
-| `nova mcp serve` | Launch entry for the MCP evidence server: `nova mcp serve --scope DIR`; lazy import; stdout carries JSON-RPC only; `python -m novafabric.mcp.evidence_server` keeps working | **works today** on `main` (unreleased) |
-| `uvx novafabric mcp serve --scope DIR` | The same launch straight from PyPI, through the package's `novafabric` console script | **planned** for the next release: works once a release that includes `nova mcp serve` is on PyPI (v0.109.0 does not) |
+Operable on one host and checkable end to end. Highlights (experimental unless marked): a Helm
+production values file, digest pinning, NetworkPolicy and PodDisruptionBudget options and a values
+schema, with the chart installed, upgraded and rolled back in Kind in CI; a version-pinned Compose
+release bundle with a read-only preflight, and a Compose stack with no demo passwords; a single-host
+Ansible role and an OpenTofu module; `nova doctor --check-server`; an air-gap bundle with a complete
+wheelhouse and an offline release-directory verifier; the release image scanned on both platforms
+before any production tag exists; `nova mcp serve` for the read-only MCP evidence server (works
+today; `uvx novafabric mcp serve --scope DIR` works once v0.110.0 is on PyPI); `nova serve` run
+identifiers checked as one path segment on every run route, tokens out of URLs and logs, single-use
+evidence download tickets, and no library or OS error text in responses (works today); the
+MetadataStore Alembic track in its own version table, with both tracks migrated in server mode
+(works today); a Run Explorer, aligned diff, Trust Center, replay workspace and alert triage in the
+dashboard, with every dashboard end-to-end spec in the release gate. Full list: CHANGELOG
+`[0.110.0]` and [docs/releases/v0.110.0.md](docs/releases/v0.110.0.md).
 
 ### Landed — v0.109.0 (2026-11-22)
 
@@ -169,7 +176,7 @@ These are known limits left after the review batch in CHANGELOG `[0.108.0]` (and
 | Opt-in dual-approval hold release | ADR-0031 §3 promises "dual-approval if configured"; nothing implements it (release is `admin` now) | planned |
 | Erasure replay on restore | `nova pii erase` / the erasure queue write no `RETENTION_ACTION`, so a restore never replays those erasures; receipt paths are absolute | planned |
 | ~~Rollback evidence survives a SQLite→Postgres migration~~ | **Resolved:** `nova migrate-to-postgres` copies `asset_status_history` | resolved |
-| Per-track Alembic version table | Registry keeps `alembic_version`; the MetadataStore track moves to its own version table by an idempotent one-time stamp move that refuses ambiguous states; container init runs both tracks | works today (unreleased) |
+| Per-track Alembic version table | Registry keeps `alembic_version`; the MetadataStore track moves to its own version table by an idempotent one-time stamp move that refuses ambiguous states; container init runs both tracks | works today (v0.110.0) |
 | Capture tamper sweep under a live child | A process the workload leaves running can re-plant a link after the sweep (refused, never followed; capture may stop with an error) | documented limit |
 | Readers verify signatures | List and query views show a re-sealed capsule's own payload; only `nova verify` and the radar reject it | planned |
 | ~~`nova seal log verify` CLI read-only~~ | **Resolved in v0.108.0:** it opens the log read-only and exits `3` when none exists | resolved |

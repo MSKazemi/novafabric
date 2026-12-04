@@ -1,6 +1,6 @@
 # Read-only MCP evidence server (stdio)
 
-**Status: experimental** (unreleased; tracked in
+**Status: experimental** (new in v0.110.0; tracked in
 [issue #244](https://github.com/MSKazemi/novafabric/issues/244)). The tool names, arguments and
 result fields may still change.
 
@@ -20,14 +20,14 @@ It is a different thing from the other MCP surfaces in NovaFabric:
 
 ## Start it
 
-`nova mcp serve` starts the server (works today, unreleased: it is on `main` and is not in v0.109.0
-or any earlier release). From a checkout of `main`, or an install of it:
+`nova mcp serve` starts the server (works today, new in v0.110.0; v0.109.0 and earlier releases do not
+have it). From an install of v0.110.0 or later, or a checkout of `main`:
 
 ```bash
 uv run nova mcp serve --scope ~/.novafabric/capsules
 ```
 
-Once a release includes the command, an MCP client can launch it straight from PyPI with
+From v0.110.0 on, an MCP client can launch it straight from PyPI with
 [`uvx`](https://docs.astral.sh/uv/guides/tools/), without a separate install step (`novafabric` is
 the package's console script, an alias of `nova`):
 
@@ -68,9 +68,9 @@ Most MCP clients take a command and its arguments. In the common `mcpServers` JS
 ```
 
 Use the absolute path of the `nova` executable in the environment where NovaFabric is installed
-from `main`, and of the scope directory: clients usually start the server without your shell's
-`PATH`, and a config file does not expand `~`. Once a release includes `nova mcp serve`, the
-entry can be `"command": "uvx"` with `"args": ["novafabric", "mcp", "serve", "--scope",
+(v0.110.0 or later), and of the scope directory: clients usually start the server without your shell's
+`PATH`, and a config file does not expand `~`. With v0.110.0 or later on PyPI, the
+entry can also be `"command": "uvx"` with `"args": ["novafabric", "mcp", "serve", "--scope",
 "/abs/path/to/capsules"]` instead. `"command": "/abs/path/to/venv/bin/python"` with
 `"args": ["-m", "novafabric.mcp.evidence_server", "--scope", "/abs/path/to/capsules"]` also
 works. The test suite
