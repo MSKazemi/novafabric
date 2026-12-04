@@ -410,7 +410,10 @@ either name is never touched, and nothing is created anywhere else. The `extract
 step's detail counts the directories it recreated. The manifest format is unchanged,
 so this also repairs sets made by v0.109.0 and earlier, and older binaries still
 read new sets. With the v0.109.0 binary, a capsule restored from such a set fails
-`nova validate` with `missing directory: inputs`; `mkdir <capsule>/inputs` repairs it.
+`nova validate` with `missing directory: inputs`; `mkdir <capsule>/inputs` repairs it. From
+v0.111.0, `nova validate` itself treats an absent `inputs/` or `outputs/` as empty (a file at
+that name is still an error), so a capsule copied through git, a zip tool or an object store
+validates too.
 
 > **Custody note:** because `dek.db` (raw per-subject DEKs) travels in the
 > default set, a backup set is a **sensitive artifact** — store it encrypted
