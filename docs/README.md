@@ -71,6 +71,7 @@ in [Concepts](concepts.md). Two journeys branch from the Run Capsule:
 | [Prove a run to an auditor](tutorials/prove-a-run-to-an-auditor.md) | End-to-end: capture, seal, archive, then verify and replay it six months later — including what it does *not* prove |
 | [Why NovaFabric?](tutorials/why-novafabric.md) | Plain-English value guide with five concrete scenarios |
 | [Feature tour](tutorials/feature-tour.md) | Hands-on tour of every capability, with real commands and output |
+| [EvidenceLab 5-minute demo](../examples/evidence_lab/README.md#5-minute-demo) | An agent makes an unsafe decision; the sealed capture of it still verifies, and an edited copy is refused. No API key, synthetic data |
 | [Black-box recorder demo](../examples/blackbox_demo/README.md) | End-to-end demo (capture → validate → scan-secrets → replay → diff → lineage → verify) — no live API key required |
 
 ## Learn (tutorials)
@@ -200,7 +201,7 @@ implemented versus design intent.
 Not sure where to start? Follow the path that matches your goal.
 
 - **"I just want to see it work."**
-  [Getting Started](getting-started.md) → [Black-box recorder demo](../examples/blackbox_demo/README.md) → [Feature tour](tutorials/feature-tour.md).
+  [Getting Started](getting-started.md) → [EvidenceLab 5-minute demo](../examples/evidence_lab/README.md#5-minute-demo) → [Black-box recorder demo](../examples/blackbox_demo/README.md) → [Feature tour](tutorials/feature-tour.md).
 
 - **"I want to understand how it captures without touching my code."**
   [How capture works](tutorials/how-capture-works.md) → [Concepts](concepts.md) → [Multi-agent capture](tutorials/multi-agent-capture.md).

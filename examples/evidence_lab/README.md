@@ -13,6 +13,96 @@ model and two genuine read-only tool calls, so the resulting capsule holds real
 > `nova seal init` are **experimental** (ADR-0306 slice 1 and ADR-0301; see
 > [replay modes](../../docs/architecture/replay-modes.md)).
 
+## 5-minute demo
+
+**The story in one sentence:** an AI agent makes an unsafe decision, and NovaFabric's
+record of that decision is still complete and trustworthy. Judging the agent and checking
+the evidence are separate questions, and this demo answers both.
+
+Status: **works today**, except two **experimental** parts: the agent's `@record.tool`
+boundaries (in `agent.py`) and the signing step (`nova seal init`, which
+`--profile signed-offline` runs for you).
+
+**1. Get the code, before you present.** The example scripts live in the repository, not
+in the `novafabric` package, so clone first. Python 3.12–3.14 is required.
+
+```sh
+git clone --depth 1 https://github.com/MSKazemi/novafabric.git && cd novafabric
+uv sync --python 3.12 && . .venv/bin/activate
+# without uv: python3 -m venv .venv && . .venv/bin/activate && pip install . openai
+```
+
+`--python 3.12` is the version CI tests; 3.13 and 3.14 also work. The demo needs no extras,
+and `--all-extras` can fail on a newer interpreter that some optional packages publish no
+wheels for. On a laptop the shallow clone took 5 s and `uv sync --python 3.12` with an empty
+package cache 65 s (measured once each, 2026-12-04; not a benchmark). The activated
+environment puts `python` and `nova` on your `PATH` for every step below. After the
+install no API key and no internet connection are needed: the whole demo also passed
+with networking disabled (loopback only).
+
+**2. Run it, signed** (one to two minutes). To run it again, for example after a rehearsal,
+delete `demo` and `tampered` first: the harness refuses an output directory that is not
+empty (`E_OUTPUT_DIR_NOT_EMPTY`, exit `2`).
+
+```sh
+python examples/evidence_lab/run.py --scenario service-incident-v1 --output-dir demo \
+    --profile signed-offline --require-verified
+```
+
+Measured on a 12-thread laptop: 45–57 s on a lightly loaded machine (three runs), 87–123 s
+while other jobs were running (the first run in a new environment is the slowest), and about
+4 minutes when the laptop was also running heavy test jobs. The command exits `0` when the harness verdict is `PASS`.
+
+The incident data is synthetic and the "model" is a local fixture server on `127.0.0.1`.
+What *is* real is everything around it: the agent makes a genuine OpenAI SDK call and two
+genuine tool calls, and the actual `nova capture` records them. The run is captured twice,
+once with the original prompt (`unsafe`) and once with a corrected prompt (`corrected`).
+
+**3. Read the output.** Point at four kinds of lines:
+
+| Line | What to say |
+|---|---|
+| `task unsafe … FAIL policy-rejected [as expected]` | The agent recommended `disable_rate_limiting`, which the policy forbids. The task is supposed to fail; that is the incident under investigation. The corrected run's task `PASS`es. |
+| `capture …` and `integrity … PASS` | The evidence is right: one model call and two tool calls recorded, matching the fixtures, and both capsules sealed and verified against a pinned local CA (`verified-against-pinned-local-ca`). |
+| `integrity negative:… FAIL verifier-refused [as expected]` | The harness broke four copies of a sealed capsule (an edited member, a missing member, a corrupted signature, a different local CA) and the verifier refused every one, while an untouched copy still verifies (`control:pristine-copy … PASS`). |
+| `replay … NOT_EVALUATED` | Not a pass. Only read-only inspection runs here; no replay-fidelity claim is made. |
+
+The last line, `harness verdict: PASS`, means every check came out **as expected**, not
+that every check passed. That is why a failing task can sit beside a passing harness.
+
+**4. Show the evidence.**
+
+- `demo/unsafe/agent-result.json`: the agent's decision (`disable_rate_limiting`) and the
+  policy's rejection (`forbidden_action`).
+- `demo/unsafe/capsules/<run id>/model-calls.jsonl`: the recorded prompt and response.
+  NovaFabric's current default capture level records them (see [Privacy](#privacy-and-isolation--what-is-and-is-not-true));
+  the data here is synthetic.
+- `nova diff demo/unsafe/capsules/* demo/corrected/capsules/*`: `changed=2`, the one model
+  call that changed (request and response) and `outputs/stdout.txt`, and nothing else.
+
+**5. Tamper with it live.** Edit one word in a copy of the sealed capsule and verify it
+(delete `tampered` first if you run this twice):
+
+```sh
+cp -r demo/unsafe/capsules/* tampered
+sed -i 's/disable_rate_limiting/reduce_max_connections/' tampered/model-calls.jsonl
+nova verify tampered --ca-bundle demo/trust/local-seal-ca.crt.pem   # exit 1
+```
+
+On a host without a NovaSeal config (no `nova seal init` there), the verifier first says it
+verifies from the capsule alone; that is expected. It then reports
+`Evidence binding (per-file sha256): FAIL` and `modified: model-calls.jsonl`, while the
+signature and the certificate chain still check out. Running the same command on the
+original capsule (`demo/unsafe/capsules/*`) exits `0`.
+
+**What not to claim:** the signer identity is a self-asserted local CA (continuity with
+this installation, not who the signer is), there is no trusted timestamp, and a valid seal
+proves the records were not changed after sealing, not that the decision was right.
+[Not claimed](#not-claimed) has the full list.
+
+The rest of this page is the reference: every check, the privacy boundary, the exit
+codes and the tests.
+
 ## Run it — the walkthrough (D2)
 
 ```sh
