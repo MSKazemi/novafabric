@@ -13,8 +13,11 @@ Rules for **every** workflow:
 3. workflow-level ``permissions`` is present and grants nothing beyond ``read``/``none``
    (``read-all`` and ``write-all`` are refused; write access belongs on the one job that
    needs it);
-4. a workflow started by ``pull_request_target`` checks nothing out: it runs with the base
-   repository's token, so it must never run code from the pull request;
+4. a workflow started by ``pull_request_target`` checks nothing out and has no ``run:`` step:
+   it runs with the base repository's token, so it must never run code from the pull
+   request. Only the workflows in :data:`PULL_REQUEST_TARGET_WORKFLOWS` may use the event:
+   since 2 December 2026 GitHub blocks it in public repositories unless an Actions event
+   policy allows it, and the repository's policy allows it for exactly those paths;
 5. Python and Node versions given to ``setup-python``, ``setup-uv`` and ``setup-node`` match
    the project: the ``requires-python`` floor of ``pyproject.toml`` and the Node major of
    ``ui/dashboard/package.json`` ``engines``;
@@ -59,6 +62,11 @@ ALL_WORKFLOWS = tuple(sorted(p.name for p in WORKFLOWS.glob("*.y*ml")))
 #: Workflows exempt from rules 7 to 9 while an open pull request changes them. Empty: every
 #: workflow, the release workflows included, follows all nine rules.
 HELD_BY_RELEASE_PR: frozenset[str] = frozenset()
+
+#: Workflows that may run on ``pull_request_target``. The repository's Actions event policy
+#: ("pull_request_target: CLA workflow only", Settings > Actions > Policies) allows the event
+#: for these paths alone; GitHub's default policy blocks it everywhere else. Keep both in step.
+PULL_REQUEST_TARGET_WORKFLOWS = frozenset({"cla.yml"})
 
 #: The only ``cancel-in-progress`` expression allowed on a workflow that runs on more than
 #: pull requests: a pull request cancels its own older run, and no other run is cancelled.
@@ -200,16 +208,24 @@ def concurrency_violations(text: str) -> list[str]:
     return out
 
 
-def pull_request_target_violations(text: str) -> list[str]:
-    """A ``pull_request_target`` workflow that checks code out."""
+def pull_request_target_violations(text: str, name: str = "cla.yml") -> list[str]:
+    """A ``pull_request_target`` workflow that checks code out, runs a script, or is not
+    one of :data:`PULL_REQUEST_TARGET_WORKFLOWS`."""
     doc = _load(text)
     if "pull_request_target" not in _events(doc):
         return []
-    return [
-        f"{job}: checks out code in a pull_request_target workflow"
-        for job, step in _steps(doc)
-        if _action(step) == "actions/checkout"
-    ]
+    out = []
+    if name not in PULL_REQUEST_TARGET_WORKFLOWS:
+        out.append(
+            f"{name}: uses pull_request_target, which the repository's Actions policy allows"
+            " only for PULL_REQUEST_TARGET_WORKFLOWS"
+        )
+    for job, step in _steps(doc):
+        if _action(step) == "actions/checkout":
+            out.append(f"{job}: checks out code in a pull_request_target workflow")
+        if "run" in step:
+            out.append(f"{job}: runs a script in a pull_request_target workflow")
+    return out
 
 
 def toolchain_violations(text: str, python: str, node_major: str) -> list[str]:
@@ -445,6 +461,30 @@ def test_a_checkout_under_pull_request_target_is_caught() -> None:
     assert pull_request_target_violations(text)
 
 
+def test_a_script_under_pull_request_target_is_caught() -> None:
+    text = "on: pull_request_target\njobs:\n  a:\n    steps:\n      - run: make test\n"
+    assert pull_request_target_violations(text) == [
+        "a: runs a script in a pull_request_target workflow"
+    ]
+
+
+def test_pull_request_target_outside_the_policy_allowlist_is_caught() -> None:
+    text = "on: pull_request_target\njobs:\n  a:\n    steps: []\n"
+    assert pull_request_target_violations(text, "cla.yml") == []
+    found = pull_request_target_violations(text, "labeler.yml")
+    assert found and "PULL_REQUEST_TARGET_WORKFLOWS" in found[0]
+
+
+def test_the_pull_request_target_allowlist_names_real_users_of_the_event() -> None:
+    """A stale entry would leave the repository policy allowing the event for nothing."""
+    users = {
+        name
+        for name in ALL_WORKFLOWS
+        if "pull_request_target" in _events(_load((WORKFLOWS / name).read_text()))
+    }
+    assert users == PULL_REQUEST_TARGET_WORKFLOWS
+
+
 @pytest.mark.parametrize(
     ("step", "expected"),
     [
@@ -560,7 +600,7 @@ def test_workflow_runs_never_cancel_another_commit(name: str) -> None:
 
 @pytest.mark.parametrize("name", ALL_WORKFLOWS)
 def test_pull_request_target_never_checks_out_code(name: str) -> None:
-    found = pull_request_target_violations((WORKFLOWS / name).read_text())
+    found = pull_request_target_violations((WORKFLOWS / name).read_text(), name)
     assert not found, f"{name}: " + "; ".join(found)
 
 

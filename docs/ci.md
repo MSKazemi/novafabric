@@ -176,7 +176,14 @@ catches a violation.
 2. Every third-party `uses:` names a full commit SHA with a `# vX.Y.Z` comment.
 3. Workflow-level `permissions:` is present and grants only `read` or `none`. A job that needs
    write access declares it on that job.
-4. A `pull_request_target` workflow (today only `cla.yml`) checks nothing out.
+4. A `pull_request_target` workflow checks nothing out and has no `run:` step, and only
+   `cla.yml` may use the event. Since 2 December 2026 GitHub blocks `pull_request_target` in
+   public repositories unless an Actions event policy allows it. This repository has one policy,
+   *pull_request_target: CLA workflow only* (**Settings → Actions → Policies**), which allows
+   `issue_comment` and `pull_request_target` for `.github/workflows/cla.yml` alone. A new
+   workflow on this event fails the test until it is added to both the policy and
+   `PULL_REQUEST_TARGET_WORKFLOWS`. Without the policy, the CLA check fails at startup with
+   "GitHub restricts `pull_request_target` on public repositories by default".
 5. `setup-python` and `setup-uv` use the `requires-python` floor of `pyproject.toml` (`3.12`).
    `setup-node` uses the Node major from `ui/dashboard/package.json` `engines` (`22`).
 6. Dependency caches are keyed on a lockfile: `package-lock.json` for `setup-node`, `go.sum`

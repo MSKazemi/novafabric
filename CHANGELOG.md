@@ -11,6 +11,15 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+### Fixed
+
+- **CI: the CLA check runs again on pull requests.** Since 2 December 2026 GitHub blocks the
+  `pull_request_target` event in public repositories unless an Actions event policy allows it,
+  so every CLA run failed at startup. The repository now has a policy that allows the event for
+  `.github/workflows/cla.yml` only, and the workflow-hardening test enforces the same allowlist:
+  a `pull_request_target` workflow must be on it, check nothing out and run no script
+  (`docs/ci.md`, rule 4).
+
 ## [0.110.0] - 2026-12-04
 
 **Operable on one host and checkable end to end.** A deployment, hardening and dashboard release. Server mode
