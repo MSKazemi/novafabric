@@ -9618,6 +9618,11 @@ curl "http://127.0.0.1:4321/api/stats?token=<token>"   # still supported (SPA, p
 Pin a stable token with `NOVAFABRIC_SERVE_TOKEN` for Docker/CI; otherwise it persists in
 `$NOVAFABRIC_HOME/.serve-token` across restarts.
 
+The startup panel prints the token in the dashboard and API links only when stdout is a
+terminal. Under systemd, `nohup`, Docker without `-t`, or CI, stdout is a collected log, so
+the panel prints the links without the token, the token's fingerprint (a truncated SHA-256,
+not the secret) and the token file; read the token from that file.
+
 The CLI is the canonical interface. Every dashboard action surfaces the equivalent `nova` command and writes to `~/.novafabric/dashboard-audit.jsonl`.
 
 ---
