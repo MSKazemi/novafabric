@@ -1,0 +1,15 @@
+{
+  "leaf_index": 1,
+  "leaf_hash": "d814b07b32b2b9069d89f2bf845390536c1b36b29a68660b1e72e2d22a6b587e",
+  "root_hash": "9e6d897e0706e62d10017207e78713cf61485a94849dba5fc647502dff6af159",
+  "tree_size": 2,
+  "root_version": 2,
+  "entry": {
+    "capsule_id": "f8a7fc9ca1e4ef330884988e9414577e6a77ff94d0e43ea976eda515f83b1300",
+    "keyid": "49c47e54e35317473555b467ea56913d98ac6d730505e21da21ad34db4e3a6e5",
+    "has_tsr": false
+  },
+  "inclusion_proof": [
+    "dfd3aab07c9a4fd11fa23f1d6f2014cc5b968615b5a896cfac1ac3d3acdd6d48"
+  ]
+}

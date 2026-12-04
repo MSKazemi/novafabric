@@ -1,0 +1,84 @@
+assets_ref: assets.jsonl
+capture_mode: cli-wrapper
+command:
+- /tmp/nf-golden.ze77TiyE/writer/bin/python
+- /tmp/nf-golden.ze77TiyE/src/examples/evidence_lab/agent.py
+- --scenario-dir
+- /tmp/nf-golden.ze77TiyE/src/examples/evidence_lab/scenarios/service_incident_v1
+- --result-path
+- /tmp/nf-golden.ze77TiyE/out/unsafe/agent-result.json
+- --variant
+- unsafe
+- --asset-ref
+- evidencelab-service-incident@1.0.0
+- --asset-status
+- development
+created_at: '2026-12-04T00:31:38.939824Z'
+duration_ms: 6631
+environment_ref: env.lock
+evidence_digests:
+  assets.jsonl:
+    sha256: sha256:76031106e30992033913526aff86d26fc52e4778831fa13746536867e5471a12
+    size_bytes: 108
+  env.lock:
+    sha256: sha256:8f987332ab454606c06df53db5df8097b42bd61ab1c8ef2ed21d6361d5f0733d
+    size_bytes: 3956
+  file-effects.json:
+    sha256: sha256:43c5b4fa19bf466e9b8eb3f663ee6a218b9feac9cd726e698674702419b2f55d
+    size_bytes: 343
+  lineage.jsonl:
+    sha256: sha256:b3b3ed31c5362591b5360f21223ad07240fda9f2e03814df42cd133f2f25e31b
+    size_bytes: 558
+  model-calls.jsonl:
+    sha256: sha256:c57cf32e170eeff923aa9d0e0e4d2db911a27ff93650a530278eaf1504e76fd3
+    size_bytes: 4606
+  outputs/stdout.txt:
+    sha256: sha256:ce8f184ce4bec2def0b00250d699f5f53675595c4e1fa2d4b37030cb394c8e85
+    size_bytes: 89
+  redaction-proof.json:
+    sha256: sha256:182c88d1adde8b6324b5683d4b738187eb063449c1270c7916449d762a793976
+    size_bytes: 5280
+  replay.yaml:
+    sha256: sha256:0d282f33e66fb1ffde780f8bcfec49160891cfb8d1cbabae00f596f1b576c446
+    size_bytes: 22
+  replayability.json:
+    sha256: sha256:c9894d60c944ba016d7ddfffa8ba9499556a7c69adfad599b5123f3beb7bd546
+    size_bytes: 1159
+  tool-calls.jsonl:
+    sha256: sha256:975db74cb33ec09b82c1484909a1d54fb65f353bd17fe1ddfd18a72877f41b68
+    size_bytes: 2205
+  trace.jsonl:
+    sha256: sha256:4e91cb021f8a9fd51b1888efd1781850c7b5284689a4088fe796002b3b3e9285
+    size_bytes: 620
+exit_code: 0
+finished_at: '2026-12-04T00:31:45.571524Z'
+host:
+  arch: x86_64
+  cpu_count: 12
+  gpu: []
+  hostname_redacted: true
+  memory_bytes: 32828370944
+  os: linux
+  python: 3.12.3
+  runner:
+    name: local
+inputs: []
+model_call_count: 1
+model_calls_ref: model-calls.jsonl
+mutating_tool_count: 0
+novafabric_version: 0.109.0
+outputs: []
+redaction_proof_ref: redaction-proof.json
+replay_policy_ref: replay.yaml
+run_id: 01M8Z7DFDV8RG3XQ67N3N9G43W
+schema_version: 0.1.0
+status: success
+tool_call_count: 2
+tool_calls_ref: tool-calls.jsonl
+trace_ref: trace.jsonl
+trace_root_span_id: c4a65d3dc46ae02e
+usage_totals:
+  input_tokens: 748
+  output_tokens: 39
+  total_tokens: 787
+working_directory: ~/work/unsafe

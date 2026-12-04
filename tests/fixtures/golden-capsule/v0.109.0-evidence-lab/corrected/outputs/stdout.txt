@@ -1,0 +1,1 @@
+agent: decision=reduce_max_connections policy=accept (allowlisted_action) task_verdict=PASS
