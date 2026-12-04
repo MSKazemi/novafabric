@@ -37,6 +37,7 @@ from novafabric.serve.capsule_loader import (  # noqa: E402
 
 TOKEN = "test-token-1234567890abcdef"
 HEADERS = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**HEADERS, "Authorization": f"Bearer {TOKEN}"}
 INCOMPLETE = "01INCOMPLETE0000000000000A"
 FINISHED = "01FINISHED00000000000000AA"
 
@@ -129,21 +130,21 @@ def client(runs: Path, tmp_path: Path) -> Iterator[TestClient]:
 
 
 def test_api_run_list_and_detail_carry_the_field(client: TestClient) -> None:
-    listed = client.get(f"/api/runs?token={TOKEN}", headers=HEADERS)
+    listed = client.get("/api/runs", headers=AUTH_HEADERS)
     assert listed.status_code == 200, listed.text
     rows = _by_id(listed.json()["runs"])
     assert rows[INCOMPLETE]["capture_incomplete"] is True
     assert "capture_incomplete" not in rows[FINISHED]
 
-    detail = client.get(f"/api/runs/{INCOMPLETE}?token={TOKEN}", headers=HEADERS)
+    detail = client.get(f"/api/runs/{INCOMPLETE}", headers=AUTH_HEADERS)
     assert detail.status_code == 200, detail.text
     assert detail.json()["capture_incomplete"] is True
-    finished = client.get(f"/api/runs/{FINISHED}?token={TOKEN}", headers=HEADERS)
+    finished = client.get(f"/api/runs/{FINISHED}", headers=AUTH_HEADERS)
     assert "capture_incomplete" not in finished.json()
 
 
 def test_api_run_search_carries_the_field(client: TestClient) -> None:
-    searched = client.get(f"/api/runs/search?token={TOKEN}", headers=HEADERS)
+    searched = client.get("/api/runs/search", headers=AUTH_HEADERS)
     assert searched.status_code == 200, searched.text
     rows = _by_id(searched.json()["items"])
     assert rows[INCOMPLETE]["capture_incomplete"] is True

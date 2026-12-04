@@ -19,8 +19,8 @@ from fastapi.testclient import TestClient
 from novafabric.serve.app import create_app
 
 TOKEN = "testtoken"
-P = {"token": TOKEN}
 H = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**H, "Authorization": f"Bearer {TOKEN}"}
 
 
 def _write_capsule(base: Path, run_id: str) -> Path:
@@ -60,7 +60,7 @@ def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, 
 def test_small_text_file_served_in_full(setup: tuple[TestClient, Path]) -> None:
     client, cdir = setup
     (cdir / "output.txt").write_text("hello output\n")
-    r = client.get("/api/runs/run_cap_test/file/output.txt", params=P, headers=H)
+    r = client.get("/api/runs/run_cap_test/file/output.txt", headers=AUTH_HEADERS)
     assert r.status_code == 200
     data = r.json()
     assert data["content"] == "hello output\n"
@@ -73,7 +73,7 @@ def test_oversized_text_file_is_truncated_not_loaded(
     client, cdir = setup
     big = "x" * 10_000
     (cdir / "output.txt").write_text(big)
-    r = client.get("/api/runs/run_cap_test/file/output.txt", params=P, headers=H)
+    r = client.get("/api/runs/run_cap_test/file/output.txt", headers=AUTH_HEADERS)
     assert r.status_code == 200
     data = r.json()
     assert data["truncated"] is True
@@ -88,7 +88,7 @@ def test_oversized_jsonl_returns_prefix_lines_with_flag(
     line = json.dumps({"model": "m", "pad": "p" * 80})
     (cdir / "model-calls.jsonl").write_text((line + "\n") * 200)
     r = client.get(
-        "/api/runs/run_cap_test/file/model-calls.jsonl", params=P, headers=H
+        "/api/runs/run_cap_test/file/model-calls.jsonl", headers=AUTH_HEADERS
     )
     assert r.status_code == 200
     data = r.json()
@@ -100,7 +100,7 @@ def test_oversized_jsonl_returns_prefix_lines_with_flag(
 def test_small_jsonl_unchanged_contract(setup: tuple[TestClient, Path]) -> None:
     client, cdir = setup
     (cdir / "tool-calls.jsonl").write_text(json.dumps({"tool": "t"}) + "\n")
-    r = client.get("/api/runs/run_cap_test/file/tool-calls.jsonl", params=P, headers=H)
+    r = client.get("/api/runs/run_cap_test/file/tool-calls.jsonl", headers=AUTH_HEADERS)
     assert r.status_code == 200
     data = r.json()
     assert data["lines"] == [{"tool": "t"}]

@@ -25,8 +25,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-kg-autoingest-abc"
-TOKEN_Q = f"token={VALID_TOKEN}"
 H = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**H, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 # ---------------------------------------------------------------------------
@@ -183,9 +183,9 @@ def test_ingest_one_capsule_no_events_file(capsule_dir: Path) -> None:
     # same logic.  We verify via the HTTP endpoint as a proxy for the helper.
     with TestClient(app) as client:
         r = client.post(
-            f"/api/kg/ingest?{TOKEN_Q}",
+            "/api/kg/ingest",
             json={"capsule_path": str(cdir)},
-            headers=H,
+            headers=AUTH_HEADERS,
         )
     assert r.status_code == 200
     data = r.json()
@@ -216,9 +216,9 @@ def test_ingest_one_capsule_with_events(capsule_dir: Path) -> None:
 
     with TestClient(app) as client:
         r = client.post(
-            f"/api/kg/ingest?{TOKEN_Q}",
+            "/api/kg/ingest",
             json={"capsule_path": str(cdir)},
-            headers=H,
+            headers=AUTH_HEADERS,
         )
     assert r.status_code == 200
     data = r.json()
@@ -249,9 +249,9 @@ def test_ingest_skips_malformed_events(capsule_dir: Path) -> None:
 
     with TestClient(app) as client:
         r = client.post(
-            f"/api/kg/ingest?{TOKEN_Q}",
+            "/api/kg/ingest",
             json={"capsule_path": str(cdir)},
-            headers=H,
+            headers=AUTH_HEADERS,
         )
     assert r.status_code == 200
     data = r.json()

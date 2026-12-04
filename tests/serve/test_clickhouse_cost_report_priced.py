@@ -91,7 +91,7 @@ def app_client(tmp_path: Any) -> Any:
 
 
 def _get(c: Any) -> dict[str, Any]:
-    return c.get(f"/api/cost/report?token={TOKEN}", headers=HEADERS).json()
+    return c.get("/api/cost/report", headers={**HEADERS, "Authorization": f"Bearer {TOKEN}"}).json()
 
 
 def test_endpoint_refuses_an_all_unpriced_clickhouse_window(

@@ -22,8 +22,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-v027"
-TOKEN_Q = f"token={VALID_TOKEN}"
 H = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**H, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 # ---------------------------------------------------------------------------
@@ -103,8 +103,8 @@ def client(capsule_dir: Path, tmp_path: Path) -> Iterator[TestClient]:
 class TestLineageImportEndpoint:
     def test_missing_capsule_path_returns_422(self, client: TestClient) -> None:
         r = client.post(
-            f"/api/lineage/import?{TOKEN_Q}",
-            headers=H,
+            "/api/lineage/import",
+            headers=AUTH_HEADERS,
             json={},
         )
         assert r.status_code == 422
@@ -112,8 +112,8 @@ class TestLineageImportEndpoint:
 
     def test_nonexistent_path_returns_404(self, client: TestClient, capsule_dir: Path) -> None:
         r = client.post(
-            f"/api/lineage/import?{TOKEN_Q}",
-            headers=H,
+            "/api/lineage/import",
+            headers=AUTH_HEADERS,
             json={"capsule_path": str(capsule_dir / "definitely_does_not_exist_abc123")},
         )
         assert r.status_code == 404
@@ -121,8 +121,8 @@ class TestLineageImportEndpoint:
 
     def test_path_outside_the_allowed_roots_returns_403(self, client: TestClient) -> None:
         r = client.post(
-            f"/api/lineage/import?{TOKEN_Q}",
-            headers=H,
+            "/api/lineage/import",
+            headers=AUTH_HEADERS,
             json={"capsule_path": "/tmp/definitely_does_not_exist_abc123"},
         )
         assert r.status_code == 403
@@ -133,8 +133,8 @@ class TestLineageImportEndpoint:
         """Capsule dir exists and contains a sub-capsule; no lineage events — should succeed."""
         _make_capsule(capsule_dir, "01TESTIMPORT")
         r = client.post(
-            f"/api/lineage/import?{TOKEN_Q}",
-            headers=H,
+            "/api/lineage/import",
+            headers=AUTH_HEADERS,
             json={"capsule_path": str(capsule_dir)},
         )
         assert r.status_code == 200
@@ -152,8 +152,8 @@ class TestLineageImportEndpoint:
         run_id = "01TESTBAREID"
         _make_capsule(capsule_dir, run_id)
         r = client.post(
-            f"/api/lineage/import?{TOKEN_Q}",
-            headers=H,
+            "/api/lineage/import",
+            headers=AUTH_HEADERS,
             json={"capsule_path": run_id},
         )
         # The bare run_id resolves to capsule_dir / run_id which is a valid dir,
@@ -174,8 +174,8 @@ class TestLineageImportEndpoint:
 class TestEvalCompareEndpoint:
     def test_missing_baseline_json_returns_422(self, client: TestClient) -> None:
         r = client.post(
-            f"/api/eval/compare?{TOKEN_Q}",
-            headers=H,
+            "/api/eval/compare",
+            headers=AUTH_HEADERS,
             json={"candidate_json": _make_eval_result_json()},
         )
         assert r.status_code == 422
@@ -183,8 +183,8 @@ class TestEvalCompareEndpoint:
 
     def test_missing_candidate_json_returns_422(self, client: TestClient) -> None:
         r = client.post(
-            f"/api/eval/compare?{TOKEN_Q}",
-            headers=H,
+            "/api/eval/compare",
+            headers=AUTH_HEADERS,
             json={"baseline_json": _make_eval_result_json()},
         )
         assert r.status_code == 422
@@ -194,8 +194,8 @@ class TestEvalCompareEndpoint:
         baseline = _make_eval_result_json(accuracy=0.90)
         candidate = _make_eval_result_json(accuracy=0.85)
         r = client.post(
-            f"/api/eval/compare?{TOKEN_Q}",
-            headers=H,
+            "/api/eval/compare",
+            headers=AUTH_HEADERS,
             json={"baseline_json": baseline, "candidate_json": candidate},
         )
         assert r.status_code == 200
@@ -212,8 +212,8 @@ class TestEvalCompareEndpoint:
         baseline = _make_eval_result_json(accuracy=0.95)
         candidate = _make_eval_result_json(accuracy=0.50)
         r = client.post(
-            f"/api/eval/compare?{TOKEN_Q}",
-            headers=H,
+            "/api/eval/compare",
+            headers=AUTH_HEADERS,
             json={"baseline_json": baseline, "candidate_json": candidate, "alpha": 0.05},
         )
         assert r.status_code == 200
@@ -228,8 +228,8 @@ class TestEvalCompareEndpoint:
         baseline = _make_eval_result_json(accuracy=0.90)
         candidate = _make_eval_result_json(accuracy=0.90)
         r = client.post(
-            f"/api/eval/compare?{TOKEN_Q}",
-            headers=H,
+            "/api/eval/compare",
+            headers=AUTH_HEADERS,
             json={"baseline_json": baseline, "candidate_json": candidate},
         )
         assert r.status_code == 200

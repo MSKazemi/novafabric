@@ -10,8 +10,8 @@ from fastapi.testclient import TestClient
 from novafabric.serve.app import create_app
 
 TOKEN = "testtoken"
-AUTH = {"token": TOKEN}
 LOCALHOST_HEADERS = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**LOCALHOST_HEADERS, "Authorization": f"Bearer {TOKEN}"}
 
 
 @pytest.fixture()
@@ -32,7 +32,7 @@ def test_storage_stats_not_configured(
     """Returns configured=false when neither NOVA_OBJECT_STORE_PATH nor NOVA_S3_BUCKET is set."""
     monkeypatch.delenv("NOVA_OBJECT_STORE_PATH", raising=False)
     monkeypatch.delenv("NOVA_S3_BUCKET", raising=False)
-    resp = client.get("/api/storage/stats", params=AUTH, headers=LOCALHOST_HEADERS)
+    resp = client.get("/api/storage/stats", headers=AUTH_HEADERS)
     assert resp.status_code == 200
     data = resp.json()
     assert data["configured"] is False
@@ -50,7 +50,7 @@ def test_storage_stats_configured_no_wal(
     """When NOVA_OBJECT_STORE_PATH is set but no WAL dir exists, returns configured=true."""
     monkeypatch.setenv("NOVA_OBJECT_STORE_PATH", str(tmp_path / "store"))
     monkeypatch.delenv("NOVA_S3_BUCKET", raising=False)
-    resp = client.get("/api/storage/stats", params=AUTH, headers=LOCALHOST_HEADERS)
+    resp = client.get("/api/storage/stats", headers=AUTH_HEADERS)
     assert resp.status_code == 200
     data = resp.json()
     assert data["configured"] is True
@@ -63,7 +63,7 @@ def test_storage_stats_s3_configured(
     """When NOVA_S3_BUCKET is set, returns configured=true."""
     monkeypatch.delenv("NOVA_OBJECT_STORE_PATH", raising=False)
     monkeypatch.setenv("NOVA_S3_BUCKET", "my-test-bucket")
-    resp = client.get("/api/storage/stats", params=AUTH, headers=LOCALHOST_HEADERS)
+    resp = client.get("/api/storage/stats", headers=AUTH_HEADERS)
     assert resp.status_code == 200
     data = resp.json()
     assert data["configured"] is True
@@ -76,7 +76,7 @@ def test_storage_stats_backend_type_env(
     monkeypatch.delenv("NOVA_OBJECT_STORE_PATH", raising=False)
     monkeypatch.delenv("NOVA_S3_BUCKET", raising=False)
     monkeypatch.setenv("NOVA_OBJECT_STORE_BACKEND", "s3")
-    resp = client.get("/api/storage/stats", params=AUTH, headers=LOCALHOST_HEADERS)
+    resp = client.get("/api/storage/stats", headers=AUTH_HEADERS)
     assert resp.status_code == 200
     data = resp.json()
     assert data["backend_type"] == "s3"
@@ -89,7 +89,7 @@ def test_storage_stats_default_backend_type(
     monkeypatch.delenv("NOVA_OBJECT_STORE_PATH", raising=False)
     monkeypatch.delenv("NOVA_S3_BUCKET", raising=False)
     monkeypatch.delenv("NOVA_OBJECT_STORE_BACKEND", raising=False)
-    resp = client.get("/api/storage/stats", params=AUTH, headers=LOCALHOST_HEADERS)
+    resp = client.get("/api/storage/stats", headers=AUTH_HEADERS)
     assert resp.status_code == 200
     data = resp.json()
     assert data["backend_type"] == "local-wal"
@@ -102,7 +102,7 @@ def test_manifest_chain_not_configured(
     client: TestClient,
 ) -> None:
     """Returns entries list (may be empty) when WAL dir doesn't exist."""
-    resp = client.get("/api/storage/manifest-chain", params=AUTH, headers=LOCALHOST_HEADERS)
+    resp = client.get("/api/storage/manifest-chain", headers=AUTH_HEADERS)
     assert resp.status_code == 200
     data = resp.json()
     assert "entries" in data
@@ -120,8 +120,8 @@ def test_manifest_chain_empty_entries(
     """When no manifest files are present, returns an empty entries list."""
     resp = client.get(
         "/api/storage/manifest-chain",
-        params={**AUTH, "limit": "5"},
-        headers=LOCALHOST_HEADERS,
+        params={"limit": "5"},
+        headers=AUTH_HEADERS,
     )
     assert resp.status_code == 200
     data = resp.json()
@@ -132,8 +132,8 @@ def test_manifest_chain_limit_param_valid(client: TestClient) -> None:
     """limit=1 is accepted."""
     resp = client.get(
         "/api/storage/manifest-chain",
-        params={**AUTH, "limit": "1"},
-        headers=LOCALHOST_HEADERS,
+        params={"limit": "1"},
+        headers=AUTH_HEADERS,
     )
     assert resp.status_code == 200
 
@@ -142,8 +142,8 @@ def test_manifest_chain_limit_too_large(client: TestClient) -> None:
     """limit>100 is rejected."""
     resp = client.get(
         "/api/storage/manifest-chain",
-        params={**AUTH, "limit": "101"},
-        headers=LOCALHOST_HEADERS,
+        params={"limit": "101"},
+        headers=AUTH_HEADERS,
     )
     assert resp.status_code == 422
 
@@ -152,7 +152,7 @@ def test_manifest_chain_limit_too_small(client: TestClient) -> None:
     """limit=0 is rejected."""
     resp = client.get(
         "/api/storage/manifest-chain",
-        params={**AUTH, "limit": "0"},
-        headers=LOCALHOST_HEADERS,
+        params={"limit": "0"},
+        headers=AUTH_HEADERS,
     )
     assert resp.status_code == 422

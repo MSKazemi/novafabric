@@ -187,8 +187,8 @@ def test_api_diff_answers_422_not_500(tmp_path: Path) -> None:
     )
     with TestClient(app_) as client:
         res = client.get(
-            f"/api/diff?run_a=run-a&run_b=run-b&token={token}",
-            headers={"host": "127.0.0.1:4321"},
+            "/api/diff?run_a=run-a&run_b=run-b",
+            headers={"host": "127.0.0.1:4321", "Authorization": f"Bearer {token}"},
         )
     assert res.status_code == 422, res.text
     assert "env.lock" in res.json()["detail"]

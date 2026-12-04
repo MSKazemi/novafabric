@@ -16,6 +16,7 @@ from novafabric.serve.app import create_app
 
 VALID_TOKEN = "layer-b-test-token-1234567890"
 HEADERS = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 @pytest.fixture
@@ -75,7 +76,7 @@ def test_audit_endpoint_returns_entries(client: TestClient) -> None:
         cli_equivalent="nova probe",
         actor_token_fp="abcd1234",
     )
-    res = client.get(f"/api/audit?token={VALID_TOKEN}", headers=HEADERS)
+    res = client.get("/api/audit", headers=AUTH_HEADERS)
     assert res.status_code == 200
     body = res.json()
     assert body["count"] >= 1
@@ -103,8 +104,8 @@ spec:
 
 def test_register_asset_requires_confirmation(client: TestClient) -> None:
     res = client.post(
-        f"/api/assets?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets",
+        headers=AUTH_HEADERS,
         json={"spec_yaml": REGISTER_YAML, "confirmed": False},
     )
     assert res.status_code == 400
@@ -112,8 +113,8 @@ def test_register_asset_requires_confirmation(client: TestClient) -> None:
 
 def test_register_asset_succeeds_when_confirmed(client: TestClient, env: dict[str, Path]) -> None:
     res = client.post(
-        f"/api/assets?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets",
+        headers=AUTH_HEADERS,
         json={"spec_yaml": REGISTER_YAML, "confirmed": True},
     )
     assert res.status_code == 200, res.text
@@ -133,8 +134,8 @@ def test_register_asset_succeeds_when_confirmed(client: TestClient, env: dict[st
 
 def test_register_asset_invalid_yaml_returns_422(client: TestClient) -> None:
     res = client.post(
-        f"/api/assets?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets",
+        headers=AUTH_HEADERS,
         json={"spec_yaml": "name: missing-required-fields", "confirmed": True},
     )
     assert res.status_code == 422
@@ -143,14 +144,14 @@ def test_register_asset_invalid_yaml_returns_422(client: TestClient) -> None:
 def test_register_asset_duplicate_returns_409(client: TestClient) -> None:
     # Register once
     client.post(
-        f"/api/assets?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets",
+        headers=AUTH_HEADERS,
         json={"spec_yaml": REGISTER_YAML, "confirmed": True},
     )
     # Register again — should 409
     res = client.post(
-        f"/api/assets?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets",
+        headers=AUTH_HEADERS,
         json={"spec_yaml": REGISTER_YAML, "confirmed": True},
     )
     assert res.status_code == 409
@@ -169,8 +170,8 @@ def test_register_asset_without_token_returns_401(client: TestClient) -> None:
 
 def test_eval_requires_confirmation(client: TestClient) -> None:
     res = client.post(
-        f"/api/assets/anything/0.0.1/eval?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets/anything/0.0.1/eval",
+        headers=AUTH_HEADERS,
         json={"confirmed": False},
     )
     assert res.status_code == 400
@@ -178,8 +179,8 @@ def test_eval_requires_confirmation(client: TestClient) -> None:
 
 def test_eval_unknown_asset_returns_404(client: TestClient) -> None:
     res = client.post(
-        f"/api/assets/nonexistent/0.0.1/eval?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets/nonexistent/0.0.1/eval",
+        headers=AUTH_HEADERS,
         json={"confirmed": True},
     )
     assert res.status_code in (404, 500)
@@ -193,8 +194,8 @@ def test_eval_unknown_asset_returns_404(client: TestClient) -> None:
 
 def test_evidence_requires_confirmation(client: TestClient) -> None:
     res = client.post(
-        f"/api/evidence/01TEST00000000000000000099?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/evidence/01TEST00000000000000000099",
+        headers=AUTH_HEADERS,
         json={"confirmed": False},
     )
     assert res.status_code == 400
@@ -202,8 +203,8 @@ def test_evidence_requires_confirmation(client: TestClient) -> None:
 
 def test_evidence_unknown_run_returns_404(client: TestClient) -> None:
     res = client.post(
-        f"/api/evidence/01TEST00000000000000000099?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/evidence/01TEST00000000000000000099",
+        headers=AUTH_HEADERS,
         json={"confirmed": True},
     )
     assert res.status_code == 404
@@ -214,13 +215,13 @@ def test_evidence_unknown_run_returns_404(client: TestClient) -> None:
 def test_get_registered_asset_includes_eval_results(client: TestClient) -> None:
     # Register first so the asset exists.
     client.post(
-        f"/api/assets?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets",
+        headers=AUTH_HEADERS,
         json={"spec_yaml": REGISTER_YAML, "confirmed": True},
     )
     res = client.get(
-        f"/api/assets/pytest-model/1.0.0?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets/pytest-model/1.0.0",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200
     body = res.json()
@@ -235,8 +236,8 @@ def test_eval_registered_asset_records_error_on_failure(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client.post(
-        f"/api/assets?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets",
+        headers=AUTH_HEADERS,
         json={"spec_yaml": REGISTER_YAML, "confirmed": True},
     )
 
@@ -250,8 +251,8 @@ def test_eval_registered_asset_records_error_on_failure(
     monkeypatch.setattr(eval_runner_mod, "run_evals", _raise)
 
     res = client.post(
-        f"/api/assets/pytest-model/1.0.0/eval?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets/pytest-model/1.0.0/eval",
+        headers=AUTH_HEADERS,
         json={"confirmed": True},
     )
     assert res.status_code == 500
@@ -264,8 +265,8 @@ def test_eval_asset_success_records_ok_audit(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client.post(
-        f"/api/assets?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets",
+        headers=AUTH_HEADERS,
         json={"spec_yaml": REGISTER_YAML, "confirmed": True},
     )
 
@@ -276,8 +277,8 @@ def test_eval_asset_success_records_ok_audit(
     )
 
     res = client.post(
-        f"/api/assets/pytest-model/1.0.0/eval?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets/pytest-model/1.0.0/eval",
+        headers=AUTH_HEADERS,
         json={"confirmed": True},
     )
     assert res.status_code == 200
@@ -299,8 +300,8 @@ def test_promote_blocked_records_error(
     from novafabric.registry import service as reg_service_mod
 
     reg = client.post(
-        f"/api/assets?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets",
+        headers=AUTH_HEADERS,
         json={"spec_yaml": REGISTER_YAML, "confirmed": True},
     )
     assert reg.status_code == 200
@@ -314,8 +315,8 @@ def test_promote_blocked_records_error(
     # staging, not production: production is refused earlier, by the ADR-0312
     # promote_direct gate (403), and this test is about the eval-gate branch.
     res = client.post(
-        f"/api/assets/pytest-model/1.0.0/promote?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets/pytest-model/1.0.0/promote",
+        headers=AUTH_HEADERS,
         json={"to_status": "staging", "confirmed": True},
     )
     assert res.status_code == 412
@@ -329,8 +330,8 @@ def test_promote_blocked_records_error(
 def test_audit_records_token_fingerprint_not_full_token(client: TestClient) -> None:
     """The audit log must not contain the full token."""
     res = client.post(
-        f"/api/assets?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets",
+        headers=AUTH_HEADERS,
         json={"spec_yaml": REGISTER_YAML, "confirmed": True},
     )
     assert res.status_code == 200

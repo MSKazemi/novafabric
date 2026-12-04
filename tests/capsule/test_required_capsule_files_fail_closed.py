@@ -779,8 +779,8 @@ def test_serve_governance_classify_never_answers_from_an_empty_manifest(
     runs = tmp_path / "runs"
     cap = _write_capsule(runs / RUN)
     client = TestClient(create_app(token="t", capsule_dir=runs, db_path=tmp_path / "r.db"))
-    params = {"token": "t", "run_id": RUN}
-    host = {"host": "127.0.0.1:4321"}
+    params = {"run_id": RUN}
+    host = {"host": "127.0.0.1:4321", "Authorization": "Bearer t"}
     assert client.get("/api/governance/classify", params=params, headers=host).status_code == 200
     _plant(shape, cap, "capsule.yaml", tmp_path)
     resp = client.get("/api/governance/classify", params=params, headers=host)

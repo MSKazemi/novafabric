@@ -21,7 +21,6 @@ from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-1234567890abcdef"
 HEADERS = {"host": "127.0.0.1:4321"}
-TOKEN_Q = f"token={VALID_TOKEN}"
 
 
 @pytest.fixture
@@ -52,7 +51,7 @@ class TestSchemaInitOnce:
         store.reset_schema_memo()
 
         for _ in range(3):
-            resp = client.get(f"/api/runs?{TOKEN_Q}", headers=HEADERS)
+            resp = client.get("/api/runs", headers={**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"})
             assert resp.status_code == 200
         assert calls["n"] == 1
 

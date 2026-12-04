@@ -13,6 +13,7 @@ from novafabric.serve.auth import token_fingerprint
 
 LOCALHOST_HEADERS = {"host": "127.0.0.1:4321"}
 TOKEN = "test-token-admin-dd8"
+AUTH_HEADERS = {**LOCALHOST_HEADERS, "Authorization": f"Bearer {TOKEN}"}
 
 
 def _make_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
@@ -38,7 +39,7 @@ def _make_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
 
 def test_list_tokens_empty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     tc = _make_client(tmp_path, monkeypatch)
-    r = tc.get("/api/admin/tokens", params={"token": TOKEN}, headers=LOCALHOST_HEADERS)
+    r = tc.get("/api/admin/tokens", headers=AUTH_HEADERS)
     assert r.status_code == 200
     data = r.json()
     assert data["tokens"] == []
@@ -60,8 +61,7 @@ def test_issue_token_confirmed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     tc = _make_client(tmp_path, monkeypatch)
     r = tc.post(
         "/api/admin/tokens",
-        params={"token": TOKEN},
-        headers={**LOCALHOST_HEADERS, "content-type": "application/json"},
+        headers={**LOCALHOST_HEADERS, "content-type": "application/json", "Authorization": f"Bearer {TOKEN}"},
         json={"label": "test-label", "confirmed": True},
     )
     assert r.status_code == 200
@@ -91,8 +91,7 @@ def test_issue_token_without_confirmation_returns_400(
     tc = _make_client(tmp_path, monkeypatch)
     r = tc.post(
         "/api/admin/tokens",
-        params={"token": TOKEN},
-        headers={**LOCALHOST_HEADERS, "content-type": "application/json"},
+        headers={**LOCALHOST_HEADERS, "content-type": "application/json", "Authorization": f"Bearer {TOKEN}"},
         json={"label": "should-fail", "confirmed": False},
     )
     assert r.status_code == 400
@@ -103,8 +102,7 @@ def test_issue_token_default_label(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     tc = _make_client(tmp_path, monkeypatch)
     r = tc.post(
         "/api/admin/tokens",
-        params={"token": TOKEN},
-        headers={**LOCALHOST_HEADERS, "content-type": "application/json"},
+        headers={**LOCALHOST_HEADERS, "content-type": "application/json", "Authorization": f"Bearer {TOKEN}"},
         json={"confirmed": True},
     )
     assert r.status_code == 200
@@ -120,8 +118,7 @@ def test_revoke_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # First issue a token
     issue_r = tc.post(
         "/api/admin/tokens",
-        params={"token": TOKEN},
-        headers={**LOCALHOST_HEADERS, "content-type": "application/json"},
+        headers={**LOCALHOST_HEADERS, "content-type": "application/json", "Authorization": f"Bearer {TOKEN}"},
         json={"label": "to-revoke", "confirmed": True},
     )
     assert issue_r.status_code == 200
@@ -130,8 +127,7 @@ def test_revoke_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # Revoke it
     revoke_r = tc.delete(
         f"/api/admin/tokens/{fp}",
-        params={"token": TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert revoke_r.status_code == 200
     data = revoke_r.json()
@@ -157,8 +153,7 @@ def test_revoke_nonexistent_token_returns_404(
     )
     r = tc.delete(
         "/api/admin/tokens/does-not-exist",
-        params={"token": TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 404
 
@@ -175,17 +170,16 @@ def test_list_shows_revoked_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     # Issue a token
     issue_r = tc.post(
         "/api/admin/tokens",
-        params={"token": TOKEN},
-        headers={**LOCALHOST_HEADERS, "content-type": "application/json"},
+        headers={**LOCALHOST_HEADERS, "content-type": "application/json", "Authorization": f"Bearer {TOKEN}"},
         json={"label": "revoke-and-list", "confirmed": True},
     )
     fp = issue_r.json()["fingerprint"]
 
     # Revoke it
-    tc.delete(f"/api/admin/tokens/{fp}", params={"token": TOKEN}, headers=LOCALHOST_HEADERS)
+    tc.delete(f"/api/admin/tokens/{fp}", headers=AUTH_HEADERS)
 
     # List should show it as revoked, not omit it
-    list_r = tc.get("/api/admin/tokens", params={"token": TOKEN}, headers=LOCALHOST_HEADERS)
+    list_r = tc.get("/api/admin/tokens", headers=AUTH_HEADERS)
     tokens = list_r.json()["tokens"]
     assert len(tokens) == 1
     assert tokens[0]["revoked"] is True
@@ -201,7 +195,7 @@ def test_list_roles_local_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.delenv("NOVA_OIDC_CLIENT_ID", raising=False)
 
     tc = _make_client(tmp_path, monkeypatch)
-    r = tc.get("/api/admin/roles", params={"token": TOKEN}, headers=LOCALHOST_HEADERS)
+    r = tc.get("/api/admin/roles", headers=AUTH_HEADERS)
     assert r.status_code == 200
     data = r.json()
     assert data["server_mode"] is False
@@ -213,7 +207,7 @@ def test_list_roles_server_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("NOVA_OIDC_ISSUER", "https://example.com/oidc")
 
     tc = _make_client(tmp_path, monkeypatch)
-    r = tc.get("/api/admin/roles", params={"token": TOKEN}, headers=LOCALHOST_HEADERS)
+    r = tc.get("/api/admin/roles", headers=AUTH_HEADERS)
     assert r.status_code == 200
     data = r.json()
     assert data["server_mode"] is True

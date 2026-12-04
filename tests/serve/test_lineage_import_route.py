@@ -16,8 +16,8 @@ from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.serve.app import create_app
 
 TOKEN = "lineage-import-token"
-AUTH = {"token": TOKEN}
 HOST = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**HOST, "Authorization": f"Bearer {TOKEN}"}
 
 
 @pytest.fixture()
@@ -52,7 +52,7 @@ def _capture(store: Path) -> Path:
 def test_a_bare_run_id_imports_that_capsules_edges(stack: tuple[TestClient, Path]) -> None:
     client, store = stack
     cap = _capture(store)
-    resp = client.post("/api/lineage/import", params=AUTH, headers=HOST,
+    resp = client.post("/api/lineage/import", headers=AUTH_HEADERS,
                        json={"capsule_path": cap.name})
     body = resp.json()
     assert body["ok"] is True, body
@@ -63,7 +63,7 @@ def test_a_directory_of_capsules_still_imports_each(stack: tuple[TestClient, Pat
     client, store = stack
     _capture(store)
     _capture(store)
-    resp = client.post("/api/lineage/import", params=AUTH, headers=HOST,
+    resp = client.post("/api/lineage/import", headers=AUTH_HEADERS,
                        json={"capsule_path": str(store)})
     body = resp.json()
     assert body["ok"] is True and body["file_count"] == 2, body
@@ -72,7 +72,7 @@ def test_a_directory_of_capsules_still_imports_each(stack: tuple[TestClient, Pat
 def test_a_directory_with_no_capsule_is_not_ok(stack: tuple[TestClient, Path]) -> None:
     client, store = stack
     (store / "empty").mkdir()
-    resp = client.post("/api/lineage/import", params=AUTH, headers=HOST,
+    resp = client.post("/api/lineage/import", headers=AUTH_HEADERS,
                        json={"capsule_path": "empty"})
     body = resp.json()
     assert body["ok"] is False and body["imported"] == 0, body

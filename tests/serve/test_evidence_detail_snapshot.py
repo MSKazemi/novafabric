@@ -29,8 +29,7 @@ from novafabric.evidence.signing import LocalSigner, generate_keypair
 from novafabric.serve import evidence_verify
 
 from .test_evidence_list_detail_verdicts import (
-    AUTH,
-    HOST,
+    AUTH_HEADERS,
     RUN_ID,
     VICTIM,
     _capsule,
@@ -82,7 +81,7 @@ def test_a_rewrite_after_verification_never_shows_beside_verified_true(
         return check
 
     monkeypatch.setattr(evidence_verify, "verify_bundle_handle", verify_then_rewrite)
-    body = env["client"].get("/api/evidence/genuine", params=AUTH, headers=HOST).json()
+    body = env["client"].get("/api/evidence/genuine", headers=AUTH_HEADERS).json()
 
     assert body["verified"] is True
     assert body["manifest"].get("run_id") != VICTIM, "forged manifest shown as verified"
@@ -90,7 +89,7 @@ def test_a_rewrite_after_verification_never_shows_beside_verified_true(
 
 
 def test_the_fingerprint_is_the_key_that_verified(env: dict[str, Any]) -> None:
-    body = env["client"].get("/api/evidence/genuine", params=AUTH, headers=HOST).json()
+    body = env["client"].get("/api/evidence/genuine", headers=AUTH_HEADERS).json()
     expected = _public_key_fingerprint(env["pub"].read_bytes())
     assert body["signing_key_fingerprint"] == expected
     assert body["signer_fingerprints"] == [expected]
@@ -127,7 +126,7 @@ def test_a_same_identity_rewrite_is_reverified_even_with_coarse_timestamps(
 
 
 def test_the_list_reports_member_coverage(env: dict[str, Any]) -> None:
-    listed = env["client"].get("/api/evidence", params=AUTH, headers=HOST).json()
+    listed = env["client"].get("/api/evidence", headers=AUTH_HEADERS).json()
     (entry,) = [b for b in listed["bundles"] if b["bundle_id"] == "genuine"]
     assert entry["verified"] is True
     assert entry["members_signed"] is True

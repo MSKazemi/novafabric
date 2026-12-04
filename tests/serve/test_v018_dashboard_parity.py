@@ -30,8 +30,7 @@ from novafabric.storage.dual_object_store import (  # noqa: E402
 
 VALID_TOKEN = "test-token-1234567890abcdef"
 HEADERS = {"host": "127.0.0.1:4321"}
-AUTH = HEADERS  # auth is via ?token=... query param, not headers
-TOKEN_Q = f"token={VALID_TOKEN}"
+AUTH = {**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 @pytest.fixture
@@ -84,7 +83,7 @@ class TestKGRoutes:
         self, client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("NOVA_KG_PATH", str(tmp_path / "kg" / "missing.kuzu"))
-        res = client.get(f"/api/kg/status?{TOKEN_Q}", headers=AUTH)
+        res = client.get("/api/kg/status", headers=AUTH)
         if res.status_code == 501:
             pytest.skip("kuzu not installed in this environment")
         assert res.status_code == 200
@@ -103,7 +102,7 @@ class TestKGRoutes:
         store.init_schema()
         del store  # close handle
         monkeypatch.setenv("NOVA_KG_PATH", str(db_path))
-        res = client.get(f"/api/kg/status?{TOKEN_Q}", headers=AUTH)
+        res = client.get("/api/kg/status", headers=AUTH)
         assert res.status_code == 200
         body = res.json()
         assert body["store_health"] == "ok"
@@ -113,7 +112,7 @@ class TestKGRoutes:
         self, client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("NOVA_KG_PATH", str(tmp_path / "kg" / "none.kuzu"))
-        res = client.get(f"/api/kg/agents/agent-xyz/edges?{TOKEN_Q}", headers=AUTH)
+        res = client.get("/api/kg/agents/agent-xyz/edges", headers=AUTH)
         if res.status_code == 501:
             pytest.skip("kuzu not installed in this environment")
         assert res.status_code == 200
@@ -144,7 +143,7 @@ class TestKGRoutes:
         )
         del store
         monkeypatch.setenv("NOVA_KG_PATH", str(db_path))
-        res = client.get(f"/api/kg/agents/agent-a/edges?{TOKEN_Q}", headers=AUTH)
+        res = client.get("/api/kg/agents/agent-a/edges", headers=AUTH)
         assert res.status_code == 200
         body = res.json()
         assert body["agent_id"] == "agent-a"
@@ -166,7 +165,7 @@ class TestCaptureLevelRoutes:
         self, client: TestClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "standard")
-        res = client.get(f"/api/policy/capture-level?{TOKEN_Q}", headers=AUTH)
+        res = client.get("/api/policy/capture-level", headers=AUTH)
         assert res.status_code == 200
         body = res.json()
         assert body["current_level"] == "standard"
@@ -186,7 +185,7 @@ class TestCaptureLevelRoutes:
         from novafabric.capture.record import _payloads_enabled
 
         monkeypatch.delenv("NOVA_CAPTURE_LEVEL", raising=False)
-        body = client.get(f"/api/policy/capture-level?{TOKEN_Q}", headers=AUTH).json()
+        body = client.get("/api/policy/capture-level", headers=AUTH).json()
         assert body["tiers"]["minimal"], "tiers keep their existing shape (additive change)"
         assert body["allowlist_enforced"] is False
         assert "not" in body["note"] and "allowlist" in body["note"]
@@ -206,13 +205,13 @@ class TestCaptureLevelRoutes:
         self, client: TestClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.delenv("NOVA_CAPTURE_LEVEL", raising=False)
-        res = client.get(f"/api/policy/capture-level?{TOKEN_Q}", headers=AUTH)
+        res = client.get("/api/policy/capture-level", headers=AUTH)
         assert res.status_code == 200
         assert res.json()["current_level"] == "standard"
 
     def test_post_valid_level_returns_instructions(self, client: TestClient) -> None:
         res = client.post(
-            f"/api/policy/capture-level?{TOKEN_Q}",
+            "/api/policy/capture-level",
             json={"level": "forensic"},
             headers=AUTH,
         )
@@ -224,14 +223,14 @@ class TestCaptureLevelRoutes:
 
     def test_post_invalid_level_returns_422(self, client: TestClient) -> None:
         res = client.post(
-            f"/api/policy/capture-level?{TOKEN_Q}",
+            "/api/policy/capture-level",
             json={"level": "absurd"},
             headers=AUTH,
         )
         assert res.status_code == 422
 
     def test_post_missing_body_returns_422(self, client: TestClient) -> None:
-        res = client.post(f"/api/policy/capture-level?{TOKEN_Q}", json={}, headers=AUTH)
+        res = client.post("/api/policy/capture-level", json={}, headers=AUTH)
         assert res.status_code == 422
 
 
@@ -252,7 +251,7 @@ class TestErasureRoutes:
     ) -> None:
         monkeypatch.setenv("NOVA_CAP003_ENABLED", "true")
         res = client.post(
-            f"/api/compliance/erasure/request?{TOKEN_Q}",
+            "/api/compliance/erasure/request",
             json={"subject_id": "subject-001", "reason": "gdpr_art_17"},
             headers=AUTH,
         )
@@ -268,7 +267,7 @@ class TestErasureRoutes:
         # cap003_disabled 409.
         monkeypatch.setenv("NOVA_CAP003_ENABLED", "false")
         res = client.post(
-            f"/api/compliance/erasure/request?{TOKEN_Q}",
+            "/api/compliance/erasure/request",
             json={"subject_id": "subject-001", "confirmed": True},
             headers=AUTH,
         )
@@ -281,7 +280,7 @@ class TestErasureRoutes:
 
     def test_request_missing_subject_returns_422(self, client: TestClient) -> None:
         res = client.post(
-            f"/api/compliance/erasure/request?{TOKEN_Q}",
+            "/api/compliance/erasure/request",
             json={"confirmed": True},
             headers=AUTH,
         )
@@ -291,7 +290,7 @@ class TestErasureRoutes:
         self, client: TestClient
     ) -> None:
         res = client.get(
-            f"/api/compliance/erasure/status?subject_id=sub-1&{TOKEN_Q}", headers=AUTH
+            "/api/compliance/erasure/status?subject_id=sub-1", headers=AUTH
         )
         assert res.status_code == 200
         body = res.json()
@@ -310,7 +309,7 @@ class TestStorageRoutes:
         # boto3 will fail to validate without a real S3; we expect a structured
         # error response rather than a 500.
         res = client.get(
-            f"/api/storage/validate?endpoint=http://127.0.0.1:1&bucket=nova-test&{TOKEN_Q}",
+            "/api/storage/validate?endpoint=http://127.0.0.1:1&bucket=nova-test",
             headers=AUTH,
         )
         if res.status_code == 501:
@@ -325,7 +324,7 @@ class TestStorageRoutes:
     ) -> None:
         monkeypatch.setenv("NOVA_CAP003_ENABLED", "false")
         res = client.get(
-            f"/api/storage/inspect/run-abc-123?{TOKEN_Q}", headers=AUTH
+            "/api/storage/inspect/run-abc-123", headers=AUTH
         )
         assert res.status_code == 200
         body = res.json()
@@ -339,7 +338,7 @@ class TestStorageRoutes:
     ) -> None:
         monkeypatch.setenv("NOVA_CAP003_ENABLED", "true")
         res = client.get(
-            f"/api/storage/inspect/run-abc-123?{TOKEN_Q}", headers=AUTH
+            "/api/storage/inspect/run-abc-123", headers=AUTH
         )
         assert res.status_code == 200
         body = res.json()
@@ -358,7 +357,7 @@ class TestStorageRoutes:
         """
         monkeypatch.setenv("NOVA_CAP003_ENABLED", "true")
         monkeypatch.setenv("NOVA_S3_BUCKET", "nova-capsules")
-        res = client.get(f"/api/storage/inspect/run-abc-123?{TOKEN_Q}", headers=AUTH)
+        res = client.get("/api/storage/inspect/run-abc-123", headers=AUTH)
         assert res.status_code == 200
         body = res.json()
 
@@ -371,7 +370,7 @@ class TestStorageRoutes:
         self, client: TestClient
     ) -> None:
         """It computes names without contacting the store, and must say so."""
-        res = client.get(f"/api/storage/inspect/never-stored?{TOKEN_Q}", headers=AUTH)
+        res = client.get("/api/storage/inspect/never-stored", headers=AUTH)
         assert res.status_code == 200
         assert res.json()["existence_checked"] is False
 

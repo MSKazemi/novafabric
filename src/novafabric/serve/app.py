@@ -21,6 +21,7 @@ from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
+from urllib.parse import unquote_to_bytes
 
 from fastapi import (
     APIRouter,
@@ -70,7 +71,7 @@ from novafabric.serve.auth import (
     token_fingerprint,
     token_matches,
 )
-from novafabric.serve.authz import build_authz_dependency, held_credential, record_scope
+from novafabric.serve.authz import build_authz_dependency, record_scope
 from novafabric.serve.capsule_loader import (
     CAPTURE_INCOMPLETE_FIELD,
     IncompleteRunCounter,
@@ -142,16 +143,51 @@ SECURITY_HEADERS: dict[str, str] = {
     "Referrer-Policy": "no-referrer",
 }
 
-#: ``Deprecation`` value (RFC 9745: a structured-field Date, ``@<unix seconds>``) sent
-#: when a plain HTTP request authenticates with ``?token=``: 2026-12-03T00:00:00Z.
-#: Query tokens leak through history, logs and Referer (RFC 6750 §2.3, §5.3); a later
-#: minor release will refuse them outside the stream routes below.
-QUERY_TOKEN_DEPRECATION = "@1796256000"
-
 #: Routes whose clients cannot send a header (``EventSource``), so ``?token=`` stays
-#: supported there without a deprecation signal. WebSockets never reach the HTTP
-#: middleware that sends it.
+#: accepted there. Every other plain HTTP route refuses it (ADR-0228 phase 2, after the
+#: v0.110.0 ``Deprecation`` header): query tokens leak through history, logs and Referer
+#: (RFC 6750 §2.3, §5.3). WebSockets never reach the HTTP middleware that enforces this.
 QUERY_TOKEN_STREAM_ROUTES: frozenset[str] = frozenset({"/api/runs/stream", "/metrics/stream"})
+
+#: Body of the 401 a request gets when ``?token=`` was its only credential.
+QUERY_TOKEN_REFUSED = (
+    "?token= is not accepted on this route (since v0.111.0); send the token as "
+    "Authorization: Bearer <token>"
+)
+
+
+def _routes_to_a_mount(request: Request) -> bool:
+    """True when routing would hand *request* to a mounted app (the static site).
+
+    Mirrors Starlette's router: the first route that fully matches wins, in order.
+    """
+    from starlette.routing import Match, Mount
+
+    for route in request.app.router.routes:
+        match, _ = route.matches(request.scope)
+        if match is Match.FULL:
+            return isinstance(route, Mount)
+    return False
+
+
+def strip_query_token(query_string: bytes) -> tuple[bytes, bool]:
+    """Remove every ``token`` parameter from a raw query string.
+
+    Works on the raw bytes so every other parameter keeps its exact encoding. Returns
+    the new query string and whether a ``token`` parameter was present.
+    """
+    # Fast path only when no key can decode to "token": a percent-escape could
+    # (``t%6Fken`` reaches the route as ``token``).
+    if b"token" not in query_string and b"%" not in query_string:
+        return query_string, False
+    kept, found = [], False
+    for part in query_string.split(b"&"):
+        key = part.split(b"=", 1)[0]
+        if unquote_to_bytes(key.replace(b"+", b" ")) == b"token":
+            found = True
+        else:
+            kept.append(part)
+    return b"&".join(kept), found
 
 #: At most one log line per this many seconds about query-token use when no metrics
 #: registry is available (prometheus-client absent).
@@ -1196,32 +1232,34 @@ def create_app(
         app.state.http_metrics = _http_metrics
         install_http_metrics_middleware(app, _http_metrics)
 
-    # Phase 1 of retiring ``?token=`` on plain HTTP routes (RFC 6750 §2.3, §5.3): a
-    # request that authenticated with the query form gets a ``Deprecation`` header and
-    # is counted (``nova_query_token_requests_total``), or logged at most once per
-    # interval without prometheus-client. Behaviour is otherwise unchanged. The SSE
-    # routes keep ``?token=`` silently: an EventSource cannot send a header.
+    # Phase 2 of retiring ``?token=`` on plain HTTP routes (ADR-0228; phase 1, the
+    # ``Deprecation`` header, shipped in v0.110.0): outside the SSE stream routes the
+    # ``token`` parameter is removed before routing, so no dependency can authenticate
+    # with it. A request refused only for that reason gets a 401 that says so (RFC 6750
+    # §3 ``invalid_request``) and is counted (``nova_query_token_requests_total``), or
+    # logged at most once per interval without prometheus-client. Page loads such as
+    # ``/dashboard?token=`` are unaffected: the SPA reads the token in the browser.
     # -inf, not 0.0: time.monotonic() counts from boot, so a host up for less than
     # the interval (a fresh CI runner or node) would otherwise never log the first use.
     _query_token_last_log = [float("-inf")]
 
     @app.middleware("http")
-    async def query_token_deprecation(request: Request, call_next):  # type: ignore[no-untyped-def]
-        # Create scope["state"] first, so the authz dependency's record lands in the
-        # dict this request object reads back.
-        _ = request.state
+    async def refuse_query_token(request: Request, call_next):  # type: ignore[no-untyped-def]
+        if request.scope.get("path") in QUERY_TOKEN_STREAM_ROUTES:
+            return await call_next(request)
+        stripped, found = strip_query_token(request.scope.get("query_string", b""))
+        if not found or _routes_to_a_mount(request):
+            # A static page (``/dashboard?token=``) never authenticates, and its
+            # trailing-slash redirect must keep the token for the browser app to read.
+            return await call_next(request)
+        request.scope["query_string"] = stripped
         response = await call_next(request)
         if (
-            "token" not in request.query_params
+            response.status_code != status.HTTP_401_UNAUTHORIZED
             or extract_bearer(request.headers.get("authorization")) is not None
-            or held_credential(request) is None
         ):
-            # No query token, a Bearer header (authoritative), or nothing admitted.
             return response
         route = resolve_route_template(request.scope)
-        if route in QUERY_TOKEN_STREAM_ROUTES:
-            return response
-        response.headers["Deprecation"] = QUERY_TOKEN_DEPRECATION
         try:
             if _http_metrics is not None:
                 _http_metrics.observe_query_token(route)
@@ -1230,13 +1268,19 @@ def create_app(
                 if now - _query_token_last_log[0] >= _QUERY_TOKEN_LOG_INTERVAL_S:
                     _query_token_last_log[0] = now
                     logger.warning(
-                        "a request to %s authenticated with ?token=; the query form is "
-                        "deprecated on plain HTTP routes, send Authorization: Bearer",
-                        route,
+                        "refused ?token= on %s; send Authorization: Bearer", route
                     )
         except Exception:  # noqa: BLE001 — observing must never break the request
             logger.debug("query-token observation failed", exc_info=True)
-        return response
+        return JSONResponse(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            content={"detail": QUERY_TOKEN_REFUSED},
+            headers={
+                "WWW-Authenticate": 'Bearer error="invalid_request", '
+                'error_description="query-string token not accepted; use the '
+                'Authorization header"'
+            },
+        )
 
     @app.get("/livez", include_in_schema=False)
     async def livez() -> dict[str, str]:

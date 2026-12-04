@@ -60,7 +60,7 @@ def client(tmp_path: Path) -> TestClient:
 
 
 def _get(client: TestClient, path: str):
-    return client.get(path, params={"token": TOKEN})
+    return client.get(path, headers={"Authorization": f"Bearer {TOKEN}"})
 
 
 # ---------------------------------------------------------------------------

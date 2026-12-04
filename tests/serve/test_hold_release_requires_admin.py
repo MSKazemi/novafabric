@@ -50,8 +50,7 @@ def _mint(scope: str) -> str:
 def _place(client: TestClient, token: str) -> str:
     r = client.post(
         "/api/holds",
-        params={"token": token},
-        headers=HEADERS,
+        headers={**HEADERS, "Authorization": f"Bearer {token}"},
         json={"registry": "reg1", "reason": "litigation"},
     )
     assert r.status_code == 200, r.text
@@ -67,17 +66,17 @@ def test_operate_can_place_a_hold_but_not_release_it(client: TestClient) -> None
     operate = _mint("operate")
     hold_id = _place(client, operate)
 
-    r = client.post(f"/api/holds/{hold_id}/release", params={"token": operate}, headers=HEADERS)
+    r = client.post(f"/api/holds/{hold_id}/release", headers={**HEADERS, "Authorization": f"Bearer {operate}"})
     assert r.status_code == 403, r.text
 
-    listed = client.get("/api/holds", params={"token": SERVER_TOKEN}, headers=HEADERS).json()
+    listed = client.get("/api/holds", headers={**HEADERS, "Authorization": f"Bearer {SERVER_TOKEN}"}).json()
     assert listed["total_active"] == 1, "a refused release must leave the hold active"
 
 
 def test_admin_can_release_a_hold(client: TestClient) -> None:
     hold_id = _place(client, _mint("operate"))
     r = client.post(
-        f"/api/holds/{hold_id}/release", params={"token": _mint("admin")}, headers=HEADERS
+        f"/api/holds/{hold_id}/release", headers={**HEADERS, "Authorization": "Bearer " + _mint("admin")}
     )
     assert r.status_code == 200, r.text
     assert r.json()["released"] is True

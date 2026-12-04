@@ -41,7 +41,7 @@ from novafabric.serve.paths import (  # noqa: E402
 
 TOKEN = "confine-token-0123456789abcdef"
 HJ = {"host": "127.0.0.1:4321", "content-type": "application/json"}
-P = {"token": TOKEN}
+AUTH_HEADERS = {**HJ, "Authorization": f"Bearer {TOKEN}"}
 
 
 @dataclass
@@ -171,7 +171,7 @@ def test_confine_rejects_non_string_input(tmp_path: Path, bad: Any) -> None:
 
 def test_a_non_string_path_field_is_a_400_not_a_500(env: Env) -> None:
     res = env.client.post(
-        "/api/capsule-migrate", params=P, headers=HJ, json={"source": 123, "output": "x"}
+        "/api/capsule-migrate", headers=AUTH_HEADERS, json={"source": 123, "output": "x"}
     )
     assert res.status_code == 400, res.text
 
@@ -301,7 +301,7 @@ _IDS = [f"{f.route}:{f.field}" for f in PATH_FIELDS]
 def _post(env: Env, spec: PathField, value: str) -> Any:
     body = spec.body(spec.field)
     body[spec.field] = value
-    return env.client.post(spec.route, params=P, headers=HJ, json=body)
+    return env.client.post(spec.route, headers=AUTH_HEADERS, json=body)
 
 
 def _attacks(env: Env) -> dict[str, str]:
@@ -367,16 +367,16 @@ def test_an_operator_root_admits_a_path_the_default_refuses(
 
 def test_capsule_path_bare_run_id_still_resolves_in_the_capsule_dir(env: Env) -> None:
     """A bare run id keeps working, and a bare '..' is not a run id."""
-    res = env.client.post("/api/kg/detect", params=P, headers=HJ, json={"capsule_path": "nope"})
+    res = env.client.post("/api/kg/detect", headers=AUTH_HEADERS, json={"capsule_path": "nope"})
     assert res.status_code == 404
     for route in ("/api/lineage/import", "/api/kg/detect", "/api/kg/ingest"):
-        res = env.client.post(route, params=P, headers=HJ, json={"capsule_path": ".."})
+        res = env.client.post(route, headers=AUTH_HEADERS, json={"capsule_path": ".."})
         assert res.status_code in (400, 403), f"{route}: {res.text}"
 
 
 def test_the_default_evidence_output_still_works_without_a_path(env: Env) -> None:
     """Server-chosen defaults are not request input and are not confined."""
     res = env.client.post(
-        "/api/evidence/run-x", params=P, headers=HJ, json={"confirmed": True}
+        "/api/evidence/run-x", headers=AUTH_HEADERS, json={"confirmed": True}
     )
     assert res.status_code == 404  # no such capsule; the default path was not refused

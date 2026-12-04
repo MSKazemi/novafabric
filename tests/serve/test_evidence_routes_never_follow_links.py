@@ -68,7 +68,7 @@ def outside(tmp_path: Path) -> Path:
 
 
 def _get(client: TestClient, path: str):  # type: ignore[no-untyped-def]
-    return client.get(path, params={"token": TOKEN}, headers=HOST)
+    return client.get(path, headers={**HOST, "Authorization": f"Bearer {TOKEN}"})
 
 
 # ── the genuine case still works ───────────────────────────────────────────

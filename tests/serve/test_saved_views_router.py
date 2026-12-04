@@ -31,7 +31,7 @@ from novafabric.views import list_views, load_view  # noqa: E402
 
 TOKEN = "views-token-0123456789abcdef"
 H = {"host": "127.0.0.1:4321"}
-Q = f"token={TOKEN}"
+AUTH_HEADERS = {**H, "Authorization": f"Bearer {TOKEN}"}
 
 
 @pytest.fixture
@@ -51,7 +51,7 @@ def client(tmp_path: Path, views_dir: Path) -> Iterator[TestClient]:
 
 
 def _save(c: TestClient, **body: object) -> object:
-    return c.post(f"/api/views?{Q}", json=body, headers=H)
+    return c.post("/api/views", json=body, headers=AUTH_HEADERS)
 
 
 def test_saving_writes_a_nova_view_the_cli_reads(client: TestClient, views_dir: Path) -> None:
@@ -86,7 +86,7 @@ def test_the_cli_runs_what_the_dashboard_saved(client: TestClient, views_dir: Pa
 
 def test_listing_round_trips_the_runs_view_state(client: TestClient) -> None:
     _save(client, name="mine", f='asset:"my agent" -model:gpt-4o', scope="root", sort="longest")
-    body = client.get(f"/api/views?{Q}", headers=H).json()
+    body = client.get("/api/views", headers=AUTH_HEADERS).json()
     (view,) = body["views"]
     assert view["dashboard"] == {
         "f": 'asset:"my agent" -model:gpt-4o',
@@ -114,7 +114,7 @@ def test_a_cli_view_the_bar_cannot_express_is_listed_with_the_reason(
         ),
         views_dir,
     )
-    (view,) = client.get(f"/api/views?{Q}", headers=H).json()["views"]
+    (view,) = client.get("/api/views", headers=AUTH_HEADERS).json()["views"]
     assert view["dashboard"] is None
     assert "nova view run two-models" in view["dashboard_unavailable_reason"]
 
@@ -143,10 +143,10 @@ def test_delete_removes_the_file_and_both_writes_are_audited(
     client: TestClient, views_dir: Path
 ) -> None:
     _save(client, name="gone soon", f="status:error")
-    r = client.delete(f"/api/views/gone-soon?{Q}", headers=H)
+    r = client.delete("/api/views/gone-soon", headers=AUTH_HEADERS)
     assert r.status_code == 200, r.text
     assert list_views(views_dir) == ([], [])
-    assert client.delete(f"/api/views/gone-soon?{Q}", headers=H).status_code == 404
+    assert client.delete("/api/views/gone-soon", headers=AUTH_HEADERS).status_code == 404
     actions = [rec["action"] for rec in audit.read_recent(10)]
     assert "view_save" in actions and "view_delete" in actions
 
@@ -165,11 +165,11 @@ def test_delete_by_another_views_name_is_404_and_deletes_nothing(
         }),
         views_dir,
     )
-    r = client.delete(f"/api/views/beta?{Q}", headers=H)
+    r = client.delete("/api/views/beta", headers=AUTH_HEADERS)
     assert r.status_code == 404
     assert (views_dir / "alpha.yaml").is_file()
     assert "view_delete" not in [rec["action"] for rec in audit.read_recent(10)]
-    assert client.delete(f"/api/views/alpha?{Q}", headers=H).status_code == 200
+    assert client.delete("/api/views/alpha", headers=AUTH_HEADERS).status_code == 200
 
 
 def test_routes_are_classified() -> None:

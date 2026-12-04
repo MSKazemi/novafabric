@@ -17,6 +17,7 @@ from novafabric.serve.app import create_app
 
 VALID_TOKEN = "replay-se-test-token-dc4-1234"
 HEADERS = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 @pytest.fixture
@@ -134,9 +135,9 @@ def test_semantic_replay_returns_similarity_score(client: TestClient, capsule_di
         _flat_call("01BBBBBBBBBBBBBBBBBBBBBBBB", "the quick red fox"),
     ])
     res = client.post(
-        f"/api/runs/{run_id}/replay/semantic?token={VALID_TOKEN}",
+        f"/api/runs/{run_id}/replay/semantic",
         json={"confirmed": True},
-        headers=HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200, res.text
     body = res.json()
@@ -156,9 +157,9 @@ def test_semantic_replay_of_a_capsule_with_nothing_to_compare_has_no_score(
     """review replay-lineage-registry-09: no responses is not a perfect 1.0."""
     run_id = _make_real_capsule(capsule_dir)
     res = client.post(
-        f"/api/runs/{run_id}/replay/semantic?token={VALID_TOKEN}",
+        f"/api/runs/{run_id}/replay/semantic",
         json={"confirmed": True},
-        headers=HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200, res.text
     result = res.json()["result"]
@@ -174,9 +175,9 @@ def test_semantic_replay_with_identical_model_calls(client: TestClient, capsule_
         _flat_call("01BBBBBBBBBBBBBBBBBBBBBBBB", "Same answer."),
     ])
     res = client.post(
-        f"/api/runs/{run_id}/replay/semantic?token={VALID_TOKEN}",
+        f"/api/runs/{run_id}/replay/semantic",
         json={"confirmed": True},
-        headers=HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200
     result = res.json()["result"]
@@ -189,9 +190,9 @@ def test_semantic_replay_with_no_model_calls(client: TestClient, capsule_dir: Pa
     run_id = "01SEMANTIC00NOMODELCALLS01"
     _make_capsule_with_model_calls(capsule_dir, run_id, [])
     res = client.post(
-        f"/api/runs/{run_id}/replay/semantic?token={VALID_TOKEN}",
+        f"/api/runs/{run_id}/replay/semantic",
         json={"confirmed": True},
-        headers=HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200
     result = res.json()["result"]
@@ -202,18 +203,18 @@ def test_semantic_replay_with_no_model_calls(client: TestClient, capsule_dir: Pa
 def test_semantic_replay_unconfirmed_returns_400(client: TestClient, capsule_dir: Path) -> None:
     run_id = _make_real_capsule(capsule_dir)
     res = client.post(
-        f"/api/runs/{run_id}/replay/semantic?token={VALID_TOKEN}",
+        f"/api/runs/{run_id}/replay/semantic",
         json={"confirmed": False},
-        headers=HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 400
 
 
 def test_semantic_replay_nonexistent_returns_404(client: TestClient) -> None:
     res = client.post(
-        f"/api/runs/nonexistent-run-dc4-sem/replay/semantic?token={VALID_TOKEN}",
+        "/api/runs/nonexistent-run-dc4-sem/replay/semantic",
         json={"confirmed": True},
-        headers=HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 404
 
@@ -235,9 +236,9 @@ def test_exact_replay_eligible_capsule(client: TestClient, capsule_dir: Path) ->
     run_id = "01EXACT000ELIGIBLE00000001"
     _make_deterministic_capsule(capsule_dir, run_id)
     res = client.post(
-        f"/api/runs/{run_id}/replay/exact?token={VALID_TOKEN}",
+        f"/api/runs/{run_id}/replay/exact",
         json={"confirmed": True},
-        headers=HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200, res.text
     body = res.json()
@@ -265,9 +266,9 @@ def test_exact_replay_not_eligible_best_effort_env(client: TestClient, capsule_d
     _make_capsule_with_model_calls(capsule_dir, run_id, model_calls)
     # env.lock already has mode=best-effort from _make_capsule_with_model_calls
     res = client.post(
-        f"/api/runs/{run_id}/replay/exact?token={VALID_TOKEN}",
+        f"/api/runs/{run_id}/replay/exact",
         json={"confirmed": True},
-        headers=HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200
     result = res.json()["result"]
@@ -293,9 +294,9 @@ def test_exact_replay_not_eligible_no_seed(client: TestClient, capsule_dir: Path
     det_lock2 = {"schema_version": "0.1.0", "mode": "deterministic"}
     (cdir / "env.lock").write_text(yaml.safe_dump(det_lock2))
     res = client.post(
-        f"/api/runs/{run_id}/replay/exact?token={VALID_TOKEN}",
+        f"/api/runs/{run_id}/replay/exact",
         json={"confirmed": True},
-        headers=HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200
     result = res.json()["result"]
@@ -328,9 +329,9 @@ def test_exact_replay_not_eligible_legacy_env_lock(client: TestClient, capsule_d
     }
     (cdir / "env.lock").write_text(yaml.safe_dump(legacy_lock))
     res = client.post(
-        f"/api/runs/{run_id}/replay/exact?token={VALID_TOKEN}",
+        f"/api/runs/{run_id}/replay/exact",
         json={"confirmed": True},
-        headers=HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200
     result = res.json()["result"]
@@ -343,18 +344,18 @@ def test_exact_replay_not_eligible_legacy_env_lock(client: TestClient, capsule_d
 def test_exact_replay_unconfirmed_returns_400(client: TestClient, capsule_dir: Path) -> None:
     run_id = _make_real_capsule(capsule_dir)
     res = client.post(
-        f"/api/runs/{run_id}/replay/exact?token={VALID_TOKEN}",
+        f"/api/runs/{run_id}/replay/exact",
         json={"confirmed": False},
-        headers=HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 400
 
 
 def test_exact_replay_nonexistent_returns_404(client: TestClient) -> None:
     res = client.post(
-        f"/api/runs/nonexistent-run-dc4-exact/replay/exact?token={VALID_TOKEN}",
+        "/api/runs/nonexistent-run-dc4-exact/replay/exact",
         json={"confirmed": True},
-        headers=HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 404
 

@@ -477,7 +477,7 @@ def test_http_exports_do_not_succeed_on_an_invalid_seal(
     path = "/api/compliance/export/ropa"
     if route == "examiner":
         path = "/api/compliance/examiner/pccp"
-    r = client.post(path, json=body, params={"token": token},
-                    headers={"host": "127.0.0.1:4321"})
+    r = client.post(path, json=body,
+                    headers={"host": "127.0.0.1:4321", "Authorization": f"Bearer {token}"})
     assert r.status_code >= 400, r.text
     assert "seal verification" in r.text

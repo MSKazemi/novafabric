@@ -25,7 +25,6 @@ from novafabric.serve.routers import query_panel  # noqa: E402
 
 VALID_TOKEN = "test-token-1234567890abcdef"
 HEADERS = {"host": "127.0.0.1:4321"}
-TOKEN_Q = f"token={VALID_TOKEN}"
 
 
 def _write_capsule(
@@ -91,7 +90,7 @@ def _post(client: TestClient, q: str, engine: str | None = None) -> "TestClient"
     body: dict = {"q": q}
     if engine is not None:
         body["engine"] = engine
-    return client.post(f"/api/query?{TOKEN_Q}", json=body, headers=HEADERS)
+    return client.post("/api/query", json=body, headers={**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"})
 
 
 class TestAuth:

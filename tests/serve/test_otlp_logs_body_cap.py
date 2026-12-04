@@ -48,9 +48,9 @@ def _body() -> bytes:
 
 def _post(client: TestClient, content: Any, ctype: str = "application/json"):  # type: ignore[no-untyped-def]
     return client.post(
-        f"/api/otlp/v1/logs?token={TOKEN}",
+        "/api/otlp/v1/logs",
         content=content,
-        headers={**HEADERS, "content-type": ctype},
+        headers={**HEADERS, "content-type": ctype, "Authorization": f"Bearer {TOKEN}"},
     )
 
 

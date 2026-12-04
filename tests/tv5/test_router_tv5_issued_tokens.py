@@ -20,7 +20,7 @@ from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from novafabric.serve import token_store  # noqa: E402
-from novafabric.serve.app import create_app  # noqa: E402
+from novafabric.serve.app import QUERY_TOKEN_REFUSED, create_app  # noqa: E402
 from novafabric.serve.topology.layout_pipeline_3d import LayoutPipeline3D  # noqa: E402
 from novafabric.serve.topology.router_tv5 import make_tv5_router  # noqa: E402
 from novafabric.serve.topology.snapshot_store_3d import SnapshotStore3D  # noqa: E402
@@ -75,8 +75,10 @@ def test_issued_token_reaches_tv5_reads(client: TestClient, scope: str) -> None:
     for path in TV5_GETS:
         resp = client.get(path, headers={**HEADERS, "Authorization": f"Bearer {secret}"})
         assert resp.status_code == 200, (path, resp.status_code, resp.text)
+    # Mounted in serve, a tv5 read is a plain HTTP route: ``?token=`` alone is refused.
     resp = client.get(f"/api/tv5/live?token={secret}", headers=HEADERS)
-    assert resp.status_code == 200
+    assert resp.status_code == 401
+    assert resp.json()["detail"] == QUERY_TOKEN_REFUSED
 
 
 def test_server_token_still_works(client: TestClient) -> None:

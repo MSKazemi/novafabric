@@ -51,8 +51,8 @@ def _api_diff(runs: Path, tmp_path: Path, run_a: str, run_b: str) -> dict[str, A
     )
     with TestClient(app_) as client:
         res = client.get(
-            f"/api/diff?run_a={run_a}&run_b={run_b}&token={TOKEN}",
-            headers={"host": "127.0.0.1:4321"},
+            f"/api/diff?run_a={run_a}&run_b={run_b}",
+            headers={"host": "127.0.0.1:4321", "Authorization": f"Bearer {TOKEN}"},
         )
     assert res.status_code == 200, res.text
     body: dict[str, Any] = res.json()

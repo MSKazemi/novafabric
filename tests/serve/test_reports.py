@@ -12,7 +12,7 @@ from novafabric.serve.app import create_app
 
 TOKEN = "testtoken"
 H = {"host": "127.0.0.1:4321"}
-TQ = f"token={TOKEN}"
+AUTH_HEADERS = {**H, "Authorization": f"Bearer {TOKEN}"}
 
 
 @pytest.fixture()
@@ -31,7 +31,7 @@ def client(tmp_path: Path) -> TestClient:
 
 
 def test_run_history_json(client: TestClient) -> None:
-    r = client.get(f"/api/reports/run-history?{TQ}", headers=H)
+    r = client.get("/api/reports/run-history", headers=AUTH_HEADERS)
     assert r.status_code == 200
     body = r.json()
     assert "rows" in body
@@ -40,7 +40,7 @@ def test_run_history_json(client: TestClient) -> None:
 
 
 def test_run_history_csv(client: TestClient) -> None:
-    r = client.get(f"/api/reports/run-history?{TQ}&format=csv", headers=H)
+    r = client.get("/api/reports/run-history?format=csv", headers=AUTH_HEADERS)
     assert r.status_code == 200
     assert "text/csv" in r.headers["content-type"]
     reader = csv.DictReader(io.StringIO(r.text))
@@ -50,14 +50,14 @@ def test_run_history_csv(client: TestClient) -> None:
 
 
 def test_run_history_filter_status(client: TestClient) -> None:
-    r = client.get(f"/api/reports/run-history?{TQ}&status=ok", headers=H)
+    r = client.get("/api/reports/run-history?status=ok", headers=AUTH_HEADERS)
     assert r.status_code == 200
     rows = r.json()["rows"]
     assert all(row["status"] == "ok" for row in rows)
 
 
 def test_cost_burn_json(client: TestClient) -> None:
-    r = client.get(f"/api/reports/cost-burn?{TQ}", headers=H)
+    r = client.get("/api/reports/cost-burn", headers=AUTH_HEADERS)
     assert r.status_code == 200
     body = r.json()
     assert "rows" in body
@@ -65,14 +65,14 @@ def test_cost_burn_json(client: TestClient) -> None:
 
 
 def test_throughput_json(client: TestClient) -> None:
-    r = client.get(f"/api/reports/throughput?{TQ}&resolution=1d", headers=H)
+    r = client.get("/api/reports/throughput?resolution=1d", headers=AUTH_HEADERS)
     assert r.status_code == 200
     body = r.json()
     assert "rows" in body
 
 
 def test_executive_summary_json(client: TestClient) -> None:
-    r = client.get(f"/api/reports/executive-summary?{TQ}", headers=H)
+    r = client.get("/api/reports/executive-summary", headers=AUTH_HEADERS)
     assert r.status_code == 200
     rows = r.json()["rows"]
     assert len(rows) == 1
@@ -81,38 +81,38 @@ def test_executive_summary_json(client: TestClient) -> None:
 
 
 def test_evidence_inventory_json(client: TestClient) -> None:
-    r = client.get(f"/api/reports/evidence-inventory?{TQ}", headers=H)
+    r = client.get("/api/reports/evidence-inventory", headers=AUTH_HEADERS)
     assert r.status_code == 200
     assert "rows" in r.json()
 
 
 def test_eval_regression_no_db(client: TestClient) -> None:
-    r = client.get(f"/api/reports/eval-regression?{TQ}", headers=H)
+    r = client.get("/api/reports/eval-regression", headers=AUTH_HEADERS)
     assert r.status_code == 200
     assert r.json()["rows"] == []
 
 
 def test_policy_audit_no_db(client: TestClient) -> None:
-    r = client.get(f"/api/reports/policy-audit?{TQ}", headers=H)
+    r = client.get("/api/reports/policy-audit", headers=AUTH_HEADERS)
     assert r.status_code == 200
     assert r.json()["rows"] == []
 
 
 def test_seal_verification_no_db(client: TestClient) -> None:
-    r = client.get(f"/api/reports/seal-verification?{TQ}", headers=H)
+    r = client.get("/api/reports/seal-verification", headers=AUTH_HEADERS)
     assert r.status_code == 200
     assert r.json()["rows"] == []
 
 
 def test_capsule_compare_json(client: TestClient) -> None:
-    r = client.get(f"/api/reports/capsule-compare?{TQ}&run_a=run_test001&run_b=run_test001", headers=H)
+    r = client.get("/api/reports/capsule-compare?run_a=run_test001&run_b=run_test001", headers=AUTH_HEADERS)
     assert r.status_code == 200
     rows = r.json()["rows"]
     assert any(row["field"] == "status" for row in rows)
 
 
 def test_release_comparison_no_db(client: TestClient) -> None:
-    r = client.get(f"/api/reports/release-comparison?{TQ}&version_a=0.1.0&version_b=0.2.0", headers=H)
+    r = client.get("/api/reports/release-comparison?version_a=0.1.0&version_b=0.2.0", headers=AUTH_HEADERS)
     assert r.status_code == 200
     assert r.json()["rows"] == []
 

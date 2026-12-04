@@ -22,8 +22,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-v026eco"
-TOKEN_Q = f"token={VALID_TOKEN}"
 H = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**H, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 def _make_capsule(capsule_dir: Path, run_id: str) -> Path:
@@ -81,7 +81,7 @@ def client(capsule_dir: Path, tmp_path: Path) -> Iterator[TestClient]:
 class TestAssureEndpoint:
     def test_assure_returns_report(self, client: TestClient, capsule_dir: Path) -> None:
         _make_capsule(capsule_dir, "01TESTASSURE")
-        r = client.get(f"/api/assure/01TESTASSURE?{TOKEN_Q}", headers=H)
+        r = client.get("/api/assure/01TESTASSURE", headers=AUTH_HEADERS)
         assert r.status_code == 200
         data = r.json()
         assert "results" in data
@@ -93,15 +93,15 @@ class TestAssureEndpoint:
     ) -> None:
         cap = _make_capsule(capsule_dir, "01TESTPATH")
         r = client.get(
-            f"/api/assure/01TESTPATH?{TOKEN_Q}&capsule_path={cap}",
-            headers=H,
+            f"/api/assure/01TESTPATH?capsule_path={cap}",
+            headers=AUTH_HEADERS,
         )
         assert r.status_code == 200
         data = r.json()
         assert "results" in data
 
     def test_assure_nonexistent_returns_stub(self, client: TestClient) -> None:
-        r = client.get(f"/api/assure/NOSUCHRUN?{TOKEN_Q}", headers=H)
+        r = client.get("/api/assure/NOSUCHRUN", headers=AUTH_HEADERS)
         # Returns stub response (not 404)
         assert r.status_code == 200
         data = r.json()
@@ -116,7 +116,7 @@ class TestAssureEndpoint:
         self, client: TestClient, capsule_dir: Path
     ) -> None:
         _make_capsule(capsule_dir, "01COUNTS")
-        r = client.get(f"/api/assure/01COUNTS?{TOKEN_Q}", headers=H)
+        r = client.get("/api/assure/01COUNTS", headers=AUTH_HEADERS)
         assert r.status_code == 200
         data = r.json()
         total = (
@@ -141,8 +141,8 @@ class TestMCPScanEndpoint:
             "tools": [],
         }
         r = client.post(
-            f"/api/mcp/scan?{TOKEN_Q}",
-            headers=H,
+            "/api/mcp/scan",
+            headers=AUTH_HEADERS,
             json={"manifest": manifest},
         )
         assert r.status_code == 200
@@ -165,8 +165,8 @@ class TestMCPScanEndpoint:
             ],
         }
         r = client.post(
-            f"/api/mcp/scan?{TOKEN_Q}",
-            headers=H,
+            "/api/mcp/scan",
+            headers=AUTH_HEADERS,
             json={"manifest": manifest},
         )
         assert r.status_code == 200
@@ -187,8 +187,8 @@ class TestMCPScanEndpoint:
     ) -> None:
         manifest = {"name": "safe-server", "version": "1.0.0", "tools": []}
         r = client.post(
-            f"/api/mcp/scan?{TOKEN_Q}",
-            headers=H,
+            "/api/mcp/scan",
+            headers=AUTH_HEADERS,
             json={"manifest": manifest},
         )
         assert r.status_code == 200
@@ -204,7 +204,7 @@ class TestMCPScanEndpoint:
 
 class TestAdaptersEndpoint:
     def test_adapters_list_returns_eight(self, client: TestClient) -> None:
-        r = client.get(f"/api/adapters?{TOKEN_Q}", headers=H)
+        r = client.get("/api/adapters", headers=AUTH_HEADERS)
         assert r.status_code == 200
         data = r.json()
         assert "adapters" in data
@@ -225,7 +225,7 @@ class TestAdaptersEndpoint:
             for p in Path(pkg.__file__).parent.glob("*.py")
             if not p.stem.startswith("_") and p.stem not in helpers
         }
-        r = client.get(f"/api/adapters?{TOKEN_Q}", headers=H)
+        r = client.get("/api/adapters", headers=AUTH_HEADERS)
         assert {a["id"] for a in r.json()["adapters"]} == on_disk
         for a in r.json()["adapters"]:
             module = __import__(a["module"], fromlist=[a["function"]])
@@ -236,7 +236,7 @@ class TestAdaptersEndpoint:
         assert r.status_code == 401
 
     def test_adapters_have_required_fields(self, client: TestClient) -> None:
-        r = client.get(f"/api/adapters?{TOKEN_Q}", headers=H)
+        r = client.get("/api/adapters", headers=AUTH_HEADERS)
         assert r.status_code == 200
         adapters = r.json()["adapters"]
         for a in adapters:
@@ -248,7 +248,7 @@ class TestAdaptersEndpoint:
             assert isinstance(a["available"], bool)
 
     def test_adapters_includes_new_ones(self, client: TestClient) -> None:
-        r = client.get(f"/api/adapters?{TOKEN_Q}", headers=H)
+        r = client.get("/api/adapters", headers=AUTH_HEADERS)
         assert r.status_code == 200
         ids = {a["id"] for a in r.json()["adapters"]}
         # v0.26.0 new adapters
@@ -282,7 +282,7 @@ class TestAdapterInstallHints:
         of its thirteen values (langgraph, pyautogen, crewai, ...) were not extras
         at all. A non-null `extra` must be a real optional-dependencies name."""
         real = _real_extras()
-        r = client.get(f"/api/adapters?{TOKEN_Q}", headers=H)
+        r = client.get("/api/adapters", headers=AUTH_HEADERS)
         assert r.status_code == 200
         named = [a for a in r.json()["adapters"] if a["extra"] is not None]
         assert named, "expected at least one adapter backed by a real extra"
@@ -292,7 +292,7 @@ class TestAdapterInstallHints:
     def test_install_command_matches_the_extra_or_the_package(self, client: TestClient) -> None:
         from novafabric.cli._extras import install_command
 
-        r = client.get(f"/api/adapters?{TOKEN_Q}", headers=H)
+        r = client.get("/api/adapters", headers=AUTH_HEADERS)
         for a in r.json()["adapters"]:
             if a["extra"] is not None:
                 assert a["install"] == install_command(a["extra"]), a
@@ -302,7 +302,7 @@ class TestAdapterInstallHints:
                 assert a["install"] == f"pip install {a['package']}", a
 
     def test_known_extra_backed_adapters_keep_their_extra(self, client: TestClient) -> None:
-        r = client.get(f"/api/adapters?{TOKEN_Q}", headers=H)
+        r = client.get("/api/adapters", headers=AUTH_HEADERS)
         by_id = {a["id"]: a for a in r.json()["adapters"]}
         assert by_id["openai_agents"]["extra"] == "openai-agents"
         assert by_id["google_adk"]["extra"] == "google-adk"
@@ -321,7 +321,7 @@ class TestAdapterInstallHints:
             raise md.PackageNotFoundError(name)
 
         monkeypatch.setattr(md, "distribution", _missing)
-        r = client.get(f"/api/adapters?{TOKEN_Q}", headers=H)
+        r = client.get("/api/adapters", headers=AUTH_HEADERS)
         assert r.status_code == 200
         for a in r.json()["adapters"]:
             assert a["framework_installed"] is False, a
@@ -331,7 +331,7 @@ class TestAdapterInstallHints:
 
 class TestDoctorExtras:
     def test_doctor_reports_extras_with_real_names(self, client: TestClient) -> None:
-        r = client.get(f"/api/doctor?{TOKEN_Q}", headers=H)
+        r = client.get("/api/doctor", headers=AUTH_HEADERS)
         assert r.status_code == 200
         data = r.json()
         assert isinstance(data["extras"], list)
@@ -352,7 +352,7 @@ class TestDoctorExtras:
             raise RuntimeError("metadata unreadable")
 
         monkeypatch.setattr(extras_mod, "extras_status", _boom)
-        r = client.get(f"/api/doctor?{TOKEN_Q}", headers=H)
+        r = client.get("/api/doctor", headers=AUTH_HEADERS)
         assert r.status_code == 200
         assert r.json()["extras"] == []
         assert "checks" in r.json()
@@ -368,6 +368,6 @@ class TestDoctorExtras:
             lambda: [{"name": "sigstore", "installed": False, "requires": ["sigstore"],
                       "missing": ["sigstore"], "install": "pip install 'novafabric[sigstore]'"}],
         )
-        r = client.get(f"/api/doctor?{TOKEN_Q}", headers=H)
+        r = client.get("/api/doctor", headers=AUTH_HEADERS)
         data = r.json()
         assert data["ok"] is all(c["ok"] for c in data["checks"])

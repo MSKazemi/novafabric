@@ -17,6 +17,7 @@ from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-compliance-token-1234"
 LOCALHOST_HEADERS = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**LOCALHOST_HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 @pytest.fixture
@@ -72,8 +73,7 @@ def test_tool_permission_events_no_db_returns_empty(client: TestClient, tmp_path
     run_id = "01COMPLIANCE000000000001"
     r = client.get(
         f"/api/runs/{run_id}/tool-permission-events",
-        params={"token": VALID_TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200
     body = r.json()
@@ -111,8 +111,7 @@ def test_tool_permission_events_with_index(client: TestClient, tmp_path: Path, m
     run_id = "01COMPLIANCE000000000001"
     r = client.get(
         f"/api/runs/{run_id}/tool-permission-events",
-        params={"token": VALID_TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200
     body = r.json()
@@ -136,8 +135,8 @@ def test_tool_permission_events_requires_auth(client: TestClient) -> None:
 def test_annex_iv_404_on_unknown_run(client: TestClient) -> None:
     r = client.get(
         "/api/compliance/annex-iv",
-        params={"token": VALID_TOKEN, "run_id": "UNKNOWN", "deployment_id": "dep-001"},
-        headers=LOCALHOST_HEADERS,
+        params={"run_id": "UNKNOWN", "deployment_id": "dep-001"},
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 404
 
@@ -156,8 +155,8 @@ def test_annex_iv_returns_document(client: TestClient) -> None:
     run_id = "01COMPLIANCE000000000001"
     r = client.get(
         "/api/compliance/annex-iv",
-        params={"token": VALID_TOKEN, "run_id": run_id, "deployment_id": "dep-001"},
-        headers=LOCALHOST_HEADERS,
+        params={"run_id": run_id, "deployment_id": "dep-001"},
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200
     body = r.json()
@@ -171,8 +170,8 @@ def test_annex_iv_returns_document(client: TestClient) -> None:
 def test_nis2_404_on_unknown_run(client: TestClient) -> None:
     r = client.get(
         "/api/compliance/nis2",
-        params={"token": VALID_TOKEN, "run_id": "UNKNOWN", "incident_id": "INC-001"},
-        headers=LOCALHOST_HEADERS,
+        params={"run_id": "UNKNOWN", "incident_id": "INC-001"},
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 404
 
@@ -181,8 +180,8 @@ def test_nis2_rejects_invalid_phase(client: TestClient) -> None:
     run_id = "01COMPLIANCE000000000001"
     r = client.get(
         "/api/compliance/nis2",
-        params={"token": VALID_TOKEN, "run_id": run_id, "incident_id": "INC-001", "phase": 9},
-        headers=LOCALHOST_HEADERS,
+        params={"run_id": run_id, "incident_id": "INC-001", "phase": 9},
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 422
 
@@ -192,8 +191,8 @@ def test_nis2_returns_report(client: TestClient) -> None:
     run_id = "01COMPLIANCE000000000001"
     r = client.get(
         "/api/compliance/nis2",
-        params={"token": VALID_TOKEN, "run_id": run_id, "incident_id": "INC-001", "phase": 1},
-        headers=LOCALHOST_HEADERS,
+        params={"run_id": run_id, "incident_id": "INC-001", "phase": 1},
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200
     body = r.json()
@@ -216,8 +215,8 @@ def test_subject_proof_503_without_pepper(client: TestClient, monkeypatch: pytes
     monkeypatch.delenv("NOVA_PII_PEPPER", raising=False)
     r = client.get(
         "/api/compliance/subject-proof",
-        params={"token": VALID_TOKEN, "subject_id": "user@example.com"},
-        headers=LOCALHOST_HEADERS,
+        params={"subject_id": "user@example.com"},
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 503
 
@@ -226,8 +225,8 @@ def test_subject_proof_empty_when_no_index(client: TestClient, monkeypatch: pyte
     monkeypatch.setenv("NOVA_PII_PEPPER", "test-pepper-value")
     r = client.get(
         "/api/compliance/subject-proof",
-        params={"token": VALID_TOKEN, "subject_id": "user@example.com"},
-        headers=LOCALHOST_HEADERS,
+        params={"subject_id": "user@example.com"},
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200
     body = r.json()
@@ -268,8 +267,8 @@ def test_subject_proof_with_records(
 
     r = client.get(
         "/api/compliance/subject-proof",
-        params={"token": VALID_TOKEN, "subject_id": subject_id},
-        headers=LOCALHOST_HEADERS,
+        params={"subject_id": subject_id},
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200
     body = r.json()
@@ -294,8 +293,8 @@ def test_annex_iv_raises_422_on_export_failure(
     with patch("novafabric.compliance.export.annex_iv.AnnexIVExporter", return_value=mock_exporter):
         r = client.get(
             "/api/compliance/annex-iv",
-            params={"token": VALID_TOKEN, "run_id": run_id, "deployment_id": "dep-001"},
-            headers=LOCALHOST_HEADERS,
+            params={"run_id": run_id, "deployment_id": "dep-001"},
+            headers=AUTH_HEADERS,
         )
     assert r.status_code == 422
     detail = r.json().get("detail", "")
@@ -317,8 +316,8 @@ def test_nis2_raises_422_on_export_failure(
     with patch("novafabric.compliance.export.nis2.NIS2Exporter", return_value=mock_exporter):
         r = client.get(
             "/api/compliance/nis2",
-            params={"token": VALID_TOKEN, "run_id": run_id, "incident_id": "INC-001", "phase": 2},
-            headers=LOCALHOST_HEADERS,
+            params={"run_id": run_id, "incident_id": "INC-001", "phase": 2},
+            headers=AUTH_HEADERS,
         )
     assert r.status_code == 422
     detail = r.json().get("detail", "")
@@ -333,8 +332,7 @@ def test_export_ropa_returns_document(client: TestClient, capsule_dir: Path) -> 
     r = client.post(
         "/api/compliance/export/ropa",
         json={"run_id": run_id, "controller_name": "ACME Corp", "controller_contact": "dpo@acme.example"},
-        params={"token": VALID_TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200
     body = r.json()
@@ -349,8 +347,7 @@ def test_export_ropa_missing_run_id(client: TestClient) -> None:
     r = client.post(
         "/api/compliance/export/ropa",
         json={},
-        params={"token": VALID_TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 422
 
@@ -362,8 +359,7 @@ def test_export_aibom_returns_bom(client: TestClient, capsule_dir: Path) -> None
     r = client.post(
         "/api/compliance/export/aibom",
         json={"run_id": run_id},
-        params={"token": VALID_TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200
     body = r.json()
@@ -378,8 +374,7 @@ def test_export_aibom_missing_run_id(client: TestClient) -> None:
     r = client.post(
         "/api/compliance/export/aibom",
         json={},
-        params={"token": VALID_TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 422
 
@@ -391,8 +386,7 @@ def test_export_nist_rmf_returns_report(client: TestClient, capsule_dir: Path) -
     r = client.post(
         "/api/compliance/export/nist-rmf",
         json={"run_id": run_id},
-        params={"token": VALID_TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200
     body = r.json()
@@ -407,8 +401,7 @@ def test_export_nist_rmf_missing_run_id(client: TestClient) -> None:
     r = client.post(
         "/api/compliance/export/nist-rmf",
         json={},
-        params={"token": VALID_TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 422
 
@@ -418,8 +411,7 @@ def test_export_nist_rmf_missing_run_id(client: TestClient) -> None:
 def test_aibom_status_no_capsules(client: TestClient) -> None:
     r = client.get(
         "/api/aibom/status",
-        params={"token": VALID_TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200
     body = r.json()
@@ -437,8 +429,7 @@ def test_aibom_status_counts_aibom_files(
     aibom_file.write_text('{"bomFormat": "CycloneDX"}')
     r = client.get(
         "/api/aibom/status",
-        params={"token": VALID_TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200
     body = r.json()

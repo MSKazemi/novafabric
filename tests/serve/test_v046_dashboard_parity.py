@@ -47,7 +47,7 @@ from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-1234567890abcdef"
 HEADERS = {"host": "127.0.0.1:4321"}
-TOKEN_Q = f"token={VALID_TOKEN}"
+AUTH_HEADERS = {**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 RUN_ID = "01TEST00000000000000000001"
 CHILD_ID = "01TEST00000000000000000002"
@@ -106,7 +106,7 @@ def client(capsule_dir: Path, tmp_path: Path) -> Iterator[TestClient]:
 
 class TestEvalSuites:
     def test_lists_registered_suites(self, client: TestClient) -> None:
-        resp = client.get(f"/api/eval/suites?{TOKEN_Q}", headers=HEADERS)
+        resp = client.get("/api/eval/suites", headers=AUTH_HEADERS)
         assert resp.status_code == 200
         body = resp.json()
         assert body["ok"] is True
@@ -114,7 +114,7 @@ class TestEvalSuites:
         assert "novafabric-smoke-v1" in suite_ids
 
     def test_suites_have_version_and_entry_point(self, client: TestClient) -> None:
-        resp = client.get(f"/api/eval/suites?{TOKEN_Q}", headers=HEADERS)
+        resp = client.get("/api/eval/suites", headers=AUTH_HEADERS)
         body = resp.json()
         for s in body["suites"]:
             assert "version" in s
@@ -134,8 +134,8 @@ class TestEvalSuites:
 class TestEvalRun:
     def test_smoke_suite_passes_on_valid_capsule(self, client: TestClient) -> None:
         resp = client.post(
-            f"/api/eval/run?{TOKEN_Q}",
-            headers=HEADERS,
+            "/api/eval/run",
+            headers=AUTH_HEADERS,
             json={"run_id": RUN_ID, "suite": "novafabric-smoke-v1"},
         )
         assert resp.status_code == 200
@@ -146,16 +146,16 @@ class TestEvalRun:
 
     def test_unknown_suite_returns_400(self, client: TestClient) -> None:
         resp = client.post(
-            f"/api/eval/run?{TOKEN_Q}",
-            headers=HEADERS,
+            "/api/eval/run",
+            headers=AUTH_HEADERS,
             json={"run_id": RUN_ID, "suite": "no-such-suite"},
         )
         assert resp.status_code == 400
 
     def test_unknown_run_returns_404(self, client: TestClient) -> None:
         resp = client.post(
-            f"/api/eval/run?{TOKEN_Q}",
-            headers=HEADERS,
+            "/api/eval/run",
+            headers=AUTH_HEADERS,
             json={"run_id": "01NOPE0000000000000000000X", "suite": "novafabric-smoke-v1"},
         )
         assert resp.status_code == 404
@@ -168,7 +168,7 @@ class TestEvalRun:
 
 class TestPolicyList:
     def test_lists_rego_bundle_files(self, client: TestClient) -> None:
-        resp = client.get(f"/api/policy/list?{TOKEN_Q}", headers=HEADERS)
+        resp = client.get("/api/policy/list", headers=AUTH_HEADERS)
         assert resp.status_code == 200
         body = resp.json()
         assert body["ok"] is True
@@ -176,7 +176,7 @@ class TestPolicyList:
         assert any(f["file"].endswith(".rego") for f in body["rego_files"])
 
     def test_signed_policies_empty_when_no_db(self, client: TestClient) -> None:
-        resp = client.get(f"/api/policy/list?{TOKEN_Q}", headers=HEADERS)
+        resp = client.get("/api/policy/list", headers=AUTH_HEADERS)
         body = resp.json()
         assert isinstance(body["signed_policies"], list)
 
@@ -200,8 +200,8 @@ class TestPolicySign:
     def test_signs_and_stores_policy(self, client: TestClient, tmp_path: Path) -> None:
         db = tmp_path / "policy-sign.db"
         resp = client.post(
-            f"/api/policy/sign?{TOKEN_Q}",
-            headers=HEADERS,
+            "/api/policy/sign",
+            headers=AUTH_HEADERS,
             json={
                 "key_path": str(FIXTURE_KEYS / "admin.pem"),
                 "cert_path": str(FIXTURE_KEYS / "admin_cert.pem"),
@@ -219,8 +219,8 @@ class TestPolicySign:
 
     def test_empty_proposers_returns_400(self, client: TestClient, tmp_path: Path) -> None:
         resp = client.post(
-            f"/api/policy/sign?{TOKEN_Q}",
-            headers=HEADERS,
+            "/api/policy/sign",
+            headers=AUTH_HEADERS,
             json={
                 "key_path": str(FIXTURE_KEYS / "admin.pem"),
                 "cert_path": str(FIXTURE_KEYS / "admin_cert.pem"),
@@ -233,8 +233,8 @@ class TestPolicySign:
 
     def test_invalid_bypass_hours_returns_400(self, client: TestClient, tmp_path: Path) -> None:
         resp = client.post(
-            f"/api/policy/sign?{TOKEN_Q}",
-            headers=HEADERS,
+            "/api/policy/sign",
+            headers=AUTH_HEADERS,
             json={
                 "key_path": str(FIXTURE_KEYS / "admin.pem"),
                 "cert_path": str(FIXTURE_KEYS / "admin_cert.pem"),
@@ -248,8 +248,8 @@ class TestPolicySign:
 
     def test_missing_key_file_returns_400(self, client: TestClient, tmp_path: Path) -> None:
         resp = client.post(
-            f"/api/policy/sign?{TOKEN_Q}",
-            headers=HEADERS,
+            "/api/policy/sign",
+            headers=AUTH_HEADERS,
             json={
                 "key_path": str(tmp_path / "nope.pem"),
                 "cert_path": str(FIXTURE_KEYS / "admin_cert.pem"),
@@ -268,7 +268,7 @@ class TestPolicySign:
 
 class TestGovernanceVocabularies:
     def test_lists_vocabularies(self, client: TestClient) -> None:
-        resp = client.get(f"/api/governance/vocabularies?{TOKEN_Q}", headers=HEADERS)
+        resp = client.get("/api/governance/vocabularies", headers=AUTH_HEADERS)
         assert resp.status_code == 200
         body = resp.json()
         assert body["ok"] is True
@@ -287,8 +287,8 @@ class TestGovernanceVocabularies:
 class TestClassifyManual:
     def test_classifies_manual_record(self, client: TestClient) -> None:
         resp = client.post(
-            f"/api/governance/classify-manual?{TOKEN_Q}",
-            headers=HEADERS,
+            "/api/governance/classify-manual",
+            headers=AUTH_HEADERS,
             json={
                 "name": "loan-scorer",
                 "description": "Scores consumer loan applications for creditworthiness",
@@ -303,8 +303,8 @@ class TestClassifyManual:
 
     def test_missing_name_returns_422(self, client: TestClient) -> None:
         resp = client.post(
-            f"/api/governance/classify-manual?{TOKEN_Q}",
-            headers=HEADERS,
+            "/api/governance/classify-manual",
+            headers=AUTH_HEADERS,
             json={"description": "x"},
         )
         assert resp.status_code == 422
@@ -318,8 +318,8 @@ class TestClassifyManual:
 class TestAibomGenerate:
     def test_generate_single_capsule(self, client: TestClient, capsule_dir: Path) -> None:
         resp = client.post(
-            f"/api/aibom/generate?{TOKEN_Q}",
-            headers=HEADERS,
+            "/api/aibom/generate",
+            headers=AUTH_HEADERS,
             json={"run_id": RUN_ID},
         )
         assert resp.status_code == 200, resp.text
@@ -333,8 +333,8 @@ class TestAibomGenerate:
     ) -> None:
         (capsule_dir / RUN_ID / "aibom.json").write_text("{}")
         resp = client.post(
-            f"/api/aibom/generate?{TOKEN_Q}",
-            headers=HEADERS,
+            "/api/aibom/generate",
+            headers=AUTH_HEADERS,
             json={"run_id": RUN_ID},
         )
         body = resp.json()
@@ -344,8 +344,8 @@ class TestAibomGenerate:
     def test_generate_force_overwrites(self, client: TestClient, capsule_dir: Path) -> None:
         (capsule_dir / RUN_ID / "aibom.json").write_text("{}")
         resp = client.post(
-            f"/api/aibom/generate?{TOKEN_Q}",
-            headers=HEADERS,
+            "/api/aibom/generate",
+            headers=AUTH_HEADERS,
             json={"run_id": RUN_ID, "force": True},
         )
         body = resp.json()
@@ -355,8 +355,8 @@ class TestAibomGenerate:
 
     def test_generate_all(self, client: TestClient, capsule_dir: Path) -> None:
         resp = client.post(
-            f"/api/aibom/generate?{TOKEN_Q}",
-            headers=HEADERS,
+            "/api/aibom/generate",
+            headers=AUTH_HEADERS,
             json={"all": True},
         )
         assert resp.status_code == 200
@@ -367,15 +367,15 @@ class TestAibomGenerate:
 
     def test_unknown_run_returns_404(self, client: TestClient) -> None:
         resp = client.post(
-            f"/api/aibom/generate?{TOKEN_Q}",
-            headers=HEADERS,
+            "/api/aibom/generate",
+            headers=AUTH_HEADERS,
             json={"run_id": "01NOPE0000000000000000000X"},
         )
         assert resp.status_code == 404
 
     def test_neither_run_nor_all_returns_400(self, client: TestClient) -> None:
         resp = client.post(
-            f"/api/aibom/generate?{TOKEN_Q}", headers=HEADERS, json={}
+            "/api/aibom/generate", headers=AUTH_HEADERS, json={}
         )
         assert resp.status_code == 400
 
@@ -388,8 +388,8 @@ class TestAibomGenerate:
 class TestIngestCapsule:
     def test_ingest_single(self, client: TestClient) -> None:
         resp = client.post(
-            f"/api/ingest-capsule?{TOKEN_Q}",
-            headers=HEADERS,
+            "/api/ingest-capsule",
+            headers=AUTH_HEADERS,
             json={"run_id": RUN_ID},
         )
         assert resp.status_code == 200, resp.text
@@ -399,7 +399,7 @@ class TestIngestCapsule:
 
     def test_ingest_all(self, client: TestClient) -> None:
         resp = client.post(
-            f"/api/ingest-capsule?{TOKEN_Q}", headers=HEADERS, json={"all": True}
+            "/api/ingest-capsule", headers=AUTH_HEADERS, json={"all": True}
         )
         assert resp.status_code == 200
         body = resp.json()
@@ -408,14 +408,14 @@ class TestIngestCapsule:
 
     def test_ingest_unknown_run_returns_404(self, client: TestClient) -> None:
         resp = client.post(
-            f"/api/ingest-capsule?{TOKEN_Q}",
-            headers=HEADERS,
+            "/api/ingest-capsule",
+            headers=AUTH_HEADERS,
             json={"run_id": "01NOPE0000000000000000000X"},
         )
         assert resp.status_code == 404
 
     def test_neither_run_nor_all_returns_400(self, client: TestClient) -> None:
-        resp = client.post(f"/api/ingest-capsule?{TOKEN_Q}", headers=HEADERS, json={})
+        resp = client.post("/api/ingest-capsule", headers=AUTH_HEADERS, json={})
         assert resp.status_code == 400
 
 
@@ -447,7 +447,7 @@ class TestRunTree:
         _write_phase3_capsule(capsule_dir, RUN_ID, None, "PARENT")
         _write_phase3_capsule(capsule_dir, CHILD_ID, RUN_ID, "WORKER")
         _write_phase3_capsule(capsule_dir, GRANDCHILD_ID, CHILD_ID, "WORKER")
-        resp = client.get(f"/api/runs/{RUN_ID}/tree?{TOKEN_Q}", headers=HEADERS)
+        resp = client.get(f"/api/runs/{RUN_ID}/tree", headers=AUTH_HEADERS)
         assert resp.status_code == 200, resp.text
         body = resp.json()
         assert body["ok"] is True
@@ -459,7 +459,7 @@ class TestRunTree:
 
     def test_tree_synthetic_root_for_unknown_run(self, client: TestClient) -> None:
         resp = client.get(
-            f"/api/runs/01NOPE0000000000000000000X/tree?{TOKEN_Q}", headers=HEADERS
+            "/api/runs/01NOPE0000000000000000000X/tree", headers=AUTH_HEADERS
         )
         assert resp.status_code == 200
         body = resp.json()
@@ -484,7 +484,7 @@ class TestRunLineage:
 
     def test_lists_all_edges(self, client: TestClient, capsule_dir: Path) -> None:
         self._write_lineage(capsule_dir)
-        resp = client.get(f"/api/runs/{RUN_ID}/run-lineage?{TOKEN_Q}", headers=HEADERS)
+        resp = client.get(f"/api/runs/{RUN_ID}/run-lineage", headers=AUTH_HEADERS)
         assert resp.status_code == 200, resp.text
         body = resp.json()
         assert body["ok"] is True
@@ -493,8 +493,8 @@ class TestRunLineage:
     def test_edge_type_filter(self, client: TestClient, capsule_dir: Path) -> None:
         self._write_lineage(capsule_dir)
         resp = client.get(
-            f"/api/runs/{RUN_ID}/run-lineage?edge_types=spawned&{TOKEN_Q}",
-            headers=HEADERS,
+            f"/api/runs/{RUN_ID}/run-lineage?edge_types=spawned",
+            headers=AUTH_HEADERS,
         )
         body = resp.json()
         assert body["count"] == 1
@@ -502,13 +502,13 @@ class TestRunLineage:
 
     def test_invalid_edge_type_returns_400(self, client: TestClient) -> None:
         resp = client.get(
-            f"/api/runs/{RUN_ID}/run-lineage?edge_types=bogus&{TOKEN_Q}",
-            headers=HEADERS,
+            f"/api/runs/{RUN_ID}/run-lineage?edge_types=bogus",
+            headers=AUTH_HEADERS,
         )
         assert resp.status_code == 400
 
     def test_no_edges_returns_empty(self, client: TestClient) -> None:
-        resp = client.get(f"/api/runs/{RUN_ID}/run-lineage?{TOKEN_Q}", headers=HEADERS)
+        resp = client.get(f"/api/runs/{RUN_ID}/run-lineage", headers=AUTH_HEADERS)
         assert resp.status_code == 200
         assert resp.json()["count"] == 0
 
@@ -520,7 +520,7 @@ class TestRunLineage:
 
 class TestLineageStoreProfile:
     def test_kuzudb_vertical_default(self, client: TestClient) -> None:
-        resp = client.get(f"/api/lineage-store/profile?{TOKEN_Q}", headers=HEADERS)
+        resp = client.get("/api/lineage-store/profile", headers=AUTH_HEADERS)
         assert resp.status_code == 200
         body = resp.json()
         assert body["ok"] is True
@@ -529,8 +529,8 @@ class TestLineageStoreProfile:
 
     def test_janusgraph_minimal(self, client: TestClient) -> None:
         resp = client.get(
-            f"/api/lineage-store/profile?target=janusgraph-minimal&rf=1&{TOKEN_Q}",
-            headers=HEADERS,
+            "/api/lineage-store/profile?target=janusgraph-minimal&rf=1",
+            headers=AUTH_HEADERS,
         )
         assert resp.status_code == 200
         body = resp.json()
@@ -539,7 +539,7 @@ class TestLineageStoreProfile:
 
     def test_unknown_target_returns_400(self, client: TestClient) -> None:
         resp = client.get(
-            f"/api/lineage-store/profile?target=bogus&{TOKEN_Q}", headers=HEADERS
+            "/api/lineage-store/profile?target=bogus", headers=AUTH_HEADERS
         )
         assert resp.status_code == 400
 
@@ -572,7 +572,7 @@ class TestScanSecrets:
 
     def test_returns_findings(self, client: TestClient, capsule_dir: Path) -> None:
         self._write_proof(capsule_dir, ["high", "low"])
-        resp = client.get(f"/api/runs/{RUN_ID}/scan-secrets?{TOKEN_Q}", headers=HEADERS)
+        resp = client.get(f"/api/runs/{RUN_ID}/scan-secrets", headers=AUTH_HEADERS)
         assert resp.status_code == 200, resp.text
         body = resp.json()
         assert body["ok"] is True
@@ -582,7 +582,7 @@ class TestScanSecrets:
     def test_fail_on_threshold_triggers(self, client: TestClient, capsule_dir: Path) -> None:
         self._write_proof(capsule_dir, ["critical", "low"])
         resp = client.get(
-            f"/api/runs/{RUN_ID}/scan-secrets?fail_on=high&{TOKEN_Q}", headers=HEADERS
+            f"/api/runs/{RUN_ID}/scan-secrets?fail_on=high", headers=AUTH_HEADERS
         )
         body = resp.json()
         assert body["triggered"] is True
@@ -593,17 +593,17 @@ class TestScanSecrets:
     ) -> None:
         self._write_proof(capsule_dir, ["low", "info"])
         resp = client.get(
-            f"/api/runs/{RUN_ID}/scan-secrets?fail_on=high&{TOKEN_Q}", headers=HEADERS
+            f"/api/runs/{RUN_ID}/scan-secrets?fail_on=high", headers=AUTH_HEADERS
         )
         assert resp.json()["triggered"] is False
 
     def test_missing_proof_returns_404(self, client: TestClient) -> None:
-        resp = client.get(f"/api/runs/{RUN_ID}/scan-secrets?{TOKEN_Q}", headers=HEADERS)
+        resp = client.get(f"/api/runs/{RUN_ID}/scan-secrets", headers=AUTH_HEADERS)
         assert resp.status_code == 404
 
     def test_invalid_fail_on_returns_400(self, client: TestClient, capsule_dir: Path) -> None:
         self._write_proof(capsule_dir, ["low"])
         resp = client.get(
-            f"/api/runs/{RUN_ID}/scan-secrets?fail_on=bogus&{TOKEN_Q}", headers=HEADERS
+            f"/api/runs/{RUN_ID}/scan-secrets?fail_on=bogus", headers=AUTH_HEADERS
         )
         assert resp.status_code == 400

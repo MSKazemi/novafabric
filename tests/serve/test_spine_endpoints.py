@@ -23,8 +23,8 @@ from novafabric.energy._attribution import attest_capsule, write_receipts  # noq
 from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-spine"
-TOKEN_Q = f"token={VALID_TOKEN}"
 H = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**H, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 @pytest.fixture
@@ -54,7 +54,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClie
 
 
 def test_energy_endpoint_returns_receipts(client, run_id):
-    r = client.get(f"/api/runs/{run_id}/energy?{TOKEN_Q}", headers=H)
+    r = client.get(f"/api/runs/{run_id}/energy", headers=AUTH_HEADERS)
     assert r.status_code == 200
     body = r.json()
     assert len(body["receipts"]) >= 1
@@ -62,7 +62,7 @@ def test_energy_endpoint_returns_receipts(client, run_id):
 
 
 def test_ledger_endpoint_reports_no_checkpoint(client, run_id):
-    r = client.get(f"/api/runs/{run_id}/ledger?{TOKEN_Q}", headers=H)
+    r = client.get(f"/api/runs/{run_id}/ledger", headers=AUTH_HEADERS)
     assert r.status_code == 200
     body = r.json()
     # the capsule was never anchored → honest NO_CHECKPOINT
@@ -72,7 +72,7 @@ def test_ledger_endpoint_reports_no_checkpoint(client, run_id):
 
 def test_safety_case_endpoint_builds_tree(client, run_id):
     r = client.get(
-        f"/api/runs/{run_id}/safety-case?{TOKEN_Q}&template=clymer-generic-v0", headers=H
+        f"/api/runs/{run_id}/safety-case?template=clymer-generic-v0", headers=AUTH_HEADERS
     )
     assert r.status_code == 200
     body = r.json()
@@ -82,7 +82,7 @@ def test_safety_case_endpoint_builds_tree(client, run_id):
 
 def test_safety_case_endpoint_rejects_unknown_template(client, run_id):
     r = client.get(
-        f"/api/runs/{run_id}/safety-case?{TOKEN_Q}&template=does-not-exist", headers=H
+        f"/api/runs/{run_id}/safety-case?template=does-not-exist", headers=AUTH_HEADERS
     )
     assert r.status_code == 400
 
@@ -92,5 +92,5 @@ def test_safety_case_endpoint_is_422_for_a_capsule_without_a_valid_run_id(
 ):
     # review misc-1-05: the case would name no run, so it is refused, not a 500.
     (tmp_path / "runs" / run_id / "capsule.yaml").write_text("run_id: not-a-ulid\n")
-    r = client.get(f"/api/runs/{run_id}/safety-case?{TOKEN_Q}", headers=H)
+    r = client.get(f"/api/runs/{run_id}/safety-case", headers=AUTH_HEADERS)
     assert r.status_code == 422

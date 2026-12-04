@@ -21,8 +21,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-entity-queue-0001"
-TOKEN_Q = f"token={VALID_TOKEN}"
 H = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**H, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 @pytest.fixture
@@ -74,7 +74,7 @@ def _pre_enqueue(queue_db: Path, aliases: list[str]) -> list[str]:
 
 def test_entity_queue_list_empty(client: TestClient) -> None:
     """GET /api/kg/entity-queue returns ok=True and empty items list."""
-    r = client.get(f"/api/kg/entity-queue?{TOKEN_Q}", headers=H)
+    r = client.get("/api/kg/entity-queue", headers=AUTH_HEADERS)
     assert r.status_code == 200
     data = r.json()
     assert data["ok"] is True
@@ -87,7 +87,7 @@ def test_entity_queue_list_returns_pending_items(
 ) -> None:
     """GET /api/kg/entity-queue returns enqueued items."""
     _pre_enqueue(queue_db, ["mystery-model-a", "mystery-model-b"])
-    r = client.get(f"/api/kg/entity-queue?{TOKEN_Q}", headers=H)
+    r = client.get("/api/kg/entity-queue", headers=AUTH_HEADERS)
     assert r.status_code == 200
     data = r.json()
     assert data["count"] == 2
@@ -108,7 +108,7 @@ def test_entity_queue_list_requires_auth(client: TestClient) -> None:
 
 def test_entity_queue_stats_empty(client: TestClient) -> None:
     """GET /api/kg/entity-queue/stats returns all-zero counts."""
-    r = client.get(f"/api/kg/entity-queue/stats?{TOKEN_Q}", headers=H)
+    r = client.get("/api/kg/entity-queue/stats", headers=AUTH_HEADERS)
     assert r.status_code == 200
     data = r.json()
     assert data["ok"] is True
@@ -122,7 +122,7 @@ def test_entity_queue_stats_after_enqueue(
 ) -> None:
     """Stats reflect enqueued items."""
     _pre_enqueue(queue_db, ["stat-model"])
-    r = client.get(f"/api/kg/entity-queue/stats?{TOKEN_Q}", headers=H)
+    r = client.get("/api/kg/entity-queue/stats", headers=AUTH_HEADERS)
     assert r.status_code == 200
     data = r.json()
     assert data["pending"] == 1
@@ -139,8 +139,8 @@ def test_entity_queue_approve(client: TestClient, queue_db: Path) -> None:
     item_id = ids[0]
 
     r = client.post(
-        f"/api/kg/entity-queue/{item_id}/approve?{TOKEN_Q}",
-        headers=H,
+        f"/api/kg/entity-queue/{item_id}/approve",
+        headers=AUTH_HEADERS,
         json={"canonical": "gpt-4o", "resolved_by": "test-reviewer"},
     )
     assert r.status_code == 200
@@ -150,7 +150,7 @@ def test_entity_queue_approve(client: TestClient, queue_db: Path) -> None:
     assert data["canonical"] == "gpt-4o"
 
     # Verify via stats
-    r2 = client.get(f"/api/kg/entity-queue/stats?{TOKEN_Q}", headers=H)
+    r2 = client.get("/api/kg/entity-queue/stats", headers=AUTH_HEADERS)
     stats = r2.json()
     assert stats["approved"] == 1
     assert stats["pending"] == 0
@@ -162,8 +162,8 @@ def test_entity_queue_approve_missing_canonical(
     """POST /approve without canonical returns 422."""
     ids = _pre_enqueue(queue_db, ["bad-approve"])
     r = client.post(
-        f"/api/kg/entity-queue/{ids[0]}/approve?{TOKEN_Q}",
-        headers=H,
+        f"/api/kg/entity-queue/{ids[0]}/approve",
+        headers=AUTH_HEADERS,
         json={"resolved_by": "tester"},
     )
     assert r.status_code == 422
@@ -190,8 +190,8 @@ def test_entity_queue_reject(client: TestClient, queue_db: Path) -> None:
     item_id = ids[0]
 
     r = client.post(
-        f"/api/kg/entity-queue/{item_id}/reject?{TOKEN_Q}",
-        headers=H,
+        f"/api/kg/entity-queue/{item_id}/reject",
+        headers=AUTH_HEADERS,
         json={"resolved_by": "reviewer"},
     )
     assert r.status_code == 200
@@ -200,7 +200,7 @@ def test_entity_queue_reject(client: TestClient, queue_db: Path) -> None:
     assert data["status"] == "rejected"
 
     # Verify via stats
-    r2 = client.get(f"/api/kg/entity-queue/stats?{TOKEN_Q}", headers=H)
+    r2 = client.get("/api/kg/entity-queue/stats", headers=AUTH_HEADERS)
     stats = r2.json()
     assert stats["rejected"] == 1
     assert stats["pending"] == 0

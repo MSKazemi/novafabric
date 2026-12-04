@@ -2,9 +2,10 @@
 
 The dashboard token was historically accepted only as a ``?token=`` query
 parameter, which leaks into access logs, browser history, and Referer
-headers.  ``Authorization: Bearer`` is now accepted everywhere the query
-form is (the query form stays supported for the SPA and existing links);
-when a Bearer header is present it is authoritative.
+headers.  ``Authorization: Bearer`` is the credential on every plain HTTP
+route; ``?token=`` alone is refused there (ADR-0228 phase 2) and survives only
+on the EventSource stream routes.  When a Bearer header is present it is
+authoritative.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from novafabric.serve.app import create_app  # noqa: E402
+from novafabric.serve.app import QUERY_TOKEN_REFUSED, create_app  # noqa: E402
 from novafabric.serve.auth import extract_bearer, token_matches  # noqa: E402
 
 VALID_TOKEN = "test-token-1234567890abcdef"
@@ -67,9 +68,11 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
 
 
 class TestBearerAuth:
-    def test_query_token_still_accepted(self, client: TestClient) -> None:
+    def test_query_token_alone_is_refused(self, client: TestClient) -> None:
         resp = client.get(f"/api/stats?token={VALID_TOKEN}", headers=HEADERS)
-        assert resp.status_code == 200
+        assert resp.status_code == 401
+        assert resp.json()["detail"] == QUERY_TOKEN_REFUSED
+        assert resp.headers["www-authenticate"].startswith('Bearer error="invalid_request"')
 
     def test_bearer_header_accepted(self, client: TestClient) -> None:
         resp = client.get(

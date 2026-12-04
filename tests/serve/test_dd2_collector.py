@@ -11,8 +11,8 @@ from fastapi.testclient import TestClient
 from novafabric.serve.app import _parse_prom_gauge, create_app
 
 TOKEN = "testtoken"
-AUTH = {"token": TOKEN}
 LOCALHOST_HEADERS = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**LOCALHOST_HEADERS, "Authorization": f"Bearer {TOKEN}"}
 
 
 @pytest.fixture()
@@ -33,7 +33,7 @@ def test_collector_not_detected_by_default(
     """Returns {detected: false} when no health file exists and collector is not running."""
     monkeypatch.setenv("NOVA_COLLECTOR_HEALTH_FILE", str(tmp_path / "no-such-file.json"))
     monkeypatch.setenv("NOVA_COLLECTOR_METRICS_URL", "http://127.0.0.1:19999/metrics")
-    resp = client.get("/api/infra/collector", params=AUTH, headers=LOCALHOST_HEADERS)
+    resp = client.get("/api/infra/collector", headers=AUTH_HEADERS)
     assert resp.status_code == 200
     data = resp.json()
     assert data["detected"] is False
@@ -59,7 +59,7 @@ def test_collector_detected_from_health_file(
         })
     )
     monkeypatch.setenv("NOVA_COLLECTOR_HEALTH_FILE", str(health_file))
-    resp = client.get("/api/infra/collector", params=AUTH, headers=LOCALHOST_HEADERS)
+    resp = client.get("/api/infra/collector", headers=AUTH_HEADERS)
     assert resp.status_code == 200
     data = resp.json()
     assert data["detected"] is True
@@ -78,7 +78,7 @@ def test_collector_health_file_missing_fields(
     health_file = tmp_path / "collector-health.json"
     health_file.write_text(json.dumps({"spool_lag": 0}))
     monkeypatch.setenv("NOVA_COLLECTOR_HEALTH_FILE", str(health_file))
-    resp = client.get("/api/infra/collector", params=AUTH, headers=LOCALHOST_HEADERS)
+    resp = client.get("/api/infra/collector", headers=AUTH_HEADERS)
     assert resp.status_code == 200
     data = resp.json()
     assert data["detected"] is True
@@ -96,7 +96,7 @@ def test_collector_health_file_corrupt_json(
     health_file.write_text("not valid json {{{")
     monkeypatch.setenv("NOVA_COLLECTOR_HEALTH_FILE", str(health_file))
     monkeypatch.setenv("NOVA_COLLECTOR_METRICS_URL", "http://127.0.0.1:19999/metrics")
-    resp = client.get("/api/infra/collector", params=AUTH, headers=LOCALHOST_HEADERS)
+    resp = client.get("/api/infra/collector", headers=AUTH_HEADERS)
     assert resp.status_code == 200
     data = resp.json()
     assert data["detected"] is False

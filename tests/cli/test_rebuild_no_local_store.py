@@ -90,8 +90,8 @@ def test_serve_endpoint_refuses_the_in_memory_backend(
     )
     with TestClient(app_) as client:
         r = client.post(
-            f"/api/admin/rebuild-metadata-db?token={token}",
-            headers={"host": "127.0.0.1:4321"},
+            "/api/admin/rebuild-metadata-db",
+            headers={"host": "127.0.0.1:4321", "Authorization": f"Bearer {token}"},
             json={"confirmed": True},
         )
     assert r.status_code == 200, r.text

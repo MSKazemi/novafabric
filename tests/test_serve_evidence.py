@@ -11,6 +11,7 @@ from novafabric.serve.app import create_app
 # The host-header guard requires localhost-style Host values.
 LOCALHOST_HEADERS = {"host": "127.0.0.1:4321"}
 TOKEN = "test-token"
+AUTH_HEADERS = {**LOCALHOST_HEADERS, "Authorization": f"Bearer {TOKEN}"}
 
 
 @pytest.fixture()
@@ -55,7 +56,7 @@ def client(tmp_path: Path, evidence_dir: Path, monkeypatch: pytest.MonkeyPatch) 
 
 def test_list_evidence_empty(client: TestClient, evidence_dir: Path) -> None:
     """Empty directory returns count=0 and empty bundles list."""
-    r = client.get("/api/evidence", params={"token": TOKEN}, headers=LOCALHOST_HEADERS)
+    r = client.get("/api/evidence", headers=AUTH_HEADERS)
     assert r.status_code == 200
     data = r.json()
     assert data["count"] == 0
@@ -69,7 +70,7 @@ def test_list_evidence_with_bundle(client: TestClient, sample_bundle: str) -> No
     carries a self-consistent ``manifest_hash`` — a self-hash anyone can recompute —
     so nothing verifies it (until 2026-10-23 the route reported it verified).
     """
-    r = client.get("/api/evidence", params={"token": TOKEN}, headers=LOCALHOST_HEADERS)
+    r = client.get("/api/evidence", headers=AUTH_HEADERS)
     assert r.status_code == 200
     data = r.json()
     assert data["count"] == 1
@@ -86,8 +87,7 @@ def test_get_evidence_detail(client: TestClient, sample_bundle: str) -> None:
     """Detail endpoint returns manifest, empty DSSE fields, and no fingerprint."""
     r = client.get(
         f"/api/evidence/{sample_bundle}",
-        params={"token": TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200
     data = r.json()
@@ -105,8 +105,7 @@ def test_get_evidence_detail_not_found(client: TestClient) -> None:
     """Non-existent bundle_id returns 404."""
     r = client.get(
         "/api/evidence/nonexistent-run",
-        params={"token": TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 404
 
@@ -115,8 +114,7 @@ def test_download_evidence(client: TestClient, sample_bundle: str) -> None:
     """Download route streams the ZIP with Content-Disposition attachment header."""
     r = client.get(
         f"/api/evidence/{sample_bundle}/download",
-        params={"token": TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200
     assert r.headers["content-type"] == "application/zip"
@@ -132,8 +130,7 @@ def test_download_evidence_not_found(client: TestClient) -> None:
     """Download route returns 404 for missing bundle."""
     r = client.get(
         "/api/evidence/no-such-bundle/download",
-        params={"token": TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 404
 
@@ -146,8 +143,7 @@ def test_download_evidence_rejects_unsafe_bundle_id(client: TestClient, bad_id: 
     """A crafted bundle_id must be rejected with 400 before any path join."""
     r = client.get(
         f"/api/evidence/{bad_id}/download",
-        params={"token": TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     # 400 = validator rejected; 404 = FastAPI decoded a slash into a non-route.
     # Either way the traversal never resolves to a file outside evidence_dir.
@@ -178,7 +174,7 @@ def test_evidence_tampered_manifest(
 
     app = create_app(token=TOKEN, capsule_dir=tmp_path, db_path=None)
     c = TestClient(app)
-    r = c.get("/api/evidence", params={"token": TOKEN}, headers=LOCALHOST_HEADERS)
+    r = c.get("/api/evidence", headers=AUTH_HEADERS)
     assert r.status_code == 200
     bundles = r.json()["bundles"]
     tampered = next((b for b in bundles if b["bundle_id"] == run_id), None)
@@ -192,7 +188,7 @@ def test_list_evidence_nonexistent_dir(tmp_path: Path, monkeypatch: pytest.Monke
     monkeypatch.setenv("NOVAFABRIC_EVIDENCE_DIR", str(nonexistent))
     app = create_app(token=TOKEN, capsule_dir=tmp_path, db_path=None)
     c = TestClient(app)
-    r = c.get("/api/evidence", params={"token": TOKEN}, headers=LOCALHOST_HEADERS)
+    r = c.get("/api/evidence", headers=AUTH_HEADERS)
     assert r.status_code == 200
     # S3 added additive total/truncated fields to the bounded list response.
     assert r.json() == {"bundles": [], "count": 0, "total": 0, "truncated": False}
@@ -206,7 +202,7 @@ def test_list_evidence_corrupt_zip_handled_gracefully(
     (evidence_dir / "corrupt-run-999.zip").write_bytes(b"not a zip")
     app = create_app(token=TOKEN, capsule_dir=tmp_path, db_path=None)
     c = TestClient(app)
-    r = c.get("/api/evidence", params={"token": TOKEN}, headers=LOCALHOST_HEADERS)
+    r = c.get("/api/evidence", headers=AUTH_HEADERS)
     assert r.status_code == 200
     data = r.json()
     entry = next((b for b in data["bundles"] if b["bundle_id"] == "corrupt-run-999"), None)
@@ -243,7 +239,7 @@ def test_get_evidence_detail_with_dsse_and_cert(
 
     app = create_app(token=TOKEN, capsule_dir=tmp_path, db_path=None)
     c = TestClient(app)
-    r = c.get(f"/api/evidence/{run_id}", params={"token": TOKEN}, headers=LOCALHOST_HEADERS)
+    r = c.get(f"/api/evidence/{run_id}", headers=AUTH_HEADERS)
     assert r.status_code == 200
     data = r.json()
     assert data["dsse_statement"]["_type"] == "https://in-toto.io/Statement/v0.1"
@@ -266,7 +262,7 @@ def test_get_evidence_detail_dsse_invalid_payload(
         zf.writestr("attestations/run.intoto.json", json.dumps(envelope))
     app = create_app(token=TOKEN, capsule_dir=tmp_path, db_path=None)
     c = TestClient(app)
-    r = c.get(f"/api/evidence/{run_id}", params={"token": TOKEN}, headers=LOCALHOST_HEADERS)
+    r = c.get(f"/api/evidence/{run_id}", headers=AUTH_HEADERS)
     assert r.status_code == 200
     assert r.json()["dsse_statement"] == {}
 
@@ -280,7 +276,7 @@ def test_get_evidence_detail_bad_zip_returns_422(
     (evidence_dir / f"{run_id}.zip").write_bytes(b"garbage bytes")
     app = create_app(token=TOKEN, capsule_dir=tmp_path, db_path=None)
     c = TestClient(app)
-    r = c.get(f"/api/evidence/{run_id}", params={"token": TOKEN}, headers=LOCALHOST_HEADERS)
+    r = c.get(f"/api/evidence/{run_id}", headers=AUTH_HEADERS)
     assert r.status_code == 422
 
 
@@ -292,8 +288,7 @@ def test_verify_evidence_not_found(client: TestClient) -> None:
     """Verify on a missing bundle returns 404."""
     r = client.post(
         "/api/evidence/nonexistent-bundle/verify",
-        params={"token": TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 404
 
@@ -302,8 +297,7 @@ def test_verify_evidence_missing_dsse(client: TestClient, sample_bundle: str) ->
     """Bundle without attestations/run.intoto.json → signature_ok=False."""
     r = client.post(
         f"/api/evidence/{sample_bundle}/verify",
-        params={"token": TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200
     data = r.json()
@@ -353,8 +347,7 @@ def test_verify_evidence_a_valid_signature_alone_is_not_a_valid_bundle(
     c = TestClient(app)
     r = c.post(
         f"/api/evidence/{run_id}/verify",
-        params={"token": TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200
     data = r.json()
@@ -406,8 +399,7 @@ def test_verify_evidence_tampered_signature(
     c = TestClient(app)
     r = c.post(
         f"/api/evidence/{run_id}/verify",
-        params={"token": TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200
     data = r.json()
@@ -428,8 +420,7 @@ def test_verify_evidence_bad_zip_returns_422(
     c = TestClient(app)
     r = c.post(
         f"/api/evidence/{run_id}/verify",
-        params={"token": TOKEN},
-        headers=LOCALHOST_HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 422
 
