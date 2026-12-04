@@ -1602,7 +1602,7 @@ selected by `NOVA_MODE`:
 
 | `NOVA_MODE` | Runs | Auth |
 |---|---|---|
-| `dashboard` *(default)* | `nova serve --experimental --insecure --topology --tv5` — the experimental dashboard over HTTP with a printed token | Session token only; **put TLS in front of it** and never expose it directly |
+| `dashboard` *(default)* | `nova serve --experimental --insecure --topology --tv5` — the experimental dashboard over HTTP; the token is in `$NOVAFABRIC_HOME/.serve-token` (`make dev-up` prints the link) | Session token only; **put TLS in front of it** and never expose it directly |
 | `server` | `nova server start --backend postgres` — the multi-user REST API | On by default (OIDC via `NOVAFABRIC_SERVER_*`, else a generated local bearer token). The entrypoint never passes `--insecure-no-auth` |
 
 Both modes run an Alembic migration first and both expose `/livez`, which is

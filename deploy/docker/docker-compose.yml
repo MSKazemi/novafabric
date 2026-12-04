@@ -62,7 +62,9 @@
 #
 # Access dashboard via SSH tunnel:
 #   ssh -L 4321:localhost:4321 <user>@<host>
-#   open: http://localhost:4321/dashboard?token=<printed in docker logs>
+#   open: http://localhost:4321/dashboard?token=<token>
+#   (`make dev-up` prints this link; the logs show only the token's fingerprint:
+#    docker compose exec nova sh -c 'cat "$NOVAFABRIC_HOME/.serve-token"')
 #
 # Note for existing deployments
 # ──────────────────────────────

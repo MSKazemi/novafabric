@@ -74,6 +74,8 @@ def test_the_advertised_token_file_contains_the_advertised_token(
     nova_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The recovery path must actually work: file contents == URL token."""
+    # The token is printed only to a terminal; CliRunner's stdout is not one.
+    monkeypatch.setattr("novafabric.cli.serve._stdout_is_terminal", lambda: True)
     text = _panel(nova_home, monkeypatch)
     on_disk = (nova_home / ".serve-token").read_text().strip()
     assert on_disk, "token file is empty"
@@ -104,3 +106,29 @@ def test_app_is_built_with_the_resolved_registry_path(
     monkeypatch.setattr(serve_app, "create_app", spy)
     _panel(nova_home, monkeypatch)
     assert seen["db_path"] == nova_home / "registry.db"
+
+
+def test_a_non_terminal_start_prints_the_fingerprint_not_the_token(
+    nova_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under systemd, Docker or CI stdout is a collected log: never the admin token."""
+    from novafabric.serve.auth import token_fingerprint
+
+    monkeypatch.setattr("novafabric.cli.serve._stdout_is_terminal", lambda: False)
+    text = _panel(nova_home, monkeypatch)
+    on_disk = (nova_home / ".serve-token").read_text().strip()
+    assert on_disk and on_disk not in text, "the admin token reached a non-terminal stdout"
+    assert "token=<token>" in text
+    assert token_fingerprint(on_disk) in text
+    assert str(nova_home / ".serve-token") in text
+
+
+def test_force_color_does_not_count_as_a_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """CI sets FORCE_COLOR while logging stdout; rich would then call it a terminal."""
+    import io
+
+    from novafabric.cli.serve import _stdout_is_terminal
+
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    monkeypatch.setattr("sys.stdout", io.StringIO())
+    assert _stdout_is_terminal() is False

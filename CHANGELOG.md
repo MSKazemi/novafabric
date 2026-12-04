@@ -21,6 +21,7 @@ longer forwards the submitting shell's environment (ADR-0270).
   (`docs/ci.md`, rule 4).
 
 ### Changed
+
 - **Seal verification: a trusted timestamp fixes when the signer chain is checked.** With
   `--ca-bundle` and `--tsa-ca-bundle` (or `tsa_ca_certs`), when the capsule's RFC 3161 token
   verifies against the TSA anchors and covers `manifest.dsse`, `nova verify` validates the
@@ -30,6 +31,16 @@ longer forwards the submitting shell's environment (ADR-0270).
   fails the chain whenever it was published, and CRL currency is judged at verification time.
   A genTime later than now is ignored. `nova verify --json` and
   `POST /api/runs/{run_id}/verify` add `ca_chain_validated_at` (`null` = verification time).
+
+### Security
+
+- **`nova serve` no longer writes the admin token to a non-interactive stdout.** The startup
+  panel put the token in every printed link, so under systemd, `nohup`, Docker without `-t`
+  or CI it landed in a collected log. It now prints the links with the token only when stdout
+  is a terminal; otherwise the links come without it, followed by the token's fingerprint and
+  the token file (`$NOVAFABRIC_HOME/.serve-token`), as `nova server start` already did.
+  `make dev-up` reads the file and is unchanged. `FORCE_COLOR` does not count as a terminal.
+
 ## [0.110.0] - 2026-12-04
 
 **Operable on one host and checkable end to end.** A deployment, hardening and dashboard release. Server mode
