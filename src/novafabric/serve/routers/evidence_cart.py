@@ -83,6 +83,7 @@ from pydantic import BaseModel, Field
 from novafabric import _paths as _nf_paths
 from novafabric._capsule_fs import CapsuleEntryError, CapsuleLinkError
 from novafabric._safe_path import fsync_dir, fsync_file
+from novafabric.serve.safe_errors import client_error_text
 
 logger = logging.getLogger(__name__)
 
@@ -420,7 +421,7 @@ def build_evidence_cart_router(
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(
                 status_code=500,
-                detail=f"signing key unavailable at {key_path}: {exc}",
+                detail=client_error_text(exc, where="loading the signing key"),
             ) from exc
 
         out_dir = _evidence_dir()

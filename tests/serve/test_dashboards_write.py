@@ -280,7 +280,10 @@ def test_a_failed_write_leaves_no_partial_or_temp_file(
 
     monkeypatch.setattr("novafabric.dashboards._store.os.replace", boom)
     res = _post(client, APPLY, _widget())
-    assert res.status_code == 500 and "disk full" in res.json()["detail"]
+    detail = res.json()["detail"]
+    # The OS error text (paths, errno prose) goes to the server log, never the response.
+    assert res.status_code == 500 and "disk full" not in detail
+    assert detail.startswith("dashboard write failed") and "error ref" in detail
     assert _files(root) == []
     assert _audit()[0]["result"] == "error"
 
