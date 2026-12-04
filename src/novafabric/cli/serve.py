@@ -7,6 +7,7 @@ fastapi + uvicorn) and gated behind --experimental (mandatory flag).
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import time
 import webbrowser
@@ -345,23 +346,41 @@ def serve_cmd(
     # them as "Topology" made a working feature look broken, because following
     # the link renders binary. Point at the pages; keep the data URLs out.
     url = f"{base_url}/dashboard?token={token}"
-    api_docs = f"{base_url}/api/docs?token={token}"
-    topo_url = f"{base_url}/topology/?token={token}"
+    # The admin token is printed only to a terminal a human is watching. Under
+    # nohup, systemd, Docker/Kubernetes and CI, stdout is a durable, collected
+    # log, so a non-interactive start prints the bare URLs, a non-reversible
+    # fingerprint and the token file instead (as `nova server start` does).
+    shown = token if _stdout_is_terminal() else None
+    query = f"?token={shown}" if shown is not None else ""
+    printed_url = f"{base_url}/dashboard{query}"
+    api_docs = f"{base_url}/api/docs{query}"
+    topo_url = f"{base_url}/topology/{query}"
 
     topo_line = f"[bold]Topology:[/bold]  {topo_url}\n" if topology else ""
-    tv5_url = f"{base_url}/topology/?token={token}#tv5"
+    tv5_url = f"{base_url}/topology/{query}#tv5"
     tv5_line = f"[bold]TV-5 3D:[/bold]   {tv5_url}\n" if tv5 else ""
+    if shown is not None:
+        token_note = f"\n[dim]Token also written to {token_path} (mode 0600).[/dim]\n"
+    else:
+        from novafabric.serve.auth import token_fingerprint
+
+        token_note = (
+            f"\n[bold]Token:[/bold]     fingerprint {token_fingerprint(token)}, not shown "
+            "because stdout is not a terminal.\n"
+            f"[dim]Read it from {token_path} (mode 0600) and open "
+            f"{escape(base_url)}/dashboard?token=<token>.[/dim]\n"
+        )
     console.print(Panel(
         _EXPERIMENTAL_BANNER + "\n"
         f"[bold]Listening:[/bold] {escape(base_url)}\n"
         f"[bold]Capsules:[/bold]  {resolved_capsule_dir}\n"
         f"[bold]Registry:[/bold]  {db_path or _registry_db_path()}\n\n"
-        + f"[bold]Dashboard:[/bold] {url}\n"
+        + f"[bold]Dashboard:[/bold] {printed_url}\n"
         f"[bold]API docs:[/bold]  {api_docs}\n"
         + topo_line
         + tv5_line
-        + f"\n[dim]Token also written to {token_path} (mode 0600).[/dim]\n"
-        "[dim]Press Ctrl+C to stop.[/dim]",
+        + token_note
+        + "[dim]Press Ctrl+C to stop.[/dim]",
         title="nova serve",
         border_style="green",
     ))
@@ -402,6 +421,15 @@ def serve_cmd(
         # the next start so process restarts (e.g. docker restart) keep the same
         # token and don't break open browser sessions.
         console.print("\n[dim]nova serve stopped.[/dim]")
+
+
+def _stdout_is_terminal() -> bool:
+    """True when stdout is a terminal. ``rich``'s ``is_terminal`` is not used: it
+    reports True under ``FORCE_COLOR``, which CI systems set while logging stdout."""
+    try:
+        return sys.stdout.isatty()
+    except (AttributeError, ValueError):  # replaced or closed stream
+        return False
 
 
 def _build_tv5_router(token: str) -> tuple[Any, Any]:

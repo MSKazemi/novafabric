@@ -11,7 +11,7 @@ PGUSER="${PGUSER:-nova}"
 # NOVA_MODE selects what this container runs:
 #   dashboard — `nova serve`, the experimental dashboard. NOT read-only: it
 #               exposes irreversible operations (ADR-0230).
-#                         (HTTP + printed token; front with TLS). Unchanged.
+#                         (HTTP + token file; front with TLS). Unchanged.
 #   server              — `nova server start`, the multi-user REST API with
 #                         OIDC/RBAC over Postgres. Auth is ON by default; set
 #                         OIDC via NOVAFABRIC_SERVER_* env, else a local bearer
