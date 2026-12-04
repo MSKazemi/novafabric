@@ -58,6 +58,14 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **Container image: dependencies are the versions `uv.lock` pins.** The image installed the
+  wheel alone, so each build took the newest PyPI release of every dependency, versions CI never
+  tested. On 2026-12-04 `opentelemetry-api` 1.46.0 made every FastAPI request raise `TypeError`
+  in an image built that afternoon. The builder now exports the lock for the image's extras
+  (`uv export --locked`, which also fails the build when `uv.lock` is stale) and the runtime
+  installs the wheel under those constraints. Dependency updates reach the image through the
+  Dependabot lock bumps, which CI tests first.
+
 - **Tests: the throw-away OCI registry is pinned.** The release-image tests started
   `registry:2` by tag, so each runner could pull a different image from rate-limited Docker Hub.
   They now use the digest the release workflows already pin, and
