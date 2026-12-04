@@ -26,7 +26,10 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-REGISTRY_IMAGE = "registry:2"
+#: Pinned by digest, the same one as the ``registry`` service in release-image.yml and
+#: release-toolchain.yml (tests/deploy/test_registry_image_pin.py keeps them equal): a
+#: moving tag would pull a different image on each runner and from a rate-limited Hub.
+REGISTRY_IMAGE = "registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
 PLATFORMS = ("linux/amd64", "linux/arm64")
 _ACCEPT = ",".join(
     [
