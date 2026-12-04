@@ -654,6 +654,12 @@ longer forwards the submitting shell's environment (ADR-0270).
   no longer says a machine-readable verification export is outside the Trust Center slices: the
   **Download JSON** copy exists (experimental) and is described as a labelled copy of the server's report.
 - **Backup & Restore Runbook §1.8: the restore drill as the single-host recovery procedure.** It also adds `nova verify --ca-bundle` to the §1.5 checks (a restored host can verify before its keys are re-provisioned), and the Upgrade Guide now describes how to rehearse a restore before upgrading. The Incident Runbook §8 no longer says to run a bare `nova db upgrade` after a manual Postgres restore, because that migrates the MetadataStore tier and not the restored database. It now gives `nova db upgrade --track registry --backend postgres`.
+- **EvidenceLab has a 5-minute demo section** at the top of `examples/evidence_lab/README.md`:
+  clone and install, one signed command (measured at one to two minutes on a laptop, and passing with networking
+  disabled), what the task `FAIL`, the passing capture and integrity checks and `NOT_EVALUATED` each mean,
+  which files to open, and a live tamper step that `nova verify` refuses. `@record.tool` and the signing step are
+  labelled experimental. The docs index, its "see it work" reading path and the tutorials index now link it beside
+  the BlackBox demo.
 
 ### Fixed
 
