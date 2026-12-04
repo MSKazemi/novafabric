@@ -12,6 +12,7 @@ from novafabric.serve.app import create_app
 
 TOKEN = "testtoken"
 LOCALHOST_HEADERS = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**LOCALHOST_HEADERS, "Authorization": f"Bearer {TOKEN}"}
 
 
 @pytest.fixture()
@@ -44,7 +45,7 @@ def test_parent_capsule_has_worker_run_ids(client_with_capsules: tuple) -> None:
         "capsule_type": "parent",
         "worker_run_ids": worker_ids,
     })
-    resp = client.get("/api/runs/parent-run-001", params={"token": TOKEN}, headers=LOCALHOST_HEADERS)
+    resp = client.get("/api/runs/parent-run-001", headers=AUTH_HEADERS)
     assert resp.status_code == 200
     data = resp.json()
     manifest = data["manifest"]
@@ -58,7 +59,7 @@ def test_worker_capsule_has_parent_run_id(client_with_capsules: tuple) -> None:
         "capsule_type": "worker",
         "parent_run_id": "parent-run-001",
     })
-    resp = client.get("/api/runs/worker-run-001", params={"token": TOKEN}, headers=LOCALHOST_HEADERS)
+    resp = client.get("/api/runs/worker-run-001", headers=AUTH_HEADERS)
     assert resp.status_code == 200
     data = resp.json()
     manifest = data["manifest"]
@@ -71,7 +72,7 @@ def test_single_capsule_has_no_hierarchy_fields(client_with_capsules: tuple) -> 
     _make_capsule(capsule_dir, "single-run-001", {
         "capsule_type": "single",
     })
-    resp = client.get("/api/runs/single-run-001", params={"token": TOKEN}, headers=LOCALHOST_HEADERS)
+    resp = client.get("/api/runs/single-run-001", headers=AUTH_HEADERS)
     assert resp.status_code == 200
     data = resp.json()
     manifest = data["manifest"]
@@ -83,7 +84,7 @@ def test_single_capsule_has_no_hierarchy_fields(client_with_capsules: tuple) -> 
 def test_capsule_without_type_field(client_with_capsules: tuple) -> None:
     client, capsule_dir = client_with_capsules
     _make_capsule(capsule_dir, "legacy-run-001", {})
-    resp = client.get("/api/runs/legacy-run-001", params={"token": TOKEN}, headers=LOCALHOST_HEADERS)
+    resp = client.get("/api/runs/legacy-run-001", headers=AUTH_HEADERS)
     assert resp.status_code == 200
     data = resp.json()
     manifest = data["manifest"]
@@ -99,7 +100,7 @@ def test_parent_capsule_partially_complete_workers(client_with_capsules: tuple) 
         "worker_run_ids": worker_ids,
         "status": "PARTIALLY_COMPLETE",
     })
-    resp = client.get("/api/runs/parent-partial-001", params={"token": TOKEN}, headers=LOCALHOST_HEADERS)
+    resp = client.get("/api/runs/parent-partial-001", headers=AUTH_HEADERS)
     assert resp.status_code == 200
     data = resp.json()
     manifest = data["manifest"]

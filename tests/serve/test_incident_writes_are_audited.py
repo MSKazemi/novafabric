@@ -27,6 +27,7 @@ from novafabric.serve.app import create_app  # noqa: E402
 
 SERVER_TOKEN = "incident-audit-server-token-0123456789"
 HEADERS = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**HEADERS, "Authorization": f"Bearer {SERVER_TOKEN}"}
 TITLE = "Agent called the payments tool with a customer's card number"
 CLASSIFICATION = "unauthorized_tool_use"
 
@@ -77,7 +78,7 @@ def _open(client: TestClient, token: str = SERVER_TOKEN, **extra: object) -> obj
         "run_ids": ["run-abc123"],
         **extra,
     }
-    return client.post(f"/api/incidents?token={token}", headers=HEADERS, json=body)
+    return client.post("/api/incidents", headers={**HEADERS, "Authorization": f"Bearer {token}"}, json=body)
 
 
 def test_opening_an_incident_writes_exactly_one_audit_record(client: TestClient) -> None:
@@ -107,8 +108,8 @@ def test_the_record_never_carries_the_incident_free_text(client: TestClient) -> 
 def test_a_transition_writes_one_record_with_from_and_to(client: TestClient) -> None:
     incident_id = _open(client).json()["incident"]["id"]  # type: ignore[attr-defined]
     r = client.post(
-        f"/api/incidents/{incident_id}/transition?token={SERVER_TOKEN}",
-        headers=HEADERS,
+        f"/api/incidents/{incident_id}/transition",
+        headers=AUTH_HEADERS,
         json={"to_status": "reported"},
     )
     assert r.json()["ok"] is True, r.text
@@ -126,9 +127,9 @@ def test_a_transition_writes_one_record_with_from_and_to(client: TestClient) -> 
 
 def test_a_refused_backward_transition_is_audited_as_an_error(client: TestClient) -> None:
     incident_id = _open(client).json()["incident"]["id"]  # type: ignore[attr-defined]
-    url = f"/api/incidents/{incident_id}/transition?token={SERVER_TOKEN}"
-    client.post(url, headers=HEADERS, json={"to_status": "closed"})
-    r = client.post(url, headers=HEADERS, json={"to_status": "reported"})
+    url = f"/api/incidents/{incident_id}/transition"
+    client.post(url, headers=AUTH_HEADERS, json={"to_status": "closed"})
+    r = client.post(url, headers=AUTH_HEADERS, json={"to_status": "reported"})
     assert r.json()["ok"] is False
 
     transitions = [r for r in _incident_records() if r["action"] == "incident_transition"]
@@ -139,8 +140,8 @@ def test_a_refused_backward_transition_is_audited_as_an_error(client: TestClient
 def test_an_invalid_status_is_a_422_with_one_error_record(client: TestClient) -> None:
     incident_id = _open(client).json()["incident"]["id"]  # type: ignore[attr-defined]
     r = client.post(
-        f"/api/incidents/{incident_id}/transition?token={SERVER_TOKEN}",
-        headers=HEADERS,
+        f"/api/incidents/{incident_id}/transition",
+        headers=AUTH_HEADERS,
         json={"to_status": "<script>"},
     )
     assert r.status_code == 422
@@ -152,8 +153,8 @@ def test_an_invalid_status_is_a_422_with_one_error_record(client: TestClient) ->
 
 def test_a_missing_title_is_a_422_with_one_error_record(client: TestClient) -> None:
     r = client.post(
-        f"/api/incidents?token={SERVER_TOKEN}",
-        headers=HEADERS,
+        "/api/incidents",
+        headers=AUTH_HEADERS,
         json={"classification": CLASSIFICATION},
     )
     assert r.status_code == 422
@@ -169,8 +170,8 @@ def test_a_read_scoped_caller_is_refused_and_only_the_denial_is_written(
     secret = "issued-read-incident-token-abcdefghijklmnop"
     token_store.issue("test-read", secret, "read")
     r = client.post(
-        f"{path}?token={secret}",
-        headers=HEADERS,
+        f"{path}",
+        headers={**HEADERS, "Authorization": f"Bearer {secret}"},
         json={"title": TITLE, "classification": CLASSIFICATION, "to_status": "reported"},
     )
     assert r.status_code == 403
@@ -183,7 +184,7 @@ def test_a_read_scoped_caller_is_refused_and_only_the_denial_is_written(
 
 def test_the_list_says_whether_this_credential_may_open_an_incident(client: TestClient) -> None:
     """The dashboard disables "Open incident" up front instead of meeting a 403."""
-    r = client.get(f"/api/incidents?token={SERVER_TOKEN}", headers=HEADERS)
+    r = client.get("/api/incidents", headers=AUTH_HEADERS)
     assert r.json()["open_access"] == {
         "required_scope": "operate",
         "held_scope": "admin",
@@ -192,7 +193,7 @@ def test_the_list_says_whether_this_credential_may_open_an_incident(client: Test
 
     secret = "issued-read-list-token-abcdefghijklmnop"
     token_store.issue("test-read-list", secret, "read")
-    r = client.get(f"/api/incidents?token={secret}", headers=HEADERS)
+    r = client.get("/api/incidents", headers={**HEADERS, "Authorization": f"Bearer {secret}"})
     assert r.status_code == 200
     assert r.json()["open_access"] == {
         "required_scope": "operate",

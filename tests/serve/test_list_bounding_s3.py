@@ -28,7 +28,7 @@ from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-1234567890abcdef"
 HEADERS = {"host": "127.0.0.1:4321"}
-TOKEN_Q = f"token={VALID_TOKEN}"
+AUTH_HEADERS = {**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 def _write_bundle(evidence_dir: Path, run_id: str) -> None:
@@ -58,7 +58,7 @@ class TestEvidenceBounding:
         evidence = client._evidence_dir  # type: ignore[attr-defined]
         for i in range(7):
             _write_bundle(evidence, f"run{i:03d}")
-        res = client.get(f"/api/evidence?limit=3&{TOKEN_Q}", headers=HEADERS)
+        res = client.get("/api/evidence?limit=3", headers=AUTH_HEADERS)
         assert res.status_code == 200
         body = res.json()
         assert body["count"] == 3
@@ -68,7 +68,7 @@ class TestEvidenceBounding:
     def test_not_truncated_when_within_limit(self, client: TestClient) -> None:
         evidence = client._evidence_dir  # type: ignore[attr-defined]
         _write_bundle(evidence, "solo")
-        res = client.get(f"/api/evidence?{TOKEN_Q}", headers=HEADERS)
+        res = client.get("/api/evidence", headers=AUTH_HEADERS)
         assert res.status_code == 200
         body = res.json()
         assert body["count"] == 1
@@ -76,7 +76,7 @@ class TestEvidenceBounding:
         assert body["truncated"] is False
 
     def test_limit_over_cap_rejected(self, client: TestClient) -> None:
-        res = client.get(f"/api/evidence?limit=999999&{TOKEN_Q}", headers=HEADERS)
+        res = client.get("/api/evidence?limit=999999", headers=AUTH_HEADERS)
         assert res.status_code == 422  # exceeds the ge/le Query bound
 
 
@@ -97,7 +97,7 @@ class TestIncidentBounding:
         self, client: TestClient, tmp_path: Path
     ) -> None:
         self._seed(tmp_path / "incidents.db", 6)
-        res = client.get(f"/api/incidents?limit=2&{TOKEN_Q}", headers=HEADERS)
+        res = client.get("/api/incidents?limit=2", headers=AUTH_HEADERS)
         assert res.status_code == 200
         body = res.json()
         assert body["ok"] is True

@@ -24,6 +24,7 @@ from novafabric.server.api_keys import create_key, parse_key, revoke_key
 
 TOKEN = "testtoken"
 H = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**H, "Authorization": f"Bearer {TOKEN}"}
 
 _SHAPE_KEYS = {
     "key_id",
@@ -69,7 +70,7 @@ def test_shape_and_no_secrets(tmp_path: Path) -> None:
     _, secret = parse_key(key)  # type: ignore[misc]
     client = _client(tmp_path, db)
 
-    r = client.get("/api/admin/api-keys", params={"token": TOKEN}, headers=H)
+    r = client.get("/api/admin/api-keys", headers=AUTH_HEADERS)
     assert r.status_code == 200
     body = r.json()
     assert set(body) == {"keys", "total", "truncated"}
@@ -93,7 +94,7 @@ def test_status_revoked(tmp_path: Path) -> None:
     _, record = create_key("alice@x", ["reader"], actor="seed", db_path=db)
     revoke_key(record["key_id"], actor="seed", db_path=db)
     client = _client(tmp_path, db)
-    r = client.get("/api/admin/api-keys", params={"token": TOKEN}, headers=H)
+    r = client.get("/api/admin/api-keys", headers=AUTH_HEADERS)
     rows = {x["key_id"]: x for x in r.json()["keys"]}
     assert rows[record["key_id"]]["status"] == "revoked"
     assert rows[record["key_id"]]["revoked_at"] is not None
@@ -115,21 +116,21 @@ def test_status_expired(tmp_path: Path) -> None:
     conn.commit()
     conn.close()
     client = _client(tmp_path, db)
-    r = client.get("/api/admin/api-keys", params={"token": TOKEN}, headers=H)
+    r = client.get("/api/admin/api-keys", headers=AUTH_HEADERS)
     rows = {x["key_id"]: x for x in r.json()["keys"]}
     assert rows[record["key_id"]]["status"] == "expired"
 
 
 def test_empty_no_db_returns_empty(tmp_path: Path) -> None:
     client = _client(tmp_path, tmp_path / "does-not-exist.db")
-    r = client.get("/api/admin/api-keys", params={"token": TOKEN}, headers=H)
+    r = client.get("/api/admin/api-keys", headers=AUTH_HEADERS)
     assert r.status_code == 200
     assert r.json() == {"keys": [], "total": 0, "truncated": False}
 
 
 def test_empty_none_db_returns_empty(tmp_path: Path) -> None:
     client = _client(tmp_path, None)
-    r = client.get("/api/admin/api-keys", params={"token": TOKEN}, headers=H)
+    r = client.get("/api/admin/api-keys", headers=AUTH_HEADERS)
     assert r.status_code == 200
     assert r.json() == {"keys": [], "total": 0, "truncated": False}
 

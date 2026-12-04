@@ -49,7 +49,7 @@ def client(tmp_path: Path) -> TestClient:
 
 
 def _get(client: TestClient, **params: str | int) -> dict:
-    r = client.get("/api/runs", params={"token": TOKEN, **params}, headers=H)
+    r = client.get("/api/runs", params=params, headers={**H, "Authorization": f"Bearer {TOKEN}"})
     assert r.status_code == 200
     return r.json()
 

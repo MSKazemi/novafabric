@@ -21,7 +21,7 @@ from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-1234567890abcdef"
 HEADERS = {"host": "127.0.0.1:4321"}
-TOKEN_Q = f"token={VALID_TOKEN}"
+AUTH_HEADERS = {**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 def _write_capsule(capsule_dir: Path, run_id: str) -> None:
@@ -59,7 +59,7 @@ def test_requires_token(ctx: tuple[TestClient, Path]) -> None:
 
 def test_requires_confirmation(ctx: tuple[TestClient, Path]) -> None:
     c, _ = ctx
-    r = c.post(f"/api/admin/reindex-runs?{TOKEN_Q}", json={}, headers=HEADERS)
+    r = c.post("/api/admin/reindex-runs", json={}, headers=AUTH_HEADERS)
     assert r.status_code == 400
 
 
@@ -67,7 +67,7 @@ def test_reindexes_capsules(ctx: tuple[TestClient, Path]) -> None:
     c, capsule_dir = ctx
     _write_capsule(capsule_dir, "run-a")
     _write_capsule(capsule_dir, "run-b")
-    r = c.post(f"/api/admin/reindex-runs?{TOKEN_Q}", json={"confirmed": True}, headers=HEADERS)
+    r = c.post("/api/admin/reindex-runs", json={"confirmed": True}, headers=AUTH_HEADERS)
     assert r.status_code == 200
     body = r.json()
     assert body["ok"] is True
@@ -78,8 +78,8 @@ def test_reindexes_capsules(ctx: tuple[TestClient, Path]) -> None:
 def test_is_idempotent(ctx: tuple[TestClient, Path]) -> None:
     c, capsule_dir = ctx
     _write_capsule(capsule_dir, "run-a")
-    first = c.post(f"/api/admin/reindex-runs?{TOKEN_Q}", json={"confirmed": True}, headers=HEADERS).json()
-    second = c.post(f"/api/admin/reindex-runs?{TOKEN_Q}", json={"confirmed": True}, headers=HEADERS).json()
+    first = c.post("/api/admin/reindex-runs", json={"confirmed": True}, headers=AUTH_HEADERS).json()
+    second = c.post("/api/admin/reindex-runs", json={"confirmed": True}, headers=AUTH_HEADERS).json()
     # Re-running does not lose or duplicate rows (INSERT-OR-REPLACE, full rebuild).
     assert first["total"] == second["total"] == 1
 
@@ -97,14 +97,14 @@ class TestOrphanPruning:
         _write_capsule(capsule_dir, "run-keep")
         _write_capsule(capsule_dir, "run-vanishes")
         client.post(
-            f"/api/admin/reindex-runs?{TOKEN_Q}", headers=HEADERS, json={"confirmed": True}
+            "/api/admin/reindex-runs", headers=AUTH_HEADERS, json={"confirmed": True}
         )
 
         # The capsule disappears (moved store / deleted run), index row remains.
         shutil.rmtree(capsule_dir / "run-vanishes")
 
         resp = client.post(
-            f"/api/admin/reindex-runs?{TOKEN_Q}", headers=HEADERS, json={"confirmed": True}
+            "/api/admin/reindex-runs", headers=AUTH_HEADERS, json={"confirmed": True}
         )
         body = resp.json()
         assert body["ok"] is True
@@ -116,20 +116,20 @@ class TestOrphanPruning:
         _write_capsule(capsule_dir, "run-keep")
         _write_capsule(capsule_dir, "run-vanishes")
         client.post(
-            f"/api/admin/reindex-runs?{TOKEN_Q}", headers=HEADERS, json={"confirmed": True}
+            "/api/admin/reindex-runs", headers=AUTH_HEADERS, json={"confirmed": True}
         )
         shutil.rmtree(capsule_dir / "run-vanishes")
 
         resp = client.post(
-            f"/api/admin/reindex-runs?{TOKEN_Q}",
-            headers=HEADERS,
+            "/api/admin/reindex-runs",
+            headers=AUTH_HEADERS,
             json={"confirmed": True, "prune": True},
         )
         body = resp.json()
         assert body["pruned"] == 1
         assert body["total"] == 1
 
-        listed = client.get(f"/api/runs?{TOKEN_Q}", headers=HEADERS).json()
+        listed = client.get("/api/runs", headers=AUTH_HEADERS).json()
         ids = {r["run_id"] for r in listed["runs"]}
         assert ids == {"run-keep"}, "surviving capsule must stay indexed"
 
@@ -137,9 +137,9 @@ class TestOrphanPruning:
         client, capsule_dir = ctx
         _write_capsule(capsule_dir, "run-keep")
         payload = {"confirmed": True, "prune": True}
-        client.post(f"/api/admin/reindex-runs?{TOKEN_Q}", headers=HEADERS, json=payload)
+        client.post("/api/admin/reindex-runs", headers=AUTH_HEADERS, json=payload)
         second = client.post(
-            f"/api/admin/reindex-runs?{TOKEN_Q}", headers=HEADERS, json=payload
+            "/api/admin/reindex-runs", headers=AUTH_HEADERS, json=payload
         ).json()
         assert second["pruned"] == 0
         assert second["total"] == 1
@@ -149,8 +149,8 @@ class TestOrphanPruning:
         client, capsule_dir = ctx
         _write_capsule(capsule_dir, "run-keep")
         client.post(
-            f"/api/admin/reindex-runs?{TOKEN_Q}",
-            headers=HEADERS,
+            "/api/admin/reindex-runs",
+            headers=AUTH_HEADERS,
             json={"confirmed": True, "prune": True},
         )
         assert (capsule_dir / "run-keep" / "capsule.yaml").is_file()

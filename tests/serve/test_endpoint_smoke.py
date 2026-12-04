@@ -24,6 +24,7 @@ from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-1234567890abcdef"
 HEADERS = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"}
 RUN_ID = "01TEST00000000000000000001"
 
 
@@ -69,11 +70,6 @@ def client(capsule_dir: Path, tmp_path: Path) -> Iterator[TestClient]:
         yield c
 
 
-def _q(path: str) -> str:
-    sep = "&" if "?" in path else "?"
-    return f"{path}{sep}token={VALID_TOKEN}"
-
-
 # GET endpoints that should respond without an unhandled 500 given the minimal
 # fixture (stub-aware backends return 200/JSON or a handled 4xx/501).
 GET_ENDPOINTS = [
@@ -109,7 +105,7 @@ GET_ENDPOINTS = [
 
 @pytest.mark.parametrize("path", GET_ENDPOINTS)
 def test_get_endpoint_does_not_crash(client: TestClient, path: str) -> None:
-    r = client.get(_q(path), headers=HEADERS)
+    r = client.get(path, headers=AUTH_HEADERS)
     assert r.status_code != 500, f"{path} -> 500: {r.text[:300]}"
     assert r.status_code != 401, f"{path} -> 401 (token not accepted)"
 
@@ -126,12 +122,12 @@ def test_missing_token_rejected(client: TestClient) -> None:
 
 
 def test_unknown_run_404(client: TestClient) -> None:
-    r = client.get(_q("/api/runs/01NOSUCHRUN0000000000000000"), headers=HEADERS)
+    r = client.get("/api/runs/01NOSUCHRUN0000000000000000", headers=AUTH_HEADERS)
     assert r.status_code in (404, 400)
 
 
 def test_schema_list_shape(client: TestClient) -> None:
-    r = client.get(_q("/api/schema/list"), headers=HEADERS)
+    r = client.get("/api/schema/list", headers=AUTH_HEADERS)
     assert r.status_code == 200
     body = r.json()
     assert isinstance(body, dict)

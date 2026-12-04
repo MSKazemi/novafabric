@@ -242,9 +242,9 @@ def serve_client(tmp_path: Path) -> Iterator[tuple[object, str]]:
 def _serve_bypass(client: object, token: str, tmp_path: Path) -> object:
     _, _, key_pem, cert_pem = _key_cert(tmp_path)
     return client.post(  # type: ignore[attr-defined]
-        f"/api/seal/run-r6/bypass?token={token}",
+        "/api/seal/run-r6/bypass",
         json={"reason": REASON, "duration_hours": 2, "key_pem": key_pem, "cert_pem": cert_pem},
-        headers={"host": "127.0.0.1:4321"},
+        headers={"host": "127.0.0.1:4321", "Authorization": f"Bearer {token}"},
     )
 
 

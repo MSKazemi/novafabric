@@ -37,6 +37,7 @@ from novafabric.trust.novaseal.capsule_verify import verify_capsule
 RUN_ID = "01HMANIFESTSUBSTITUTION000"
 TOKEN = "manifest-substitution-token"
 HOST = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**HOST, "Authorization": f"Bearer {TOKEN}"}
 runner = CliRunner()
 
 
@@ -194,7 +195,7 @@ def test_a_genuine_sealed_capsule_verifies_on_every_surface(
     assert _cli_verify(sealed, env["config"]).exit_code == 0
     assert _radar(sealed)["valid"] is True
     body = _client(env).post(
-        f"/api/runs/{RUN_ID}/verify", params={"token": TOKEN}, headers=HOST
+        f"/api/runs/{RUN_ID}/verify", headers=AUTH_HEADERS
     ).json()
     assert body["valid"] is True, body
 
@@ -379,12 +380,12 @@ def test_serve_children_and_run_verify_do_not_trust_the_substitute(
     _forge_as_json(sealed)
     client = _client(env)
     children = client.get(
-        f"/api/runs/{RUN_ID}/children", params={"token": TOKEN}, headers=HOST
+        f"/api/runs/{RUN_ID}/children", headers=AUTH_HEADERS
     )
     assert children.status_code == 200, children.text
     assert children.json()["status"] == "success"
     verdict = client.post(
-        f"/api/runs/{RUN_ID}/verify", params={"token": TOKEN}, headers=HOST
+        f"/api/runs/{RUN_ID}/verify", headers=AUTH_HEADERS
     ).json()
     assert verdict["valid"] is False
     assert verdict["capsule_binding_ok"] is False

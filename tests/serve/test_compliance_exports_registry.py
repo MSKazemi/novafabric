@@ -28,7 +28,7 @@ from novafabric.serve.routers.compliance_exports import EXPORT_KINDS  # noqa: E4
 
 VALID_TOKEN = "test-token-1234567890abcdef"
 HEADERS = {"host": "127.0.0.1:4321"}
-TOKEN_Q = f"token={VALID_TOKEN}"
+AUTH_HEADERS = {**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"}
 RUN_ID = "01EXPREGTEST00000000000001"
 
 WAVE_A_KINDS = {
@@ -108,7 +108,7 @@ class TestKindsCatalog:
         assert res.status_code == 401
 
     def test_all_wave_a_kinds_present(self, client: TestClient) -> None:
-        res = client.get(f"/api/compliance/export/kinds?{TOKEN_Q}", headers=HEADERS)
+        res = client.get("/api/compliance/export/kinds", headers=AUTH_HEADERS)
         assert res.status_code == 200
         body = res.json()
         kinds = {k["kind"] for k in body["kinds"]}
@@ -119,7 +119,7 @@ class TestKindsCatalog:
         assert set(EXPORT_KINDS) == WAVE_A_KINDS
 
     def test_fields_are_well_formed(self, client: TestClient) -> None:
-        res = client.get(f"/api/compliance/export/kinds?{TOKEN_Q}", headers=HEADERS)
+        res = client.get("/api/compliance/export/kinds", headers=AUTH_HEADERS)
         for entry in res.json()["kinds"]:
             assert entry["label"].strip()
             assert entry["cli_equivalent"].startswith("nova export-")
@@ -146,27 +146,27 @@ class TestRunExport:
 
     def test_unknown_kind_404(self, client: TestClient) -> None:
         res = client.post(
-            f"/api/compliance/export/not-a-kind?{TOKEN_Q}", json={}, headers=HEADERS
+            "/api/compliance/export/not-a-kind", json={}, headers=AUTH_HEADERS
         )
         assert res.status_code == 404
         assert "unknown export kind" in res.json()["detail"]
 
     def test_missing_required_field_422(self, client: TestClient) -> None:
         res = client.post(
-            f"/api/compliance/export/foia?{TOKEN_Q}", json={}, headers=HEADERS
+            "/api/compliance/export/foia", json={}, headers=AUTH_HEADERS
         )
         assert res.status_code == 422
         assert "decision_ref" in res.json()["detail"]
 
     def test_foia_happy_path(self, client: TestClient, audit_file: Path) -> None:
         res = client.post(
-            f"/api/compliance/export/foia?{TOKEN_Q}",
+            "/api/compliance/export/foia",
             json={
                 "decision_ref": "dec-2026-001",
                 "record_index": ["sha256:aa", "sha256:bb"],
                 "redactions": [{"digest": "sha256:cc", "exemption_ref": "5 USC 552(b)(6)"}],
             },
-            headers=HEADERS,
+            headers=AUTH_HEADERS,
         )
         assert res.status_code == 200
         body = res.json()
@@ -191,7 +191,7 @@ class TestRunExport:
 
     def test_model_risk_happy_path(self, client: TestClient) -> None:
         res = client.post(
-            f"/api/compliance/export/model-risk?{TOKEN_Q}",
+            "/api/compliance/export/model-risk",
             json={
                 "model_id": "credit-scorer-v3",
                 "development": ["cap:sha256:dd"],
@@ -199,7 +199,7 @@ class TestRunExport:
                 "ongoing_monitoring": ["cap:sha256:ee"],
                 "partial": ["ongoing_monitoring"],
             },
-            headers=HEADERS,
+            headers=AUTH_HEADERS,
         )
         assert res.status_code == 200
         doc = res.json()["document"]
@@ -211,12 +211,12 @@ class TestRunExport:
 
     def test_part11_happy_path(self, client: TestClient) -> None:
         res = client.post(
-            f"/api/compliance/export/part11?{TOKEN_Q}",
+            "/api/compliance/export/part11",
             json={
                 "capsule_root": "sha256:" + "a" * 64,
                 "elements": {"record_integrity": "seal:sha256:ff"},
             },
-            headers=HEADERS,
+            headers=AUTH_HEADERS,
         )
         assert res.status_code == 200
         doc = res.json()["document"]
@@ -227,13 +227,13 @@ class TestRunExport:
 
     def test_transparency_register_happy_path(self, client: TestClient) -> None:
         res = client.post(
-            f"/api/compliance/export/transparency-register?{TOKEN_Q}",
+            "/api/compliance/export/transparency-register",
             json={
                 "capsule_root": "sha256:" + "b" * 64,
                 "standard": "atrs",
                 "operator_declared": {"name": "Benefit triage assistant"},
             },
-            headers=HEADERS,
+            headers=AUTH_HEADERS,
         )
         assert res.status_code == 200
         doc = res.json()["document"]
@@ -246,13 +246,13 @@ class TestRunExport:
         # Whistleblower source protection (I-5): a source-identifying field
         # is refused by the builder, surfaced as 400, and audit-logged.
         res = client.post(
-            f"/api/compliance/export/whistleblower?{TOKEN_Q}",
+            "/api/compliance/export/whistleblower",
             json={
                 "content_digest": "sha256:" + "c" * 64,
                 "authenticity_attestation": "bundle:sig:1",
                 "submitter_email": "leak@example.com",
             },
-            headers=HEADERS,
+            headers=AUTH_HEADERS,
         )
         assert res.status_code == 400
         assert "source-identifying" in res.json()["detail"]
@@ -263,31 +263,31 @@ class TestRunExport:
 
     def test_invalid_enum_maps_to_400(self, client: TestClient) -> None:
         res = client.post(
-            f"/api/compliance/export/election-disclosure?{TOKEN_Q}",
+            "/api/compliance/export/election-disclosure",
             json={
                 "content_ref": "cid:1",
                 "provenance_receipt_ref": "c2pa:sha256:11",
                 "disclosure_label": "totally-real",
             },
-            headers=HEADERS,
+            headers=AUTH_HEADERS,
         )
         assert res.status_code == 400
         assert "disclosure_label" in res.json()["detail"]
 
     def test_json_field_rejects_non_json_422(self, client: TestClient) -> None:
         res = client.post(
-            f"/api/compliance/export/rai-scorecard?{TOKEN_Q}",
+            "/api/compliance/export/rai-scorecard",
             json={"evidence": "{not json"},
-            headers=HEADERS,
+            headers=AUTH_HEADERS,
         )
         assert res.status_code == 422
         assert "evidence" in res.json()["detail"]
 
     def test_optional_run_id_resolves_and_echoes(self, client: TestClient) -> None:
         res = client.post(
-            f"/api/compliance/export/public-incident?{TOKEN_Q}",
+            "/api/compliance/export/public-incident",
             json={"run_id": RUN_ID, "incident_ref": "inc-7"},
-            headers=HEADERS,
+            headers=AUTH_HEADERS,
         )
         assert res.status_code == 200
         body = res.json()
@@ -296,9 +296,9 @@ class TestRunExport:
 
     def test_unknown_run_id_404(self, client: TestClient) -> None:
         res = client.post(
-            f"/api/compliance/export/public-incident?{TOKEN_Q}",
+            "/api/compliance/export/public-incident",
             json={"run_id": "01DOESNOTEXIST000000000000", "incident_ref": "inc-7"},
-            headers=HEADERS,
+            headers=AUTH_HEADERS,
         )
         assert res.status_code == 404
 
@@ -332,7 +332,7 @@ class TestRunExport:
         assert set(minimal) == WAVE_A_KINDS
         for kind, body in minimal.items():
             res = client.post(
-                f"/api/compliance/export/{kind}?{TOKEN_Q}", json=body, headers=HEADERS
+                f"/api/compliance/export/{kind}", json=body, headers=AUTH_HEADERS
             )
             assert res.status_code == 200, f"{kind}: {res.status_code} {res.text}"
             payload = res.json()

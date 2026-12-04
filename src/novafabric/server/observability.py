@@ -197,12 +197,12 @@ class HttpMetrics:
             ["app", "route", "method"],
             registry=self.registry,
         )
-        # Plain HTTP requests authenticated by the deprecated ``?token=`` query
-        # parameter (serve only; the SSE stream routes are not counted).
+        # Plain HTTP requests refused because ``?token=`` was their only credential
+        # (serve only, ADR-0228 phase 2; the SSE stream routes still accept it).
         self._query_token_requests = Counter(
             "nova_query_token_requests_total",
-            "HTTP requests authenticated by the deprecated ?token= query parameter, "
-            "by route template.",
+            "HTTP requests refused because the ?token= query parameter was their only "
+            "credential, by route template.",
             ["app", "route"],
             registry=self.registry,
         )
@@ -249,7 +249,7 @@ class HttpMetrics:
         ).observe(duration_s)
 
     def observe_query_token(self, route: str) -> None:
-        """Count one request authenticated by a deprecated ``?token=`` query parameter.
+        """Count one request refused because ``?token=`` was its only credential.
 
         *route* MUST be a route template (bounded label, like :meth:`observe`).
         """

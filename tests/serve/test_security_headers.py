@@ -29,6 +29,7 @@ from novafabric.serve.app import SECURITY_HEADERS, create_app  # noqa: E402
 
 TOKEN = "test-token-security-headers-0123"
 HOST = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**HOST, "Authorization": f"Bearer {TOKEN}"}
 CSP = "Content-Security-Policy"
 SHIPPED_STATIC = Path(csp.__file__).parent / "static"
 
@@ -75,7 +76,7 @@ def _assert_headers(headers: object) -> None:
 
 
 def test_api_responses_carry_the_security_headers(client: TestClient) -> None:
-    res = client.get(f"/api/runs?token={TOKEN}", headers=HOST)
+    res = client.get("/api/runs", headers=AUTH_HEADERS)
     assert res.status_code == 200
     _assert_headers(res.headers)
 
@@ -96,7 +97,7 @@ def test_the_policy_closes_framing_plugins_base_and_referrer() -> None:
 
 def test_swagger_ui_keeps_the_base_policy(client: TestClient) -> None:
     # Swagger UI's CDN script and inline bootstrap would be blocked by script-src.
-    res = client.get(f"/api/docs?token={TOKEN}", headers=HOST)
+    res = client.get("/api/docs", headers=AUTH_HEADERS)
     assert res.headers[CSP] == SECURITY_HEADERS[CSP]
     assert "script-src" not in res.headers[CSP]
     assert res.headers["Referrer-Policy"] == "no-referrer"
@@ -127,7 +128,7 @@ def test_a_caller_mounted_site_is_hashed_through_csp_static_dir(tmp_path: Path) 
         static_mounted_by_caller=True,
         csp_static_dir=site,
     )
-    res = TestClient(app).get(f"/api/runs?token={TOKEN}", headers=HOST)
+    res = TestClient(app).get("/api/runs", headers=AUTH_HEADERS)
     assert f"'{csp.script_hash(INLINE)}'" in res.headers[CSP]
 
 

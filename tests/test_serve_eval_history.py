@@ -66,7 +66,7 @@ def client_with_asset(tmp_path: Path) -> tuple[TestClient, str]:
 
 def test_eval_history_returns_sorted_newest_first(client_with_asset: tuple) -> None:
     client, asset_id = client_with_asset
-    r = client.get(f"/api/assets/{asset_id}/eval-history", params={"token": "tok"})
+    r = client.get(f"/api/assets/{asset_id}/eval-history", headers={"Authorization": "Bearer tok"})
     assert r.status_code == 200
     data = r.json()
     assert data["asset_id"] == asset_id
@@ -78,14 +78,14 @@ def test_eval_history_returns_sorted_newest_first(client_with_asset: tuple) -> N
 
 def test_eval_history_limit_respected(client_with_asset: tuple) -> None:
     client, asset_id = client_with_asset
-    r = client.get(f"/api/assets/{asset_id}/eval-history", params={"token": "tok", "limit": 1})
+    r = client.get(f"/api/assets/{asset_id}/eval-history", params={"limit": 1}, headers={"Authorization": "Bearer tok"})
     assert r.status_code == 200
     assert len(r.json()["history"]) == 1
 
 
 def test_eval_history_404_unknown_asset(client_with_asset: tuple) -> None:
     client, _ = client_with_asset
-    r = client.get("/api/assets/nonexistent/eval-history", params={"token": "tok"})
+    r = client.get("/api/assets/nonexistent/eval-history", headers={"Authorization": "Bearer tok"})
     assert r.status_code == 404
 
 
@@ -93,7 +93,7 @@ def test_eval_history_404_unknown_asset(client_with_asset: tuple) -> None:
 
 def test_get_asset_by_id_returns_asset_with_eval_results(client_with_asset: tuple) -> None:
     client, asset_id = client_with_asset
-    r = client.get(f"/api/assets/{asset_id}", params={"token": "tok"})
+    r = client.get(f"/api/assets/{asset_id}", headers={"Authorization": "Bearer tok"})
     assert r.status_code == 200
     data = r.json()
     assert data["id"] == asset_id
@@ -104,7 +104,7 @@ def test_get_asset_by_id_returns_asset_with_eval_results(client_with_asset: tupl
 
 def test_get_asset_by_id_404_unknown(client_with_asset: tuple) -> None:
     client, _ = client_with_asset
-    r = client.get("/api/assets/no-such-id", params={"token": "tok"})
+    r = client.get("/api/assets/no-such-id", headers={"Authorization": "Bearer tok"})
     assert r.status_code == 404
 
 
@@ -114,7 +114,7 @@ def test_eval_asset_by_id_unconfirmed_returns_400(client_with_asset: tuple) -> N
     client, asset_id = client_with_asset
     r = client.post(
         f"/api/assets/{asset_id}/eval",
-        params={"token": "tok"},
+        headers={"Authorization": "Bearer tok"},
         json={"suite": "novafabric-smoke-v1", "confirmed": False},
     )
     assert r.status_code == 400
@@ -125,7 +125,7 @@ def test_eval_asset_by_id_404_unknown_asset(client_with_asset: tuple) -> None:
     client, _ = client_with_asset
     r = client.post(
         "/api/assets/ghost-id/eval",
-        params={"token": "tok"},
+        headers={"Authorization": "Bearer tok"},
         json={"suite": "novafabric-smoke-v1", "confirmed": True},
     )
     assert r.status_code == 404

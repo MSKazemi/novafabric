@@ -774,7 +774,7 @@ export as **CSV**, **JSON**, or **PDF** (via browser print).
 
 Each report maps to a `GET /api/reports/<type>` endpoint; you can also fetch them
 directly. Send the token in the `Authorization` header, not in the URL (`?token=` on these
-routes is deprecated and keeps the secret in your shell history and server logs):
+routes is refused since v0.111.0; it kept the secret in your shell history and server logs):
 
 ```bash
 # Run history for the past 7 days, CSV format

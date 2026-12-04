@@ -11,39 +11,17 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
-### Security
+### Changed — BREAKING
 
-- **`nova serve`: no error response repeats a library or OS exception's text.** About 40 routes
-  answered a failure with the raw text of a caught `Exception`, `OSError`, `RuntimeError` or
-  `sqlite3` error, which can carry server paths, SQL, hostnames or connection strings: the replay
-  modes, the compliance and examiner exports, the audit scans, signing, dashboard writes, the
-  Merkle-log reader, capsule delete and asset unregister. They now return "<operation> failed
-  (details in the server log, error ref <id>)" and log the redacted exception under that
-  reference. Capsule delete keeps its stable code (`delete_failed: …`). NovaFabric's own
-  validation and refusal messages are unchanged, and three handlers that parse the caller's own
-  input (report JSON, a PEM certificate, a policy input) now catch only the parse error and keep
-  its text. A test (`tests/serve/test_no_raw_exception_in_http_detail.py`) refuses any new
-  `HTTPException` detail built from a broad or library exception in `serve/` or `server/`.
-
-### Fixed
-
-- **Tests: the throw-away OCI registry is pinned.** The release-image tests started
-  `registry:2` by tag, so each runner could pull a different image from rate-limited Docker Hub.
-  They now use the digest the release workflows already pin, and
-  `tests/deploy/test_registry_image_pin.py` keeps the tests and workflows on one digest.
-
-- **`nova validate` accepts a capsule whose empty `inputs/` or `outputs/` was dropped.** git,
-  zip tools, object stores and backup sets carry files only, so a capsule committed to git and
-  cloned (most runs have an empty `inputs/`) failed with `missing directory: inputs`. An absent
-  directory now counts as empty, in `nova validate` and when building an Evidence Bundle; a file
-  or a symlink at that name is still an error (`not a directory: inputs`). In a sealed capsule, a
-  file deleted from the directory is still caught by the seal's evidence digests.
-- **CI: the CLA check runs again on pull requests.** Since 2 December 2026 GitHub blocks the
-  `pull_request_target` event in public repositories unless an Actions event policy allows it,
-  so every CLA run failed at startup. The repository now has a policy that allows the event for
-  `.github/workflows/cla.yml` only, and the workflow-hardening test enforces the same allowlist:
-  a `pull_request_target` workflow must be on it, check nothing out and run no script
-  (`docs/ci.md`, rule 4).
+- **`nova serve`: `?token=` is refused on plain HTTP routes** (ADR-0228 phase 2; v0.110.0 sent
+  a `Deprecation` header). A request whose only credential is the `?token=` query parameter now
+  gets 401 with `WWW-Authenticate: Bearer error="invalid_request"` and a detail naming the fix.
+  **Upgrade:** send `Authorization: Bearer <token>` from scripts and `curl`; for a browser
+  download, use `POST /api/evidence/{bundle_id}/download-ticket`. Unchanged: the SSE routes
+  `/api/runs/stream` and `/metrics/stream`, the WebSockets `/topology/stream` and `/api/tv5/ws`,
+  and page links such as `/dashboard?token=…`, which the browser app reads and turns into a
+  header. `nova_query_token_requests_total` now counts refusals. The `QUERY_TOKEN_DEPRECATION`
+  constant is removed.
 
 ### Changed
 
@@ -59,12 +37,45 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Security
 
+- **`nova serve`: no error response repeats a library or OS exception's text.** About 40 routes
+  answered a failure with the raw text of a caught `Exception`, `OSError`, `RuntimeError` or
+  `sqlite3` error, which can carry server paths, SQL, hostnames or connection strings: the replay
+  modes, the compliance and examiner exports, the audit scans, signing, dashboard writes, the
+  Merkle-log reader, capsule delete and asset unregister. They now return "<operation> failed
+  (details in the server log, error ref <id>)" and log the redacted exception under that
+  reference. Capsule delete keeps its stable code (`delete_failed: …`). NovaFabric's own
+  validation and refusal messages are unchanged, and three handlers that parse the caller's own
+  input (report JSON, a PEM certificate, a policy input) now catch only the parse error and keep
+  its text. A test (`tests/serve/test_no_raw_exception_in_http_detail.py`) refuses any new
+  `HTTPException` detail built from a broad or library exception in `serve/` or `server/`.
+
 - **`nova serve` no longer writes the admin token to a non-interactive stdout.** The startup
   panel put the token in every printed link, so under systemd, `nohup`, Docker without `-t`
   or CI it landed in a collected log. It now prints the links with the token only when stdout
   is a terminal; otherwise the links come without it, followed by the token's fingerprint and
   the token file (`$NOVAFABRIC_HOME/.serve-token`), as `nova server start` already did.
   `make dev-up` reads the file and is unchanged. `FORCE_COLOR` does not count as a terminal.
+
+### Fixed
+
+- **Tests: the throw-away OCI registry is pinned.** The release-image tests started
+  `registry:2` by tag, so each runner could pull a different image from rate-limited Docker Hub.
+  They now use the digest the release workflows already pin, and
+  `tests/deploy/test_registry_image_pin.py` keeps the tests and workflows on one digest.
+
+- **`nova validate` accepts a capsule whose empty `inputs/` or `outputs/` was dropped.** git,
+  zip tools, object stores and backup sets carry files only, so a capsule committed to git and
+  cloned (most runs have an empty `inputs/`) failed with `missing directory: inputs`. An absent
+  directory now counts as empty, in `nova validate` and when building an Evidence Bundle; a file
+  or a symlink at that name is still an error (`not a directory: inputs`). In a sealed capsule, a
+  file deleted from the directory is still caught by the seal's evidence digests.
+
+- **CI: the CLA check runs again on pull requests.** Since 2 December 2026 GitHub blocks the
+  `pull_request_target` event in public repositories unless an Actions event policy allows it,
+  so every CLA run failed at startup. The repository now has a policy that allows the event for
+  `.github/workflows/cla.yml` only, and the workflow-hardening test enforces the same allowlist:
+  a `pull_request_target` workflow must be on it, check nothing out and run no script
+  (`docs/ci.md`, rule 4).
 
 ## [0.110.0] - 2026-12-04
 

@@ -31,6 +31,7 @@ from novafabric.serve.app import create_app
 FIXTURE_KEYS = Path(__file__).parent.parent / "fixtures" / "promote" / "keys"
 TOKEN = "test-token-policy-location"
 HOST = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**HOST, "Authorization": f"Bearer {TOKEN}"}
 runner = CliRunner()
 
 
@@ -126,11 +127,11 @@ def test_cli_signed_policy_is_what_the_dashboard_reads(home: Path, tmp_path: Pat
     caps = tmp_path / "runs"
     caps.mkdir()
     client = TestClient(create_app(token=TOKEN, capsule_dir=caps, db_path=tmp_path / "r.db"))
-    body = client.get("/api/seal/policy", params={"token": TOKEN}, headers=HOST).json()
+    body = client.get("/api/seal/policy", headers=AUTH_HEADERS).json()
     assert body.get("configured") is not False, body
     assert body["version"] == 1
 
-    listed = client.get("/api/policy/list", params={"token": TOKEN}, headers=HOST).json()
+    listed = client.get("/api/policy/list", headers=AUTH_HEADERS).json()
     assert listed["policy_db"] == str(home / "novaseal-merkle.db")
     assert [p["version"] for p in listed["signed_policies"]] == [1]
 
@@ -180,8 +181,7 @@ def test_dashboard_signed_policy_is_what_the_cli_reads(home: Path, tmp_path: Pat
     client = TestClient(create_app(token=TOKEN, capsule_dir=caps, db_path=tmp_path / "r.db"))
     r = client.post(
         "/api/policy/sign",
-        params={"token": TOKEN},
-        headers=HOST,
+        headers=AUTH_HEADERS,
         json={
             "key_path": str(keys / "admin.pem"),
             "cert_path": str(keys / "admin_cert.pem"),

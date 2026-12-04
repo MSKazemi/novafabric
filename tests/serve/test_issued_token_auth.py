@@ -27,7 +27,7 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from novafabric.serve import token_store  # noqa: E402
-from novafabric.serve.app import create_app  # noqa: E402
+from novafabric.serve.app import QUERY_TOKEN_REFUSED, create_app  # noqa: E402
 
 SERVER_TOKEN = "server-token-0123456789abcdef"
 
@@ -64,9 +64,12 @@ class TestAnIssuedTokenWorks:
         issued, _ = _issue(client)
         assert client.get("/api/runs", headers=_auth(issued)).status_code == 200
 
-    def test_query_parameter_form(self, client):
+    def test_query_parameter_form_is_refused_on_a_plain_route(self, client):
+        """ADR-0228 phase 2: ``?token=`` alone is no credential on plain HTTP routes."""
         issued, _ = _issue(client)
-        assert client.get(f"/api/runs?token={issued}").status_code == 200
+        response = client.get(f"/api/runs?token={issued}")
+        assert response.status_code == 401
+        assert response.json()["detail"] == QUERY_TOKEN_REFUSED
 
     def test_it_can_reach_a_mutating_endpoint_too(self, client):
         """A default-scoped issued token is not lesser than the server token.

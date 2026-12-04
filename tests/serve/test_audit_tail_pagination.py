@@ -29,6 +29,7 @@ from novafabric.serve.pagination import (
 
 VALID_TOKEN = "tail-test-token-1234567890"
 HEADERS = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 @pytest.fixture
@@ -187,7 +188,7 @@ def test_read_recent_is_thin_wrapper(env: dict[str, Path]) -> None:
 
 def test_api_audit_backward_compatible_shape(client: TestClient) -> None:
     _seed(2)
-    res = client.get(f"/api/audit?token={VALID_TOKEN}", headers=HEADERS)
+    res = client.get("/api/audit", headers=AUTH_HEADERS)
     assert res.status_code == 200
     data = res.json()
     assert data["count"] == 2
@@ -198,14 +199,14 @@ def test_api_audit_backward_compatible_shape(client: TestClient) -> None:
 def test_api_audit_cursor_pagination(client: TestClient) -> None:
     _seed(7)
     res = client.get(
-        f"/api/audit?token={VALID_TOKEN}&limit=4", headers=HEADERS
+        "/api/audit?limit=4", headers=AUTH_HEADERS
     )
     data = res.json()
     assert [e["args"]["i"] for e in data["entries"]] == [6, 5, 4, 3]
     assert isinstance(data["next_cursor"], int)
     res = client.get(
-        f"/api/audit?token={VALID_TOKEN}&limit=4&cursor={data['next_cursor']}",
-        headers=HEADERS,
+        f"/api/audit?limit=4&cursor={data['next_cursor']}",
+        headers=AUTH_HEADERS,
     )
     data = res.json()
     assert [e["args"]["i"] for e in data["entries"]] == [2, 1, 0]
@@ -216,7 +217,7 @@ def test_api_audit_action_filter(client: TestClient) -> None:
     _seed(3, action="register_asset")
     _seed(1, action="promote_asset")
     res = client.get(
-        f"/api/audit?token={VALID_TOKEN}&action=register_asset", headers=HEADERS
+        "/api/audit?action=register_asset", headers=AUTH_HEADERS
     )
     data = res.json()
     assert data["count"] == 3
@@ -225,11 +226,11 @@ def test_api_audit_action_filter(client: TestClient) -> None:
 
 def test_api_audit_rejects_bad_cursor(client: TestClient) -> None:
     res = client.get(
-        f"/api/audit?token={VALID_TOKEN}&cursor=-1", headers=HEADERS
+        "/api/audit?cursor=-1", headers=AUTH_HEADERS
     )
     assert res.status_code == 422
     res = client.get(
-        f"/api/audit?token={VALID_TOKEN}&cursor=notanint", headers=HEADERS
+        "/api/audit?cursor=notanint", headers=AUTH_HEADERS
     )
     assert res.status_code == 422
 
@@ -237,7 +238,7 @@ def test_api_audit_rejects_bad_cursor(client: TestClient) -> None:
 def test_api_audit_cursor_past_eof_clamps(client: TestClient) -> None:
     _seed(2)
     res = client.get(
-        f"/api/audit?token={VALID_TOKEN}&cursor=99999999", headers=HEADERS
+        "/api/audit?cursor=99999999", headers=AUTH_HEADERS
     )
     assert res.status_code == 200
     assert res.json()["count"] == 2

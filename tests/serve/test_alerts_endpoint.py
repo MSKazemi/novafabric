@@ -27,6 +27,7 @@ from novafabric.serve.app import create_app
 
 TOKEN = "testtoken"
 H = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**H, "Authorization": f"Bearer {TOKEN}"}
 
 _ALERTS_ENV = [
     "NOVA_ALERTS_WEBHOOK",
@@ -117,7 +118,7 @@ def test_requires_token(client: TestClient) -> None:
 
 
 def test_empty_returns_empty_shape(client: TestClient) -> None:
-    r = client.get("/api/alerts/recent", params={"token": TOKEN}, headers=H)
+    r = client.get("/api/alerts/recent", headers=AUTH_HEADERS)
     assert r.status_code == 200
     data = r.json()
     assert data == {"alerts": [], "total": 0, "alerting_configured": False}
@@ -129,7 +130,7 @@ def test_delivery_audit_entry_surfaces(
     audit_path = tmp_path / "audit.jsonl"
     _seed_delivery(audit_path, event_id="EVT1", endpoint_id="webhook-2", attempts=3)
     monkeypatch.setenv("NOVA_ALERTS_WEBHOOK", "http://a.internal/h")
-    r = client.get("/api/alerts/recent", params={"token": TOKEN}, headers=H)
+    r = client.get("/api/alerts/recent", headers=AUTH_HEADERS)
     data = r.json()
     assert data["alerting_configured"] is True
     assert data["total"] == 1
@@ -149,7 +150,7 @@ def test_error_outcome_maps_to_failed(
 ) -> None:
     audit_path = tmp_path / "audit.jsonl"
     _seed_delivery(audit_path, event_id="EVT-ERR", outcome="error", attempts=2)
-    r = client.get("/api/alerts/recent", params={"token": TOKEN}, headers=H)
+    r = client.get("/api/alerts/recent", headers=AUTH_HEADERS)
     alert = r.json()["alerts"][0]
     assert alert["outcome"] == "failed"
     assert alert["attempts"] == 2
@@ -164,7 +165,7 @@ def test_emitted_events_surface(
         [_ops_event(event_id="E-EMIT", occurred_at="2026-07-17T10:00:00.000000Z")],
     )
     monkeypatch.setenv("NOVA_EVENTS_LOG", str(events_path))
-    r = client.get("/api/alerts/recent", params={"token": TOKEN}, headers=H)
+    r = client.get("/api/alerts/recent", headers=AUTH_HEADERS)
     data = r.json()
     assert data["total"] == 1
     alert = data["alerts"][0]
@@ -192,7 +193,7 @@ def test_non_ops_events_in_log_are_ignored(
         ],
     )
     monkeypatch.setenv("NOVA_EVENTS_LOG", str(events_path))
-    r = client.get("/api/alerts/recent", params={"token": TOKEN}, headers=H)
+    r = client.get("/api/alerts/recent", headers=AUTH_HEADERS)
     assert r.json() == {"alerts": [], "total": 0, "alerting_configured": False}
 
 
@@ -212,7 +213,7 @@ def test_delivered_event_not_double_counted(
 
     os.environ["NOVA_EVENTS_LOG"] = str(events_path)
     try:
-        r = client.get("/api/alerts/recent", params={"token": TOKEN}, headers=H)
+        r = client.get("/api/alerts/recent", headers=AUTH_HEADERS)
     finally:
         os.environ.pop("NOVA_EVENTS_LOG", None)
     data = r.json()
@@ -234,7 +235,7 @@ def test_merged_sorted_desc_and_limit(
     )
     monkeypatch.setenv("NOVA_EVENTS_LOG", str(events_path))
     r = client.get(
-        "/api/alerts/recent", params={"token": TOKEN, "limit": 2}, headers=H
+        "/api/alerts/recent", params={"limit": 2}, headers=AUTH_HEADERS
     )
     data = r.json()
     assert data["total"] == 3  # full merged count
@@ -243,10 +244,10 @@ def test_merged_sorted_desc_and_limit(
 
 def test_limit_bounds_are_enforced(client: TestClient) -> None:
     assert client.get(
-        "/api/alerts/recent", params={"token": TOKEN, "limit": 0}, headers=H
+        "/api/alerts/recent", params={"limit": 0}, headers=AUTH_HEADERS
     ).status_code == 422
     assert client.get(
-        "/api/alerts/recent", params={"token": TOKEN, "limit": 201}, headers=H
+        "/api/alerts/recent", params={"limit": 201}, headers=AUTH_HEADERS
     ).status_code == 422
 
 
@@ -267,7 +268,7 @@ def test_malformed_lines_skipped_not_fatal(
     with events_path.open("a", encoding="utf-8") as fh:
         fh.write("not json either\n")
     monkeypatch.setenv("NOVA_EVENTS_LOG", str(events_path))
-    r = client.get("/api/alerts/recent", params={"token": TOKEN}, headers=H)
+    r = client.get("/api/alerts/recent", headers=AUTH_HEADERS)
     data = r.json()
     assert data["total"] == 2
     assert {a["id"] for a in data["alerts"]} == {"E-OK"} | {
@@ -292,7 +293,7 @@ def test_large_events_log_stays_bounded_and_returns_newest(
     )
     monkeypatch.setenv("NOVA_EVENTS_LOG", str(events_path))
     r = client.get(
-        "/api/alerts/recent", params={"token": TOKEN, "limit": 5}, headers=H
+        "/api/alerts/recent", params={"limit": 5}, headers=AUTH_HEADERS
     )
     data = r.json()
     assert [a["id"] for a in data["alerts"]] == [
@@ -306,7 +307,7 @@ def test_missing_files_never_500(
 ) -> None:
     monkeypatch.setenv("NOVA_ALERTS_AUDIT_LOG", str(tmp_path / "nope" / "audit.jsonl"))
     monkeypatch.setenv("NOVA_EVENTS_LOG", str(tmp_path / "nope" / "events.jsonl"))
-    r = client.get("/api/alerts/recent", params={"token": TOKEN}, headers=H)
+    r = client.get("/api/alerts/recent", headers=AUTH_HEADERS)
     assert r.status_code == 200
     assert r.json()["total"] == 0
 
@@ -342,7 +343,7 @@ def test_delivery_row_carries_the_recorded_run_link(client: TestClient, tmp_path
             },
         },
     )
-    r = client.get("/api/alerts/recent", params={"token": TOKEN}, headers=H)
+    r = client.get("/api/alerts/recent", headers=AUTH_HEADERS)
     alert = r.json()["alerts"][0]
     # Carried under a name that says what it is: a claim the failed seal no
     # longer vouches for, next to the capsule that actually failed.
@@ -368,7 +369,7 @@ def test_row_without_a_recorded_run_says_none_never_a_guess(
         event_type="ops.seal.verify_failed",
         subject="capsule:run-1",
     )
-    r = client.get("/api/alerts/recent", params={"token": TOKEN}, headers=H)
+    r = client.get("/api/alerts/recent", headers=AUTH_HEADERS)
     alert = r.json()["alerts"][0]
     assert alert["claimed_run_id"] is None
     assert alert["capsule_dir"] is None
@@ -390,7 +391,7 @@ def test_emitted_row_carries_the_run_link_from_the_event_payload(
     )
     _write_events(events_path, [event])
     monkeypatch.setenv("NOVA_EVENTS_LOG", str(events_path))
-    r = client.get("/api/alerts/recent", params={"token": TOKEN}, headers=H)
+    r = client.get("/api/alerts/recent", headers=AUTH_HEADERS)
     alert = r.json()["alerts"][0]
     assert alert["claimed_run_id"] == "run-9"
     assert alert["first_divergence"] is None
@@ -416,7 +417,7 @@ def test_a_run_id_that_is_not_a_plain_ref_is_dropped(
             "first_divergence": {"path": 3},
         },
     )
-    r = client.get("/api/alerts/recent", params={"token": TOKEN}, headers=H)
+    r = client.get("/api/alerts/recent", headers=AUTH_HEADERS)
     alert = r.json()["alerts"][0]
     assert alert["claimed_run_id"] is None
     assert alert["first_divergence"] is None
@@ -436,5 +437,5 @@ def test_first_divergence_stream_is_bounded(client: TestClient, tmp_path: Path) 
             "first_divergence": {"path": "x.jsonl", "reason": "modified", "stream": "s" * 5000},
         },
     )
-    r = client.get("/api/alerts/recent", params={"token": TOKEN}, headers=H)
+    r = client.get("/api/alerts/recent", headers=AUTH_HEADERS)
     assert len(r.json()["alerts"][0]["first_divergence"]["stream"]) <= 64

@@ -19,6 +19,7 @@ from novafabric.serve.app import create_app  # noqa: E402
 
 TOKEN = "test-token-1234567890abcdef"
 LOCALHOST_HEADERS = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**LOCALHOST_HEADERS, "Authorization": f"Bearer {TOKEN}"}
 
 
 @pytest.fixture()
@@ -57,7 +58,7 @@ def test_metrics_requires_token(client: TestClient) -> None:
 def test_metrics_with_token(client: TestClient) -> None:
     pytest.importorskip("prometheus_client")
     client.get("/livez", headers=LOCALHOST_HEADERS)
-    resp = client.get("/metrics", params={"token": TOKEN}, headers=LOCALHOST_HEADERS)
+    resp = client.get("/metrics", headers=AUTH_HEADERS)
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/plain")
     text = resp.text
@@ -74,7 +75,7 @@ def test_readyz_sets_serve_gauge(client: TestClient) -> None:
     pytest.importorskip("prometheus_client")
     assert client.get("/readyz", headers=LOCALHOST_HEADERS).status_code == 200
     text = client.get(
-        "/metrics", params={"token": TOKEN}, headers=LOCALHOST_HEADERS
+        "/metrics", headers=AUTH_HEADERS
     ).text
     assert 'nova_readyz_check_status{app="serve",check="db"} 1.0' in text
     # skipped never fails readiness, so it reads as passing (1).
@@ -96,7 +97,7 @@ def test_readyz_gauge_flips_on_broken_db(tmp_path: Path) -> None:
     db_path.mkdir()
     assert c.get("/readyz", headers=LOCALHOST_HEADERS).status_code == 503
     text = c.get(
-        "/metrics", params={"token": TOKEN}, headers=LOCALHOST_HEADERS
+        "/metrics", headers=AUTH_HEADERS
     ).text
     assert 'nova_readyz_check_status{app="serve",check="db"} 0.0' in text
 

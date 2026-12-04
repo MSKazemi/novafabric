@@ -38,6 +38,7 @@ from novafabric.server.api_keys import create_key, parse_key, revoke_key
 
 TOKEN = "testtoken"
 H = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**H, "Authorization": f"Bearer {TOKEN}"}
 
 _ALERTS_ENV = [
     "NOVA_ALERTS_WEBHOOK",
@@ -305,7 +306,7 @@ def test_dashboard_audit_route_json_shape(client: TestClient) -> None:
         actor_token_fp="ff00ff00",
     )
     r = client.get(
-        "/api/reports/dashboard-audit", params={"token": TOKEN}, headers=H
+        "/api/reports/dashboard-audit", headers=AUTH_HEADERS
     )
     assert r.status_code == 200
     body = r.json()
@@ -315,8 +316,8 @@ def test_dashboard_audit_route_json_shape(client: TestClient) -> None:
     # action filter is whitelisted
     r2 = client.get(
         "/api/reports/dashboard-audit",
-        params={"token": TOKEN, "action": "no-such-action"},
-        headers=H,
+        params={"action": "no-such-action"},
+        headers=AUTH_HEADERS,
     )
     assert r2.json()["count"] == 0
 
@@ -330,8 +331,8 @@ def test_api_key_inventory_route_csv_roundtrip(tmp_path: Path) -> None:
     client = TestClient(app)
     r = client.get(
         "/api/reports/api-key-inventory",
-        params={"token": TOKEN, "format": "csv"},
-        headers=H,
+        params={"format": "csv"},
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("text/csv")
@@ -350,7 +351,7 @@ def test_api_key_inventory_route_csv_roundtrip(tmp_path: Path) -> None:
 
 def test_compliance_posture_route_requires_run_id(client: TestClient) -> None:
     r = client.get(
-        "/api/reports/compliance-posture", params={"token": TOKEN}, headers=H
+        "/api/reports/compliance-posture", headers=AUTH_HEADERS
     )
     assert r.status_code == 422
     assert "run_id" in r.json()["detail"]
@@ -366,8 +367,8 @@ def test_compliance_posture_route_populated(tmp_path: Path) -> None:
     client = TestClient(app)
     r = client.get(
         "/api/reports/compliance-posture",
-        params={"token": TOKEN, "run_id": "01HTESTRUN0000000000000002"},
-        headers=H,
+        params={"run_id": "01HTESTRUN0000000000000002"},
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200
     body = r.json()
@@ -378,14 +379,14 @@ def test_compliance_posture_route_populated(tmp_path: Path) -> None:
 def test_data_route_rejects_unknown_format(client: TestClient) -> None:
     r = client.get(
         "/api/reports/alert-digest",
-        params={"token": TOKEN, "format": "docx"},
-        headers=H,
+        params={"format": "docx"},
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 422
 
 
 def test_catalog_includes_r4_reports(client: TestClient) -> None:
-    r = client.get("/api/reports/catalog", params={"token": TOKEN}, headers=H)
+    r = client.get("/api/reports/catalog", headers=AUTH_HEADERS)
     entries = {e["report_id"]: e for e in r.json()["reports"]}
     assert set(R4_IDS) <= set(entries)
     assert set(entries) == set(REPORTS)
@@ -404,8 +405,8 @@ def test_alert_digest_html_export_has_derived_chart(
     _seed_delivery(audit_path, event_id="ERR1", outcome="error")
     r = client.get(
         "/api/reports/alert-digest/export",
-        params={"token": TOKEN, "format": "html"},
-        headers=H,
+        params={"format": "html"},
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200
     assert r.headers["content-disposition"].endswith('filename="alert-digest.html"')
@@ -424,12 +425,8 @@ def test_compliance_posture_html_export_has_no_chart(tmp_path: Path) -> None:
     client = TestClient(app)
     r = client.get(
         "/api/reports/compliance-posture/export",
-        params={
-            "token": TOKEN,
-            "format": "html",
-            "run_id": "01HTESTRUN0000000000000003",
-        },
-        headers=H,
+        params={"format": "html", "run_id": "01HTESTRUN0000000000000003"},
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200
     assert "<svg" not in r.text  # chart deliberately omitted (honesty rule)

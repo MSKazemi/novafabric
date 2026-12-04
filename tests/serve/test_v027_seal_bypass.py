@@ -20,6 +20,7 @@ from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-v027bypass"
 H = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**H, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 LONG_REASON = "Emergency hotfix required due to critical security vulnerability. Authorized by CTO per incident response procedure IR-2026-001."
 
@@ -79,9 +80,9 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
 def test_bypass_reason_too_short(client: TestClient) -> None:
     key_pem, cert_pem = _gen_key_cert()
     r = client.post(
-        "/api/seal/run-001/bypass?token=" + VALID_TOKEN,
+        "/api/seal/run-001/bypass",
         json={"reason": "short", "duration_hours": 24, "key_pem": key_pem, "cert_pem": cert_pem},
-        headers=H,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 422
     assert "reason" in r.text.lower()
@@ -90,9 +91,9 @@ def test_bypass_reason_too_short(client: TestClient) -> None:
 def test_bypass_duration_zero(client: TestClient) -> None:
     key_pem, cert_pem = _gen_key_cert()
     r = client.post(
-        "/api/seal/run-001/bypass?token=" + VALID_TOKEN,
+        "/api/seal/run-001/bypass",
         json={"reason": LONG_REASON, "duration_hours": 0, "key_pem": key_pem, "cert_pem": cert_pem},
-        headers=H,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 422
     assert "duration_hours" in r.text.lower()
@@ -101,9 +102,9 @@ def test_bypass_duration_zero(client: TestClient) -> None:
 def test_bypass_duration_too_long(client: TestClient) -> None:
     key_pem, cert_pem = _gen_key_cert()
     r = client.post(
-        "/api/seal/run-001/bypass?token=" + VALID_TOKEN,
+        "/api/seal/run-001/bypass",
         json={"reason": LONG_REASON, "duration_hours": 200, "key_pem": key_pem, "cert_pem": cert_pem},
-        headers=H,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 422
 
@@ -111,9 +112,9 @@ def test_bypass_duration_too_long(client: TestClient) -> None:
 def test_bypass_missing_key(client: TestClient) -> None:
     _, cert_pem = _gen_key_cert()
     r = client.post(
-        "/api/seal/run-001/bypass?token=" + VALID_TOKEN,
+        "/api/seal/run-001/bypass",
         json={"reason": LONG_REASON, "duration_hours": 24, "key_pem": "", "cert_pem": cert_pem},
-        headers=H,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 422
     assert "key_pem" in r.text.lower()
@@ -122,9 +123,9 @@ def test_bypass_missing_key(client: TestClient) -> None:
 def test_bypass_missing_cert(client: TestClient) -> None:
     key_pem, _ = _gen_key_cert()
     r = client.post(
-        "/api/seal/run-001/bypass?token=" + VALID_TOKEN,
+        "/api/seal/run-001/bypass",
         json={"reason": LONG_REASON, "duration_hours": 24, "key_pem": key_pem, "cert_pem": ""},
-        headers=H,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 422
     assert "cert_pem" in r.text.lower()
@@ -133,9 +134,9 @@ def test_bypass_missing_cert(client: TestClient) -> None:
 def test_bypass_invalid_cert_pem(client: TestClient) -> None:
     key_pem, _ = _gen_key_cert()
     r = client.post(
-        "/api/seal/run-001/bypass?token=" + VALID_TOKEN,
+        "/api/seal/run-001/bypass",
         json={"reason": LONG_REASON, "duration_hours": 24, "key_pem": key_pem, "cert_pem": "not-a-cert"},
-        headers=H,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 422
 
@@ -157,7 +158,7 @@ def test_bypass_requires_auth(client: TestClient) -> None:
 def test_bypass_success(client: TestClient, tmp_path: Path) -> None:
     key_pem, cert_pem = _gen_key_cert()
     r = client.post(
-        "/api/seal/run-abc/bypass?token=" + VALID_TOKEN,
+        "/api/seal/run-abc/bypass",
         json={
             "reason": LONG_REASON,
             "duration_hours": 48,
@@ -165,7 +166,7 @@ def test_bypass_success(client: TestClient, tmp_path: Path) -> None:
             "cert_pem": cert_pem,
             "target_env": "staging",
         },
-        headers=H,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200, r.text
     data = r.json()
@@ -179,9 +180,9 @@ def test_bypass_success(client: TestClient, tmp_path: Path) -> None:
 def test_bypass_default_env_is_production(client: TestClient) -> None:
     key_pem, cert_pem = _gen_key_cert()
     r = client.post(
-        "/api/seal/run-xyz/bypass?token=" + VALID_TOKEN,
+        "/api/seal/run-xyz/bypass",
         json={"reason": LONG_REASON, "duration_hours": 24, "key_pem": key_pem, "cert_pem": cert_pem},
-        headers=H,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200, r.text
     assert r.json()["target_env"] == "production"

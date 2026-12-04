@@ -73,7 +73,7 @@ def _stats(base: Path, db_path: Path, *, indexed: bool) -> dict:  # type: ignore
             conn.close()
     app = create_app(token=TOKEN, capsule_dir=base, db_path=db_path, static_dir=None)
     with TestClient(app) as client:
-        response = client.get(f"/api/stats?token={TOKEN}", headers=HEADERS)
+        response = client.get("/api/stats", headers={**HEADERS, "Authorization": f"Bearer {TOKEN}"})
     assert response.status_code == 200, response.text
     return response.json()  # type: ignore[no-any-return]
 
@@ -191,7 +191,7 @@ def test_stats_refuses_the_incomplete_count_when_the_index_is_behind(tmp_path: P
     _capsule(base, INCOMPLETE, finished=False)
     app = create_app(token=TOKEN, capsule_dir=base, db_path=db_path, static_dir=None)
     # No lifespan: the background refresh would index the new capsule first.
-    body = TestClient(app).get(f"/api/stats?token={TOKEN}", headers=HEADERS).json()
+    body = TestClient(app).get("/api/stats", headers={**HEADERS, "Authorization": f"Bearer {TOKEN}"}).json()
     assert body["aggregate"]["computable"] is False
     assert body["run_count"] is None
     assert body["incomplete_run_count"] is None  # refused with the run counts, not 1

@@ -121,8 +121,7 @@ def _http_promote(db: Path, capsules: Path, to: str, force: bool, *, by_id: bool
             url = f"/api/assets/{NAME}/{VERSION}/promote"
         return c.post(
             url,
-            params={"token": TOKEN},
-            headers=H,
+            headers={**H, "Authorization": f"Bearer {TOKEN}"},
             json={"to_status": to, "confirmed": True, "force": force},
         )
 
@@ -202,8 +201,7 @@ def test_the_policy_subject_is_the_authenticated_credential_not_the_body(
     with TestClient(app) as c:
         res = c.post(
             f"/api/assets/{NAME}/{VERSION}/promote",
-            params={"token": TOKEN},
-            headers=H,
+            headers={**H, "Authorization": f"Bearer {TOKEN}"},
             json={"to_status": "production", "confirmed": True, "actor": "trusted-release-bot"},
         )
     assert res.status_code == 200, res.text

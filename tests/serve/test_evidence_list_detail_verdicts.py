@@ -31,7 +31,7 @@ from novafabric.evidence.signing import LocalSigner, generate_keypair
 
 TOKEN = "evidence-list-token"
 HOST = {"host": "127.0.0.1:4321"}
-AUTH = {"token": TOKEN}
+AUTH_HEADERS = {**HOST, "Authorization": f"Bearer {TOKEN}"}
 RUN_ID = "01HEVIDENCELISTDETAIL00000"
 VICTIM = "victim-run"
 
@@ -103,7 +103,7 @@ def create_app_for(runs: Path, tmp: Path) -> Any:
 
 
 def _listed(client: TestClient) -> dict[str, dict[str, Any]]:
-    r = client.get("/api/evidence", params=AUTH, headers=HOST)
+    r = client.get("/api/evidence", headers=AUTH_HEADERS)
     assert r.status_code == 200, r.text
     return {b["bundle_id"]: b for b in r.json()["bundles"]}
 
@@ -120,10 +120,10 @@ def test_list_verified_is_the_real_verifier_verdict(env: dict[str, Any]) -> None
 
 def test_detail_reports_the_signed_run_and_the_verdict(env: dict[str, Any]) -> None:
     client = env["client"]
-    genuine = client.get("/api/evidence/genuine", params=AUTH, headers=HOST).json()
+    genuine = client.get("/api/evidence/genuine", headers=AUTH_HEADERS).json()
     assert genuine["run_id"] == RUN_ID
     assert genuine["verified"] is True
-    relabel = client.get("/api/evidence/relabel", params=AUTH, headers=HOST).json()
+    relabel = client.get("/api/evidence/relabel", headers=AUTH_HEADERS).json()
     assert relabel["run_id"] != VICTIM
     assert relabel["verified"] is False
     assert relabel["manifest"]["run_id"] == VICTIM  # shown as data, never as the run
@@ -162,8 +162,8 @@ def test_an_oversized_manifest_is_never_read_whole(
     listed = _listed(client)
     assert listed["bomb"]["verified"] is False
     assert listed["bomb"]["run_id"] == "bomb"  # the bundle id, not the manifest's label
-    detail = client.get("/api/evidence/bomb", params=AUTH, headers=HOST)
+    detail = client.get("/api/evidence/bomb", headers=AUTH_HEADERS)
     assert detail.status_code == 413, detail.text
-    verify = client.post("/api/evidence/bomb/verify", params=AUTH, headers=HOST)
+    verify = client.post("/api/evidence/bomb/verify", headers=AUTH_HEADERS)
     assert verify.status_code == 413, verify.text
 

@@ -32,6 +32,7 @@ runner = CliRunner()
 REGISTRY = "prod"
 TOKEN = "hold-store-token"
 HEADERS = {"host": "127.0.0.1:4321", "content-type": "application/json"}
+AUTH_HEADERS = {**HEADERS, "Authorization": f"Bearer {TOKEN}"}
 OLD = datetime.now(tz=timezone.utc) - timedelta(days=400)
 
 _POLICY = """
@@ -86,7 +87,7 @@ def ws(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Workspace:
 
 def _api_place(tc: TestClient, registry: str = REGISTRY) -> str:
     r = tc.post(
-        "/api/holds", params={"token": TOKEN}, headers=HEADERS,
+        "/api/holds", headers=AUTH_HEADERS,
         json={"registry": registry, "reason": "SEC examination"},
     )
     assert r.status_code == 200, r.text
@@ -167,7 +168,7 @@ def test_cli_placed_hold_blocks_server_delete(ws: Workspace) -> None:
 
 def test_cli_placed_hold_listed_by_api(ws: Workspace) -> None:
     hold_id = _cli_place()
-    r = ws.api().get("/api/holds", params={"token": TOKEN}, headers=HEADERS)
+    r = ws.api().get("/api/holds", headers=AUTH_HEADERS)
     assert r.status_code == 200
     ids = [h["hold_id"] for reg in r.json()["registries"] for h in reg["holds"]]
     assert ids == [hold_id]
@@ -181,7 +182,7 @@ def test_release_works_across_surfaces(ws: Workspace) -> None:
     cli_hold = _cli_place()
     released = runner.invoke(cli_app, ["hold", "release", api_hold])
     assert released.exit_code == 0, released.output
-    r = tc.post(f"/api/holds/{cli_hold}/release", params={"token": TOKEN}, headers=HEADERS)
+    r = tc.post(f"/api/holds/{cli_hold}/release", headers=AUTH_HEADERS)
     assert r.status_code == 200, r.text
     assert "No active holds" in runner.invoke(cli_app, ["hold", "list", REGISTRY]).output
     _apply()
@@ -233,7 +234,7 @@ def test_legacy_serve_hold_beside_custom_capsule_dir_still_blocks_sweep(
     assert r.exit_code == 0, r.output
     assert cap.is_dir()
     listed = ws.api(capsule_dir=custom).get(
-        "/api/holds", params={"token": TOKEN}, headers=HEADERS
+        "/api/holds", headers=AUTH_HEADERS
     )
     assert listed.json()["total_active"] == 1
 
@@ -242,8 +243,8 @@ def test_legacy_hold_can_be_released_from_either_surface(ws: Workspace) -> None:
     _legacy_hold(ws.cwd / ".novafabric" / "registries", "hold-oldcli")
     _legacy_hold(ws.home / "registries", "hold-oldapi")
     assert runner.invoke(cli_app, ["hold", "release", "hold-oldapi"]).exit_code == 0
-    r = ws.api().post("/api/holds/hold-oldcli/release", params={"token": TOKEN},
-                      headers=HEADERS)
+    r = ws.api().post("/api/holds/hold-oldcli/release",
+                      headers=AUTH_HEADERS)
     assert r.status_code == 200, r.text
     assert "No active holds" in runner.invoke(cli_app, ["hold", "list", REGISTRY]).output
 

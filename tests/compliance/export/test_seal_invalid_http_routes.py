@@ -22,7 +22,6 @@ from novafabric.serve.app import create_app
 from .test_seal_invalid_is_refused import _damage, _sealed_capsule, _unsealed_capsule
 
 TOKEN = "seal-http-token"
-AUTH = {"token": TOKEN}
 HOST = {"host": "127.0.0.1:4321"}
 _REFUSAL = "failed seal verification"
 
@@ -36,7 +35,7 @@ def stack(tmp_path: Path) -> tuple[TestClient, Path]:
 
 
 def _post(client: TestClient, path: str, run_id: str) -> Any:
-    return client.post(path, params=AUTH, headers=HOST, json={"run_id": run_id})
+    return client.post(path, headers={**HOST, "Authorization": f"Bearer {TOKEN}"}, json={"run_id": run_id})
 
 
 @pytest.mark.parametrize("how", ["edit-stream", "edit-manifest", "corrupt-dsse"])
@@ -58,7 +57,7 @@ def _examiner_post(client: TestClient, fmt: str, run_id: str) -> Any:
     body: dict[str, Any] = {"run_id": run_id}
     if fmt == "iso42001":
         body["period"] = "2023-01-01/2025-12-31"  # the fixture capsules are dated 2024
-    return client.post(f"/api/compliance/examiner/{fmt}", params=AUTH, headers=HOST, json=body)
+    return client.post(f"/api/compliance/examiner/{fmt}", headers={**HOST, "Authorization": f"Bearer {TOKEN}"}, json=body)
 
 
 @pytest.mark.parametrize("fmt", _EXAMINER)

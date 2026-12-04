@@ -20,6 +20,7 @@ from novafabric.viz.report_html import render_report_html
 
 TOKEN = "testtoken"
 H = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**H, "Authorization": f"Bearer {TOKEN}"}
 
 
 @pytest.fixture()
@@ -62,7 +63,7 @@ def test_export_requires_token(client: TestClient) -> None:
 
 def test_catalog_lists_registry(client: TestClient) -> None:
     c = client
-    r = c.get(f"/api/reports/catalog?token={TOKEN}", headers=H)
+    r = c.get("/api/reports/catalog", headers=AUTH_HEADERS)
     assert r.status_code == 200
     entries = {e["report_id"]: e for e in r.json()["reports"]}
     assert set(entries) == set(REPORTS)
@@ -75,7 +76,7 @@ def test_html_export_is_self_contained_with_chart(
     client: TestClient,
 ) -> None:
     c = client
-    r = c.get(f"/api/reports/throughput/export?token={TOKEN}&format=html", headers=H)
+    r = c.get("/api/reports/throughput/export?format=html", headers=AUTH_HEADERS)
     assert r.status_code == 200
     assert r.headers["content-disposition"].endswith('filename="throughput.html"')
     html = r.text
@@ -88,7 +89,7 @@ def test_html_export_is_self_contained_with_chart(
 
 def test_html_export_without_chart(client: TestClient) -> None:
     c = client
-    r = c.get(f"/api/reports/executive-summary/export?token={TOKEN}&format=html", headers=H)
+    r = c.get("/api/reports/executive-summary/export?format=html", headers=AUTH_HEADERS)
     assert r.status_code == 200
     assert "<svg" not in r.text
 
@@ -97,23 +98,23 @@ def test_eval_regression_chart_needs_suite_filter(
     client: TestClient,
 ) -> None:
     c = client
-    r = c.get(f"/api/reports/eval-regression/export?token={TOKEN}&format=html", headers=H)
+    r = c.get("/api/reports/eval-regression/export?format=html", headers=AUTH_HEADERS)
     assert r.status_code == 200
     assert "<svg" not in r.text  # no single-suite filter → no line chart
 
 
 def test_required_filters_enforced(client: TestClient) -> None:
     c = client
-    r = c.get(f"/api/reports/capsule-compare/export?token={TOKEN}", headers=H)
+    r = c.get("/api/reports/capsule-compare/export", headers=AUTH_HEADERS)
     assert r.status_code == 422
     assert "run_a" in r.json()["detail"]
 
 
 def test_unknown_report_and_format(client: TestClient) -> None:
     c = client
-    assert c.get(f"/api/reports/nope/export?token={TOKEN}", headers=H).status_code == 404
+    assert c.get("/api/reports/nope/export", headers=AUTH_HEADERS).status_code == 404
     assert (
-        c.get(f"/api/reports/throughput/export?token={TOKEN}&format=docx", headers=H).status_code
+        c.get("/api/reports/throughput/export?format=docx", headers=AUTH_HEADERS).status_code
         == 422
     )
 
@@ -130,7 +131,7 @@ def test_pdf_degrades_501_without_weasyprint(
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", _no_weasyprint)
-    r = c.get(f"/api/reports/throughput/export?token={TOKEN}&format=pdf", headers=H)
+    r = c.get("/api/reports/throughput/export?format=pdf", headers=AUTH_HEADERS)
     assert r.status_code == 501
     assert "novafabric[compliance]" in r.json()["detail"]
 
@@ -140,7 +141,7 @@ def test_pdf_happy_path_when_weasyprint_present(
 ) -> None:
     pytest.importorskip("weasyprint")
     c = client
-    r = c.get(f"/api/reports/throughput/export?token={TOKEN}&format=pdf", headers=H)
+    r = c.get("/api/reports/throughput/export?format=pdf", headers=AUTH_HEADERS)
     assert r.status_code == 200
     assert r.headers["content-type"] == "application/pdf"
     assert r.content.startswith(b"%PDF")

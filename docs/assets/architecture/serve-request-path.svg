@@ -70,7 +70,7 @@ text{font-family:ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvet
 <rect class="f-cap" x="22" y="230" width="130" height="4" rx="2"/>
 <text class="h" x="34" y="254" text-anchor="start">Client</text>
 <text class="t" x="34" y="276" text-anchor="start">Bearer header</text>
-<text class="t" x="34" y="293" text-anchor="start">or ?token=</text>
+<text class="t" x="34" y="293" text-anchor="start">(SSE: ?token=)</text>
 <text class="t" x="34" y="310" text-anchor="start">browser / curl</text>
 <rect class="card" x="182" y="230" width="140" height="104" rx="10"/>
 <rect class="f-rep" x="182" y="230" width="140" height="4" rx="2"/>

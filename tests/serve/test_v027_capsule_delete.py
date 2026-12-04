@@ -20,8 +20,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-v027del"
-TOKEN_Q = f"token={VALID_TOKEN}"
 H = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**H, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 def _make_capsule(capsule_dir: Path, run_id: str) -> Path:
@@ -70,20 +70,20 @@ def client(capsule_dir: Path, tmp_path: Path) -> Iterator[TestClient]:
 
 def test_delete_nonexistent_capsule_returns_404(client: TestClient) -> None:
     """Deleting a run_id that does not exist returns 404."""
-    r = client.delete("/api/runs/no-such-run", params={"token": VALID_TOKEN}, headers=H)
+    r = client.delete("/api/runs/no-such-run", headers=AUTH_HEADERS)
     assert r.status_code == 404
     assert "not found" in r.json()["detail"].lower()
 
 
 def test_delete_invalid_run_id_with_dotdot_returns_400(client: TestClient) -> None:
     """run_id containing '..' is rejected with 400 (path traversal guard)."""
-    r = client.delete("/api/runs/..%2Fetc%2Fpasswd", params={"token": VALID_TOKEN}, headers=H)
+    r = client.delete("/api/runs/..%2Fetc%2Fpasswd", headers=AUTH_HEADERS)
     assert r.status_code in (400, 404)  # 404 = path guard encoded, 400 = decoded guard
 
 
 def test_delete_invalid_run_id_dotdot_decoded(client: TestClient) -> None:
     """run_id containing '..' as separate path segment returns 400."""
-    r = client.delete("/api/runs/foo..bar", params={"token": VALID_TOKEN}, headers=H)
+    r = client.delete("/api/runs/foo..bar", headers=AUTH_HEADERS)
     # "foo..bar" contains ".." — blocked
     assert r.status_code == 400
     assert "invalid" in r.json()["detail"].lower()
@@ -116,7 +116,7 @@ def test_delete_blocked_by_active_legal_hold(
         static_dir=None,
     )
     with TestClient(app) as tc:
-        r = tc.delete(f"/api/runs/{run_id}", params={"token": VALID_TOKEN}, headers=H)
+        r = tc.delete(f"/api/runs/{run_id}", headers=AUTH_HEADERS)
 
     assert r.status_code == 409
     body = r.json()["detail"]
@@ -152,7 +152,7 @@ def test_delete_released_hold_allows_deletion(
         static_dir=None,
     )
     with TestClient(app) as tc:
-        r = tc.delete(f"/api/runs/{run_id}", params={"token": VALID_TOKEN}, headers=H)
+        r = tc.delete(f"/api/runs/{run_id}", headers=AUTH_HEADERS)
 
     assert r.status_code == 200, r.text  # the body names the cause of a 500
     body = r.json()
@@ -167,7 +167,7 @@ def test_delete_success_removes_directory(client: TestClient, capsule_dir: Path)
     _make_capsule(capsule_dir, run_id)
     assert (capsule_dir / run_id).is_dir()
 
-    r = client.delete(f"/api/runs/{run_id}", params={"token": VALID_TOKEN}, headers=H)
+    r = client.delete(f"/api/runs/{run_id}", headers=AUTH_HEADERS)
 
     assert r.status_code == 200, r.text  # the body names the cause of a 500
     body = r.json()
@@ -183,7 +183,7 @@ def test_delete_requires_auth(client: TestClient, capsule_dir: Path) -> None:
     run_id = "run-auth-guard"
     _make_capsule(capsule_dir, run_id)
 
-    r = client.delete(f"/api/runs/{run_id}", params={"token": "wrong-token"}, headers=H)
+    r = client.delete(f"/api/runs/{run_id}", headers={**H, "Authorization": "Bearer wrong-token"})
     assert r.status_code == 401
     # Capsule should still exist
     assert (capsule_dir / run_id).is_dir()
@@ -196,8 +196,8 @@ def test_delete_force_flag_accepted(client: TestClient, capsule_dir: Path) -> No
 
     r = client.delete(
         f"/api/runs/{run_id}",
-        params={"token": VALID_TOKEN, "force": "true"},
-        headers=H,
+        params={"force": "true"},
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200, r.text  # the body names the cause of a 500
     assert r.json()["ok"] is True
@@ -232,8 +232,8 @@ def test_delete_force_still_blocked_by_active_hold(
     with TestClient(app) as tc:
         r = tc.delete(
             f"/api/runs/{run_id}",
-            params={"token": VALID_TOKEN, "force": "true"},
-            headers=H,
+            params={"force": "true"},
+            headers=AUTH_HEADERS,
         )
 
     assert r.status_code == 409
@@ -246,7 +246,7 @@ def test_delete_refuses_a_run_id_that_is_not_one_segment(
 ) -> None:
     """Only one safe path segment is a run id; the store and its other capsules stay."""
     keep = _make_capsule(capsule_dir, "keep-me")
-    r = client.delete(f"/api/runs/{encoded}", params={"token": VALID_TOKEN}, headers=H)
+    r = client.delete(f"/api/runs/{encoded}", headers=AUTH_HEADERS)
     assert r.status_code == 400, r.text
     assert "invalid run_id" in r.json()["detail"]
     assert (keep / "capsule.yaml").is_file()
@@ -257,7 +257,7 @@ def test_delete_one_run_leaves_its_siblings(client: TestClient, capsule_dir: Pat
     """A legitimate id still deletes exactly that capsule."""
     _make_capsule(capsule_dir, "run-gone")
     keep = _make_capsule(capsule_dir, "run-stays")
-    r = client.delete("/api/runs/run-gone", params={"token": VALID_TOKEN}, headers=H)
+    r = client.delete("/api/runs/run-gone", headers=AUTH_HEADERS)
     assert r.status_code == 200, r.text
     assert not (capsule_dir / "run-gone").exists()
     assert (keep / "capsule.yaml").is_file()

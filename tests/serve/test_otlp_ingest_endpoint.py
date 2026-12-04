@@ -31,6 +31,7 @@ from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-1234567890abcdef"
 HEADERS = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"}
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "otlp"
 
 
@@ -62,16 +63,16 @@ def test_otlp_ingest_requires_token(client: TestClient) -> None:
 
 def test_otlp_ingest_rejects_bad_token(client: TestClient) -> None:
     resp = client.post(
-        "/api/otlp/v1/traces?token=wrong-token", json=_valid_payload(), headers=HEADERS
+        "/api/otlp/v1/traces", json=_valid_payload(), headers={**HEADERS, "Authorization": "Bearer wrong-token"}
     )
     assert resp.status_code == 401
 
 
 def test_otlp_ingest_malformed_payload_is_400(client: TestClient) -> None:
     resp = client.post(
-        f"/api/otlp/v1/traces?token={VALID_TOKEN}",
+        "/api/otlp/v1/traces",
         json={"resourceSpans": "not-a-list"},
-        headers=HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert resp.status_code == 400
     assert "resourceSpans" in resp.json()["detail"]
@@ -79,7 +80,7 @@ def test_otlp_ingest_malformed_payload_is_400(client: TestClient) -> None:
 
 def test_otlp_ingest_missing_resource_spans_is_400(client: TestClient) -> None:
     resp = client.post(
-        f"/api/otlp/v1/traces?token={VALID_TOKEN}", json={}, headers=HEADERS
+        "/api/otlp/v1/traces", json={}, headers=AUTH_HEADERS
     )
     assert resp.status_code == 400
 
@@ -88,9 +89,9 @@ def test_otlp_ingest_writes_valid_capsule(
     client: TestClient, capsule_base: Path
 ) -> None:
     resp = client.post(
-        f"/api/otlp/v1/traces?token={VALID_TOKEN}",
+        "/api/otlp/v1/traces",
         json=_valid_payload(),
-        headers=HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert resp.status_code == 200
     body = resp.json()
@@ -124,7 +125,7 @@ def test_otlp_ingest_no_genai_spans_writes_nothing(
         "attributes": [{"key": "http.request.method", "value": {"stringValue": "GET"}}],
     }]}]}]}
     resp = client.post(
-        f"/api/otlp/v1/traces?token={VALID_TOKEN}", json=payload, headers=HEADERS
+        "/api/otlp/v1/traces", json=payload, headers=AUTH_HEADERS
     )
     assert resp.status_code == 200
     body = resp.json()
@@ -161,9 +162,9 @@ def test_otlp_ingest_protobuf_body(client: TestClient, capsule_base: Path) -> No
     # OTLP/protobuf ingest (ADR-0177): Content-Type dispatch → same events as JSON.
     pytest.importorskip("opentelemetry.proto.collector.trace.v1.trace_service_pb2")
     resp = client.post(
-        f"/api/otlp/v1/traces?token={VALID_TOKEN}",
+        "/api/otlp/v1/traces",
         content=_protobuf_body(),
-        headers={**HEADERS, "content-type": "application/x-protobuf"},
+        headers={**HEADERS, "content-type": "application/x-protobuf", "Authorization": f"Bearer {VALID_TOKEN}"},
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()
@@ -235,7 +236,7 @@ def seal_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def _post(client: TestClient, payload: dict) -> dict:
     resp = client.post(
-        f"/api/otlp/v1/traces?token={VALID_TOKEN}", json=payload, headers=HEADERS
+        "/api/otlp/v1/traces", json=payload, headers=AUTH_HEADERS
     )
     assert resp.status_code == 200, resp.text
     return resp.json()

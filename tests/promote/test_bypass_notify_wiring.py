@@ -162,9 +162,9 @@ def test_serve_bypass_notifies(
     )
     with TestClient(api) as client:
         res = client.post(
-            f"/api/seal/run-h3/bypass?token={token}",
+            "/api/seal/run-h3/bypass",
             json={"reason": REASON, "duration_hours": 2, "key_pem": key_pem, "cert_pem": cert_pem},
-            headers={"host": "127.0.0.1:4321"},
+            headers={"host": "127.0.0.1:4321", "Authorization": f"Bearer {token}"},
         )
     assert res.status_code == 200, res.text
     bypass_uuid = res.json()["bypass_uuid"]

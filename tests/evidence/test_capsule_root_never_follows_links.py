@@ -505,6 +505,7 @@ def test_cli_baseline_pin_refuses_a_linked_capsule(
 
 SERVER_TOKEN = "server-token-0123456789abcdef"
 HEADERS = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**HEADERS, "Authorization": f"Bearer {SERVER_TOKEN}"}
 
 
 @pytest.fixture()
@@ -558,13 +559,13 @@ def test_serve_evidence_cart_refuses_a_linked_capsule(
     parent.mkdir(exist_ok=True)
     os.symlink(secret, parent / "inputs-stolen")
     r = client.post(
-        f"/api/evidence/cart/export?token={SERVER_TOKEN}",
+        "/api/evidence/cart/export",
         json={
             "items": [_cart_item(clean.name), _cart_item(linked.name)],
             "confirmed": True,
             "accept_unresolved": accept_unresolved,
         },
-        headers=HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 422, r.text
     assert "inputs-stolen" in r.json()["detail"]
@@ -580,9 +581,9 @@ def test_serve_evidence_cart_still_exports_clean_capsules(
     client, runs, _ = serve_env
     a, b = _captured(runs), _captured(runs)
     r = client.post(
-        f"/api/evidence/cart/export?token={SERVER_TOKEN}",
+        "/api/evidence/cart/export",
         json={"items": [_cart_item(a.name), _cart_item(b.name)], "confirmed": True},
-        headers=HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200, r.text
     assert r.json()["capsule_count"] == 2
@@ -597,13 +598,13 @@ def test_serve_score_submission_refuses_a_linked_capsule(
     (cap / "nested").mkdir(exist_ok=True)
     os.symlink(secret, cap / "nested" / "inputs-stolen")
     r = client.post(
-        f"/api/runs/{cap.name}/scores?token={SERVER_TOKEN}",
+        f"/api/runs/{cap.name}/scores",
         json={
             "name": "m", "value": 1.0, "value_type": "numeric", "source": "code",
             "evaluator_id": "ci://x", "subject": subject, "subject_kind": "capsule",
             "eval_card_digest": "sha256:" + "6" * 64,
         },
-        headers=HEADERS,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 422, r.text
     assert CANARY.decode() not in r.text
@@ -624,7 +625,7 @@ def test_serve_maps_any_unhandled_capsule_refusal_to_422(
         raise CapsuleLinkError("capsule /srv/x holds 1 symlink(s)", links=("inputs/x",))
 
     client.app.add_api_route("/api/__test_capsule_refusal", boom)
-    r = client.get(f"/api/__test_capsule_refusal?token={SERVER_TOKEN}", headers=HEADERS)
+    r = client.get("/api/__test_capsule_refusal", headers=AUTH_HEADERS)
     assert r.status_code == 422, r.text
     assert "inputs/x" in r.json()["detail"]
     assert "/srv/x" not in r.text, "no server path in the detail"
@@ -645,7 +646,7 @@ def test_serve_maps_a_special_file_refusal_to_422(
         raise CapsuleSpecialFileError("/srv/x/inputs/pipe is not a regular file")
 
     client.app.add_api_route("/api/__test_special_refusal", boom)
-    r = client.get(f"/api/__test_special_refusal?token={SERVER_TOKEN}", headers=HEADERS)
+    r = client.get("/api/__test_special_refusal", headers=AUTH_HEADERS)
     assert r.status_code == 422, r.text
     assert "/srv/x" not in r.text
     assert "FIFO" in _refusal_reason(CapsuleSpecialFileError("inputs/pipe"))

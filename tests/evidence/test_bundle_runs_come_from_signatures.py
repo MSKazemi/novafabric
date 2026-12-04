@@ -261,14 +261,14 @@ def test_the_verify_route_reports_signed_run_ids_only(
         raise_server_exceptions=False,
     )
 
-    forged = client.post("/api/evidence/relabel/verify", params={"token": TOKEN}, headers=HOST)
+    forged = client.post("/api/evidence/relabel/verify", headers={**HOST, "Authorization": f"Bearer {TOKEN}"})
     body = forged.json()
     assert body["valid"] is False
     assert body["run_id"] != VICTIM
     assert VICTIM not in body["run_ids"]
 
     genuine = client.post(
-        "/api/evidence/genuine/verify", params={"token": TOKEN}, headers=HOST
+        "/api/evidence/genuine/verify", headers={**HOST, "Authorization": f"Bearer {TOKEN}"}
     ).json()
     assert genuine["valid"] is True, genuine["errors"]
     assert genuine["run_id"] is None

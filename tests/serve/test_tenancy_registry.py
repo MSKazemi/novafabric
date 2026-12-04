@@ -285,7 +285,7 @@ def test_doctor_reports_the_tenancy_posture(
     app = create_app(token=token, capsule_dir=capsules, static_mounted_by_caller=True)
     with TestClient(app) as client:
         body = client.get(
-            f"/api/doctor?token={token}", headers={"host": "127.0.0.1:4321"}
+            "/api/doctor", headers={"host": "127.0.0.1:4321", "Authorization": f"Bearer {token}"}
         ).json()
 
     checks = {check["name"]: check for check in body["checks"]}

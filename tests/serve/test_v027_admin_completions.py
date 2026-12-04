@@ -23,8 +23,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-v027admin"
-TOKEN_Q = f"token={VALID_TOKEN}"
 H = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**H, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 @pytest.fixture
@@ -55,8 +55,8 @@ class TestAssignRoleEndpoint:
     def test_assign_role_success(self, client: TestClient) -> None:
         """Assign a valid role to a subject — should return 201 with ok=True."""
         r = client.post(
-            f"/api/admin/roles?{TOKEN_Q}",
-            headers=H,
+            "/api/admin/roles",
+            headers=AUTH_HEADERS,
             json={"subject": "user@example.com", "role": "reader"},
         )
         assert r.status_code == 201
@@ -68,8 +68,8 @@ class TestAssignRoleEndpoint:
     def test_assign_role_invalid_role_422(self, client: TestClient) -> None:
         """Assigning an unknown role should return 422."""
         r = client.post(
-            f"/api/admin/roles?{TOKEN_Q}",
-            headers=H,
+            "/api/admin/roles",
+            headers=AUTH_HEADERS,
             json={"subject": "user@example.com", "role": "superadmin"},
         )
         assert r.status_code == 422
@@ -94,14 +94,14 @@ class TestRevokeRoleEndpoint:
         """Assign then revoke a role — revoke should return 200 with ok=True."""
         # First assign the role
         client.post(
-            f"/api/admin/roles?{TOKEN_Q}",
-            headers=H,
+            "/api/admin/roles",
+            headers=AUTH_HEADERS,
             json={"subject": "alice@example.com", "role": "writer"},
         )
         # Now revoke it
         r = client.delete(
-            f"/api/admin/roles/alice%40example.com/writer?{TOKEN_Q}",
-            headers=H,
+            "/api/admin/roles/alice%40example.com/writer",
+            headers=AUTH_HEADERS,
         )
         assert r.status_code == 200
         data = r.json()
@@ -111,8 +111,8 @@ class TestRevokeRoleEndpoint:
     def test_revoke_role_not_found_404(self, client: TestClient) -> None:
         """Revoking a role that was never assigned should return 404."""
         r = client.delete(
-            f"/api/admin/roles/nobody%40example.com/admin?{TOKEN_Q}",
-            headers=H,
+            "/api/admin/roles/nobody%40example.com/admin",
+            headers=AUTH_HEADERS,
         )
         assert r.status_code == 404
 
@@ -125,7 +125,7 @@ class TestRevokeRoleEndpoint:
 class TestFlushJwksCacheEndpoint:
     def test_flush_jwks_cache_200(self, client: TestClient) -> None:
         """Flush JWKS cache should return 200 with ok=True."""
-        r = client.post(f"/api/admin/flush-jwks-cache?{TOKEN_Q}", headers=H)
+        r = client.post("/api/admin/flush-jwks-cache", headers=AUTH_HEADERS)
         assert r.status_code == 200
         data = r.json()
         assert data["ok"] is True
@@ -145,7 +145,7 @@ class TestFlushJwksCacheEndpoint:
 class TestDbUpgradeEndpoint:
     def test_db_upgrade_head_200(self, client: TestClient) -> None:
         """DB upgrade with head revision should return 200 (ImportError path is ok)."""
-        r = client.post(f"/api/db/upgrade?{TOKEN_Q}", headers=H, json={})
+        r = client.post("/api/db/upgrade", headers=AUTH_HEADERS, json={})
         assert r.status_code == 200
         data = r.json()
         assert "ok" in data
@@ -156,8 +156,8 @@ class TestDbUpgradeEndpoint:
     def test_db_upgrade_custom_revision(self, client: TestClient) -> None:
         """DB upgrade with a custom revision returns that revision in response."""
         r = client.post(
-            f"/api/db/upgrade?{TOKEN_Q}",
-            headers=H,
+            "/api/db/upgrade",
+            headers=AUTH_HEADERS,
             json={"revision": "abc123"},
         )
         assert r.status_code == 200
@@ -198,8 +198,8 @@ class TestCapsuleMigrateEndpoint:
     def test_migrate_missing_source_422(self, client: TestClient) -> None:
         """Missing source field should return 422."""
         r = client.post(
-            f"/api/capsule-migrate?{TOKEN_Q}",
-            headers=H,
+            "/api/capsule-migrate",
+            headers=AUTH_HEADERS,
             json={"output": "/tmp/out"},
         )
         assert r.status_code == 422
@@ -207,8 +207,8 @@ class TestCapsuleMigrateEndpoint:
     def test_migrate_missing_output_422(self, client: TestClient) -> None:
         """Missing output field should return 422."""
         r = client.post(
-            f"/api/capsule-migrate?{TOKEN_Q}",
-            headers=H,
+            "/api/capsule-migrate",
+            headers=AUTH_HEADERS,
             json={"source": "/tmp/source"},
         )
         assert r.status_code == 422
@@ -224,8 +224,8 @@ class TestCapsuleMigrateEndpoint:
     ) -> None:
         """Source path that does not exist should return 404."""
         r = client.post(
-            f"/api/capsule-migrate?{TOKEN_Q}",
-            headers=H,
+            "/api/capsule-migrate",
+            headers=AUTH_HEADERS,
             json={
                 "source": str(tmp_path / "no-such-capsule"),
                 "output": str(tmp_path / "out"),
@@ -241,8 +241,8 @@ class TestCapsuleMigrateEndpoint:
         output = tmp_path / "capsule-v100"
 
         r = client.post(
-            f"/api/capsule-migrate?{TOKEN_Q}",
-            headers=H,
+            "/api/capsule-migrate",
+            headers=AUTH_HEADERS,
             json={"source": str(source), "output": str(output)},
         )
         assert r.status_code == 200

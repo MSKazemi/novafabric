@@ -14,8 +14,8 @@ from fastapi.testclient import TestClient
 from novafabric.serve.app import create_app
 
 VALID_TOKEN = "test-token-kg-detect-xyz"
-TOKEN_Q = f"token={VALID_TOKEN}"
 H = {"host": "127.0.0.1:4321"}  # satisfy the DNS-rebinding localhost host guard
+AUTH_HEADERS = {**H, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 def _write_lineage(capsule: Path) -> None:
@@ -58,7 +58,7 @@ def client(capsule_dir: Path, tmp_path: Path) -> TestClient:
 def test_detect_ranks_shell_edge(client: TestClient, capsule_dir: Path) -> None:
     cap = capsule_dir / "run-x"
     _write_lineage(cap)
-    r = client.post(f"/api/kg/detect?{TOKEN_Q}", json={"capsule_path": str(cap), "top": 3}, headers=H)
+    r = client.post("/api/kg/detect", json={"capsule_path": str(cap), "top": 3}, headers=AUTH_HEADERS)
     assert r.status_code == 200, r.text
     data = r.json()
     assert data["ok"] is True
@@ -70,25 +70,25 @@ def test_detect_ranks_shell_edge(client: TestClient, capsule_dir: Path) -> None:
 
 
 def test_detect_requires_capsule_path(client: TestClient) -> None:
-    r = client.post(f"/api/kg/detect?{TOKEN_Q}", json={}, headers=H)
+    r = client.post("/api/kg/detect", json={}, headers=AUTH_HEADERS)
     assert r.status_code == 422
 
 
 def test_detect_missing_dir_404(client: TestClient, capsule_dir: Path) -> None:
     missing = str(capsule_dir / "nonexistent" / "xyzzy")
-    r = client.post(f"/api/kg/detect?{TOKEN_Q}", json={"capsule_path": missing}, headers=H)
+    r = client.post("/api/kg/detect", json={"capsule_path": missing}, headers=AUTH_HEADERS)
     assert r.status_code == 404
 
 
 def test_detect_refuses_a_path_outside_the_allowed_roots(client: TestClient) -> None:
-    r = client.post(f"/api/kg/detect?{TOKEN_Q}", json={"capsule_path": "/nonexistent/xyzzy"}, headers=H)
+    r = client.post("/api/kg/detect", json={"capsule_path": "/nonexistent/xyzzy"}, headers=AUTH_HEADERS)
     assert r.status_code == 403
 
 
 def test_detect_empty_lineage_ok(client: TestClient, capsule_dir: Path) -> None:
     cap = capsule_dir / "empty-run"
     cap.mkdir()
-    r = client.post(f"/api/kg/detect?{TOKEN_Q}", json={"capsule_path": str(cap)}, headers=H)
+    r = client.post("/api/kg/detect", json={"capsule_path": str(cap)}, headers=AUTH_HEADERS)
     assert r.status_code == 200, r.text
     data = r.json()
     assert data["ok"] is True
@@ -129,10 +129,10 @@ def test_attack_path_found(client: TestClient, capsule_dir: Path) -> None:
     cap = capsule_dir / "chain"
     _write_chain(cap)
     r = client.post(
-        f"/api/kg/attack-path?{TOKEN_Q}",
+        "/api/kg/attack-path",
         json={"capsule_path": str(cap), "from_entity": "run:attacker",
               "to_entity": "dataset:secrets"},
-        headers=H,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200, r.text
     data = r.json()
@@ -145,10 +145,10 @@ def test_attack_path_none(client: TestClient, capsule_dir: Path) -> None:
     cap = capsule_dir / "chain"
     _write_chain(cap)
     r = client.post(
-        f"/api/kg/attack-path?{TOKEN_Q}",
+        "/api/kg/attack-path",
         json={"capsule_path": str(cap), "from_entity": "dataset:secrets",
               "to_entity": "run:attacker"},  # reverse — no directed path
-        headers=H,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200, r.text
     assert r.json()["path_found"] is False
@@ -158,9 +158,9 @@ def test_attack_path_requires_fields(client: TestClient, capsule_dir: Path) -> N
     cap = capsule_dir / "chain"
     _write_chain(cap)
     r = client.post(
-        f"/api/kg/attack-path?{TOKEN_Q}",
+        "/api/kg/attack-path",
         json={"capsule_path": str(cap), "from_entity": "run:attacker"},  # no to_entity
-        headers=H,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 422
 
@@ -169,9 +169,9 @@ def test_blast_radius_downstream(client: TestClient, capsule_dir: Path) -> None:
     cap = capsule_dir / "chain"
     _write_chain(cap)
     r = client.post(
-        f"/api/kg/blast-radius?{TOKEN_Q}",
+        "/api/kg/blast-radius",
         json={"capsule_path": str(cap), "entity": "run:attacker"},
-        headers=H,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200, r.text
     data = r.json()
@@ -184,9 +184,9 @@ def test_blast_radius_upstream(client: TestClient, capsule_dir: Path) -> None:
     cap = capsule_dir / "chain"
     _write_chain(cap)
     r = client.post(
-        f"/api/kg/blast-radius?{TOKEN_Q}",
+        "/api/kg/blast-radius",
         json={"capsule_path": str(cap), "entity": "dataset:secrets", "upstream": True},
-        headers=H,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200, r.text
     data = r.json()

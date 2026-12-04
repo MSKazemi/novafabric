@@ -25,8 +25,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-1234567890abcdef"
-TOKEN_Q = f"token={VALID_TOKEN}"
 H = {"host": "127.0.0.1:4321"}  # required by DNS-rebinding guard
+AUTH_HEADERS = {**H, "Authorization": f"Bearer {VALID_TOKEN}"}
 HT = {**H, "host": "127.0.0.1:4321"}  # alias
 
 
@@ -74,7 +74,7 @@ def client(capsule_dir: Path, tmp_path: Path) -> Iterator[TestClient]:
 # ---------------------------------------------------------------------------
 
 def test_new_run_id_returns_ulid(client: TestClient) -> None:
-    r = client.get(f"/api/admin/new-run-id?{TOKEN_Q}", headers=H)
+    r = client.get("/api/admin/new-run-id", headers=AUTH_HEADERS)
     assert r.status_code == 200
     data = r.json()
     assert "run_id" in data
@@ -85,7 +85,7 @@ def test_new_run_id_returns_ulid(client: TestClient) -> None:
 
 def test_new_run_id_unique(client: TestClient) -> None:
     ids = {
-        client.get(f"/api/admin/new-run-id?{TOKEN_Q}", headers=H).json()["run_id"]
+        client.get("/api/admin/new-run-id", headers=AUTH_HEADERS).json()["run_id"]
         for _ in range(5)
     }
     assert len(ids) == 5
@@ -102,7 +102,7 @@ def test_new_run_id_requires_auth(client: TestClient) -> None:
 
 def test_kg_init_returns_ok_or_import_error(client: TestClient) -> None:
     """Without novafabric[scale-kg], endpoint returns ok=False gracefully."""
-    r = client.post(f"/api/kg/init?{TOKEN_Q}", json={}, headers=H)
+    r = client.post("/api/kg/init", json={}, headers=AUTH_HEADERS)
     assert r.status_code == 200
     data = r.json()
     assert "ok" in data
@@ -119,15 +119,15 @@ def test_kg_init_requires_auth(client: TestClient) -> None:
 # ---------------------------------------------------------------------------
 
 def test_kg_ingest_missing_capsule_path(client: TestClient) -> None:
-    r = client.post(f"/api/kg/ingest?{TOKEN_Q}", json={}, headers=H)
+    r = client.post("/api/kg/ingest", json={}, headers=AUTH_HEADERS)
     assert r.status_code == 422
 
 
 def test_kg_ingest_nonexistent_dir(client: TestClient, capsule_dir: Path) -> None:
     r = client.post(
-        f"/api/kg/ingest?{TOKEN_Q}",
+        "/api/kg/ingest",
         json={"capsule_path": str(capsule_dir / "ghost")},
-        headers=H,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 404
 
@@ -138,9 +138,9 @@ def test_kg_ingest_no_events_file(client: TestClient, capsule_dir: Path) -> None
     cdir.mkdir()
     (cdir / "capsule.yaml").write_text(yaml.dump(_make_manifest(run_id)))
     r = client.post(
-        f"/api/kg/ingest?{TOKEN_Q}",
+        "/api/kg/ingest",
         json={"capsule_path": str(cdir)},
-        headers=H,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200
     data = r.json()
@@ -158,7 +158,7 @@ def test_kg_ingest_requires_auth(client: TestClient, capsule_dir: Path) -> None:
 # ---------------------------------------------------------------------------
 
 def test_run_children_not_found(client: TestClient) -> None:
-    r = client.get(f"/api/runs/DOESNOTEXIST/children?{TOKEN_Q}", headers=H)
+    r = client.get("/api/runs/DOESNOTEXIST/children", headers=AUTH_HEADERS)
     assert r.status_code == 404
 
 
@@ -167,7 +167,7 @@ def test_run_children_no_children(client: TestClient, capsule_dir: Path) -> None
     cdir = capsule_dir / run_id
     cdir.mkdir()
     (cdir / "capsule.yaml").write_text(yaml.dump(_make_manifest(run_id, capsule_type="parent")))
-    r = client.get(f"/api/runs/{run_id}/children?{TOKEN_Q}", headers=H)
+    r = client.get(f"/api/runs/{run_id}/children", headers=AUTH_HEADERS)
     assert r.status_code == 200
     data = r.json()
     assert data["run_id"] == run_id
@@ -193,7 +193,7 @@ def test_run_children_with_worker(client: TestClient, capsule_dir: Path) -> None
     lineage_rec = {"parent_run_id": parent_id, "child_run_id": worker_id, "edge_type": "worker"}
     (worker_dir / "lineage.jsonl").write_text(json.dumps(lineage_rec) + "\n")
 
-    r = client.get(f"/api/runs/{parent_id}/children?{TOKEN_Q}", headers=H)
+    r = client.get(f"/api/runs/{parent_id}/children", headers=AUTH_HEADERS)
     assert r.status_code == 200
     data = r.json()
     assert data["child_count"] == 1
@@ -215,7 +215,7 @@ def test_run_children_requires_auth(client: TestClient, capsule_dir: Path) -> No
 # ---------------------------------------------------------------------------
 
 def test_validate_distributed_not_found(client: TestClient) -> None:
-    r = client.post(f"/api/runs/NOSUCHRUN/validate-distributed?{TOKEN_Q}", json={}, headers=H)
+    r = client.post("/api/runs/NOSUCHRUN/validate-distributed", json={}, headers=AUTH_HEADERS)
     assert r.status_code == 404
 
 
@@ -235,7 +235,7 @@ def test_validate_distributed_no_validator(client: TestClient, capsule_dir: Path
     cdir.mkdir()
     (cdir / "capsule.yaml").write_text(yaml.dump(_make_manifest(run_id, capsule_type="parent")))
     r = client.post(
-        f"/api/runs/{run_id}/validate-distributed?{TOKEN_Q}", json={}, headers=H
+        f"/api/runs/{run_id}/validate-distributed", json={}, headers=AUTH_HEADERS
     )
     assert r.status_code in (200, 501)
     if r.status_code == 200:
@@ -250,9 +250,9 @@ def test_validate_distributed_no_validator(client: TestClient, capsule_dir: Path
 def test_kg_ingest_all_empty_capsule_dir(client: TestClient, capsule_dir: Path) -> None:
     """Returns ok=True with total=0 when capsule dir has no subdirs (kuzu optional)."""
     r = client.post(
-        f"/api/kg/ingest-all?{TOKEN_Q}",
+        "/api/kg/ingest-all",
         json={"capsule_base": str(capsule_dir)},
-        headers=H,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200
     data = r.json()
@@ -272,9 +272,9 @@ def test_kg_ingest_all_with_capsule(client: TestClient, capsule_dir: Path) -> No
         encoding="utf-8",
     )
     r = client.post(
-        f"/api/kg/ingest-all?{TOKEN_Q}",
+        "/api/kg/ingest-all",
         json={"capsule_base": str(capsule_dir)},
-        headers=H,
+        headers=AUTH_HEADERS,
     )
     assert r.status_code == 200
     data = r.json()

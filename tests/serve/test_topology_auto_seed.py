@@ -24,8 +24,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-topo-autoseed"
-TOKEN_Q = f"token={VALID_TOKEN}"
 H = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**H, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 # ---------------------------------------------------------------------------
@@ -116,7 +116,7 @@ def test_topology_seeded_on_startup(tmp_path: Path) -> None:
         topology_enabled=True,
     )
     with TestClient(app) as client:
-        r = client.get(f"/api/topology/snapshot?{TOKEN_Q}", headers=H)
+        r = client.get("/api/topology/snapshot", headers=AUTH_HEADERS)
         assert r.status_code == 200, r.text
         data = r.json()
         # 2 run nodes + 1 model node = 3 nodes seeded at startup
@@ -145,19 +145,19 @@ def test_reseed_loop_skips_already_seeded_dirs(tmp_path: Path) -> None:
 
     with TestClient(app) as client:
         # After startup seed, query node count.
-        r1 = client.get(f"/api/topology/snapshot?{TOKEN_Q}", headers=H)
+        r1 = client.get("/api/topology/snapshot", headers=AUTH_HEADERS)
         assert r1.status_code == 200
         count_after_startup = r1.json()["node_count"]
         assert count_after_startup >= 1, "Startup seed should produce at least 1 node"
 
         # Re-call the seed endpoint (same dirs already tracked) — idempotent.
-        r2 = client.post(f"/api/topology/seed?{TOKEN_Q}", headers=H)
+        r2 = client.post("/api/topology/seed", headers=AUTH_HEADERS)
         assert r2.status_code == 200
         data2 = r2.json()
         assert data2["ok"] is True
 
         # Node count must be stable (no duplicates from re-seeding).
-        r3 = client.get(f"/api/topology/snapshot?{TOKEN_Q}", headers=H)
+        r3 = client.get("/api/topology/snapshot", headers=AUTH_HEADERS)
         assert r3.status_code == 200
         assert r3.json()["node_count"] == count_after_startup, (
             "Re-seeding the same dirs should not increase node count"
@@ -185,7 +185,7 @@ def test_seed_ignores_dirs_without_manifest(tmp_path: Path) -> None:
         topology_enabled=True,
     )
     with TestClient(app) as client:
-        r = client.get(f"/api/topology/snapshot?{TOKEN_Q}", headers=H)
+        r = client.get("/api/topology/snapshot", headers=AUTH_HEADERS)
         assert r.status_code == 200
         data = r.json()
         # Only 1 valid capsule dir → 1 run node; not-a-capsule must not appear.

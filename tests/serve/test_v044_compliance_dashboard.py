@@ -36,8 +36,7 @@ from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-1234567890abcdef"
 HEADERS = {"host": "127.0.0.1:4321"}
-AUTH = HEADERS  # auth is via ?token=... query param, not headers
-TOKEN_Q = f"token={VALID_TOKEN}"
+AUTH = {**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 @pytest.fixture
@@ -92,7 +91,7 @@ class TestPiiEraseRoute:
         """POST with a subject_id that has no DEK → ok=False, error='no DEK found'."""
         monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "nova_home"))
         res = client.post(
-            f"/api/compliance/pii/erase?{TOKEN_Q}",
+            "/api/compliance/pii/erase",
             json={"subject_id": "subject-no-dek-xyz"},
             headers=AUTH,
         )
@@ -111,7 +110,7 @@ class TestPiiEraseRoute:
     ) -> None:
         """POST without subject_id → 422."""
         res = client.post(
-            f"/api/compliance/pii/erase?{TOKEN_Q}",
+            "/api/compliance/pii/erase",
             json={},
             headers=AUTH,
         )
@@ -122,7 +121,7 @@ class TestPiiEraseRoute:
     ) -> None:
         """POST with empty subject_id → 422."""
         res = client.post(
-            f"/api/compliance/pii/erase?{TOKEN_Q}",
+            "/api/compliance/pii/erase",
             json={"subject_id": ""},
             headers=AUTH,
         )
@@ -138,7 +137,7 @@ class TestHipaaProofRoute:
     ) -> None:
         """POST without run_id → 422."""
         res = client.post(
-            f"/api/compliance/export/hipaa-proof?{TOKEN_Q}",
+            "/api/compliance/export/hipaa-proof",
             json={},
             headers=AUTH,
         )
@@ -149,7 +148,7 @@ class TestHipaaProofRoute:
     ) -> None:
         """POST with unknown run_id → 404 or 500 with an error detail."""
         res = client.post(
-            f"/api/compliance/export/hipaa-proof?{TOKEN_Q}",
+            "/api/compliance/export/hipaa-proof",
             json={"run_id": "NONEXISTENT-RUN-ID-99999"},
             headers=AUTH,
         )
@@ -164,7 +163,7 @@ class TestHipaaProofRoute:
     ) -> None:
         """POST with a valid run_id → 200 with a structured proof response."""
         res = client.post(
-            f"/api/compliance/export/hipaa-proof?{TOKEN_Q}",
+            "/api/compliance/export/hipaa-proof",
             json={"run_id": "01TEST00000000000000000001"},
             headers=AUTH,
         )
@@ -203,7 +202,7 @@ class TestPiiEraseIsAudited:
         monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(log))
         open_dek_store(home).get_or_create_dek("alice@example.com")
         res = client.post(
-            f"/api/compliance/pii/erase?{TOKEN_Q}",
+            "/api/compliance/pii/erase",
             json={"subject_id": "alice@example.com", "retention_months": months},
             headers=AUTH,
         )

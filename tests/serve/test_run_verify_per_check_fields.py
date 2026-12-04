@@ -137,7 +137,7 @@ def _route(tmp_path: Path) -> dict[str, object]:
         create_app(token=TOKEN, capsule_dir=tmp_path / "runs", db_path=tmp_path / "r.db"),
         raise_server_exceptions=False,
     )
-    response = client.post(f"/api/runs/{RUN_ID}/verify", params={"token": TOKEN}, headers=HOST)
+    response = client.post(f"/api/runs/{RUN_ID}/verify", headers={**HOST, "Authorization": f"Bearer {TOKEN}"})
     assert response.status_code == 200, response.text
     body = response.json()
     assert isinstance(body, dict)

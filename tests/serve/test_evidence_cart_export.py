@@ -39,7 +39,8 @@ from novafabric.serve.routers import evidence_cart  # noqa: E402
 
 SERVER_TOKEN = "server-token-0123456789abcdef"
 HEADERS = {"host": "127.0.0.1:4321"}
-URL = f"/api/evidence/cart/export?token={SERVER_TOKEN}"
+URL = "/api/evidence/cart/export"
+AUTH_HEADERS = {**HEADERS, "Authorization": f"Bearer {SERVER_TOKEN}"}
 
 
 @pytest.fixture
@@ -87,7 +88,7 @@ def _item(ref: str, kind: str = "run") -> dict[str, Any]:
 
 def _export(client: TestClient, items: list[dict[str, Any]], **extra: Any) -> Any:
     body = {"items": items, "confirmed": True, **extra}
-    return client.post(URL, json=body, headers=HEADERS)
+    return client.post(URL, json=body, headers=AUTH_HEADERS)
 
 
 def _curation(bundle: Path) -> dict[str, Any]:
@@ -113,9 +114,9 @@ def test_export_requires_admin_scope(
     secret = f"issued-{scope}-token-abcdefghijklmnop"
     token_store.issue(f"test-{scope}", secret, scope)
     r = client.post(
-        f"/api/evidence/cart/export?token={secret}",
+        "/api/evidence/cart/export",
         json={"items": [_item(a), _item(b)], "confirmed": True},
-        headers=HEADERS,
+        headers={**HEADERS, "Authorization": f"Bearer {secret}"},
     )
     assert r.status_code == 403, r.text
 
@@ -354,9 +355,9 @@ def test_a_one_run_cart_still_requires_admin_scope(
     secret = "issued-operate-token-abcdefghijklmnop"
     token_store.issue("test-operate-one", secret, "operate")
     r = client.post(
-        f"/api/evidence/cart/export?token={secret}",
+        "/api/evidence/cart/export",
         json={"items": [_item(a)], "confirmed": True},
-        headers=HEADERS,
+        headers={**HEADERS, "Authorization": f"Bearer {secret}"},
     )
     assert r.status_code == 403, r.text
 
@@ -369,7 +370,7 @@ def test_a_cart_resolving_to_no_capsule_is_refused(client: TestClient) -> None:
 
 def test_confirmation_is_required(client: TestClient, capsules: Path) -> None:
     a, b = _run(capsules), _run(capsules)
-    r = client.post(URL, json={"items": [_item(a), _item(b)]}, headers=HEADERS)
+    r = client.post(URL, json={"items": [_item(a), _item(b)]}, headers=AUTH_HEADERS)
     assert r.status_code == 400
 
 

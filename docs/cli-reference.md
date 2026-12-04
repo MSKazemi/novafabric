@@ -9604,15 +9604,16 @@ Mandatory flag: `--experimental`. Without it the command prints the gate banner 
 
 **Authentication.** The server binds `127.0.0.1`, validates the `Host` header, and requires a
 session token on every `/api/*` request (the probes `GET /api/health`, `/livez`, and
-`/readyz` are open). The browser is launched with the token already in the URL; for scripts,
-pass it either way — since **v0.97.0** an `Authorization: Bearer` header is accepted everywhere
-`?token=` is, and when the header carries a Bearer credential it is the authoritative one:
+`/readyz` are open). The browser is launched with the token already in the URL (the page reads it in the browser);
+scripts send it as a header — since **v0.97.0** an `Authorization: Bearer` header is accepted everywhere
+`?token=` was, and since **v0.111.0** it is the only form plain HTTP routes accept (`?token=` is
+refused there, and kept only on the live-stream routes):
 
 ```bash
 curl -H "Authorization: Bearer $(cat ~/.novafabric/.serve-token)" \
   http://127.0.0.1:4321/api/stats            # preferred — keeps the secret out of shell
                                              # history, proxy logs, and Referer headers
-curl "http://127.0.0.1:4321/api/stats?token=<token>"   # still supported (SPA, printed links)
+curl "http://127.0.0.1:4321/api/stats?token=<token>"   # 401 since v0.111.0: use the header
 ```
 
 Pin a stable token with `NOVAFABRIC_SERVE_TOKEN` for Docker/CI; otherwise it persists in
@@ -9700,7 +9701,7 @@ nova serve --experimental --tv5 --port 8080
 - `msgpack` is an optional runtime dependency; the server falls back to JSON automatically.
 - Authentication: the three HTTP routes are `read`-scope routes. They accept the session token or any active
   issued token whose scope satisfies `read` (`read`, `audit`, `operate`, `admin`), sent as
-  `Authorization: Bearer …` or `?token=`. Up to v0.106.0 they accepted only the session token, so an issued read
+  `Authorization: Bearer …` (`?token=` is refused since v0.111.0). Up to v0.106.0 they accepted only the session token, so an issued read
   token got 401. The WebSocket `WS /api/tv5/ws` still accepts only the session token (ADR-0228 OQ-2).
 - TV-5 does NOT require `--topology`, but `--topology` automatically implies `--tv5`. Both flags may be passed together without conflict.
 

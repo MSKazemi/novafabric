@@ -15,6 +15,7 @@ from novafabric.serve.app import create_app
 
 VALID_TOKEN = "dd3-dd4-test-token-1234567890"
 HEADERS = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 @pytest.fixture
@@ -53,8 +54,8 @@ spec:
   artifact_path: /tmp/{name}
 """
     res = client.post(
-        f"/api/assets?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets",
+        headers=AUTH_HEADERS,
         json={"spec_yaml": spec_yaml, "confirmed": True},
     )
     assert res.status_code == 200, res.text
@@ -63,8 +64,8 @@ spec:
 
 def _promote_asset(client: TestClient, asset_id: str, to_status: str) -> None:
     res = client.post(
-        f"/api/assets/{asset_id}/promote?token={VALID_TOKEN}",
-        headers=HEADERS,
+        f"/api/assets/{asset_id}/promote",
+        headers=AUTH_HEADERS,
         json={"to_status": to_status, "confirmed": True, "force": True},
     )
     assert res.status_code == 200, res.text
@@ -77,8 +78,8 @@ def _promote_asset(client: TestClient, asset_id: str, to_status: str) -> None:
 
 def test_rollback_requires_confirmation(client: TestClient) -> None:
     res = client.post(
-        f"/api/assets/some-asset/rollback?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets/some-asset/rollback",
+        headers=AUTH_HEADERS,
         json={"reason": "test", "confirmed": False},
     )
     assert res.status_code == 400
@@ -88,8 +89,8 @@ def test_rollback_requires_confirmation(client: TestClient) -> None:
 def test_rollback_unknown_asset_returns_409(client: TestClient) -> None:
     """An asset with no production version yields a 409 (RollbackError)."""
     res = client.post(
-        f"/api/assets/nonexistent-asset/rollback?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets/nonexistent-asset/rollback",
+        headers=AUTH_HEADERS,
         json={"reason": "", "confirmed": True},
     )
     # No production version → RollbackError → 409
@@ -126,8 +127,8 @@ def test_rollback_success(client: TestClient, env: dict[str, Path]) -> None:
 
     # Rollback: v2 should be archived, v1 restored to production
     res = client.post(
-        f"/api/assets/rollback-model/rollback?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets/rollback-model/rollback",
+        headers=AUTH_HEADERS,
         json={"reason": "regression found", "confirmed": True},
     )
     assert res.status_code == 200, res.text
@@ -159,8 +160,8 @@ def test_rollback_no_previous_version_returns_409(
     _promote_asset(client, id_v1, "production")
 
     res = client.post(
-        f"/api/assets/solo-model/rollback?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets/solo-model/rollback",
+        headers=AUTH_HEADERS,
         json={"confirmed": True},
     )
     # Only one version exists; rollback should fail with 409
@@ -180,8 +181,8 @@ def test_get_approvals_requires_token(client: TestClient) -> None:
 def test_get_approvals_unknown_asset_returns_empty(client: TestClient) -> None:
     """Unknown asset UUID → empty approvals list (not 404)."""
     res = client.get(
-        f"/api/assets/00000000-0000-0000-0000-000000000000/approvals?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets/00000000-0000-0000-0000-000000000000/approvals",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200
     body = res.json()
@@ -198,8 +199,8 @@ def test_get_approvals_empty_for_new_asset(client: TestClient) -> None:
     _promote_asset(client, asset_id, "staging")
 
     res = client.get(
-        f"/api/assets/{asset_id}/approvals?token={VALID_TOKEN}",
-        headers=HEADERS,
+        f"/api/assets/{asset_id}/approvals",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200
     body = res.json()
@@ -211,8 +212,8 @@ def test_get_approvals_empty_for_new_asset(client: TestClient) -> None:
 
 def test_approve_requires_confirmation(client: TestClient) -> None:
     res = client.post(
-        f"/api/assets/some-uuid/approve?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets/some-uuid/approve",
+        headers=AUTH_HEADERS,
         json={"role": "reviewer", "confirmed": False},
     )
     assert res.status_code == 400
@@ -230,8 +231,8 @@ def test_approve_requires_token(client: TestClient) -> None:
 
 def test_approve_unknown_asset_returns_404(client: TestClient) -> None:
     res = client.post(
-        f"/api/assets/00000000-0000-0000-0000-000000000000/approve?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets/00000000-0000-0000-0000-000000000000/approve",
+        headers=AUTH_HEADERS,
         json={"role": "reviewer", "confirmed": True},
     )
     assert res.status_code == 404
@@ -243,8 +244,8 @@ def test_approve_wrong_status_returns_409(client: TestClient) -> None:
     _promote_asset(client, asset_id, "staging")
 
     res = client.post(
-        f"/api/assets/{asset_id}/approve?token={VALID_TOKEN}",
-        headers=HEADERS,
+        f"/api/assets/{asset_id}/approve",
+        headers=AUTH_HEADERS,
         json={"role": "reviewer", "confirmed": True},
     )
     assert res.status_code == 409
@@ -269,8 +270,8 @@ def test_approve_success_and_list(client: TestClient, env: dict[str, Path]) -> N
 
     # Record an approval
     res = client.post(
-        f"/api/assets/{asset_id}/approve?token={VALID_TOKEN}",
-        headers=HEADERS,
+        f"/api/assets/{asset_id}/approve",
+        headers=AUTH_HEADERS,
         json={"role": "security", "actor": "alice", "note": "LGTM", "confirmed": True},
     )
     assert res.status_code == 200, res.text
@@ -280,8 +281,8 @@ def test_approve_success_and_list(client: TestClient, env: dict[str, Path]) -> N
 
     # List approvals — should show the one we just recorded
     res2 = client.get(
-        f"/api/assets/{asset_id}/approvals?token={VALID_TOKEN}",
-        headers=HEADERS,
+        f"/api/assets/{asset_id}/approvals",
+        headers=AUTH_HEADERS,
     )
     assert res2.status_code == 200
     body2 = res2.json()
@@ -318,8 +319,8 @@ def test_hash_chained_approve_entry_names_the_credential_not_the_body_actor(
     conn.close()
 
     res = client.post(
-        f"/api/assets/{asset_id}/approve?token={VALID_TOKEN}",
-        headers=HEADERS,
+        f"/api/assets/{asset_id}/approve",
+        headers=AUTH_HEADERS,
         json={"role": "security", "actor": "bob", "confirmed": True},
     )
     assert res.status_code == 200, res.text

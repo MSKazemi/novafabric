@@ -29,7 +29,7 @@ from novafabric.serve.app import create_app
 
 TOKEN = "test-token-1234567890abcdef"
 HEADERS = {"host": "127.0.0.1:4321"}
-QS = f"token={TOKEN}"
+AUTH_HEADERS = {**HEADERS, "Authorization": f"Bearer {TOKEN}"}
 
 
 def _make_app(root: Path, *, seed_runs: int = 0):  # type: ignore[no-untyped-def]
@@ -100,8 +100,8 @@ class TestStatsCacheIsPerApp:
         self, two_apps: tuple[TestClient, TestClient]
     ) -> None:
         ca, cb = two_apps
-        assert ca.get(f"/api/stats?{QS}", headers=HEADERS).json()["run_count"] == 3
-        b_count = cb.get(f"/api/stats?{QS}", headers=HEADERS).json()["run_count"]
+        assert ca.get("/api/stats", headers=AUTH_HEADERS).json()["run_count"] == 3
+        b_count = cb.get("/api/stats", headers=AUTH_HEADERS).json()["run_count"]
         assert b_count == 0, f"app B reported {b_count} runs for an empty capsule dir"
 
     def test_apps_do_not_share_one_snapshot(
@@ -109,7 +109,7 @@ class TestStatsCacheIsPerApp:
     ) -> None:
         # Distinct cached_at values prove distinct caches, independently of counts.
         ca, cb = two_apps
-        a_at = ca.get(f"/api/stats?{QS}", headers=HEADERS).json()["cached_at"]
-        b_at = cb.get(f"/api/stats?{QS}", headers=HEADERS).json()["cached_at"]
+        a_at = ca.get("/api/stats", headers=AUTH_HEADERS).json()["cached_at"]
+        b_at = cb.get("/api/stats", headers=AUTH_HEADERS).json()["cached_at"]
         assert a_at is not None and b_at is not None
         assert a_at != b_at, "both apps returned one shared snapshot"

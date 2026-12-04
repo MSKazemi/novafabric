@@ -1,10 +1,11 @@
-"""Single-use download tickets for Evidence Bundles, and the ``?token=`` deprecation signal.
+"""Single-use download tickets for Evidence Bundles, and the ``?token=`` refusal.
 
-Phase 1 of retiring the query-string token on plain HTTP routes (RFC 6750 §2.3,
-§5.3: a URL lands in history, logs and Referer). A browser download cannot send a
-header, so the dashboard mints a ticket with the header and navigates with
-``?ticket=``. Requests that still authenticate with ``?token=`` keep working but
-are told so (``Deprecation``) and counted; the SSE stream routes are exempt.
+Retiring the query-string token on plain HTTP routes (RFC 6750 §2.3, §5.3: a URL
+lands in history, logs and Referer). A browser download cannot send a header, so
+the dashboard mints a ticket with the header and navigates with ``?ticket=``.
+Phase 1 flagged ``?token=`` with a ``Deprecation`` header; phase 2 (ADR-0228)
+refuses a request whose only credential is ``?token=`` with a 401 that says so
+(RFC 6750 §3 ``invalid_request``) and counts it. The SSE stream routes are exempt.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from novafabric.serve import download_tickets as dt  # noqa: E402
 from novafabric.serve.app import (  # noqa: E402
-    QUERY_TOKEN_DEPRECATION,
+    QUERY_TOKEN_REFUSED,
     QUERY_TOKEN_STREAM_ROUTES,
     create_app,
 )
@@ -35,6 +36,7 @@ from novafabric.serve.introspect import iter_routes  # noqa: E402
 TOKEN = "download-ticket-test-token-0123456789"
 LOCAL = {"host": "127.0.0.1:4321"}
 BEARER = {**LOCAL, "authorization": f"Bearer {TOKEN}"}
+INVALID_REQUEST = 'Bearer error="invalid_request"'
 BUNDLE = "bundle-one"
 OTHER = "bundle-two"
 
@@ -320,39 +322,84 @@ def test_store_rejects_a_zero_per_subject_cap() -> None:
 
 
 # ---------------------------------------------------------------------------
-# ?token= deprecation on plain HTTP routes
+# ?token= refused on plain HTTP routes (ADR-0228 phase 2)
 # ---------------------------------------------------------------------------
 
 
-def test_query_token_on_a_plain_route_is_flagged_deprecated(client: TestClient) -> None:
-    r = client.get("/api/evidence", params={"token": TOKEN}, headers=LOCAL)
-    assert r.status_code == 200
-    assert r.headers["deprecation"] == QUERY_TOKEN_DEPRECATION
-    assert QUERY_TOKEN_DEPRECATION.startswith("@")  # RFC 9745: a Date, not "true"
+def _assert_query_token_refused(r: Any) -> None:
+    assert r.status_code == 401
+    assert r.json()["detail"] == QUERY_TOKEN_REFUSED
+    assert r.headers["www-authenticate"].startswith(INVALID_REQUEST)
+    assert "deprecation" not in r.headers  # the phase-1 signal is gone
 
 
-def test_query_token_download_is_flagged_deprecated(client: TestClient) -> None:
-    r = client.get(f"/api/evidence/{BUNDLE}/download", params={"token": TOKEN}, headers=LOCAL)
-    assert r.status_code == 200
-    assert r.headers["deprecation"] == QUERY_TOKEN_DEPRECATION
+def test_query_token_alone_is_refused_on_a_plain_route(client: TestClient) -> None:
+    _assert_query_token_refused(
+        client.get("/api/evidence", params={"token": TOKEN}, headers=LOCAL)
+    )
+
+
+def test_query_token_alone_is_refused_on_a_download(client: TestClient) -> None:
+    _assert_query_token_refused(
+        client.get(f"/api/evidence/{BUNDLE}/download", params={"token": TOKEN}, headers=LOCAL)
+    )
+
+
+def test_a_percent_encoded_token_key_is_refused_too(app: Any) -> None:
+    """``t%6Fken`` decodes to ``token`` in the route; the strip must see it the same way.
+
+    Sent as raw ASGI: an HTTP client would normalise ``%6F`` back to ``o``.
+    """
+    # The value is escaped too, so the raw bytes hold no literal "token" anywhere.
+    query = f"t%6Fken={TOKEN.replace('token', '%74oken')}"
+    assert b"token" not in query.encode()
+    headers = asyncio.run(_response_start_headers(app, "/api/evidence", query))
+    assert headers[":status"] == "401"
+    assert headers["www-authenticate"].startswith(INVALID_REQUEST)
+
+
+def test_other_query_parameters_survive_the_token_strip(client: TestClient) -> None:
+    """Only ``token`` is removed: a ticket next to a stray token still redeems."""
+    ticket = _mint(client)["ticket"]
+    r = client.get(
+        f"/api/evidence/{BUNDLE}/download",
+        params={"token": "stray", "ticket": ticket},
+        headers=LOCAL,
+    )
+    assert r.status_code == 200, r.text
 
 
 def test_header_auth_is_not_flagged(client: TestClient) -> None:
     r = client.get("/api/evidence", headers=BEARER)
     assert r.status_code == 200
     assert "deprecation" not in r.headers
+    assert "www-authenticate" not in r.headers
 
 
-def test_a_bearer_header_wins_and_is_not_flagged(client: TestClient) -> None:
+def test_a_bearer_header_with_a_stray_query_token_still_succeeds(client: TestClient) -> None:
     r = client.get("/api/evidence", params={"token": "ignored"}, headers=BEARER)
     assert r.status_code == 200
     assert "deprecation" not in r.headers
 
 
-def test_a_rejected_query_token_is_not_flagged(client: TestClient) -> None:
-    r = client.get("/api/evidence", params={"token": "wrong"}, headers=LOCAL)
+def test_a_wrong_query_token_gets_the_same_refusal_as_a_right_one(client: TestClient) -> None:
+    """The query value is never consulted, so it cannot be an oracle for the token."""
+    _assert_query_token_refused(
+        client.get("/api/evidence", params={"token": "wrong"}, headers=LOCAL)
+    )
+
+
+def test_a_wrong_bearer_is_not_reported_as_a_query_token_refusal(client: TestClient) -> None:
+    wrong = {**LOCAL, "authorization": "Bearer wrong"}
+    r = client.get("/api/evidence", params={"token": TOKEN}, headers=wrong)
     assert r.status_code == 401
-    assert "deprecation" not in r.headers
+    assert r.json()["detail"] != QUERY_TOKEN_REFUSED
+
+
+def test_no_credential_at_all_gets_the_ordinary_401(client: TestClient) -> None:
+    r = client.get("/api/evidence", headers=LOCAL)
+    assert r.status_code == 401
+    assert r.json()["detail"] != QUERY_TOKEN_REFUSED
 
 
 def test_query_token_use_is_counted(app: Any, client: TestClient) -> None:
@@ -362,6 +409,7 @@ def test_query_token_use_is_counted(app: Any, client: TestClient) -> None:
     client.get("/api/evidence", params={"token": TOKEN}, headers=LOCAL)
     client.get("/api/evidence", params={"token": TOKEN}, headers=LOCAL)
     client.get("/api/evidence", headers=BEARER)
+    client.get("/api/evidence", params={"token": "ignored"}, headers=BEARER)
     text = metrics.render()[0].decode()
     assert 'nova_query_token_requests_total{app="serve",route="/api/evidence"} 2.0' in text
 
@@ -379,7 +427,7 @@ def test_without_metrics_query_token_use_is_logged_once(
     with caplog.at_level(logging.WARNING, logger="novafabric.serve.app"):
         for _ in range(3):
             r = client.get("/api/evidence", params={"token": TOKEN}, headers=LOCAL)
-            assert r.headers["deprecation"] == QUERY_TOKEN_DEPRECATION
+            _assert_query_token_refused(r)
     lines = [rec for rec in caplog.records if "?token=" in rec.getMessage()]
     assert len(lines) == 1
     assert TOKEN not in lines[0].getMessage()
@@ -458,17 +506,29 @@ async def _response_start_headers(app: Any, path: str, query: str) -> dict[str, 
     return headers
 
 
-def test_the_sse_run_stream_keeps_query_tokens_without_a_signal(app: Any) -> None:
+def test_the_sse_run_stream_still_accepts_query_tokens(app: Any) -> None:
     headers = asyncio.run(_response_start_headers(app, "/api/runs/stream", f"token={TOKEN}"))
     assert headers[":status"] == "200"
     assert "deprecation" not in headers
+    assert "www-authenticate" not in headers
 
 
-def test_the_asgi_helper_sees_the_signal_on_a_plain_route(app: Any) -> None:
-    """The stream test above is only meaningful if this probe can see the header."""
-    headers = asyncio.run(_response_start_headers(app, "/api/evidence", f"token={TOKEN}"))
+def test_the_sse_metrics_stream_still_accepts_query_tokens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
+    app = create_app(token=TOKEN, capsule_dir=tmp_path, topology_enabled=True)
+    headers = asyncio.run(_response_start_headers(app, "/metrics/stream", f"token={TOKEN}"))
     assert headers[":status"] == "200"
-    assert headers["deprecation"] == QUERY_TOKEN_DEPRECATION
+    assert "www-authenticate" not in headers
+
+
+def test_the_asgi_helper_sees_the_refusal_on_a_plain_route(app: Any) -> None:
+    """The stream test above is only meaningful if this probe can see the refusal."""
+    headers = asyncio.run(_response_start_headers(app, "/api/evidence", f"token={TOKEN}"))
+    assert headers[":status"] == "401"
+    assert headers["www-authenticate"].startswith(INVALID_REQUEST)
 
 
 # ---------------------------------------------------------------------------

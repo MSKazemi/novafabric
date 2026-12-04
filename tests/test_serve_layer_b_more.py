@@ -17,6 +17,7 @@ from novafabric.serve.app import create_app
 
 VALID_TOKEN = "more-layer-b-test-token-1234"
 HEADERS = {"host": "127.0.0.1:4321"}
+AUTH_HEADERS = {**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 @pytest.fixture
@@ -84,8 +85,8 @@ spec:
 
 def test_promote_requires_confirmation(client: TestClient) -> None:
     res = client.post(
-        f"/api/assets/whatever/0.0.1/promote?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets/whatever/0.0.1/promote",
+        headers=AUTH_HEADERS,
         json={"to_status": "staging", "confirmed": False},
     )
     assert res.status_code == 400
@@ -93,8 +94,8 @@ def test_promote_requires_confirmation(client: TestClient) -> None:
 
 def test_promote_unknown_asset_returns_404(client: TestClient) -> None:
     res = client.post(
-        f"/api/assets/nonexistent/0.0.1/promote?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets/nonexistent/0.0.1/promote",
+        headers=AUTH_HEADERS,
         json={"to_status": "staging", "confirmed": True},
     )
     assert res.status_code == 404
@@ -104,8 +105,8 @@ def test_promote_unknown_asset_returns_404(client: TestClient) -> None:
 
 def test_promote_invalid_status_returns_400(client: TestClient) -> None:
     res = client.post(
-        f"/api/assets/anything/0.0.1/promote?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets/anything/0.0.1/promote",
+        headers=AUTH_HEADERS,
         json={"to_status": "totally-invalid", "confirmed": True},
     )
     assert res.status_code == 400
@@ -114,15 +115,15 @@ def test_promote_invalid_status_returns_400(client: TestClient) -> None:
 def test_promote_dev_to_staging_succeeds_for_non_agent(client: TestClient) -> None:
     # First register a model asset (non-agent — no eval gate applies)
     reg = client.post(
-        f"/api/assets?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets",
+        headers=AUTH_HEADERS,
         json={"spec_yaml": REGISTER_YAML, "confirmed": True},
     )
     assert reg.status_code == 200, reg.text
 
     res = client.post(
-        f"/api/assets/pytest-promote-model/1.0.0/promote?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets/pytest-promote-model/1.0.0/promote",
+        headers=AUTH_HEADERS,
         json={"to_status": "staging", "confirmed": True},
     )
     assert res.status_code == 200, res.text
@@ -138,22 +139,22 @@ def test_promote_dev_to_staging_succeeds_for_non_agent(client: TestClient) -> No
 
 def test_promote_invalid_transition_returns_409(client: TestClient) -> None:
     client.post(
-        f"/api/assets?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets",
+        headers=AUTH_HEADERS,
         json={"spec_yaml": REGISTER_YAML, "confirmed": True},
     )
     # development → archived is allowed; archived → anything is not.
     client.post(
-        f"/api/assets/pytest-promote-model/1.0.0/promote?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets/pytest-promote-model/1.0.0/promote",
+        headers=AUTH_HEADERS,
         json={"to_status": "archived", "confirmed": True},
     )
     # Now try to move from archived → staging (invalid). Not production: a
     # single-actor move into production is refused by the ADR-0312 gate (403)
     # before the lifecycle is even consulted, exactly as `nova promote direct`.
     res = client.post(
-        f"/api/assets/pytest-promote-model/1.0.0/promote?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/assets/pytest-promote-model/1.0.0/promote",
+        headers=AUTH_HEADERS,
         json={"to_status": "staging", "confirmed": True},
     )
     assert res.status_code == 409
@@ -163,8 +164,8 @@ def test_promote_invalid_transition_returns_409(client: TestClient) -> None:
 
 def test_forensic_replay_requires_confirmation(client: TestClient) -> None:
     res = client.post(
-        f"/api/runs/01TEST00000000000000000001/replay/forensic?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/runs/01TEST00000000000000000001/replay/forensic",
+        headers=AUTH_HEADERS,
         json={"confirmed": False},
     )
     assert res.status_code == 400
@@ -172,8 +173,8 @@ def test_forensic_replay_requires_confirmation(client: TestClient) -> None:
 
 def test_forensic_replay_unknown_run_returns_404(client: TestClient) -> None:
     res = client.post(
-        f"/api/runs/01NONEXISTENT0000000000000/replay/forensic?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/runs/01NONEXISTENT0000000000000/replay/forensic",
+        headers=AUTH_HEADERS,
         json={"confirmed": True},
     )
     assert res.status_code == 404
@@ -185,8 +186,8 @@ def test_forensic_replay_succeeds_against_minimal_capsule(  # noqa: E501
     run_id = "01TEST00000000000000000010"
     _write_capsule(env["capsule_dir"], run_id)
     client.post(
-        f"/api/runs/{run_id}/replay/forensic?token={VALID_TOKEN}",
-        headers=HEADERS,
+        f"/api/runs/{run_id}/replay/forensic",
+        headers=AUTH_HEADERS,
         json={"confirmed": True},
     )
     # Either succeeds (200) or hits a missing-component path (5xx); an audit entry must exist.
@@ -198,8 +199,8 @@ def test_forensic_replay_succeeds_against_minimal_capsule(  # noqa: E501
 
 def test_redact_requires_confirmation(client: TestClient) -> None:
     res = client.post(
-        f"/api/runs/01TEST00000000000000000099/redact?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/runs/01TEST00000000000000000099/redact",
+        headers=AUTH_HEADERS,
         json={"confirmed": False},
     )
     assert res.status_code == 400
@@ -207,8 +208,8 @@ def test_redact_requires_confirmation(client: TestClient) -> None:
 
 def test_redact_unknown_run_returns_404(client: TestClient) -> None:
     res = client.post(
-        f"/api/runs/01NONEXISTENT0000000000000/redact?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/runs/01NONEXISTENT0000000000000/redact",
+        headers=AUTH_HEADERS,
         json={"confirmed": True},
     )
     assert res.status_code == 404
@@ -226,8 +227,8 @@ def test_forensic_replay_returns_501_when_engine_not_importable(
     monkeypatch.setitem(sys.modules, "novafabric.replay._engine", None)  # type: ignore[arg-type]
     monkeypatch.setitem(sys.modules, "novafabric.replay._flags", None)  # type: ignore[arg-type]
     res = client.post(
-        f"/api/runs/{run_id}/replay/forensic?token={VALID_TOKEN}",
-        headers=HEADERS,
+        f"/api/runs/{run_id}/replay/forensic",
+        headers=AUTH_HEADERS,
         json={"confirmed": True},
     )
     assert res.status_code == 501
@@ -255,8 +256,8 @@ def test_forensic_replay_returns_500_when_engine_raises(
     monkeypatch.setattr(replay_flags_mod, "ReplayFlags", lambda **kw: kw)
 
     res = client.post(
-        f"/api/runs/{run_id}/replay/forensic?token={VALID_TOKEN}",
-        headers=HEADERS,
+        f"/api/runs/{run_id}/replay/forensic",
+        headers=AUTH_HEADERS,
         json={"confirmed": True},
     )
     assert res.status_code == 500
@@ -278,8 +279,8 @@ def test_redact_returns_501_when_scanner_not_importable(
     _write_capsule(env["capsule_dir"], run_id)
     monkeypatch.setitem(sys.modules, "novafabric.capture.secrets", None)  # type: ignore[arg-type]
     res = client.post(
-        f"/api/runs/{run_id}/redact?token={VALID_TOKEN}",
-        headers=HEADERS,
+        f"/api/runs/{run_id}/redact",
+        headers=AUTH_HEADERS,
         json={"confirmed": True},
     )
     assert res.status_code == 501
@@ -305,8 +306,8 @@ def test_redact_returns_500_when_scanner_raises(
     monkeypatch.setattr(secrets_mod, "SecretScannerV0", _BrokenScanner)
 
     res = client.post(
-        f"/api/runs/{run_id}/redact?token={VALID_TOKEN}",
-        headers=HEADERS,
+        f"/api/runs/{run_id}/redact",
+        headers=AUTH_HEADERS,
         json={"confirmed": True},
     )
     assert res.status_code == 500
@@ -321,8 +322,8 @@ def test_redact_succeeds_and_writes_proof(client: TestClient, env: dict[str, Pat
     cdir = _write_capsule(env["capsule_dir"], run_id)
 
     res = client.post(
-        f"/api/runs/{run_id}/redact?token={VALID_TOKEN}",
-        headers=HEADERS,
+        f"/api/runs/{run_id}/redact",
+        headers=AUTH_HEADERS,
         json={"confirmed": True},
     )
     # SecretScannerV0 may need additional inputs; either way assert audit log captured the attempt.
@@ -365,8 +366,8 @@ def test_forensic_replay_success_with_model_dump(
     monkeypatch.setattr(replay_flags_mod, "ReplayFlags", lambda **kw: kw)
 
     res = client.post(
-        f"/api/runs/{run_id}/replay/forensic?token={VALID_TOKEN}",
-        headers=HEADERS,
+        f"/api/runs/{run_id}/replay/forensic",
+        headers=AUTH_HEADERS,
         json={"confirmed": True},
     )
     assert res.status_code == 200
@@ -401,8 +402,8 @@ def test_redact_with_prior_proof_preserves_unsafe_skips(
     monkeypatch.setattr(secrets_mod, "SecretScannerV0", _MockScanner)
 
     res = client.post(
-        f"/api/runs/{run_id}/redact?token={VALID_TOKEN}",
-        headers=HEADERS,
+        f"/api/runs/{run_id}/redact",
+        headers=AUTH_HEADERS,
         json={"confirmed": True},
     )
     assert res.status_code == 200
@@ -465,8 +466,8 @@ def test_redaction_proof_requires_token(client: TestClient, env: dict[str, Path]
 
 def test_redaction_proof_404_for_unknown_run(client: TestClient) -> None:
     res = client.get(
-        f"/api/runs/01NONEXISTENT0000000000000/redaction-proof?token={VALID_TOKEN}",
-        headers=HEADERS,
+        "/api/runs/01NONEXISTENT0000000000000/redaction-proof",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 404
 
@@ -475,8 +476,8 @@ def test_redaction_proof_404_when_proof_absent(client: TestClient, env: dict[str
     run_id = "01TEST00000000000000000099"
     _write_capsule(env["capsule_dir"], run_id)
     res = client.get(
-        f"/api/runs/{run_id}/redaction-proof?token={VALID_TOKEN}",
-        headers=HEADERS,
+        f"/api/runs/{run_id}/redaction-proof",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 404
     assert "not found" in res.json()["detail"].lower()
@@ -488,8 +489,8 @@ def test_redaction_proof_returns_proof_json(client: TestClient, env: dict[str, P
     (cdir / "redaction-proof.json").write_text(json.dumps(_SAMPLE_PROOF))
 
     res = client.get(
-        f"/api/runs/{run_id}/redaction-proof?token={VALID_TOKEN}",
-        headers=HEADERS,
+        f"/api/runs/{run_id}/redaction-proof",
+        headers=AUTH_HEADERS,
     )
     assert res.status_code == 200
     body = res.json()

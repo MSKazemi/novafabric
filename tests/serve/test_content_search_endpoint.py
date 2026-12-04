@@ -72,7 +72,7 @@ def harness(tmp_path: Path) -> tuple[TestClient, Path, Path]:
 
 def _get(client: TestClient, **params: str | int) -> object:
     return client.get(
-        "/api/runs/search", params={"token": TOKEN, **params}, headers=H
+        "/api/runs/search", params=params, headers={**H, "Authorization": f"Bearer {TOKEN}"}
     )
 
 

@@ -230,6 +230,7 @@ def cost_client(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
 
 HEADERS = {"host": "127.0.0.1:4321"}
 TOKEN = "cost-token-0123456789abcdef"
+AUTH_HEADERS = {**HEADERS, "Authorization": f"Bearer {TOKEN}"}
 
 
 def test_cost_summary_refuses_when_the_store_is_not_configured(cost_client: Any) -> None:
@@ -240,7 +241,7 @@ def test_cost_summary_refuses_when_the_store_is_not_configured(cost_client: Any)
     rather than "cannot answer".
     """
     body = cost_client.get(
-        f"/api/runs/cost-summary?run_ids=r1,r2&token={TOKEN}", headers=HEADERS
+        "/api/runs/cost-summary?run_ids=r1,r2", headers=AUTH_HEADERS
     ).json()
     assert body["costs"] == {}
     aggregate = body["aggregate"]
@@ -253,7 +254,7 @@ def test_cost_summary_refuses_when_the_store_is_not_configured(cost_client: Any)
 def test_cost_summary_keeps_its_previous_shape(cost_client: Any) -> None:
     """Additive: `costs` is unchanged, so existing consumers keep working."""
     body = cost_client.get(
-        f"/api/runs/cost-summary?run_ids=r1&token={TOKEN}", headers=HEADERS
+        "/api/runs/cost-summary?run_ids=r1", headers=AUTH_HEADERS
     ).json()
     assert "costs" in body and isinstance(body["costs"], dict)
 
@@ -267,7 +268,7 @@ def test_an_unavailable_store_refuses_even_for_an_empty_id_list(cost_client: Any
     fact, so it is checked first and reported.
     """
     body = cost_client.get(
-        f"/api/runs/cost-summary?run_ids=&token={TOKEN}", headers=HEADERS
+        "/api/runs/cost-summary?run_ids=", headers=AUTH_HEADERS
     ).json()
     assert body["aggregate"]["computable"] is False
     assert body["aggregate"]["condition"] == "source_unavailable"
@@ -283,7 +284,7 @@ def test_an_empty_id_list_is_computable_when_the_store_is_available(
     """
     monkeypatch.setenv("NOVA_CLICKHOUSE_URL", "http://127.0.0.1:1/nova")
     body = cost_client.get(
-        f"/api/runs/cost-summary?run_ids=&token={TOKEN}", headers=HEADERS
+        "/api/runs/cost-summary?run_ids=", headers=AUTH_HEADERS
     ).json()
     assert body["aggregate"]["computable"] is True
     assert body["aggregate"]["value"] == {}

@@ -22,7 +22,7 @@ from novafabric.serve import reports  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 
 TOKEN = "test-token-single-segment-ids"
-H = {"host": "127.0.0.1:4321"}
+H = {"host": "127.0.0.1:4321", "Authorization": f"Bearer {TOKEN}"}
 BAD = ["%2E", "%2e", "%00", "a%5Cb"]
 
 
@@ -49,13 +49,8 @@ def client(capsule_dir: Path, tmp_path: Path) -> Iterator[TestClient]:
         yield c
 
 
-def _url(url: str) -> str:
-    """Append the token to the URL itself: ``params=`` would replace its query string."""
-    return f"{url}{'&' if '?' in url else '?'}token={TOKEN}"
-
-
 def _call(client: TestClient, method: str, url: str) -> int:
-    return client.request(method, _url(url), headers=H).status_code
+    return client.request(method, url, headers=H).status_code
 
 
 ROUTES = [
@@ -75,7 +70,7 @@ ROUTES = [
 def test_route_refuses_an_id_that_is_not_one_segment(
     client: TestClient, capsule_dir: Path, method: str, template: str, bad: str
 ) -> None:
-    r = client.request(method, _url(template.format(id=bad)), headers=H)
+    r = client.request(method, template.format(id=bad), headers=H)
     assert r.status_code == 400, r.text
     assert r.json()["detail"].startswith("invalid ")
     assert (capsule_dir / "keep-me" / "capsule.yaml").is_file()
@@ -126,13 +121,13 @@ def test_compliance_export_refuses_a_non_segment_run_id(
     client: TestClient, capsule_dir: Path, bad: str
 ) -> None:
     _write_manifest(capsule_dir / "decoy", bad)
-    r = client.post(_url(EXPORT), json={"run_id": bad, "incident_ref": "inc-7"}, headers=H)
+    r = client.post(EXPORT, json={"run_id": bad, "incident_ref": "inc-7"}, headers=H)
     assert r.status_code == 400, r.text
     assert r.json()["detail"] == "invalid run_id"
 
 
 def test_compliance_export_still_resolves_a_real_run(client: TestClient) -> None:
-    r = client.post(_url(EXPORT), json={"run_id": "keep-me", "incident_ref": "inc-7"}, headers=H)
+    r = client.post(EXPORT, json={"run_id": "keep-me", "incident_ref": "inc-7"}, headers=H)
     assert r.status_code == 200, r.text
     assert r.json()["run_id"] == "keep-me"
 
@@ -140,21 +135,21 @@ def test_compliance_export_still_resolves_a_real_run(client: TestClient) -> None
 @pytest.mark.parametrize("bad", [".", "..", "a\\b", "x\x00y", "\x07"])
 def test_bare_capsule_path_must_be_one_segment(client: TestClient, bad: str) -> None:
     """``capsule_path`` without a ``/`` is a run id: one safe segment, or 400."""
-    r = client.post(_url("/api/lineage/import"), json={"capsule_path": bad}, headers=H)
+    r = client.post("/api/lineage/import", json={"capsule_path": bad}, headers=H)
     assert r.status_code == 400, r.text
     assert r.json()["detail"] == "invalid capsule_path"
     r = client.request(
-        "GET", "/api/assure/keep-me", params={"capsule_path": bad, "token": TOKEN}, headers=H
+        "GET", "/api/assure/keep-me", params={"capsule_path": bad}, headers=H
     )
     assert r.status_code == 400, r.text
     assert r.json()["detail"] == "invalid capsule_path"
 
 
 def test_bare_capsule_path_still_names_a_capsule(client: TestClient) -> None:
-    r = client.post(_url("/api/lineage/import"), json={"capsule_path": "keep-me"}, headers=H)
+    r = client.post("/api/lineage/import", json={"capsule_path": "keep-me"}, headers=H)
     assert r.status_code == 200, r.text
     r = client.request(
-        "GET", "/api/assure/keep-me", params={"capsule_path": "keep-me", "token": TOKEN}, headers=H
+        "GET", "/api/assure/keep-me", params={"capsule_path": "keep-me"}, headers=H
     )
     assert r.status_code == 200, r.text
     assert r.json().get("reason") != "Capsule not found for run_id=keep-me"

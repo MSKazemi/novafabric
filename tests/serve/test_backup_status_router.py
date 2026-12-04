@@ -28,7 +28,7 @@ from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-1234567890abcdef"
 HEADERS = {"host": "127.0.0.1:4321"}
-TOKEN_Q = f"token={VALID_TOKEN}"
+AUTH_HEADERS = {**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
 def _manifest_bytes(set_id: str, created_at: str) -> bytes:
@@ -114,7 +114,7 @@ class TestRouter:
         self, client: TestClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.delenv("NOVA_BACKUP_DIR", raising=False)
-        res = client.get(f"/api/infra/backups?{TOKEN_Q}", headers=HEADERS)
+        res = client.get("/api/infra/backups", headers=AUTH_HEADERS)
         assert res.status_code == 200
         assert res.json()["detected"] is False
 
@@ -125,7 +125,7 @@ class TestRouter:
         bdir.mkdir()
         _write_archive(bdir, "SETA", "2026-07-24T10:00:00+00:00")
         monkeypatch.setenv("NOVA_BACKUP_DIR", str(bdir))
-        res = client.get(f"/api/infra/backups?{TOKEN_Q}", headers=HEADERS)
+        res = client.get("/api/infra/backups", headers=AUTH_HEADERS)
         assert res.status_code == 200
         body = res.json()
         assert body["detected"] is True
@@ -136,6 +136,6 @@ class TestRouter:
         self, client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("NOVA_BACKUP_DIR", str(tmp_path / "nope"))
-        res = client.get(f"/api/infra/backups?{TOKEN_Q}", headers=HEADERS)
+        res = client.get("/api/infra/backups", headers=AUTH_HEADERS)
         assert res.status_code == 200
         assert res.json()["detected"] is False
