@@ -58,6 +58,13 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **`nova diff`: a generic-wire model call whose reply changed is a change** (#490). Calls
+  recorded at the HTTP level for a registry model host (raw `httpx`/`requests`, ADR-0324) have no
+  parsed `choices`, and `nova diff` compared only those, so two runs with different replies
+  printed "No differences found." and `--assert-no-regressions` exited 0. The diff now compares
+  the recorded request key and reply body (JSON, event stream or text), ignoring per-call fields
+  such as `id`, `created` and `usage`.
+
 - **Container image: dependencies are the versions `uv.lock` pins.** The image installed the
   wheel alone, so each build took the newest PyPI release of every dependency, versions CI never
   tested. On 2026-12-04 `opentelemetry-api` 1.46.0 made every FastAPI request raise `TypeError`
