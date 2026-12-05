@@ -76,6 +76,11 @@ longer forwards the submitting shell's environment (ADR-0270).
   is a terminal; otherwise the links come without it, followed by the token's fingerprint and
   the token file (`$NOVAFABRIC_HOME/.serve-token`), as `nova server start` already did.
   `make dev-up` reads the file and is unchanged. `FORCE_COLOR` does not count as a terminal.
+- **The API docs link no longer carries the admin token.** `nova serve` (on a terminal) and
+  `make dev-up` printed `/api/docs?token=<token>`, but the Swagger UI and `/api/openapi.json`
+  are public pages, and the Swagger UI never reads a token from its URL. So the token did
+  nothing there except end up in shell scrollback and browser history. Both now print plain
+  `/api/docs`. The dashboard link is unchanged.
 
 ### Fixed
 

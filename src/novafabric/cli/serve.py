@@ -353,7 +353,9 @@ def serve_cmd(
     shown = token if _stdout_is_terminal() else None
     query = f"?token={shown}" if shown is not None else ""
     printed_url = f"{base_url}/dashboard{query}"
-    api_docs = f"{base_url}/api/docs{query}"
+    # /api/docs and /api/openapi.json are public pages and Swagger UI never reads a
+    # token from its URL, so the docs link carries none.
+    api_docs = f"{base_url}/api/docs"
     topo_url = f"{base_url}/topology/{query}"
 
     topo_line = f"[bold]Topology:[/bold]  {topo_url}\n" if topology else ""

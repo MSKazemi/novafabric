@@ -1868,9 +1868,12 @@ API may change.
 The terminal prints a URL with an embedded session token:
 
 ```
-Dashboard: http://127.0.0.1:4321/?token=<token>
-API docs:  http://127.0.0.1:4321/api/docs?token=<token>
+Dashboard: http://127.0.0.1:4321/dashboard?token=<token>
+API docs:  http://127.0.0.1:4321/api/docs
 ```
+
+The API docs link carries no token: the Swagger UI and `/api/openapi.json` are public
+pages, while the routes they describe still need one.
 
 Click the URL to open the dashboard in your browser. The token is also
 written to `$NOVAFABRIC_HOME/.serve-token` (mode 0600) — the start-up panel

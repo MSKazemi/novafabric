@@ -115,3 +115,22 @@ def test_unusable_tls_material_fails_before_a_token_is_minted(
     assert result.exit_code == 2, result.output
     assert served["tokens"] == 0
     assert "Dashboard:" not in result.output
+
+
+def test_the_api_docs_link_never_carries_the_token(
+    tmp_path: Path, served: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # /api/docs and /api/openapi.json are public pages (Scope.public) and the
+    # Swagger UI never reads a token from its own URL, so a token there could
+    # only end up in shell scrollback and browser history. The dashboard link
+    # keeps it: the browser app reads it from the URL.
+    monkeypatch.setattr("novafabric.cli.serve._stdout_is_terminal", lambda: True)
+    monkeypatch.setenv("COLUMNS", "200")
+    result = _serve(tmp_path)
+    assert result.exit_code == 0, result.output
+    docs_lines = [ln for ln in result.output.splitlines() if "API docs:" in ln]
+    assert len(docs_lines) == 1, result.output
+    assert "/api/docs" in docs_lines[0]
+    assert "tok-abc" not in docs_lines[0]
+    assert "token=" not in docs_lines[0]
+    assert "/dashboard?token=tok-abc" in result.output
