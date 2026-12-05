@@ -93,7 +93,8 @@ dbRevision: head
 serve:
   port: 4321
   # `--insecure` disables the non-loopback bind refusal, serving the dashboard
-  # over plain HTTP guarded only by a printed shared token (`kubectl logs`).
+  # over plain HTTP guarded only by a shared token ($NOVAFABRIC_HOME/.serve-token in the pod;
+  # the logs show only its fingerprint).
   # That token grants `admin` scope: full, irreversible power over signed
   # evidence. Default `false` since v0.102.0 (ADR-0230 D1).
   #

@@ -41,7 +41,8 @@ Postgres backend and migration from SQLite.
 
 > **Local auth (ADR-0184, experimental — shipped 2026-07-16).** With OIDC
 > disabled, the server requires an auto-generated local bearer token (printed
-> at startup, stored at `$NOVAFABRIC_HOME/.server-token` mode 0600, pinnable via
+> at startup only when stderr is a terminal; otherwise its fingerprint, ADR-0263;
+> stored at `$NOVAFABRIC_HOME/.server-token` mode 0600, pinnable via
 > `NOVAFABRIC_SERVER_TOKEN`). The old anonymous-admin behavior needs the
 > explicit `--insecure-no-auth` opt-out and refuses non-loopback binds
 > without `--i-know-this-is-public`
