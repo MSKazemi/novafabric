@@ -12,6 +12,7 @@ from novafabric.capture.record_roles import logical_model_calls
 from novafabric.diff._align import align_model_calls, align_tool_calls
 from novafabric.diff._first_divergence import StreamComparison, first_divergence
 from novafabric.diff._report import DiffReport
+from novafabric.diff._wire import is_generic_wire, wire_request_view, wire_response_view
 
 
 class CapsuleFileError(ValueError):
@@ -315,6 +316,13 @@ class DiffEngine:
                 }
                 resp_a = a.get("gen_ai.response.choices", [])
                 resp_b = b.get("gen_ai.response.choices", [])
+                # Issue #490: a generic-wire record (ADR-0324) parses no messages or
+                # choices; its request is a body digest and its reply the recorded HTTP
+                # body. Compare those, or a changed reply diffs as identical.
+                if is_generic_wire(a) or is_generic_wire(b):
+                    req_a["wire"], req_b["wire"] = wire_request_view(a), wire_request_view(b)
+                    resp_a = [resp_a, wire_response_view(a)]
+                    resp_b = [resp_b, wire_response_view(b)]
                 req_changed = req_a != req_b or provider_changed or bool(changed_params)
                 resp_changed = resp_a != resp_b
                 changed = req_changed or resp_changed

@@ -1629,6 +1629,14 @@ that keeps `diff.json` reaches the same answer as `--assert-no-regressions` with
 it from the counts. Each model-call pair also carries `provider_changed`, `params_changed` and
 `changed_params` (the sorted `gen_ai.request.*` parameter names that differ).
 
+**Generic-wire calls (ADR-0324).** A call recorded at the HTTP level for a registry model host
+(raw `httpx`/`requests`, no SDK) has no parsed messages or choices. Its request is compared by
+the recorded match key (method, path and a digest of the query and body) and its reply by the
+recorded body: as JSON, as Server-Sent Events event by event, or as text. Fields that differ on
+every call to the same model (`id`, `created`, `usage`, `system_fingerprint` and similar) are
+left out, so a rerun that got the same answer is not a change. A reply recorded on one side only
+counts as changed. Before v0.111.0 these calls compared as unchanged whatever the reply (#490).
+
 **First divergent step (works today).** When the two runs differ, the `text` report names the
 earliest model or tool call where they stop agreeing, right under the counts, and the `json`
 report carries it as an additive top-level `first_divergence` (`null` when the call streams
