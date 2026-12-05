@@ -331,6 +331,30 @@ def test_build_refuses_a_template_with_a_latest_tag(tmp_path: Path) -> None:
         cbb.build(VERSION, DIGESTS, template_dir=templates)
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "    image: ghcr.io/mskazemi/novafabric:@VERSION@ # worker role",
+        '    "image": ghcr.io/mskazemi/novafabric:@VERSION@',
+        "    image: 'ghcr.io/mskazemi/novafabric:@VERSION@'  # quoted, commented",
+    ],
+)
+def test_build_refuses_an_image_line_it_cannot_parse(tmp_path: Path, line: str) -> None:
+    # Such a line was skipped: left unpinned, uncounted and missing from bundle.json,
+    # while build and check both passed (found by attack review, 2026-12-05).
+    templates = _copy_templates(tmp_path)
+    compose = templates / cbb.COMPOSE_NAME
+    compose.write_text(
+        compose.read_text(encoding="utf-8")
+        + "\n  worker:\n"
+        + line
+        + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(cbb.BundleError, match="template image line"):
+        cbb.build(VERSION, DIGESTS, template_dir=templates)
+
+
 # ── Refusals by `check` (a tampered or hand-made bundle) ─────────────────────
 
 
@@ -345,6 +369,17 @@ def _tampered_compose(old: str, new: str) -> list[str]:
 def test_check_refuses_an_unpinned_image() -> None:
     problems = _tampered_compose(f"postgres:16-alpine@{DIGEST_B}", "postgres:16-alpine")
     assert any("is not pinned" in p for p in problems), problems
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    ["  # moved by hand", "  # pinned elsewhere"],
+)
+def test_check_refuses_an_image_line_with_a_trailing_comment(suffix: str) -> None:
+    problems = _tampered_compose(
+        f"postgres:16-alpine@{DIGEST_B}", f"postgres:16-alpine{suffix}"
+    )
+    assert any("image line" in p for p in problems), problems
 
 
 def test_check_refuses_a_digest_without_a_tag() -> None:

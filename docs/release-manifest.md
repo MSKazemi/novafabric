@@ -157,7 +157,11 @@ latest GitHub Release (or the version given), it:
    from step 2. `SOURCE_DATE_EPOCH` is set to the tag's commit time, so the same tag and digest
    rebuild the same archive. The bundle's own `check` must pass, and `bundle.json` must pin
    exactly the checked image. A release tagged before the builder existed (v0.109.0 and
-   earlier) gets no bundle;
+   earlier) gets no bundle. From v0.110.0 on, a tag without the builder or its template fails
+   the run instead of silently dropping the bundle. Before signing, the `sign` job reads the
+   bundle's `compose.yaml` again from the bytes it is about to sign. Every `image:` line must
+   be pinned, the set must equal `bundle.json`, and the project's image must be the checked
+   one. A failure in the Compose bundle fails the run but does not hold back the manifest;
 7. signs the manifest and the Compose bundle keyless with cosign (Sigstore: Fulcio certificate,
    Rekor log entry), as the image is signed, and uploads `release-manifest.json`,
    `novafabric-compose-<version>.tar.gz` and a `.sigstore.json` bundle for each to the GitHub

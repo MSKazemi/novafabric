@@ -97,11 +97,15 @@ def test_signing_and_attaching_run_only_after_the_check_decides_so() -> None:
     for name in ("sign", "attach"):
         cond = " ".join(str(jobs[name]["if"]).split())
         assert "github.repository == 'MSKazemi/novafabric'" in cond
-        assert (
-            "(needs.check.outputs.attach == 'true' || needs.compose.outputs.attach == 'true')"
-            in cond
-        )
+        assert "needs.check.outputs.attach == 'true'" in cond
+        assert "(needs.compose.result == 'success' && needs.compose.outputs.attach == 'true')" in cond
+        # A failed compose job must not hold back the manifest, but nothing may run
+        # after a cancelled run or a failed check.
+        assert cond.startswith("!cancelled()")
         assert "always()" not in cond, f"{name} must be skipped when an earlier job fails"
+    sign_cond = " ".join(str(jobs["sign"]["if"]).split())
+    assert "needs.check.result == 'success' && needs.smoke.result == 'success'" in sign_cond
+    assert "needs.sign.result == 'success'" in " ".join(str(jobs["attach"]["if"]).split())
 
 
 def test_the_check_job_covers_every_channel_and_writes_the_manifest_last() -> None:
@@ -408,7 +412,8 @@ def test_the_compose_bundle_is_built_from_the_tag_and_pinned_to_the_checked_imag
     build = str(_step("compose", "Build the Compose bundle")["run"])
     for needle in (
         'git archive "$GIT_SHA" "${paths[@]}"',
-        'SOURCE_DATE_EPOCH=$(git log -1 --format=%ct "$GIT_SHA")',
+        'epoch=$(git log -1 --format=%ct "$GIT_SHA")',
+        'SOURCE_DATE_EPOCH="$epoch"',
         '--digest "$IMAGE=$IMAGE_DIGEST"',
         "tagsrc/scripts/build_compose_bundle.py check",
     ):
@@ -419,6 +424,8 @@ def test_the_compose_bundle_is_built_from_the_tag_and_pinned_to_the_checked_imag
     compare = str(_step("compose", "Compare with the Compose bundle")["run"])
     assert "cosign verify-blob" in compare
     assert 'cmp -s <(gzip -dc "published/$FILE") <(gzip -dc "compose/$FILE")' in compare
+    # Process substitution drops gzip's exit status: test both streams first.
+    assert compare.index('gzip -t "published/$FILE" "compose/$FILE"') < compare.index("cmp -s")
 
 
 def _tagged_repo(
@@ -462,12 +469,14 @@ def _tagged_repo(
     return work, sha
 
 
-def _build(work: Path, sha: str, image: str = IMAGE) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
+def _build(
+    work: Path, sha: str, image: str = IMAGE, version: str = "1.2.3"
+) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
     return _run_step(
         work,
         _step("compose", "Build the Compose bundle"),
         {
-            "VERSION": "1.2.3",
+            "VERSION": version,
             "TAG": "v1.2.3",
             "GIT_SHA": sha,
             "IMAGE": image,
@@ -502,12 +511,26 @@ def test_a_tag_with_the_builder_gets_a_checked_bundle_pinned_to_the_image(tmp_pa
 
 
 @needs_bash
-def test_a_tag_without_the_builder_gets_no_bundle(tmp_path: Path) -> None:
+@pytest.mark.parametrize("version", ["0.109.0", "0.9.12", "0.109.99"])
+def test_a_release_before_the_builder_gets_no_bundle(tmp_path: Path, version: str) -> None:
     work, sha = _tagged_repo(tmp_path, with_builder=False)
-    proc, outputs = _build(work, sha)
+    proc, outputs = _build(work, sha, version=version)
     assert proc.returncode == 0, (proc.stdout, proc.stderr)
     assert outputs == {"built": "false"}
     assert not (work / "compose").exists()
+
+
+@needs_bash
+@pytest.mark.parametrize("version", ["0.110.0", "0.110.1", "1.2.3", "0.1100.0"])
+def test_a_release_from_0_110_0_without_the_builder_fails_the_run(
+    tmp_path: Path, version: str
+) -> None:
+    # A rename of the builder or its template must not silently stop the bundle.
+    work, sha = _tagged_repo(tmp_path, with_builder=False)
+    proc, outputs = _build(work, sha, version=version)
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert "every release from 0.110.0 on ships a Compose bundle" in proc.stdout
+    assert outputs == {}
 
 
 @needs_bash
@@ -531,12 +554,13 @@ def test_a_template_that_pins_another_release_of_the_image_is_refused(tmp_path: 
 
 
 @needs_bash
-def test_a_bundle_that_pins_another_image_is_refused(tmp_path: Path) -> None:
-    # The template names ghcr.io/mskazemi/novafabric; a release checked under another
-    # namespace must not get a bundle that deploys an image nobody checked.
+def test_a_release_checked_under_another_namespace_gets_no_bundle(tmp_path: Path) -> None:
+    # The template names ghcr.io/mskazemi/novafabric. Under another owner the builder
+    # gets no digest for the image its template uses and refuses: no bundle is built.
     work, sha = _tagged_repo(tmp_path, with_builder=True)
     proc, outputs = _build(work, sha, image="ghcr.io/someone-else/novafabric")
     assert proc.returncode != 0
+    assert "no digest given for ghcr.io/mskazemi/novafabric" in proc.stderr, proc.stderr
     assert outputs == {}
 
 
@@ -621,3 +645,225 @@ def test_attach_uploads_only_the_pairs_decided_and_in_one_call() -> None:
     assert '[ "$ATTACH_COMPOSE" = "true" ]' in attach
     sign = str(_step("sign", "Sign each asset")["run"])
     assert '[ "$SIGN_MANIFEST" = "true" ]' in sign and '[ "$SIGN_COMPOSE" = "true" ]' in sign
+
+
+# --- The sign job checks the bundle bytes itself, without the tagged builder ---
+
+VERSION_ = "1.2.3"
+TOP = f"novafabric-compose-{VERSION_}"
+OUR_REF = f"{IMAGE}:{VERSION_}@{IMAGE_DIGEST}"
+PG_REF = "postgres:16-alpine@sha256:" + "cd" * 32
+
+
+def _bundle(
+    tmp_path: Path,
+    compose: str,
+    images: list[str],
+    *,
+    version: str = VERSION_,
+    extra: dict[str, str] | None = None,
+) -> Path:
+    import io
+    import tarfile
+
+    out = tmp_path / "out"
+    out.mkdir(exist_ok=True)
+    path = out / f"{TOP}.tar.gz"
+    files = {
+        f"{TOP}/compose.yaml": compose,
+        f"{TOP}/bundle.json": json.dumps({"version": version, "images": sorted(images)}),
+        **(extra or {}),
+    }
+    with tarfile.open(path, "w:gz") as tar:
+        for name, text in files.items():
+            data = text.encode()
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return path
+
+
+def _compose(*services: str) -> str:
+    return "services:\n" + "".join(services)
+
+
+def _svc(name: str, image_line: str) -> str:
+    return f"  {name}:\n    {image_line}\n"
+
+
+def _sign_check(tmp_path: Path) -> subprocess.CompletedProcess[str]:
+    proc, _ = _run_step(
+        tmp_path,
+        _step("sign", "Check what the Compose bundle deploys"),
+        {
+            "VERSION": VERSION_,
+            "IMAGE": IMAGE,
+            "IMAGE_DIGEST": IMAGE_DIGEST,
+            "COMPOSE_FILE": f"{TOP}.tar.gz",
+        },
+    )
+    return proc
+
+
+@needs_bash
+def test_the_sign_job_accepts_a_bundle_that_deploys_exactly_the_checked_image(
+    tmp_path: Path,
+) -> None:
+    _bundle(
+        tmp_path,
+        _compose(_svc("postgres", f"image: {PG_REF}"), _svc("nova", f"image: {OUR_REF}")),
+        [PG_REF, OUR_REF],
+    )
+    proc = _sign_check(tmp_path)
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("services", "images", "message"),
+    [
+        # A line the builder's regex skipped: unpinned and missing from bundle.json.
+        (
+            [_svc("nova", f"image: {OUR_REF}"), _svc("worker", f"image: {IMAGE}:{VERSION_} # worker")],
+            [OUR_REF],
+            "image line not in the form",
+        ),
+        ([_svc("nova", f'"image": {OUR_REF}')], [OUR_REF], "image line not in the form"),
+        ([_svc("nova", f"image: {IMAGE}:{VERSION_}")], [OUR_REF], "is not pinned"),
+        (
+            [_svc("nova", f"image: {IMAGE}:latest@{IMAGE_DIGEST}")],
+            [f"{IMAGE}:latest@{IMAGE_DIGEST}"],
+            "is not pinned",
+        ),
+        (
+            [_svc("nova", f"image: {OUR_REF}"), _svc("postgres", f"image: {PG_REF}")],
+            [OUR_REF],
+            "bundle.json lists",
+        ),
+        (
+            [_svc("nova", f"image: {IMAGE}:{VERSION_}@sha256:{'ef' * 32}")],
+            [f"{IMAGE}:{VERSION_}@sha256:{'ef' * 32}"],
+            "expected",
+        ),
+        (
+            [_svc("nova", f"image: {IMAGE}:9.9.9@{IMAGE_DIGEST}")],
+            [f"{IMAGE}:9.9.9@{IMAGE_DIGEST}"],
+            "expected",
+        ),
+        (
+            [_svc("nova", f"image: {OUR_REF}"), _svc("other", f"image: {IMAGE}:9.9.9@{IMAGE_DIGEST}")],
+            [OUR_REF, f"{IMAGE}:9.9.9@{IMAGE_DIGEST}"],
+            "expected",
+        ),
+        ([_svc("postgres", f"image: {PG_REF}")], [PG_REF], "expected"),
+    ],
+)
+def test_the_sign_job_refuses_a_bundle_that_deploys_anything_else(
+    tmp_path: Path, services: list[str], images: list[str], message: str
+) -> None:
+    _bundle(tmp_path, _compose(*services), images)
+    proc = _sign_check(tmp_path)
+    assert proc.returncode != 0, proc.stdout
+    assert message in proc.stderr, proc.stderr
+
+
+@needs_bash
+def test_the_sign_job_refuses_a_bundle_for_another_version(tmp_path: Path) -> None:
+    _bundle(tmp_path, _compose(_svc("nova", f"image: {OUR_REF}")), [OUR_REF], version="1.2.2")
+    proc = _sign_check(tmp_path)
+    assert proc.returncode != 0
+    assert "bundle.json version" in proc.stderr
+
+
+@needs_bash
+def test_the_sign_job_refuses_members_outside_the_bundle_directory(tmp_path: Path) -> None:
+    _bundle(
+        tmp_path,
+        _compose(_svc("nova", f"image: {OUR_REF}")),
+        [OUR_REF],
+        extra={"../evil.sh": "echo hi"},
+    )
+    proc = _sign_check(tmp_path)
+    assert proc.returncode != 0
+    assert "members outside" in proc.stderr
+
+
+# --- The sign and attach steps act only on the pairs decided ---
+
+
+def _stub(bin_dir: Path, name: str, body: str) -> None:
+    bin_dir.mkdir(exist_ok=True)
+    tool = bin_dir / name
+    tool.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+    tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("manifest", "compose", "expected"),
+    [
+        ("true", "true", ["release-manifest.json", f"{TOP}.tar.gz"]),
+        ("true", "false", ["release-manifest.json"]),
+        ("false", "true", [f"{TOP}.tar.gz"]),
+    ],
+)
+def test_the_sign_step_signs_exactly_the_decided_assets(
+    tmp_path: Path, manifest: str, compose: str, expected: list[str]
+) -> None:
+    log = tmp_path / "cosign.log"
+    bin_dir = tmp_path / "bin"
+    _stub(bin_dir, "cosign", f'echo "$1 $3" >> "{log}"\n')
+    proc, _ = _run_step(
+        tmp_path,
+        _step("sign", "Sign each asset"),
+        {
+            "SIGN_MANIFEST": manifest,
+            "SIGN_COMPOSE": compose,
+            "COMPOSE_FILE": f"{TOP}.tar.gz",
+            "OIDC_ISSUER": _doc()["env"]["OIDC_ISSUER"],
+        },
+        bin_dir,
+    )
+    assert proc.returncode == 0, proc.stderr
+    signed = [line.split()[1] for line in log.read_text().splitlines() if line.startswith("sign-blob")]
+    assert signed == [f"out/{name}" for name in expected]
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("manifest", "compose", "expected"),
+    [
+        (
+            "true",
+            "true",
+            [
+                "out/release-manifest.json",
+                "out/release-manifest.json.sigstore.json",
+                f"out/{TOP}.tar.gz",
+                f"out/{TOP}.tar.gz.sigstore.json",
+            ],
+        ),
+        ("true", "false", ["out/release-manifest.json", "out/release-manifest.json.sigstore.json"]),
+        ("false", "true", [f"out/{TOP}.tar.gz", f"out/{TOP}.tar.gz.sigstore.json"]),
+    ],
+)
+def test_the_attach_step_uploads_exactly_the_decided_pairs_in_one_call(
+    tmp_path: Path, manifest: str, compose: str, expected: list[str]
+) -> None:
+    log = tmp_path / "gh.log"
+    bin_dir = tmp_path / "bin"
+    _stub(bin_dir, "gh", f'printf "%s\\n" "$*" >> "{log}"\n')
+    proc, _ = _run_step(
+        tmp_path,
+        _step("attach", "Attach to the GitHub Release"),
+        {
+            "TAG": "v1.2.3",
+            "ATTACH_MANIFEST": manifest,
+            "ATTACH_COMPOSE": compose,
+            "COMPOSE_FILE": f"{TOP}.tar.gz",
+        },
+        bin_dir,
+    )
+    assert proc.returncode == 0, proc.stderr
+    calls = log.read_text().splitlines()
+    assert calls == ["release upload v1.2.3 --repo MSKazemi/novafabric " + " ".join(expected)]

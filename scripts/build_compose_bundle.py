@@ -91,6 +91,10 @@ _DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._/-]*$")
 _TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 _IMAGE_LINE_RE = re.compile(r"^(?P<indent>\s*)image:\s*(?P<ref>\S+)\s*$")
+#: Any line that sets an ``image`` key, in any YAML form (quoted key, list item, flow
+#: style, trailing comment). A line this matches and ``_IMAGE_LINE_RE`` does not is
+#: refused: it would otherwise go unpinned and unchecked.
+_ANY_IMAGE_KEY_RE = re.compile(r"""^\s*(?:-\s*)?["']?image["']?\s*:|[{,]\s*["']?image["']?\s*:""")
 _BUILD_LINE_RE = re.compile(r"^\s*build:")
 _PINNED_REF_RE = re.compile(
     r"^(?P<name>[a-z0-9][a-z0-9._/-]*):(?P<tag>[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})"
@@ -199,6 +203,11 @@ def render_compose(
         if line.startswith(TEMPLATE_NOTE):
             continue
         match = _IMAGE_LINE_RE.match(line)
+        if match is None and _ANY_IMAGE_KEY_RE.search(line):
+            raise BundleError(
+                f"template image line not in the form 'image: <ref>' (no comment, "
+                f"quotes or list/flow syntax): {line.strip()!r}"
+            )
         if match:
             name, tag, template_digest = _split_ref(match.group("ref"))
             if tag == "latest":
@@ -344,6 +353,10 @@ def check_compose(text: str) -> list[str]:
         if _BUILD_LINE_RE.match(line):
             problems.append(f"{where}: a service is built from source; the bundle must pull images")
         image = _IMAGE_LINE_RE.match(line)
+        if image is None and _ANY_IMAGE_KEY_RE.search(line):
+            problems.append(
+                f"{where}: image line not in the form 'image: <ref>'; it cannot be checked"
+            )
         if image:
             images += 1
             ref = _unquote(image.group("ref"))

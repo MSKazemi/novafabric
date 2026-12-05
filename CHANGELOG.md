@@ -33,7 +33,11 @@ longer forwards the submitting shell's environment (ADR-0270).
   exactly the checked image. The check signs it keyless and attaches it with its
   `.sigstore.json`, never replacing an asset. An attached bundle must verify and hold the same
   archive as a fresh rebuild. Releases tagged before the builder existed get no bundle.
-  `docs/installation.md` gives the `cosign verify-blob` command.
+  The `sign` job then reads the bundle's `compose.yaml` again, on a runner that never ran the
+  tagged builder: every image must be pinned, the same set as `bundle.json`, and the project's
+  image exactly the checked one. From v0.110.0 on, a tag without the builder fails the run. A
+  bundle failure does not hold back the manifest. `docs/installation.md` gives the
+  `cosign verify-blob` command and the version check to run after it.
 - **Post-publication release check with a signed manifest (experimental, #221).** A new workflow,
   `verify-release.yml`, runs daily and on demand. From a clean runner it checks every public
   channel of the latest release:
@@ -93,6 +97,10 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **`scripts/build_compose_bundle.py` refuses an `image:` line it cannot parse.** A line with a
+  trailing comment, a quoted key or list/flow syntax did not match the builder's pattern. It
+  was left unpinned and missing from `bundle.json`, and both `build` and `check` still passed.
+  `build` now refuses such a template line, and `check` reports it.
 - **`nova diff`: a generic-wire model call whose reply changed is a change** (#490). Calls
   recorded at the HTTP level for a registry model host (raw `httpx`/`requests`, ADR-0324) have no
   parsed `choices`, and `nova diff` compared only those, so two runs with different replies
