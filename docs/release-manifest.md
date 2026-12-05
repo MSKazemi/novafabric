@@ -138,22 +138,28 @@ by the release workflow, use the attestation and signature checks of
 latest GitHub Release (or the version given), it:
 
 1. downloads the wheel and the sdist from PyPI: exactly those two files, none yanked, each equal
-   to the SHA-256 PyPI publishes and each carrying a GitHub attestation from `publish-pypi.yml` at
-   the release tag. It installs the wheel into a fresh virtual environment, and `nova --version`
-   must print the release;
+   to the SHA-256 PyPI publishes and each carrying a GitHub attestation from `publish-pypi.yml`
+   built from the release tag and the commit it points at;
 2. resolves the GHCR image tag to its digest and checks the image's cosign signature and its
-   attestation from the image workflow at the release tag. `nova --version` in the image must
-   print the release;
-3. pulls the Helm chart from the OCI registry. Its `version` and `appVersion` must be the
-   release, and the image it deploys by default must be the image checked in step 2;
+   attestation from the image workflow, both for that tag and commit;
+3. pulls the Helm chart from the OCI registry. The chart has no signature, so every file is
+   compared with the chart in the tagged source. Its `version` and `appVersion` must be the
+   release, and every container image it renders from this project must be the image checked in
+   step 2;
 4. writes `release-manifest.json` from the three downloaded files and the image digest, and
    checks it with `verify`;
-5. signs the manifest keyless with cosign (Sigstore: Fulcio certificate, Rekor log entry), as the
+5. in a separate job with no token, installs the checked wheel into a fresh virtual environment
+   and runs the checked image: `nova --version` must print the release in both. Downloaded code
+   runs only there, after the manifest was written, so it cannot change what is signed;
+6. signs the manifest keyless with cosign (Sigstore: Fulcio certificate, Rekor log entry), as the
    image is signed, and uploads `release-manifest.json` and `release-manifest.json.sigstore.json`
    to the GitHub Release. It never replaces an asset that is already there.
 
-When a manifest is already attached, the run checks its signature and that it is byte-for-byte
-the manifest it just wrote, so a channel that later serves other files fails the run. A channel
+When a manifest is already attached, the run checks its signature, then checks the downloaded
+files with `verify` against it and compares its version, source commit and image digest, so a
+channel that later serves other files fails the run. A release that carries only one of the two
+assets (an interrupted upload) also fails, with the recovery in the message: a maintainer deletes
+the one asset, and the next run attaches both. A channel
 that is missing or wrong also fails the run, and the scheduled-run alert turns the failure into
 an issue: a partial publication is visible the next day.
 

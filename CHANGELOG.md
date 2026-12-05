@@ -29,10 +29,13 @@ longer forwards the submitting shell's environment (ADR-0270).
   `verify-release.yml`, runs daily and on demand. From a clean runner it checks every public
   channel of the latest release:
   - PyPI: one wheel and one sdist, none yanked, digests equal to PyPI's, attestations from
-    `publish-pypi.yml` at the tag. The wheel installs and `nova --version` prints the release.
-  - The GHCR image: its tag digest, its cosign signature and attestation at the tag, and
-    `nova --version` inside the image.
-  - The Helm OCI chart: its version and appVersion, and that it deploys that image.
+    `publish-pypi.yml` for the tag and its commit.
+  - The GHCR image: its tag digest, and its cosign signature and attestation for that tag and
+    commit.
+  - The Helm OCI chart: its version and appVersion, every file equal to the chart in the tagged
+    source, and the image it deploys.
+
+  A separate job with no token installs the wheel and runs the image (`nova --version`).
 
   The workflow then writes `release-manifest.json` from the files those channels serve, signs it
   keyless with cosign and attaches it and its Sigstore bundle to the GitHub Release. It never

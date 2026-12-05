@@ -80,15 +80,17 @@ def test_triggers_are_the_daily_schedule_and_a_manual_run_only() -> None:
 def test_each_job_holds_only_the_permission_it_uses() -> None:
     assert _doc()["permissions"] == {}
     jobs = _jobs()
-    assert set(jobs) == {"check", "sign", "attach"}
+    assert set(jobs) == {"check", "smoke", "sign", "attach"}
     assert jobs["check"]["permissions"] == {"contents": "read", "attestations": "read"}
+    assert jobs["smoke"]["permissions"] == {}, "the job that runs downloaded code holds no token"
     assert jobs["sign"]["permissions"] == {"id-token": "write"}
     assert jobs["attach"]["permissions"] == {"contents": "write"}
 
 
 def test_signing_and_attaching_run_only_after_the_check_decides_so() -> None:
     jobs = _jobs()
-    assert _needs(jobs["sign"]) == {"check"}
+    assert _needs(jobs["smoke"]) == {"check"}
+    assert _needs(jobs["sign"]) == {"check", "smoke"}
     assert _needs(jobs["attach"]) == {"check", "sign"}
     for name in ("sign", "attach"):
         cond = " ".join(str(jobs[name]["if"]).split())
@@ -104,18 +106,35 @@ def test_the_check_job_covers_every_channel_and_writes_the_manifest_last() -> No
         "sha256sum -c",
         ".github/workflows/publish-pypi.yml",
         'cosign verify "$ref"',
+        '--certificate-github-workflow-sha "$GIT_SHA"',
         'gh attestation verify "oci://$ref"',
-        'docker run --rm --entrypoint nova "$ref" --version',
         'helm pull "$CHART"',
+        'git archive "$TAG" deploy/helm/novafabric',
         'helm template nova "$chart"',
     ):
         assert needle in script, f"check job lost: {needle}"
+    assert script.count('--source-digest "$GIT_SHA"') == 2, "both attestations bind the commit"
     generate = script.index("release_manifest.py generate")
     assert script.index("release_manifest.py verify", generate) > generate
     for channel in ("cosign verify", "helm pull", "gh attestation verify"):
         assert script.index(channel) < generate, (
             f"{channel} must run before the manifest is written"
         )
+
+
+def test_downloaded_code_runs_only_in_the_smoke_job() -> None:
+    check, smoke = _runs("check"), _runs("smoke")
+    for runner in ("docker run", "pip install", "nf-venv/bin/nova"):
+        assert runner not in check, f"check job runs downloaded code: {runner}"
+        assert runner in smoke
+    assert "--only-binary :all:" in smoke, "no sdist build step may run"
+    assert "release-manifest" not in smoke, "the smoke job must not touch the manifest"
+
+
+def test_the_ghcr_namespace_is_derived_from_the_repository_owner() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "ghcr.io/mskazemi" not in text.lower()
+    assert 'owner="${GITHUB_REPOSITORY_OWNER,,}"' in text
 
 
 def test_the_signer_identity_is_pinned_and_matches_the_docs() -> None:
@@ -163,6 +182,7 @@ def _run_step(
         **os.environ,
         "GITHUB_OUTPUT": str(out),
         "GITHUB_REPOSITORY": "MSKazemi/novafabric",
+        "GITHUB_REPOSITORY_OWNER": "MSKazemi",
         **env,
     }
     if path_prefix is not None:
@@ -195,7 +215,12 @@ def test_the_release_is_the_input_or_the_latest_one(
         _gh_stub(tmp_path, latest),
     )
     assert proc.returncode == 0, proc.stderr
-    assert outputs == {"version": version, "tag": f"v{version}"}
+    assert outputs == {
+        "version": version,
+        "tag": f"v{version}",
+        "image": "ghcr.io/mskazemi/novafabric",
+        "chart": "oci://ghcr.io/mskazemi/charts/novafabric",
+    }
 
 
 @needs_bash
@@ -206,6 +231,8 @@ def test_the_release_is_the_input_or_the_latest_one(
         ("0.110", "v0.1.0"),
         ("0.110.0; touch pwned", "v0.1.0"),
         ("v0.110.0", "v0.1.0"),
+        ("0.110.0\nversion=9.9.9rc1", "v0.1.0"),
+        ("", "v0.110.0\nv0.111.0"),
         ("", "nightly"),
         ("", ""),
     ],
@@ -252,6 +279,37 @@ def test_sign_and_attach_only_from_main_when_nothing_is_attached(
     )
     assert proc.returncode == 0, proc.stderr
     assert outputs == {"attach": expected}
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    "assets",
+    [
+        "release-manifest.json",
+        "release-manifest.json.sigstore.json",
+        "release-manifestXjson\nrelease-manifest.json.sigstore.json",
+    ],
+)
+def test_only_one_of_the_two_attached_assets_fails_with_the_recovery(
+    tmp_path: Path, assets: str
+) -> None:
+    stub = _gh_stub(tmp_path, assets)
+    proc, outputs = _run_step(
+        tmp_path, _step("check", "Compare with the manifest"), {"TAG": "v1.2.3"}, stub
+    )
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert "interrupted upload" in proc.stdout
+    assert outputs == {}
+
+
+@needs_bash
+def test_no_attached_asset_means_not_present(tmp_path: Path) -> None:
+    stub = _gh_stub(tmp_path, "novafabric-1.2.3.tar.gz")
+    proc, outputs = _run_step(
+        tmp_path, _step("check", "Compare with the manifest"), {"TAG": "v1.2.3"}, stub
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert outputs == {"present": "false"}
 
 
 def _pypi_checker() -> str:
