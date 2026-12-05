@@ -389,3 +389,40 @@ There is no manual step: pushing the tag runs `.github/workflows/release.yml`, w
 creates the GitHub Release from `docs/releases/<tag>.md`. Write that file **before**
 tagging — its first H1 becomes the release title and the rest the body; the tag run
 fails if the file is missing.
+
+## 9. After publication: the release check (experimental)
+
+`.github/workflows/verify-release.yml` checks a release after its channels are published, from a
+clean runner, and needs no manual step. Its daily run takes the latest GitHub Release: it downloads
+the wheel and sdist from PyPI, the image digest from GHCR and the chart from the OCI registry, checks
+their hashes, signatures and attestations against the tag and its commit, compares the chart with the
+tagged source and checks that it deploys that image. A separate job with no token installs the wheel
+and runs `nova --version` in the image. When everything passes and the Release has no manifest
+yet, it signs `release-manifest.json` keyless and attaches it with its Sigstore bundle
+([Release manifest](release-manifest.md#signed-manifest-on-the-github-release-experimental)).
+
+To check a release on demand (the run only checks unless `attach` is set):
+
+```bash
+gh workflow run verify-release.yml -f version=X.Y.Z
+# v0.109.0 and earlier were signed by the retired image workflow:
+gh workflow run verify-release.yml -f version=0.109.0 -f image-signer=publish-image.yml
+```
+
+A release whose deployments are still waiting for approval fails the daily run (PyPI has no such
+version yet), and the scheduled-run alert opens an issue for it. That is expected: the issue closes
+on the first green daily run after every channel is published.
+
+### When a channel is missing or wrong
+
+The check detects; nothing is repaired or rolled back automatically. What each channel allows:
+
+| Channel | What can be done | Limitation |
+|---|---|---|
+| PyPI | A project owner can **yank** the version on pypi.org (PEP 592): pip then skips it unless the exact version is pinned. Re-run a failed `publish-pypi.yml` tag run when nothing was uploaded. | A file name can never be uploaded again, even after deletion. A wrong file is fixed only by a new version. |
+| GHCR image | A failed publish: §1c, "If the job fails after the first tag moved". The release script never moves `X.Y.Z`; `X.Y` and `latest` move with the next release. | GHCR has no immutable-tag setting, so the script is the only guard on `X.Y.Z`. Users pin the digest (Operator playbook §2b). |
+| Helm OCI chart | Re-run the failed `publish-chart.yml` tag run. | `publish-chart.yml` does not check whether the version exists: a re-run packages the chart again, which gives a new digest, and overwrites the version. Once a manifest is attached, the release check fails on that change. |
+| GitHub Release | Edit the notes to mark the release as broken and point to the fix. If the run reports that only one of `release-manifest.json` and its `.sigstore.json` bundle is attached (an interrupted upload), delete that one asset; the next run attaches both. | A manifest asset is never replaced by the workflow. Tag rules keep `refs/tags/v*` from being moved or deleted. |
+
+In every case the supported fix is a new patch release: only the latest release gets fixes
+([support policy](support-policy.md)).

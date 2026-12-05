@@ -1,10 +1,11 @@
 # Release manifest (experimental)
 
-> **Status: experimental, not yet part of a release.** `scripts/release_manifest.py` and its
-> offline tests are in the repository, but no release workflow calls it, and no release
-> publishes a manifest yet. The manifest is **not signed** in this version. Wiring it into
-> the release workflows and signing it are later steps of issue #221. To check a release
-> today, follow [Operator playbook §2](ops/playbook.md#2-check-the-release-artifacts-before-you-install-them).
+> **Status: experimental.** `scripts/release_manifest.py` and its offline tests are in the
+> repository. The post-publication check `verify-release.yml` writes a manifest from the files
+> the public channels serve, signs it keyless with cosign and attaches it to the GitHub Release
+> ([below](#signed-manifest-on-the-github-release-experimental)). No release has a manifest
+> attached yet. Until one does, check a release with
+> [Operator playbook §2](ops/playbook.md#2-check-the-release-artifacts-before-you-install-them).
 
 ## What it is
 
@@ -96,9 +97,9 @@ applies in the order 3, 1, 4, 5.
 
 ### Check files downloaded from the public channels
 
-> **Status: experimental**, like `verify` itself. No release publishes a manifest yet, so this
-> recipe needs a manifest made from the published files themselves, by someone you trust. A
-> manifest published with each release is **future design** (issue #221).
+> **Status: experimental**, like `verify` itself. This recipe needs a manifest made from the
+> published files themselves, by someone you trust: the signed manifest attached to the GitHub
+> Release ([below](#signed-manifest-on-the-github-release-experimental)) once a release has one.
 >
 > A manifest made from your own rebuild of the release tag does not work for every file. The
 > chart `.tgz` that `helm package` writes records each file's modification time, so a chart
@@ -126,20 +127,79 @@ This checks the files, not who published them. To check that the wheel and the i
 by the release workflow, use the attestation and signature checks of
 [Operator playbook §2](ops/playbook.md#2-check-the-release-artifacts-before-you-install-them).
 
+## Signed manifest on the GitHub Release (experimental)
+
+> **Status: experimental.** The workflow is in the repository and its checks were run against
+> the published v0.109.0 (every channel passed; the values matched
+> [Operator playbook §2](ops/playbook.md#2-check-the-release-artifacts-before-you-install-them)).
+> No release has a manifest attached yet, and the signing step has not run.
+
+`.github/workflows/verify-release.yml` ([ADR-0328](decisions.md)) runs daily and on demand. From a clean runner, for the
+latest GitHub Release (or the version given), it:
+
+1. downloads the wheel and the sdist from PyPI: exactly those two files, none yanked, each equal
+   to the SHA-256 PyPI publishes and each carrying a GitHub attestation from `publish-pypi.yml`
+   built from the release tag and the commit it points at;
+2. resolves the GHCR image tag to its digest and checks the image's cosign signature and its
+   attestation from the image workflow, both for that tag and commit;
+3. pulls the Helm chart from the OCI registry. The chart has no signature, so every file is
+   compared with the chart in the tagged source. Its `version` and `appVersion` must be the
+   release, and every container image it renders from this project must be the image checked in
+   step 2;
+4. writes `release-manifest.json` from the three downloaded files and the image digest, and
+   checks it with `verify`;
+5. in a separate job with no token, installs the checked wheel into a fresh virtual environment
+   and runs the checked image: `nova --version` must print the release in both. Downloaded code
+   runs only there, after the manifest was written, so it cannot change what is signed;
+6. signs the manifest keyless with cosign (Sigstore: Fulcio certificate, Rekor log entry), as the
+   image is signed, and uploads `release-manifest.json` and `release-manifest.json.sigstore.json`
+   to the GitHub Release. It never replaces an asset that is already there.
+
+When a manifest is already attached, the run checks its signature, then checks the downloaded
+files with `verify` against it and compares its version, source commit and image digest, so a
+channel that later serves other files fails the run. A release that carries only one of the two
+assets (an interrupted upload) also fails, with the recovery in the message: a maintainer deletes
+the one asset, and the next run attaches both. A channel
+that is missing or wrong also fails the run, and the scheduled-run alert turns the failure into
+an issue: a partial publication is visible the next day.
+
+Check a release that carries a manifest (cosign 3.x):
+
+```bash
+V=0.110.0
+gh release download "v$V" --repo MSKazemi/novafabric --dir manifest/ \
+  --pattern release-manifest.json --pattern release-manifest.json.sigstore.json
+cosign verify-blob manifest/release-manifest.json \
+  --bundle manifest/release-manifest.json.sigstore.json \
+  --certificate-identity https://github.com/MSKazemi/novafabric/.github/workflows/verify-release.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+python3 scripts/release_manifest.py verify --manifest manifest/release-manifest.json --dir downloaded/
+```
+
+Pin the exact identity above, not a pattern. Then download the files into `downloaded/` as in
+[Check files downloaded from the public channels](#check-files-downloaded-from-the-public-channels)
+and deploy the image by the digest the manifest lists.
+
+The signature says that this workflow, on `main`, saw these files on the public channels after
+publication and that each passed the checks above. It does not replace the build attestations: the
+manifest is made after publication, so it cannot detect a file that was wrong when it was first
+published and has not changed since. Steps 1 and 2 check those attestations for that reason.
+
 ## What it does not do (yet)
 
-- **No signature.** An unsigned manifest detects a file that changed after the manifest was
-  made. It does not detect someone who replaces the files and the manifest together.
-  Signing is a later step.
+- **The signature is made after publication.** It detects a file or a manifest changed after the
+  manifest was signed. A manifest made before any release has one, or by hand, is unsigned and
+  detects only a file that changed after it was made.
 - **Images are not checked by `verify`.** `verify` checks that each image reference has the
   right form and lists it as *not checked offline*. Comparing a digest with a registry needs the
   network. [Operator playbook §2b](ops/playbook.md#2b-container-image) shows how to check an
   image signature today. When the image archives travel with the artifacts, the air-gap check
   below compares their content with the pinned digests offline.
-- **No Helm OCI digest.** The manifest hashes the chart `.tgz` file. The digest of the chart in
-  the OCI registry is a different value and is not recorded yet.
-- **No verification commands, provenance or attestation links** in the manifest yet.
-- **Not in any workflow.** No release job writes, signs, attaches or checks a manifest.
+- **No Helm OCI digest in the manifest.** The manifest hashes the chart `.tgz` file. The digest of
+  the chart in the OCI registry is a different value; the release check prints it in its run
+  summary but does not record it in the manifest (format version 1 has no field for it).
+- **No verification commands, provenance or attestation links** in the manifest itself. The
+  release check verifies the attestations; the manifest records only names, sizes and digests.
 
 ## Check a complete air-gap directory (experimental)
 
@@ -210,8 +270,9 @@ What this does not do yet:
   [Air-gapped installation §8](ops/air-gapped-install.md#8-signed-air-gap-bundle-with-a-complete-wheelhouse-adr-0249)
   (`build_airgap_bundle.py --member <name>=<file>` for each file, signed with your own ed25519
   key), verify and extract it with `verify_airgap_bundle.py --public-key … --extract-to <dir>`,
-  then run this check on `<dir>`. Which key or identity signs official release manifests is not
-  decided.
+  then run this check on `<dir>`. A release manifest attached to a GitHub Release is signed
+  keyless by the release check ([above](#signed-manifest-on-the-github-release-experimental));
+  this script does not check that signature, so run `cosign verify-blob` on the manifest first.
 - **No load or install.** It does not run `docker load`, `pip install` or the Compose stack.
 - **No Helm OCI chart check** beyond the chart file's hash, and no wheelhouse of dependencies
   (that is the closure bundle of Air-gapped installation §8).

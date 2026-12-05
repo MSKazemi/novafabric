@@ -23,6 +23,27 @@ longer forwards the submitting shell's environment (ADR-0270).
   header. `nova_query_token_requests_total` now counts refusals. The `QUERY_TOKEN_DEPRECATION`
   constant is removed.
 
+### Added
+
+- **Post-publication release check with a signed manifest (experimental, #221).** A new workflow,
+  `verify-release.yml`, runs daily and on demand. From a clean runner it checks every public
+  channel of the latest release:
+  - PyPI: one wheel and one sdist, none yanked, digests equal to PyPI's, attestations from
+    `publish-pypi.yml` for the tag and its commit.
+  - The GHCR image: its tag digest, and its cosign signature and attestation for that tag and
+    commit.
+  - The Helm OCI chart: its version and appVersion, every file equal to the chart in the tagged
+    source, and the image it deploys.
+
+  A separate job with no token installs the wheel and runs the image (`nova --version`).
+
+  The workflow then writes `release-manifest.json` from the files those channels serve, signs it
+  keyless with cosign and attaches it and its Sigstore bundle to the GitHub Release. It never
+  replaces an asset that is already attached. A missing or changed channel fails the run, and the
+  scheduled-run alert opens an issue for it. The check passed against the published v0.109.0. No
+  release has a manifest attached yet. See docs/release-manifest.md and docs/release-process.md §9,
+  which also lists the recovery paths for each channel and its immutable-tag limits.
+
 ### Changed
 
 - **Seal verification: a trusted timestamp fixes when the signer chain is checked.** With
