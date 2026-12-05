@@ -11,6 +11,7 @@ enforced by the nightly ``dashboard-scale`` CI job
 (.github/workflows/nightly-scale-gates.yml). Regressing a threshold blocks
 release the same way the coverage gate does (ADR-0199).
 """
+
 from __future__ import annotations
 
 import json
@@ -52,9 +53,7 @@ _GATE_NAMES = (
     "report_run_history_deep_keyset",
     "audit_tail",
 )
-THRESHOLDS = {
-    name: slo_value(f"dashboard.{name.replace('_', '-')}.p95") for name in _GATE_NAMES
-}
+THRESHOLDS = {name: slo_value(f"dashboard.{name.replace('_', '-')}.p95") for name in _GATE_NAMES}
 
 
 def seed_runs_cache(db: Path, n: int = N_RUNS) -> None:
@@ -85,9 +84,7 @@ def seed_runs_cache(db: Path, n: int = N_RUNS) -> None:
                 None,
             )
         )
-    con.executemany(
-        "INSERT OR REPLACE INTO runs_cache VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", rows
-    )
+    con.executemany("INSERT OR REPLACE INTO runs_cache VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", rows)
     con.commit()
     con.close()
 
@@ -153,13 +150,13 @@ def _assert_gate(name: str, p95: float) -> None:
 
 
 def test_runs_first_page(client: TestClient) -> None:
-    _assert_gate("runs_page", _p95(client, f"/api/runs?limit=100"))
+    _assert_gate("runs_page", _p95(client, "/api/runs?limit=100"))
 
 
 def test_runs_search_page(client: TestClient) -> None:
     _assert_gate(
         "runs_search_page",
-        _p95(client, f"/api/runs/search?limit=100"),
+        _p95(client, "/api/runs/search?limit=100"),
     )
 
 
@@ -168,28 +165,26 @@ def test_analytics_summary_window(client: TestClient) -> None:
         "analytics_summary",
         _p95(
             client,
-            f"/api/analytics/summary?since=2026-04-01&until=2026-06-30",
+            "/api/analytics/summary?since=2026-04-01&until=2026-06-30",
         ),
     )
 
 
 def test_report_throughput(client: TestClient) -> None:
-    _assert_gate(
-        "report_throughput", _p95(client, f"/api/reports/throughput")
-    )
+    _assert_gate("report_throughput", _p95(client, "/api/reports/throughput"))
 
 
 def test_report_executive_summary(client: TestClient) -> None:
     _assert_gate(
         "report_executive_summary",
-        _p95(client, f"/api/reports/executive-summary"),
+        _p95(client, "/api/reports/executive-summary"),
     )
 
 
 def test_report_run_history_first_page(client: TestClient) -> None:
     _assert_gate(
         "report_run_history_page",
-        _p95(client, f"/api/reports/run-history?limit=1000"),
+        _p95(client, "/api/reports/run-history?limit=1000"),
     )
 
 
@@ -197,7 +192,7 @@ def test_report_run_history_deep_keyset(client: TestClient) -> None:
     # Walk ~50 pages in, then measure the deep page — keyset stays O(page).
     cursor = None
     for _ in range(50):
-        url = f"/api/reports/run-history?limit=1000"
+        url = "/api/reports/run-history?limit=1000"
         if cursor:
             url += f"&cursor={cursor}"
         r = client.get(url, headers=H)
@@ -217,4 +212,4 @@ def test_report_run_history_deep_keyset(client: TestClient) -> None:
 
 
 def test_audit_tail_bounded(client: TestClient) -> None:
-    _assert_gate("audit_tail", _p95(client, f"/api/audit?limit=200"))
+    _assert_gate("audit_tail", _p95(client, "/api/audit?limit=200"))
