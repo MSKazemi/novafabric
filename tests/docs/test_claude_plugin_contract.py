@@ -29,6 +29,10 @@ https://code.claude.com/docs/en/plugins/manifest-reference):
 Each validator is exercised on a deliberately broken fixture too, so a check that
 silently stops matching fails here instead of passing vacuously.
 
+* a fresh ``git clone`` of the committed tree passes the same checks, so a plugin file
+  that exists only in a working tree (untracked, or kept out of the public git) fails
+  here and not after users run ``/plugin marketplace add MSKazemi/novafabric``.
+
 Not covered: the real ``claude plugin validate`` / install run (it needs the Claude
 Code binary, which CI does not have). The plugin README records that run's output.
 """
@@ -36,8 +40,11 @@ Code binary, which CI does not have). The plugin README records that run's outpu
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
+import shutil
+import subprocess
 import tomllib
 from collections.abc import Iterator
 from pathlib import Path
@@ -687,3 +694,93 @@ def test_an_unknown_command_or_flag_is_reported(
 )
 def test_real_commands_and_non_nova_text_pass(markdown: str, nova_root: Any) -> None:
     assert markdown_command_problems(markdown, nova_root) == []
+
+
+# ---------------------------------------------------------------------------
+# A clean clone of the committed tree installs (what `/plugin marketplace add` fetches)
+# ---------------------------------------------------------------------------
+
+_GIT_ENV = {
+    "GIT_AUTHOR_NAME": "fixture",
+    "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+    "GIT_COMMITTER_NAME": "fixture",
+    "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
+    "GIT_CONFIG_NOSYSTEM": "1",
+}
+
+
+def _git(cwd: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        env={**os.environ, **_GIT_ENV},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=True,
+    )
+    return proc.stdout.strip()
+
+
+def clean_clone_problems(repo: Path, dest: Path) -> list[str]:
+    """Clone *repo*'s committed HEAD into *dest*; the problems the clone's plugins have."""
+    _git(repo.parent, "clone", "-q", "--template=", "--depth", "1", repo.as_uri(), str(dest))
+    problems = marketplace_problems(dest)
+    if problems:
+        return problems
+    data = json.loads((dest / ".claude-plugin" / "marketplace.json").read_text("utf-8"))
+    for entry in data["plugins"]:
+        plugin = (dest / entry["source"]).resolve()
+        problems += plugin_manifest_problems(plugin) + skill_problems(plugin)
+    return problems
+
+
+def _fixture_repo(root: Path, *, keep_untracked: str | None = None) -> Path:
+    """A git repo carrying the demo marketplace; *keep_untracked* is left out of the commit."""
+    repo = root / "repo"
+    repo.mkdir()
+    _write_plugin(repo)
+    _write_marketplace(repo, _marketplace())
+    _git(repo, "init", "-q", "--template=", "-b", "main")
+    _git(repo, "add", "-A")
+    if keep_untracked:
+        _git(repo, "rm", "-q", "--cached", keep_untracked)
+    tree = _git(repo, "write-tree")
+    _git(repo, "update-ref", "refs/heads/main", _git(repo, "commit-tree", tree, "-m", "init"))
+    return repo
+
+
+needs_git_checkout = pytest.mark.skipif(
+    shutil.which("git") is None or not (REPO / ".git").exists(),
+    reason="needs git and a git checkout of this repository",
+)
+
+
+@needs_git_checkout
+def test_a_clean_clone_of_this_repository_installs(tmp_path: Path) -> None:
+    assert clean_clone_problems(REPO, tmp_path / "clone") == []
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_a_clean_clone_of_a_complete_fixture_installs(tmp_path: Path) -> None:
+    repo = _fixture_repo(tmp_path)
+    assert clean_clone_problems(repo, tmp_path / "clone") == []
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+@pytest.mark.parametrize(
+    ("untracked", "expected"),
+    [
+        (".claude-plugin/marketplace.json", "missing .claude-plugin/marketplace.json"),
+        ("plugins/demo/.claude-plugin/plugin.json", "plugin.json"),
+        ("plugins/demo/skills/demo-skill/SKILL.md", "no skills/<name>/ directories"),
+    ],
+)
+def test_a_file_present_only_in_the_working_tree_is_caught(
+    tmp_path: Path, untracked: str, expected: str
+) -> None:
+    repo = _fixture_repo(tmp_path, keep_untracked=untracked)
+    assert (repo / untracked).is_file(), "the working tree still has the file"
+    assert marketplace_problems(repo) == [], "the working tree alone looks fine"
+    problems = clean_clone_problems(repo, tmp_path / "clone")
+    assert any(expected in p for p in problems), problems
