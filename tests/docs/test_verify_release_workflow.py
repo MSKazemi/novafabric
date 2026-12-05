@@ -80,8 +80,9 @@ def test_triggers_are_the_daily_schedule_and_a_manual_run_only() -> None:
 def test_each_job_holds_only_the_permission_it_uses() -> None:
     assert _doc()["permissions"] == {}
     jobs = _jobs()
-    assert set(jobs) == {"check", "smoke", "sign", "attach"}
+    assert set(jobs) == {"check", "smoke", "compose", "sign", "attach"}
     assert jobs["check"]["permissions"] == {"contents": "read", "attestations": "read"}
+    assert jobs["compose"]["permissions"] == {"contents": "read"}, "no signing, no upload"
     assert jobs["smoke"]["permissions"] == {}, "the job that runs downloaded code holds no token"
     assert jobs["sign"]["permissions"] == {"id-token": "write"}
     assert jobs["attach"]["permissions"] == {"contents": "write"}
@@ -90,12 +91,16 @@ def test_each_job_holds_only_the_permission_it_uses() -> None:
 def test_signing_and_attaching_run_only_after_the_check_decides_so() -> None:
     jobs = _jobs()
     assert _needs(jobs["smoke"]) == {"check"}
-    assert _needs(jobs["sign"]) == {"check", "smoke"}
-    assert _needs(jobs["attach"]) == {"check", "sign"}
+    assert _needs(jobs["compose"]) == {"check"}
+    assert _needs(jobs["sign"]) == {"check", "smoke", "compose"}
+    assert _needs(jobs["attach"]) == {"check", "compose", "sign"}
     for name in ("sign", "attach"):
         cond = " ".join(str(jobs[name]["if"]).split())
         assert "github.repository == 'MSKazemi/novafabric'" in cond
-        assert "needs.check.outputs.attach == 'true'" in cond
+        assert (
+            "(needs.check.outputs.attach == 'true' || needs.compose.outputs.attach == 'true')"
+            in cond
+        )
         assert "always()" not in cond, f"{name} must be skipped when an earlier job fails"
 
 
@@ -140,7 +145,11 @@ def test_the_ghcr_namespace_is_derived_from_the_repository_owner() -> None:
 def test_the_signer_identity_is_pinned_and_matches_the_docs() -> None:
     sign = _runs("sign")
     assert "cosign sign-blob --yes" in sign
-    for script in (sign, str(_step("check", "Compare with the manifest")["run"])):
+    for script in (
+        sign,
+        str(_step("check", "Compare with the manifest")["run"]),
+        str(_step("compose", "Compare with the Compose bundle")["run"]),
+    ):
         assert f'--certificate-identity "{SIGNER_IDENTITY}"' in script
         assert '--certificate-oidc-issuer "$OIDC_ISSUER"' in script
     assert _doc()["env"]["OIDC_ISSUER"] == "https://token.actions.githubusercontent.com"
@@ -380,3 +389,235 @@ def test_pypi_files_that_are_missing_yanked_or_odd_fail_the_check(
     assert proc.returncode != 0
     assert message in proc.stderr
     assert proc.stdout == ""
+
+
+# ---------------------------------------------------------------------------
+# The Compose bundle (#230)
+# ---------------------------------------------------------------------------
+
+BUNDLE_SOURCES = (
+    "scripts/build_compose_bundle.py",
+    "scripts/compose_preflight.py",
+    "deploy/docker/release",
+)
+IMAGE = "ghcr.io/mskazemi/novafabric"
+IMAGE_DIGEST = "sha256:" + "ab" * 32
+
+
+def test_the_compose_bundle_is_built_from_the_tag_and_pinned_to_the_checked_image() -> None:
+    build = str(_step("compose", "Build the Compose bundle")["run"])
+    for needle in (
+        'git archive "$GIT_SHA" "${paths[@]}"',
+        'SOURCE_DATE_EPOCH=$(git log -1 --format=%ct "$GIT_SHA")',
+        '--digest "$IMAGE=$IMAGE_DIGEST"',
+        "tagsrc/scripts/build_compose_bundle.py check",
+    ):
+        assert needle in build, f"compose build lost: {needle}"
+    assert "python3 scripts/build_compose_bundle.py" not in build, "main's builder must not be used"
+    env = _step("compose", "Build the Compose bundle")["env"]
+    assert env["IMAGE_DIGEST"] == "${{ needs.check.outputs.image-digest }}"
+    compare = str(_step("compose", "Compare with the Compose bundle")["run"])
+    assert "cosign verify-blob" in compare
+    assert 'cmp -s <(gzip -dc "published/$FILE") <(gzip -dc "compose/$FILE")' in compare
+
+
+def _tagged_repo(
+    tmp_path: Path, with_builder: bool, image_tag: str = "@VERSION@"
+) -> tuple[Path, str]:
+    """A clone whose origin holds tag v1.2.3, as the compose job's checkout sees it.
+
+    The clone's own copy of the builder (what ``main`` would hold) exits 3, so a step
+    that ran it instead of the tagged one fails.
+    """
+    origin, work = tmp_path / "origin", tmp_path / "work"
+    git = ["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid"]
+    subprocess.run(["git", "init", "-q", str(origin)], check=True)
+    (origin / "README").write_text("fixture\n", encoding="utf-8")
+    if with_builder:
+        for rel in BUNDLE_SOURCES:
+            src = REPO / rel
+            if src.is_dir():
+                shutil.copytree(src, origin / rel)
+            else:
+                (origin / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, origin / rel)
+        compose = origin / "deploy" / "docker" / "release" / "compose.yaml"
+        text = compose.read_text(encoding="utf-8")
+        assert text.count(f"{IMAGE}:@VERSION@") == 1
+        compose.write_text(text.replace(f"{IMAGE}:@VERSION@", f"{IMAGE}:{image_tag}"), encoding="utf-8")
+    subprocess.run([*git, "-C", str(origin), "add", "-A"], check=True)
+    env = {**os.environ, "GIT_COMMITTER_DATE": "@1700000000 +0000", "GIT_AUTHOR_DATE": "@1700000000 +0000"}
+    subprocess.run([*git, "-C", str(origin), "commit", "-q", "-m", "fixture"], check=True, env=env)
+    subprocess.run([*git, "-C", str(origin), "tag", "v1.2.3"], check=True)
+    sha = subprocess.run(
+        ["git", "-C", str(origin), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+    subprocess.run(
+        ["git", "clone", "-q", "--no-tags", "--depth", "1", origin.as_uri(), str(work)], check=True
+    )
+    if with_builder:
+        (work / "scripts" / "build_compose_bundle.py").write_text(
+            "import sys\nsys.exit(3)\n", encoding="utf-8"
+        )
+    return work, sha
+
+
+def _build(work: Path, sha: str, image: str = IMAGE) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
+    return _run_step(
+        work,
+        _step("compose", "Build the Compose bundle"),
+        {
+            "VERSION": "1.2.3",
+            "TAG": "v1.2.3",
+            "GIT_SHA": sha,
+            "IMAGE": image,
+            "IMAGE_DIGEST": IMAGE_DIGEST,
+            "GITHUB_STEP_SUMMARY": str(work / "summary.md"),
+        },
+    )
+
+
+@needs_bash
+def test_a_tag_with_the_builder_gets_a_checked_bundle_pinned_to_the_image(tmp_path: Path) -> None:
+    work, sha = _tagged_repo(tmp_path, with_builder=True)
+    proc, outputs = _build(work, sha)
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    assert outputs == {"built": "true", "file": "novafabric-compose-1.2.3.tar.gz"}
+    bundle = work / "compose" / "novafabric-compose-1.2.3.tar.gz"
+    info = json.loads(
+        subprocess.run(
+            ["tar", "-xOzf", str(bundle), "novafabric-compose-1.2.3/bundle.json"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+    )
+    assert f"{IMAGE}:1.2.3@{IMAGE_DIGEST}" in info["images"]
+    assert sorted(p.name for p in (work / "compose").iterdir()) == [bundle.name]
+    # Reproducible: the same tag and digest rebuild the same bytes.
+    first = bundle.read_bytes()
+    proc, _ = _build(work, sha)
+    assert proc.returncode == 0, proc.stderr
+    assert bundle.read_bytes() == first
+
+
+@needs_bash
+def test_a_tag_without_the_builder_gets_no_bundle(tmp_path: Path) -> None:
+    work, sha = _tagged_repo(tmp_path, with_builder=False)
+    proc, outputs = _build(work, sha)
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    assert outputs == {"built": "false"}
+    assert not (work / "compose").exists()
+
+
+@needs_bash
+def test_a_tag_that_moved_since_the_check_is_refused(tmp_path: Path) -> None:
+    work, _ = _tagged_repo(tmp_path, with_builder=True)
+    proc, outputs = _build(work, "0" * 40)
+    assert proc.returncode == 1
+    assert "moved since the check job" in proc.stdout
+    assert outputs == {}
+
+
+@needs_bash
+def test_a_template_that_pins_another_release_of_the_image_is_refused(tmp_path: Path) -> None:
+    # The tagged template must deploy the release being checked: a fixed tag there
+    # would ship a bundle that runs an image this run never verified.
+    work, sha = _tagged_repo(tmp_path, with_builder=True, image_tag="9.9.9")
+    proc, outputs = _build(work, sha)
+    assert proc.returncode != 0
+    assert "expected" in proc.stderr and "1.2.3" in proc.stderr, proc.stderr
+    assert outputs == {}
+
+
+@needs_bash
+def test_a_bundle_that_pins_another_image_is_refused(tmp_path: Path) -> None:
+    # The template names ghcr.io/mskazemi/novafabric; a release checked under another
+    # namespace must not get a bundle that deploys an image nobody checked.
+    work, sha = _tagged_repo(tmp_path, with_builder=True)
+    proc, outputs = _build(work, sha, image="ghcr.io/someone-else/novafabric")
+    assert proc.returncode != 0
+    assert outputs == {}
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("ref", "event", "attach_input", "built", "present", "expected"),
+    [
+        ("refs/heads/main", "schedule", "", "true", "false", "true"),
+        ("refs/heads/main", "schedule", "", "true", "true", "false"),
+        ("refs/heads/main", "schedule", "", "false", "", "false"),
+        ("refs/heads/main", "schedule", "", "false", "false", "false"),
+        ("refs/heads/main", "workflow_dispatch", "false", "true", "false", "false"),
+        ("refs/heads/main", "workflow_dispatch", "true", "true", "false", "true"),
+        ("refs/heads/main", "workflow_dispatch", "true", "false", "", "false"),
+        ("refs/heads/feature", "workflow_dispatch", "true", "true", "false", "false"),
+        ("refs/heads/feature", "schedule", "", "true", "false", "false"),
+    ],
+)
+def test_the_compose_bundle_is_attached_only_from_main_when_built_and_absent(
+    tmp_path: Path,
+    ref: str,
+    event: str,
+    attach_input: str,
+    built: str,
+    present: str,
+    expected: str,
+) -> None:
+    proc, outputs = _run_step(
+        tmp_path,
+        _step("compose", "Decide whether to sign and attach the Compose bundle"),
+        {
+            "GITHUB_REF": ref,
+            "EVENT_NAME": event,
+            "INPUT_ATTACH": attach_input,
+            "BUILT": built,
+            "PRESENT": present,
+        },
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert outputs == {"attach": expected}
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    "assets",
+    [
+        "novafabric-compose-1.2.3.tar.gz",
+        "novafabric-compose-1.2.3.tar.gz.sigstore.json",
+        "novafabric-compose-1.2.3Xtar.gz\nnovafabric-compose-1.2.3.tar.gz.sigstore.json",
+    ],
+)
+def test_only_one_of_the_two_bundle_assets_fails_with_the_recovery(
+    tmp_path: Path, assets: str
+) -> None:
+    proc, outputs = _run_step(
+        tmp_path,
+        _step("compose", "Compare with the Compose bundle"),
+        {"TAG": "v1.2.3", "FILE": "novafabric-compose-1.2.3.tar.gz"},
+        _gh_stub(tmp_path, assets),
+    )
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert "interrupted upload" in proc.stdout
+    assert outputs == {}
+
+
+@needs_bash
+def test_no_attached_bundle_means_not_present(tmp_path: Path) -> None:
+    proc, outputs = _run_step(
+        tmp_path,
+        _step("compose", "Compare with the Compose bundle"),
+        {"TAG": "v1.2.3", "FILE": "novafabric-compose-1.2.3.tar.gz"},
+        _gh_stub(tmp_path, "release-manifest.json\nrelease-manifest.json.sigstore.json"),
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert outputs == {"present": "false"}
+
+
+def test_attach_uploads_only_the_pairs_decided_and_in_one_call() -> None:
+    attach = str(_step("attach", "Attach to the GitHub Release")["run"])
+    assert 'gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "${files[@]}"' in attach
+    assert '[ "$ATTACH_MANIFEST" = "true" ]' in attach
+    assert '[ "$ATTACH_COMPOSE" = "true" ]' in attach
+    sign = str(_step("sign", "Sign each asset")["run"])
+    assert '[ "$SIGN_MANIFEST" = "true" ]' in sign and '[ "$SIGN_COMPOSE" = "true" ]' in sign

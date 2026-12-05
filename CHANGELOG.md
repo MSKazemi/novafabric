@@ -25,6 +25,15 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Added
 
+- **The Compose release bundle is built, signed and attached to the GitHub Release (experimental, #230).**
+  The post-publication release check now also builds `novafabric-compose-<version>.tar.gz`. It
+  uses the builder and template from the release tag and pins the bundle to the image digest it
+  verified, with `SOURCE_DATE_EPOCH` set to the tag's commit time, so the same tag and digest
+  rebuild the same archive. The bundle must pass its own `check`, and `bundle.json` must pin
+  exactly the checked image. The check signs it keyless and attaches it with its
+  `.sigstore.json`, never replacing an asset. An attached bundle must verify and hold the same
+  archive as a fresh rebuild. Releases tagged before the builder existed get no bundle.
+  `docs/installation.md` gives the `cosign verify-blob` command.
 - **Post-publication release check with a signed manifest (experimental, #221).** A new workflow,
   `verify-release.yml`, runs daily and on demand. From a clean runner it checks every public
   channel of the latest release:

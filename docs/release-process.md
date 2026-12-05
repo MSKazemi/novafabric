@@ -400,6 +400,9 @@ tagged source and checks that it deploys that image. A separate job with no toke
 and runs `nova --version` in the image. When everything passes and the Release has no manifest
 yet, it signs `release-manifest.json` keyless and attaches it with its Sigstore bundle
 ([Release manifest](release-manifest.md#signed-manifest-on-the-github-release-experimental)).
+It also builds the Compose bundle from the tag, pinned to the checked image digest, and signs
+and attaches `novafabric-compose-<version>.tar.gz` the same way
+([Installation](installation.md#compose-release-bundle-experimental)).
 
 To check a release on demand (the run only checks unless `attach` is set):
 
@@ -422,7 +425,7 @@ The check detects; nothing is repaired or rolled back automatically. What each c
 | PyPI | A project owner can **yank** the version on pypi.org (PEP 592): pip then skips it unless the exact version is pinned. Re-run a failed `publish-pypi.yml` tag run when nothing was uploaded. | A file name can never be uploaded again, even after deletion. A wrong file is fixed only by a new version. |
 | GHCR image | A failed publish: §1c, "If the job fails after the first tag moved". The release script never moves `X.Y.Z`; `X.Y` and `latest` move with the next release. | GHCR has no immutable-tag setting, so the script is the only guard on `X.Y.Z`. Users pin the digest (Operator playbook §2b). |
 | Helm OCI chart | Re-run the failed `publish-chart.yml` tag run. Before pushing, it pulls the version: a version that is not published yet is pushed; one already published with the same files is left as it is and the run succeeds; one published with other files is refused, as is any registry answer other than "not found". | A re-run packages the chart again, which gives a new digest, so the guard compares files, not digests. GHCR has no immutable-tag setting, so a push outside this workflow can still overwrite a version; once a manifest is attached, the release check fails on that change. |
-| GitHub Release | Edit the notes to mark the release as broken and point to the fix. If the run reports that only one of `release-manifest.json` and its `.sigstore.json` bundle is attached (an interrupted upload), delete that one asset; the next run attaches both. | A manifest asset is never replaced by the workflow. Tag rules keep `refs/tags/v*` from being moved or deleted. |
+| GitHub Release | Edit the notes to mark the release as broken and point to the fix. If the run reports that only one of `release-manifest.json` and its `.sigstore.json` bundle is attached (an interrupted upload), delete that one asset; the next run attaches both. The same applies to `novafabric-compose-<version>.tar.gz` and its `.sigstore.json`. | A manifest or bundle asset is never replaced by the workflow. Tag rules keep `refs/tags/v*` from being moved or deleted. |
 
 In every case the supported fix is a new patch release: only the latest release gets fixes
 ([support policy](support-policy.md)).
