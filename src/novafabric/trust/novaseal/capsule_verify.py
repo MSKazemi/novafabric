@@ -897,6 +897,103 @@ SealStatus = Literal["absent", "valid", "invalid"]
 SealCoverage = Literal["absent", "bound", "unbound", "invalid"]
 
 
+#: Why a seal is not ``bound`` (``SealVerdict.reason``), stable codes for machines.
+#: ``absent`` and ``valid`` describe the two non-failure states.
+SEAL_REASONS: frozenset[str] = frozenset(
+    {
+        "absent",  # no .seal at all
+        "valid",  # verifies and names every must_cover file
+        "seal_is_a_link",  # .seal is a symlink (never followed)
+        "seal_not_a_directory",  # .seal is a regular or special file
+        "seal_unreadable",  # .seal or a seal file could not be read
+        "signature_invalid",  # the DSSE signature does not verify
+        "evidence_modified",  # a file the seal binds was edited, removed or substituted
+        "capsule_id_mismatch",  # log-entry.json names another capsule
+        "capture_tampered",  # the capture recorded tampering during the run
+        "special_entry",  # a link, FIFO or device inside the capsule
+        "log_integrity_failed",  # the transparency-log proof does not verify
+        "timestamp_invalid",  # the RFC 3161 token is broken or for other bytes
+        "verification_error",  # verification raised; not valid by default
+        "seal_failed",  # fails for a reason not listed above
+        "unbound_files",  # verifies, but a must_cover file is not named by the seal
+        "no_evidence_digests",  # verifies, but signs the manifest only (pre-ADR-0251)
+    }
+)
+
+
+@dataclass(frozen=True)
+class SealVerdict:
+    """One verification of a capsule's seal: :data:`SealCoverage` plus why."""
+
+    coverage: SealCoverage
+    reason: str
+    detail: str = ""
+
+
+def _failure_reason(result: CapsuleVerification) -> str:
+    """The first failed check of an invalid verification, as a :data:`SEAL_REASONS` code."""
+    if result.errors:
+        return "seal_unreadable"
+    if not result.result.signature_ok:
+        return "signature_invalid"
+    if result.special_entries:
+        return "special_entry"
+    if result.capture_tampered is not None:
+        return "capture_tampered"
+    if not result.binding.ok:
+        return "evidence_modified"
+    if not result.capsule_id_ok:
+        return "capsule_id_mismatch"
+    if not result.result.log_integrity_ok:
+        return "log_integrity_failed"
+    if result.result.timestamp_ok is False:
+        return "timestamp_invalid"
+    return "seal_failed"
+
+
+def capsule_seal_verdict(capsule_dir: Path, *, must_cover: Sequence[str] = ()) -> SealVerdict:
+    """:func:`capsule_seal_coverage` with a machine-readable reason. Never raises.
+
+    ``reason`` is one of :data:`SEAL_REASONS`; ``detail`` is the first human-readable
+    failure from :meth:`CapsuleVerification.all_errors` (empty when there is none). A
+    caller that refuses a capsule, or reports it, names the reason so a reader (or a
+    script) can tell an edited evidence file from a broken signature or a substituted
+    ``.seal`` without re-running ``nova verify``.
+    """
+    try:
+        mode = os.lstat(capsule_dir / ".seal").st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return SealVerdict("absent", "absent")
+    except OSError:
+        logger.debug("could not lstat %s/.seal", capsule_dir, exc_info=True)
+        return SealVerdict("invalid", "seal_unreadable")
+    if stat.S_ISLNK(mode):
+        return SealVerdict("invalid", "seal_is_a_link")
+    if not stat.S_ISDIR(mode):
+        return SealVerdict("invalid", "seal_not_a_directory")
+    try:
+        result = verify_capsule(capsule_dir)
+        if not result.valid:
+            errors = result.all_errors()
+            return SealVerdict("invalid", _failure_reason(result), errors[0] if errors else "")
+        unlisted = sorted(set(must_cover) & set(result.binding.unlisted))
+        if unlisted:
+            return SealVerdict("unbound", "unbound_files", ", ".join(unlisted))
+        if must_cover and not result.binding.digests_present:
+            return SealVerdict("unbound", "no_evidence_digests")
+        return SealVerdict("bound", "valid")
+    except Exception:  # noqa: BLE001 — a seal that cannot be verified is not valid
+        logger.debug("seal verification failed for %s", capsule_dir, exc_info=True)
+        return SealVerdict("invalid", "verification_error")
+
+
+def seal_status_of(verdict: SealVerdict) -> SealStatus:
+    """The :data:`SealStatus` a verdict amounts to: only ``bound`` is ``valid``."""
+    if verdict.coverage == "absent":
+        return "absent"
+    return "valid" if verdict.coverage == "bound" else "invalid"
+
+
 def capsule_seal_coverage(capsule_dir: Path, *, must_cover: Sequence[str] = ()) -> SealCoverage:
     """One verification of *capsule_dir*'s seal, split four ways. Never raises.
 
@@ -912,28 +1009,10 @@ def capsule_seal_coverage(capsule_dir: Path, *, must_cover: Sequence[str] = ()) 
       has no ``evidence_digests``, or a digested file was added after sealing);
     * ``"bound"``   — the seal verifies and names every *must_cover* file (always, when
       *must_cover* is empty).
+
+    :func:`capsule_seal_verdict` gives the same answer plus the reason.
     """
-    try:
-        mode = os.lstat(capsule_dir / ".seal").st_mode
-    except (FileNotFoundError, NotADirectoryError):
-        return "absent"
-    except OSError:
-        logger.debug("could not lstat %s/.seal", capsule_dir, exc_info=True)
-        return "invalid"
-    if not stat.S_ISDIR(mode):
-        return "invalid"
-    try:
-        result = verify_capsule(capsule_dir)
-        if not result.valid:
-            return "invalid"
-        if set(must_cover) & set(result.binding.unlisted):
-            return "unbound"
-        if must_cover and not result.binding.digests_present:
-            return "unbound"
-        return "bound"
-    except Exception:  # noqa: BLE001 — a seal that cannot be verified is not valid
-        logger.debug("seal verification failed for %s", capsule_dir, exc_info=True)
-        return "invalid"
+    return capsule_seal_verdict(capsule_dir, must_cover=must_cover).coverage
 
 
 def capsule_seal_status(capsule_dir: Path, *, must_cover: Sequence[str] = ()) -> SealStatus:
@@ -965,8 +1044,5 @@ def capsule_seal_status(capsule_dir: Path, *, must_cover: Sequence[str] = ()) ->
     is given such a seal cannot vouch for any of those files, so the status is
     ``"invalid"`` rather than a seal path attached to digested but unbound bytes.
     """
-    coverage = capsule_seal_coverage(capsule_dir, must_cover=must_cover)
-    if coverage == "absent":
-        return "absent"
     # a seal that verifies but leaves a *must_cover* file unbound is not valid for the caller
-    return "valid" if coverage == "bound" else "invalid"
+    return seal_status_of(capsule_seal_verdict(capsule_dir, must_cover=must_cover))

@@ -58,6 +58,14 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **A broken seal says why.** The `seal_invalid` and `seal_unbound` findings of `nova audit` and
+  `nova evidence bind`, the exporters' refusal of a broken seal (CLI and HTTP 409) and
+  `POST /api/kg/ingest` (`seal_reason`) now name a stable reason code, such as
+  `evidence_modified`, `signature_invalid`, `seal_is_a_link` or `unbound_files`, instead of
+  only "run nova verify". Additive and optional: a finding without a reason serialises as
+  before. New `capsule_seal_verdict()`; `capsule_seal_status()` and `capsule_seal_coverage()`
+  are unchanged and now derive from it.
+
 - **Container image: dependencies are the versions `uv.lock` pins.** The image installed the
   wheel alone, so each build took the newest PyPI release of every dependency, versions CI never
   tested. On 2026-12-04 `opentelemetry-api` 1.46.0 made every FastAPI request raise `TypeError`

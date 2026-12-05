@@ -116,6 +116,13 @@ class AuditFinding(BaseModel):
     code: Literal["seal_invalid", "seal_unbound"] = Field(..., description="Finding code")
     capsule_id: str = Field(..., description="Name of the capsule directory the finding is about")
     message: str = Field(..., description="Human-readable explanation")
+    reason: str | None = Field(
+        None,
+        description=(
+            "Why the seal failed or is unbound, a stable code from "
+            "novafabric.trust.novaseal.capsule_verify.SEAL_REASONS (additive, optional)"
+        ),
+    )
 
     @property
     def blocking(self) -> bool:
