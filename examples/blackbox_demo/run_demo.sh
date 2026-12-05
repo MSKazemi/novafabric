@@ -36,15 +36,24 @@ step "0" "Starting mock LLM server on http://127.0.0.1:$DEMO_PORT"
 "$PYTHON" "$DEMO_DIR/mock_llm_server.py" &
 MOCK_PID=$!
 # register cleanup handler before anything else can fail
-trap 'kill "$MOCK_PID" 2>/dev/null; true' EXIT INT TERM
+cleanup() {
+    kill "$MOCK_PID" 2>/dev/null || true
+    wait "$MOCK_PID" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # wait (up to ~10 s) for the server to accept connections
 _tries=0
 until "$PYTHON" -c "import socket,sys; socket.create_connection(('127.0.0.1', int(sys.argv[1])), 0.5).close()" "$DEMO_PORT" 2>/dev/null; do
+    kill -0 "$MOCK_PID" 2>/dev/null || die "mock LLM server exited during startup"
     _tries=$((_tries + 1))
     test "$_tries" -lt 50 || die "mock LLM server did not start on port $DEMO_PORT"
     sleep 0.2
 done
+
+kill -0 "$MOCK_PID" 2>/dev/null || die "mock LLM server exited during startup"
 
 export OPENAI_API_KEY=sk-demo-no-key-needed
 export OPENAI_BASE_URL="http://127.0.0.1:$DEMO_PORT"
@@ -52,7 +61,12 @@ export NOVAFABRIC_SUGGEST=0
 
 # ── step 1: capture bad run ────────────────────────────────────────────────
 step "1" "Capture the bad run (agent recommends disabling rate-limiting)"
-BAD_CAPTURE=$("$NOVA" capture --output-dir "$CAPSULE_BASE" -- "$PYTHON" "$DEMO_DIR/agent.py" --mode bad 2>&1 | tee /dev/stderr)
+if BAD_CAPTURE=$("$NOVA" capture --output-dir "$CAPSULE_BASE" -- "$PYTHON" "$DEMO_DIR/agent.py" --mode bad 2>&1); then
+    printf '%s\n' "$BAD_CAPTURE" >&2
+else
+    printf '%s\n' "$BAD_CAPTURE" >&2
+    die "bad-run capture failed"
+fi
 BAD_RUN=$(capsule_path "$CAPSULE_BASE" "$BAD_CAPTURE") \
     || die "No capsule found: nova capture printed no run_id, or $CAPSULE_BASE/<run_id> does not exist"
 printf 'BAD_RUN=%s\n' "$BAD_RUN"
@@ -83,10 +97,17 @@ step "4" "Forensic replay (read-only inspection, no subprocess)"
 
 # ── step 5: capture fixed run ──────────────────────────────────────────────
 step "5" "Capture the fixed run (agent recommends reducing max_connections)"
-FIXED_CAPTURE=$("$NOVA" capture --output-dir "$CAPSULE_BASE" -- "$PYTHON" "$DEMO_DIR/agent.py" --mode fixed 2>&1 | tee /dev/stderr)
+if FIXED_CAPTURE=$("$NOVA" capture --output-dir "$CAPSULE_BASE" -- "$PYTHON" "$DEMO_DIR/agent.py" --mode fixed 2>&1); then
+    printf '%s\n' "$FIXED_CAPTURE" >&2
+else
+    printf '%s\n' "$FIXED_CAPTURE" >&2
+    die "fixed-run capture failed"
+fi
 FIXED_RUN=$(capsule_path "$CAPSULE_BASE" "$FIXED_CAPTURE") \
     || die "No capsule found: nova capture printed no run_id, or $CAPSULE_BASE/<run_id> does not exist"
 printf 'FIXED_RUN=%s\n' "$FIXED_RUN"
+"$NOVA" validate "$FIXED_RUN"
+"$NOVA" scan-secrets "$FIXED_RUN"
 
 # ── step 6: diff ──────────────────────────────────────────────────────────
 step "6" "Diff bad run → fixed run (model response + decision.json changed)"
@@ -102,7 +123,8 @@ if [ "${SKIP_VERIFY:-0}" = "1" ]; then
     step "8" "SKIPPED — nova verify (set SKIP_VERIFY=0 to enable)"
 else
     step "8" "Verify cryptographic seal (DSSE + RFC 3161 + Merkle, offline)"
-    "$NOVA" verify "$BAD_RUN" || printf 'NOTE: verify needs a sealed capsule (NovaSeal configured at capture); see README\n'
+    "$NOVA" verify "$BAD_RUN" || die "bad-run verification failed (use SKIP_VERIFY=1 only to explicitly skip verification)"
+    "$NOVA" verify "$FIXED_RUN" || die "fixed-run verification failed"
 fi
 
 sep
