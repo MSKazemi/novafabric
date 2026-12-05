@@ -266,10 +266,15 @@ cosign verify-blob "novafabric-compose-$V.tar.gz" \
   --bundle "novafabric-compose-$V.tar.gz.sigstore.json" \
   --certificate-identity https://github.com/MSKazemi/novafabric/.github/workflows/verify-release.yml@refs/heads/main \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
+# The signature proves this workflow signed the file, not which release it is: check the version.
+tar -xOzf "novafabric-compose-$V.tar.gz" "novafabric-compose-$V/bundle.json" | grep "\"version\": \"$V\""
 ```
 
-The build is reproducible: the same tag and image digest give the same archive, so you
-can rebuild it from a source checkout and compare. A maintainer (or you) builds it like
+Before signing, the check reads the bundle's `compose.yaml` itself, on a runner that never ran
+the tagged builder. Every `image:` line must be pinned as `name:tag@sha256:<digest>` and must
+match `bundle.json`, and the NovaFabric image must be exactly the one the check verified. The
+build is reproducible: the same tag and image digest give the same archive, so you can rebuild
+it from a source checkout and compare. A maintainer (or you) builds it like
 this:
 
 ```bash

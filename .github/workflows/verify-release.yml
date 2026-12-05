@@ -473,20 +473,28 @@ jobs:
             echo "::error::$TAG moved since the check job resolved it to $GIT_SHA"
             exit 1
           fi
-          # The builder, its template and the preflight it ships, as tagged. A
-          # release cut before the builder existed gets no bundle.
+          # The builder, its template and the preflight it ships, as tagged. Only a
+          # release cut before the builder existed (before 0.110.0) may lack them: from
+          # 0.110.0 on, a missing path fails the run instead of silently dropping the bundle.
+          first_with_bundle=0.110.0
           paths=(scripts/build_compose_bundle.py scripts/compose_preflight.py deploy/docker/release)
           for path in "${paths[@]}"; do
             if ! git cat-file -e "$GIT_SHA:$path" 2>/dev/null; then
+              if [ "$(printf '%s\n%s\n' "$first_with_bundle" "$VERSION" | sort -V | head -n1)" = "$first_with_bundle" ]; then
+                echo "::error::$TAG has no $path, but every release from $first_with_bundle on ships a Compose bundle"
+                exit 1
+              fi
               echo "built=false" >> "$GITHUB_OUTPUT"
-              echo "$TAG has no $path: no Compose bundle for this release."
+              echo "$TAG predates the Compose bundle (no $path): none for this release."
               exit 0
             fi
           done
           rm -rf tagsrc compose && mkdir -p tagsrc compose
           git archive "$GIT_SHA" "${paths[@]}" | tar -x -C tagsrc
           file="novafabric-compose-$VERSION.tar.gz"
-          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct "$GIT_SHA") \
+          epoch=$(git log -1 --format=%ct "$GIT_SHA")
+          [[ "$epoch" =~ ^[0-9]+$ ]] || { echo "::error::no commit time for $GIT_SHA"; exit 1; }
+          SOURCE_DATE_EPOCH="$epoch" \
             python3 -I tagsrc/scripts/build_compose_bundle.py build --version "$VERSION" \
               --digest "$IMAGE=$IMAGE_DIGEST" --out compose
           python3 -I tagsrc/scripts/build_compose_bundle.py check "compose/$file"
@@ -537,6 +545,7 @@ jobs:
           # The build is deterministic: the attached bundle must hold this rebuild's archive,
           # byte for byte. The tar inside is compared, not the gzip stream, so a newer zlib
           # on the runner cannot fail the run; the signature above covers the gzip bytes.
+          gzip -t "published/$FILE" "compose/$FILE"
           if ! cmp -s <(gzip -dc "published/$FILE") <(gzip -dc "compose/$FILE"); then
             echo "::error::the attached $FILE is not the bundle the tag and the published image digest rebuild"
             exit 1
@@ -573,9 +582,14 @@ jobs:
 
   sign:
     needs: [check, smoke, compose]
+    # A failed compose job must not hold back the manifest: each pair is decided on
+    # its own. The run still fails (and alerts) on the compose failure.
     if: >-
-      github.repository == 'MSKazemi/novafabric'
-      && (needs.check.outputs.attach == 'true' || needs.compose.outputs.attach == 'true')
+      !cancelled()
+      && github.repository == 'MSKazemi/novafabric'
+      && needs.check.result == 'success' && needs.smoke.result == 'success'
+      && (needs.check.outputs.attach == 'true'
+          || (needs.compose.result == 'success' && needs.compose.outputs.attach == 'true'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -590,7 +604,7 @@ jobs:
           path: out
 
       - name: Fetch the Compose bundle
-        if: needs.compose.outputs.attach == 'true'
+        if: needs.compose.result == 'success' && needs.compose.outputs.attach == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: compose-bundle
@@ -601,10 +615,61 @@ jobs:
         with:
           cosign-release: 'v3.0.6'
 
+      - name: Check what the Compose bundle deploys before signing it
+        # Runs on a fresh runner that never ran tagged code, from the bundle bytes
+        # about to be signed: every image line in compose.yaml must be one this check
+        # can read, pinned as name:tag@sha256, the same set as bundle.json, and this
+        # project's image exactly the one the check job verified.
+        if: needs.compose.result == 'success' && needs.compose.outputs.attach == 'true'
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          IMAGE: ${{ needs.check.outputs.image }}
+          IMAGE_DIGEST: ${{ needs.check.outputs.image-digest }}
+          COMPOSE_FILE: ${{ needs.compose.outputs.file }}
+        run: |
+          set -euo pipefail
+          python3 -I - "out/$COMPOSE_FILE" "$VERSION" "$IMAGE" "$IMAGE:$VERSION@$IMAGE_DIGEST" <<'PY'
+          import json, re, sys, tarfile
+          path, version, image, want = sys.argv[1:5]
+          top = f"novafabric-compose-{version}"
+          any_image = re.compile(r"""^\s*(?:-\s*)?["']?image["']?\s*:|[{,]\s*["']?image["']?\s*:""")
+          plain = re.compile(r"^\s*image:\s*(\S+)\s*$")
+          pinned = re.compile(r"^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}@sha256:[0-9a-f]{64}$")
+          with tarfile.open(path, "r:gz") as tar:
+              names = tar.getnames()
+              if any(n != top and not n.startswith(top + "/") for n in names):
+                  sys.exit(f"members outside {top}/: {names}")
+              def read(name):
+                  member = tar.getmember(f"{top}/{name}")
+                  if not member.isfile():
+                      sys.exit(f"{name} is not a regular file")
+                  return tar.extractfile(member).read().decode("utf-8")
+              compose, info = read("compose.yaml"), json.loads(read("bundle.json"))
+          refs = []
+          for n, line in enumerate(compose.splitlines(), 1):
+              if not any_image.search(line):
+                  continue
+              m = plain.match(line)
+              if m is None:
+                  sys.exit(f"compose.yaml:{n}: image line not in the form 'image: <ref>': {line.strip()!r}")
+              ref = m.group(1)
+              if not pinned.match(ref) or ":latest@" in ref:
+                  sys.exit(f"compose.yaml:{n}: {ref!r} is not pinned as name:tag@sha256:<digest>")
+              refs.append(ref)
+          if info.get("version") != version:
+              sys.exit(f"bundle.json version {info.get('version')!r}, expected {version!r}")
+          if sorted(set(refs)) != sorted(info.get("images", [])):
+              sys.exit(f"compose.yaml deploys {sorted(set(refs))}, bundle.json lists {info.get('images')}")
+          ours = [r for r in refs if r.split("@")[0].rsplit(":", 1)[0] == image]
+          if not ours or set(ours) != {want}:
+              sys.exit(f"compose.yaml deploys {ours} for {image}, expected {want}")
+          print(f"{path}: deploys {sorted(set(refs))}")
+          PY
+
       - name: Sign each asset and verify the signature
         env:
           SIGN_MANIFEST: ${{ needs.check.outputs.attach }}
-          SIGN_COMPOSE: ${{ needs.compose.outputs.attach }}
+          SIGN_COMPOSE: ${{ needs.compose.result == 'success' && needs.compose.outputs.attach || 'false' }}
           COMPOSE_FILE: ${{ needs.compose.outputs.file }}
         run: |
           set -euo pipefail
@@ -630,8 +695,11 @@ jobs:
   attach:
     needs: [check, compose, sign]
     if: >-
-      github.repository == 'MSKazemi/novafabric'
-      && (needs.check.outputs.attach == 'true' || needs.compose.outputs.attach == 'true')
+      !cancelled()
+      && github.repository == 'MSKazemi/novafabric'
+      && needs.sign.result == 'success'
+      && (needs.check.outputs.attach == 'true'
+          || (needs.compose.result == 'success' && needs.compose.outputs.attach == 'true'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -649,7 +717,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.check.outputs.tag }}
           ATTACH_MANIFEST: ${{ needs.check.outputs.attach }}
-          ATTACH_COMPOSE: ${{ needs.compose.outputs.attach }}
+          ATTACH_COMPOSE: ${{ needs.compose.result == 'success' && needs.compose.outputs.attach || 'false' }}
           COMPOSE_FILE: ${{ needs.compose.outputs.file }}
         run: |
           set -euo pipefail
