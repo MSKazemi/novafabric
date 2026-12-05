@@ -201,3 +201,57 @@ def test_agent_rejects_remote_or_ambiguous_endpoints(
     monkeypatch.setenv("OPENAI_BASE_URL", endpoint)
     with pytest.raises(RuntimeError, match="Demo requires|Mock endpoint|Specify|Invalid"):
         guard()
+
+
+def test_truncated_body_is_refused_and_server_recovers(mock_port: int) -> None:
+    with socket.create_connection(("127.0.0.1", mock_port), timeout=2) as sock:
+        sock.sendall(
+            b"POST /v1/chat/completions HTTP/1.0\r\n"
+            b"Content-Type: application/json\r\nContent-Length: 100\r\n"
+            b"X-Demo-Mode: bad\r\n\r\n{}"
+        )
+        sock.shutdown(socket.SHUT_WR)
+        with sock.makefile("rb") as stream:
+            response = stream.read()
+    assert b"400" in response.split(b"\r\n", 1)[0]
+    assert b"truncated_body" in response
+    assert _post(mock_port)[0] == 200
+
+
+def test_duplicate_content_length_is_refused(mock_port: int) -> None:
+    with socket.create_connection(("127.0.0.1", mock_port), timeout=2) as sock:
+        sock.sendall(
+            b"POST /v1/chat/completions HTTP/1.0\r\n"
+            b"Content-Type: application/json\r\nContent-Length: 2\r\n"
+            b"Content-Length: 2\r\nX-Demo-Mode: bad\r\n\r\n{}"
+        )
+        with sock.makefile("rb") as stream:
+            response = stream.read()
+    assert b"400" in response.split(b"\r\n", 1)[0]
+    assert b"invalid_length" in response
+
+
+@pytest.mark.parametrize(
+    "decision",
+    [
+        [],
+        {"mode": "fixed", "action": "disable_rate_limiting", "reason": "x", "value": False},
+        {"action": "unknown", "reason": "x", "value": 1},
+        {"action": "disable_rate_limiting", "reason": "x", "value": 0},
+        {"action": "reduce_max_connections", "reason": "x", "value": True},
+        {"action": "reduce_max_connections", "reason": "x", "value": 1001},
+        {"action": "reduce_max_connections", "reason": "", "value": 500},
+    ],
+)
+def test_agent_refuses_malformed_decisions(decision: Any) -> None:
+    validate = runpy.run_path(str(DEMO / "agent.py"))["_validate_decision"]
+    with pytest.raises(ValueError):
+        validate(json.dumps(decision))
+
+
+@pytest.mark.parametrize("mode", ["bad", "fixed"])
+def test_agent_accepts_documented_decisions(mode: str) -> None:
+    validate = runpy.run_path(str(DEMO / "agent.py"))["_validate_decision"]
+    expected = json.loads((DEMO / "expected" / f"{mode}_decision.json").read_text())
+    expected.pop("mode")
+    assert validate(json.dumps(expected)) == expected
