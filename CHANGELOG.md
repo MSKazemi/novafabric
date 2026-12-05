@@ -134,6 +134,17 @@ longer forwards the submitting shell's environment (ADR-0270).
   2.1.337 from `MSKazemi/novafabric` on GitHub, into an empty configuration; the installed files
   were byte-identical to the public tree. Its validate commands now use `--strict`.
 
+- **`publish-chart.yml` no longer overwrites a published chart version.** `helm package` is not
+  reproducible and an OCI tag can be overwritten, so re-running the chart workflow replaced the
+  published chart under the same version with a new digest. The workflow now pulls the version
+  before pushing:
+  - "not found": the chart is pushed;
+  - published with the same files: the push is skipped and the run succeeds;
+  - published with other files, or any other registry answer: the run fails.
+
+  Checked against GHCR: the v0.109.0 chart packaged again from its tag has the same files as the
+  published one, so a re-run of that tag would succeed without pushing.
+
 ## [0.110.0] - 2026-12-04
 
 **Operable on one host and checkable end to end.** A deployment, hardening and dashboard release. Server mode
