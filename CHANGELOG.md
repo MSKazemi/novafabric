@@ -40,8 +40,8 @@ longer forwards the submitting shell's environment (ADR-0270).
   The workflow then writes `release-manifest.json` from the files those channels serve, signs it
   keyless with cosign and attaches it and its Sigstore bundle to the GitHub Release. It never
   replaces an asset that is already attached. A missing or changed channel fails the run, and the
-  scheduled-run alert opens an issue for it. The check passed against the published v0.109.0. No
-  release has a manifest attached yet. See docs/release-manifest.md and docs/release-process.md §9,
+  scheduled-run alert opens an issue for it. Its first run passed every check on the published
+  v0.109.0 and attached that release's signed manifest. See docs/release-manifest.md and docs/release-process.md §9,
   which also lists the recovery paths for each channel and its immutable-tag limits.
 
 ### Changed
