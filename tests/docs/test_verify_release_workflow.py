@@ -1,0 +1,324 @@
+"""The post-publication release check, ``verify-release.yml`` (#221).
+
+The workflow checks PyPI, the GHCR image and the Helm OCI chart of a release from a clean
+runner, writes a release manifest from what those channels serve, signs it keyless and
+attaches it to the GitHub Release. These tests hold its shape (triggers, least privilege per
+job, every channel checked, no asset ever replaced, the signer identity the docs tell users
+to pin) and run its three decision scripts against stubbed inputs: which release to check,
+which PyPI files are acceptable, and whether to sign and attach.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+REPO = Path(__file__).resolve().parents[2]
+WORKFLOW = REPO / ".github" / "workflows" / "verify-release.yml"
+DOC = REPO / "docs" / "release-manifest.md"
+SIGNER_IDENTITY = (
+    "https://github.com/$GITHUB_REPOSITORY/.github/workflows/verify-release.yml@refs/heads/main"
+)
+DOC_IDENTITY = (
+    "https://github.com/MSKazemi/novafabric/.github/workflows/verify-release.yml@refs/heads/main"
+)
+
+needs_bash = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+
+
+def _doc() -> dict[Any, Any]:
+    doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    assert isinstance(doc, dict)
+    return doc
+
+
+def _jobs() -> dict[str, dict[str, Any]]:
+    jobs = _doc()["jobs"]
+    assert isinstance(jobs, dict)
+    return jobs
+
+
+def _needs(job: dict[str, Any]) -> set[str]:
+    needs = job.get("needs") or []
+    return {needs} if isinstance(needs, str) else set(needs)
+
+
+def _step(job: str, name_start: str) -> dict[str, Any]:
+    matches = [s for s in _jobs()[job]["steps"] if str(s.get("name", "")).startswith(name_start)]
+    assert len(matches) == 1, f"{job}: expected one step named {name_start!r}"
+    return matches[0]
+
+
+def _runs(job: str) -> str:
+    return "\n".join(str(s["run"]) for s in _jobs()[job]["steps"] if "run" in s)
+
+
+# ---------------------------------------------------------------------------
+# Shape
+# ---------------------------------------------------------------------------
+
+
+def test_triggers_are_the_daily_schedule_and_a_manual_run_only() -> None:
+    doc = _doc()
+    on: Any = doc.get("on", doc.get(True))
+    assert set(on) == {"schedule", "workflow_dispatch"}, on
+    inputs = on["workflow_dispatch"]["inputs"]
+    assert inputs["attach"]["default"] is False, "a manual run must not attach by default"
+    assert inputs["version"]["default"] == ""
+
+
+def test_each_job_holds_only_the_permission_it_uses() -> None:
+    assert _doc()["permissions"] == {}
+    jobs = _jobs()
+    assert set(jobs) == {"check", "sign", "attach"}
+    assert jobs["check"]["permissions"] == {"contents": "read", "attestations": "read"}
+    assert jobs["sign"]["permissions"] == {"id-token": "write"}
+    assert jobs["attach"]["permissions"] == {"contents": "write"}
+
+
+def test_signing_and_attaching_run_only_after_the_check_decides_so() -> None:
+    jobs = _jobs()
+    assert _needs(jobs["sign"]) == {"check"}
+    assert _needs(jobs["attach"]) == {"check", "sign"}
+    for name in ("sign", "attach"):
+        cond = " ".join(str(jobs[name]["if"]).split())
+        assert "github.repository == 'MSKazemi/novafabric'" in cond
+        assert "needs.check.outputs.attach == 'true'" in cond
+        assert "always()" not in cond, f"{name} must be skipped when an earlier job fails"
+
+
+def test_the_check_job_covers_every_channel_and_writes_the_manifest_last() -> None:
+    script = _runs("check")
+    for needle in (
+        "https://pypi.org/pypi/novafabric/$VERSION/json",
+        "sha256sum -c",
+        ".github/workflows/publish-pypi.yml",
+        'cosign verify "$ref"',
+        'gh attestation verify "oci://$ref"',
+        'docker run --rm --entrypoint nova "$ref" --version',
+        'helm pull "$CHART"',
+        'helm template nova "$chart"',
+    ):
+        assert needle in script, f"check job lost: {needle}"
+    generate = script.index("release_manifest.py generate")
+    assert script.index("release_manifest.py verify", generate) > generate
+    for channel in ("cosign verify", "helm pull", "gh attestation verify"):
+        assert script.index(channel) < generate, (
+            f"{channel} must run before the manifest is written"
+        )
+
+
+def test_the_signer_identity_is_pinned_and_matches_the_docs() -> None:
+    sign = _runs("sign")
+    assert "cosign sign-blob --yes" in sign
+    for script in (sign, str(_step("check", "Compare with the manifest")["run"])):
+        assert f'--certificate-identity "{SIGNER_IDENTITY}"' in script
+        assert '--certificate-oidc-issuer "$OIDC_ISSUER"' in script
+    assert _doc()["env"]["OIDC_ISSUER"] == "https://token.actions.githubusercontent.com"
+    text = DOC.read_text(encoding="utf-8")
+    assert DOC_IDENTITY in text, "docs/release-manifest.md must give users the signer identity"
+    assert "certificate-identity-regexp" not in text, "users must pin the exact identity"
+
+
+def test_an_attached_asset_is_never_replaced() -> None:
+    attach = _runs("attach")
+    assert attach.count("gh release upload") == 1
+    assert "--clobber" not in attach
+    everywhere = WORKFLOW.read_text(encoding="utf-8")
+    assert "--clobber" not in everywhere
+    assert everywhere.count("gh release upload") == 1
+    assert "gh release delete" not in everywhere
+
+
+# ---------------------------------------------------------------------------
+# Decision scripts, run against stubs
+# ---------------------------------------------------------------------------
+
+
+def _gh_stub(tmp_path: Path, tag: str) -> Path:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(f"#!/bin/sh\necho '{tag}'\n", encoding="utf-8")
+    gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+    return bin_dir
+
+
+def _run_step(
+    tmp_path: Path, step: dict[str, Any], env: dict[str, str], path_prefix: Path | None = None
+) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
+    out = tmp_path / "github_output"
+    out.write_text("", encoding="utf-8")
+    full_env = {
+        **os.environ,
+        "GITHUB_OUTPUT": str(out),
+        "GITHUB_REPOSITORY": "MSKazemi/novafabric",
+        **env,
+    }
+    if path_prefix is not None:
+        full_env["PATH"] = f"{path_prefix}{os.pathsep}{full_env['PATH']}"
+    proc = subprocess.run(
+        ["bash", "-e", "-c", str(step["run"])],
+        cwd=tmp_path,
+        env=full_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    lines = out.read_text(encoding="utf-8").splitlines()
+    return proc, dict(line.split("=", 1) for line in lines if "=" in line)
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("given", "latest", "version"),
+    [("0.110.0", "v9.9.9", "0.110.0"), ("", "v0.111.0", "0.111.0")],
+)
+def test_the_release_is_the_input_or_the_latest_one(
+    tmp_path: Path, given: str, latest: str, version: str
+) -> None:
+    proc, outputs = _run_step(
+        tmp_path,
+        _step("check", "Resolve the release"),
+        {"INPUT_VERSION": given},
+        _gh_stub(tmp_path, latest),
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert outputs == {"version": version, "tag": f"v{version}"}
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("given", "latest"),
+    [
+        ("latest", "v0.1.0"),
+        ("0.110", "v0.1.0"),
+        ("0.110.0; touch pwned", "v0.1.0"),
+        ("v0.110.0", "v0.1.0"),
+        ("", "nightly"),
+        ("", ""),
+    ],
+)
+def test_anything_but_a_plain_release_version_is_refused(
+    tmp_path: Path, given: str, latest: str
+) -> None:
+    proc, outputs = _run_step(
+        tmp_path,
+        _step("check", "Resolve the release"),
+        {"INPUT_VERSION": given},
+        _gh_stub(tmp_path, latest),
+    )
+    assert proc.returncode == 2, (proc.stdout, proc.stderr)
+    assert outputs == {}
+    assert not (tmp_path / "pwned").exists()
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("ref", "event", "attach_input", "present", "expected"),
+    [
+        ("refs/heads/main", "schedule", "", "false", "true"),
+        ("refs/heads/main", "schedule", "", "true", "false"),
+        ("refs/heads/main", "workflow_dispatch", "false", "false", "false"),
+        ("refs/heads/main", "workflow_dispatch", "true", "false", "true"),
+        ("refs/heads/main", "workflow_dispatch", "true", "true", "false"),
+        ("refs/heads/feature", "workflow_dispatch", "true", "false", "false"),
+        ("refs/heads/feature", "schedule", "", "false", "false"),
+    ],
+)
+def test_sign_and_attach_only_from_main_when_nothing_is_attached(
+    tmp_path: Path, ref: str, event: str, attach_input: str, present: str, expected: str
+) -> None:
+    proc, outputs = _run_step(
+        tmp_path,
+        _step("check", "Decide whether to sign and attach"),
+        {
+            "GITHUB_REF": ref,
+            "EVENT_NAME": event,
+            "INPUT_ATTACH": attach_input,
+            "PRESENT": present,
+        },
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert outputs == {"attach": expected}
+
+
+def _pypi_checker() -> str:
+    run = str(_step("check", "PyPI - download")["run"])
+    match = re.search(r"<<'PY'\n(?P<code>.*?)\nPY\n", run, re.DOTALL)
+    assert match, "the PyPI file check moved; update this test"
+    return match.group("code")
+
+
+def _pypi_entry(name: str, **over: Any) -> dict[str, Any]:
+    entry = {
+        "filename": name,
+        "yanked": False,
+        "digests": {"sha256": "a" * 64},
+        "url": f"https://files.pythonhosted.org/packages/xx/{name}",
+    }
+    entry.update(over)
+    return entry
+
+
+WHEEL = "novafabric-1.2.3-py3-none-any.whl"
+SDIST = "novafabric-1.2.3.tar.gz"
+
+
+def _check_pypi(tmp_path: Path, urls: list[dict[str, Any]]) -> subprocess.CompletedProcess[str]:
+    data = tmp_path / "pypi.json"
+    data.write_text(json.dumps({"urls": urls}), encoding="utf-8")
+    return subprocess.run(
+        [sys.executable, "-I", "-c", _pypi_checker(), "1.2.3", str(data)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+
+def test_pypi_files_listed_with_their_digest_and_url(tmp_path: Path) -> None:
+    proc = _check_pypi(tmp_path, [_pypi_entry(SDIST), _pypi_entry(WHEEL)])
+    assert proc.returncode == 0, proc.stderr
+    lines = proc.stdout.splitlines()
+    assert [line.split()[1] for line in lines] == [WHEEL, SDIST]
+    assert all(line.split()[0] == "a" * 64 for line in lines)
+
+
+@pytest.mark.parametrize(
+    ("urls", "message"),
+    [
+        ([_pypi_entry(WHEEL)], f"missing {SDIST}"),
+        ([_pypi_entry(SDIST)], f"missing {WHEEL}"),
+        ([], "missing"),
+        ([_pypi_entry(WHEEL, yanked=True), _pypi_entry(SDIST)], "is yanked"),
+        (
+            [_pypi_entry(WHEEL), _pypi_entry(SDIST), _pypi_entry("novafabric-1.2.3-cp312-x.whl")],
+            "unexpected file",
+        ),
+        ([_pypi_entry(WHEEL), _pypi_entry("../../etc/passwd")], "unexpected file"),
+        ([_pypi_entry(WHEEL, digests={"sha256": "x"}), _pypi_entry(SDIST)], "bad sha256"),
+        (
+            [_pypi_entry(WHEEL, url="https://evil.example/w.whl"), _pypi_entry(SDIST)],
+            "unexpected host",
+        ),
+    ],
+)
+def test_pypi_files_that_are_missing_yanked_or_odd_fail_the_check(
+    tmp_path: Path, urls: list[dict[str, Any]], message: str
+) -> None:
+    proc = _check_pypi(tmp_path, urls)
+    assert proc.returncode != 0
+    assert message in proc.stderr
+    assert proc.stdout == ""

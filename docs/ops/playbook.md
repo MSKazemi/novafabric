@@ -85,7 +85,7 @@ What v0.109.0 publishes, and what each artifact carries:
 | Wheel SBOM (CycloneDX) | artifact of the `publish-pypi.yml` run, not a release asset | none beyond the run itself. The step is `continue-on-error`, so a release can ship without one | download it from the Actions run |
 | Container image (amd64, arm64) | `ghcr.io/mskazemi/novafabric:<X.Y.Z>` | keyless cosign signature (Fulcio + Rekor) on the digest; GitHub attestation (SLSA provenance); BuildKit SBOM + provenance; trivy report as a run artifact; the workflow fails on a fixable CRITICAL finding, but only after the image is pushed and signed (v0.109.0 and earlier; from the next release the scan runs before any push, **experimental**, see [release process](../release-process.md)) | 2b: **works today** (run for this page) |
 | Helm chart | `oci://ghcr.io/mskazemi/charts/novafabric` | **no signature and no attestation.** The OCI digest is the only integrity handle | 2c: digest pinning only |
-| GitHub Release | `v<X.Y.Z>` on the repository | release notes only. **No files are attached** to the v0.109.0 Release | n/a |
+| GitHub Release | `v<X.Y.Z>` on the repository | release notes only. **No files are attached** to the v0.109.0 Release. **Experimental:** the release check `verify-release.yml` attaches a keyless-signed `release-manifest.json` once every channel passes; no release has one yet | [Release manifest](../release-manifest.md#signed-manifest-on-the-github-release-experimental) |
 
 Values for **v0.109.0**, read from PyPI and GHCR on 2026-11-27:
 
@@ -100,10 +100,11 @@ Values for **v0.109.0**, read from PyPI and GHCR on 2026-11-27:
 | OIDC issuer (both) | `https://token.actions.githubusercontent.com` |
 
 For another version, derive the same values from the same sources (the commands below print them).
-Do not copy them from this page. A signed, machine-readable release manifest that carries these values
-is not published today. It is tracked in issue #221 (open); an unsigned, offline generator and checker
-for such a manifest is in the repository as an experimental first step, not yet used by any release
-([Release manifest](../release-manifest.md)). **New in v0.110.0, experimental:**
+Do not copy them from this page. **Experimental:** a signed, machine-readable release manifest that
+carries the file hashes and the image digest is written after publication by the release check
+`verify-release.yml`, which also checks every value in this table from a clean runner, and attached to
+the GitHub Release. No release has one attached yet; the check was run against v0.109.0 and found the
+values above ([Release manifest](../release-manifest.md#signed-manifest-on-the-github-release-experimental)). **New in v0.110.0, experimental:**
 `scripts/verify_airgap_release.py` checks a whole air-gap directory (artifacts, Compose bundle, image
 archives) against such a manifest, offline
 ([Installation](../installation.md#air-gap-release-directory-experimental)). The manifest is unsigned,
@@ -199,13 +200,16 @@ digest in the table above was read from the GHCR registry API.)
 
 ### 2d. If a release is broken
 
-**Not documented as a procedure in v0.109.0.** The repository has no yank, deprecation or revocation
-runbook, and nothing reconciles a partial publication automatically. Issue #221 (open) tracks this.
-What does exist today:
+What exists:
 
 - **works today:** a tag whose CI is not green on that exact commit publishes nothing to any channel
   (the `ci-green` job in each publish workflow; [release process](../release-process.md) §7).
-- PyPI marks a yanked file. Step 2a.2 prints `YANKED` for it.
+- **experimental:** the daily release check `verify-release.yml` fails when a channel of the latest
+  release is missing or wrong (no PyPI file, no image tag, no chart, a failed signature or
+  attestation, a file that no longer matches the attached manifest). The scheduled-run alert turns
+  the failure into an issue, "Scheduled workflow failing: Verify published release". It detects; it
+  does not repair. The recovery paths are in [release process](../release-process.md) §9.
+- PyPI marks a yanked file. Step 2a.2 prints `YANKED` for it, and the release check fails on it.
 - The fix for a broken release is a new release. Only the latest tag is supported, and earlier tags
   get no fixes ([support policy](../support-policy.md)).
 
@@ -486,8 +490,9 @@ First moves for any incident ([Incident runbook](incident-runbook.md)):
 ## What this page does not cover
 
 - **Release engineering** (cutting a tag, the CI-green gate): [release process](../release-process.md).
-- **A signed release manifest, post-publish verification from a clean runner, and yank/deprecate
-  procedures:** issue #221 (open). Not available in v0.109.0.
+- **The signed release manifest, the post-publication release check and the recovery paths for a
+  broken release:** [Release manifest](../release-manifest.md#signed-manifest-on-the-github-release-experimental)
+  and [release process](../release-process.md) §9 (experimental).
 - **New in v0.110.0, linked above:** the complete air-gap wheelhouse
   with an offline verifier ([Air-gapped install](air-gapped-install.md) §8), the Compose secrets
   bootstrap, preflight and release bundle (§3a), the Kind install smoke for the chart (§1), and the

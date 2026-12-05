@@ -1,0 +1,399 @@
+name: Verify published release
+
+# After a release, check what each public channel actually serves, from a clean
+# runner, and publish a signed release manifest of it (issue #221).
+#
+# 1. `check` (read-only) picks the release: the `version` input, or the latest
+#    GitHub Release. It then downloads and checks every channel:
+#    - PyPI: exactly one wheel and one sdist, none yanked, each matching the
+#      SHA-256 PyPI publishes, each with a GitHub attestation from
+#      publish-pypi.yml at the release tag; the wheel installs into a fresh venv
+#      and `nova --version` prints the release.
+#    - GHCR image: the tag's digest, its keyless cosign signature and its
+#      attestation from the image workflow at the release tag; `nova --version`
+#      in the image prints the release.
+#    - Helm OCI chart: `helm pull` of the version, `version` and `appVersion`
+#      equal to the release, and the image the chart renders by default is the
+#      image checked above.
+#    It writes `release-manifest.json` (scripts/release_manifest.py) from the
+#    downloaded files and the image digest, and re-verifies it. When the release
+#    already carries a manifest, it checks that manifest's signature and that it
+#    is byte-for-byte the one just made: a channel that now serves other files
+#    fails the run.
+# 2. `sign` (OIDC token only) signs the manifest keyless with cosign, as the
+#    image is signed, and verifies the signature against this workflow's identity
+#    on main.
+# 3. `attach` (contents: write only) uploads the manifest and its Sigstore bundle
+#    to the GitHub Release. It never replaces an asset: if one exists, the
+#    upload fails.
+#
+# The daily run attaches when every channel passes and no manifest is attached
+# yet. A channel that is missing or wrong fails the run, and
+# scheduled-run-alerts.yml turns that failure into an issue: a partial
+# publication is visible. A manual run checks only, unless `attach` is set.
+on:
+  schedule:
+    - cron: "41 6 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release to check, X.Y.Z. Empty: the latest GitHub Release."
+        required: false
+        default: ""
+      image-signer:
+        description: "Workflow that signed the image: publish-image.yml for v0.109.0 and earlier."
+        type: choice
+        options:
+          - release-image.yml
+          - publish-image.yml
+        default: release-image.yml
+      attach:
+        description: "Sign the manifest and attach it to the GitHub Release (main only)."
+        type: boolean
+        default: false
+
+permissions: {}
+
+# One run per commit of main at a time, so two runs cannot race to attach.
+concurrency:
+  group: verify-release-${{ github.sha }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/mskazemi/novafabric
+  CHART: oci://ghcr.io/mskazemi/charts/novafabric
+  OIDC_ISSUER: https://token.actions.githubusercontent.com
+
+jobs:
+  check:
+    if: github.repository == 'MSKazemi/novafabric'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      attestations: read
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      tag: ${{ steps.release.outputs.tag }}
+      attach: ${{ steps.decide.outputs.attach }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Resolve the release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_VERSION:-}" ]; then
+            version="$INPUT_VERSION"
+          else
+            tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+            version="${tag#v}"
+          fi
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::not a release version: '$version' (expected X.Y.Z)"
+            exit 2
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "Checking release v$version"
+
+      - name: Resolve the tag's commit
+        id: source
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 --no-tags origin "refs/tags/$TAG:refs/tags/$TAG"
+          echo "git_sha=$(git rev-parse "$TAG^{commit}")" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Set up Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.16.4
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          # The version the image is signed with (release-image.yml).
+          cosign-release: 'v3.0.6'
+
+      - name: PyPI - download, compare with PyPI's digests, check the attestation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.release.outputs.version }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          if ! curl -fsSL --retry 3 -o pypi.json "https://pypi.org/pypi/novafabric/$VERSION/json"; then
+            echo "::error::PyPI has no novafabric $VERSION: the release is not (or not fully) published"
+            exit 1
+          fi
+          # One wheel and one sdist, none yanked; names fixed by the version.
+          python3 - "$VERSION" pypi.json > pypi-files.txt <<'PY'
+          import json, re, sys
+          version, path = sys.argv[1], sys.argv[2]
+          urls = json.load(open(path, encoding="utf-8"))["urls"]
+          wanted = {f"novafabric-{version}-py3-none-any.whl", f"novafabric-{version}.tar.gz"}
+          seen = {}
+          for u in urls:
+              name = u["filename"]
+              if u.get("yanked"):
+                  sys.exit(f"PyPI: {name} is yanked")
+              if name not in wanted:
+                  sys.exit(f"PyPI: unexpected file {name}")
+              if not re.fullmatch(r"[0-9a-f]{64}", u["digests"]["sha256"]):
+                  sys.exit(f"PyPI: bad sha256 for {name}")
+              if not u["url"].startswith("https://files.pythonhosted.org/"):
+                  sys.exit(f"PyPI: unexpected host for {name}")
+              seen[name] = (u["digests"]["sha256"], u["url"])
+          missing = sorted(wanted - seen.keys())
+          if missing:
+              sys.exit("PyPI: missing " + ", ".join(missing))
+          for name in sorted(seen):
+              print(seen[name][0], name, seen[name][1])
+          PY
+          : > SHA256SUMS
+          while read -r sha name url; do
+            curl -fsSL --retry 3 -o "dist/$name" "$url"
+            printf '%s  %s\n' "$sha" "$name" >> SHA256SUMS
+          done < pypi-files.txt
+          (cd dist && sha256sum -c ../SHA256SUMS)
+          for f in dist/novafabric-"$VERSION"-py3-none-any.whl dist/novafabric-"$VERSION".tar.gz; do
+            gh attestation verify "$f" \
+              --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/publish-pypi.yml" \
+              --source-ref "refs/tags/$TAG"
+          done
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.12"  # keep equal to the uv stage in deploy/docker/Dockerfile
+
+      - name: PyPI - install the checked wheel into a fresh venv
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Dependencies resolve from PyPI, as for a user; the wheel is the checked file.
+          uv venv --quiet --python 3.12 "$RUNNER_TEMP/nf-venv"
+          uv pip install --quiet --python "$RUNNER_TEMP/nf-venv" "dist/novafabric-$VERSION-py3-none-any.whl"
+          out=$("$RUNNER_TEMP/nf-venv/bin/nova" --version)
+          echo "$out"
+          [ "$out" = "novafabric $VERSION" ] || { echo "::error::installed wheel reports '$out'"; exit 1; }
+
+      - name: Image - resolve the tag, check signature and attestation, run it
+        id: image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.release.outputs.version }}
+          TAG: ${{ steps.release.outputs.tag }}
+          SIGNER: ${{ inputs.image-signer || 'release-image.yml' }}
+        run: |
+          set -euo pipefail
+          if ! manifest=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}'); then
+            echo "::error::GHCR has no image $IMAGE:$VERSION: the release is not (or not fully) published"
+            exit 1
+          fi
+          digest=$(printf '%s' "$manifest" | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])')
+          if ! printf '%s' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+            echo "::error::no digest for $IMAGE:$VERSION"
+            exit 1
+          fi
+          ref="$IMAGE@$digest"
+          cosign verify "$ref" \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/$SIGNER@refs/tags/$TAG" \
+            --certificate-oidc-issuer "$OIDC_ISSUER" > /dev/null
+          gh attestation verify "oci://$ref" \
+            --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/$SIGNER" \
+            --source-ref "refs/tags/$TAG"
+          out=$(docker run --rm --entrypoint nova "$ref" --version)
+          echo "$out"
+          [ "$out" = "novafabric $VERSION" ] || { echo "::error::image reports '$out'"; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Chart - pull, check its version and the image it deploys
+        id: chart
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          if ! helm pull "$CHART" --version "$VERSION" -d dist/ > helm-pull.log 2>&1; then
+            cat helm-pull.log
+            echo "::error::the chart registry has no chart $VERSION: the release is not (or not fully) published"
+            exit 1
+          fi
+          cat helm-pull.log
+          digest=$(sed -n 's/^Digest: //p' helm-pull.log)
+          if ! printf '%s' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+            echo "::error::helm pull printed no chart digest"
+            exit 1
+          fi
+          chart="dist/novafabric-$VERSION.tgz"
+          helm show chart "$chart" > chart.yaml
+          grep -qx "version: $VERSION" chart.yaml || { echo "::error::chart version is not $VERSION"; exit 1; }
+          grep -Eqx "appVersion: \"?$VERSION\"?" chart.yaml || { echo "::error::chart appVersion is not $VERSION"; exit 1; }
+          # The image the chart deploys by default must be the image checked above.
+          helm template nova "$chart" --set postgres.auth.password=render-only > rendered.yaml
+          images=$(sed -n 's/^ *image: "\?\([^"]*\)"\?$/\1/p' rendered.yaml | { grep "^$IMAGE[:@]" || true; } | sort -u)
+          if [ "$images" != "$IMAGE:$VERSION" ]; then
+            echo "::error::chart deploys '$images', expected $IMAGE:$VERSION"
+            exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Write and check the release manifest
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          TAG: ${{ steps.release.outputs.tag }}
+          GIT_SHA: ${{ steps.source.outputs.git_sha }}
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+          CHART_DIGEST: ${{ steps.chart.outputs.digest }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 scripts/release_manifest.py generate --dir dist \
+            --version "$VERSION" --git-sha "$GIT_SHA" --tag "$TAG" \
+            --image "$IMAGE@$IMAGE_DIGEST" --out out/release-manifest.json
+          python3 scripts/release_manifest.py verify --manifest out/release-manifest.json --dir dist
+          {
+            echo "### Release $TAG: every channel checked"
+            echo
+            echo "| Item | Value |"
+            echo "|---|---|"
+            echo "| Source commit | \`$GIT_SHA\` |"
+            (cd dist && sha256sum -- *) | while read -r sha name; do echo "| \`$name\` SHA-256 | \`$sha\` |"; done
+            echo "| Image | \`$IMAGE@$IMAGE_DIGEST\` |"
+            echo "| Chart OCI digest | \`$CHART_DIGEST\` |"
+            echo "| Manifest SHA-256 | \`$(sha256sum out/release-manifest.json | cut -d' ' -f1)\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Compare with the manifest already attached, if any
+        id: attached
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          assets=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          if ! printf '%s\n' "$assets" | grep -qx 'release-manifest.json'; then
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "No manifest attached to $TAG yet."
+            exit 0
+          fi
+          mkdir -p published
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir published \
+            --pattern release-manifest.json --pattern release-manifest.json.sigstore.json
+          cosign verify-blob published/release-manifest.json \
+            --bundle published/release-manifest.json.sigstore.json \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/verify-release.yml@refs/heads/main" \
+            --certificate-oidc-issuer "$OIDC_ISSUER"
+          if ! cmp -s published/release-manifest.json out/release-manifest.json; then
+            echo "::error::the channels now serve files other than the attached manifest lists"
+            diff <(python3 -m json.tool published/release-manifest.json) <(python3 -m json.tool out/release-manifest.json) || true
+            exit 1
+          fi
+          echo "present=true" >> "$GITHUB_OUTPUT"
+          echo "The attached manifest is signed and still matches every channel."
+
+      - name: Decide whether to sign and attach
+        id: decide
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_ATTACH: ${{ inputs.attach }}
+          PRESENT: ${{ steps.attached.outputs.present }}
+        run: |
+          set -euo pipefail
+          attach=false
+          if [ "$GITHUB_REF" = "refs/heads/main" ] && [ "$PRESENT" = "false" ]; then
+            if [ "$EVENT_NAME" = "schedule" ] || [ "$INPUT_ATTACH" = "true" ]; then
+              attach=true
+            fi
+          fi
+          echo "attach=$attach" >> "$GITHUB_OUTPUT"
+          echo "attach=$attach"
+
+      - name: Keep the manifest for the signing job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-manifest
+          path: out/release-manifest.json
+          if-no-files-found: error
+          retention-days: 30
+
+  sign:
+    needs: check
+    if: github.repository == 'MSKazemi/novafabric' && needs.check.outputs.attach == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      # Keyless signing: the certificate names this workflow at refs/heads/main.
+      id-token: write
+    steps:
+      - name: Fetch the manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-manifest
+          path: out
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: 'v3.0.6'
+
+      - name: Sign the manifest and verify the signature
+        run: |
+          set -euo pipefail
+          cosign sign-blob --yes out/release-manifest.json --bundle out/release-manifest.json.sigstore.json
+          cosign verify-blob out/release-manifest.json \
+            --bundle out/release-manifest.json.sigstore.json \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/verify-release.yml@refs/heads/main" \
+            --certificate-oidc-issuer "$OIDC_ISSUER"
+
+      - name: Keep the signed manifest for the attach job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-manifest-signed
+          path: |
+            out/release-manifest.json
+            out/release-manifest.json.sigstore.json
+          if-no-files-found: error
+          retention-days: 30
+
+  attach:
+    needs: [check, sign]
+    if: github.repository == 'MSKazemi/novafabric' && needs.check.outputs.attach == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      # Upload release assets. No other write access.
+      contents: write
+    steps:
+      - name: Fetch the signed manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-manifest-signed
+          path: out
+
+      - name: Attach to the GitHub Release (never replaces an asset)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" \
+            out/release-manifest.json out/release-manifest.json.sigstore.json
