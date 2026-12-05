@@ -12,7 +12,8 @@ No cloud account, no live model API key, no Kubernetes cluster required.
 An AI agent reviews a payment service configuration. The **bad run** recommends
 disabling rate-limiting (risky). The **fixed run** recommends reducing
 `max_connections` instead (safe). NovaFabric captures both runs, diffs the
-behavior change, and produces a cryptographic seal.
+behavior change, and verifies both cryptographic seals when configured. The model replies
+are selected fixtures, not independently reasoned model outcomes.
 
 | Capability | Command | Status |
 |---|---|---|
@@ -38,27 +39,16 @@ pip install novafabric openai
 uv sync
 ```
 
-Generate a NovaSeal local key pair for `nova verify` (one-time):
+Initialize local signing for `nova verify` (one-time, in a disposable demo home):
 
 ```sh
-mkdir -p ~/.novafabric
-openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
-  -out ~/.novafabric/seal.key
-openssl req -new -x509 -key ~/.novafabric/seal.key -days 365 \
-  -out ~/.novafabric/seal.crt -subj "/CN=NovaSeal-Local"
-
-cat > ~/.novafabric/novaseal.yaml <<'EOF'
-profile: local
-key_path: ~/.novafabric/seal.key
-cert_path: ~/.novafabric/seal.crt
-tsa_url: https://freetsa.org/tsr   # opt-in; omit for an offline demo
-merkle_db: ~/.novafabric/novaseal-merkle.db
-EOF
+export NOVAFABRIC_HOME="$(mktemp -d)"
+nova seal init --home "$NOVAFABRIC_HOME"
 ```
 
-> With `tsa_url` set, *sealing* (during capture) requests an RFC 3161 timestamp from
-> FreeTSA and needs internet; omit `tsa_url` for a fully offline demo. `nova verify`
-> itself is offline. Set `SKIP_VERIFY=1` to skip the verify step.
+Keep this environment for the signed demo. No timestamping service is required for
+local verification. To explicitly run without signature verification, set
+`SKIP_VERIFY=1`; this does not establish evidence integrity.
 
 ### Run the automated demo
 
@@ -68,7 +58,7 @@ From the repo root:
 cd /path/to/novafabric
 sh examples/blackbox_demo/run_demo.sh
 
-# Airgapped (skip nova verify):
+# Explicitly skip signature verification (not an integrity proof):
 SKIP_VERIFY=1 sh examples/blackbox_demo/run_demo.sh
 ```
 
@@ -76,8 +66,11 @@ The script writes capsules where `nova capture` does by default
 (`$NOVAFABRIC_CAPSULE_DIR`, else `$NOVAFABRIC_HOME/capsules`, else
 `~/.novafabric/capsules`), passing that directory to `nova capture --output-dir`
 and reading the capsule path from the printed `run_id=`. Other knobs:
-`PYTHON` (interpreter, default `python3`), `DEMO_PORT` (mock server port,
-default 9099), `NOVA` (the `nova` executable).
+`PYTHON` (interpreter, default `python3`), `DEMO_PORT` (mock server port;
+the automated runner uses an ephemeral port by default), `NOVA` (the `nova` executable).
+The standalone server retains port 9099 by default. Use separate working directories
+and disposable NovaFabric homes for concurrent demos; output files are local to the
+working directory.
 
 The script:
 1. Starts `mock_llm_server.py` in the background (killed on exit)
@@ -85,7 +78,8 @@ The script:
 3. Scans for secrets and replays forensically
 4. Captures the fixed run and diffs the two capsules
 5. Queries lineage provenance
-6. Verifies the cryptographic seal (unless `SKIP_VERIFY=1`)
+6. Verifies both cryptographic seals (unless `SKIP_VERIFY=1`); a failed capture,
+   validation, scan or requested verification stops the demo.
 
 ### Manual walkthrough
 
@@ -128,7 +122,7 @@ nova verify $BAD_RUN      # needs a capsule sealed at capture (run `nova seal in
 |---|---|
 | `agent.py` | Demo agent — reads config, calls mock model, writes `outputs/decision.json` |
 | `mock_llm_server.py` | Fake OpenAI-compatible server on `http://127.0.0.1:9099` |
-| `run_demo.sh` | Automated end-to-end script (all 8 steps, exits 0) |
+| `run_demo.sh` | Automated end-to-end script (exits 0 only when requested steps succeed) |
 | `capsule_path.sh` | Helper `run_demo.sh` sources: capsule path from `nova capture` output |
 | `fixtures/service.yaml` | Fake service config (no real values) |
 | `fixtures/prompt.txt` | System prompt for the agent |
@@ -146,7 +140,9 @@ sent by `agent.py`:
 - `X-Demo-Mode: bad` → "disable_rate_limiting" (risky)
 - `X-Demo-Mode: fixed` → "reduce_max_connections" (safe)
 
-No real LLM, no real API key, no external network call.
+No real LLM or real API key is required. The fixture server uses loopback. An ambient
+NovaSeal configuration can enable external timestamping; use a disposable home for
+an offline demo.
 
 ---
 
