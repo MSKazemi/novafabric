@@ -227,9 +227,37 @@ def test_demo_fails_closed_when_command_fails(tmp_path: Path, failure: str) -> N
         DEMO_TEST_FAILURE=failure,
     )
     result = subprocess.run(
-        ["sh", str(SCRIPT)], capture_output=True, text=True, env=env,
-        cwd=tmp_path, timeout=30,
+        ["sh", str(SCRIPT)],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=tmp_path,
+        timeout=30,
     )
     assert result.returncode != 0
     assert "DEMO COMPLETE" not in result.stdout
     assert "failed" in result.stderr
+
+
+def test_demo_does_not_use_an_unrelated_listener(tmp_path: Path) -> None:
+    with socket.socket() as occupied:
+        occupied.bind(("127.0.0.1", 0))
+        occupied.listen()
+        env = _isolated_env(
+            tmp_path,
+            NOVA="/nonexistent-nova",
+            PYTHON=sys.executable,
+            DEMO_PORT=str(occupied.getsockname()[1]),
+            SKIP_VERIFY="1",
+        )
+        result = subprocess.run(
+            ["sh", str(SCRIPT)],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=tmp_path,
+            timeout=30,
+        )
+    assert result.returncode != 0
+    assert "mock LLM server exited during startup" in result.stderr
+    assert "STEP 1" not in result.stdout
