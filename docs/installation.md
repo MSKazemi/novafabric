@@ -36,8 +36,8 @@ components to choose; those guides remain the detailed operational references.
 | **Enterprise / regulated** | Teams needing identity, signing, retention and policy checks | `novafabric[server]` plus selected extras | PostgreSQL, authenticated/TLS server, optional signing, WORM store and policy services | **experimental**; not a validated enterprise product |
 | **Factory (HPC / clusters)** | Many independent capture nodes | Core on capture nodes; optional scale/collector integrations | Node spools, separate Go forwarder, NATS JetStream, downstream indexes and optional object storage | **experimental**, partial; no single-command install (see the Factory section below) |
 
-**These are five ways to explain three architectural tiers**, not five separate
-binaries: Desktop is a local-mode option; Enterprise adds regulated controls to
+**These are five user-facing profiles across three deployment topologies**, not
+five separate binaries: Desktop is a local-mode option; Enterprise adds regulated controls to
 the server tier. Factory extends collection for cluster workloads. A higher
 profile must never force an external dependency into Light mode.
 
@@ -71,6 +71,11 @@ has been tested. Python extras install client libraries, not their remote
 services. In particular, `[serve]` includes DuckDB, PyArrow and
 python-louvain for the dashboard; no DuckDB server is needed.
 
+The `[all]` extra is an aggregate convenience for Python dependencies, not
+an Enterprise or Factory installer. It excludes vendor-specific cloud and
+agent-framework extras and does not provision infrastructure. Prefer the
+narrow extras required by the features you actually use.
+
 ### Where to install the components
 
 - **Agent / CI / compute node:** install the core package in the appropriate
@@ -92,6 +97,13 @@ Python 3.12+ is the declared requirement; CI evidence is for Python 3.12 on
 Linux x86_64 and PostgreSQL 16. Do not equate the declared Python range
 with tested combinations. macOS is best-effort; see the compatibility
 matrix for unverified architectures and platforms.
+
+**Changing profiles:** Light and Desktop can use the same local home and
+capsules; installing the dashboard extra does not require migrating a database.
+Moving to a shared server changes where you keep and access your data, so
+back up first and use the explicit migration procedures in the server guide.
+A cluster collector is an independent opt-in path, not a prerequisite for
+replaying a capsule captured on a cluster.
 
 ## Light: install the CLI (works today)
 
