@@ -192,7 +192,14 @@ def main() -> None:
 
     signal.signal(signal.SIGTERM, _shutdown)
     signal.signal(signal.SIGINT, _shutdown)
-    sys.stderr.write(f"mock_llm: SYNTHETIC fixture listening on http://{HOST}:{port}\n")
+    actual_port = server.server_address[1]
+    ready_file = os.environ.get("DEMO_READY_FILE")
+    if ready_file:
+        ready = Path(ready_file)
+        pending = ready.with_suffix(".tmp")
+        pending.write_text(f"{actual_port}\n", encoding="ascii")
+        pending.replace(ready)
+    sys.stderr.write(f"mock_llm: SYNTHETIC fixture listening on http://{HOST}:{actual_port}\n")
     server.serve_forever(poll_interval=0.1)
 
 
