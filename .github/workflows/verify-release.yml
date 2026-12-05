@@ -634,6 +634,12 @@ jobs:
           top = f"novafabric-compose-{version}"
           any_image = re.compile(r"""^\s*(?:-\s*)?["']?image["']?\s*:|[{,]\s*["']?image["']?\s*:""")
           plain = re.compile(r"^\s*image:\s*(\S+)\s*$")
+          # Keys that make Compose build, fetch or merge something other than the pinned
+          # images, and quoted keys with escapes (YAML reads "\x69mage" as image).
+          forbidden = re.compile(
+              r"""(?:^\s*(?:-\s*)?|[{,]\s*)["']?(?:build|include|extends|pull_policy)["']?\s*:"""
+          )
+          escaped_key = re.compile(r"""(?:^\s*(?:-\s*)?|[{,]\s*)"[^"]*\\[^"]*"\s*:""")
           pinned = re.compile(r"^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}@sha256:[0-9a-f]{64}$")
           with tarfile.open(path, "r:gz") as tar:
               names = tar.getnames()
@@ -647,6 +653,10 @@ jobs:
               compose, info = read("compose.yaml"), json.loads(read("bundle.json"))
           refs = []
           for n, line in enumerate(compose.splitlines(), 1):
+              if line.lstrip().startswith("#"):
+                  continue
+              if forbidden.search(line) or escaped_key.search(line):
+                  sys.exit(f"compose.yaml:{n}: not allowed in a release bundle: {line.strip()!r}")
               if not any_image.search(line):
                   continue
               m = plain.match(line)

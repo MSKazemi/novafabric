@@ -161,7 +161,10 @@ latest GitHub Release (or the version given), it:
    the run instead of silently dropping the bundle. Before signing, the `sign` job reads the
    bundle's `compose.yaml` again from the bytes it is about to sign. Every `image:` line must
    be pinned, the set must equal `bundle.json`, and the project's image must be the checked
-   one. A failure in the Compose bundle fails the run but does not hold back the manifest;
+   one. It also refuses `build`, `include`, `extends` and `pull_policy` keys and escaped quoted
+   keys. This is a line check, not a YAML parser: it guards the pins of a template written
+   like the repository's, not a template written to evade it, which would need a malicious
+   release tag. A failure in the Compose bundle fails the run but does not hold back the manifest;
 7. signs the manifest and the Compose bundle keyless with cosign (Sigstore: Fulcio certificate,
    Rekor log entry), as the image is signed, and uploads `release-manifest.json`,
    `novafabric-compose-<version>.tar.gz` and a `.sigstore.json` bundle for each to the GitHub
