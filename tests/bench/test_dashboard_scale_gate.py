@@ -31,7 +31,9 @@ pytestmark = pytest.mark.skipif(
 )
 
 TOKEN = "scaletoken"
-H = {"host": "127.0.0.1:4321"}
+# The token travels as a Bearer header: `?token=` is refused on these routes since
+# ADR-0228 phase 2 (it is accepted only on the SSE streams and the static pages).
+H = {"host": "127.0.0.1:4321", "Authorization": f"Bearer {TOKEN}"}
 
 N_RUNS = 100_000
 N_AUDIT_LINES = 100_000
@@ -151,13 +153,13 @@ def _assert_gate(name: str, p95: float) -> None:
 
 
 def test_runs_first_page(client: TestClient) -> None:
-    _assert_gate("runs_page", _p95(client, f"/api/runs?token={TOKEN}&limit=100"))
+    _assert_gate("runs_page", _p95(client, f"/api/runs?limit=100"))
 
 
 def test_runs_search_page(client: TestClient) -> None:
     _assert_gate(
         "runs_search_page",
-        _p95(client, f"/api/runs/search?token={TOKEN}&limit=100"),
+        _p95(client, f"/api/runs/search?limit=100"),
     )
 
 
@@ -166,28 +168,28 @@ def test_analytics_summary_window(client: TestClient) -> None:
         "analytics_summary",
         _p95(
             client,
-            f"/api/analytics/summary?token={TOKEN}&since=2026-04-01&until=2026-06-30",
+            f"/api/analytics/summary?since=2026-04-01&until=2026-06-30",
         ),
     )
 
 
 def test_report_throughput(client: TestClient) -> None:
     _assert_gate(
-        "report_throughput", _p95(client, f"/api/reports/throughput?token={TOKEN}")
+        "report_throughput", _p95(client, f"/api/reports/throughput")
     )
 
 
 def test_report_executive_summary(client: TestClient) -> None:
     _assert_gate(
         "report_executive_summary",
-        _p95(client, f"/api/reports/executive-summary?token={TOKEN}"),
+        _p95(client, f"/api/reports/executive-summary"),
     )
 
 
 def test_report_run_history_first_page(client: TestClient) -> None:
     _assert_gate(
         "report_run_history_page",
-        _p95(client, f"/api/reports/run-history?token={TOKEN}&limit=1000"),
+        _p95(client, f"/api/reports/run-history?limit=1000"),
     )
 
 
@@ -195,7 +197,7 @@ def test_report_run_history_deep_keyset(client: TestClient) -> None:
     # Walk ~50 pages in, then measure the deep page — keyset stays O(page).
     cursor = None
     for _ in range(50):
-        url = f"/api/reports/run-history?token={TOKEN}&limit=1000"
+        url = f"/api/reports/run-history?limit=1000"
         if cursor:
             url += f"&cursor={cursor}"
         r = client.get(url, headers=H)
@@ -208,11 +210,11 @@ def test_report_run_history_deep_keyset(client: TestClient) -> None:
         "report_run_history_deep_keyset",
         _p95(
             client,
-            f"/api/reports/run-history?token={TOKEN}&limit=1000&cursor={cursor}",
+            f"/api/reports/run-history?limit=1000&cursor={cursor}",
             rounds=10,
         ),
     )
 
 
 def test_audit_tail_bounded(client: TestClient) -> None:
-    _assert_gate("audit_tail", _p95(client, f"/api/audit?token={TOKEN}&limit=200"))
+    _assert_gate("audit_tail", _p95(client, f"/api/audit?limit=200"))
