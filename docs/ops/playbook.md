@@ -85,7 +85,7 @@ What v0.109.0 publishes, and what each artifact carries:
 | Wheel SBOM (CycloneDX) | artifact of the `publish-pypi.yml` run, not a release asset | none beyond the run itself. The step is `continue-on-error`, so a release can ship without one | download it from the Actions run |
 | Container image (amd64, arm64) | `ghcr.io/mskazemi/novafabric:<X.Y.Z>` | keyless cosign signature (Fulcio + Rekor) on the digest; GitHub attestation (SLSA provenance); BuildKit SBOM + provenance; trivy report as a run artifact; the workflow fails on a fixable CRITICAL finding, but only after the image is pushed and signed (v0.109.0 and earlier; from the next release the scan runs before any push, **experimental**, see [release process](../release-process.md)) | 2b: **works today** (run for this page) |
 | Helm chart | `oci://ghcr.io/mskazemi/charts/novafabric` | **no signature and no attestation.** The OCI digest is the only integrity handle | 2c: digest pinning only |
-| GitHub Release | `v<X.Y.Z>` on the repository | release notes only. **No files are attached** to the v0.109.0 Release. **Experimental:** the release check `verify-release.yml` attaches a keyless-signed `release-manifest.json` once every channel passes; no release has one yet | [Release manifest](../release-manifest.md#signed-manifest-on-the-github-release-experimental) |
+| GitHub Release | `v<X.Y.Z>` on the repository | release notes, and (**experimental**) `release-manifest.json` with its Sigstore bundle, attached after publication by the release check `verify-release.yml` once every channel passes. v0.109.0 carries one (attached 2026-12-05) | [Release manifest](../release-manifest.md#signed-manifest-on-the-github-release-experimental) |
 
 Values for **v0.109.0**, read from PyPI and GHCR on 2026-11-27:
 
@@ -103,8 +103,8 @@ For another version, derive the same values from the same sources (the commands 
 Do not copy them from this page. **Experimental:** a signed, machine-readable release manifest that
 carries the file hashes and the image digest is written after publication by the release check
 `verify-release.yml`, which also checks every value in this table from a clean runner, and attached to
-the GitHub Release. No release has one attached yet; the check was run against v0.109.0 and found the
-values above ([Release manifest](../release-manifest.md#signed-manifest-on-the-github-release-experimental)). **New in v0.110.0, experimental:**
+the GitHub Release. v0.109.0 carries one, attached on 2026-12-05 by the check that found the values
+above ([Release manifest](../release-manifest.md#signed-manifest-on-the-github-release-experimental)). **New in v0.110.0, experimental:**
 `scripts/verify_airgap_release.py` checks a whole air-gap directory (artifacts, Compose bundle, image
 archives) against such a manifest, offline
 ([Installation](../installation.md#air-gap-release-directory-experimental)). The manifest is unsigned,

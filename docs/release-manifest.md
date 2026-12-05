@@ -3,8 +3,8 @@
 > **Status: experimental.** `scripts/release_manifest.py` and its offline tests are in the
 > repository. The post-publication check `verify-release.yml` writes a manifest from the files
 > the public channels serve, signs it keyless with cosign and attaches it to the GitHub Release
-> ([below](#signed-manifest-on-the-github-release-experimental)). No release has a manifest
-> attached yet. Until one does, check a release with
+> ([below](#signed-manifest-on-the-github-release-experimental)). v0.109.0 is the first release
+> that carries one. For a release without one, check it with
 > [Operator playbook §2](ops/playbook.md#2-check-the-release-artifacts-before-you-install-them).
 
 ## What it is
@@ -129,10 +129,11 @@ by the release workflow, use the attestation and signature checks of
 
 ## Signed manifest on the GitHub Release (experimental)
 
-> **Status: experimental.** The workflow is in the repository and its checks were run against
-> the published v0.109.0 (every channel passed; the values matched
-> [Operator playbook §2](ops/playbook.md#2-check-the-release-artifacts-before-you-install-them)).
-> No release has a manifest attached yet, and the signing step has not run.
+> **Status: experimental.** The first run, on 2026-12-05 for v0.109.0
+> ([run 47516600366](https://github.com/MSKazemi/novafabric/actions/runs/47516600366)), passed every check, signed the manifest and attached it. The
+> values match [Operator playbook §2](ops/playbook.md#2-check-the-release-artifacts-before-you-install-them),
+> and the `cosign verify-blob` command below verifies it. Releases from v0.110.0 on get theirs
+> from the daily run once every channel is published.
 
 `.github/workflows/verify-release.yml` ([ADR-0328](decisions.md)) runs daily and on demand. From a clean runner, for the
 latest GitHub Release (or the version given), it:
