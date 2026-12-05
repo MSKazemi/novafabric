@@ -190,3 +190,46 @@ def test_model_calls_hold_the_request_messages_and_response_at_every_level(
         for record in records:
             assert record.get("gen_ai.request.messages"), f"{level}: request messages missing"
             assert record.get("gen_ai.response.choices"), f"{level}: response choices missing"
+
+
+@pytest.mark.parametrize("failure", ["capture_bad", "capture_fixed", "verify"])
+def test_demo_fails_closed_when_command_fails(tmp_path: Path, failure: str) -> None:
+    """A printed run ID must not hide a failed capture or seal verification."""
+    fake_nova = tmp_path / "fake-nova"
+    fake_nova.write_text(
+        f"#!{sys.executable}\n"
+        "import os, pathlib, sys\n"
+        "args = sys.argv[1:]\n"
+        "failure = os.environ['DEMO_TEST_FAILURE']\n"
+        "if args[0] == 'capture':\n"
+        "    mode = args[-1]\n"
+        "    base = pathlib.Path(args[args.index('--output-dir') + 1])\n"
+        "    run_id = '01M4FCCTZX5M9K118VDKR9ZD17' if mode == 'bad' else "
+        "'01M4FCCTZX5M9K118VDKR9ZD18'\n"
+        "    capsule = base / run_id\n"
+        "    capsule.mkdir(parents=True, exist_ok=True)\n"
+        "    (capsule / 'model-calls.jsonl').write_text('{}\\n')\n"
+        "    pathlib.Path('outputs').mkdir(exist_ok=True)\n"
+        "    pathlib.Path('outputs/decision.json').write_text('{}')\n"
+        "    print('run_id=' + run_id)\n"
+        "    sys.exit(7 if failure == 'capture_' + mode else 0)\n"
+        "if args[0] == 'verify' and failure == 'verify':\n"
+        "    sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    fake_nova.chmod(0o700)
+    env = _isolated_env(
+        tmp_path,
+        NOVA=str(fake_nova),
+        PYTHON=sys.executable,
+        DEMO_PORT=str(_free_port()),
+        SKIP_VERIFY="0",
+        DEMO_TEST_FAILURE=failure,
+    )
+    result = subprocess.run(
+        ["sh", str(SCRIPT)], capture_output=True, text=True, env=env,
+        cwd=tmp_path, timeout=30,
+    )
+    assert result.returncode != 0
+    assert "DEMO COMPLETE" not in result.stdout
+    assert "failed" in result.stderr
