@@ -37,7 +37,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Literal
 
-from novafabric.trust.novaseal.capsule_verify import capsule_seal_coverage, capsule_seal_status
+from novafabric.trust.novaseal.capsule_verify import capsule_seal_verdict
 
 from .provenance import CAPSULE_REF_FILES
 
@@ -45,22 +45,23 @@ from .provenance import CAPSULE_REF_FILES
 class CapsuleSealInvalidError(ValueError):
     """A capsule carries a ``.seal`` that fails verification; refuse to export it."""
 
-    def __init__(self, capsule_dir: Path) -> None:
+    def __init__(self, capsule_dir: Path, reason: str = "seal_failed") -> None:
         self.capsule_dir = capsule_dir
+        #: A :data:`~novafabric.trust.novaseal.capsule_verify.SEAL_REASONS` code.
+        self.reason = reason
         super().__init__(
             f"{capsule_dir}: the capsule carries a .seal that failed seal verification "
-            "(edited after sealing, or a damaged, substituted or unreadable seal); "
-            "refusing to export evidence from it — "
-            f"run `nova verify {capsule_dir}` for the reasons"
+            f"(reason: {reason}); refusing to export evidence from it — "
+            f"run `nova verify {capsule_dir}` for the details"
         )
 
 
 def seal_is_valid_or_refuse(capsule_dir: Path) -> bool:
     """``True`` for a valid seal, ``False`` for none; raise for a broken one."""
-    status = capsule_seal_status(capsule_dir)
-    if status == "invalid":
-        raise CapsuleSealInvalidError(capsule_dir)
-    return status == "valid"
+    verdict = capsule_seal_verdict(capsule_dir)
+    if verdict.coverage == "invalid":
+        raise CapsuleSealInvalidError(capsule_dir, verdict.reason)
+    return verdict.coverage == "bound"
 
 
 def all_seals_valid_or_refuse(capsule_dirs: Iterable[Path]) -> bool:
@@ -89,11 +90,11 @@ def seal_for_log_claims(capsule_dir: Path) -> LogSealState:
 
     Raises :class:`CapsuleSealInvalidError` for a seal that fails verification.
 
-    The capsule is verified **once** (:func:`capsule_seal_coverage`). Asking twice, bare
+    The capsule is verified **once** (:func:`capsule_seal_verdict`). Asking twice, bare
     and then with the files to cover, let a capsule edited in between turn a seal that
     had just stopped verifying into ``"unbound"``.
     """
-    coverage = capsule_seal_coverage(capsule_dir, must_cover=CAPSULE_REF_FILES)
-    if coverage == "invalid":
-        raise CapsuleSealInvalidError(capsule_dir)
-    return coverage
+    verdict = capsule_seal_verdict(capsule_dir, must_cover=CAPSULE_REF_FILES)
+    if verdict.coverage == "invalid":
+        raise CapsuleSealInvalidError(capsule_dir, verdict.reason)
+    return verdict.coverage

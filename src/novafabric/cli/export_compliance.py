@@ -164,13 +164,15 @@ def iso42001_cmd(
     ref = None
     if capsule is not None:
         from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415 — seal path only
-            capsule_seal_status,
+            capsule_seal_verdict,
+            seal_status_of,
         )
 
         # Tri-state, not capsule_seal_verifies: a seal that exists but does not
         # verify is evidence of tampering, and must not be exported as if the
         # capsule had never been sealed.
-        seal = capsule_seal_status(capsule, must_cover=CAPSULE_REF_FILES)
+        verdict = capsule_seal_verdict(capsule, must_cover=CAPSULE_REF_FILES)
+        seal = seal_status_of(verdict)
         try:
             ref = build_capsule_ref(
                 capsule,
@@ -186,8 +188,8 @@ def iso42001_cmd(
                 f"{capsule}: the capsule carries a .seal that failed seal verification "
                 "(edited after sealing, a digested stream the seal does not cover, a seal "
                 "made before evidence digests that cannot vouch for any stream, or a "
-                "damaged or substituted seal); refusing to "
-                f"export evidence from it — run `nova verify {capsule}` for the reasons"
+                f"damaged or substituted seal; reason: {verdict.reason}); refusing to "
+                f"export evidence from it — run `nova verify {capsule}` for the details"
             )
         if capsule_id is not None and capsule_id != ref.capsule_id:
             raise typer.BadParameter(

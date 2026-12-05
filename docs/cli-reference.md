@@ -10038,6 +10038,16 @@ capsule's other evidence still counts toward coverage. `evidence_seal_verified` 
 (at least one capsule's seal verified). A valid seal means the bytes it names are unchanged
 since sealing; it does not say who signed them.
 
+**Why a seal failed (works today).** Every `seal_invalid` / `seal_unbound` finding (audit and
+`nova evidence bind`), the exporters' refusal (`… failed seal verification (reason: …)`, CLI and
+HTTP 409) and `POST /api/kg/ingest` (`seal_reason`) name a stable reason code, additive and
+optional: `evidence_modified` (a file the seal binds was edited, removed or substituted),
+`signature_invalid`, `seal_is_a_link`, `seal_not_a_directory`, `seal_unreadable`,
+`capsule_id_mismatch`, `capture_tampered`, `special_entry`, `log_integrity_failed`,
+`timestamp_invalid`, `verification_error` or `seal_failed` for a seal that fails, and
+`unbound_files` or `no_evidence_digests` for one that verifies but does not bind the evidence
+streams. `nova verify <capsule>` still prints every failed check in full.
+
 **A seal that verifies but does not bind the evidence streams is a notice (`seal_unbound`,
 works today).** A seal made before ADR-0251 carries no `evidence_digests` (it signs the manifest
 only), and a stream added to a capsule after sealing is not named by its seal; either way the
@@ -10711,8 +10721,9 @@ flag) as one of `absent` (never sealed), `valid` or `invalid` (a `.seal` that ex
 edited after sealing, a damaged or substituted seal, or a `.seal` that is not a plain
 directory). Edges count as NovaSeal-verified only for `valid`; both `absent` and `invalid` are
 ingested as unverified, so the graph's `confidence` does not tell them apart. They are told
-apart in the response and the log: `POST /api/kg/ingest` adds `seal_status` and `tampered`
-(additive, next to the existing `novaseal_verified`) and a note; `ingest-all` adds
+apart in the response and the log: `POST /api/kg/ingest` adds `seal_status`, `tampered` and
+`seal_reason` (additive, next to the existing `novaseal_verified`; the reason codes are listed
+under *Why a seal failed*) and a note; `ingest-all` adds
 `tampered_capsules`; auto-ingest logs a warning naming the capsule. The graph itself records no
 per-edge tamper marker (an aggregate edge cannot carry one without a schema change). A valid
 seal means the bytes it names are unchanged since sealing; it does not say who signed them.
