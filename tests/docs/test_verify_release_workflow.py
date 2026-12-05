@@ -768,6 +768,44 @@ def test_the_sign_job_refuses_a_bundle_that_deploys_anything_else(
 
 
 @needs_bash
+@pytest.mark.parametrize(
+    "line",
+    [
+        "build: https://github.com/someone/repo.git",
+        "build:",
+        "pull_policy: build",
+        "extends: { file: other.yaml, service: x }",
+        '"\\x69mage": ghcr.io/evil/x:1',
+        "{ image: ghcr.io/evil/x:1 }",
+    ],
+)
+def test_the_sign_job_refuses_compose_keys_that_build_fetch_or_hide_an_image(
+    tmp_path: Path, line: str
+) -> None:
+    _bundle(tmp_path, _compose(_svc("nova", f"image: {OUR_REF}\n    {line}")), [OUR_REF])
+    proc = _sign_check(tmp_path)
+    assert proc.returncode != 0, proc.stdout
+    assert "compose.yaml:" in proc.stderr, proc.stderr
+
+
+@needs_bash
+def test_the_sign_job_refuses_a_top_level_include(tmp_path: Path) -> None:
+    compose = "include:\n  - oci://ghcr.io/evil/x:1\n" + _compose(_svc("nova", f"image: {OUR_REF}"))
+    _bundle(tmp_path, compose, [OUR_REF])
+    proc = _sign_check(tmp_path)
+    assert proc.returncode != 0
+    assert "not allowed in a release bundle" in proc.stderr
+
+
+@needs_bash
+def test_the_sign_job_ignores_comment_lines(tmp_path: Path) -> None:
+    compose = "# e.g. {image: x} or build: .\n" + _compose(_svc("nova", f"image: {OUR_REF}"))
+    _bundle(tmp_path, compose, [OUR_REF])
+    proc = _sign_check(tmp_path)
+    assert proc.returncode == 0, proc.stderr
+
+
+@needs_bash
 def test_the_sign_job_refuses_a_bundle_for_another_version(tmp_path: Path) -> None:
     _bundle(tmp_path, _compose(_svc("nova", f"image: {OUR_REF}")), [OUR_REF], version="1.2.2")
     proc = _sign_check(tmp_path)
@@ -867,3 +905,78 @@ def test_the_attach_step_uploads_exactly_the_decided_pairs_in_one_call(
     assert proc.returncode == 0, proc.stderr
     calls = log.read_text().splitlines()
     assert calls == ["release upload v1.2.3 --repo MSKazemi/novafabric " + " ".join(expected)]
+
+
+
+# --- An attached bundle must verify and equal the rebuild ---
+
+
+def _attached_compare(
+    tmp_path: Path, published: bytes, rebuilt: bytes, cosign_rc: int = 0
+) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
+    name = f"{TOP}.tar.gz"
+    (tmp_path / "compose").mkdir()
+    (tmp_path / "compose" / name).write_bytes(rebuilt)
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / name).write_bytes(published)
+    (src / f"{name}.sigstore.json").write_text("{}", encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    _stub(
+        bin_dir,
+        "gh",
+        'case "$2" in\n'
+        f'  view) printf "%s\\n%s\\n" "{name}" "{name}.sigstore.json" ;;\n'
+        f'  download) cp "{src}/{name}" "{src}/{name}.sigstore.json" "$7/" ;;\n'
+        "esac\n",
+    )
+    _stub(bin_dir, "cosign", f'echo "cosign $1" >&2\nexit {cosign_rc}\n')
+    return _run_step(
+        tmp_path,
+        _step("compose", "Compare with the Compose bundle"),
+        {"TAG": "v1.2.3", "FILE": name, "OIDC_ISSUER": _doc()["env"]["OIDC_ISSUER"]},
+        bin_dir,
+    )
+
+
+def _gz(payload: bytes) -> bytes:
+    import gzip
+
+    return gzip.compress(payload, mtime=0)
+
+
+@needs_bash
+def test_an_attached_bundle_that_equals_the_rebuild_is_present(tmp_path: Path) -> None:
+    # Different gzip streams of the same archive still compare equal.
+    import gzip
+
+    proc, outputs = _attached_compare(
+        tmp_path, gzip.compress(b"tar-bytes", compresslevel=1, mtime=0), _gz(b"tar-bytes")
+    )
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    assert outputs == {"present": "true"}
+
+
+@needs_bash
+def test_an_attached_bundle_that_differs_from_the_rebuild_fails(tmp_path: Path) -> None:
+    proc, outputs = _attached_compare(tmp_path, _gz(b"other-bytes"), _gz(b"tar-bytes"))
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert "is not the bundle the tag and the published image digest rebuild" in proc.stdout
+    assert outputs == {}
+
+
+@needs_bash
+def test_an_attached_bundle_with_trailing_garbage_fails(tmp_path: Path) -> None:
+    proc, outputs = _attached_compare(tmp_path, _gz(b"tar-bytes") + b"junk", _gz(b"tar-bytes"))
+    assert proc.returncode != 0, (proc.stdout, proc.stderr)
+    assert "trailing garbage" in proc.stderr, proc.stderr
+    assert outputs == {}
+
+
+@needs_bash
+def test_an_attached_bundle_whose_signature_fails_is_refused(tmp_path: Path) -> None:
+    proc, outputs = _attached_compare(tmp_path, _gz(b"tar-bytes"), _gz(b"tar-bytes"), cosign_rc=1)
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert "cosign verify-blob" in proc.stderr, proc.stderr
+    assert "gzip" not in proc.stderr
+    assert outputs == {}

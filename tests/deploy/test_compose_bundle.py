@@ -355,6 +355,16 @@ def test_build_refuses_an_image_line_it_cannot_parse(tmp_path: Path, line: str) 
         cbb.build(VERSION, DIGESTS, template_dir=templates)
 
 
+def test_a_comment_line_that_mentions_an_image_key_is_not_an_image_line(tmp_path: Path) -> None:
+    templates = _copy_templates(tmp_path)
+    compose = templates / cbb.COMPOSE_NAME
+    compose.write_text(
+        "# e.g. {image: x}\n" + compose.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    bundle = cbb.build(VERSION, DIGESTS, template_dir=templates)
+    assert cbb.check_bundle(bundle.data) == []
+
+
 # ── Refusals by `check` (a tampered or hand-made bundle) ─────────────────────
 
 

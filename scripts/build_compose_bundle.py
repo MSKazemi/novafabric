@@ -203,7 +203,7 @@ def render_compose(
         if line.startswith(TEMPLATE_NOTE):
             continue
         match = _IMAGE_LINE_RE.match(line)
-        if match is None and _ANY_IMAGE_KEY_RE.search(line):
+        if match is None and not line.lstrip().startswith("#") and _ANY_IMAGE_KEY_RE.search(line):
             raise BundleError(
                 f"template image line not in the form 'image: <ref>' (no comment, "
                 f"quotes or list/flow syntax): {line.strip()!r}"
@@ -353,7 +353,7 @@ def check_compose(text: str) -> list[str]:
         if _BUILD_LINE_RE.match(line):
             problems.append(f"{where}: a service is built from source; the bundle must pull images")
         image = _IMAGE_LINE_RE.match(line)
-        if image is None and _ANY_IMAGE_KEY_RE.search(line):
+        if image is None and not line.lstrip().startswith("#") and _ANY_IMAGE_KEY_RE.search(line):
             problems.append(
                 f"{where}: image line not in the form 'image: <ref>'; it cannot be checked"
             )
