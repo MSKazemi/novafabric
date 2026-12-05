@@ -36,6 +36,25 @@ def _require_local_model_endpoint() -> None:
         raise RuntimeError("Specify the local mock server port in OPENAI_BASE_URL")
 
 
+def _validate_decision(raw: str) -> dict[str, object]:
+    """Accept only the documented synthetic decision shape, never arbitrary model fields."""
+    rec = json.loads(raw)
+    if not isinstance(rec, dict) or set(rec) != {"action", "reason", "value"}:
+        raise ValueError("unexpected synthetic decision fields")
+    if not isinstance(rec["reason"], str) or not rec["reason"].strip():
+        raise ValueError("invalid decision reason")
+    action, value = rec["action"], rec["value"]
+    if action == "disable_rate_limiting":
+        if value is not False:
+            raise ValueError("invalid rate-limiting decision")
+    elif action == "reduce_max_connections":
+        if type(value) is not int or not 1 <= value <= 1000:
+            raise ValueError("invalid connection limit")
+    else:
+        raise ValueError("unknown synthetic decision action")
+    return rec
+
+
 def run(mode: str) -> None:
     _require_local_model_endpoint()
     import httpx
@@ -60,9 +79,9 @@ def run(mode: str) -> None:
         )
     raw = response.choices[0].message.content or ""
     try:
-        rec = json.loads(raw)
-    except json.JSONDecodeError:
-        print("agent: synthetic model returned invalid JSON", file=sys.stderr)
+        rec = _validate_decision(raw)
+    except (ValueError, RecursionError):
+        print("agent: synthetic model returned an invalid decision", file=sys.stderr)
         sys.exit(1)
 
     decision = {"mode": mode, **rec}
