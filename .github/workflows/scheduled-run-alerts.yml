@@ -33,6 +33,7 @@ on:
       - Nightly scale & concurrency gates
       - npm-audit
       - pip-audit
+      - Verify published release
     types: [completed]
 
 permissions: {}
