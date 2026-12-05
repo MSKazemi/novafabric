@@ -106,6 +106,13 @@ longer forwards the submitting shell's environment (ADR-0270).
   a `pull_request_target` workflow must be on it, check nothing out and run no script
   (`docs/ci.md`, rule 4).
 
+- **Claude Code plugin: the install is checked from a clean clone (#243).** A test now clones
+  the committed tree and runs the marketplace, manifest and skill checks on the clone. A plugin
+  file present only in a working tree, untracked or kept out of the public git, now fails CI
+  instead of `/plugin marketplace add`. The plugin README records an install with Claude Code
+  2.1.337 from `MSKazemi/novafabric` on GitHub, into an empty configuration; the installed files
+  were byte-identical to the public tree. Its validate commands now use `--strict`.
+
 ## [0.110.0] - 2026-12-04
 
 **Operable on one host and checkable end to end.** A deployment, hardening and dashboard release. Server mode
