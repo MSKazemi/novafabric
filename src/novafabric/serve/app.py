@@ -6170,13 +6170,14 @@ def create_app(
         capsule replaces its contribution (:mod:`novafabric.kg.capsule_ingest`).
         """
         from novafabric.kg.capsule_ingest import capsule_event_files, ingest_capsule_dir
-        from novafabric.trust.novaseal.capsule_verify import capsule_seal_status
+        from novafabric.trust.novaseal.capsule_verify import capsule_seal_verdict, seal_status_of
 
         del store  # the pipeline writes to it
         # The seal, not a flag — and a seal that does not name the streams about to be
         # read cannot vouch for them (a stream added after sealing, or a seal made
         # before evidence digests), so it is not "valid" for this ingest.
-        seal = capsule_seal_status(target, must_cover=capsule_event_files(target))
+        verdict = capsule_seal_verdict(target, must_cover=capsule_event_files(target))
+        seal = seal_status_of(verdict)
         result = ingest_capsule_dir(
             pipeline, target,
             novaseal_valid=seal == "valid",
@@ -6189,8 +6190,10 @@ def create_app(
             logger.warning(
                 "KG ingest: %s carries a .seal that failed seal verification or does not "
                 "cover its event streams (a stream edited or added after sealing, a seal "
-                "made before evidence digests, or a damaged seal); ingested as unverified",
+                "made before evidence digests, or a damaged seal; reason: %s); ingested as "
+                "unverified",
                 target.name,
+                verdict.reason,
             )
         return {
             "ingested": result.ingested,
@@ -7050,12 +7053,13 @@ def create_app(
         # caller: `verified: true` let any token holder mark an unsealed capsule's
         # edges verified (review serve-09).
         from novafabric.kg.capsule_ingest import capsule_event_files as _event_files
-        from novafabric.trust.novaseal.capsule_verify import capsule_seal_status
+        from novafabric.trust.novaseal.capsule_verify import capsule_seal_verdict, seal_status_of
 
         # must_cover: a seal that does not name the streams about to be read cannot
         # vouch for them, so it is not "valid" here (a stream added after sealing, or a
         # seal made before evidence digests).
-        seal_status = capsule_seal_status(target, must_cover=_event_files(target))
+        seal_verdict = capsule_seal_verdict(target, must_cover=_event_files(target))
+        seal_status = seal_status_of(seal_verdict)
         novaseal_verified = seal_status == "valid"
         flag_note = (
             "the request's verified flag was ignored: verification is read from the "
@@ -7117,6 +7121,7 @@ def create_app(
                 "written": result.written,
                 "novaseal_verified": novaseal_verified,
                 "seal_status": seal_status, "tampered": result.tampered,
+                "seal_reason": seal_verdict.reason,
                 "capsule_path": capsule_path_str, "kg_path": kg_path,
                 "note": "; ".join(notes),
             }

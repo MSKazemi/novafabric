@@ -28,7 +28,7 @@ from novafabric._capsule_fs import is_capsule_regular_file, read_capsule_member_
 from novafabric.compliance.capture_coverage import evidence_is_uncaptured, not_captured_note
 
 if TYPE_CHECKING:
-    from novafabric.trust.novaseal.capsule_verify import SealCoverage
+    from novafabric.trust.novaseal.capsule_verify import SealCoverage, SealVerdict
 
 from .models import (
     AuditFinding,
@@ -132,6 +132,14 @@ SEAL_UNBOUND_MESSAGE = (
 )
 
 
+def seal_verdict_of_evidence(capsule_dir: Path) -> SealVerdict:
+    """:func:`seal_coverage_of_evidence` with the reason (``SealVerdict.reason``)."""
+    from novafabric.kg.capsule_ingest import capsule_event_files  # noqa: PLC0415
+    from novafabric.trust.novaseal.capsule_verify import capsule_seal_verdict  # noqa: PLC0415
+
+    return capsule_seal_verdict(capsule_dir, must_cover=capsule_event_files(capsule_dir))
+
+
 def seal_coverage_of_evidence(capsule_dir: Path) -> SealCoverage:
     """One verification of *capsule_dir*'s seal against the capsule's evidence streams.
 
@@ -158,14 +166,24 @@ def _seal_findings(capsule_dirs: Sequence[Path]) -> list[AuditFinding]:
     """
     findings: list[AuditFinding] = []
     for cd in capsule_dirs:
-        coverage = seal_coverage_of_evidence(cd)
-        if coverage == "invalid":
+        verdict = seal_verdict_of_evidence(cd)
+        if verdict.coverage == "invalid":
             findings.append(
-                AuditFinding(code="seal_invalid", capsule_id=cd.name, message=SEAL_INVALID_MESSAGE)
+                AuditFinding(
+                    code="seal_invalid",
+                    capsule_id=cd.name,
+                    message=SEAL_INVALID_MESSAGE,
+                    reason=verdict.reason,
+                )
             )
-        elif coverage == "unbound":
+        elif verdict.coverage == "unbound":
             findings.append(
-                AuditFinding(code="seal_unbound", capsule_id=cd.name, message=SEAL_UNBOUND_MESSAGE)
+                AuditFinding(
+                    code="seal_unbound",
+                    capsule_id=cd.name,
+                    message=SEAL_UNBOUND_MESSAGE,
+                    reason=verdict.reason,
+                )
             )
     return findings
 

@@ -22,7 +22,7 @@ from novafabric._capsule_fs import (
     read_capsule_file,
     sha256_required_capsule_file,
 )
-from novafabric.compliance.audit.engine import SEAL_UNBOUND_MESSAGE, seal_coverage_of_evidence
+from novafabric.compliance.audit.engine import SEAL_UNBOUND_MESSAGE, seal_verdict_of_evidence
 from novafabric.compliance.audit.loader import load_profile
 from novafabric.compliance.audit.models import BLOCKING_FINDING_CODES, ControlProfile
 from novafabric.evidence.intoto import dsse_sign, make_intoto_statement
@@ -63,6 +63,15 @@ class BindingFinding(BaseModel):
 
     code: Literal["seal_invalid", "seal_unbound"]
     message: str
+    #: A ``SEAL_REASONS`` code (additive, optional; omitted when None).
+    reason: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_reason(self, handler: Any) -> Any:
+        data = handler(self)
+        if isinstance(data, dict) and data.get("reason") is None:
+            data.pop("reason", None)
+        return data
 
     @property
     def blocking(self) -> bool:
@@ -143,7 +152,7 @@ def build_bindings(
         load_profile(profile) if isinstance(profile, str) else profile
     )
     bindings: list[CriterionBinding] = []
-    seal: str | None = None  # verified once, and only if a control asks for a seal
+    verdict = None  # verified once, and only if a control asks for a seal
     for control in resolved.controls:
         refs: list[EvidenceRef] = []
         findings: list[BindingFinding] = []
@@ -154,16 +163,19 @@ def build_bindings(
                 continue
             wanted += 1
             if req.evidence_type == "seal_signature":
-                seal = seal or seal_coverage_of_evidence(capsule_dir)
+                verdict = verdict or seal_verdict_of_evidence(capsule_dir)
+                seal = verdict.coverage
                 if seal in ("absent", "invalid"):
                     # A seal is evidence only when it verifies (review cli-a-03). One
                     # that exists and fails is tampering, which "absent" does not say.
-                    if seal == "invalid" and _SEAL_INVALID not in findings:
-                        findings.append(_SEAL_INVALID)
+                    invalid = _SEAL_INVALID.model_copy(update={"reason": verdict.reason})
+                    if seal == "invalid" and invalid not in findings:
+                        findings.append(invalid)
                     continue
                 # a seal that verifies is cited; "unbound" only qualifies what it shows
-                if seal == "unbound" and _SEAL_UNBOUND not in findings:
-                    findings.append(_SEAL_UNBOUND)
+                unbound = _SEAL_UNBOUND.model_copy(update={"reason": verdict.reason})
+                if seal == "unbound" and unbound not in findings:
+                    findings.append(unbound)
             if req.evidence_type == "pii_scan" and not _pii_manifest_parses(capsule_dir):
                 continue  # compliance-privacy-04: the PII manifest, parsed
             ref = _ref_for(capsule_dir, rel)
