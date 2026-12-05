@@ -14,13 +14,13 @@
 # ~/.novafabric/capsules — the same default `nova capture` uses — passed to
 # `nova capture --output-dir` explicitly so the capsule path is known exactly.
 # Set PYTHON to choose the interpreter (default: python3, else python).
-# Set DEMO_PORT to move the mock LLM server off port 9099.
+# Set DEMO_PORT to request a specific port; the default is an OS-assigned port.
 set -eu
 
 DEMO_DIR="$(cd "$(dirname "$0")" && pwd)"
 NOVA="${NOVA:-nova}"
 PYTHON="${PYTHON:-$(command -v python3 || command -v python || echo python)}"
-DEMO_PORT="${DEMO_PORT:-9099}"
+DEMO_PORT="${DEMO_PORT:-0}"
 export DEMO_PORT
 CAPSULE_BASE="${NOVAFABRIC_CAPSULE_DIR:-${NOVAFABRIC_HOME:-$HOME/.novafabric}/capsules}"
 # shellcheck source=capsule_path.sh
@@ -32,28 +32,38 @@ step() { sep; printf 'STEP %s — %s\n' "$1" "$2"; sep; }
 die() { printf 'ERROR: %s\n' "$1" >&2; exit 1; }
 
 # ── mock server ────────────────────────────────────────────────────────────
-step "0" "Starting mock LLM server on http://127.0.0.1:$DEMO_PORT"
-"$PYTHON" "$DEMO_DIR/mock_llm_server.py" &
-MOCK_PID=$!
-# register cleanup handler before anything else can fail
+step "0" "Starting loopback mock LLM server (requested port $DEMO_PORT)"
+READY_DIR=$(mktemp -d)
+MOCK_PID=
 cleanup() {
-    kill "$MOCK_PID" 2>/dev/null || true
-    wait "$MOCK_PID" 2>/dev/null || true
+    if [ -n "$MOCK_PID" ]; then
+        kill "$MOCK_PID" 2>/dev/null || true
+        wait "$MOCK_PID" 2>/dev/null || true
+    fi
+    rm -rf "$READY_DIR"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+DEMO_READY_FILE="$READY_DIR/ready" "$PYTHON" "$DEMO_DIR/mock_llm_server.py" &
+MOCK_PID=$!
 
-# wait (up to ~10 s) for the server to accept connections
+# Only this child publishes readiness, after successfully binding its socket.
 _tries=0
-until "$PYTHON" -c "import socket,sys; socket.create_connection(('127.0.0.1', int(sys.argv[1])), 0.5).close()" "$DEMO_PORT" 2>/dev/null; do
+until test -s "$READY_DIR/ready"; do
     kill -0 "$MOCK_PID" 2>/dev/null || die "mock LLM server exited during startup"
     _tries=$((_tries + 1))
-    test "$_tries" -lt 50 || die "mock LLM server did not start on port $DEMO_PORT"
+    test "$_tries" -lt 50 || die "mock LLM server did not start"
     sleep 0.2
 done
-
 kill -0 "$MOCK_PID" 2>/dev/null || die "mock LLM server exited during startup"
+DEMO_PORT=$(cat "$READY_DIR/ready")
+case "$DEMO_PORT" in
+    ''|*[!0-9]*) die "invalid mock readiness port" ;;
+esac
+test "$DEMO_PORT" -gt 0 && test "$DEMO_PORT" -le 65535 || die "invalid mock readiness port"
+export DEMO_PORT
+printf 'Mock LLM ready on http://127.0.0.1:%s\n' "$DEMO_PORT"
 
 export OPENAI_API_KEY=sk-demo-no-key-needed
 export OPENAI_BASE_URL="http://127.0.0.1:$DEMO_PORT"
