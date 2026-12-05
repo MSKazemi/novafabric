@@ -17,6 +17,17 @@ describe the current implementation, not a production SLA or certification.
 
 ## Choose an installation profile
 
+**In a hurry?** Choose Light for a terminal workflow, Desktop to inspect
+the same capsules in a browser, or Team for a shared REST API. Choose
+Enterprise controls only when your policies require them, and Factory
+collection only when you need to move evidence off many compute nodes.
+
+For tested platforms, published artifacts and CI coverage, see the
+[deployment compatibility matrix](ops/deployment-matrix.md). For ordered
+installation, release verification, backup, upgrade and recovery steps,
+use the [operator playbook](ops/playbook.md). This page explains which
+components to choose; those guides remain the detailed operational references.
+
 | Profile | Best for | Python install | Storage and external services | Maturity |
 |---|---|---|---|---|
 | **Light (CLI)** | Individual developers, researchers, CI | `pip install novafabric` | Local filesystem + Python's SQLite; **no external service** | **works today** (beta) |
@@ -35,29 +46,116 @@ NATS, Kafka, a model-serving stack, Kubernetes or a cloud account. Installing
 a Python *extra* adds Python packages; it does **not** provision a database
 server, object-store bucket, identity provider or message broker.
 
+### Component requirements at a glance
+
+| Component | Light | Desktop | Team | Enterprise | Factory |
+|---|---|---|---|---|---|
+| Python 3.12+ and base package | Required | Required | Required | Required | Required on capture nodes |
+| Filesystem for Run Capsules | Required | Required | Required | Required for live server | Required on capture nodes |
+| SQLite (in Python) | Default | Default | Local registry/index | Local registry/index | Local indexes as needed |
+| `[serve]` extra / local browser UI | Optional | Required | Optional, separate process | Optional, separate process | Optional |
+| `[server]` extra / REST API | — | — | Required on API host | Required on API host | Optional shared API |
+| PostgreSQL service | — | — | Recommended; SQLite for evaluation | Recommended | If using a shared Postgres API |
+| Authentication and TLS | OS permissions | Local token | Auth required; TLS for remote access | TLS + managed identity recommended | Site-specific; secure every remote hop |
+| Local signing / NovaSeal | Optional | Optional | Optional | Select per evidence policy | Select per evidence policy |
+| WORM store, external TSA or cloud KMS | — | — | Optional | Select per evidence policy | Optional |
+| OPA policy evaluation | Optional | Optional | Optional | Select per evidence policy | Optional |
+| Node spool, Go forwarder, NATS JetStream | — | — | — | Optional for cluster collection | For the experimental spool-forwarding path |
+| Additional analytics / graph databases | Optional embedded query | Embedded libraries via `[serve]` | Optional | Optional | Select and measure before adding |
+| Docker / Helm / SLURM / Kubernetes | Only if the workload uses them | Only if needed | Choose a deployment method | Choose a deployment method | Site-specific scheduler and deployment tools |
+
+“Required” applies to the selected profile, not to all NovaFabric users;
+“—” means the component is not part of that profile's minimum install.
+The table is a configuration guide, not a claim that every combination
+has been tested. Python extras install client libraries, not their remote
+services. In particular, `[serve]` includes DuckDB, PyArrow and
+python-louvain for the dashboard; no DuckDB server is needed.
+
+### Where to install the components
+
+- **Agent / CI / compute node:** install the core package in the appropriate
+  Python environment and provide a writable capsule directory. The workload's
+  own dependencies are separate. No central database driver, UI or message
+  broker needs to be installed on a basic capture node.
+- **Developer workstation:** add `[serve]` only if local browser inspection
+  is useful. A packaged dashboard needs neither a Node.js nor a Go toolchain.
+- **Shared API host:** install `[server]` and provision durable filesystem
+  storage. Configure PostgreSQL if selected. The API does not include the
+  browser dashboard; `nova serve` is a separate experimental service and
+  should not be exposed as an enterprise console simply by opening its port.
+- **Cluster services:** deploy the Go spool forwarder and NATS only for
+  the experimental cluster collection path; consumers write selected indexes
+  off the compute nodes. The server ingestion path remains separate.
+
+See the [support policy](support-policy.md) for runtime compatibility.
+Python 3.12+ is the declared requirement; CI evidence is for Python 3.12 on
+Linux x86_64 and PostgreSQL 16. Do not equate the declared Python range
+with tested combinations. macOS is best-effort; see the compatibility
+matrix for unverified architectures and platforms.
+
 ## Light: install the CLI (works today)
 
 Prerequisites: **Python 3.12+**, `pip` or `uv`, and a writable directory.
 SQLite is provided by Python, so there is no SQLite server to install.
+Create an isolated Python environment rather than modifying the system
+Python. For example, on Linux, in a new project directory:
 
 ```bash
+python -m venv .nova-venv
+. .nova-venv/bin/activate
 python -m pip install novafabric
 nova --version
 nova doctor --check-extras
-nova capture python my_agent.py
 ```
 
-Use the run ID printed by capture with `nova validate`,
-`nova replay --mode forensic`, `nova diff` and `nova lineage`.
-See the complete [Getting Started tutorial](getting-started.md) for
-tested example workflows and how to create an Evidence Bundle.
+Prefer the latest supported tagged release, as described in the
+[support policy](support-policy.md). An isolated CLI-only installation
+via `uv tool install novafabric` is another option; see
+[Getting Started](getting-started.md). Fetching packages from PyPI needs
+network access at installation time; an [offline wheelhouse](ops/air-gapped-install.md)
+avoids that dependency at the installation site.
+
+**First-run check — no agent framework, paid API or model server needed.**
+In a fresh evaluation environment without existing NovaFabric data-path
+overrides, run the following command using the installed CLI:
+
+```bash
+nova capture python -c "print('hello from nova')"
+```
+
+Copy the actual capsule directory printed by capture, and substitute it
+for the example value below:
+
+```bash
+RUN="/absolute/path/to/the/new/capsule"
+nova validate "$RUN"
+nova replay "$RUN" --mode forensic
+```
+
+Successful capture, validation and forensic replay check the local evidence
+workflow, not model replay fidelity, a cryptographic signature or production
+readiness. Missing optional extras in the doctor's report are expected in
+Light mode; do not install them all to make the report complete. If you also
+run `nova doctor --check-storage`, a new local registry may report pending
+migrations even though the core workflow works. Follow the
+[operator playbook's install checks](ops/playbook.md#4-check-the-install)
+before applying migrations; `nova db upgrade` needs the `[server]` extra.
+
+The [Getting Started tutorial](getting-started.md) continues through diff,
+lineage and signed Evidence Bundle export. Use the operator playbook for
+a more comprehensive smoke test in a throwaway home, isolated from existing
+capsules and signing keys.
 
 Defaults:
 
 - Capsules: `~/.novafabric/capsules/<run-id>/`
 - Local registry / lineage index: `~/.novafabric/registry.db` (SQLite)
-- Additional metadata may be stored in `~/.novafabric/metadata.db`
-- Override the data directory with `NOVAFABRIC_HOME` as needed
+- MetadataStore SQLite, when used: `~/.novafabric/metadata.db`
+- Override the base directory with `NOVAFABRIC_HOME`; explicit
+  `NOVAFABRIC_CAPSULE_DIR`, `NOVAFABRIC_DB_PATH` and
+  `NOVAFABRIC_METADATA_DB_PATH` overrides take precedence for those stores.
+  The registry and MetadataStore are different databases. See
+  [architecture](architecture.md#schema-migrations) for their two migration tracks.
 
 The **core workflow requires no server or internet connection**. Your
 captured *application* may still require network access or an LLM API key;
@@ -91,6 +189,14 @@ This launches the experimental API on `127.0.0.1:7433` by default. Without
 a configured identity provider, it uses local bearer-token authentication.
 The default backend can be SQLite for single-host evaluation; **PostgreSQL
 is an opt-in external service**, recommended for a shared team deployment.
+Install `[serve]` separately only if you also need local dashboard inspection.
+The Team server is a REST API, not a replacement for `nova serve`.
+
+**PostgreSQL does not replace all local state.** Even with the Postgres
+MetadataStore selected, the API's runs-cache in `registry.db` is SQLite and
+the capsule bytes remain in a filesystem directory. Keep both the data
+directory and PostgreSQL durable and include them in your recovery plan.
+See [Deployment topologies](architecture/deployment-topologies.md#server-mode-experimental).
 
 For PostgreSQL, first provision a database securely and configure the server
 process environment with `NOVAFABRIC_POSTGRES_DSN`,
@@ -110,8 +216,11 @@ These commands are **not** a one-command production installer: database
 provisioning, auth, TLS, persistent filesystem storage, backups and recovery
 remain operator responsibilities. Configure access through TLS and an
 appropriate identity provider or protected local token. The current server
-is **single-tenant by default**, and multiple Uvicorn workers do **not**
-constitute independently validated high availability.
+is **single-tenant** for normal operation; an explicit unsafe shared-store
+acknowledgement does not establish tenant isolation. Start with one active
+writer. Multiple Uvicorn workers require PostgreSQL and still share the
+SQLite runs-cache; they do **not** establish independently validated high
+availability.
 
 Follow [Server Deployment](ops/server-deployment.md) for the exact
 configuration and migration sequence, [Server Administration](ops/server-admin-guide.md)
@@ -421,7 +530,7 @@ HPC/SLURM, Kubernetes and collector components.
 |---|---|---|
 | **SQLite** | Local registry, metadata and lineage | **Light and Desktop default**; built into Python |
 | **PostgreSQL** | Shared metadata / registry, role-aware queries | **Optional**, recommended for Team+; separately operated |
-| **DuckDB** | Embedded derived query / analytics accelerator | Optional `[query]` or `[scale]` extra; `nova query` can use SQLite instead |
+| **DuckDB** | Embedded derived query / analytics accelerator | Included in `[serve]`; optional `[query]` or `[scale]` for other uses; `nova query` can use SQLite instead |
 | **Kuzu** | Optional embedded lineage/graph backend | Optional `[lineage-kuzu]` extra |
 | **ClickHouse** | Higher-volume cost and event analytics | Optional external service + `[clickhouse]` client extra |
 | **Apache AGE** | Alternative graph backend inside PostgreSQL (**experimental**) | Optional, not an additional default DB |
@@ -495,3 +604,6 @@ do not fork the capsule format for an enterprise or cloud variant.
 | Backups, recovery and sizing | [Backup/restore](ops/backup-restore.md) and [Sizing](ops/sizing-guide.md) |
 | Architectural maturity and gaps | [Deployment topologies](architecture/deployment-topologies.md) and [Roadmap](../ROADMAP.md) |
 | Exact supported Python extras | [`pyproject.toml`](../pyproject.toml) and `nova doctor --check-extras` |
+| OS/runtime support, CI evidence and published artifacts | [Deployment compatibility matrix](ops/deployment-matrix.md) and [support policy](support-policy.md) |
+| Install verification, upgrade and rollback checklist | [Operator playbook](ops/playbook.md) |
+| Diagnosing missing dependencies, storage or authentication | [Troubleshooting](ops/troubleshooting.md) |
