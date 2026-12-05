@@ -248,10 +248,29 @@ never use `docker compose down -v`, which deletes the volumes:
 
 **Status: experimental.** A versioned, single-host bundle for running
 PostgreSQL and the experimental dashboard from the published image, without
-the source tree or a local build. What works today is the **script that
-builds and checks it**; the release workflow does **not** build or publish
-the bundle yet, so there is no bundle on a release page to download. A
-maintainer (or you) builds it from a source checkout:
+the source tree or a local build.
+
+**Download it from the release (experimental).** After a release is published, the
+daily release check builds the bundle from the release tag and pins it to the image
+digest it verified. It signs the bundle keyless, as it signs the release manifest, and
+attaches it to the GitHub Release as `novafabric-compose-<version>.tar.gz`, with
+`novafabric-compose-<version>.tar.gz.sigstore.json`. The first release built with the
+script, v0.110.0, gets one once its image is published. Earlier releases have none.
+Check the signature before you unpack it (cosign 3.x):
+
+```bash
+V=0.110.0
+gh release download "v$V" --repo MSKazemi/novafabric \
+  --pattern "novafabric-compose-$V.tar.gz" --pattern "novafabric-compose-$V.tar.gz.sigstore.json"
+cosign verify-blob "novafabric-compose-$V.tar.gz" \
+  --bundle "novafabric-compose-$V.tar.gz.sigstore.json" \
+  --certificate-identity https://github.com/MSKazemi/novafabric/.github/workflows/verify-release.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+The build is reproducible: the same tag and image digest give the same archive, so you
+can rebuild it from a source checkout and compare. A maintainer (or you) builds it like
+this:
 
 ```bash
 python3 scripts/build_compose_bundle.py build --version 0.110.0 \
@@ -309,9 +328,8 @@ It reads `.env` next to that `compose.yaml`. Its disk thresholds (WARN under
 characters) are heuristics, not measured requirements. It FAILs on the
 unrendered template in `deploy/docker/release/`; point it at a built bundle.
 
-Not yet: publishing the bundle as a release asset, and an automated clean-host
-smoke (pull, config validation, start, health, evidence create/verify,
-restart, persistence check). The rollback path in the bundle README (an older
+Not yet: an automated clean-host smoke of the bundle (pull, config validation,
+start, health, evidence create/verify, restart, persistence check). The rollback path in the bundle README (an older
 image starting against a schema a newer release migrated) is not tested;
 the README tells you to take a `pg_dump` before upgrading for that reason.
 

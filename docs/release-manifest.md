@@ -152,15 +152,25 @@ latest GitHub Release (or the version given), it:
 5. in a separate job with no token, installs the checked wheel into a fresh virtual environment
    and runs the checked image: `nova --version` must print the release in both. Downloaded code
    runs only there, after the manifest was written, so it cannot change what is signed;
-6. signs the manifest keyless with cosign (Sigstore: Fulcio certificate, Rekor log entry), as the
-   image is signed, and uploads `release-manifest.json` and `release-manifest.json.sigstore.json`
-   to the GitHub Release. It never replaces an asset that is already there.
+6. in a job with read access only, builds the single-host Compose bundle from the release tag
+   (`scripts/build_compose_bundle.py` and its template, as tagged), pinned to the image digest
+   from step 2. `SOURCE_DATE_EPOCH` is set to the tag's commit time, so the same tag and digest
+   rebuild the same archive. The bundle's own `check` must pass, and `bundle.json` must pin
+   exactly the checked image. A release tagged before the builder existed (v0.109.0 and
+   earlier) gets no bundle;
+7. signs the manifest and the Compose bundle keyless with cosign (Sigstore: Fulcio certificate,
+   Rekor log entry), as the image is signed, and uploads `release-manifest.json`,
+   `novafabric-compose-<version>.tar.gz` and a `.sigstore.json` bundle for each to the GitHub
+   Release. It never replaces an asset that is already there.
 
 When a manifest is already attached, the run checks its signature, then checks the downloaded
 files with `verify` against it and compares its version, source commit and image digest, so a
 channel that later serves other files fails the run. A release that carries only one of the two
 assets (an interrupted upload) also fails, with the recovery in the message: a maintainer deletes
-the one asset, and the next run attaches both. A channel
+the one asset, and the next run attaches both. The Compose bundle is handled the same way, on
+its own: an attached bundle must carry a valid signature and hold the same archive as the
+rebuild, and a bundle without its `.sigstore.json` (or the reverse) fails the run with the
+same recovery. A channel
 that is missing or wrong also fails the run, and the scheduled-run alert turns the failure into
 an issue: a partial publication is visible the next day.
 
