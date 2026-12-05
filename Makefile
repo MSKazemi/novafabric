@@ -529,7 +529,7 @@ docker-token:
 	fi; \
 	echo ""; \
 	echo "  Dashboard : http://localhost:4321/dashboard?token=$$TOKEN"; \
-	echo "  API docs  : http://localhost:4321/api/docs?token=$$TOKEN"; \
+	echo "  API docs  : http://localhost:4321/api/docs"; \
 	echo ""
 
 # Poll until novafabric-serve writes its token file (waits for Postgres + migrations)
