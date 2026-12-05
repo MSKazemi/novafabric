@@ -27,10 +27,14 @@ Or from your shell: `claude plugin marketplace add MSKazemi/novafabric`, then
 `claude plugin install novafabric@novafabric`. The GitHub shorthand reads
 `.claude-plugin/marketplace.json` from the default branch.
 
-Observed output, Claude Code 2.1.332, installing from a local clone of this repository:
+Observed output, Claude Code 2.1.337, installing from GitHub with an empty Claude Code
+configuration (`CLAUDE_CONFIG_DIR` set to a new directory), on 2026-12-05. The marketplace
+clone was public `main` at `a0ce611`, and the installed plugin files were byte-identical to
+`integrations/claude-plugin/` there:
 
 ```console
-$ claude plugin marketplace add ./novafabric
+$ claude plugin marketplace add MSKazemi/novafabric
+Clone complete, validating marketplace…
 ✔ Successfully added marketplace: novafabric (declared in user settings)
 $ claude plugin install novafabric@novafabric
 ✔ Successfully installed plugin: novafabric@novafabric (scope: user)
@@ -51,9 +55,13 @@ one by name (`/novafabric:novafabric-instrument`, `/novafabric:novafabric-deploy
 To check a checkout yourself before installing:
 
 ```bash
-claude plugin validate .                          # the marketplace file
-claude plugin validate integrations/claude-plugin # the plugin and its skills
+claude plugin validate --strict .                          # the marketplace file
+claude plugin validate --strict integrations/claude-plugin # the plugin and its skills
 ```
+
+Both print `✔ Validation passed` on the clone above (`--strict` also fails on warnings). The
+repository's tests clone the committed tree and run the same manifest and skill checks on the
+clone, so a plugin file that exists only in a working tree fails CI rather than an install.
 
 ## Using it to instrument an agent
 
