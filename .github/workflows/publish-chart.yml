@@ -99,7 +99,46 @@ jobs:
           echo "$REGISTRY_TOKEN" | \
             helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
+      - name: Refuse to overwrite a published chart version
+        # An OCI tag can be overwritten, and `helm package` is not reproducible (it
+        # records file times), so a re-run of this workflow would replace a published
+        # chart with a new digest under the same version. Pull the version first:
+        # - not found: push it;
+        # - found with the same files as the package just built: do not push again
+        #   (a re-run after a failure later in the job succeeds);
+        # - found with other files: refuse;
+        # - any other error (auth, network, registry): refuse, since the guard
+        #   cannot tell whether the version exists.
+        id: existing
+        env:
+          OWNER: ${{ github.repository_owner }}
+          CHART_PATH: ${{ steps.package.outputs.path }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          ref="ghcr.io/${OWNER,,}/charts/novafabric"
+          existing="$RUNNER_TEMP/existing-chart"
+          rm -rf "$existing" && mkdir -p "$existing/pulled" "$existing/built" "$existing/tgz"
+          if helm pull "oci://$ref" --version "$version" -d "$existing/tgz" > "$existing/pull.log" 2>&1; then
+            tar -xzf "$existing/tgz/novafabric-$version.tgz" -C "$existing/pulled"
+            tar -xzf "$CHART_PATH" -C "$existing/built"
+            if diff -r "$existing/pulled" "$existing/built"; then
+              echo "::notice::$ref:$version is already published with the same files; not pushed again"
+              echo "push=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "::error::$ref:$version is already published with other files; refusing to overwrite it. Release a new patch version instead."
+              exit 1
+            fi
+          elif grep -qxF "Error: $ref:$version: not found" "$existing/pull.log"; then
+            echo "push=true" >> "$GITHUB_OUTPUT"
+          else
+            cat "$existing/pull.log"
+            echo "::error::cannot tell whether $ref:$version is already published; refusing to push"
+            exit 1
+          fi
+
       - name: Push chart
+        if: steps.existing.outputs.push == 'true'
         run: |
           owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
           helm push "${{ steps.package.outputs.path }}" "oci://ghcr.io/$owner/charts"
