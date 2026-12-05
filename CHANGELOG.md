@@ -58,6 +58,12 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **Helm `mode: dashboard`: the chart notes say where the token is.** Since `nova serve` stopped
+  writing the admin token to a non-terminal stdout, the chart's `NOTES.txt` instruction
+  (`kubectl logs … | grep -i token`) found only its fingerprint. It now reads the token from the
+  pod (`kubectl exec … cat "$NOVAFABRIC_HOME/.serve-token"`); the `values.yaml` comment, the
+  Claude Code plugin's `novafabric-deploy` skill and the server admin guide say the same.
+
 - **Container image: dependencies are the versions `uv.lock` pins.** The image installed the
   wheel alone, so each build took the newest PyPI release of every dependency, versions CI never
   tested. On 2026-12-04 `opentelemetry-api` 1.46.0 made every FastAPI request raise `TypeError`

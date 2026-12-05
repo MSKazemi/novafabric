@@ -96,9 +96,12 @@ helm install nova oci://ghcr.io/mskazemi/charts/novafabric --version <X.Y.Z> \
   --set serve.acknowledgeInsecureExposure=i-accept-serving-evidence-over-plain-http
 ```
 
-That serves the dashboard over plain HTTP. Its shared token holds `admin` scope, and with
-`serve.insecure` the token is printed in `kubectl logs`. Only do this behind TLS and an
-authenticating proxy, and explain the trade-off to the user before setting the flag.
+That serves the dashboard over plain HTTP, and its shared token holds `admin` scope. Only do
+this behind TLS and an authenticating proxy, and explain the trade-off to the user before
+setting the flag. The token is not in `kubectl logs`: a pod's stdout is not a terminal, so
+`nova serve` logs only the token's fingerprint and the file. Ask the user to read it in their
+own terminal (`kubectl exec deploy/nova-novafabric -- sh -c 'cat "$NOVAFABRIC_HOME/.serve-token"'`)
+and to open `/dashboard?token=<token>`; never print it here.
 
 ## Docker (single host, evaluation)
 

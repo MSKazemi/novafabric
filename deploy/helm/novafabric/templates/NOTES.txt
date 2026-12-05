@@ -23,10 +23,12 @@ NovaFabric is installed. {{ if eq .Values.mode "server" }}The multi-user REST AP
 
 {{- if .Values.serve.insecure }}
 
-3. `nova serve` runs in --insecure mode and prints an access token at startup.
-   Retrieve it from the logs:
+3. `nova serve` runs in --insecure mode. Its admin-scope access token is not in the pod
+   logs (they show only its fingerprint); read it from the pod, in your own terminal:
 
-   kubectl --namespace {{ .Release.Namespace }} logs deploy/{{ include "novafabric.fullname" . }} | grep -i token
+   kubectl --namespace {{ .Release.Namespace }} exec deploy/{{ include "novafabric.fullname" . }} -- sh -c 'cat "$NOVAFABRIC_HOME/.serve-token"'
+
+   and open /dashboard?token=<token>. Do not paste it into tickets or chats.
 
    For production, terminate TLS at the ingress and review the access model.
 {{- end }}
