@@ -57,7 +57,8 @@ server, object-store bucket, identity provider or message broker.
 | `[server]` extra / REST API | — | — | Required on API host | Required on API host | Optional shared API |
 | PostgreSQL service | — | — | Recommended; SQLite for evaluation | Recommended | If using a shared Postgres API |
 | Authentication and TLS | OS permissions | Local token | Auth required; TLS for remote access | TLS + managed identity recommended | Site-specific; secure every remote hop |
-| Local signing / NovaSeal | Optional | Optional | Optional | Select per evidence policy | Select per evidence policy |
+| Evidence Bundle signing (local ed25519 key) | Optional | Optional | Optional | Select per evidence policy | Select per evidence policy |
+| NovaSeal capsule sealing | Optional | Optional | Optional | Select per evidence policy | Select per evidence policy |
 | WORM store, external TSA or cloud KMS | — | — | Optional | Select per evidence policy | Optional |
 | OPA policy evaluation | Optional | Optional | Optional | Select per evidence policy | Optional |
 | Node spool, Go forwarder, NATS JetStream | — | — | — | Optional for cluster collection | For the experimental spool-forwarding path |
@@ -74,12 +75,14 @@ python-louvain for the dashboard; no DuckDB server is needed.
 Maturity: the local capture, validation and forensic replay of the Light
 profile **work today**. The local dashboard (`nova serve`), the `[server]`
 REST API, NovaSeal signing, WORM/TSA/KMS backends and cluster collection are
-**experimental**. See the [deployment compatibility matrix](ops/deployment-matrix.md)
-for what CI exercises for each.
+**experimental**. The [deployment compatibility matrix](ops/deployment-matrix.md)
+lists what CI exercises; a component it does not list is not CI-verified.
 
 The `[all]` extra is an aggregate convenience for Python dependencies, not
-an Enterprise or Factory installer. It excludes vendor-specific cloud and
-agent-framework extras and does not provision infrastructure. Prefer the
+an Enterprise or Factory installer. It excludes the cloud WORM (`worm-*`) and
+cloud KMS (`seal-aws`, `seal-azure`, `seal-gcp`) extras and the agent-framework
+extras (`openai-agents`, `google-adk`, `bedrock-agentcore`, `a2a`), and it does
+not provision infrastructure. Prefer the
 narrow extras required by the features you actually use.
 
 ### Where to install the components
@@ -89,7 +92,8 @@ narrow extras required by the features you actually use.
   own dependencies are separate. No central database driver, UI or message
   broker needs to be installed on a basic capture node.
 - **Developer workstation:** add `[serve]` only if local browser inspection
-  is useful (the dashboard is **experimental**). A packaged dashboard needs neither a Node.js nor a Go toolchain.
+  is useful (the dashboard is **experimental**). A packaged dashboard needs
+  neither a Node.js nor a Go toolchain.
 - **Shared API host:** install `[server]` and provision durable filesystem
   storage. Configure PostgreSQL if selected. The API does not include the
   browser dashboard; `nova serve` is a separate experimental service and
@@ -116,10 +120,11 @@ replaying a capsule captured on a cluster.
 Prerequisites: **Python 3.12+**, `pip` or `uv`, and a writable directory.
 SQLite is provided by Python, so there is no SQLite server to install.
 Create an isolated Python environment rather than modifying the system
-Python. For example, on Linux, in a new project directory:
+Python. For example, on Linux, in a new project directory (on Debian or
+Ubuntu, `venv` needs the `python3-venv` package):
 
 ```bash
-python -m venv .nova-venv
+python3 -m venv .nova-venv
 . .nova-venv/bin/activate
 python -m pip install novafabric
 nova --version
@@ -134,11 +139,12 @@ network access at installation time; an [offline wheelhouse](ops/air-gapped-inst
 avoids that dependency at the installation site.
 
 **First-run check — no agent framework, paid API or model server needed.**
-In a fresh evaluation environment without existing NovaFabric data-path
-overrides, run the following command inside the activated environment above.
-The workload is the `python` on your `PATH`: use `python3` if `python` is not
-there, for example after a `uv tool install`. Otherwise capture still writes a
-capsule, but the workload never starts and capture exits 127.
+In a fresh evaluation environment, with `NOVAFABRIC_HOME` and
+`NOVAFABRIC_CAPSULE_DIR` unset, run the following command inside the activated
+environment above. The workload is the `python` on your `PATH`; use `python3`
+if `python` is not there, for example after a `uv tool install`. If the workload
+command is not on `PATH`, capture prints `Workload never started`, still writes
+a capsule marked as failed, and exits 127.
 
 ```bash
 nova capture python -c "print('hello from nova')"
@@ -149,7 +155,7 @@ and `nova replay` accept either the directory or the run ID. The run ID is easie
 to copy, because a long path can wrap across terminal lines:
 
 ```bash
-RUN=<run-id printed by capture>
+RUN=01HXAY7M5JZ8R7K4P9DPBYK2WX   # replace with the run_id capture printed
 nova validate "$RUN"
 nova replay "$RUN" --mode forensic
 ```
@@ -166,7 +172,7 @@ stores create their own tables on first use (see the
 install hint and touches no database.
 
 The [Getting Started tutorial](getting-started.md) continues through diff,
-lineage and signed Evidence Bundle export. Use the operator playbook for
+lineage and Evidence Bundle export, including bundle signing with a local key. Use the operator playbook for
 a more comprehensive smoke test in a throwaway home, isolated from existing
 capsules and signing keys.
 
@@ -240,8 +246,9 @@ These commands are **not** a one-command production installer: database
 provisioning, auth, TLS, persistent filesystem storage, backups and recovery
 remain operator responsibilities. Configure access through TLS and an
 appropriate identity provider or protected local token. The current server
-is **single-tenant** for normal operation; an explicit unsafe shared-store
-acknowledgement does not establish tenant isolation. Run a single writer.
+is **single-tenant** for normal operation; the explicit unsafe shared-store
+acknowledgement (`--i-accept-shared-capsule-store`) does not establish tenant
+isolation. Run a single writer.
 `--workers N` requires PostgreSQL, still shares the SQLite runs-cache in
 `registry.db`, and is **not** high availability.
 
