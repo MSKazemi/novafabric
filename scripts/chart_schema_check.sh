@@ -3,9 +3,12 @@
 #
 # Usage: scripts/chart_schema_check.sh <out-dir>
 #
-# Renders deploy/helm/novafabric with five value sets that together reach every
-# template (stock, production, every optional resource with the bundled or an
-# external Postgres, and the acknowledged dashboard mode), checks that each render
+# Renders deploy/helm/novafabric with seven value sets that together reach every
+# template file: stock, production, every optional resource with the bundled or an
+# external Postgres, the acknowledged dashboard mode, and two sets that switch on the
+# remaining optional branches (pull secrets, an existing ServiceAccount, an image
+# digest, the read-only root's /tmp, extra volumes, scheduling fields, an existing
+# Postgres Secret, a chart-made external-database Secret). It checks that each render
 # produced the resource kinds it must, and validates every document with
 # kubeconform in strict mode: an unknown field, a wrong type or a missing required
 # field fails, as it would at `kubectl apply` time.
@@ -16,7 +19,8 @@
 #
 # Environment:
 #   HELM, KUBECONFORM      binaries (default: helm, kubeconform on PATH)
-#   KUBERNETES_VERSION     schema version (default 1.37.0, what the Kind job runs)
+#   KUBERNETES_VERSION     schema version (default 1.37.0: the Kind job's node image when
+#                          this was written; helm-kind.yml does not pin it)
 #   SCHEMA_COMMIT          commit of github.com/yannh/kubernetes-json-schema the
 #                          schemas are read from, so a schema update never changes
 #                          a result without a reviewed change here
@@ -66,12 +70,31 @@ render production "Deployment Service ServiceAccount PersistentVolumeClaim Netwo
   -f "$CHART/values-production.yaml" --set externalDatabase.host=pg.example.invalid \
   --set externalDatabase.existingSecret=nova-db
 render optional-bundled-postgres "Deployment Ingress NetworkPolicy PodDisruptionBudget Secret" \
-  --set postgres.auth.password="$pw" "${optional[@]}"
+  --set postgres.auth.password="$pw" "${optional[@]}" \
+  --set persistence.storageClass=standard --set postgres.persistence.storageClass=standard
 render optional-external-postgres "Deployment Ingress NetworkPolicy PodDisruptionBudget" \
   "${external[@]}" "${optional[@]}" --set persistence.enabled=false
 render dashboard "Deployment Service" \
   --set postgres.auth.password="$pw" --set mode=dashboard --set serve.insecure=true \
   --set serve.acknowledgeInsecureExposure=i-accept-serving-evidence-over-plain-http
+render branches-bundled-postgres "Deployment Service PersistentVolumeClaim Ingress" \
+  --set postgres.auth.existingSecret=nova-pg --set postgres.persistence.enabled=false \
+  --set 'imagePullSecrets[0].name=regcred' \
+  --set serviceAccount.create=false --set serviceAccount.name=nova \
+  --set image.digest="sha256:$(printf '0%.0s' $(seq 64))" \
+  --set securityContext.readOnlyRootFilesystem=true \
+  --set 'extraVolumes[0].name=extra' --set 'extraVolumes[0].emptyDir.medium=Memory' \
+  --set 'extraVolumeMounts[0].name=extra' --set 'extraVolumeMounts[0].mountPath=/extra' \
+  --set ingress.enabled=true --set ingress.className=nginx \
+  --set 'ingress.annotations.nginx\.ingress\.kubernetes\.io/proxy-body-size=64m' \
+  --set 'tolerations[0].key=dedicated' --set 'tolerations[0].operator=Exists' \
+  --set 'tolerations[0].effect=NoSchedule' --set 'nodeSelector.kubernetes\.io/os=linux'
+render branches-external-postgres "Deployment Service Secret" \
+  --set postgres.enabled=false --set externalDatabase.host=pg.example.invalid \
+  --set externalDatabase.password="$pw" --set mode=dashboard --set serve.insecure=true \
+  --set serve.acknowledgeInsecureExposure=i-accept-serving-evidence-over-plain-http \
+  --set serve.topology=false --set serve.tv5=false --set 'serve.extraArgs[0]=--no-open' \
+  --set 'serviceAccount.annotations.example\.com/owner=platform'
 
 "$KUBECONFORM" -strict -summary -kubernetes-version "$KUBERNETES_VERSION" \
   -schema-location "$SCHEMA_LOCATION" "$OUT"/*.yaml
