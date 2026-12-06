@@ -14,12 +14,14 @@ scripts/compose_bundle_smoke.py; these tests keep the files from drifting.
 The source tree's optional services (the ``prod`` and ``age`` profiles) drop
 every capability and cannot escalate. Each runs read-only except Kafka, and
 adds back only what its entrypoint needs. CI never starts them: they were
-checked live on fresh volumes and again after a stop and start (a row, a topic
-message, a graph and JanusGraph's store survived; no permission error logged).
+checked live on fresh volumes and again after a stop and start, with clients in
+another container and on the host (a ClickHouse row over HTTP, a Kafka message,
+a graph and JanusGraph's store survived; no permission error logged).
 """
 
 from __future__ import annotations
 
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -174,7 +176,49 @@ def test_every_published_source_port_is_on_loopback() -> None:
 def test_kafka_listens_without_the_meta_address_it_refuses_to_advertise() -> None:
     env = _load(SOURCE)["services"]["kafka"]["environment"]
     assert "0.0.0.0" not in env["KAFKA_LISTENERS"]
-    assert env["KAFKA_LISTENERS"] == "PLAINTEXT://:9092,CONTROLLER://:9093"
+
+
+def test_kafka_serves_the_network_and_the_host_each_an_address_it_can_reach() -> None:
+    kafka = _load(SOURCE)["services"]["kafka"]
+    env = kafka["environment"]
+    advertised = dict(
+        item.split("://", 1) for item in env["KAFKA_ADVERTISED_LISTENERS"].split(",")
+    )
+    # containers resolve the service name; a host client only reaches loopback
+    assert advertised == {"PLAINTEXT": "kafka:9092", "HOST": "localhost:9092"}
+    assert "HOST://:29092" in env["KAFKA_LISTENERS"].split(",")
+    assert kafka["ports"] == ["127.0.0.1:9092:29092"]
+
+
+#: Directories an image ships files in that its service needs: a tmpfs would hide
+#: them (ClickHouse's config.d holds its listen_host; over a tmpfs it bound
+#: localhost only and refused every other container).
+IMAGE_CONFIG_DIRS = {
+    "clickhouse": "/etc/clickhouse-server/config.d",
+    "kafka": "/opt/kafka/config",
+}
+
+
+@pytest.mark.parametrize(("name", "path"), sorted(IMAGE_CONFIG_DIRS.items()))
+def test_no_tmpfs_hides_a_directory_the_image_ships_config_in(name: str, path: str) -> None:
+    mounts = _load(SOURCE)["services"][name].get("tmpfs", [])
+    assert path not in {m.split(":", 1)[0] for m in mounts}
+
+
+def test_clickhouse_logs_to_the_console_with_a_size_cap() -> None:
+    ch = _load(SOURCE)["services"]["clickhouse"]
+    mount = "./clickhouse-logging.xml:/etc/clickhouse-server/config.d/zz-novafabric-logging.xml:ro"
+    assert mount in ch["volumes"]
+    assert ch["logging"] == {
+        "driver": "json-file", "options": {"max-size": "10m", "max-file": "3"}
+    }
+    # no log directory on tmpfs: it filled at trace level and was lost on restart
+    assert not any("/var/log" in m for m in ch.get("tmpfs", []))
+    logger = ET.parse(SOURCE.parent / "clickhouse-logging.xml").getroot().find("logger")
+    assert logger is not None
+    assert logger.findtext("level") == "information"
+    assert logger.findtext("console") == "1"
+    assert {e.tag for e in logger if e.get("remove")} == {"log", "errorlog"}
 
 
 def test_janusgraph_health_uses_a_tool_the_image_has() -> None:

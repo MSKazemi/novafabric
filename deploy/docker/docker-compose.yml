@@ -186,9 +186,10 @@ services:
     container_name: novafabric-clickhouse
     read_only: true
     tmpfs:
-      - /var/log/clickhouse-server:size=64m
+      # users.d only: the entrypoint writes the nova user there. config.d holds the
+      # image's listen_host file (without it ClickHouse binds localhost only), so it
+      # is never covered; our logging file is mounted into it below.
       - /etc/clickhouse-server/users.d:size=1m
-      - /etc/clickhouse-server/config.d:size=1m
       - /tmp:size=256m
     cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETGID, SETUID]
@@ -200,6 +201,12 @@ services:
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
     volumes:
       - ch-data:/var/lib/clickhouse
+      - ./clickhouse-logging.xml:/etc/clickhouse-server/config.d/zz-novafabric-logging.xml:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     healthcheck:
       # `$$` keeps Compose from interpolating: the container's shell reads its
       # own CLICKHOUSE_PASSWORD, so the secret is not written into the check.
@@ -256,10 +263,13 @@ services:
       KAFKA_PROCESS_ROLES: broker,controller
       # An empty host binds every interface. 0.0.0.0 made Kafka 3.9 refuse to start:
       # it advertises the CONTROLLER listener as given, and 0.0.0.0 is not routable.
-      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      # Containers on the network use kafka:9092; a client on the host uses the
+      # published 127.0.0.1:9092, which reaches HOST (29092) and is told localhost:9092.
+      KAFKA_LISTENERS: PLAINTEXT://:9092,HOST://:29092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,HOST://localhost:9092
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
@@ -267,7 +277,7 @@ services:
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
       KAFKA_LOG_DIRS: /var/lib/kafka/data
     ports:
-      - "127.0.0.1:9092:9092"
+      - "127.0.0.1:9092:29092"
     volumes:
       - kafka-data:/var/lib/kafka/data
     healthcheck:
