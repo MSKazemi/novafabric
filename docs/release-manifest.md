@@ -17,7 +17,15 @@ files can check they have exactly what was built:
 - each artifact file (wheel, sdist, Helm chart `.tgz`, SBOM, any other file) with its `name`,
   `kind`, `size` in bytes and `sha256`;
 - each container image as `repository` plus `digest` (`sha256:…`). A tag such as `:0.110.0`
-  can be moved, so it is not accepted.
+  can be moved, so it is not accepted;
+- from format version 2, each Helm chart in an OCI registry as `repository`, `version` (always
+  the release version) and `digest`: the digest `helm pull` prints, which is not the SHA-256 of
+  the `.tgz` file.
+
+A manifest with no chart is written as format version 1, the same bytes as before. A manifest
+with a chart is format version 2, and only version 2 may carry `charts`. `verify` reads both
+versions. A copy of this script older than format version 2 refuses a version-2 manifest with exit
+3, as an unsupported `format_version`, and never ignores the new field.
 
 Example (hashes shortened):
 
@@ -41,8 +49,12 @@ Write a manifest for a directory of artifacts:
 python3 scripts/release_manifest.py generate --dir dist/ \
   --version 0.110.0 --git-sha "$(git rev-parse HEAD)" --tag v0.110.0 \
   --image ghcr.io/mskazemi/novafabric@sha256:<64 hex> \
+  --chart oci://ghcr.io/mskazemi/charts/novafabric@sha256:<64 hex> \
   --out release-manifest.json
 ```
+
+`--chart` is optional and writes format version 2; `oci://` may be left out. The chart's version
+is `--version`.
 
 `generate` takes the top level of `--dir` and refuses, naming the file, rather than skipping:
 a symlink, a sub-directory or a special file; a name that is not a plain file name (letters,
@@ -225,11 +237,14 @@ published and has not changed since. Steps 1 and 2 check those attestations for 
   network. [Operator playbook §2b](ops/playbook.md#2b-container-image) shows how to check an
   image signature today. When the image archives travel with the artifacts, the air-gap check
   below compares their content with the pinned digests offline.
-- **No Helm OCI digest in the manifest.** The manifest hashes the chart `.tgz` file. The digest of
-  the chart in the OCI registry is a different value; the release check prints it in its run
-  summary but does not record it in the manifest (format version 1 has no field for it).
+- **The chart and image digests are not checked offline.** `verify` lists each `charts` and
+  `images` entry as *not checked offline*. Comparing a digest with a registry needs the network:
+  `helm pull oci://<repository> --version <version>` prints the chart's `Digest:`. Manifests
+  attached to v0.110.0 and earlier are format version 1 and carry no chart digest.
 - **No verification commands, provenance or attestation links** in the manifest itself. The
   release check verifies the attestations; the manifest records only names, sizes and digests.
+  The commands are here and in [release-process.md](release-process.md), versioned with the
+  tools they call, rather than frozen into signed data.
 
 ## Check a complete air-gap directory (experimental)
 

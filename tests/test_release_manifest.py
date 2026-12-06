@@ -25,6 +25,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -106,7 +107,7 @@ def _write_manifest(path: Path, manifest: dict[str, Any]) -> Path:
 def _base_manifest() -> dict[str, Any]:
     return {
         "kind": rm.MANIFEST_KIND,
-        "format_version": rm.FORMAT_VERSION,
+        "format_version": 1,
         "version": VERSION,
         "source": {"git_sha": SHA},
         "artifacts": [
@@ -869,3 +870,112 @@ def test_script_is_standard_library_only() -> None:
         if stripped.startswith(("import ", "from ")) and not line.startswith(" "):
             module = stripped.split()[1].split(".")[0]
             assert module in stdlib, f"non-stdlib import {module!r} in release_manifest.py"
+
+
+# --------------------------------------------------------------------------- format version 2: charts
+
+CHART_REPO = "ghcr.io/mskazemi/charts/novafabric"
+CHART_DIGEST = "sha256:" + "cd" * 32
+PUBLISHED_V1 = (
+    Path(__file__).parent / "fixtures" / "release_manifest" / "v0.110.0-release-manifest.json"
+)
+
+
+def _v2_manifest() -> dict[str, Any]:
+    return {
+        **_base_manifest(),
+        "format_version": 2,
+        "charts": [{"repository": CHART_REPO, "version": VERSION, "digest": CHART_DIGEST}],
+    }
+
+
+def test_the_published_v0_110_0_manifest_still_parses_byte_for_byte() -> None:
+    # Signed and attached to the v0.110.0 GitHub Release: a newer reader must accept it.
+    raw = PUBLISHED_V1.read_bytes()
+    data = rm.parse_manifest(raw)
+    assert data["format_version"] == 1
+    assert "charts" not in data
+    assert rm.canonical_bytes(data) == raw
+
+
+def test_without_a_chart_generate_still_writes_format_version_1(tmp_path: Path) -> None:
+    code, out = _generate(tmp_path)
+    assert code == 0
+    data = json.loads(out.read_bytes())
+    assert data["format_version"] == 1
+    assert set(data) == {"kind", "format_version", "version", "source", "artifacts", "images"}
+
+
+@pytest.mark.parametrize("prefix", ["", "oci://"])
+def test_a_chart_digest_writes_format_version_2(
+    tmp_path: Path, prefix: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out = _generate(tmp_path, "--chart", f"{prefix}{CHART_REPO}@{CHART_DIGEST}")
+    assert code == 0
+    data = json.loads(out.read_bytes())
+    assert data["format_version"] == 2
+    assert data["charts"] == [
+        {"repository": CHART_REPO, "version": VERSION, "digest": CHART_DIGEST}
+    ]
+    report = _verify_json(out, tmp_path / "dist", capsys)
+    assert report["exit_code"] == 0
+    assert report["charts_not_checked_offline"] == [f"oci://{CHART_REPO}:{VERSION}@{CHART_DIGEST}"]
+
+
+def test_the_text_report_lists_the_chart_as_not_checked_offline(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, out = _generate(tmp_path, "--chart", f"{CHART_REPO}@{CHART_DIGEST}")
+    capsys.readouterr()
+    assert _verify(out, tmp_path / "dist") == 0
+    assert f"not checked offline: chart oci://{CHART_REPO}:{VERSION}@{CHART_DIGEST}" in (
+        capsys.readouterr().out
+    )
+
+
+@pytest.mark.parametrize(
+    "chart",
+    [
+        f"{CHART_REPO}:0.110.0",  # a tag, not a digest
+        f"{CHART_REPO}@sha256:" + "cd" * 31,  # short digest
+        f"{CHART_REPO.upper()}@{CHART_DIGEST}",  # OCI references are lowercase
+        f"https://{CHART_REPO}@{CHART_DIGEST}",
+    ],
+)
+def test_a_malformed_chart_reference_is_refused(tmp_path: Path, chart: str) -> None:
+    code, out = _generate(tmp_path, "--chart", chart)
+    assert code == rm.EXIT_REFUSED
+    assert not out.exists()
+
+
+def test_the_same_chart_repository_twice_is_refused(tmp_path: Path) -> None:
+    other = "sha256:" + "ef" * 32
+    code, _ = _generate(
+        tmp_path, "--chart", f"{CHART_REPO}@{CHART_DIGEST}", "--chart", f"{CHART_REPO}@{other}"
+    )
+    assert code == rm.EXIT_REFUSED
+
+
+def test_the_v2_base_manifest_is_valid() -> None:
+    assert rm.parse_manifest(rm.canonical_bytes(_v2_manifest()))["format_version"] == 2
+
+
+@pytest.mark.parametrize(
+    ("mutate", "message"),
+    [
+        (lambda m: m.pop("charts"), "lacks"),
+        (lambda m: m.update(charts=[]), "non-empty"),
+        (lambda m: m["charts"][0].update(version="0.109.0"), "is not the release version"),
+        (lambda m: m["charts"][0].update(digest="sha256:" + "z" * 64), "charts[0]"),
+        (lambda m: m["charts"][0].update(extra="x"), "charts[0]"),
+        (lambda m: m["charts"].append(dict(m["charts"][0])), "listed twice"),
+        (lambda m: m.update(format_version=1), "charts"),  # a v1 manifest cannot carry charts
+        (lambda m: m.update(format_version=3), "not supported"),
+        (lambda m: m.update(format_version=True), "not supported"),
+    ],
+)
+def test_a_defective_v2_manifest_is_malformed(mutate: Any, message: str) -> None:
+    manifest = _v2_manifest()
+    mutate(manifest)
+    with pytest.raises(rm.ManifestError, match=re.escape(message)):
+        rm.parse_manifest(rm.canonical_bytes(manifest))

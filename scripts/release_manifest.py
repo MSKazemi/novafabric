@@ -73,7 +73,10 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 MANIFEST_KIND = "novafabric-release-manifest"
-FORMAT_VERSION = 1
+#: Version 2 adds ``charts`` (the Helm chart's OCI digest); a manifest without a chart is
+#: still written as version 1, byte for byte as before, so signed version-1 manifests stay valid.
+FORMAT_VERSION = 2
+SUPPORTED_FORMAT_VERSIONS = (1, 2)
 
 EXIT_OK = 0
 EXIT_MISMATCH = 1
@@ -113,10 +116,12 @@ _IMAGE = re.compile(
 KINDS = ("wheel", "sdist", "helm-chart", "sbom", "file")
 
 _TOP_KEYS = {"kind", "format_version", "version", "source", "artifacts", "images"}
+_TOP_KEYS_V2 = _TOP_KEYS | {"charts"}
 _SOURCE_KEYS_REQUIRED = {"git_sha"}
 _SOURCE_KEYS_OPTIONAL = {"tag"}
 _ARTIFACT_KEYS = {"name", "kind", "size", "sha256"}
 _IMAGE_KEYS = {"repository", "digest"}
+_CHART_KEYS = {"repository", "version", "digest"}
 
 
 class ManifestError(Exception):
@@ -435,6 +440,7 @@ def build_manifest(
     git_sha: str,
     tag: str | None,
     images: list[str],
+    charts: list[str] | None = None,
 ) -> dict[str, Any]:
     """Inventory *artifact_dir* (top level, regular files only) into a manifest dict.
 
@@ -464,6 +470,16 @@ def build_manifest(
             raise InputRefused(f"image {reference!r} is given twice")
         image_entries[key] = entry
 
+    chart_entries: dict[str, dict[str, str]] = {}
+    for reference in charts or []:
+        try:
+            parsed = parse_image(reference.removeprefix("oci://"))
+        except ValueError as exc:
+            raise InputRefused(f"chart {exc}") from exc
+        if parsed["repository"] in chart_entries:
+            raise InputRefused(f"chart {reference!r}: its repository is given twice")
+        chart_entries[parsed["repository"]] = {**parsed, "version": version}
+
     try:
         dir_fd = open_directory(artifact_dir)
     except DirectoryRefused as exc:
@@ -484,14 +500,18 @@ def build_manifest(
     source: dict[str, str] = {"git_sha": git_sha}
     if tag is not None:
         source["tag"] = tag
-    return {
+    manifest: dict[str, Any] = {
         "kind": MANIFEST_KIND,
-        "format_version": FORMAT_VERSION,
+        "format_version": 1,
         "version": version,
         "source": source,
         "artifacts": artifacts,
         "images": [image_entries[key] for key in sorted(image_entries)],
     }
+    if chart_entries:
+        manifest["format_version"] = 2
+        manifest["charts"] = [chart_entries[key] for key in sorted(chart_entries)]
+    return manifest
 
 
 # --------------------------------------------------------------------------- parse
@@ -545,14 +565,16 @@ def parse_manifest(raw: bytes) -> dict[str, Any]:
     except RecursionError as exc:
         raise ManifestError("manifest is nested too deeply") from exc
 
-    top = _exact_keys(data, "manifest", _TOP_KEYS)
+    fmt = data.get("format_version") if isinstance(data, dict) else None
+    if type(fmt) is not int or fmt not in SUPPORTED_FORMAT_VERSIONS:
+        raise ManifestError(
+            f"format_version {fmt!r} is not supported "
+            f"(this tool reads {', '.join(map(str, SUPPORTED_FORMAT_VERSIONS))})"
+        )
+    # Version 1 has no charts; version 2 exists only to carry them.
+    top = _exact_keys(data, "manifest", _TOP_KEYS_V2 if fmt == 2 else _TOP_KEYS)
     if top["kind"] != MANIFEST_KIND:
         raise ManifestError(f"kind is {top['kind']!r}, expected {MANIFEST_KIND!r}")
-    if type(top["format_version"]) is not int or top["format_version"] != FORMAT_VERSION:
-        raise ManifestError(
-            f"format_version {top['format_version']!r} is not supported "
-            f"(this tool reads {FORMAT_VERSION})"
-        )
     if not isinstance(top["version"], str) or not _VERSION.fullmatch(top["version"]):
         raise ManifestError(f"version {top['version']!r} is not an X.Y.Z release version")
 
@@ -595,6 +617,28 @@ def parse_manifest(raw: bytes) -> dict[str, Any]:
         except ValueError as exc:
             raise ManifestError(f"images[{index}]: {exc}") from exc
 
+    if fmt == 2:
+        charts = top["charts"]
+        if not isinstance(charts, list) or not charts:
+            raise ManifestError("charts must be a non-empty list in format_version 2")
+        repositories: set[str] = set()
+        for index, item in enumerate(charts):
+            chart = _exact_keys(item, f"charts[{index}]", _CHART_KEYS)
+            if not all(isinstance(chart[k], str) for k in _CHART_KEYS):
+                raise ManifestError(f"charts[{index}] fields must be strings")
+            try:
+                parse_image(f"{chart['repository']}@{chart['digest']}")
+            except ValueError as exc:
+                raise ManifestError(f"charts[{index}]: {exc}") from exc
+            if chart["version"] != top["version"]:
+                raise ManifestError(
+                    f"charts[{index}]: version {chart['version']!r} is not the release "
+                    f"version {top['version']!r}"
+                )
+            if chart["repository"] in repositories:
+                raise ManifestError(f"charts[{index}]: repository is listed twice")
+            repositories.add(chart["repository"])
+
     if canonical_bytes(top) != raw:
         raise ManifestError(
             "manifest is not in canonical form (sorted keys, compact separators, "
@@ -614,6 +658,7 @@ class VerifyReport:
     extra: list[str] = field(default_factory=list)
     malformed: str | None = None
     images_unchecked: list[str] = field(default_factory=list)
+    charts_unchecked: list[str] = field(default_factory=list)
 
     def exit_code(self) -> int:
         if self.malformed is not None:
@@ -635,6 +680,7 @@ class VerifyReport:
             "extra": self.extra,
             "malformed": self.malformed,
             "images_not_checked_offline": self.images_unchecked,
+            "charts_not_checked_offline": self.charts_unchecked,
         }
 
 
@@ -707,6 +753,10 @@ def verify_artifacts(manifest: LoadedManifest, dir_fd: int) -> VerifyReport:
         report.extra.append(entry)
 
     report.images_unchecked = [f"{i['repository']}@{i['digest']}" for i in manifest.data["images"]]
+    report.charts_unchecked = [
+        f"oci://{c['repository']}:{c['version']}@{c['digest']}"
+        for c in manifest.data.get("charts", [])
+    ]
     return report
 
 
@@ -749,6 +799,7 @@ def _cmd_generate(args: argparse.Namespace) -> int:
             git_sha=args.git_sha,
             tag=args.tag,
             images=args.image or [],
+            charts=args.chart or [],
         )
     except InputRefused as exc:
         print(f"refused: {exc}", file=sys.stderr)
@@ -763,7 +814,8 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         print(f"error: cannot write {out}: {exc.strerror or exc}", file=sys.stderr)
         return EXIT_REFUSED
     print(
-        f"wrote {out}: {len(manifest['artifacts'])} artifact(s), {len(manifest['images'])} image(s)"
+        f"wrote {out}: {len(manifest['artifacts'])} artifact(s), "
+        f"{len(manifest['images'])} image(s), {len(manifest.get('charts', []))} chart(s)"
     )
     print(f"sha256 {hashlib.sha256(data).hexdigest()}  {out.name}")
     return EXIT_OK
@@ -791,6 +843,8 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         print(f"EXTRA     {name} (not listed in the manifest)")
     for reference in report.images_unchecked:
         print(f"not checked offline: image {reference}")
+    for reference in report.charts_unchecked:
+        print(f"not checked offline: chart {reference}")
     code = report.exit_code()
     if code == EXIT_OK:
         print(f"verified {len(report.verified)} artifact(s) against the manifest")
@@ -817,6 +871,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--image",
         action="append",
         help="container image by digest, registry/repository@sha256:<hex> (repeatable)",
+    )
+    gen.add_argument(
+        "--chart",
+        action="append",
+        metavar="REPO@sha256:DIGEST",
+        help="the Helm chart's OCI repository and digest (oci:// optional), as helm pull "
+        "printed it; repeatable. Its version is --version. Writes format_version 2",
     )
     gen.add_argument(
         "--out", required=True, type=Path, help="manifest file to write (outside --dir)"
