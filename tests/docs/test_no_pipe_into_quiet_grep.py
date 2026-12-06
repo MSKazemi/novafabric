@@ -35,6 +35,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -63,31 +64,49 @@ def _tracked(*patterns: str) -> list[Path]:
     return [ROOT / name for name in out.split("\0") if name]
 
 
-def _entries(name: str) -> set[str]:
+def _entries(name: str) -> list[str]:
     path = ROOT / ".dualgit" / name
     if not path.is_file():
-        return set()
+        return []
     lines = path.read_text(encoding="utf-8").splitlines()
-    return {line.strip().strip("/") for line in lines if line.strip() and not line.startswith("#")}
+    return [line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#")]
+
+
+def _firewall() -> str:
+    """The public firewall, built as dualgit builds ``.git/info/exclude`` (gitignore syntax)."""
+    lines = ["/*"] + [f"!/{entry.strip('/')}" for entry in _entries("public.allow")]
+    lines += [f"**/{entry.lstrip('/')}" for entry in _entries("private.deny")]
+    for entry in _entries("public.carveout"):
+        lines += [f"!/{entry.strip('/')}", f"!/{entry.strip('/')}/**"]
+    return "\n".join(lines) + "\n"
 
 
 def _published(paths: list[Path]) -> list[Path]:
-    """The files of *paths* the public tree carries (all of them in a public checkout)."""
-    allow = _entries("public.allow")
-    if not allow:  # a public checkout: no classification, every tracked file is published
+    """The files of *paths* the public tree carries (all of them in a public checkout).
+
+    Git itself applies the firewall (``check-ignore --no-index`` in an empty scratch
+    repository), so the gitignore rules (``**/`` names, directory-only entries, globs,
+    carve-out re-includes) are git's, not a re-implementation.
+    """
+    if not _entries("public.allow"):  # a public checkout: no classification
         return paths
-    deny = _entries("private.deny")
-    kept = []
-    for path in paths:
-        rel = path.relative_to(ROOT).as_posix()
-        parts = rel.split("/")
-        if parts[0] not in allow:
-            continue
-        # A deny entry matches as a path prefix, or as a name anywhere (as the firewall does).
-        if any(rel == d or rel.startswith(d + "/") or ("/" not in d and d in parts) for d in deny):
-            continue
-        kept.append(path)
-    return kept
+    rels = [path.relative_to(ROOT).as_posix() for path in paths]
+    with tempfile.TemporaryDirectory() as scratch:
+        subprocess.run(["git", "init", "-q", "--template=", scratch], check=True, timeout=60)
+        info = Path(scratch) / ".git" / "info"
+        info.mkdir(exist_ok=True)
+        (info / "exclude").write_text(_firewall(), encoding="utf-8")
+        proc = subprocess.run(
+            ["git", "-C", scratch, "check-ignore", "--no-index", "--stdin", "-z"],
+            input="".join(rel + "\0" for rel in rels),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+    assert proc.returncode in (0, 1), proc.stderr  # 1: nothing ignored
+    ignored = set(filter(None, proc.stdout.split("\0")))
+    return [path for path, rel in zip(paths, rels, strict=True) if rel not in ignored]
 
 
 def _pipefail_sources() -> list[Path]:
@@ -241,18 +260,22 @@ def test_a_private_checkout_scans_only_published_files(
 ) -> None:
     root = tmp_path
     (root / ".dualgit").mkdir()
-    (root / ".dualgit" / "public.allow").write_text("# roots\nscripts\n.github\n", encoding="utf-8")
-    (root / ".dualgit" / "private.deny").write_text("scripts/secret/\nnotes\n", encoding="utf-8")
+    (root / ".dualgit" / "public.allow").write_text("# roots\nscripts\ntests\n.github\n")
+    (root / ".dualgit" / "private.deny").write_text("lab/\nsecret/\nNOTES.md\n*.key\n")
+    (root / ".dualgit" / "public.carveout").write_text("tests/lab\n")
     monkeypatch.setitem(globals(), "ROOT", root)
-    files = [
-        root / "scripts" / "a.sh",
-        root / "scripts" / "secret" / "b.sh",
-        root / "scripts" / "notes" / "c.sh",
-        root / "lab" / "d.sh",
-        root / ".github" / "workflows" / "e.yml",
-    ]
-    kept = {p.relative_to(root).as_posix() for p in _published(files)}
-    assert kept == {"scripts/a.sh", ".github/workflows/e.yml"}
+    files = {
+        "scripts/a.sh": True,
+        ".github/workflows/e.yml": True,
+        "tests/lab/run.sh": True,  # denied by name, re-included by the carve-out
+        "scripts/secret/b.sh": False,  # a denied directory nested in a public root
+        "scripts/NOTES.md": False,  # a denied bare name anywhere
+        "scripts/x.key": False,  # a glob
+        "lab/d.sh": False,  # not a public root
+        "README.md": False,  # a root-level file not in the allow list
+    }
+    kept = {p.relative_to(root).as_posix() for p in _published([root / f for f in files])}
+    assert kept == {f for f, published in files.items() if published}
 
 
 def test_a_public_checkout_scans_every_tracked_file(
