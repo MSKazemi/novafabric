@@ -756,3 +756,125 @@ def test_container_uid_matches_the_dockerfile() -> None:
 
 def test_script_has_a_python3_shebang() -> None:
     assert SCRIPT.read_text(encoding="utf-8").startswith("#!/usr/bin/env python3\n")
+
+
+# ── Backup readiness (--backup-dir) ──────────────────────────────────────────
+
+NOW = 1_800_000_000.0
+DAY = 86400.0
+
+
+def _backups(root: Path, *files: tuple[str, float]) -> Path:
+    """A backup directory holding *files*, each (name, age in days)."""
+    backups = root / "backups"
+    backups.mkdir()
+    for name, age_days in files:
+        path = backups / name
+        path.write_bytes(b"x")
+        os.utime(path, (NOW - age_days * DAY, NOW - age_days * DAY))
+    return backups
+
+
+def test_without_backup_dir_backup_readiness_is_skipped_with_a_hint(
+    deployment: dict[str, Path],
+) -> None:
+    check = _by_name(_run(deployment))["backup"]
+    assert check.status == "SKIP"  # type: ignore[attr-defined]
+    assert "--backup-dir" in check.fix  # type: ignore[attr-defined]
+    assert "disk:backup" not in _by_name(_run(deployment))
+
+
+def test_a_recent_backup_passes_and_names_the_newest_file(deployment: dict[str, Path]) -> None:
+    backups = _backups(deployment["root"], ("old.tar.gz", 20), ("pg-nightly.dump", 1.5))
+    results = _by_name(_run(deployment, backup_dir=backups, now=lambda: NOW))
+    check = results["backup"]
+    assert check.status == "PASS", check  # type: ignore[attr-defined]
+    assert "pg-nightly.dump" in check.detail and "1.5 days" in check.detail  # type: ignore[attr-defined]
+    assert results["disk:backup"].status == "PASS"  # type: ignore[attr-defined]
+
+
+def test_an_old_newest_backup_warns(deployment: dict[str, Path]) -> None:
+    backups = _backups(deployment["root"], ("novafabric-2026-01-01.tar.gz", 9))
+    check = _by_name(_run(deployment, backup_dir=backups, now=lambda: NOW))["backup"]
+    assert check.status == "WARN"  # type: ignore[attr-defined]
+    assert "9.0 days old (over 7)" in check.detail  # type: ignore[attr-defined]
+
+
+def test_the_age_threshold_is_configurable(deployment: dict[str, Path]) -> None:
+    backups = _backups(deployment["root"], ("a.sql.gz", 9))
+    run = _run(deployment, backup_dir=backups, max_backup_age_days=10, now=lambda: NOW)
+    assert _by_name(run)["backup"].status == "PASS"  # type: ignore[attr-defined]
+
+
+def test_an_empty_backup_dir_warns_rather_than_fails(deployment: dict[str, Path]) -> None:
+    # A first install has no backup yet; that is worth saying, not worth blocking.
+    backups = _backups(deployment["root"], ("notes.txt", 0), ("half.tar", 0))
+    check = _by_name(_run(deployment, backup_dir=backups, now=lambda: NOW))["backup"]
+    assert check.status == "WARN"  # type: ignore[attr-defined]
+    assert "no backup file yet" in check.detail  # type: ignore[attr-defined]
+
+
+def test_a_symlinked_or_directory_backup_entry_is_not_counted(deployment: dict[str, Path]) -> None:
+    backups = _backups(deployment["root"], ("real.tar.gz", 30))
+    (backups / "dir.tar.gz").mkdir()
+    (backups / "link.dump").symlink_to(backups / "real.tar.gz")
+    os.utime(backups / "link.dump", (NOW, NOW), follow_symlinks=False)
+    check = _by_name(_run(deployment, backup_dir=backups, now=lambda: NOW))["backup"]
+    assert "real.tar.gz" in check.detail  # type: ignore[attr-defined]
+    assert check.status == "WARN"  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("kind", ["missing", "file"])
+def test_a_named_backup_dir_that_is_not_a_directory_fails(
+    deployment: dict[str, Path], kind: str
+) -> None:
+    target = deployment["root"] / "backups"
+    if kind == "file":
+        target.write_text("not a dir", encoding="utf-8")
+    results = _by_name(_run(deployment, backup_dir=target, now=lambda: NOW))
+    assert results["backup"].status == "FAIL"  # type: ignore[attr-defined]
+    assert "disk:backup" not in results
+    assert not (target.is_dir())  # reported, never created
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write a mode-0555 directory")
+def test_an_unwritable_backup_dir_warns_even_with_a_fresh_backup(
+    deployment: dict[str, Path],
+) -> None:
+    backups = _backups(deployment["root"], ("fresh.tar.gz", 0.1))
+    backups.chmod(0o555)
+    try:
+        check = _by_name(_run(deployment, backup_dir=backups, now=lambda: NOW))["backup"]
+    finally:
+        backups.chmod(0o755)
+    assert check.status == "WARN"  # type: ignore[attr-defined]
+    assert "cannot write it" in check.detail  # type: ignore[attr-defined]
+
+
+def test_the_backup_check_changes_nothing_on_disk(deployment: dict[str, Path]) -> None:
+    backups = _backups(deployment["root"], ("a.tar.gz", 3))
+    before = _snapshot(deployment["root"])
+    _run(deployment, backup_dir=backups, now=lambda: NOW)
+    _run(deployment, backup_dir=deployment["root"] / "nope", now=lambda: NOW)
+    assert _snapshot(deployment["root"]) == before
+    assert not (deployment["root"] / "nope").exists()
+
+
+def test_the_cli_takes_backup_dir_and_age(
+    deployment: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    seen: dict[str, object] = {}
+
+    def fake_run(*args: object, **kwargs: object) -> list[object]:
+        seen.update(kwargs)
+        return [cp.Check("backup", "PASS", "ok")]
+
+    monkeypatch.setattr(cp, "run_preflight", fake_run)
+    argv = ["--backup-dir", "/srv/b", "--max-backup-age-days", "2", "--json"]
+    assert cp.main(argv) == 0
+    assert seen["backup_dir"] == Path("/srv/b") and seen["max_backup_age_days"] == 2.0
+    capsys.readouterr()
+    with pytest.raises(SystemExit):
+        cp.main(["--max-backup-age-days", "-1"])

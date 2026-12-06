@@ -23,7 +23,13 @@ needs one, and exits 1 only when a check FAILs:
 * ``data-dir`` / ``disk:<path>`` — the bind-mounted data directories exist and
   the container user (uid 1000) can write them; free space under the data
   directory and Docker's root directory;
-* ``image:<service>`` — each image is pinned by digest (tag-only is WARN).
+* ``image:<service>`` — each image is pinned by digest (tag-only is WARN);
+* ``backup`` / ``disk:backup`` — with ``--backup-dir``, the directory backups are
+  written to exists and this user can write it, and its newest backup file
+  (``*.tar.gz``, ``*.tgz``, ``*.dump``, ``*.sql``, ``*.sql.gz``) is at most
+  ``--max-backup-age-days`` old; no backup yet, or an older one, is WARN. Without
+  ``--backup-dir`` it is SKIP: backups go wherever ``nova backup create -o`` or
+  ``pg_dump --file`` put them, so there is nothing to look at by default.
 
 It is strictly read-only and offline. It never writes, creates, ``chmod``\\ s
 or deletes a file; never starts, stops or pulls a container or image; never
@@ -46,6 +52,7 @@ Usage::
     python3 scripts/compose_preflight.py                     # source-tree stack
     python3 scripts/compose_preflight.py --profile prod
     python3 scripts/compose_preflight.py --compose-file /srv/novafabric-compose-X.Y.Z/compose.yaml
+    python3 scripts/compose_preflight.py --backup-dir /srv/novafabric-backups
     python3 scripts/compose_preflight.py --json
 """
 
@@ -63,6 +70,7 @@ import socket
 import stat
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -116,6 +124,10 @@ PLACEHOLDER_VALUES = frozenset(
     }
 )
 
+#: Files a backup directory holds (docs/ops/backup-restore.md: ``nova backup create
+#: -o *.tar.gz``, ``pg_dump --format=custom --file=*.dump``, plain SQL dumps).
+BACKUP_SUFFIXES = (".tar.gz", ".tgz", ".dump", ".sql", ".sql.gz")
+DEFAULT_MAX_BACKUP_AGE_DAYS = 7.0
 PORT_PROBE_TIMEOUT_S = 0.5
 DOCKER_TIMEOUT_S = 15.0
 
@@ -993,6 +1005,72 @@ def check_images(services: list[Service]) -> list[Check]:
 # ── Runner ───────────────────────────────────────────────────────────────────
 
 
+def check_backup_dir(
+    backup_dir: Path | None, max_age_days: float, now: Callable[[], float] = time.time
+) -> Check:
+    """Is there a place backups go, and how old is the newest one there? Read-only."""
+    if backup_dir is None:
+        return Check(
+            "backup",
+            "SKIP",
+            "no --backup-dir given, so whether backups exist is not checked",
+            "pass --backup-dir with the directory your backups are written to "
+            "(docs/ops/backup-restore.md)",
+        )
+    try:
+        info = os.stat(backup_dir)
+    except FileNotFoundError:
+        return Check("backup", "FAIL", f"{backup_dir} does not exist", f"mkdir -p {backup_dir}")
+    except OSError as exc:
+        return Check("backup", "WARN", f"{backup_dir} cannot be inspected ({type(exc).__name__})")
+    if not stat.S_ISDIR(info.st_mode):
+        return Check("backup", "FAIL", f"{backup_dir} exists and is not a directory")
+    newest: tuple[float, str] | None = None
+    try:
+        with os.scandir(backup_dir) as entries:
+            for entry in entries:
+                if not entry.name.endswith(BACKUP_SUFFIXES):
+                    continue
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+                mtime = entry.stat(follow_symlinks=False).st_mtime
+                if newest is None or mtime > newest[0]:
+                    newest = (mtime, entry.name)
+    except OSError as exc:
+        return Check("backup", "WARN", f"{backup_dir} cannot be listed ({type(exc).__name__})")
+    writable = os.access(backup_dir, os.W_OK)
+    unwritable = "" if writable else "; this user cannot write it"
+    unwritable_fix = "" if writable else f"make {backup_dir} writable by the user that runs backups"
+    if newest is None:
+        return Check(
+            "backup",
+            "WARN",
+            f"{backup_dir}: no backup file yet{unwritable}",
+            unwritable_fix
+            or "take one before relying on this deployment: "
+            "nova backup create -o <dir>/novafabric-$(date +%F).tar.gz",
+        )
+    age_days = max(0.0, now() - newest[0]) / 86400
+    if age_days > max_age_days:
+        return Check(
+            "backup",
+            "WARN",
+            f"{backup_dir}: newest backup {newest[1]} is {age_days:.1f} days old "
+            f"(over {max_age_days:g}){unwritable}",
+            unwritable_fix or "take a new backup and schedule it",
+        )
+    if not writable:
+        return Check(
+            "backup",
+            "WARN",
+            f"{backup_dir}: newest backup {newest[1]} is {age_days:.1f} days old{unwritable}",
+            unwritable_fix,
+        )
+    return Check(
+        "backup", "PASS", f"{backup_dir}: newest backup {newest[1]} is {age_days:.1f} days old"
+    )
+
+
 def _guard(name: str, fn: Callable[[], list[Check]]) -> list[Check]:
     """A crashing check is a WARN naming the error type, never a traceback."""
     try:
@@ -1008,11 +1086,14 @@ def run_preflight(
     data_dir: Path | None = None,
     min_free_gib: float = DEFAULT_MIN_FREE_GIB,
     *,
+    backup_dir: Path | None = None,
+    max_backup_age_days: float = DEFAULT_MAX_BACKUP_AGE_DAYS,
     environ: Mapping[str, str] | None = None,
     run: Runner | None = None,
     which: Callable[[str], str | None] | None = None,
     probe: Callable[[str, int], int] | None = None,
     free: Callable[[Path], int | None] | None = None,
+    now: Callable[[], float] | None = None,
 ) -> list[Check]:
     """Run every check. The keyword hooks replace the host probes (tests pass fakes)."""
     environ = dict(os.environ) if environ is None else dict(environ)
@@ -1020,6 +1101,7 @@ def run_preflight(
     which = which or shutil.which
     probe = probe or _connect_probe
     free = free or _disk_free
+    now = now or time.time
     env_file = env_file if env_file is not None else compose_file.parent / ".env"
     min_free_bytes = int(min_free_gib * (1 << 30))
     results: list[Check] = []
@@ -1085,6 +1167,9 @@ def run_preflight(
         results += _guard(
             "disk", lambda: [check_disk("docker-root", docker_root, min_free_bytes, free)]
         )
+    results += _guard("backup", lambda: [check_backup_dir(backup_dir, max_backup_age_days, now)])
+    if backup_dir is not None and results[-1].status != "FAIL":
+        results += _guard("disk", lambda: [check_disk("backup", backup_dir, min_free_bytes, free)])
     return results
 
 
@@ -1142,10 +1227,25 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_MIN_FREE_GIB,
         help=f"WARN below this much free disk (default {DEFAULT_MIN_FREE_GIB:g}; FAIL below 1)",
     )
+    parser.add_argument(
+        "--backup-dir",
+        type=Path,
+        default=None,
+        help="directory backups are written to: check it exists and how old its newest "
+        "backup is (default: not checked)",
+    )
+    parser.add_argument(
+        "--max-backup-age-days",
+        type=float,
+        default=DEFAULT_MAX_BACKUP_AGE_DAYS,
+        help=f"WARN when the newest backup is older (default {DEFAULT_MAX_BACKUP_AGE_DAYS:g})",
+    )
     parser.add_argument("--json", action="store_true", help="print the results as JSON")
     args = parser.parse_args(argv)
     if args.min_free_gib < 0:
         parser.error("--min-free-gib must not be negative")
+    if args.max_backup_age_days < 0:
+        parser.error("--max-backup-age-days must not be negative")
 
     results = run_preflight(
         args.compose_file,
@@ -1153,6 +1253,8 @@ def main(argv: list[str] | None = None) -> int:
         args.profile,
         args.data_dir,
         args.min_free_gib,
+        backup_dir=args.backup_dir,
+        max_backup_age_days=args.max_backup_age_days,
     )
     failed = any(r.status == "FAIL" for r in results)
     if args.json:

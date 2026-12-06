@@ -42,6 +42,19 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Added
 
+- **The Compose preflight checks backup readiness (experimental).** `scripts/compose_preflight.py
+  --backup-dir <dir>` (also in the release bundle) reports four things about the directory
+  backups are written to:
+  - whether it exists (FAIL if not; it is never created);
+  - whether this user can write it;
+  - its free disk space;
+  - how old its newest backup file is.
+
+  A directory with no backup yet, or with a newest backup older than `--max-backup-age-days`
+  (default 7), is a WARN. Without `--backup-dir` the check is SKIP, with a hint, because
+  `nova backup create -o` and `pg_dump --file` write wherever the operator says. The check
+  stays read-only: it lists one directory and runs `stat` on its files.
+
 - **Release verdict dry run (report only).** A new manual workflow, `release-verdict-dry-run.yml`,
   and `scripts/require_green_ci.py --verdict-dry-run vX.Y.Z` report what the wider release verdict
   says about a tag. That verdict covers Collector CI, the audits, the license policy and the

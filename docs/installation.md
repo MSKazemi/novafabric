@@ -167,6 +167,7 @@ it runs on a host with nothing else installed):
 python3 scripts/compose_preflight.py                  # default profile (or: make compose-preflight)
 python3 scripts/compose_preflight.py --profile prod   # the services make prod-up starts
 python3 scripts/compose_preflight.py --json           # machine-readable
+python3 scripts/compose_preflight.py --backup-dir /srv/novafabric-backups  # also check backups
 ```
 
 It prints one line per check, **PASS**, **WARN**, **FAIL** or **SKIP**, with a
@@ -183,7 +184,8 @@ FAILs (WARN and SKIP exit 0):
 | `port:<ip>:<port>` | something already accepts connections on a port an active service publishes | the port is published on every interface instead of `127.0.0.1`, cannot be probed, or uses a form the check cannot read |
 | `image:<service>` | | pinned by tag only, `latest` or no tag (a service built from this source tree passes) |
 | `data-dir` | `capsules/` or `nova/` is missing under `NOVA_DATA_DIR` (default `$HOME/novafabric-data`): Docker would create it owned by root, and the container user (uid 1000) could not write it | uid 1000 may not be able to write it (expected under rootless Docker or user-namespace remapping) |
-| `disk:data`, `disk:docker-root` | under 1 GiB free | under `--min-free-gib` (default 5) free |
+| `disk:data`, `disk:docker-root`, `disk:backup` | under 1 GiB free | under `--min-free-gib` (default 5) free |
+| `backup` (only with `--backup-dir`; otherwise SKIP) | the directory does not exist or is not a directory (it is never created) | it holds no backup file yet (`*.tar.gz`, `*.tgz`, `*.dump`, `*.sql`, `*.sql.gz`, the names [Backup & restore](ops/backup-restore.md) writes; subdirectories and symlinks are not counted), its newest one is older than `--max-backup-age-days` (default 7), or this user cannot write the directory |
 
 Values come from where Compose reads them: the `.env` next to the compose
 file (`--env-file` to name another), with a variable in your shell taking
