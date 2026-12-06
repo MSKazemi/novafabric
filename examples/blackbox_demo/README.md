@@ -144,6 +144,11 @@ No real LLM or real API key is required. The fixture server uses loopback. An am
 NovaSeal configuration can enable external timestamping; use a disposable home for
 an offline demo.
 
+Two already-exported variables override the disposable home: `NOVAFABRIC_CAPSULE_DIR`
+sends the capsules to that directory instead, and `NOVAFABRIC_SEAL_CONFIG` can select a
+seal configuration with a `tsa_url`, which contacts a timestamping service. Unset both
+(`unset NOVAFABRIC_CAPSULE_DIR NOVAFABRIC_SEAL_CONFIG`) before an offline demo.
+
 ---
 
 ## Lineage note

@@ -100,19 +100,12 @@ def test_no_demo_surface_names_the_retired_runs_path() -> None:
         assert ".novafabric/runs" not in path.read_text(encoding="utf-8"), path
 
 
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
-
-
 def test_demo_runs_end_to_end(tmp_path: Path) -> None:
     pytest.importorskip("openai")
     env = _isolated_env(
         tmp_path,
         NOVA=str(NOVA),
         PYTHON=sys.executable,
-        DEMO_PORT=str(_free_port()),
         SKIP_VERIFY="1",
     )
     result = subprocess.run(
@@ -150,7 +143,6 @@ def test_model_calls_hold_the_request_messages_and_response_at_every_level(
         tmp_path,
         NOVA=str(NOVA),
         PYTHON=sys.executable,
-        DEMO_PORT=str(_free_port()),
         SKIP_VERIFY="1",
         NOVA_CAPTURE_LEVEL=level,
     )
@@ -192,7 +184,15 @@ def test_model_calls_hold_the_request_messages_and_response_at_every_level(
             assert record.get("gen_ai.response.choices"), f"{level}: response choices missing"
 
 
-@pytest.mark.parametrize("failure", ["capture_bad", "capture_fixed", "verify"])
+FAIL_CLOSED_MESSAGES = {
+    "capture_bad": "ERROR: bad-run capture failed",
+    "capture_fixed": "ERROR: fixed-run capture failed",
+    "verify": "ERROR: bad-run verification failed",
+    "verify_fixed": "ERROR: fixed-run verification failed",
+}
+
+
+@pytest.mark.parametrize("failure", sorted(FAIL_CLOSED_MESSAGES))
 def test_demo_fails_closed_when_command_fails(tmp_path: Path, failure: str) -> None:
     """A printed run ID must not hide a failed capture or seal verification."""
     fake_nova = tmp_path / "fake-nova"
@@ -213,7 +213,9 @@ def test_demo_fails_closed_when_command_fails(tmp_path: Path, failure: str) -> N
         "    pathlib.Path('outputs/decision.json').write_text('{}')\n"
         "    print('run_id=' + run_id)\n"
         "    sys.exit(7 if failure == 'capture_' + mode else 0)\n"
-        "if args[0] == 'verify' and failure == 'verify':\n"
+        "if args[0] == 'verify' and failure == 'verify' and args[1].endswith('D17'):\n"
+        "    sys.exit(1)\n"
+        "if args[0] == 'verify' and failure == 'verify_fixed' and args[1].endswith('D18'):\n"
         "    sys.exit(1)\n",
         encoding="utf-8",
     )
@@ -222,7 +224,6 @@ def test_demo_fails_closed_when_command_fails(tmp_path: Path, failure: str) -> N
         tmp_path,
         NOVA=str(fake_nova),
         PYTHON=sys.executable,
-        DEMO_PORT=str(_free_port()),
         SKIP_VERIFY="0",
         DEMO_TEST_FAILURE=failure,
     )
@@ -236,7 +237,7 @@ def test_demo_fails_closed_when_command_fails(tmp_path: Path, failure: str) -> N
     )
     assert result.returncode != 0
     assert "DEMO COMPLETE" not in result.stdout
-    assert "failed" in result.stderr
+    assert FAIL_CLOSED_MESSAGES[failure] in result.stderr, result.stderr
 
 
 def test_demo_does_not_use_an_unrelated_listener(tmp_path: Path) -> None:
@@ -261,3 +262,62 @@ def test_demo_does_not_use_an_unrelated_listener(tmp_path: Path) -> None:
     assert result.returncode != 0
     assert "mock LLM server exited during startup" in result.stderr
     assert "STEP 1" not in result.stdout
+
+
+def test_agent_writes_no_decision_when_the_model_reply_is_invalid(tmp_path: Path) -> None:
+    """The decision is validated before anything lands in outputs/, not only in a unit test."""
+    import http.server
+    import json
+    import threading
+
+    pytest.importorskip("openai")
+    reply = {
+        "id": "chatcmpl-test",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "novafabric-mock-v1",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": '{"action": "rm -rf /"}'},
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+    }
+    body = json.dumps(reply).encode()
+
+    class Stub(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802 - http.server naming
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Stub)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        env = _isolated_env(
+            tmp_path, OPENAI_BASE_URL=f"http://127.0.0.1:{server.server_address[1]}/v1"
+        )
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT.parent / "agent.py"), "--mode", "bad"],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=tmp_path,
+            timeout=60,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "invalid decision" in result.stderr
+    assert "rm -rf" not in result.stdout + result.stderr
+    assert not (tmp_path / "outputs" / "decision.json").exists()
