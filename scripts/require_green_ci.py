@@ -33,16 +33,18 @@ Stdlib only; talks to the REST API with the job's ``GITHUB_TOKEN`` (needs
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
 import re
 import sys
 import time
+import tomllib
 import urllib.request
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 API = "https://api.github.com"
@@ -124,10 +126,12 @@ def wait_for_green(
 
 
 # ---------------------------------------------------------------------------
-# Proposed release verdict (issue #219) -- DESIGN ONLY.
+# Proposed release verdict (issue #219) -- NOT THE RELEASE GATE.
 #
-# Nothing below is called by ``main()`` or by any workflow: the production gate is
-# still exactly the CI-only decision above. This is the pure decision the gate would
+# No publishing workflow calls anything below: the production gate is still exactly
+# the CI-only decision above. The only caller is the report-only dry run
+# (``--verdict-dry-run``, release-verdict-dry-run.yml), which publishes nothing.
+# This is the pure decision the gate would
 # grow into (docs/release-verdict-design.md): given facts about a release candidate
 # and the run/job records GitHub returned for it, answer PASS or say why not. It does
 # no I/O -- callers fetch, ``parse_runs`` / ``parse_jobs`` validate, ``decide_release``
@@ -586,6 +590,143 @@ def decide_release(
     return ReleaseVerdict(worst, tuple(r for s, r in outcomes if s != "PASS"), tuple(notes))
 
 
+# ---------------------------------------------------------------------------
+# Dry run (report only). Gathers the facts and evidence for one release tag from the
+# GitHub API and prints what the verdict would say. It never publishes and never
+# fails a release: the production gate is still ``wait_for_green``.
+# ---------------------------------------------------------------------------
+
+_DRY_RUN_NOTE = (
+    "dry run: owner authorization and promotion state are not recorded anywhere yet, "
+    "so the request carries no authorization and assumes promotion 'none'"
+)
+
+
+def _workflow_file(spec: CheckSpec) -> str:
+    return spec.workflow_path.rsplit("/", 1)[-1]
+
+
+def gather_evidence(
+    fetch: Fetch, repo: str, sha: str, policy: tuple[CheckSpec, ...]
+) -> dict[str, Evidence | EvidenceError]:
+    """Runs of every implemented check's workflow on *sha*, with the jobs of each counted run.
+
+    A fetch or validation problem becomes that check's ``EvidenceError`` (a failure,
+    never a pass); an unimplemented check is not fetched, since it can never pass.
+    """
+    out: dict[str, Evidence | EvidenceError] = {}
+    for spec in policy:
+        if not spec.implemented:
+            continue
+        try:
+            runs = parse_runs(
+                fetch(
+                    f"/repos/{repo}/actions/workflows/{_workflow_file(spec)}/runs"
+                    f"?head_sha={sha}&per_page=100"
+                )
+            )
+            jobs = {
+                r["id"]: parse_jobs(
+                    fetch(f"/repos/{repo}/actions/runs/{r['id']}/jobs?per_page=100")
+                )
+                for r in runs
+                if r["event"] in spec.events
+            }
+        except EvidenceError as exc:
+            out[spec.key] = exc
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            out[spec.key] = EvidenceError(f"fetch failed: {type(exc).__name__}: {exc}")
+        else:
+            out[spec.key] = Evidence(runs, jobs)
+    return out
+
+
+def _field(payload: Any, *path: str) -> Any:
+    value = payload
+    for key in path:
+        if not isinstance(value, dict) or key not in value:
+            raise EvidenceError(f"API answer has no {'.'.join(path)}")
+        value = value[key]
+    return value
+
+
+def gather_request(
+    fetch: Fetch,
+    repo: str,
+    tag: str,
+    policy: tuple[CheckSpec, ...],
+    *,
+    sha: str = "",
+    event_name: str = "workflow_dispatch",
+) -> ReleaseRequest:
+    """The release facts for *tag*, read from the API (never from the candidate's files).
+
+    *sha* is the commit the caller was started on; empty means the tag's own commit.
+    """
+    ref = fetch(f"/repos/{repo}/git/ref/tags/{tag}")
+    target = _field(ref, "object", "sha")
+    if _field(ref, "object", "type") == "tag":  # annotated: peel to the commit
+        target = _field(fetch(f"/repos/{repo}/git/tags/{target}"), "object", "sha")
+    if not isinstance(target, str) or not _FULL_SHA.match(target):
+        raise EvidenceError(f"tag {tag} resolves to {target!r}, not a commit id")
+    sha = sha or target
+    status = _field(fetch(f"/repos/{repo}/compare/{sha}...{DEFAULT_BRANCH}?per_page=1"), "status")
+    content = _field(fetch(f"/repos/{repo}/contents/pyproject.toml?ref={sha}"), "content")
+    try:
+        version = tomllib.loads(base64.b64decode(content).decode())["project"]["version"]
+    except (ValueError, KeyError, TypeError, tomllib.TOMLDecodeError) as exc:
+        raise EvidenceError(f"cannot read the package version at {sha[:12]}: {exc}") from exc
+    digest = policy_digest(policy)
+    return ReleaseRequest(
+        repository=repo,
+        event_name=event_name,
+        ref=f"refs/tags/{tag}",
+        sha=sha,
+        tag_target_sha=target,
+        main_vs_sha=status if isinstance(status, str) else None,
+        package_version=version if isinstance(version, str) else None,
+        policy_digest=digest,
+        trusted_policy_digest=digest,
+        authorization=None,
+        promotion=_PROMOTION_OK,
+    )
+
+
+def dry_run_report(
+    policy: tuple[CheckSpec, ...],
+    req: ReleaseRequest,
+    evidence: Mapping[str, Evidence | EvidenceError],
+    *,
+    now: datetime,
+) -> tuple[ReleaseVerdict, list[str]]:
+    """The verdict for *req*, plus one line per check: what a release would face today.
+
+    Evaluated as if the wait were over, so evidence still missing counts as missing.
+    """
+    lines = [f"release verdict dry run: {req.ref} at {req.sha} (policy {req.policy_digest[:12]})"]
+    for problem in _identity_problems(req):
+        lines.append(f"  identity INVALID   {problem}")
+    for spec in policy:
+        state, reason = _evaluate(spec, evidence.get(spec.key), req, now)
+        if spec.level == "mandatory" and state == "PENDING":
+            state = spec.on_failure
+        lines.append(f"  {spec.level:<13} {state:<8} {reason}")
+    result = decide_release(policy, req, evidence, now=now, waited=1.0, timeout=0.0)
+    lines.append(f"  note: {_DRY_RUN_NOTE}")
+    lines.append(f"verdict: {result.state} (dry run: nothing is published or blocked)")
+    return result, lines
+
+
+def verdict_dry_run(fetch: Fetch, repo: str, tag: str, *, sha: str = "") -> list[str]:
+    """Gather facts and evidence for *tag* and report the verdict, without acting on it."""
+    if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+        raise EvidenceError(f"tag {tag!r} is not a release tag vX.Y.Z")
+    req = gather_request(fetch, repo, tag, RELEASE_POLICY_V1, sha=sha)
+    evidence = gather_evidence(fetch, repo, req.sha, RELEASE_POLICY_V1)
+    _, lines = dry_run_report(RELEASE_POLICY_V1, req, evidence, now=datetime.now(UTC))
+    return lines
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Fail unless CI passed on this commit.")
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
@@ -594,9 +735,35 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, default=100 * 60)
     parser.add_argument("--grace", type=float, default=5 * 60)
     parser.add_argument("--interval", type=float, default=30)
+    parser.add_argument(
+        "--verdict-dry-run",
+        metavar="TAG",
+        default="",
+        help="report what the wider release verdict says about TAG (vX.Y.Z); "
+        "report only: it never publishes and exits 0 whatever the verdict",
+    )
     args = parser.parse_args(argv)
 
     token = os.environ.get("GITHUB_TOKEN", "")
+    if args.verdict_dry_run:
+        if not (args.repo and token):
+            print("require-green-ci: need --repo and GITHUB_TOKEN", file=sys.stderr)
+            return 2
+        try:
+            # The tag's own commit is the candidate: the dry run is dispatched from main
+            # (the trusted evaluator), so GITHUB_SHA is not the release commit.
+            lines = verdict_dry_run(_github_fetch(token), args.repo, args.verdict_dry_run)
+        except (EvidenceError, OSError, ValueError) as exc:
+            print(f"require-green-ci: dry run could not gather facts: {exc}", file=sys.stderr)
+            return 2
+        report = "\n".join(lines)
+        print(report)
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            with open(summary, "a", encoding="utf-8") as fh:
+                fh.write(f"```\n{report}\n```\n")
+        return 0
+
     if not (args.repo and args.sha and token):
         print("require-green-ci: need --repo, --sha and GITHUB_TOKEN", file=sys.stderr)
         return 2
