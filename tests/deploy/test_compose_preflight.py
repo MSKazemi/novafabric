@@ -817,6 +817,7 @@ def test_an_empty_backup_dir_warns_rather_than_fails(deployment: dict[str, Path]
 def test_a_symlinked_or_directory_backup_entry_is_not_counted(deployment: dict[str, Path]) -> None:
     backups = _backups(deployment["root"], ("real.tar.gz", 30))
     (backups / "dir.tar.gz").mkdir()
+    os.utime(backups / "dir.tar.gz", (NOW, NOW))  # newest of all: would win if counted
     (backups / "link.dump").symlink_to(backups / "real.tar.gz")
     os.utime(backups / "link.dump", (NOW, NOW), follow_symlinks=False)
     check = _by_name(_run(deployment, backup_dir=backups, now=lambda: NOW))["backup"]
@@ -878,3 +879,40 @@ def test_the_cli_takes_backup_dir_and_age(
     capsys.readouterr()
     with pytest.raises(SystemExit):
         cp.main(["--max-backup-age-days", "-1"])
+
+
+def test_an_empty_backup_file_is_not_a_backup(deployment: dict[str, Path]) -> None:
+    backups = _backups(deployment["root"], ("good.tar.gz", 30))
+    (backups / "failed.dump").write_bytes(b"")
+    os.utime(backups / "failed.dump", (NOW, NOW))
+    check = _by_name(_run(deployment, backup_dir=backups, now=lambda: NOW))["backup"]
+    assert check.status == "WARN"  # type: ignore[attr-defined]
+    assert "good.tar.gz" in check.detail  # type: ignore[attr-defined]
+    assert "1 empty file(s) ignored" in check.detail  # type: ignore[attr-defined]
+
+
+def test_a_backup_dated_in_the_future_cannot_hide_a_stale_one(
+    deployment: dict[str, Path],
+) -> None:
+    backups = _backups(deployment["root"], ("stale.tar.gz", 400), ("skewed.tar.gz", -30))
+    check = _by_name(_run(deployment, backup_dir=backups, now=lambda: NOW))["backup"]
+    assert check.status == "WARN"  # type: ignore[attr-defined]
+    assert "in the future" in check.detail  # type: ignore[attr-defined]
+
+
+def test_a_hostile_backup_file_name_is_escaped_not_printed_raw(
+    deployment: dict[str, Path],
+) -> None:
+    backups = _backups(deployment["root"])
+    names = [b"\xff.tar.gz", b"a\n PASS  fake\x1b[31m.tar.gz"]
+    for raw in names:
+        path = os.path.join(os.fsencode(backups), raw)
+        with open(path, "wb") as fh:
+            fh.write(b"x")
+        os.utime(path, (NOW - DAY, NOW - DAY))
+    results = _run(deployment, backup_dir=backups, now=lambda: NOW)
+    text = cp.render(results)  # type: ignore[arg-type]
+    text.encode("utf-8")  # no lone surrogate reaches the output
+    detail = _by_name(results)["backup"].detail  # type: ignore[attr-defined]
+    assert "\n" not in detail and "\x1b" not in detail
+    assert detail.isprintable()

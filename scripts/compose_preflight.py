@@ -27,7 +27,8 @@ needs one, and exits 1 only when a check FAILs:
 * ``backup`` / ``disk:backup`` — with ``--backup-dir``, the directory backups are
   written to exists and this user can write it, and its newest backup file
   (``*.tar.gz``, ``*.tgz``, ``*.dump``, ``*.sql``, ``*.sql.gz``) is at most
-  ``--max-backup-age-days`` old; no backup yet, or an older one, is WARN. Without
+  ``--max-backup-age-days`` old; no backup yet, an older one or one dated in the
+  future is WARN, and empty files are not backups. Without
   ``--backup-dir`` it is SKIP: backups go wherever ``nova backup create -o`` or
   ``pg_dump --file`` put them, so there is nothing to look at by default.
 
@@ -128,6 +129,8 @@ PLACEHOLDER_VALUES = frozenset(
 #: -o *.tar.gz``, ``pg_dump --format=custom --file=*.dump``, plain SQL dumps).
 BACKUP_SUFFIXES = (".tar.gz", ".tgz", ".dump", ".sql", ".sql.gz")
 DEFAULT_MAX_BACKUP_AGE_DAYS = 7.0
+#: A backup dated further ahead than this is clock skew, not a fresh backup.
+BACKUP_FUTURE_SLACK_S = 300.0
 PORT_PROBE_TIMEOUT_S = 0.5
 DOCKER_TIMEOUT_S = 15.0
 
@@ -1026,6 +1029,7 @@ def check_backup_dir(
     if not stat.S_ISDIR(info.st_mode):
         return Check("backup", "FAIL", f"{backup_dir} exists and is not a directory")
     newest: tuple[float, str] | None = None
+    empty = 0
     try:
         with os.scandir(backup_dir) as entries:
             for entry in entries:
@@ -1033,13 +1037,21 @@ def check_backup_dir(
                     continue
                 if not entry.is_file(follow_symlinks=False):
                     continue
-                mtime = entry.stat(follow_symlinks=False).st_mtime
-                if newest is None or mtime > newest[0]:
-                    newest = (mtime, entry.name)
+                info = entry.stat(follow_symlinks=False)
+                if info.st_size == 0:  # what a failed dump leaves behind, not a backup
+                    empty += 1
+                    continue
+                # File names are untrusted text: escaped, they can neither break the
+                # output encoding nor forge a line or a terminal escape.
+                name = ascii(entry.name)[1:-1]
+                if newest is None or info.st_mtime > newest[0]:
+                    newest = (info.st_mtime, name)
     except OSError as exc:
         return Check("backup", "WARN", f"{backup_dir} cannot be listed ({type(exc).__name__})")
     writable = os.access(backup_dir, os.W_OK)
     unwritable = "" if writable else "; this user cannot write it"
+    if empty:
+        unwritable += f"; {empty} empty file(s) ignored"
     unwritable_fix = "" if writable else f"make {backup_dir} writable by the user that runs backups"
     if newest is None:
         return Check(
@@ -1050,7 +1062,16 @@ def check_backup_dir(
             or "take one before relying on this deployment: "
             "nova backup create -o <dir>/novafabric-$(date +%F).tar.gz",
         )
-    age_days = max(0.0, now() - newest[0]) / 86400
+    current = now()
+    if newest[0] > current + BACKUP_FUTURE_SLACK_S:
+        return Check(
+            "backup",
+            "WARN",
+            f"{backup_dir}: newest backup {newest[1]} is dated in the future, so how old "
+            f"the backups really are cannot be told{unwritable}",
+            "check the clock of the host that wrote it, then the file's timestamp",
+        )
+    age_days = max(0.0, current - newest[0]) / 86400
     if age_days > max_age_days:
         return Check(
             "backup",

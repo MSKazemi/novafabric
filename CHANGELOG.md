@@ -51,7 +51,8 @@ longer forwards the submitting shell's environment (ADR-0270).
   - how old its newest backup file is.
 
   A directory with no backup yet, or with a newest backup older than `--max-backup-age-days`
-  (default 7), is a WARN. Without `--backup-dir` the check is SKIP, with a hint, because
+  (default 7) or dated in the future, is a WARN. Empty files are not counted, and file names are
+  printed escaped. Without `--backup-dir` the check is SKIP, with a hint, because
   `nova backup create -o` and `pg_dump --file` write wherever the operator says. The check
   stays read-only: it lists one directory and runs `stat` on its files.
 
