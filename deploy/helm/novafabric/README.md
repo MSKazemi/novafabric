@@ -219,6 +219,18 @@ dashboard without the acknowledgement, the database password only from a Secret 
 `externalDatabase.requireExistingSecret` is set) is enforced by the render-time guards described
 above, which print how to fix the values.
 
+**The rendered manifests are checked too (works today).** On every pull request that touches the
+chart, `release-toolchain.yml` renders it with five value sets that together reach every template:
+- stock values;
+- `values-production.yaml`;
+- every optional resource, once with the bundled Postgres and once with an external one;
+- the acknowledged dashboard mode.
+
+It then validates each resource with [kubeconform](https://github.com/yannh/kubeconform) in strict
+mode against the Kubernetes 1.37.0 API schemas, the version the Kind job runs. An unknown field, a
+wrong type or a missing required field fails the pull request. The steps are in
+[`scripts/chart_schema_check.sh`](../../../scripts/chart_schema_check.sh).
+
 ## CI: Kind install, upgrade and rollback
 
 **Status: experimental** (the job is new). The
