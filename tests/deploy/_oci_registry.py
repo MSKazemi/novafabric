@@ -49,10 +49,29 @@ _DOCKERFILE = (
 )
 
 
+#: How much of a failed command's stderr the error message carries.
+_STDERR_TAIL = 4000
+
+
+class DockerCommandError(subprocess.CalledProcessError):
+    """A failed ``docker`` call whose message carries the end of its stderr.
+
+    ``CalledProcessError`` keeps stderr as an attribute but leaves it out of ``str()``, so
+    a failed buildx or registry step showed only "returned non-zero exit status 1".
+    """
+
+    def __str__(self) -> str:
+        tail = (self.stderr or "").strip()[-_STDERR_TAIL:]
+        return f"{super().__str__()}\nstderr:\n{tail}" if tail else super().__str__()
+
+
 def docker(*args: str, timeout: int = 600, check: bool = True) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(  # noqa: S603 - fixed argv, no shell
-        ["docker", *args], capture_output=True, text=True, timeout=timeout, check=check
+    res = subprocess.run(  # noqa: S603 - fixed argv, no shell
+        ["docker", *args], capture_output=True, text=True, timeout=timeout, check=False
     )
+    if check and res.returncode != 0:
+        raise DockerCommandError(res.returncode, res.args, res.stdout, res.stderr)
+    return res
 
 
 @dataclass
