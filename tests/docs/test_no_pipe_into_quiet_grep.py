@@ -31,6 +31,7 @@ checkout of the private superset, files that ``.dualgit/public.allow`` and
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
 import shutil
@@ -91,13 +92,29 @@ def _published(paths: list[Path]) -> list[Path]:
     if not _entries("public.allow"):  # a public checkout: no classification
         return paths
     rels = [path.relative_to(ROOT).as_posix() for path in paths]
+    # No GIT_DIR / GIT_WORK_TREE from a hook may redirect the scratch repository.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     with tempfile.TemporaryDirectory() as scratch:
-        subprocess.run(["git", "init", "-q", "--template=", scratch], check=True, timeout=60)
+        subprocess.run(
+            ["git", "init", "-q", "--template=", scratch], check=True, timeout=60, env=env
+        )
         info = Path(scratch) / ".git" / "info"
         info.mkdir(exist_ok=True)
         (info / "exclude").write_text(_firewall(), encoding="utf-8")
         proc = subprocess.run(
-            ["git", "-C", scratch, "check-ignore", "--no-index", "--stdin", "-z"],
+            # Only the firewall: not the developer's global excludes file.
+            [
+                "git",
+                "-c",
+                f"core.excludesFile={os.devnull}",
+                "-C",
+                scratch,
+                "check-ignore",
+                "--no-index",
+                "--stdin",
+                "-z",
+            ],
+            env=env,
             input="".join(rel + "\0" for rel in rels),
             capture_output=True,
             text=True,
