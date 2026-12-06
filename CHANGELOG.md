@@ -39,7 +39,8 @@ longer forwards the submitting shell's environment (ADR-0270).
   restoring the backup with the README's commands when the old release does not start. After
   the roll-back the old release must capture again and log no startup error it did not log
   before the upgrade. Run by hand from 0.109.0 to 0.110.0 (both bundled from the current
-  template). `verify-release.yml` runs it before signing a new bundle: its `compose` job fetches
+  template), and from the published 0.110.0 bundle to one built from `main` and back (plain
+  roll-back, no restore needed). `verify-release.yml` runs it before signing a new bundle: its `compose` job fetches
   the newest earlier release's signed bundle (none before 0.110.0) and checks its signature, and
   `compose-smoke` (now 45 minutes) upgrades from it and rolls back after the deployment smoke. A
   failed upgrade or roll-back blocks signing, like a failed deployment.
@@ -137,7 +138,9 @@ longer forwards the submitting shell's environment (ADR-0270).
   restore and says when it is needed: keep the current database in `post-upgrade.dump`, remove
   the PostgreSQL volume, re-create the `novafabric_app` and `novafabric_migrator` roles (a
   dump holds no roles, and a plain `pg_restore` fails on the grants that name them), then
-  `pg_restore --single-transaction --exit-on-error`. Checked live: token, capsule, row, roles
+  `pg_restore --single-transaction --exit-on-error`. It first waits for PostgreSQL over TCP:
+  on a fresh volume a socket-only setup server runs first, and the socket healthcheck of a
+  0.110.0 bundle can pass on it. Checked live: token, capsule, row, roles
   and grants come back. The upgrade guide no longer calls a one-minor code roll-back safe
   across that change, and no longer says the Docker image needs no SQL to roll back (its
   entrypoint runs the MetadataStore migrations in every mode). The operator playbook's

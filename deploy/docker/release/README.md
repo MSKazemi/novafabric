@@ -169,6 +169,7 @@ docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" --format=cust
 docker compose down
 docker volume rm novafabric_pg-data
 docker compose up -d --wait postgres
+docker compose exec -T postgres sh -c 'until pg_isready -q -h 127.0.0.1 -U "$POSTGRES_USER"; do sleep 1; done'
 docker compose exec -T postgres psql --username=nova --dbname=nova --set=ON_ERROR_STOP=1 --command='CREATE ROLE novafabric_app NOLOGIN NOBYPASSRLS' --command='CREATE ROLE novafabric_migrator NOLOGIN BYPASSRLS'
 docker compose exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --single-transaction --exit-on-error' < pre-upgrade.dump
 docker compose up -d --wait
@@ -176,6 +177,9 @@ docker compose up -d --wait
 
 - The first line keeps the current database in `post-upgrade.dump` before its
   volume is deleted, so you can go forward again.
+- The `pg_isready` line waits for the server to accept TCP connections. On a
+  fresh volume PostgreSQL first runs a temporary, socket-only server to set
+  itself up, and the healthcheck of a bundle before 0.111.0 can pass on it.
 - The `CREATE ROLE` line re-creates the two roles the migrations made. Roles
   live outside the database, so `pg_dump` does not hold them, and the dump's
   grants and row-level security policies name them.
@@ -199,7 +203,8 @@ Tested: an upgrade from 0.109.0 to 0.110.0 and back, with this restore, keeps
 the dashboard token, a sealed capsule and a PostgreSQL row, and 0.109.0 then
 captures again. Both bundles were built from this release's template
 (`scripts/compose_bundle_smoke.py --upgrade-from` in the NovaFabric
-repository). From the first release after 0.110.0, the release workflow runs
+repository). An upgrade from the published 0.110.0 bundle to a later build and
+back rolled back without the restore. From the first release after 0.110.0, the release workflow runs
 the same check from the previous release's signed bundle before it signs this
 one.
 

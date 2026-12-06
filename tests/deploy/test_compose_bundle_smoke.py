@@ -74,6 +74,7 @@ class FakeHost:
         self.removed_volumes: list[str] = []
         self.backed_up_marker: str | None = None
         self.roles_created = False
+        self.tcp_ready = False  # set by the README's pg_isready wait after a fresh start
         self.containers: list[str] = []
         self.volumes: list[str] = ["unrelated_data"]
         self.preflight_rc = 0
@@ -119,7 +120,13 @@ class FakeHost:
             if target == "pre-upgrade.dump":
                 self.backed_up_marker = self.marker
             return smoke.Result(0, "", "")
+        if args[:2] == ("sh", "-c") and "pg_isready" in args[2]:
+            assert "-h 127.0.0.1" in args[2]  # TCP: the init server listens on the socket only
+            self.tcp_ready = True
+            return smoke.Result(0, "", "")
         if args[:2] == ("sh", "-c") and "CREATE ROLE" in args[2]:
+            if not self.tcp_ready:  # still the socket-only server PostgreSQL inits with
+                return smoke.Result(2, "", "server closed the connection unexpectedly")
             self.roles_created = True
             return smoke.Result(0, "", "")
         if args[:2] == ("sh", "-c") and "pg_restore" in args[2]:
@@ -663,7 +670,8 @@ def test_an_upgrade_and_roll_back_follow_the_readme(
 
 
 @pytest.mark.parametrize(
-    "name", ["_BACKUP_COMMAND", "_SAVE_COMMAND", "_ROLES_COMMAND", "_RESTORE_COMMAND"]
+    "name",
+    ["_BACKUP_COMMAND", "_SAVE_COMMAND", "_WAIT_COMMAND", "_ROLES_COMMAND", "_RESTORE_COMMAND"],
 )
 def test_backup_and_restore_are_the_readme_commands(name: str) -> None:
     """The smoke runs the README's lines verbatim, so the two cannot drift."""
@@ -786,7 +794,10 @@ def test_a_roll_back_that_needs_the_backup_restores_it(
     pg_up = next(i for i, c in enumerate(host.calls) if c[2:3] == ("up",) and c[-1] == "postgres")
     restore = next(i for i, c in enumerate(host.calls) if c[:2] == ("sh", "-c") and "pg_restore" in c[2])
     rm = host.calls.index(("docker", "volume", "rm", "novafabric_pg-data"))
-    assert rm < pg_up < restore  # a fresh volume, only PostgreSQL started, then the restore
+    wait = next(i for i, c in enumerate(host.calls) if c[:2] == ("sh", "-c") and "pg_isready" in c[2])
+    roles = next(i for i, c in enumerate(host.calls) if c[:2] == ("sh", "-c") and "CREATE ROLE" in c[2])
+    # a fresh volume, only PostgreSQL started, ready over TCP, the roles, then the restore
+    assert rm < pg_up < wait < roles < restore
     for name in ("restore-save", "restore-volume", "restore-db", "restore-up", "rollback",
                  "rollback-capsule", "rollback-verify"):
         assert f"PASS  {name} " in out
@@ -917,3 +928,14 @@ def test_a_restore_without_the_roles_fails(
     rc, out, _ = _run(bundle, host, tmp_path, upgrade_from=old_bundle, run=_fail_up(host, 3))
     assert rc == 1
     assert _failed(out) == ["restore-db"]
+
+
+def test_a_restore_that_does_not_wait_for_tcp_fails(
+    bundle: Path, old_bundle: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = FakeHost()
+    monkeypatch.setattr(smoke, "_WAIT_COMMAND", "true")
+    rc, out, _ = _run(bundle, host, tmp_path, upgrade_from=old_bundle, run=_fail_up(host, 3))
+    assert rc == 1
+    assert _failed(out) == ["restore-roles"]
+    assert "PASS  teardown " in out

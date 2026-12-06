@@ -37,7 +37,7 @@ name: Verify published release
 #    verifies, then a restart and a down/up that keep the token, the capsule and
 #    the database. Then it upgrades to the bundle from the newest earlier
 #    release's signed bundle (fetched by `compose`, its signature checked) and
-#    rolls back, as the README's upgrade and roll-back sections say
+#    rolls back, as the new bundle's README upgrade and roll-back sections say
 #    (--upgrade-from). A bundle is signed only after this job passes. Like `smoke`,
 #    it runs downloaded code (the image, the tagged preflight) in a job that
 #    holds no token.
@@ -618,21 +618,29 @@ jobs:
               prev=$v
               break
             fi
-            echo "v$v carries no signed Compose bundle; looking further back."
+            echo "::warning::v$v carries no complete signed Compose bundle pair; looking further back."
           done
           if [ -z "$prev" ]; then
             echo "previous=" >> "$GITHUB_OUTPUT"
-            echo "No earlier release carries a Compose bundle: no upgrade smoke for $VERSION."
+            msg="No earlier release carries a signed Compose bundle: no upgrade smoke for $VERSION."
+            if older "$first_with_bundle" "$VERSION"; then
+              echo "::warning::$msg"
+            else
+              echo "$msg"
+            fi
             exit 0
           fi
           f="novafabric-compose-$prev.tar.gz"
           rm -rf previous && mkdir previous
           gh release download "v$prev" --repo "$GITHUB_REPOSITORY" --dir previous \
             --pattern "$f" --pattern "$f.sigstore.json"
-          cosign verify-blob "previous/$f" \
+          if ! cosign verify-blob "previous/$f" \
             --bundle "previous/$f.sigstore.json" \
             --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/verify-release.yml@refs/heads/main" \
-            --certificate-oidc-issuer "$OIDC_ISSUER"
+            --certificate-oidc-issuer "$OIDC_ISSUER"; then
+            echo "::error::$f on v$prev does not verify as signed by verify-release.yml on main. No new bundle is signed until a maintainer replaces or deletes that pair."
+            exit 1
+          fi
           echo "previous=$f" >> "$GITHUB_OUTPUT"
           echo "Upgrade smoke from $f (signature verified) to $VERSION."
 
@@ -708,8 +716,9 @@ jobs:
           PREVIOUS: ${{ needs.compose.outputs.previous }}
         run: |
           set -euo pipefail
-          # The bundle README's upgrade and roll-back sections, verbatim; the step
-          # above removed its own project and volumes, so this host is clean again.
+          # This bundle's README upgrade and roll-back sections (its restore commands
+          # run in the previous bundle's directory, as the README says); the step above
+          # removed its own project and volumes, so this host is clean again.
           python3 -I tool/compose_bundle_smoke.py "bundle/$FILE" \
             --upgrade-from "previous/$PREVIOUS" \
             --workdir "$RUNNER_TEMP/compose-upgrade" --sudo-chown
