@@ -85,7 +85,9 @@ FAILs (`--json` for machine-readable output). It checks Docker and the Compose
 plugin, the host architecture, that `.env` is a regular file only you can
 read, that `NOVA_POSTGRES_PASSWORD` is set and not a demonstration value, that
 the published port is free, that each image is pinned by digest, that the data
-directories exist and uid 1000 can write them, and the free disk space.
+directories exist and uid 1000 can write them, and the free disk space. With
+`--backup-dir <dir>` it also reports whether that directory holds a backup and
+how old the newest one is (a warning past `--max-backup-age-days`, default 7).
 
 It is read-only: it writes, creates and deletes nothing, starts or pulls
 nothing, contacts no registry, and never prints a secret value. The only
