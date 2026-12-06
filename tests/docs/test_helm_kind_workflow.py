@@ -236,16 +236,33 @@ def _step(name: str) -> dict[str, Any]:
     return matches[0]
 
 
-def _resolve_published(tmp_path: Path, tags: list[str]) -> tuple[int, str, str]:
-    """Run the release-resolving step with a `gh` stub that lists ``tags``."""
+def _resolve_published(
+    tmp_path: Path, tags: list[str], *, tree: str = "0.111.0", gh_exit: int = 0
+) -> tuple[int, str, str]:
+    """Run the release-resolving step against a `gh` stub that lists ``tags``.
+
+    The stub fails unless it is asked to exclude drafts and pre-releases, so dropping
+    either flag fails these tests, not only the text check below.
+    """
     import os
     import subprocess
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     gh = bin_dir / "gh"
-    gh.write_text("#!/bin/sh\nprintf '%s\\n' " + " ".join(f"'{t}'" for t in tags) + "\n")
+    listing = " ".join(f"'{t}'" for t in tags)
+    gh.write_text(
+        "#!/bin/sh\n"
+        'case " $* " in *" --exclude-drafts "*) ;; *) echo "no --exclude-drafts" >&2; exit 3;; esac\n'
+        'case " $* " in *" --exclude-pre-releases "*) ;; *) echo "no --exclude-pre-releases" >&2;'
+        " exit 3;; esac\n"
+        f"[ {gh_exit} -eq 0 ] || {{ echo 'HTTP 502' >&2; exit {gh_exit}; }}\n"
+        f"printf '%s\\n' {listing}\n"
+    )
     gh.chmod(0o755)
+    work = tmp_path / "tree"
+    work.mkdir()
+    (work / "pyproject.toml").write_text(f'[project]\nname = "x"\nversion = "{tree}"\n')
     output = tmp_path / "out"
     output.write_text("")
     env = {
@@ -256,7 +273,13 @@ def _resolve_published(tmp_path: Path, tags: list[str]) -> tuple[int, str, str]:
     }
     script = _step("Find the newest published release")["run"]
     proc = subprocess.run(
-        ["bash", "-c", script], env=env, capture_output=True, text=True, timeout=30, check=False
+        ["bash", "-c", script],
+        env=env,
+        cwd=work,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
     )
     return proc.returncode, output.read_text(), proc.stdout + proc.stderr
 
@@ -269,11 +292,26 @@ def test_the_newest_published_release_is_found_numerically(tmp_path: Path) -> No
     assert out == "version=0.110.10\n"
 
 
+def test_a_release_newer_than_the_tree_is_never_chosen(tmp_path: Path) -> None:
+    # An older ref (a manual run, a backport base) must not "upgrade" downwards.
+    rc, out, _ = _resolve_published(tmp_path, ["v0.109.0", "v0.110.0", "v0.111.0"], tree="0.110.0")
+    assert rc == 0
+    assert out == "version=0.110.0\n"
+
+
 def test_no_published_release_fails_the_job(tmp_path: Path) -> None:
-    rc, out, log = _resolve_published(tmp_path, ["nightly", "v1.0.0-rc.1"])
+    rc, out, log = _resolve_published(tmp_path, ["nightly", "v1.0.0-rc.1", "v9.0.0"])
     assert rc != 0
     assert out == ""
-    assert "::error::" in log
+    assert "::error::No published" in log
+
+
+def test_a_gh_failure_is_not_reported_as_no_release(tmp_path: Path) -> None:
+    rc, out, log = _resolve_published(tmp_path, ["v0.110.0"], gh_exit=1)
+    assert rc != 0
+    assert out == ""
+    assert "HTTP 502" in log
+    assert "No published" not in log
 
 
 def test_release_listing_excludes_drafts_and_prereleases() -> None:
@@ -292,6 +330,9 @@ def test_the_published_upgrade_runs_in_its_own_namespace_and_state_dir() -> None
     env = step["env"]
     assert env["PUBLISHED_VERSION"] == "${{ steps.published.outputs.version }}"
     assert env["NAMESPACE"] not in ("", "nova-ci")
+    # Its own local port, so a forwarder left from the first lifecycle cannot answer.
+    assert env["LOCAL_PORT"] != "18433"
+    assert 'LOCAL_PORT="${LOCAL_PORT:-18433}"' in _script()
     # Its generated secrets live outside the uploaded diagnostics directory.
     assert "helm-kind-smoke" in env["STATE_DIR"]
     assert "helm-kind-diagnostics" not in env["STATE_DIR"]
@@ -347,3 +388,30 @@ def test_the_published_lifecycle_pins_versions_and_checks_each_step() -> None:
     assert 'if [ "$before" = "$after" ]; then' in body
     assert "::warning::" in body
     assert "upgrade-guide.md" in body
+
+
+def test_the_port_forward_is_kubectl_itself_and_is_checked() -> None:
+    """A forwarder started through the kc() function outlived its phase (#526's first run).
+
+    `kc port-forward ... &` backgrounds a subshell, so `$!` is the subshell and
+    `kill "$PF_PID"` left kubectl forwarding. The next lifecycle's forwarder could not
+    bind the port, and its smoke reached the first lifecycle's release.
+    """
+    text = _script()
+    assert "kc port-forward" not in text
+    assert 'kubectl --namespace "$NAMESPACE" port-forward "svc/$FULLNAME"' in text
+    smoke = text[text.index("smoke() {") :]
+    smoke = smoke[: smoke.index("\n}\n")]
+    # The port must be free before the forwarder starts, and the forwarder alive after.
+    assert smoke.index("already answers before the port-forward started") < smoke.index(
+        'port-forward "svc/$FULLNAME"'
+    )
+    assert smoke.count('kill -0 "$PF_PID"') >= 2
+
+
+def test_a_failed_stamp_read_fails_instead_of_skipping_the_rollback() -> None:
+    text = _script()
+    stamps = text[text.index("schema_stamps() {") :]
+    stamps = stamps[: stamps.index("\n}\n")]
+    assert "^p[0-9]+$" in stamps and "^v[0-9]+$" in stamps
+    assert stamps.count("die ") >= 2
