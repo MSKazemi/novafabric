@@ -65,7 +65,7 @@ def _pipefail_sources() -> list[Path]:
     github = [p for p in _tracked(".github") if p.suffix in {".yml", ".yaml"}]
     scripts = [
         p
-        for p in _tracked("*.sh")
+        for p in _tracked("*.sh", "*.bash", "*.sbatch")
         if p.is_file() and "pipefail" in p.read_text(encoding="utf-8", errors="replace")
     ]
     return sorted(set(github + scripts))
@@ -74,6 +74,7 @@ def _pipefail_sources() -> list[Path]:
 def _tokens(line: str) -> list[str]:
     lexer = shlex.shlex(line, posix=True, punctuation_chars="|&;()")
     lexer.whitespace_split = True
+    lexer.commenters = ""  # `${#a}` and `a#b` are words; comment lines are skipped by the caller
     try:
         return list(lexer)
     except ValueError:  # an unbalanced quote: a fragment of a multi-line string
@@ -89,7 +90,16 @@ def _early_exit_option(token: str) -> bool:
     return False
 
 
+#: The body of a command substitution with no nested parentheses: ``$(git tag | grep -m1 v)``.
+_SUBSTITUTION = re.compile(r"\$\(([^()]*)\)")
+
+
 def _early_exit(line: str) -> bool:
+    if line.lstrip().startswith("#"):
+        return False
+    # A quoted "$(... | grep -q ...)" is one shell word: look inside it as well.
+    if any(_early_exit(body) for body in _SUBSTITUTION.findall(line)):
+        return True
     tokens = _tokens(line)
     for index, token in enumerate(tokens):
         if token not in _PIPES:
@@ -150,6 +160,10 @@ def test_no_pipe_into_grep_q_where_pipefail_is_on() -> None:
         "echo x | grep -E '(a)' -q",
         "echo x | grep -l x",
         "echo x | grep --max-count=1 x",
+        "echo ${#a} | grep -q x",
+        "echo a#b | grep -q x",
+        'v="$(git tag | grep -m1 v)"',
+        '[ "$(x | grep -l y)" ]',
     ],
 )
 def test_the_guard_catches_the_hazard(line: str) -> None:
@@ -167,6 +181,8 @@ def test_the_guard_catches_the_hazard(line: str) -> None:
         "grep -q x file | sort",  # grep is the producer here, not the reader
         "test -f a || grep -q foo file",  # || is not a pipe
         "echo x | grep -c x",  # -c reads everything
+        "# echo x | grep -q x (a comment)",
+        'v="$(git tag | grep -c v)"',
         "echo x | grep -E -e '-q' x",  # '-q' is the pattern given to -e
     ],
 )
