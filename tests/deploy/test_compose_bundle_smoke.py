@@ -41,6 +41,8 @@ VERSION = "0.111.0"  # after the last release that printed its token (0.110.0)
 DIGESTS = {"ghcr.io/mskazemi/novafabric": "sha256:" + "a" * 64, "postgres": "sha256:" + "b" * 64}
 TOKEN = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"  # 43, no repeated 12-character run
 RUN_ID = "01M94C37DK8QC2TFCZVHNBHMEW"
+#: Run ids of later captures (after an upgrade, after a roll-back).
+LATER_RUN_IDS = ["01M94C37DK8QC2TFCZVHNBHMF0", "01M94C37DK8QC2TFCZVHNBHMF1"]
 
 
 @pytest.fixture(autouse=True)
@@ -70,6 +72,8 @@ class FakeHost:
         self.restored = False
         self.restore_rc = 0
         self.removed_volumes: list[str] = []
+        self.backed_up_marker: str | None = None
+        self.roles_created = False
         self.containers: list[str] = []
         self.volumes: list[str] = ["unrelated_data"]
         self.preflight_rc = 0
@@ -80,7 +84,9 @@ class FakeHost:
         self.logs_after_restart: str | None = None
         self.tokens = [TOKEN]  # token returned by each successive read
         self.logs = "nova-1  | fingerprint 3f2a, not shown because stdout is not a terminal\n"
-        self.capture_out = f"Capsule written: /data/capsules/{RUN_ID}\n(run_id={RUN_ID})\n"
+        self.capture_out = "Capsule written: /data/capsules/{run_id}\n(run_id={run_id})\n"
+        self.run_ids = [RUN_ID, *LATER_RUN_IDS]
+        self.captured_ids: list[str] = []
         self.verify_out = "signature_ok=True, timestamp_ok=None, log_integrity_ok=True\n"
         self.marker: str | None = None
         self.lose_marker_on_down = False
@@ -107,25 +113,38 @@ class FakeHost:
         if args[0] == "sudo":
             return smoke.Result(0, "", "")
         if args[:2] == ("sh", "-c") and "pg_dump" in args[2]:
-            assert args[2].endswith(" > pre-upgrade.dump")
-            (cwd / "pre-upgrade.dump").write_bytes(self.dump.encode("latin-1"))
+            target = args[2].rsplit(" > ", 1)[1]
+            assert target in ("pre-upgrade.dump", "post-upgrade.dump")
+            (cwd / target).write_bytes(self.dump.encode("latin-1"))
+            if target == "pre-upgrade.dump":
+                self.backed_up_marker = self.marker
+            return smoke.Result(0, "", "")
+        if args[:2] == ("sh", "-c") and "CREATE ROLE" in args[2]:
+            self.roles_created = True
             return smoke.Result(0, "", "")
         if args[:2] == ("sh", "-c") and "pg_restore" in args[2]:
             assert args[2].endswith(" < pre-upgrade.dump") and (cwd / "pre-upgrade.dump").is_file()
-            self.restored = True
-            return smoke.Result(self.restore_rc, "", "" if self.restore_rc == 0 else "boom")
+            if self.restore_rc != 0 or not self.roles_created:  # grants name the roles
+                return smoke.Result(1, "", 'role "novafabric_app" does not exist')
+            self.restored, self.marker = True, self.backed_up_marker
+            return smoke.Result(0, "", "")
+        if args[:2] == ("sh", "-c") and "docker compose" not in args[2]:
+            return smoke.Result(0, "", "")  # a replaced command (``true``) in a test
         if args[:3] == ("docker", "volume", "rm"):
             self.removed_volumes.append(args[3])
+            self.marker = None  # the database goes with its volume
             return smoke.Result(0, "", "")
         if "compose_preflight.py" in args:
             self.env_text = (cwd / ".env").read_text(encoding="utf-8")
             if self.preflight_rc == 0 and self.running:  # the old stack holds the port
                 return smoke.Result(
-                    1, "FAIL  port:nova:4321  127.0.0.1:4321 is in use\n"
+                    1, "FAIL  port:127.0.0.1:4321  127.0.0.1:4321 is in use\n"
                     "  12 pass, 0 warn, 1 fail, 0 skip\n", "")
             line = "  13 pass, 0 warn, 0 fail, 0 skip" if self.preflight_rc == 0 else "FAIL  port"
             return smoke.Result(self.preflight_rc, line + "\n", "")
         assert args[:2] == ("docker", "compose"), args
+        if not (cwd / ".env").is_file():  # the password is a required variable
+            return smoke.Result(1, "", "required variable NOVA_POSTGRES_PASSWORD is missing")
         return self.compose(args[2:])
 
     def compose(self, args: tuple[str, ...]) -> Any:
@@ -167,7 +186,9 @@ class FakeHost:
             return ok
         if args[:5] == ("exec", "-T", "nova", "nova", "capture"):
             self.captured = True
-            return smoke.Result(0, self.capture_out, "")
+            run_id = self.run_ids[min(len(self.captured_ids), len(self.run_ids) - 1)]
+            self.captured_ids.append(run_id)
+            return smoke.Result(0, self.capture_out.format(run_id=run_id), "")
         if args[:5] == ("exec", "-T", "nova", "nova", "verify"):
             return smoke.Result(0, self.verify_out, "")
         if args[:4] == ("exec", "-T", "postgres", "psql"):
@@ -189,7 +210,7 @@ class FakeHost:
         assert path == "/api/runs"
         if token != TOKEN:
             return self.unauth_status if token is None else 401, ""
-        runs = [{"run_id": RUN_ID}] if self.captured and self.lists_runs else []
+        runs = [{"run_id": r} for r in self.captured_ids] if self.lists_runs else []
         return 200, json.dumps({"runs": runs})
 
     def compose_calls(self) -> list[tuple[str, ...]]:
@@ -641,7 +662,9 @@ def test_an_upgrade_and_roll_back_follow_the_readme(
     assert not host.restored  # the old release started: no restore needed
 
 
-@pytest.mark.parametrize("name", ["_BACKUP_COMMAND", "_RESTORE_COMMAND"])
+@pytest.mark.parametrize(
+    "name", ["_BACKUP_COMMAND", "_SAVE_COMMAND", "_ROLES_COMMAND", "_RESTORE_COMMAND"]
+)
 def test_backup_and_restore_are_the_readme_commands(name: str) -> None:
     """The smoke runs the README's lines verbatim, so the two cannot drift."""
     readme = (REPO_ROOT / "deploy" / "docker" / "release" / "README.md").read_text()
@@ -764,8 +787,13 @@ def test_a_roll_back_that_needs_the_backup_restores_it(
     restore = next(i for i, c in enumerate(host.calls) if c[:2] == ("sh", "-c") and "pg_restore" in c[2])
     rm = host.calls.index(("docker", "volume", "rm", "novafabric_pg-data"))
     assert rm < pg_up < restore  # a fresh volume, only PostgreSQL started, then the restore
-    for name in ("restore-volume", "restore-db", "restore-up", "rollback", "rollback-capsule"):
+    for name in ("restore-save", "restore-volume", "restore-db", "restore-up", "rollback",
+                 "rollback-capsule", "rollback-verify"):
         assert f"PASS  {name} " in out
+    assert host.roles_created
+    assert (tmp_path / "work" / f"novafabric-compose-{OLD}" / "post-upgrade.dump").is_file()
+    # the rolled-back release captured again: three different capsules in all
+    assert host.captured_ids == [RUN_ID, *LATER_RUN_IDS]
 
 
 def test_a_failed_restore_fails(bundle: Path, old_bundle: Path, tmp_path: Path) -> None:
@@ -784,3 +812,108 @@ def test_a_roll_back_that_fails_even_after_the_restore_fails(
     assert rc == 1
     assert _failed(out) == ["restore-up"]
     assert "PASS  upgrade-done " in out
+
+
+TV5 = "nova-1 | warning: TV-5 router failed to mount: [Errno 13] Permission denied\n"
+
+
+def _logs_per_stack(host: FakeHost, after_roll_back: str) -> Any:
+    """Each stack logs its own lines: the old release ``TV5``, the new one nothing.
+
+    ``down`` removes the containers and their logs; the roll-back start adds
+    ``after_roll_back`` to the old release's lines.
+    """
+    real = host.run
+    clean = host.logs
+    host.logs = clean + TV5
+
+    def run(cmd: Sequence[str], cwd: Path, timeout: int) -> Any:
+        res = real(cmd, cwd, timeout)
+        if tuple(cmd[:3]) == ("docker", "compose", "down") and res.returncode == 0:
+            back_to_old = cwd.name.endswith(VERSION)  # the new stack stopped: roll-back
+            host.logs = clean + (TV5 + after_roll_back if back_to_old else "")
+        return res
+
+    return run
+
+
+def test_the_old_releases_own_startup_errors_are_its_baseline(
+    bundle: Path, old_bundle: Path, tmp_path: Path
+) -> None:
+    host = FakeHost()
+    rc, out, _ = _run(bundle, host, tmp_path, upgrade_from=old_bundle,
+                      run=_logs_per_stack(host, ""))
+    assert rc == 0, out
+    assert "WARN  startup " in out
+    assert "PASS  upgrade-startup " in out
+    assert "WARN  rollback-startup " in out and "all logged before the upgrade" in out
+
+
+def test_a_startup_error_only_after_the_roll_back_fails(
+    bundle: Path, old_bundle: Path, tmp_path: Path
+) -> None:
+    host = FakeHost()
+    run = _logs_per_stack(host, "nova-1 | Traceback (most recent call last):\n")
+    rc, out, _ = _run(bundle, host, tmp_path, upgrade_from=old_bundle, run=run)
+    assert rc == 1
+    assert "WARN  startup " in out
+    assert _failed(out) == ["rollback-startup"]
+    assert "Traceback" in out
+
+
+def test_a_clean_old_release_that_logs_an_error_after_the_roll_back_fails(
+    bundle: Path, old_bundle: Path, tmp_path: Path
+) -> None:
+    host = FakeHost()
+    real = host.run
+
+    def run(cmd: Sequence[str], cwd: Path, timeout: int) -> Any:
+        res = real(cmd, cwd, timeout)
+        if tuple(cmd[:3]) == ("docker", "compose", "down") and cwd.name.endswith(VERSION):
+            host.logs += "nova-1 | Traceback (most recent call last):\n"  # after the switch back
+        return res
+
+    rc, out, _ = _run(bundle, host, tmp_path, upgrade_from=old_bundle, run=run)
+    assert rc == 1
+    assert "PASS  startup " in out
+    assert _failed(out) == ["rollback-startup"]
+
+
+def test_bundles_passed_the_wrong_way_round_are_refused(
+    bundle: Path, old_bundle: Path, tmp_path: Path
+) -> None:
+    host = FakeHost()
+    rc, out, _ = _run(old_bundle, host, tmp_path, upgrade_from=bundle)
+    assert rc == 1
+    assert _failed(out) == ["upgrade-unpack"]
+    assert "is not newer than" in out
+    assert "PASS  teardown " in out  # .env was copied first, so the cleanup could run
+
+
+def test_a_bad_new_bundle_still_tears_down_the_old_stack(
+    bundle: Path, old_bundle: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = FakeHost()
+    real_sums = smoke.Smoke.sums
+
+    def sums(self: Any, label: str = "sha256sums") -> None:
+        if label == "upgrade-sums":
+            self.fatal(label, "SHA256SUMS does not match")
+        real_sums(self, label)
+
+    monkeypatch.setattr(smoke.Smoke, "sums", sums)
+    rc, out, _ = _upgrade(bundle, old_bundle, host, tmp_path)
+    assert rc == 1
+    assert _failed(out) == ["upgrade-sums"]
+    assert "PASS  teardown " in out
+    assert host.compose_calls()[-1] == ("down", "-v", "--remove-orphans")
+
+
+def test_a_restore_without_the_roles_fails(
+    bundle: Path, old_bundle: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = FakeHost()
+    monkeypatch.setattr(smoke, "_ROLES_COMMAND", "true")
+    rc, out, _ = _run(bundle, host, tmp_path, upgrade_from=old_bundle, run=_fail_up(host, 3))
+    assert rc == 1
+    assert _failed(out) == ["restore-db"]

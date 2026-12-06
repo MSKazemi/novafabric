@@ -424,16 +424,20 @@ the README's `pg_dump` backup, unpacks the new bundle beside it with the old
 port check may fail), stops the old stack and starts the new one. The token,
 capsule and row must survive, and the new release must capture and verify.
 Then it rolls back. If the old release does not start on the migrated schema
-(a `WARN`), it runs the README's restore commands verbatim: a fresh PostgreSQL
-volume, then `pg_restore`. A startup error in the old release is a `WARN`; in
-the new one it fails.
+(a `WARN`), it runs the README's restore commands verbatim: a dump of the
+current database, a fresh PostgreSQL volume, the two roles the migrations
+create, and a single-transaction `pg_restore`. The old release must then
+capture and verify again. A startup error the old release already logged
+before the upgrade is a `WARN` (its own defect); any other startup error fails,
+as does one in the new release.
 
 Checked live from 0.109.0 to 0.110.0, both bundled from the current template.
 The upgrade kept everything. 0.109.0 did not start on the schema 0.110.0 left
 (0.110.0 moved the MetadataStore migration stamp to its own table, see the
 [upgrade guide](ops/upgrade-guide.md#4b-the-metadatastore-version-table-and-the-one-time-stamp-move)),
-and the restore brought back the token, the capsule and the row. The only
-failure was 0.110.0's own TV-5 startup error, fixed for the next release.
+and the restore brought back the token, the capsule, the row, and the roles
+and grants. The only failure was 0.110.0's own TV-5 startup error, fixed for
+the next release.
 
 ## Air-gap release directory (experimental)
 

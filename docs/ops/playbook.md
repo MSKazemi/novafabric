@@ -248,8 +248,8 @@ checked against the scripts and the `Makefile`, not run against a live Docker ho
 
 `make dev-up` builds the image from the source tree, so the image you run is not the signed one in §2b.
 To run the signed image instead, build the versioned Compose release bundle from its digest
-([Installation](../installation.md#compose-release-bundle-experimental)). No release publishes that
-bundle yet. Its `README.md` carries its own verify, install, upgrade and rollback steps, and
+([Installation](../installation.md#compose-release-bundle-experimental)), or download it from a
+GitHub Release (v0.110.0 is the first to carry it, signed). Its `README.md` carries its own verify, install, upgrade and rollback steps, and
 `python3 scripts/compose_preflight.py --compose-file <bundle>/compose.yaml` checks an unpacked bundle.
 
 **Back up and upgrade the source-tree stack.** Dump PostgreSQL first:
@@ -259,9 +259,13 @@ migrates the database when it starts. Never use `docker compose down -v`, which 
 A stack created before the secrets change still expects the old demo passwords. Follow
 [Installation](../installation.md#upgrading-a-stack-created-before-this-change) before step 1.
 
-**Roll back.** There is no schema downgrade (§8). Starting older code on a database a newer release
-migrated is not tested for Compose. If the older `nova` service does not become healthy, restore
-`pre-upgrade.dump` into a fresh PostgreSQL volume.
+**Roll back.** There is no schema downgrade (§8). Older code may not start on a database a newer
+release migrated: v0.109.0 does not start on a v0.110.0 schema. The release bundle's `README.md`
+("Roll back") gives the restore commands, tested for an upgrade from v0.109.0 to v0.110.0 and back.
+They work for this stack too with `-f deploy/docker/docker-compose.yml` added: keep the current
+database in a dump, remove the `pg-data` volume (`docker volume ls` shows its full name, which
+depends on the project name), start only `postgres`, re-create the `novafabric_app` and
+`novafabric_migrator` roles, and `pg_restore` `pre-upgrade.dump` in a single transaction.
 
 ---
 

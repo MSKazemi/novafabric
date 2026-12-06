@@ -161,31 +161,45 @@ docker compose up -d --wait # in the previous bundle's directory
 
 The previous image runs its migrations at start, against a schema the newer
 release may already have migrated. If `nova` does not become healthy, restore
-the backup from step 1 of the upgrade into a fresh PostgreSQL volume. In the
-previous bundle's directory, where `pre-upgrade.dump` is:
+the backup from step 1 of the upgrade into a fresh PostgreSQL volume. Run these
+in the previous bundle's directory, where `pre-upgrade.dump` is:
 
 ```bash
+docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" --format=custom "$POSTGRES_DB"' > post-upgrade.dump
 docker compose down
 docker volume rm novafabric_pg-data
 docker compose up -d --wait postgres
-docker compose exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --no-privileges' < pre-upgrade.dump
+docker compose exec -T postgres psql --username=nova --dbname=nova --set=ON_ERROR_STOP=1 --command='CREATE ROLE novafabric_app NOLOGIN NOBYPASSRLS' --command='CREATE ROLE novafabric_migrator NOLOGIN BYPASSRLS'
+docker compose exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --single-transaction --exit-on-error' < pre-upgrade.dump
 docker compose up -d --wait
 ```
 
-The restore discards what PostgreSQL recorded after the backup; capsules
-written to the data directory since then stay on disk.
+- The first line keeps the current database in `post-upgrade.dump` before its
+  volume is deleted, so you can go forward again.
+- The `CREATE ROLE` line re-creates the two roles the migrations made. Roles
+  live outside the database, so `pg_dump` does not hold them, and the dump's
+  grants and row-level security policies name them.
+- The restore runs in one transaction and stops at the first error.
 
-Rolling back from 0.110.0 or later to 0.109.0 or earlier needs this
-restore: 0.110.0 keeps the MetadataStore migration stamp in a table of its
-own (`alembic_version_metadata`), which earlier releases do not read, so they
-replay their migrations onto the existing schema and fail. (The upgrade
-guide's section on the MetadataStore version table describes moving the stamp
-back instead, which keeps what was recorded after the backup; that is not
-tested for this bundle.)
+This restores PostgreSQL only: what it recorded after the backup is gone from
+the running stack (it is in `post-upgrade.dump`). The data directory and the
+`kuzu-data` volume keep what the newer release wrote, capsules included;
+restore your copy of the data directory from step 1 if you need its older
+state.
 
-Tested: an upgrade from a 0.109.0 bundle to a 0.110.0 bundle and back, with
-this restore, keeps the dashboard token, a sealed capsule and a PostgreSQL row
-(`scripts/compose_bundle_smoke.py --upgrade-from` in the NovaFabric repository).
+Rolling back from 0.110.0 or later to 0.109.0 or earlier needs this restore,
+or the stamp move below: 0.110.0 keeps the MetadataStore migration stamp in a
+table of its own (`alembic_version_metadata`), which earlier releases do not
+read, so they replay their migrations onto the existing schema and fail. The
+upgrade guide's section on the MetadataStore version table describes moving
+the stamp back instead, which keeps what was recorded after the backup; that
+is not tested for this bundle.
+
+Tested: an upgrade from 0.109.0 to 0.110.0 and back, with this restore, keeps
+the dashboard token, a sealed capsule and a PostgreSQL row, and 0.109.0 then
+captures again. Both bundles were built from this release's template
+(`scripts/compose_bundle_smoke.py --upgrade-from` in the NovaFabric
+repository).
 
 ## 6. Stop and remove
 

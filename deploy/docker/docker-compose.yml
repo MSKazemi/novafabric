@@ -103,7 +103,9 @@ services:
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
     security_opt: ["no-new-privileges:true"]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U nova"]
+      # Over TCP: on a fresh volume the image's entrypoint first runs a temporary
+      # server on the Unix socket only, which a socket check would report as ready.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U nova"]
       interval: 5s
       timeout: 5s
       retries: 12

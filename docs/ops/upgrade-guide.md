@@ -260,10 +260,17 @@ tables of unknown shape, or dropping them, could lose lineage data.
 **Rolling back to a build without the per-track table.** An older build looks for
 the MetadataStore stamp in `alembic_version` only.
 
-- **Server mode (chart or Docker image), back to the build just before this
+- **Server mode with the Helm chart, back to the build just before this
   change:** no SQL is needed. That build's init container runs only the registry
   track, which reads `alembic_version` as before. It ignores
   `alembic_version_metadata`, and the next upgrade finds the stamp already moved.
+- **The Docker image, in any `NOVA_MODE` (the Compose stacks):** its entrypoint
+  runs the MetadataStore track (`nova db upgrade --backend postgres`) before it
+  branches on the mode, v0.109.0 included. So a v0.109.0 container on a database
+  v0.110.0 migrated replays the MetadataStore migrations and exits ("relation
+  `runs_y2024q1` already exists", checked for the Compose dashboard). Restore the
+  pre-upgrade backup (the release bundle README's "Roll back" commands) or move
+  the stamp back as below, if `alembic_version` is empty.
 - **A database only the MetadataStore track uses** (dashboard mode, or a separate
   `NOVAFABRIC_METADATA_DSN` database), when the older build will run
   `nova db upgrade` against it: move the stamp back first. Without that, the older
@@ -427,8 +434,10 @@ Honesty section. Supported:
 
 - **Code rollback by one minor, schema left upgraded** — safe by the
   expand-contract contract (§1), except across the v0.110.0 per-track version
-  table (last bullet): a v0.109.0 Compose dashboard does not start on a schema
-  v0.110.0 migrated. Reinstall the previous minor
+  table (last bullet): an older build that runs the MetadataStore track (the
+  Docker image in every mode, `mode: dashboard`, a separate
+  `NOVAFABRIC_METADATA_DSN` database) does not start on a schema v0.110.0
+  migrated. Checked for a v0.109.0 Compose dashboard. Reinstall the previous minor
   (`pip install novafabric==<X.Y.Z>`) and keep running against the migrated
   schema. This is the intended "the new release broke us" escape hatch.
 - **Restore from a pre-upgrade backup** — the general downgrade path for
