@@ -77,8 +77,12 @@ BANNED: dict[str, re.Pattern[str]] = {
     "default signing of capsules": re.compile(
         r'(?<!")\bsigned,?\s+(?:replayable,?\s+|verifiable,?\s+)*(?:Run\s+)?Capsules?\b', re.I
     ),
-    "unscoped flight-simulator replay": re.compile(r"flight\s+simulator|re-fl(?:y|ies)\s+the\s+route", re.I),
-    "a redaction proof presented as intact evidence": re.compile(r"redaction\s+proof\s+intact", re.I),
+    "unscoped flight-simulator replay": re.compile(
+        r"flight\s+simulator|re-fl(?:y|ies)\s+the\s+route", re.I
+    ),
+    "a redaction proof presented as intact evidence": re.compile(
+        r"redaction\s+proof\s+intact", re.I
+    ),
     "deterministic re-execution": re.compile(r"re-?execut\w*\s+deterministically", re.I),
     "a secret-scan record presented as proof": re.compile(
         r"proof\s+that\s+(?:secret\s+)?scann?ing\s+ran", re.I
