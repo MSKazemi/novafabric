@@ -41,6 +41,12 @@ on:
   schedule:
     - cron: "41 3 * * *" # nightly, 03:41 UTC
   workflow_dispatch:
+    inputs:
+      release-tag:
+        description: "Rehearse the release gate for vX.Y.Z (empty: the pull-request lifecycle)."
+        type: string
+        required: false
+        default: ""
   # publish-chart.yml calls this on a release tag and pushes the chart only if it
   # passes. Called that way, the chart is installed as the release packages it
   # (`helm package --version`), and the published-upgrade lifecycle starts from the
