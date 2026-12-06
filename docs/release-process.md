@@ -400,8 +400,10 @@ tagged source and checks that it deploys that image. A separate job with no toke
 and runs `nova --version` in the image. When everything passes and the Release has no manifest
 yet, it signs `release-manifest.json` keyless and attaches it with its Sigstore bundle
 ([Release manifest](release-manifest.md#signed-manifest-on-the-github-release-experimental)).
-It also builds the Compose bundle from the tag, pinned to the checked image digest, and signs
-and attaches `novafabric-compose-<version>.tar.gz` the same way
+It also builds the Compose bundle from the tag, pinned to the checked image digest, deploys it
+on the runner with Docker Compose (`scripts/compose_bundle_smoke.py`: start, auth, a sealed
+capture, restart and persistence), and only then signs and attaches
+`novafabric-compose-<version>.tar.gz` the same way
 ([Installation](installation.md#compose-release-bundle-experimental)).
 
 To check a release on demand (the run only checks unless `attach` is set):

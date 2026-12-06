@@ -106,16 +106,20 @@ the password: treat its output as secret.
 
 ## 3. Open the dashboard
 
-The dashboard listens on `127.0.0.1:4321` only. Its access URL, including a
-session token, is in the container log:
+The dashboard listens on `127.0.0.1:4321` only and needs a session token.
+The `nova` container keeps it in `/data/nova/.serve-token` (mode 0600, under
+the `nova/` data directory) and reuses it across restarts. The container log
+shows only its fingerprint, not the token. Print it with:
 
 ```bash
-docker compose logs nova
+docker compose exec -T nova cat /data/nova/.serve-token
 ```
 
-Treat that log as secret. From another machine, tunnel the port
-(`ssh -L 4321:localhost:4321 <user>@<host>`) instead of publishing it on a
-public interface.
+Then open `http://127.0.0.1:4321/dashboard?token=<token>`, or send it as
+`Authorization: Bearer <token>` from scripts. Treat the token as a password:
+it carries the `admin` scope, which can delete runs. From another machine,
+tunnel the port (`ssh -L 4321:localhost:4321 <user>@<host>`) instead of
+publishing it on a public interface.
 
 ## 4. Upgrade
 

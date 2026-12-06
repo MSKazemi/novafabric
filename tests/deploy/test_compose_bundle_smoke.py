@@ -1,0 +1,553 @@
+"""Tests for scripts/compose_bundle_smoke.py against a simulated Docker host.
+
+The live run (a real ``docker compose`` deployment of a published bundle) happens
+in ``verify-release.yml``'s ``compose-smoke`` job before a bundle is signed. These tests
+pin the decisions the script makes: what it refuses to touch, what counts as a
+failure, that it keeps going after a non-fatal failure, and that it never prints
+a secret.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import io
+import json
+import stat
+import sys
+import tarfile
+from collections.abc import Sequence
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _load(name: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, REPO_ROOT / "scripts" / f"{name}.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses resolve annotations via sys.modules
+    spec.loader.exec_module(module)
+    return module
+
+
+cbb = _load("build_compose_bundle")
+smoke = _load("compose_bundle_smoke")
+
+VERSION = "0.111.0"  # after the last release that printed its token (0.110.0)
+DIGESTS = {"ghcr.io/mskazemi/novafabric": "sha256:" + "a" * 64, "postgres": "sha256:" + "b" * 64}
+TOKEN = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"  # 43, no repeated 12-character run
+RUN_ID = "01M94C37DK8QC2TFCZVHNBHMEW"
+
+
+@pytest.fixture(autouse=True)
+def _no_source_date_epoch(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SOURCE_DATE_EPOCH", raising=False)
+
+
+def _build(tmp_path: Path, version: str = VERSION) -> Path:
+    built = cbb.build(version, DIGESTS)
+    path = tmp_path / built.file_name
+    path.write_bytes(built.data)
+    return path
+
+
+@pytest.fixture
+def bundle(tmp_path: Path) -> Path:
+    return _build(tmp_path)
+
+
+class FakeHost:
+    """A Docker host the smoke deploys to: records every command and answers it."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, ...]] = []
+        self.containers: list[str] = []
+        self.volumes: list[str] = ["unrelated_data"]
+        self.preflight_rc = 0
+        self.publishers: list[tuple[str, str, int]] = [
+            ("nova", "127.0.0.1", 4321), ("postgres", "", 0)  # an exposed, unpublished port
+        ]
+        self.ndjson = True
+        self.logs_after_restart: str | None = None
+        self.tokens = [TOKEN]  # token returned by each successive read
+        self.logs = "nova-1  | fingerprint 3f2a, not shown because stdout is not a terminal\n"
+        self.capture_out = f"Capsule written: /data/capsules/{RUN_ID}\n(run_id={RUN_ID})\n"
+        self.verify_out = "signature_ok=True, timestamp_ok=None, log_integrity_ok=True\n"
+        self.marker: str | None = None
+        self.lose_marker_on_down = False
+        self.fail_on: tuple[str, ...] | None = None
+        self.unauth_status = 401
+        self.running = False
+        self.captured = False
+        self.lists_runs = True
+        self.password_in_logs = False
+        self.env_text = ""
+
+    # The runner -------------------------------------------------------------------
+
+    def run(self, cmd: Sequence[str], cwd: Path, timeout: int) -> Any:
+        args = tuple(cmd)
+        self.calls.append(args)
+        if self.fail_on is not None and args[: len(self.fail_on)] == self.fail_on:
+            return smoke.Result(1, "", "simulated failure")
+        if args[:2] == ("docker", "ps"):
+            return smoke.Result(0, "\n".join(self.containers), "")
+        if args[:3] == ("docker", "volume", "ls"):
+            return smoke.Result(0, "\n".join(self.volumes), "")
+        if args[0] == "sudo":
+            return smoke.Result(0, "", "")
+        if "compose_preflight.py" in args:
+            self.env_text = (cwd / ".env").read_text(encoding="utf-8")
+            line = "  13 pass, 0 warn, 0 fail, 0 skip" if self.preflight_rc == 0 else "FAIL  port"
+            return smoke.Result(self.preflight_rc, line + "\n", "")
+        assert args[:2] == ("docker", "compose"), args
+        return self.compose(args[2:])
+
+    def compose(self, args: tuple[str, ...]) -> Any:
+        ok = smoke.Result(0, "", "")
+        if args[0] in ("config", "pull"):
+            return ok
+        if args[0] == "up":
+            self.running = True
+            return ok
+        if args[0] == "restart":
+            if self.logs_after_restart is not None:
+                self.logs = self.logs_after_restart
+            return ok
+        if args[0] == "down":
+            self.running = False
+            if "-v" in args or self.lose_marker_on_down:
+                self.marker = None
+            return ok
+        if args[:3] == ("ps", "--format", "json"):
+            rows = {}
+            for service, url, port in self.publishers:
+                rows.setdefault(service, {"Service": service, "Publishers": []})["Publishers"].append(
+                    {"URL": url, "TargetPort": port or 5432, "PublishedPort": port}
+                )
+            if self.ndjson:
+                return smoke.Result(0, "\n".join(json.dumps(r) for r in rows.values()), "")
+            return smoke.Result(0, json.dumps(list(rows.values())), "")
+        if args[0] == "logs":
+            text = self.logs
+            if self.password_in_logs:
+                text += "postgres-1  | " + self.env_text.split("=", 1)[1].split("\n", 1)[0] + "\n"
+            return smoke.Result(0, text, "")
+        if args[0] == "ps":
+            return smoke.Result(0, "nova running\n", "")
+        if args[:4] == ("exec", "-T", "nova", "cat"):
+            token = self.tokens[0] if len(self.tokens) == 1 else self.tokens.pop(0)
+            return smoke.Result(0, token + "\n", "")
+        if args[:5] == ("exec", "-T", "nova", "nova", "seal"):
+            return ok
+        if args[:5] == ("exec", "-T", "nova", "nova", "capture"):
+            self.captured = True
+            return smoke.Result(0, self.capture_out, "")
+        if args[:5] == ("exec", "-T", "nova", "nova", "verify"):
+            return smoke.Result(0, self.verify_out, "")
+        if args[:4] == ("exec", "-T", "postgres", "psql"):
+            sql = args[-1]
+            if sql.startswith("CREATE TABLE"):
+                self.marker = sql.rsplit("'", 2)[1]
+                return ok
+            return smoke.Result(0, (self.marker or "") + "\n", "")
+        raise AssertionError(f"unexpected docker compose {args}")
+
+    # The HTTP client --------------------------------------------------------------
+
+    def http(self, url: str, token: str | None) -> tuple[int, str]:
+        if not self.running:
+            return 0, "connection refused"
+        path = url.split(":4321", 1)[1]
+        if path in ("/livez", "/readyz"):
+            return 200, "ok"
+        assert path == "/api/runs"
+        if token != TOKEN:
+            return self.unauth_status if token is None else 401, ""
+        runs = [{"run_id": RUN_ID}] if self.captured and self.lists_runs else []
+        return 200, json.dumps({"runs": runs})
+
+    def compose_calls(self) -> list[tuple[str, ...]]:
+        return [c[2:] for c in self.calls if c[:2] == ("docker", "compose")]
+
+
+def _run(bundle: Path, host: FakeHost, tmp_path: Path, **kw: Any) -> tuple[int, str, Any]:
+    out = io.StringIO()
+    s = smoke.Smoke(
+        bundle=bundle, workdir=tmp_path / "work", run=host.run, http=host.http,
+        out=lambda line: print(line, file=out), **kw,
+    )
+    rc = s.main()
+    return rc, out.getvalue(), s
+
+
+def _failed(text: str) -> list[str]:
+    return [line.split()[1] for line in text.splitlines() if line.startswith("FAIL")]
+
+
+# --- The whole run ----------------------------------------------------------------
+
+
+def test_a_healthy_deployment_passes_every_check(bundle: Path, tmp_path: Path) -> None:
+    host = FakeHost()
+    rc, out, _ = _run(bundle, host, tmp_path)
+    assert rc == 0, out
+    assert _failed(out) == []
+    assert f"Compose bundle {VERSION}: every check passed" in out
+    calls = host.compose_calls()
+    # restart, then a stop that keeps the volumes, then a start, then the cleanup
+    order = [c[0] for c in calls if c[0] in ("restart", "down", "up")]
+    assert order == ["up", "restart", "up", "down", "up", "down"]
+    assert calls[-1] == ("down", "-v", "--remove-orphans")
+    assert [c for c in calls if c[0] == "down"][0] == ("down",)
+    for name in ("restart", "up-again", "verify", "logs", "restart-logs", "up-again-logs",
+                 "port", "auth", "teardown"):
+        assert f"PASS  {name} " in out
+
+
+def test_env_file_is_private_and_names_the_data_dir(bundle: Path, tmp_path: Path) -> None:
+    host = FakeHost()
+    _run(bundle, host, tmp_path, keep=True)
+    env = tmp_path / "work" / f"novafabric-compose-{VERSION}" / ".env"
+    assert stat.S_IMODE(env.stat().st_mode) == 0o600
+    lines = env.read_text(encoding="utf-8").splitlines()
+    assert lines[0].startswith("NOVA_POSTGRES_PASSWORD=") and len(lines[0]) == 23 + 64
+    assert lines[1] == f"NOVA_DATA_DIR={tmp_path / 'work' / 'data'}"
+    assert (tmp_path / "work" / "data" / "capsules").is_dir()
+    assert (tmp_path / "work" / "data" / "nova").is_dir()
+
+
+def test_keep_leaves_the_stack_and_volumes(bundle: Path, tmp_path: Path) -> None:
+    host = FakeHost()
+    rc, out, _ = _run(bundle, host, tmp_path, keep=True)
+    assert rc == 0, out
+    assert ("down", "-v", "--remove-orphans") not in host.compose_calls()
+
+
+def test_sudo_chown_gives_the_data_dir_to_the_container_user(
+    bundle: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(smoke.os, "getuid", lambda: 1001)
+    host = FakeHost()
+    _run(bundle, host, tmp_path, sudo_chown=True)
+    assert ("sudo", "chown", "-R", "1000:1000", str(tmp_path / "work" / "data")) in host.calls
+
+
+# --- What it refuses to touch -------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("containers", "volumes"),
+    [(["novafabric-nova-1"], []), ([], ["novafabric_pg-data"]), ([], ["novafabric_kuzu-data"])],
+)
+def test_an_existing_deployment_is_never_touched(
+    bundle: Path, tmp_path: Path, containers: list[str], volumes: list[str]
+) -> None:
+    host = FakeHost()
+    host.containers, host.volumes = containers, volumes
+    rc, out, _ = _run(bundle, host, tmp_path)
+    assert rc == 1
+    assert _failed(out) == ["clean-host"]
+    assert host.compose_calls() == []  # no up, and above all no down -v
+    assert not (tmp_path / "work" / f"novafabric-compose-{VERSION}").exists()
+
+
+def _rewrite(bundle: Path, edit: Any) -> None:
+    with tarfile.open(bundle, "r:gz") as tar:
+        members = [(m, tar.extractfile(m).read() if m.isfile() else None) for m in tar]  # type: ignore[union-attr]
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for m, data in edit(members):
+            tar.addfile(m, io.BytesIO(data) if data is not None else None)
+    bundle.write_bytes(buf.getvalue())
+
+
+def test_a_changed_file_fails_the_checksums(bundle: Path, tmp_path: Path) -> None:
+    def edit(members: list[Any]) -> list[Any]:
+        out = []
+        for m, data in members:
+            if m.name.endswith("/compose.yaml"):
+                data = data.replace(b"127.0.0.1:4321", b"0.0.0.0:4321")
+                m.size = len(data)
+            out.append((m, data))
+        return out
+
+    _rewrite(bundle, edit)
+    host = FakeHost()
+    rc, out, _ = _run(bundle, host, tmp_path)
+    assert rc == 1
+    assert _failed(out) == ["sha256sums"]
+    assert "compose.yaml: checksum does not match" in out
+    assert not any(c[0] in ("pull", "up") for c in host.compose_calls())
+
+
+@pytest.mark.parametrize("kind", ["symlink", "traversal", "second-top"])
+def test_an_unsafe_archive_is_not_unpacked(bundle: Path, tmp_path: Path, kind: str) -> None:
+    def edit(members: list[Any]) -> list[Any]:
+        top = members[0][0].name.split("/", 1)[0]
+        extra = tarfile.TarInfo(
+            {"symlink": f"{top}/link", "traversal": f"{top}/../escape",
+             "second-top": "novafabric-compose-9.9.9/compose.yaml"}[kind]
+        )
+        if kind == "symlink":
+            extra.type, extra.linkname = tarfile.SYMTYPE, "/etc/passwd"
+            return [*members, (extra, None)]
+        extra.size = 1
+        return [*members, (extra, b"x")]
+
+    _rewrite(bundle, edit)
+    host = FakeHost()
+    rc, out, _ = _run(bundle, host, tmp_path)
+    assert rc == 1
+    assert _failed(out) == ["unpack"]
+    assert not (tmp_path / "escape").exists()
+    assert not (tmp_path / "work" / "novafabric-compose-9.9.9").exists()
+    assert host.compose_calls() == []
+
+
+# --- What counts as a failure -------------------------------------------------------
+
+
+def test_a_failing_preflight_stops_before_anything_starts(bundle: Path, tmp_path: Path) -> None:
+    host = FakeHost()
+    host.preflight_rc = 1
+    rc, out, _ = _run(bundle, host, tmp_path)
+    assert rc == 1
+    assert _failed(out) == ["preflight"]
+    assert "FAIL  port" in out
+    assert not any(c[0] == "up" for c in host.compose_calls())
+
+
+@pytest.mark.parametrize(
+    "publishers",
+    [
+        [("nova", "0.0.0.0", 4321)],
+        [("nova", "127.0.0.1", 4321), ("nova", "0.0.0.0", 4321)],  # also public
+        [("nova", "127.0.0.1", 4321), ("postgres", "0.0.0.0", 5432)],
+        [],
+    ],
+)
+def test_any_published_port_but_the_loopback_dashboard_fails(
+    bundle: Path, tmp_path: Path, publishers: list[tuple[str, str, int]]
+) -> None:
+    host = FakeHost()
+    host.publishers = publishers
+    rc, out, _ = _run(bundle, host, tmp_path)
+    assert rc == 1
+    assert _failed(out) == ["port"]
+    assert host.compose_calls()[-1] == ("down", "-v", "--remove-orphans")
+
+
+def test_the_older_json_array_form_of_compose_ps_is_read(bundle: Path, tmp_path: Path) -> None:
+    host = FakeHost()
+    host.ndjson = False
+    rc, out, _ = _run(bundle, host, tmp_path)
+    assert rc == 0, out
+
+
+def test_an_api_that_answers_without_a_token_fails(bundle: Path, tmp_path: Path) -> None:
+    host = FakeHost()
+    host.unauth_status = 200
+    rc, out, _ = _run(bundle, host, tmp_path)
+    assert rc == 1
+    assert _failed(out) == ["auth"]
+    assert "without a token answered 200" in out
+
+
+@pytest.mark.parametrize("split", [0, 5, 21, 31, 38, 43])
+def test_a_token_in_the_logs_fails_even_when_the_banner_wraps_it(
+    bundle: Path, tmp_path: Path, split: int
+) -> None:
+    host = FakeHost()
+    host.logs = f"nova-1  | │ http://0.0.0.0:4321/dashboard?token={TOKEN[:split]} │\n" \
+        f"nova-1  | │ {TOKEN[split:]} │\n"
+    rc, out, _ = _run(bundle, host, tmp_path)
+    assert rc == 1
+    # Not fatal: every later check still runs, and the logs are read again after
+    # each restart.
+    assert _failed(out) == ["logs", "restart-logs", "up-again-logs"]
+    assert "docker compose logs contain the token" in out
+    assert "PASS  up-again " in out
+    assert TOKEN not in out
+
+
+def test_the_password_in_the_logs_fails(bundle: Path, tmp_path: Path) -> None:
+    host = FakeHost()
+    host.password_in_logs = True
+    rc, out, _ = _run(bundle, host, tmp_path)
+    assert rc == 1
+    assert _failed(out) == ["logs", "restart-logs", "up-again-logs"]
+    assert "contain the password" in out
+
+
+def test_a_token_logged_only_after_a_restart_fails(bundle: Path, tmp_path: Path) -> None:
+    host = FakeHost()
+    host.logs_after_restart = f"nova-1 | open /dashboard?token={TOKEN}\n"
+    rc, out, _ = _run(bundle, host, tmp_path)
+    assert rc == 1
+    assert _failed(out) == ["restart-logs", "up-again-logs"]
+    assert "PASS  logs " in out
+
+
+@pytest.mark.parametrize("version", ["0.110.0", "0.109.0"])
+def test_releases_that_print_their_token_warn_instead_of_failing(
+    tmp_path: Path, version: str
+) -> None:
+    host = FakeHost()
+    host.logs = f"nova-1 | open http://0.0.0.0:4321/dashboard?token={TOKEN}\n"
+    rc, out, _ = _run(_build(tmp_path, version), host, tmp_path)
+    assert rc == 0, out
+    assert f"WARN  logs             docker compose logs contain the token: {version}" in out
+    assert TOKEN not in out
+
+
+def test_an_older_release_still_fails_on_the_password(tmp_path: Path) -> None:
+    host = FakeHost()
+    host.logs = f"nova-1 | token={TOKEN}\n"
+    host.password_in_logs = True
+    rc, out, _ = _run(_build(tmp_path, "0.110.0"), host, tmp_path)
+    assert rc == 1
+    assert "contain the password and the token" in out
+
+
+def test_a_capture_without_a_run_id_fails(bundle: Path, tmp_path: Path) -> None:
+    host = FakeHost()
+    host.capture_out = "Capsule written\n"
+    rc, out, _ = _run(bundle, host, tmp_path)
+    assert rc == 1
+    assert _failed(out) == ["capture"]
+
+
+def test_an_unsigned_capsule_fails(bundle: Path, tmp_path: Path) -> None:
+    host = FakeHost()
+    host.verify_out = "No .seal/ directory found\n"
+    rc, out, _ = _run(bundle, host, tmp_path)
+    assert rc == 1
+    assert _failed(out) == ["verify"]
+
+
+def test_a_capsule_the_dashboard_does_not_list_fails(bundle: Path, tmp_path: Path) -> None:
+    host = FakeHost()
+    host.lists_runs = False
+    rc, out, _ = _run(bundle, host, tmp_path)
+    assert rc == 1
+    assert _failed(out) == ["verify"]
+    assert "is not listed by GET /api/runs" in out
+
+
+def test_a_token_that_changes_across_a_restart_fails(bundle: Path, tmp_path: Path) -> None:
+    host = FakeHost()
+    host.tokens = [TOKEN, TOKEN.swapcase()]
+    rc, out, _ = _run(bundle, host, tmp_path)
+    assert rc == 1
+    assert _failed(out) == ["restart"]
+    assert "changed" in out
+
+
+def test_a_database_that_does_not_survive_down_and_up_fails(bundle: Path, tmp_path: Path) -> None:
+    host = FakeHost()
+    host.lose_marker_on_down = True
+    rc, out, _ = _run(bundle, host, tmp_path)
+    assert rc == 1
+    assert _failed(out) == ["up-again-db"]
+    assert "PASS  restart " in out  # a restart keeps the row; the down loses it
+
+
+@pytest.mark.parametrize("step", [("pull",), ("up",), ("restart",), ("config",)])
+def test_a_failing_compose_command_fails_and_still_cleans_up(
+    bundle: Path, tmp_path: Path, step: tuple[str, ...]
+) -> None:
+    host = FakeHost()
+    host.fail_on = ("docker", "compose", *step)
+    rc, out, _ = _run(bundle, host, tmp_path)
+    assert rc == 1
+    assert len(_failed(out)) == 1
+    assert "simulated failure" in out
+    assert host.compose_calls()[-1] == ("down", "-v", "--remove-orphans")
+
+
+@pytest.mark.parametrize("split", [None, 7, 30])
+def test_diagnostics_never_print_the_token_or_the_password(
+    bundle: Path, tmp_path: Path, split: int | None
+) -> None:
+    host = FakeHost()
+    host.unauth_status = 200  # fatal after the token was read
+    host.logs = (
+        f"nova-1 | token={TOKEN}\n" if split is None
+        else f"nova-1 | token={TOKEN[:split]}\nnova-1 | {TOKEN[split:]}\n"
+    )
+    host.password_in_logs = True
+    rc, out, s = _run(bundle, host, tmp_path)
+    assert rc == 1
+    assert "--- docker compose logs" in out
+    assert TOKEN not in out
+    assert TOKEN[:12] not in out and TOKEN[-12:] not in out
+    password = s.secrets_seen[0]
+    assert len(password) == 64 and password not in out
+    assert "<redacted>" in out
+
+
+def test_cli_requires_a_workdir(bundle: Path) -> None:
+    with pytest.raises(SystemExit) as exc:
+        smoke.main([str(bundle)])
+    assert exc.value.code == 2
+
+
+def test_a_workdir_that_is_not_empty_is_refused(bundle: Path, tmp_path: Path) -> None:
+    (tmp_path / "work" / "data").mkdir(parents=True)
+    host = FakeHost()
+    rc, out, _ = _run(bundle, host, tmp_path)
+    assert rc == 1
+    assert _failed(out) == ["unpack"]
+    assert "is not empty" in out
+    assert not any(c[0] == "sudo" for c in host.calls)
+
+
+@pytest.mark.parametrize(
+    ("sums", "message"),
+    [
+        ("", "does not list exactly"),
+        ("not a checksum line", "malformed SHA256SUMS line"),
+        ("drop-env", "unlisted: ['env.example']"),
+    ],
+)
+def test_sha256sums_must_list_every_file_well_formed(
+    bundle: Path, tmp_path: Path, sums: str, message: str
+) -> None:
+    def edit(members: list[Any]) -> list[Any]:
+        out = []
+        for m, data in members:
+            if m.name.endswith("/SHA256SUMS"):
+                if sums == "drop-env":
+                    data = b"".join(
+                        line + b"\n" for line in data.splitlines() if b"env.example" not in line
+                    )
+                else:
+                    data = sums.encode()
+                m.size = len(data)
+            out.append((m, data))
+        return out
+
+    _rewrite(bundle, edit)
+    host = FakeHost()
+    rc, out, _ = _run(bundle, host, tmp_path)
+    assert rc == 1
+    assert _failed(out) == ["sha256sums"]
+    assert message in out
+
+
+def test_commands_run_without_compose_environment_overrides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COMPOSE_PROJECT_NAME", "prod")
+    monkeypatch.setenv("COMPOSE_FILE", "/srv/prod/compose.yaml")
+    monkeypatch.setenv("DOCKER_HOST", "unix:///run/docker.sock")
+    res = smoke.run_command(["env"], tmp_path, 10)
+    assert res.returncode == 0
+    assert "COMPOSE_" not in res.stdout
+    assert "DOCKER_HOST=unix:///run/docker.sock" in res.stdout
+

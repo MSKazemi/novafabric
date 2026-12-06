@@ -38,6 +38,21 @@ longer forwards the submitting shell's environment (ADR-0270).
   image exactly the checked one. From v0.110.0 on, a tag without the builder fails the run. A
   bundle failure does not hold back the manifest. `docs/installation.md` gives the
   `cosign verify-blob` command and the version check to run after it.
+- **Each Compose release bundle is deployed on a clean runner before it is signed (experimental,
+  #230).** `scripts/compose_bundle_smoke.py <bundle> --workdir <dir>` follows the bundle README
+  from the archive as shipped. It checks `SHA256SUMS`, runs the preflight and
+  `docker compose config`, then pulls and starts the stack. It checks that the only published
+  port is the dashboard's, on 127.0.0.1, and that `/api/runs` answers 401 with no token or a
+  wrong token and 200 with the token from `/data/nova/.serve-token`. It checks that neither the
+  token nor the password appears in the logs, and that a capture sealed after `nova seal init`
+  passes `nova verify` and is listed. It then runs `docker compose restart` and a `down`/`up`,
+  each time checking the logs again and that the token, the capsule and a PostgreSQL row are
+  still there, and finishes with `down -v`. Releases up to 0.110.0 print the dashboard URL with
+  its token in the container log, so for them a token in the logs is a warning, not a failure.
+  It refuses to run where a `novafabric` project or its volumes already exist or the work
+  directory is not empty, and runs Docker without `COMPOSE_*` variables. The release check
+  runs it in a new `compose-smoke` job with no token, and signs and attaches a bundle only after
+  it passes. Standard library only.
 - **Post-publication release check with a signed manifest (experimental, #221).** A new workflow,
   `verify-release.yml`, runs daily and on demand. From a clean runner it checks every public
   channel of the latest release:
@@ -96,6 +111,12 @@ longer forwards the submitting shell's environment (ADR-0270).
   `/api/docs`. The dashboard link is unchanged.
 
 ### Fixed
+
+- **The Compose bundle README sent operators to the container log for the dashboard token.**
+  Since `nova serve` stopped printing its token where stdout is not a terminal, that log shows
+  only a fingerprint. The README now prints the token with
+  `docker compose exec -T nova cat /data/nova/.serve-token` and says to send it as a Bearer
+  header from scripts. The bundle smoke checks that the token stays out of the logs.
 
 - **`scripts/build_compose_bundle.py` refuses an `image:` line it cannot parse.** A line with a
   trailing comment, a quoted key or list/flow syntax did not match the builder's pattern. It

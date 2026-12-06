@@ -333,10 +333,33 @@ It reads `.env` next to that `compose.yaml`. Its disk thresholds (WARN under
 characters) are heuristics, not measured requirements. It FAILs on the
 unrendered template in `deploy/docker/release/`; point it at a built bundle.
 
-Not yet: an automated clean-host smoke of the bundle (pull, config validation,
-start, health, evidence create/verify, restart, persistence check). The rollback path in the bundle README (an older
-image starting against a schema a newer release migrated) is not tested;
-the README tells you to take a `pg_dump` before upgrading for that reason.
+Every bundle is deployed on a clean CI runner before it is signed:
+[`scripts/compose_bundle_smoke.py`](../scripts/compose_bundle_smoke.py)
+follows the bundle README from the archive as shipped. It checks `SHA256SUMS`,
+runs the preflight and `docker compose config`, pulls the images and starts
+the stack. It checks that the only published port is the dashboard's, on
+127.0.0.1, and that `/api/runs` refuses no token and a wrong one but accepts
+the token from `/data/nova/.serve-token`. It checks that neither the token
+nor the password appears in `docker compose logs`, and that a `nova capture`
+sealed after `nova seal init` passes `nova verify` and is listed by the
+dashboard. Then it restarts the stack, stops and starts it again, and checks
+each time that the logs still hold no secret and that the token, the capsule
+and a PostgreSQL row are still there. Releases up to v0.110.0 print the
+dashboard URL with its token in the container log (their bundle README says
+so), so for them a token in the logs is a `WARN`; from the next release it
+fails the smoke. To run it yourself, on a host with no NovaFabric deployment
+(it refuses to start next to a `novafabric` project, needs an empty
+`--workdir`, ignores `COMPOSE_*` variables, and removes its own volumes at
+the end):
+
+```bash
+python3 scripts/compose_bundle_smoke.py novafabric-compose-<version>.tar.gz \
+  --workdir /tmp/compose-smoke --sudo-chown
+```
+
+Not yet: the rollback path in the bundle README (an older image starting
+against a schema a newer release migrated) is not tested; the README tells
+you to take a `pg_dump` before upgrading for that reason.
 
 ## Air-gap release directory (experimental)
 
