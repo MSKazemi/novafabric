@@ -248,7 +248,7 @@ def test_a_private_checkout_scans_only_published_files(
         root / "scripts" / "a.sh",
         root / "scripts" / "secret" / "b.sh",
         root / "scripts" / "notes" / "c.sh",
-        root / "bench" / "d.sh",
+        root / "lab" / "d.sh",
         root / ".github" / "workflows" / "e.yml",
     ]
     kept = {p.relative_to(root).as_posix() for p in _published(files)}
@@ -259,5 +259,5 @@ def test_a_public_checkout_scans_every_tracked_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setitem(globals(), "ROOT", tmp_path)
-    files = [tmp_path / "bench" / "d.sh", tmp_path / "scripts" / "a.sh"]
+    files = [tmp_path / "lab" / "d.sh", tmp_path / "scripts" / "a.sh"]
     assert _published(files) == files
