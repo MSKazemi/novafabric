@@ -202,8 +202,8 @@ longer forwards the submitting shell's environment (ADR-0270).
   this step. The checks now use here-strings. The local stop hook had the same pattern on
   `git status` and could skip its tests; it now lets grep read everything. A new guard test,
   `tests/docs/test_no_pipe_into_quiet_grep.py`, scans every YAML file under `.github/` and every
-  tracked shell script that sets `pipefail`. It fails on a pipe into `grep`, `egrep` or `rg` with
-  `-q`, `-m`, `-l` or their long forms.
+  tracked `*.sh`, `*.bash` or `*.sbatch` script that sets `pipefail`. It fails on a pipe into
+  `grep`, `egrep` or `rg` with `-q`, `-m`, `-l` or their long forms.
 
 - **The HPC test cluster's Kafka no longer registers its controller as `0.0.0.0`.**
   `deploy/hpc/test-cluster/docker-compose.yml` set `CONTROLLER://0.0.0.0:9093`. Kafka 3.7.0, the
