@@ -1,8 +1,8 @@
 # Report what the wider release verdict says about one release tag (issue #219).
 #
 # Report only. It publishes nothing, writes nothing and fails no release: the
-# production gate is still require-green-ci.yml (CI on the tagged commit). Dispatch
-# it from main, so the evaluator is main's copy and not the candidate's.
+# production gate is still require-green-ci.yml (CI on the tagged commit). It runs
+# only when dispatched from main, so the evaluator is main's copy, not the candidate's.
 name: Release verdict dry run
 
 on:
@@ -24,7 +24,8 @@ jobs:
   verdict:
     name: release verdict (dry run)
     runs-on: ubuntu-24.04
-    if: github.repository == 'MSKazemi/novafabric'
+    # Only main's copy of the evaluator reports; a dispatch from any other ref is skipped.
+    if: github.repository == 'MSKazemi/novafabric' && github.ref == 'refs/heads/main'
     timeout-minutes: 10
     permissions:
       actions: read

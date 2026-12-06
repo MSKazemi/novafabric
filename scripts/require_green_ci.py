@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -374,6 +375,9 @@ def parse_runs(payload: Any) -> tuple[dict[str, Any], ...]:
             raise EvidenceError(f"run {rid}: conclusion missing or malformed")
         # GitHub sends null for a deleted fork and for a run with no branch. Such a run is
         # parsed, not fatal: whether it matters depends on its event (see _evaluate).
+        for field in ("head_branch", "head_repository"):
+            if field not in raw:
+                raise EvidenceError(f"run {rid}: {field} missing")
         if not isinstance(raw.get("head_branch"), str | None):
             raise EvidenceError(f"run {rid}: head_branch is not a string or null")
         if repo is not None and (
@@ -634,7 +638,7 @@ def gather_evidence(
             }
         except EvidenceError as exc:
             out[spec.key] = exc
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+        except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as exc:
             out[spec.key] = EvidenceError(f"fetch failed: {type(exc).__name__}: {exc}")
         else:
             out[spec.key] = Evidence(runs, jobs)
@@ -699,19 +703,18 @@ def dry_run_report(
     *,
     now: datetime,
 ) -> tuple[ReleaseVerdict, list[str]]:
-    """The verdict for *req*, plus one line per check: what a release would face today.
+    """The verdict for *req*, plus one line per check, as a gate starting now would see it.
 
-    Evaluated as if the wait were over, so evidence still missing counts as missing.
+    A check whose run is still going, or that has no usable run yet, stays ``PENDING``: a
+    gate would wait for it, and would turn it into the check's failure only at its timeout.
     """
     lines = [f"release verdict dry run: {req.ref} at {req.sha} (policy {req.policy_digest[:12]})"]
     for problem in _identity_problems(req):
         lines.append(f"  identity INVALID   {problem}")
     for spec in policy:
         state, reason = _evaluate(spec, evidence.get(spec.key), req, now)
-        if spec.level == "mandatory" and state == "PENDING":
-            state = spec.on_failure
         lines.append(f"  {spec.level:<13} {state:<8} {reason}")
-    result = decide_release(policy, req, evidence, now=now, waited=1.0, timeout=0.0)
+    result = decide_release(policy, req, evidence, now=now, waited=0.0, timeout=1.0)
     lines.append(f"  note: {_DRY_RUN_NOTE}")
     lines.append(f"verdict: {result.state} (dry run: nothing is published or blocked)")
     return result, lines
@@ -738,14 +741,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--verdict-dry-run",
         metavar="TAG",
-        default="",
+        default=None,
         help="report what the wider release verdict says about TAG (vX.Y.Z); "
         "report only: it never publishes and exits 0 whatever the verdict",
     )
     args = parser.parse_args(argv)
 
     token = os.environ.get("GITHUB_TOKEN", "")
-    if args.verdict_dry_run:
+    if args.verdict_dry_run is not None:
         if not (args.repo and token):
             print("require-green-ci: need --repo and GITHUB_TOKEN", file=sys.stderr)
             return 2
@@ -753,15 +756,28 @@ def main(argv: list[str] | None = None) -> int:
             # The tag's own commit is the candidate: the dry run is dispatched from main
             # (the trusted evaluator), so GITHUB_SHA is not the release commit.
             lines = verdict_dry_run(_github_fetch(token), args.repo, args.verdict_dry_run)
-        except (EvidenceError, OSError, ValueError) as exc:
-            print(f"require-green-ci: dry run could not gather facts: {exc}", file=sys.stderr)
+        except (
+            EvidenceError,
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            http.client.HTTPException,
+        ) as exc:
+            print(
+                f"require-green-ci: dry run could not gather facts: {type(exc).__name__}: {exc}",
+                file=sys.stderr,
+            )
             return 2
         report = "\n".join(lines)
         print(report)
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary:
-            with open(summary, "a", encoding="utf-8") as fh:
-                fh.write(f"```\n{report}\n```\n")
+            try:
+                with open(summary, "a", encoding="utf-8") as fh:
+                    fh.write(f"```\n{report}\n```\n")
+            except OSError as exc:  # the report is already in the log
+                print(f"require-green-ci: job summary not written: {exc}", file=sys.stderr)
         return 0
 
     if not (args.repo and args.sha and token):

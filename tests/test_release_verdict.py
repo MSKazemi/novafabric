@@ -844,6 +844,7 @@ def test_26b_the_dry_run_workflow_cannot_publish_or_gate_anything() -> None:
     assert doc["permissions"] == {"contents": "read"}
     for job in doc["jobs"].values():
         assert set(job["permissions"].values()) == {"read"}
+        assert "github.ref == 'refs/heads/main'" in job["if"]  # main's evaluator only
         assert "secrets" not in str(job)
     # No publishing workflow waits on it, so its verdict cannot hold a release.
     for wf in sorted((REPO / ".github" / "workflows").glob("*.yml")):
@@ -1009,17 +1010,38 @@ def test_29_with_every_implemented_check_green_the_real_manifest_still_blocks() 
     assert lines[-1].startswith("verdict: BLOCK (dry run")
 
 
-def test_29b_missing_evidence_is_reported_as_the_check_s_failure_not_pending() -> None:
+def test_29b_missing_evidence_is_reported_pending_as_a_gate_would_wait_for_it() -> None:
     fetch, _ = _api()
     req = gate.gather_request(fetch, CANON, DRY_TAG, gate.RELEASE_POLICY_V1)
     ev = gate.gather_evidence(fetch, CANON, req.sha, gate.RELEASE_POLICY_V1)
     _, lines = gate.dry_run_report(gate.RELEASE_POLICY_V1, req, ev, now=NOW)
     ci_line = next(line for line in lines if " ci: " in line)
-    assert " FAIL " in ci_line and "no eligible run" in ci_line
-    assert not any(" PENDING " in line and "mandatory" in line for line in lines)
+    assert " PENDING " in ci_line and "no eligible run" in ci_line
 
 
-@pytest.mark.parametrize("tag", ["0.110.0", "v0.110", "main", "v0.110.0-rc1", "v0.110.0\n"])
+def test_29c_a_run_still_in_progress_is_pending_not_failed() -> None:
+    spec = spec_of("ci", gate.RELEASE_POLICY_V1)
+    going = run(88, spec.workflow_path, sha=DRY_SHA, status="in_progress", conclusion=None)
+    fetch, _ = _api(runs={"ci.yml": [going]}, jobs={88: [job("lint", None, "in_progress")]})
+    req = gate.gather_request(fetch, CANON, DRY_TAG, gate.RELEASE_POLICY_V1)
+    ev = gate.gather_evidence(fetch, CANON, req.sha, gate.RELEASE_POLICY_V1)
+    _, lines = gate.dry_run_report(gate.RELEASE_POLICY_V1, req, ev, now=NOW)
+    ci_line = next(line for line in lines if " ci: " in line)
+    assert " PENDING " in ci_line and "in_progress" in ci_line
+
+
+@pytest.mark.parametrize("field", ["head_branch", "head_repository"])
+def test_29d_a_run_missing_an_identity_field_is_an_evidence_error(field: str) -> None:
+    spec = spec_of("ci", gate.RELEASE_POLICY_V1)
+    bad = run(89, spec.workflow_path, sha=DRY_SHA)
+    del bad[field]
+    fetch, _ = _api(runs={"ci.yml": [bad]})
+    ev = gate.gather_evidence(fetch, CANON, DRY_SHA, gate.RELEASE_POLICY_V1)
+    assert isinstance(ev["ci"], gate.EvidenceError)
+    assert field in str(ev["ci"])
+
+
+@pytest.mark.parametrize("tag", ["", "0.110.0", "v0.110", "main", "v0.110.0-rc1", "v0.110.0\n"])
 def test_30_the_dry_run_refuses_anything_but_a_release_tag(tag: str) -> None:
     fetch, seen = _api()
     with pytest.raises(gate.EvidenceError):
@@ -1041,6 +1063,45 @@ def test_30b_the_cli_reports_and_exits_0_whatever_the_verdict(
     assert out.splitlines()[-1].startswith("verdict: BLOCK")
     assert f"at {DRY_SHA}" in out  # the tag's commit, not the caller's --sha
     assert "verdict: BLOCK" in summary.read_text()
+
+
+def test_30d_an_empty_tag_is_refused_not_mistaken_for_the_production_check(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fetch, seen = _api()
+    monkeypatch.setattr(gate, "_github_fetch", lambda token: fetch)
+    monkeypatch.setenv("GITHUB_TOKEN", "x")
+    monkeypatch.setattr(gate, "wait_for_green", lambda *a, **k: pytest.fail("production path ran"))
+    assert gate.main(["--repo", CANON, "--sha", OTHER_SHA, "--verdict-dry-run", ""]) == 2
+    assert seen == []
+    assert "not a release tag" in capsys.readouterr().err
+
+
+def test_30e_a_truncated_http_answer_exits_2_not_a_traceback(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import http.client
+
+    def fetch(path: str) -> dict[str, Any]:
+        raise http.client.IncompleteRead(b"{")
+
+    monkeypatch.setattr(gate, "_github_fetch", lambda token: fetch)
+    monkeypatch.setenv("GITHUB_TOKEN", "x")
+    assert gate.main(["--repo", CANON, "--verdict-dry-run", DRY_TAG]) == 2
+    assert "IncompleteRead" in capsys.readouterr().err
+
+
+def test_30f_an_unwritable_job_summary_still_reports_and_exits_0(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    fetch, _ = _api()
+    monkeypatch.setattr(gate, "_github_fetch", lambda token: fetch)
+    monkeypatch.setenv("GITHUB_TOKEN", "x")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "missing-dir" / "summary.md"))
+    assert gate.main(["--repo", CANON, "--verdict-dry-run", DRY_TAG]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.splitlines()[-1].startswith("verdict: BLOCK")
+    assert "job summary not written" in captured.err
 
 
 def test_30c_the_cli_exits_2_when_the_facts_cannot_be_gathered(
