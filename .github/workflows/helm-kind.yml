@@ -152,6 +152,12 @@ jobs:
         uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
           cluster_name: ${{ env.KIND_CLUSTER }}
+          # Pinned: the Kind release and its Kubernetes 1.37.0 node image by digest, as
+          # listed in the Kind v0.33.0 release notes. scripts/chart_schema_check.sh
+          # validates the chart against the same Kubernetes version
+          # (tests/docs/test_helm_kind_workflow.py keeps the two equal).
+          version: v0.33.0
+          node_image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
           wait: 120s
           # The post step also tries to remove a `kind-registry` container, which
           # this job never creates (registry: false), and prints "No such

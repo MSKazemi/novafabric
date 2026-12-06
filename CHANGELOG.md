@@ -13,6 +13,11 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Changed
 
+- **The Helm Kind job pins its Kubernetes version.** `helm-kind.yml` now installs Kind v0.33.0 with
+  the `kindest/node:v1.37.0` image pinned by digest, instead of the Kind action's default, which
+  could change with an action update. The chart's kubeconform check validates against the same
+  Kubernetes 1.37.0, and a test keeps the two equal.
+
 - **`main` now requires the `ci-ok` check.** A ruleset refuses a merge or push to `main` until
   `ci-ok` (the last job of `ci.yml`, red when any job there failed or was cancelled) passed on
   that commit; there is no admin bypass. `docs/ci.md` describes the rule and the emergency path,

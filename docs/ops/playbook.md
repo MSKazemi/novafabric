@@ -69,9 +69,10 @@ runs for each one), see the [deployment matrix](deployment-matrix.md).
 - No Kubernetes version is tested. v0.109.0's CI lints and packages the chart (`release-toolchain.yml`,
   `publish-chart.yml`) but never installs it into a cluster. **New in v0.110.0, experimental:**
   `helm-kind.yml` installs the chart in server mode in a Kind cluster, then upgrades and rolls it back,
-  on pull requests that touch the chart or the server and nightly. The workflow pins no Kubernetes
-  version (it takes the default node image of `helm/kind-action` v1.15.2), so this page still names no
-  supported Kubernetes version. Since the release after v0.110.0 the same job also upgrades the newest
+  on pull requests that touch the chart or the server and nightly. Since the release after v0.110.0
+  the workflow pins Kind v0.33.0 and its Kubernetes **1.37.0** node image by digest. That is the only
+  version the chart is installed on, so this page still names no supported range of Kubernetes
+  versions. Since the release after v0.110.0 the same job also upgrades the newest
   published chart and image to the tree's, and rolls back.
 
 ---
