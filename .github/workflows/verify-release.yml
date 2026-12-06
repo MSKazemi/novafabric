@@ -30,6 +30,14 @@ name: Verify published release
 #    anyone can rebuild the same bytes from the tag and that digest. A tag that
 #    predates the builder gets no bundle. An attached bundle must carry a valid
 #    signature and be byte-identical to this rebuild.
+# 3b. `compose-smoke` (no permissions) deploys a bundle that is not attached yet
+#    on the runner with Docker Compose, as its README tells an operator
+#    (scripts/compose_bundle_smoke.py): pull, preflight, start, the dashboard on
+#    127.0.0.1 only, token auth, no secret in the logs, a sealed capture that
+#    verifies, then a restart and a down/up that keep the token, the capsule and
+#    the database. A bundle is signed only after this job passes. Like `smoke`,
+#    it runs downloaded code (the image, the tagged preflight) in a job that
+#    holds no token.
 # 4. `sign` (OIDC token only) signs the manifest and the Compose bundle keyless
 #    with cosign, as the image is signed, and verifies each signature against
 #    this workflow's identity on main.
@@ -446,6 +454,7 @@ jobs:
       built: ${{ steps.build.outputs.built }}
       file: ${{ steps.build.outputs.file }}
       attach: ${{ steps.decide.outputs.attach }}
+      smoke: ${{ steps.decide.outputs.smoke }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -562,17 +571,34 @@ jobs:
           PRESENT: ${{ steps.attached.outputs.present }}
         run: |
           set -euo pipefail
+          # A bundle not attached yet is deployed by the compose-smoke job, on any
+          # ref and event; it is signed and attached only from main, as scheduled or
+          # asked for, and only after that smoke passed.
           attach=false
-          if [ "$BUILT" = "true" ] && [ "$GITHUB_REF" = "refs/heads/main" ] && [ "$PRESENT" = "false" ]; then
-            if [ "$EVENT_NAME" = "schedule" ] || [ "$INPUT_ATTACH" = "true" ]; then
-              attach=true
+          smoke=false
+          if [ "$BUILT" = "true" ] && [ "$PRESENT" = "false" ]; then
+            smoke=true
+            if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+              if [ "$EVENT_NAME" = "schedule" ] || [ "$INPUT_ATTACH" = "true" ]; then
+                attach=true
+              fi
             fi
           fi
           echo "attach=$attach" >> "$GITHUB_OUTPUT"
-          echo "attach=$attach"
+          echo "smoke=$smoke" >> "$GITHUB_OUTPUT"
+          echo "attach=$attach smoke=$smoke"
 
-      - name: Keep the Compose bundle for the signing job
-        if: steps.decide.outputs.attach == 'true'
+      - name: Keep the deployment smoke for the compose-smoke job
+        if: steps.decide.outputs.smoke == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compose-smoke-tool
+          path: scripts/compose_bundle_smoke.py
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Keep the Compose bundle for the smoke and signing jobs
+        if: steps.decide.outputs.smoke == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: compose-bundle
@@ -580,8 +606,38 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  compose-smoke:
+    needs: compose
+    if: github.repository == 'MSKazemi/novafabric' && needs.compose.outputs.smoke == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    # Runs the published image and the tagged preflight: no token at all.
+    permissions: {}
+    steps:
+      - name: Fetch the Compose bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: compose-bundle
+          path: bundle
+
+      - name: Fetch the deployment smoke
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: compose-smoke-tool
+          path: tool
+
+      - name: Deploy the bundle and check it end to end
+        env:
+          FILE: ${{ needs.compose.outputs.file }}
+        run: |
+          set -euo pipefail
+          # The runner user is not uid 1000, the container user: the README's
+          # `sudo chown` step, which --sudo-chown runs.
+          python3 -I tool/compose_bundle_smoke.py "bundle/$FILE" \
+            --workdir "$RUNNER_TEMP/compose-smoke" --sudo-chown
+
   sign:
-    needs: [check, smoke, compose]
+    needs: [check, smoke, compose, compose-smoke]
     # A failed compose job must not hold back the manifest: each pair is decided on
     # its own. The run still fails (and alerts) on the compose failure.
     if: >-
@@ -589,7 +645,7 @@ jobs:
       && github.repository == 'MSKazemi/novafabric'
       && needs.check.result == 'success' && needs.smoke.result == 'success'
       && (needs.check.outputs.attach == 'true'
-          || (needs.compose.result == 'success' && needs.compose.outputs.attach == 'true'))
+          || (needs.compose.result == 'success' && needs.compose-smoke.result == 'success' && needs.compose.outputs.attach == 'true'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -604,7 +660,7 @@ jobs:
           path: out
 
       - name: Fetch the Compose bundle
-        if: needs.compose.result == 'success' && needs.compose.outputs.attach == 'true'
+        if: needs.compose.result == 'success' && needs.compose-smoke.result == 'success' && needs.compose.outputs.attach == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: compose-bundle
@@ -620,7 +676,7 @@ jobs:
         # about to be signed: every image line in compose.yaml must be one this check
         # can read, pinned as name:tag@sha256, the same set as bundle.json, and this
         # project's image exactly the one the check job verified.
-        if: needs.compose.result == 'success' && needs.compose.outputs.attach == 'true'
+        if: needs.compose.result == 'success' && needs.compose-smoke.result == 'success' && needs.compose.outputs.attach == 'true'
         env:
           VERSION: ${{ needs.check.outputs.version }}
           IMAGE: ${{ needs.check.outputs.image }}
@@ -679,7 +735,7 @@ jobs:
       - name: Sign each asset and verify the signature
         env:
           SIGN_MANIFEST: ${{ needs.check.outputs.attach }}
-          SIGN_COMPOSE: ${{ needs.compose.result == 'success' && needs.compose.outputs.attach || 'false' }}
+          SIGN_COMPOSE: ${{ needs.compose.result == 'success' && needs.compose-smoke.result == 'success' && needs.compose.outputs.attach || 'false' }}
           COMPOSE_FILE: ${{ needs.compose.outputs.file }}
         run: |
           set -euo pipefail
@@ -703,13 +759,13 @@ jobs:
           retention-days: 30
 
   attach:
-    needs: [check, compose, sign]
+    needs: [check, compose, compose-smoke, sign]
     if: >-
       !cancelled()
       && github.repository == 'MSKazemi/novafabric'
       && needs.sign.result == 'success'
       && (needs.check.outputs.attach == 'true'
-          || (needs.compose.result == 'success' && needs.compose.outputs.attach == 'true'))
+          || (needs.compose.result == 'success' && needs.compose-smoke.result == 'success' && needs.compose.outputs.attach == 'true'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -727,7 +783,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.check.outputs.tag }}
           ATTACH_MANIFEST: ${{ needs.check.outputs.attach }}
-          ATTACH_COMPOSE: ${{ needs.compose.result == 'success' && needs.compose.outputs.attach || 'false' }}
+          ATTACH_COMPOSE: ${{ needs.compose.result == 'success' && needs.compose-smoke.result == 'success' && needs.compose.outputs.attach || 'false' }}
           COMPOSE_FILE: ${{ needs.compose.outputs.file }}
         run: |
           set -euo pipefail

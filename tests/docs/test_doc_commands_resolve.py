@@ -112,6 +112,7 @@ _SUBSHELL = re.compile(r"\$\([^()]*\)")
 #: A preceding token that makes the next ``nova`` a name, not the program:
 #: a compose service / Helm release (``docker compose exec nova sh``,
 #: ``helm install nova …``) or an option value (``--keyring novafabric``).
+_SHORT_FLAGS = re.compile(r"^-[A-Za-z]+$")
 _NAME_CONTEXT = frozenset(
     {"exec", "logs", "restart", "stop", "start", "up", "rm", "install", "upgrade"}
 )
@@ -169,8 +170,13 @@ def _invocations_in(tokens: list[str]) -> Iterator[tuple[str, ...]]:
     for index, token in enumerate(tokens):
         if token not in _PROGRAMS:
             continue
-        before = tokens[index - 1] if index else ""
-        if before in _NAME_CONTEXT or before.startswith("--"):
+        # Step back over short flags: `docker compose exec -T nova cat …`.
+        back = index - 1
+        while back >= 0 and _SHORT_FLAGS.match(tokens[back]):
+            back -= 1
+        before = tokens[back] if back >= 0 else ""
+        previous = tokens[index - 1] if index else ""
+        if before in _NAME_CONTEXT or previous.startswith("--"):
             continue
         rest = tokens[index + 1 :]
         # `helm install nova ./chart`, a bare mention, `nova` as a release
@@ -366,6 +372,10 @@ def test_how_to_guides_outside_docs_are_scanned(guide: str) -> None:
         ("```bash\nnova eval my-agent@1.0.0\n```", "unknown command nova eval my-agent@1.0.0"),
         ("```bash\nnova seal bypass X [--valid-hours N]\n```", "unknown option --valid-hours"),
         ("`nova backup create/restore`", "unknown command nova backup restore"),
+        (
+            "```bash\ndocker compose exec -T nova nova db status\n```",
+            "unknown command nova db status",
+        ),
     ],
 )
 def test_the_checker_rejects_known_drift(snippet: str, expected: str) -> None:
@@ -389,6 +399,8 @@ def test_the_checker_rejects_known_drift(snippet: str, expected: str) -> None:
         "`nova <command> --help`",
         "```bash\nhelm install nova ./deploy/helm/novafabric\n```",
         "```bash\ndocker compose exec nova sh -c 'echo ok'\n```",
+        "```bash\ndocker compose exec -T nova cat /data/nova/.serve-token\n```",
+        "```bash\ndocker compose exec -T nova nova verify /data/capsules/X\n```",
         "```bash\n# the run id nova printed\n```",
         "`nova backup create/verify`",
         "`nova classify run --biometrics --no-affects-rights`",

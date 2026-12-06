@@ -165,6 +165,13 @@ latest GitHub Release (or the version given), it:
    keys. This is a line check, not a YAML parser: it guards the pins of a template written
    like the repository's, not a template written to evade it, which would need a malicious
    release tag. A failure in the Compose bundle fails the run but does not hold back the manifest;
+   then, in a job with no token, deploys a bundle that is not attached yet on the runner with
+   Docker Compose (`scripts/compose_bundle_smoke.py`): pull, preflight, start, no published port
+   but the dashboard's on 127.0.0.1, token auth, no secret in the logs (a token in the logs is a
+   warning for releases up to v0.110.0, which print it), a sealed capture that verifies, and a
+   restart and a stop and start that keep the token, the capsule and the database. A manual
+   check-only run deploys the bundle too, without signing it. The bundle is signed only after
+   this deployment passed;
 7. signs the manifest and the Compose bundle keyless with cosign (Sigstore: Fulcio certificate,
    Rekor log entry), as the image is signed, and uploads `release-manifest.json`,
    `novafabric-compose-<version>.tar.gz` and a `.sigstore.json` bundle for each to the GitHub

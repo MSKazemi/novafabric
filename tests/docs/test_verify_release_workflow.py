@@ -80,10 +80,11 @@ def test_triggers_are_the_daily_schedule_and_a_manual_run_only() -> None:
 def test_each_job_holds_only_the_permission_it_uses() -> None:
     assert _doc()["permissions"] == {}
     jobs = _jobs()
-    assert set(jobs) == {"check", "smoke", "compose", "sign", "attach"}
+    assert set(jobs) == {"check", "smoke", "compose", "compose-smoke", "sign", "attach"}
     assert jobs["check"]["permissions"] == {"contents": "read", "attestations": "read"}
     assert jobs["compose"]["permissions"] == {"contents": "read"}, "no signing, no upload"
     assert jobs["smoke"]["permissions"] == {}, "the job that runs downloaded code holds no token"
+    assert jobs["compose-smoke"]["permissions"] == {}, "it runs the image and the tagged preflight"
     assert jobs["sign"]["permissions"] == {"id-token": "write"}
     assert jobs["attach"]["permissions"] == {"contents": "write"}
 
@@ -92,13 +93,17 @@ def test_signing_and_attaching_run_only_after_the_check_decides_so() -> None:
     jobs = _jobs()
     assert _needs(jobs["smoke"]) == {"check"}
     assert _needs(jobs["compose"]) == {"check"}
-    assert _needs(jobs["sign"]) == {"check", "smoke", "compose"}
-    assert _needs(jobs["attach"]) == {"check", "compose", "sign"}
+    assert _needs(jobs["compose-smoke"]) == {"compose"}
+    assert _needs(jobs["sign"]) == {"check", "smoke", "compose", "compose-smoke"}
+    assert _needs(jobs["attach"]) == {"check", "compose", "compose-smoke", "sign"}
     for name in ("sign", "attach"):
         cond = " ".join(str(jobs[name]["if"]).split())
         assert "github.repository == 'MSKazemi/novafabric'" in cond
         assert "needs.check.outputs.attach == 'true'" in cond
-        assert "(needs.compose.result == 'success' && needs.compose.outputs.attach == 'true')" in cond
+        assert (
+            "(needs.compose.result == 'success' && needs.compose-smoke.result == 'success'"
+            " && needs.compose.outputs.attach == 'true')"
+        ) in cond
         # A failed compose job must not hold back the manifest, but nothing may run
         # after a cancelled run or a failed check.
         assert cond.startswith("!cancelled()")
@@ -566,17 +571,18 @@ def test_a_release_checked_under_another_namespace_gets_no_bundle(tmp_path: Path
 
 @needs_bash
 @pytest.mark.parametrize(
-    ("ref", "event", "attach_input", "built", "present", "expected"),
+    ("ref", "event", "attach_input", "built", "present", "expected", "smoke"),
     [
-        ("refs/heads/main", "schedule", "", "true", "false", "true"),
-        ("refs/heads/main", "schedule", "", "true", "true", "false"),
-        ("refs/heads/main", "schedule", "", "false", "", "false"),
-        ("refs/heads/main", "schedule", "", "false", "false", "false"),
-        ("refs/heads/main", "workflow_dispatch", "false", "true", "false", "false"),
-        ("refs/heads/main", "workflow_dispatch", "true", "true", "false", "true"),
-        ("refs/heads/main", "workflow_dispatch", "true", "false", "", "false"),
-        ("refs/heads/feature", "workflow_dispatch", "true", "true", "false", "false"),
-        ("refs/heads/feature", "schedule", "", "true", "false", "false"),
+        ("refs/heads/main", "schedule", "", "true", "false", "true", "true"),
+        ("refs/heads/main", "schedule", "", "true", "true", "false", "false"),
+        ("refs/heads/main", "schedule", "", "false", "", "false", "false"),
+        ("refs/heads/main", "schedule", "", "false", "false", "false", "false"),
+        ("refs/heads/main", "workflow_dispatch", "false", "true", "false", "false", "true"),
+        ("refs/heads/main", "workflow_dispatch", "true", "true", "false", "true", "true"),
+        ("refs/heads/main", "workflow_dispatch", "true", "false", "", "false", "false"),
+        ("refs/heads/feature", "workflow_dispatch", "true", "true", "false", "false", "true"),
+        ("refs/heads/feature", "schedule", "", "true", "false", "false", "true"),
+        ("refs/heads/feature", "workflow_dispatch", "false", "true", "true", "false", "false"),
     ],
 )
 def test_the_compose_bundle_is_attached_only_from_main_when_built_and_absent(
@@ -587,7 +593,10 @@ def test_the_compose_bundle_is_attached_only_from_main_when_built_and_absent(
     built: str,
     present: str,
     expected: str,
+    smoke: str,
 ) -> None:
+    # Every bundle not attached yet is deployed by compose-smoke, on any ref: a
+    # manual check-only run proves a bundle deploys before anyone attaches it.
     proc, outputs = _run_step(
         tmp_path,
         _step("compose", "Decide whether to sign and attach the Compose bundle"),
@@ -600,7 +609,7 @@ def test_the_compose_bundle_is_attached_only_from_main_when_built_and_absent(
         },
     )
     assert proc.returncode == 0, proc.stderr
-    assert outputs == {"attach": expected}
+    assert outputs == {"attach": expected, "smoke": smoke}
 
 
 @needs_bash
@@ -636,6 +645,41 @@ def test_no_attached_bundle_means_not_present(tmp_path: Path) -> None:
     )
     assert proc.returncode == 0, proc.stderr
     assert outputs == {"present": "false"}
+
+
+def test_the_compose_smoke_job_deploys_the_handed_on_bundle_with_no_token() -> None:
+    jobs = _jobs()
+    job = jobs["compose-smoke"]
+    assert " ".join(str(job["if"]).split()) == (
+        "github.repository == 'MSKazemi/novafabric' && needs.compose.outputs.smoke == 'true'"
+    )
+    steps = job["steps"]
+    assert not any(str(s.get("uses", "")).startswith("actions/checkout") for s in steps), (
+        "the smoke tool comes from the compose job's artifact, so this job needs no repository"
+    )
+    fetched = {s["with"]["name"] for s in steps if "download-artifact" in str(s.get("uses", ""))}
+    assert fetched == {"compose-bundle", "compose-smoke-tool"}
+    run = _runs("compose-smoke")
+    assert 'python3 -I tool/compose_bundle_smoke.py "bundle/$FILE"' in run
+    assert "--sudo-chown" in run and "--keep" not in run
+    # The compose job hands both on whenever a smoke is due, not only when attaching.
+    for name in ("Keep the deployment smoke", "Keep the Compose bundle"):
+        assert _step("compose", name)["if"] == "steps.decide.outputs.smoke == 'true'"
+    assert _step("compose", "Keep the deployment smoke")["with"]["path"] == (
+        "scripts/compose_bundle_smoke.py"
+    )
+    assert jobs["compose"]["outputs"]["smoke"] == "${{ steps.decide.outputs.smoke }}"
+
+
+def test_nothing_signs_or_attaches_the_bundle_unless_the_smoke_passed() -> None:
+    gate = (
+        "needs.compose.result == 'success' && needs.compose-smoke.result == 'success'"
+        " && needs.compose.outputs.attach"
+    )
+    text = WORKFLOW.read_text(encoding="utf-8")
+    # sign: job if, fetch, check; sign env; attach: job if, env
+    assert text.count(gate) == 6
+    assert text.count("needs.compose.outputs.attach") == 6, "every use carries the smoke gate"
 
 
 def test_attach_uploads_only_the_pairs_decided_and_in_one_call() -> None:
