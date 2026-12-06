@@ -92,7 +92,7 @@ release bundle with a read-only preflight, and a Compose stack with no demo pass
 Ansible role and an OpenTofu module; `nova doctor --check-server`; an air-gap bundle with a complete
 wheelhouse and an offline release-directory verifier; the release image scanned on both platforms
 before any production tag exists; `nova mcp serve` for the read-only MCP evidence server (works
-today; `uvx novafabric mcp serve --scope DIR` works once v0.110.0 is on PyPI); `nova serve` run
+today; `uvx novafabric mcp serve --scope DIR` works from v0.110.0, on PyPI); `nova serve` run
 identifiers checked as one path segment on every run route, tokens out of URLs and logs, single-use
 evidence download tickets, and no library or OS error text in responses (works today); the
 MetadataStore Alembic track in its own version table, with both tracks migrated in server mode

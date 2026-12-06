@@ -13,6 +13,13 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Changed
 
+- **Docs no longer contradict what shipped.**
+  - The deployment matrix no longer says the Compose release bundle is never built or started in CI. `verify-release.yml` builds it, deploys it, signs it and attaches it, and v0.110.0 carries one.
+  - The Helm row now says the Kind cluster's Kubernetes version is pinned, and that CI also upgrades from the newest published chart.
+  - The MCP pages stop saying "once v0.110.0 is on PyPI".
+  - A workflow comment now counts seven chart renders, not five.
+  - Refs #226, #242, #248.
+
 - **The synthetic workload's docs say it has no tenant dimension, and where tenant isolation is
   tested instead.** `docs/ops/synthetic-workload.md` now lists tenants under "What it does not
   cover": the workload writes in local mode, which is single-tenant. Tenant isolation is tested
