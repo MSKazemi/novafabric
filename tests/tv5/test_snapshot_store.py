@@ -111,3 +111,27 @@ def test_snapshot_overwrites_existing(tmp_path):
     result = store.get("ow_test")
     assert result is not None
     assert result["val"] == 2
+
+
+def test_default_dir_is_under_nova_home_not_the_working_directory(tmp_path, monkeypatch):
+    """A relative default wrote into the image layer and broke on a read-only root."""
+    from novafabric.serve.topology.snapshot_store_3d import SnapshotStore3D
+
+    home = tmp_path / "home"
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(home))
+    monkeypatch.delenv("TV5_SNAPSHOT_DIR", raising=False)
+    monkeypatch.chdir(cwd)
+    store = SnapshotStore3D()
+    assert store.base_dir == home / "tv5_snapshots"
+    assert (home / "tv5_snapshots" / "fine").is_dir()
+    assert list(cwd.iterdir()) == []
+
+
+def test_tv5_snapshot_dir_still_overrides_the_default(tmp_path, monkeypatch):
+    from novafabric.serve.topology.snapshot_store_3d import SnapshotStore3D
+
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("TV5_SNAPSHOT_DIR", str(tmp_path / "snaps"))
+    assert SnapshotStore3D().base_dir == tmp_path / "snaps"

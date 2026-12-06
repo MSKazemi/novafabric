@@ -41,7 +41,17 @@ class SnapshotStore3D:
         if snapshot_dir is not None:
             self.base_dir = Path(snapshot_dir)
         else:
-            self.base_dir = Path(os.getenv("TV5_SNAPSHOT_DIR", ".nova/tv5_snapshots"))
+            env = os.getenv("TV5_SNAPSHOT_DIR")
+            if env:
+                self.base_dir = Path(env)
+            else:
+                # Under nova_home() (NOVAFABRIC_HOME-aware), as cluster_store does. The
+                # old default, ".nova/tv5_snapshots" relative to the working directory,
+                # wrote into the image layer in a container (lost when it is recreated)
+                # and failed outright on a read-only root filesystem.
+                from novafabric._paths import nova_home  # noqa: PLC0415
+
+                self.base_dir = nova_home() / "tv5_snapshots"
         self.fine_dir = self.base_dir / "fine"
         self.coarse_dir = self.base_dir / "coarse"
         self.fine_dir.mkdir(parents=True, exist_ok=True)

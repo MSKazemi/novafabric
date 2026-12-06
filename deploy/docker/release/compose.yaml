@@ -21,6 +21,13 @@
 # The dashboard port is published on 127.0.0.1 only. Reach it from another
 # machine through an SSH tunnel, or put an authenticating TLS proxy in front;
 # do not change the binding to 0.0.0.0.
+#
+# Hardening: PostgreSQL sits on an internal network only (no route out, no
+# published port); `nova` joins it and a second network for its loopback port.
+# Both services drop every Linux capability (PostgreSQL adds back the five its
+# entrypoint needs to hand its data directory to the postgres user), refuse
+# privilege escalation (no-new-privileges) and run on a read-only root
+# filesystem, writing only to their volumes and small tmpfs mounts.
 
 name: novafabric
 
@@ -34,6 +41,14 @@ services:
       POSTGRES_DB: nova
     volumes:
       - pg-data:/var/lib/postgresql/data
+    networks: [backend]
+    read_only: true
+    tmpfs:
+      - /var/run/postgresql:size=1m
+      - /tmp:size=64m
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U nova"]
       interval: 5s
@@ -59,6 +74,12 @@ services:
       - ${NOVA_DATA_DIR:-${HOME}/novafabric-data}/capsules:/data/capsules
       - ${NOVA_DATA_DIR:-${HOME}/novafabric-data}/nova:/data/nova
       - kuzu-data:/data/kuzu
+    networks: [frontend, backend]
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     depends_on:
       postgres:
         condition: service_healthy
@@ -77,3 +98,10 @@ services:
 volumes:
   pg-data:
   kuzu-data:
+
+networks:
+  # The published dashboard port needs a network with a route to the host.
+  frontend:
+  # PostgreSQL: reachable from `nova` only, with no route out of the host.
+  backend:
+    internal: true
