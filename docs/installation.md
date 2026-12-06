@@ -231,9 +231,20 @@ run PostgreSQL and the `nova` dashboard with:
 
 `tests/deploy/test_compose_hardening.py` keeps both files to this. The release
 bundle with these settings passes the [deployment smoke](#compose-release-bundle-experimental),
-which also fails on a read-only-filesystem error in the logs. The `prod` profile's
-other services keep their image defaults: they are an integration example,
-never started in CI.
+which also fails on a read-only-filesystem error in the logs.
+
+The source tree's optional services (`prod` and `age` profiles) also drop every
+capability and run with `no-new-privileges`. ClickHouse, NATS, PgBouncer,
+JanusGraph and AGE run on a read-only root filesystem with tmpfs mounts for what
+their entrypoints write (PgBouncer's and JanusGraph's generated config, logs,
+`/tmp`). Kafka keeps a writable root, because its image writes its final config
+next to files it ships in `/opt/kafka/config`; it runs as the image's non-root
+user. Only ClickHouse and AGE add capabilities back: the PostgreSQL set above
+for AGE, and that set plus `KILL` for ClickHouse, whose entrypoint stops its own
+init server. CI never starts these services. They were checked by hand on fresh
+volumes and after a stop and start: a ClickHouse row, a Kafka message, an AGE
+graph and JanusGraph's store survived, PgBouncer refused a wrong password, and
+no service logged a permission error.
 
 In the `prod` profile, PgBouncer now asks for the `nova` password
 (`AUTH_TYPE: scram-sha-256`; it accepted any client with `trust` before) and
@@ -593,8 +604,9 @@ do not fork the capsule format for an enterprise or cloud variant.
   proof that these services are required or that the stack is
   production-safe**. It no longer ships demo passwords (see
   [Docker Compose stack: first run](#docker-compose-stack-first-run)), and its
-  PgBouncer service requires the `nova` password (SCRAM), but the containers
-  receive their secrets as environment variables. See
+  PgBouncer service requires the `nova` password (SCRAM), and its containers
+  are hardened ([Container hardening](#container-hardening-works-today)), but
+  they receive their secrets as environment variables. See
   [Compose source](../deploy/docker/docker-compose.yml).
 - **Helm defaults to authenticated server mode**; its bundled PostgreSQL is
   for evaluation. `values-production.yaml` in the chart removes it, takes the
