@@ -129,11 +129,12 @@ synthetic output, from an allowlist of paths, for both profiles (`zero-key` and
 - the structural `diff.json`;
 - the negative verifier cases under `negative/`;
 - each variant's own `nova verify --json` result: `unsafe/verify.json` and `corrected/verify.json`.
-  These show the verifier's checks. They also tell an unsigned capsule (`identity_trust: none`)
-  apart from one sealed under the pinned local CA (`local-ca-pinned`).
+  Under `signed-offline` these list the verifier's checks (signature, CA chain, local log,
+  binding) with `identity_trust: local-ca-pinned`. Under `zero-key` the capsule is unsealed by
+  design, and the result records `valid: false` and `identity_trust: none`.
 
-Capsule trees, signing keys and the runner's home are not uploaded. The step "Every positive
-verifier proof was written" fails the job when the walkthrough passes but a `verify.json` is
+Capsule trees, signing keys and the runner's home are not uploaded. The step "Every variant's
+verifier result was written" fails the job when the walkthrough passes but a `verify.json` is
 missing. The upload itself still runs after a failure, so a red run keeps whatever was written.
 `tests/docs/test_golden_capsule_ci_artifacts.py` pins the allowlist and runs that check.
 

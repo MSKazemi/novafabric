@@ -435,16 +435,17 @@ jobs:
               --profile "$profile" $extra --output-dir "$RUNNER_TEMP/golden/$profile"
           done
 
-      - name: Every positive verifier proof was written
-        # The artifact carries each variant's own `nova verify --json` for both profiles.
-        # A green walkthrough without one of them is a failure, not a smaller artifact.
+      - name: Every variant's verifier result was written
+        # The artifact carries each variant's own `nova verify --json` for both profiles
+        # (zero-key records valid: false, not sealed, by design). A green walkthrough
+        # without one of them is a failure, not a smaller artifact.
         run: |
           missing=0
           for profile in zero-key signed-offline; do
             for variant in unsafe corrected; do
               f="$RUNNER_TEMP/golden/$profile/$variant/verify.json"
               if [ ! -s "$f" ]; then
-                echo "::error::the walkthrough passed but wrote no verifier proof at golden/$profile/$variant/verify.json"
+                echo "::error::the walkthrough passed but wrote no verifier result at golden/$profile/$variant/verify.json"
                 missing=1
               fi
             done
