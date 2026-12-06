@@ -33,7 +33,7 @@ longer forwards the submitting shell's environment (ADR-0270).
 ### Added
 
 - **The Helm chart's rendered manifests are validated against the Kubernetes API schemas.**
-  `release-toolchain.yml` renders the chart with five value sets that reach every template, then runs
+  `release-toolchain.yml` renders the chart with seven value sets that reach every template file, then runs
   kubeconform (strict, Kubernetes 1.37.0) over the result, so an unknown field, a wrong type or a
   missing required field fails the pull request. The binary is checksum-verified and the schemas
   are read at a fixed commit. A render the chart refuses fails the check: it is never validated

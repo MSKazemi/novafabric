@@ -34,9 +34,10 @@ _KINDS = [
     "PodDisruptionBudget",
 ]
 
-# helm stub: prints one document per kind, minus $STUB_OMIT; exits 1 when its
-# arguments contain $STUB_FAIL_ON.
+# helm stub: records each call's arguments (one line per call), prints one document
+# per kind, minus $STUB_OMIT; exits 1 when its arguments contain $STUB_FAIL_ON.
 _HELM = """#!/bin/sh
+printf '%s\\n' "$*" >> "$STUB_HELM_ARGS"
 if [ -n "${STUB_FAIL_ON:-}" ]; then
   case " $* " in *"$STUB_FAIL_ON"*) echo "Error: refusing to render" >&2; exit 1;; esac
 fi
@@ -53,6 +54,10 @@ exit "${STUB_KC_EXIT:-0}"
 """
 
 
+def _helm_calls(tmp_path: Path) -> list[str]:
+    return (tmp_path / "helm-args").read_text().splitlines()
+
+
 def _run(tmp_path: Path, **env: str) -> tuple[subprocess.CompletedProcess[str], list[str] | None]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -64,6 +69,7 @@ def _run(tmp_path: Path, **env: str) -> tuple[subprocess.CompletedProcess[str], 
     full_env = {
         "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
         "STUB_KC_ARGS": str(args_file),
+        "STUB_HELM_ARGS": str(tmp_path / "helm-args"),
         **env,
     }
     proc = subprocess.run(
@@ -79,7 +85,7 @@ def _run(tmp_path: Path, **env: str) -> tuple[subprocess.CompletedProcess[str], 
     return proc, args
 
 
-def test_five_renders_are_validated_strictly_at_a_pinned_schema_commit(tmp_path: Path) -> None:
+def test_seven_renders_are_validated_strictly_at_a_pinned_schema_commit(tmp_path: Path) -> None:
     proc, args = _run(tmp_path)
     assert proc.returncode == 0, proc.stderr
     assert args is not None
@@ -90,6 +96,8 @@ def test_five_renders_are_validated_strictly_at_a_pinned_schema_commit(tmp_path:
     assert "/master/" not in location
     renders = sorted(Path(a).name for a in args if a.endswith(".yaml"))
     assert renders == [
+        "branches-bundled-postgres.yaml",
+        "branches-external-postgres.yaml",
         "dashboard.yaml",
         "optional-bundled-postgres.yaml",
         "optional-external-postgres.yaml",
@@ -106,7 +114,18 @@ def test_a_refused_render_fails_before_kubeconform_runs(tmp_path: Path) -> None:
     assert args is None
 
 
-@pytest.mark.parametrize("kind", ["Ingress", "NetworkPolicy", "PodDisruptionBudget", "Secret"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "Deployment",
+        "Service",
+        "PersistentVolumeClaim",
+        "Ingress",
+        "NetworkPolicy",
+        "PodDisruptionBudget",
+        "Secret",
+    ],
+)
 def test_a_render_missing_a_resource_fails(tmp_path: Path, kind: str) -> None:
     proc, args = _run(tmp_path, STUB_OMIT=kind)
     assert proc.returncode != 0
@@ -150,3 +169,34 @@ def test_editing_the_script_triggers_the_toolchain_job() -> None:
     on = doc.get("on", doc.get(True))
     for event in ("pull_request", "push"):
         assert "scripts/chart_schema_check.sh" in on[event]["paths"], event
+
+
+@pytest.mark.parametrize(
+    ("flag", "renders"),
+    [
+        # Every optional resource, the ones the kind checks look for.
+        ("ingress.enabled=true", 3),
+        ("networkPolicy.enabled=true", 2),
+        ("podDisruptionBudget.enabled=true", 2),
+        ("mode=dashboard", 2),
+        ("values-production.yaml", 1),
+        # The branches only the two `branches-*` renders reach.
+        ("imagePullSecrets[0].name=regcred", 1),
+        ("serviceAccount.create=false", 1),
+        ("image.digest=sha256:", 1),
+        ("securityContext.readOnlyRootFilesystem=true", 1),
+        ("extraVolumes[0].name=extra", 1),
+        ("postgres.auth.existingSecret=nova-pg", 1),
+        ("postgres.persistence.enabled=false", 1),
+        ("externalDatabase.password=", 1),
+        ("serve.extraArgs[0]=", 1),
+        ("tolerations[0].key=dedicated", 1),
+    ],
+)
+def test_each_branch_is_switched_on_by_some_render(tmp_path: Path, flag: str, renders: int) -> None:
+    """The stub prints every kind regardless, so the flags are checked directly."""
+    proc, _ = _run(tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    calls = _helm_calls(tmp_path)
+    assert len(calls) == 7
+    assert sum(flag in call for call in calls) >= renders, flag
