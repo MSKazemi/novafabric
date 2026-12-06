@@ -100,15 +100,39 @@ def _wait_ready(host: str) -> None:
     raise RuntimeError(f"registry at {host} never became ready")
 
 
+#: Docker chooses the free host port, then binds it; on a busy runner another process can
+#: take it in between, and ``docker run`` fails with this. A new run picks a new port.
+_PORT_RACE = "address already in use"
+_REGISTRY_ATTEMPTS = 3
+
+
+def _run_registry() -> str:
+    """Start one registry on an ephemeral 127.0.0.1 port; retry only the port race."""
+    for attempt in range(1, _REGISTRY_ATTEMPTS + 1):
+        res = docker("run", "-d", "--rm", "-p", "127.0.0.1::5000", REGISTRY_IMAGE, check=False)
+        if res.returncode == 0:
+            return res.stdout.strip()
+        if _PORT_RACE not in res.stderr or attempt == _REGISTRY_ATTEMPTS:
+            raise DockerCommandError(res.returncode, res.args, res.stdout, res.stderr)
+        time.sleep(1)
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
 def start_registries() -> Registries:
     containers: list[str] = []
     hosts: list[str] = []
-    for _ in range(2):
-        cid = docker("run", "-d", "--rm", "-p", "127.0.0.1::5000", REGISTRY_IMAGE).stdout.strip()
-        containers.append(cid)
-        hosts.append(docker("port", cid, "5000/tcp").stdout.splitlines()[0].strip())
-    for host in hosts:
-        _wait_ready(host)
+    try:
+        for _ in range(2):
+            cid = _run_registry()
+            containers.append(cid)
+            hosts.append(docker("port", cid, "5000/tcp").stdout.splitlines()[0].strip())
+        for host in hosts:
+            _wait_ready(host)
+    except BaseException:
+        # the fixture never yields, so nothing else would remove what already started
+        for cid in containers:
+            docker("rm", "-f", cid, check=False, timeout=60)
+        raise
     builder = f"release-image-test-{uuid.uuid4().hex[:8]}"
     # host networking so buildkit can push to the 127.0.0.1-published registries
     docker(
