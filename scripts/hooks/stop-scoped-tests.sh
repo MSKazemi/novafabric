@@ -28,7 +28,9 @@ COUNT=$(cat "$COUNT_FILE" 2>/dev/null || echo 0)
 # hides private paths behind .git/info/exclude and would miss a private-only edit.
 GITDIR="--git-dir=.git"
 [ -d .git-private ] && GITDIR="--git-dir=.git-private"
-if ! git $GITDIR status --porcelain 2>/dev/null | grep -qE '\.py$'; then
+# grep reads all of git's output (no -q): under pipefail, grep -q exiting at the first match
+# can kill git with SIGPIPE and make a changed .py file look like none.
+if ! git $GITDIR status --porcelain 2>/dev/null | grep -E '\.py$' >/dev/null; then
   exit 0
 fi
 

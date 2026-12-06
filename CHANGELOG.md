@@ -193,6 +193,16 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **The release check could miss a release's signed bundle or manifest under load.** Its asset
+  checks piped `printf` into `grep -q`. GitHub Actions runs every step with `pipefail`, and grep
+  exits at the first match. When `printf` wrote its next line after that, it was killed by SIGPIPE
+  and the pipeline failed. A present file was then reported absent. That skipped the upgrade
+  smoke's previous bundle, or failed the run as an "interrupted upload". It was reproduced at
+  about 1 in 10,000 on one CPU, and it caused one red CI shard. The checks now use here-strings.
+  The local stop hook had the same pattern on `git status` and could skip its tests. It now lets
+  grep read everything. A new guard test, `tests/docs/test_no_pipe_into_quiet_grep.py`, fails on
+  any pipe into `grep -q`/`-m`/`--quiet` in a workflow or a `pipefail` script.
+
 - **The HPC test cluster's Kafka no longer registers its controller as `0.0.0.0`.**
   `deploy/hpc/test-cluster/docker-compose.yml` set `CONTROLLER://0.0.0.0:9093`. Kafka 3.7.0, the
   pinned image, starts with that, but Kafka 3.9 refuses to, as the main Compose file found. The

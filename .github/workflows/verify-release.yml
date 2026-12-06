@@ -338,7 +338,9 @@ jobs:
         run: |
           set -euo pipefail
           assets=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
-          has() { printf '%s\n' "$assets" | grep -qxF "$1"; }
+          # A here-string, not `printf | grep -q`: under pipefail, grep -q exiting at the
+          # first match can kill printf with SIGPIPE and turn a match into "absent".
+          has() { grep -qxF -- "$1" <<<"$assets"; }
           if ! has release-manifest.json && ! has release-manifest.json.sigstore.json; then
             echo "present=false" >> "$GITHUB_OUTPUT"
             echo "No manifest attached to $TAG yet."
@@ -545,7 +547,9 @@ jobs:
         run: |
           set -euo pipefail
           assets=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
-          has() { printf '%s\n' "$assets" | grep -qxF "$1"; }
+          # A here-string, not `printf | grep -q`: under pipefail, grep -q exiting at the
+          # first match can kill printf with SIGPIPE and turn a match into "absent".
+          has() { grep -qxF -- "$1" <<<"$assets"; }
           if ! has "$FILE" && ! has "$FILE.sigstore.json"; then
             echo "present=false" >> "$GITHUB_OUTPUT"
             echo "No Compose bundle attached to $TAG yet."
@@ -620,8 +624,9 @@ jobs:
             older "$v" "$first_with_bundle" && break
             f="novafabric-compose-$v.tar.gz"
             assets=$(gh release view "v$v" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
-            if printf '%s\n' "$assets" | grep -qxF "$f" \
-              && printf '%s\n' "$assets" | grep -qxF "$f.sigstore.json"; then
+            # Here-strings, not `printf | grep -q` (SIGPIPE under pipefail, see `has` above).
+            if grep -qxF -- "$f" <<<"$assets" \
+              && grep -qxF -- "$f.sigstore.json" <<<"$assets"; then
               prev=$v
               break
             fi
