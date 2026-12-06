@@ -53,11 +53,13 @@ from typing import Any
 import pytest
 import yaml
 
+from docs._workflow_files import public_workflow_paths
+
 REPO = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO / ".github" / "workflows"
 
-#: Every workflow file. Rules 1-6 apply to all of them.
-ALL_WORKFLOWS = tuple(sorted(p.name for p in WORKFLOWS.glob("*.y*ml")))
+#: Every workflow file the public repository ships. Rules 1-6 apply to all of them.
+ALL_WORKFLOWS = tuple(p.name for p in public_workflow_paths(REPO))
 
 #: Workflows exempt from rules 7 to 9 while an open pull request changes them. Empty: every
 #: workflow, the release workflows included, follows all nine rules.

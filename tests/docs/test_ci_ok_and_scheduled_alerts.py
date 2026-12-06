@@ -24,6 +24,8 @@ from typing import Any
 import pytest
 import yaml
 
+from docs._workflow_files import public_workflow_paths
+
 REPO = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO / ".github" / "workflows"
 CI = WORKFLOWS / "ci.yml"
@@ -59,7 +61,7 @@ def _uses(job: dict[str, Any]) -> list[str]:
 
 def _scheduled_workflow_names() -> set[str]:
     names = set()
-    for path in sorted(WORKFLOWS.glob("*.y*ml")):
+    for path in public_workflow_paths(REPO):
         doc = _load(path)
         on = _on(doc)
         if isinstance(on, dict) and "schedule" in on:

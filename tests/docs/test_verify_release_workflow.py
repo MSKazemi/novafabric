@@ -191,6 +191,13 @@ def _gh_stub(tmp_path: Path, tag: str) -> Path:
     return bin_dir
 
 
+# git with no global or system config, so a developer's settings cannot change what these
+# tests observe: an `init.templateDir` that installs a pre-commit identity guard refuses the
+# fixture's commit, and settings such as `commit.gpgSign` or `tar.umask` change commands and
+# bytes.
+HERMETIC_GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+
 def _run_step(
     tmp_path: Path, step: dict[str, Any], env: dict[str, str], path_prefix: Path | None = None
 ) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
@@ -201,6 +208,7 @@ def _run_step(
         "GITHUB_OUTPUT": str(out),
         "GITHUB_REPOSITORY": "MSKazemi/novafabric",
         "GITHUB_REPOSITORY_OWNER": "MSKazemi",
+        **HERMETIC_GIT_ENV,
         **env,
     }
     if path_prefix is not None:
@@ -443,7 +451,8 @@ def _tagged_repo(
     """
     origin, work = tmp_path / "origin", tmp_path / "work"
     git = ["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid"]
-    subprocess.run(["git", "init", "-q", str(origin)], check=True)
+    git_env = {**os.environ, **HERMETIC_GIT_ENV}
+    subprocess.run(["git", "init", "-q", str(origin)], check=True, env=git_env)
     (origin / "README").write_text("fixture\n", encoding="utf-8")
     if with_builder:
         for rel in BUNDLE_SOURCES:
@@ -457,15 +466,21 @@ def _tagged_repo(
         text = compose.read_text(encoding="utf-8")
         assert text.count(f"{IMAGE}:@VERSION@") == 1
         compose.write_text(text.replace(f"{IMAGE}:@VERSION@", f"{IMAGE}:{image_tag}"), encoding="utf-8")
-    subprocess.run([*git, "-C", str(origin), "add", "-A"], check=True)
-    env = {**os.environ, "GIT_COMMITTER_DATE": "@1700000000 +0000", "GIT_AUTHOR_DATE": "@1700000000 +0000"}
+    subprocess.run([*git, "-C", str(origin), "add", "-A"], check=True, env=git_env)
+    env = {**git_env, "GIT_COMMITTER_DATE": "@1700000000 +0000", "GIT_AUTHOR_DATE": "@1700000000 +0000"}
     subprocess.run([*git, "-C", str(origin), "commit", "-q", "-m", "fixture"], check=True, env=env)
-    subprocess.run([*git, "-C", str(origin), "tag", "v1.2.3"], check=True)
+    subprocess.run([*git, "-C", str(origin), "tag", "v1.2.3"], check=True, env=git_env)
     sha = subprocess.run(
-        ["git", "-C", str(origin), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+        ["git", "-C", str(origin), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=git_env,
     ).stdout.strip()
     subprocess.run(
-        ["git", "clone", "-q", "--no-tags", "--depth", "1", origin.as_uri(), str(work)], check=True
+        ["git", "clone", "-q", "--no-tags", "--depth", "1", origin.as_uri(), str(work)],
+        check=True,
+        env=git_env,
     )
     if with_builder:
         (work / "scripts" / "build_compose_bundle.py").write_text(
