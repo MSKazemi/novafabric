@@ -916,3 +916,22 @@ def test_a_hostile_backup_file_name_is_escaped_not_printed_raw(
     detail = _by_name(results)["backup"].detail  # type: ignore[attr-defined]
     assert "\n" not in detail and "\x1b" not in detail
     assert detail.isprintable()
+
+
+def test_a_non_utf8_backup_dir_prints_without_a_traceback(
+    deployment: dict[str, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    raw = os.path.join(os.fsencode(deployment["root"]), b"\xffbackups")
+    os.mkdir(raw)
+    backup_dir = Path(os.fsdecode(raw))
+    text = cp.render(_run(deployment, backup_dir=backup_dir, now=lambda: NOW))  # type: ignore[arg-type]
+    assert "\\udcff" in text
+    text.encode("utf-8")
+
+
+def test_the_empty_file_note_also_shows_on_pass(deployment: dict[str, Path]) -> None:
+    backups = _backups(deployment["root"], ("ok.tar.gz", 0.5))
+    (backups / "z.dump").write_bytes(b"")
+    check = _by_name(_run(deployment, backup_dir=backups, now=lambda: NOW))["backup"]
+    assert check.status == "PASS"  # type: ignore[attr-defined]
+    assert "1 empty file(s) ignored" in check.detail  # type: ignore[attr-defined]

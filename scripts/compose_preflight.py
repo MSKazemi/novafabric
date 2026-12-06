@@ -1050,8 +1050,8 @@ def check_backup_dir(
         return Check("backup", "WARN", f"{backup_dir} cannot be listed ({type(exc).__name__})")
     writable = os.access(backup_dir, os.W_OK)
     unwritable = "" if writable else "; this user cannot write it"
-    if empty:
-        unwritable += f"; {empty} empty file(s) ignored"
+    ignored = f"; {empty} empty file(s) ignored" if empty else ""
+    unwritable += ignored
     unwritable_fix = "" if writable else f"make {backup_dir} writable by the user that runs backups"
     if newest is None:
         return Check(
@@ -1088,7 +1088,9 @@ def check_backup_dir(
             unwritable_fix,
         )
     return Check(
-        "backup", "PASS", f"{backup_dir}: newest backup {newest[1]} is {age_days:.1f} days old"
+        "backup",
+        "PASS",
+        f"{backup_dir}: newest backup {newest[1]} is {age_days:.1f} days old{ignored}",
     )
 
 
@@ -1207,7 +1209,9 @@ def render(results: list[Check]) -> str:
         f"  {counts['PASS']} pass, {counts['WARN']} warn, {counts['FAIL']} fail, "
         f"{counts['SKIP']} skip"
     )
-    return "\n".join(lines)
+    # A path that is not valid UTF-8 (an operator's --backup-dir or --data-dir) reaches
+    # here as lone surrogates; escape them so printing can never raise.
+    return "\n".join(lines).encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def main(argv: list[str] | None = None) -> int:
