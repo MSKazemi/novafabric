@@ -253,12 +253,26 @@ The steps live in [`scripts/helm_kind_smoke.sh`](../../../scripts/helm_kind_smok
 7. Check that neither generated value appears in any container log, `helm get values --all` or
    `helm get manifest`.
 
+A second lifecycle then runs in its own namespace (`upgrade-from-published`):
+
+1. Find the newest published `vX.Y.Z` release (drafts and pre-releases excluded), `helm pull`
+   its chart from `oci://ghcr.io/mskazemi/charts/novafabric`, and install it with its published
+   image `ghcr.io/mskazemi/novafabric:X.Y.Z`. The Kind node pulls both anonymously.
+2. Smoke it as above, and write the marker file to the data PVC.
+3. `helm upgrade` to this tree's chart and image. Check that the Deployment runs the new image,
+   smoke again (the database now carries this tree's migrations), and check the PVC and marker.
+4. `helm rollback` to the published release. Check that the published image is back, smoke
+   again and repeat the PVC check. This step runs only while the schema stamps are unchanged
+   since that release. When this tree adds a migration, the published image cannot run on the
+   newer schema: the job skips the rollback and logs a warning that going back needs the
+   database restore in the [upgrade guide](../../../docs/ops/upgrade-guide.md).
+5. The same leak check as above.
+
 When a step fails, the job uploads a `helm-kind-diagnostics` artifact (kept 7 days): recent pod
 logs, events, pod and PVC descriptions, and Helm history. Secrets are listed by name only, and any
 collected file that contains a generated value is dropped.
 
-Not covered yet: upgrading from the previous *published* chart and image, installing with
-production values, ingress/TLS, OIDC, and multi-node clusters.
+Not covered yet: installing with production values, ingress/TLS, OIDC, and multi-node clusters.
 
 To run the same steps against a local Kind cluster you created yourself:
 
@@ -267,6 +281,8 @@ docker build -f deploy/docker/Dockerfile -t novafabric-ci:kind .
 kind create cluster --name nova-helm-ci
 kind load docker-image novafabric-ci:kind --name nova-helm-ci
 bash scripts/helm_kind_smoke.sh run          # needs kubectl, helm 3, curl, jq
+NAMESPACE=nova-ci-upgrade STATE_DIR=/tmp/helm-kind-smoke-upgrade \
+  bash scripts/helm_kind_smoke.sh upgrade-from-published 0.110.0   # the published release to start from
 kind delete cluster --name nova-helm-ci
 ```
 

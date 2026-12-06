@@ -32,6 +32,12 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Added
 
+- **The Helm Kind job also upgrades from the newest published release.** After its own install,
+  upgrade and rollback, `helm-kind.yml` installs the newest published chart with its published
+  image in a second namespace, upgrades both to the tree's, and rolls back. The same API, database
+  and PVC checks run after each step. The rollback is skipped, with a warning, when the tree has
+  added a migration since that release, because the older image cannot run on the newer schema.
+
 - **Upgrade and roll-back smoke for the Compose bundle (#230).** `scripts/compose_bundle_smoke.py
   --upgrade-from <older bundle>` follows the bundle README's upgrade and roll-back sections:
   deploy the old bundle, back up with the README's `pg_dump`, upgrade beside it with the old
