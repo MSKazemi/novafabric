@@ -27,6 +27,17 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Changed
 
+- **The BlackBox demo fails closed and picks its own port.**
+  `examples/blackbox_demo/run_demo.sh` changes in three ways a user will notice:
+  - The mock LLM server now binds a free port the OS picks and publishes it, instead of a
+    fixed 9099. Set `DEMO_PORT` to request a specific port; an occupied one is refused.
+  - A failed capture or a failed `nova verify` stops the demo with exit 1. Step 8 used to print
+    a note and exit 0.
+  - Step 8 needs local signing, so run `nova seal init --home "$NOVAFABRIC_HOME"` first, or set
+    `SKIP_VERIFY=1` to skip verification explicitly.
+  The fixture server also caps request size, logs nothing about requests, and the agent
+  refuses a malformed model decision before writing `outputs/decision.json`.
+
 - **Docs no longer contradict what shipped.**
   - The deployment matrix no longer says the Compose release bundle is never built or started in CI. `verify-release.yml` builds it, deploys it, signs it and attaches it, and v0.110.0 carries one.
   - The Helm row now says the Kind cluster's Kubernetes version is pinned, and that CI also upgrades from the newest published chart.
