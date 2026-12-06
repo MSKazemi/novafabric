@@ -184,12 +184,27 @@ services:
     profiles: [prod]
     image: clickhouse/clickhouse-server:24.12-alpine
     container_name: novafabric-clickhouse
+    # Logs go to the console at `information` (the image writes `trace` to files,
+    # which a read-only root cannot hold and a tmpfs filled and lost on restart).
+    # The setting is written at start into conf.d, an empty tmpfs ClickHouse also
+    # merges, then the image's entrypoint runs: no host file (a bind mount kept the
+    # host file's mode, and the server user could not read a 0600 checkout).
+    # The entrypoint prints "Not found: logger.log" and "...logger.errorlog" once;
+    # it reads those paths with `|| true`.
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        printf '%s\n' '<clickhouse><logger><level>information</level><console>1</console><log remove="remove"/><errorlog remove="remove"/></logger></clickhouse>'
+        > /etc/clickhouse-server/conf.d/novafabric-logging.xml
+        && exec /entrypoint.sh
     read_only: true
     tmpfs:
-      # users.d only: the entrypoint writes the nova user there. config.d holds the
-      # image's listen_host file (without it ClickHouse binds localhost only), so it
-      # is never covered; our logging file is mounted into it below.
+      # users.d: the entrypoint writes the nova user there; conf.d: the logging
+      # setting above. config.d is never covered: it holds the image's listen_host
+      # file, and without it ClickHouse binds localhost only.
       - /etc/clickhouse-server/users.d:size=1m
+      - /etc/clickhouse-server/conf.d:size=1m
       - /tmp:size=256m
     cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETGID, SETUID]
@@ -201,7 +216,6 @@ services:
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
     volumes:
       - ch-data:/var/lib/clickhouse
-      - ./clickhouse-logging.xml:/etc/clickhouse-server/config.d/zz-novafabric-logging.xml:ro
     logging:
       driver: json-file
       options:

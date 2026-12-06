@@ -21,6 +21,7 @@ a graph and JanusGraph's store survived; no permission error logged).
 
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
@@ -207,14 +208,23 @@ def test_no_tmpfs_hides_a_directory_the_image_ships_config_in(name: str, path: s
 
 def test_clickhouse_logs_to_the_console_with_a_size_cap() -> None:
     ch = _load(SOURCE)["services"]["clickhouse"]
-    mount = "./clickhouse-logging.xml:/etc/clickhouse-server/config.d/zz-novafabric-logging.xml:ro"
-    assert mount in ch["volumes"]
     assert ch["logging"] == {
         "driver": "json-file", "options": {"max-size": "10m", "max-file": "3"}
     }
     # no log directory on tmpfs: it filled at trace level and was lost on restart
     assert not any("/var/log" in m for m in ch.get("tmpfs", []))
-    logger = ET.parse(SOURCE.parent / "clickhouse-logging.xml").getroot().find("logger")
+    # the setting is written at start into conf.d (an empty tmpfs ClickHouse merges),
+    # not bind-mounted: a bind mount keeps the host file's mode, and the server user
+    # could not read a 0600 checkout
+    assert not any("clickhouse" in str(v) and ".xml" in str(v) for v in ch["volumes"])
+    assert "/etc/clickhouse-server/conf.d" in {m.split(":", 1)[0] for m in ch["tmpfs"]}
+    shell, flag, script = ch["entrypoint"]
+    assert (shell, flag) == ("sh", "-c")
+    assert script.endswith("&& exec /entrypoint.sh")
+    written = re.search(r"'(<clickhouse>.*</clickhouse>)'", script)
+    assert written is not None
+    assert "> /etc/clickhouse-server/conf.d/novafabric-logging.xml" in script
+    logger = ET.fromstring(written.group(1)).find("logger")
     assert logger is not None
     assert logger.findtext("level") == "information"
     assert logger.findtext("console") == "1"

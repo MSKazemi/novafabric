@@ -236,12 +236,12 @@ which also fails on a read-only-filesystem error in the logs.
 The source tree's optional services (`prod` and `age` profiles) also drop every
 capability and run with `no-new-privileges`. ClickHouse, NATS, PgBouncer,
 JanusGraph and AGE run on a read-only root filesystem with tmpfs mounts for what
-their entrypoints write (ClickHouse's generated user file, PgBouncer's and
-JanusGraph's generated config, logs, `/tmp`). ClickHouse logs to the console at
-`information` level (`deploy/docker/clickhouse-logging.xml`), so
-`docker compose logs clickhouse` keeps them across restarts, and Docker keeps at
-most 3 × 10 MB of them; its entrypoint prints `Not found: logger.log` once at
-start, which is harmless. Kafka keeps a writable root, because its image writes its final config
+their entrypoints write (ClickHouse's generated user and logging files,
+PgBouncer's and JanusGraph's generated config, logs, `/tmp`). ClickHouse logs to
+the console at `information` level instead of files at `trace`, so
+`docker compose logs clickhouse` keeps its logs across restarts, and Docker keeps
+at most 3 × 10 MB of them; its entrypoint prints `Not found: logger.log` and
+`Not found: logger.errorlog` once at start, which is harmless. Kafka keeps a writable root, because its image writes its final config
 next to files it ships in `/opt/kafka/config`; it runs as the image's non-root
 user. Only ClickHouse and AGE add capabilities back: the PostgreSQL set above
 for AGE, and that set plus `KILL` for ClickHouse, whose entrypoint stops its own
@@ -249,9 +249,10 @@ init server. CI never starts these services. They were checked by hand on fresh
 volumes and after a stop and start, with clients in another container and on
 the host: a ClickHouse row written over HTTP, a Kafka message, an AGE graph and
 JanusGraph's store survived, PgBouncer refused a wrong password, and no service
-logged a permission error. Kafka's published `127.0.0.1:9092` now works from the
-host (the broker tells host clients `localhost:9092`, and containers
-`kafka:9092`).
+logged a permission error. Kafka's published `127.0.0.1:9092` now works for
+processes on the host (the broker tells them `localhost:9092`); containers use
+`kafka:9092`, including any that would otherwise reach the broker through the
+host.
 
 In the `prod` profile, PgBouncer now asks for the `nova` password
 (`AUTH_TYPE: scram-sha-256`; it accepted any client with `trust` before) and
