@@ -222,8 +222,13 @@ the stdio loop still ends at end of input. The slow read is simulated with an ev
 controls rather than a real slow device, so the test does not depend on machine speed.
 
 `tests/mcp_evidence_server/test_stdio_transport.py` also drives the real process with the official
-MCP Python SDK client when it is installed. A smoke test with the MCP Inspector is not run in CI
-yet.
+MCP Python SDK client when it is installed.
+
+The `golden-capsule` CI job runs every test in `tests/mcp_evidence_server/` a second time, against
+the built wheel installed in a clean virtual environment, with the official client (`mcp`, the
+version in `uv.lock`) installed. There, the server, the `nova mcp serve` command and the module
+the client starts all come from the installed package, not the source tree, and a skipped or
+expected-failure test fails the job. A smoke test with the MCP Inspector is not run in CI yet.
 
 ## Not in this slice
 

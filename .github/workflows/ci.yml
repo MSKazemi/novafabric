@@ -10,7 +10,8 @@ name: CI
 #   unit        — six duration-balanced shards of the suite (ADR-0316).
 #   coverage    — combines the shards: 90% floor + proof every test ran once.
 #   integration — runs on every PR/push; spins up a Postgres 16 service.
-#   golden-capsule — EvidenceLab + replay-fidelity oracles from the built wheel (#225).
+#   golden-capsule — EvidenceLab, replay-fidelity oracles and the MCP evidence server
+#                 conformance gate, from the built wheel (#225, #244, #245).
 #   web         — dashboard type check, vitest, build and bundle-size budget.
 #   browser-gates — the built dashboard in Chromium (Playwright, mocked API):
 #                 DOM/heap budgets, proof status, keyboard journeys, a11y and every
@@ -406,7 +407,7 @@ jobs:
           uv venv --python 3.12 "$RUNNER_TEMP/golden-venv"
           uv pip install --python "$RUNNER_TEMP/golden-venv/bin/python" \
             -c "$RUNNER_TEMP/constraints.txt" "$RUNNER_TEMP"/dist/novafabric-*.whl \
-            openai pytest pytest-timeout pyyaml
+            openai pytest pytest-timeout pyyaml mcp
           "$RUNNER_TEMP/golden-venv/bin/python" -c \
             "import novafabric; assert 'site-packages' in novafabric.__file__, novafabric.__file__"
           # The walkthrough still exits 0 without some packaged data, so check every
@@ -469,6 +470,27 @@ jobs:
             | tee "$RUNNER_TEMP/fidelity.log"
           if grep -qE '[0-9]+ (skipped|xfailed|xpassed)' "$RUNNER_TEMP/fidelity.log"; then
             echo "::error::golden-capsule oracles must all run; a test was skipped or xfailed"
+            exit 1
+          fi
+
+      - name: MCP evidence server conformance, from the wheel (#244, #245)
+        # The same pythonpath override: the server under test, the `nova mcp serve` command
+        # and the `python -m` module the official MCP client starts all come from the
+        # installed wheel. The official-client test importorskips `mcp`, so any skip or
+        # xfail fails this step rather than passing a smaller gate.
+        run: |
+          set -o pipefail
+          V="$RUNNER_TEMP/golden-venv/bin"
+          mkdir -p "$RUNNER_TEMP/mcp-home"
+          env -i PATH="$V:/usr/bin:/bin" HOME="$RUNNER_TEMP/mcp-home" \
+            "$V/python" -c "import sys; sys.path.insert(0, 'tests'); import novafabric; assert 'site-packages' in novafabric.__file__, novafabric.__file__"
+          env -i PATH="$V:/usr/bin:/bin" HOME="$RUNNER_TEMP/mcp-home" \
+            NOVAFABRIC_AUDIT_LOG_PATH="$RUNNER_TEMP/mcp-home/audit.log" \
+            "$V/python" -m pytest -q -rsx -p no:cacheprovider -o pythonpath=tests -o addopts="" \
+            tests/mcp_evidence_server \
+            | tee "$RUNNER_TEMP/mcp-conformance.log"
+          if grep -qE '[0-9]+ (skipped|xfailed|xpassed)' "$RUNNER_TEMP/mcp-conformance.log"; then
+            echo "::error::the MCP conformance gate must run in full from the wheel; a test was skipped or xfailed"
             exit 1
           fi
 

@@ -27,6 +27,14 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Changed
 
+- **CI runs the MCP evidence server's conformance gate from the built wheel.**
+  - The `golden-capsule` job now installs the wheel in a clean virtual environment with the official
+    MCP client (`mcp`, the version in `uv.lock`) and runs every test in `tests/mcp_evidence_server/`.
+    The server, `nova mcp serve` and the module the client starts all come from the installed package.
+  - A skipped or expected-failure test fails the job, so a missing client cannot shrink the gate.
+  - The same tests still run from the source tree in the `unit` job.
+  - Refs #244, #245.
+
 - **The BlackBox demo fails closed and picks its own port.**
   `examples/blackbox_demo/run_demo.sh` changes in three ways a user will notice:
   - The mock LLM server now binds a free port the OS picks and publishes it, instead of a
