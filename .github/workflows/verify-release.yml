@@ -366,8 +366,8 @@ jobs:
           old, new = (json.load(open(p, encoding="utf-8")) for p in sys.argv[1:3])
           # A version-1 manifest (v0.110.0 and earlier) has no charts to compare.
           for key in ("version", "source", "images", *(("charts",) if "charts" in old else ())):
-              if old[key] != new[key]:
-                  sys.exit(f"{key}: attached {old[key]!r}, channels now {new[key]!r}")
+              if old[key] != new.get(key):
+                  sys.exit(f"{key}: attached {old[key]!r}, channels now {new.get(key)!r}")
           PY
           then
             echo "::error::the attached manifest no longer matches the release"

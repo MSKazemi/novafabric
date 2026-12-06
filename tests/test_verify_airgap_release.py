@@ -696,3 +696,28 @@ def test_the_script_is_standard_library_only_and_executable() -> None:
             module = stripped.split()[1].split(".")[0]
             assert module in stdlib, f"non-stdlib import {module!r}"
     assert source.startswith("#!/usr/bin/env python3\n")
+
+
+def test_a_v2_manifest_lists_its_chart_as_not_checked_offline(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    release = make_release(tmp_path)
+    chart = "ghcr.io/mskazemi/charts/novafabric@sha256:" + "c" * 64
+    manifest = rm.build_manifest(
+        release.directory,
+        version=VERSION,
+        git_sha=SHA,
+        tag=f"v{VERSION}",
+        images=[f"{NOVA}@{release.nova.digest}"],
+        charts=[chart],
+    )
+    release.manifest.write_bytes(rm.canonical_bytes(manifest))
+    capsys.readouterr()
+    code = va.main(["--manifest", str(release.manifest), "--dir", str(release.directory)])
+    out = capsys.readouterr().out
+    assert code == rm.EXIT_OK, out
+    expected = f"not checked offline: chart oci://ghcr.io/mskazemi/charts/novafabric:{VERSION}@"
+    assert expected in out
+    assert run(release, capsys)["charts_not_checked_offline"] == [
+        f"oci://{chart.replace('@', f':{VERSION}@')}"
+    ]

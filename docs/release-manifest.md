@@ -24,8 +24,8 @@ files can check they have exactly what was built:
 
 A manifest with no chart is written as format version 1, the same bytes as before. A manifest
 with a chart is format version 2, and only version 2 may carry `charts`. `verify` reads both
-versions. A copy of this script older than format version 2 refuses a version-2 manifest with exit
-3, as an unsupported `format_version`, and never ignores the new field.
+versions. A copy of this script older than format version 2 refuses a version-2 manifest as
+malformed (exit 3, "unknown keys ['charts']"); it never ignores the new field.
 
 Example (hashes shortened):
 
@@ -237,10 +237,10 @@ published and has not changed since. Steps 1 and 2 check those attestations for 
   network. [Operator playbook §2b](ops/playbook.md#2b-container-image) shows how to check an
   image signature today. When the image archives travel with the artifacts, the air-gap check
   below compares their content with the pinned digests offline.
-- **The chart and image digests are not checked offline.** `verify` lists each `charts` and
-  `images` entry as *not checked offline*. Comparing a digest with a registry needs the network:
-  `helm pull oci://<repository> --version <version>` prints the chart's `Digest:`. Manifests
-  attached to v0.110.0 and earlier are format version 1 and carry no chart digest.
+- **Chart digests are not checked by `verify` either.** It lists each `charts` entry as *not
+  checked offline*: `helm pull oci://<repository> --version <version>` prints the chart's
+  `Digest:` to compare. Manifests attached to v0.110.0 and earlier are format version 1 and carry
+  no chart digest.
 - **No verification commands, provenance or attestation links** in the manifest itself. The
   release check verifies the attestations; the manifest records only names, sizes and digests.
   The commands are here and in [release-process.md](release-process.md), versioned with the
