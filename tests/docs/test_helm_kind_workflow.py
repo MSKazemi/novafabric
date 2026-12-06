@@ -225,3 +225,125 @@ def test_smoke_covers_the_metadata_store_bootstrap() -> None:
 def test_kind_cleanup_never_fails_the_job() -> None:
     kind = next(s for s in _steps() if str(s.get("uses", "")).startswith("helm/kind-action@"))
     assert kind["with"]["ignore_failed_clean"] is True
+
+
+# --- Upgrade from the newest PUBLISHED release (#224) ---------------------------------
+
+
+def _step(name: str) -> dict[str, Any]:
+    matches = [s for s in _steps() if s.get("name") == name]
+    assert len(matches) == 1, f"expected one step named {name!r}"
+    return matches[0]
+
+
+def _resolve_published(tmp_path: Path, tags: list[str]) -> tuple[int, str, str]:
+    """Run the release-resolving step with a `gh` stub that lists ``tags``."""
+    import os
+    import subprocess
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text("#!/bin/sh\nprintf '%s\\n' " + " ".join(f"'{t}'" for t in tags) + "\n")
+    gh.chmod(0o755)
+    output = tmp_path / "out"
+    output.write_text("")
+    env = {
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_REPOSITORY": "owner/repo",
+        "GH_TOKEN": "unused",
+    }
+    script = _step("Find the newest published release")["run"]
+    proc = subprocess.run(
+        ["bash", "-c", script], env=env, capture_output=True, text=True, timeout=30, check=False
+    )
+    return proc.returncode, output.read_text(), proc.stdout + proc.stderr
+
+
+def test_the_newest_published_release_is_found_numerically(tmp_path: Path) -> None:
+    rc, out, _ = _resolve_published(
+        tmp_path, ["v0.110.9", "v0.110.10", "v0.111.0-rc.1", "v0.99.0", "nightly"]
+    )
+    assert rc == 0
+    assert out == "version=0.110.10\n"
+
+
+def test_no_published_release_fails_the_job(tmp_path: Path) -> None:
+    rc, out, log = _resolve_published(tmp_path, ["nightly", "v1.0.0-rc.1"])
+    assert rc != 0
+    assert out == ""
+    assert "::error::" in log
+
+
+def test_release_listing_excludes_drafts_and_prereleases() -> None:
+    run = _step("Find the newest published release")["run"]
+    assert "--exclude-drafts" in run and "--exclude-pre-releases" in run
+    assert "${{" not in run
+
+
+def test_the_published_upgrade_runs_in_its_own_namespace_and_state_dir() -> None:
+    steps = _steps()
+    first = next(s for s in steps if "helm_kind_smoke.sh run" in str(s.get("run", "")))
+    step = _step("Upgrade from the published release, roll back")
+    assert steps.index(first) < steps.index(step)
+    assert 'upgrade-from-published "$PUBLISHED_VERSION"' in step["run"]
+    assert "${{" not in step["run"]
+    env = step["env"]
+    assert env["PUBLISHED_VERSION"] == "${{ steps.published.outputs.version }}"
+    assert env["NAMESPACE"] not in ("", "nova-ci")
+    # Its generated secrets live outside the uploaded diagnostics directory.
+    assert "helm-kind-smoke" in env["STATE_DIR"]
+    assert "helm-kind-diagnostics" not in env["STATE_DIR"]
+    collect = next(s for s in steps if "helm_kind_smoke.sh diagnostics" in str(s.get("run", "")))
+    assert f"NAMESPACE={env['NAMESPACE']}" in collect["run"]
+    assert "helm-kind-smoke-upgrade" in collect["run"]
+
+
+def test_the_script_refuses_a_malformed_published_version() -> None:
+    import subprocess
+
+    for bad in ("", "0.110", "v0.110.0", "0.110.0; rm -rf /"):
+        proc = subprocess.run(
+            ["bash", str(SCRIPT), "upgrade-from-published", bad],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+            cwd=REPO,
+        )
+        assert proc.returncode == 1, bad
+        assert "usage:" in proc.stderr, bad
+
+
+def test_the_published_lifecycle_pins_versions_and_checks_each_step() -> None:
+    text = _script()
+    body = text[text.index("cmd_upgrade_from_published() {") :]
+    body = body[: body.index("\n}\n")]
+    # The published chart, pulled at the requested version and checked to be that version.
+    assert 'helm pull "$PUBLISHED_CHART" --version "$version"' in text
+    assert 'grep -qx "version: $version"' in text
+    assert 'PUBLISHED_CHART="${PUBLISHED_CHART:-oci://ghcr.io/mskazemi/charts/novafabric}"' in text
+    # Installed with the published image; the upgrade switches to this tree's image and
+    # the rollback switches back, both checked on the Deployment.
+    assert 'tag: "${version}"' in text
+    assert '"$(nova_image)" = "${IMAGE_REPO}:${IMAGE_TAG}"' in text
+    assert '"$(nova_image)" = "$PUBLISHED_IMAGE"' in text
+    order = [
+        "install_published",
+        "smoke published",
+        "write_marker",
+        "upgrade_to_tree",
+        "smoke upgrade",
+        "check_retention upgrade",
+        "rollback_to_published",
+        "smoke rollback",
+        "check_retention rollback",
+        "leak_check",
+    ]
+    positions = [body.index(step) for step in order]
+    assert positions == sorted(positions), "lifecycle steps out of order"
+    # Rolled back only while the schema is unchanged; otherwise a visible warning.
+    assert 'if [ "$before" = "$after" ]; then' in body
+    assert "::warning::" in body
+    assert "upgrade-guide.md" in body

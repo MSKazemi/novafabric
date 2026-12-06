@@ -3,6 +3,9 @@
 #
 # Usage:
 #   scripts/helm_kind_smoke.sh run                  # the whole lifecycle; exits non-zero on the first failed check
+#   scripts/helm_kind_smoke.sh upgrade-from-published X.Y.Z
+#                                                   # install the published chart X.Y.Z with its published
+#                                                   # image, upgrade to this tree's chart and image, roll back
 #   scripts/helm_kind_smoke.sh diagnostics <dir>    # collect pod logs, events and Helm state into <dir>
 #
 # It acts on whatever cluster the current kubectl context points at. In CI that is
@@ -32,6 +35,15 @@
 #   8. checks that neither generated value appears in any container log, in
 #      `helm get values --all` or in `helm get manifest`.
 #
+# What `upgrade-from-published X.Y.Z` does (use another NAMESPACE than `run`'s):
+#   steps 1-3 as above; then `helm pull`s the published OCI chart X.Y.Z and installs
+#   it with the published image ghcr.io/mskazemi/novafabric:X.Y.Z (pulled by the Kind
+#   node; the chart's own default), smokes it and writes the marker; `helm upgrade`s
+#   to this tree's chart with this tree's image, checks the image changed, re-smokes
+#   (the database must now carry this tree's migrations) and checks the PVC and the
+#   marker; `helm rollback`s to revision 1, checks the published image is back,
+#   re-smokes and re-checks the PVC and the marker; then the leak check.
+#
 # Requires: kubectl, helm (3.x), curl, jq.
 set -euo pipefail
 
@@ -57,6 +69,8 @@ DB_SECRET="${RELEASE}-ci-db"
 AUTH_SECRET="${RELEASE}-ci-auth"
 PG_NAME="${RELEASE}-ci-pg"
 MARKER_PATH="/data/ci-retention-marker"
+PUBLISHED_CHART="${PUBLISHED_CHART:-oci://ghcr.io/mskazemi/charts/novafabric}"
+PUBLISHED_IMAGE_REPO="${PUBLISHED_IMAGE_REPO:-ghcr.io/mskazemi/novafabric}"
 
 PF_PID=""
 
@@ -414,6 +428,60 @@ rollback() {
   summary "rollback: revision 3 deployed with revision 1's values (memory request $INITIAL_MEMORY_REQUEST)"
 }
 
+schema_stamps() {
+  printf '%s %s' "$(psql_nova "SELECT version_num FROM alembic_version")" \
+    "$(psql_nova "SELECT version_num FROM alembic_version_metadata")"
+}
+
+nova_image() {
+  kc get deploy "$FULLNAME" -o jsonpath='{.spec.template.spec.containers[?(@.name=="nova")].image}'
+}
+
+install_published() {
+  local version="$1" chart_dir="$STATE_DIR/published-chart"
+  rm -rf "$chart_dir" && mkdir -p "$chart_dir"
+  helm pull "$PUBLISHED_CHART" --version "$version" --untar --untardir "$chart_dir" >&2
+  [ -f "$chart_dir/novafabric/Chart.yaml" ] || die "helm pull gave no chart for $version"
+  grep -qx "version: $version" "$chart_dir/novafabric/Chart.yaml" \
+    || die "the pulled chart is not version $version"
+  # The published image the published chart deploys by default, pulled by the node.
+  cat >"$STATE_DIR/values-published.yaml" <<EOF
+image:
+  repository: ${PUBLISHED_IMAGE_REPO}
+  tag: "${version}"
+  pullPolicy: IfNotPresent
+EOF
+  helm install "$RELEASE" "$chart_dir/novafabric" --namespace "$NAMESPACE" \
+    -f "$STATE_DIR/values-ci.yaml" -f "$STATE_DIR/values-published.yaml" \
+    --wait --timeout "$WAIT_TIMEOUT"
+  expect_revision 1
+  PUBLISHED_IMAGE=$(nova_image)
+  [ "$PUBLISHED_IMAGE" = "${PUBLISHED_IMAGE_REPO}:${version}" ] \
+    || die "published install runs $PUBLISHED_IMAGE, expected ${PUBLISHED_IMAGE_REPO}:${version}"
+  summary "published: chart $version installed as revision 1 with image $PUBLISHED_IMAGE"
+}
+
+upgrade_to_tree() {
+  cat >"$STATE_DIR/values-ack.yaml" <<EOF
+upgradeAcknowledged: true
+EOF
+  helm upgrade "$RELEASE" "$CHART" --namespace "$NAMESPACE" \
+    -f "$STATE_DIR/values-ci.yaml" -f "$STATE_DIR/values-ack.yaml" \
+    --wait --timeout "$WAIT_TIMEOUT"
+  expect_revision 2
+  [ "$(nova_image)" = "${IMAGE_REPO}:${IMAGE_TAG}" ] \
+    || die "upgrade: runs $(nova_image), expected this tree's ${IMAGE_REPO}:${IMAGE_TAG}"
+  summary "upgrade: this tree's chart and image deployed over the published release (revision 2)"
+}
+
+rollback_to_published() {
+  helm rollback "$RELEASE" 1 --namespace "$NAMESPACE" --wait --timeout "$WAIT_TIMEOUT"
+  expect_revision 3
+  [ "$(nova_image)" = "$PUBLISHED_IMAGE" ] \
+    || die "rollback: runs $(nova_image), expected the published $PUBLISHED_IMAGE"
+  summary "rollback: the published release is back (revision 3, image $PUBLISHED_IMAGE)"
+}
+
 leak_check() {
   local pod container out="$STATE_DIR/leak-check"
   mkdir -p "$out"
@@ -447,6 +515,40 @@ cmd_run() {
   check_retention rollback
   leak_check
   log "PASS: install, authenticated smoke, upgrade and rollback"
+}
+
+cmd_upgrade_from_published() {
+  local version="${1:-}"
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+    || die "usage: $0 upgrade-from-published X.Y.Z (got '${version}')"
+  preflight
+  new_secrets
+  deploy_postgres
+  write_values
+  install_published "$version"
+  smoke published
+  local before after
+  before=$(schema_stamps)
+  write_marker
+  upgrade_to_tree
+  smoke upgrade
+  check_retention upgrade
+  after=$(schema_stamps)
+  if [ "$before" = "$after" ]; then
+    rollback_to_published
+    smoke rollback
+    check_retention rollback
+  else
+    # The published image cannot run on a schema migrated past its own head; the
+    # upgrade guide's roll-back across a migration restores the database backup.
+    log "schema changed ($before -> $after): helm rollback to $version not run"
+    if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+      printf '::warning::Schema changed since %s (%s -> %s): a helm rollback to it needs the database restore in docs/ops/upgrade-guide.md; the rollback check did not run.\n' "$version" "$before" "$after"
+    fi
+    summary "rollback: not run, the schema changed since $version ($before -> $after); needs the database restore"
+  fi
+  leak_check
+  log "PASS: published $version installed, upgraded to this tree and rolled back"
 }
 
 cmd_diagnostics() {
@@ -487,9 +589,10 @@ cmd_diagnostics() {
 
 case "${1:-}" in
   run) cmd_run ;;
+  upgrade-from-published) cmd_upgrade_from_published "${2:-}" ;;
   diagnostics) cmd_diagnostics "${2:-}" ;;
   *)
-    printf 'usage: %s run | diagnostics <out-dir>\n' "$0" >&2
+    printf 'usage: %s run | upgrade-from-published X.Y.Z | diagnostics <out-dir>\n' "$0" >&2
     exit 2
     ;;
 esac

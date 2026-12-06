@@ -13,8 +13,14 @@ name: Helm Kind smoke
 # and nothing is pushed: the image is built with `load: true` and copied into the
 # Kind node with `kind load docker-image`.
 #
-# Not covered yet (see the PR that added this file): upgrading from the previous
-# PUBLISHED chart and image, and installing with values-production.yaml.
+# A second lifecycle, in its own namespace, installs the newest PUBLISHED chart
+# with its published image (pulled anonymously from GHCR by the Kind node),
+# upgrades it to this tree's chart and image, and rolls back: the path an operator
+# takes when a release comes out. The rollback runs only while the database schema
+# is unchanged since that release; after a migration, going back needs the
+# database restore in docs/ops/upgrade-guide.md and the job says so in a warning.
+#
+# Not covered yet: installing with values-production.yaml.
 
 on:
   pull_request:
@@ -123,9 +129,37 @@ jobs:
       - name: Install, smoke, upgrade, rollback
         run: bash scripts/helm_kind_smoke.sh run
 
+      - name: Find the newest published release
+        id: published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases \
+                  --limit 50 --json tagName --jq '.[].tagName' \
+                | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+          if [ -z "$tag" ]; then
+            echo "::error::No published vX.Y.Z release found to upgrade from."
+            exit 1
+          fi
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "Upgrading from the published release ${tag}"
+
+      - name: Upgrade from the published release, roll back
+        env:
+          PUBLISHED_VERSION: ${{ steps.published.outputs.version }}
+          # Its own namespace and state directory: the first lifecycle's release,
+          # Secrets and generated values stay untouched for the diagnostics.
+          NAMESPACE: nova-ci-upgrade
+          STATE_DIR: ${{ runner.temp }}/helm-kind-smoke-upgrade
+        run: bash scripts/helm_kind_smoke.sh upgrade-from-published "$PUBLISHED_VERSION"
+
       - name: Collect diagnostics
         if: failure()
-        run: bash scripts/helm_kind_smoke.sh diagnostics "$RUNNER_TEMP/helm-kind-diagnostics"
+        run: |
+          bash scripts/helm_kind_smoke.sh diagnostics "$RUNNER_TEMP/helm-kind-diagnostics/install"
+          NAMESPACE=nova-ci-upgrade STATE_DIR="$RUNNER_TEMP/helm-kind-smoke-upgrade" \
+            bash scripts/helm_kind_smoke.sh diagnostics "$RUNNER_TEMP/helm-kind-diagnostics/upgrade-from-published"
 
       - name: Upload diagnostics
         # Pod logs (tail), events, resource descriptions and Helm history only.
