@@ -44,7 +44,7 @@ def test_a_successful_call_returns_its_output(fake_docker: Path) -> None:
 
 
 def test_a_long_stderr_is_cut_to_its_end() -> None:
-    err = oci.DockerCommandError(1, ["docker"], "", "x" * 10_000 + "THE END")
+    err = oci.DockerCommandError(1, "docker buildx build", "", "x" * 10_000 + "THE END")
     msg = str(err)
     assert msg.endswith("THE END")
     assert len(msg) < 10_000
