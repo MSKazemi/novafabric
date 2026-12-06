@@ -115,16 +115,14 @@ class TestNoActiveRun:
         """Spec overhead bound: no-op path is one call + one global read.
 
         Asserted as a ratio against ``get_current_recorder()`` -- the global read the
-        no-op path makes -- timed the same way. The ratio is ~1.5-1.7 with or
-        without coverage tracing and does not move with machine load, so it pins the
-        property itself. A wall-clock budget did not: under ``make test-par``
-        coverage makes every call ~25x slower (0.78 s of CPU for this loop on an idle
-        machine) and ~20 workers share the CPU, and it read 1.19 s at load 19.6.
-        The absolute 1 s CPU bound still applies when no coverage tracer is active.
-        Under coverage the ratio is a weaker guard: tracing inflates the baseline
-        more than added C-level work (a ``sorted(dict)`` in the no-op path read 6.3x
-        untraced but stayed under 3x traced), so the untraced tier is the one that
-        enforces it.
+        no-op path makes -- timed the same way, on this thread's CPU clock. The ratio
+        is ~1.5 with or without coverage tracing (sysmon or ctrace) and does not move
+        with machine load, so it pins the property itself; a no-op path that sorts
+        an 8-key dict reads ~3.7x and fails. A wall-clock budget did not hold: under
+        ``make test-par`` with the old C tracer every call was ~25x slower and ~20
+        workers shared the CPU. The absolute bound (2 s of CPU for 200k calls) is
+        only a backstop and applies only when no coverage tracer is active, which
+        in CI is never, so the ratio is the guard that runs there.
         """
         from novafabric.capture.event_recorder import get_current_recorder
 
