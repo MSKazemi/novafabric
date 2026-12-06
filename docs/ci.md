@@ -122,6 +122,21 @@ interpreter fail the step instead of skipping it. The server's output, with ever
 workflow and gated no release; it now runs on every pull request and push like the rest of `ci.yml`,
 so a red browser gate blocks a release through `require-green-ci.yml`.
 
+The `golden-capsule` job uploads a `golden-capsule` artifact, kept for 7 days. It holds only
+synthetic output, from an allowlist of paths, for both profiles (`zero-key` and
+`signed-offline --require-verified`):
+- the harness report `evidence-lab-report.json`;
+- the structural `diff.json`;
+- the negative verifier cases under `negative/`;
+- each variant's own `nova verify --json` result: `unsafe/verify.json` and `corrected/verify.json`.
+  These show the verifier's checks. They also tell an unsigned capsule (`identity_trust: none`)
+  apart from one sealed under the pinned local CA (`local-ca-pinned`).
+
+Capsule trees, signing keys and the runner's home are not uploaded. The step "Every positive
+verifier proof was written" fails the job when the walkthrough passes but a `verify.json` is
+missing. The upload itself still runs after a failure, so a red run keeps whatever was written.
+`tests/docs/test_golden_capsule_ci_artifacts.py` pins the allowlist and runs that check.
+
 ## Pinned build inputs (works today)
 
 Issue #220. `tests/docs/test_build_inputs_are_pinned.py` checks every file the public git tracks

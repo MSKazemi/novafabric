@@ -435,6 +435,22 @@ jobs:
               --profile "$profile" $extra --output-dir "$RUNNER_TEMP/golden/$profile"
           done
 
+      - name: Every positive verifier proof was written
+        # The artifact carries each variant's own `nova verify --json` for both profiles.
+        # A green walkthrough without one of them is a failure, not a smaller artifact.
+        run: |
+          missing=0
+          for profile in zero-key signed-offline; do
+            for variant in unsafe corrected; do
+              f="$RUNNER_TEMP/golden/$profile/$variant/verify.json"
+              if [ ! -s "$f" ]; then
+                echo "::error::the walkthrough passed but wrote no verifier proof at golden/$profile/$variant/verify.json"
+                missing=1
+              fi
+            done
+          done
+          exit "$missing"
+
       - name: Replay fidelity oracles and the default-level replay limitation, from the wheel
         # pyproject's pythonpath includes src/; override it so the wheel is what is tested.
         # The fidelity modules importorskip optional clients, so a dependency drift would
@@ -464,6 +480,8 @@ jobs:
             ${{ runner.temp }}/golden/*/evidence-lab-report.json
             ${{ runner.temp }}/golden/*/diff.json
             ${{ runner.temp }}/golden/*/negative/
+            ${{ runner.temp }}/golden/*/unsafe/verify.json
+            ${{ runner.temp }}/golden/*/corrected/verify.json
           if-no-files-found: warn
           retention-days: 7
 
