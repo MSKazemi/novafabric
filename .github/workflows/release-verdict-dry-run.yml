@@ -1,0 +1,44 @@
+# Report what the wider release verdict says about one release tag (issue #219).
+#
+# Report only. It publishes nothing, writes nothing and fails no release: the
+# production gate is still require-green-ci.yml (CI on the tagged commit). Dispatch
+# it from main, so the evaluator is main's copy and not the candidate's.
+name: Release verdict dry run
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to evaluate (vX.Y.Z)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-verdict-dry-run-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  verdict:
+    name: release verdict (dry run)
+    runs-on: ubuntu-24.04
+    if: github.repository == 'MSKazemi/novafabric'
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          sparse-checkout: scripts/require_green_ci.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Report the release verdict (nothing is published)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: python3 scripts/require_green_ci.py --verdict-dry-run "$TAG"

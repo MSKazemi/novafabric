@@ -37,6 +37,15 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Added
 
+- **Release verdict dry run (report only).** A new manual workflow, `release-verdict-dry-run.yml`,
+  and `scripts/require_green_ci.py --verdict-dry-run vX.Y.Z` report what the wider release verdict
+  says about a tag. That verdict covers Collector CI, the audits, the license policy and the
+  metadata-store gate, and it also checks the tag, `main` ancestry and the package version. The dry
+  run reads the facts from the GitHub API, prints one line per check, and exits 0 whatever the
+  verdict. No release waits on it: the release gate is still CI on the tagged commit. Against
+  v0.110.0 it reports `BLOCK`, for three reasons: stale or missing audit runs on that commit,
+  four checks not implemented yet, and no authorization record.
+
 - **A Helm chart release is pushed only after it passed the Kind lifecycle.** `publish-chart.yml`
   now calls `helm-kind.yml` on the release tag and pushes only when it passes. The Kind job installs
   the chart packaged with the release version, using an image built from the same commit. It runs

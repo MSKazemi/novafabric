@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Offline negative tests for the proposed release verdict (design, not activated).
+"""Offline tests for the proposed release verdict (not the release gate; report-only dry run).
 
 The decision is a pure function over fake GitHub API payloads: no network, no publish.
 Its anchor case is the real v0.109.0 release, where ``CI`` passed on the release commit,
@@ -822,11 +822,235 @@ def test_25_the_existing_gate_surface_is_unchanged() -> None:
     assert gate.verdict([], waited=0, grace=10).state == "wait"
 
 
-def test_26_no_workflow_calls_the_proposed_verdict_yet() -> None:
+DRY_RUN_WORKFLOW = "release-verdict-dry-run.yml"
+
+
+def test_26_no_publishing_workflow_calls_the_proposed_verdict() -> None:
     for wf in sorted((REPO / ".github" / "workflows").glob("*.yml")):
         text = wf.read_text()
         assert "decide_release" not in text, wf.name
         assert "RELEASE_POLICY" not in text, wf.name
+        if wf.name != DRY_RUN_WORKFLOW:
+            assert "--verdict-dry-run" not in text, wf.name
+
+
+def test_26b_the_dry_run_workflow_cannot_publish_or_gate_anything() -> None:
+    import yaml
+
+    path = REPO / ".github" / "workflows" / DRY_RUN_WORKFLOW
+    doc = yaml.safe_load(path.read_text())
+    triggers = doc.get("on", doc.get(True))
+    assert set(triggers) == {"workflow_dispatch"}  # not callable, not on a tag push
+    assert doc["permissions"] == {"contents": "read"}
+    for job in doc["jobs"].values():
+        assert set(job["permissions"].values()) == {"read"}
+        assert "secrets" not in str(job)
+    # No publishing workflow waits on it, so its verdict cannot hold a release.
+    for wf in sorted((REPO / ".github" / "workflows").glob("*.yml")):
+        assert DRY_RUN_WORKFLOW not in wf.read_text() or wf.name == DRY_RUN_WORKFLOW
+
+
+# ============================ the dry run (report only) ==============================
+
+DRY_TAG = "v0.110.0"
+DRY_SHA = "a41bc49b9bfffc47e1a8f8cc279e0eb41d01b8aa"
+TAG_OBJECT = "1111111111111111111111111111111111111111"
+
+
+def _pyproject(version: str) -> str:
+    import base64
+
+    return base64.b64encode(
+        f'[project]\nname = "novafabric"\nversion = "{version}"\n'.encode()
+    ).decode()
+
+
+def _api(
+    *,
+    annotated: bool = True,
+    compare: str = "ahead",
+    version: str = "0.110.0",
+    runs: dict[str, list[dict[str, Any]]] | None = None,
+    jobs: dict[int, list[dict[str, Any]]] | None = None,
+    broken: set[str] = frozenset(),  # type: ignore[assignment]
+) -> tuple[Any, list[str]]:
+    """A fake GitHub API answering the dry run's calls; records every path it serves."""
+    seen: list[str] = []
+    runs = runs or {}
+    jobs = jobs or {}
+
+    def fetch(path: str) -> dict[str, Any]:
+        seen.append(path)
+        for needle in broken:
+            if needle in path:
+                raise OSError(f"HTTP 502 for {needle}")
+        if path.endswith(f"/git/ref/tags/{DRY_TAG}"):
+            obj = (
+                {"type": "tag", "sha": TAG_OBJECT}
+                if annotated
+                else {"type": "commit", "sha": DRY_SHA}
+            )
+            return {"object": obj}
+        if path.endswith(f"/git/tags/{TAG_OBJECT}"):
+            return {"object": {"type": "commit", "sha": DRY_SHA}}
+        if "/compare/" in path:
+            return {"status": compare}
+        if "/contents/pyproject.toml" in path:
+            return {"content": _pyproject(version)}
+        if "/actions/workflows/" in path:
+            wf = path.split("/actions/workflows/")[1].split("/")[0]
+            items = runs.get(wf, [])
+            return {"total_count": len(items), "workflow_runs": items}
+        if "/actions/runs/" in path:
+            rid = int(path.split("/actions/runs/")[1].split("/")[0])
+            items = jobs.get(rid, [])
+            return {"total_count": len(items), "jobs": items}
+        raise AssertionError(f"unexpected API call {path}")
+
+    return fetch, seen
+
+
+def _green_api(**kw: Any) -> tuple[Any, list[str]]:
+    """Every implemented check of the real manifest green on DRY_SHA, created at NOW."""
+    runs: dict[str, list[dict[str, Any]]] = {}
+    jobs: dict[int, list[dict[str, Any]]] = {}
+    for i, spec in enumerate(gate.RELEASE_POLICY_V1):
+        if not spec.implemented:
+            continue
+        rid = 5000 + i
+        wf = spec.workflow_path.rsplit("/", 1)[-1]
+        runs.setdefault(wf, []).append(
+            run(
+                rid, spec.workflow_path, sha=DRY_SHA, created=NOW.isoformat().replace("+00:00", "Z")
+            )
+        )
+        jobs[rid] = [job(n) for n in (spec.required_jobs or (spec.key,))]
+    return _api(runs=runs, jobs=jobs, **kw)
+
+
+def test_27_the_dry_run_peels_an_annotated_tag_and_reads_the_facts_from_the_api() -> None:
+    fetch, _ = _api()
+    req = gate.gather_request(fetch, CANON, DRY_TAG, gate.RELEASE_POLICY_V1)
+    assert req.sha == req.tag_target_sha == DRY_SHA  # the commit, not the tag object
+    assert req.ref == f"refs/tags/{DRY_TAG}"
+    assert req.main_vs_sha == "ahead"
+    assert req.package_version == "0.110.0"
+    assert req.authorization is None  # never invented
+    assert (
+        req.policy_digest == req.trusted_policy_digest == gate.policy_digest(gate.RELEASE_POLICY_V1)
+    )
+
+
+def test_27b_a_lightweight_tag_needs_no_peeling() -> None:
+    fetch, seen = _api(annotated=False)
+    assert gate.gather_request(fetch, CANON, DRY_TAG, gate.RELEASE_POLICY_V1).sha == DRY_SHA
+    assert not any("/git/tags/" in p for p in seen)
+
+
+def test_27c_a_caller_commit_other_than_the_tag_is_reported_invalid() -> None:
+    fetch, _ = _api()
+    req = gate.gather_request(fetch, CANON, DRY_TAG, gate.RELEASE_POLICY_V1, sha=OTHER_SHA)
+    verdict, lines = gate.dry_run_report(gate.RELEASE_POLICY_V1, req, {}, now=NOW)
+    assert verdict.state == "INVALID"
+    assert any("identity INVALID" in line and "tag resolves to" in line for line in lines)
+
+
+def test_27d_a_version_that_does_not_match_the_tag_is_reported_invalid() -> None:
+    fetch, _ = _api(version="0.111.0")
+    req = gate.gather_request(fetch, CANON, DRY_TAG, gate.RELEASE_POLICY_V1)
+    assert gate.dry_run_report(gate.RELEASE_POLICY_V1, req, {}, now=NOW)[0].state == "INVALID"
+
+
+def test_27e_an_unreadable_api_answer_raises_rather_than_guessing() -> None:
+    def fetch(path: str) -> dict[str, Any]:
+        return {"object": {"type": "commit", "sha": "not-a-sha"}}
+
+    with pytest.raises(gate.EvidenceError):
+        gate.gather_request(fetch, CANON, DRY_TAG, gate.RELEASE_POLICY_V1)
+
+
+def test_28_the_dry_run_never_fetches_an_unimplemented_check() -> None:
+    fetch, seen = _green_api()
+    ev = gate.gather_evidence(fetch, CANON, DRY_SHA, gate.RELEASE_POLICY_V1)
+    missing = {s.key for s in gate.RELEASE_POLICY_V1 if not s.implemented}
+    assert missing and not missing & set(ev)
+    assert not any("candidate-scan.yml" in p or "build-integrity.yml" in p for p in seen)
+
+
+def test_28b_a_fetch_error_is_that_check_s_failure_never_a_pass() -> None:
+    fetch, _ = _green_api(broken={"pip-audit.yml"})
+    ev = gate.gather_evidence(fetch, CANON, DRY_SHA, gate.RELEASE_POLICY_V1)
+    assert isinstance(ev["pip-audit"], gate.EvidenceError)
+    assert isinstance(ev["ci"], gate.Evidence)
+    req = gate.gather_request(fetch, CANON, DRY_TAG, gate.RELEASE_POLICY_V1)
+    _, lines = gate.dry_run_report(gate.RELEASE_POLICY_V1, req, ev, now=NOW)
+    assert any("FAIL" in line and "pip-audit: evidence unavailable" in line for line in lines)
+
+
+def test_28c_jobs_are_fetched_only_for_runs_of_a_counted_event() -> None:
+    spec = spec_of("ci", gate.RELEASE_POLICY_V1)
+    pr_run = run(77, spec.workflow_path, sha=DRY_SHA, event="pull_request")
+    fetch, seen = _api(runs={"ci.yml": [pr_run]})
+    ev = gate.gather_evidence(fetch, CANON, DRY_SHA, gate.RELEASE_POLICY_V1)
+    assert ev["ci"].jobs == {}  # type: ignore[union-attr]
+    assert not any("/actions/runs/77/" in p for p in seen)
+
+
+def test_29_with_every_implemented_check_green_the_real_manifest_still_blocks() -> None:
+    fetch, _ = _green_api()
+    req = gate.gather_request(fetch, CANON, DRY_TAG, gate.RELEASE_POLICY_V1)
+    ev = gate.gather_evidence(fetch, CANON, req.sha, gate.RELEASE_POLICY_V1)
+    verdict, lines = gate.dry_run_report(gate.RELEASE_POLICY_V1, req, ev, now=NOW)
+    assert verdict.state == "BLOCK"  # unimplemented checks and no authorization
+    assert any("no explicit owner authorization" in r for r in verdict.reasons)
+    for spec in gate.RELEASE_POLICY_V1:
+        expected = "PASS" if spec.implemented else "BLOCK"
+        assert any(f" {expected} " in line and f"{spec.key}:" in line for line in lines), spec.key
+    assert lines[-1].startswith("verdict: BLOCK (dry run")
+
+
+def test_29b_missing_evidence_is_reported_as_the_check_s_failure_not_pending() -> None:
+    fetch, _ = _api()
+    req = gate.gather_request(fetch, CANON, DRY_TAG, gate.RELEASE_POLICY_V1)
+    ev = gate.gather_evidence(fetch, CANON, req.sha, gate.RELEASE_POLICY_V1)
+    _, lines = gate.dry_run_report(gate.RELEASE_POLICY_V1, req, ev, now=NOW)
+    ci_line = next(line for line in lines if " ci: " in line)
+    assert " FAIL " in ci_line and "no eligible run" in ci_line
+    assert not any(" PENDING " in line and "mandatory" in line for line in lines)
+
+
+@pytest.mark.parametrize("tag", ["0.110.0", "v0.110", "main", "v0.110.0-rc1", "v0.110.0\n"])
+def test_30_the_dry_run_refuses_anything_but_a_release_tag(tag: str) -> None:
+    fetch, seen = _api()
+    with pytest.raises(gate.EvidenceError):
+        gate.verdict_dry_run(fetch, CANON, tag)
+    assert seen == []
+
+
+def test_30b_the_cli_reports_and_exits_0_whatever_the_verdict(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    fetch, _ = _api()
+    monkeypatch.setattr(gate, "_github_fetch", lambda token: fetch)
+    monkeypatch.setenv("GITHUB_TOKEN", "x")
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    rc = gate.main(["--repo", CANON, "--sha", OTHER_SHA, "--verdict-dry-run", DRY_TAG])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert out.splitlines()[-1].startswith("verdict: BLOCK")
+    assert f"at {DRY_SHA}" in out  # the tag's commit, not the caller's --sha
+    assert "verdict: BLOCK" in summary.read_text()
+
+
+def test_30c_the_cli_exits_2_when_the_facts_cannot_be_gathered(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fetch, _ = _api(broken={"/git/ref/tags/"})
+    monkeypatch.setattr(gate, "_github_fetch", lambda token: fetch)
+    monkeypatch.setenv("GITHUB_TOKEN", "x")
+    assert gate.main(["--repo", CANON, "--verdict-dry-run", DRY_TAG]) == 2
+    assert "could not gather facts" in capsys.readouterr().err
 
 
 # ============================ manifest vs the real workflow files ====================

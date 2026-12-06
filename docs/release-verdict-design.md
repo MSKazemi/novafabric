@@ -1,11 +1,12 @@
 # Release verdict — design proposal for issue #219
 
-> **Status: planned (design only, not activated).** Nothing described here runs in a
-> release. The pure decision function and its offline tests are in the repository
-> (`scripts/require_green_ci.py`, `tests/test_release_verdict.py`), but no workflow calls
-> them. The production gate is still the one in [release-process.md](release-process.md):
-> wait for the `ci.yml` run on the tagged commit. Changing that is an owner decision (see
-> [Decisions](#owner-decisions-and-prerequisites)).
+> **Status: planned as the release gate; a report-only dry run works today.** Nothing
+> described here gates a release. The pure decision function and its offline tests are in
+> the repository (`scripts/require_green_ci.py`, `tests/test_release_verdict.py`). No
+> publishing workflow calls them. The production gate is still the one in
+> [release-process.md](release-process.md): wait for the `ci.yml` run on the tagged commit.
+> Changing that is an owner decision (see [Decisions](#owner-decisions-and-prerequisites)).
+> See [Dry run](#dry-run-works-today) for the report-only workflow.
 
 ## Why
 
@@ -248,6 +249,40 @@ published and partial promotions; staleness; informational checks; severity orde
 sensitivity to every manifest field; the peeled-commit rule; the exact failure instructions;
 and that no workflow references the new functions.
 
+## Dry run (works today)
+
+`release-verdict-dry-run.yml` evaluates this verdict for one release tag and only reports it.
+Dispatch it from `main`, so the evaluator is `main`'s copy rather than the candidate's:
+
+```bash
+gh workflow run release-verdict-dry-run.yml --ref main -f tag=v0.110.0
+```
+
+It reads the facts from the GitHub API, never from the candidate's files:
+
+- the commit the tag points at (an annotated tag is peeled);
+- whether `main` contains it;
+- the package version in that commit's `pyproject.toml`;
+- the runs and jobs of every implemented check in the manifest on that commit.
+
+It prints one line per check and the verdict, to the log and the job summary. Two simplifications
+apply until the owner decides decisions 2 and 13 below. No authorization record exists, so a dry
+run always lacks one and reports `BLOCK`. Promotion is assumed `none`. The run exits 0 whatever
+the verdict, and no publishing workflow waits on it. The same report runs locally with
+`GITHUB_TOKEN=... python3 scripts/require_green_ci.py --repo MSKazemi/novafabric --verdict-dry-run vX.Y.Z`.
+
+For v0.110.0, run on 2026-12-06, the dry run reported:
+
+| Check | Result |
+|---|---|
+| `ci`, `collector-ci`, `license-policy`, `metadata-store-security-gate` | pass on the tag's commit |
+| `pip-audit` | fail: its only run on that commit was more than 24 hours old (decision 3) |
+| `npm-audit` | fail: no run on that commit (decision 3) |
+| `golden-capsule`, `oci-candidate-scan`, `helm-candidate-smoke`, `build-integrity` | block: still marked not implemented in the manifest |
+| Authorization | block: none recorded |
+
+The verdict was `BLOCK`. All five informational checks passed.
+
 ## Owner decisions and prerequisites
 
 | # | Decision or prerequisite | Related issue |
@@ -268,7 +303,8 @@ and that no workflow references the new functions.
 | 14 | How a standalone-versus-in-job image scan is represented in the verdict | #218, #219 |
 | 15 | Housekeeping outside this change: link this page from the docs index, a ROADMAP and CHANGELOG entry, and whether the threat-model prose belongs in a private ADR rather than a public page | #219 |
 
-## What this change does not do
+## What this does not do
 
-It edits no workflow, ruleset, environment, registry setting or release process document.
-It publishes, tags and dispatches nothing. The existing gate and its tests are unchanged.
+It changes no publishing workflow, ruleset, environment or registry setting. The dry run
+publishes, tags and dispatches nothing, and no release waits on it. The existing gate and its
+tests are unchanged.

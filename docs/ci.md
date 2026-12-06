@@ -7,7 +7,8 @@ workflow, update its row here.
 
 Related pages: [Release process](release-process.md) (how a tag becomes a release),
 [Developer guide](developer-guide.md) ("How CI runs the suite": the six-shard `unit` job), and the
-[release verdict design](release-verdict-design.md) (a proposal, not active).
+[release verdict design](release-verdict-design.md) (a proposal, not the release gate; a report-only
+dry run works today).
 
 ## What actually gates what (works today)
 
@@ -31,7 +32,9 @@ Related pages: [Release process](release-process.md) (how a tag becomes a releas
   `require-green-ci.yml`. That job waits for the `ci.yml` run on the tagged commit and fails unless
   the run concluded `success`. No other workflow is consulted. `scripts/require_green_ci.py`
   carries a wider release manifest (`RELEASE_POLICY_V1`, covering Collector CI, the audits and the
-  metadata-store gate), but `main()` and the workflows do not call it. It is **future design**; see
+  metadata-store gate), but no release workflow calls it: as a gate it is **planned**. A report-only
+  dry run works today: `release-verdict-dry-run.yml`, dispatched from `main` with a tag, prints what
+  that wider verdict says about the tag and blocks nothing. See
   [release verdict design](release-verdict-design.md).
 - **Release tags `v*` are immutable.** The "release tags are immutable" ruleset blocks
   force-pushing, deleting or updating them.
@@ -71,6 +74,7 @@ listed are the values after this change.
 | `cla.yml` | `pull_request_target`, `issue_comment` | `cla` | CLA signature status on human pull requests | 5 (**added**) | workflow: `{}`; job: `actions`, `contents`, `pull-requests`, `statuses` write (what the CLA action needs) | yes | no |
 | `release-toolchain.yml` | PR *(paths)*, push *(paths)*, manual | `image-toolchain`, `chart-toolchain`, `image-gate` | Rehearses the image build/sign toolchain and the Helm chart lint/package without publishing, and validates seven chart renders with kubeconform (strict, Kubernetes 1.37.0 schemas); `image-gate` runs the release scan gate, evidence check and promotion on fixtures and two local registries | 30 / 10 / 20 | `contents: read` | yes | no |
 | `require-green-ci.yml` | `workflow_call` | `ci-green` | Waits for `ci.yml` on the tagged SHA and fails unless it succeeded | 110 | `actions: read`, `contents: read` | yes | called by every release workflow |
+| `release-verdict-dry-run.yml` | manual (`tag` input) | `verdict` | Nothing; report only. Reads the tag's commit, its `main` ancestry and package version from the API, then the runs and jobs of every implemented check in the wider release manifest on that commit, and prints the verdict with one line per check (also to the job summary). Exits 0 whatever the verdict; exits 2 only when the facts cannot be read | 10 | `actions: read`, `contents: read` | yes | no |
 | `release.yml` | tag `v*` | `ci-green` → `github-release` | Creates the GitHub Release from `docs/releases/<tag>.md` | 5 | workflow `contents: read`; job `contents: write` | yes | release |
 | `publish-pypi.yml` | tag `v*`, manual | `ci-green` → `build` → `publish` | Build, twine check, SBOM, SLSA provenance, PyPI trusted publishing (`pypi` environment) | 10 / 10 | workflow `contents: read`; jobs `id-token: write`, `attestations: write` | yes | release |
 | `release-image.yml` | tag `v*`, manual | `ci-green` → `image` | Multi-arch candidate in a job-local registry, trivy CRITICAL gate per platform, then (on a `v*` tag ref only, in the `release` environment) copy by digest to GHCR (and Docker Hub when a token is set), cosign signature, provenance, release tags; a manual run on any other ref is scan-only | 60 | workflow `contents: read`; job `packages`, `id-token`, `attestations` write | yes | release |
