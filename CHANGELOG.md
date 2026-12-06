@@ -13,6 +13,13 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Added
 
+- **A guard for the `make` targets contributor docs recommend (#210).**
+  `tests/docs/test_contributor_docs_recommend_working_make_targets.py` fails when `CONTRIBUTING.md` or
+  `docs/developer-guide.md` recommends a target that is missing from the Makefile, or one that is
+  disabled (a recipe that only prints a message and exits non-zero, such as `test-changed`). Disabled
+  targets are derived from the Makefile. A line that says the target is disabled or removed is exempt,
+  and a fenced command line never is.
+
 - **MCP Inspector smoke for the evidence server, in CI (#245).** A new `inspector-smoke` job in
   `mcp-conformance.yml` runs `tests/mcp_inspector/` through the official MCP Inspector CLI, which is
   pinned and locked in `.github/tools/mcp-inspector` and covered by Dependabot and `npm-audit`.
