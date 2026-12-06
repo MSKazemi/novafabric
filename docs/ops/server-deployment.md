@@ -577,7 +577,9 @@ NovaFabric install: Docker Engine and the Compose v2 plugin, host architecture,
 the `.env` file's permissions, every required secret (set, not a placeholder or a
 demonstration value; never printed), the published ports (free, bound to
 `127.0.0.1`), the data directories (present, writable by the container's uid
-1000), free disk, and whether each image is pinned by digest. With
+1000), free disk, whether each image is pinned by digest, and the NovaFabric
+service's authentication and TLS settings against where its ports are published
+(`auth-tls:<service>`). With
 `--backup-dir <dir>` it also checks that the directory backups are written to
 exists, and that its newest backup is at most a week old (`--max-backup-age-days`).
 It exits **1** only

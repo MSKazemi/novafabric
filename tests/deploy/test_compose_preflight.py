@@ -935,3 +935,359 @@ def test_the_empty_file_note_also_shows_on_pass(deployment: dict[str, Path]) -> 
     check = _by_name(_run(deployment, backup_dir=backups, now=lambda: NOW))["backup"]
     assert check.status == "PASS"  # type: ignore[attr-defined]
     assert "1 empty file(s) ignored" in check.detail  # type: ignore[attr-defined]
+
+
+# ── auth-tls: the deployment's authentication and TLS posture (#232) ─────────
+
+
+def _compose_nova(
+    deployment: dict[str, Path],
+    environment: str = "",
+    ports: str = '      - "127.0.0.1:4321:4321"\n',
+    extra: str = "",
+) -> None:
+    deployment["compose"].write_text(
+        "services:\n"
+        "  nova:\n"
+        f"    image: ghcr.io/mskazemi/novafabric:0.110.0@{DIGEST}\n"
+        + (f"    ports:\n{ports}" if ports else "")
+        + (f"    environment:\n{environment}" if environment else "")
+        + extra,
+        encoding="utf-8",
+    )
+
+
+def _auth_tls(results: list[object]) -> list[object]:
+    return [r for r in results if r.name.startswith("auth-tls:")]  # type: ignore[attr-defined]
+
+
+def _only_auth_tls(results: list[object]) -> object:
+    found = _auth_tls(results)
+    assert len(found) == 1, found
+    return found[0]
+
+
+@pytest.mark.parametrize("path", [SOURCE_COMPOSE, RELEASE_TEMPLATE])
+def test_both_shipped_stacks_pass_auth_tls(path: Path, deployment: dict[str, Path]) -> None:
+    text = path.read_text(encoding="utf-8").replace("@VERSION@", "0.110.0")
+    deployment["compose"].write_text(text, encoding="utf-8")
+    check = _only_auth_tls(_run(deployment))
+    assert (check.name, check.status) == ("auth-tls:nova", "PASS")  # type: ignore[attr-defined]
+    assert "dashboard mode" in check.detail and "loopback only" in check.detail  # type: ignore[attr-defined]
+    assert "plain HTTP" in check.detail  # type: ignore[attr-defined]
+
+
+def test_only_novafabric_services_are_checked(deployment: dict[str, Path]) -> None:
+    results = _run(deployment)  # BUNDLE_COMPOSE: postgres + nova (+ a prod-only nats)
+    assert [r.name for r in _auth_tls(results)] == ["auth-tls:nova"]  # type: ignore[attr-defined]
+
+
+def test_a_built_service_with_novafabric_settings_is_checked(deployment: dict[str, Path]) -> None:
+    deployment["compose"].write_text(
+        "services:\n  app:\n    build:\n      context: .\n    ports:\n"
+        '      - "127.0.0.1:4321:4321"\n    environment:\n      NOVAFABRIC_HOME: /data/nova\n',
+        encoding="utf-8",
+    )
+    assert _only_auth_tls(_run(deployment)).status == "PASS"  # type: ignore[attr-defined]
+
+
+def test_plain_http_on_every_interface_warns(deployment: dict[str, Path]) -> None:
+    _compose_nova(deployment, ports='      - "4321:4321"\n')
+    check = _only_auth_tls(_run(deployment))
+    assert check.status == "WARN"  # type: ignore[attr-defined]
+    assert "clear text" in check.detail  # type: ignore[attr-defined]
+    assert "SSH tunnel" in check.fix and "TLS" in check.fix  # type: ignore[attr-defined]
+
+
+def test_dashboard_tls_on_every_interface_passes(deployment: dict[str, Path]) -> None:
+    _compose_nova(
+        deployment,
+        environment="      NOVA_TLS_CERT_PATH: /certs/tls.crt\n      NOVA_TLS_KEY_PATH: /certs/tls.key\n",
+        ports='      - "0.0.0.0:4321:4321"\n',
+    )
+    check = _only_auth_tls(_run(deployment))
+    assert check.status == "PASS"  # type: ignore[attr-defined]
+    assert "TLS" in check.detail and "not checked here" in check.detail  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("present", ["NOVA_TLS_CERT_PATH", "NOVA_TLS_KEY_PATH"])
+def test_dashboard_half_configured_tls_fails(deployment: dict[str, Path], present: str) -> None:
+    _compose_nova(deployment, environment=f"      {present}: /certs/x\n")
+    check = _only_auth_tls(_run(deployment))
+    assert check.status == "FAIL"  # type: ignore[attr-defined]
+    assert "NOVA_TLS_CERT_PATH" in check.detail and "NOVA_TLS_KEY_PATH" in check.detail  # type: ignore[attr-defined]
+
+
+def test_server_mode_with_auth_on_passes(deployment: dict[str, Path]) -> None:
+    _compose_nova(deployment, environment="      NOVA_MODE: server\n")
+    check = _only_auth_tls(_run(deployment))
+    assert check.status == "PASS"  # type: ignore[attr-defined]
+    assert "server mode" in check.detail  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("truthy", ["1", "true", "YES", "on", '"1"'])
+def test_server_mode_without_auth_and_without_the_public_ack_fails(
+    deployment: dict[str, Path], truthy: str
+) -> None:
+    _compose_nova(
+        deployment,
+        environment=f"      NOVA_MODE: server\n      NOVAFABRIC_SERVER_INSECURE_NO_AUTH: {truthy}\n",
+    )
+    check = _only_auth_tls(_run(deployment))
+    assert check.status == "FAIL"  # type: ignore[attr-defined]
+    assert "refuses to start" in check.detail  # type: ignore[attr-defined]
+    assert "NOVAFABRIC_SERVER_INSECURE_NO_AUTH" in check.fix  # type: ignore[attr-defined]
+
+
+def test_server_mode_without_auth_beyond_loopback_fails(deployment: dict[str, Path]) -> None:
+    _compose_nova(
+        deployment,
+        environment=(
+            "      NOVA_MODE: server\n      NOVAFABRIC_SERVER_INSECURE_NO_AUTH: 1\n"
+            "      NOVAFABRIC_SERVER_I_KNOW_THIS_IS_PUBLIC: 1\n"
+        ),
+        ports='      - "0.0.0.0:7433:7433"\n',
+    )
+    fails = [c for c in _auth_tls(_run(deployment)) if c.status == "FAIL"]  # type: ignore[attr-defined]
+    assert len(fails) == 1 and "beyond loopback" in fails[0].detail  # type: ignore[attr-defined]
+
+
+def test_server_mode_without_auth_on_loopback_warns(deployment: dict[str, Path]) -> None:
+    _compose_nova(
+        deployment,
+        environment=(
+            "      - NOVA_MODE=server\n      - NOVAFABRIC_SERVER_INSECURE_NO_AUTH=true\n"
+            "      - NOVAFABRIC_SERVER_I_KNOW_THIS_IS_PUBLIC=true\n"
+        ),
+    )
+    check = _only_auth_tls(_run(deployment))
+    assert check.status == "WARN"  # type: ignore[attr-defined]
+    assert "local user" in check.detail  # type: ignore[attr-defined]
+
+
+def test_server_mode_tls_enabled_without_both_paths_fails(deployment: dict[str, Path]) -> None:
+    _compose_nova(
+        deployment,
+        environment="      NOVA_MODE: server\n      NOVA_TLS_ENABLED: 'true'\n      NOVA_TLS_CERT_PATH: /c\n",
+    )
+    check = _only_auth_tls(_run(deployment))
+    assert check.status == "FAIL"  # type: ignore[attr-defined]
+    assert "NOVA_TLS_ENABLED" in check.detail  # type: ignore[attr-defined]
+
+
+def test_server_mode_tls_paths_without_enabled_warn(deployment: dict[str, Path]) -> None:
+    _compose_nova(
+        deployment,
+        environment="      NOVA_MODE: server\n      NOVA_TLS_CERT_PATH: /c\n      NOVA_TLS_KEY_PATH: /k\n",
+    )
+    check = _only_auth_tls(_run(deployment))
+    assert check.status == "WARN"  # type: ignore[attr-defined]
+    assert "ignored" in check.detail and "NOVA_TLS_ENABLED" in check.detail  # type: ignore[attr-defined]
+
+
+def test_server_auth_settings_in_dashboard_mode_warn(deployment: dict[str, Path]) -> None:
+    _compose_nova(deployment, environment="      NOVAFABRIC_SERVER_INSECURE_NO_AUTH: 1\n")
+    check = _only_auth_tls(_run(deployment))
+    assert check.status == "WARN"  # type: ignore[attr-defined]
+    assert "no effect in dashboard mode" in check.detail  # type: ignore[attr-defined]
+
+
+def test_falsy_values_count_as_unset(deployment: dict[str, Path]) -> None:
+    _compose_nova(
+        deployment,
+        environment=(
+            "      NOVA_MODE: server\n      NOVAFABRIC_SERVER_INSECURE_NO_AUTH: '0'\n"
+            '      NOVA_TLS_ENABLED: ""\n'
+        ),
+    )
+    assert _only_auth_tls(_run(deployment)).status == "PASS"  # type: ignore[attr-defined]
+
+
+def test_an_unknown_mode_warns(deployment: dict[str, Path]) -> None:
+    _compose_nova(deployment, environment="      NOVA_MODE: kiosk\n")
+    check = _only_auth_tls(_run(deployment))
+    assert check.status == "WARN"  # type: ignore[attr-defined]
+    assert "NOVA_MODE" in check.detail  # type: ignore[attr-defined]
+    assert "kiosk" not in cp.render(_run(deployment))  # a value is never printed
+
+
+def test_settings_resolve_from_env_file_shell_and_pass_through(deployment: dict[str, Path]) -> None:
+    _compose_nova(
+        deployment,
+        environment=(
+            "      - NOVA_MODE=${NOVA_MODE:-dashboard}\n"
+            "      - NOVAFABRIC_SERVER_INSECURE_NO_AUTH\n"  # pass-through from the shell
+        ),
+    )
+    env = deployment["env"]
+    env.write_text(f"NOVA_POSTGRES_PASSWORD={GOOD_SECRET}\nNOVA_MODE=server\n", encoding="utf-8")
+    env.chmod(0o600)
+    environ = {"HOME": str(deployment["root"]), "NOVAFABRIC_SERVER_INSECURE_NO_AUTH": "1"}
+    check = _only_auth_tls(_run(deployment, environ=environ))
+    assert check.status == "FAIL"  # type: ignore[attr-defined]
+    assert "refuses to start" in check.detail  # type: ignore[attr-defined]
+
+
+def test_an_unresolvable_setting_warns_not_guesses(deployment: dict[str, Path]) -> None:
+    _compose_nova(deployment, environment="      NOVA_MODE: ${NOVA_MODE:?set it}\n")
+    check = _only_auth_tls(_run(deployment))
+    assert check.status == "WARN"  # type: ignore[attr-defined]
+    assert "NOVA_MODE" in check.detail and "cannot resolve" in check.detail  # type: ignore[attr-defined]
+
+
+def test_an_unresolvable_port_leaves_exposure_unchecked(deployment: dict[str, Path]) -> None:
+    _compose_nova(deployment, ports='      - "${BIND_IP:?}:4321:4321"\n')
+    check = _only_auth_tls(_run(deployment))
+    assert check.status == "WARN"  # type: ignore[attr-defined]
+    assert "exposure" in check.detail  # type: ignore[attr-defined]
+
+
+def test_no_published_port_passes(deployment: dict[str, Path]) -> None:
+    _compose_nova(deployment, ports="")
+    check = _only_auth_tls(_run(deployment))
+    assert check.status == "PASS"  # type: ignore[attr-defined]
+    assert "no host port" in check.detail  # type: ignore[attr-defined]
+
+
+def test_an_env_file_is_named_as_not_read(deployment: dict[str, Path]) -> None:
+    _compose_nova(deployment, extra="    env_file: nova.env\n")
+    statuses = {c.status for c in _auth_tls(_run(deployment))}  # type: ignore[attr-defined]
+    assert statuses == {"WARN"}
+    assert any("env_file" in c.detail for c in _auth_tls(_run(deployment)))  # type: ignore[attr-defined]
+
+
+def test_auth_tls_never_prints_a_setting_value(deployment: dict[str, Path]) -> None:
+    marker = "/very/private/cert-path-0123"
+    _compose_nova(
+        deployment,
+        environment=f"      NOVA_TLS_CERT_PATH: {marker}\n      NOVA_TLS_KEY_PATH: {marker}.key\n",
+        ports='      - "0.0.0.0:4321:4321"\n',
+    )
+    rendered = cp.render(_run(deployment))
+    assert marker not in rendered
+
+
+def test_an_inline_comment_is_not_part_of_the_value(deployment: dict[str, Path]) -> None:
+    _compose_nova(deployment, environment="      NOVA_MODE: server  # the REST API\n")
+    check = _only_auth_tls(_run(deployment))
+    assert (check.status, "server mode" in check.detail) == ("PASS", True)  # type: ignore[attr-defined]
+
+
+def test_parses_environment_in_both_forms() -> None:
+    model = cp.parse_compose(
+        "services:\n  a:\n    environment:\n      K1: v1\n      K2: 'v 2'\n"
+        "  b:\n    environment:\n      - K3=v3\n      - K4\n    ports:\n      - '1:1'\n"
+    )
+    a, b = model.services
+    assert a.environment == [("K1", "v1"), ("K2", "v 2")]
+    assert b.environment == [("K3", "v3"), ("K4", None)]
+    assert b.ports == ["1:1"]
+
+
+# -- forms the parser must read, or say it did not (independent review) ----
+
+
+def test_environment_items_at_the_key_indent_are_read(deployment: dict[str, Path]) -> None:
+    """A block sequence at its key's own indent is valid YAML."""
+    deployment["compose"].write_text(
+        "services:\n  nova:\n"
+        f"    image: ghcr.io/mskazemi/novafabric:0.110.0@{DIGEST}\n"
+        "    environment:\n    - NOVA_MODE=server\n"
+        "    - NOVAFABRIC_SERVER_INSECURE_NO_AUTH=1\n"
+        "    - NOVAFABRIC_SERVER_I_KNOW_THIS_IS_PUBLIC=1\n"
+        '    ports:\n    - "7433:7433"\n',
+        encoding="utf-8",
+    )
+    nova = cp.parse_compose(deployment["compose"].read_text(encoding="utf-8")).services[0]
+    assert nova.ports == ["7433:7433"]
+    assert [k for k, _ in nova.environment] == [
+        "NOVA_MODE",
+        "NOVAFABRIC_SERVER_INSECURE_NO_AUTH",
+        "NOVAFABRIC_SERVER_I_KNOW_THIS_IS_PUBLIC",
+    ]
+    fails = [c for c in _auth_tls(_run(deployment)) if c.status == "FAIL"]  # type: ignore[attr-defined]
+    assert len(fails) == 1 and "beyond loopback" in fails[0].detail  # type: ignore[attr-defined]
+
+
+def test_a_key_without_a_value_passes_through_from_the_shell(deployment: dict[str, Path]) -> None:
+    _compose_nova(
+        deployment,
+        environment="      NOVA_MODE: server\n      NOVAFABRIC_SERVER_INSECURE_NO_AUTH:\n",
+    )
+    environ = {"HOME": str(deployment["root"]), "NOVAFABRIC_SERVER_INSECURE_NO_AUTH": "1"}
+    check = _only_auth_tls(_run(deployment, environ=environ))
+    assert check.status == "FAIL" and "refuses to start" in check.detail  # type: ignore[attr-defined]
+    assert _only_auth_tls(_run(deployment)).status == "PASS"  # type: ignore[attr-defined]
+
+
+def test_quoted_keys_are_read(deployment: dict[str, Path]) -> None:
+    _compose_nova(
+        deployment,
+        environment='      "NOVA_MODE": server\n      \'NOVAFABRIC_SERVER_INSECURE_NO_AUTH\': "1"\n',
+    )
+    check = _only_auth_tls(_run(deployment))
+    assert check.status == "FAIL" and "refuses to start" in check.detail  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "      <<: *common\n",
+        "      NOVA_TLS_CERT_PATH: >-\n        /certs/tls.crt\n",
+        "      NOVA_MODE: *mode\n",
+        "      - 'not a name'\n",
+    ],
+    ids=["merge-key", "block-scalar", "alias", "bad-item"],
+)
+def test_an_environment_form_it_cannot_read_warns_not_guesses(
+    deployment: dict[str, Path], line: str
+) -> None:
+    _compose_nova(deployment, environment=line)
+    check = _only_auth_tls(_run(deployment))
+    assert check.status == "WARN"  # type: ignore[attr-defined]
+    assert "does not read" in check.detail  # type: ignore[attr-defined]
+
+
+def test_host_networking_counts_as_published_beyond_loopback(deployment: dict[str, Path]) -> None:
+    _compose_nova(deployment, ports="", extra="    network_mode: host\n")
+    check = _only_auth_tls(_run(deployment))
+    assert check.status == "WARN" and "clear text" in check.detail  # type: ignore[attr-defined]
+    _compose_nova(
+        deployment,
+        ports="",
+        environment=(
+            "      NOVA_MODE: server\n      NOVAFABRIC_SERVER_INSECURE_NO_AUTH: 1\n"
+            "      NOVAFABRIC_SERVER_I_KNOW_THIS_IS_PUBLIC: 1\n"
+        ),
+        extra='    network_mode: "host"\n',
+    )
+    fails = [c for c in _auth_tls(_run(deployment)) if c.status == "FAIL"]  # type: ignore[attr-defined]
+    assert len(fails) == 1 and "beyond loopback" in fails[0].detail  # type: ignore[attr-defined]
+
+
+def test_a_shared_network_leaves_exposure_unchecked(deployment: dict[str, Path]) -> None:
+    _compose_nova(deployment, ports="", extra="    network_mode: service:proxy\n")
+    check = _only_auth_tls(_run(deployment))
+    assert check.status == "WARN" and "exposure" in check.detail  # type: ignore[attr-defined]
+
+
+def test_no_auth_with_unresolvable_exposure_warns_not_fails(deployment: dict[str, Path]) -> None:
+    _compose_nova(
+        deployment,
+        environment=(
+            "      NOVA_MODE: server\n      NOVAFABRIC_SERVER_INSECURE_NO_AUTH: 1\n"
+            "      NOVAFABRIC_SERVER_I_KNOW_THIS_IS_PUBLIC: 1\n"
+        ),
+        ports='      - "${BIND_IP:?}:7433:7433"\n',
+    )
+    statuses = {c.status for c in _auth_tls(_run(deployment))}  # type: ignore[attr-defined]
+    assert statuses == {"WARN"}
+
+
+def test_a_padded_boolean_is_read_as_the_server_reads_it(deployment: dict[str, Path]) -> None:
+    """server/config.py lower-cases without stripping: ' true' is off."""
+    _compose_nova(
+        deployment,
+        environment="      NOVA_MODE: server\n      NOVAFABRIC_SERVER_INSECURE_NO_AUTH: ' true'\n",
+    )
+    assert _only_auth_tls(_run(deployment)).status == "PASS"  # type: ignore[attr-defined]

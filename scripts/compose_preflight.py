@@ -24,6 +24,16 @@ needs one, and exits 1 only when a check FAILs:
   the container user (uid 1000) can write them; free space under the data
   directory and Docker's root directory;
 * ``image:<service>`` — each image is pinned by digest (tag-only is WARN);
+* ``auth-tls:<service>`` — for each NovaFabric service, the authentication and
+  TLS posture its ``environment:`` sets up (``NOVA_MODE``, ``NOVA_TLS_*``,
+  ``NOVAFABRIC_SERVER_INSECURE_NO_AUTH`` and its public acknowledgement), read
+  against where its ports are published. Disabled authentication published
+  beyond loopback, or a setting the server refuses to start with, is FAIL;
+  plain HTTP beyond loopback, disabled authentication on loopback, a setting
+  that has no effect in its mode, or one this check cannot read is WARN.
+  ``network_mode: host`` counts as published beyond loopback.
+  Setting values are never printed, and certificate paths (inside the
+  container) are not checked;
 * ``backup`` / ``disk:backup`` — with ``--backup-dir``, the directory backups are
   written to exists and this user can write it, and its newest backup file
   (``*.tar.gz``, ``*.tgz``, ``*.dump``, ``*.sql``, ``*.sql.gz``) is at most
@@ -45,8 +55,9 @@ The compose file is read as text, not with a YAML library (standard library
 only, so it runs on a host with nothing but Python 3). It understands the
 block style ``deploy/docker/docker-compose.yml`` and the release bundle's
 ``compose.yaml`` use: ``services:`` at the top level, per service ``image:``,
-``build:``, ``profiles:`` and a ``ports:`` list of short-form mappings. Other
-forms (long-form ports, anchors) are reported as WARN, never guessed.
+``build:``, ``profiles:``, a ``ports:`` list of short-form mappings and an
+``environment:`` block (``KEY: value`` or ``- KEY=value`` items). Other forms
+(long-form ports, anchors, ``env_file:``) are reported as WARN, never guessed.
 
 Usage::
 
@@ -187,6 +198,14 @@ class Service:
     build: bool = False
     profiles: list[str] = field(default_factory=list)
     ports: list[str] = field(default_factory=list)
+    #: ``environment:`` entries in order; a value of None is a pass-through
+    #: (``- KEY``), which Compose fills from the shell or ``.env``.
+    environment: list[tuple[str, str | None]] = field(default_factory=list)
+    #: The block was in a form this parser does not read (a flow mapping).
+    environment_unread: bool = False
+    env_file: bool = False
+    #: ``network_mode:`` as written (``host`` publishes every listener).
+    network_mode: str | None = None
 
 
 @dataclass(frozen=True)
@@ -232,6 +251,7 @@ def parse_compose(text: str) -> ComposeModel:
     key_indent: int | None = None
     current: Service | None = None
     list_key: str | None = None
+    env_indent: int | None = None
 
     lines = _content_lines(text)
     for line in lines:
@@ -256,6 +276,14 @@ def parse_compose(text: str) -> ComposeModel:
             continue
         if key_indent is None:
             key_indent = indent
+        if indent == key_indent and list_key and content.startswith("-"):
+            # A block sequence may sit at its key's own indent (valid YAML).
+            if list_key == "environment":
+                if not _read_env_line(current, content):
+                    current.environment_unread = True
+            else:
+                getattr(current, list_key).append(_unquote(content[1:]))
+            continue
         if indent == key_indent:
             list_key = None
             match = _KEY_RE.match(content)
@@ -266,11 +294,28 @@ def parse_compose(text: str) -> ComposeModel:
                 current.image = _unquote(value)
             elif key == "build":
                 current.build = True
+            elif key == "env_file":
+                current.env_file = True
+            elif key == "network_mode":
+                current.network_mode = _unquote(value)
+            elif key == "environment":
+                if value:
+                    current.environment_unread = not _read_env_items(
+                        current, _flow_list(value) if value.startswith("[") else None
+                    )
+                else:
+                    list_key, env_indent = key, None
             elif key in ("profiles", "ports"):
                 if value:
                     getattr(current, key).extend(_flow_list(value))
                 else:
                     list_key = key
+            continue
+        if list_key == "environment" and indent > key_indent:
+            if env_indent is None:
+                env_indent = indent
+            if indent != env_indent or not _read_env_line(current, content):
+                current.environment_unread = True  # never guessed: the check says so
             continue
         if list_key and indent > key_indent and content.startswith("-"):
             getattr(current, list_key).append(_unquote(content[1:]))
@@ -288,6 +333,54 @@ def parse_compose(text: str) -> ComposeModel:
         dsn_vars=dsn_vars,
         template=_TEMPLATE_MARK_RE.search(body) is not None,
     )
+
+
+def _env_value(raw: str) -> str:
+    """A Compose ``environment:`` value: unquoted, without a trailing comment."""
+    raw = raw.strip()
+    if raw[:1] in ("'", '"'):
+        end = raw.find(raw[0], 1)
+        return raw[1:end] if end > 0 else raw[1:]
+    return re.sub(r"\s+#.*$", "", raw)
+
+
+_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*$")
+_ENV_MAP_RE = re.compile(
+    r"""^(?P<q>["']?)(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)(?P=q):(?:\s+(?P<val>.*))?$"""
+)
+
+
+def _read_env_line(service: Service, content: str) -> bool:
+    """One line of a block ``environment:``; False when its form is not understood.
+
+    ``- KEY=value``, ``KEY: value`` and a quoted key are read. ``- KEY`` and a
+    ``KEY:`` with no value are pass-throughs (None): Compose resolves them from
+    the shell or ``.env`` and leaves them unset otherwise (Compose specification,
+    ``environment``). Merge keys, anchors, aliases and block scalars are not read.
+    """
+    if content.startswith("-"):
+        item = _env_value(content[1:])
+        key, sep, value = item.partition("=")
+        key = key.strip()
+        if not _ENV_NAME_RE.match(key):
+            return False
+        service.environment.append((key, value if sep else None))
+        return True
+    match = _ENV_MAP_RE.match(content)
+    if not match:
+        return False
+    raw = (match.group("val") or "").strip()
+    if raw[:1] in ("|", ">", "&", "*", "{", "["):
+        return False
+    service.environment.append((match.group("key"), _env_value(raw) if raw else None))
+    return True
+
+
+def _read_env_items(service: Service, items: list[str] | None) -> bool:
+    """A flow-list ``environment: [K=v, ...]``; False for any other inline form."""
+    if items is None:
+        return False
+    return all(_read_env_line(service, "- " + item) for item in items)
 
 
 class EnvSyntaxError(ValueError):
@@ -963,6 +1056,271 @@ def check_disk(
     return Check(name, "PASS", f"{gib:.1f} GiB free under {existing}")
 
 
+#: ``NOVA_MODE`` values the image's entrypoint knows; it defaults to ``dashboard``.
+NOVA_MODES = ("dashboard", "server")
+#: Settings ``check_auth_tls`` reads. Values are never printed.
+_AUTH_TLS_VARS = (
+    "NOVA_MODE",
+    "NOVA_TLS_ENABLED",
+    "NOVA_TLS_CERT_PATH",
+    "NOVA_TLS_KEY_PATH",
+    "NOVAFABRIC_SERVER_INSECURE_NO_AUTH",
+    "NOVAFABRIC_SERVER_I_KNOW_THIS_IS_PUBLIC",
+)
+_TLS_FIX = (
+    "bind the port to 127.0.0.1 and use an SSH tunnel, or put an authenticating TLS proxy "
+    "in front, or set NOVA_TLS_CERT_PATH and NOVA_TLS_KEY_PATH"
+)
+
+
+def _truthy(value: str | None) -> bool:
+    """How the server reads a boolean setting (``server/config.py``)."""
+    return value is not None and value.lower() in ("1", "true", "yes", "on")
+
+
+def _is_novafabric(service: Service) -> bool:
+    if service.image and "novafabric" in service.image.lower():
+        return True
+    return any(k == "NOVA_MODE" or k.startswith("NOVAFABRIC_") for k, _ in service.environment)
+
+
+def _exposure(service: Service, lookup: Callable[[str], str | None]) -> str | None:
+    """``"none"``, ``"loopback"`` or ``"beyond"`` for the service's TCP ports; None if unknown."""
+    if service.network_mode == "host":
+        return "beyond"  # both entrypoint modes bind 0.0.0.0: every host interface
+    if service.network_mode not in (None, "", "bridge", "default", "none"):
+        return None  # shares another service's or container's network
+    seen = "none"
+    for raw in service.ports:
+        resolved = interpolate(raw, lookup)
+        if resolved is None:
+            return None
+        head = resolved.split("/")[0]
+        if ":" not in head and head.isdigit():
+            seen = "beyond"  # container port only: Docker publishes it on every interface
+            continue
+        match = _PORT_RE.match(resolved)
+        if not match:
+            return None
+        if match.group("proto") in ("udp", "sctp"):
+            continue
+        ip = (match.group("ip") or "").strip("[]")
+        try:
+            loopback = bool(ip) and ipaddress.ip_address(ip).is_loopback
+        except ValueError:
+            return None
+        if not loopback:
+            return "beyond"
+        seen = "loopback"
+    return seen
+
+
+def check_auth_tls(services: list[Service], lookup: Callable[[str], str | None]) -> list[Check]:
+    """The authentication and TLS posture of each NovaFabric service (#232).
+
+    Mirrors what the image does with these settings: ``deploy/docker/entrypoint.sh``
+    runs ``nova serve`` (dashboard mode, the default: admin-token auth always on,
+    TLS when ``NOVA_TLS_CERT_PATH``/``NOVA_TLS_KEY_PATH`` are set) or ``nova server
+    start`` (``NOVA_MODE=server``: token/OIDC auth unless
+    ``NOVAFABRIC_SERVER_INSECURE_NO_AUTH``, which with the container's 0.0.0.0
+    bind also needs ``NOVAFABRIC_SERVER_I_KNOW_THIS_IS_PUBLIC``; TLS with
+    ``NOVA_TLS_ENABLED`` and both paths). Values are never printed.
+    """
+    checks: list[Check] = []
+    for service in services:
+        if not _is_novafabric(service):
+            continue
+        label = f"auth-tls:{service.name}"
+        found: list[Check] = []
+        if service.env_file:
+            found.append(
+                Check(
+                    label,
+                    "WARN",
+                    f"{service.name}: env_file is not read, so auth and TLS settings there "
+                    "are not checked",
+                )
+            )
+        if service.environment_unread:
+            found.append(
+                Check(
+                    label,
+                    "WARN",
+                    f"{service.name}: environment is in a form this check "
+                    "does not read; auth and TLS are not checked",
+                )
+            )
+            checks += found
+            continue
+        declared = dict(service.environment)
+        values: dict[str, str | None] = {}
+        unresolved: list[str] = []
+        for name in _AUTH_TLS_VARS:
+            if name not in declared:
+                continue
+            raw = declared[name]
+            if raw is None:  # pass-through: Compose fills it from the shell or .env
+                values[name] = lookup(name)
+                continue
+            resolved = interpolate(raw, lookup)
+            if resolved is None:
+                unresolved.append(name)
+            else:
+                values[name] = resolved
+        if unresolved:
+            found.append(
+                Check(
+                    label,
+                    "WARN",
+                    f"{service.name}: {', '.join(unresolved)} uses a variable this check "
+                    "cannot resolve; auth and TLS are not checked",
+                )
+            )
+            checks += found
+            continue
+        mode = (values.get("NOVA_MODE") or "dashboard").strip()
+        if mode not in NOVA_MODES:
+            found.append(
+                Check(
+                    label,
+                    "WARN",
+                    f"{service.name}: NOVA_MODE is not a mode the image knows "
+                    f"({', '.join(NOVA_MODES)}); auth and TLS are not checked",
+                )
+            )
+            checks += found
+            continue
+        exposure = _exposure(service, lookup)
+        cert = bool(values.get("NOVA_TLS_CERT_PATH"))
+        key = bool(values.get("NOVA_TLS_KEY_PATH"))
+        no_auth = _truthy(values.get("NOVAFABRIC_SERVER_INSECURE_NO_AUTH"))
+        public_ack = _truthy(values.get("NOVAFABRIC_SERVER_I_KNOW_THIS_IS_PUBLIC"))
+        if mode == "server":
+            tls = _truthy(values.get("NOVA_TLS_ENABLED"))
+            if tls and not (cert and key):
+                found.append(
+                    Check(
+                        label,
+                        "FAIL",
+                        f"{service.name}: NOVA_TLS_ENABLED is set without both NOVA_TLS_CERT_PATH "
+                        "and NOVA_TLS_KEY_PATH; the server refuses to start",
+                        "set both paths, or unset NOVA_TLS_ENABLED",
+                    )
+                )
+            elif not tls and (cert or key):
+                found.append(
+                    Check(
+                        label,
+                        "WARN",
+                        f"{service.name}: NOVA_TLS_CERT_PATH/NOVA_TLS_KEY_PATH are ignored in "
+                        "server mode without NOVA_TLS_ENABLED; it serves plain HTTP",
+                        "set NOVA_TLS_ENABLED=true, or remove the paths",
+                    )
+                )
+            if no_auth and not public_ack:
+                found.append(
+                    Check(
+                        label,
+                        "FAIL",
+                        f"{service.name}: NOVAFABRIC_SERVER_INSECURE_NO_AUTH disables "
+                        "authentication, and the server binds 0.0.0.0 in the container, so "
+                        "without NOVAFABRIC_SERVER_I_KNOW_THIS_IS_PUBLIC it refuses to start",
+                        "unset NOVAFABRIC_SERVER_INSECURE_NO_AUTH (a local bearer token is "
+                        "generated, or configure OIDC)",
+                    )
+                )
+            elif no_auth and exposure == "beyond":
+                found.append(
+                    Check(
+                        label,
+                        "FAIL",
+                        f"{service.name}: authentication is disabled and the service is "
+                        "published beyond loopback: anyone who reaches this host can call the API",
+                        "unset NOVAFABRIC_SERVER_INSECURE_NO_AUTH",
+                    )
+                )
+            elif no_auth and exposure is None:
+                found.append(
+                    Check(
+                        label,
+                        "WARN",
+                        f"{service.name}: authentication is disabled, and where the service is "
+                        "published cannot be checked",
+                        "unset NOVAFABRIC_SERVER_INSECURE_NO_AUTH",
+                    )
+                )
+            elif no_auth:
+                found.append(
+                    Check(
+                        label,
+                        "WARN",
+                        f"{service.name}: authentication is disabled; any local user or "
+                        "process on this host can call the API",
+                        "unset NOVAFABRIC_SERVER_INSECURE_NO_AUTH",
+                    )
+                )
+            auth = "token/OIDC authentication"
+        else:
+            tls = cert or key
+            if tls and not (cert and key):
+                found.append(
+                    Check(
+                        label,
+                        "FAIL",
+                        f"{service.name}: only one of NOVA_TLS_CERT_PATH and NOVA_TLS_KEY_PATH "
+                        "is set; nova serve refuses to start",
+                        "set both, or neither",
+                    )
+                )
+            if no_auth or public_ack:
+                found.append(
+                    Check(
+                        label,
+                        "WARN",
+                        f"{service.name}: NOVAFABRIC_SERVER_* authentication settings have no "
+                        "effect in dashboard mode, which always requires its admin token",
+                        "remove them, or set NOVA_MODE=server if the REST API is meant",
+                    )
+                )
+            auth = "admin-token authentication"
+        if exposure is None:
+            found.append(
+                Check(
+                    label,
+                    "WARN",
+                    f"{service.name}: a published port or its network_mode uses a form or "
+                    "variable this check cannot resolve; exposure is not checked",
+                )
+            )
+        elif exposure == "beyond" and not tls:
+            found.append(
+                Check(
+                    label,
+                    "WARN",
+                    f"{service.name}: plain HTTP is published beyond loopback, so the bearer "
+                    "token crosses the network in clear text",
+                    _TLS_FIX,
+                )
+            )
+        if found:
+            checks += found
+            continue
+        where = {
+            "none": "no host port",
+            "loopback": "loopback only",
+            "beyond": "published beyond loopback",
+        }[exposure or "none"]
+        transport = (
+            "TLS (certificate paths are inside the container and not checked here)"
+            if tls
+            else "plain HTTP"
+        )
+        checks.append(
+            Check(label, "PASS", f"{service.name}: {mode} mode, {auth}, {transport}, {where}")
+        )
+    return checks
+
+
 def check_images(services: list[Service]) -> list[Check]:
     checks: list[Check] = []
     for service in services:
@@ -1165,6 +1523,7 @@ def run_preflight(
         results += _guard("secrets", lambda: check_secrets(model, env_values, environ, fix_hint))
         results += _guard("ports", lambda: check_ports(services, lookup, probe))
         results += _guard("images", lambda: check_images(services))
+        results += _guard("auth-tls", lambda: check_auth_tls(services, lookup))
 
     unknown_data_dir = (
         data_dir is None
