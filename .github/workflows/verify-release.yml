@@ -306,13 +306,17 @@ jobs:
           GIT_SHA: ${{ steps.source.outputs.git_sha }}
           IMAGE: ${{ steps.release.outputs.image }}
           IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+          CHART: ${{ steps.release.outputs.chart }}
           CHART_DIGEST: ${{ steps.chart.outputs.digest }}
         run: |
           set -euo pipefail
           mkdir -p out
+          # The chart's OCI digest (what helm pull printed) makes this a format_version 2
+          # manifest; the chart .tgz in dist/ is hashed as a file either way.
           python3 scripts/release_manifest.py generate --dir dist \
             --version "$VERSION" --git-sha "$GIT_SHA" --tag "$TAG" \
-            --image "$IMAGE@$IMAGE_DIGEST" --out out/release-manifest.json
+            --image "$IMAGE@$IMAGE_DIGEST" --chart "$CHART@$CHART_DIGEST" \
+            --out out/release-manifest.json
           python3 scripts/release_manifest.py verify --manifest out/release-manifest.json --dir dist
           {
             echo "### Release $TAG: every channel checked"
@@ -360,7 +364,8 @@ jobs:
           if ! python3 - published/release-manifest.json out/release-manifest.json <<'PY'
           import json, sys
           old, new = (json.load(open(p, encoding="utf-8")) for p in sys.argv[1:3])
-          for key in ("version", "source", "images"):
+          # A version-1 manifest (v0.110.0 and earlier) has no charts to compare.
+          for key in ("version", "source", "images", *(("charts",) if "charts" in old else ())):
               if old[key] != new[key]:
                   sys.exit(f"{key}: attached {old[key]!r}, channels now {new[key]!r}")
           PY

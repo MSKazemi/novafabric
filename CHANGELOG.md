@@ -42,6 +42,15 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Added
 
+- **The release manifest records the Helm chart's OCI digest (format version 2, experimental).**
+  `scripts/release_manifest.py generate --chart <repository>@sha256:<digest>` adds a `charts`
+  entry: the repository, the release version, and the digest `helm pull` prints. The release
+  check (`verify-release.yml`) now passes it, so the next signed `release-manifest.json` pins the
+  chart in the registry as well as its `.tgz` file. A manifest without a chart is still format
+  version 1, the same bytes as before. `verify` reads both versions and lists the chart as not
+  checked offline. The signed v0.110.0 manifest is kept as a test fixture and still verifies. The
+  release check compares `charts` with an attached manifest only when that manifest has them.
+
 - **The Compose preflight checks backup readiness (experimental).** `scripts/compose_preflight.py
   --backup-dir <dir>` (also in the release bundle) reports four things about the directory
   backups are written to:
