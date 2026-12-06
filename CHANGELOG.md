@@ -36,8 +36,10 @@ longer forwards the submitting shell's environment (ADR-0270).
   --upgrade-from <older bundle>` follows the bundle README's upgrade and roll-back sections:
   deploy the old bundle, back up with the README's `pg_dump`, upgrade beside it with the old
   `.env`, check that the token, a sealed capsule and a PostgreSQL row survive, then roll back,
-  restoring the backup with the README's commands when the old release does not start. Run by
-  hand from 0.109.0 to 0.110.0. Not yet part of the release workflow.
+  restoring the backup with the README's commands when the old release does not start. After
+  the roll-back the old release must capture again and log no startup error it did not log
+  before the upgrade. Run by hand from 0.109.0 to 0.110.0 (both bundled from the current
+  template). Not yet part of the release workflow.
 
 - **The Compose release bundle is built, signed and attached to the GitHub Release (experimental, #230).**
   The post-publication release check now also builds `novafabric-compose-<version>.tar.gz`. It
@@ -129,11 +131,21 @@ longer forwards the submitting shell's environment (ADR-0270).
 - **The Compose bundle README's roll-back did not work from 0.110.0 to 0.109.0 and had no
   restore commands.** 0.109.0 does not start on a schema 0.110.0 migrated, because 0.110.0
   moved the MetadataStore migration stamp to its own table. The README now gives the exact
-  restore (a fresh PostgreSQL volume, then `pg_restore --no-owner --no-privileges` of the
-  pre-upgrade dump) and says when it is needed; the path was checked live. A plain
-  `pg_restore` of that dump fails on grants to roles a fresh volume does not have.
-  `docs/ops/upgrade-guide.md` §7 no longer calls a one-minor code rollback safe across that
-  change.
+  restore and says when it is needed: keep the current database in `post-upgrade.dump`, remove
+  the PostgreSQL volume, re-create the `novafabric_app` and `novafabric_migrator` roles (a
+  dump holds no roles, and a plain `pg_restore` fails on the grants that name them), then
+  `pg_restore --single-transaction --exit-on-error`. Checked live: token, capsule, row, roles
+  and grants come back. The upgrade guide no longer calls a one-minor code roll-back safe
+  across that change, and no longer says the Docker image needs no SQL to roll back (its
+  entrypoint runs the MetadataStore migrations in every mode). The operator playbook's
+  roll-back and the deployment matrix's "no release publishes the bundle" are updated.
+- **The Compose stacks' PostgreSQL healthcheck could pass during first-start setup.** On a fresh
+  volume the image first runs a temporary server on the Unix socket only; `pg_isready` over the
+  socket reported it ready. Both stacks now check over TCP (`-h 127.0.0.1`).
+- **The Compose bundle smoke could not clean up after an early failure.** Its teardown ran
+  `docker compose down -v` in a directory with no `.env`, which compose refuses. It now copies
+  `.env` before anything else can fail in a new bundle's directory, and skips teardown where
+  nothing was started.
 
 - **Compose stacks hardened (#231).** In `deploy/docker/docker-compose.yml` and the release
   bundle template, PostgreSQL now sits on an internal network only (no route out, no published

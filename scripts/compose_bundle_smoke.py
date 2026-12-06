@@ -34,9 +34,12 @@ and ``pull`` + ``up`` in the new one. The token, the old capsule and the
 PostgreSQL row must survive, and the new release must capture and verify.
 Finally it rolls back (``down`` in the new directory, ``up`` in the old one).
 If the old release does not start on the schema the new one left (a ``WARN``:
-the README says this can happen), it runs the README's restore: a fresh
-PostgreSQL volume and ``pg_restore`` of the backup. Either way the token, the
-capsule and the row must be there again.
+the README says this can happen), it runs the README's restore verbatim: a
+dump of the current database, a fresh PostgreSQL volume, the two roles the
+migrations create, and a single-transaction ``pg_restore`` of the backup.
+Either way the token, the capsule and the row must be there again, the old
+release must capture and verify, and its logs may hold no startup error it did
+not already log before the upgrade.
 
 It refuses to start when a Compose project called ``novafabric`` or one of its
 volumes already exists, because the bundle fixes that project name and the
@@ -83,15 +86,29 @@ TOKEN_PATH = "/data/nova/.serve-token"
 CAPSULE_DIR = "/data/capsules"
 _RUN_ID_RE = re.compile(r"run_id=([0-9A-Z]{26})")
 _MARKER_TABLE = "nova_bundle_smoke_marker"
+#: Files the README has the operator add to a bundle directory (not part of the bundle).
+_OPERATOR_FILES = frozenset({".env", "pre-upgrade.dump", "post-upgrade.dump"})
 #: The bundle README's backup and restore commands, verbatim (a test keeps them equal).
 _BACKUP_COMMAND = (
     "docker compose exec -T postgres sh -c "
     "'pg_dump -U \"$POSTGRES_USER\" --format=custom \"$POSTGRES_DB\"' > pre-upgrade.dump"
 )
+#: Kept before the volume holding it is deleted, so a roll-back can be undone.
+_SAVE_COMMAND = (
+    "docker compose exec -T postgres sh -c "
+    "'pg_dump -U \"$POSTGRES_USER\" --format=custom \"$POSTGRES_DB\"' > post-upgrade.dump"
+)
+#: Roles live outside any one database, so pg_dump never holds them; the migrations
+#: create these two, and the dump's grants and policies name them.
+_ROLES_COMMAND = (
+    "docker compose exec -T postgres psql --username=nova --dbname=nova --set=ON_ERROR_STOP=1 "
+    "--command='CREATE ROLE novafabric_app NOLOGIN NOBYPASSRLS' "
+    "--command='CREATE ROLE novafabric_migrator NOLOGIN BYPASSRLS'"
+)
 _RESTORE_COMMAND = (
     "docker compose exec -T postgres sh -c "
-    "'pg_restore -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" --no-owner --no-privileges'"
-    " < pre-upgrade.dump"
+    "'pg_restore -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" --no-owner --single-transaction"
+    " --exit-on-error' < pre-upgrade.dump"
 )
 #: The last release whose `nova serve` printed its token where stdout is not a
 #: terminal (fixed after 0.110.0): a token in its logs is a WARN, not a FAIL.
@@ -105,6 +122,14 @@ _STARTUP_ERRORS = (
     "failed to mount",
     "Traceback (most recent call last)",
 )
+
+
+def _version_key(version: str) -> tuple[int, ...]:
+    """``0.110.0`` -> ``(0, 110, 0)``; anything unparsable sorts first."""
+    try:
+        return tuple(int(x) for x in version.split(".")[:3])
+    except ValueError:
+        return (-1,)
 
 
 class SmokeError(Exception):
@@ -168,6 +193,9 @@ class Smoke:
     upgrade_from: Path | None = None
     #: True while the stack runs the release being upgraded from.
     legacy: bool = False
+    #: Startup error lines the old release logged before the upgrade (its own defects).
+    baseline_errors: set[str] = field(default_factory=set)
+    baseline_taken: bool = False
 
     # --- reporting -------------------------------------------------------------
 
@@ -282,6 +310,7 @@ class Smoke:
                 self.fatal(label, f"{name}: checksum does not match")
             names.append(name)
         files = {p.name for p in self.dir.iterdir() if p.is_file()} - {"SHA256SUMS"}
+        files -= _OPERATOR_FILES
         if not names or set(names) != files:
             self.fatal(label, f"SHA256SUMS does not list exactly the bundle's files "
                        f"(unlisted: {sorted(files - set(names))})")
@@ -382,11 +411,7 @@ class Smoke:
         self.ok(name, "/livez /readyz 200; /api/runs 401 with no or a wrong token, 200 with it")
 
     def token_logged_by_design(self) -> bool:
-        try:
-            parts = tuple(int(x) for x in self.version.split(".")[:3])
-        except ValueError:
-            return False
-        return parts <= _TOKEN_LOGGED_UNTIL
+        return (0,) <= _version_key(self.version) <= _TOKEN_LOGGED_UNTIL
 
     def logs_hold_no_secret(self, name: str = "logs") -> None:
         res = self.compose("logs", "--no-color", "nova", "postgres", timeout=60)
@@ -409,30 +434,47 @@ class Smoke:
             self.ok(name, "neither the token nor the password appears in the logs")
 
     def logs_hold_no_startup_error(self, name: str) -> None:
+        """No startup error; in the old release, only the ones it logged before the upgrade.
+
+        The release being replaced may have defects of its own (a ``WARN``, recorded as its
+        baseline on the first run). After a roll-back, a line outside that baseline means
+        the old release broke on the newer schema or data, and fails.
+        """
         res = self.compose("logs", "--no-color", "nova", "postgres", timeout=60)
-        found = [
-            line.strip() for line in (res.stdout + res.stderr).splitlines()
+        found = {
+            line.split("|", 1)[-1].strip() for line in (res.stdout + res.stderr).splitlines()
             if any(marker in line for marker in _STARTUP_ERRORS)
-        ]
+        }
+        new = sorted(found - self.baseline_errors)
         if res.returncode != 0:
             self.fail(name, f"docker compose logs exited {res.returncode}")
-        elif found and self.legacy:
-            self.warn(name, f"{len(found)} startup error line(s) in {self.version}, the release "
-                      f"being upgraded from; first: {found[0][:160]}")
+        elif self.legacy and not self.baseline_taken:  # the first look: record the baseline
+            self.baseline_errors, self.baseline_taken = found, True
+            if found:
+                self.warn(name, f"{len(found)} startup error line(s) in {self.version}, the "
+                          f"release being upgraded from; first: "
+                          f"{self.redact(sorted(found)[0])[:160]}")
+            else:
+                self.ok(name, "no startup error in the logs")
+        elif self.legacy and found and not new:
+            self.warn(name, f"{len(found)} startup error line(s) in {self.version}, all logged "
+                      "before the upgrade too")
         elif found:
-            self.fail(name, f"{len(found)} startup error line(s), first: {found[0][:160]}")
+            shown = new or sorted(found)
+            self.fail(name, f"{len(shown)} startup error line(s), first: "
+                      f"{self.redact(shown[0])[:160]}")
         else:
             self.ok(name, "no startup error in the logs")
 
-    def evidence(self) -> str:
+    def evidence(self, name: str = "capture") -> str:
         self.must("seal-init", "exec", "-T", "nova", "nova", "seal", "init")
-        res = self.must("capture", "exec", "-T", "nova", "nova", "capture", "-o", CAPSULE_DIR,
+        res = self.must(name, "exec", "-T", "nova", "nova", "capture", "-o", CAPSULE_DIR,
                         "--", "python", "-c", "print(42)", timeout=300)
         match = _RUN_ID_RE.search(res.stdout + res.stderr)
         if match is None:
-            self.fatal("capture", "nova capture printed no run_id")
+            self.fatal(name, "nova capture printed no run_id")
         run_id = match.group(1)
-        self.ok("capture", f"capsule {run_id} written to {CAPSULE_DIR}")
+        self.ok(name, f"capsule {run_id} written to {CAPSULE_DIR}")
         return run_id
 
     def verify(self, name: str, run_id: str, token: str) -> None:
@@ -474,7 +516,7 @@ class Smoke:
         res = self.run(["sh", "-c", _BACKUP_COMMAND], self.dir, 300)
         if res.returncode != 0:
             self.fatal("backup", f"the README's pg_dump command exited {res.returncode}: "
-                       + res.stderr.strip()[-200:])
+                       + self.redact(res.stderr.strip())[-200:])
         head = dump.read_bytes()[:5] if dump.is_file() else b""
         if head != b"PGDMP":
             self.fatal("backup", "the README's pg_dump command wrote no custom-format dump")
@@ -484,12 +526,20 @@ class Smoke:
         """Unpack the new bundle beside the old one and switch the stack over to it."""
         old_version = self.version
         self.unpack(self.bundle, "upgrade-unpack")
-        self.sums("upgrade-sums")
-        new_env = self.dir / ".env"
-        fd = os.open(new_env, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as fh:
-            fh.write((old_dir / ".env").read_bytes())
+        # Copy .env first: from here on teardown runs in the new directory, and compose
+        # refuses every command there (``down -v`` included) without the password.
+        try:
+            fd = os.open(self.dir / ".env", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write((old_dir / ".env").read_bytes())
+        except OSError as exc:
+            self.top = old_dir  # tear down where the stack runs
+            self.fatal("upgrade-env", f"cannot copy .env: {exc}")
         self.ok("upgrade-env", f".env copied from {old_dir.name}/ (mode 0600)")
+        if _version_key(self.version) <= _version_key(old_version):
+            self.fatal("upgrade-unpack", f"{self.version} is not newer than {old_version}: "
+                       "pass the older bundle with --upgrade-from")
+        self.sums("upgrade-sums")
         self.preflight("upgrade-preflight", port_in_use=True)
         res = self.run(["docker", "compose", "down"], old_dir, 180)
         if res.returncode != 0:
@@ -502,7 +552,7 @@ class Smoke:
         self.start("upgrade-up")
         self.port()
         self.after_restart("upgrade", token, run_id, marker)
-        new_run = self.evidence()
+        new_run = self.evidence("upgrade-capture")
         self.verify("upgrade-verify", new_run, token)
         self.ok("upgrade-done", f"{old_version} -> {self.version}")
         return old_version
@@ -524,6 +574,8 @@ class Smoke:
                       "pre-upgrade backup, as the README says")
             self.restore()
         self.after_restart("rollback", token, run_id, marker)
+        old_run = self.evidence("rollback-capture")
+        self.verify("rollback-verify", old_run, token)
         self.ok("rollback-done", f"{new_version} -> {old_version} (from {new_dir.name}/ back "
                 f"to {old_dir.name}/)")
 
@@ -533,27 +585,43 @@ class Smoke:
         lines = [ln.split("|", 1)[-1].strip() for ln in res.stdout.splitlines() if ln.strip()]
         errors = [ln for ln in lines if re.search(r"Error|FATAL|ERROR|already exists", ln)]
         pick = errors[-1] if errors else (lines[-1] if lines else "no log output")
-        return self.redact(pick[:160])
+        return self.redact(pick)[:160]
+
+    def shell(self, name: str, command: str, timeout: int = 300) -> None:
+        """Run one of the README's command lines verbatim, in the current bundle directory."""
+        res = self.run(["sh", "-c", command], self.dir, timeout)
+        if res.returncode != 0:
+            self.fatal(name, f"the README's command exited {res.returncode}: "
+                       + self.redact(res.stderr.strip())[-200:])
 
     def restore(self) -> None:
-        """The README's restore: a fresh PostgreSQL volume, then the pre-upgrade dump."""
+        """The README's restore: keep the current database, then a fresh volume and the backup."""
+        self.shell("restore-save", _SAVE_COMMAND)
+        head = (self.dir / "post-upgrade.dump").read_bytes()[:5]
+        if head != b"PGDMP":
+            self.fatal("restore-save", "the README's pg_dump command wrote no dump")
+        self.ok("restore-save", "post-upgrade database kept in post-upgrade.dump")
         self.must("restore-down", "down", timeout=180)
         res = self.run(["docker", "volume", "rm", f"{PROJECT}_pg-data"], self.dir, 60)
         if res.returncode != 0:
             self.fatal("restore-volume", f"docker volume rm exited {res.returncode}: "
-                       + res.stderr.strip()[-200:])
+                       + self.redact(res.stderr.strip())[-200:])
         self.ok("restore-volume", f"{PROJECT}_pg-data removed")
         self.must("restore-db", "up", "-d", "--wait", "--wait-timeout", str(self.wait_timeout),
                   "postgres", timeout=self.wait_timeout + 60)
-        res = self.run(["sh", "-c", _RESTORE_COMMAND], self.dir, 600)
-        if res.returncode != 0:
-            self.fatal("restore-db", f"the README's pg_restore command exited {res.returncode}: "
-                       + res.stderr.strip()[-200:])
-        self.ok("restore-db", "pre-upgrade backup restored into a fresh PostgreSQL volume")
+        self.shell("restore-roles", _ROLES_COMMAND)
+        self.shell("restore-db", _RESTORE_COMMAND, timeout=600)
+        self.ok("restore-db", "pre-upgrade backup restored into a fresh PostgreSQL volume, "
+                "with its roles and grants")
         self.start("restore-up")
 
     def teardown(self) -> None:
         if self.top is None or self.keep:
+            return
+        if not (self.dir / ".env").is_file():
+            # compose refuses every command here without the password, and nothing was
+            # started from this directory
+            self.ok("teardown", "nothing was started")
             return
         res = self.compose("down", "-v", "--remove-orphans", timeout=180)
         if res.returncode != 0:
