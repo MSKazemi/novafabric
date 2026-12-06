@@ -71,10 +71,19 @@ def test_help_documents_the_command() -> None:
     result = CliRunner().invoke(app, ["mcp", "serve", "--help"], env={"COLUMNS": "200"})
     assert result.exit_code == 0, result.output
     assert_flag_in_help(result, "--scope")
+    assert_flag_in_help(result, "--call-timeout")
     # Rich puts colour escapes inside words when colour is on (CI); compare the text a reader sees.
     text = " ".join(strip_ansi(result.output).split())
     assert "stdout carries protocol messages only" in text
     assert "python -m novafabric.mcp.evidence_server" in text
+    # The launcher must not import the server for its help, so its numbers are
+    # written out; keep them equal to the server's.
+    from novafabric.mcp.evidence_server import (
+        DEFAULT_CALL_TIMEOUT_SECONDS,
+        MAX_CALL_TIMEOUT_SECONDS,
+    )
+
+    assert f"(default {DEFAULT_CALL_TIMEOUT_SECONDS:g}, at most {MAX_CALL_TIMEOUT_SECONDS:g})" in text
 
 
 def test_short_and_long_help_flags_give_the_same_help() -> None:
@@ -112,6 +121,18 @@ def test_options_reach_the_server_unchanged(monkeypatch: pytest.MonkeyPatch) -> 
     result = CliRunner().invoke(app, ["mcp", "serve", "--scope", "/a", "--scope", "/b"])
     assert result.exit_code == 0, result.output
     assert seen == {"argv": ["--scope", "/a", "--scope", "/b"], "prog": "nova mcp serve"}
+    result = CliRunner().invoke(app, ["mcp", "serve", "--scope", "/a", "--call-timeout", "abc"])
+    assert result.exit_code == 0, result.output
+    assert seen["argv"] == ["--scope", "/a", "--call-timeout", "abc"]
+
+
+def test_an_unusable_call_timeout_is_refused_by_the_server_with_exit_2(
+    tmp_path: Path, runs: Path
+) -> None:
+    proc = _nova(["mcp", "serve", "--scope", str(runs), "--call-timeout", "0"], tmp_path / "home")
+    assert proc.returncode == 2
+    assert proc.stdout == b""
+    assert "--call-timeout" in proc.stderr.decode(errors="replace")
 
 
 def test_a_missing_scope_is_refused_by_the_server_with_exit_2(tmp_path: Path) -> None:

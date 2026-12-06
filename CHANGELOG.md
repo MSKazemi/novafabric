@@ -50,6 +50,16 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Added
 
+- **`nova mcp serve` limits how long one tool call may run (experimental).** The new option
+  `--call-timeout SECONDS` defaults to 60 and accepts more than 0 up to 3600. A call still running
+  at the limit is answered with a `timeout` tool error and its result is discarded, never sent
+  late. While that call keeps reading, new tool calls get `busy`, so two never run at once.
+  `ping` and `tools/list` keep answering; if the read never returns, only a restart clears
+  `busy`. Python does not wait for the call's daemon thread at exit, although a read stuck in the
+  kernel, such as on a hung network mount, can still delay exit. Before this, verifying a very large capsule, or a
+  capsule on a stalled disk, held the session with no limit.
+  `tests/mcp_evidence_server/test_call_timeout.py` covers it. Refs #244, #245.
+
 - **The release manifest records the Helm chart's OCI digest (format version 2, experimental).**
   `scripts/release_manifest.py generate --chart <repository>@sha256:<digest>` adds a `charts`
   entry: the repository, the release version, and the digest `helm pull` prints. The release
