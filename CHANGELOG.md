@@ -11,6 +11,13 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+### Changed
+
+- **`main` now requires the `ci-ok` check.** A ruleset refuses a merge or push to `main` until
+  `ci-ok` (the last job of `ci.yml`, red when any job there failed or was cancelled) passed on
+  that commit; there is no admin bypass. `docs/ci.md` describes the rule and the emergency path,
+  and now also records that CodeQL default setup is on (since 2026-12-03).
+
 ### Changed — BREAKING
 
 - **`nova serve`: `?token=` is refused on plain HTTP routes** (ADR-0228 phase 2; v0.110.0 sent

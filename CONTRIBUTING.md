@@ -248,6 +248,8 @@ correct.
   (`tests/test_deprecation_removal_gate.py`) rejects a removal before its
   earliest-removal release or outside a minor (pre-1.0) / major (post-1.0) bump
 - Ensure the gates pass locally before pushing
+- A PR merges only once the `ci-ok` check is green on its head: `main` requires it, and it
+  fails when any job in `ci.yml` failed or was cancelled
 - For non-trivial changes, open an issue or Discussion first — it saves you from
   building something that was going to be declined
 

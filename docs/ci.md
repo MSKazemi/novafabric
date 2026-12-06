@@ -11,17 +11,21 @@ Related pages: [Release process](release-process.md) (how a tag becomes a releas
 
 ## What actually gates what (works today)
 
-- **Nothing blocks a merge to `main` automatically.** `main` has no classic branch protection. Its
-  one ruleset, "main: no force-push or deletion", contains only the `non_fast_forward` and
-  `deletion` rules. No status check is required (GitHub API, `repos/MSKazemi/novafabric/rulesets`,
-  read 2026-11-27). Every per-PR check below is therefore advisory: a reviewer has to read it.
-- **`ci-ok` is the check to require (a maintainer setting, not enabled by any file).** The last job
-  of `ci.yml` needs every other job there, runs even when one of them failed (`if: always()`), and
-  fails unless each concluded `success` or `skipped`; a `failure` or `cancelled` job fails it. A
-  ruleset names required checks by job name, and `ci.yml`'s job list changes, so requiring only
-  `ci-ok` keeps that setting stable. To make it a merge check, the maintainer adds `ci-ok` as a
-  required status check in the `main` ruleset and gives the repository-admin role a bypass, so a
-  maintainer's direct push to `main` still works. Until that is done, the first bullet above holds.
+- **A change reaches `main` only after `ci-ok` passed on it.** `main` has no classic branch
+  protection; two rulesets apply (GitHub API, `repos/MSKazemi/novafabric/rules/branches/main`,
+  read 2026-12-06). "main: no force-push or deletion" holds the `non_fast_forward` and `deletion`
+  rules. "main: ci-ok required" (since 2026-12-06) requires the `ci-ok` check from GitHub Actions
+  on the commit, and has no bypass actors. It does not require the branch to be up to date with
+  `main`. A pull request cannot be merged until `ci-ok` passed on its head, and a direct push to
+  `main` is refused unless that exact commit already passed `ci-ok`. Every other check below is
+  rolled into `ci-ok` or is advisory (finding 6: path-filtered workflows cannot be required).
+- **`ci-ok` is the one required check.** The last job of `ci.yml` needs every other job there,
+  runs even when one of them failed (`if: always()`), and fails unless each concluded `success` or
+  `skipped`; a `failure` or `cancelled` job fails it. A ruleset names required checks by job name,
+  and `ci.yml`'s job list changes, so requiring only `ci-ok` keeps that setting stable. The rule
+  binds the maintainer too: there is no admin bypass, because automation that merges with the
+  maintainer's token would otherwise bypass it silently. To land an emergency fix without CI, a
+  maintainer disables the ruleset in the repository settings and enables it again afterwards.
 - **A release is blocked by exactly one workflow: `ci.yml`.** Every tag-triggered workflow
   (`release.yml`, `publish-pypi.yml`, `release-image.yml`, `publish-chart.yml`) first calls
   `require-green-ci.yml`. That job waits for the `ci.yml` run on the tagged commit and fails unless
@@ -72,7 +76,7 @@ listed are the values after this change.
 | `release-image.yml` | tag `v*`, manual | `ci-green` → `image` | Multi-arch candidate in a job-local registry, trivy CRITICAL gate per platform, then (on a `v*` tag ref only, in the `release` environment) copy by digest to GHCR (and Docker Hub when a token is set), cosign signature, provenance, release tags; a manual run on any other ref is scan-only | 60 | workflow `contents: read`; job `packages`, `id-token`, `attestations` write | yes | release |
 | `publish-chart.yml` | tag `v*`, manual | `ci-green` → `chart` | Helm lint, package, push to GHCR OCI (`release` environment). Never overwrites a published version: it pulls the version first, pushes only when the registry answers "not found", skips the push when the published chart has the same files, and fails on other files or any other registry error | 10 | workflow `contents: read`; job `packages: write` | yes | release |
 | `scheduled-run-alerts.yml` | `workflow_run` (completed) of every scheduled workflow except Scorecard | `alert` | Nothing: when a **scheduled** run fails, times out or fails to start (`startup_failure`), opens one issue per workflow ("Scheduled workflow failing: <name>", label `scheduled-failure`) or comments on the open one; the next successful scheduled run closes it. Alerts for the same workflow and the same `main` commit run one at a time; overlapping alerts at different commits may both open an issue, so after opening one it closes any newer duplicate in favour of the oldest. Other events and conclusions are ignored. Experimental: no scheduled run has exercised it yet | 5 | workflow `{}`; job `issues: write` | yes | no |
-| `verify-release.yml` | sched (daily), manual | `check` → `smoke` → `sign` → `attach` | Nothing; it checks a release after publication. `check` takes the `version` input or the latest GitHub Release and the commit its tag points at, and, from a clean runner, checks PyPI (one wheel and one sdist, none yanked, SHA-256 equal to PyPI's, attestation from `publish-pypi.yml` for that tag and commit), the GHCR image (tag digest, cosign signature and attestation from the image workflow for that tag and commit) and the Helm OCI chart (`version`/`appVersion`, every file equal to the chart in the tagged source, and the project image it renders is the image checked). It runs none of the downloaded code, writes `release-manifest.json` from the downloaded files and re-verifies it; a manifest already attached must verify, and the files must verify against it. `smoke`, with no token, installs the checked wheel (wheels only) and runs the checked image (`nova --version`). `sign` signs the manifest keyless with cosign; `attach` uploads it and its Sigstore bundle to the GitHub Release without replacing any asset. The daily run attaches when nothing is attached yet; a manual run only when `attach` is set, and only from `main`. A missing or wrong channel fails the run, and the scheduled alert opens an issue. Experimental: its first run attached the signed manifest of v0.109.0 (2026-12-05) | 30 / 15 / 10 / 5 | workflow `{}`; `check` `contents: read`, `attestations: read`; `smoke` `{}`; `sign` `id-token: write`; `attach` `contents: write` | yes | no |
+| `verify-release.yml` | sched (daily), manual | `check` → `smoke`; `check` → `compose` → `compose-smoke`; then `sign` → `attach` | Nothing; it checks a release after publication. `check` takes the `version` input or the latest GitHub Release and the commit its tag points at, and, from a clean runner, checks PyPI (one wheel and one sdist, none yanked, SHA-256 equal to PyPI's, attestation from `publish-pypi.yml` for that tag and commit), the GHCR image (tag digest, cosign signature and attestation from the image workflow for that tag and commit) and the Helm OCI chart (`version`/`appVersion`, every file equal to the chart in the tagged source, and the project image it renders is the image checked). It runs none of the downloaded code, writes `release-manifest.json` from the downloaded files and re-verifies it; a manifest already attached must verify, and the files must verify against it. `smoke`, with no token, installs the checked wheel (wheels only) and runs the checked image (`nova --version`). `compose` builds the Compose bundle from the tagged source, pinned to the checked image digest; `compose-smoke`, with no token, deploys a bundle not attached yet with `scripts/compose_bundle_smoke.py`. `sign` signs the manifest, and the bundle only after `compose-smoke` passed, keyless with cosign; `attach` uploads them and their Sigstore bundles to the GitHub Release without replacing any asset. The daily run attaches when nothing is attached yet; a manual run only when `attach` is set, and only from `main`. A missing or wrong channel fails the run, and the scheduled alert opens an issue. Experimental: its first run attached the signed manifest of v0.109.0 (2026-12-05) | 30 / 15 / 10 / 25 / 10 / 5 | workflow `{}`; `check` `contents: read`, `attestations: read`; `smoke` `{}`; `compose` `contents: read`; `compose-smoke` `{}`; `sign` `id-token: write`; `attach` `contents: write` | yes | no |
 | `ansible.yml` | PR *(paths)*, push *(paths)*, manual | `lint` | The single-host Ansible role in `deploy/ansible/`: `ansible-playbook --syntax-check` on `site.yml`, `restore.yml` and `uninstall.yml`, and `ansible-lint --offline --strict` (production profile). Static only: nothing is installed on a host, so it does not prove that a re-run changes nothing. ansible-core and ansible-lint (GPL-3.0) run as external tools through `uvx`; they are not in `uv.lock` and not shipped | 10 | `contents: read` | yes | no |
 | `iac-validate.yml` | PR *(paths)*, push *(paths)*, manual | `validate` | OpenTofu templates under `deploy/iac/` (experimental), offline: `tofu fmt -check`, `tofu init -backend=false` and `tofu validate` for the provider-neutral module and the AWS and GCP examples, then the module's plan-only `tofu test` contract tests and the examples' `tofu test` against mock providers (the real provider is never started). No cloud credentials, secrets or OIDC token; nothing is applied to a real provider or deployed | 15 | `contents: read` | yes | no |
 
@@ -158,8 +162,10 @@ An entry that no longer matches anything fails the test, so an exception cannot 
 Read from the GitHub API on 2026-11-27:
 
 - **Secret scanning: on. Push protection: on.** Non-provider patterns and validity checks are off.
-- **CodeQL: not configured.** The default setup reports `state: not-configured`, and no workflow runs
-  CodeQL. The only SARIF reaching code scanning comes from Scorecard.
+- **CodeQL: default setup, on since 2026-12-03** (GitHub API, `code-scanning/default-setup`, read
+  2026-12-06): `state: configured`, the `default` query suite, for Actions, Go,
+  JavaScript/TypeScript and Python. It is a repository setting, so no workflow file runs it.
+  Scorecard also uploads SARIF.
 - **No other SAST runs.** ruff selects `E`, `F`, `I` and `C4` only. The bandit-derived `S` rules
   are deferred in `pyproject.toml`, with 239 sites to review. Nothing scans Go code for
   security patterns beyond govulncheck, which covers known-vulnerable dependencies.
@@ -310,9 +316,8 @@ so they are listed for review instead of fixed.
 7. **Fixed by #220: Dependabot now watches the composite actions.** The `github-actions` entry
    lists `/` and `/.github/actions/*`, and the capture action's `setup-uv` pin was moved to the
    v10.4.0 SHA the workflows use. See [Pinned build inputs](#pinned-build-inputs-works-today).
-8. **No SAST and no workflow linting** (see the section above). Enabling CodeQL default setup is a
-   repository setting, not a file change, and costs no Actions minutes on a public repository.
-   Whether to turn it on is an owner decision.
+8. **Fixed on 2026-12-03 for SAST: CodeQL default setup is on** (see the section above), including
+   the `actions` language, which analyzes the workflows. Nothing else lints the workflows.
 9. **The repository does not require SHA-pinned actions.** The setting is
     `sha_pinning_required: false` with `allowed_actions: all`. Every workflow pins today, but
     nothing outside the tests enforces it.
