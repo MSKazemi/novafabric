@@ -1124,7 +1124,7 @@ def test_a_release_without_a_complete_signed_pair_is_skipped(tmp_path: Path) -> 
     })
     assert proc.returncode == 0, proc.stderr
     assert outputs["previous"] == "novafabric-compose-0.110.0.tar.gz"
-    assert "v0.111.0 carries no signed Compose bundle" in proc.stdout
+    assert "::warning::v0.111.0 carries no complete signed Compose bundle pair" in proc.stdout
 
 
 @needs_bash
@@ -1137,6 +1137,8 @@ def test_no_earlier_bundle_means_no_upgrade_smoke(tmp_path: Path, version: str) 
     })
     assert proc.returncode == 0, proc.stderr
     assert outputs["previous"] == ""
+    # expected for the first release with a bundle; a later one is warned about
+    assert ("::warning::" in proc.stdout) == (version != "0.110.0")
     assert not any("view v0.109.0" in c for c in calls)
     assert not any(c.startswith("cosign") for c in calls)
 
@@ -1149,3 +1151,32 @@ def test_a_previous_bundle_whose_signature_fails_fails_the_run(tmp_path: Path) -
     )
     assert proc.returncode != 0
     assert "previous" not in outputs
+    assert "::error::novafabric-compose-0.110.0.tar.gz on v0.110.0 does not verify" in proc.stdout
+    assert "a maintainer replaces or deletes that pair" in proc.stdout
+
+
+@needs_bash
+def test_versions_are_ordered_numerically_not_as_text(tmp_path: Path) -> None:
+    # 0.110.10 is newer than 0.110.9; as text it sorts before it
+    proc, outputs, _ = _previous(tmp_path, "0.110.11", {
+        "v0.110.11": _pair("0.110.11"),
+        "v0.110.10": _pair("0.110.10"),
+        "v0.110.9": _pair("0.110.9"),
+    })
+    assert proc.returncode == 0, proc.stderr
+    assert outputs["previous"] == "novafabric-compose-0.110.10.tar.gz"
+    second = tmp_path / "second"
+    second.mkdir()
+    proc, outputs, _ = _previous(second, "0.110.10", {
+        "v0.110.10": _pair("0.110.10"),
+        "v0.110.9": _pair("0.110.9"),
+    })
+    assert proc.returncode == 0, proc.stderr
+    assert outputs["previous"] == "novafabric-compose-0.110.9.tar.gz"
+
+
+def test_no_run_script_interpolates_an_expression() -> None:
+    # every value reaches a script through env:, never by ${{ }} text substitution
+    for name, job in _jobs().items():
+        for step in job.get("steps", []):
+            assert "${{" not in str(step.get("run", "")), (name, step.get("name"))

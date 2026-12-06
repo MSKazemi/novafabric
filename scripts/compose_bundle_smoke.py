@@ -98,6 +98,12 @@ _SAVE_COMMAND = (
     "docker compose exec -T postgres sh -c "
     "'pg_dump -U \"$POSTGRES_USER\" --format=custom \"$POSTGRES_DB\"' > post-upgrade.dump"
 )
+#: A fresh volume first runs a socket-only server to initialise itself; a healthcheck
+#: over the socket (bundles up to 0.110.0) can pass on it, so wait for TCP.
+_WAIT_COMMAND = (
+    "docker compose exec -T postgres sh -c "
+    "'until pg_isready -q -h 127.0.0.1 -U \"$POSTGRES_USER\"; do sleep 1; done'"
+)
 #: Roles live outside any one database, so pg_dump never holds them; the migrations
 #: create these two, and the dump's grants and policies name them.
 _ROLES_COMMAND = (
@@ -609,6 +615,7 @@ class Smoke:
         self.ok("restore-volume", f"{PROJECT}_pg-data removed")
         self.must("restore-db", "up", "-d", "--wait", "--wait-timeout", str(self.wait_timeout),
                   "postgres", timeout=self.wait_timeout + 60)
+        self.shell("restore-wait", _WAIT_COMMAND, timeout=180)
         self.shell("restore-roles", _ROLES_COMMAND)
         self.shell("restore-db", _RESTORE_COMMAND, timeout=600)
         self.ok("restore-db", "pre-upgrade backup restored into a fresh PostgreSQL volume, "

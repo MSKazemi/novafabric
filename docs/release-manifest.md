@@ -170,11 +170,12 @@ latest GitHub Release (or the version given), it:
    but the dashboard's on 127.0.0.1, token auth, no secret in the logs (a token in the logs is a
    warning for releases up to v0.110.0, which print it), a sealed capture that verifies, and a
    restart and a stop and start that keep the token, the capsule and the database. Then it
-   fetches the newest earlier release's signed bundle (none before v0.110.0), checks its
-   signature against the same identity, and runs the README's upgrade and roll-back with
-   `--upgrade-from`: the token, the capsule and the database must survive the upgrade, and the
-   roll-back (restoring the pre-upgrade backup when the older release does not start) must bring
-   them back. A manual check-only run deploys the bundle too, without signing it. The bundle is
+   upgrades to the bundle from the newest earlier release's signed bundle (none before v0.110.0;
+   the job before it downloads that bundle and checks its signature against the same signer as
+   this release's own bundle) and rolls back, following the new bundle's README with `--upgrade-
+   from`: the token, the capsule and the database must survive the upgrade, and the roll-back
+   (restoring the pre-upgrade backup when the older release does not start) must bring them
+   back. A manual check-only run deploys the bundle too, without signing it. The bundle is
    signed only after both passed;
 7. signs the manifest and the Compose bundle keyless with cosign (Sigstore: Fulcio certificate,
    Rekor log entry), as the image is signed, and uploads `release-manifest.json`,
