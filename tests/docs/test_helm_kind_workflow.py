@@ -234,7 +234,12 @@ def test_every_workflow_installs_the_helm_the_kind_gate_proves() -> None:
             for step in spec.get("steps") or []:
                 if str(step.get("uses", "")).startswith("azure/setup-helm@"):
                     pins[f"{path.name}:{name}"] = str((step.get("with") or {}).get("version"))
-    assert {"publish-chart.yml:chart", "release-toolchain.yml:chart-toolchain"} <= set(pins)
+    # Every job that runs helm outside the gate, so none falls back to the runner's own Helm.
+    assert {
+        "publish-chart.yml:chart",
+        "release-toolchain.yml:chart-toolchain",
+        "verify-release.yml:check",
+    } <= set(pins)
     assert {k: v for k, v in pins.items() if v != expected} == {}
 
 
