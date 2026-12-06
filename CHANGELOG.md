@@ -132,6 +132,15 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **Kafka in the Compose `prod` profile never started, and JanusGraph never became healthy.**
+  Kafka 3.9 refused `KAFKA_LISTENERS: ...CONTROLLER://0.0.0.0:9093` ("advertised.listeners
+  cannot use the nonroutable meta-address 0.0.0.0") and restarted forever; the listeners now
+  have an empty host, which binds every interface. JanusGraph's healthcheck called `nc`,
+  which its image lacks; it now opens the port with bash. The `prod` and `age` services are
+  hardened like PostgreSQL and `nova`: every capability dropped (ClickHouse and AGE add back
+  only what their entrypoints need), `no-new-privileges`, and a read-only root with tmpfs
+  mounts for all but Kafka. Checked by hand on fresh volumes and after a stop and start (CI
+  never starts these services); `tests/deploy/test_compose_hardening.py` keeps the file to it.
 - **The Compose bundle README's roll-back did not work from 0.110.0 to 0.109.0 and had no
   restore commands.** 0.109.0 does not start on a schema 0.110.0 migrated, because 0.110.0
   moved the MetadataStore migration stamp to its own table. The README now gives the exact

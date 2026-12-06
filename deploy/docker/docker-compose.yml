@@ -184,6 +184,15 @@ services:
     profiles: [prod]
     image: clickhouse/clickhouse-server:24.12-alpine
     container_name: novafabric-clickhouse
+    read_only: true
+    tmpfs:
+      - /var/log/clickhouse-server:size=64m
+      - /etc/clickhouse-server/users.d:size=1m
+      - /etc/clickhouse-server/config.d:size=1m
+      - /tmp:size=256m
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
     environment:
       CLICKHOUSE_USER: nova
       CLICKHOUSE_PASSWORD: ${NOVA_CLICKHOUSE_PASSWORD:?NOVA_CLICKHOUSE_PASSWORD is not set - run python3 scripts/compose_bootstrap.py first (docs/installation.md)}
@@ -206,6 +215,9 @@ services:
     profiles: [prod]
     image: nats:2.10-alpine
     container_name: novafabric-nats
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     command:
       - "--name"
       - "novafabric-hub"
@@ -234,10 +246,17 @@ services:
     profiles: [prod]
     image: apache/kafka:3.9.0
     container_name: novafabric-kafka
+    # Not read_only: the image writes its final config into /opt/kafka/config,
+    # next to log4j files it ships there, so neither a tmpfs nor a volume fits.
+    # It runs as the image's non-root user, with every capability dropped.
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      # An empty host binds every interface. 0.0.0.0 made Kafka 3.9 refuse to start:
+      # it advertises the CONTROLLER listener as given, and 0.0.0.0 is not routable.
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
       KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
@@ -264,6 +283,12 @@ services:
     profiles: [prod]
     image: edoburu/pgbouncer:v1.25.2-p0
     container_name: novafabric-pgbouncer
+    read_only: true
+    tmpfs:
+      - /etc/pgbouncer:size=1m,uid=70,gid=70,mode=0700
+      - /tmp:size=16m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     environment:
       DB_HOST: postgres
       DB_PORT: "5432"
@@ -302,6 +327,13 @@ services:
     profiles: [prod]
     image: janusgraph/janusgraph:1.1.0
     container_name: novafabric-janusgraph
+    read_only: true
+    tmpfs:
+      - /etc/opt/janusgraph:size=4m,uid=999,gid=999,mode=0755
+      - /opt/janusgraph/logs:size=64m,uid=999,gid=999,mode=0755
+      - /tmp:size=128m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     environment:
       JAVA_OPTIONS: "-Xms512m -Xmx2g"
     ports:
@@ -309,7 +341,8 @@ services:
     volumes:
       - janusgraph-data:/var/lib/janusgraph
     healthcheck:
-      test: ["CMD-SHELL", "nc -z localhost 8182 || exit 1"]
+      # The image has no `nc` (that check never passed); bash opens the TCP port.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8182"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -338,6 +371,13 @@ services:
     profiles: [age]
     image: apache/age:release_PG16_1.6.0
     container_name: novafabric-age
+    read_only: true
+    tmpfs:
+      - /var/run/postgresql:size=1m
+      - /tmp:size=64m
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
     environment:
       POSTGRES_USER: nova
       POSTGRES_PASSWORD: ${NOVA_AGE_PASSWORD:?NOVA_AGE_PASSWORD is not set - run python3 scripts/compose_bootstrap.py first (docs/installation.md)}

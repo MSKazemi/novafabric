@@ -10,6 +10,12 @@ bundle template (deploy/docker/release/compose.yaml) must keep:
 
 They were checked live against the published image with
 scripts/compose_bundle_smoke.py; these tests keep the files from drifting.
+
+The source tree's optional services (the ``prod`` and ``age`` profiles) drop
+every capability and cannot escalate. Each runs read-only except Kafka, and
+adds back only what its entrypoint needs. CI never starts them: they were
+checked live on fresh volumes and again after a stop and start (a row, a topic
+message, a graph and JanusGraph's store survived; no permission error logged).
 """
 
 from __future__ import annotations
@@ -116,3 +122,62 @@ def test_nothing_else_joins_the_postgres_network() -> None:
     services = _load(SOURCE)["services"]
     on_backend = {n for n, s in services.items() if "backend" in (s.get("networks") or [])}
     assert on_backend == {"postgres", "nova", "pgbouncer"}
+
+
+#: Optional service -> the capabilities its entrypoint needs added back. ClickHouse's
+#: entrypoint also stops its own init server, which runs as another user (KILL).
+OPTIONAL_CAPS: dict[str, set[str]] = {
+    "clickhouse": POSTGRES_CAPS | {"KILL"},
+    "nats": set(),
+    "kafka": set(),
+    "pgbouncer": set(),
+    "janusgraph": set(),
+    "age": POSTGRES_CAPS,
+}
+#: Kafka writes its final config next to files the image ships in /opt/kafka/config.
+WRITABLE_ROOT = {"kafka"}
+
+
+def test_every_source_service_is_covered_here() -> None:
+    services = set(_load(SOURCE)["services"])
+    assert services == {"postgres", "nova"} | set(OPTIONAL_CAPS)
+
+
+@pytest.mark.parametrize("name", sorted(OPTIONAL_CAPS))
+def test_optional_services_drop_every_capability_they_do_not_need(name: str) -> None:
+    svc = _load(SOURCE)["services"][name]
+    assert svc.get("cap_drop") == ["ALL"]
+    assert set(svc.get("cap_add", [])) == OPTIONAL_CAPS[name]
+    assert "no-new-privileges:true" in svc.get("security_opt", [])
+    assert bool(svc.get("read_only")) is (name not in WRITABLE_ROOT)
+    assert "privileged" not in svc
+
+
+@pytest.mark.parametrize(
+    ("name", "path", "uid"),
+    [("pgbouncer", "/etc/pgbouncer", 70), ("janusgraph", "/etc/opt/janusgraph", 999)],
+)
+def test_a_non_root_entrypoint_owns_the_tmpfs_it_writes_its_config_to(
+    name: str, path: str, uid: int
+) -> None:
+    mounts = _load(SOURCE)["services"][name]["tmpfs"]
+    mount = next(m for m in mounts if m.split(":", 1)[0] == path)
+    assert f"uid={uid}" in mount and f"gid={uid}" in mount
+
+
+def test_every_published_source_port_is_on_loopback() -> None:
+    for name, svc in _load(SOURCE)["services"].items():
+        for port in svc.get("ports", []):
+            assert str(port).startswith("127.0.0.1:"), (name, port)
+
+
+def test_kafka_listens_without_the_meta_address_it_refuses_to_advertise() -> None:
+    env = _load(SOURCE)["services"]["kafka"]["environment"]
+    assert "0.0.0.0" not in env["KAFKA_LISTENERS"]
+    assert env["KAFKA_LISTENERS"] == "PLAINTEXT://:9092,CONTROLLER://:9093"
+
+
+def test_janusgraph_health_uses_a_tool_the_image_has() -> None:
+    test = _load(SOURCE)["services"]["janusgraph"]["healthcheck"]["test"]
+    assert "nc" not in " ".join(test).split()
+    assert test[:3] == ["CMD", "bash", "-c"]
