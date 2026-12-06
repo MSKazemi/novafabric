@@ -132,7 +132,7 @@ BAD_RUN_ID=$(basename "$BAD_RUN")
 if [ "${SKIP_VERIFY:-0}" = "1" ]; then
     step "8" "SKIPPED — nova verify (set SKIP_VERIFY=0 to enable)"
 else
-    step "8" "Verify cryptographic seal (DSSE + RFC 3161 + Merkle, offline)"
+    step "8" "Verify cryptographic seal (DSSE + Merkle, offline; RFC 3161 only if tsa_url is set)"
     "$NOVA" verify "$BAD_RUN" || die "bad-run verification failed (use SKIP_VERIFY=1 only to explicitly skip verification)"
     "$NOVA" verify "$FIXED_RUN" || die "fixed-run verification failed"
 fi

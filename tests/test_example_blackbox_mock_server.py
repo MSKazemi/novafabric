@@ -39,11 +39,12 @@ def _valid_request() -> dict[str, Any]:
 
 
 @pytest.fixture(scope="module")
-def mock_port() -> Iterator[int]:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = int(sock.getsockname()[1])
-    env = {**os.environ, "DEMO_PORT": str(port)}
+def mock_port(tmp_path_factory: pytest.TempPathFactory) -> Iterator[int]:
+    # The same handshake run_demo.sh uses: the child binds port 0 and publishes the port it
+    # got, so the tests can never race another process for a pre-picked port or talk to an
+    # unrelated listener.
+    ready = tmp_path_factory.mktemp("mock") / "ready"
+    env = {**os.environ, "DEMO_PORT": "0", "DEMO_READY_FILE": str(ready)}
     proc = subprocess.Popen(
         [sys.executable, str(DEMO / "mock_llm_server.py")],
         env=env,
@@ -51,16 +52,16 @@ def mock_port() -> Iterator[int]:
         stderr=subprocess.DEVNULL,
     )
     try:
-        for _ in range(100):
+        for _ in range(250):
             if proc.poll() is not None:
                 pytest.fail(f"mock server exited on startup: {proc.returncode}")
-            try:
-                with socket.create_connection(("127.0.0.1", port), timeout=0.05):
-                    break
-            except OSError:
-                time.sleep(0.02)
+            if ready.is_file() and ready.read_text(encoding="utf-8").strip():
+                break
+            time.sleep(0.02)
         else:
-            pytest.fail("mock server never started listening on loopback")
+            pytest.fail("mock server never published its port")
+        port = int(ready.read_text(encoding="utf-8").strip())
+        assert 0 < port <= 65535, port
         yield port
     finally:
         proc.terminate()
