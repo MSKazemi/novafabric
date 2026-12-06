@@ -165,6 +165,14 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **The HPC test cluster's Kafka no longer registers its controller as `0.0.0.0`.**
+  `deploy/hpc/test-cluster/docker-compose.yml` set `CONTROLLER://0.0.0.0:9093`. Kafka 3.7.0, the
+  pinned image, starts with that, but Kafka 3.9 refuses to, as the main Compose file found. The
+  listeners now use a blank host (`PLAINTEXT://:9092,CONTROLLER://:9093`). That binds every
+  interface and registers the controller under the container's hostname, `kafka`. Both
+  settings were checked on `apache/kafka:3.7.0`: each became healthy and created a topic. The
+  Compose hardening test now checks every tracked Compose file that runs Kafka.
+
 - **Kafka in the Compose `prod` profile never started, and JanusGraph never became healthy.**
   Kafka 3.9 refused `KAFKA_LISTENERS: ...CONTROLLER://0.0.0.0:9093` ("advertised.listeners
   cannot use the nonroutable meta-address 0.0.0.0") and restarted forever; the listeners now
