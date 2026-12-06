@@ -13,6 +13,13 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Changed
 
+- **The `golden-capsule` CI artifact now includes each variant's own verifier result.** It adds
+  `unsafe/verify.json` and `corrected/verify.json` for both profiles. A reviewer can see the
+  verifier's checks, and tell the unsigned `zero-key` capsule from the one sealed under the pinned
+  local CA, without re-running the job. A new step fails the job when the walkthrough passes but a
+  proof file is missing. The upload stays an allowlist of synthetic files: no capsule tree, signing
+  key or home directory. `tests/docs/test_golden_capsule_ci_artifacts.py` pins it. Refs #225.
+
 - **One Helm version across the chart workflows.** The chart push (`publish-chart.yml`), the chart
   toolchain check (`release-toolchain.yml`) and the post-release check (`verify-release.yml`) move
   from Helm 3.16.4 to 3.22.1. That is the newest Helm 3 release and the version the Kind release
