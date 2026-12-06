@@ -24,8 +24,12 @@ Claude Code names them `mcp__<server name>__<tool>`, for example
 | `verify_capsule` | `capsule`, `root` | check the seal offline; only `valid: true` means it checked out |
 
 `capsule` is the directory name exactly as `list_capsules` returned it. Without the MCP
-server, the CLI equivalents are `nova validate <capsule-dir>` and `nova verify <capsule-dir>`;
-both only read.
+server, the CLI equivalents are `nova validate <capsule-dir>` and `nova verify <capsule-dir>`:
+they do not change the capsule, but they can send events NovaFabric is configured to send:
+`nova validate` emits `capsule.validated` when `NOVA_EVENTS_*` is set, and a failed `nova verify`
+raises a critical `ops.seal.verify_failed` alert, naming the capsule's path, when
+`NOVA_ALERTS_*` is set. Only the MCP tools have no side effects; prefer them, and before a CLI
+check tell the user it may notify whatever their event or alert settings point at.
 
 ## Hard limits
 
@@ -41,7 +45,8 @@ both only read.
 
 ## Procedure
 
-1. `list_capsules` (page with `next_cursor` if asked about "all"). Report `count` and
+1. `list_capsules` (page with `next_cursor` if asked about "all"). `count` is the size of
+   one page, so add it up over the pages you read. Report that total and
    `skipped_unaddressable`, the capsule directories it could not name.
 2. For each capsule in question: `get_capsule_summary`, then `verify_capsule`. Do both; a
    summary is not a verification.
@@ -58,7 +63,8 @@ both only read.
 inference as if a tool had said it.
 
 **Unknown or unsupported** — what the evidence cannot tell: who signed (the identity is
-`self-asserted` unless a CA is pinned, and `verify_capsule` consults none), trusted time
+`self-asserted` unless a CA is pinned, and `verify_capsule` consults none; it is `none` when
+the signature did not verify), trusted time
 (`timestamp_trust: absent` means none), whether the agent's behaviour is reproducible,
 anything in withheld fields, and every operation without a read-only tool.
 
@@ -97,7 +103,8 @@ wording of each `errors` entry is the server's, shortened here):
 ## What a passing result does and does not say
 
 `valid: true` from `verify_capsule` means the DSSE signature, the seal-to-directory binding,
-the evidence digests and any carried inclusion proof checked out offline. It does **not** say
+the evidence digests, the capsule id, any carried inclusion proof and any RFC 3161 token
+checked out offline. It does **not** say
 who signed, that the time is trusted, or that the agent behaved well. Report
 `identity_trust` and `unanchored_claims` with it. For anchored checks the user runs
 `nova verify --ca-bundle … --tsa-ca-bundle …` themselves.

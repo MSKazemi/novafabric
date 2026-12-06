@@ -18,9 +18,12 @@ longer forwards the submitting shell's environment (ADR-0270).
   (`list_capsules`, `get_capsule_summary`, `verify_capsule`), and every answer separates recorded
   evidence, derived inference and unknown or unsupported operations. They never replay, redact,
   delete or show prompt text, and say "unsupported here" for a diff, lineage or replay question,
-  because the server has no such tool yet. Tests pin the tool and argument names to the server's
-  `tools/list`, forbid mutating commands in the skills, and compare the skills' tamper and
-  zero-call examples with real server results. No model API is needed. Refs #247.
+  because the server has no such tool yet. The CLI fallback (`nova validate`, `nova verify`)
+  changes no capsule, but it may send configured events or a critical seal-failure alert, and
+  the skills say so. The plugin is now 0.3.0. Tests pin the tool and argument names to the
+  server's `tools/list`, allow only `nova validate`, `verify` and `mcp`, pin the debug skill's
+  error codes and every result field the skills name to the server, and compare the skills'
+  tamper and zero-call examples with real server results. No model API is needed. Refs #247.
 
 ### Changed
 

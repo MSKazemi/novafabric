@@ -1,7 +1,7 @@
 {
   "name": "novafabric",
-  "description": "Capture Python AI-agent runs with NovaFabric as replayable Run Capsules you own (sealable with your own key), and deploy the NovaFabric REST API server or the experimental dashboard to Docker or Kubernetes.",
-  "version": "0.2.0",
+  "description": "Capture Python AI-agent runs with NovaFabric as replayable Run Capsules you own (sealable with your own key), deploy the NovaFabric REST API server or the experimental dashboard to Docker or Kubernetes, and audit or debug recorded runs read-only through the experimental MCP evidence server.",
+  "version": "0.3.0",
   "author": {
     "name": "NovaFabric"
   },

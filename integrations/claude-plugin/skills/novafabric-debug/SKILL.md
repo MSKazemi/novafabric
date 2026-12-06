@@ -14,8 +14,12 @@ result fields may still change. For a plain "is it intact" question use `novafab
 
 Only the read-only tools `list_capsules`, `get_capsule_summary` and `verify_capsule` of the
 `novafabric-evidence` MCP server (Claude Code names them
-`mcp__novafabric-evidence__<tool>`), or the read-only CLI `nova validate <capsule-dir>` and
-`nova verify <capsule-dir>`. If the server is not registered, say so and point to the
+`mcp__novafabric-evidence__<tool>`), or the CLI `nova validate <capsule-dir>` and
+`nova verify <capsule-dir>`: they do not change the capsule, but they can send events NovaFabric is configured to send:
+`nova validate` emits `capsule.validated` when `NOVA_EVENTS_*` is set, and a failed `nova verify`
+raises a critical `ops.seal.verify_failed` alert, naming the capsule's path, when
+`NOVA_ALERTS_*` is set. Only the MCP tools have no side effects; prefer them, and before a CLI
+check tell the user it may notify whatever their event or alert settings point at. If the server is not registered, say so and point to the
 `novafabric-instrument` skill (step 8); do not register it unasked.
 
 Do **not** run `nova replay` (its default `mocked` mode re-runs the agent, and other tools it
@@ -33,11 +37,15 @@ and ask first.
    | `capsule_not_found` | no directory of that name in scope | `list_capsules`, copy the name exactly |
    | `ambiguous_capsule` | two scope directories hold that name | pass `root` |
    | `capsule_unreadable` | the manifest is a link, special file, too large, or not valid | tell the user; do not guess its content |
-   | `outside_scope` | the capsule entry is a symbolic link | tell the user; do not follow it |
-   | `timeout` or `busy` | the server hit its per-call limit | retry later or restart the server |
+   | `outside_scope` | the name resolves outside the scope directories (a symbolic link, or a path) | tell the user; do not follow it |
+   | `invalid_argument` | an argument has the wrong type, form or range | fix the call; pass the name exactly as listed |
+   | `response_too_large` | the result exceeded the server's size limit | ask the user; do not work around it by reading files |
+   | `timeout` or `busy` | the server hit its per-call limit, or a timed-out call still runs | retry later, or restart the server |
+   | `internal_error` | the tool failed; details are only in the server's log | tell the user to check that log |
 
 2. `verify_capsule`. Read `errors` literally. `sealed: false` is the expected result of a
-   capture made before sealing was set up; it is not a tamper finding.
+   capture made before sealing was set up. It is not evidence of tampering, but it cannot rule
+   out a seal that was removed either.
 3. Answer in three parts, each sentence in exactly one:
    - **Recorded evidence:** fields a tool returned, named, with the tool.
    - **Derived inference:** conclusions, marked as inference, naming the field they rest on.
@@ -53,9 +61,10 @@ and ask first.
 | `capsule_binding_ok: false` and an error names a file | that evidence file differs from the sealed digest | who changed it, and when |
 | `evidence_files` lacks a file you expect | partial provenance | whether it was never written or was removed |
 
-For a "no model calls recorded" capsule, the next step the user can take (ask first) is to
-read `nova capture --help` and check `outputs/stderr.txt` in the capsule for
-`hook install failed`. Do not claim a replay or a fidelity result for such a capsule: with
+For a "no model calls recorded" capsule, suggest that the user read `nova capture --help` and
+run `grep -c 'hook install failed' <capsule>/outputs/stderr.txt` themselves, then tell you the
+count. Do not open or read that file: the workload's stderr can hold prompt text, model output
+or secrets. Do not claim a replay or a fidelity result for such a capsule: with
 zero recorded calls a replay compares nothing.
 
 ## Limits to state
