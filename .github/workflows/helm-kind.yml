@@ -178,6 +178,10 @@ jobs:
           # For a release, the tag's own version is excluded: its GitHub release can
           # already exist while its chart does not.
           exclude="${RELEASE_TAG#v}"
+          # The oldest release this lifecycle can start from. Every earlier stock chart
+          # crash-loops in server mode on one database (its init container stamped the
+          # MetadataStore revision where the server reads its own; fixed in 0.110.0).
+          floor="0.110.0"
           # A gh failure (API error, rate limit) fails here, not as "no release found".
           tags=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts \
                    --exclude-pre-releases --limit 50 --json tagName --jq '.[].tagName')
@@ -186,18 +190,28 @@ jobs:
             if [ "${candidate#v}" = "$exclude" ]; then
               continue
             fi
+            if [ "$(printf '%s\n%s\n' "${candidate#v}" "$floor" | sort -V | head -n 1)" != "$floor" ]; then
+              continue
+            fi
             if [ "$(printf '%s\n%s\n' "${candidate#v}" "$tree" | sort -V | head -n 1)" = "${candidate#v}" ]; then
               tag="$candidate"
             fi
           done
+          if [ -z "$tag" ] && [ -n "$RELEASE_TAG" ]; then
+            # Only when rehearsing a release at or below the floor: nothing to start from.
+            echo "::warning::No published release from ${floor} up to below ${RELEASE_TAG} to upgrade from; the published-upgrade lifecycle is skipped."
+            echo "version=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ -z "$tag" ]; then
-            echo "::error::No published vX.Y.Z release at or below this tree's ${tree} to upgrade from."
+            echo "::error::No published vX.Y.Z release from ${floor} up to this tree's ${tree} to upgrade from."
             exit 1
           fi
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
           echo "Upgrading from the published release ${tag}"
 
       - name: Upgrade from the published release, roll back
+        if: steps.published.outputs.version != ''
         env:
           PUBLISHED_VERSION: ${{ steps.published.outputs.version }}
           # Its own namespace and state directory: the first lifecycle's release,

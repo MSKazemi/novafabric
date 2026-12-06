@@ -272,7 +272,8 @@ The steps live in [`scripts/helm_kind_smoke.sh`](../../../scripts/helm_kind_smok
 
 A second lifecycle then runs in its own namespace (`upgrade-from-published`):
 
-1. Find the newest published `vX.Y.Z` release (drafts and pre-releases excluded), `helm pull`
+1. Find the newest published `vX.Y.Z` release (drafts and pre-releases excluded, and nothing
+   older than 0.110.0: every earlier stock chart crash-loops in server mode on one database), `helm pull`
    its chart from `oci://ghcr.io/mskazemi/charts/novafabric`, and install it with its published
    image `ghcr.io/mskazemi/novafabric:X.Y.Z`. The Kind node pulls both anonymously.
 2. Smoke it as above, and write the marker file to the data PVC.
