@@ -588,3 +588,17 @@ def test_a_registry_error_fails_instead_of_skipping(tmp_path: Path) -> None:
     assert rc != 0
     assert out == ""
     assert "Cannot tell whether the chart for v0.111.0 is published" in log
+
+
+def test_a_real_release_without_a_usable_starting_point_fails(tmp_path: Path) -> None:
+    # Above the floor, publishing without the upgrade-from-published check is not allowed.
+    rc, out, log = _resolve_published(
+        tmp_path,
+        ["v0.110.0", "v0.111.0"],
+        tree="0.112.0",
+        release_tag="v0.112.0",
+        missing_charts="0.110.0 0.111.0",
+    )
+    assert rc != 0
+    assert out == ""
+    assert "::error::No published" in log

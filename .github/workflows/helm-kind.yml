@@ -233,8 +233,10 @@ jobs:
               break
             fi
           done
-          if [ -z "$tag" ] && [ -n "$RELEASE_TAG" ]; then
-            # Only when rehearsing a release at or below the floor: nothing to start from.
+          if [ -z "$tag" ] && [ -n "$RELEASE_TAG" ] \
+            && [ "$(printf '%s\n%s\n' "$exclude" "$floor" | sort -V | tail -n 1)" = "$floor" ]; then
+            # Only a release at or below the floor (a rehearsal of 0.110.0) has nothing
+            # to start from; any later release without a usable one fails below.
             echo "::warning::No published release from ${floor} up to below ${RELEASE_TAG} to upgrade from; the published-upgrade lifecycle is skipped."
             echo "version=" >> "$GITHUB_OUTPUT"
             exit 0
