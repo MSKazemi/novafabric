@@ -431,6 +431,9 @@ def test_the_workflow_is_callable_with_a_release_tag() -> None:
     tag = call["inputs"]["release-tag"]
     assert tag["type"] == "string" and tag["required"] is False and tag["default"] == ""
     assert _job()["env"]["RELEASE_TAG"] == "${{ inputs.release-tag }}"
+    # The same input on a manual run rehearses the release path before a tag exists.
+    dispatch = _triggers()["workflow_dispatch"]["inputs"]["release-tag"]
+    assert dispatch["type"] == "string" and dispatch["default"] == ""
 
 
 def test_a_release_upgrades_from_the_newest_strictly_older_release(tmp_path: Path) -> None:
