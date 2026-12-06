@@ -48,3 +48,80 @@ def test_a_long_stderr_is_cut_to_its_end() -> None:
     msg = str(err)
     assert msg.endswith("THE END")
     assert len(msg) < 10_000
+
+
+def _scripted_docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runs: list[str]) -> Path:
+    """A ``docker`` whose successive ``run`` calls follow ``runs`` ("ok", "race", "other")."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "calls.log"
+    script = "\n".join(f'  {i}) outcome={o} ;;' for i, o in enumerate(runs, 1))
+    exe = bin_dir / "docker"
+    exe.write_text(
+        "#!/bin/sh\n"
+        f'echo "$*" >> "{log}"\n'
+        'case "$1" in\n'
+        "  run)\n"
+        f'    n=$(grep -c "^run " "{log}")\n'
+        '    case "$n" in\n'
+        f"{script}\n"
+        "      *) outcome=other ;;\n"
+        "    esac\n"
+        '    case "$outcome" in\n'
+        '      ok) echo "cid$n"; exit 0 ;;\n'
+        "      race) echo 'docker: Error response from daemon: failed to set up container "
+        "networking: failed to listen on TCP socket: address already in use' >&2; exit 125 ;;\n"
+        "      *) echo 'docker: Error response from daemon: pull access denied' >&2; exit 125 ;;\n"
+        "    esac ;;\n"
+        '  port) echo "127.0.0.1:4100$(echo "$2" | tr -dc 0-9)" ;;\n'
+        "  *) exit 0 ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    exe.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(oci.time, "sleep", lambda _s: None)
+    return log
+
+
+def _calls(log: Path) -> list[str]:
+    return log.read_text(encoding="utf-8").splitlines()
+
+
+def test_a_port_race_is_retried_with_a_new_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = _scripted_docker(tmp_path, monkeypatch, ["race", "race", "ok"])
+    assert oci._run_registry() == "cid3"
+    assert [c.split()[0] for c in _calls(log)] == ["run", "run", "run"]
+
+
+def test_a_port_race_on_every_attempt_fails_with_its_stderr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = _scripted_docker(tmp_path, monkeypatch, ["race", "race", "race", "ok"])
+    with pytest.raises(oci.DockerCommandError) as info:
+        oci._run_registry()
+    assert "address already in use" in str(info.value)
+    assert len(_calls(log)) == oci._REGISTRY_ATTEMPTS
+
+
+def test_any_other_failure_is_not_retried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = _scripted_docker(tmp_path, monkeypatch, ["other", "ok"])
+    with pytest.raises(oci.DockerCommandError) as info:
+        oci._run_registry()
+    assert "pull access denied" in str(info.value)
+    assert len(_calls(log)) == 1
+
+
+def test_a_registry_already_started_is_removed_when_the_second_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = _scripted_docker(tmp_path, monkeypatch, ["ok", "other"])
+    with pytest.raises(oci.DockerCommandError):
+        oci.start_registries()
+    calls = _calls(log)
+    assert calls[-1] == "rm -f cid1"
+    assert not any(c.startswith("buildx") for c in calls)
