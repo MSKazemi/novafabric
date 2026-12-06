@@ -71,6 +71,12 @@ has been tested. Python extras install client libraries, not their remote
 services. In particular, `[serve]` includes DuckDB, PyArrow and
 python-louvain for the dashboard; no DuckDB server is needed.
 
+Maturity: the local capture, validation and forensic replay of the Light
+profile **work today**. The local dashboard (`nova serve`), the `[server]`
+REST API, NovaSeal signing, WORM/TSA/KMS backends and cluster collection are
+**experimental**. See the [deployment compatibility matrix](ops/deployment-matrix.md)
+for what CI exercises for each.
+
 The `[all]` extra is an aggregate convenience for Python dependencies, not
 an Enterprise or Factory installer. It excludes vendor-specific cloud and
 agent-framework extras and does not provision infrastructure. Prefer the
@@ -83,7 +89,7 @@ narrow extras required by the features you actually use.
   own dependencies are separate. No central database driver, UI or message
   broker needs to be installed on a basic capture node.
 - **Developer workstation:** add `[serve]` only if local browser inspection
-  is useful. A packaged dashboard needs neither a Node.js nor a Go toolchain.
+  is useful (the dashboard is **experimental**). A packaged dashboard needs neither a Node.js nor a Go toolchain.
 - **Shared API host:** install `[server]` and provision durable filesystem
   storage. Configure PostgreSQL if selected. The API does not include the
   browser dashboard; `nova serve` is a separate experimental service and
@@ -100,7 +106,7 @@ matrix for unverified architectures and platforms.
 
 **Changing profiles:** Light and Desktop can use the same local home and
 capsules; installing the dashboard extra does not require migrating a database.
-Moving to a shared server changes where you keep and access your data, so
+Moving to a shared server (**experimental**) changes where you keep and access your data, so
 back up first and use the explicit migration procedures in the server guide.
 A cluster collector is an independent opt-in path, not a prerequisite for
 replaying a capsule captured on a cluster.
@@ -129,17 +135,21 @@ avoids that dependency at the installation site.
 
 **First-run check — no agent framework, paid API or model server needed.**
 In a fresh evaluation environment without existing NovaFabric data-path
-overrides, run the following command using the installed CLI:
+overrides, run the following command inside the activated environment above.
+The workload is the `python` on your `PATH`: use `python3` if `python` is not
+there, for example after a `uv tool install`. Otherwise capture still writes a
+capsule, but the workload never starts and capture exits 127.
 
 ```bash
 nova capture python -c "print('hello from nova')"
 ```
 
-Copy the actual capsule directory printed by capture, and substitute it
-for the example value below:
+Capture prints `✓ Capsule written: <directory>  (run_id=<id>)`. `nova validate`
+and `nova replay` accept either the directory or the run ID. The run ID is easier
+to copy, because a long path can wrap across terminal lines:
 
 ```bash
-RUN="/absolute/path/to/the/new/capsule"
+RUN=<run-id printed by capture>
 nova validate "$RUN"
 nova replay "$RUN" --mode forensic
 ```
@@ -148,10 +158,12 @@ Successful capture, validation and forensic replay check the local evidence
 workflow, not model replay fidelity, a cryptographic signature or production
 readiness. Missing optional extras in the doctor's report are expected in
 Light mode; do not install them all to make the report complete. If you also
-run `nova doctor --check-storage`, a new local registry may report pending
-migrations even though the core workflow works. Follow the
-[operator playbook's install checks](ops/playbook.md#4-check-the-install)
-before applying migrations; `nova db upgrade` needs the `[server]` extra.
+run `nova doctor --check-storage`, a new local home reports `Migrations pending`.
+Local capture, validation and replay do not need that step: the local SQLite
+stores create their own tables on first use (see the
+[operator playbook's install checks](ops/playbook.md#4-check-the-install)).
+`nova db upgrade` needs the `[server]` extra; without it, it exits 2 with an
+install hint and touches no database.
 
 The [Getting Started tutorial](getting-started.md) continues through diff,
 lineage and signed Evidence Bundle export. Use the operator playbook for
@@ -229,10 +241,9 @@ provisioning, auth, TLS, persistent filesystem storage, backups and recovery
 remain operator responsibilities. Configure access through TLS and an
 appropriate identity provider or protected local token. The current server
 is **single-tenant** for normal operation; an explicit unsafe shared-store
-acknowledgement does not establish tenant isolation. Start with one active
-writer. Multiple Uvicorn workers require PostgreSQL and still share the
-SQLite runs-cache; they do **not** establish independently validated high
-availability.
+acknowledgement does not establish tenant isolation. Run a single writer.
+`--workers N` requires PostgreSQL, still shares the SQLite runs-cache in
+`registry.db`, and is **not** high availability.
 
 Follow [Server Deployment](ops/server-deployment.md) for the exact
 configuration and migration sequence, [Server Administration](ops/server-admin-guide.md)
