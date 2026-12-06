@@ -35,8 +35,22 @@ jobs:
       actions: read
       contents: read
 
-  chart:
+  kind:
+    # The chart is installed into a Kind cluster before anything is pushed
+    # (helm-kind.yml, called at this tag's commit): packaged as the step below
+    # packages it, with an image built from the same commit, through install,
+    # smoke, upgrade, rollback, and an upgrade from the newest older release.
+    # A failure here leaves the registry untouched.
     needs: ci-green
+    if: github.repository == 'MSKazemi/novafabric'
+    uses: ./.github/workflows/helm-kind.yml
+    with:
+      release-tag: ${{ github.ref_name }}
+    permissions:
+      contents: read
+
+  chart:
+    needs: [ci-green, kind]
     name: Package and push chart
     runs-on: ubuntu-24.04
     timeout-minutes: 10

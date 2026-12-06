@@ -41,6 +41,18 @@ on:
   schedule:
     - cron: "41 3 * * *" # nightly, 03:41 UTC
   workflow_dispatch:
+  # publish-chart.yml calls this on a release tag and pushes the chart only if it
+  # passes. Called that way, the chart is installed as the release packages it
+  # (`helm package --version`), and the published-upgrade lifecycle starts from the
+  # newest release strictly older than the tag: release.yml creates the tag's own
+  # GitHub release at the same time, before its chart exists.
+  workflow_call:
+    inputs:
+      release-tag:
+        description: "Release tag vX.Y.Z being published; empty outside a release."
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -69,6 +81,8 @@ jobs:
       # sha256 of helm-v3.22.1-linux-amd64.tar.gz, as published both at
       # get.helm.sh/<file>.sha256sum and in the v3.22.1 GitHub release notes.
       HELM_SHA256: 896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea
+      # Empty except when publish-chart.yml calls this workflow for a release.
+      RELEASE_TAG: ${{ inputs.release-tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -112,6 +126,20 @@ jobs:
           echo "$RUNNER_TEMP/helm-bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/helm-bin/helm" version --short
 
+      - name: Package the chart as the release does
+        if: env.RELEASE_TAG != ''
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::release-tag '${RELEASE_TAG}' is not vX.Y.Z"
+            exit 1
+          fi
+          version="${RELEASE_TAG#v}"
+          # The same command and flags as publish-chart.yml's "Package chart" step.
+          helm package deploy/helm/novafabric --version "$version" --app-version "$version" \
+            --destination "$RUNNER_TEMP/release-chart"
+          echo "CHART=$RUNNER_TEMP/release-chart/novafabric-$version.tgz" >> "$GITHUB_ENV"
+
       - name: Create Kind cluster
         uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
@@ -141,11 +169,17 @@ jobs:
             echo "::error::Could not read the version from pyproject.toml."
             exit 1
           fi
+          # For a release, the tag's own version is excluded: its GitHub release can
+          # already exist while its chart does not.
+          exclude="${RELEASE_TAG#v}"
           # A gh failure (API error, rate limit) fails here, not as "no release found".
           tags=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts \
                    --exclude-pre-releases --limit 50 --json tagName --jq '.[].tagName')
           tag=""
           for candidate in $(printf '%s\n' "$tags" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V || true); do
+            if [ "${candidate#v}" = "$exclude" ]; then
+              continue
+            fi
             if [ "$(printf '%s\n%s\n' "${candidate#v}" "$tree" | sort -V | head -n 1)" = "${candidate#v}" ]; then
               tag="$candidate"
             fi
