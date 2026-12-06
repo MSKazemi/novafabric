@@ -426,7 +426,9 @@ Always read the release note for the version you are moving to
 Honesty section. Supported:
 
 - **Code rollback by one minor, schema left upgraded** — safe by the
-  expand-contract contract (§1). Reinstall the previous minor
+  expand-contract contract (§1), except across the v0.110.0 per-track version
+  table (last bullet): a v0.109.0 Compose dashboard does not start on a schema
+  v0.110.0 migrated. Reinstall the previous minor
   (`pip install novafabric==<X.Y.Z>`) and keep running against the migrated
   schema. This is the intended "the new release broke us" escape hatch.
 - **Restore from a pre-upgrade backup** — the general downgrade path for
