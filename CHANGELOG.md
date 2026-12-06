@@ -140,8 +140,7 @@ longer forwards the submitting shell's environment (ADR-0270).
   hardened like PostgreSQL and `nova`: every capability dropped (ClickHouse and AGE add back
   only what their entrypoints need), `no-new-privileges`, and a read-only root with tmpfs
   mounts for all but Kafka. ClickHouse now logs to the console at `information` level
-  (`deploy/docker/clickhouse-logging.xml`, Docker keeps at most 3 × 10 MB) instead of files
-  at `trace`. Kafka's published `127.0.0.1:9092` now works from the host: a host listener
+  (Docker keeps at most 3 × 10 MB) instead of files at `trace`. Kafka's published `127.0.0.1:9092` now works from the host: a host listener
   advertises `localhost:9092`, while containers keep `kafka:9092` (it advertised only
   `kafka:9092`, which the host cannot resolve). Checked by hand on fresh volumes and after a
   stop and start, with clients in another container and on the host (CI never starts these
