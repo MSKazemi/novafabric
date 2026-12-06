@@ -53,7 +53,8 @@ Component inventory
 ```
 
 Claude Code invokes a skill when your request matches its description, or you can ask for
-one by name (`/novafabric:novafabric-instrument`, `/novafabric:novafabric-deploy`).
+one by name (`/novafabric:novafabric-instrument`, `/novafabric:novafabric-deploy`,
+`/novafabric:novafabric-audit`, `/novafabric:novafabric-debug`).
 
 To check a checkout yourself before installing:
 

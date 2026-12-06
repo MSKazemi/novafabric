@@ -16,7 +16,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from novafabric.mcp.evidence_tools import EvidenceScope
+from novafabric.mcp.evidence_tools import SUMMARY_FIELDS, EvidenceScope
 
 from .conftest import write_capsule
 
@@ -84,6 +84,76 @@ def test_the_zero_call_example_matches_a_real_summary(tmp_path: Path) -> None:
     zero = skill_examples()[1]
     assert zero["fields"]["model_call_count"] == 0
     assert mismatches(zero, real) == []
+
+
+#: Backticked lower-case names in the skills that are not result fields: tool names and
+#: arguments, error codes, event types, values and modes. Anything else must be a key the
+#: tools really return, so a renamed field fails here.
+NOT_RESULT_FIELDS = frozenset(
+    {
+        "list_capsules",
+        "get_capsule_summary",
+        "verify_capsule",
+        "capsule",
+        "cursor",
+        "limit",
+        "root",
+        "error.code",
+        "ambiguous_capsule",
+        "busy",
+        "capsule_not_found",
+        "capsule_unreadable",
+        "internal_error",
+        "invalid_argument",
+        "outside_scope",
+        "response_too_large",
+        "timeout",
+        "capsule.validated",
+        "ops.seal.verify_failed",
+        "mocked",
+        "false",
+        "none",
+        "success",
+    }
+)
+
+
+def _skill_field_names() -> set[str]:
+    names: set[str] = set()
+    for skill in ("novafabric-audit", "novafabric-debug"):
+        text = (SKILL.parents[1] / skill / "SKILL.md").read_text(encoding="utf-8")
+        text = re.sub(r"^```.*?^```", "", text, flags=re.M | re.S)
+        names.update(re.findall(r"`([a-z][a-z_.]*)(?::[^`]*)?`", text))
+    return names - NOT_RESULT_FIELDS
+
+
+def test_every_result_field_the_skills_name_is_returned(
+    tmp_path: Path, sealed: Callable[[Path, str], Path]
+) -> None:
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    sealed(runs, "r1")
+    scope = EvidenceScope.from_paths([runs])
+    keys = (
+        set(scope.verify_capsule("r1"))
+        | set(scope.get_capsule_summary("r1"))
+        | set(scope.list_capsules())
+    )
+    keys |= {f"fields.{name}" for name in SUMMARY_FIELDS}
+    names = _skill_field_names()
+    assert {"valid", "sealed", "identity_trust", "fields.status"} <= names  # non-vacuity
+    assert names - keys == set()
+
+
+def test_the_events_the_skills_warn_about_are_the_ones_the_cli_emits() -> None:
+    src = Path(__file__).resolve().parents[2] / "src" / "novafabric"
+    validate = (src / "cli" / "validate.py").read_text(encoding="utf-8")
+    sources = (src / "events" / "sources.py").read_text(encoding="utf-8")
+    assert 'event_type="capsule.validated"' in validate
+    assert 'event_type="ops.seal.verify_failed",\n        severity="critical"' in sources
+    assert "emit_seal_verify_failed_alert" in (src / "cli" / "verify.py").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_the_comparison_rejects_an_invented_field_and_a_wrong_value() -> None:

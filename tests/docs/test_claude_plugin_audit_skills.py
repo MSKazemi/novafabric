@@ -8,8 +8,11 @@ with no network, no model API and no Claude Code binary:
   ``novafabric.mcp.evidence_server.TOOLS`` declares (a renamed tool or argument fails
   here, not in a user's session);
 * every tool the skills name is declared ``readOnlyHint`` by the server;
-* no fenced code block in either skill runs a command that re-runs, rewrites, deletes or
-  publishes, and an inline mention of one sits in a paragraph that forbids it;
+* the only ``nova`` commands either skill runs are ``validate``, ``verify`` and ``mcp``
+  (an allowlist, so a new destructive subcommand cannot slip past a denylist); a fenced
+  block holds nothing else, and an inline mention of any other command sits in a sentence
+  that forbids it (``--help`` aside);
+* the debug skill's error table names exactly the codes the server can return;
 * each skill separates recorded evidence, derived inference and unknown or unsupported
   operations, and the audit skill carries the tamper-negative and zero-call examples;
 * the checks themselves reject a deliberately broken fixture (non-vacuity).
@@ -25,33 +28,32 @@ from pathlib import Path
 
 import pytest
 
-from novafabric.mcp.evidence_server import TOOLS
+from novafabric.mcp.evidence_server import (
+    CALL_TIMEOUT,
+    RESPONSE_TOO_LARGE,
+    SERVER_BUSY,
+    TOOL_INTERNAL_ERROR,
+    TOOLS,
+)
+from novafabric.mcp.evidence_tools import ERROR_CODES
 
 REPO = Path(__file__).resolve().parents[2]
 SKILLS = REPO / "integrations" / "claude-plugin" / "skills"
 SKILL_NAMES = ("novafabric-audit", "novafabric-debug")
 
-#: Commands that re-run the agent, rewrite a capsule, or write or publish evidence.
-FORBIDDEN_COMMANDS = (
-    "replay",
-    "redact",
-    "seal",
-    "capture",
-    "export-evidence",
-    "delete",
-    "retention",
-    "serve",
-    "server",
-)
-#: A paragraph that mentions a forbidden command must also say it is not to be run.
-REFUSAL = re.compile(r"\b(never|do not|ask)\b", re.I)
+#: The only ``nova`` commands the skills may tell Claude to run. Each reads the capsule
+#: without changing it (both CLI checks may still send configured events; the skills say so).
+ALLOWED_COMMANDS = frozenset({"validate", "verify", "mcp"})
+#: A sentence that mentions any other command must say it is not to be run.
+REFUSAL = re.compile(r"\b(never|do not|don't|not)\b", re.I)
 PARTS = ("Recorded evidence", "Derived inference", "Unknown or unsupported")
 
 _TOOL_NAMES = {tool["name"]: tool for tool in TOOLS}
 _MCP_REF = re.compile(r"mcp__[A-Za-z0-9-]+__([a-z_]+)")
 _TABLE_ROW = re.compile(r"^\|\s*`([a-z_]+)`\s*\|\s*([^|]*)\|", re.M)
 _FENCED = re.compile(r"^```[^\n]*\n(.*?)^```", re.M | re.S)
-_NOVA_CMD = re.compile(r"(?<![\w/.-])nova\s+([a-z][a-z0-9-]*)")
+_NOVA_CMD = re.compile(r"(?<![\w/.-])nova\s+([a-z][a-z0-9-]*)(\s+--help\b)?")
+_SENTENCE = re.compile(r"(?<=[.!?])\s+|\n\s*\n")
 
 
 def skill_text(name: str) -> str:
@@ -75,15 +77,24 @@ def tool_problems(text: str) -> list[str]:
 
 
 def mutating_problems(text: str) -> list[str]:
-    """Commands in the skill that could change or re-run something, without a refusal."""
+    """Commands outside the allowlist that the skill runs, or mentions without forbidding."""
     problems: list[str] = []
-    for block in _FENCED.findall(text):
-        for command in _NOVA_CMD.findall(block):
-            if command in FORBIDDEN_COMMANDS:
-                problems.append(f"fenced block runs `nova {command}`")
-    for paragraph in re.split(r"\n\s*\n", _FENCED.sub("", text)):
-        for command in set(_NOVA_CMD.findall(paragraph)):
-            if command in FORBIDDEN_COMMANDS and not REFUSAL.search(paragraph.replace("*", "")):
+    for block in re.findall(r"^```(\w*)\n(.*?)^```", text, re.M | re.S):
+        if block[0] == "json":
+            continue
+        for line in block[1].splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            match = _NOVA_CMD.match(line)
+            if not match or match.group(1) not in ALLOWED_COMMANDS:
+                problems.append(f"fenced block runs {line.split()[0]!r}: {line[:60]}")
+    for sentence in _SENTENCE.split(_FENCED.sub("", text)):
+        plain = sentence.replace("*", "")
+        for command, help_flag in _NOVA_CMD.findall(plain):
+            if command in ALLOWED_COMMANDS or help_flag:
+                continue
+            if not REFUSAL.search(plain):
                 problems.append(f"`nova {command}` mentioned without forbidding it")
     return problems
 
@@ -151,8 +162,17 @@ def test_an_unknown_tool_or_argument_is_reported() -> None:
 
 def test_a_mutating_command_is_reported() -> None:
     assert mutating_problems("```bash\nnova replay <dir>\n```") == [
-        "fenced block runs `nova replay`"
+        "fenced block runs 'nova': nova replay <dir>"
     ]
+    # Found by review: each passed the earlier denylist-and-paragraph check.
+    assert mutating_problems("```bash\nnova erasure apply x\n```") != []
+    assert mutating_problems("```bash\nnova verify x\nrm -rf caps\n```") == [
+        "fenced block runs 'rm': rm -rf caps"
+    ]
+    assert mutating_problems("Run `nova replay <dir>` and ask the user what changed.") == [
+        "`nova replay` mentioned without forbidding it"
+    ]
+    assert mutating_problems("Read `nova capture --help` first.") == []
     assert mutating_problems("Run `nova redact <dir>` to clean it.") == [
         "`nova redact` mentioned without forbidding it"
     ]
@@ -164,3 +184,23 @@ def test_a_missing_part_is_reported() -> None:
     assert part_problems("**Recorded evidence** and **Derived inference** only") == [
         "missing the 'Unknown or unsupported' part"
     ]
+
+
+def test_the_debug_error_table_names_exactly_the_servers_codes() -> None:
+    text = skill_text("novafabric-debug")
+    table = _section_rows(text, "| `error.code` |")
+    named = {code for cell in table for code in re.findall(r"`([a-z_]+)`", cell)}
+    server = set(ERROR_CODES) | {CALL_TIMEOUT, SERVER_BUSY, RESPONSE_TOO_LARGE, TOOL_INTERNAL_ERROR}
+    assert named == server
+
+
+def _section_rows(text: str, header: str) -> list[str]:
+    """The first cell of each row of the table that starts with *header*."""
+    rows: list[str] = []
+    lines = text[text.index(header) :].splitlines()[2:]
+    for line in lines:
+        line = line.strip()
+        if not line.startswith("|"):
+            break
+        rows.append(line.strip("|").split("|")[0])
+    return rows
