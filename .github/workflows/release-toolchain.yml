@@ -229,7 +229,7 @@ jobs:
           grep -qF -- '--set postgres.auth.password=$(openssl rand -hex 32)' <<<"$nopw"
 
       - name: Validate rendered manifests against the Kubernetes schemas
-        # kubeconform in strict mode over five renders that reach every template
+        # kubeconform in strict mode over seven renders that reach every template
         # (scripts/chart_schema_check.sh): an unknown field, a wrong type or a
         # missing required field fails here instead of at `kubectl apply` time.
         # The binary is checked against the sha256 in its release's CHECKSUMS

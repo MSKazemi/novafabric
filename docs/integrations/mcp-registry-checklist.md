@@ -13,9 +13,8 @@ before submitting, because they change; the items below were checked against the
 
 ## 1. A release a registry client can install and start
 
-- [ ] **The server is in a published release.** *Met once v0.110.0 is on PyPI.* v0.110.0 is the
-  first release that contains `novafabric.mcp.evidence_server`; v0.109.0 does not. Check PyPI before
-  submitting.
+- [ ] **The server is in a published release.** *Met: v0.110.0 is on PyPI.* v0.110.0 is the
+  first release that contains `novafabric.mcp.evidence_server`; v0.109.0 does not.
 - [ ] **It can be started from the installed package alone.** *Met in v0.110.0.*
   `nova mcp serve --scope DIR` launches it (see the [server reference](mcp-evidence-server.md#start-it)),
   so a registry package entry can describe the launch as `uvx novafabric mcp serve --scope DIR`

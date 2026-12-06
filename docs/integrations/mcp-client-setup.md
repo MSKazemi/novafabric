@@ -128,7 +128,7 @@ paths. See [Connect to local MCP servers](https://modelcontextprotocol.io/docs/d
 }
 ```
 
-Once a release includes `nova mcp serve`, `"command": "uvx"` with `"args": ["novafabric", "mcp",
+From v0.110.0 (on PyPI), `"command": "uvx"` with `"args": ["novafabric", "mcp",
 "serve", "--scope", "/abs/path/to/capsules"]` works without a local install; `uvx` itself must
 then be on the client's `PATH` or given by absolute path.
 
