@@ -50,6 +50,18 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Added
 
+- **The Compose preflight checks the deployment's authentication and TLS settings (experimental).**
+  `scripts/compose_preflight.py` (`make compose-preflight`) adds one `auth-tls:<service>` line per
+  NovaFabric service. It reads the service's `environment:` (`NOVA_MODE`, `NOVA_TLS_*`,
+  `NOVAFABRIC_SERVER_INSECURE_NO_AUTH` and its public acknowledgement) the way the image's
+  entrypoint uses them, against where the service's ports are published. FAIL: authentication
+  disabled with a port published beyond loopback, a server-mode setting the server refuses to
+  start with, or half-configured TLS. WARN: plain HTTP published beyond loopback, authentication
+  disabled on loopback (or where exposure cannot be read), a setting that has no effect in its
+  mode, or a setting or `environment:` form the check cannot read. `network_mode: host` counts as
+  published beyond loopback.
+  It prints no setting value and stays read-only. Both shipped stacks pass. Refs #232.
+
 - **`nova mcp serve` limits how long one tool call may run (experimental).** The new option
   `--call-timeout SECONDS` defaults to 60 and accepts more than 0 up to 3600. A call still running
   at the limit is answered with a `timeout` tool error and its result is discarded, never sent

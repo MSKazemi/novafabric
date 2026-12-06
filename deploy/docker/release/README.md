@@ -84,7 +84,9 @@ check, each problem with a one-line `fix:`, and exits 1 only when a check
 FAILs (`--json` for machine-readable output). It checks Docker and the Compose
 plugin, the host architecture, that `.env` is a regular file only you can
 read, that `NOVA_POSTGRES_PASSWORD` is set and not a demonstration value, that
-the published port is free, that each image is pinned by digest, that the data
+the published port is free, that each image is pinned by digest, that the
+`nova` service's authentication and TLS settings are coherent with where its
+port is published (plain HTTP beyond loopback warns), that the data
 directories exist and uid 1000 can write them, and the free disk space. With
 `--backup-dir <dir>` it also reports whether that directory holds a backup and
 how old the newest one is (a warning past `--max-backup-age-days`, default 7).
