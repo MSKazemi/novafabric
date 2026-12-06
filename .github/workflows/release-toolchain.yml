@@ -175,7 +175,9 @@ jobs:
       - name: Set up Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
-          version: v3.16.4
+          # The Helm the Kind release gate installs (helm-kind.yml HELM_VERSION); a test
+          # keeps every Helm pin equal. Helm 3 line: moving to Helm 4 is its own change.
+          version: v3.22.1
 
       - name: Lint chart
         # The bundled Postgres has no default password; without one the
