@@ -192,8 +192,10 @@ jobs:
           # candidates newest first and take the first whose chart and image both
           # exist. Only the registry's exact "not found" skips a candidate; any other
           # error fails, since the step cannot tell whether it exists.
-          chart_ref="oci://ghcr.io/mskazemi/charts/novafabric"
-          image_repo="ghcr.io/mskazemi/novafabric"
+          # The owner's namespace, lowercased as GHCR requires (as publish-chart.yml does).
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          chart_ref="oci://ghcr.io/${owner}/charts/novafabric"
+          image_repo="ghcr.io/${owner}/novafabric"
           published() {
             local v="$1" out
             if ! out=$(helm show chart "$chart_ref" --version "$v" 2>&1 >/dev/null); then

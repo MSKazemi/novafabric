@@ -299,6 +299,7 @@ def _resolve_published(
         "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
         "GITHUB_OUTPUT": str(output),
         "GITHUB_REPOSITORY": "owner/repo",
+        "GITHUB_REPOSITORY_OWNER": "MSKazemi",
         "GH_TOKEN": "unused",
         "RELEASE_TAG": release_tag,
         "STUB_MISSING_CHARTS": missing_charts,
