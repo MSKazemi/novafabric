@@ -194,14 +194,16 @@ longer forwards the submitting shell's environment (ADR-0270).
 ### Fixed
 
 - **The release check could miss a release's signed bundle or manifest under load.** Its asset
-  checks piped `printf` into `grep -q`. GitHub Actions runs every step with `pipefail`, and grep
-  exits at the first match. When `printf` wrote its next line after that, it was killed by SIGPIPE
-  and the pipeline failed. A present file was then reported absent. That skipped the upgrade
-  smoke's previous bundle, or failed the run as an "interrupted upload". It was reproduced at
-  about 1 in 10,000 on one CPU, and it caused one red CI shard. The checks now use here-strings.
-  The local stop hook had the same pattern on `git status` and could skip its tests. It now lets
-  grep read everything. A new guard test, `tests/docs/test_no_pipe_into_quiet_grep.py`, fails on
-  any pipe into `grep -q`/`-m`/`--quiet` in a workflow or a `pipefail` script.
+  checks piped `printf` into `grep -q` in steps that run `set -euo pipefail`. Bash's `printf`
+  writes one line at a time, and `grep -q` exits at the first match. A later write was then killed
+  by SIGPIPE, and the pipeline failed, so a present file was reported absent. That skipped the
+  upgrade smoke's previous bundle, or failed the run as an "interrupted upload". The race is rare:
+  1 run in 10,000 when pinned to one CPU. It matches a one-off red CI shard on the test that runs
+  this step. The checks now use here-strings. The local stop hook had the same pattern on
+  `git status` and could skip its tests; it now lets grep read everything. A new guard test,
+  `tests/docs/test_no_pipe_into_quiet_grep.py`, scans every YAML file under `.github/` and every
+  tracked shell script that sets `pipefail`. It fails on a pipe into `grep`, `egrep` or `rg` with
+  `-q`, `-m`, `-l` or their long forms.
 
 - **The HPC test cluster's Kafka no longer registers its controller as `0.0.0.0`.**
   `deploy/hpc/test-cluster/docker-compose.yml` set `CONTROLLER://0.0.0.0:9093`. Kafka 3.7.0, the
