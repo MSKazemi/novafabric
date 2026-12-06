@@ -264,6 +264,27 @@ candidate-scan run; that open design question is recorded there and is not decid
 `publish-chart.yml` is a separate workflow: a failed image gate does not stop the Helm chart for the
 same tag from publishing.
 
+**The chart is installed into a cluster before it is pushed (works today).** The `kind` job of
+`publish-chart.yml` calls `helm-kind.yml` at the tag's commit. It runs these steps:
+
+1. Package the chart with the release version, using the same `helm package` command as the push
+   job.
+2. Build an image from the same commit.
+3. Run the full Kind lifecycle: install, authenticated smoke, upgrade, rollback, then an upgrade
+   from the newest release older than the tag followed by a rollback.
+
+The `chart` job, the only one that pushes, needs `kind`. A chart that fails there never reaches
+GHCR.
+
+Two limits remain:
+- The cluster runs an image built from the tag's commit, not the digest `release-image.yml`
+  publishes. That workflow runs in parallel with this one, and nothing waits for it.
+- The push job packages the chart again rather than pushing the file the gate installed. The
+  templates and values are the same; only the file times inside the archive differ.
+
+If the gate fails on a real chart problem, fix it and release a new patch version. If it failed for
+an unrelated reason, such as a runner or network fault, re-run the tag run.
+
 #### Maintainer settings
 
 The workflows reference these settings; they live in the repository and registry settings, not in

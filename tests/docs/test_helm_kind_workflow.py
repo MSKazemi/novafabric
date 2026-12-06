@@ -237,7 +237,12 @@ def _step(name: str) -> dict[str, Any]:
 
 
 def _resolve_published(
-    tmp_path: Path, tags: list[str], *, tree: str = "0.111.0", gh_exit: int = 0
+    tmp_path: Path,
+    tags: list[str],
+    *,
+    tree: str = "0.111.0",
+    gh_exit: int = 0,
+    release_tag: str = "",
 ) -> tuple[int, str, str]:
     """Run the release-resolving step against a `gh` stub that lists ``tags``.
 
@@ -270,6 +275,7 @@ def _resolve_published(
         "GITHUB_OUTPUT": str(output),
         "GITHUB_REPOSITORY": "owner/repo",
         "GH_TOKEN": "unused",
+        "RELEASE_TAG": release_tag,
     }
     script = _step("Find the newest published release")["run"]
     proc = subprocess.run(
@@ -415,3 +421,83 @@ def test_a_failed_stamp_read_fails_instead_of_skipping_the_rollback() -> None:
     stamps = stamps[: stamps.index("\n}\n")]
     assert "^p[0-9]+$" in stamps and "^v[0-9]+$" in stamps
     assert stamps.count("die ") >= 2
+
+
+# --- Called by publish-chart.yml as the release gate (#224) ----------------------------
+
+
+def test_the_workflow_is_callable_with_a_release_tag() -> None:
+    call = _triggers()["workflow_call"]
+    tag = call["inputs"]["release-tag"]
+    assert tag["type"] == "string" and tag["required"] is False and tag["default"] == ""
+    assert _job()["env"]["RELEASE_TAG"] == "${{ inputs.release-tag }}"
+
+
+def test_a_release_upgrades_from_the_newest_strictly_older_release(tmp_path: Path) -> None:
+    # release.yml creates v0.111.0's GitHub release while publish-chart runs, before
+    # its chart exists: the gate must not try to pull the chart it is about to push.
+    rc, out, _ = _resolve_published(
+        tmp_path, ["v0.110.0", "v0.111.0"], tree="0.111.0", release_tag="v0.111.0"
+    )
+    assert rc == 0
+    assert out == "version=0.110.0\n"
+
+
+def _package(tmp_path: Path, release_tag: str) -> tuple[int, str, str, list[str]]:
+    import os
+    import subprocess
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    helm = bin_dir / "helm"
+    calls = tmp_path / "helm-calls"
+    helm.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{calls}'\n")
+    helm.chmod(0o755)
+    github_env = tmp_path / "github-env"
+    github_env.write_text("")
+    step = _step("Package the chart as the release does")
+    assert step["if"] == "env.RELEASE_TAG != ''"
+    proc = subprocess.run(
+        ["bash", "-c", step["run"]],
+        env={
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "RELEASE_TAG": release_tag,
+            "RUNNER_TEMP": str(tmp_path),
+            "GITHUB_ENV": str(github_env),
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    made = calls.read_text().splitlines() if calls.exists() else []
+    return proc.returncode, github_env.read_text(), proc.stdout + proc.stderr, made
+
+
+def test_a_release_installs_the_chart_packaged_at_the_release_version(tmp_path: Path) -> None:
+    rc, env, _, calls = _package(tmp_path, "v0.111.0")
+    assert rc == 0
+    assert calls == [
+        f"package deploy/helm/novafabric --version 0.111.0 --app-version 0.111.0 "
+        f"--destination {tmp_path}/release-chart"
+    ]
+    assert env == f"CHART={tmp_path}/release-chart/novafabric-0.111.0.tgz\n"
+    # The same flags publish-chart.yml packages the pushed chart with.
+    publish = (REPO / ".github" / "workflows" / "publish-chart.yml").read_text()
+    assert (
+        'helm package deploy/helm/novafabric \\\n            --version "$version" \\\n            --app-version "$version"'
+        in publish
+    )
+
+
+@pytest.mark.parametrize("bad", ["main", "0.111.0", "v0.111", "v0.111.0-rc.1", "v1.2.3;x"])
+def test_a_non_release_tag_is_refused_before_packaging(tmp_path: Path, bad: str) -> None:
+    rc, env, log, calls = _package(tmp_path, bad)
+    assert rc != 0
+    assert env == "" and calls == []
+    assert "::error::" in log
+
+
+def test_the_script_installs_a_packaged_chart() -> None:
+    text = _script()
+    assert '[[ -f "$CHART" && "$CHART" == *.tgz ]]' in text

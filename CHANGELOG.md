@@ -32,6 +32,12 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Added
 
+- **A Helm chart release is pushed only after it passed the Kind lifecycle.** `publish-chart.yml`
+  now calls `helm-kind.yml` on the release tag and pushes only when it passes. The Kind job installs
+  the chart packaged with the release version, using an image built from the same commit. It runs
+  the install, smoke, upgrade and rollback, then upgrades from the newest release older than the
+  tag and rolls back. The cluster does not yet run the image digest `release-image.yml` publishes.
+
 - **The Helm chart's rendered manifests are validated against the Kubernetes API schemas.**
   `release-toolchain.yml` renders the chart with seven value sets that reach every template file, then runs
   kubeconform (strict, Kubernetes 1.37.0) over the result, so an unknown field, a wrong type or a

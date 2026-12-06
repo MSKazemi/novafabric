@@ -289,6 +289,11 @@ When a step fails, the job uploads a `helm-kind-diagnostics` artifact (kept 7 da
 logs, events, pod and PVC descriptions, and Helm history. Secrets are listed by name only, and any
 collected file that contains a generated value is dropped.
 
+The same workflow gates every chart release: `publish-chart.yml` calls it on the release tag. It
+installs the chart packaged at the release version, upgrades to it from the newest older release,
+and pushes nothing unless every step passes. See the [release process](../../../docs/release-process.md), "The chart is installed into
+a cluster before it is pushed".
+
 Not covered yet: installing with production values, ingress/TLS, OIDC, and multi-node clusters.
 
 To run the same steps against a local Kind cluster you created yourself:

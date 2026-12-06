@@ -119,7 +119,9 @@ preflight() {
   for tool in kubectl helm curl jq; do
     command -v "$tool" >/dev/null 2>&1 || die "$tool is not on PATH"
   done
-  [ -d "$CHART" ] || die "chart directory $CHART not found (run from the repository root)"
+  # A chart directory, or a packaged .tgz (the release gate installs the package).
+  [ -d "$CHART" ] || [[ -f "$CHART" && "$CHART" == *.tgz ]] \
+    || die "chart $CHART not found (a chart directory or a packaged .tgz; run from the repository root)"
   kubectl cluster-info >/dev/null || die "no reachable cluster in the current kubectl context"
   helm version --short >&2
 }
