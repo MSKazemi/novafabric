@@ -174,17 +174,41 @@ def test_every_published_source_port_is_on_loopback() -> None:
             assert str(port).startswith("127.0.0.1:"), (name, port)
 
 
-def test_kafka_listens_without_the_meta_address_it_refuses_to_advertise() -> None:
-    env = _load(SOURCE)["services"]["kafka"]["environment"]
-    assert "0.0.0.0" not in env["KAFKA_LISTENERS"]
+def _kraft_compose_files() -> list[Path]:
+    """Every tracked Compose file that runs a KRaft Kafka (a controller listener)."""
+    import subprocess
+
+    tracked = subprocess.run(
+        ["git", "ls-files", "*compose*.yml", "*compose*.yaml"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    return [REPO_ROOT / f for f in tracked if "CONTROLLER://" in (REPO_ROOT / f).read_text()]
+
+
+def test_kafka_listener_guard_covers_more_than_the_main_compose_file() -> None:
+    files = _kraft_compose_files()
+    assert SOURCE in files
+    assert REPO_ROOT / "deploy" / "hpc" / "test-cluster" / "docker-compose.yml" in files
+
+
+@pytest.mark.parametrize(
+    "path", _kraft_compose_files(), ids=lambda p: str(p.relative_to(REPO_ROOT))
+)
+def test_kafka_listens_without_the_meta_address_it_refuses_to_advertise(path: Path) -> None:
+    # Kafka 3.9 refuses to start when the controller registers as 0.0.0.0, which an
+    # explicit 0.0.0.0 listener host does; a blank host binds every interface instead.
+    for svc in _load(path)["services"].values():
+        listeners = (svc.get("environment") or {}).get("KAFKA_LISTENERS", "")
+        assert "0.0.0.0" not in listeners, (path.name, listeners)
 
 
 def test_kafka_serves_the_network_and_the_host_each_an_address_it_can_reach() -> None:
     kafka = _load(SOURCE)["services"]["kafka"]
     env = kafka["environment"]
-    advertised = dict(
-        item.split("://", 1) for item in env["KAFKA_ADVERTISED_LISTENERS"].split(",")
-    )
+    advertised = dict(item.split("://", 1) for item in env["KAFKA_ADVERTISED_LISTENERS"].split(","))
     # containers resolve the service name; a host client only reaches loopback
     assert advertised == {"PLAINTEXT": "kafka:9092", "HOST": "localhost:9092"}
     assert "HOST://:29092" in env["KAFKA_LISTENERS"].split(",")
@@ -208,9 +232,7 @@ def test_no_tmpfs_hides_a_directory_the_image_ships_config_in(name: str, path: s
 
 def test_clickhouse_logs_to_the_console_with_a_size_cap() -> None:
     ch = _load(SOURCE)["services"]["clickhouse"]
-    assert ch["logging"] == {
-        "driver": "json-file", "options": {"max-size": "10m", "max-file": "3"}
-    }
+    assert ch["logging"] == {"driver": "json-file", "options": {"max-size": "10m", "max-file": "3"}}
     # no log directory on tmpfs: it filled at trace level and was lost on restart
     assert not any("/var/log" in m for m in ch.get("tmpfs", []))
     # the setting is written at start into conf.d (an empty tmpfs ClickHouse merges),
