@@ -24,6 +24,20 @@ then checks what an operator relies on:
    token, the sealed capsule and a row written to PostgreSQL are still there;
 9. ``docker compose down -v`` (unless ``--keep``).
 
+With ``--upgrade-from OLD_BUNDLE`` it follows the README's upgrade and
+roll-back sections instead: steps 1-7 with the old bundle (a startup error
+there is a ``WARN``: it belongs to the release being replaced), the README's
+``pg_dump`` backup, then the new bundle unpacked next to it with the old
+``.env`` copied in (mode 0600) and its preflight run while the old stack still
+holds the port (only ``port:`` checks may fail), ``down`` in the old directory
+and ``pull`` + ``up`` in the new one. The token, the old capsule and the
+PostgreSQL row must survive, and the new release must capture and verify.
+Finally it rolls back (``down`` in the new directory, ``up`` in the old one).
+If the old release does not start on the schema the new one left (a ``WARN``:
+the README says this can happen), it runs the README's restore: a fresh
+PostgreSQL volume and ``pg_restore`` of the backup. Either way the token, the
+capsule and the row must be there again.
+
 It refuses to start when a Compose project called ``novafabric`` or one of its
 volumes already exists, because the bundle fixes that project name and the
 last step deletes the volumes, and it refuses a ``--workdir`` that is not
@@ -69,6 +83,16 @@ TOKEN_PATH = "/data/nova/.serve-token"
 CAPSULE_DIR = "/data/capsules"
 _RUN_ID_RE = re.compile(r"run_id=([0-9A-Z]{26})")
 _MARKER_TABLE = "nova_bundle_smoke_marker"
+#: The bundle README's backup and restore commands, verbatim (a test keeps them equal).
+_BACKUP_COMMAND = (
+    "docker compose exec -T postgres sh -c "
+    "'pg_dump -U \"$POSTGRES_USER\" --format=custom \"$POSTGRES_DB\"' > pre-upgrade.dump"
+)
+_RESTORE_COMMAND = (
+    "docker compose exec -T postgres sh -c "
+    "'pg_restore -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" --no-owner --no-privileges'"
+    " < pre-upgrade.dump"
+)
 #: The last release whose `nova serve` printed its token where stdout is not a
 #: terminal (fixed after 0.110.0): a token in its logs is a WARN, not a FAIL.
 _TOKEN_LOGGED_UNTIL = (0, 110, 0)
@@ -141,6 +165,9 @@ class Smoke:
     secrets_seen: list[str] = field(default_factory=list)
     top: Path | None = None
     version: str = ""
+    upgrade_from: Path | None = None
+    #: True while the stack runs the release being upgraded from.
+    legacy: bool = False
 
     # --- reporting -------------------------------------------------------------
 
@@ -211,53 +238,58 @@ class Smoke:
             )
         self.ok("clean-host", f"no '{PROJECT}' containers or volumes on this host")
 
-    def unpack(self) -> None:
+    def unpack(self, bundle: Path | None = None, name: str = "unpack") -> None:
+        """Unpack ``bundle`` (default: the bundle under test) and make it current."""
+        bundle = bundle or self.bundle
         top = ""
-        if any(self.workdir.iterdir()):
-            self.fatal("unpack", f"{self.workdir} is not empty")
+        if self.top is None and any(self.workdir.iterdir()):
+            self.fatal(name, f"{self.workdir} is not empty")
         try:
-            with tarfile.open(self.bundle, "r:gz") as tar:
+            with tarfile.open(bundle, "r:gz") as tar:
                 members = tar.getmembers()
                 tops = {m.name.split("/", 1)[0] for m in members}
                 if len(tops) != 1:
-                    self.fatal("unpack", f"expected one top directory, found {sorted(tops)}")
+                    self.fatal(name, f"expected one top directory, found {sorted(tops)}")
                 top = tops.pop()
                 if not top.startswith("novafabric-compose-"):
-                    self.fatal("unpack", f"unexpected top directory {top!r}")
+                    self.fatal(name, f"unexpected top directory {top!r}")
+                if (self.workdir / top).exists():
+                    self.fatal(name, f"{top}/ is already unpacked here: the old and the new "
+                               "bundle must be different versions")
                 for m in members:
                     if not (m.isfile() or m.isdir()) or ".." in Path(m.name).parts:
-                        self.fatal("unpack", f"refusing member {m.name!r}")
+                        self.fatal(name, f"refusing member {m.name!r}")
                 tar.extractall(self.workdir, filter="data")
         except (OSError, tarfile.TarError) as exc:
-            self.fatal("unpack", str(exc))
+            self.fatal(name, str(exc))
         self.top = self.workdir / top
         self.version = top.removeprefix("novafabric-compose-")
-        self.ok("unpack", f"{self.bundle.name} -> {top}/")
+        self.ok(name, f"{bundle.name} -> {top}/")
 
-    def sums(self) -> None:
+    def sums(self, label: str = "sha256sums") -> None:
         sums = self.dir / "SHA256SUMS"
         if not sums.is_file():
-            self.fatal("sha256sums", "SHA256SUMS is missing")
+            self.fatal(label, "SHA256SUMS is missing")
         names = []
         for line in sums.read_text(encoding="utf-8").splitlines():
             digest, sep, name = line.partition("  ")
             if not sep or not re.fullmatch(r"[0-9a-f]{64}", digest) or "/" in name:
-                self.fatal("sha256sums", f"malformed SHA256SUMS line {line[:80]!r}")
+                self.fatal(label, f"malformed SHA256SUMS line {line[:80]!r}")
             path = self.dir / name
             if not path.is_file():
-                self.fatal("sha256sums", f"{name}: listed but missing")
+                self.fatal(label, f"{name}: listed but missing")
             if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
-                self.fatal("sha256sums", f"{name}: checksum does not match")
+                self.fatal(label, f"{name}: checksum does not match")
             names.append(name)
         files = {p.name for p in self.dir.iterdir() if p.is_file()} - {"SHA256SUMS"}
         if not names or set(names) != files:
-            self.fatal("sha256sums", f"SHA256SUMS does not list exactly the bundle's files "
+            self.fatal(label, f"SHA256SUMS does not list exactly the bundle's files "
                        f"(unlisted: {sorted(files - set(names))})")
         meta = json.loads((self.dir / "bundle.json").read_text(encoding="utf-8"))
         if meta.get("version") != self.version:
-            self.fatal("sha256sums", f"bundle.json version {meta.get('version')!r} "
+            self.fatal(label, f"bundle.json version {meta.get('version')!r} "
                        f"is not the directory's {self.version!r}")
-        self.ok("sha256sums", f"{len(names)} files OK, version {self.version}")
+        self.ok(label, f"{len(names)} files OK, version {self.version}")
 
     def env(self) -> Path:
         data = self.workdir / "data"
@@ -276,16 +308,25 @@ class Smoke:
         self.ok("env", f".env written (mode 0600), data in {data}")
         return data
 
-    def preflight(self) -> None:
+    def preflight(self, name: str = "preflight", port_in_use: bool = False) -> None:
+        """Run the bundle's preflight; ``port_in_use`` tolerates FAILs of ``port:`` checks.
+
+        The README runs the new bundle's preflight while the old stack still holds the
+        dashboard port, and tells the operator to expect exactly that failure.
+        """
         res = self.run([sys.executable, "-I", "compose_preflight.py", "--compose-file",
                         "compose.yaml"], self.dir, 120)
-        if res.returncode != 0:
-            bad = [ln for ln in res.stdout.splitlines() if ln.startswith("FAIL")]
-            self.fatal("preflight", f"exited {res.returncode}: " + " | ".join(bad[:5]))
+        bad = [ln for ln in res.stdout.splitlines() if ln.startswith("FAIL")]
+        if port_in_use:
+            bad = [ln for ln in bad if not (ln.split()[1:2] or [""])[0].startswith("port:")]
+        if res.returncode != 0 and (bad or not port_in_use):
+            self.fatal(name, f"exited {res.returncode}: " + " | ".join(bad[:5]))
         summary = next((ln.strip() for ln in res.stdout.splitlines() if " pass," in ln), "")
-        self.ok("preflight", summary or "exit 0")
-        self.must("compose-config", "config", "--quiet")
-        self.ok("compose-config", "docker compose config --quiet")
+        note = " (the port check fails while the old stack runs, as the README says)" \
+            if port_in_use and res.returncode != 0 else ""
+        self.ok(name, (summary or f"exit {res.returncode}") + note)
+        self.must(f"{name}-config", "config", "--quiet")
+        self.ok(f"{name}-config", "docker compose config --quiet")
 
     def start(self, name: str) -> None:
         self.must(name, "up", "-d", "--wait", "--wait-timeout", str(self.wait_timeout),
@@ -375,6 +416,9 @@ class Smoke:
         ]
         if res.returncode != 0:
             self.fail(name, f"docker compose logs exited {res.returncode}")
+        elif found and self.legacy:
+            self.warn(name, f"{len(found)} startup error line(s) in {self.version}, the release "
+                      f"being upgraded from; first: {found[0][:160]}")
         elif found:
             self.fail(name, f"{len(found)} startup error line(s), first: {found[0][:160]}")
         else:
@@ -422,6 +466,92 @@ class Smoke:
             self.fatal(f"{name}-db", "the row written to PostgreSQL before is gone")
         self.ok(name, "token, capsule and PostgreSQL row survived")
 
+    def backup(self) -> None:
+        """The README's pre-upgrade ``pg_dump``, into the old bundle's directory."""
+        dump = self.dir / "pre-upgrade.dump"
+        # The README's command as written, run in the old bundle's directory through a
+        # host shell: the dump is binary and goes straight to the file.
+        res = self.run(["sh", "-c", _BACKUP_COMMAND], self.dir, 300)
+        if res.returncode != 0:
+            self.fatal("backup", f"the README's pg_dump command exited {res.returncode}: "
+                       + res.stderr.strip()[-200:])
+        head = dump.read_bytes()[:5] if dump.is_file() else b""
+        if head != b"PGDMP":
+            self.fatal("backup", "the README's pg_dump command wrote no custom-format dump")
+        self.ok("backup", f"pg_dump custom-format backup, {dump.stat().st_size} bytes")
+
+    def upgrade(self, old_dir: Path, token: str, run_id: str, marker: str) -> str:
+        """Unpack the new bundle beside the old one and switch the stack over to it."""
+        old_version = self.version
+        self.unpack(self.bundle, "upgrade-unpack")
+        self.sums("upgrade-sums")
+        new_env = self.dir / ".env"
+        fd = os.open(new_env, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write((old_dir / ".env").read_bytes())
+        self.ok("upgrade-env", f".env copied from {old_dir.name}/ (mode 0600)")
+        self.preflight("upgrade-preflight", port_in_use=True)
+        res = self.run(["docker", "compose", "down"], old_dir, 180)
+        if res.returncode != 0:
+            self.fatal("upgrade-down", f"docker compose down in {old_dir.name}/ exited "
+                       f"{res.returncode}")
+        self.ok("upgrade-down", f"{old_version} stopped, volumes kept")
+        self.legacy = False
+        self.must("upgrade-pull", "pull", "--quiet", timeout=900)
+        self.ok("upgrade-pull", "pinned images pulled")
+        self.start("upgrade-up")
+        self.port()
+        self.after_restart("upgrade", token, run_id, marker)
+        new_run = self.evidence()
+        self.verify("upgrade-verify", new_run, token)
+        self.ok("upgrade-done", f"{old_version} -> {self.version}")
+        return old_version
+
+    def rollback(self, old_dir: Path, old_version: str, token: str, run_id: str,
+                 marker: str) -> None:
+        """The README's roll-back: ``down`` in the new directory, ``up`` in the old one."""
+        new_dir, new_version = self.dir, self.version
+        self.must("rollback-down", "down", timeout=180)
+        self.ok("rollback-down", f"{new_version} stopped, volumes kept")
+        self.top, self.version, self.legacy = old_dir, old_version, True
+        res = self.compose("up", "-d", "--wait", "--wait-timeout", str(self.wait_timeout),
+                           timeout=self.wait_timeout + 60)
+        if res.returncode == 0:
+            self.ok("rollback-up", "services healthy on the schema the newer release left")
+        else:
+            self.warn("rollback-up", f"{old_version} did not start on the schema "
+                      f"{new_version} left ({self.last_log_line('nova')}); restoring the "
+                      "pre-upgrade backup, as the README says")
+            self.restore()
+        self.after_restart("rollback", token, run_id, marker)
+        self.ok("rollback-done", f"{new_version} -> {old_version} (from {new_dir.name}/ back "
+                f"to {old_dir.name}/)")
+
+    def last_log_line(self, service: str) -> str:
+        """The last error line of ``service``'s recent log, else its last line."""
+        res = self.compose("logs", "--no-color", "--tail", "60", service, timeout=60)
+        lines = [ln.split("|", 1)[-1].strip() for ln in res.stdout.splitlines() if ln.strip()]
+        errors = [ln for ln in lines if re.search(r"Error|FATAL|ERROR|already exists", ln)]
+        pick = errors[-1] if errors else (lines[-1] if lines else "no log output")
+        return self.redact(pick[:160])
+
+    def restore(self) -> None:
+        """The README's restore: a fresh PostgreSQL volume, then the pre-upgrade dump."""
+        self.must("restore-down", "down", timeout=180)
+        res = self.run(["docker", "volume", "rm", f"{PROJECT}_pg-data"], self.dir, 60)
+        if res.returncode != 0:
+            self.fatal("restore-volume", f"docker volume rm exited {res.returncode}: "
+                       + res.stderr.strip()[-200:])
+        self.ok("restore-volume", f"{PROJECT}_pg-data removed")
+        self.must("restore-db", "up", "-d", "--wait", "--wait-timeout", str(self.wait_timeout),
+                  "postgres", timeout=self.wait_timeout + 60)
+        res = self.run(["sh", "-c", _RESTORE_COMMAND], self.dir, 600)
+        if res.returncode != 0:
+            self.fatal("restore-db", f"the README's pg_restore command exited {res.returncode}: "
+                       + res.stderr.strip()[-200:])
+        self.ok("restore-db", "pre-upgrade backup restored into a fresh PostgreSQL volume")
+        self.start("restore-up")
+
     def teardown(self) -> None:
         if self.top is None or self.keep:
             return
@@ -440,10 +570,12 @@ class Smoke:
             self.out(self.redact(res.stdout + res.stderr).rstrip())
 
     def main(self) -> int:
+        what = ""
         try:
             self.workdir.mkdir(parents=True, exist_ok=True)
             self.refuse_existing_project()
-            self.unpack()
+            self.legacy = self.upgrade_from is not None
+            self.unpack(self.upgrade_from)
             self.sums()
             self.env()
             self.preflight()
@@ -460,13 +592,22 @@ class Smoke:
             marker = secrets.token_hex(8)
             self.psql("db-write", f"CREATE TABLE {_MARKER_TABLE} (v text); "
                       f"INSERT INTO {_MARKER_TABLE} VALUES ('{marker}')")
-            self.must("restart", "restart", timeout=300)
-            self.start("restart-up")
-            self.after_restart("restart", token, run_id, marker)
-            self.must("down", "down", timeout=180)
-            self.ok("down", "stack stopped, volumes kept")
-            self.start("up-again")
-            self.after_restart("up-again", token, run_id, marker)
+            if self.upgrade_from is not None:
+                old_dir = self.dir
+                self.backup()
+                old_version = self.upgrade(old_dir, token, run_id, marker)
+                new_version = self.version
+                self.rollback(old_dir, old_version, token, run_id, marker)
+                what = f"upgrade {old_version} -> {new_version} and roll-back"
+            else:
+                self.must("restart", "restart", timeout=300)
+                self.start("restart-up")
+                self.after_restart("restart", token, run_id, marker)
+                self.must("down", "down", timeout=180)
+                self.ok("down", "stack stopped, volumes kept")
+                self.start("up-again")
+                self.after_restart("up-again", token, run_id, marker)
+                what = self.version
         except SmokeError:
             self.diagnostics()
         finally:
@@ -474,7 +615,7 @@ class Smoke:
         if self.failures:
             self.out(f"\n{len(self.failures)} check(s) failed: {', '.join(self.failures)}")
             return 1
-        self.out(f"\nCompose bundle {self.version}: every check passed")
+        self.out(f"\nCompose bundle {what}: every check passed")
         return 0
 
 
@@ -490,9 +631,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "as the bundle README tells an operator who is not that uid")
     parser.add_argument("--keep", action="store_true", help="leave the stack running")
     parser.add_argument("--wait-timeout", type=int, default=300, metavar="SECONDS")
+    parser.add_argument("--upgrade-from", type=Path, metavar="OLD_BUNDLE",
+                        help="deploy this older bundle first, then upgrade to BUNDLE and roll "
+                        "back, as the bundle README describes")
     args = parser.parse_args(argv)
     smoke = Smoke(bundle=args.bundle, workdir=args.workdir, sudo_chown=args.sudo_chown,
-                  keep=args.keep, wait_timeout=args.wait_timeout)
+                  keep=args.keep, wait_timeout=args.wait_timeout,
+                  upgrade_from=args.upgrade_from)
     return smoke.main()
 
 

@@ -409,9 +409,31 @@ python3 scripts/compose_bundle_smoke.py novafabric-compose-<version>.tar.gz \
   --workdir /tmp/compose-smoke --sudo-chown
 ```
 
-Not yet: the rollback path in the bundle README (an older image starting
-against a schema a newer release migrated) is not tested; the README tells
-you to take a `pg_dump` before upgrading for that reason.
+With `--upgrade-from <older bundle>` it follows the README's upgrade and
+roll-back sections instead (works today, run by hand; not yet part of the
+release workflow):
+
+```bash
+python3 scripts/compose_bundle_smoke.py novafabric-compose-<new>.tar.gz \
+  --upgrade-from novafabric-compose-<old>.tar.gz --workdir /tmp/compose-upgrade
+```
+
+It deploys the old bundle and records a capsule and a PostgreSQL row, takes
+the README's `pg_dump` backup, unpacks the new bundle beside it with the old
+`.env`, runs its preflight while the old stack still holds the port (only the
+port check may fail), stops the old stack and starts the new one. The token,
+capsule and row must survive, and the new release must capture and verify.
+Then it rolls back. If the old release does not start on the migrated schema
+(a `WARN`), it runs the README's restore commands verbatim: a fresh PostgreSQL
+volume, then `pg_restore`. A startup error in the old release is a `WARN`; in
+the new one it fails.
+
+Checked live from 0.109.0 to 0.110.0, both bundled from the current template.
+The upgrade kept everything. 0.109.0 did not start on the schema 0.110.0 left
+(0.110.0 moved the MetadataStore migration stamp to its own table, see the
+[upgrade guide](ops/upgrade-guide.md#4b-the-metadatastore-version-table-and-the-one-time-stamp-move)),
+and the restore brought back the token, the capsule and the row. The only
+failure was 0.110.0's own TV-5 startup error, fixed for the next release.
 
 ## Air-gap release directory (experimental)
 

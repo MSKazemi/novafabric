@@ -32,6 +32,13 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Added
 
+- **Upgrade and roll-back smoke for the Compose bundle (#230).** `scripts/compose_bundle_smoke.py
+  --upgrade-from <older bundle>` follows the bundle README's upgrade and roll-back sections:
+  deploy the old bundle, back up with the README's `pg_dump`, upgrade beside it with the old
+  `.env`, check that the token, a sealed capsule and a PostgreSQL row survive, then roll back,
+  restoring the backup with the README's commands when the old release does not start. Run by
+  hand from 0.109.0 to 0.110.0. Not yet part of the release workflow.
+
 - **The Compose release bundle is built, signed and attached to the GitHub Release (experimental, #230).**
   The post-publication release check now also builds `novafabric-compose-<version>.tar.gz`. It
   uses the builder and template from the release tag and pins the bundle to the image digest it
@@ -118,6 +125,15 @@ longer forwards the submitting shell's environment (ADR-0270).
   `/api/docs`. The dashboard link is unchanged.
 
 ### Fixed
+
+- **The Compose bundle README's roll-back did not work from 0.110.0 to 0.109.0 and had no
+  restore commands.** 0.109.0 does not start on a schema 0.110.0 migrated, because 0.110.0
+  moved the MetadataStore migration stamp to its own table. The README now gives the exact
+  restore (a fresh PostgreSQL volume, then `pg_restore --no-owner --no-privileges` of the
+  pre-upgrade dump) and says when it is needed; the path was checked live. A plain
+  `pg_restore` of that dump fails on grants to roles a fresh volume does not have.
+  `docs/ops/upgrade-guide.md` §7 no longer calls a one-minor code rollback safe across that
+  change.
 
 - **Compose stacks hardened (#231).** In `deploy/docker/docker-compose.yml` and the release
   bundle template, PostgreSQL now sits on an internal network only (no route out, no published

@@ -152,12 +152,40 @@ migrations to its own version when it starts.
 
 ## 5. Roll back
 
-Stop the new bundle (`docker compose down`) and start the previous one from
-its own directory (`docker compose up -d`). The previous image also runs
-migrations at start, against a schema the newer release may already have
-migrated; that path is not tested for this bundle. If the `nova` service
-does not become healthy, restore the backup from step 4.1 into a fresh
-PostgreSQL volume.
+Stop the new bundle and start the previous one from its own directory:
+
+```bash
+docker compose down         # in the new bundle's directory
+docker compose up -d --wait # in the previous bundle's directory
+```
+
+The previous image runs its migrations at start, against a schema the newer
+release may already have migrated. If `nova` does not become healthy, restore
+the backup from step 1 of the upgrade into a fresh PostgreSQL volume. In the
+previous bundle's directory, where `pre-upgrade.dump` is:
+
+```bash
+docker compose down
+docker volume rm novafabric_pg-data
+docker compose up -d --wait postgres
+docker compose exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --no-privileges' < pre-upgrade.dump
+docker compose up -d --wait
+```
+
+The restore discards what PostgreSQL recorded after the backup; capsules
+written to the data directory since then stay on disk.
+
+Rolling back from 0.110.0 or later to 0.109.0 or earlier needs this
+restore: 0.110.0 keeps the MetadataStore migration stamp in a table of its
+own (`alembic_version_metadata`), which earlier releases do not read, so they
+replay their migrations onto the existing schema and fail. (The upgrade
+guide's section on the MetadataStore version table describes moving the stamp
+back instead, which keeps what was recorded after the backup; that is not
+tested for this bundle.)
+
+Tested: an upgrade from a 0.109.0 bundle to a 0.110.0 bundle and back, with
+this restore, keeps the dashboard token, a sealed capsule and a PostgreSQL row
+(`scripts/compose_bundle_smoke.py --upgrade-from` in the NovaFabric repository).
 
 ## 6. Stop and remove
 

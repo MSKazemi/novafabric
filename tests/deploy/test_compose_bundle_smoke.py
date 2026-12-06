@@ -65,6 +65,11 @@ class FakeHost:
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, ...]] = []
+        self.cwds: list[str] = []  # the directory each call ran in (its name)
+        self.dump = "PGDMP\x01\x0e\x00 custom-format archive"
+        self.restored = False
+        self.restore_rc = 0
+        self.removed_volumes: list[str] = []
         self.containers: list[str] = []
         self.volumes: list[str] = ["unrelated_data"]
         self.preflight_rc = 0
@@ -92,6 +97,7 @@ class FakeHost:
     def run(self, cmd: Sequence[str], cwd: Path, timeout: int) -> Any:
         args = tuple(cmd)
         self.calls.append(args)
+        self.cwds.append(cwd.name)
         if self.fail_on is not None and args[: len(self.fail_on)] == self.fail_on:
             return smoke.Result(1, "", "simulated failure")
         if args[:2] == ("docker", "ps"):
@@ -100,8 +106,23 @@ class FakeHost:
             return smoke.Result(0, "\n".join(self.volumes), "")
         if args[0] == "sudo":
             return smoke.Result(0, "", "")
+        if args[:2] == ("sh", "-c") and "pg_dump" in args[2]:
+            assert args[2].endswith(" > pre-upgrade.dump")
+            (cwd / "pre-upgrade.dump").write_bytes(self.dump.encode("latin-1"))
+            return smoke.Result(0, "", "")
+        if args[:2] == ("sh", "-c") and "pg_restore" in args[2]:
+            assert args[2].endswith(" < pre-upgrade.dump") and (cwd / "pre-upgrade.dump").is_file()
+            self.restored = True
+            return smoke.Result(self.restore_rc, "", "" if self.restore_rc == 0 else "boom")
+        if args[:3] == ("docker", "volume", "rm"):
+            self.removed_volumes.append(args[3])
+            return smoke.Result(0, "", "")
         if "compose_preflight.py" in args:
             self.env_text = (cwd / ".env").read_text(encoding="utf-8")
+            if self.preflight_rc == 0 and self.running:  # the old stack holds the port
+                return smoke.Result(
+                    1, "FAIL  port:nova:4321  127.0.0.1:4321 is in use\n"
+                    "  12 pass, 0 warn, 1 fail, 0 skip\n", "")
             line = "  13 pass, 0 warn, 0 fail, 0 skip" if self.preflight_rc == 0 else "FAIL  port"
             return smoke.Result(self.preflight_rc, line + "\n", "")
         assert args[:2] == ("docker", "compose"), args
@@ -177,8 +198,9 @@ class FakeHost:
 
 def _run(bundle: Path, host: FakeHost, tmp_path: Path, **kw: Any) -> tuple[int, str, Any]:
     out = io.StringIO()
+    kw.setdefault("run", host.run)
     s = smoke.Smoke(
-        bundle=bundle, workdir=tmp_path / "work", run=host.run, http=host.http,
+        bundle=bundle, workdir=tmp_path / "work", http=host.http,
         out=lambda line: print(line, file=out), **kw,
     )
     rc = s.main()
@@ -572,3 +594,193 @@ def test_commands_run_without_compose_environment_overrides(
     assert "COMPOSE_" not in res.stdout
     assert "DOCKER_HOST=unix:///run/docker.sock" in res.stdout
 
+
+
+# --- Upgrade and roll-back --------------------------------------------------------
+
+OLD = "0.110.0"
+
+
+@pytest.fixture
+def old_bundle(tmp_path: Path) -> Path:
+    (tmp_path / "old").mkdir()
+    return _build(tmp_path / "old", OLD)
+
+
+def _upgrade(bundle: Path, old: Path, host: FakeHost, tmp_path: Path) -> tuple[int, str, Any]:
+    return _run(bundle, host, tmp_path, upgrade_from=old)
+
+
+def test_an_upgrade_and_roll_back_follow_the_readme(
+    bundle: Path, old_bundle: Path, tmp_path: Path
+) -> None:
+    host = FakeHost()
+    rc, out, _ = _upgrade(bundle, old_bundle, host, tmp_path)
+    assert rc == 0, out
+    assert _failed(out) == []
+    assert f"Compose bundle upgrade {OLD} -> {VERSION} and roll-back: every check passed" in out
+    old_dir, new_dir = f"novafabric-compose-{OLD}", f"novafabric-compose-{VERSION}"
+    steps = [
+        (c[2], cwd) for c, cwd in zip(host.calls, host.cwds, strict=True)
+        if c[:2] == ("docker", "compose") and c[2] in ("up", "down", "pull")
+    ]
+    assert steps == [
+        ("pull", old_dir), ("up", old_dir),  # install the old release
+        ("down", old_dir), ("pull", new_dir), ("up", new_dir),  # upgrade
+        ("down", new_dir), ("up", old_dir),  # roll back
+        ("down", old_dir),  # teardown
+    ]
+    downs = [c for c in host.compose_calls() if c[0] == "down"]
+    assert downs[:2] == [("down",), ("down",)]  # neither keeps-data stop deletes volumes
+    for name in ("backup", "upgrade-preflight", "upgrade", "upgrade-verify", "rollback",
+                 "upgrade-startup", "rollback-capsule"):
+        assert f"PASS  {name} " in out
+    assert "the port check fails while the old stack runs" in out
+    dump = tmp_path / "work" / old_dir / "pre-upgrade.dump"  # where the README's command puts it
+    assert dump.read_bytes().startswith(b"PGDMP")
+    assert not host.restored  # the old release started: no restore needed
+
+
+@pytest.mark.parametrize("name", ["_BACKUP_COMMAND", "_RESTORE_COMMAND"])
+def test_backup_and_restore_are_the_readme_commands(name: str) -> None:
+    """The smoke runs the README's lines verbatim, so the two cannot drift."""
+    readme = (REPO_ROOT / "deploy" / "docker" / "release" / "README.md").read_text()
+    assert getattr(smoke, name) in readme
+
+
+def test_the_new_bundle_gets_the_old_env_file_privately(
+    bundle: Path, old_bundle: Path, tmp_path: Path
+) -> None:
+    host = FakeHost()
+    _run(bundle, host, tmp_path, upgrade_from=old_bundle, keep=True)
+    old_env = tmp_path / "work" / f"novafabric-compose-{OLD}" / ".env"
+    new_env = tmp_path / "work" / f"novafabric-compose-{VERSION}" / ".env"
+    assert new_env.read_bytes() == old_env.read_bytes()
+    assert stat.S_IMODE(new_env.stat().st_mode) == 0o600
+
+
+def test_another_preflight_failure_during_the_upgrade_fails(
+    bundle: Path, old_bundle: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = FakeHost()
+    real = host.run
+
+    def run(cmd: Sequence[str], cwd: Path, timeout: int) -> Any:
+        res = real(cmd, cwd, timeout)
+        if "compose_preflight.py" in cmd and host.running:
+            return smoke.Result(1, res.stdout + "FAIL  env-file  .env is mode 0644\n", "")
+        return res
+
+    rc, out, _ = _run(bundle, host, tmp_path, upgrade_from=old_bundle, run=run)
+    assert rc == 1
+    assert _failed(out) == ["upgrade-preflight"]
+    assert "env-file" in out
+
+
+def test_a_startup_error_is_a_warning_only_in_the_release_being_replaced(
+    bundle: Path, old_bundle: Path, tmp_path: Path
+) -> None:
+    host = FakeHost()
+    host.logs += "nova-1 | warning: TV-5 router failed to mount: [Errno 13] Permission denied\n"
+    rc, out, _ = _upgrade(bundle, old_bundle, host, tmp_path)
+    assert rc == 1
+    assert "WARN  startup " in out and "WARN  rollback-startup " in out
+    assert _failed(out) == ["upgrade-startup"]
+
+
+def test_the_same_version_twice_is_refused(bundle: Path, tmp_path: Path) -> None:
+    host = FakeHost()
+    other = tmp_path / "copy"
+    other.mkdir()
+    same = other / bundle.name
+    same.write_bytes(bundle.read_bytes())
+    rc, out, _ = _run(bundle, host, tmp_path, upgrade_from=same)
+    assert rc == 1
+    assert _failed(out) == ["upgrade-unpack"]
+    assert "must be different versions" in out
+
+
+def test_a_token_lost_in_the_upgrade_fails(
+    bundle: Path, old_bundle: Path, tmp_path: Path
+) -> None:
+    host = FakeHost()
+    host.tokens = [TOKEN, "Z" * 43]  # the first read is the old release's, the next differs
+    rc, out, _ = _upgrade(bundle, old_bundle, host, tmp_path)
+    assert rc == 1
+    assert _failed(out) == ["upgrade"]
+    assert "Z" * 43 not in out
+
+
+def test_data_lost_in_the_upgrade_fails(
+    bundle: Path, old_bundle: Path, tmp_path: Path
+) -> None:
+    host = FakeHost()
+    host.lose_marker_on_down = True
+    rc, out, _ = _upgrade(bundle, old_bundle, host, tmp_path)
+    assert rc == 1
+    assert _failed(out) == ["upgrade-db"]
+
+
+def test_a_backup_that_is_not_a_dump_stops_before_the_upgrade(
+    bundle: Path, old_bundle: Path, tmp_path: Path
+) -> None:
+    host = FakeHost()
+    host.dump = "pg_dump: error: connection refused"
+    rc, out, _ = _upgrade(bundle, old_bundle, host, tmp_path)
+    assert rc == 1
+    assert _failed(out) == ["backup"]
+    assert not any(cwd == f"novafabric-compose-{VERSION}" for cwd in host.cwds)
+
+
+def _fail_up(host: FakeHost, *which: int) -> Any:
+    """A runner whose n-th ``docker compose up`` calls (1-based) fail."""
+    real = host.run
+    ups = 0
+
+    def run(cmd: Sequence[str], cwd: Path, timeout: int) -> Any:
+        nonlocal ups
+        if tuple(cmd[:3]) == ("docker", "compose", "up"):
+            ups += 1
+            if ups in which:
+                host.logs += "nova-1  | relation runs_y2024q1 already exists\n"
+                return smoke.Result(1, "", "dependency failed to start: nova is unhealthy")
+        return real(cmd, cwd, timeout)
+
+    return run
+
+
+def test_a_roll_back_that_needs_the_backup_restores_it(
+    bundle: Path, old_bundle: Path, tmp_path: Path
+) -> None:
+    host = FakeHost()
+    # old install, upgrade, then the roll-back start fails
+    rc, out, _ = _run(bundle, host, tmp_path, upgrade_from=old_bundle, run=_fail_up(host, 3))
+    assert rc == 0, out
+    assert "WARN  rollback-up " in out and "restoring the pre-upgrade backup" in out
+    assert "already exists" in out  # the reason, from the nova log
+    assert host.removed_volumes == ["novafabric_pg-data"]
+    assert host.restored
+    pg_up = next(i for i, c in enumerate(host.calls) if c[2:3] == ("up",) and c[-1] == "postgres")
+    restore = next(i for i, c in enumerate(host.calls) if c[:2] == ("sh", "-c") and "pg_restore" in c[2])
+    rm = host.calls.index(("docker", "volume", "rm", "novafabric_pg-data"))
+    assert rm < pg_up < restore  # a fresh volume, only PostgreSQL started, then the restore
+    for name in ("restore-volume", "restore-db", "restore-up", "rollback", "rollback-capsule"):
+        assert f"PASS  {name} " in out
+
+
+def test_a_failed_restore_fails(bundle: Path, old_bundle: Path, tmp_path: Path) -> None:
+    host = FakeHost()
+    host.restore_rc = 1
+    rc, out, _ = _run(bundle, host, tmp_path, upgrade_from=old_bundle, run=_fail_up(host, 3))
+    assert rc == 1
+    assert _failed(out) == ["restore-db"]
+
+
+def test_a_roll_back_that_fails_even_after_the_restore_fails(
+    bundle: Path, old_bundle: Path, tmp_path: Path
+) -> None:
+    host = FakeHost()
+    rc, out, _ = _run(bundle, host, tmp_path, upgrade_from=old_bundle, run=_fail_up(host, 3, 5))
+    assert rc == 1
+    assert _failed(out) == ["restore-up"]
+    assert "PASS  upgrade-done " in out
