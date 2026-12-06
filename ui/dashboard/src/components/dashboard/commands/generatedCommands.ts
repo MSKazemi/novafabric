@@ -6046,7 +6046,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "capsule-id",
         "label": "--capsule-id",
         "type": "text",
-        "hint": "Also read the NovaSeal DSSE maker-checker bundle for this capsule (repeatable). (repeatable — add more in your terminal)",
+        "hint": "Also read the NovaSeal DSSE maker-checker bundle for this capsule: its run id or the capsule directory path (repeatable). (repeatable — add more in your terminal)",
         "flag": "--capsule-id"
       },
       {
@@ -9226,6 +9226,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "A directory whose direct child directories are capsules (for example ~/.novafabric/capsules). Repeat for more than one (at most 16). Required: there is no default scope. (repeatable — add more in your terminal)",
         "flag": "--scope"
+      },
+      {
+        "key": "call-timeout",
+        "label": "--call-timeout",
+        "type": "text",
+        "hint": "Wall-clock limit of one tool call, in seconds (default 60, at most 3600). A call over the limit is answered with a 'timeout' error and its result is discarded.",
+        "flag": "--call-timeout"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -12495,7 +12502,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "capsule-id",
         "label": "--capsule-id",
         "type": "text",
-        "hint": "Capsule ID",
+        "hint": "Run id of the capsule, or the capsule directory path",
         "flag": "--capsule-id",
         "required": true
       },

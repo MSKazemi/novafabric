@@ -1117,12 +1117,13 @@ server lists, summarizes and verifies the Run Capsules directly under the `--sco
 Works today, new in v0.110.0; it is not in v0.109.0 or any earlier release.
 
 ```
-nova mcp serve --scope DIR [--scope DIR ...]
+nova mcp serve --scope DIR [--scope DIR ...] [--call-timeout SECONDS]
 ```
 
 | Flag | Default | Description |
 |---|---|---|
 | `--scope DIR` | _(required)_ | A directory whose direct child directories are capsules, for example `~/.novafabric/capsules`. Repeat for more than one (at most 16). There is no default scope. |
+| `--call-timeout SECONDS` | `60` | Wall-clock limit of one tool call (more than 0, at most 3600). A call over the limit is answered with a `timeout` error and its result is discarded; new tool calls get `busy` until it finishes. Not yet in a release. |
 
 ```bash
 # From a checkout of main
@@ -1137,8 +1138,8 @@ stderr. The command is a thin launcher: it hands its arguments unchanged to the 
 validates them, and it imports the server only when it runs, so `nova --help` does not load it.
 `python -m novafabric.mcp.evidence_server --scope DIR` starts the same server and keeps working.
 
-Exit codes: `0` (the client closed stdin), `2` (`--scope` missing or not a usable directory, or an
-unrecognized argument). Client setup: [Connecting an MCP client](integrations/mcp-client-setup.md).
+Exit codes: `0` (the client closed stdin), `2` (`--scope` missing or not a usable directory, a
+`--call-timeout` that is not a number in range, or an unrecognized argument). Client setup: [Connecting an MCP client](integrations/mcp-client-setup.md).
 
 ---
 

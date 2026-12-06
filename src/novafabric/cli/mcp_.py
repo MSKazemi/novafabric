@@ -179,6 +179,19 @@ def serve_cmd(
             show_default=False,
         ),
     ] = None,
+    call_timeout: Annotated[
+        Optional[str],
+        typer.Option(
+            "--call-timeout",
+            metavar="SECONDS",
+            help=(
+                "Wall-clock limit of one tool call, in seconds (default 60, at most 3600). "
+                "A call over the limit is answered with a 'timeout' error and its result "
+                "is discarded."
+            ),
+            show_default=False,
+        ),
+    ] = None,
 ) -> None:
     """Run the read-only MCP evidence server over stdio (experimental).
 
@@ -201,6 +214,8 @@ def serve_cmd(
     from novafabric.mcp.evidence_server import main as evidence_server_main
 
     argv = [arg for directory in scope or [] for arg in ("--scope", directory)]
+    if call_timeout is not None:
+        argv += ["--call-timeout", call_timeout]
     raise typer.Exit(evidence_server_main([*argv, *ctx.args], prog="nova mcp serve"))
 
 

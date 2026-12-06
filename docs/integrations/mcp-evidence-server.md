@@ -48,9 +48,18 @@ child directories** are capsules (`~/.novafabric/capsules` is where `nova captur
 default). Repeat `--scope` to allow more than one directory, up to 16. Each is resolved once to its
 real path when the server starts. The filesystem root is refused.
 
+`--call-timeout SECONDS` sets the wall-clock limit of one tool call: 60 seconds by default, more
+than 0 and at most 3600. A call still running at the limit is answered with a `timeout` tool error
+and its result is discarded, so a slow disk or a very large capsule never produces a late or
+partial answer. Python cannot stop the running call, so it carries on until its read returns.
+Until it does, every new tool call gets `busy`, and if it never returns only a restart clears
+that; `ping` and `tools/list` still answer. Python does not wait for the call at exit, but a read
+stuck in the kernel, such as on a hung network mount, can still delay exit until it returns.
+
 The process prints protocol messages on stdout and nothing else (no banner, no progress output).
 Warnings and errors go to stderr. It exits 0 when the client closes stdin, and 2 when `--scope` is
-missing or is not a usable directory, or an argument is not recognized.
+missing or is not a usable directory, `--call-timeout` is not a usable limit, or an argument is
+not recognized.
 
 ### Client configuration
 
@@ -160,6 +169,8 @@ A tool call the server refuses returns a normal result with `isError: true` and
 | `capsule_unreadable` | The manifest is present but unusable: a link, a special file such as a FIFO, over 16 MiB, not valid UTF-8, JSON or YAML, nested too deeply to parse, or not a mapping. |
 | `response_too_large` | The result would exceed 512 KiB. Ask for a smaller page. |
 | `internal_error` | The tool failed. The exception type is in the result. Its type and code location are on the server's stderr. |
+| `timeout` | The call did not finish within `--call-timeout` seconds. Its result is discarded, never sent late. The tool name and the limit are on the server's stderr. |
+| `busy` | An earlier call that hit the time limit is still running. Retry later, or restart the server if it never finishes. |
 
 MCP hosts often keep a server's stderr in their own logs, so the server never logs an exception's
 message, which could quote capsule content, a secret or a path. It logs the exception type, the
@@ -204,6 +215,12 @@ on fixtures built at test time, with no network, LLM or API key. It checks:
 - **Offline.** A whole session, including verification of a sealed capsule, runs with socket
   connects, name lookups and subprocess starts disabled, and tries none of them.
 
+`tests/mcp_evidence_server/test_call_timeout.py` covers the per-call limit. A verifier held up the
+way a slow disk would hold it up gets `timeout` at the limit, with no `valid` field. Later tool
+calls get `busy` and never run beside it, while `ping` answers. The late result is never sent, and
+the stdio loop still ends at end of input. The slow read is simulated with an event the test
+controls rather than a real slow device, so the test does not depend on machine speed.
+
 `tests/mcp_evidence_server/test_stdio_transport.py` also drives the real process with the official
 MCP Python SDK client when it is installed. A smoke test with the MCP Inspector is not run in CI
 yet.
@@ -211,6 +228,7 @@ yet.
 ## Not in this slice
 
 The following are **not implemented**: structural diff and lineage tools, any tool that returns
-prompt or response content (even with an opt-in), per-call timeouts, the
-Streamable HTTP transport, and the 2026-07-28 protocol revision. Verification of a very large
-capsule runs to completion; there is no time limit on it yet.
+prompt or response content (even with an opt-in), the Streamable HTTP transport, and the
+2026-07-28 protocol revision. The time limit bounds how long a client waits, not the work: a call
+past the limit keeps reading on its worker until its read returns, and the server refuses tool
+calls (`busy`) until then.

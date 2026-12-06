@@ -33,6 +33,18 @@ refused, as MCP 2025-06-18 removed them. Messages larger than
 failure is logged by exception type and code location only, never by its
 message, which could quote capsule content (:func:`_log_failure`).
 
+Every ``tools/call`` runs under a wall-clock limit (``--call-timeout``,
+:data:`DEFAULT_CALL_TIMEOUT_SECONDS` by default). The tool runs on a daemon
+worker thread while the session waits for it; a call still running at the limit
+is answered with a ``timeout`` tool error and its eventual result is discarded,
+so a slow disk or a huge capsule can never produce a late or partial answer.
+Python cannot stop a thread, so the late call keeps running until its read
+returns; until then every new tool call is refused with ``busy`` (at most one
+late worker, never two tool calls at once), while ``ping`` and ``tools/list``
+keep working; if the read never returns, only a restart clears ``busy``. Python
+does not wait for the daemon worker at exit, but a read stuck in the kernel (a
+hung network mount) can still delay the process's exit until it returns.
+
 The protocol, privacy, adversarial and offline contract is pinned by
 ``tests/mcp_evidence_server/test_conformance_gate.py`` (issue #245).
 """
@@ -42,9 +54,12 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import os
 import sys
+import threading
 import traceback
+from dataclasses import dataclass, field
 from typing import Any, BinaryIO, Final
 
 from novafabric.mcp.evidence_tools import (
@@ -55,11 +70,16 @@ from novafabric.mcp.evidence_tools import (
 )
 
 __all__ = [
+    "CALL_TIMEOUT",
+    "DEFAULT_CALL_TIMEOUT_SECONDS",
+    "MAX_CALL_TIMEOUT_SECONDS",
     "MAX_MESSAGE_BYTES",
     "MAX_RESPONSE_BYTES",
+    "SERVER_BUSY",
     "SERVER_NAME",
     "SUPPORTED_PROTOCOL_VERSIONS",
     "TOOLS",
+    "WORKER_THREAD_NAME",
     "EvidenceServer",
     "main",
     "serve",
@@ -91,6 +111,19 @@ SERVER_NOT_INITIALIZED: Final[int] = -32002
 
 RESPONSE_TOO_LARGE: Final[str] = "response_too_large"
 TOOL_INTERNAL_ERROR: Final[str] = "internal_error"
+#: Tool error: the call did not finish within the per-call limit.
+CALL_TIMEOUT: Final[str] = "timeout"
+#: Tool error: an earlier call that hit the limit is still running.
+SERVER_BUSY: Final[str] = "busy"
+
+#: Per-call wall-clock limit when the operator gives none, in seconds. Offline
+#: verification reads and hashes every evidence file, so the default leaves room
+#: for capsules of several gigabytes on a slow disk.
+DEFAULT_CALL_TIMEOUT_SECONDS: Final[float] = 60.0
+#: Largest per-call limit accepted, in seconds.
+MAX_CALL_TIMEOUT_SECONDS: Final[float] = 3600.0
+#: Name of the worker thread a tool call runs on.
+WORKER_THREAD_NAME: Final[str] = "mcp-evidence-tool"
 
 _READ_ONLY: Final[dict[str, bool]] = {
     "readOnlyHint": True,
@@ -198,12 +231,61 @@ def _valid_id(value: object) -> bool:
     return isinstance(value, str) or (isinstance(value, int) and not isinstance(value, bool))
 
 
-class EvidenceServer:
-    """The MCP request handler for one stdio session. No I/O of its own."""
+def _check_call_timeout(value: float) -> float:
+    """*value* as a usable per-call limit, or ValueError."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("call_timeout must be a number of seconds")
+    try:
+        seconds = float(value)
+    except OverflowError as exc:  # an int too large for a float
+        raise ValueError("call_timeout is out of range") from exc
+    if not (math.isfinite(seconds) and 0 < seconds <= MAX_CALL_TIMEOUT_SECONDS):
+        raise ValueError(
+            f"call_timeout must be more than 0 and at most {MAX_CALL_TIMEOUT_SECONDS:g} seconds"
+        )
+    return seconds
 
-    def __init__(self, scope: EvidenceScope) -> None:
+
+@dataclass
+class _Outcome:
+    """What one tool call produced on its worker thread.
+
+    ``finished`` and ``abandoned`` change under ``lock`` only, so a failure of a
+    call that hit the limit is logged exactly once, by whichever thread sees both.
+    """
+
+    payload: dict[str, Any] | None = None
+    error: BaseException | None = None
+    finished: bool = False
+    abandoned: bool = False
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+def _log_late_failure(name: str, exc: BaseException | None) -> None:
+    """Log an unexpected failure of a call whose answer was already ``timeout``."""
+    if exc is not None and not isinstance(exc, EvidenceToolError):
+        _log_failure("mcp_evidence_late_tool_failed", exc, tool=name)
+
+
+class EvidenceServer:
+    """The MCP request handler for one stdio session. No I/O of its own.
+
+    *call_timeout* is the wall-clock limit of one ``tools/call``, in seconds.
+    """
+
+    def __init__(
+        self, scope: EvidenceScope, *, call_timeout: float = DEFAULT_CALL_TIMEOUT_SECONDS
+    ) -> None:
         self._scope = scope
         self._protocol_version: str | None = None
+        self._call_timeout = _check_call_timeout(call_timeout)
+        #: The worker of a call that hit the limit, while it may still run.
+        self._late: threading.Thread | None = None
+
+    @property
+    def call_timeout(self) -> float:
+        """The per-call wall-clock limit, in seconds."""
+        return self._call_timeout
 
     @property
     def protocol_version(self) -> str | None:
@@ -292,27 +374,75 @@ class EvidenceServer:
             return self._tool_error(
                 "invalid_argument", f"unknown argument(s) for {name}: {unknown[:10]}"
             )
+        if self._late is not None:
+            if self._late.is_alive():
+                return self._tool_error(
+                    SERVER_BUSY,
+                    "an earlier call that exceeded the time limit is still running; retry "
+                    "later, or restart the server if it never finishes",
+                )
+            self._late = None
+        outcome = _Outcome()
+        worker = threading.Thread(
+            target=self._run_tool,
+            args=(name, arguments, outcome),
+            name=WORKER_THREAD_NAME,
+            daemon=True,
+        )
+        worker.start()
+        worker.join(self._call_timeout)
+        if worker.is_alive():
+            # Fail closed: whatever the call returns later is never sent.
+            self._late = worker
+            with outcome.lock:
+                outcome.abandoned = True
+                ended_meanwhile = outcome.finished
+            if ended_meanwhile:
+                _log_late_failure(name, outcome.error)
+            _log.warning(
+                "mcp_evidence_tool_timeout: tool %s exceeded %g s", name, self._call_timeout
+            )
+            return self._tool_error(
+                CALL_TIMEOUT,
+                f"{name} did not finish within {self._call_timeout:g} s and its result "
+                "was discarded; the operator can raise --call-timeout",
+            )
+        exc = outcome.error
+        if isinstance(exc, EvidenceToolError):
+            return self._tool_error(exc.code, exc.message)
+        if exc is not None or outcome.payload is None:
+            # Fail closed: an error, never a partial "valid" result.
+            failure = exc if exc is not None else RuntimeError("no result")
+            _log_failure("mcp_evidence_tool_failed", failure, tool=name)
+            return self._tool_error(
+                TOOL_INTERNAL_ERROR,
+                f"the tool failed ({type(failure).__name__}); see server log",
+            )
+        return self._tool_result(outcome.payload, is_error=False)
+
+    def _run_tool(self, name: str, arguments: dict[str, Any], outcome: _Outcome) -> None:
+        """Run one tool on the worker thread; record its result or exception."""
         try:
             if name == "list_capsules":
-                payload = self._scope.list_capsules(
+                outcome.payload = self._scope.list_capsules(
                     arguments.get("root"), arguments.get("cursor"), arguments.get("limit")
                 )
             elif name == "get_capsule_summary":
-                payload = self._scope.get_capsule_summary(
+                outcome.payload = self._scope.get_capsule_summary(
                     arguments.get("capsule"), arguments.get("root")
                 )
             else:
-                payload = self._scope.verify_capsule(
+                outcome.payload = self._scope.verify_capsule(
                     arguments.get("capsule"), arguments.get("root")
                 )
-        except EvidenceToolError as exc:
-            return self._tool_error(exc.code, exc.message)
-        except Exception as exc:  # fail closed: an error, never a partial "valid" result
-            _log_failure("mcp_evidence_tool_failed", exc, tool=name)
-            return self._tool_error(
-                TOOL_INTERNAL_ERROR, f"the tool failed ({type(exc).__name__}); see server log"
-            )
-        return self._tool_result(payload, is_error=False)
+        except BaseException as exc:  # handed to the session thread, which decides
+            outcome.error = exc
+        finally:
+            with outcome.lock:
+                outcome.finished = True
+                abandoned = outcome.abandoned
+            if abandoned:
+                _log_late_failure(name, outcome.error)
 
     def _tool_error(self, code: str, message: str) -> dict[str, Any]:
         return self._tool_result({"error": {"code": code, "message": message}}, is_error=True)
@@ -371,9 +501,15 @@ def _drain_line(stream: BinaryIO) -> None:
             return
 
 
-def serve(scope: EvidenceScope, stdin: BinaryIO, stdout: BinaryIO) -> int:
+def serve(
+    scope: EvidenceScope,
+    stdin: BinaryIO,
+    stdout: BinaryIO,
+    *,
+    call_timeout: float = DEFAULT_CALL_TIMEOUT_SECONDS,
+) -> int:
     """Answer newline-delimited JSON-RPC from *stdin* on *stdout* until EOF. Returns 0."""
-    server = EvidenceServer(scope)
+    server = EvidenceServer(scope, call_timeout=call_timeout)
     while True:
         line = stdin.readline(MAX_MESSAGE_BYTES + 1)
         if not line:
@@ -440,7 +576,28 @@ def _parser(prog: str = _DEFAULT_PROG) -> argparse.ArgumentParser:
             "more than one (at most 16). Required: there is no default scope."
         ),
     )
+    parser.add_argument(
+        "--call-timeout",
+        type=_call_timeout_arg,
+        default=DEFAULT_CALL_TIMEOUT_SECONDS,
+        metavar="SECONDS",
+        help=(
+            "Wall-clock limit of one tool call, in seconds (default "
+            f"{DEFAULT_CALL_TIMEOUT_SECONDS:g}, at most {MAX_CALL_TIMEOUT_SECONDS:g}). A call "
+            "over the limit is answered with a 'timeout' error and its result is discarded."
+        ),
+    )
     return parser
+
+
+def _call_timeout_arg(text: str) -> float:
+    """argparse type for ``--call-timeout``."""
+    try:
+        return _check_call_timeout(float(text))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"must be a number of seconds, more than 0 and at most {MAX_CALL_TIMEOUT_SECONDS:g}"
+        ) from exc
 
 
 def main(argv: list[str] | None = None, *, prog: str = _DEFAULT_PROG) -> int:
@@ -457,7 +614,7 @@ def main(argv: list[str] | None = None, *, prog: str = _DEFAULT_PROG) -> int:
         sys.stderr.write(f"error: {exc}\n")
         return 2
     try:
-        return serve(scope, sys.stdin.buffer, sys.stdout.buffer)
+        return serve(scope, sys.stdin.buffer, sys.stdout.buffer, call_timeout=args.call_timeout)
     except (BrokenPipeError, KeyboardInterrupt):
         return 0
 
