@@ -59,6 +59,8 @@ CLAIM_SURFACES: tuple[str, ...] = (
     "integrations/claude-plugin/.claude-plugin/plugin.json",
     "integrations/claude-plugin/skills/novafabric-instrument/SKILL.md",
     "integrations/claude-plugin/skills/novafabric-deploy/SKILL.md",
+    "integrations/claude-plugin/skills/novafabric-audit/SKILL.md",
+    "integrations/claude-plugin/skills/novafabric-debug/SKILL.md",
 )
 
 #: Claims the code does not support. A phrase inside double quotes is a quotation
