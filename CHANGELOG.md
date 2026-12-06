@@ -32,6 +32,13 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Added
 
+- **The Helm chart's rendered manifests are validated against the Kubernetes API schemas.**
+  `release-toolchain.yml` renders the chart with five value sets that reach every template, then runs
+  kubeconform (strict, Kubernetes 1.37.0) over the result, so an unknown field, a wrong type or a
+  missing required field fails the pull request. The binary is checksum-verified and the schemas
+  are read at a fixed commit. A render the chart refuses fails the check: it is never validated
+  as an empty input.
+
 - **The Helm Kind job also upgrades from the newest published release.** After its own install,
   upgrade and rollback, `helm-kind.yml` installs the newest published chart with its published
   image in a second namespace, upgrades both to the tree's, and rolls back. The same API, database
