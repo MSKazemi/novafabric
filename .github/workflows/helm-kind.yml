@@ -135,11 +135,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases \
-                  --limit 50 --json tagName --jq '.[].tagName' \
-                | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+          # The tree's own version: a release newer than the tree would be a downgrade.
+          tree=$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' pyproject.toml | head -n 1)
+          if [ -z "$tree" ]; then
+            echo "::error::Could not read the version from pyproject.toml."
+            exit 1
+          fi
+          # A gh failure (API error, rate limit) fails here, not as "no release found".
+          tags=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts \
+                   --exclude-pre-releases --limit 50 --json tagName --jq '.[].tagName')
+          tag=""
+          for candidate in $(printf '%s\n' "$tags" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V || true); do
+            if [ "$(printf '%s\n%s\n' "${candidate#v}" "$tree" | sort -V | head -n 1)" = "${candidate#v}" ]; then
+              tag="$candidate"
+            fi
+          done
           if [ -z "$tag" ]; then
-            echo "::error::No published vX.Y.Z release found to upgrade from."
+            echo "::error::No published vX.Y.Z release at or below this tree's ${tree} to upgrade from."
             exit 1
           fi
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
@@ -151,6 +163,8 @@ jobs:
           # Its own namespace and state directory: the first lifecycle's release,
           # Secrets and generated values stay untouched for the diagnostics.
           NAMESPACE: nova-ci-upgrade
+          # Its own local port too, so nothing left from the first lifecycle can answer.
+          LOCAL_PORT: "18434"
           STATE_DIR: ${{ runner.temp }}/helm-kind-smoke-upgrade
         run: bash scripts/helm_kind_smoke.sh upgrade-from-published "$PUBLISHED_VERSION"
 

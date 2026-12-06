@@ -317,10 +317,19 @@ expect_status() {
 smoke() {
   local phase="$1" i
   kc rollout status "deploy/$FULLNAME" --timeout=180s
-  kc port-forward "svc/$FULLNAME" "${LOCAL_PORT}:${SERVICE_PORT}" \
+  # Something already answering on the port would be smoked in place of this release:
+  # a forwarder left over from an earlier phase answered for the wrong namespace once.
+  if curl -sS -o /dev/null --max-time 2 "http://127.0.0.1:${LOCAL_PORT}/livez" 2>/dev/null; then
+    die "$phase: 127.0.0.1:${LOCAL_PORT} already answers before the port-forward started"
+  fi
+  # kubectl itself, not through kc(): a function in the background runs in a subshell,
+  # so $! would be that subshell and killing it would leave kubectl forwarding.
+  kubectl --namespace "$NAMESPACE" port-forward "svc/$FULLNAME" "${LOCAL_PORT}:${SERVICE_PORT}" \
     >"$STATE_DIR/port-forward-${phase}.log" 2>&1 &
   PF_PID=$!
   for i in $(seq 1 30); do
+    kill -0 "$PF_PID" 2>/dev/null \
+      || die "$phase: the port-forward to svc/$FULLNAME exited: $(tail -n 2 "$STATE_DIR/port-forward-${phase}.log")"
     if curl -fsS -o /dev/null --max-time 2 "http://127.0.0.1:${LOCAL_PORT}/livez" 2>/dev/null; then
       break
     fi
@@ -329,6 +338,7 @@ smoke() {
     fi
     sleep 1
   done
+  kill -0 "$PF_PID" 2>/dev/null || die "$phase: the port-forward to svc/$FULLNAME exited"
 
   expect_status "$phase" "liveness" "200" /livez
   expect_status "$phase" "readiness (database + schema at head)" "200" /readyz
@@ -428,9 +438,15 @@ rollback() {
   summary "rollback: revision 3 deployed with revision 1's values (memory request $INITIAL_MEMORY_REQUEST)"
 }
 
+# Both schema stamps as "<registry> <metadata>". Each is read in its own assignment so a
+# failed read fails the run instead of looking like a schema change.
 schema_stamps() {
-  printf '%s %s' "$(psql_nova "SELECT version_num FROM alembic_version")" \
-    "$(psql_nova "SELECT version_num FROM alembic_version_metadata")"
+  local registry metadata
+  registry=$(psql_nova "SELECT version_num FROM alembic_version")
+  metadata=$(psql_nova "SELECT version_num FROM alembic_version_metadata")
+  [[ "$registry" =~ ^p[0-9]+$ ]] || die "unexpected registry stamp '$registry'"
+  [[ "$metadata" =~ ^v[0-9]+$ ]] || die "unexpected MetadataStore stamp '$metadata'"
+  printf '%s %s' "$registry" "$metadata"
 }
 
 nova_image() {
@@ -528,6 +544,7 @@ cmd_upgrade_from_published() {
   install_published "$version"
   smoke published
   local before after
+  # `local x=$(...)` would hide a failure; the assignments below propagate it.
   before=$(schema_stamps)
   write_marker
   upgrade_to_tree
