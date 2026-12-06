@@ -128,25 +128,29 @@ class TestNoActiveRun:
         """
         from novafabric.capture.event_recorder import get_current_recorder
 
-        n = 100_000
+        n = 200_000
 
-        def cpu_time(fn: Any, *args: Any) -> float:
-            best = float("inf")
-            for _ in range(3):
-                t0 = time.process_time()
-                for _ in range(n):
-                    fn(*args)
-                best = min(best, time.process_time() - t0)
-            return best
+        # thread_time, not process_time: process_time also counts every other thread
+        # in this pytest worker, so a background thread left by an earlier test was
+        # charged to whichever loop it overlapped (3.1x in CI, against ~1.5x here).
+        # The two loops alternate, so drift in CPU speed affects both alike, and the
+        # best of five of each is compared.
+        def one(fn: Any, *args: Any) -> float:
+            t0 = time.thread_time()
+            for _ in range(n):
+                fn(*args)
+            return time.thread_time() - t0
 
-        global_read = cpu_time(get_current_recorder)
-        noop = cpu_time(record.guardrail, "g", "passed")
+        global_read = noop = float("inf")
+        for _ in range(5):
+            global_read = min(global_read, one(get_current_recorder))
+            noop = min(noop, one(record.guardrail, "g", "passed"))
         assert noop < 3.0 * global_read, (
             f"{n} no-op guardrail calls took {noop:.3f}s of CPU, "
             f"{noop / global_read:.1f}x the {global_read:.3f}s of {n} bare recorder reads"
         )
         if not _coverage_active():
-            assert noop < 1.0, f"{n} no-op calls took {noop:.2f}s of CPU time"
+            assert noop < 2.0, f"{n} no-op calls took {noop:.2f}s of CPU time"
 
 
 # ── live recorder: correct stream + payload per event type ────────────────
