@@ -19,8 +19,8 @@
 #
 # Environment:
 #   HELM, KUBECONFORM      binaries (default: helm, kubeconform on PATH)
-#   KUBERNETES_VERSION     schema version (default 1.37.0: the Kind job's node image when
-#                          this was written; helm-kind.yml does not pin it)
+#   KUBERNETES_VERSION     schema version (default 1.37.0, the node image helm-kind.yml
+#                          pins; a test keeps the two equal)
 #   SCHEMA_COMMIT          commit of github.com/yannh/kubernetes-json-schema the
 #                          schemas are read from, so a schema update never changes
 #                          a result without a reviewed change here

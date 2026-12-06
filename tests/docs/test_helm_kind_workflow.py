@@ -222,6 +222,17 @@ def test_smoke_covers_the_metadata_store_bootstrap() -> None:
     assert '_TENANT_TABLES = ("runs", "capsules", "signatures", "retention_policies")' in postgres
 
 
+def test_the_kind_node_image_is_pinned_and_matches_the_schema_check() -> None:
+    kind = next(s for s in _steps() if str(s.get("uses", "")).startswith("helm/kind-action@"))
+    assert re.fullmatch(r"v\d+\.\d+\.\d+", kind["with"]["version"])
+    image = kind["with"]["node_image"]
+    m = re.fullmatch(r"kindest/node:v(\d+\.\d+\.\d+)@sha256:[0-9a-f]{64}", image)
+    assert m, image
+    # kubeconform validates the chart against the Kubernetes version the cluster runs.
+    check = (REPO / "scripts" / "chart_schema_check.sh").read_text(encoding="utf-8")
+    assert f'KUBERNETES_VERSION="${{KUBERNETES_VERSION:-{m.group(1)}}}"' in check
+
+
 def test_kind_cleanup_never_fails_the_job() -> None:
     kind = next(s for s in _steps() if str(s.get("uses", "")).startswith("helm/kind-action@"))
     assert kind["with"]["ignore_failed_clean"] is True

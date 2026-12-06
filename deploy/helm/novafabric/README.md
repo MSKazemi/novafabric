@@ -231,8 +231,8 @@ file:
   an existing Postgres Secret, and the Secret the chart makes for an external-database password.
 
 It then validates each resource with [kubeconform](https://github.com/yannh/kubeconform) in strict
-mode against the Kubernetes 1.37.0 API schemas. 1.37.0 is the node image the Kind job used when
-this check was added; `helm-kind.yml` does not pin it, so the two can drift apart. An unknown field, a
+mode against the Kubernetes 1.37.0 API schemas, the version of the node image `helm-kind.yml` pins
+(`kindest/node:v1.37.0` by digest, Kind v0.33.0); a test keeps the two equal. An unknown field, a
 wrong type or a missing required field fails the pull request. The steps are in
 [`scripts/chart_schema_check.sh`](../../../scripts/chart_schema_check.sh).
 
