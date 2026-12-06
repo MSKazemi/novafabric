@@ -418,6 +418,9 @@ def test_an_older_release_still_fails_on_the_password(tmp_path: Path) -> None:
     "line",
     [
         "nova-1 | warning: TV-5 router failed to mount: [Errno 30] Read-only file system: '.nova'",
+        "nova-1 | warning: TV-5 router failed to mount: KeyError",
+        "nova-1 | PermissionError: [Errno 13] Permission denied: '/home/nova'",
+        "nova-1 | OSError: [Errno 28] No space left on device",
         "nova-1 | Traceback (most recent call last):",
     ],
 )

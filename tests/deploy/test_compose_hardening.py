@@ -68,9 +68,32 @@ def test_nova_runs_read_only_with_no_capabilities(stack: dict[str, Any]) -> None
     assert "cap_add" not in nova
     assert any(t.startswith("/tmp") for t in nova.get("tmpfs", []))
     assert "backend" in nova.get("networks", [])
-    # Every path it writes is a volume.
     targets = {v.rsplit(":", 1)[-1] for v in nova["volumes"]}
     assert {"/data/capsules", "/data/nova", "/data/kuzu"} <= targets
+
+
+#: Writes that default to HOME or the working directory (both read-only, and HOME is
+#: not even created by the image) unless pointed at the data volume.
+WRITE_PATH_ENV = (
+    "NOVAFABRIC_AUDIT_LOG_PATH",
+    "NOVAFABRIC_KEYRING_DIR",
+    "NOVAFABRIC_VIEWS_DIR",
+    "TMPDIR",
+)
+
+
+@pytest.mark.parametrize("var", WRITE_PATH_ENV)
+def test_nova_writes_outside_its_volumes_go_to_the_data_volume(
+    stack: dict[str, Any], var: str
+) -> None:
+    env = stack["services"]["nova"]["environment"]
+    assert str(env.get(var, "")).startswith("/data/nova/"), f"{var} is not under /data/nova"
+
+
+def test_the_entrypoint_creates_the_tmpdir() -> None:
+    entrypoint = (REPO_ROOT / "deploy" / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
+    tmpdir = _load(RELEASE)["services"]["nova"]["environment"]["TMPDIR"]
+    assert f"mkdir -p {tmpdir}" in entrypoint
 
 
 def test_only_the_loopback_dashboard_is_published_in_the_bundle() -> None:

@@ -12,10 +12,10 @@ optional for local development.
 > reference documentation for anyone running pgBouncer outside compose (e.g. a
 > bare-metal or systemd deployment) — it is not live configuration that
 > compose actually reads. Wiring it in is tracked as future work, out of scope
-> here. The same service also sets `AUTH_TYPE: trust`, so the
-> SCRAM-SHA-256 / `pgbouncer-userlist.txt` workflow this file documents below
-> does not govern its client authentication either — for a second, independent
-> reason beyond the file not being mounted. Any instructions below that talk
+> here. The service sets `AUTH_TYPE: scram-sha-256` and the image writes its own
+> userlist from `DB_USER`/`DB_PASSWORD`, so clients authenticate with the `nova`
+> password; the `pgbouncer-userlist.txt` workflow this file documents below is
+> not used by it. Any instructions below that talk
 > about mounting `pgbouncer.ini`/`pgbouncer-userlist.txt` or reloading them
 > inside "the" pgBouncer container describe a **standalone** (non-compose)
 > pgBouncer deployment, not this repo's `prod` service.
@@ -34,17 +34,14 @@ docker compose -f deploy/docker/docker-compose.yml --profile prod up -d pgbounce
 
 # Connect directly through pgBouncer to verify. This repo's compose service
 # is configured with DB_NAME=nova/DB_USER=nova and
-# DB_PASSWORD=${NOVA_POSTGRES_PASSWORD}; AUTH_TYPE: trust means pgBouncer does
-# not check the client's password (see the warning below), but the database
-# name must still be "nova" to route correctly:
+# DB_PASSWORD=${NOVA_POSTGRES_PASSWORD} and AUTH_TYPE: scram-sha-256, so psql
+# asks for that password (from deploy/docker/.env); a wrong or missing one is
+# refused. The database name must be "nova" to route correctly:
 psql "postgresql://nova@localhost:6432/nova"
 ```
 
-> **Warning — `AUTH_TYPE: trust`.** Any process that can reach
-> `127.0.0.1:6432` on the Docker host connects as `nova` without a password.
-> The port is bound to loopback only, but on a shared host that is every local
-> user. Moving this service to `scram-sha-256` client authentication is not
-> part of the required-secret change and is still open.
+The service listens on 6432 inside the container too (`LISTEN_PORT`), the port
+it publishes on `127.0.0.1` and its healthcheck uses.
 
 ---
 
@@ -70,8 +67,8 @@ volumes:
 
 ## Generating SCRAM-SHA-256 password hashes
 
-> Not used by this repo's compose `prod` service today — see the note at the
-> top of this file (`AUTH_TYPE: trust`, no mounted userlist). This section
+> Not used by this repo's compose `prod` service — see the note at the top of
+> this file (the image generates its userlist from the environment). This section
 > documents the workflow for a standalone pgBouncer deployment.
 
 pgBouncer requires pre-computed SCRAM-SHA-256 hashes, not plaintext passwords.
@@ -112,7 +109,7 @@ placeholder with the actual string returned by `rolpassword`.
 Point your NovaFabric installation at pgBouncer (port **6432**) instead of
 Postgres (port 5432). Against this repo's compose service
 (`DB_NAME=nova`/`DB_USER=nova`/`DB_PASSWORD=${NOVA_POSTGRES_PASSWORD}`,
-`AUTH_TYPE: trust`), with the password taken from `deploy/docker/.env`:
+`AUTH_TYPE: scram-sha-256`), with the password taken from `deploy/docker/.env`:
 
 ```bash
 # MetadataStore
@@ -132,7 +129,7 @@ role, password, and database name in place of `nova:${NOVA_POSTGRES_PASSWORD}@..
 ## Reloading after password rotation
 
 This repo's compose `prod` service has no mounted `userlist.txt`/`pgbouncer.ini`
-to reload — it uses `AUTH_TYPE: trust` and reads its settings from
+to reload — it reads its settings, including the client password, from
 `environment:` in `docker-compose.yml`, whose `DB_PASSWORD` comes from
 `NOVA_POSTGRES_PASSWORD` in `deploy/docker/.env`. After rotating the Postgres
 password (see `docs/installation.md`, "Upgrading a stack created before this

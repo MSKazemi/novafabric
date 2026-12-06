@@ -220,7 +220,9 @@ run PostgreSQL and the `nova` dashboard with:
   `prod` profile) join it; the ClickHouse, NATS, Kafka and JanusGraph services
   of the `prod` profile do not.
 - **A read-only root filesystem.** `nova` writes only to its volumes
-  (`/data/capsules`, `/data/nova`, `/data/kuzu`) and a `/tmp` tmpfs;
+  (`/data/capsules`, `/data/nova`, `/data/kuzu`) and a small `/tmp` tmpfs. The
+  audit log, signing keyring, saved dashboard views and `TMPDIR` (evidence
+  bundles being verified, up to 1 GiB) are set to paths under `/data/nova`;
   PostgreSQL to its data volume and tmpfs mounts for `/var/run/postgresql` and
   `/tmp`.
 - **Every Linux capability dropped and `no-new-privileges`.** PostgreSQL adds
@@ -563,9 +565,9 @@ do not fork the capsule format for an enterprise or cloud variant.
   optional ClickHouse, NATS, Kafka, PgBouncer and JanusGraph. It is **not
   proof that these services are required or that the stack is
   production-safe**. It no longer ships demo passwords (see
-  [Docker Compose stack: first run](#docker-compose-stack-first-run)), but its
-  PgBouncer service still sets `AUTH_TYPE: trust` on a loopback-only port, and
-  the containers receive their secrets as environment variables. See
+  [Docker Compose stack: first run](#docker-compose-stack-first-run)), and its
+  PgBouncer service requires the `nova` password (SCRAM), but the containers
+  receive their secrets as environment variables. See
   [Compose source](../deploy/docker/docker-compose.yml).
 - **Helm defaults to authenticated server mode**; its bundled PostgreSQL is
   for evaluation. `values-production.yaml` in the chart removes it, takes the

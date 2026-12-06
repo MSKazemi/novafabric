@@ -54,10 +54,12 @@
 # rotate deliberately — see docs/installation.md, "Upgrading a stack created
 # before this change". Never `docker compose down -v`: it deletes the volumes.
 #
-# Run experiments on the host (the Postgres port is not published; use the
-# container network or add a 127.0.0.1-bound port yourself):
+# Run experiments on the host: Postgres is on the internal `backend` network only,
+# so a port published from it is unreachable. Reach it through PgBouncer
+# (`--profile prod`, 127.0.0.1:6432, password required) or from a container on
+# `backend`; adding Postgres to another network undoes the isolation:
 #   export NOVAFABRIC_METADATA_BACKEND=postgres
-#   export NOVAFABRIC_METADATA_DSN="postgresql://nova:<NOVA_POSTGRES_PASSWORD>@localhost:5432/nova"
+#   export NOVAFABRIC_METADATA_DSN="postgresql://nova:<NOVA_POSTGRES_PASSWORD>@localhost:6432/nova"
 #   nova capture python my_scenario.py
 #
 # Access dashboard via SSH tunnel:
@@ -124,6 +126,13 @@ services:
     environment:
       NOVAFABRIC_HOME: /data/nova
       NOVAFABRIC_EVIDENCE_DIR: /data/capsules/evidence
+      # Everything nova writes outside its volumes defaulted to the read-only root (and to
+      # /home/nova, which the image does not create): keep it on the data volume. TMPDIR
+      # holds evidence bundles being verified (up to 1 GiB), too big for a RAM tmpfs.
+      NOVAFABRIC_AUDIT_LOG_PATH: /data/nova/audit/audit.jsonl
+      NOVAFABRIC_KEYRING_DIR: /data/nova/keyring
+      NOVAFABRIC_VIEWS_DIR: /data/nova/views
+      TMPDIR: /data/nova/tmp
       # MetadataStore backend
       NOVAFABRIC_METADATA_BACKEND: postgres
       NOVAFABRIC_METADATA_DSN: postgresql://nova:${NOVA_POSTGRES_PASSWORD:?NOVA_POSTGRES_PASSWORD is not set - run python3 scripts/compose_bootstrap.py first (docs/installation.md)}@postgres:5432/nova
