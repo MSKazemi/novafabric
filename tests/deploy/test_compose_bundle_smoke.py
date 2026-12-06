@@ -205,7 +205,7 @@ def test_a_healthy_deployment_passes_every_check(bundle: Path, tmp_path: Path) -
     assert calls[-1] == ("down", "-v", "--remove-orphans")
     assert [c for c in calls if c[0] == "down"][0] == ("down",)
     for name in ("restart", "up-again", "verify", "logs", "restart-logs", "up-again-logs",
-                 "port", "auth", "teardown"):
+                 "startup", "restart-startup", "up-again-startup", "port", "auth", "teardown"):
         assert f"PASS  {name} " in out
 
 
@@ -412,6 +412,24 @@ def test_an_older_release_still_fails_on_the_password(tmp_path: Path) -> None:
     rc, out, _ = _run(_build(tmp_path, "0.110.0"), host, tmp_path)
     assert rc == 1
     assert "contain the password and the token" in out
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "nova-1 | warning: TV-5 router failed to mount: [Errno 30] Read-only file system: '.nova'",
+        "nova-1 | Traceback (most recent call last):",
+    ],
+)
+def test_a_startup_error_in_the_logs_fails_though_the_service_is_healthy(
+    bundle: Path, tmp_path: Path, line: str
+) -> None:
+    host = FakeHost()
+    host.logs += line + "\n"
+    rc, out, _ = _run(bundle, host, tmp_path)
+    assert rc == 1
+    assert _failed(out) == ["startup", "restart-startup", "up-again-startup"]
+    assert "PASS  up-again " in out  # not fatal
 
 
 def test_a_capture_without_a_run_id_fails(bundle: Path, tmp_path: Path) -> None:

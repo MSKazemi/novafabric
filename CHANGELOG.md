@@ -119,6 +119,25 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **Compose stacks hardened (#231).** In `deploy/docker/docker-compose.yml` and the release
+  bundle template, PostgreSQL now sits on an internal network only (no route out, no published
+  port). PostgreSQL and the `nova` dashboard run on a read-only root filesystem with every
+  capability dropped and `no-new-privileges`; PostgreSQL adds back only the five capabilities its
+  entrypoint needs. Validated live: the release bundle passes the deployment smoke, PostgreSQL
+  cannot reach the internet, and `nova` still reaches PostgreSQL. `docs/installation.md` gains a
+  TLS reverse-proxy reference (Caddy, not tested in CI).
+- **PgBouncer in the `prod` profile accepted any client and never started.** It used
+  `AUTH_TYPE: trust` and listened on the image default 5432, while its port mapping and
+  healthcheck used 6432. It now requires the `nova` password over SCRAM and listens on 6432.
+  Checked live: the right password connects, and a wrong or missing one is refused.
+- **TV-5 topology snapshots were written relative to the working directory.** The default
+  `.nova/tv5_snapshots` landed in the image layer inside a container, so it was lost when the
+  container was recreated, and it failed on a read-only root filesystem. The default is now
+  `$NOVAFABRIC_HOME/tv5_snapshots`; `TV5_SNAPSHOT_DIR` still overrides it.
+- **The Compose bundle smoke fails on a startup error in the logs.** A read-only-filesystem
+  error, a component that failed to mount or a traceback now fails it, though the healthcheck
+  passed.
+
 - **The Compose bundle README sent operators to the container log for the dashboard token.**
   Since `nova serve` stopped printing its token where stdout is not a terminal, that log shows
   only a fingerprint. The README now prints the token with

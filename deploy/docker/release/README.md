@@ -121,6 +121,15 @@ it carries the `admin` scope, which can delete runs. From another machine,
 tunnel the port (`ssh -L 4321:localhost:4321 <user>@<host>`) instead of
 publishing it on a public interface.
 
+### Hardening
+
+`compose.yaml` keeps PostgreSQL on an internal network with no route out and no
+published port, and runs both services on a read-only root filesystem with every
+Linux capability dropped and `no-new-privileges` (PostgreSQL adds back the five
+capabilities its entrypoint needs). Keep these settings when you adapt the file.
+For TLS, put a reverse proxy on this host in front of `127.0.0.1:4321`; see
+"Reach the dashboard over TLS" in the NovaFabric installation guide.
+
 ## 4. Upgrade
 
 1. Back up first, and copy the data directory too. The single quotes make

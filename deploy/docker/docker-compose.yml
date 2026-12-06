@@ -88,6 +88,18 @@ services:
       POSTGRES_DB: nova
     volumes:
       - pg-data:/var/lib/postgresql/data
+    # Hardening (as in deploy/docker/release/compose.yaml): an internal network
+    # only, a read-only root filesystem, every capability dropped but the five the
+    # entrypoint needs to hand the data directory to the postgres user, and no
+    # privilege escalation.
+    networks: [backend]
+    read_only: true
+    tmpfs:
+      - /var/run/postgresql:size=1m
+      - /tmp:size=64m
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U nova"]
       interval: 5s
@@ -132,6 +144,13 @@ services:
       - ${NOVA_DATA_DIR:-${HOME}/novafabric-data}/capsules:/data/capsules
       - ${NOVA_DATA_DIR:-${HOME}/novafabric-data}/nova:/data/nova
       - kuzu-data:/data/kuzu
+    # `default` for the published port and the prod services; `backend` for Postgres.
+    networks: [default, backend]
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     depends_on:
       postgres:
         condition: service_healthy
@@ -240,12 +259,19 @@ services:
       DB_NAME: nova
       DB_USER: nova
       DB_PASSWORD: ${NOVA_POSTGRES_PASSWORD:?NOVA_POSTGRES_PASSWORD is not set - run python3 scripts/compose_bootstrap.py first (docs/installation.md)}
+      # The image listens on 5432 unless told otherwise; the port mapping and the
+      # healthcheck below use 6432 (before this was set, pgbouncer never became
+      # healthy and the published port reached nothing).
+      LISTEN_PORT: "6432"
       POOL_MODE: transaction
       MAX_CLIENT_CONN: "200"
       DEFAULT_POOL_SIZE: "20"
-      AUTH_TYPE: trust
+      # Clients authenticate with the nova password (was `trust`: any local
+      # process reaching the port got in as any user without one).
+      AUTH_TYPE: scram-sha-256
     ports:
       - "127.0.0.1:6432:6432"
+    networks: [default, backend]
     depends_on:
       postgres:
         condition: service_healthy
@@ -328,3 +354,7 @@ volumes:
 networks:
   default:
     name: novafabric-net
+  # Postgres only: reachable from nova and pgbouncer, with no route out of the host.
+  backend:
+    name: novafabric-backend
+    internal: true

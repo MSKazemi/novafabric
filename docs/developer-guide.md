@@ -1813,7 +1813,7 @@ nova serve --experimental --topology --tv5
 
 Environment variables:
 
-- `TV5_SNAPSHOT_DIR` — storage path (default `.nova/tv5_snapshots`)
+- `TV5_SNAPSHOT_DIR` — storage path (default `$NOVAFABRIC_HOME/tv5_snapshots`, `~/.novafabric/tv5_snapshots` when `NOVAFABRIC_HOME` is unset)
 - `TV5_MAX_FINE_SNAPSHOTS` — retention count for fine tier (default 288)
 - `TV5_MAX_COARSE_SNAPSHOTS` — retention count for coarse tier (default 168)
 

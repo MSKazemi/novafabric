@@ -210,6 +210,56 @@ A port in use by this stack itself (already running) is reported as a FAIL.
 It does not check TLS, authentication or backups: the stack's dashboard
 listens on `127.0.0.1` only and has no TLS of its own.
 
+### Container hardening (works today)
+
+Both Compose stacks (this one and the [release bundle](#compose-release-bundle-experimental))
+run PostgreSQL and the `nova` dashboard with:
+
+- **PostgreSQL on an internal network only** (`backend`, `internal: true`): no
+  published port and no route out of the host. `nova` (and PgBouncer in the
+  `prod` profile) join it; the ClickHouse, NATS, Kafka and JanusGraph services
+  of the `prod` profile do not.
+- **A read-only root filesystem.** `nova` writes only to its volumes
+  (`/data/capsules`, `/data/nova`, `/data/kuzu`) and a `/tmp` tmpfs;
+  PostgreSQL to its data volume and tmpfs mounts for `/var/run/postgresql` and
+  `/tmp`.
+- **Every Linux capability dropped and `no-new-privileges`.** PostgreSQL adds
+  back only `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETGID` and `SETUID`, which its
+  entrypoint needs to hand the data directory to the `postgres` user.
+
+`tests/deploy/test_compose_hardening.py` keeps both files to this. The release
+bundle with these settings passes the [deployment smoke](#compose-release-bundle-experimental),
+which also fails on a read-only-filesystem error in the logs. The `prod` profile's
+other services keep their image defaults: they are an integration example,
+never started in CI.
+
+In the `prod` profile, PgBouncer now asks for the `nova` password
+(`AUTH_TYPE: scram-sha-256`; it accepted any client with `trust` before) and
+listens on 6432, the port it publishes and its healthcheck uses. It listened
+on the image default 5432 before, so it never became healthy and its port
+reached nothing.
+
+### Reach the dashboard over TLS (reference, not tested in CI)
+
+The dashboard speaks plain HTTP on `127.0.0.1:4321` and has no TLS of its own.
+Keep that binding and either tunnel the port (`ssh -L 4321:localhost:4321
+<user>@<host>`) or run a TLS reverse proxy **on the same host**, in front of
+the loopback port. A minimal [Caddy](https://caddyserver.com/docs/caddyfile)
+site, which obtains and renews the certificate itself and passes WebSockets
+and server-sent events through unchanged:
+
+```caddyfile
+nova.example.org {
+    reverse_proxy 127.0.0.1:4321
+}
+```
+
+The dashboard still requires its session token on every `/api/*` request; the
+proxy adds encryption, not identity. To restrict who can reach it at all, add
+an authenticating layer (`basic_auth`, `forward_auth` to your identity
+provider) or allow only your network in the host firewall. Never publish port
+4321 on `0.0.0.0` instead.
+
 ### Upgrading a stack created before this change
 
 Earlier versions hardcoded the demo passwords `nova` (PostgreSQL, AGE) and

@@ -12,7 +12,9 @@ then checks what an operator relies on:
 5. the only published port is the dashboard's, on 127.0.0.1; ``/livez`` and
    ``/readyz`` answer; ``/api/runs`` refuses no token and a wrong token and
    accepts the token from ``/data/nova/.serve-token``;
-6. neither the token nor the password appears in ``docker compose logs``
+6. no startup error (a read-only filesystem error, a component that failed
+   to mount, a traceback) and neither the token nor the password appears in
+   ``docker compose logs``
    (checked again after each restart). Releases up to 0.110.0 print the
    dashboard URL with its token when stdout is not a terminal, so for them a
    token in the logs is a ``WARN``; from the next release on it fails;
@@ -70,6 +72,9 @@ _MARKER_TABLE = "nova_bundle_smoke_marker"
 #: The last release whose `nova serve` printed its token where stdout is not a
 #: terminal (fixed after 0.110.0): a token in its logs is a WARN, not a FAIL.
 _TOKEN_LOGGED_UNTIL = (0, 110, 0)
+#: Log lines that mean a component did not start, though the healthcheck passed
+#: (a hardened, read-only root filesystem once broke the TV-5 view this way).
+_STARTUP_ERRORS = ("Read-only file system", "failed to mount", "Traceback (most recent call last)")
 
 
 class SmokeError(Exception):
@@ -356,6 +361,19 @@ class Smoke:
         else:
             self.ok(name, "neither the token nor the password appears in the logs")
 
+    def logs_hold_no_startup_error(self, name: str) -> None:
+        res = self.compose("logs", "--no-color", "nova", "postgres", timeout=60)
+        found = [
+            line.strip() for line in (res.stdout + res.stderr).splitlines()
+            if any(marker in line for marker in _STARTUP_ERRORS)
+        ]
+        if res.returncode != 0:
+            self.fail(name, f"docker compose logs exited {res.returncode}")
+        elif found:
+            self.fail(name, f"{len(found)} startup error line(s), first: {found[0][:160]}")
+        else:
+            self.ok(name, "no startup error in the logs")
+
     def evidence(self) -> str:
         self.must("seal-init", "exec", "-T", "nova", "nova", "seal", "init")
         res = self.must("capture", "exec", "-T", "nova", "nova", "capture", "-o", CAPSULE_DIR,
@@ -391,6 +409,7 @@ class Smoke:
             self.fatal(name, f"the token in {TOKEN_PATH} changed")
         self.health_and_auth(f"{name}-auth", token)
         self.logs_hold_no_secret(f"{name}-logs")
+        self.logs_hold_no_startup_error(f"{name}-startup")
         self.verify(f"{name}-capsule", run_id, token)
         got = self.psql(f"{name}-db", f"SELECT v FROM {_MARKER_TABLE}")
         if got != marker:
@@ -429,6 +448,7 @@ class Smoke:
             token = self.token()
             self.health_and_auth("auth", token)
             self.logs_hold_no_secret()
+            self.logs_hold_no_startup_error("startup")
             run_id = self.evidence()
             self.verify("verify", run_id, token)
             marker = secrets.token_hex(8)
