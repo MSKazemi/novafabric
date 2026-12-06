@@ -39,7 +39,10 @@ longer forwards the submitting shell's environment (ADR-0270).
   restoring the backup with the README's commands when the old release does not start. After
   the roll-back the old release must capture again and log no startup error it did not log
   before the upgrade. Run by hand from 0.109.0 to 0.110.0 (both bundled from the current
-  template). Not yet part of the release workflow.
+  template). `verify-release.yml` runs it before signing a new bundle: its `compose` job fetches
+  the newest earlier release's signed bundle (none before 0.110.0) and checks its signature, and
+  `compose-smoke` (now 45 minutes) upgrades from it and rolls back after the deployment smoke. A
+  failed upgrade or roll-back blocks signing, like a failed deployment.
 
 - **The Compose release bundle is built, signed and attached to the GitHub Release (experimental, #230).**
   The post-publication release check now also builds `novafabric-compose-<version>.tar.gz`. It

@@ -169,9 +169,13 @@ latest GitHub Release (or the version given), it:
    Docker Compose (`scripts/compose_bundle_smoke.py`): pull, preflight, start, no published port
    but the dashboard's on 127.0.0.1, token auth, no secret in the logs (a token in the logs is a
    warning for releases up to v0.110.0, which print it), a sealed capture that verifies, and a
-   restart and a stop and start that keep the token, the capsule and the database. A manual
-   check-only run deploys the bundle too, without signing it. The bundle is signed only after
-   this deployment passed;
+   restart and a stop and start that keep the token, the capsule and the database. Then it
+   fetches the newest earlier release's signed bundle (none before v0.110.0), checks its
+   signature against the same identity, and runs the README's upgrade and roll-back with
+   `--upgrade-from`: the token, the capsule and the database must survive the upgrade, and the
+   roll-back (restoring the pre-upgrade backup when the older release does not start) must bring
+   them back. A manual check-only run deploys the bundle too, without signing it. The bundle is
+   signed only after both passed;
 7. signs the manifest and the Compose bundle keyless with cosign (Sigstore: Fulcio certificate,
    Rekor log entry), as the image is signed, and uploads `release-manifest.json`,
    `novafabric-compose-<version>.tar.gz` and a `.sigstore.json` bundle for each to the GitHub
