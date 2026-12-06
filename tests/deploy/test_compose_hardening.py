@@ -218,9 +218,10 @@ def test_clickhouse_logs_to_the_console_with_a_size_cap() -> None:
     # could not read a 0600 checkout
     assert not any("clickhouse" in str(v) and ".xml" in str(v) for v in ch["volumes"])
     assert "/etc/clickhouse-server/conf.d" in {m.split(":", 1)[0] for m in ch["tmpfs"]}
-    shell, flag, script = ch["entrypoint"]
-    assert (shell, flag) == ("sh", "-c")
-    assert script.endswith("&& exec /entrypoint.sh")
+    shell, flag, script, arg0 = ch["entrypoint"]
+    assert (shell, flag, arg0) == ("sh", "-c", "sh")
+    # arguments reach the image's entrypoint (`docker compose run clickhouse bash`)
+    assert script.endswith('&& exec /entrypoint.sh "$$@"')
     written = re.search(r"'(<clickhouse>.*</clickhouse>)'", script)
     assert written is not None
     assert "> /etc/clickhouse-server/conf.d/novafabric-logging.xml" in script
