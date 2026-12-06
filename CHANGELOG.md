@@ -13,6 +13,12 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Changed
 
+- **The synthetic workload's docs say it has no tenant dimension, and where tenant isolation is
+  tested instead.** `docs/ops/synthetic-workload.md` now lists tenants under "What it does not
+  cover": the workload writes in local mode, which is single-tenant. Tenant isolation is tested
+  in `tests/metadata_store/` against Postgres; the two pgBouncer cross-tenant tests still run in
+  no CI job. Refs #260.
+
 - **The `golden-capsule` CI artifact now includes each variant's own verifier result.** It adds
   `unsafe/verify.json` and `corrected/verify.json` for both profiles. Without re-running the job, a
   reviewer can see the verifier's checks on the `signed-offline` capsules (signature, CA chain,

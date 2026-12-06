@@ -230,6 +230,15 @@ the sum of the two budgets, plus a few seconds of start-up, under it.
   `/api` routes are not exercised.
 - **The browser.** It renders nothing. For dashboard latency at 100K rows, see
   [Dashboard scale gate](dashboard-scale.md).
+- **Tenants.** The issue asked for a tenant dimension; there is none, by design. The workload
+  writes in local mode, which has no tenant: the local CLI and the local dashboard are
+  single-tenant (see the [deployment matrix](deployment-matrix.md)). Tenant isolation lives in
+  the Postgres metadata store and is tested there, not here: row-level security, the
+  transaction-scoped tenant setting and the tenant in the runs primary key under
+  `tests/metadata_store/`, which the CI `unit` job runs against a throwaway Postgres container.
+  The two pgBouncer tests in `test_cross_tenant_isolation_pgbouncer.py` need `NOVA_INTEGRATION=1`
+  and `NOVA_PGBOUNCER_DSN`. No workflow sets the DSN, so they skip everywhere, including the
+  nightly `postgres-scale` job, which does set `NOVA_INTEGRATION=1`.
 - **A "rejected" count.** A local in-process write has no ingest step that can refuse a
   record, so the report does not invent one.
 - **Capacity.** The report says nothing about 1M runs or any other operating envelope.
