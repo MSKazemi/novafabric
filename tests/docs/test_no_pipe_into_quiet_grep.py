@@ -12,20 +12,25 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""No pipe into an early-exiting ``grep`` where ``pipefail`` is on.
+"""No pipe into an early-exiting ``grep`` where ``pipefail`` may be on.
 
 ``producer | grep -q pattern`` stops reading at the first match. When the producer
 writes again after that (bash's ``printf`` writes one line per ``write()``), it is
 killed by SIGPIPE, and under ``pipefail`` the pipeline then fails: a match is
-reported as "absent". GitHub Actions runs every ``run:`` step as
-``bash -eo pipefail``, and the release check once reported a release as having no
-signed bundle this way. Use a here-string (``grep -q -- "$x" <<<"$list"``) or let
-grep read everything (``grep pattern >/dev/null``).
+reported as "absent". The release check's steps run ``set -euo pipefail`` (and a
+step with ``shell: bash`` gets ``bash -eo pipefail``); it once reported a release
+as having no signed bundle this way. Use a here-string
+(``grep -q -- "$x" <<<"$list"``) or let grep read everything
+(``grep pattern >/dev/null``).
+
+Scanned: every YAML file under ``.github/`` (workflows and composite actions) and
+every tracked shell script that mentions ``pipefail``.
 """
 
 from __future__ import annotations
 
 import re
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -33,41 +38,90 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-#: The arguments of a grep that reads from a pipe, up to the end of that command.
-_PIPED_GREP = re.compile(r"\|\s*grep\b([^|;&)]*)")
-#: A short-option cluster with q or m (-q, -qxF, -m1) or the long forms of either.
-_EARLY_EXIT_OPTION = re.compile(
-    r"^(?:-[A-Za-z0-9]*[qm][A-Za-z0-9]*|--(?:quiet|silent|max-count)\b.*)$"
-)
+_PIPES = {"|", "|&"}
+#: Tokens that end one command of a pipeline or list.
+_COMMAND_END = {"|", "|&", "||", "&&", ";", "&", "(", ")", ";;"}
+_WRAPPERS = {"command", "env", "exec", "nice", "nohup"}
+_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_GREPS = {"grep", "egrep", "fgrep", "rg"}
+#: Short options that stop reading early: -q (quiet), -m (max count), -l (files with matches).
+_EARLY_SHORT = set("qml")
+_EARLY_LONG = ("--quiet", "--silent", "--max-count", "--files-with-matches")
+#: Options whose next argument is a pattern or a file, never an option.
+_VALUE_OPTIONS = {"-e", "-f", "--regexp", "--file"}
+
+
+def _tracked(*patterns: str) -> list[Path]:
+    out = subprocess.run(
+        ["git", "-C", str(ROOT), "ls-files", "-z", "--", *patterns],
+        capture_output=True,
+        check=True,
+        timeout=60,
+    ).stdout.decode()
+    return [ROOT / name for name in out.split("\0") if name]
 
 
 def _pipefail_sources() -> list[Path]:
-    workflows = sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))
+    github = [p for p in _tracked(".github") if p.suffix in {".yml", ".yaml"}]
     scripts = [
         p
-        for p in sorted((ROOT / "scripts").rglob("*.sh"))
-        if "pipefail" in p.read_text(encoding="utf-8", errors="replace")
+        for p in _tracked("*.sh")
+        if p.is_file() and "pipefail" in p.read_text(encoding="utf-8", errors="replace")
     ]
-    return workflows + scripts
+    return sorted(set(github + scripts))
+
+
+def _tokens(line: str) -> list[str]:
+    lexer = shlex.shlex(line, posix=True, punctuation_chars="|&;()")
+    lexer.whitespace_split = True
+    try:
+        return list(lexer)
+    except ValueError:  # an unbalanced quote: a fragment of a multi-line string
+        return []
+
+
+def _early_exit_option(token: str) -> bool:
+    if token.startswith("--"):
+        return token.split("=", 1)[0] in _EARLY_LONG
+    if token.startswith("-") and len(token) > 1:
+        letters = re.match(r"[A-Za-z]*", token[1:])
+        return bool(letters and _EARLY_SHORT & set(letters.group(0)))
+    return False
 
 
 def _early_exit(line: str) -> bool:
-    if line.lstrip().startswith("#"):
-        return False
-    return any(
-        _EARLY_EXIT_OPTION.match(token)
-        for args in _PIPED_GREP.findall(line)
-        for token in args.split()
-    )
+    tokens = _tokens(line)
+    for index, token in enumerate(tokens):
+        if token not in _PIPES:
+            continue
+        rest = tokens[index + 1 :]
+        while rest and (rest[0] in _WRAPPERS or _ASSIGNMENT.match(rest[0])):
+            rest = rest[1:]
+        if not rest or Path(rest[0]).name not in _GREPS:
+            continue
+        takes_value = False
+        for arg in rest[1:]:
+            if arg in _COMMAND_END:
+                break
+            if takes_value:  # the pattern or file after -e / -f, even when it starts with -
+                takes_value = False
+                continue
+            if arg in _VALUE_OPTIONS:
+                takes_value = True
+                continue
+            if _early_exit_option(arg):
+                return True
+    return False
 
 
 def _offenders(text: str) -> list[str]:
-    return [line.strip() for line in text.splitlines() if _early_exit(line)]
+    joined = text.replace("\\\n", " ")  # join backslash continuations
+    return [line.strip() for line in joined.splitlines() if _early_exit(line)]
 
 
-def test_the_sources_scanned_include_the_release_check_and_the_stop_hook() -> None:
+def test_the_sources_scanned_include_workflows_actions_and_scripts() -> None:
     names = {p.name for p in _pipefail_sources()}
-    assert {"verify-release.yml", "stop-scoped-tests.sh"} <= names
+    assert {"verify-release.yml", "action.yml", "stop-scoped-tests.sh"} <= names
 
 
 def test_no_pipe_into_grep_q_where_pipefail_is_on() -> None:
@@ -87,6 +141,15 @@ def test_no_pipe_into_grep_q_where_pipefail_is_on() -> None:
         "echo x | grep --quiet x",
         "echo x | grep -E -q x",
         "echo x | grep -m1 x",
+        "echo x |& grep -q x",
+        "echo x | command grep -q x",
+        "echo x | LC_ALL=C grep -q x",
+        "echo x | egrep -q x",
+        "echo x | rg -q x",
+        "echo x | grep -E 'a|b' -q",
+        "echo x | grep -E '(a)' -q",
+        "echo x | grep -l x",
+        "echo x | grep --max-count=1 x",
     ],
 )
 def test_the_guard_catches_the_hazard(line: str) -> None:
@@ -102,16 +165,27 @@ def test_the_guard_catches_the_hazard(line: str) -> None:
         "ls | grep -v quiet",
         "# not `printf | grep -q` (a comment)",
         "grep -q x file | sort",  # grep is the producer here, not the reader
+        "test -f a || grep -q foo file",  # || is not a pipe
+        "echo x | grep -c x",  # -c reads everything
+        "echo x | grep -E -e '-q' x",  # '-q' is the pattern given to -e
     ],
 )
 def test_the_guard_accepts_the_safe_forms(line: str) -> None:
     assert _offenders(line) == []
 
 
+def test_a_backslash_continuation_is_joined() -> None:
+    # Neither line alone is a pipe into grep: the pipe ends line 1, grep starts line 2.
+    text = 'printf "%s\\n" "$a" | \\\n  grep -qx b\n'
+    assert all(not _early_exit(line) for line in text.splitlines())
+    assert _offenders(text) != []
+
+
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 def test_the_hazard_is_real_a_later_write_turns_a_match_into_a_failure() -> None:
-    # The producer writes the matching line, then writes again after grep -q has exited.
-    hazard = "set -o pipefail; { echo a; sleep 0.3; echo b; } | grep -qx a"
+    # The producer writes the matching line, then keeps writing after grep -q has exited:
+    # it always dies of SIGPIPE, and cannot hang, because grep exits on "a".
+    hazard = "set -o pipefail; { echo a; while :; do echo b; done; } | grep -qx a"
     safe = 'set -o pipefail; list=$(printf "a\\nb"); grep -qx -- a <<<"$list"'
     assert subprocess.run(["bash", "-c", hazard], check=False, timeout=10).returncode == 141
     assert subprocess.run(["bash", "-c", safe], check=False, timeout=10).returncode == 0
