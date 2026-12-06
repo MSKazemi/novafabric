@@ -220,7 +220,8 @@ services:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
       # A blank host binds every interface and registers the controller under the
-      # container's hostname. An explicit 0.0.0.0 registers the controller as 0.0.0.0,
+      # container's own hostname (the quorum itself connects via 1@kafka:9093). An
+      # explicit 0.0.0.0 registers the controller as 0.0.0.0,
       # which Kafka 3.9 refuses at startup (deploy/docker/docker-compose.yml hit this).
       KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
       KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
