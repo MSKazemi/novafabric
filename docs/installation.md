@@ -73,7 +73,7 @@ services. In particular, `[serve]` includes DuckDB, PyArrow and
 python-louvain for the dashboard; no DuckDB server is needed.
 
 Maturity: the local capture, validation and forensic replay of the Light
-profile **work today**. The local dashboard (`nova serve`), the `[server]`
+profile, and Evidence Bundle export signed with a local key, **work today**. The local dashboard (`nova serve`), the `[server]`
 REST API, NovaSeal signing, WORM/TSA/KMS backends and cluster collection are
 **experimental**. The [deployment compatibility matrix](ops/deployment-matrix.md)
 lists what CI exercises; a component it does not list is not CI-verified.
@@ -172,9 +172,9 @@ stores create their own tables on first use (see the
 install hint and touches no database.
 
 The [Getting Started tutorial](getting-started.md) continues through diff,
-lineage and Evidence Bundle export, including bundle signing with a local key. Use the operator playbook for
-a more comprehensive smoke test in a throwaway home, isolated from existing
-capsules and signing keys.
+lineage and Evidence Bundle export, including bundle signing with a local
+key. Use the operator playbook for a more comprehensive smoke test in a
+throwaway home, isolated from existing capsules and signing keys.
 
 Defaults:
 
