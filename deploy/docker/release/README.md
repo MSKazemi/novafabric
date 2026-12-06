@@ -199,7 +199,9 @@ Tested: an upgrade from 0.109.0 to 0.110.0 and back, with this restore, keeps
 the dashboard token, a sealed capsule and a PostgreSQL row, and 0.109.0 then
 captures again. Both bundles were built from this release's template
 (`scripts/compose_bundle_smoke.py --upgrade-from` in the NovaFabric
-repository).
+repository). From the first release after 0.110.0, the release workflow runs
+the same check from the previous release's signed bundle before it signs this
+one.
 
 ## 6. Stop and remove
 

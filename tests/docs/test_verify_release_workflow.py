@@ -658,7 +658,7 @@ def test_the_compose_smoke_job_deploys_the_handed_on_bundle_with_no_token() -> N
         "the smoke tool comes from the compose job's artifact, so this job needs no repository"
     )
     fetched = {s["with"]["name"] for s in steps if "download-artifact" in str(s.get("uses", ""))}
-    assert fetched == {"compose-bundle", "compose-smoke-tool"}
+    assert fetched == {"compose-bundle", "compose-smoke-tool", "compose-previous-bundle"}
     run = _runs("compose-smoke")
     assert 'python3 -I tool/compose_bundle_smoke.py "bundle/$FILE"' in run
     assert "--sudo-chown" in run and "--keep" not in run
@@ -1024,3 +1024,128 @@ def test_an_attached_bundle_whose_signature_fails_is_refused(tmp_path: Path) -> 
     assert "cosign verify-blob" in proc.stderr, proc.stderr
     assert "gzip" not in proc.stderr
     assert outputs == {}
+
+
+
+# --- The upgrade smoke from the previous release's signed bundle ---------------
+
+
+def test_the_upgrade_smoke_runs_after_the_deployment_smoke_from_the_handed_on_bundle() -> None:
+    jobs = _jobs()
+    assert jobs["compose"]["outputs"]["previous"] == "${{ steps.previous.outputs.previous }}"
+    fetch = _step("compose", "Fetch the previous release's signed Compose bundle")
+    assert fetch["if"] == "steps.decide.outputs.smoke == 'true'"
+    keep = _step("compose", "Keep the previous release's bundle")
+    assert keep["if"] == "steps.previous.outputs.previous != ''"
+    assert keep["with"]["name"] == "compose-previous-bundle"
+    names = [s.get("name", "") for s in jobs["compose-smoke"]["steps"]]
+    deploy = names.index("Deploy the bundle and check it end to end")
+    upgrade = names.index("Upgrade from the previous release's bundle and roll back")
+    assert deploy < upgrade, "the deployment smoke cleans the host the upgrade smoke needs"
+    step = _step("compose-smoke", "Upgrade from the previous release's bundle")
+    assert step["if"] == "needs.compose.outputs.previous != ''"
+    run = str(step["run"])
+    assert '--upgrade-from "previous/$PREVIOUS"' in run and "--sudo-chown" in run
+    assert "--keep" not in run
+    # sign and attach need compose-smoke, so a failed upgrade blocks the bundle too
+    for job in ("sign", "attach"):
+        assert "compose-smoke" in _needs(jobs[job])
+
+
+def _previous(
+    tmp_path: Path, version: str, releases: dict[str, list[str]], cosign_rc: int = 0
+) -> tuple[subprocess.CompletedProcess[str], dict[str, str], list[str]]:
+    """Run the fetch step against a stub ``gh`` holding ``releases`` (tag -> asset names)."""
+    log = tmp_path / "calls.log"
+    store = tmp_path / "store"
+    store.mkdir()
+    views = []
+    for tag, assets in releases.items():
+        (store / f"{tag}.assets").write_text("".join(a + "\n" for a in assets), encoding="utf-8")
+        for asset in assets:
+            (store / asset).write_text(f"{tag} {asset}", encoding="utf-8")
+        views.append(tag)
+    bin_dir = tmp_path / "bin"
+    _stub(
+        bin_dir,
+        "gh",
+        f'echo "gh $*" >> "{log}"\n'
+        'case "$2" in\n'
+        f'  list) printf "%s\\n" {" ".join(releases)} ;;\n'
+        f'  view) cat "{store}/$3.assets" ;;\n'
+        f'  download) cp "{store}/$9" "{store}/${{11}}" "$7/" ;;\n'
+        "esac\n",
+    )
+    _stub(bin_dir, "cosign", f'echo "cosign $*" >> "{log}"\nexit {cosign_rc}\n')
+    proc, outputs = _run_step(
+        tmp_path,
+        _step("compose", "Fetch the previous release's signed Compose bundle"),
+        {"VERSION": version, "OIDC_ISSUER": _doc()["env"]["OIDC_ISSUER"]},
+        bin_dir,
+    )
+    calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    return proc, outputs, calls
+
+
+def _pair(version: str) -> list[str]:
+    name = f"novafabric-compose-{version}.tar.gz"
+    return [name, f"{name}.sigstore.json", "release-manifest.json"]
+
+
+@needs_bash
+def test_the_newest_earlier_signed_bundle_is_fetched_and_verified(tmp_path: Path) -> None:
+    proc, outputs, calls = _previous(tmp_path, "0.112.0", {
+        "v0.113.0": _pair("0.113.0"),  # newer: never an upgrade source
+        "v0.112.0": _pair("0.112.0"),  # this release
+        "v0.111.0-rc1": _pair("0.111.0-rc1"),  # not a plain release
+        "v0.111.0": _pair("0.111.0"),
+        "v0.110.0": _pair("0.110.0"),
+    })
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    assert outputs["previous"] == "novafabric-compose-0.111.0.tar.gz"
+    assert (tmp_path / "previous" / "novafabric-compose-0.111.0.tar.gz").is_file()
+    cosign = [c for c in calls if c.startswith("cosign")]
+    assert len(cosign) == 1
+    assert "verify-blob previous/novafabric-compose-0.111.0.tar.gz" in cosign[0]
+    assert (
+        "--certificate-identity https://github.com/MSKazemi/novafabric/.github/workflows/"
+        "verify-release.yml@refs/heads/main" in cosign[0]
+    )
+    assert "--certificate-oidc-issuer https://token.actions.githubusercontent.com" in cosign[0]
+    assert not any("view v0.113.0" in c or "view v0.111.0-rc1" in c for c in calls)
+
+
+@needs_bash
+def test_a_release_without_a_complete_signed_pair_is_skipped(tmp_path: Path) -> None:
+    proc, outputs, _ = _previous(tmp_path, "0.112.0", {
+        "v0.112.0": _pair("0.112.0"),
+        "v0.111.0": ["novafabric-compose-0.111.0.tar.gz"],  # an interrupted upload
+        "v0.110.0": _pair("0.110.0"),
+    })
+    assert proc.returncode == 0, proc.stderr
+    assert outputs["previous"] == "novafabric-compose-0.110.0.tar.gz"
+    assert "v0.111.0 carries no signed Compose bundle" in proc.stdout
+
+
+@needs_bash
+@pytest.mark.parametrize("version", ["0.110.0", "0.111.0"])
+def test_no_earlier_bundle_means_no_upgrade_smoke(tmp_path: Path, version: str) -> None:
+    proc, outputs, calls = _previous(tmp_path, version, {
+        "v0.111.0": ["release-manifest.json"],
+        "v0.110.0": _pair("0.110.0") if version == "0.110.0" else ["release-manifest.json"],
+        "v0.109.0": _pair("0.109.0"),  # before the first release with a bundle: never used
+    })
+    assert proc.returncode == 0, proc.stderr
+    assert outputs["previous"] == ""
+    assert not any("view v0.109.0" in c for c in calls)
+    assert not any(c.startswith("cosign") for c in calls)
+
+
+@needs_bash
+def test_a_previous_bundle_whose_signature_fails_fails_the_run(tmp_path: Path) -> None:
+    proc, outputs, _ = _previous(
+        tmp_path, "0.111.0", {"v0.111.0": _pair("0.111.0"), "v0.110.0": _pair("0.110.0")},
+        cosign_rc=1,
+    )
+    assert proc.returncode != 0
+    assert "previous" not in outputs

@@ -410,8 +410,9 @@ python3 scripts/compose_bundle_smoke.py novafabric-compose-<version>.tar.gz \
 ```
 
 With `--upgrade-from <older bundle>` it follows the README's upgrade and
-roll-back sections instead (works today, run by hand; not yet part of the
-release workflow):
+roll-back sections instead (works today; from the first release after v0.110.0,
+`verify-release.yml` runs it before signing a bundle, upgrading from the
+previous release's signed bundle):
 
 ```bash
 python3 scripts/compose_bundle_smoke.py novafabric-compose-<new>.tar.gz \

@@ -35,7 +35,10 @@ name: Verify published release
 #    (scripts/compose_bundle_smoke.py): pull, preflight, start, the dashboard on
 #    127.0.0.1 only, token auth, no secret in the logs, a sealed capture that
 #    verifies, then a restart and a down/up that keep the token, the capsule and
-#    the database. A bundle is signed only after this job passes. Like `smoke`,
+#    the database. Then it upgrades to the bundle from the newest earlier
+#    release's signed bundle (fetched by `compose`, its signature checked) and
+#    rolls back, as the README's upgrade and roll-back sections say
+#    (--upgrade-from). A bundle is signed only after this job passes. Like `smoke`,
 #    it runs downloaded code (the image, the tagged preflight) in a job that
 #    holds no token.
 # 4. `sign` (OIDC token only) signs the manifest and the Compose bundle keyless
@@ -455,6 +458,7 @@ jobs:
       file: ${{ steps.build.outputs.file }}
       attach: ${{ steps.decide.outputs.attach }}
       smoke: ${{ steps.decide.outputs.smoke }}
+      previous: ${{ steps.previous.outputs.previous }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -588,6 +592,59 @@ jobs:
           echo "smoke=$smoke" >> "$GITHUB_OUTPUT"
           echo "attach=$attach smoke=$smoke"
 
+      - name: Fetch the previous release's signed Compose bundle for the upgrade smoke
+        id: previous
+        if: steps.decide.outputs.smoke == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          # The newest earlier release that carries a signed bundle (none before 0.110.0).
+          # Its signature is checked against the identity this job checks for this
+          # release's own bundle; a bundle that fails it fails the run.
+          first_with_bundle=0.110.0
+          older() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1)" = "$1" ]; }
+          tags=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases \
+            --limit 100 --json tagName --jq '.[].tagName')
+          prev=""
+          for v in $(printf '%s\n' "$tags" | sed -n 's/^v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p' | sort -rV); do
+            older "$v" "$VERSION" || continue
+            older "$v" "$first_with_bundle" && break
+            f="novafabric-compose-$v.tar.gz"
+            assets=$(gh release view "v$v" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+            if printf '%s\n' "$assets" | grep -qxF "$f" \
+              && printf '%s\n' "$assets" | grep -qxF "$f.sigstore.json"; then
+              prev=$v
+              break
+            fi
+            echo "v$v carries no signed Compose bundle; looking further back."
+          done
+          if [ -z "$prev" ]; then
+            echo "previous=" >> "$GITHUB_OUTPUT"
+            echo "No earlier release carries a Compose bundle: no upgrade smoke for $VERSION."
+            exit 0
+          fi
+          f="novafabric-compose-$prev.tar.gz"
+          rm -rf previous && mkdir previous
+          gh release download "v$prev" --repo "$GITHUB_REPOSITORY" --dir previous \
+            --pattern "$f" --pattern "$f.sigstore.json"
+          cosign verify-blob "previous/$f" \
+            --bundle "previous/$f.sigstore.json" \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/verify-release.yml@refs/heads/main" \
+            --certificate-oidc-issuer "$OIDC_ISSUER"
+          echo "previous=$f" >> "$GITHUB_OUTPUT"
+          echo "Upgrade smoke from $f (signature verified) to $VERSION."
+
+      - name: Keep the previous release's bundle for the upgrade smoke
+        if: steps.previous.outputs.previous != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compose-previous-bundle
+          path: previous/${{ steps.previous.outputs.previous }}
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Keep the deployment smoke for the compose-smoke job
         if: steps.decide.outputs.smoke == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -610,7 +667,8 @@ jobs:
     needs: compose
     if: github.repository == 'MSKazemi/novafabric' && needs.compose.outputs.smoke == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    # A deployment (~5 min) and an upgrade with a roll-back and restore (~8 min).
+    timeout-minutes: 45
     # Runs the published image and the tagged preflight: no token at all.
     permissions: {}
     steps:
@@ -635,6 +693,26 @@ jobs:
           # `sudo chown` step, which --sudo-chown runs.
           python3 -I tool/compose_bundle_smoke.py "bundle/$FILE" \
             --workdir "$RUNNER_TEMP/compose-smoke" --sudo-chown
+
+      - name: Fetch the previous release's bundle
+        if: needs.compose.outputs.previous != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: compose-previous-bundle
+          path: previous
+
+      - name: Upgrade from the previous release's bundle and roll back
+        if: needs.compose.outputs.previous != ''
+        env:
+          FILE: ${{ needs.compose.outputs.file }}
+          PREVIOUS: ${{ needs.compose.outputs.previous }}
+        run: |
+          set -euo pipefail
+          # The bundle README's upgrade and roll-back sections, verbatim; the step
+          # above removed its own project and volumes, so this host is clean again.
+          python3 -I tool/compose_bundle_smoke.py "bundle/$FILE" \
+            --upgrade-from "previous/$PREVIOUS" \
+            --workdir "$RUNNER_TEMP/compose-upgrade" --sudo-chown
 
   sign:
     needs: [check, smoke, compose, compose-smoke]
