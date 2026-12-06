@@ -267,12 +267,14 @@ same tag from publishing.
 **The chart is installed into a cluster before it is pushed (works today).** The `kind` job of
 `publish-chart.yml` calls `helm-kind.yml` at the tag's commit. It runs these steps:
 
-1. Package the chart with the release version, using the same `helm package` command as the push
+1. Package the chart with the release version, using the same `helm package` flags as the push
    job.
 2. Build an image from the same commit.
 3. Run the full Kind lifecycle: install, authenticated smoke, upgrade, rollback, then an upgrade
    from the newest release older than the tag followed by a rollback. Releases before 0.110.0 are
    never used as the starting point: their stock chart crash-loops in server mode on one database.
+   A release whose chart or image the registry reports as not found, such as one whose own gate
+   or image scan failed, is passed over with a warning. Any other registry error fails the gate.
 
 The `chart` job, the only one that pushes, needs `kind`. A chart that fails there never reaches
 GHCR.
@@ -280,11 +282,14 @@ GHCR.
 Two limits remain:
 - The cluster runs an image built from the tag's commit, not the digest `release-image.yml`
   publishes. That workflow runs in parallel with this one, and nothing waits for it.
-- The push job packages the chart again rather than pushing the file the gate installed. The
-  templates and values are the same; only the file times inside the archive differ.
+- The push job packages the chart again rather than pushing the file the gate installed. It uses
+  a different Helm version (3.16.4; the gate uses 3.22.1). A packaged chart holds the templates and
+  values unrendered, and the installing client renders them, so the two archives differ only in
+  their metadata and file times.
 
-If the gate fails on a real chart problem, fix it and release a new patch version. If it failed for
-an unrelated reason, such as a runner or network fault, re-run the tag run.
+If the gate fails on a real chart problem, fix it and release a new patch version. Its gate starts
+from the newest release whose chart and image were published, so the failed version is skipped. If
+the gate failed for an unrelated reason, such as a runner or network fault, re-run the tag run.
 
 #### Maintainer settings
 

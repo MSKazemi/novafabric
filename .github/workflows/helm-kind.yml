@@ -38,6 +38,8 @@ on:
       - "uv.lock"
       - ".github/workflows/helm-kind.yml"
       - "scripts/helm_kind_smoke.sh"
+      # It calls this workflow as its release gate.
+      - ".github/workflows/publish-chart.yml"
   schedule:
     - cron: "41 3 * * *" # nightly, 03:41 UTC
   workflow_dispatch:
@@ -185,16 +187,48 @@ jobs:
           # A gh failure (API error, rate limit) fails here, not as "no release found".
           tags=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts \
                    --exclude-pre-releases --limit 50 --json tagName --jq '.[].tagName')
+          # A GitHub release does not prove its chart and image were published: a
+          # release whose chart gate or image scan failed still has one. Walk the
+          # candidates newest first and take the first whose chart and image both
+          # exist. Only the registry's exact "not found" skips a candidate; any other
+          # error fails, since the step cannot tell whether it exists.
+          chart_ref="oci://ghcr.io/mskazemi/charts/novafabric"
+          image_repo="ghcr.io/mskazemi/novafabric"
+          published() {
+            local v="$1" out
+            if ! out=$(helm show chart "$chart_ref" --version "$v" 2>&1 >/dev/null); then
+              case "$out" in
+                *": not found"*)
+                  echo "::warning::Release v$v has no published chart; not used as the starting point."
+                  return 1 ;;
+                *)
+                  printf '%s\n' "$out"
+                  echo "::error::Cannot tell whether the chart for v$v is published."
+                  exit 1 ;;
+              esac
+            fi
+            if ! out=$(docker manifest inspect "$image_repo:$v" 2>&1 >/dev/null); then
+              case "$out" in
+                *"manifest unknown"*|*"no such manifest"*)
+                  echo "::warning::Release v$v has no published image; not used as the starting point."
+                  return 1 ;;
+                *)
+                  printf '%s\n' "$out"
+                  echo "::error::Cannot tell whether the image for v$v is published."
+                  exit 1 ;;
+              esac
+            fi
+          }
           tag=""
-          for candidate in $(printf '%s\n' "$tags" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V || true); do
-            if [ "${candidate#v}" = "$exclude" ]; then
-              continue
-            fi
-            if [ "$(printf '%s\n%s\n' "${candidate#v}" "$floor" | sort -V | head -n 1)" != "$floor" ]; then
-              continue
-            fi
-            if [ "$(printf '%s\n%s\n' "${candidate#v}" "$tree" | sort -V | head -n 1)" = "${candidate#v}" ]; then
+          for candidate in $(printf '%s\n' "$tags" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -rV || true); do
+            v="${candidate#v}"
+            [ "$v" = "$exclude" ] && continue
+            # At or above the floor, and at or below the tree.
+            [ "$(printf '%s\n%s\n' "$v" "$floor" | sort -V | head -n 1)" = "$floor" ] || continue
+            [ "$(printf '%s\n%s\n' "$v" "$tree" | sort -V | head -n 1)" = "$v" ] || continue
+            if published "$v"; then
               tag="$candidate"
+              break
             fi
           done
           if [ -z "$tag" ] && [ -n "$RELEASE_TAG" ]; then

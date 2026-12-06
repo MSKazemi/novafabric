@@ -243,6 +243,9 @@ def _resolve_published(
     tree: str = "0.111.0",
     gh_exit: int = 0,
     release_tag: str = "",
+    missing_charts: str = "",
+    missing_images: str = "",
+    registry_error: str = "",
 ) -> tuple[int, str, str]:
     """Run the release-resolving step against a `gh` stub that lists ``tags``.
 
@@ -265,6 +268,28 @@ def _resolve_published(
         f"printf '%s\\n' {listing}\n"
     )
     gh.chmod(0o755)
+    # helm and docker stubs answer as GHCR does: the exact "not found" text for a
+    # version listed as missing, another error for $STUB_REGISTRY_ERROR, else 0.
+    helm = bin_dir / "helm"
+    helm.write_text(
+        "#!/bin/sh\n"
+        'v=""; while [ $# -gt 0 ]; do [ "$1" = --version ] && v="$2"; shift; done\n'
+        'case " $STUB_REGISTRY_ERROR " in *" $v "*) echo "Error: 502 Bad Gateway" >&2; exit 1;; esac\n'
+        'case " $STUB_MISSING_CHARTS " in *" $v "*) echo "Error: failed to perform \\"FetchReference\\"'
+        ' on source: ghcr.io/mskazemi/charts/novafabric:$v: not found" >&2; exit 1;; esac\n'
+        "exit 0\n"
+    )
+    helm.chmod(0o755)
+    docker = bin_dir / "docker"
+    docker.write_text(
+        "#!/bin/sh\n"
+        '[ "$1 $2" = "manifest inspect" ] || exit 9\n'
+        'v="${3##*:}"\n'
+        '[ -n "$v" ] || exit 9\n'
+        'case " $STUB_MISSING_IMAGES " in *" $v "*) echo "manifest unknown" >&2; exit 1;; esac\n'
+        "exit 0\n"
+    )
+    docker.chmod(0o755)
     work = tmp_path / "tree"
     work.mkdir()
     (work / "pyproject.toml").write_text(f'[project]\nname = "x"\nversion = "{tree}"\n')
@@ -276,6 +301,9 @@ def _resolve_published(
         "GITHUB_REPOSITORY": "owner/repo",
         "GH_TOKEN": "unused",
         "RELEASE_TAG": release_tag,
+        "STUB_MISSING_CHARTS": missing_charts,
+        "STUB_MISSING_IMAGES": missing_images,
+        "STUB_REGISTRY_ERROR": registry_error,
     }
     script = _step("Find the newest published release")["run"]
     proc = subprocess.run(
@@ -525,3 +553,37 @@ def test_a_release_rehearsal_below_the_floor_skips_with_a_warning(tmp_path: Path
     assert _step("Upgrade from the published release, roll back")["if"] == (
         "steps.published.outputs.version != ''"
     )
+
+
+def test_a_release_whose_chart_was_never_pushed_is_passed_over(tmp_path: Path) -> None:
+    # v0.111.0's gate failed: its GitHub release exists, its chart does not. The patch
+    # release must start from v0.110.0, not fail on the missing chart forever after.
+    rc, out, log = _resolve_published(
+        tmp_path,
+        ["v0.110.0", "v0.111.0", "v0.111.1"],
+        tree="0.111.1",
+        release_tag="v0.111.1",
+        missing_charts="0.111.0",
+    )
+    assert rc == 0
+    assert out == "version=0.110.0\n"
+    assert "::warning::Release v0.111.0 has no published chart" in log
+
+
+def test_a_release_whose_image_was_never_pushed_is_passed_over(tmp_path: Path) -> None:
+    # release-image.yml's scan gate refused v0.111.0: chart pushed, image not.
+    rc, out, log = _resolve_published(
+        tmp_path, ["v0.110.0", "v0.111.0"], tree="0.111.1", missing_images="0.111.0"
+    )
+    assert rc == 0
+    assert out == "version=0.110.0\n"
+    assert "::warning::Release v0.111.0 has no published image" in log
+
+
+def test_a_registry_error_fails_instead_of_skipping(tmp_path: Path) -> None:
+    rc, out, log = _resolve_published(
+        tmp_path, ["v0.110.0", "v0.111.0"], tree="0.111.1", registry_error="0.111.0"
+    )
+    assert rc != 0
+    assert out == ""
+    assert "Cannot tell whether the chart for v0.111.0 is published" in log
