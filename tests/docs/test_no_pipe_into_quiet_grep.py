@@ -24,7 +24,9 @@ as having no signed bundle this way. Use a here-string
 (``grep pattern >/dev/null``).
 
 Scanned: every YAML file under ``.github/`` (workflows and composite actions) and
-every tracked shell script that mentions ``pipefail``.
+every tracked shell script that mentions ``pipefail``, in the published file set: in a
+checkout of the private superset, files that ``.dualgit/public.allow`` and
+``.dualgit/private.deny`` keep private are left out, so both checkouts check the same files.
 """
 
 from __future__ import annotations
@@ -61,6 +63,33 @@ def _tracked(*patterns: str) -> list[Path]:
     return [ROOT / name for name in out.split("\0") if name]
 
 
+def _entries(name: str) -> set[str]:
+    path = ROOT / ".dualgit" / name
+    if not path.is_file():
+        return set()
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return {line.strip().strip("/") for line in lines if line.strip() and not line.startswith("#")}
+
+
+def _published(paths: list[Path]) -> list[Path]:
+    """The files of *paths* the public tree carries (all of them in a public checkout)."""
+    allow = _entries("public.allow")
+    if not allow:  # a public checkout: no classification, every tracked file is published
+        return paths
+    deny = _entries("private.deny")
+    kept = []
+    for path in paths:
+        rel = path.relative_to(ROOT).as_posix()
+        parts = rel.split("/")
+        if parts[0] not in allow:
+            continue
+        # A deny entry matches as a path prefix, or as a name anywhere (as the firewall does).
+        if any(rel == d or rel.startswith(d + "/") or ("/" not in d and d in parts) for d in deny):
+            continue
+        kept.append(path)
+    return kept
+
+
 def _pipefail_sources() -> list[Path]:
     github = [p for p in _tracked(".github") if p.suffix in {".yml", ".yaml"}]
     scripts = [
@@ -68,7 +97,7 @@ def _pipefail_sources() -> list[Path]:
         for p in _tracked("*.sh", "*.bash", "*.sbatch")
         if p.is_file() and "pipefail" in p.read_text(encoding="utf-8", errors="replace")
     ]
-    return sorted(set(github + scripts))
+    return sorted(set(_published(github + scripts)))
 
 
 def _tokens(line: str) -> list[str]:
@@ -205,3 +234,30 @@ def test_the_hazard_is_real_a_later_write_turns_a_match_into_a_failure() -> None
     safe = 'set -o pipefail; list=$(printf "a\\nb"); grep -qx -- a <<<"$list"'
     assert subprocess.run(["bash", "-c", hazard], check=False, timeout=10).returncode == 141
     assert subprocess.run(["bash", "-c", safe], check=False, timeout=10).returncode == 0
+
+
+def test_a_private_checkout_scans_only_published_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path
+    (root / ".dualgit").mkdir()
+    (root / ".dualgit" / "public.allow").write_text("# roots\nscripts\n.github\n", encoding="utf-8")
+    (root / ".dualgit" / "private.deny").write_text("scripts/secret/\nnotes\n", encoding="utf-8")
+    monkeypatch.setitem(globals(), "ROOT", root)
+    files = [
+        root / "scripts" / "a.sh",
+        root / "scripts" / "secret" / "b.sh",
+        root / "scripts" / "notes" / "c.sh",
+        root / "bench" / "d.sh",
+        root / ".github" / "workflows" / "e.yml",
+    ]
+    kept = {p.relative_to(root).as_posix() for p in _published(files)}
+    assert kept == {"scripts/a.sh", ".github/workflows/e.yml"}
+
+
+def test_a_public_checkout_scans_every_tracked_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(globals(), "ROOT", tmp_path)
+    files = [tmp_path / "bench" / "d.sh", tmp_path / "scripts" / "a.sh"]
+    assert _published(files) == files
