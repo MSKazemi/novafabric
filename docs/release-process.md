@@ -88,7 +88,8 @@ locally as below:
   Docker available; CI installs with `--all-extras`).
 - **`ci-ok`** — runs after all of the above, even when one of them failed, and fails unless every
   one of them concluded `success` or `skipped`. It checks out nothing and runs no tests of its own:
-  it is the single, stable check name a maintainer can make a required status check on `main`
+  it is the single, stable check name that `main` requires: since 2026-12-06 a ruleset refuses a
+  merge or push to `main` until `ci-ok` passed on that commit
   (see [CI workflows](ci.md#what-actually-gates-what-works-today)).
 
 This section exists so the documented release gate names every job in `ci.yml` — guarded by
