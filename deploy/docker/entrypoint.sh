@@ -3,6 +3,8 @@ set -e
 
 # Ensure bind-mount directories exist (first boot on a fresh host path)
 mkdir -p /data/capsules /data/nova /data/kuzu
+# TMPDIR in the Compose stacks (a RAM tmpfs is too small for an evidence bundle).
+mkdir -p /data/nova/tmp
 
 PGHOST="${PGHOST:-postgres}"
 PGPORT="${PGPORT:-5432}"

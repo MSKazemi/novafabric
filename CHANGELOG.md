@@ -131,12 +131,19 @@ longer forwards the submitting shell's environment (ADR-0270).
   healthcheck used 6432. It now requires the `nova` password over SCRAM and listens on 6432.
   Checked live: the right password connects, and a wrong or missing one is refused.
 - **TV-5 topology snapshots were written relative to the working directory.** The default
-  `.nova/tv5_snapshots` landed in the image layer inside a container, so it was lost when the
-  container was recreated, and it failed on a read-only root filesystem. The default is now
-  `$NOVAFABRIC_HOME/tv5_snapshots`; `TV5_SNAPSHOT_DIR` still overrides it.
+  `.nova/tv5_snapshots` resolved to `/app/.nova` in the container image, which the `nova` user
+  cannot write, so the topology view never mounted there. The default is now
+  `$NOVAFABRIC_HOME/tv5_snapshots`; `TV5_SNAPSHOT_DIR` still overrides it. Snapshots already
+  under `./.nova/tv5_snapshots` on a host are no longer read (they are a rolling cache).
+- **The Compose dashboard could not write its audit log, keyring or saved views.** They
+  defaulted to `/home/nova` (which the image does not create) or the working directory, so
+  evidence-cart export was refused ("no audit, no export") and saved views failed. Both Compose
+  stacks now set `NOVAFABRIC_AUDIT_LOG_PATH`, `NOVAFABRIC_KEYRING_DIR`, `NOVAFABRIC_VIEWS_DIR`
+  and `TMPDIR` to paths under `/data/nova`, as the Helm chart does for the first two. `TMPDIR`
+  keeps evidence bundles being verified (up to 1 GiB) out of the RAM-backed `/tmp`.
 - **The Compose bundle smoke fails on a startup error in the logs.** A read-only-filesystem
-  error, a component that failed to mount or a traceback now fails it, though the healthcheck
-  passed.
+  error, a permission or disk-full error, a component that failed to mount or a traceback now
+  fails it, though the healthcheck passed.
 
 - **The Compose bundle README sent operators to the container log for the dashboard token.**
   Since `nova serve` stopped printing its token where stdout is not a terminal, that log shows

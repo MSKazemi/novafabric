@@ -12,8 +12,8 @@ then checks what an operator relies on:
 5. the only published port is the dashboard's, on 127.0.0.1; ``/livez`` and
    ``/readyz`` answer; ``/api/runs`` refuses no token and a wrong token and
    accepts the token from ``/data/nova/.serve-token``;
-6. no startup error (a read-only filesystem error, a component that failed
-   to mount, a traceback) and neither the token nor the password appears in
+6. no startup error (a read-only filesystem, permission or disk-full error, a
+   component that failed to mount, a traceback) and neither the token nor the password appears in
    ``docker compose logs``
    (checked again after each restart). Releases up to 0.110.0 print the
    dashboard URL with its token when stdout is not a terminal, so for them a
@@ -74,7 +74,13 @@ _MARKER_TABLE = "nova_bundle_smoke_marker"
 _TOKEN_LOGGED_UNTIL = (0, 110, 0)
 #: Log lines that mean a component did not start, though the healthcheck passed
 #: (a hardened, read-only root filesystem once broke the TV-5 view this way).
-_STARTUP_ERRORS = ("Read-only file system", "failed to mount", "Traceback (most recent call last)")
+_STARTUP_ERRORS = (
+    "Read-only file system",
+    "Permission denied",
+    "No space left on device",
+    "failed to mount",
+    "Traceback (most recent call last)",
+)
 
 
 class SmokeError(Exception):

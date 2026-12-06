@@ -9699,7 +9699,7 @@ nova serve --experimental --tv5 --port 8080
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `TV5_SNAPSHOT_DIR` | `.nova/tv5_snapshots` | Directory for fine and coarse snapshot tiers. |
+| `TV5_SNAPSHOT_DIR` | `$NOVAFABRIC_HOME/tv5_snapshots` | Directory for fine and coarse snapshot tiers. |
 | `TV5_MAX_FINE_SNAPSHOTS` | `288` | Maximum number of fine-tier snapshots to retain. |
 | `TV5_MAX_COARSE_SNAPSHOTS` | `168` | Maximum number of coarse-tier snapshots to retain. |
 

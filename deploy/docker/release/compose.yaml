@@ -63,6 +63,13 @@ services:
     environment:
       NOVAFABRIC_HOME: /data/nova
       NOVAFABRIC_EVIDENCE_DIR: /data/capsules/evidence
+      # Everything nova writes outside its volumes defaulted to the read-only root (and to
+      # /home/nova, which the image does not create): keep it on the data volume. TMPDIR
+      # holds evidence bundles being verified (up to 1 GiB), too big for a RAM tmpfs.
+      NOVAFABRIC_AUDIT_LOG_PATH: /data/nova/audit/audit.jsonl
+      NOVAFABRIC_KEYRING_DIR: /data/nova/keyring
+      NOVAFABRIC_VIEWS_DIR: /data/nova/views
+      TMPDIR: /data/nova/tmp
       NOVAFABRIC_METADATA_BACKEND: postgres
       NOVAFABRIC_METADATA_DSN: postgresql://nova:${NOVA_POSTGRES_PASSWORD:?NOVA_POSTGRES_PASSWORD is not set - see README.md in this bundle}@postgres:5432/nova
       NOVAFABRIC_SERVER_BACKEND: postgres
