@@ -456,15 +456,9 @@ def _tagged_repo(
         compose = origin / "deploy" / "docker" / "release" / "compose.yaml"
         text = compose.read_text(encoding="utf-8")
         assert text.count(f"{IMAGE}:@VERSION@") == 1
-        compose.write_text(
-            text.replace(f"{IMAGE}:@VERSION@", f"{IMAGE}:{image_tag}"), encoding="utf-8"
-        )
+        compose.write_text(text.replace(f"{IMAGE}:@VERSION@", f"{IMAGE}:{image_tag}"), encoding="utf-8")
     subprocess.run([*git, "-C", str(origin), "add", "-A"], check=True)
-    env = {
-        **os.environ,
-        "GIT_COMMITTER_DATE": "@1700000000 +0000",
-        "GIT_AUTHOR_DATE": "@1700000000 +0000",
-    }
+    env = {**os.environ, "GIT_COMMITTER_DATE": "@1700000000 +0000", "GIT_AUTHOR_DATE": "@1700000000 +0000"}
     subprocess.run([*git, "-C", str(origin), "commit", "-q", "-m", "fixture"], check=True, env=env)
     subprocess.run([*git, "-C", str(origin), "tag", "v1.2.3"], check=True)
     sha = subprocess.run(
@@ -774,10 +768,7 @@ def test_the_sign_job_accepts_a_bundle_that_deploys_exactly_the_checked_image(
     [
         # A line the builder's regex skipped: unpinned and missing from bundle.json.
         (
-            [
-                _svc("nova", f"image: {OUR_REF}"),
-                _svc("worker", f"image: {IMAGE}:{VERSION_} # worker"),
-            ],
+            [_svc("nova", f"image: {OUR_REF}"), _svc("worker", f"image: {IMAGE}:{VERSION_} # worker")],
             [OUR_REF],
             "image line not in the form",
         ),
@@ -804,10 +795,7 @@ def test_the_sign_job_accepts_a_bundle_that_deploys_exactly_the_checked_image(
             "expected",
         ),
         (
-            [
-                _svc("nova", f"image: {OUR_REF}"),
-                _svc("other", f"image: {IMAGE}:9.9.9@{IMAGE_DIGEST}"),
-            ],
+            [_svc("nova", f"image: {OUR_REF}"), _svc("other", f"image: {IMAGE}:9.9.9@{IMAGE_DIGEST}")],
             [OUR_REF, f"{IMAGE}:9.9.9@{IMAGE_DIGEST}"],
             "expected",
         ),
@@ -919,9 +907,7 @@ def test_the_sign_step_signs_exactly_the_decided_assets(
         bin_dir,
     )
     assert proc.returncode == 0, proc.stderr
-    signed = [
-        line.split()[1] for line in log.read_text().splitlines() if line.startswith("sign-blob")
-    ]
+    signed = [line.split()[1] for line in log.read_text().splitlines() if line.startswith("sign-blob")]
     assert signed == [f"out/{name}" for name in expected]
 
 
@@ -963,6 +949,7 @@ def test_the_attach_step_uploads_exactly_the_decided_pairs_in_one_call(
     assert proc.returncode == 0, proc.stderr
     calls = log.read_text().splitlines()
     assert calls == ["release upload v1.2.3 --repo MSKazemi/novafabric " + " ".join(expected)]
+
 
 
 # --- An attached bundle must verify and equal the rebuild ---
@@ -1039,6 +1026,7 @@ def test_an_attached_bundle_whose_signature_fails_is_refused(tmp_path: Path) -> 
     assert outputs == {}
 
 
+
 # --- The upgrade smoke from the previous release's signed bundle ---------------
 
 
@@ -1106,17 +1094,13 @@ def _pair(version: str) -> list[str]:
 
 @needs_bash
 def test_the_newest_earlier_signed_bundle_is_fetched_and_verified(tmp_path: Path) -> None:
-    proc, outputs, calls = _previous(
-        tmp_path,
-        "0.112.0",
-        {
-            "v0.113.0": _pair("0.113.0"),  # newer: never an upgrade source
-            "v0.112.0": _pair("0.112.0"),  # this release
-            "v0.111.0-rc1": _pair("0.111.0-rc1"),  # not a plain release
-            "v0.111.0": _pair("0.111.0"),
-            "v0.110.0": _pair("0.110.0"),
-        },
-    )
+    proc, outputs, calls = _previous(tmp_path, "0.112.0", {
+        "v0.113.0": _pair("0.113.0"),  # newer: never an upgrade source
+        "v0.112.0": _pair("0.112.0"),  # this release
+        "v0.111.0-rc1": _pair("0.111.0-rc1"),  # not a plain release
+        "v0.111.0": _pair("0.111.0"),
+        "v0.110.0": _pair("0.110.0"),
+    })
     assert proc.returncode == 0, (proc.stdout, proc.stderr)
     assert outputs["previous"] == "novafabric-compose-0.111.0.tar.gz"
     assert (tmp_path / "previous" / "novafabric-compose-0.111.0.tar.gz").is_file()
@@ -1133,15 +1117,11 @@ def test_the_newest_earlier_signed_bundle_is_fetched_and_verified(tmp_path: Path
 
 @needs_bash
 def test_a_release_without_a_complete_signed_pair_is_skipped(tmp_path: Path) -> None:
-    proc, outputs, _ = _previous(
-        tmp_path,
-        "0.112.0",
-        {
-            "v0.112.0": _pair("0.112.0"),
-            "v0.111.0": ["novafabric-compose-0.111.0.tar.gz"],  # an interrupted upload
-            "v0.110.0": _pair("0.110.0"),
-        },
-    )
+    proc, outputs, _ = _previous(tmp_path, "0.112.0", {
+        "v0.112.0": _pair("0.112.0"),
+        "v0.111.0": ["novafabric-compose-0.111.0.tar.gz"],  # an interrupted upload
+        "v0.110.0": _pair("0.110.0"),
+    })
     assert proc.returncode == 0, proc.stderr
     assert outputs["previous"] == "novafabric-compose-0.110.0.tar.gz"
     assert "::warning::v0.111.0 carries no complete signed Compose bundle pair" in proc.stdout
@@ -1150,15 +1130,11 @@ def test_a_release_without_a_complete_signed_pair_is_skipped(tmp_path: Path) -> 
 @needs_bash
 @pytest.mark.parametrize("version", ["0.110.0", "0.111.0"])
 def test_no_earlier_bundle_means_no_upgrade_smoke(tmp_path: Path, version: str) -> None:
-    proc, outputs, calls = _previous(
-        tmp_path,
-        version,
-        {
-            "v0.111.0": ["release-manifest.json"],
-            "v0.110.0": _pair("0.110.0") if version == "0.110.0" else ["release-manifest.json"],
-            "v0.109.0": _pair("0.109.0"),  # before the first release with a bundle: never used
-        },
-    )
+    proc, outputs, calls = _previous(tmp_path, version, {
+        "v0.111.0": ["release-manifest.json"],
+        "v0.110.0": _pair("0.110.0") if version == "0.110.0" else ["release-manifest.json"],
+        "v0.109.0": _pair("0.109.0"),  # before the first release with a bundle: never used
+    })
     assert proc.returncode == 0, proc.stderr
     assert outputs["previous"] == ""
     # expected for the first release with a bundle; a later one is warned about
@@ -1170,9 +1146,7 @@ def test_no_earlier_bundle_means_no_upgrade_smoke(tmp_path: Path, version: str) 
 @needs_bash
 def test_a_previous_bundle_whose_signature_fails_fails_the_run(tmp_path: Path) -> None:
     proc, outputs, _ = _previous(
-        tmp_path,
-        "0.111.0",
-        {"v0.111.0": _pair("0.111.0"), "v0.110.0": _pair("0.110.0")},
+        tmp_path, "0.111.0", {"v0.111.0": _pair("0.111.0"), "v0.110.0": _pair("0.110.0")},
         cosign_rc=1,
     )
     assert proc.returncode != 0
@@ -1184,27 +1158,19 @@ def test_a_previous_bundle_whose_signature_fails_fails_the_run(tmp_path: Path) -
 @needs_bash
 def test_versions_are_ordered_numerically_not_as_text(tmp_path: Path) -> None:
     # 0.110.10 is newer than 0.110.9; as text it sorts before it
-    proc, outputs, _ = _previous(
-        tmp_path,
-        "0.110.11",
-        {
-            "v0.110.11": _pair("0.110.11"),
-            "v0.110.10": _pair("0.110.10"),
-            "v0.110.9": _pair("0.110.9"),
-        },
-    )
+    proc, outputs, _ = _previous(tmp_path, "0.110.11", {
+        "v0.110.11": _pair("0.110.11"),
+        "v0.110.10": _pair("0.110.10"),
+        "v0.110.9": _pair("0.110.9"),
+    })
     assert proc.returncode == 0, proc.stderr
     assert outputs["previous"] == "novafabric-compose-0.110.10.tar.gz"
     second = tmp_path / "second"
     second.mkdir()
-    proc, outputs, _ = _previous(
-        second,
-        "0.110.10",
-        {
-            "v0.110.10": _pair("0.110.10"),
-            "v0.110.9": _pair("0.110.9"),
-        },
-    )
+    proc, outputs, _ = _previous(second, "0.110.10", {
+        "v0.110.10": _pair("0.110.10"),
+        "v0.110.9": _pair("0.110.9"),
+    })
     assert proc.returncode == 0, proc.stderr
     assert outputs["previous"] == "novafabric-compose-0.110.9.tar.gz"
 
@@ -1223,6 +1189,45 @@ def test_the_manifest_records_the_chart_digest_helm_pull_printed() -> None:
     assert '--chart "$CHART@$CHART_DIGEST"' in step["run"]
 
 
-def test_an_attached_manifest_s_charts_are_compared_only_when_it_has_them() -> None:
-    run = _step("check", "Compare with the manifest already attached")["run"]
-    assert '*(("charts",) if "charts" in old else ())' in run
+def _attached_comparison() -> str:
+    run = str(_step("check", "Compare with the manifest already attached")["run"])
+    match = re.search(r"<<'PY'\n(?P<code>.*?)\nPY\n", run, re.DOTALL)
+    assert match, "the attached-manifest comparison moved; update this test"
+    return match.group("code")
+
+
+_CHART = {"repository": "ghcr.io/o/charts/novafabric", "version": "1.2.3", "digest": "sha256:" + "c" * 64}
+_V1 = {"version": "1.2.3", "source": {"git_sha": "a" * 40}, "images": []}
+
+
+@pytest.mark.parametrize(
+    ("attached", "now", "ok", "message"),
+    [
+        (_V1, {**_V1, "charts": [_CHART]}, True, ""),  # v0.110.0: v1 attached, v2 now
+        ({**_V1, "charts": [_CHART]}, {**_V1, "charts": [_CHART]}, True, ""),
+        (
+            {**_V1, "charts": [_CHART]},
+            {**_V1, "charts": [{**_CHART, "digest": "sha256:" + "d" * 64}]},
+            False,
+            "charts: attached",
+        ),
+        ({**_V1, "charts": [_CHART]}, _V1, False, "charts: attached"),  # chart dropped
+        (_V1, {**_V1, "images": [{"repository": "r/x", "digest": "sha256:" + "e" * 64}]}, False, "images: attached"),
+    ],
+)
+def test_the_attached_manifest_comparison(
+    tmp_path: Path, attached: dict[str, Any], now: dict[str, Any], ok: bool, message: str
+) -> None:
+    old, new = tmp_path / "old.json", tmp_path / "new.json"
+    old.write_text(json.dumps(attached), encoding="utf-8")
+    new.write_text(json.dumps(now), encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, "-I", "-c", _attached_comparison(), str(old), str(new)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert (proc.returncode == 0) is ok, proc.stderr
+    assert message in proc.stderr
+    assert "Traceback" not in proc.stderr

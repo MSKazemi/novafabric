@@ -15,15 +15,18 @@
 
 """Write and check a release manifest: one JSON file naming every release artifact.
 
-Experimental, offline, standard library only (issue #221, first slice). Not yet
-called by any release workflow, and the manifest is **not signed** in this slice:
-it detects a file that changed between the place the manifest was made and the
-place it is checked, not a manifest replaced together with the files.
+Experimental, offline, standard library only (issue #221). The release check
+(``.github/workflows/verify-release.yml``) writes the manifest after publication
+and signs it; this script neither signs nor checks a signature, so on its own it
+detects a file that changed after the manifest was made, not a manifest replaced
+together with the files.
 
 ``generate`` reads a directory of release artifacts (wheel, sdist, Helm chart
 ``.tgz``, SBOM, ...) and writes a deterministic manifest: the version, the source
 commit (and tag), each artifact's name, kind, size and SHA-256, and each
-container image by digest. The output is canonical JSON (sorted keys, no
+container image by digest; with ``--chart``, also each Helm chart's OCI
+repository and digest, which makes it format version 2 (without one it stays
+format version 1). The output is canonical JSON (sorted keys, no
 insignificant whitespace, ASCII only, one trailing newline) with no timestamp,
 so the same inputs always give the same bytes, and so the same digest. It reads
 the directory the way ``verify`` does: opened once, every file opened relative
@@ -39,12 +42,14 @@ the files hashed are the ones in the directory as it was when the check began,
 even if its path is changed while the check runs. Image digests are checked
 for form only: comparing them with a registry needs the network and is not
 done here (``scripts/verify_airgap_release.py`` compares them with image
-archives that sit in the directory).
+archives that sit in the directory). Chart digests are listed as not checked.
 
 Usage:
     python3 scripts/release_manifest.py generate --dir dist/ --version 0.110.0 \\
         --git-sha <40-hex commit> [--tag v0.110.0] \\
-        [--image ghcr.io/mskazemi/novafabric@sha256:<64-hex>] --out release-manifest.json
+        [--image ghcr.io/mskazemi/novafabric@sha256:<64-hex>] \\
+        [--chart oci://ghcr.io/mskazemi/charts/novafabric@sha256:<64-hex>] \\
+        --out release-manifest.json
     python3 scripts/release_manifest.py verify --manifest release-manifest.json \\
         --dir downloaded/ [--json]
 
@@ -73,9 +78,8 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 MANIFEST_KIND = "novafabric-release-manifest"
-#: Version 2 adds ``charts`` (the Helm chart's OCI digest); a manifest without a chart is
+#: Version 2 adds ``charts`` (the Helm chart's OCI digest). A manifest without a chart is
 #: still written as version 1, byte for byte as before, so signed version-1 manifests stay valid.
-FORMAT_VERSION = 2
 SUPPORTED_FORMAT_VERSIONS = (1, 2)
 
 EXIT_OK = 0

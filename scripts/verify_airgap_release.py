@@ -840,6 +840,8 @@ def _print_text(report: AirgapReport) -> None:
         print(f"EXTRA     {name}")
     for reference in base.images_unchecked:
         print(f"not checked offline: image {reference} (no archive of it in the directory)")
+    for reference in base.charts_unchecked:
+        print(f"not checked offline: chart {reference} (a registry digest needs the network)")
     if report.exit_code() == 0:
         print(
             f"verified {len(base.verified)} artifact(s) and "
