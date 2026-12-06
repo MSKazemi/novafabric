@@ -261,6 +261,15 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **The local test suite no longer fails on a maintainer's own machine (developer tooling).**
+  Two kinds of test failed on every local full run and never in CI. Every push then needed the gate skipped.
+  - The release-workflow fixture ran `git` with the developer's global config. An `init.templateDir`
+    that installs a commit hook refused the fixture's commit, which failed 11 tests. The fixture now
+    runs `git` with no global or system config, so a developer's settings cannot change it.
+  - Three CI-workflow guards judged every file in `.github/workflows/`. That included a workflow the
+    public git ignores because it lives only in a mirror sharing the tree. The guards now skip files
+    the git ignores. A new workflow that is not committed yet is still checked.
+
 - **The release check could miss a release's signed bundle or manifest under load.** Its asset
   checks piped `printf` into `grep -q` in steps that run `set -euo pipefail`. Bash's `printf`
   writes one line at a time, and `grep -q` exits at the first match. A later write was then killed

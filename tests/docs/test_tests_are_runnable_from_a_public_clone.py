@@ -25,6 +25,8 @@ from pathlib import Path
 
 import pytest
 
+from docs._workflow_files import public_workflow_paths
+
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # Trees the public git never contains.
@@ -172,7 +174,7 @@ def test_no_workflow_command_depends_on_a_private_path() -> None:
     document as provenance without reading it.
     """
     tracked = _tracked()
-    workflows = sorted((_REPO_ROOT / ".github" / "workflows").glob("*.yml"))
+    workflows = public_workflow_paths(_REPO_ROOT, "*.yml")
     offenders: list[str] = []
 
     pattern = re.compile(
