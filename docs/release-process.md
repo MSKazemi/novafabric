@@ -283,9 +283,8 @@ Two limits remain:
 - The cluster runs an image built from the tag's commit, not the digest `release-image.yml`
   publishes. That workflow runs in parallel with this one, and nothing waits for it.
 - The push job packages the chart again rather than pushing the file the gate installed. It uses
-  a different Helm version (3.16.4; the gate uses 3.22.1). A packaged chart holds the templates and
-  values unrendered, and the installing client renders them, so the two archives differ only in
-  their metadata and file times.
+  the same Helm version (3.22.1) and the same flags, and a packaged chart holds the templates and
+  values unrendered, so the two archives differ only in their file times.
 
 If the gate fails on a real chart problem, fix it and release a new patch version. Its gate starts
 from the newest release whose chart and image were published, so the failed version is skipped. If

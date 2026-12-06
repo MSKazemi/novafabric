@@ -13,6 +13,11 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Changed
 
+- **One Helm version across the chart workflows.** The chart push (`publish-chart.yml`), the chart
+  toolchain check (`release-toolchain.yml`) and the post-release check (`verify-release.yml`) move
+  from Helm 3.16.4 to 3.22.1. That is the newest Helm 3 release and the version the Kind release
+  gate installs the chart with. A test keeps every Helm pin equal to the gate's.
+
 - **The Helm Kind job pins its Kubernetes version.** `helm-kind.yml` now installs Kind v0.33.0 with
   the `kindest/node:v1.37.0` image pinned by digest, instead of the Kind action's default, which
   could change with an action update. The chart's kubeconform check validates against the same

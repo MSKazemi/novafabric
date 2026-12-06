@@ -222,6 +222,22 @@ def test_smoke_covers_the_metadata_store_bootstrap() -> None:
     assert '_TENANT_TABLES = ("runs", "capsules", "signatures", "retention_policies")' in postgres
 
 
+def test_every_workflow_installs_the_helm_the_kind_gate_proves() -> None:
+    # The gate installs the chart with one Helm; the push and the checks must use the same.
+    gate = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    (job,) = gate["jobs"].values()
+    expected = job["env"]["HELM_VERSION"]
+    pins: dict[str, str] = {}
+    for path in sorted((REPO / ".github" / "workflows").glob("*.yml")):
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for name, spec in (doc.get("jobs") or {}).items():
+            for step in spec.get("steps") or []:
+                if str(step.get("uses", "")).startswith("azure/setup-helm@"):
+                    pins[f"{path.name}:{name}"] = str((step.get("with") or {}).get("version"))
+    assert {"publish-chart.yml:chart", "release-toolchain.yml:chart-toolchain"} <= set(pins)
+    assert {k: v for k, v in pins.items() if v != expected} == {}
+
+
 def test_the_kind_node_image_is_pinned_and_matches_the_schema_check() -> None:
     kind = next(s for s in _steps() if str(s.get("uses", "")).startswith("helm/kind-action@"))
     assert re.fullmatch(r"v\d+\.\d+\.\d+", kind["with"]["version"])
