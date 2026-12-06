@@ -12,10 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The ``golden-capsule`` job's artifact: an exact allowlist of synthetic proof files.
+"""The ``golden-capsule`` job's artifact: an exact allowlist of synthetic files.
 
-It must carry each variant's positive ``nova verify --json`` result for both profiles,
-and nothing that could hold key material, a capsule tree or a runner home directory.
+It must carry each variant's ``nova verify --json`` result for both profiles (the
+zero-key one records an unsealed capsule, ``valid: false``, by design), and nothing that
+could hold key material, a capsule tree or a runner home directory.
 """
 
 from __future__ import annotations
@@ -65,17 +66,17 @@ def test_the_artifact_is_exactly_the_allowlist() -> None:
     assert paths == ALLOWLIST
 
 
-def test_both_variants_positive_verifier_proofs_are_uploaded() -> None:
-    paths = str(_upload()["path"])
-    for variant in VARIANTS:
-        assert f"{TEMP}/golden/*/{variant}/verify.json" in paths
-
-
-def test_nothing_that_can_hold_keys_capsules_or_a_home_is_uploaded() -> None:
+def test_only_negative_is_a_directory_every_other_entry_is_one_json_file() -> None:
+    # A directory entry such as golden/*/unsafe/ would also sweep in capsules/ (and with
+    # them any key or prompt text); only the negative verifier outputs are a directory.
     for line in str(_upload()["path"]).splitlines():
-        lowered = line.lower()
-        for word in ("key", ".pem", "trust", "capsules", "home", "**", "replays"):
-            assert word not in lowered, f"{line.strip()!r} could collect {word!r}"
+        entry = line.strip()
+        if not entry:
+            continue
+        if entry.endswith("/"):
+            assert entry == f"{TEMP}/golden/*/negative/", entry
+        else:
+            assert entry.endswith(".json") and "**" not in entry, entry
 
 
 def test_retention_and_failure_semantics_are_unchanged() -> None:
@@ -85,10 +86,10 @@ def test_retention_and_failure_semantics_are_unchanged() -> None:
     assert _upload()["if-no-files-found"] == "warn"
 
 
-def test_the_proof_check_runs_after_the_walkthrough_and_before_the_upload() -> None:
+def test_the_result_check_runs_after_the_walkthrough_and_before_the_upload() -> None:
     names = [str(s.get("name", "")) for s in _job()["steps"]]
     walk = next(i for i, n in enumerate(names) if n.startswith("EvidenceLab walkthrough"))
-    check = names.index("Every positive verifier proof was written")
+    check = names.index("Every variant's verifier result was written")
     upload = next(i for i, n in enumerate(names) if n.startswith("Upload the golden-capsule"))
     assert walk < check < upload
     assert "if" not in _job()["steps"][check]  # runs only when the walkthrough succeeded
@@ -102,7 +103,7 @@ def _run_check(tmp_path: Path, present: set[tuple[str, str]], empty: bool = Fals
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text("" if empty else '{"valid": true}\n', encoding="utf-8")
     return subprocess.run(
-        ["bash", "-e", "-c", str(_step("Every positive verifier proof was written")["run"])],
+        ["bash", "-e", "-c", str(_step("Every variant's verifier result was written")["run"])],
         env={"PATH": "/usr/bin:/bin", "RUNNER_TEMP": str(tmp_path)},
         capture_output=True,
         text=True,
@@ -116,7 +117,7 @@ needs_bash = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash
 
 
 @needs_bash
-def test_the_proof_check_passes_when_all_four_proofs_exist(tmp_path: Path) -> None:
+def test_the_result_check_passes_when_all_four_results_exist(tmp_path: Path) -> None:
     proc = _run_check(tmp_path, ALL)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "::error::" not in proc.stdout
@@ -124,7 +125,7 @@ def test_the_proof_check_passes_when_all_four_proofs_exist(tmp_path: Path) -> No
 
 @needs_bash
 @pytest.mark.parametrize("missing", sorted(ALL))
-def test_the_proof_check_fails_naming_a_missing_proof(
+def test_the_result_check_fails_naming_a_missing_result(
     tmp_path: Path, missing: tuple[str, str]
 ) -> None:
     proc = _run_check(tmp_path, ALL - {missing})
@@ -135,7 +136,7 @@ def test_the_proof_check_fails_naming_a_missing_proof(
 
 
 @needs_bash
-def test_an_empty_proof_counts_as_missing(tmp_path: Path) -> None:
+def test_an_empty_result_counts_as_missing(tmp_path: Path) -> None:
     proc = _run_check(tmp_path, ALL, empty=True)
     assert proc.returncode == 1
     assert proc.stdout.count("::error::") == 4

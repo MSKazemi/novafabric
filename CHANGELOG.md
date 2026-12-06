@@ -17,7 +17,7 @@ longer forwards the submitting shell's environment (ADR-0270).
   `unsafe/verify.json` and `corrected/verify.json` for both profiles. A reviewer can see the
   verifier's checks, and tell the unsigned `zero-key` capsule from the one sealed under the pinned
   local CA, without re-running the job. A new step fails the job when the walkthrough passes but a
-  proof file is missing. The upload stays an allowlist of synthetic files: no capsule tree, signing
+  verifier result is missing. The upload stays an allowlist of synthetic files: no capsule tree, signing
   key or home directory. `tests/docs/test_golden_capsule_ci_artifacts.py` pins it. Refs #225.
 
 - **One Helm version across the chart workflows.** The chart push (`publish-chart.yml`), the chart
