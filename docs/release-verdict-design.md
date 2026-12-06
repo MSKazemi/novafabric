@@ -247,12 +247,14 @@ published and partial promotions; staleness; informational checks; severity orde
 `pull_request` runs at the same SHA being ignored while an accepted-event fork run is
 `INVALID`; null `head_repository` and `head_branch` values; the run-id tie-break; digest
 sensitivity to every manifest field; the peeled-commit rule; the exact failure instructions;
-and that no workflow references the new functions.
+and that no publishing workflow references the new functions (only the report-only dry run
+does).
 
 ## Dry run (works today)
 
 `release-verdict-dry-run.yml` evaluates this verdict for one release tag and only reports it.
-Dispatch it from `main`, so the evaluator is `main`'s copy rather than the candidate's:
+It runs only when dispatched from `main` (a dispatch from another ref is skipped), so the
+evaluator is `main`'s copy rather than the candidate's:
 
 ```bash
 gh workflow run release-verdict-dry-run.yml --ref main -f tag=v0.110.0
@@ -265,7 +267,9 @@ It reads the facts from the GitHub API, never from the candidate's files:
 - the package version in that commit's `pyproject.toml`;
 - the runs and jobs of every implemented check in the manifest on that commit.
 
-It prints one line per check and the verdict, to the log and the job summary. Two simplifications
+It prints one line per check and the verdict, to the log and the job summary. A check whose run
+is still going, or that has no usable run yet, is reported `PENDING`: a gate would wait for it, and
+fail it only at its timeout. Two simplifications
 apply until the owner decides decisions 2 and 13 below. No authorization record exists, so a dry
 run always lacks one and reports `BLOCK`. Promotion is assumed `none`. The run exits 0 whatever
 the verdict, and no publishing workflow waits on it. The same report runs locally with
@@ -276,8 +280,8 @@ For v0.110.0, run on 2026-12-06, the dry run reported:
 | Check | Result |
 |---|---|
 | `ci`, `collector-ci`, `license-policy`, `metadata-store-security-gate` | pass on the tag's commit |
-| `pip-audit` | fail: its only run on that commit was more than 24 hours old (decision 3) |
-| `npm-audit` | fail: no run on that commit (decision 3) |
+| `pip-audit` | pending: its only run on that commit was more than 24 hours old, so a release would fail it at the timeout (decision 3) |
+| `npm-audit` | pending: no run on that commit, so a release would fail it at the timeout (decision 3) |
 | `golden-capsule`, `oci-candidate-scan`, `helm-candidate-smoke`, `build-integrity` | block: still marked not implemented in the manifest |
 | Authorization | block: none recorded |
 
