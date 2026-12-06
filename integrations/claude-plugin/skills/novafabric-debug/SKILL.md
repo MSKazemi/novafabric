@@ -1,0 +1,67 @@
+---
+name: novafabric-debug
+description: Use when a user wants to debug why a recorded agent run (Run Capsule) failed, looks incomplete, or does not verify — "why did this capture fail", "my capsule won't verify", "no model calls were recorded", "what status did run X end with". Read-only triage from the MCP evidence server's summary and verification results. Separates recorded evidence, derived inference and unknown or unsupported; never replays, redacts or shows prompt text.
+---
+
+# Debug a recorded agent run with NovaFabric (read-only)
+
+Triage for a Run Capsule that failed, is incomplete or does not verify. It reads only. It
+never re-runs the agent, rewrites the capsule or shows prompt or response text. **Experimental**:
+it rests on the MCP evidence server (`nova mcp serve`, new in v0.110.0), whose tool names and
+result fields may still change. For a plain "is it intact" question use `novafabric-audit`.
+
+## Tools you may use
+
+Only the read-only tools `list_capsules`, `get_capsule_summary` and `verify_capsule` of the
+`novafabric-evidence` MCP server (Claude Code names them
+`mcp__novafabric-evidence__<tool>`), or the read-only CLI `nova validate <capsule-dir>` and
+`nova verify <capsule-dir>`. If the server is not registered, say so and point to the
+`novafabric-instrument` skill (step 8); do not register it unasked.
+
+Do **not** run `nova replay` (its default `mocked` mode re-runs the agent, and other tools it
+calls may run live), `nova redact` (rewrites the capsule, breaks the seal), `nova capture`
+or anything that deletes or publishes. If the user wants a replay, explain what it would run
+and ask first.
+
+## Procedure
+
+1. `get_capsule_summary` for the capsule. Note `fields.status`, the call counts, the times, and
+   `withheld_fields`. If the call returns `isError`, read `error.code`:
+
+   | `error.code` | What it records | Next step |
+   |---|---|---|
+   | `capsule_not_found` | no directory of that name in scope | `list_capsules`, copy the name exactly |
+   | `ambiguous_capsule` | two scope directories hold that name | pass `root` |
+   | `capsule_unreadable` | the manifest is a link, special file, too large, or not valid | tell the user; do not guess its content |
+   | `outside_scope` | the capsule entry is a symbolic link | tell the user; do not follow it |
+   | `timeout` or `busy` | the server hit its per-call limit | retry later or restart the server |
+
+2. `verify_capsule`. Read `errors` literally. `sealed: false` is the expected result of a
+   capture made before sealing was set up; it is not a tamper finding.
+3. Answer in three parts, each sentence in exactly one:
+   - **Recorded evidence:** fields a tool returned, named, with the tool.
+   - **Derived inference:** conclusions, marked as inference, naming the field they rest on.
+   - **Unknown or unsupported:** what the evidence cannot show.
+
+## Reading common cases
+
+| Recorded evidence | Inference you may draw | Still unknown |
+|---|---|---|
+| `fields.status` is not `success` | the captured command did not end cleanly | why; the error text is withheld |
+| `fields.model_call_count: 0` | no model call was recorded | whether the agent made none, or the client was not hooked |
+| `sealed: false`, `valid: false`, error says no seal | the capture was not sealed | nothing here is tamper-evident |
+| `capsule_binding_ok: false` and an error names a file | that evidence file differs from the sealed digest | who changed it, and when |
+| `evidence_files` lacks a file you expect | partial provenance | whether it was never written or was removed |
+
+For a "no model calls recorded" capsule, the next step the user can take (ask first) is to
+read `nova capture --help` and check `outputs/stderr.txt` in the capsule for
+`hook install failed`. Do not claim a replay or a fidelity result for such a capsule: with
+zero recorded calls a replay compares nothing.
+
+## Limits to state
+
+- Withheld by design: prompts, responses, tool arguments, command line, host, paths.
+- `verify_capsule` is offline and self-contained: signer identity is `self-asserted` and time is
+  untrusted unless the user runs `nova verify --ca-bundle … --tsa-ca-bundle …`.
+- No structural diff, lineage, replay or export tool exists in the server; say "unsupported
+  here" and offer the CLI only as something the user may choose to run.

@@ -11,6 +11,17 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+### Added
+
+- **Two read-only Claude Code skills, `novafabric-audit` and `novafabric-debug` (experimental).**
+  They answer questions about recorded Run Capsules through the evidence server's three tools
+  (`list_capsules`, `get_capsule_summary`, `verify_capsule`), and every answer separates recorded
+  evidence, derived inference and unknown or unsupported operations. They never replay, redact,
+  delete or show prompt text, and say "unsupported here" for a diff, lineage or replay question,
+  because the server has no such tool yet. Tests pin the tool and argument names to the server's
+  `tools/list`, forbid mutating commands in the skills, and compare the skills' tamper and
+  zero-call examples with real server results. No model API is needed. Refs #247.
+
 ### Changed
 
 - **Docs no longer contradict what shipped.**

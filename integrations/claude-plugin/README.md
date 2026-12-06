@@ -6,12 +6,15 @@ A Claude Code plugin that helps you **instrument** a Python AI agent with NovaFa
 commands they describe, through Claude Code's normal permission prompts. The plugin has no
 hooks, no MCP server, no executables and no network endpoints of its own.
 
-It bundles two skills:
+It bundles four skills (the last two are read-only and use the experimental MCP evidence
+server; see below):
 
 | Skill | What it does | Say something like |
 |---|---|---|
 | `novafabric-instrument` | Capture a Python agent's runs as Run Capsules (replayable folders you own), validate them, verify the seal once sealing is configured, then replay or export a signed Evidence Bundle. | *"instrument my agent with NovaFabric"*, *"capture my agent runs"*, *"make my agent auditable"* |
 | `novafabric-deploy` | Deploy the Helm chart's default multi-user REST API server (`nova server start`), or the experimental dashboard (`nova serve`), to Kubernetes or Docker. | *"deploy NovaFabric"*, *"install the NovaFabric helm chart"*, *"run NovaFabric on k8s"* |
+| `novafabric-audit` | Check recorded runs without changing them: list capsules, read a summary, verify the seal offline. Every answer separates recorded evidence, derived inference and what is unknown or unsupported. **Experimental.** | *"audit my agent runs"*, *"is this capsule tampered with"* |
+| `novafabric-debug` | Triage a capsule that failed, looks incomplete or does not verify, from the same read-only results. **Experimental.** | *"why won't this capsule verify"*, *"no model calls were recorded"* |
 
 ## Install
 
@@ -141,5 +144,5 @@ key), then replays it, diffs it, traces lineage, and gates promotion on policy. 
 - `nova replay` defaults to `mocked`, which re-runs the agent: recorded model responses and
   supported tool surfaces are served, and every other tool runs live.
 
-Both skills state these limits inline so you deploy and instrument with eyes open. This
+The skills state these limits inline so you deploy, instrument and audit with eyes open. This
 plugin is not submitted to any public plugin directory.
