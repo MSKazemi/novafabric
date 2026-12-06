@@ -504,3 +504,24 @@ def test_a_non_release_tag_is_refused_before_packaging(tmp_path: Path, bad: str)
 def test_the_script_installs_a_packaged_chart() -> None:
     text = _script()
     assert '[[ -f "$CHART" && "$CHART" == *.tgz ]]' in text
+
+
+def test_no_release_older_than_the_floor_is_used(tmp_path: Path) -> None:
+    # 0.109.0's stock chart crash-loops in server mode on one database; a lifecycle
+    # starting there tests that old defect, not the release being published.
+    rc, out, log = _resolve_published(tmp_path, ["v0.108.0", "v0.109.0"], tree="0.111.0")
+    assert rc != 0
+    assert out == ""
+    assert "::error::No published" in log
+
+
+def test_a_release_rehearsal_below_the_floor_skips_with_a_warning(tmp_path: Path) -> None:
+    rc, out, log = _resolve_published(
+        tmp_path, ["v0.109.0", "v0.110.0"], tree="0.110.0", release_tag="v0.110.0"
+    )
+    assert rc == 0
+    assert out == "version=\n"
+    assert "::warning::" in log
+    assert _step("Upgrade from the published release, roll back")["if"] == (
+        "steps.published.outputs.version != ''"
+    )

@@ -271,7 +271,8 @@ same tag from publishing.
    job.
 2. Build an image from the same commit.
 3. Run the full Kind lifecycle: install, authenticated smoke, upgrade, rollback, then an upgrade
-   from the newest release older than the tag followed by a rollback.
+   from the newest release older than the tag followed by a rollback. Releases before 0.110.0 are
+   never used as the starting point: their stock chart crash-loops in server mode on one database.
 
 The `chart` job, the only one that pushes, needs `kind`. A chart that fails there never reaches
 GHCR.
