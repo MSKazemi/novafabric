@@ -204,6 +204,7 @@ in [SECURITY.md](../SECURITY.md).
 
 ## See also
 
+- [Standards evidence matrix](standards-evidence-matrix.md) — ten claims mapped to code, tests and limits at a pinned commit, including wording that does not match the code
 - [Assurance cases](assurance-cases.md) — the receipts-not-verdicts model in detail
 - [Concepts](concepts.md) — what a capsule contains and why
 - [Benchmarks](benchmarks.md) — measured overhead, every number with its command and hardware
