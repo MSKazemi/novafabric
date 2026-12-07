@@ -385,6 +385,7 @@
           "minimum": 0
         },
         "first_token_ms": {
+          "description": "Client-side milliseconds; despite the name, not necessarily the time to the first token. The start and stop points depend on the capture path. openai and anthropic SDK hooks: from the SDK returning the stream object to the workload reading the first stream item of any kind, metadata included. Ollama wire capture: from the response headers to the first NDJSON object read. Bedrock wire capture: from the request to the first body bytes read. Every path includes any delay before the workload reads. null: not timed.",
           "oneOf": [
             {
               "type": "integer",
