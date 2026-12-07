@@ -169,14 +169,36 @@ purpose:
 - **Logs.** Container stdout and the server's structured logs
   (`--log-format json`), retained by whatever log system you run.
 
+### What each path bills
+
+Prices belong to the provider and change, so this table names resources, not
+amounts. The cloud rows are the OpenTofu examples above (both **experimental**),
+which no workflow has applied.
+
+| Path | Billed resources it creates | Still billed after teardown | Defaults that set the bill |
+|---|---|---|---|
+| On-premises / any Linux host (Compose, Ansible, the Helm chart on your cluster) | None of its own: it runs on hosts, storage and backup systems you already operate | What the teardown keeps by default: the Ansible data directory and backups (`deploy/ansible/uninstall.yml`), Compose volumes after `docker compose down`, the chart's PVCs after `helm uninstall` | Storage grows with every capsule ([sizing guide](sizing-guide.md)) |
+| AWS (`aws-ec2`) | One EC2 instance with an encrypted gp3 root volume (`os_disk_gib = 20`) and one encrypted gp3 data volume (`disk_gib = 50`). A public IPv4 address only if you ask for one (`associate_public_ip_address = false` by default) | The data volume. With `keep_disk_on_destroy = true`, `tofu destroy` is refused; once you take the volume out of state and destroy the rest, it stays in your account and keeps billing until you delete it ([teardown](../../deploy/iac/examples/aws-ec2/README.md#teardown)) | `region` (required): the region sets the price list. Size tiers map to `t3.medium`, `m7i.xlarge` and `m7i.2xlarge`; `instance_type` overrides them. With no public IP, the first boot needs a route out that you provide and pay for: a NAT gateway, or a mirror in `package_index_url` |
+| Google Cloud (`gcp-compute`) | One Compute Engine VM with a `pd-balanced` boot disk (`os_disk_gib = 20`) and one `pd-balanced` data disk (`disk_gib = 50`). An ephemeral external IPv4 address only if you ask for one (`assign_public_ip = false` by default) | The data disk, in the same way (`keep_disk_on_destroy = true`; [teardown](../../deploy/iac/examples/gcp-compute/README.md#teardown)) | `region` (required) and `zone` (required). Size tiers map to `e2-medium`, `e2-standard-4` and `e2-standard-8`; `machine_type` overrides them. With no external IP, the first boot needs a route out that you provide and pay for: Cloud NAT, or a mirror in `package_index_url` |
+| Azure | No example exists, so this repository creates nothing to bill. Issue #240 tracks one (**future design**) | — | — |
+
 ## Data residency and identity ownership
 
 Every path above is self-hosted, so capsules, registries and backups stay on
 storage you provision. Jurisdiction-aware capsule placement is a separate,
 **experimental** feature: see [Data residency](data-residency.md). Identity
 stays with you: a local token generated on the host, offline ed25519 tokens
-signed by your own key, or your OIDC identity provider. NovaFabric runs no
-identity service of its own.
+signed by your own key, or your OIDC identity provider (`oidc_issuer_url` in
+both cloud examples). NovaFabric runs no identity service of its own, and the
+OpenTofu examples (both **experimental**, never applied by any workflow) run
+with your cloud credentials, not with any of its own.
+
+| Path | Where the data lives, and who chooses | Encryption the path sets | Cloud identity the host gets | Admin access by default |
+|---|---|---|---|---|
+| On-premises / any Linux host | The data directory or volumes on storage you provision | None of its own; your storage's encryption applies | None | Whatever you already run |
+| AWS (`aws-ec2`) | The data volume in your account, in the region you choose (`region` (required)) and the subnet's availability zone | encrypted gp3 root and data volumes. The example names no `kms_key_id`, so the key is your account's default for EBS encryption ([AWS: EBS encryption](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-encryption.html)) | None: `iam_instance_profile = null` | No SSH key (`key_name = null`) and, in the security group the example creates, no SSH rule until you name `admin_cidrs` (`admin_cidrs = []`). The example suggests Session Manager with an instance profile you control |
+| Google Cloud (`gcp-compute`) | The data disk in your project, in the region and zone you choose (`region` (required), `zone` (required)) | no customer-managed key: the example sets no `disk_encryption_key` | None: `service_account_email = null` | OS Login on and project-wide SSH keys blocked. The example adds no SSH rule until you name `admin_cidrs` (`admin_cidrs = []`), but your network's existing rules still apply: the auto-created `default` network allows SSH from anywhere ([example README](../../deploy/iac/examples/gcp-compute/README.md#what-it-creates)). The example suggests OS Login through IAP |
+| Azure | No example exists (#240) | — | — | — |
 
 ## Operations checklists
 
