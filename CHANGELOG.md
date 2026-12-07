@@ -493,7 +493,8 @@ longer forwards the submitting shell's environment (ADR-0270).
   - `get_object_checked` now applies the residency policy to chain-log keys too.
   - If you mapped a tenant after it had written chain-log objects to the default backend, the router
     no longer reads them from there (as already true of its capsule data). They still appear in
-    listings; move them to the regional backend yourself.
+    listings; move them to the regional backend yourself. Until those objects are moved, reading
+    those chains and appending to those runs fails.
 
 - **The local test suite no longer fails on a maintainer's own machine (developer tooling).**
   Two kinds of test failed on every local full run and never in CI. Every push then needed the gate skipped.
