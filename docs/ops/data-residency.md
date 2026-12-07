@@ -62,14 +62,20 @@ Three rules, enforced not documented:
   `default` backend refuses those writes too (`JurisdictionRoutingError`),
   as it does for keys outside the `capsules/{tenant}/…` and
   `_capsule_log/{tenant}/…` layouts.
+
+  Mapping a tenant later does not move its data. Objects written to the default
+  backend before the mapping stay there, and the router no longer reads them from
+  it. Until you move the tenant's `capsules/{tenant}/…` and
+  `_capsule_log/{tenant}/…` objects to the regional backend, reading those chains
+  and appending to those runs fails. NovaFabric has no tool that moves them.
 - **Cross-border reads deny by default.** `get_object_checked(key, reader)`
   runs the ADR-0077 residency gate: same-jurisdiction always passes,
   cross-jurisdiction needs a directional grant, denial carries the reason.
   The gate applies only when the router is built with a `residency_policy`
   and the caller uses `get_object_checked`; without a policy, or through plain
   `get_object`, reads are not checked. It resolves a jurisdiction for
-  `capsules/{tenant}/…` keys only, and takes the reader's jurisdiction from the
-  caller without verifying it.
+  `capsules/{tenant}/…` and `_capsule_log/{tenant}/…` keys only, and takes the
+  reader's jurisdiction from the caller without verifying it.
 
 ## What is not built yet
 

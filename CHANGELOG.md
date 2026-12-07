@@ -157,13 +157,6 @@ longer forwards the submitting shell's environment (ADR-0270).
   error codes and every result field the skills name to the server, and compare the skills'
   tamper and zero-call examples with real server results. No model API is needed. Refs #247.
 
-### Fixed
-
-- **`--runner docker` no longer leaves a file the host cannot read in the capsule.**
-  - The container's Python wrote a root-owned, owner-only `sitecustomize.*.pyc` into the mounted capsule
-    directory, and the host-side residual secret scan then failed with `PermissionError`.
-  - The runner now sets `PYTHONDONTWRITEBYTECODE=1` in the container. An operator's `extra_env` still overrides it.
-
 ### Changed
 
 - **The operator playbook now describes v0.110.0 (#226).** Install pins, hashes, image and chart digests,
@@ -465,6 +458,12 @@ longer forwards the submitting shell's environment (ADR-0270).
   tooling).** `test_gate_mode_prints_a_known_tier_first` called `.venv/bin/python` directly, and
   in a fresh worktree `subprocess` raised before its "no .venv" skip could run.
 
+- **`--runner docker` no longer writes bytecode into the capsule.**
+  - The container's Python wrote a root-owned `__pycache__/sitecustomize.*.pyc` into the mounted
+    capsule directory. Under a restrictive umask such as `077` the host user could not read it, and
+    the host-side residual secret scan failed with `PermissionError`.
+  - The runner now sets `PYTHONDONTWRITEBYTECODE=1` in the container. An operator's `extra_env` still overrides it.
+
 - **`nova assure` no longer passes LLM01 (prompt injection) because a redaction proof exists.**
   The check reported PASS whenever `redaction-proof.json` was present, without reading it, and FAIL
   when it was absent. Secret redaction is not a prompt injection assessment.
@@ -481,7 +480,8 @@ longer forwards the submitting shell's environment (ADR-0270).
     proof. LLM02 used to report it as a missing file.
 
 - **A jurisdiction site seal is a signed claim, not proof of data residency.** Wording and tests
-  only: no signing, verification, routing or schema behaviour changed.
+  only: this change alters no signing, verification, routing or schema behaviour (the chain-log
+  routing fix below is a separate change).
   - A valid seal shows that the holder of the key registered for a jurisdiction signed a digest and
     that declared jurisdiction. Data, ciphertext, backups or replicas may still be stored, read or
     processed elsewhere, and `ResidencyPolicy` is a read-side decision only.
@@ -505,7 +505,6 @@ longer forwards the submitting shell's environment (ADR-0270).
     no longer reads them from there (as already true of its capsule data). They still appear in
     listings; move them to the regional backend yourself. Until those objects are moved, reading
     those chains and appending to those runs fails.
-
 
 - **The ClickHouse cost store now keeps a recorded cost.** Ingest ignored a model call's
   `nova.cost` and stored its own estimate, unlike `nova cost estimate` and `nova query`.
