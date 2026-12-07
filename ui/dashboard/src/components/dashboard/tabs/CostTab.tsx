@@ -124,8 +124,10 @@ function ReportPanel({ report }: { report: CostReport }) {
           <span className="ml-2 text-[var(--color-text-muted)]">
             {report.unpriced_models.join(', ')} — token counts above are exact; some or
             all calls of {report.unpriced_models.length === 1 ? 'this model' : 'these models'}{' '}
-            have no established USD cost and are not in the cost total. That does not
-            mean they were free.
+            are not in the cost total. That does not mean they were free. In the
+            ClickHouse store these calls have no established USD cost; the local capsule
+            report prices only from the built-in price table and ignores user price
+            catalogs and recorded costs.
           </span>
         </div>
       )}
