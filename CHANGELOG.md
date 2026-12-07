@@ -22,6 +22,13 @@ longer forwards the submitting shell's environment (ADR-0270).
   verifies and installs a bundle natively on linux/amd64 and linux/arm64, the platforms the
   release image ships. A bundle stays one architecture: build one per architecture
   ([air-gapped install §8.1, §8.3](docs/ops/air-gapped-install.md)).
+- **`nova verify` names the first appended record (experimental).** When the signature verifies and
+  the bytes before a line boundary of an event stream still match the sealed SHA-256,
+  `first_divergence` carries the record's `index` (0-based within that file), `granularity:
+  "record"` and an optional `appended_records` count, and the text report prints them. Edited,
+  removed or reordered records stay file-level with `index: null`: the seal holds one digest per
+  file.
+
 - **Sealing OTLP trace exports as evidence: tested and documented (experimental).** A test now
   runs OTel GenAI and OpenInference OTLP/JSON exports through ingest, seal and offline
   `nova verify`, and checks that an edited capsule fails. The user guide lists which fields are

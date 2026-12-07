@@ -3878,7 +3878,7 @@ original checks green.
 
 Options:
 - `--seal-config PATH` — path to `novaseal.yaml` (default: `$NOVAFABRIC_HOME/novaseal.yaml`, i.e. `~/.novafabric/novaseal.yaml` only when `NOVAFABRIC_HOME` is unset; env: `NOVAFABRIC_SEAL_CONFIG`)
-- `--json` — **experimental** (ADR-0301). Print one JSON object instead of the text report; exit code unchanged. Capsule directories with the local backend only (otherwise exit 2). Fields: `valid`, `sealed`, `signature_ok`, `pae_encoding`, `timestamp_ok` (`null` when the capsule carries no RFC 3161 token), `timestamp_present`, `timestamp_strict`, `log_integrity_ok`, `log_inclusion`, `log_notes`, `capsule_binding_ok`, `capsule_id_ok`, `ca_chain_checked`, `ca_chain_ok` (`null` when no CA bundle was used), additive: `ca_chain_validated_at` (the trusted timestamp's genTime the chain was validated at; `null` means verification time, ADR-0327), `manifest_file`, `unsealed_manifests`, `unsealed_refs`, `binding_errors` (why the capsule binding failed), `tsa_chain_checked`, `tsa_chain_ok`, `identity_trust` (`none` · `self-asserted` · `local-ca-pinned` · `ca-anchored`), `identity_statement`, `signer_subject`, `local_seal_identity`, `signing_intent`, `errors`; additive (ADR-0297 Amendment 2): `timestamp_trust` (`anchored` · `unanchored` · `absent` · `invalid` — only `anchored` is trusted time; `timestamp_ok` stays token integrity), `timestamp_gen_time` and `tsa_subject` (the token's own claims, unverified unless anchored), `sealer_log` (`entry-found` · `missing` · `unverifiable-other-version` · `not-sealer-log` · `no-log` · `not-consulted`), `unanchored_claims`, `strict`; additive: `capture_tampered` (`null`, or the signed manifest's `metadata.capture_tampered` — the recorded workload replaced capsule paths with links or special files during capture; such a capsule is never `valid`, exit 1); additive (issue #74): `first_divergence` (`null`, or the first modified/missing evidence file — file granularity, see *First divergence* below); additive (#273): `capture_incomplete` (`true` on an unsealed capsule whose capture stopped part way — see below; absent otherwise)
+- `--json` — **experimental** (ADR-0301). Print one JSON object instead of the text report; exit code unchanged. Capsule directories with the local backend only (otherwise exit 2). Fields: `valid`, `sealed`, `signature_ok`, `pae_encoding`, `timestamp_ok` (`null` when the capsule carries no RFC 3161 token), `timestamp_present`, `timestamp_strict`, `log_integrity_ok`, `log_inclusion`, `log_notes`, `capsule_binding_ok`, `capsule_id_ok`, `ca_chain_checked`, `ca_chain_ok` (`null` when no CA bundle was used), additive: `ca_chain_validated_at` (the trusted timestamp's genTime the chain was validated at; `null` means verification time, ADR-0327), `manifest_file`, `unsealed_manifests`, `unsealed_refs`, `binding_errors` (why the capsule binding failed), `tsa_chain_checked`, `tsa_chain_ok`, `identity_trust` (`none` · `self-asserted` · `local-ca-pinned` · `ca-anchored`), `identity_statement`, `signer_subject`, `local_seal_identity`, `signing_intent`, `errors`; additive (ADR-0297 Amendment 2): `timestamp_trust` (`anchored` · `unanchored` · `absent` · `invalid` — only `anchored` is trusted time; `timestamp_ok` stays token integrity), `timestamp_gen_time` and `tsa_subject` (the token's own claims, unverified unless anchored), `sealer_log` (`entry-found` · `missing` · `unverifiable-other-version` · `not-sealer-log` · `no-log` · `not-consulted`), `unanchored_claims`, `strict`; additive: `capture_tampered` (`null`, or the signed manifest's `metadata.capture_tampered` — the recorded workload replaced capsule paths with links or special files during capture; such a capsule is never `valid`, exit 1); additive (issue #74): `first_divergence` (`null`, or the first modified/missing evidence file — file granularity, or the record index when records were only appended, see *First divergence* below); additive (#273): `capture_incomplete` (`true` on an unsealed capsule whose capture stopped part way — see below; absent otherwise)
 - `--strict` — **experimental**. Also exit 1 when a passing check rests on a claim no anchor you trust vouches for, listed in `unanchored_claims`: `identity-self-asserted` (no `--ca-bundle`), `timestamp-unanchored` (a token without `--tsa-ca-bundle` / `tsa_ca_certs`), `log-head-unanchored` (inclusion shown only by the carried proof), `log-inclusion-not-checked`, `sealer-log-other-version`. A pass needs a CA-validated signer, a TSA-anchored timestamp or none, and the entry found in the sealer's log. Capsule directories with the local backend only (otherwise exit 2). Not an evidence failure: no seal-verify alert is raised
 - `--backend [local|sigstore]` — verification backend (default: `local`). Use `sigstore` to verify a Sigstore bundle stored alongside the capsule; requires `pip install novafabric[sigstore]`. The signature is checked over the capsule's `manifest.json`, else `capsule.json`, else `capsule.yaml` — the same file `nova serve`'s `POST /api/seal/sigstore/sign` signs (that route no longer accepts caller-supplied `manifest_json`)
 - `--capsule-id TEXT` — capsule ID for Sigstore bundle lookup (required when `--backend sigstore`)
@@ -3986,15 +3986,34 @@ before `evidence_digests`):
 ```
 
 The seal holds **one SHA-256 per file** (ADR-0251), so `nova verify` can prove *that*
-`model-calls.jsonl` was edited but not *which record*: `index` is always `null` and
-`granularity` is `file`. Per-record localization is not available — it would need per-record
+`model-calls.jsonl` was edited but, for an edited, removed or reordered record, not *which
+record*: `index` is `null` and `granularity` is `file`. Locating those would need per-record
 digests in the seal, which captures do not write. `reason` is `modified` or `missing`.
+
+**Appended records are located (experimental; unreleased).** When the signature verifies and
+the bytes up to a line boundary of an event stream still hash to the sealed SHA-256, those
+bytes are the sealed file and the rest was added later. `index` is then the position of the
+first appended record, counted from 0 over the non-blank lines **of that file** (not the
+merged step that `nova diff` reports), `event_type` is its stream's type, `granularity` is
+`record`, and `appended_records` (present only in this case) counts them:
+
+```json
+"first_divergence": {
+  "path": "model-calls.jsonl", "stream": "model_calls", "event_type": "model_call",
+  "index": 1, "reason": "modified", "granularity": "record", "divergent_files": 1,
+  "appended_records": 2
+}
+```
+
+The index describes the file named in `path` only; other divergent files are counted, not
+located.
 "First" is a fixed precedence, not a time order (the seal records none between files): the
 capsule's event streams (`model-calls.jsonl`, `tool-calls.jsonl`, `trace.jsonl`,
 `network_events.jsonl`, `file_events.jsonl`, `human_approvals.jsonl`, `assets.jsonl`, with
 `event_type` set) before any other file (`event_type: null`), each group in path order;
-`divergent_files` counts all of them. To locate the record, `nova diff` the capsule against an
-untampered copy. Exit codes are unchanged. Evidence Bundle ZIPs do not carry the field.
+`divergent_files` counts all of them. When `index` is `null`, `nova diff` against an
+untampered copy can locate a changed model or tool call. Exit codes are unchanged. Evidence
+Bundle ZIPs do not carry the field.
 
 **Capsules sealed before `evidence_digests` shipped** print
 `⊘ Evidence binding: NOT PRESENT (sealed before evidence_digests)` and still exit 0. They
