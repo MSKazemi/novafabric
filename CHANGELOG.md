@@ -13,6 +13,30 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Added
 
+- **The air-gap bundle can carry the container image** (`--image-archive`, experimental,
+  ADR-0249).
+  - `scripts/build_airgap_bundle.py --closure-wheel … --image-archive novafabric-X.Y.Z.tar` adds a
+    single-platform `docker save --platform` archive as
+    `images/novafabric-X.Y.Z-linux-<arch>.tar`, covered by the signed manifest and `SHA256SUMS`.
+    `bundle-info.json` records its tag, config and manifest digests, OS and architecture under
+    `image`.
+    `INSTALL.txt` gains the `docker load` / tag / push step.
+  - The builder reads the archive's indexes without extracting anything, checks each blob it reads
+    against its digest, and refuses the archive before any download if it:
+    - has more than one image, tag or platform (an attestation manifest for the image itself is
+      allowed);
+    - has a tag other than `novafabric:<wheel version>`, optionally under a registry and
+      repository path;
+    - is for an OS other than Linux;
+    - has a `manifest.json` and `index.json` that disagree.
+  - The `airgap-bundle` CI job builds the image from the commit and bundles it. It then removes the
+    built image and loads the verified member. It checks the loaded image's ID against
+    `bundle-info.json`, then runs `nova --version` in it with no network.
+  - The offline bundle verifier in `novafabric.export_blob.airgap` now hashes members in 1 MiB
+    chunks instead of reading each whole.
+  - Multi-platform image archives, the docs site and release publishing are still planned.
+    Refs #234.
+
 - **The air-gap bundle can carry the Helm chart** (`--helm-chart`, experimental, ADR-0249).
   - `scripts/build_airgap_bundle.py --closure-wheel … --helm-chart novafabric-X.Y.Z.tgz` adds
     the chart as `charts/novafabric-X.Y.Z.tgz`, covered by the signed manifest and `SHA256SUMS`.

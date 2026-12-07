@@ -248,7 +248,8 @@ on every pull request that touches them; no release publishes a bundle yet
 
 §2 is the plain-`pip` route. The bundle adds what an enclave review usually
 asks for: one file that carries the NovaFabric wheel **and every pinned
-dependency** (and, optionally, the Helm chart of the same release), a signed
+dependency** (and, optionally, the Helm chart and the Linux container image of
+the same release), a signed
 inventory of it, and a verifier that runs **before anything is installed** and
 refuses a bundle that is corrupted, incomplete or padded.
 
@@ -267,20 +268,49 @@ VERSION=0.110.0                          # the version of the wheel you just bui
 # Optional: the Helm chart, packaged the way the release packages it.
 helm package deploy/helm/novafabric --version "$VERSION" --app-version "$VERSION" \
     --destination dist
-# --pip-python: a Python with pip, matching the target. --helm-chart is optional.
+# Optional: the container image, built from the same checkout, one platform.
+docker build -f deploy/docker/Dockerfile -t "novafabric:$VERSION" .
+docker save --platform linux/amd64 -o "dist/novafabric-$VERSION.tar" "novafabric:$VERSION"
+# --pip-python: a Python with pip, matching the target.
+# --helm-chart and --image-archive are optional.
 uv run python scripts/build_airgap_bundle.py \
     --out dist/novafabric-airgap.tar \
     --signing-key airgap-signing.pem \
     --closure-wheel "dist/novafabric-$VERSION-py3-none-any.whl" \
     --extras server,query \
     --pip-python /usr/bin/python3.12 \
-    --helm-chart "dist/novafabric-$VERSION.tgz"
+    --helm-chart "dist/novafabric-$VERSION.tgz" \
+    --image-archive "dist/novafabric-$VERSION.tar"
 ```
 
 `--helm-chart` takes the archive `helm package` wrote. The builder reads its
 `Chart.yaml` from the archive without extracting anything, and refuses a chart
 whose `name` is not `novafabric` or whose `version` or `appVersion` is not the
 wheel's version, before it downloads a single wheel.
+
+`--image-archive` takes a `docker save` archive of **one platform**
+(`docker save --platform`; `docker save --help` lists the flag if your Docker
+has it). The builder reads its
+`manifest.json`, `index.json`, image manifest and image config without
+extracting anything, checks that each blob it reads matches its digest, and
+refuses, also before any download, an archive that:
+
+- holds more than one image, more than one tag, or a multi-platform index (an
+  attestation manifest that Docker keeps for the image itself, such as build
+  provenance, is allowed);
+- has a tag other than `novafabric:<wheel version>`, optionally under a registry
+  and repository path (`ghcr.io/<owner>/novafabric:<version>`,
+  `localhost:5000/novafabric:<version>`);
+- is for an OS other than Linux;
+- has a `manifest.json` and `index.json` that name different configs or layers.
+
+Depending on its image store and version, Docker loads the image that
+`manifest.json` names or the one `index.json` names, so the two must agree, and
+the name in `index.json` must be the expanded form of the tag (Docker writes
+`novafabric:<version>` as `docker.io/library/novafabric:<version>` there). The builder does not
+read the image's layers: their SHA-256 is covered by the signed inventory like
+every other byte of the member, and `docker load` checks each layer against its
+digest.
 
 The dependency set comes from `uv.lock` (`uv export --locked`, so a lock that
 no longer matches `pyproject.toml` is refused), and `pip download
@@ -299,6 +329,7 @@ What the bundle (a tar) contains:
 | `verify_airgap_bundle.py` | The offline verifier (standard library only) |
 | `INSTALL.txt` | The commands below, for an enclave without these docs |
 | `charts/novafabric-<version>.tgz` | Only with `--helm-chart`: the chart archive, byte for byte. `bundle-info.json` records its name, version, `appVersion` and SHA-256 under `chart` (`null` without one) |
+| `images/novafabric-<version>-linux-<arch>.tar` | Only with `--image-archive`: the `docker save` archive, byte for byte. `bundle-info.json` records its tag, config digest, image manifest digest, OS, architecture and SHA-256 under `image` (`null` without one) |
 | `airgap-manifest.json` + `airgap-manifest.dsse.json` | The inventory (path, SHA-256, size of every member) and its DSSE ed25519 signature |
 
 The builder refuses to add the signing key as a member, whether as the key
@@ -327,12 +358,26 @@ python3 -m venv ./nova-venv
 `uv pip install` with the same flags works too; the `airgap-bundle` CI job
 installs that way, because this repository's CI installs with `uv`.
 
-With a chart in the bundle, install it from the verified, extracted copy. **No
-container image is in the bundle:** mirror the NovaFabric image and the Postgres
-image the chart pins (`postgres.image` in the chart's values; keep its digest)
-into a registry the cluster can reach (§2), and point the chart at both. The
-chart refuses to render the bundled Postgres without a password; for an external
-database instead, see the
+With an image in the bundle, load it from the verified, extracted copy and push
+it to a registry your hosts or cluster can reach:
+
+```bash
+docker load -i ./nova-airgap/images/novafabric-<version>-linux-amd64.tar
+docker tag novafabric:<version> <your-registry>/novafabric:<version>
+docker push <your-registry>/novafabric:<version>
+```
+
+(`docker load` restores the tag the image was saved with; `bundle-info.json`
+records it under `image.tag`. The loaded image's ID, from `docker image inspect
+--format '{{.Id}}'`, is `image.config_digest` on Docker's classic image store and
+`image.manifest_digest` on the containerd image store.)
+
+With a chart in the bundle, install it from the verified, extracted copy. Push
+the NovaFabric image (above; without one in the bundle, mirror it per §2) and
+mirror the Postgres image the chart pins (`postgres.image` in the chart's values;
+keep its digest), which is never in the bundle, into a registry the cluster can
+reach, and point the chart at both. The chart refuses to render the bundled
+Postgres without a password; for an external database instead, see the
 [chart README](../../deploy/helm/novafabric/README.md#production-external-postgres-with---set).
 
 ```bash
@@ -347,7 +392,11 @@ out of the Helm release record (chart README, "Database password").
 
 The `airgap-bundle` CI job renders the bundled chart with these settings inside
 the network-disabled namespace and fails if any rendered image still names a
-public registry. It does not install into a cluster.
+public registry. It does not install into a cluster. It also builds the image from
+the same commit (linux/amd64), bundles it, removes it from the runner, loads the
+verified member with `docker load`, checks that the loaded image's ID is a digest
+`bundle-info.json` records, and runs `nova --version` in it with `--pull=never`
+and `--network none`. It does not push the image to a registry or start the server.
 
 The verifier needs only Python 3.12 and either the `cryptography` package or
 the `openssl` command (OpenSSL 3.0 or later) for the ed25519 check; with
@@ -381,15 +430,17 @@ only: it catches corruption in transit, not a substituted bundle, and says so.
   wheel-tag and `Requires-Python` checks only; environment markers in the
   pinned requirements are still evaluated against the interpreter running
   pip. **Build on a host that matches the target.** CI covers Linux x86_64,
-  CPython 3.12, core install only, and renders the bundled chart with
-  `helm template` inside the same network-disabled namespace.
+  CPython 3.12, core install only, renders the bundled chart with
+  `helm template` inside the same network-disabled namespace, and loads and
+  runs the bundled linux/amd64 image.
 - **Wheels only.** A dependency that publishes no wheel cannot be bundled:
   today that is `python-louvain`, so the `serve` and `all` extras fail closed
   at build time, naming it. Mirror those per §2 or build that wheel yourself.
-- **No container image.** The Helm chart can travel in the bundle
-  (`--helm-chart`), but the container image, the docs site and a CVE advisory
-  snapshot are not in it yet (below); mirror the image per §2 and point the
-  chart at your registry. To carry the Compose stack's images, see §8.5.
+- **One image platform.** `--image-archive` carries a single-platform image;
+  build one bundle per CPU architecture. A multi-platform image archive, the
+  Postgres image the chart pins, the docs site and a CVE advisory snapshot are
+  not in the bundle yet (below); mirror Postgres per §2. To carry the Compose
+  stack's images, see §8.5.
 - **Optional features that need a network stay unavailable** inside the
   enclave regardless of how NovaFabric was installed (§5).
 
@@ -407,11 +458,11 @@ against Sigstore's online infrastructure by default (§5).
   root alongside it so `cosign` can check it offline. Which key or identity
   signs official bundles is an owner decision; nothing in a release workflow
   builds or signs a bundle today.
-- **planned** (tracked in ADR-0249): the container image (multi-arch OCI
-  archive), the docs site and a CVE advisory snapshot as bundle members; a
-  release job that publishes the bundle; and `nova doctor --check-cves`
-  offline reporting. The Helm chart is a member today (`--helm-chart`,
-  **experimental** like the rest of §8).
+- **planned** (tracked in ADR-0249): a multi-platform image archive, the
+  docs site and a CVE advisory snapshot as bundle members; a release job that
+  publishes the bundle; and `nova doctor --check-cves` offline reporting. The
+  Helm chart (`--helm-chart`) and a single-platform image (`--image-archive`)
+  are members today, **experimental** like the rest of §8.
 
 The slice-1 form, `make airgap-bundle` (bundles `dist/` as named members, no
 dependency wheelhouse), still works, and the same verifier checks it.

@@ -24,8 +24,12 @@ members are inventoried in a DSSE-signed ``airgap-manifest.json``):
   - ``charts/novafabric-<version>.tgz`` (with ``--helm-chart``): the Helm chart,
     as ``helm package`` wrote it. The builder reads its ``Chart.yaml`` without
     extracting anything and refuses a chart whose name is not ``novafabric`` or
-    whose ``version`` or ``appVersion`` is not the wheel's version. The container
-    image is not bundled: install the chart against a registry mirror.
+    whose ``version`` or ``appVersion`` is not the wheel's version.
+  - ``images/novafabric-<version>-linux-<arch>.tar`` (with ``--image-archive``):
+    the container image, as ``docker save --platform`` wrote it. The builder reads
+    its ``manifest.json`` and ``index.json`` without extracting anything and
+    refuses an archive that does not hold exactly one image tagged
+    ``<registry/>novafabric:<version>``, or whose two indexes disagree about it.
 
 The bundle is always signed (ed25519, ``--signing-key``); a bundle that
 cannot be verified offline defeats its purpose. The signing key is refused as
@@ -44,7 +48,8 @@ Usage:
         --signing-key ~/.novafabric/keys/airgap.pem \\
         --closure-wheel dist/novafabric-0.110.0-py3-none-any.whl \\
         --extras server,query --pip-python /usr/bin/python3.12 \\
-        --helm-chart dist/novafabric-0.110.0.tgz
+        --helm-chart dist/novafabric-0.110.0.tgz \\
+        --image-archive dist/novafabric-0.110.0-linux-amd64.tar
 
     # slice-1 form, still supported:
     uv run python scripts/build_airgap_bundle.py \\
@@ -84,6 +89,25 @@ CLOSURE_NAMES = frozenset({REQUIREMENTS_NAME, INFO_NAME, SUMS_NAME, VERIFIER_NAM
 CHARTS_DIR = "charts"
 #: Largest ``Chart.yaml`` the builder reads out of a chart archive.
 MAX_CHART_YAML_BYTES = 64 * 1024
+IMAGES_DIR = "images"
+#: Bounds on the one pass over a ``docker save`` archive (the server image is ~1.1 GiB).
+MAX_IMAGE_MEMBERS = 100_000
+MAX_IMAGE_BYTES = 16 * 1024**3
+MAX_IMAGE_JSON_BYTES = 1024 * 1024
+_OCI_MANIFEST_TYPES = frozenset(
+    {
+        "application/vnd.oci.image.manifest.v1+json",
+        "application/vnd.docker.distribution.manifest.v2+json",
+    }
+)
+_BLOB = re.compile(r"blobs/sha256/([0-9a-f]{64})")
+_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+_NAME_KEYS = frozenset({"io.containerd.image.name", "org.opencontainers.image.ref.name"})
+#: Docker's reference grammar (distribution/reference): an optional registry host[:port],
+#: lowercase path components, then the repository name this release is published as.
+_DOMAIN_PART = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?"
+_DOMAIN = rf"(?:{_DOMAIN_PART}\.)*{_DOMAIN_PART}(?::[0-9]+)?"
+_PATH_PART = r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*"
 #: Bounds on the one pass over a chart archive (this chart packs ~40 files, ~200 KiB).
 MAX_CHART_MEMBERS = 10_000
 MAX_CHART_BYTES = 64 * 1024 * 1024
@@ -157,6 +181,7 @@ def bundle_info(
     tools: dict[str, str],
     wheel_count: int,
     chart: dict[str, str] | None = None,
+    image: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     return {
         "schema": INFO_SCHEMA,
@@ -174,6 +199,7 @@ def bundle_info(
         "requirements": REQUIREMENTS_NAME,
         "verifier": VERIFIER_NAME,
         "chart": chart,
+        "image": image,
     }
 
 
@@ -260,17 +286,240 @@ def check_chart(chart: Path, version: str) -> dict[str, str]:
     return meta
 
 
-def install_text(extras: list[str], chart_member: str | None = None) -> str:
+def _image_json(tar: Any, infos: dict[str, Any], name: str, archive: str) -> Any:
+    """A small JSON member of the image archive; a blob must also hash to its name."""
+    import hashlib
+
+    info = infos.get(name)
+    if info is None:
+        raise ClosureError(f"--image-archive {archive} has no {name}")
+    if not info.isfile():
+        raise ClosureError(f"--image-archive {archive}: {name} is not a regular file")
+    if info.size > MAX_IMAGE_JSON_BYTES:
+        raise ClosureError(f"--image-archive {archive}: {name} is too large")
+    handle = tar.extractfile(info)
+    raw = handle.read(MAX_IMAGE_JSON_BYTES + 1) if handle else b""
+    blob = _BLOB.fullmatch(name)
+    if blob and hashlib.sha256(raw).hexdigest() != blob.group(1):
+        raise ClosureError(f"--image-archive {archive}: {name} does not match its digest")
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise ClosureError(f"--image-archive {archive}: {name} is not valid JSON") from exc
+
+
+def _full_name(ref: str) -> str:
+    """``novafabric:1.0`` -> ``docker.io/library/novafabric:1.0`` (Docker's own expansion).
+
+    ``docker save`` writes the short name in ``manifest.json`` and the expanded one in the
+    ``index.json`` annotation; this is how the two are compared.
+    """
+    first, sep, rest = ref.partition("/")
+    is_domain = sep and (
+        any(c in first for c in ".:") or first == "localhost" or first != first.lower()
+    )
+    domain, remainder = (first, rest) if is_domain else ("docker.io", ref)
+    if domain == "index.docker.io":
+        domain = "docker.io"
+    if domain == "docker.io" and "/" not in remainder:
+        remainder = "library/" + remainder
+    return f"{domain}/{remainder}"
+
+
+def _the_image_descriptor(index: Any, tag: str, shown: str) -> dict[str, str]:
+    """The one named image manifest in ``index.json``.
+
+    Besides it, only attestation manifests (an ``io.containerd.manifest.subject`` equal to
+    the image's digest, and no name) may be listed: the containerd image store keeps
+    them even with ``docker save --platform``. Any other entry, or a second name, is
+    refused, since ``docker load`` would create an image for it.
+    """
+    descriptors = index.get("manifests") if isinstance(index, dict) else None
+    if not (isinstance(descriptors, list) and all(isinstance(d, dict) for d in descriptors)):
+        raise ClosureError(f"--image-archive {shown}: index.json lists no manifests")
+    named: list[dict[str, Any]] = []
+    attestations: list[dict[str, Any]] = []
+    for d in descriptors:
+        notes = d.get("annotations") or {}
+        if not isinstance(notes, dict):
+            raise ClosureError(f"--image-archive {shown}: index.json annotations are malformed")
+        if _NAME_KEYS & notes.keys():
+            named.append(d)
+        elif "io.containerd.manifest.subject" in notes:
+            attestations.append(d)
+        else:
+            named.append(d)  # an unnamed image is still an image: counted, so refused below
+    if len(named) != 1:
+        raise ClosureError(
+            f"--image-archive {shown}: index.json must name exactly one image "
+            "(save one platform: docker save --platform)"
+        )
+    desc = named[0]
+    notes = desc.get("annotations") or {}
+    if desc.get("mediaType") not in _OCI_MANIFEST_TYPES:
+        raise ClosureError(
+            f"--image-archive {shown}: index.json does not point at one image manifest "
+            "(save one platform: docker save --platform)"
+        )
+    digest = desc.get("digest")
+    if not (isinstance(digest, str) and _DIGEST.fullmatch(digest)):
+        raise ClosureError(f"--image-archive {shown}: index.json has no sha256 digest")
+    full = notes.get("io.containerd.image.name")
+    if full != _full_name(tag):
+        raise ClosureError(f"--image-archive {shown}: index.json names another image")
+    ref_name = notes.get("org.opencontainers.image.ref.name")
+    if ref_name is not None and ref_name not in (tag.rpartition(":")[2], tag, full):
+        raise ClosureError(f"--image-archive {shown}: index.json names another image")
+    for a in attestations:
+        if a["annotations"]["io.containerd.manifest.subject"] != digest:
+            raise ClosureError(
+                f"--image-archive {shown}: index.json lists a manifest for another image"
+            )
+    return {"digest": digest}
+
+
+def read_image(archive: Path) -> dict[str, str]:
+    """The tag, config digest and platform of a single-platform ``docker save`` archive.
+
+    One bounded pass indexes the archive; nothing is extracted. Depending on its image
+    store, Docker loads what ``manifest.json`` names or what ``index.json`` names, so
+    both must describe the same single image: one tag, one image manifest, the same
+    config and layers. Every blob read hashes to its own digest.
+    """
+    import posixpath
+    import tarfile
+
+    shown = archive.name
+    infos: dict[str, Any] = {}
+    try:
+        # Before tarfile reads a single header: a header itself can be arbitrarily large.
+        if archive.stat().st_size > MAX_IMAGE_BYTES:
+            raise ClosureError(f"--image-archive {shown}: the archive is too large")
+        with tarfile.open(archive, "r:") as tar:
+            count = total = 0
+            for info in tar:
+                count += 1
+                total += max(info.size, 0)
+                if count > MAX_IMAGE_MEMBERS or total > MAX_IMAGE_BYTES:
+                    raise ClosureError(f"--image-archive {shown}: the archive is too large")
+                name = info.name.rstrip("/")
+                clean = posixpath.normpath(name)
+                if "\\" in name or name != clean or clean.startswith(("/", "../")) or clean == "..":
+                    raise ClosureError(
+                        f"--image-archive {shown}: a member name is not a plain path"
+                    )
+                if name in infos:
+                    raise ClosureError(f"--image-archive {shown}: more than one {name}")
+                infos[name] = info
+            manifest = _image_json(tar, infos, "manifest.json", shown)
+            if not (
+                isinstance(manifest, list) and len(manifest) == 1 and isinstance(manifest[0], dict)
+            ):
+                raise ClosureError(
+                    f"--image-archive {shown}: manifest.json must list exactly one image"
+                )
+            entry = manifest[0]
+            tags = entry.get("RepoTags")
+            if not (isinstance(tags, list) and len(tags) == 1 and isinstance(tags[0], str)):
+                raise ClosureError(f"--image-archive {shown}: the image must carry exactly one tag")
+            tag = tags[0]
+            config_path = entry.get("Config")
+            config_blob = _BLOB.fullmatch(config_path) if isinstance(config_path, str) else None
+            if config_blob is None:
+                raise ClosureError(f"--image-archive {shown}: manifest.json Config is not a blob")
+            layers = entry.get("Layers")
+            if not (isinstance(layers, list) and all(isinstance(x, str) for x in layers)):
+                raise ClosureError(f"--image-archive {shown}: manifest.json Layers is not a list")
+
+            index = _image_json(tar, infos, "index.json", shown)
+            desc = _the_image_descriptor(index, tag, shown)
+            digest = desc["digest"]
+            image_manifest = _image_json(tar, infos, "blobs/sha256/" + digest[7:], shown)
+            config_desc = image_manifest.get("config") if isinstance(image_manifest, dict) else None
+            layer_descs = image_manifest.get("layers") if isinstance(image_manifest, dict) else None
+            if not (isinstance(config_desc, dict) and isinstance(layer_descs, list)):
+                raise ClosureError(f"--image-archive {shown}: the image manifest is malformed")
+            if config_desc.get("digest") != "sha256:" + config_blob.group(1):
+                raise ClosureError(
+                    f"--image-archive {shown}: index.json and manifest.json name different configs"
+                )
+            index_layers = []
+            for d in layer_descs:
+                layer_digest = d.get("digest") if isinstance(d, dict) else None
+                if not (isinstance(layer_digest, str) and _DIGEST.fullmatch(layer_digest)):
+                    raise ClosureError(f"--image-archive {shown}: a layer has no sha256 digest")
+                index_layers.append("blobs/sha256/" + layer_digest[7:])
+            if index_layers != layers:
+                raise ClosureError(
+                    f"--image-archive {shown}: index.json and manifest.json name different layers"
+                )
+            config = _image_json(tar, infos, config_blob.group(0), shown)
+    except (OSError, tarfile.TarError, EOFError) as exc:
+        raise ClosureError(
+            f"--image-archive {archive}: not a readable docker save archive ({exc})"
+        ) from exc
+    if not isinstance(config, dict):
+        raise ClosureError(f"--image-archive {shown}: the image config is not an object")
+    os_name, arch = config.get("os"), config.get("architecture")
+    if not (
+        isinstance(os_name, str) and isinstance(arch, str) and re.fullmatch(r"[a-z0-9]{1,16}", arch)
+    ):
+        raise ClosureError(f"--image-archive {shown}: the image config has no os/architecture")
+    return {
+        "tag": tag,
+        "config_digest": "sha256:" + config_blob.group(1),
+        "manifest_digest": digest,
+        "os": os_name,
+        "architecture": arch,
+    }
+
+
+def check_image(archive: Path, version: str) -> dict[str, str]:
+    """Refuse an image that is not this release's Linux ``novafabric`` image."""
+    meta = read_image(archive)
+    pattern = rf"(?:{_DOMAIN}/)?(?:{_PATH_PART}/)*{PROJECT_NAME}:{re.escape(version)}"
+    if not re.fullmatch(pattern, meta["tag"]):
+        shown = meta["tag"] if len(meta["tag"]) <= 96 else meta["tag"][:96] + "..."
+        raise ClosureError(
+            f"--image-archive {archive.name}: the image tag is {shown!r}, "
+            f"expected [<registry>/<path>/]{PROJECT_NAME}:{version}"
+        )
+    if meta["os"] != "linux":
+        raise ClosureError(
+            f"--image-archive {archive.name}: the image is for {meta['os'][:32]!r}, "
+            "expected 'linux'"
+        )
+    return meta
+
+
+def install_text(
+    extras: list[str], chart_member: str | None = None, image: dict[str, str] | None = None
+) -> str:
     target = PROJECT_NAME + (f"[{','.join(extras)}]" if extras else "")
-    chart_step = (
-        ""
-        if chart_member is None
-        else (
-            "\n4. Kubernetes: no container image is in this bundle. Mirror the\n"
-            "   NovaFabric image and the Postgres image the chart pins (keep its\n"
-            "   digest) into a registry the cluster can reach, then install the\n"
-            "   chart from the extracted bundle (see the chart README for an\n"
-            "   external database instead of the bundled one):\n\n"
+    image_step = ""
+    if image is not None:
+        image_step = (
+            "\n4. Container image: load it from the extracted bundle, then push it to\n"
+            "   a registry your hosts or cluster can reach:\n\n"
+            f"   docker load -i ./nova-airgap/{image['member']}\n"
+            f"   docker tag {image['tag']} <your-registry>/{PROJECT_NAME}:{image['version']}\n"
+            f"   docker push <your-registry>/{PROJECT_NAME}:{image['version']}\n"
+        )
+    chart_step = ""
+    if chart_member is not None:
+        step = "5" if image is not None else "4"
+        mirror = (
+            "   Push the NovaFabric image (step 4) and mirror the Postgres image the\n"
+            "   chart pins (keep its digest) to that registry,"
+            if image is not None
+            else "   No container image is in this bundle. Mirror the NovaFabric image\n"
+            "   and the Postgres image the chart pins (keep its digest) into a\n"
+            "   registry the cluster can reach,"
+        )
+        chart_step = (
+            f"\n{step}. Kubernetes:\n" + mirror + " then install the chart from the\n"
+            "   extracted bundle (see the chart README for an external database\n"
+            "   instead of the bundled one):\n\n"
             "   helm install nova ./nova-airgap/" + chart_member + " \\\n"
             "       --set image.repository=<your-registry>/novafabric \\\n"
             "       --set postgres.image=<your-registry>/postgres:16-alpine@sha256:<digest> \\\n"
@@ -278,7 +527,6 @@ def install_text(extras: list[str], chart_member: str | None = None) -> str:
             "   (postgres.auth.existingSecret keeps the password out of the Helm\n"
             "   release record.)\n"
         )
-    )
     return (
         f"NovaFabric air-gap bundle ({target})\n\n"
         "1. Verify with the public key you received out of band (never one\n"
@@ -293,7 +541,7 @@ def install_text(extras: list[str], chart_member: str | None = None) -> str:
         "       -r ./nova-airgap/requirements.txt\n\n"
         "3. Check: ./nova-venv/bin/nova --version\n\n"
         "bundle-info.json records the Python version and platform this bundle\n"
-        "was built for; install on a matching host.\n" + chart_step
+        "was built for; install on a matching host.\n" + image_step + chart_step
     )
 
 
@@ -395,6 +643,7 @@ def build_closure(
     staging: Path,
     uv: str = "uv",
     helm_chart: Path | None = None,
+    image_archive: Path | None = None,
 ) -> tuple[dict[str, Path], str]:
     """Assemble the closure in *staging*; return ({arcname: file}, nova_version)."""
     name, version = parse_wheel_filename(wheel)
@@ -404,6 +653,7 @@ def build_closure(
         raise ClosureError(f"--closure-wheel {wheel} is not a file")
     # Checked first: a chart from another release fails before any download.
     chart_meta = None if helm_chart is None else check_chart(helm_chart, version)
+    image_meta = None if image_archive is None else check_image(image_archive, version)
     extras = parse_extras(extras_spec, declared_extras(project_dir / "pyproject.toml"))
     pip_cmd = [pip_python, "-m", "pip"]
     try:
@@ -448,6 +698,28 @@ def build_closure(
             "app_version": chart_meta["appVersion"],
             "sha256": sha256_file(bundled_chart),
         }
+    image_info: dict[str, str] | None = None
+    bundled_image: Path | None = None
+    if image_archive is not None and image_meta is not None:
+        platform = f"{image_meta['os']}-{image_meta['architecture']}"
+        image_member = f"{IMAGES_DIR}/{PROJECT_NAME}-{version}-{platform}.tar"
+        bundled_image = staging / image_member
+        bundled_image.parent.mkdir()
+        shutil.copy2(image_archive, bundled_image)  # the bytes checked above, signed below
+        if read_image(bundled_image) != image_meta:
+            raise ClosureError(
+                f"--image-archive {image_archive} changed while it was being bundled"
+            )
+        image_info = {
+            "member": image_member,
+            "tag": image_meta["tag"],
+            "version": version,
+            "config_digest": image_meta["config_digest"],
+            "manifest_digest": image_meta["manifest_digest"],
+            "os": image_meta["os"],
+            "architecture": image_meta["architecture"],
+            "sha256": sha256_file(bundled_image),
+        }
     commit = _git(project_dir, "rev-parse", "HEAD")
     status = _git(project_dir, "status", "--porcelain", "--untracked-files=no")
     info = bundle_info(
@@ -461,14 +733,19 @@ def build_closure(
         tools={"uv": uv_version, "pip": pip_version},
         wheel_count=len(dep_wheels) + 1,
         chart=chart_info,
+        image=image_info,
     )
     (staging / INFO_NAME).write_text(json.dumps(info, indent=2, sort_keys=True) + "\n")
-    (staging / INSTALL_NAME).write_text(install_text(extras, chart_member), encoding="utf-8")
+    (staging / INSTALL_NAME).write_text(
+        install_text(extras, chart_member, image_info), encoding="utf-8"
+    )
     shutil.copy2(VERIFIER, staging / VERIFIER_NAME)
 
     members: dict[str, Path] = {f"{WHEELS_DIR}/{p.name}": p for p in sorted(wheels_dir.iterdir())}
     if chart_member is not None and bundled_chart is not None:
         members[chart_member] = bundled_chart
+    if image_info is not None and bundled_image is not None:
+        members[image_info["member"]] = bundled_image
     for arc in (REQUIREMENTS_NAME, INFO_NAME, INSTALL_NAME, VERIFIER_NAME):
         members[arc] = staging / arc
     sums = staging / SUMS_NAME
@@ -522,6 +799,12 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="the chart archive `helm package` wrote for this release (bundled under charts/)",
     )
+    closure.add_argument(
+        "--image-archive",
+        type=Path,
+        help="a single-platform `docker save --platform` tar of this release's image "
+        "(bundled under images/)",
+    )
     args = parser.parse_args(argv)
 
     members: dict[str, Path] = {}
@@ -535,6 +818,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--extras/--python-version/--platform need --closure-wheel")
     if args.closure_wheel is None and args.helm_chart is not None:
         parser.error("--helm-chart needs --closure-wheel")
+    if args.closure_wheel is None and args.image_archive is not None:
+        parser.error("--image-archive needs --closure-wheel")
 
     from novafabric.export_blob.airgap import AirgapBundleError, build_bundle
 
@@ -545,7 +830,8 @@ def main(argv: list[str] | None = None) -> int:
                 clash = sorted(
                     a
                     for a in members
-                    if a in CLOSURE_NAMES or a.startswith((f"{WHEELS_DIR}/", f"{CHARTS_DIR}/"))
+                    if a in CLOSURE_NAMES
+                    or a.startswith((f"{WHEELS_DIR}/", f"{CHARTS_DIR}/", f"{IMAGES_DIR}/"))
                 )
                 if clash:
                     parser.error(f"--member names reserved by closure mode: {', '.join(clash)}")
@@ -558,6 +844,7 @@ def main(argv: list[str] | None = None) -> int:
                     platforms=args.platform,
                     staging=Path(tmp),
                     helm_chart=args.helm_chart,
+                    image_archive=args.image_archive,
                 )
                 members.update(closure_members)
             out = build_bundle(

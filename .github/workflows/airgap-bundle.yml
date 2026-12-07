@@ -4,8 +4,9 @@ name: airgap-bundle
 #
 # Builds a small signed bundle for the CORE install (no extras) — the
 # NovaFabric wheel built from this commit plus a wheelhouse of every dependency
-# pinned in uv.lock, and the Helm chart packaged at the same version — then, the
-# way an isolated operator would:
+# pinned in uv.lock, the Helm chart packaged at the same version, and the
+# container image built from this tree (linux/amd64, `docker save --platform`) —
+# then, the way an isolated operator would:
 #
 #   1. verifies it with the standard-library verifier shipped inside it, using
 #      a Python that has neither NovaFabric nor `cryptography` installed (so the
@@ -18,7 +19,9 @@ name: airgap-bundle
 #      --require-hashes` (the flags the docs give pip; CI installs with uv), and
 #      runs `nova --version`, one `nova capture` and `nova validate` there;
 #   4. renders the bundled chart with `helm template` in the same kind of
-#      namespace, from the extracted bytes only.
+#      namespace, from the extracted bytes only;
+#   5. removes the image from the runner, `docker load`s the extracted member and
+#      runs `nova --version` in it with `--network none`.
 #
 # The signing key is ephemeral, generated in the runner's temp dir, and never
 # leaves it. This job builds nothing that is published: release workflows are
@@ -32,6 +35,8 @@ on:
       - src/novafabric/export_blob/airgap.py
       - .github/workflows/airgap-bundle.yml
       - deploy/helm/novafabric/**
+      - deploy/docker/Dockerfile
+      - deploy/docker/entrypoint.sh
   workflow_dispatch:
 
 permissions:
@@ -49,7 +54,8 @@ jobs:
     name: air-gap bundle (core, offline install)
     runs-on: ubuntu-24.04
     if: github.repository == 'MSKazemi/novafabric'
-    timeout-minutes: 20
+    # The image build (about 1.1 GiB) dominates; helm-kind.yml builds the same image in 40.
+    timeout-minutes: 40
 
     steps:
       - name: Checkout
@@ -77,14 +83,47 @@ jobs:
           # keeps every Helm pin equal.
           version: v3.22.1
 
+      - name: Read the release version
+        id: ver
+        run: |
+          set -euo pipefail
+          v="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::unexpected version $v"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build the image from this tree (no push)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          platforms: linux/amd64
+          push: false
+          # Into the runner's Docker daemon, so `docker save` can write the bundle member.
+          load: true
+          tags: novafabric:${{ steps.ver.outputs.version }}
+          # Own scope so this job never evicts or reuses another workflow's cache.
+          cache-from: type=gha,scope=airgap-bundle
+          cache-to: type=gha,scope=airgap-bundle,mode=max
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: false
+
       - name: Build the wheel and the signed core bundle
         env:
           PIP_PY: ${{ steps.py.outputs.python-path }}
+          IMAGE_VERSION: ${{ steps.ver.outputs.version }}
         run: |
           set -euo pipefail
           uv build --wheel --out-dir "$RUNNER_TEMP/dist"
           WHEEL="$(ls "$RUNNER_TEMP"/dist/novafabric-*.whl)"
           VERSION="$(basename "$WHEEL" | cut -d- -f2)"
+          [ "$VERSION" = "$IMAGE_VERSION" ] || { echo "::error::wheel $VERSION != image $IMAGE_VERSION"; exit 1; }
+          # One platform: the builder refuses a multi-platform index.
+          mkdir -p "$RUNNER_TEMP/image"
+          docker save --platform linux/amd64 -o "$RUNNER_TEMP/image/novafabric-$VERSION.tar" \
+            "novafabric:$VERSION"
           # Packaged as publish-chart.yml packages the released chart.
           helm package deploy/helm/novafabric --version "$VERSION" --app-version "$VERSION" \
             --destination "$RUNNER_TEMP/chart"
@@ -96,7 +135,9 @@ jobs:
               --signing-key "$KEYS/ed25519.pem" \
               --closure-wheel "$WHEEL" \
               --helm-chart "$RUNNER_TEMP/chart/novafabric-$VERSION.tgz" \
+              --image-archive "$RUNNER_TEMP/image/novafabric-$VERSION.tar" \
               --pip-python "$PIP_PY"
+          rm -rf "$RUNNER_TEMP/image"  # the bundle holds the only copy now (runner disk)
           ls -l "$RUNNER_TEMP/bundle"
           tar -tvf "$RUNNER_TEMP/bundle/novafabric-airgap-core.tar"
 
@@ -137,6 +178,7 @@ jobs:
             --public-key "$RUNNER_TEMP/airgap-keys/ed25519.pub.pem" --extract-to "$W/x" || rc=$?
           [ "$rc" -eq 1 ] || { echo "::error::extra member: expected exit 1, got $rc"; exit 1; }
           [ ! -e "$W/x" ] || { echo "::error::a failed verify left files behind"; exit 1; }
+          rm -f extra.tar
           openssl genpkey -algorithm ed25519 -out other.pem
           openssl pkey -in other.pem -pubout -out other.pub.pem
           rc=0
@@ -197,3 +239,31 @@ jobs:
             NOVAFABRIC_HOME="$T/home/.novafabric" NOVAFABRIC_CAPSULE_DIR="$T/capsules" \
             NOVAFABRIC_AUDIT_LOG_PATH="$T/home/audit.jsonl" UV_CACHE_DIR="$T/uv-cache" UV_NO_CONFIG=1 \
             bash "$T/offline.sh"
+
+      - name: Load and run the bundled image with no registry and no network
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          PY: ${{ steps.py.outputs.python-path }}
+        run: |
+          set -euo pipefail
+          A="$RUNNER_TEMP/offline/nova-airgap"
+          field() { "$PY" -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["image"][sys.argv[2]])' "$A/bundle-info.json" "$1"; }
+          MEMBER="$(field member)"
+          [ "$MEMBER" = "images/novafabric-$VERSION-linux-amd64.tar" ] || { echo "::error::unexpected image member $MEMBER"; exit 1; }
+          # The image the build loaded is removed first: what runs below can only come from
+          # the verified, extracted bundle member.
+          docker image rm "novafabric:$VERSION"
+          if docker image inspect "novafabric:$VERSION" >/dev/null 2>&1; then
+            echo "::error::the built image is still present"; exit 1
+          fi
+          docker load -i "$A/$MEMBER"
+          # The image ID is the config digest on the classic store and the manifest digest on
+          # the containerd store: either way it must be one the signed bundle-info records.
+          ID="$(docker image inspect --format '{{.Id}}' "novafabric:$VERSION")"
+          CONFIG="$(field config_digest)"; MANIFEST="$(field manifest_digest)"
+          echo "loaded $ID (config $CONFIG, manifest $MANIFEST)"
+          [ "$ID" = "$CONFIG" ] || [ "$ID" = "$MANIFEST" ] || { echo "::error::the loaded image is not the bundled one"; exit 1; }
+          out="$(docker run --rm --pull=never --network none --entrypoint nova "novafabric:$VERSION" --version)"
+          echo "$out"
+          # A pattern match, not `| grep -q` (under pipefail an early exit can read as a miss).
+          [[ "$out" == *"$VERSION"* ]] || { echo "::error::the bundled image is not $VERSION"; exit 1; }
