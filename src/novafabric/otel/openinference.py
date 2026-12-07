@@ -30,7 +30,9 @@ Honesty rules (ADR-0098, ADR-0021 §4)
   than sneaking in through a second, unpoliced route.
 - **Nothing is silently discarded.** Untranslated ``openinference.*``/``llm.*``
   keys keep their original names and are reported by the existing
-  unmapped/dropped-key accounting.
+  unmapped/dropped-key accounting. Their *values* are not stored in the capsule:
+  that includes the flattened ``llm.input_messages.<i>.message.*`` family, which
+  is not mapped (only the exact keys in :data:`CONTENT_MAP` are).
 
 OpenInference is an Apache-2.0 specification (Tier A per ADR-0024); this is a
 hand-written mapping table, so no dependency is added.
@@ -51,8 +53,8 @@ SPAN_KIND_KEY: Final[str] = "openinference.span.kind"
 #: RETRIEVER/EMBEDDING/RERANKER deliberately map to ``chat``-adjacent model
 #: operations rather than being invented as new event kinds: the capsule
 #: schema has no retrieval primitive today, and inventing one here would put
-#: a schema decision in a translation table. They surface as model calls with
-#: their original attributes preserved, which is honest and lossless.
+#: a schema decision in a translation table. They surface as model calls; the
+#: mapped attributes are kept and the others are listed as dropped (lossy).
 SPAN_KIND_TO_OPERATION: Final[dict[str, str]] = {
     "LLM": "chat",
     "CHAIN": "invoke_agent",

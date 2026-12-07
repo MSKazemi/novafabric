@@ -1,0 +1,48 @@
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [{"key": "service.name", "value": {"stringValue": "oi-agent"}}]
+      },
+      "scopeSpans": [
+        {
+          "scope": {"name": "openinference.instrumentation.example"},
+          "spans": [
+            {
+              "traceId": "5b8efff798038103d269b633813fc60c",
+              "spanId": "bbbb19b7ec3c1b17",
+              "name": "ChatCompletion",
+              "startTimeUnixNano": "1783420800000000000",
+              "endTimeUnixNano": "1783420801000000000",
+              "attributes": [
+                {"key": "openinference.span.kind", "value": {"stringValue": "LLM"}},
+                {"key": "llm.model_name", "value": {"stringValue": "example-model"}},
+                {"key": "llm.provider", "value": {"stringValue": "example-provider"}},
+                {"key": "llm.token_count.prompt", "value": {"intValue": "11"}},
+                {"key": "llm.token_count.completion", "value": {"intValue": "7"}},
+                {"key": "llm.token_count.total", "value": {"intValue": "18"}},
+                {"key": "llm.invocation_parameters", "value": {"stringValue": "{\"temperature\": 0.1}"}},
+                {"key": "input.value", "value": {"stringValue": "What is the capital of France?"}},
+                {"key": "output.value", "value": {"stringValue": "Paris."}},
+                {"key": "llm.input_messages.0.message.role", "value": {"stringValue": "user"}},
+                {"key": "llm.input_messages.0.message.content", "value": {"stringValue": "What is the capital of France?"}}
+              ]
+            },
+            {
+              "traceId": "5b8efff798038103d269b633813fc60c",
+              "spanId": "cccc19b7ec3c1b17",
+              "parentSpanId": "bbbb19b7ec3c1b17",
+              "name": "search",
+              "startTimeUnixNano": "1783420801000000000",
+              "endTimeUnixNano": "1783420802000000000",
+              "attributes": [
+                {"key": "openinference.span.kind", "value": {"stringValue": "TOOL"}},
+                {"key": "tool.name", "value": {"stringValue": "search"}}
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

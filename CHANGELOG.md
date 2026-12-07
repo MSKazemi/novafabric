@@ -22,6 +22,12 @@ longer forwards the submitting shell's environment (ADR-0270).
   verifies and installs a bundle natively on linux/amd64 and linux/arm64, the platforms the
   release image ships. A bundle stays one architecture: build one per architecture
   ([air-gapped install §8.1, §8.3](docs/ops/air-gapped-install.md)).
+- **Sealing OTLP trace exports as evidence: tested and documented (experimental).** A test now
+  runs OTel GenAI and OpenInference OTLP/JSON exports through ingest, seal and offline
+  `nova verify`, and checks that an edited capsule fails. The user guide lists which fields are
+  copied from the export, which are derived, which NovaFabric records, and what is not kept.
+  Ingested capsules gain `metadata.otlp.ingested_at`, and their `env.lock` `captured_at` is now
+  the ingest time instead of the first span's start time.
 
 - **The air-gap bundle can carry the advisory snapshot (experimental, ADR-0249 D4,
   #234).** `scripts/build_airgap_bundle.py --advisory-snapshot FILE` bundles the

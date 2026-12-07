@@ -83,7 +83,10 @@ rules. Each record carries `schema: novafabric/otlp-log-record/v0`.
   the bytes are unchanged since ingest, not that the spans were truthful: the
   `capture_level: ingested-otlp` label stays.
 - An ingested capsule is honestly lower fidelity than native capture: it
-  contains what the spans carried, and no command line or process output.
+  contains the mapped part of what the spans carried, and no command line or
+  process output. Which fields are copied from the export, derived from it, or
+  recorded by NovaFabric is listed in the user guide, "Seal an OTLP trace
+  export as evidence".
 
 ## Read next
 
