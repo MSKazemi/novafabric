@@ -29,6 +29,8 @@ longer forwards the submitting shell's environment (ADR-0270).
   verifies and installs a bundle natively on linux/amd64 and linux/arm64, the platforms the
   release image ships. A bundle stays one architecture: build one per architecture
   ([air-gapped install §8.1, §8.3](docs/ops/air-gapped-install.md)).
+- **Standards evidence matrix.** `docs/standards-evidence-matrix.md` maps ten standards claims to code, tests and limits at a pinned commit; it is not a certification.
+
 - **`nova verify` names the first appended record (experimental).** When the signature verifies and
   the bytes before a line boundary of an event stream still match the sealed SHA-256,
   `first_divergence` carries the record's `index` (0-based within that file), `granularity:
