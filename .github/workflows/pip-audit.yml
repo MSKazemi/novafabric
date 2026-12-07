@@ -133,6 +133,22 @@ jobs:
             --report pip-audit-report-example-plugin.json \
             --waivers .pip-audit-waivers.toml
 
+      # The CI-only MCP SDK 2.x client (#244) has its own hash-locked list.
+      - name: Run pip-audit against the CI MCP client's locked set
+        if: ${{ !cancelled() }}
+        run: |
+          uvx --from "pip-audit==2.10.1" pip-audit -r .github/tools/mcp-client/requirements.txt \
+            --disable-pip --format json --output pip-audit-report-mcp-client.json \
+            || echo "pip-audit reported findings; the gate step decides below"
+          test -s pip-audit-report-mcp-client.json
+
+      - name: Severity + waiver gate (CI MCP client)
+        if: ${{ !cancelled() }}
+        run: |
+          python3 scripts/pip_audit_gate.py \
+            --report pip-audit-report-mcp-client.json \
+            --waivers .pip-audit-waivers.toml
+
       - name: Upload audit report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -141,4 +157,5 @@ jobs:
           path: |
             pip-audit-report.json
             pip-audit-report-example-plugin.json
+            pip-audit-report-mcp-client.json
           retention-days: 90

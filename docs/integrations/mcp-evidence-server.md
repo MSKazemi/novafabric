@@ -203,8 +203,10 @@ reasons in `errors`.
 
 Protocol problems are JSON-RPC errors: `-32700` (not JSON, or nested too deeply to parse), `-32600` (invalid request, a batch,
 or a message over 1 MiB), `-32601` (unknown method), `-32602` (unknown tool, or non-object
-`params` or `arguments`), `-32603` (internal error), and `-32002` (a request other than
-`initialize` or `ping` before `initialize`).
+`params` or `arguments`, or an incomplete `_meta` on a `2026-07-28` request), `-32603` (internal
+error), `-32022` (a `_meta` protocol version the server does not serve; `data` carries `supported`
+and `requested`), and `-32002` (a handshake-revision request other than `initialize` or `ping`
+before `initialize`).
 
 A tool call the server refuses returns a normal result with `isError: true` and
 `{"error": {"code": …, "message": …}}`, as JSON text and, from protocol 2025-06-18 on, as
@@ -228,11 +230,34 @@ tool, and the innermost frames as `file.py:line:function`, using base names only
 
 ## Protocol versions
 
-The server accepts MCP protocol revisions `2025-11-25`, `2025-06-18` and `2025-03-26`. If a client
-asks for any other revision, the server answers with `2025-11-25`, and the client decides whether
-to continue. That is standard MCP version negotiation. It implements `initialize`, `ping`,
-`tools/list` and `tools/call` only, with no resources, prompts, sampling or subscriptions. JSON-RPC
-batches are refused. Responses are written as ASCII-only JSON, so a non-ASCII or lone-surrogate
+The server speaks both kinds of MCP revision, and one process serves either or both.
+
+| Revision | How a client starts | Methods |
+|---|---|---|
+| `2026-07-28` (on `main`, not in v0.110.0) | No handshake. Each request carries `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities` in `params._meta`. | `server/discover`, `tools/list`, `tools/call` |
+| `2025-11-25`, `2025-06-18`, `2025-03-26` | `initialize` | `initialize`, `ping`, `tools/list`, `tools/call` |
+
+For `2026-07-28`:
+
+- `server/discover` lists `2026-07-28` as the supported version. It lists only versions that can be
+  put in `_meta`; the older revisions are reached through `initialize`.
+- A request carrying only one of the two `_meta` fields is `-32602`. Another version in `_meta` is
+  `-32022`.
+- Every result carries `resultType: "complete"` and names the server in
+  `_meta["io.modelcontextprotocol/serverInfo"]`. `server/discover` and `tools/list` also carry
+  `ttlMs: 0` and `cacheScope: "private"`.
+- `ping` no longer exists in this revision. `subscriptions/listen` is not offered, because the tool
+  list never changes while the server runs. Both are `-32601`.
+
+For the older revisions, if `initialize` asks for a revision not listed above, the server answers
+with `2025-11-25`, and the client decides whether to continue.
+
+The server handles one request at a time, in the order received, and ignores
+`notifications/cancelled`: a request already sent still runs, within the time limit, and is
+answered.
+
+There are no resources, prompts, sampling or subscriptions in any revision. JSON-RPC batches are
+refused. Responses are written as ASCII-only JSON, so a non-ASCII or lone-surrogate
 value in a request or a file name is escaped, never a reason for the process to stop. A request
 the server cannot handle is answered with an error, and the next line is still read.
 
@@ -243,8 +268,8 @@ the server cannot handle is answered with an error, and the next line is still r
 on fixtures built at test time, with no network, LLM or API key. It checks:
 
 - **Protocol.** Every response is one ASCII JSON-RPC 2.0 line that echoes the request id and holds
-  exactly one of `result` or `error`. It pins the error-code table above. Only `initialize` and
-  `ping` are answered before `initialize`. Every unadvertised method family (resources, prompts,
+  exactly one of `result` or `error`. It pins the error-code table above. For a request without the
+  `2026-07-28` `_meta` fields, only `initialize` and `ping` are answered before `initialize`. Every unadvertised method family (resources, prompts,
   logging, completion, sampling, elicitation, tasks, roots) is `-32601`. A request for a tool that
   does not exist, such as a replay, diff, export or delete tool, is `-32602` and is never
   approximated by another tool. The initialize capabilities and the `tools/list` schemas are exactly
@@ -271,14 +296,21 @@ calls get `busy` and never run beside it, while `ping` answers. The late result 
 the stdio loop still ends at end of input. The slow read is simulated with an event the test
 controls rather than a real slow device, so the test does not depend on machine speed.
 
-`tests/mcp_evidence_server/test_stdio_transport.py` also drives the real process with the official
-MCP Python SDK client when it is installed.
+`tests/mcp_evidence_server/test_modern_protocol.py` covers the `2026-07-28` rules above.
+
+`tests/mcp_evidence_server/test_stdio_transport.py` drives the real process, with and without a
+handshake, and with the official MCP Python SDK client when it is installed.
 
 The `golden-capsule` CI job runs every test in `tests/mcp_evidence_server/` a second time, against
 the built wheel installed in a clean virtual environment, with the official client (`mcp`, the
 version in `uv.lock`) installed. There, the server, the `nova mcp serve` command and the module
 the client starts all come from the installed package, not the source tree, and a skipped or
 expected-failure test fails the job.
+
+The `uv.lock` client is SDK 1.x, which uses the handshake. The same job also installs SDK 2.x into
+a separate environment, locked by hash in `.github/tools/mcp-client`, and runs
+`test_modern_client.py`: in `auto` mode that client must negotiate `2026-07-28`, and in `legacy`
+mode `2025-11-25`.
 
 The `inspector-smoke` job in `mcp-conformance.yml` drives the server with a third client, the
 official [MCP Inspector](https://github.com/modelcontextprotocol/inspector) CLI. Its version is
@@ -304,7 +336,7 @@ capsules and verifies seals with, these tests, or the pin. It is not part of `ci
 ## Not in this slice
 
 The following are **not implemented**: cross-run lineage from the registry, a content-level diff, any tool that returns
-prompt or response content (even with an opt-in), the Streamable HTTP transport, and the
-2026-07-28 protocol revision. The time limit bounds how long a client waits, not the work: a call
+prompt or response content (even with an opt-in), the Streamable HTTP transport, and
+`subscriptions/listen`. The time limit bounds how long a client waits, not the work: a call
 past the limit keeps reading on its worker until its read returns, and the server refuses tool
 calls (`busy`) until then.

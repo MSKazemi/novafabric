@@ -44,11 +44,13 @@ from novafabric.mcp.evidence_server import (
     INVALID_PARAMS,
     INVALID_REQUEST,
     METHOD_NOT_FOUND,
+    MODERN_PROTOCOL_VERSIONS,
     PARSE_ERROR,
     SERVER_NAME,
     SERVER_NOT_INITIALIZED,
     SUPPORTED_PROTOCOL_VERSIONS,
     TOOLS,
+    UNSUPPORTED_PROTOCOL_VERSION,
     serve,
 )
 from novafabric.mcp.evidence_tools import EvidenceScope
@@ -105,6 +107,18 @@ def _tool_call(req_id: object, name: str, arguments: object = None) -> dict[str,
     return _request(req_id, "tools/call", params)
 
 
+def _stamp(message: object, version: str) -> object:
+    """*message* with the per-request ``_meta`` a handshake-free revision requires."""
+    if not isinstance(message, dict) or "id" not in message:
+        return message
+    params = dict(message.get("params") or {})
+    params["_meta"] = {
+        "io.modelcontextprotocol/protocolVersion": version,
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }
+    return {**message, "params": params}
+
+
 def _encode(message: object) -> bytes:
     return message if isinstance(message, bytes) else json.dumps(message).encode()
 
@@ -130,11 +144,17 @@ def _session(
 ) -> tuple[list[dict[str, Any]], str]:
     """Run *messages* through :func:`serve` as newline-delimited JSON-RPC.
 
-    With a *version*, an ``initialize`` request and the ``initialized``
-    notification go first and the ``initialize`` response is checked and
-    dropped. Returns the remaining responses and the raw stdout text.
+    With a handshake *version*, an ``initialize`` request and the
+    ``initialized`` notification go first and the ``initialize`` response is
+    checked and dropped. With a handshake-free one, every request carries it
+    in ``_meta`` instead. Returns the remaining responses and the raw stdout
+    text.
     """
-    preamble: list[object] = [_initialize(version), _INITIALIZED] if version else []
+    modern = version in MODERN_PROTOCOL_VERSIONS
+    if modern:
+        messages = [_stamp(m, str(version)) for m in messages]
+    handshake = version is not None and not modern
+    preamble: list[object] = [_initialize(str(version)), _INITIALIZED] if handshake else []
     data = b"".join(_encode(m) + b"\n" for m in [*preamble, *messages])
     out = io.BytesIO()
     assert serve(EvidenceScope.from_paths(roots), io.BytesIO(data), out) == 0
@@ -144,7 +164,7 @@ def _session(
     responses = [json.loads(line) for line in text.splitlines()]
     for response in responses:
         _assert_envelope(response)
-    if version:
+    if handshake:
         init = responses.pop(0)
         assert init["id"] == "init"
         assert init["result"]["protocolVersion"] == version
@@ -163,6 +183,7 @@ def _tool_payload(response: dict[str, Any], version: str = "2025-11-25") -> tupl
         assert result["structuredContent"] == payload
     else:
         assert "structuredContent" not in result
+    assert (result.get("resultType") == "complete") == (version in MODERN_PROTOCOL_VERSIONS)
     if result["isError"]:
         assert set(payload) == {"error"}
         assert set(payload["error"]) == {"code", "message"}
@@ -328,6 +349,21 @@ def test_every_response_is_one_well_formed_line_echoing_its_request_id(runs: Pat
         (
             b'{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"delete_capsule"}}',
             INVALID_PARAMS,
+            7,
+        ),
+        # 2026-07-28: an incomplete ``_meta``, then a version this server does not serve.
+        (b'{"jsonrpc":"2.0","id":7,"method":"server/discover"}', INVALID_PARAMS, 7),
+        (
+            b'{"jsonrpc":"2.0","id":7,"method":"tools/list","params":{"_meta":'
+            b'{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}',
+            INVALID_PARAMS,
+            7,
+        ),
+        (
+            b'{"jsonrpc":"2.0","id":7,"method":"tools/list","params":{"_meta":'
+            b'{"io.modelcontextprotocol/protocolVersion":"2099-01-01",'
+            b'"io.modelcontextprotocol/clientCapabilities":{}}}}',
+            UNSUPPORTED_PROTOCOL_VERSION,
             7,
         ),
     ],

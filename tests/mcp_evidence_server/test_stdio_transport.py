@@ -64,6 +64,37 @@ def _exchange(runs: Path, home: Path, messages: list[object]) -> tuple[list[dict
 
 
 @pytest.mark.timeout(180)
+def test_a_stdio_session_without_a_handshake_discovers_and_verifies(
+    tmp_path: Path, runs: Path, sealed: Callable[[Path, str], Path]
+) -> None:
+    """MCP 2026-07-28: no ``initialize``; each request states its own revision."""
+    sealed(runs, "signed")
+    before = snapshot(runs)
+    meta = {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }
+    verify = {"name": "verify_capsule", "arguments": {"capsule": "signed"}, "_meta": meta}
+    responses, _stderr = _exchange(
+        runs,
+        tmp_path / "home",
+        [
+            {"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {"_meta": meta}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {"_meta": meta}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": verify},
+        ],
+    )
+
+    by_id = {r["id"]: r for r in responses}
+    assert sorted(by_id) == [1, 2, 3]
+    assert by_id[1]["result"]["supportedVersions"] == ["2026-07-28"]
+    assert len(by_id[2]["result"]["tools"]) == 5
+    assert by_id[3]["result"]["structuredContent"]["valid"] is True
+    assert {r["result"]["resultType"] for r in responses} == {"complete"}
+    assert snapshot(runs) == before
+
+
+@pytest.mark.timeout(180)
 def test_a_stdio_session_lists_summarizes_and_verifies_without_writing(
     tmp_path: Path, runs: Path, sealed: Callable[[Path, str], Path]
 ) -> None:
@@ -194,9 +225,9 @@ def test_the_official_mcp_client_can_use_the_server(
                 }
 
     out = asyncio.run(asyncio.wait_for(session(), timeout=120))
-    from novafabric.mcp.evidence_server import SUPPORTED_PROTOCOL_VERSIONS  # noqa: PLC0415
+    from novafabric.mcp.evidence_server import HANDSHAKE_PROTOCOL_VERSIONS  # noqa: PLC0415
 
-    assert out["version"] in SUPPORTED_PROTOCOL_VERSIONS
+    assert out["version"] in HANDSHAKE_PROTOCOL_VERSIONS
     assert out["server"] == "novafabric-evidence"
     assert out["tools"] == [
         "list_capsules",

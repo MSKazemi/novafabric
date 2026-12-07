@@ -33,6 +33,14 @@ longer forwards the submitting shell's environment (ADR-0270).
 - **The AGE service's healthcheck asks over TCP.** Like the PostgreSQL one fixed earlier,
   `pg_isready` over the Unix socket could report the image's temporary first-start server
   ready; it now uses `-h 127.0.0.1`, and a test keeps both services to it.
+
+- **The MCP evidence server speaks MCP `2026-07-28` (#244).** `nova mcp serve` now answers requests
+  that carry their protocol version in `_meta`, with no `initialize` handshake: `server/discover`,
+  `tools/list` and `tools/call`. An incomplete `_meta` is `-32602`, and an unsupported version is
+  `-32022` with the supported list. Clients that use `initialize` (`2025-11-25`, `2025-06-18`,
+  `2025-03-26`) behave as before. CI also drives the built wheel with the official MCP Python SDK
+  2.x client, locked by hash in `.github/tools/mcp-client`.
+
 - **A guard for the `make` targets contributor docs recommend (#210).**
   `tests/docs/test_contributor_docs_recommend_working_make_targets.py` fails when `CONTRIBUTING.md` or
   `docs/developer-guide.md` recommends a target that is missing from the Makefile, or one that is

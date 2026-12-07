@@ -27,11 +27,22 @@ separate, local, read-only process: no network listener, no subprocess, no
 writes, no prompt or response content. Logs go to stderr only; stdout carries
 protocol messages and nothing else.
 
-Protocol scope: ``initialize``, ``ping``, ``tools/list`` and ``tools/call``.
-Protocol revisions 2025-11-25, 2025-06-18 and 2025-03-26 are accepted; any other
-requested revision is answered with 2025-11-25, which is how MCP version
-negotiation works (the client decides whether to continue). JSON-RPC batches are
-refused, as MCP 2025-06-18 removed them. Messages larger than
+Protocol scope: two kinds of MCP revision, served by one process.
+
+* **2026-07-28** has no handshake. A request names its revision and the client's
+  capabilities in ``params._meta`` and is accepted or rejected on its own:
+  ``server/discover``, ``tools/list`` and ``tools/call``. A ``_meta`` without
+  both fields is invalid params; a revision not served is error -32022, which
+  lists the ones that are. ``ping`` no longer exists, and
+  ``subscriptions/listen`` is not offered because nothing here ever changes.
+* **2025-11-25, 2025-06-18 and 2025-03-26** open with ``initialize``, then
+  ``ping``, ``tools/list`` and ``tools/call``; any other revision requested
+  there is answered with 2025-11-25, which is how that negotiation works (the
+  client decides whether to continue).
+
+A request is of the first kind when its ``_meta`` carries either of the two
+fields, which older clients never send; ``initialize`` is always the second.
+JSON-RPC batches are refused, as MCP 2025-06-18 removed them. Messages larger than
 :data:`MAX_MESSAGE_BYTES` and tool results larger than
 :data:`MAX_RESPONSE_BYTES` are refused, never truncated silently. An unexpected
 failure is logged by exception type and code location only, never by its
@@ -76,13 +87,16 @@ from novafabric.mcp.evidence_tools import (
 __all__ = [
     "CALL_TIMEOUT",
     "DEFAULT_CALL_TIMEOUT_SECONDS",
+    "HANDSHAKE_PROTOCOL_VERSIONS",
     "MAX_CALL_TIMEOUT_SECONDS",
     "MAX_MESSAGE_BYTES",
     "MAX_RESPONSE_BYTES",
+    "MODERN_PROTOCOL_VERSIONS",
     "SERVER_BUSY",
     "SERVER_NAME",
     "SUPPORTED_PROTOCOL_VERSIONS",
     "TOOLS",
+    "UNSUPPORTED_PROTOCOL_VERSION",
     "WORKER_THREAD_NAME",
     "EvidenceServer",
     "main",
@@ -93,12 +107,27 @@ _log = logging.getLogger(__name__)
 
 SERVER_NAME: Final[str] = "novafabric-evidence"
 
-#: Accepted MCP revisions, newest first. The first is offered when the client
-#: asks for one not listed.
-SUPPORTED_PROTOCOL_VERSIONS: Final[tuple[str, ...]] = ("2025-11-25", "2025-06-18", "2025-03-26")
+#: Revisions with no handshake: each request states its revision in ``_meta``.
+MODERN_PROTOCOL_VERSIONS: Final[tuple[str, ...]] = ("2026-07-28",)
+#: Revisions opened by ``initialize``, newest first. The first is offered when the
+#: client asks for one not listed.
+HANDSHAKE_PROTOCOL_VERSIONS: Final[tuple[str, ...]] = ("2025-11-25", "2025-06-18", "2025-03-26")
+#: Every revision the server speaks, newest first.
+SUPPORTED_PROTOCOL_VERSIONS: Final[tuple[str, ...]] = (
+    MODERN_PROTOCOL_VERSIONS + HANDSHAKE_PROTOCOL_VERSIONS
+)
 
 #: ``structuredContent`` exists from this revision on.
 _STRUCTURED_FROM: Final[str] = "2025-06-18"
+
+#: The ``_meta`` keys of the handshake-free revisions.
+_META_VERSION: Final[str] = "io.modelcontextprotocol/protocolVersion"
+_META_CLIENT_CAPABILITIES: Final[str] = "io.modelcontextprotocol/clientCapabilities"
+_META_SERVER_INFO: Final[str] = "io.modelcontextprotocol/serverInfo"
+_ENVELOPE: Final[tuple[str, str]] = (_META_VERSION, _META_CLIENT_CAPABILITIES)
+
+#: Longest requested revision echoed back in an unsupported-version error.
+_MAX_ECHOED_VERSION: Final[int] = 64
 
 #: Largest accepted inbound message (one line), in bytes.
 MAX_MESSAGE_BYTES: Final[int] = 1024 * 1024
@@ -112,6 +141,8 @@ INVALID_PARAMS: Final[int] = -32602
 INTERNAL_ERROR: Final[int] = -32603
 #: Server-defined: a request other than ``initialize``/``ping`` before ``initialize``.
 SERVER_NOT_INITIALIZED: Final[int] = -32002
+#: MCP-defined: a request's ``_meta`` names a revision the server does not speak.
+UNSUPPORTED_PROTOCOL_VERSION: Final[int] = -32022
 
 RESPONSE_TOO_LARGE: Final[str] = "response_too_large"
 TOOL_INTERNAL_ERROR: Final[str] = "internal_error"
@@ -271,14 +302,63 @@ _INSTRUCTIONS: Final[str] = (
 
 
 class _RpcError(Exception):
-    def __init__(self, code: int, message: str) -> None:
+    def __init__(self, code: int, message: str, data: dict[str, Any] | None = None) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        self.data = data
 
 
-def _error(req_id: object, code: int, message: str) -> dict[str, Any]:
-    return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
+def _error(
+    req_id: object, code: int, message: str, data: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    error: dict[str, Any] = {"code": code, "message": message}
+    if data is not None:
+        error["data"] = data
+    return {"jsonrpc": "2.0", "id": req_id, "error": error}
+
+
+def _method_not_found(method: str) -> _RpcError:
+    return _RpcError(METHOD_NOT_FOUND, f"method not found: {method[:64]}")
+
+
+def _check_envelope(meta: object) -> None:
+    """Refuse a handshake-free request whose ``_meta`` is not acceptable."""
+    fields: dict[str, Any] = meta if isinstance(meta, dict) else {}
+    missing = [key for key in _ENVELOPE if key not in fields]
+    if missing:
+        raise _RpcError(INVALID_PARAMS, f"params._meta is missing {' and '.join(missing)}")
+    version = fields[_META_VERSION]
+    if not isinstance(version, str):
+        raise _RpcError(INVALID_PARAMS, f"params._meta {_META_VERSION} must be a string")
+    if not isinstance(fields[_META_CLIENT_CAPABILITIES], dict):
+        raise _RpcError(
+            INVALID_PARAMS, f"params._meta {_META_CLIENT_CAPABILITIES} must be an object"
+        )
+    if version not in MODERN_PROTOCOL_VERSIONS:
+        raise _RpcError(
+            UNSUPPORTED_PROTOCOL_VERSION,
+            "unsupported protocol version",
+            {
+                "supported": list(MODERN_PROTOCOL_VERSIONS),
+                "requested": version[:_MAX_ECHOED_VERSION],
+            },
+        )
+
+
+def _server_info() -> dict[str, str]:
+    from novafabric import __version__  # noqa: PLC0415
+
+    return {"name": SERVER_NAME, "version": __version__}
+
+
+def _capabilities() -> dict[str, Any]:
+    return {"tools": {"listChanged": False}}
+
+
+def _cacheable(result: dict[str, Any]) -> dict[str, Any]:
+    """*result* with the caching fields 2026-07-28 requires: stale at once, not shared."""
+    return {**result, "ttlMs": 0, "cacheScope": "private"}
 
 
 def _valid_id(value: object) -> bool:
@@ -322,7 +402,7 @@ def _log_late_failure(name: str, exc: BaseException | None) -> None:
 
 
 class EvidenceServer:
-    """The MCP request handler for one stdio session. No I/O of its own.
+    """The MCP request handler for one stdio process. No I/O of its own.
 
     *call_timeout* is the wall-clock limit of one ``tools/call``, in seconds.
     """
@@ -343,7 +423,7 @@ class EvidenceServer:
 
     @property
     def protocol_version(self) -> str | None:
-        """The negotiated revision, or None before ``initialize``."""
+        """The revision negotiated by ``initialize``, or None without one."""
         return self._protocol_version
 
     def handle_line(self, raw: bytes) -> dict[str, Any] | None:
@@ -380,7 +460,7 @@ class EvidenceServer:
         try:
             result = self._dispatch(method, params)
         except _RpcError as exc:
-            return _error(req_id, exc.code, exc.message)
+            return _error(req_id, exc.code, exc.message, exc.data)
         except Exception as exc:  # never let one request end the session
             _log_failure("mcp_evidence_request_failed", exc)
             return _error(req_id, INTERNAL_ERROR, f"internal error ({type(exc).__name__})")
@@ -389,6 +469,11 @@ class EvidenceServer:
     def _dispatch(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         if method == "initialize":
             return self._initialize(params)
+        meta = params.get("_meta")
+        if method == "server/discover" or (
+            isinstance(meta, dict) and any(key in meta for key in _ENVELOPE)
+        ):
+            return self._dispatch_modern(method, params, meta)
         if method == "ping":
             return {}
         if self._protocol_version is None:
@@ -396,21 +481,43 @@ class EvidenceServer:
         if method == "tools/list":
             return {"tools": TOOLS}
         if method == "tools/call":
-            return self._call(params)
-        raise _RpcError(METHOD_NOT_FOUND, f"method not found: {method[:64]}")
+            result = self._call(params)
+            if self._protocol_version < _STRUCTURED_FROM:
+                del result["structuredContent"]
+            return result
+        raise _method_not_found(method)
+
+    def _dispatch_modern(
+        self, method: str, params: dict[str, Any], meta: object
+    ) -> dict[str, Any]:
+        """Answer one handshake-free request from the request alone."""
+        _check_envelope(meta)
+        if method == "server/discover":
+            result = _cacheable(
+                {
+                    "supportedVersions": list(MODERN_PROTOCOL_VERSIONS),
+                    "capabilities": _capabilities(),
+                    "instructions": _INSTRUCTIONS,
+                }
+            )
+        elif method == "tools/list":
+            result = _cacheable({"tools": TOOLS})
+        elif method == "tools/call":
+            result = self._call(params)
+        else:
+            raise _method_not_found(method)
+        return {"resultType": "complete", **result, "_meta": {_META_SERVER_INFO: _server_info()}}
 
     def _initialize(self, params: dict[str, Any]) -> dict[str, Any]:
-        from novafabric import __version__  # noqa: PLC0415
-
         requested = params.get("protocolVersion")
-        negotiated = SUPPORTED_PROTOCOL_VERSIONS[0]
-        if isinstance(requested, str) and requested in SUPPORTED_PROTOCOL_VERSIONS:
+        negotiated = HANDSHAKE_PROTOCOL_VERSIONS[0]
+        if isinstance(requested, str) and requested in HANDSHAKE_PROTOCOL_VERSIONS:
             negotiated = requested
         self._protocol_version = negotiated
         return {
             "protocolVersion": negotiated,
-            "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": SERVER_NAME, "version": __version__},
+            "capabilities": _capabilities(),
+            "serverInfo": _server_info(),
             "instructions": _INSTRUCTIONS,
         }
 
@@ -529,10 +636,11 @@ class EvidenceServer:
             }
             text = json.dumps(payload, sort_keys=True)
             is_error = True
-        result: dict[str, Any] = {"content": [{"type": "text", "text": text}], "isError": is_error}
-        if (self._protocol_version or "") >= _STRUCTURED_FROM:
-            result["structuredContent"] = payload
-        return result
+        return {
+            "content": [{"type": "text", "text": text}],
+            "isError": is_error,
+            "structuredContent": payload,
+        }
 
 
 #: Innermost frames named when a failure is logged.
