@@ -11,6 +11,11 @@ name: MCP conformance
 #
 # Path-scoped to the surfaces that can break it: the proxy, the MCP capture
 # hook, the mcp/ package, the vectors themselves, and this file.
+#
+# The inspector-smoke job (issue #245) drives the read-only evidence server
+# with a second, independent client: the official MCP Inspector CLI, pinned in
+# .github/tools/mcp-inspector. It runs tests/mcp_inspector with the network
+# unshared and uploads the call transcript; no LLM and no API key is involved.
 on:
   push:
     branches: [main]
@@ -18,7 +23,16 @@ on:
       - "src/novafabric/proxy/**"
       - "src/novafabric/capture/hooks/_mcp.py"
       - "src/novafabric/mcp/**"
+      - "src/novafabric/cli/mcp_.py"
+      - "src/novafabric/trust/novaseal/**"
+      - "src/novafabric/_capsule_fs.py"
+      - "src/novafabric/_capsule_manifest.py"
+      - "src/novafabric/_safe_path.py"
+      - "src/novafabric/capture/secrets.py"
       - "tests/mcp_conformance/**"
+      - "tests/mcp_evidence_server/**"
+      - "tests/mcp_inspector/**"
+      - ".github/tools/mcp-inspector/**"
       - ".github/workflows/mcp-conformance.yml"
   pull_request:
     branches: [main]
@@ -26,7 +40,16 @@ on:
       - "src/novafabric/proxy/**"
       - "src/novafabric/capture/hooks/_mcp.py"
       - "src/novafabric/mcp/**"
+      - "src/novafabric/cli/mcp_.py"
+      - "src/novafabric/trust/novaseal/**"
+      - "src/novafabric/_capsule_fs.py"
+      - "src/novafabric/_capsule_manifest.py"
+      - "src/novafabric/_safe_path.py"
+      - "src/novafabric/capture/secrets.py"
       - "tests/mcp_conformance/**"
+      - "tests/mcp_evidence_server/**"
+      - "tests/mcp_inspector/**"
+      - ".github/tools/mcp-inspector/**"
       - ".github/workflows/mcp-conformance.yml"
 
 # Least privilege: every job here only reads the repository. Without this the
@@ -78,3 +101,82 @@ jobs:
 
       - name: MCP test suites
         run: uv run pytest tests/mcp_conformance tests/test_mcp_proxy.py tests/test_mcp_proxy_http.py -q
+
+  inspector-smoke:
+    runs-on: ubuntu-24.04
+    if: github.repository == 'MSKazemi/novafabric'
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.12"  # keep equal to the uv stage in deploy/docker/Dockerfile
+          python-version: "3.12"  # the requires-python floor, as in every other job
+
+      - name: Sync dependencies
+        run: uv sync --frozen --all-extras
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"  # the project line; the Inspector 2.18 engines field accepts ^22.23.4
+          check-latest: true
+          cache: "npm"
+          cache-dependency-path: .github/tools/mcp-inspector/package-lock.json
+
+      - name: Install the pinned MCP Inspector (locked, no install scripts)
+        working-directory: .github/tools/mcp-inspector
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          test "$(./node_modules/.bin/mcp-inspector --cli --version)" = "2.18.0"
+
+      - name: Inspector smoke, with no network (#245)
+        # A new network namespace has no interface but a downed loopback, so
+        # nothing here can reach the network. setpriv drops back to the runner
+        # user, so pytest never runs as root. Any skip fails the step: the
+        # file skips itself when NOVA_MCP_INSPECTOR is unset.
+        run: |
+          set -o pipefail
+          INSPECTOR="$GITHUB_WORKSPACE/.github/tools/mcp-inspector/node_modules/.bin/mcp-inspector"
+          NODE_DIR="$(dirname "$(command -v node)")"
+          HOME_DIR="$RUNNER_TEMP/inspector-home"
+          mkdir -p "$HOME_DIR"
+          # The probe exits 0 only on ENETUNREACH, so a missing python3 or any other
+          # failure cannot pass for "offline".
+          if ! sudo unshare --net -- /usr/bin/python3 -c "import errno, socket, sys
+          try:
+              socket.create_connection(('1.1.1.1', 443), 3)
+          except OSError as exc:
+              sys.exit(0 if exc.errno == errno.ENETUNREACH else 2)
+          sys.exit(1)"; then
+            echo "::error::the network namespace is not offline (or the probe failed)"
+            exit 1
+          fi
+          sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+            env -i PATH="$GITHUB_WORKSPACE/.venv/bin:$NODE_DIR:/usr/bin:/bin" HOME="$HOME_DIR" \
+            NOVA_MCP_INSPECTOR="$INSPECTOR" \
+            NOVA_MCP_INSPECTOR_LOG="$RUNNER_TEMP/inspector-transcript.jsonl" \
+            "$GITHUB_WORKSPACE/.venv/bin/python" -m pytest -q -rsx -p no:cacheprovider \
+            -o addopts="" tests/mcp_inspector \
+            | tee "$RUNNER_TEMP/inspector-smoke.log"
+          if grep -qE '[0-9]+ (skipped|xfailed|xpassed)' "$RUNNER_TEMP/inspector-smoke.log"; then
+            echo "::error::the Inspector smoke must run in full; a test was skipped or xfailed"
+            exit 1
+          fi
+          test -s "$RUNNER_TEMP/inspector-transcript.jsonl"
+
+      - name: Upload the Inspector transcript (synthetic fixtures, paths replaced)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcp-inspector-transcript
+          path: ${{ runner.temp }}/inspector-transcript.jsonl
+          if-no-files-found: ignore
+          retention-days: 7

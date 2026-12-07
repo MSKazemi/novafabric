@@ -98,6 +98,7 @@ updates:
       - "/ui/dashboard"
       - "/packages/nova-sdk-ts"
       - "/packages/nova-dashboard"
+      - "/.github/tools/mcp-inspector"  # CI-only Inspector pin (#245)
     schedule:
       interval: "weekly"
       day: "monday"
