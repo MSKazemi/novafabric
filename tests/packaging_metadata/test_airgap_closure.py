@@ -1598,3 +1598,304 @@ def test_an_oversized_file_is_refused_before_it_is_opened(
     monkeypatch.setattr(tarfile, "open", None)  # opening it at all would fail differently
     with pytest.raises(builder.ClosureError, match="the archive is too large"):
         builder.read_image(image)
+
+
+# ── the docs site as a bundle member (ADR-0249 D1) ──────────────────────────
+
+_PAGE = (
+    '<!doctype html><html><head><link rel="stylesheet" href="/_astro/site.css">'
+    '<link rel="canonical" href="https://novafabric.ai/docs/">'
+    '<script type="module" src="/_astro/app.js"></script></head>'
+    '<body><a href="https://github.com/MSKazemi/novafabric">source</a>'
+    '<img src="/img/mark.svg" srcset="/img/mark.svg 1x, /img/mark@2x.svg 2x"></body></html>'
+)
+
+
+def _site(tmp_path: Path, extra: dict[str, str] | None = None) -> Path:
+    site = tmp_path / "site-src"
+    files = {
+        "index.html": _PAGE,
+        "docs/index.html": _PAGE,
+        "docs/quickstart/index.html": _PAGE,
+        "_astro/site.css": "body{background:url(/img/bg.png)}",
+        "_astro/app.js": "fetch('/docs/');",
+        "img/mark.svg": "<svg xmlns='http://www.w3.org/2000/svg'><use href='#a'/></svg>",
+        **(extra or {}),
+    }
+    for rel, text in files.items():
+        path = site / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    return site
+
+
+def test_the_docs_site_is_bundled_under_site_and_verifies_offline(
+    tmp_path: Path, keys: tuple[Path, Path]
+) -> None:
+    priv, pub = keys
+    site = _site(tmp_path)
+    kwargs = _closure_kwargs(tmp_path)
+    members, version = builder.build_closure(docs_site=site, **kwargs)
+    expected = sorted(
+        "site/" + p.relative_to(site).as_posix() for p in site.rglob("*") if p.is_file()
+    )
+    assert sorted(a for a in members if a.startswith("site/")) == expected
+    staging = kwargs["staging"]
+    assert isinstance(staging, Path)
+    for arc in expected:  # the staged copy is what was checked and what is signed
+        assert members[arc].is_relative_to(staging)
+        assert members[arc].read_bytes() == (site / arc.removeprefix("site/")).read_bytes()
+    info = json.loads(members["bundle-info.json"].read_text())
+    assert info["site"] == {
+        "prefix": "site/",
+        "index": "site/docs/index.html",
+        "files": len(expected),
+        "bytes": sum((site / a.removeprefix("site/")).stat().st_size for a in expected),
+    }
+    sums, errors = verifier.parse_sha256sums(members["SHA256SUMS"].read_text())
+    assert not errors and set(expected) <= set(sums)
+    install = members["INSTALL.txt"].read_text()
+    assert "4. Documentation" in install
+    assert "python3 -m http.server --bind 127.0.0.1 --directory ./nova-airgap/site 8000" in install
+    assert "http://127.0.0.1:8000/docs/" in install
+    bundle = build_bundle(
+        tmp_path / "b.tar", members, signing_key=priv, nova_version=version, created_at=0.0
+    )
+    out = tmp_path / "out"
+    assert (
+        verifier.main(["--bundle", str(bundle), "--public-key", str(pub), "--extract-to", str(out)])
+        == 0
+    )
+    assert (out / "site/docs/quickstart/index.html").read_text() == _PAGE
+
+
+def test_the_docs_step_follows_the_image_and_chart_steps(tmp_path: Path) -> None:
+    members, _ = builder.build_closure(
+        docs_site=_site(tmp_path),
+        image_archive=_image_tar(tmp_path),
+        helm_chart=_chart_tgz(tmp_path),
+        **_closure_kwargs(tmp_path),
+    )
+    install = members["INSTALL.txt"].read_text()
+    assert install.index("4. Container image") < install.index("5. Kubernetes")
+    assert install.index("5. Kubernetes") < install.index("6. Documentation")
+
+
+def test_without_a_docs_site_the_bundle_says_so(tmp_path: Path) -> None:
+    members, _ = builder.build_closure(**_closure_kwargs(tmp_path))
+    assert not any(arc.startswith("site/") for arc in members)
+    assert json.loads(members["bundle-info.json"].read_text())["site"] is None
+    assert "http.server" not in members["INSTALL.txt"].read_text()
+
+
+@pytest.mark.parametrize(
+    ("extra", "reason"),
+    [
+        ({"docs/a/index.html": '<script src="https://cdn.example/x.js"></script>'}, "loads"),
+        ({"docs/a/index.html": '<script src="//cdn.example/x.js"></script>'}, "loads"),
+        ({"docs/a/index.html": '<SCRIPT SRC=" HTTP://cdn.example/x.js"></SCRIPT>'}, "loads"),
+        ({"docs/a/index.html": '<link rel="stylesheet" href="https://fonts.example/a.css">'},
+         "loads"),
+        ({"docs/a/index.html": '<link rel="preconnect" href="https://fonts.example">'}, "loads"),
+        ({"docs/a/index.html": '<link rel="icon" href="https://x.example/i.png">'}, "loads"),
+        ({"docs/a/index.html": '<img srcset="/a.png 1x, https://x.example/b.png 2x">'}, "loads"),
+        ({"docs/a/index.html": '<iframe src="https://x.example/"></iframe>'}, "loads"),
+        ({"docs/a/index.html": '<base href="https://x.example/">'}, "loads"),
+        ({"docs/a/index.html": "<style>@import 'https://x.example/a.css';</style>"}, "loads"),
+        ({"docs/a/index.html": '<div style="background:url(https://x.example/a.png)">'},
+         "loads"),
+        ({"_astro/b.css": "a{background:url( 'https://x.example/b.png' )}"}, "loads"),
+        ({"_astro/b.css": '@import url("//x.example/b.css");'}, "loads"),
+        ({"img/b.svg": "<svg><image href='https://x.example/b.png'/></svg>"}, "loads"),
+        ({"img/b.svg": "<svg><use xlink:href='https://x.example/s.svg#a'/></svg>"}, "loads"),
+        # Forms a browser still resolves to another host (WHATWG URL parsing).
+        ({"docs/a/index.html": '<script src="https://cdn.example/x.js" src="/a.js"></script>'},
+         "loads"),  # the first of a repeated attribute wins
+        ({"docs/a/index.html": '<link rel="stylesheet" rel="canonical" href="https://x/a.css">'},
+         "loads"),
+        ({"docs/a/index.html": '<img src="ht\ttps://x.example/a.png">'}, "loads"),
+        ({"docs/a/index.html": '<img src="https:/\n/x.example/a.png">'}, "loads"),
+        ({"docs/a/index.html": '<img src="\\\\x.example/a.png">'}, "loads"),
+        ({"docs/a/index.html": '<img src="/\\x.example/a.png">'}, "loads"),
+        ({"docs/a/index.html": '<script src="https:x.example/x.js"></script>'}, "loads"),
+        ({"docs/a/index.html": '<img src="\x01//x.example/a.png">'}, "loads"),
+        # Every loading attribute and element the scan names.
+        ({"docs/a/index.html": '<video poster="https://x.example/p.png"></video>'}, "loads"),
+        ({"docs/a/index.html": '<object data="https://x.example/o.svg"></object>'}, "loads"),
+        ({"docs/a/index.html": '<body background="https://x.example/b.png">'}, "loads"),
+        ({"docs/a/index.html": '<link rel="preload" as="image" imagesrcset="/a.png 1x, '
+          'https://x.example/b.png 2x">'}, "loads"),
+        ({"docs/a/index.html": '<iframe srcdoc="<img src=https://x.example/a.png>">'},
+         "loads"),
+        ({"img/b.svg": "<svg><feImage href='https://x.example/f.png'/></svg>"}, "loads"),
+        ({"img/b.svg": "<svg><script href='https://x.example/s.js'/></svg>"}, "loads"),
+        ({"docs/a/page.xhtml": '<img src="https://x.example/a.png"/>'}, "loads"),
+        ({"_astro/b.css": 'a{background:image-set("https://x.example/a.png" 1x)}'}, "loads"),
+        ({"_astro/b.css": "a{background:image-set(url(https://x.example/a.png) 1x)}"},
+         "loads"),
+        ({"_astro/b.css": '@import"https://x.example/a.css";'}, "loads"),
+        ({"_astro/b.css": '@import/**/"https://x.example/a.css";'}, "loads"),
+        ({"_astro/b.css": "a{background:url(https:x.example/a.png)}"}, "loads"),
+        ({"docs/a b.html": "x"}, "not a plain path"),
+        ({"docs/a\nb.html": "x"}, "not a plain path"),
+    ],
+)  # fmt: skip
+def test_a_site_that_is_not_offline_or_plain_is_refused(
+    tmp_path: Path, extra: dict[str, str], reason: str
+) -> None:
+    with pytest.raises(builder.ClosureError, match=reason):
+        builder.build_closure(docs_site=_site(tmp_path, extra), **_closure_kwargs(tmp_path))
+
+
+def test_navigation_links_and_local_loads_are_allowed(tmp_path: Path) -> None:
+    extra = {
+        "docs/a/index.html": (
+            '<meta http-equiv="refresh" content="0;url=https://novafabric.ai/docs/">'
+            '<link rel="alternate" type="text/markdown" href="https://novafabric.ai/a.md">'
+            '<a href="//github.com/x">x</a><img src="data:image/png;base64,AAAA">'
+            "<p>https://example.org/ in prose, url(https://x) in text</p>"
+            '<img srcset="/a.png 1x, /b.png 2x"><iframe src="javascript:void(0)"></iframe>'
+            '<img src="DATA:image/png;base64,AAAA">'
+        ),
+        "_astro/c.css": 'a{background:url(data:image/png;base64,AA);content:"\\201C"}'
+        '@import "/d.css";',
+    }
+    members, _ = builder.build_closure(
+        docs_site=_site(tmp_path, extra), **_closure_kwargs(tmp_path)
+    )
+    assert "site/docs/a/index.html" in members
+
+
+@pytest.mark.parametrize("missing", ["index.html", "docs/index.html"])
+def test_a_site_without_its_entry_pages_is_refused(tmp_path: Path, missing: str) -> None:
+    site = _site(tmp_path)
+    (site / missing).unlink()
+    with pytest.raises(builder.ClosureError, match=f"no {missing}"):
+        builder.build_closure(docs_site=site, **_closure_kwargs(tmp_path))
+
+
+def _fresh(tmp_path: Path, name: str) -> dict[str, object]:
+    (tmp_path / name).mkdir()
+    return _closure_kwargs(tmp_path / name)
+
+
+def test_links_and_special_files_in_the_site_are_refused(tmp_path: Path) -> None:
+    site = _site(tmp_path)
+    (tmp_path / "outside.txt").write_text("outside")
+    (site / "docs" / "secret.html").symlink_to(tmp_path / "outside.txt")
+    with pytest.raises(builder.ClosureError, match="docs/secret.html: not a regular file"):
+        builder.build_closure(docs_site=site, **_fresh(tmp_path, "a"))
+    (site / "docs" / "secret.html").unlink()
+    (tmp_path / "elsewhere").mkdir()
+    (site / "docs" / "linked").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    with pytest.raises(builder.ClosureError, match="docs/linked: not a regular file"):
+        builder.build_closure(docs_site=site, **_fresh(tmp_path, "b"))
+    (site / "docs" / "linked").unlink()
+    os.mkfifo(site / "docs" / "pipe")
+    with pytest.raises(builder.ClosureError, match="docs/pipe: not a regular file"):
+        builder.build_closure(docs_site=site, **_fresh(tmp_path, "c"))
+
+
+def test_the_site_root_must_be_a_real_directory(tmp_path: Path) -> None:
+    site = _site(tmp_path)
+    link = tmp_path / "site-link"
+    link.symlink_to(site, target_is_directory=True)
+    with pytest.raises(builder.ClosureError, match="not a directory"):
+        builder.build_closure(docs_site=link, **_fresh(tmp_path, "a"))
+    with pytest.raises(builder.ClosureError, match="not a directory"):
+        builder.build_closure(docs_site=site / "index.html", **_fresh(tmp_path, "b"))
+
+
+def test_the_site_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    site = _site(tmp_path)
+    monkeypatch.setattr(builder, "MAX_SITE_FILES", 3)
+    with pytest.raises(builder.ClosureError, match="more than 3 files"):
+        builder.build_closure(docs_site=site, **_closure_kwargs(tmp_path))
+    monkeypatch.setattr(builder, "MAX_SITE_FILES", 10_000)
+    monkeypatch.setattr(builder, "MAX_SITE_BYTES", 100)
+    with pytest.raises(builder.ClosureError, match="more than 100 bytes"):
+        builder.build_closure(docs_site=site, **_fresh(tmp_path, "again"))
+
+
+def test_the_docs_flag_needs_closure_mode_and_site_is_reserved(
+    tmp_path: Path, keys: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    priv, _ = keys
+    with pytest.raises(SystemExit):
+        builder.main(["--out", str(tmp_path / "b.tar"), "--signing-key", str(priv),
+                      "--docs-site", str(_site(tmp_path))])  # fmt: skip
+    assert "--docs-site needs --closure-wheel" in capsys.readouterr().err
+    _, wheel = _project(tmp_path)
+    src = tmp_path / "x"
+    src.write_text("x")
+    with pytest.raises(SystemExit):
+        builder.main(["--out", str(tmp_path / "b.tar"), "--signing-key", str(priv),
+                      "--closure-wheel", str(wheel), "--member", f"site/x.html={src}"])  # fmt: skip
+    assert "reserved by closure mode: site/x.html" in capsys.readouterr().err
+
+
+def test_ci_bundles_what_make_site_builds_and_serves_it_as_install_says() -> None:
+    workflow = (REPO_ROOT / ".github" / "workflows" / "airgap-bundle.yml").read_text()
+    make = (REPO_ROOT / "Makefile").read_text()
+    assert "cd ui/dashboard && npm run build" in make  # `make site` writes ui/dashboard/dist
+    install_deps = workflow.index("working-directory: ui/dashboard\n        run: npm ci")
+    assert install_deps < workflow.index("run: make site")  # astro is a local dependency
+    assert "--docs-site ui/dashboard/dist" in workflow
+    assert "      - ui/dashboard/**\n" in workflow  # a site change re-runs the offline checks
+    install = builder.install_text([], site={"prefix": "site/"})
+    command = next(line.strip() for line in install.splitlines() if "http.server" in line)
+    assert f'grep -F "{command}"' in workflow  # INSTALL.txt is checked to carry it
+    served = command.removeprefix("python3")
+    assert f'"$PY" -I{served}' in workflow  # and it is the command CI serves with
+    assert "sudo unshare --net" in workflow.split("Serve the bundled docs", 1)[1]
+
+
+def test_a_site_exactly_at_the_bounds_is_accepted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    site = _site(tmp_path)
+    files = [p for p in site.rglob("*") if p.is_file()]
+    monkeypatch.setattr(builder, "MAX_SITE_FILES", len(files))
+    monkeypatch.setattr(builder, "MAX_SITE_BYTES", sum(p.stat().st_size for p in files))
+    members, _ = builder.build_closure(docs_site=site, **_fresh(tmp_path, "at"))
+    assert sum(a.startswith("site/") for a in members) == len(files)
+    monkeypatch.setattr(builder, "MAX_SITE_FILES", len(files) - 1)
+    with pytest.raises(builder.ClosureError, match=f"more than {len(files) - 1} files"):
+        builder.build_closure(docs_site=site, **_fresh(tmp_path, "one-over"))
+
+
+def test_a_utf16_page_is_refused_because_it_cannot_be_read(tmp_path: Path) -> None:
+    site = _site(tmp_path)
+    (site / "docs" / "wide.html").write_bytes(
+        '<img src="https://x.example/a.png">'.encode("utf-16")
+    )
+    with pytest.raises(builder.ClosureError, match="UTF-16"):
+        builder.build_closure(docs_site=site, **_closure_kwargs(tmp_path))
+
+
+def test_an_unreadable_file_is_a_clean_refusal(tmp_path: Path) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root reads a mode-000 file")
+    site = _site(tmp_path)
+    (site / "docs" / "locked.html").write_text("x")
+    (site / "docs" / "locked.html").chmod(0)
+    with pytest.raises(builder.ClosureError, match="cannot read docs/locked.html"):
+        builder.build_closure(docs_site=site, **_closure_kwargs(tmp_path))
+
+
+def test_the_check_reads_the_staged_copy_not_the_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source file rewritten after the copy changes neither the check nor the member."""
+    site = _site(tmp_path)
+    real = builder._network_loads
+
+    def rewrite_source_then_check(rel: str, data: bytes) -> list[str]:
+        # Every source page turns remote once the first staged file is being checked.
+        for page in site.rglob("*.html"):
+            page.write_text('<script src="https://x.example/late.js"></script>')
+        return real(rel, data)
+
+    monkeypatch.setattr(builder, "_network_loads", rewrite_source_then_check)
+    members, _ = builder.build_closure(docs_site=site, **_closure_kwargs(tmp_path))
+    assert members["site/docs/index.html"].read_text() == _PAGE

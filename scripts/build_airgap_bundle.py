@@ -20,7 +20,7 @@ members are inventoried in a DSSE-signed ``airgap-manifest.json``):
     No host name, user name or path is recorded.
   - ``SHA256SUMS``: ``sha256sum -c`` format, for a check with coreutils alone.
   - ``verify_airgap_bundle.py``: the standard-library offline verifier.
-  - ``INSTALL.txt``: the three offline commands.
+  - ``INSTALL.txt``: the offline install commands.
   - ``charts/novafabric-<version>.tgz`` (with ``--helm-chart``): the Helm chart,
     as ``helm package`` wrote it. The builder reads its ``Chart.yaml`` without
     extracting anything and refuses a chart whose name is not ``novafabric`` or
@@ -30,6 +30,10 @@ members are inventoried in a DSSE-signed ``airgap-manifest.json``):
     its ``manifest.json`` and ``index.json`` without extracting anything and
     refuses an archive that does not hold exactly one image tagged
     ``<registry/>novafabric:<version>``, or whose two indexes disagree about it.
+  - ``site/`` (with ``--docs-site``): the docs site ``make site`` builds. The
+    builder checks the copy it signs and refuses links, special files, unplain
+    names, a missing entry page, and any HTML, SVG or CSS file with a remote
+    URL where a browser would fetch it (scripts, fonts and images are not read).
 
 The bundle is always signed (ed25519, ``--signing-key``); a bundle that
 cannot be verified offline defeats its purpose. The signing key is refused as
@@ -66,10 +70,12 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import tomllib
+from html.parser import HTMLParser
 from importlib.metadata import version as pkg_version
 from pathlib import Path
 from typing import Any
@@ -108,6 +114,30 @@ _NAME_KEYS = frozenset({"io.containerd.image.name", "org.opencontainers.image.re
 _DOMAIN_PART = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?"
 _DOMAIN = rf"(?:{_DOMAIN_PART}\.)*{_DOMAIN_PART}(?::[0-9]+)?"
 _PATH_PART = r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*"
+SITE_DIR = "site"
+MAX_SITE_FILES = 20_000
+MAX_SITE_BYTES = 1024**3
+SITE_ENTRY_PAGES = ("index.html", "docs/index.html")
+_SITE_NAME = re.compile(r"[A-Za-z0-9._~+@-]+(?:/[A-Za-z0-9._~+@-]+)*")
+_SITE_MARKUP = frozenset({".html", ".htm", ".xhtml", ".svg"})
+# Schemes that never leave the machine. Every other scheme, and a scheme-less `//host`,
+# is remote: on a page served over http://127.0.0.1, `https:host/x` resolves to another
+# host too.
+_LOCAL_SCHEMES = frozenset({"data", "javascript", "about", "blob"})
+_SCHEME = re.compile(r"([a-z][a-z0-9+.-]*):", re.IGNORECASE)
+# The values a CSS url(), image-set() or @import names, quoted or not.
+# A lookahead, so `image-set(url(...))` is read at both openings.
+_CSS_URL = re.compile(
+    r"""(?=(?:url\(|image-set\(|@import)\s*(?:/\*.*?\*/\s*)*["']?([^"')(\s;,]*))""",
+    re.IGNORECASE | re.DOTALL,
+)
+# A <link> with one of these rels only names another document; every other rel
+# (stylesheet, icon, preload, preconnect, manifest, ...) makes the browser fetch.
+_NAVIGATION_RELS = frozenset(
+    {"alternate", "author", "bookmark", "canonical", "external", "help", "license", "me",
+     "next", "nofollow", "noopener", "noreferrer", "prev", "search", "tag"}
+)  # fmt: skip
+_LOADING_ATTRS = frozenset({"src", "srcset", "poster", "data", "background", "imagesrcset"})
 #: Bounds on the one pass over a chart archive (this chart packs ~40 files, ~200 KiB).
 MAX_CHART_MEMBERS = 10_000
 MAX_CHART_BYTES = 64 * 1024 * 1024
@@ -182,6 +212,7 @@ def bundle_info(
     wheel_count: int,
     chart: dict[str, str] | None = None,
     image: dict[str, str] | None = None,
+    site: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     return {
         "schema": INFO_SCHEMA,
@@ -200,6 +231,7 @@ def bundle_info(
         "verifier": VERIFIER_NAME,
         "chart": chart,
         "image": image,
+        "site": site,
     }
 
 
@@ -492,8 +524,162 @@ def check_image(archive: Path, version: str) -> dict[str, str]:
     return meta
 
 
+def _is_remote(url: str) -> bool:
+    """Whether a browser would fetch *url* from another host (WHATWG URL parsing).
+
+    Leading and trailing C0 controls and spaces are stripped, tabs and newlines
+    anywhere are dropped, and a backslash counts as a slash, as browsers do.
+    """
+    url = url.strip("".join(map(chr, range(0x21))))
+    url = re.sub(r"[\t\n\r]", "", url).replace("\\", "/")
+    if url.startswith("//"):
+        return True
+    scheme = _SCHEME.match(url)
+    return scheme is not None and scheme.group(1).lower() not in _LOCAL_SCHEMES
+
+
+def _css_loads(css: str) -> bool:
+    return any(_is_remote(m.group(1)) for m in _CSS_URL.finditer(css))
+
+
+class _NetworkLoads(HTMLParser):
+    """Collect what an HTML or SVG page would fetch from another host when opened."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.loads: list[str] = []
+        self._in_style = False
+
+    def _url(self, tag: str, attr: str, value: str) -> None:
+        candidates = value.split(",") if attr.endswith("srcset") else [value]
+        for candidate in candidates:  # a trailing `2x` or `640w` descriptor cannot matter
+            if _is_remote(candidate):
+                self.loads.append(f"<{tag} {attr}={candidate.strip()!r}>")
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        values: dict[str, str] = {}
+        for key, value in attrs:  # a browser keeps the first of a repeated attribute
+            values.setdefault(key.lower(), value or "")
+        if tag == "style":
+            self._in_style = True
+        for attr, value in values.items():
+            if attr in _LOADING_ATTRS:
+                self._url(tag, attr, value)
+            elif attr == "style" and _css_loads(value):
+                self.loads.append(f"<{tag} style=...> loads a remote url()")
+            elif attr == "srcdoc":
+                inner = _NetworkLoads()
+                inner.feed(value)
+                inner.close()
+                self.loads.extend(f"<{tag} srcdoc>: {load}" for load in inner.loads)
+        href = values.get("href", values.get("xlink:href"))
+        if href is None:
+            return
+        rels = set(values.get("rel", "").lower().split())
+        if (
+            tag == "base"
+            or (tag == "link" and not rels <= _NAVIGATION_RELS)
+            or (tag in {"image", "use", "feimage", "script"})
+        ):
+            attr = "href" if "href" in values else "xlink:href"
+            self._url(tag, attr, href)
+
+    handle_startendtag = handle_starttag
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "style":
+            self._in_style = False
+
+    def handle_data(self, data: str) -> None:
+        if self._in_style and _css_loads(data):
+            self.loads.append("<style> loads a remote url() or @import")
+
+
+def _network_loads(rel: str, data: bytes) -> list[str]:
+    suffix = Path(rel).suffix.lower()
+    if suffix != ".css" and suffix not in _SITE_MARKUP:
+        return []  # images, fonts and scripts are not analysed: see the docs
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return ["a UTF-16 file, which this check cannot read"]
+    text = data.decode("utf-8", errors="replace")
+    if suffix == ".css":
+        return ["a remote url(), image-set() or @import"] if _css_loads(text) else []
+    parser = _NetworkLoads()
+    parser.feed(text)
+    parser.close()
+    return parser.loads
+
+
+def stage_site(site: Path, staging: Path) -> dict[str, Any]:
+    """Copy the built docs site into *staging*/site and check the copy.
+
+    Only regular files and directories, never followed links; plain relative
+    names; at most :data:`MAX_SITE_FILES` files and :data:`MAX_SITE_BYTES` bytes;
+    both entry pages present; and no HTML, SVG or CSS file with a remote URL in
+    a place a browser fetches from. It is a scan, not a browser: scripts, fonts
+    and images are not read, and CSS escapes are not decoded. The checks run on
+    the staged copy, which is what is signed, so the source changing mid-build
+    cannot slip past them.
+    """
+    if site.is_symlink() or not site.is_dir():
+        raise ClosureError(f"--docs-site {site} is not a directory")
+    target = staging / SITE_DIR
+    files: list[str] = []
+    total = 0
+    for top, dirs, names in os.walk(site, followlinks=False):
+        dirs.sort()
+        rel_top = Path(top).relative_to(site).as_posix()
+        for name in [*dirs, *sorted(names)]:
+            rel = name if rel_top == "." else f"{rel_top}/{name}"
+            if not _SITE_NAME.fullmatch(rel):
+                raise ClosureError(f"--docs-site: {rel!r} is not a plain path")
+            mode = os.lstat(Path(top) / name).st_mode
+            if name in dirs:
+                if not stat.S_ISDIR(mode):
+                    raise ClosureError(f"--docs-site: {rel}: not a regular file or directory")
+                continue
+            if not stat.S_ISREG(mode):
+                raise ClosureError(f"--docs-site: {rel}: not a regular file or directory")
+            if len(files) >= MAX_SITE_FILES:
+                raise ClosureError(f"--docs-site has more than {MAX_SITE_FILES} files")
+            try:
+                # O_NONBLOCK: a FIFO swapped in after the lstat cannot hang the open.
+                fd = os.open(Path(top) / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(fd, "rb") as src:
+                    if not stat.S_ISREG(os.fstat(src.fileno()).st_mode):
+                        raise ClosureError(f"--docs-site: {rel}: not a regular file or directory")
+                    data = src.read(MAX_SITE_BYTES - total + 1)
+            except OSError as exc:
+                raise ClosureError(f"--docs-site: cannot read {rel}: {exc}") from exc
+            total += len(data)
+            if total > MAX_SITE_BYTES:
+                raise ClosureError(f"--docs-site has more than {MAX_SITE_BYTES} bytes")
+            dest = target / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+            files.append(rel)
+    present = set(files)
+    for entry in SITE_ENTRY_PAGES:
+        if entry not in present:
+            raise ClosureError(f"--docs-site has no {entry}")
+    for rel in files:
+        loads = _network_loads(rel, (target / rel).read_bytes())
+        if loads:
+            raise ClosureError(f"--docs-site: {rel} loads from the network: {loads[0]}")
+    return {
+        "prefix": f"{SITE_DIR}/",
+        "index": f"{SITE_DIR}/{SITE_ENTRY_PAGES[1]}",
+        "files": len(files),
+        "bytes": total,
+        "names": files,
+    }
+
+
 def install_text(
-    extras: list[str], chart_member: str | None = None, image: dict[str, str] | None = None
+    extras: list[str],
+    chart_member: str | None = None,
+    image: dict[str, str] | None = None,
+    site: dict[str, Any] | None = None,
 ) -> str:
     target = PROJECT_NAME + (f"[{','.join(extras)}]" if extras else "")
     image_step = ""
@@ -527,6 +713,18 @@ def install_text(
             "   (postgres.auth.existingSecret keeps the password out of the Helm\n"
             "   release record.)\n"
         )
+    site_step = ""
+    if site is not None:
+        step = str(4 + (image is not None) + (chart_member is not None))
+        site_step = (
+            f"\n{step}. Documentation for this release, readable with no network. The\n"
+            "   pages link from the site root, so serve them rather than opening\n"
+            "   the files directly:\n\n"
+            "   python3 -m http.server --bind 127.0.0.1 --directory "
+            f"./nova-airgap/{SITE_DIR} 8000\n\n"
+            "   then open http://127.0.0.1:8000/docs/ (links to other sites need a\n"
+            "   network).\n"
+        )
     return (
         f"NovaFabric air-gap bundle ({target})\n\n"
         "1. Verify with the public key you received out of band (never one\n"
@@ -541,7 +739,7 @@ def install_text(
         "       -r ./nova-airgap/requirements.txt\n\n"
         "3. Check: ./nova-venv/bin/nova --version\n\n"
         "bundle-info.json records the Python version and platform this bundle\n"
-        "was built for; install on a matching host.\n" + image_step + chart_step
+        "was built for; install on a matching host.\n" + image_step + chart_step + site_step
     )
 
 
@@ -644,6 +842,7 @@ def build_closure(
     uv: str = "uv",
     helm_chart: Path | None = None,
     image_archive: Path | None = None,
+    docs_site: Path | None = None,
 ) -> tuple[dict[str, Path], str]:
     """Assemble the closure in *staging*; return ({arcname: file}, nova_version)."""
     name, version = parse_wheel_filename(wheel)
@@ -654,6 +853,7 @@ def build_closure(
     # Checked first: a chart from another release fails before any download.
     chart_meta = None if helm_chart is None else check_chart(helm_chart, version)
     image_meta = None if image_archive is None else check_image(image_archive, version)
+    staged_site = None if docs_site is None else stage_site(docs_site, staging)
     extras = parse_extras(extras_spec, declared_extras(project_dir / "pyproject.toml"))
     pip_cmd = [pip_python, "-m", "pip"]
     try:
@@ -734,10 +934,13 @@ def build_closure(
         wheel_count=len(dep_wheels) + 1,
         chart=chart_info,
         image=image_info,
+        site=None
+        if staged_site is None
+        else {k: v for k, v in staged_site.items() if k != "names"},
     )
     (staging / INFO_NAME).write_text(json.dumps(info, indent=2, sort_keys=True) + "\n")
     (staging / INSTALL_NAME).write_text(
-        install_text(extras, chart_member, image_info), encoding="utf-8"
+        install_text(extras, chart_member, image_info, staged_site), encoding="utf-8"
     )
     shutil.copy2(VERIFIER, staging / VERIFIER_NAME)
 
@@ -746,6 +949,8 @@ def build_closure(
         members[chart_member] = bundled_chart
     if image_info is not None and bundled_image is not None:
         members[image_info["member"]] = bundled_image
+    for rel in [] if staged_site is None else staged_site["names"]:
+        members[f"{SITE_DIR}/{rel}"] = staging / SITE_DIR / rel
     for arc in (REQUIREMENTS_NAME, INFO_NAME, INSTALL_NAME, VERIFIER_NAME):
         members[arc] = staging / arc
     sums = staging / SUMS_NAME
@@ -805,6 +1010,12 @@ def main(argv: list[str] | None = None) -> int:
         help="a single-platform `docker save --platform` tar of this release's image "
         "(bundled under images/)",
     )
+    closure.add_argument(
+        "--docs-site",
+        type=Path,
+        help="the built docs site (`make site` writes ui/dashboard/dist), bundled under site/; "
+        "refused if a page loads anything from another host",
+    )
     args = parser.parse_args(argv)
 
     members: dict[str, Path] = {}
@@ -820,6 +1031,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--helm-chart needs --closure-wheel")
     if args.closure_wheel is None and args.image_archive is not None:
         parser.error("--image-archive needs --closure-wheel")
+    if args.closure_wheel is None and args.docs_site is not None:
+        parser.error("--docs-site needs --closure-wheel")
 
     from novafabric.export_blob.airgap import AirgapBundleError, build_bundle
 
@@ -831,7 +1044,9 @@ def main(argv: list[str] | None = None) -> int:
                     a
                     for a in members
                     if a in CLOSURE_NAMES
-                    or a.startswith((f"{WHEELS_DIR}/", f"{CHARTS_DIR}/", f"{IMAGES_DIR}/"))
+                    or a.startswith(
+                        (f"{WHEELS_DIR}/", f"{CHARTS_DIR}/", f"{IMAGES_DIR}/", f"{SITE_DIR}/")
+                    )
                 )
                 if clash:
                     parser.error(f"--member names reserved by closure mode: {', '.join(clash)}")
@@ -845,6 +1060,7 @@ def main(argv: list[str] | None = None) -> int:
                     staging=Path(tmp),
                     helm_chart=args.helm_chart,
                     image_archive=args.image_archive,
+                    docs_site=args.docs_site,
                 )
                 members.update(closure_members)
             out = build_bundle(

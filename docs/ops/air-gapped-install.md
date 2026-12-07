@@ -248,8 +248,8 @@ on every pull request that touches them; no release publishes a bundle yet
 
 §2 is the plain-`pip` route. The bundle adds what an enclave review usually
 asks for: one file that carries the NovaFabric wheel **and every pinned
-dependency** (and, optionally, the Helm chart and the Linux container image of
-the same release), a signed
+dependency** (and, optionally, the Helm chart, the Linux container image and
+the docs site of the same release), a signed
 inventory of it, and a verifier that runs **before anything is installed** and
 refuses a bundle that is corrupted, incomplete or padded.
 
@@ -271,8 +271,10 @@ helm package deploy/helm/novafabric --version "$VERSION" --app-version "$VERSION
 # Optional: the container image, built from the same checkout, one platform.
 docker build -f deploy/docker/Dockerfile -t "novafabric:$VERSION" .
 docker save --platform linux/amd64 -o "dist/novafabric-$VERSION.tar" "novafabric:$VERSION"
+# Optional: the docs site (needs Node 22, see ui/dashboard/package.json "engines").
+(cd ui/dashboard && npm ci) && make site
 # --pip-python: a Python with pip, matching the target.
-# --helm-chart and --image-archive are optional.
+# --helm-chart, --image-archive and --docs-site are optional.
 uv run python scripts/build_airgap_bundle.py \
     --out dist/novafabric-airgap.tar \
     --signing-key airgap-signing.pem \
@@ -280,7 +282,8 @@ uv run python scripts/build_airgap_bundle.py \
     --extras server,query \
     --pip-python /usr/bin/python3.12 \
     --helm-chart "dist/novafabric-$VERSION.tgz" \
-    --image-archive "dist/novafabric-$VERSION.tar"
+    --image-archive "dist/novafabric-$VERSION.tar" \
+    --docs-site ui/dashboard/dist
 ```
 
 `--helm-chart` takes the archive `helm package` wrote. The builder reads its
@@ -312,6 +315,33 @@ read the image's layers: their SHA-256 is covered by the signed inventory like
 every other byte of the member, and `docker load` checks each layer against its
 digest.
 
+`--docs-site` takes the directory `make site` writes (`ui/dashboard/dist`): the
+public website with this checkout's `docs/` tree rendered as pages. The builder
+copies it into the bundle under `site/` and checks the copy, so what it checks is
+what it signs. It refuses a site that:
+
+- has a link, device or other non-regular file anywhere in it, or a name outside
+  plain letters, digits and `._~+@-`;
+- has no `index.html` or no `docs/index.html`;
+- has more than 20,000 files or 1 GiB;
+- has a UTF-16 HTML, SVG or CSS file (the check reads UTF-8);
+- has an HTML, SVG or CSS file with a remote URL where a browser would fetch it:
+  a `src`, `srcset`, `imagesrcset`, `poster`, `data` or `background` attribute, a
+  `<link>` other than a navigation one (`canonical`, `alternate` and the like), a
+  `<base>`, an SVG `<image>`, `<use>`, `<feImage>` or `<script>`, an `<iframe
+  srcdoc>`, or a CSS `url()`, `image-set()` or `@import`. A URL is remote when it
+  starts with `//` or names any scheme but `data:`, `javascript:`, `about:` or
+  `blob:`, read the way browsers read it (surrounding controls and spaces
+  stripped, tabs and newlines dropped, `\` taken as `/`, the first of a
+  repeated attribute).
+
+Links to other sites (`<a href>`) are allowed: they work again once the reader
+has a network. The check is a scan, not a browser: scripts, fonts and images
+are not analysed, and CSS escapes and HTML that switches parsing modes inside
+`<svg>` or `<math>` are not followed. The console page under `/dashboard/`
+calls the NovaFabric server address you give it; the docs pages need nothing
+but the site.
+
 The dependency set comes from `uv.lock` (`uv export --locked`, so a lock that
 no longer matches `pyproject.toml` is refused), and `pip download
 --only-binary=:all: --require-hashes` checks every wheel against the hash in
@@ -330,6 +360,7 @@ What the bundle (a tar) contains:
 | `INSTALL.txt` | The commands below, for an enclave without these docs |
 | `charts/novafabric-<version>.tgz` | Only with `--helm-chart`: the chart archive, byte for byte. `bundle-info.json` records its name, version, `appVersion` and SHA-256 under `chart` (`null` without one) |
 | `images/novafabric-<version>-linux-<arch>.tar` | Only with `--image-archive`: the `docker save` archive, byte for byte. `bundle-info.json` records its tag, config digest, image manifest digest, OS, architecture and SHA-256 under `image` (`null` without one) |
+| `site/` | Only with `--docs-site`: every file of the built site, byte for byte. `bundle-info.json` records the prefix, the entry page (`site/docs/index.html`), the file count and the total bytes under `site` (`null` without one); each file is in the signed inventory |
 | `airgap-manifest.json` + `airgap-manifest.dsse.json` | The inventory (path, SHA-256, size of every member) and its DSSE ed25519 signature |
 
 The builder refuses to add the signing key as a member, whether as the key
@@ -390,6 +421,16 @@ helm install nova ./nova-airgap/charts/novafabric-<version>.tgz \
 `postgres.auth.existingSecret` instead of a password on the command line keeps it
 out of the Helm release record (chart README, "Database password").
 
+With a docs site in the bundle, read this release's documentation inside the
+enclave. The pages link from the site root, so serve the directory instead of
+opening the files:
+
+```bash
+python3 -m http.server --bind 127.0.0.1 --directory ./nova-airgap/site 8000
+```
+
+then open `http://127.0.0.1:8000/docs/`. Links to other sites need a network.
+
 The `airgap-bundle` CI job renders the bundled chart with these settings inside
 the network-disabled namespace and fails if any rendered image still names a
 public registry. It does not install into a cluster. It also builds the image from
@@ -397,6 +438,10 @@ the same commit (linux/amd64), bundles it, removes it from the runner, loads the
 verified member with `docker load`, checks that the loaded image's ID is a digest
 `bundle-info.json` records, and runs `nova --version` in it with `--pull=never`
 and `--network none`. It does not push the image to a registry or start the server.
+It also builds the docs site with `make site` and bundles it, and at the end
+serves the extracted `site/` with the command above in a network namespace where
+only loopback is up, fetching `/docs/`, every site-relative `src`, `srcset` and
+`href` on it, and the `url()` assets of its stylesheets.
 
 The verifier needs only Python 3.12 and either the `cryptography` package or
 the `openssl` command (OpenSSL 3.0 or later) for the ed25519 check; with
@@ -438,8 +483,8 @@ only: it catches corruption in transit, not a substituted bundle, and says so.
   at build time, naming it. Mirror those per §2 or build that wheel yourself.
 - **One image platform.** `--image-archive` carries a single-platform image;
   build one bundle per CPU architecture. A multi-platform image archive, the
-  Postgres image the chart pins, the docs site and a CVE advisory snapshot are
-  not in the bundle yet (below); mirror Postgres per §2. To carry the Compose
+  Postgres image the chart pins and a CVE advisory snapshot are not in the
+  bundle yet (below); mirror Postgres per §2. To carry the Compose
   stack's images, see §8.5.
 - **Optional features that need a network stay unavailable** inside the
   enclave regardless of how NovaFabric was installed (§5).
@@ -458,11 +503,11 @@ against Sigstore's online infrastructure by default (§5).
   root alongside it so `cosign` can check it offline. Which key or identity
   signs official bundles is an owner decision; nothing in a release workflow
   builds or signs a bundle today.
-- **planned** (tracked in ADR-0249): a multi-platform image archive, the
-  docs site and a CVE advisory snapshot as bundle members; a release job that
-  publishes the bundle; and `nova doctor --check-cves` offline reporting. The
-  Helm chart (`--helm-chart`) and a single-platform image (`--image-archive`)
-  are members today, **experimental** like the rest of §8.
+- **planned** (tracked in ADR-0249): a multi-platform image archive and a CVE
+  advisory snapshot as bundle members; a release job that publishes the
+  bundle; and `nova doctor --check-cves` offline reporting. The Helm chart
+  (`--helm-chart`), a single-platform image (`--image-archive`) and the docs
+  site (`--docs-site`) are members today, **experimental** like the rest of §8.
 
 The slice-1 form, `make airgap-bundle` (bundles `dist/` as named members, no
 dependency wheelhouse), still works, and the same verifier checks it.

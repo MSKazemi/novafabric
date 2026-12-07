@@ -13,6 +13,8 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Added
 
+- **Air-gap bundle: the docs site as a member (ADR-0249, #234, experimental).** `scripts/build_airgap_bundle.py --docs-site ui/dashboard/dist` bundles the site `make site` builds under `site/`, so an enclave gets this release's documentation. The builder checks the staged copy it signs and refuses a link or special file, an unplain name, a missing `index.html` or `docs/index.html`, more than 20,000 files or 1 GiB, a UTF-16 page, and any HTML, SVG or CSS file with a remote URL where a browser would fetch it (loading attributes, non-navigation `<link>`, `<base>`, SVG `<image>`/`<use>`/`<feImage>`/`<script>`, `<iframe srcdoc>`, CSS `url()`/`image-set()`/`@import`), reading URLs as browsers do; scripts, fonts and images are not analysed. `INSTALL.txt` gains a step that serves it with `python3 -m http.server` on loopback. The `airgap-bundle` CI job builds the site, bundles it, and serves the extracted copy in a network namespace with only loopback up, fetching `/docs/`, every site-relative `src`, `srcset` and `href` on it and its stylesheets' `url()` assets; its private-key guard now matches key material, not the phrase the docs and the console's placeholder use.
+
 - **MCP Registry metadata draft for the evidence server (#248, not submitted).**
   - `integrations/mcp-registry/server.json` (`2025-12-11` schema) describes the PyPI package
     `uvx novafabric mcp serve --scope DIR` under `io.github.MSKazemi/novafabric`.
