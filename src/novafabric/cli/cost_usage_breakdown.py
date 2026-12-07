@@ -1,11 +1,12 @@
 """nova cost usage-breakdown — token usage-type composition (ADR-0132 D3/D4).
 
 Read-only. Loads a capsule manifest (or a bare ``usage_totals`` object) and prints the
-**composition** of its token volume — each usage type's share of the counted tokens — plus the
-cached-read ratio and factual `has_reasoning_tokens` / `is_multimodal` flags. It reports **token
-composition only**: no cost/dollars (pricing is ADR-0133) and no efficient/within-budget/verdict
-field. Honours the ADR-0132 "absent != zero" rule — a usage type never reported is absent from the
-composition, never zero-filled.
+**composition** of its reported usage categories — each one's share of their sum, which is not a
+distinct or billable token count because categories can overlap — plus the
+`cached_tokens / input_tokens` ratio and factual `has_reasoning_tokens` / `is_multimodal` flags.
+It reports **token composition only**: no cost/dollars (pricing is ADR-0133) and no
+efficient/within-budget/verdict field. Honours the ADR-0132 "absent != zero" rule — a usage type
+never reported is absent from the composition, never zero-filled.
 
 This is the CLI half; it reads the ``usage_totals`` aggregate NovaFabric already writes to the
 capsule manifest at finalize.
@@ -38,6 +39,10 @@ def cost_usage_breakdown_cmd(
     ] = False,
 ) -> None:
     """Report the token usage-type composition of a capsule — descriptive only.
+
+    Shares are of the sum of the reported categories. Categories can overlap
+    (OpenAI counts cached and reasoning tokens inside input and output), so the
+    sum is not a distinct or billable token count.
 
     \b
     Examples:
@@ -72,12 +77,18 @@ def cost_usage_breakdown_cmd(
 
     console.print(
         f"Token usage breakdown (composition — not cost): "
-        f"{breakdown.counted_tokens} counted token(s)"
+        f"{breakdown.counted_tokens} summed over reported categories"
+    )
+    console.print(
+        "Categories can overlap, so this is not a distinct or billable token count; "
+        "each percentage is a share of that sum."
     )
     for usage_type, share in breakdown.composition.items():
         console.print(f"  {usage_type}: {share * 100:.1f}%")
     if breakdown.cached_read_ratio is not None:
-        console.print(f"  cached-read ratio: {breakdown.cached_read_ratio * 100:.1f}%")
+        console.print(
+            f"  cached_tokens / input_tokens: {breakdown.cached_read_ratio * 100:.1f}%"
+        )
     console.print(
         f"  reasoning: {breakdown.has_reasoning_tokens}  multimodal: {breakdown.is_multimodal}"
     )

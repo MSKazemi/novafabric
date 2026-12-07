@@ -2,8 +2,17 @@
 
 A pure descriptive projection over the ``usage_totals`` aggregate NovaFabric already writes to a
 capsule manifest at finalize (:func:`novafabric.cost.usage_types.usage_totals_from_model_calls`). It
-reports the **composition** of a capsule's token volume — each usage type's share of the counted
-tokens — plus a couple of well-defined ratios and factual booleans.
+reports the **composition** of the reported usage categories — each one's share of their sum — plus
+one ratio and factual booleans.
+
+**The sum is not a token count.** ``counted_tokens`` adds every reported category, and providers
+define some categories as parts of others: OpenAI counts ``cached_tokens`` inside the prompt and
+``reasoning_tokens`` inside the completion, so both are added twice. Anthropic reports cache reads
+and writes outside ``input_tokens``, so there they do not overlap. ``usage_totals`` records no
+provider and may mix several, so the overlap cannot be removed here. ``counted_tokens`` is neither
+a distinct nor a billable token count, and a ``composition`` share is a share of that sum.
+``cached_read_ratio`` is literally ``cached_tokens / input_tokens``; it is the cached fraction of
+the prompt only where cached tokens are part of ``input_tokens``, and can exceed 1.0 otherwise.
 
 It honours the ADR-0132 **"absent != zero"** invariant: a usage type the provider never reported is
 absent from the composition, never zero-filled, and ratios that cannot be computed are ``None``
@@ -36,7 +45,7 @@ _MULTIMODAL_FIELDS: tuple[str, ...] = (
 
 
 class UsageBreakdown(BaseModel):
-    counted_tokens: int  # sum of every token type in the composition
+    counted_tokens: int  # sum of reported categories; they can overlap (see module docstring)
     composition: dict[str, float]  # usage type -> share of counted_tokens (present types only)
     cached_read_ratio: float | None  # cached_tokens / input_tokens, None when not computable
     has_reasoning_tokens: bool
@@ -56,8 +65,9 @@ def compute_usage_breakdown(usage_totals: Mapping[str, object]) -> UsageBreakdow
 
     ``usage_totals`` is the manifest aggregate: named token fields present only when the provider
     reported them, plus an open ``extra`` map. The composition gives each present usage type's share
-    of the counted tokens (named fields except ``total_tokens``, plus ``extra.<key>`` entries).
-    Absent types stay absent; an empty input yields a safe zero breakdown.
+    of ``counted_tokens`` (named fields except ``total_tokens``, plus ``extra.<key>`` entries;
+    categories can overlap). Absent types stay absent; an empty input yields a safe zero
+    breakdown.
     """
     counts: dict[str, int] = {}
     for field in NAMED_USAGE_FIELDS:

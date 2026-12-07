@@ -11,6 +11,22 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The ClickHouse cost store now keeps a recorded cost.** Ingest ignored a model call's
+  `nova.cost` and stored its own estimate, unlike `nova cost estimate` and `nova query`.
+  - A recorded USD amount is stored as it is, including `0.0` for a free local model, which was
+    reported as unpriced when the model had no catalog price.
+  - A recorded amount in another currency, or one that is negative or not finite, is now stored as
+    unpriced instead of being replaced by a USD estimate. Cost totals can change for such calls.
+  - Calls without a recorded amount are estimated as before. Rows already ingested are not
+    rewritten.
+- **`nova cost usage-breakdown` no longer presents its sum as a token total.** `counted_tokens`
+  adds the reported usage categories, and providers count some inside others (OpenAI cached and
+  reasoning tokens). The text output, help, dashboard source and docs now say so, and that
+  `cached_read_ratio` is `cached_tokens / input_tokens`. Field names and values are unchanged. The
+  prebuilt dashboard bundle keeps the old labels until it is rebuilt.
+
 ### Added
 
 - **`nova doctor --check-cves`: known advisories from an offline snapshot (#234, ADR-0249 D4,

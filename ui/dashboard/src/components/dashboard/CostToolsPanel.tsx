@@ -109,13 +109,19 @@ function ResultView({ result }: { result: Result }) {
   const d = result.data;
   return (
     <div className="space-y-1 text-[11px] font-mono text-[var(--color-text-muted)]">
-      <p className="text-[var(--color-text)]">{d.counted_tokens} counted token(s)</p>
+      <p className="text-[var(--color-text)]">{d.counted_tokens} summed over reported categories</p>
+      <p>
+        Categories can overlap, so this is not a distinct or billable token count. Percentages are
+        shares of that sum.
+      </p>
       {Object.entries(d.composition).map(([t, share]) => (
         <p key={t} className="pl-3">
           {t}: {pct(share)}
         </p>
       ))}
-      {d.cached_read_ratio !== null && <p className="pl-3">cached-read: {pct(d.cached_read_ratio)}</p>}
+      {d.cached_read_ratio !== null && (
+        <p className="pl-3">cached_tokens / input_tokens: {pct(d.cached_read_ratio)}</p>
+      )}
       <p className="pl-3">
         reasoning: {String(d.has_reasoning_tokens)} · multimodal: {String(d.is_multimodal)}
       </p>
