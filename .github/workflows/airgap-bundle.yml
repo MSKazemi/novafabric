@@ -4,9 +4,10 @@ name: airgap-bundle
 #
 # Builds a small signed bundle for the CORE install (no extras) — the
 # NovaFabric wheel built from this commit plus a wheelhouse of every dependency
-# pinned in uv.lock, the Helm chart packaged at the same version, and the
-# container image built from this tree (linux/amd64, `docker save --platform`) —
-# then, the way an isolated operator would:
+# pinned in uv.lock, the Helm chart packaged at the same version, the container
+# image built from this tree (linux/amd64, `docker save --platform`) and the docs
+# site `make site` builds (ui/dashboard/dist) — then, the way an isolated operator
+# would:
 #
 #   1. verifies it with the standard-library verifier shipped inside it, using
 #      a Python that has neither NovaFabric nor `cryptography` installed (so the
@@ -21,7 +22,12 @@ name: airgap-bundle
 #   4. renders the bundled chart with `helm template` in the same kind of
 #      namespace, from the extracted bytes only;
 #   5. removes the image from the runner, `docker load`s the extracted member and
-#      runs `nova --version` in it with `--network none`.
+#      runs `nova --version` in it with `--network none`;
+#   6. serves the extracted docs site with `python3 -m http.server` in a network
+#      namespace with only loopback up, and fetches /docs/, every site-relative
+#      src, srcset and href on it, and the url() assets of its stylesheets. (The
+#      builder already refused any HTML, SVG or CSS file with a remote URL in a tag,
+#      attribute or url() it checks; scripts are not analysed.)
 #
 # The signing key is ephemeral, generated in the runner's temp dir, and never
 # leaves it. This job builds nothing that is published: release workflows are
@@ -37,6 +43,7 @@ on:
       - deploy/helm/novafabric/**
       - deploy/docker/Dockerfile
       - deploy/docker/entrypoint.sh
+      - ui/dashboard/**
   workflow_dispatch:
 
 permissions:
@@ -110,6 +117,22 @@ jobs:
         env:
           DOCKER_BUILD_RECORD_UPLOAD: false
 
+      - name: Set up Node (as ci.yml's web job)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          # ui/dashboard/package.json "engines": Astro refuses to build below 22.23.4.
+          node-version: "22"
+          check-latest: true
+          cache: "npm"
+          cache-dependency-path: ui/dashboard/package-lock.json
+
+      - name: Install the site's dependencies (locked)
+        working-directory: ui/dashboard
+        run: npm ci
+
+      - name: Build the docs site (`make site`)
+        run: make site
+
       - name: Build the wheel and the signed core bundle
         env:
           PIP_PY: ${{ steps.py.outputs.python-path }}
@@ -136,6 +159,7 @@ jobs:
               --closure-wheel "$WHEEL" \
               --helm-chart "$RUNNER_TEMP/chart/novafabric-$VERSION.tgz" \
               --image-archive "$RUNNER_TEMP/image/novafabric-$VERSION.tar" \
+              --docs-site ui/dashboard/dist \
               --pip-python "$PIP_PY"
           rm -rf "$RUNNER_TEMP/image"  # the bundle holds the only copy now (runner disk)
           ls -l "$RUNNER_TEMP/bundle"
@@ -157,7 +181,11 @@ jobs:
           "$PY" -I verify_airgap_bundle.py --bundle "$B" \
             --public-key "$RUNNER_TEMP/airgap-keys/ed25519.pub.pem" --extract-to "$W/nova-airgap"
           (cd "$W/nova-airgap" && sha256sum --check --quiet SHA256SUMS)
-          if grep -rlI "PRIVATE KEY" "$W/nova-airgap"; then
+          # The docs name the PEM header and the console has a key placeholder, so match
+          # the signing key's own bytes and any armoured private key that has a body.
+          KEYLINE="$(sed -n 2p "$RUNNER_TEMP/airgap-keys/ed25519.pem")"
+          if grep -rlIF -- "$KEYLINE" "$W/nova-airgap" \
+            || grep -rlIPz -- '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----\r?\n[A-Za-z0-9+/=]{40,}' "$W/nova-airgap"; then
             echo "::error::a private key reached the bundle"; exit 1
           fi
           "$PY" -I -m json.tool "$W/nova-airgap/bundle-info.json"
@@ -267,3 +295,44 @@ jobs:
           echo "$out"
           # A pattern match, not `| grep -q` (under pipefail an early exit can read as a miss).
           [[ "$out" == *"$VERSION"* ]] || { echo "::error::the bundled image is not $VERSION"; exit 1; }
+
+      - name: Serve the bundled docs as INSTALL.txt says, with no network
+        env:
+          PY: ${{ steps.py.outputs.python-path }}
+        run: |
+          set -euo pipefail
+          A="$RUNNER_TEMP/offline/nova-airgap"
+          INDEX="$("$PY" -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["site"]["index"])' "$A/bundle-info.json")"
+          [ "$INDEX" = "site/docs/index.html" ] || { echo "::error::unexpected docs index $INDEX"; exit 1; }
+          grep -F "python3 -m http.server --bind 127.0.0.1 --directory ./nova-airgap/site 8000" "$A/INSTALL.txt"
+          cat > "$RUNNER_TEMP/serve.sh" <<'SH'
+          set -euo pipefail
+          ip link set lo up  # a new network namespace starts with loopback down and no route out
+          cd "$W"
+          "$PY" -I -m http.server --bind 127.0.0.1 --directory ./nova-airgap/site 8000 >/dev/null 2>&1 &
+          SRV=$!
+          trap 'kill "$SRV"' EXIT
+          for _ in $(seq 50); do curl -fs -o /dev/null http://127.0.0.1:8000/ && break; sleep 0.2; done
+          curl -fsS -o page.html http://127.0.0.1:8000/docs/
+          # Site-relative refs: quoted src, srcset entries and href starting with one "/".
+          refs() { grep -oE "(src|srcset|href)=[\"'][^\"']+" "$1" | sed -E "s/^[a-z]+=[\"']//" \
+            | tr ',' '\n' | awk '{print $1}' | grep -E '^/[^/]' || true; }
+          refs page.html | sort -u > refs.txt
+          n=0
+          while read -r ref; do
+            curl -fsS -o asset "http://127.0.0.1:8000$ref" || { echo "::error::$ref does not resolve in the bundled site"; exit 1; }
+            n=$((n+1))
+            case "$ref" in
+              *.css)  # and the fonts and images the stylesheet names
+                for u in $(grep -oE 'url\([^)]+\)' asset | sed -E "s/^url\([\"']?//; s/[\"']?\)$//" | grep -E '^/[^/]' || true); do
+                  curl -fsS -o /dev/null "http://127.0.0.1:8000$u" || { echo "::error::$u (from $ref) does not resolve"; exit 1; }
+                  n=$((n+1))
+                done ;;
+            esac
+          done < refs.txt
+          [ "$n" -gt 10 ] || { echo "::error::only $n site-relative refs on /docs/"; exit 1; }
+          echo "served /docs/ with no network; $n site-relative refs and stylesheet assets resolve"
+          SH
+          sudo unshare --net -- env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+            LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" PY="$PY" W="$RUNNER_TEMP/offline" \
+            bash "$RUNNER_TEMP/serve.sh"
