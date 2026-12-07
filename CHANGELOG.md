@@ -9040,6 +9040,9 @@ Full narrative: [docs/releases/v0.101.0.md](docs/releases/v0.101.0.md).
 
 ### Added (jurisdiction-aware storage routing — write placement and checked reads, first slice)
 
+*(Wording corrected after release: the router chooses among the backends you
+configure; it does not verify where any of them physically is.)*
+
 - **`JurisdictionRoutingAdapter`** (ADR-0247): capsule writes route to the
   WORM backend registered for the tenant's jurisdiction
   (tenant→jurisdiction map, tenant resolved from the `capsules/{tenant}/…`
