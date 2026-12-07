@@ -212,6 +212,87 @@ Emit with:
 nova capture --emit-otel-genai python my_agent.py
 ```
 
+### Seal an OTLP trace export as evidence (experimental)
+
+An OTLP/JSON trace export (`resourceSpans`) can be turned into a Run Capsule, sealed and
+verified offline. Send it to `POST /api/otlp/v1/traces` on `nova serve`, or ingest a file
+from Python (there is no `nova` ingest command). Run `nova seal init` once first; without a
+signing profile the capsule is written **unsealed**.
+
+```python
+import json
+from pathlib import Path
+
+from novafabric.otel.genai_ingest import ingest_otlp_json, write_ingest_capsule_finalized
+
+result = ingest_otlp_json(json.loads(Path("export.json").read_text()))
+assert result.genai_spans, "no mappable spans: nothing worth sealing"
+capsule, finalized = write_ingest_capsule_finalized(result, Path("capsules"))
+print(capsule, "sealed:", finalized.sealed)
+print("values not stored for:", result.dropped_keys)
+```
+
+```bash
+nova verify capsules/<run_id>
+```
+
+**What a passing verification means.** The capsule's files have not changed since they were
+sealed at ingest. It does **not** mean the trace is true or complete: NovaFabric did not
+observe the run, and an exporter can omit, sample or invent spans before ingest. Without
+`--ca-bundle` the signer is `SELF-ASSERTED`, so anyone holding the capsule could alter it and
+re-seal it with another key; pin the signer you expect. Without an anchored RFC 3161
+timestamp the ingest time is only the importing machine's clock.
+
+**Which attributes are mapped.**
+
+| Capsule field | OTel GenAI | OpenInference |
+|---|---|---|
+| model | `gen_ai.request.model`, `gen_ai.response.model` | `llm.model_name` |
+| provider | `gen_ai.system` | `llm.provider`, `llm.system` |
+| token usage | `gen_ai.usage.input_tokens`, `.output_tokens` | `llm.token_count.prompt`, `.completion` |
+| request parameters | `gen_ai.request.*` (temperature, top_p, top_k, max_tokens, seed, penalties, stop_sequences, choice.count) | `llm.invocation_parameters` (JSON; no choice count) |
+| response id, finish reasons | `gen_ai.response.id`, `.finish_reasons` | not mapped |
+| content | `gen_ai.input.messages`, `.output.messages`, `.request.messages`, `.response.choices`, `.system_instructions` | `input.value`, `output.value`, `llm.input_messages`, `llm.output_messages`, `llm.prompts` |
+| tool | `gen_ai.tool.name`, `.call.id`, `.description`, `.type` | `tool.name`, `tool.description`, `tool_call.id` |
+| agent name | `gen_ai.agent.name` | `graph.node.name` |
+
+**Not kept — keep the original export if you need any of this.**
+
+- The export file itself is neither stored nor hashed, so the capsule cannot show which
+  file it came from.
+- Trace ids, span ids, parent links, resource and scope attributes.
+- OpenInference's flattened messages (`llm.input_messages.0.message.content` and the like).
+- Values of other attributes outside `gen_ai.*`/`novafabric.*`. Their keys appear in
+  `result.dropped_keys` in Python; the HTTP response and the capsule do not list them.
+- Span events, except for their severity.
+- Spans with nothing mappable (only counted), and agent or chain spans beyond the first
+  one's name.
+
+**Copied from the export** (whatever the exporting system claimed; sealing does not check it):
+
+- every `gen_ai.*` value in `model-calls.jsonl` and `tool-calls.jsonl`, including the
+  OpenInference values renamed as above, and unknown ones under `otlp.unmapped`
+- `started_at` and `finished_at` of each call, the manifest's `created_at` and
+  `finished_at`, error status messages, severity levels, and `metadata.otlp.agent_name`
+
+**Derived by NovaFabric from the export** (only as good as the input): `duration_ms`, each
+call's `status` (`success` unless the span says error), `gen_ai.operation.name` when
+inferred from an OpenInference span kind (retriever and reranker spans become `embeddings`)
+or defaulted to `chat`, `tool_name` when taken from the span name, call counts and
+`lineage.jsonl`.
+
+**Recorded by NovaFabric at ingest:**
+
+- `run_id`, record ids, `metadata.otlp.ingested_at`, `capture_mode: otel-import`,
+  `metadata.capture_level: ingested-otlp` and the span counts
+- the per-file `evidence_digests` (SHA-256), the seal, and `redaction-proof.json`
+- `host` and `env.lock`: these describe the **importing** machine, not the one that ran
+  the agent
+
+Content attributes are stored when the export carries them. The usual secret scan runs
+first and rewrites matches, so a copied value can differ from the export; it is not a
+general PII filter.
+
 Standalone OTLP *logs* (`resourceLogs`) are ingested by `POST /api/otlp/v1/logs`
 (**experimental**, ADR-0293; OTLP/JSON, or OTLP/protobuf with the `otlp` extra). They are
 **not** written into any capsule — a sealed capsule is never amended — but appended to a

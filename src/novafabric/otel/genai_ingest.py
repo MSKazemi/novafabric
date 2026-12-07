@@ -720,14 +720,18 @@ def write_ingest_capsule_finalized(
     })
 
     # Every file is written before finalization, which scans them all (ADR-0009).
+    # env.lock describes the importing machine as it is now, so it is stamped with
+    # the ingest time, not with a time copied from the export.
     writer.write_text(
-        "env.lock", yaml.dump(capture_environment(created_at, run_id), allow_unicode=True)
+        "env.lock", yaml.dump(capture_environment(now, run_id), allow_unicode=True)
     )
     writer.write_text("replay.yaml", yaml.dump(minimal_replay_policy(), allow_unicode=True))
 
     any_error = any(e.get("status") == "error" for e in events)
     metadata = {
         "capture_level": CAPTURE_LEVEL,
+        # This machine's clock. created_at/finished_at come from the spans.
+        "otlp.ingested_at": now,
         "otlp.mapping_version": MAPPING_VERSION,
         "otlp.spans_seen": str(result.spans_seen),
         "otlp.spans_ingested": str(result.genai_spans),
