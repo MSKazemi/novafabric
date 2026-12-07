@@ -61,6 +61,12 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Changed
 
+- **The support policy names the Kubernetes and Helm versions it is tested on** (#226). The runtime
+  matrix in `docs/support-policy.md` gains two rows: Kubernetes 1.37, the version the Kind gate
+  installs and upgrades the chart on (chart pull requests, nightly, and the release gate; the chart
+  stays **experimental**); and Helm v3.22.1, pinned in every workflow. Other versions are untested, and the chart declares no
+  `kubeVersion`. A test keeps both rows equal to the workflow pins and to `Chart.yaml`.
+
 - **The Helm chart keeps its data volumes on `helm uninstall`.**
   - Both PVCs, `/data` (capsules, registry, KuzuDB) and the bundled Postgres's, now carry
     `helm.sh/resource-policy: keep` by default. Before, `helm uninstall` deleted them, and with the
