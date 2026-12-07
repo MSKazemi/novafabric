@@ -61,6 +61,18 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Changed
 
+- **The deployment matrix says, per provider, what a path bills and who holds the identity** (#242).
+  `docs/ops/deployment-matrix.md` gains two tables covering on-premises, AWS, Google Cloud and Azure.
+  - "What each path bills" names, without prices, the resources each path creates and what keeps
+    billing after teardown (the protected data volume). It also lists the defaults that set the
+    bill: the required region and the size tiers. No public IP by default means the first boot
+    needs a route out (a NAT gateway or Cloud NAT, or a package mirror).
+  - The residency and identity table names where the data lives and who chooses, the disk
+    encryption each example sets, the cloud identity the host gets (none by default), and admin
+    access.
+  - Azure has no example (#240). Tests check each default, size tier, disk type, encryption setting
+    and SSH setting the tables cite against the examples' `variables.tf` and `main.tf`.
+
 - **The support policy names the Kubernetes and Helm versions it is tested on** (#226). The runtime
   matrix in `docs/support-policy.md` gains two rows: Kubernetes 1.37, the version the Kind gate
   installs and upgrades the chart on (chart pull requests, nightly, and the release gate; the chart
