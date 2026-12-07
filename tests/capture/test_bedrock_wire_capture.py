@@ -11,7 +11,9 @@ from __future__ import annotations
 import gzip
 import json
 import threading
+import types
 from collections.abc import Iterator
+from fractions import Fraction
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -20,6 +22,7 @@ import jsonschema
 import pytest
 
 from novafabric.capture.capsule import CapsuleWriter
+from novafabric.capture.hooks import _urllib3
 from novafabric.capture.hooks._aws_eventstream import encode_message
 from novafabric.capture.hooks._url_registry import load_url_registry
 from novafabric.capture.hooks._urllib3 import Urllib3Hook
@@ -233,6 +236,29 @@ def test_a_stream_is_folded_frame_by_frame(
                           ["delta", 0, "text", 3], ["delta", 0, "text", 5]]
     assert "xyz" not in json.dumps(record), "the padding field was recorded"
     _validate(record)
+
+
+def test_first_token_ms_runs_from_the_request_to_the_first_body_bytes_read(
+    hook: Urllib3Hook, base: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pins the Bedrock boundary, which differs from the SDK hooks' one
+    (``test_stream_timing_boundaries.py``): the origin is the request itself."""
+    now = [Fraction(0)]
+    monkeypatch.setattr(_urllib3, "time", types.SimpleNamespace(monotonic=lambda: now[0]))
+    make_request = urllib3.HTTPConnectionPool._make_request
+
+    def headers_after_100_ms(*args: Any, **kwargs: Any) -> Any:
+        response = make_request(*args, **kwargs)
+        now[0] = Fraction(100, 1000)
+        return response
+
+    monkeypatch.setattr(urllib3.HTTPConnectionPool, "_make_request", headers_after_100_ms)
+    response = _post(base, "/model/m/converse-stream", preload_content=False)
+    now[0] = Fraction(250, 1000)
+    assert b"".join(response.stream(5)) == STREAM
+    (record,) = _records(tmp_path)
+    # The first five bytes are part of the messageStart frame: no output yet.
+    assert record["nova.streaming"]["first_token_ms"] == 250
 
 
 def test_a_stream_closed_early_is_flagged_incomplete(

@@ -159,6 +159,27 @@ The `requests` and `urllib3` hooks use a shared layering guard so a single
 `requests.post()` produces exactly one record even though `requests` calls
 `urllib3` internally.
 
+**Streaming timing (works today).** A streamed call is recorded with
+`nova.streaming.first_token_ms`. Despite its name, it is **not** a measurement of
+time to first token. It is a client-side timing whose start and stop points
+depend on how the call was captured:
+
+| Capture path | Timer starts | Timer stops when your code reads |
+|---|---|---|
+| `openai` and `anthropic` SDK hooks (sync and async) | when the SDK has returned the stream object | the first stream item of any kind, including metadata-only ones (`response.created`, `message_start`, a role-only chat chunk) |
+| Ollama over `httpx` / `httpx2` | when the response headers have arrived | the first complete NDJSON object |
+| Bedrock `converse-stream` over `urllib3` | when the HTTP request starts | the first non-empty body bytes |
+
+- On the SDK and Ollama paths the value leaves out everything before the start
+  point: connecting, sending the request, waiting for the response headers and,
+  for the SDKs, their retries.
+- On every path it includes any time your code spends before it reads. It is not
+  when the data reached your machine, not server-side time to first token, and
+  not the time to the first visible text.
+- `null` means it was not timed, for example because nothing was delivered.
+- `duration_ms` on the same record starts when the request does, so do not
+  subtract one from the other. Do not compare the value across capture paths.
+
 **OTel GenAI semantic conventions.** Every model-call record follows the
 [OpenTelemetry GenAI semantic conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/).
 All "Required when applicable" fields are extracted: `temperature`, `top_p`,
