@@ -185,13 +185,34 @@ def test_cli_skip_does_not_fail_the_run(tmp_path: Path) -> None:
     assert data["overall_status"] == "PASS"
 
 
-def test_cli_capsule_without_a_proof_no_longer_exits_one(tmp_path: Path) -> None:
-    """A change from earlier releases: neither LLM01 nor LLM02 fails without a proof."""
+def test_cli_capsule_without_a_proof_exits_one_through_llm02(tmp_path: Path) -> None:
+    """The proof is a required capsule file: LLM02 fails without it, LLM01 stays SKIP."""
     code, data = _assure_json(_capsule(tmp_path, proof=None))
-    assert code == 0
+    assert code == 1
+    assert data["overall_status"] == "FAIL"
     assert _statuses(data)["LLM01"] == "SKIP"
-    assert _statuses(data)["LLM02"] == "SKIP"
-    assert data["fail_count"] == 0
+    assert _statuses(data)["LLM02"] == "FAIL"
+    assert data["fail_count"] == 1
+
+
+@pytest.mark.parametrize("output_format", ["rich", "json"])
+def test_cli_deleting_a_failing_proof_does_not_turn_the_run_green(
+    tmp_path: Path, output_format: str
+) -> None:
+    """A proof recording a kept secret fails the run; removing it must not help."""
+    proof = json.dumps(
+        {
+            "findings_count": {"total": 0, "by_severity": {}},
+            "unsafe_skips": [{"rule_id": "aws-access-key-id"}],
+        }
+    )
+    cap = _capsule(tmp_path, proof=proof)
+    args = ["assure", str(cap), "--format", output_format]
+    assert CliRunner().invoke(app, args).exit_code == 1
+    (cap / PROOF).unlink()
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
 
 
 def test_cli_still_exits_one_when_another_check_fails(tmp_path: Path) -> None:

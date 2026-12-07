@@ -164,6 +164,13 @@ class TestOWASPChecks:
         result = LLM02Check().run(cap)
         assert result.status.value == "PASS"
 
+    def test_llm02_fail_when_redaction_proof_missing(self, tmp_path: Path) -> None:
+        cap = _make_capsule_dir(tmp_path)
+        (cap / "redaction-proof.json").unlink()
+        result = LLM02Check().run(cap)
+        assert result.status.value == "FAIL"
+        assert result.evidence == {"missing": "redaction-proof.json"}
+
     def test_llm03_pass_when_env_lock_exists(self, tmp_path: Path) -> None:
         cap = _make_capsule_dir(tmp_path)
         result = LLM03Check().run(cap)
@@ -261,14 +268,16 @@ class TestAssuranceChecker:
         report = checker.check_all(cap)
         assert report.overall_status.value == "PASS"
 
-    def test_check_all_missing_proof_is_skipped_not_failed(self, tmp_path: Path) -> None:
+    def test_check_all_missing_proof_fails_llm02(self, tmp_path: Path) -> None:
         cap = _make_capsule_dir(tmp_path)
         (cap / "redaction-proof.json").unlink()
         checker = AssuranceChecker()
         report = checker.check_all(cap)
-        assert report.fail_count == 0
-        assert report.skip_count >= 2  # LLM01 and LLM02
-        assert report.overall_status.value == "PASS"
+        by_id = {r.check_id: r.status.value for r in report.results}
+        assert by_id["LLM01"] == "SKIP"
+        assert by_id["LLM02"] == "FAIL"
+        assert report.fail_count == 1
+        assert report.overall_status.value == "FAIL"
 
 
 # ---------------------------------------------------------------------------

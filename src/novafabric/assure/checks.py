@@ -130,11 +130,16 @@ class LLM02Check(BaseCheck):
 
     def run(self, capsule_dir: Path) -> AssuranceResult:
         proof_path = capsule_dir / "redaction-proof.json"
+        # A required capsule file: without it nothing shows the capsule was
+        # scanned for secrets (deleted, or never written because the scan
+        # raised), so its absence fails — a SKIP would let `nova assure` exit 0.
         # A dangling link is present, not absent: it must reach the reader, which
         # refuses it, instead of being reported as a capsule without a proof.
         if not proof_path.exists() and not proof_path.is_symlink():
-            return self._skip(
-                "redaction-proof.json missing — cannot assess secret disclosure"
+            return self._fail(
+                "redaction-proof.json missing — required capsule file;"
+                " secret disclosure cannot be ruled out",
+                {"missing": "redaction-proof.json"},
             )
         proof = self._read_json(proof_path)
         # Review misc-3-02: the proof records ``findings_count.total`` (schema-
