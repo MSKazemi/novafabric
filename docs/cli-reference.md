@@ -3415,7 +3415,7 @@ SKIP means the category was not assessed. It is neither a finding nor a clean re
 Options:
 - `--format {rich,json}` — Output format: `rich` (default, colored table) or `json`. Tab-completion available via `nova --install-completion`.
 
-Exit codes: `0` = all PASS/WARN/SKIP, `1` = any FAIL, `2` = capsule path not found, or an evidence file is present but unusable (a link, FIFO or directory).
+Exit codes: `0` = all PASS/WARN/SKIP, `1` = any FAIL, `2` = capsule path not found, or one of `capsule.yaml`, `redaction-proof.json`, `model-calls.jsonl`, `trace.jsonl`, `tool-calls.jsonl` (read only when `capsule.yaml` records tool calls) or `replay.yaml` is present but unusable (a link, FIFO or directory). A dangling `replay.yaml` link counts as missing (FAIL, exit `1`). `env.lock` is only checked for existence: a dangling link there is also FAIL.
 
 ---
 
