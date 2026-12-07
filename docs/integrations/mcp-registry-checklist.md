@@ -2,68 +2,98 @@
 
 **Status: planned.** The [MCP evidence server](mcp-evidence-server.md) is **not** listed in the
 MCP Registry or any other server directory, and nothing in this repository submits it. This page
-lists what must be true before a listing is made. Each item says whether it is met today. A
-submission is a manual, owner-approved step; no workflow publishes registry metadata
-automatically, and none should.
+lists what must be true before a listing is made, and records each claim review below with the
+date and the evidence. A submission is a manual, owner-approved step; no workflow publishes
+registry metadata automatically, and none should.
+
+The metadata a listing would use is drafted in
+[`integrations/mcp-registry/server.json`](../../integrations/mcp-registry/server.json)
+(`2025-12-11` schema). `tests/docs/test_mcp_registry_draft.py` keeps it in step with the code.
 
 The registry's own requirements are in its
-[quickstart](https://modelcontextprotocol.io/registry/quickstart) and
-[package types](https://modelcontextprotocol.io/registry/package-types) pages. Re-read them
-before submitting, because they change; the items below were checked against them on 2026-11-28.
+[quickstart](https://modelcontextprotocol.io/registry/quickstart),
+[package types](https://modelcontextprotocol.io/registry/package-types) and
+[official registry requirements](https://github.com/modelcontextprotocol/registry/blob/main/docs/reference/server-json/official-registry-requirements.md)
+pages. Re-read them before submitting, because they change. The items below were last checked
+against them on 2026-12-07.
+
+**Which version can be listed: not v0.110.0.** The registry confirms that the publisher owns a
+PyPI package by finding `mcp-name: <server name>` in that version's PyPI description, and
+v0.110.0's description does not contain it. The marker is in `README.md` from 2026-12-07, so the
+first version that can be listed is the next release. Everything below is checked against
+v0.110.0, installed from PyPI into a clean environment on 2026-12-07, unless it says `main`.
 
 ## 1. A release a registry client can install and start
 
-- [ ] **The server is in a published release.** *Met: v0.110.0 is on PyPI.* v0.110.0 is the
-  first release that contains `novafabric.mcp.evidence_server`; v0.109.0 does not.
-- [ ] **It can be started from the installed package alone.** *Met in v0.110.0.*
-  `nova mcp serve --scope DIR` launches it (see the [server reference](mcp-evidence-server.md#start-it)),
-  so a registry package entry can describe the launch as `uvx novafabric mcp serve --scope DIR`
-  through the package's `novafabric` console script. Check that launch against the published
-  release before submitting.
-- [ ] **The launch arguments in the metadata match `--help` of that release**, including that
-  `--scope` is required and has no default. The metadata must not invent a default scope.
-- [ ] **The status label is decided.** Either the server is no longer experimental, or the listing
-  says it is.
+- [x] **The server is in a published release.** v0.110.0 is on PyPI and is the first release
+  that contains `novafabric.mcp.evidence_server`; v0.109.0 does not.
+- [x] **It can be started from the installed package alone.** In a clean environment with
+  `novafabric==0.110.0` from PyPI, `nova mcp serve --scope DIR` answered `initialize` with
+  `serverInfo` `{name: novafabric-evidence, version: 0.110.0}` and protocol `2025-06-18`. The
+  draft launches it as `uvx novafabric mcp serve --scope DIR`, through the `novafabric` console
+  script.
+- [ ] **The launch arguments in the metadata match `--help` of the release being listed.**
+  - The draft lists `--scope` (required, repeatable, no default) and `--call-timeout` (default
+    60), which are the options on `main`.
+  - v0.110.0's `nova mcp serve --help` has `--scope` only; `--call-timeout` ships in the next
+    release.
+  - Check this again against the release you list.
+- [ ] **The status label is decided.** The server is **experimental**. Either that changes, or
+  the listing says so.
 
 ## 2. Metadata claims, each checked against the code
 
-Every claim in the listing's `title` and `description` (the registry caps `description` at 100
-characters) must be true of the release being listed. Check each before submitting:
+Every claim in the listing's `title` and `description` (the registry caps both at 100
+characters) must be true of the release being listed. The draft's description is "Read-only,
+offline MCP server: list, summarize, diff and verify NovaFabric Run Capsules".
 
-- [ ] Read-only: five tools, all annotated `readOnlyHint: true` and `openWorldHint: false` (see
-  `TOOLS` in `src/novafabric/mcp/evidence_server.py`).
+- [ ] **Tools.**
+  - v0.110.0 serves three tools: `list_capsules`, `get_capsule_summary` and `verify_capsule`,
+    each annotated `readOnlyHint: true` and `openWorldHint: false` (from `tools/list` against the
+    installed release).
+  - `main` adds `diff_capsules` and `get_capsule_lineage` (see `TOOLS` in
+    `src/novafabric/mcp/evidence_server.py`).
+  - The draft's word "diff" is true only from the next release.
 - [ ] Offline: no network use, no subprocess, no writes. The
   [offline walkthrough](mcp-client-setup.md#offline-check-a-sealed-and-a-tampered-capsule) runs with
-  networking disabled.
-- [ ] No content: no prompts, responses, tool arguments or tool results are returned.
-- [ ] Transport: stdio only. Do not list a remote endpoint. The Streamable HTTP transport is not
-  implemented, and the SEP-1649 Server Card that `nova serve` publishes describes the HTTP
-  surface, not this server.
-- [ ] Verification wording: "verifies capsule seals offline" with the scope the tool itself
-  states (`verification_level`). Do not say it proves who sealed a capsule; with a local key the
-  identity is self-asserted.
+  networking disabled. Not re-run for this review: run it from the listed release.
+- [ ] No content: no prompts, responses, tool arguments or tool results are returned. The
+  [server reference](mcp-evidence-server.md) states this; not re-checked for this review.
+- [x] Transport: stdio only. The draft lists no remote endpoint, and a test refuses one. The
+  Streamable HTTP transport is not implemented. The SEP-1649 Server Card that `nova serve`
+  publishes describes the HTTP surface, not this server.
+- [ ] Verification wording: if the listing says more than the draft does, say "verifies capsule
+  seals offline", with the scope the tool itself states (`verification_level`). Do not say it
+  proves who sealed a capsule: with a local key, the identity is self-asserted.
 - [ ] Clients: name only clients with a **verified** row in
   [the client guide](mcp-client-setup.md#what-was-verified-and-with-what), with what was verified.
+  The draft names none.
 
 ## 3. Name, namespace and ownership
 
-- [ ] **The server name is in a namespace the publisher can prove.** With GitHub authentication
-  the registry requires names under `io.github.<owner>/`, where `<owner>` is the account that
-  publishes. Use the owner of the public repository, the one the docs and package metadata
-  already name.
-- [ ] **PyPI ownership marker.** For a `pypi` package the registry looks for the string
-  `mcp-name: <server name>` in the package's README on PyPI. NovaFabric's PyPI long description is
-  `README.md`, rewritten at build time by `scripts/pypi_readme_hook.py`. Check that the marker
-  survives that hook in the built wheel's metadata, not only in the repository.
-- [ ] **`repository.url`** points at the public repository.
+- [x] **The server name is in a namespace the publisher can prove:**
+  `io.github.MSKazemi/novafabric`.
+  - With GitHub authentication, the registry grants `io.github.<login>/*` from the exact GitHub
+    login, and compares the name against that prefix case-sensitively (registry source,
+    `internal/api/handlers/v0/auth/github_at.go` and `internal/auth/jwt.go`, read on 2026-12-07).
+  - So the case must be the login's: `MSKazemi`, the owner of the repository that
+    `pyproject.toml` names. A test checks the name against that URL.
+- [ ] **PyPI ownership marker.** `README.md` ends with
+  `<!-- mcp-name: io.github.MSKazemi/novafabric -->` on its own line. A test checks that the
+  marker survives `scripts/pypi_readme_hook.py`, which rewrites the PyPI description at build
+  time. Confirm it in the listed release's PyPI description before submitting. It is not in
+  v0.110.0.
+- [x] **`repository.url`** is `https://github.com/MSKazemi/novafabric`, the public repository.
 
 ## 4. Version parity
 
 All of these must name the same version on the day of submission:
 
 - [ ] the PyPI release;
-- [ ] `version` and the package `version` in the registry metadata;
-- [ ] `serverInfo.version` in the server's `initialize` answer (it reports `novafabric.__version__`);
+- [ ] `version`, and the package `version`, in the registry metadata. A test keeps both equal to
+  `version` in `pyproject.toml`, so the release that bumps one must bump the others;
+- [ ] `serverInfo.version` in the server's `initialize` answer. It reports
+  `novafabric.__version__`: `0.110.0` for v0.110.0, checked above;
 - [ ] the GitHub Release and tag;
 - [ ] the install line in the README and in [the client guide](mcp-client-setup.md) (the guide
   names `novafabric>=0.110.0`).
@@ -73,6 +103,8 @@ All of these must name the same version on the day of submission:
 - [ ] The output of the offline walkthrough, run from the released wheel in a clean environment.
 - [ ] The client verification table, re-run against the released version.
 - [ ] The CI run that tested the release's MCP server.
+- [ ] The draft validated against the schema it names. On 2026-12-07 it validated against the
+  `2025-12-11` schema with no errors, and a 101-character description was rejected.
 
 ## 6. Before pressing submit
 

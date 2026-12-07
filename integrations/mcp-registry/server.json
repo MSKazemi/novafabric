@@ -1,0 +1,50 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.MSKazemi/novafabric",
+  "title": "NovaFabric Evidence",
+  "description": "Read-only, offline MCP server: list, summarize, diff and verify NovaFabric Run Capsules",
+  "websiteUrl": "https://github.com/MSKazemi/novafabric/blob/main/docs/integrations/mcp-evidence-server.md",
+  "repository": {
+    "url": "https://github.com/MSKazemi/novafabric",
+    "source": "github"
+  },
+  "version": "0.110.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "novafabric",
+      "version": "0.110.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        },
+        {
+          "type": "positional",
+          "value": "serve"
+        },
+        {
+          "type": "named",
+          "name": "--scope",
+          "valueHint": "capsule_dir",
+          "format": "filepath",
+          "description": "Directory whose direct child directories are Run Capsules. Repeat for more (at most 16). No default.",
+          "isRequired": true,
+          "isRepeated": true
+        },
+        {
+          "type": "named",
+          "name": "--call-timeout",
+          "format": "number",
+          "default": "60",
+          "description": "Wall-clock limit of one tool call, in seconds (at most 3600)."
+        }
+      ]
+    }
+  ]
+}

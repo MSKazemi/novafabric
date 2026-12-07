@@ -13,6 +13,22 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Added
 
+- **MCP Registry metadata draft for the evidence server (#248, not submitted).**
+  - `integrations/mcp-registry/server.json` (`2025-12-11` schema) describes the PyPI package
+    `uvx novafabric mcp serve --scope DIR` under `io.github.MSKazemi/novafabric`.
+    `tests/docs/test_mcp_registry_draft.py` keeps it in step with the code:
+    - its version is the package version;
+    - its launch arguments are the evidence server's own options;
+    - its name is in the repository owner's GitHub namespace;
+    - it lists stdio only.
+  - `README.md` now carries the `mcp-name:` marker the registry looks for in the PyPI description.
+    A test checks that the marker survives the build hook that rewrites that description.
+  - `docs/integrations/mcp-registry-checklist.md` is now a dated claim review against v0.110.0 as
+    installed from PyPI. It finds that v0.110.0 cannot be listed (no marker in its description),
+    serves three tools, and has no `--call-timeout`.
+  - The MCP server and client pages now say which tools and options are on `main` only.
+  - Nothing publishes the draft; a listing remains a manual owner step.
+
 - **The air-gap bundle can carry the container image** (`--image-archive`, experimental,
   ADR-0249).
   - `scripts/build_airgap_bundle.py --closure-wheel … --image-archive novafabric-X.Y.Z.tar` adds a

@@ -1123,7 +1123,7 @@ nova mcp serve --scope DIR [--scope DIR ...] [--call-timeout SECONDS]
 | Flag | Default | Description |
 |---|---|---|
 | `--scope DIR` | _(required)_ | A directory whose direct child directories are capsules, for example `~/.novafabric/capsules`. Repeat for more than one (at most 16). There is no default scope. |
-| `--call-timeout SECONDS` | `60` | Wall-clock limit of one tool call (more than 0, at most 3600). A call over the limit is answered with a `timeout` error and its result is discarded; new tool calls get `busy` until it finishes. Not yet in a release. |
+| `--call-timeout SECONDS` | `60` | On `main`; not in v0.110.0. Wall-clock limit of one tool call (more than 0, at most 3600). A call over the limit is answered with a `timeout` error and its result is discarded; new tool calls get `busy` until it finishes. Not yet in a release. |
 
 ```bash
 # From a checkout of main

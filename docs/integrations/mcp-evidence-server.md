@@ -48,7 +48,7 @@ child directories** are capsules (`~/.novafabric/capsules` is where `nova captur
 default). Repeat `--scope` to allow more than one directory, up to 16. Each is resolved once to its
 real path when the server starts. The filesystem root is refused.
 
-`--call-timeout SECONDS` sets the wall-clock limit of one tool call: 60 seconds by default, more
+`--call-timeout SECONDS` (on `main`, not in v0.110.0) sets the wall-clock limit of one tool call: 60 seconds by default, more
 than 0 and at most 3600. A call still running at the limit is answered with a `timeout` tool error
 and its result is discarded, so a slow disk or a very large capsule never produces a late or
 partial answer. Python cannot stop the running call, so it carries on until its read returns.
@@ -88,6 +88,8 @@ Desktop, Cursor, VS Code), what was verified with each, and troubleshooting are 
 [MCP client setup](mcp-client-setup.md).
 
 ## Tools
+
+**Not all of this is released yet** (as of 2026-12-07). v0.110.0, the latest release on PyPI, has three tools: `list_capsules`, `get_capsule_summary` and `verify_capsule`. `diff_capsules`, `get_capsule_lineage` and `--call-timeout` are on `main` and ship in the next release.
 
 All five tools are declared `readOnlyHint: true`, `destructiveHint: false`,
 `idempotentHint: true`, `openWorldHint: false`, and accept no arguments other than the ones listed.

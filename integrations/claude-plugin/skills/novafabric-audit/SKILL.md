@@ -12,7 +12,9 @@ result fields may still change.
 
 ## Tools you may use
 
-Use only these five read-only MCP tools. If the server is not registered, say so and offer
+Use only these five read-only MCP tools (NovaFabric v0.110.0 has the first three listed in
+`tools/list`: `list_capsules`, `get_capsule_summary` and `verify_capsule`; use only the tools
+the server actually lists). If the server is not registered, say so and offer
 the setup in the `novafabric-instrument` skill (step 8); do not register it unasked.
 Claude Code names them `mcp__<server name>__<tool>`, for example
 `mcp__novafabric-evidence__list_capsules`.
