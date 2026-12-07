@@ -1850,6 +1850,17 @@ def test_ci_bundles_what_make_site_builds_and_serves_it_as_install_says() -> Non
     assert "sudo unshare --net" in workflow.split("Serve the bundled docs", 1)[1]
 
 
+def test_ci_looks_for_the_signing_key_in_every_member() -> None:
+    workflow = (REPO_ROOT / ".github" / "workflows" / "airgap-bundle.yml").read_text()
+    guard = workflow[workflow.index('KEYLINE="$(') : workflow.index("a private key reached")]
+    exact = next(line for line in guard.splitlines() if '"$KEYLINE"' in line and "grep" in line)
+    # The key's own bytes are searched everywhere, binary members included: no -I, no exclude.
+    assert "grep -rlF --" in exact and "-I" not in exact.split("--", 1)[0]
+    assert "--exclude" not in exact
+    armour = next(line for line in guard.splitlines() if "PRIVATE KEY-----" in line)
+    assert "--exclude-dir=images" in armour  # third-party binaries carry PEM header strings
+
+
 def test_a_site_exactly_at_the_bounds_is_accepted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

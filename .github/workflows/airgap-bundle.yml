@@ -182,10 +182,12 @@ jobs:
             --public-key "$RUNNER_TEMP/airgap-keys/ed25519.pub.pem" --extract-to "$W/nova-airgap"
           (cd "$W/nova-airgap" && sha256sum --check --quiet SHA256SUMS)
           # The docs name the PEM header and the console has a key placeholder, so match
-          # the signing key's own bytes and any armoured private key that has a body.
+          # the signing key's own bytes in every member, and an armoured private key that
+          # has a body anywhere but images/: the image's third-party binaries carry PEM
+          # header strings followed by base64-like bytes (libgnutls.so does).
           KEYLINE="$(sed -n 2p "$RUNNER_TEMP/airgap-keys/ed25519.pem")"
-          if grep -rlIF -- "$KEYLINE" "$W/nova-airgap" \
-            || grep -rlIPz -- '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----\r?\n[A-Za-z0-9+/=]{40,}' "$W/nova-airgap"; then
+          if grep -rlF -- "$KEYLINE" "$W/nova-airgap" \
+            || grep -rlIPz --exclude-dir=images -- '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----\r?\n[A-Za-z0-9+/=]{40,}' "$W/nova-airgap"; then
             echo "::error::a private key reached the bundle"; exit 1
           fi
           "$PY" -I -m json.tool "$W/nova-airgap/bundle-info.json"
