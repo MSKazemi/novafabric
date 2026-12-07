@@ -2046,7 +2046,8 @@ the operator's call. Each also takes `--json`.
 - **`nova cost usage-breakdown <manifest.json>`** (ADR-0132) — token usage-type
   composition of a capsule (each usage type's share, cached-read ratio, reasoning /
   multimodal flags). Composition only — no cost, no verdict; honours "absent !=
-  zero".
+  zero". The shares are of the sum of the reported categories, which can overlap:
+  `counted_tokens` is not a distinct or billable token count.
 - **`nova cost rollup <delegation.json> <capsule|attribution.json>`** (ADR-0146,
   NF-142) — rolls the per-agent `cost_attribution` facet (NF-141) **up** the
   acted-as delegation chain (ADR-0106): each hop's own cost and subtree cost, plus a

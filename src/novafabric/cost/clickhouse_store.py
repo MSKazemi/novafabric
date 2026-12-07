@@ -15,12 +15,14 @@ Schema changes in this version:
 from __future__ import annotations
 
 import logging
+import math
 import os
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from novafabric.cost.interceptor import CostInterceptor
+from novafabric.cost.interceptor import USD, CostInterceptor
+from novafabric.cost.pricing_catalog import recorded_cost
 
 log = logging.getLogger(__name__)
 
@@ -158,6 +160,22 @@ def _get_client() -> Any:
     return client
 
 
+def _recorded_usd(amount: int | float, currency: str) -> tuple[float, int]:
+    """``(cost_usd, priced)`` for a recorded amount.
+
+    The column is USD and nothing is converted, so another currency, or a value
+    that cannot be summed (non-finite, negative), is unpriced. It is never
+    replaced by an estimate.
+    """
+    try:
+        value = float(amount)
+    except OverflowError:
+        return 0.0, 0
+    if currency != USD or not math.isfinite(value) or value < 0:
+        return 0.0, 0
+    return value, 1
+
+
 def ingest_capsule(run_id: str, capsule_dir: Path, tenant_id: str = "default") -> int:
     """Read model-calls.jsonl from a capsule dir and push events to ClickHouse.
 
@@ -207,13 +225,18 @@ def ingest_capsule(run_id: str, capsule_dir: Path, tenant_id: str = "default") -
             raw_cached = nova_usage.get("cached_tokens")
             if isinstance(raw_cached, int) and not isinstance(raw_cached, bool):
                 cached_tokens = max(raw_cached, 0)
-        # Compute estimated cost. ADR-0234 D2: record *whether* a price was
-        # known alongside the figure, because `_estimate_cost` answers 0.0
-        # for an unpriced model and 0.0 is also a legitimate cost.
-        cost_usd = CostInterceptor._estimate_cost(
-            model, input_tokens, output_tokens
-        )
-        priced = 1 if CostInterceptor.is_priced(model) else 0
+        # A recorded nova.cost amount wins (ADR-0133); only a call without one
+        # is estimated, from input and output counts alone. ADR-0234 D2: record
+        # *whether* a figure was established, because `_estimate_cost` answers
+        # 0.0 for an unpriced model and 0.0 is also a legitimate cost.
+        recorded = recorded_cost(ev)
+        if recorded is not None:
+            cost_usd, priced = _recorded_usd(*recorded)
+        else:
+            cost_usd = CostInterceptor._estimate_cost(
+                model, input_tokens, output_tokens
+            )
+            priced = 1 if CostInterceptor.is_priced(model) else 0
         capsule_id: str = ev.get("capsule_id", run_id)
 
         rows.append(

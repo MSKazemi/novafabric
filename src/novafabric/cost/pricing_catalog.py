@@ -428,6 +428,23 @@ def usage_counts_from_block(block: Mapping[str, Any]) -> dict[str, int]:
     return counts
 
 
+def recorded_cost(record: Mapping[str, Any]) -> tuple[int | float, str] | None:
+    """``(amount, currency)`` of a record's ``nova.cost`` block, if it has one.
+
+    ``None`` when there is no block or its ``amount`` is not a number
+    (``null`` means the provider exposed no rate). A block with no currency is
+    read as USD. The amount is returned as recorded, not validated.
+    """
+    recorded = record.get("nova.cost")
+    if not isinstance(recorded, Mapping):
+        return None
+    amount = recorded.get("amount")
+    if isinstance(amount, bool) or not isinstance(amount, (int, float)):
+        return None
+    currency = recorded.get("currency")
+    return amount, currency if isinstance(currency, str) and currency else "USD"
+
+
 def cost_for_model_call_record(
     record: Mapping[str, Any],
     catalog: MergedCatalog,
@@ -447,16 +464,10 @@ def cost_for_model_call_record(
 
     Pure function: the record is never mutated.
     """
-    recorded = record.get("nova.cost")
-    if isinstance(recorded, Mapping):
-        amount = recorded.get("amount")
-        if isinstance(amount, (int, float)) and not isinstance(amount, bool):
-            currency = recorded.get("currency")
-            return {
-                "currency": currency if isinstance(currency, str) and currency else "USD",
-                "amount": float(amount),
-                "basis": "recorded",
-            }
+    recorded = recorded_cost(record)
+    if recorded is not None:
+        amount, currency = recorded
+        return {"currency": currency, "amount": float(amount), "basis": "recorded"}
 
     model = record.get("gen_ai.response.model") or record.get("gen_ai.request.model")
     if not isinstance(model, str) or not model:

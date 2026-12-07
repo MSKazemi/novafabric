@@ -10310,6 +10310,14 @@ nova cost report --format json | jq .
 
 Set `NOVA_CLICKHOUSE_URL` to enable ClickHouse integration.
 
+**Where `cost_usd` comes from.** At ingest, a call's recorded `nova.cost` amount in
+USD is stored as it is (a block with no `currency` is read as USD). A recorded
+amount in another currency, or one that is negative or not finite, is stored as
+unpriced: nothing is converted and no estimate takes its place. A call with no
+recorded amount is estimated from its input and output tokens only; cache,
+reasoning and other usage types are not priced by this store, so the figure can
+differ from `nova cost estimate`. Rows already in ClickHouse are not rewritten.
+
 **Token usage-type accounting (ADR-0132 — works today).** `nova capture`
 automatically records the full provider-reported token usage breakdown on each
 model-call record as an additive, optional `nova.usage` block — `cached_tokens`
@@ -10339,6 +10347,13 @@ nova cost estimate ~/.novafabric/capsules/<run_id>
 nova cost estimate ./capsule --pricing-catalog ./pricing.yaml --format json
 nova cost estimate ./capsule --at 2026-03-02      # price with the rate in force then
 ```
+
+Each priced usage type is charged on its own count, and overlap is not
+subtracted. Where a provider counts cached or reasoning tokens inside input or
+output (OpenAI does), a catalog `cached` or `reasoning` price is added on top of
+the input or output charge; it does not discount it. The built-in table prices
+input and output only, so cache reads that a provider reports outside
+`input_tokens` (Anthropic does) add nothing, and cache writes are never priced.
 
 The output carries the merged catalog's `sha256:` digest so the estimated
 figures are reproducible against the exact pricing that produced them.
@@ -10422,8 +10437,8 @@ cross-currency facet).
 
 ### nova cost usage-breakdown (experimental, ADR-0132)
 
-Read-only. Reports the **composition** of a capsule's token volume — each usage
-type's share of the counted tokens — plus the cached-read ratio and the factual
+Read-only. Reports the **composition** of a capsule's reported usage categories —
+each one's share of their sum — plus the cached-read ratio and the factual
 `has_reasoning_tokens` / `is_multimodal` flags. It accepts a capsule
 `manifest.json` (reading its `usage_totals`) or a bare `usage_totals` object. It
 reports **token composition only**: no cost/dollars (pricing is ADR-0133) and no
@@ -10435,6 +10450,25 @@ zero-filled.
 nova cost usage-breakdown my-capsule/manifest.json
 nova cost usage-breakdown usage.json --json
 ```
+
+**`counted_tokens` is not a token total.** It adds every reported category except
+`total_tokens`, and categories can overlap. It is neither the number of distinct
+tokens nor a billable quantity, and each `composition` value is a share of that
+sum. The same applies to `POST /api/cost/usage-breakdown`.
+
+- OpenAI counts `cached_tokens` inside the prompt and `reasoning_tokens` inside
+  the completion. A call with 100 input (25 of them cached) and 50 output (20 of
+  them reasoning) used 150 tokens; `counted_tokens` is 195.
+- Anthropic reports cache reads and writes
+  [outside `input_tokens`](https://platform.claude.com/docs/en/build-with-claude/prompt-caching),
+  so those categories do not overlap.
+- `usage_totals` records no provider and may combine several, so the command does
+  not try to remove the overlap. A `total_tokens` in `usage_totals` adds only the
+  provider-reported totals, so calls that reported none are missing from it.
+
+`cached_read_ratio` is `cached_tokens / input_tokens`. It is the cached fraction
+of the prompt for OpenAI-style counts. For Anthropic-style counts it is not, and
+it can exceed 1.0.
 
 Exit codes: `0` rendered; `2` the input is missing or malformed.
 

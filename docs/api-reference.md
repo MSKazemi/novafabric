@@ -556,7 +556,7 @@ Both routes bind to the served capsule's content (review cli-b-01): a bypass sig
 | `POST` | `/api/cost/fairness` | Compute per-agent spend share + Gini fairness report — same core as `nova cost fairness` (ADR-0146 D5). |
 | `GET` | `/api/cost/pricing` | Return the per-1k-token price table from CostInterceptor (DB-COST-1). |
 | `GET` | `/api/cost/report` | Return aggregated LLM cost (DB-COST-1 / cap-002). |
-| `POST` | `/api/cost/usage-breakdown` | Compute token usage-type composition — same core as `nova cost usage-breakdown` (ADR-0132). |
+| `POST` | `/api/cost/usage-breakdown` | Compute token usage-type composition — same core as `nova cost usage-breakdown` (ADR-0132). `counted_tokens` sums reported categories that can overlap; it is [not a distinct or billable token count](cli-reference.md#nova-cost-usage-breakdown-experimental-adr-0132). |
 | `GET` | `/metrics` | metrics endpoint |
 | `GET` | `/metrics/stream` | SSE metrics stream (FR-21: Last-Event-ID reconnect support). Mounted only with `--topology`. |
 
