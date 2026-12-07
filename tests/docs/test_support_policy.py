@@ -114,3 +114,48 @@ def test_python_floor_matches_pyproject() -> None:
         f"docs/support-policy.md must state the Python floor '≥ {floor}' "
         "matching pyproject.toml requires-python"
     )
+
+
+# --- Kubernetes and Helm rows (issue #226: versions "based on actual test evidence") ---
+
+HELM_KIND = REPO / ".github" / "workflows" / "helm-kind.yml"
+CHART_YAML = REPO / "deploy" / "helm" / "novafabric" / "Chart.yaml"
+
+
+def _matrix_row(dependency: str) -> str:
+    """The runtime support matrix row whose first cell is ``dependency``."""
+    text = POLICY.read_text()
+    section = text[text.index("### Runtime support matrix") :]
+    section = section[: section.index("\n## ")]
+    rows = [ln for ln in section.splitlines() if ln.startswith(f"| {dependency} |")]
+    assert len(rows) == 1, f"expected one '{dependency}' row in the runtime support matrix"
+    return rows[0]
+
+
+def test_the_kubernetes_row_names_the_version_the_kind_gate_runs() -> None:
+    workflow = HELM_KIND.read_text()
+    m = re.search(r"node_image: kindest/node:v(\d+)\.(\d+)\.\d+@sha256:", workflow)
+    assert m, "helm-kind.yml no longer pins a kindest/node image"
+    minor = f"{m.group(1)}.{m.group(2)}"
+    row = _matrix_row("Kubernetes (Helm chart)")
+    # Any Kubernetes-looking version, "v"-prefixed or not, must be this one.
+    found = {v.lstrip("v") for v in re.findall(r"(?<![\w.])v?1\.\d+(?:\.\d+)?", row)}
+    assert {".".join(v.split(".")[:2]) for v in found} == {minor}, row
+    # The evidence is linked, not restated, and the anchor is a real heading.
+    assert "ops/deployment-matrix.md#versions-ci-pins-or-tests" in row
+    matrix = (REPO / "docs" / "ops" / "deployment-matrix.md").read_text()
+    assert "\n## Versions CI pins or tests\n" in matrix
+
+
+def test_the_kubernetes_row_matches_what_the_chart_declares() -> None:
+    """With no ``kubeVersion``, Helm installs anywhere; the row must say so, not imply a gate."""
+    declares = re.search(r"^kubeVersion:", CHART_YAML.read_text(), re.MULTILINE) is not None
+    row = _matrix_row("Kubernetes (Helm chart)")
+    assert ("no `kubeVersion`" in row) is (not declares), row
+
+
+def test_the_helm_row_names_the_version_every_workflow_pins() -> None:
+    m = re.search(r"HELM_VERSION: (v\d+\.\d+\.\d+)", HELM_KIND.read_text())
+    assert m, "helm-kind.yml no longer sets HELM_VERSION"
+    row = _matrix_row("Helm")
+    assert re.findall(r"(?<![\w.])v?\d+\.\d+\.\d+", row) == [m.group(1)], row

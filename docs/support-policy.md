@@ -45,6 +45,8 @@ older version, the supported action is: upgrade to latest.
 | PostgreSQL (server mode) | 16 (the version CI and the nightly scale tier run) |
 | SQLite (local mode) | the version bundled with supported Pythons |
 | OS | Linux x86_64 (CI-verified); the container image is also built for aarch64 but not tested there; macOS best-effort |
+| Kubernetes (Helm chart) | 1.37 (the chart is **experimental**): the version the Kind gate installs and upgrades the chart on (`helm-kind.yml`, run on chart pull requests, nightly, and as the release gate before a chart is published) and the chart's kubeconform schema check targets. Other versions are untested; the chart declares no `kubeVersion`, so Helm does not refuse them. Evidence: [versions CI pins or tests](ops/deployment-matrix.md#versions-ci-pins-or-tests) |
+| Helm | v3.22.1, the version every workflow that runs Helm pins (guarded by test); Helm 4 is untested. Evidence: [versions CI pins or tests](ops/deployment-matrix.md#versions-ci-pins-or-tests) |
 
 Local mode never requires Postgres or a server.
 
