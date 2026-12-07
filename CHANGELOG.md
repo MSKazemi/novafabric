@@ -13,6 +13,26 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Added
 
+- **CI starts the Compose stack's optional services (#231).** A new workflow,
+  `compose-services.yml`, runs `scripts/compose_services_smoke.py` on pull requests and pushes
+  that change the Compose file, weekly (several images float on a minor tag), and by hand. It starts the `prod`
+  and `age` services (ClickHouse, NATS, Kafka, PgBouncer, JanusGraph and Apache AGE, beside
+  PostgreSQL) under a project of its own, with secrets from `compose_bootstrap.py`. It then checks
+  that:
+  - every container is healthy and hardened at runtime as the file declares;
+  - ports are published on 127.0.0.1 only, and each answers its service's protocol from the
+    host; PostgreSQL publishes nothing and joins only the internal network;
+  - PgBouncer refuses a wrong password;
+  - data in PostgreSQL (through PgBouncer), ClickHouse, AGE and Kafka survives removing and recreating the containers;
+  - no secret or permission error reaches the logs.
+
+  It refuses a host that already has the stack's fixed container or network names, and it
+  removes its own project and volumes even after a failure. NATS and JanusGraph get health and
+  reachability checks only. Before this, nothing started these services, which is how Kafka and
+  JanusGraph went unnoticed while they never started (fixed in #525).
+- **The AGE service's healthcheck asks over TCP.** Like the PostgreSQL one fixed earlier,
+  `pg_isready` over the Unix socket could report the image's temporary first-start server
+  ready; it now uses `-h 127.0.0.1`, and a test keeps both services to it.
 - **A guard for the `make` targets contributor docs recommend (#210).**
   `tests/docs/test_contributor_docs_recommend_working_make_targets.py` fails when `CONTRIBUTING.md` or
   `docs/developer-guide.md` recommends a target that is missing from the Makefile, or one that is
@@ -457,8 +477,9 @@ longer forwards the submitting shell's environment (ADR-0270).
   (Docker keeps at most 3 × 10 MB) instead of files at `trace`. Kafka's published `127.0.0.1:9092` now works from the host: a host listener
   advertises `localhost:9092`, while containers keep `kafka:9092` (it advertised only
   `kafka:9092`, which the host cannot resolve). Checked by hand on fresh volumes and after a
-  stop and start, with clients in another container and on the host (CI never starts these
-  services); `tests/deploy/test_compose_hardening.py` keeps the file to it.
+  stop and start, with clients in another container and on the host (no CI job started these
+  services then; `compose-services.yml` now does, see Added); `tests/deploy/test_compose_hardening.py`
+  keeps the file to it.
 - **The Compose bundle README's roll-back did not work from 0.110.0 to 0.109.0 and had no
   restore commands.** 0.109.0 does not start on a schema 0.110.0 migrated, because 0.110.0
   moved the MetadataStore migration stamp to its own table. The README now gives the exact

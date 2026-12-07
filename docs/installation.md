@@ -387,11 +387,21 @@ at most 3 × 10 MB of them; its entrypoint prints `Not found: logger.log` and
 next to files it ships in `/opt/kafka/config`; it runs as the image's non-root
 user. Only ClickHouse and AGE add capabilities back: the PostgreSQL set above
 for AGE, and that set plus `KILL` for ClickHouse, whose entrypoint stops its own
-init server. CI never starts these services. They were checked by hand on fresh
-volumes and after a stop and start, with clients in another container and on
-the host: a ClickHouse row written over HTTP, a Kafka message, an AGE graph and
-JanusGraph's store survived, PgBouncer refused a wrong password, and no service
-logged a permission error. Kafka's published `127.0.0.1:9092` now works for
+init server. CI starts these services in `compose-services.yml` (on pull
+requests and pushes that change the Compose file, weekly, and by hand) with
+`scripts/compose_services_smoke.py`. On fresh volumes, and again after the containers are
+removed and created again, it checks that each container is healthy and hardened as described here
+(read-only root except Kafka, all capabilities dropped bar the sets above,
+`no-new-privileges`, ports on `127.0.0.1` only, each answering its protocol from the host).
+It also checks that PgBouncer refuses
+a wrong password. A row written through PgBouncer, a ClickHouse row, an AGE graph and a
+Kafka message must survive the restart, and no service may log a secret or a permission
+error. NATS and JanusGraph are checked for health and reachability only. Before
+that job, the services were checked by hand with clients on the host too: a ClickHouse
+row written over HTTP and JanusGraph's store also survived. You can run the
+same smoke on a host where none of this file's container or network names exist (it
+refuses one where they do):
+`python3 scripts/compose_services_smoke.py --workdir <empty dir>`. Kafka's published `127.0.0.1:9092` now works for
 processes on the host (the broker tells them `localhost:9092`); containers use
 `kafka:9092`, including any that would otherwise reach the broker through the
 host.

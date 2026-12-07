@@ -28,6 +28,7 @@ on:
     workflows:
       - Backup/restore drill
       - capture-action
+      - compose-services
       - Helm Kind smoke
       - license-policy
       - Nightly scale & concurrency gates
