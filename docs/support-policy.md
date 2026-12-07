@@ -1,7 +1,9 @@
 # Support policy — versions, windows, and what "supported" means
 
 > **Label glossary** (same as the [roadmap](../ROADMAP.md)): **works today** — in effect
-> now; **planned** — designed, takes effect at a stated milestone, not in effect yet.
+> now; **experimental** — ships and works, but its interface may change before the v1.0
+> schema freeze, and it is not a support commitment; **planned** — designed, takes effect
+> at a stated milestone, not in effect yet.
 
 This page is the single source of truth for which NovaFabric versions receive fixes,
 for how long, and what an upgrade promises. [`SECURITY.md`](../SECURITY.md#supported-versions)
