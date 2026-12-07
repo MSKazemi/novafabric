@@ -85,12 +85,13 @@ def test_tools_need_initialize_first_but_ping_does_not(runs: Path) -> None:
         assert response["error"]["code"] == SERVER_NOT_INITIALIZED
 
 
-def test_tools_list_declares_four_read_only_closed_world_tools(runs: Path) -> None:
+def test_tools_list_declares_five_read_only_closed_world_tools(runs: Path) -> None:
     result = _server(runs).handle_message(_rpc("tools/list"))["result"]
     assert [t["name"] for t in result["tools"]] == [
         "list_capsules",
         "get_capsule_summary",
         "diff_capsules",
+        "get_capsule_lineage",
         "verify_capsule",
     ]
     for tool in result["tools"]:

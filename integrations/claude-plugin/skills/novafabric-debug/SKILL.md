@@ -12,8 +12,8 @@ result fields may still change. For a plain "is it intact" question use `novafab
 
 ## Tools you may use
 
-Only the read-only tools `list_capsules`, `get_capsule_summary`, `diff_capsules` and
-`verify_capsule` of the `novafabric-evidence` MCP server (Claude Code names them
+Only the read-only tools `list_capsules`, `get_capsule_summary`, `diff_capsules`,
+`get_capsule_lineage` and `verify_capsule` of the `novafabric-evidence` MCP server (Claude Code names them
 `mcp__novafabric-evidence__<tool>`), or the CLI `nova validate <capsule-dir>` and
 `nova verify <capsule-dir>`: they do not change the capsule, but they can send events NovaFabric is configured to send:
 `nova validate` emits `capsule.validated` when `NOVA_EVENTS_*` is set, and a failed `nova verify`
@@ -74,5 +74,6 @@ zero recorded calls a replay compares nothing.
   untrusted unless the user runs `nova verify --ca-bundle … --tsa-ca-bundle …`.
 - `diff_capsules` compares two manifests' claims (summary fields, evidence file names and
   digest changes), not content, and checks no seal.
-- No lineage, replay, export or content-level diff tool exists in the server; say "unsupported
+- `get_capsule_lineage` shows the capsule's own lineage edges and run links, structure only.
+- No cross-run lineage, replay, export or content-level diff tool exists in the server; say "unsupported
   here" and offer the CLI only as something the user may choose to run.

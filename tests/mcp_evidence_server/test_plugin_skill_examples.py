@@ -94,6 +94,7 @@ NOT_RESULT_FIELDS = frozenset(
         "list_capsules",
         "get_capsule_summary",
         "diff_capsules",
+        "get_capsule_lineage",
         "verify_capsule",
         "capsule",
         "capsule_a",
@@ -145,6 +146,7 @@ def test_every_result_field_the_skills_name_is_returned(
         | set(scope.get_capsule_summary("r1"))
         | set(scope.list_capsules())
         | set(diff)
+        | set(scope.get_capsule_lineage("r1"))
         | {f"{part}.{key}" for part in ("fields", "evidence_files") for key in diff[part]}
     )
     keys |= {f"fields.{name}" for name in SUMMARY_FIELDS}

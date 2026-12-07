@@ -89,7 +89,7 @@ Desktop, Cursor, VS Code), what was verified with each, and troubleshooting are 
 
 ## Tools
 
-All four tools are declared `readOnlyHint: true`, `destructiveHint: false`,
+All five tools are declared `readOnlyHint: true`, `destructiveHint: false`,
 `idempotentHint: true`, `openWorldHint: false`, and accept no arguments other than the ones listed.
 
 | Tool | Arguments | Returns |
@@ -97,6 +97,7 @@ All four tools are declared `readOnlyHint: true`, `destructiveHint: false`,
 | `list_capsules` | `root` (scope index, optional), `cursor` (optional), `limit` (1–200, default 50) | `capsules`: `{root, capsule, sealed}` per capsule, `count`, `next_cursor` (`null` on the last page) and `skipped_unaddressable`, the number of capsule directories skipped because their name could not be passed back as a `capsule` argument (not valid UTF-8, or a control or invisible character). `sealed` means a seal is present, not that it verifies. |
 | `get_capsule_summary` | `capsule`, `root` (optional) | Allowlisted manifest fields (`fields`), the names of the fields it withheld (`withheld_fields`), the evidence file names the seal covers (`evidence_files`), `manifest_source` and `sealed`. `signature_checked` is always `false`. |
 | `diff_capsules` | `capsule_a`, `capsule_b`, `root_a` and `root_b` (both optional) | What the two manifests claim, compared. `fields` holds `same` (field names), `different` (both values and `display_identical`), `only_a`, `only_b` and `not_compared` (field names), for the same allowlist the summary uses. `evidence_files` holds `only_a`, `only_b` and `digest_differs` (each `{names, count, truncated}`), `same_count`, and `recorded`: `present`, `absent` or `unusable` for each side. Also `a` and `b` (`root`, `capsule`, `manifest_source`, `sealed`), `basis`, and `signature_checked`, always `false`. |
+| `get_capsule_lineage` | `capsule`, `root` (optional), `cursor` (optional), `limit` (1–200, default 50) | One page of the edges in the capsule's own `lineage.jsonl` (`edges`, and `count`, the number on this page), with only structural fields: `edge_id`, `edge_type`, `direction`, `created_at`, `confidence`, `schema_version`, `capsule_run_id`, `emitter` (`name`, `version`), `source` and `target` (`kind`, `run_id`, `asset_ref`) and `evidence_refs`. Also `withheld_edge_fields` (`{names, count, truncated}`), `skipped_lines`, `next_cursor`, `run_links` (`parent_run_id`, `replay_of_run_id`, `replay_mode`, `session_id` from the manifest), `withheld_run_links`, `lineage_file` (`present`, `absent` or `unusable`), `basis`, `manifest_source`, `sealed`, and `signature_checked`, always `false`. |
 | `verify_capsule` | `capsule`, `root` (optional) | `valid`, `sealed`, `signature_ok`, `capsule_binding_ok`, `capsule_id_ok`, `timestamp_ok`, `timestamp_trust`, `log_inclusion`, `identity_trust`, `unanchored_claims`, `errors`, and `verification_level`, which says what was checked. |
 
 `capsule` is the capsule's directory name exactly as `list_capsules` returns it. `root` is the
@@ -122,8 +123,36 @@ run `verify_capsule` on each side before relying on it.
   `absent` when a side lists no `evidence_digests`, and `unusable` when the map is not a mapping
   of names to `{sha256, …}` entries or has more than 10,000 entries. Unless both sides are
   `present`, no file is reported as added, removed or changed.
-- A refusal names the side it came from (`capsule_a: …` or `capsule_b: …`). A content-level comparison
-of two runs is `nova diff`, run by the operator.
+- A refusal names the side it came from (`capsule_a: …` or `capsule_b: …`).
+
+A content-level comparison of two runs is `nova diff`, run by the operator.
+
+`get_capsule_lineage` reads only the capsule's own `lineage.jsonl`, with the same no-link rules,
+up to 16 MiB; a link, a special file or a larger file is `unusable` and is not read. It never reads
+the registry lineage store (`nova lineage`), which lives outside the scope, so cross-run lineage
+recorded only there is not shown.
+
+- An edge's `facets`, `attributes`, an endpoint's `registry` and `artifact_ref`, and any field not
+  listed above are withheld, and their names are returned in `withheld_edge_fields`, for the
+  edges on this page. A field name that is not a plain identifier is shown as `<unnamed field>`.
+- A listed field is returned only when its value has the form that field allows, exactly as
+  recorded; otherwise it is left out and named in `withheld_edge_fields` (or `withheld_run_links`).
+  `edge_type`, `direction`, `confidence` and endpoint `kind` must be values of
+  `schemas/lineage-edge.schema.json` (`edge_type` includes the legacy values capture still
+  writes, such as `consumed` and `produced_by`). Ids, versions and run links must be id-shaped:
+  letters, digits and `. _ @ + -`, at most 128 characters, so no path, URL, host with a port or
+  sentence fits. An asset reference may also hold `:`, for typed and pinned references such as
+  `model:foo@1.0.0+sha256:…`, so in that field a `host:port`-shaped value is not withheld. `created_at` must be an ISO 8601 timestamp, and each `evidence_refs`
+  entry a capsule-relative file name.
+- An id-shaped value is returned as recorded: the tool cannot tell an id from, for example, a host
+  name that has the same shape. Secrets in returned values are masked, as in every other result.
+- A line that is not a JSON object with `source` and `target` objects is counted in
+  `skipped_lines` (for the lines this page read) and never returned. Lines end at `\n` only.
+- Each page parses only its own lines and reads at most 10,000 non-blank lines, so a page can hold
+  fewer than `limit` edges and still have a `next_cursor`, an offset into the file. A UTF-8 byte
+  order mark at the start of the file is ignored, and a run link set to null counts as absent.
+- The file is not checked against the seal, although capture covers it with the evidence
+  digests: run `verify_capsule` before relying on it.
 
 ### What `verify_capsule` checks
 
@@ -251,7 +280,7 @@ expected-failure test fails the job. A smoke test with the MCP Inspector is not 
 
 ## Not in this slice
 
-The following are **not implemented**: a lineage tool, a content-level diff, any tool that returns
+The following are **not implemented**: cross-run lineage from the registry, a content-level diff, any tool that returns
 prompt or response content (even with an opt-in), the Streamable HTTP transport, and the
 2026-07-28 protocol revision. The time limit bounds how long a client waits, not the work: a call
 past the limit keeps reading on its worker until its read returns, and the server refuses tool
