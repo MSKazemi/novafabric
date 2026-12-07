@@ -16,13 +16,14 @@ import pytest
 
 from novafabric.compliance.sovereignty import ResidencyPolicy
 from novafabric.object_capsule_store.backend_router import InMemoryWormAdapter
-from novafabric.object_capsule_store.cas import compute_sha256
+from novafabric.object_capsule_store.cas import compute_sha256, derive_key
 from novafabric.object_capsule_store.jurisdiction_router import (
     JurisdictionRoutingAdapter,
     JurisdictionRoutingError,
     ResidencyReadDenied,
     load_jurisdiction_config,
 )
+from novafabric.object_capsule_store.manifest_chain import ManifestChainWriter
 
 
 def _put(adapter, key: str, payload: bytes) -> None:
@@ -99,6 +100,128 @@ def test_apply_identical_refuses_cross_region_pairs(region_setup) -> None:
             "capsules/globex/bb/s2/data.zst", payload, compute_sha256(payload),
             retention_days=1,
         )
+
+
+_LOG_KEYS = [
+    "_capsule_log/acme/run-1/0000000001.json",
+    "_capsule_log/acme/run-1/0000000001.checkpoint.ndjson",
+]
+
+
+@pytest.mark.parametrize("key", _LOG_KEYS)
+@pytest.mark.parametrize("writer", ["put_log_object", "put_log_object_if_absent"])
+def test_chain_log_operations_follow_the_write(region_setup, writer: str, key: str) -> None:
+    router, eu, us, default = region_setup
+    getattr(router, writer)(key, b"commit")
+
+    assert eu.all_keys() == [key]
+    assert us.all_keys() == default.all_keys() == []
+    assert router.object_exists(key)
+    assert router.get_object(key) == b"commit"
+    assert router.list_objects("_capsule_log/acme/run-1/") == [key]
+    assert list(router.iter_objects("_capsule_log/")) == [key]
+
+    router.delete_object(key)
+    assert not router.object_exists(key)
+    assert eu.all_keys() == []
+
+
+def test_chain_log_is_readable_without_a_default_backend() -> None:
+    router = JurisdictionRoutingAdapter(
+        routes={"EU": InMemoryWormAdapter()}, tenant_jurisdictions={"acme": "EU"}
+    )
+    router.put_log_object(_LOG_KEYS[0], b"commit")
+    assert router.object_exists(_LOG_KEYS[0])
+    assert router.get_object(_LOG_KEYS[0]) == b"commit"
+    router.delete_object(_LOG_KEYS[0])
+    assert not router.object_exists(_LOG_KEYS[0])
+
+
+def test_manifest_chain_round_trips_in_the_tenant_region(region_setup) -> None:
+    router, eu, us, default = region_setup
+    for sha in ("a" * 64, "b" * 64):
+        ManifestChainWriter(router).append("acme", "run-1", derive_key("acme", sha), sha)
+
+    # A fresh writer has no version cache: it lists and reads through the router.
+    commits = ManifestChainWriter(router).read_chain("acme", "run-1")
+
+    assert [c.version for c in commits] == [1, 2]
+    assert len(eu.all_keys()) == 2
+    assert us.all_keys() == default.all_keys() == []
+
+
+def test_unmapped_tenant_chain_log_uses_the_default(region_setup) -> None:
+    router, eu, us, default = region_setup
+    key = "_capsule_log/unmapped/run-1/0000000001.json"
+    router.put_log_object(key, b"commit")
+
+    assert default.all_keys() == [key]
+    assert eu.all_keys() == us.all_keys() == []
+    assert router.object_exists(key)
+    assert router.get_object(key) == b"commit"
+    assert router.get_object_checked(key, "US") == b"commit"
+    router.delete_object(key)
+    assert default.all_keys() == []
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["capsules/initech/dd/s4/data.zst", "_capsule_log/initech/run-1/0000000001.json"],
+)
+def test_unroutable_keys_fail_closed_on_every_key_operation(region_setup, key: str) -> None:
+    router, _, _, default = region_setup
+    default.put_log_object(key, b"must-not-be-served")
+    for operation in (
+        lambda: router.put_log_object(key, b"x"),
+        lambda: router.put_log_object_if_absent(key, b"x"),
+        lambda: _put(router, key, b"x"),
+        lambda: router.get_object(key),
+        lambda: router.get_object_checked(key, "MARS"),
+        lambda: router.object_exists(key),
+        lambda: router.delete_object(key),
+    ):
+        with pytest.raises(JurisdictionRoutingError, match="MARS"):
+            operation()
+    assert default.get_object(key) == b"must-not-be-served"
+
+
+@pytest.mark.parametrize("key", ["_capsule_log/anyone/run-1/1.json", "_capsule_log/acme"])
+def test_no_default_refuses_unmapped_chain_log_keys(key: str) -> None:
+    router = JurisdictionRoutingAdapter(
+        routes={"EU": InMemoryWormAdapter()}, tenant_jurisdictions={"acme": "EU"}
+    )
+    for operation in (
+        lambda: router.put_log_object(key, b"x"),
+        lambda: router.get_object(key),
+        lambda: router.object_exists(key),
+        lambda: router.delete_object(key),
+    ):
+        with pytest.raises(JurisdictionRoutingError, match="no default"):
+            operation()
+
+
+def test_mapped_tenant_chain_log_never_falls_back_to_the_default(region_setup) -> None:
+    router, _, _, default = region_setup
+    default.put_log_object(_LOG_KEYS[0], b"stray")
+
+    assert not router.object_exists(_LOG_KEYS[0])
+    with pytest.raises(FileNotFoundError):
+        router.get_object(_LOG_KEYS[0])
+    router.delete_object(_LOG_KEYS[0])
+    assert default.get_object(_LOG_KEYS[0]) == b"stray"
+    # Listing still spans every backend, so a stray object stays visible.
+    assert router.list_objects("_capsule_log/acme/") == [_LOG_KEYS[0]]
+
+
+@pytest.mark.parametrize("key", _LOG_KEYS)
+def test_residency_gate_covers_chain_log_reads(region_setup, key: str) -> None:
+    router, *_ = region_setup
+    router.put_log_object(key, b"commit")
+
+    assert router.get_object_checked(key, "EU") == b"commit"
+    assert router.get_object_checked(key, "CH") == b"commit"
+    with pytest.raises(ResidencyReadDenied, match="denied"):
+        router.get_object_checked(key, "US")
 
 
 def test_config_loader_roundtrip(tmp_path: Path) -> None:

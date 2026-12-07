@@ -5,8 +5,9 @@ table (`ResidencyPolicy`) and left placement as declared future design; nothing
 chose **which backend gets the bytes**. This decorator chooses it, with the
 slice-1 granularity the integration audit settled on: a **tenant → jurisdiction**
 map (tenant resolved from the ``capsules/{tenant}/…`` CAS layout, exactly like
-per-tenant KEKs), routing each write to the backend registered for that
-jurisdiction.
+per-tenant KEKs, and from the ``_capsule_log/{tenant}/…`` chain-log layout),
+routing every key operation to the backend registered for that jurisdiction.
+Prefix listings span all backends.
 
 The load-bearing rule is **fail closed at write time**: a jurisdiction with
 no registered backend refuses the write with a typed error rather than falling
@@ -83,7 +84,9 @@ class JurisdictionRoutingAdapter(WormAdapter):
     # Resolution
 
     def jurisdiction_for_key(self, key: str) -> str | None:
-        tenant = tenant_from_object_key(key)
+        # The one place a key is parsed: writes, reads, deletes and the
+        # residency gate must all resolve a key the same way.
+        tenant = tenant_from_object_key(key_or_default(key))
         if tenant is None:
             return None
         return self._tenant_jurisdictions.get(tenant)
@@ -144,12 +147,10 @@ class JurisdictionRoutingAdapter(WormAdapter):
         )
 
     def put_log_object(self, key: str, data: bytes) -> str:
-        return self._backend_for_key(key_or_default(key)).put_log_object(key, data)
+        return self._backend_for_key(key).put_log_object(key, data)
 
     def put_log_object_if_absent(self, key: str, data: bytes) -> str:
-        return self._backend_for_key(key_or_default(key)).put_log_object_if_absent(
-            key, data
-        )
+        return self._backend_for_key(key).put_log_object_if_absent(key, data)
 
     # ------------------------------------------------------------------ #
     # Read path
