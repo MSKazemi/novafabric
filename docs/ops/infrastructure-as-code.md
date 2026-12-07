@@ -195,10 +195,39 @@ Each example's README has the exact steps.
 
 - No container-image install method yet; the host installs the PyPI release.
 - No secret-store fetch on the host: you write the env file.
-- No object-storage input, managed database, DNS, certificate or load balancer.
+- No object-storage input, managed database, DNS, certificate or load balancer;
+  see [staged cloud extensions](#staged-cloud-extensions-not-tested) for what
+  exists and what is verified.
 - No Azure example: Azure (#240) is future design.
 - The data-volume mount (wait, format-if-empty, fstab) has not run on a real
   VM, like the rest of the cloud-init. The AWS example needs a Nitro-based
   instance type to find the volume by its NVMe ID.
 - Size tiers (`small` 2 vCPU / 4 GiB, `medium` 4 / 16, `large` 8 / 32) are
   unbenchmarked starting points; see the [sizing guide](sizing-guide.md).
+
+## Staged cloud extensions (not tested)
+
+These are the managed services an AWS or Google Cloud operator might add around
+the single-host examples. This section keeps code that exists in this
+repository apart from a deployment that is verified: **none of these extensions
+has run against a live cloud service in this project's CI**, and neither
+example wires any of them in. The last column labels the extension as a
+deployment; the library's own label, where it has one, is in the column before.
+
+| Extension | AWS | Google Cloud | What exists in this repository | As a deployment extension |
+|---|---|---|---|---|
+| Managed Kubernetes | EKS | GKE | The generic [Helm chart](../../deploy/helm/novafabric/README.md). CI installs, upgrades and rolls it back on Kind (Kubernetes 1.37) only. Its hooks are generic: `serviceAccount.annotations` (where an IRSA or Workload Identity binding would go; nothing in the chart uses a cloud identity), `storageClass`, `ingress.className` and `service.type` | **future design** (epic #228): no example and no run on a managed cluster |
+| Managed PostgreSQL | RDS | Cloud SQL | Server mode takes any PostgreSQL through the chart's `externalDatabase.*` values or `NOVAFABRIC_POSTGRES_DSN`. The examples take `backend = "postgres"` and `postgres_dsn_secret_ref`, but the host does not fetch that secret: you write the env file. CI tests PostgreSQL 16 in containers only. TLS to the database (`sslmode`) is not documented, and there is no IAM database authentication. The server is **experimental** whatever database it uses | **future design**: no managed instance has been used |
+| Key management | AWS KMS | Cloud KMS | NovaSeal signing backends (`AwsKmsSigningBackend`, `GcpKmsSigningBackend`; install `novafabric[seal-aws]` or `novafabric[seal-gcp]`) and key-wrapping backends for encryption at rest (`AwsKmsWrappingBackend`, `GcpKmsWrappingBackend`), both **experimental** in the [ROADMAP](../../ROADMAP.md) (the interfaces they implement have their own [stability labels](../novaseal-stability.md)). Tested with moto and in-memory fakes; no CI run reaches a live KMS ([encryption at rest](encryption-at-rest.md)) | **future design** as part of a deployment: neither example nor the chart configures a KMS key, and the examples name no key for their disks ([deployment matrix](deployment-matrix.md#data-residency-and-identity-ownership)) |
+| Object storage | S3 | GCS | Write-once (WORM) adapters, **experimental** ([glossary](../glossary.md)); install `novafabric[worm-s3]` or `novafabric[worm-gcs]`. `nova backup`, `nova restore` and `nova rebuild-metadata-db` use them when `--backend` or `NOVA_OCS_BACKEND` selects one; `nova storage validate` checks an S3 bucket's Object Lock (`--endpoint`, `--bucket`). Tested with mocks, and nightly against a SeaweedFS S3-compatible endpoint; never against AWS S3 or GCS in CI | **future design**: the server stores capsule content on the filesystem only; an object store behind the server waits on the storage boundary (#236, #237) |
+
+**No Cloud Run or other serverless path.** The server keeps capsules on a
+filesystem and, by default, its registry in SQLite, which needs file locking.
+Cloud Run's persistent file option is an NFS mount, and "Cloud Run does not
+support NFS locking"
+([Cloud Run: NFS volume mounts](https://cloud.google.com/run/docs/configuring/services/nfs-volume-mounts#limitations),
+retrieved 2026-12-07). So this project makes no Cloud Run claim.
+
+Moving any row forward takes a run against the real service with a separately
+approved account and budget, recorded with its verification and teardown
+output; until then the label stays.
