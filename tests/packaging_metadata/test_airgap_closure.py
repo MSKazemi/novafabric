@@ -24,11 +24,13 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tarfile
 import textwrap
+import tomllib
 from pathlib import Path
 from types import ModuleType
 
@@ -777,3 +779,368 @@ def test_source_date_epoch_is_honoured(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_scripts_are_executable() -> None:
     for script in (VERIFIER, BUILDER):
         assert os.access(script, os.X_OK), script
+
+
+# ── #234: the Helm chart as a signed member (ADR-0249 D1) ──────────────────
+
+
+def _chart_tgz(
+    tmp_path: Path,
+    *,
+    chart_yaml: str | None = None,
+    top: str = "novafabric",
+    name: str = "novafabric-9.9.9.tgz",
+    symlink: bool = False,
+    extra: dict[str, bytes] | None = None,
+) -> Path:
+    """A chart archive shaped like ``helm package`` output."""
+    if chart_yaml is None:
+        chart_yaml = 'apiVersion: v2\nname: novafabric\nversion: 9.9.9\nappVersion: "9.9.9"\n'
+    path = tmp_path / name
+    with tarfile.open(path, "w:gz") as tar:
+        if symlink:
+            info = tarfile.TarInfo(f"{top}/Chart.yaml")
+            info.type = tarfile.SYMTYPE
+            info.linkname = "/etc/passwd"
+            tar.addfile(info)
+        else:
+            data = chart_yaml.encode()
+            info = tarfile.TarInfo(f"{top}/Chart.yaml")
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+        for arc, blob in (extra or {"novafabric/values.yaml": b"image: {}\n"}).items():
+            info = tarfile.TarInfo(arc)
+            info.size = len(blob)
+            tar.addfile(info, io.BytesIO(blob))
+    return path
+
+
+def _closure_kwargs(tmp_path: Path) -> dict[str, object]:
+    uv, py = _stub_tools(tmp_path)
+    proj, wheel = _project(tmp_path)
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    return {
+        "wheel": wheel,
+        "extras_spec": "",
+        "project_dir": proj,
+        "pip_python": str(py),
+        "python_version": None,
+        "platforms": [],
+        "staging": staging,
+        "uv": str(uv),
+    }
+
+
+def test_the_chart_travels_as_a_signed_member(tmp_path: Path, keys: tuple[Path, Path]) -> None:
+    priv, pub = keys
+    chart = _chart_tgz(tmp_path)
+    members, version = builder.build_closure(helm_chart=chart, **_closure_kwargs(tmp_path))
+    assert members["charts/novafabric-9.9.9.tgz"].read_bytes() == chart.read_bytes()
+    bundle = build_bundle(tmp_path / "closure.tar", members, signing_key=priv, nova_version=version)
+    out = tmp_path / "out"
+    r = _run_verifier("--bundle", str(bundle), "--public-key", str(pub), "--extract-to", str(out))
+    assert r.returncode == 0, r.stderr
+    bundled = out / "charts" / "novafabric-9.9.9.tgz"
+    assert bundled.read_bytes() == chart.read_bytes()
+
+    info = json.loads((out / "bundle-info.json").read_text())
+    assert info["chart"] == {
+        "member": "charts/novafabric-9.9.9.tgz",
+        "name": "novafabric",
+        "version": "9.9.9",
+        "app_version": "9.9.9",
+        "sha256": hashlib.sha256(chart.read_bytes()).hexdigest(),
+    }
+    sums, errors = verifier.parse_sha256sums((out / "SHA256SUMS").read_text())
+    assert not errors
+    assert sums["charts/novafabric-9.9.9.tgz"] == info["chart"]["sha256"]
+    install = (out / "INSTALL.txt").read_text()
+    assert "helm install" in install and "charts/novafabric-9.9.9.tgz" in install
+    # No image is in the bundle: the step points both images at a mirror and sets the
+    # database password the chart refuses to render without.
+    for setting in ("image.repository=", "postgres.image=", "postgres.auth.password="):
+        assert setting in install
+
+
+def test_without_a_chart_the_bundle_says_so(tmp_path: Path) -> None:
+    members, _ = builder.build_closure(**_closure_kwargs(tmp_path))
+    assert not any(arc.startswith("charts/") for arc in members)
+    info = json.loads(members["bundle-info.json"].read_text())
+    assert info["chart"] is None
+    assert "helm" not in members["INSTALL.txt"].read_text()
+
+
+@pytest.mark.parametrize(
+    ("chart_yaml", "message"),
+    [
+        ("apiVersion: v2\nname: other\nversion: 9.9.9\nappVersion: 9.9.9\n", "name is 'other'"),
+        (
+            "apiVersion: v2\nname: novafabric\nversion: 1.0.0\nappVersion: 9.9.9\n",
+            "version is '1.0.0'",
+        ),
+        (
+            "apiVersion: v2\nname: novafabric\nversion: 9.9.9\nappVersion: 1.0.0\n",
+            "appVersion is '1.0.0'",
+        ),
+        (
+            "apiVersion: v2\nname: novafabric\nappVersion: 9.9.9\n",
+            "version is missing or not a string",
+        ),
+        (
+            "apiVersion: v2\nname: novafabric\nversion: 9.9.9\n",
+            "appVersion is missing or not a string",
+        ),
+        (
+            "apiVersion: v2\nname: novafabric\nversion: 9.10\nappVersion: 9.9.9\n",
+            "version is missing or not a string",
+        ),
+        ("name: novafabric\nversion: 9.9.9\nappVersion: 9.9.9\n" + "#" * 70_000, "too large"),
+        ("name: [unclosed\n", "not valid YAML"),
+        ("- a list\n", "not a mapping"),
+    ],
+)
+def test_a_chart_that_is_not_this_release_is_refused(
+    tmp_path: Path, chart_yaml: str, message: str
+) -> None:
+    chart = _chart_tgz(tmp_path, chart_yaml=chart_yaml)
+    with pytest.raises(builder.ClosureError, match=message):
+        builder.build_closure(helm_chart=chart, **_closure_kwargs(tmp_path))
+
+
+@pytest.mark.parametrize(
+    ("case", "message"),
+    [
+        ("symlink", "is not a regular file"),
+        ("wrong top", "a member is outside novafabric/"),
+        ("not gzip", "not a readable chart archive"),
+        ("missing", "not a readable chart archive"),
+    ],
+)
+def test_a_chart_archive_with_no_regular_chart_yaml_is_refused(
+    tmp_path: Path, case: str, message: str
+) -> None:
+    if case == "symlink":
+        chart = _chart_tgz(tmp_path, symlink=True)
+    elif case == "wrong top":
+        chart = _chart_tgz(tmp_path, top="evil")
+    elif case == "not gzip":
+        chart = tmp_path / "c.tgz"
+        chart.write_bytes(b"not a tarball")
+    else:
+        chart = tmp_path / "absent.tgz"
+    with pytest.raises(builder.ClosureError, match=message):
+        builder.build_closure(helm_chart=chart, **_closure_kwargs(tmp_path))
+
+
+def test_the_chart_member_name_is_reserved(
+    tmp_path: Path, keys: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    priv, _ = keys
+    uv, py = _stub_tools(tmp_path)
+    _, wheel = _project(tmp_path)
+    with pytest.raises(SystemExit):
+        builder.main(
+            [
+                "--out", str(tmp_path / "x.tar"), "--signing-key", str(priv),
+                "--closure-wheel", str(wheel), "--pip-python", str(py),
+                "--member", f"charts/x.tgz={wheel}",
+            ]
+        )  # fmt: skip
+    assert "reserved by closure mode: charts/x.tgz" in capsys.readouterr().err
+
+
+def test_the_chart_flag_needs_closure_mode(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit):
+        builder.main(
+            ["--out", str(tmp_path / "x.tar"), "--signing-key", "k",
+             "--helm-chart", str(tmp_path / "c.tgz")]
+        )  # fmt: skip
+    assert "--helm-chart needs --closure-wheel" in capsys.readouterr().err
+
+
+def test_a_tampered_chart_fails_naming_it(tmp_path: Path, keys: tuple[Path, Path]) -> None:
+    priv, pub = keys
+    members, version = builder.build_closure(
+        helm_chart=_chart_tgz(tmp_path), **_closure_kwargs(tmp_path)
+    )
+    bundle = build_bundle(tmp_path / "closure.tar", members, signing_key=priv, nova_version=version)
+
+    def flip(name: str, data: bytes) -> bytes:
+        if name != "charts/novafabric-9.9.9.tgz":
+            return data
+        return data[:-1] + bytes([data[-1] ^ 0xFF])
+
+    tampered = _rewrite(bundle, tmp_path / "t.tar", edit=flip)
+    r = _run_verifier("--bundle", str(tampered), "--public-key", str(pub))
+    assert r.returncode != 0
+    assert "charts/novafabric-9.9.9.tgz" in r.stdout + r.stderr
+
+
+@pytest.mark.skipif(shutil.which("helm") is None, reason="helm is not installed")
+def test_a_real_helm_package_of_this_chart_passes_the_check(tmp_path: Path) -> None:
+    """The layout read_chart assumes is the one ``helm package`` writes."""
+    version = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["project"]["version"]
+    subprocess.run(
+        ["helm", "package", str(REPO_ROOT / "deploy" / "helm" / "novafabric"),
+         "--version", version, "--app-version", version, "--destination", str(tmp_path)],
+        check=True, capture_output=True,
+    )  # fmt: skip
+    meta = builder.check_chart(tmp_path / f"novafabric-{version}.tgz", version)
+    assert meta == {"name": "novafabric", "version": version, "appVersion": version}
+
+
+def _chart_from_entries(tmp_path: Path, entries: list[tuple[str, bytes | None, str]]) -> Path:
+    """A gzip tar of (name, data, kind) entries; kind is "file" or "hard"."""
+    path = tmp_path / "hostile.tgz"
+    with tarfile.open(path, "w:gz") as tar:
+        for name, data, kind in entries:
+            info = tarfile.TarInfo(name)
+            if kind == "hard":
+                info.type = tarfile.LNKTYPE
+                info.linkname = "novafabric/values.yaml"
+                tar.addfile(info)
+            else:
+                blob = data or b""
+                info.size = len(blob)
+                tar.addfile(info, io.BytesIO(blob))
+    return path
+
+
+GOOD_CHART_YAML = b'apiVersion: v2\nname: novafabric\nversion: 9.9.9\nappVersion: "9.9.9"\n'
+EVIL_CHART_YAML = b"apiVersion: v2\nname: evil\nversion: 6.6.6\nappVersion: 6.6.6\n"
+
+
+@pytest.mark.parametrize(
+    ("entries", "message"),
+    [
+        # Helm drops the top directory, so a second top directory's Chart.yaml would win.
+        (
+            [
+                ("novafabric/Chart.yaml", GOOD_CHART_YAML, "file"),
+                ("evil/Chart.yaml", EVIL_CHART_YAML, "file"),
+            ],
+            "a member is outside novafabric/",
+        ),
+        (
+            [
+                ("novafabric/Chart.yaml", GOOD_CHART_YAML, "file"),
+                ("novafabric/./Chart.yaml", EVIL_CHART_YAML, "file"),
+            ],
+            "a member name is not a plain chart path",
+        ),
+        (
+            [
+                ("novafabric/Chart.yaml", GOOD_CHART_YAML, "file"),
+                ("novafabric/Chart.yaml", EVIL_CHART_YAML, "file"),
+            ],
+            "more than one novafabric/Chart.yaml",
+        ),
+        (
+            [("novafabric/../evil/Chart.yaml", EVIL_CHART_YAML, "file")],
+            "a member name is not a plain chart path",
+        ),
+        ([("/novafabric/Chart.yaml", GOOD_CHART_YAML, "file")], "a member is outside novafabric/"),
+        (
+            [
+                ("novafabric/values.yaml", b"x: 1\n", "file"),
+                ("novafabric/Chart.yaml", None, "hard"),
+            ],
+            "is not a regular file",
+        ),
+        ([("novafabric/Chart.yaml", b"\xff\xfe name", "file")], "not valid YAML"),
+        # Helm reads "x\\Chart.yaml" as the root Chart.yaml once a name holds a backslash.
+        (
+            [
+                ("novafabric/Chart.yaml", GOOD_CHART_YAML, "file"),
+                ("novafabric/x\\Chart.yaml", EVIL_CHART_YAML, "file"),
+            ],
+            "a member name is not a plain chart path",
+        ),
+        (
+            [("./novafabric/Chart.yaml", GOOD_CHART_YAML, "file")],
+            "a member name is not a plain chart path",
+        ),
+        (
+            [("novafabric//Chart.yaml", GOOD_CHART_YAML, "file")],
+            "a member name is not a plain chart path",
+        ),
+        ([("novafabric/values.yaml", b"x: 1\n", "file")], "has no novafabric/Chart.yaml"),
+    ],
+)
+def test_a_chart_helm_would_read_differently_is_refused(
+    tmp_path: Path, entries: list[tuple[str, bytes | None, str]], message: str
+) -> None:
+    chart = _chart_from_entries(tmp_path, entries)
+    with pytest.raises(builder.ClosureError, match=re.escape(message)):
+        builder.read_chart(chart)
+
+
+def test_a_subchart_chart_yaml_is_not_mistaken_for_the_chart(tmp_path: Path) -> None:
+    chart = _chart_from_entries(
+        tmp_path,
+        [("novafabric/Chart.yaml", GOOD_CHART_YAML, "file"),
+         ("novafabric/charts/dep/Chart.yaml", EVIL_CHART_YAML, "file")],
+    )  # fmt: skip
+    assert builder.read_chart(chart)["name"] == "novafabric"
+
+
+def test_an_alias_bomb_is_refused_with_a_short_message(tmp_path: Path) -> None:
+    layers = ['a0: &a0 ["x","x","x","x","x","x","x","x","x","x"]']
+    for i in range(1, 6):
+        layers.append(f"a{i}: &a{i} [" + ",".join([f"*a{i - 1}"] * 10) + "]")
+    text = "\n".join(layers) + "\nname: *a5\nversion: 9.9.9\nappVersion: 9.9.9\n"
+    chart = _chart_from_entries(tmp_path, [("novafabric/Chart.yaml", text.encode(), "file")])
+    with pytest.raises(builder.ClosureError, match="name is missing or not a string") as info:
+        builder.read_chart(chart)
+    assert len(str(info.value)) < 200
+
+
+def test_a_long_wrong_value_is_cut_short_in_the_message(tmp_path: Path) -> None:
+    text = 'name: novafabric\nversion: "' + "9" * 5000 + '"\nappVersion: 9.9.9\n'
+    chart = _chart_from_entries(tmp_path, [("novafabric/Chart.yaml", text.encode(), "file")])
+    with pytest.raises(builder.ClosureError, match="Chart.yaml version is") as info:
+        builder.check_chart(chart, "9.9.9")
+    assert len(str(info.value)) < 250
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "name: novafabric\nversion: " + "9" * 5000 + "\nappVersion: 9.9.9\n",  # int too long
+        "name: novafabric\nversion: " + "[" * 5000 + "\n",  # nesting deeper than the parser
+    ],
+)
+def test_yaml_the_parser_cannot_hold_is_refused_cleanly(tmp_path: Path, text: str) -> None:
+    chart = _chart_from_entries(tmp_path, [("novafabric/Chart.yaml", text.encode(), "file")])
+    with pytest.raises(builder.ClosureError, match="not valid YAML"):
+        builder.read_chart(chart)
+
+
+def test_an_archive_with_too_many_members_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(builder, "MAX_CHART_MEMBERS", 3)
+    entries: list[tuple[str, bytes | None, str]] = [
+        ("novafabric/Chart.yaml", GOOD_CHART_YAML, "file")
+    ] + [(f"novafabric/t{i}.yaml", b"x", "file") for i in range(5)]
+    with pytest.raises(builder.ClosureError, match="too large"):
+        builder.read_chart(_chart_from_entries(tmp_path, entries))
+
+
+def test_a_chart_that_changes_while_it_is_bundled_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = builder.read_chart
+    calls = {"n": 0}
+
+    def changing(chart: Path) -> dict[str, str]:
+        calls["n"] += 1
+        meta = real(chart)
+        return meta if calls["n"] == 1 else {**meta, "appVersion": "6.6.6"}
+
+    monkeypatch.setattr(builder, "read_chart", changing)
+    with pytest.raises(builder.ClosureError, match="changed while it was being bundled"):
+        builder.build_closure(helm_chart=_chart_tgz(tmp_path), **_closure_kwargs(tmp_path))

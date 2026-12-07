@@ -248,9 +248,9 @@ on every pull request that touches them; no release publishes a bundle yet
 
 §2 is the plain-`pip` route. The bundle adds what an enclave review usually
 asks for: one file that carries the NovaFabric wheel **and every pinned
-dependency**, a signed inventory of it, and a verifier that runs **before
-anything is installed** and refuses a bundle that is corrupted, incomplete or
-padded.
+dependency** (and, optionally, the Helm chart of the same release), a signed
+inventory of it, and a verifier that runs **before anything is installed** and
+refuses a bundle that is corrupted, incomplete or padded.
 
 ### 8.1 Build it (connected machine)
 
@@ -263,13 +263,24 @@ target Python version, and an ed25519 private key that stays on this machine:
 openssl pkey -in airgap-signing.pem -pubout -out airgap-signing.pub.pem
 
 uv build --wheel --out-dir dist
+VERSION=0.110.0                          # the version of the wheel you just built
+# Optional: the Helm chart, packaged the way the release packages it.
+helm package deploy/helm/novafabric --version "$VERSION" --app-version "$VERSION" \
+    --destination dist
+# --pip-python: a Python with pip, matching the target. --helm-chart is optional.
 uv run python scripts/build_airgap_bundle.py \
     --out dist/novafabric-airgap.tar \
     --signing-key airgap-signing.pem \
-    --closure-wheel dist/novafabric-*-py3-none-any.whl \
+    --closure-wheel "dist/novafabric-$VERSION-py3-none-any.whl" \
     --extras server,query \
-    --pip-python /usr/bin/python3.12      # a Python with pip, matching the target
+    --pip-python /usr/bin/python3.12 \
+    --helm-chart "dist/novafabric-$VERSION.tgz"
 ```
+
+`--helm-chart` takes the archive `helm package` wrote. The builder reads its
+`Chart.yaml` from the archive without extracting anything, and refuses a chart
+whose `name` is not `novafabric` or whose `version` or `appVersion` is not the
+wheel's version, before it downloads a single wheel.
 
 The dependency set comes from `uv.lock` (`uv export --locked`, so a lock that
 no longer matches `pyproject.toml` is refused), and `pip download
@@ -287,6 +298,7 @@ What the bundle (a tar) contains:
 | `SHA256SUMS` | The same digests in `sha256sum -c` format |
 | `verify_airgap_bundle.py` | The offline verifier (standard library only) |
 | `INSTALL.txt` | The commands below, for an enclave without these docs |
+| `charts/novafabric-<version>.tgz` | Only with `--helm-chart`: the chart archive, byte for byte. `bundle-info.json` records its name, version, `appVersion` and SHA-256 under `chart` (`null` without one) |
 | `airgap-manifest.json` + `airgap-manifest.dsse.json` | The inventory (path, SHA-256, size of every member) and its DSSE ed25519 signature |
 
 The builder refuses to add the signing key as a member, whether as the key
@@ -314,6 +326,28 @@ python3 -m venv ./nova-venv
 
 `uv pip install` with the same flags works too; the `airgap-bundle` CI job
 installs that way, because this repository's CI installs with `uv`.
+
+With a chart in the bundle, install it from the verified, extracted copy. **No
+container image is in the bundle:** mirror the NovaFabric image and the Postgres
+image the chart pins (`postgres.image` in the chart's values; keep its digest)
+into a registry the cluster can reach (§2), and point the chart at both. The
+chart refuses to render the bundled Postgres without a password; for an external
+database instead, see the
+[chart README](../../deploy/helm/novafabric/README.md#production-external-postgres-with---set).
+
+```bash
+helm install nova ./nova-airgap/charts/novafabric-<version>.tgz \
+    --set image.repository=<your-registry>/novafabric \
+    --set postgres.image=<your-registry>/postgres:16-alpine@sha256:<digest> \
+    --set postgres.auth.password=<password>
+```
+
+`postgres.auth.existingSecret` instead of a password on the command line keeps it
+out of the Helm release record (chart README, "Database password").
+
+The `airgap-bundle` CI job renders the bundled chart with these settings inside
+the network-disabled namespace and fails if any rendered image still names a
+public registry. It does not install into a cluster.
 
 The verifier needs only Python 3.12 and either the `cryptography` package or
 the `openssl` command (OpenSSL 3.0 or later) for the ed25519 check; with
@@ -347,13 +381,15 @@ only: it catches corruption in transit, not a substituted bundle, and says so.
   wheel-tag and `Requires-Python` checks only; environment markers in the
   pinned requirements are still evaluated against the interpreter running
   pip. **Build on a host that matches the target.** CI covers Linux x86_64,
-  CPython 3.12, core install only.
+  CPython 3.12, core install only, and renders the bundled chart with
+  `helm template` inside the same network-disabled namespace.
 - **Wheels only.** A dependency that publishes no wheel cannot be bundled:
   today that is `python-louvain`, so the `serve` and `all` extras fail closed
   at build time, naming it. Mirror those per §2 or build that wheel yourself.
-- **Python packages only.** The container image, the Helm chart, the docs site
-  and a CVE advisory snapshot are not in the closure bundle yet (below); mirror
-  the image and chart per §2. To carry the Compose stack's images, see §8.5.
+- **No container image.** The Helm chart can travel in the bundle
+  (`--helm-chart`), but the container image, the docs site and a CVE advisory
+  snapshot are not in it yet (below); mirror the image per §2 and point the
+  chart at your registry. To carry the Compose stack's images, see §8.5.
 - **Optional features that need a network stay unavailable** inside the
   enclave regardless of how NovaFabric was installed (§5).
 
@@ -372,9 +408,10 @@ against Sigstore's online infrastructure by default (§5).
   signs official bundles is an owner decision; nothing in a release workflow
   builds or signs a bundle today.
 - **planned** (tracked in ADR-0249): the container image (multi-arch OCI
-  archive), the OCI Helm chart, the docs site and a CVE advisory snapshot as
-  bundle members; a release job that publishes the bundle; and
-  `nova doctor --check-cves` offline reporting.
+  archive), the docs site and a CVE advisory snapshot as bundle members; a
+  release job that publishes the bundle; and `nova doctor --check-cves`
+  offline reporting. The Helm chart is a member today (`--helm-chart`,
+  **experimental** like the rest of §8).
 
 The slice-1 form, `make airgap-bundle` (bundles `dist/` as named members, no
 dependency wheelhouse), still works, and the same verifier checks it.

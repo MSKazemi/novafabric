@@ -13,6 +13,17 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Added
 
+- **The air-gap bundle can carry the Helm chart** (`--helm-chart`, experimental, ADR-0249).
+  - `scripts/build_airgap_bundle.py --closure-wheel … --helm-chart novafabric-X.Y.Z.tgz` adds
+    the chart as `charts/novafabric-X.Y.Z.tgz`, covered by the signed manifest and `SHA256SUMS`.
+    `bundle-info.json` records it under `chart`, and `INSTALL.txt` gains the `helm install` step.
+  - The builder reads `Chart.yaml` straight from the archive. It refuses a chart whose name is
+    not `novafabric`, or whose `version` or `appVersion` differs from the wheel's, before any
+    download.
+  - The `airgap-bundle` CI job packages the chart with the pinned Helm, bundles and verifies it,
+    then renders it with `helm template` with no network route.
+  - The container image, the docs site and release publishing are still planned. Refs #234.
+
 - **`get_capsule_lineage` on the MCP evidence server (#244, experimental).** A fifth read-only
   tool returns one page of the lineage edges recorded inside a capsule (`lineage.jsonl`) and the
   manifest's parent, replay and session links. Each edge carries only structural fields: ids, edge
