@@ -277,6 +277,12 @@ def _fingerprint(value: Any) -> str | None:
         elif isinstance(node, list | tuple):
             budget.spend()
             token = "list:" + b"".join(walk(item, depth + 1) for item in node).hex()
+        elif isinstance(node, set | frozenset):
+            budget.spend()
+            token = "set:" + b"".join(sorted(walk(item, depth + 1) for item in node)).hex()
+        elif isinstance(node, bytes | bytearray):
+            budget.spend(len(node))
+            token = "bytes:" + hashlib.sha256(node).hexdigest()
         else:
             budget.spend()
             token = f"other:{type(node).__name__}"
@@ -647,6 +653,8 @@ class EvidenceScope:
             return index, directory, self._read_manifest(directory)
         except EvidenceToolError as exc:
             message = exc.message.replace("; pass root", f"; pass root_{side}")
+            if message.startswith("root must"):
+                message = f"root_{side}" + message[len("root") :]
             raise EvidenceToolError(exc.code, f"capsule_{side}: {message}") from None
 
     def verify_capsule(self, capsule: object, root: object = None) -> dict[str, Any]:

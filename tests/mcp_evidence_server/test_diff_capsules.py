@@ -279,3 +279,28 @@ def test_a_refusal_names_the_side_it_came_from(tmp_path: Path, capsule_b: str) -
     if capsule_b == "r":
         assert info.value.code == "ambiguous_capsule"
         assert info.value.message.endswith("pass root_b")
+
+
+@pytest.mark.parametrize(
+    ("value_a", "value_b"),
+    [("!!binary aGVsbG8=", "!!binary d29ybGQ="), ("!!set {a}", "!!set {b}")],
+    ids=["binary", "set"],
+)
+def test_binary_and_set_values_are_compared_by_content(
+    runs: Path, value_a: str, value_b: str
+) -> None:
+    for name, value in (("a", value_a), ("b", value_b), ("c", value_a)):
+        (runs / name).mkdir()
+        (runs / name / "capsule.yaml").write_text(f"run_id: r\nstatus: {value}\n")
+    scope = EvidenceScope.from_paths([runs])
+    assert "status" in scope.diff_capsules("a", "b")["fields"]["different"]
+    assert "status" in scope.diff_capsules("a", "c")["fields"]["same"]
+
+
+@pytest.mark.parametrize("bad_root", ["0", 9])
+def test_a_bad_scope_index_names_its_argument(runs: Path, bad_root: object) -> None:
+    write_capsule(runs, "a")
+    with pytest.raises(EvidenceToolError) as info:
+        EvidenceScope.from_paths([runs]).diff_capsules("a", "a", root_b=bad_root)
+    assert info.value.code == "invalid_argument"
+    assert info.value.message.startswith("capsule_b: root_b must be")
