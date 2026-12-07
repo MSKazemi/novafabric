@@ -139,16 +139,17 @@ class TestAssuranceModels:
 # ---------------------------------------------------------------------------
 
 class TestOWASPChecks:
-    def test_llm01_pass_when_redaction_proof_exists(self, tmp_path: Path) -> None:
+    def test_llm01_skips_when_redaction_proof_exists(self, tmp_path: Path) -> None:
         cap = _make_capsule_dir(tmp_path)
         result = LLM01Check().run(cap)
-        assert result.status.value == "PASS"
+        # A redaction proof is not an injection assessment; see test_llm01_is_unassessed.
+        assert result.status.value == "SKIP"
 
-    def test_llm01_fail_when_redaction_proof_missing(self, tmp_path: Path) -> None:
+    def test_llm01_skips_when_redaction_proof_missing(self, tmp_path: Path) -> None:
         cap = _make_capsule_dir(tmp_path)
         (cap / "redaction-proof.json").unlink()
         result = LLM01Check().run(cap)
-        assert result.status.value == "FAIL"
+        assert result.status.value == "SKIP"
 
     def test_llm02_fail_when_secrets_found(self, tmp_path: Path) -> None:
         cap = _make_capsule_dir(tmp_path)
@@ -260,13 +261,14 @@ class TestAssuranceChecker:
         report = checker.check_all(cap)
         assert report.overall_status.value == "PASS"
 
-    def test_check_all_missing_proof_fail(self, tmp_path: Path) -> None:
+    def test_check_all_missing_proof_is_skipped_not_failed(self, tmp_path: Path) -> None:
         cap = _make_capsule_dir(tmp_path)
         (cap / "redaction-proof.json").unlink()
         checker = AssuranceChecker()
         report = checker.check_all(cap)
-        assert report.fail_count >= 1
-        assert report.overall_status.value == "FAIL"
+        assert report.fail_count == 0
+        assert report.skip_count >= 2  # LLM01 and LLM02
+        assert report.overall_status.value == "PASS"
 
 
 # ---------------------------------------------------------------------------
