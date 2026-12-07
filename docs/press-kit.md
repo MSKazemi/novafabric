@@ -76,8 +76,8 @@ readers days.
 - **Not a hosted service.** There is no SaaS tier, no account, and nothing to sign up
   for. Self-hosted is the only mode.
 - **Not a claim of exact replay for remote LLM calls.** A remote model is not
-  deterministic and NovaFabric does not pretend otherwise; that is what the `mocked`,
-  `semantic`, and `forensic` replay modes exist for.
+  deterministic and NovaFabric does not pretend otherwise; that is what `mocked`
+  replay and the `semantic` and `forensic` capsule checks exist for.
 - **Not an offline sandbox for tools.** `mocked` replay serves the recorded model
   responses and, since v0.105.0, recorded MCP tool results; HTTP, shell, file, and
   framework-native tools still run live.
