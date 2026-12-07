@@ -163,6 +163,12 @@ persistence:
   storageClass: ""
   accessMode: ReadWriteOnce
   size: 5Gi
+  # Capsules are evidence. true (the default) annotates the PVC with
+  # `helm.sh/resource-policy: keep`, so `helm uninstall`, or an upgrade or rollback
+  # that would remove the PVC, leaves it in place; a reinstall of the same release
+  # name in the same namespace adopts it again. Set false only to have Helm delete
+  # the volume deliberately, after a verified backup.
+  keepOnUninstall: true
 
 resources:
   requests:
@@ -212,6 +218,8 @@ postgres:
     enabled: true
     storageClass: ""
     size: 8Gi
+    # As persistence.keepOnUninstall above, for the bundled Postgres's volume.
+    keepOnUninstall: true
   resources:
     requests:
       cpu: 100m

@@ -504,11 +504,12 @@ built from the same tree, an external-Postgres layout whose password comes from
 authenticated `GET /v0/version` (and that the same call is refused without the token) and
 `GET /metrics`, after which it checks that the server bootstrapped the MetadataStore tables in
 the same database. It repeats these checks after a `helm upgrade` and a `helm rollback`, and
-checks that the data volume survives both. A second run installs the newest published chart
+checks that the data volume survives both. It then runs `helm uninstall`, checks the data volume
+is kept, and installs the same release again onto it, with the same checks. A second run installs the newest published chart
 with its published image, upgrades it to the tree's chart and image, and rolls back, with the same
 checks after each step. The rollback is skipped, with a warning, when the tree has added a
 database migration since that release. Steps and local usage: the chart README's
-[CI section](../../deploy/helm/novafabric/README.md#ci-kind-install-upgrade-and-rollback).
+[CI section](../../deploy/helm/novafabric/README.md#ci-kind-install-upgrade-rollback-and-reinstall).
 
 > **Dashboard vs. server mode.** The **chart** defaults to server mode
 > (`mode: server`, since v0.102.0). The **container image** on its own still

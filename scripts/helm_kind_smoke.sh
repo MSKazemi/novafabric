@@ -32,7 +32,11 @@
 #      re-smokes, and checks the PVC and the marker survived;
 #   7. `helm rollback` to revision 1, checks the value is back, re-smokes, re-checks
 #      the PVC and the marker;
-#   8. checks that neither generated value appears in any container log, in
+#   8. `helm uninstall`, checks the data PVC is still there with the same UID (the
+#      chart's default `helm.sh/resource-policy: keep`) while the Deployment is gone;
+#   9. `helm install`s the same release again, which adopts the kept PVC: checks the
+#      PVC UID and the marker are unchanged and re-smokes;
+#  10. checks that neither generated value appears in any container log, in
 #      `helm get values --all` or in `helm get manifest`.
 #
 # What `upgrade-from-published X.Y.Z` does (use another NAMESPACE than `run`'s):
@@ -440,6 +444,25 @@ rollback() {
   summary "rollback: revision 3 deployed with revision 1's values (memory request $INITIAL_MEMORY_REQUEST)"
 }
 
+uninstall_keeps_data() {
+  local uid
+  helm uninstall "$RELEASE" --namespace "$NAMESPACE" --wait --timeout "$WAIT_TIMEOUT"
+  if kc get deploy "$FULLNAME" >/dev/null 2>&1; then
+    die "uninstall: the Deployment $FULLNAME is still there"
+  fi
+  uid=$(pvc_uid) || die "uninstall: the data PVC ${FULLNAME}-data was deleted"
+  [ "$uid" = "$PVC_UID" ] || die "uninstall: data PVC was replaced ($PVC_UID -> $uid)"
+  log "uninstall: release removed, data PVC $uid kept"
+  summary "uninstall: the release is gone and data PVC $uid was kept (helm.sh/resource-policy: keep)"
+}
+
+reinstall() {
+  helm install "$RELEASE" "$CHART" --namespace "$NAMESPACE" \
+    -f "$STATE_DIR/values-ci.yaml" --wait --timeout "$WAIT_TIMEOUT"
+  expect_revision 1
+  summary "reinstall: the same release installed again over the kept data PVC"
+}
+
 # Both schema stamps as "<registry> <metadata>". Each is read in its own assignment so a
 # failed read fails the run instead of looking like a schema change.
 schema_stamps() {
@@ -531,8 +554,12 @@ cmd_run() {
   rollback
   smoke rollback
   check_retention rollback
+  uninstall_keeps_data
+  reinstall
+  smoke reinstall
+  check_retention reinstall
   leak_check
-  log "PASS: install, authenticated smoke, upgrade and rollback"
+  log "PASS: install, authenticated smoke, upgrade, rollback, uninstall and reinstall"
 }
 
 cmd_upgrade_from_published() {
