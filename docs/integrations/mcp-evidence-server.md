@@ -89,13 +89,14 @@ Desktop, Cursor, VS Code), what was verified with each, and troubleshooting are 
 
 ## Tools
 
-All three tools are declared `readOnlyHint: true`, `destructiveHint: false`,
+All four tools are declared `readOnlyHint: true`, `destructiveHint: false`,
 `idempotentHint: true`, `openWorldHint: false`, and accept no arguments other than the ones listed.
 
 | Tool | Arguments | Returns |
 |---|---|---|
 | `list_capsules` | `root` (scope index, optional), `cursor` (optional), `limit` (1–200, default 50) | `capsules`: `{root, capsule, sealed}` per capsule, `count`, `next_cursor` (`null` on the last page) and `skipped_unaddressable`, the number of capsule directories skipped because their name could not be passed back as a `capsule` argument (not valid UTF-8, or a control or invisible character). `sealed` means a seal is present, not that it verifies. |
 | `get_capsule_summary` | `capsule`, `root` (optional) | Allowlisted manifest fields (`fields`), the names of the fields it withheld (`withheld_fields`), the evidence file names the seal covers (`evidence_files`), `manifest_source` and `sealed`. `signature_checked` is always `false`. |
+| `diff_capsules` | `capsule_a`, `capsule_b`, `root_a` and `root_b` (both optional) | What the two manifests claim, compared. `fields` holds `same` (field names), `different` (both values and `display_identical`), `only_a`, `only_b` and `not_compared` (field names), for the same allowlist the summary uses. `evidence_files` holds `only_a`, `only_b` and `digest_differs` (each `{names, count, truncated}`), `same_count`, and `recorded`: `present`, `absent` or `unusable` for each side. Also `a` and `b` (`root`, `capsule`, `manifest_source`, `sealed`), `basis`, and `signature_checked`, always `false`. |
 | `verify_capsule` | `capsule`, `root` (optional) | `valid`, `sealed`, `signature_ok`, `capsule_binding_ok`, `capsule_id_ok`, `timestamp_ok`, `timestamp_trust`, `log_inclusion`, `identity_trust`, `unanchored_claims`, `errors`, and `verification_level`, which says what was checked. |
 
 `capsule` is the capsule's directory name exactly as `list_capsules` returns it. `root` is the
@@ -105,6 +106,24 @@ directories hold a capsule of the same name.
 A sealed capsule's summary is read from the signed payload in `.seal/manifest.dsse`, not from
 `capsule.yaml`, so an edited `capsule.yaml` cannot change it. The summary still does not check the
 signature. Only `verify_capsule` returning `"valid": true` means the seal checked out.
+
+`diff_capsules` reads each side the same way and compares only what the manifests say. It opens
+no evidence file, and it returns no digest value: a changed digest is reported by file name. Fields
+outside the summary allowlist are not compared. A difference, or a match, is between two claims;
+run `verify_capsule` on each side before relying on it.
+
+- Values are compared whole and by type, so `.inf` and the string `"inf"` differ, and so do a
+  YAML timestamp and the same text as a string. Mapping order does not matter.
+- A value is shown cut, masked and bounded like a summary field. When two different values look
+  the same once shown, `display_identical` is `true`.
+- A field too large or too deeply nested to compare within the summary's size budget (a YAML
+  alias bomb, a self-referencing alias) is listed in `not_compared`, never guessed.
+- Evidence files are compared by each entry's `sha256`, as `nova verify` does. `recorded` is
+  `absent` when a side lists no `evidence_digests`, and `unusable` when the map is not a mapping
+  of names to `{sha256, …}` entries or has more than 10,000 entries. Unless both sides are
+  `present`, no file is reported as added, removed or changed.
+- A refusal names the side it came from (`capsule_a: …` or `capsule_b: …`). A content-level comparison
+of two runs is `nova diff`, run by the operator.
 
 ### What `verify_capsule` checks
 
@@ -232,7 +251,7 @@ expected-failure test fails the job. A smoke test with the MCP Inspector is not 
 
 ## Not in this slice
 
-The following are **not implemented**: structural diff and lineage tools, any tool that returns
+The following are **not implemented**: a lineage tool, a content-level diff, any tool that returns
 prompt or response content (even with an opt-in), the Streamable HTTP transport, and the
 2026-07-28 protocol revision. The time limit bounds how long a client waits, not the work: a call
 past the limit keeps reading on its worker until its read returns, and the server refuses tool

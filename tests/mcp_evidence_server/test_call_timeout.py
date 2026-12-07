@@ -156,6 +156,7 @@ def test_the_session_still_answers_while_a_late_call_runs(runs: Path, gate: _Gat
     assert {tool["name"] for tool in tools} == {
         "list_capsules",
         "get_capsule_summary",
+        "diff_capsules",
         "verify_capsule",
     }
 

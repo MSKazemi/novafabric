@@ -9,10 +9,12 @@ Run it as::
 
 An MCP client (an IDE assistant, an agent host) starts this process and talks
 newline-delimited JSON-RPC 2.0 over its stdin/stdout, the MCP stdio transport.
-It offers three tools, all implemented in :mod:`novafabric.mcp.evidence_tools`:
+It offers four tools, all implemented in :mod:`novafabric.mcp.evidence_tools`:
 
 * ``list_capsules`` — the capsules directly under the scope directories, paged;
 * ``get_capsule_summary`` — allowlisted manifest fields of one capsule;
+* ``diff_capsules`` — what two manifests claim, compared: summary fields and
+  evidence file digests, with no digest value or content returned;
 * ``verify_capsule`` — offline seal verification of one capsule, from the
   capsule alone.
 
@@ -185,6 +187,29 @@ TOOLS: Final[list[dict[str, Any]]] = [
         "annotations": _READ_ONLY,
     },
     {
+        "name": "diff_capsules",
+        "title": "Compare two capsules' manifests",
+        "description": (
+            "Compare what two capsules' manifests claim: the summary fields (same, "
+            "different, or on one side only) and the evidence files (only on one side, "
+            "or with a different digest). Opens no evidence file and returns no digest "
+            "value, prompt, response or path. Does not check either seal: use "
+            "verify_capsule on each side."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "capsule_a": _CAPSULE_ARGS["capsule"],
+                "capsule_b": _CAPSULE_ARGS["capsule"],
+                "root_a": _CAPSULE_ARGS["root"],
+                "root_b": _CAPSULE_ARGS["root"],
+            },
+            "required": ["capsule_a", "capsule_b"],
+            "additionalProperties": False,
+        },
+        "annotations": _READ_ONLY,
+    },
+    {
         "name": "verify_capsule",
         "title": "Verify one capsule offline",
         "description": (
@@ -205,6 +230,7 @@ TOOLS: Final[list[dict[str, Any]]] = [
 _TOOL_ARGS: Final[dict[str, frozenset[str]]] = {
     "list_capsules": frozenset({"root", "cursor", "limit"}),
     "get_capsule_summary": frozenset({"capsule", "root"}),
+    "diff_capsules": frozenset({"capsule_a", "capsule_b", "root_a", "root_b"}),
     "verify_capsule": frozenset({"capsule", "root"}),
 }
 
@@ -430,6 +456,13 @@ class EvidenceServer:
             elif name == "get_capsule_summary":
                 outcome.payload = self._scope.get_capsule_summary(
                     arguments.get("capsule"), arguments.get("root")
+                )
+            elif name == "diff_capsules":
+                outcome.payload = self._scope.diff_capsules(
+                    arguments.get("capsule_a"),
+                    arguments.get("capsule_b"),
+                    arguments.get("root_a"),
+                    arguments.get("root_b"),
                 )
             else:
                 outcome.payload = self._scope.verify_capsule(

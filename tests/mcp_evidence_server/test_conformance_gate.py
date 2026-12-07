@@ -31,6 +31,7 @@ import os
 import shutil
 import socket
 import subprocess
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -62,7 +63,7 @@ ENV_CANARY = "ENV-CANARY-NEVER-RETURNED"
 #: Content of a file outside every scope, reachable only through a link.
 OUTSIDE = "OUTSIDE-SCOPE-NEVER-RETURNED"
 
-_TOOL_NAMES = {"list_capsules", "get_capsule_summary", "verify_capsule"}
+_TOOL_NAMES = {"list_capsules", "get_capsule_summary", "diff_capsules", "verify_capsule"}
 
 
 # -- session helpers ---------------------------------------------------------
@@ -202,6 +203,11 @@ def hostile(
         metadata={"note": PROMPT},
         inputs=[str(outside / "secret.txt")],
         error=f"Traceback: {PROMPT} at {outside}",
+        # Evidence file names are returned by name: one carries a secret, one a scope path.
+        evidence_digests={
+            f"{SECRET}.jsonl": {"sha256": "sha256:" + "0" * 64, "size_bytes": 1},
+            f"{runs}/model-calls.jsonl": {"sha256": "sha256:" + "1" * 64, "size_bytes": 1},
+        },
     )
     with (runs / "plain" / "tool-calls.jsonl").open("w") as fh:
         fh.write(json.dumps({"tool": "t", "arguments": {"q": TOOL_ARGUMENT, "k": SECRET}}) + "\n")
@@ -367,7 +373,16 @@ def test_the_server_advertises_exactly_what_it_implements(runs: Path) -> None:
 
     # Every declared argument is accepted; an undeclared one and a missing
     # required one are refused as invalid_argument.
-    valid = {"root": 0, "cursor": "0/a", "limit": 1, "capsule": "c1"}
+    valid = {
+        "root": 0,
+        "cursor": "0/a",
+        "limit": 1,
+        "capsule": "c1",
+        "capsule_a": "c1",
+        "capsule_b": "c1",
+        "root_a": 0,
+        "root_b": 0,
+    }
     messages: list[object] = []
     for index, tool in enumerate(TOOLS):
         declared = tool["inputSchema"]["properties"]
@@ -420,6 +435,11 @@ def test_no_result_or_refusal_leaks_content_secrets_env_or_paths(
         for tool in ("get_capsule_summary", "verify_capsule"):
             messages.append(_tool_call(req, tool, {"capsule": name, "root": 0}))
             req += 1
+        # Each hostile capsule on either side of a diff, against the content-heavy one.
+        for pair in ((name, "plain"), ("plain", name)):
+            arguments = {"capsule_a": pair[0], "capsule_b": pair[1], "root_a": 0, "root_b": 0}
+            messages.append(_tool_call(req, "diff_capsules", arguments))
+            req += 1
     messages.append(_tool_call(req, "verify_capsule", {"capsule": "plain", "secret": SECRET}))
     responses, text = _session(hostile, messages, version=version)
     assert len(responses) == len(messages)
@@ -429,7 +449,8 @@ def test_no_result_or_refusal_leaks_content_secrets_env_or_paths(
         is_error, payload = _tool_payload(response, version)
         if is_error:
             codes.add(payload["error"]["code"])
-    # Every refusal kind a client can provoke was exercised here.
+    # Nothing failed unexpectedly, and every refusal kind a client can provoke was exercised.
+    assert "internal_error" not in codes
     assert codes >= {
         "ambiguous_capsule",
         "outside_scope",
@@ -438,6 +459,18 @@ def test_no_result_or_refusal_leaks_content_secrets_env_or_paths(
     }
     _assert_no_canary(text, tmp_path)
     _assert_no_canary(json.dumps(responses, ensure_ascii=False), tmp_path)
+
+    diffs = {
+        (call["params"]["arguments"]["capsule_a"], call["params"]["arguments"]["capsule_b"]): reply
+        for call, reply in zip(messages, responses, strict=True)
+        if isinstance(call, dict) and call.get("params", {}).get("name") == "diff_capsules"
+    }
+    is_error, plain_vs_sealed = _tool_payload(diffs[("plain", "sealed")], version)
+    assert is_error is False, plain_vs_sealed
+    assert plain_vs_sealed["evidence_files"]["recorded"] == {"a": "present", "b": "present"}
+    shown = plain_vs_sealed["evidence_files"]["only_a"]["names"]
+    assert len(shown) == 2 and any("[REDACTED:" in n for n in shown)
+    assert "<scope 0>/model-calls.jsonl" in shown
 
     summary = json.loads(responses[3]["result"]["content"][0]["text"])
     assert summary["fields"]["run_id"] == "plain"
@@ -702,6 +735,31 @@ def test_a_yaml_alias_bomb_is_bounded_not_expanded(runs: Path) -> None:
     assert summary["fields"]["usage_totals"] == evidence_tools.TOO_LARGE
     assert summary["fields"]["alias"] == evidence_tools.TOO_LARGE
     assert summary["fields"]["run_id"] == "bomb"
+    assert len(text) < 16 * 1024
+
+    # The same capsule on both sides of a diff, and a bomb inside a digest map.
+    digest_bomb = runs / "digest-bomb"
+    digest_bomb.mkdir()
+    (digest_bomb / "capsule.yaml").write_text(
+        f"x: &a {{{leaf}}}\ny: &b {{{mid}}}\nrun_id: d\n"
+        "evidence_digests: {model-calls.jsonl: *b, f.jsonl: {sha256: *b}}\n"
+    )
+    started = time.monotonic()
+    responses, text = _session(
+        [runs],
+        [
+            _tool_call(1, "diff_capsules", {"capsule_a": "bomb", "capsule_b": "bomb"}),
+            _tool_call(2, "diff_capsules", {"capsule_a": "digest-bomb", "capsule_b": "bomb"}),
+        ],
+    )
+    assert time.monotonic() - started < 10
+    is_error, diff = _tool_payload(responses[0])
+    assert is_error is False, diff
+    assert {"usage_totals", "alias"} <= set(diff["fields"]["not_compared"])
+    assert "run_id" in diff["fields"]["same"]
+    is_error, diff = _tool_payload(responses[1])
+    assert is_error is False, diff
+    assert diff["evidence_files"]["recorded"]["a"] == "unusable"
     assert len(text) < 16 * 1024
 
 
