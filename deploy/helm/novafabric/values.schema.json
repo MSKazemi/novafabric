@@ -114,7 +114,8 @@
         "enabled": {"type": "boolean"},
         "storageClass": {"type": "string"},
         "accessMode": {"type": "string"},
-        "size": {"type": "string"}
+        "size": {"type": "string"},
+        "keepOnUninstall": {"type": "boolean"}
       }
     },
     "resources": {"type": "object"},
@@ -135,7 +136,10 @@
         },
         "podSecurityContext": {"type": "object"},
         "securityContext": {"type": "object"},
-        "persistence": {"type": "object"},
+        "persistence": {
+          "type": "object",
+          "properties": {"keepOnUninstall": {"type": "boolean"}}
+        },
         "resources": {"type": "object"}
       }
     },

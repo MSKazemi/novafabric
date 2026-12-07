@@ -191,10 +191,12 @@ exist; mount a `server.yaml` with `extraVolumes` / `extraVolumeMounts` (see
 | `server.workers` | `1` | uvicorn workers (server mode; `>1` needs Postgres) |
 | `persistence.enabled` | `true` | PVC for `/data` (capsules + registry + KuzuDB) |
 | `persistence.size` | `5Gi` | Data volume size |
+| `persistence.keepOnUninstall` | `true` | Annotate the data PVC with `helm.sh/resource-policy: keep`, so `helm uninstall` leaves it in place; see [Uninstall](#uninstall) |
 | `postgres.enabled` | `true` | Bundle a single-replica Postgres (eval only) |
 | `postgres.image` | `postgres:16-alpine@sha256:…` | Pinned by tag and digest; equal to the Compose files' postgres image (a test checks it) |
 | `postgres.auth.password` | `""` | Required while `postgres.enabled` unless `postgres.auth.existingSecret` is set; see [Database password](#database-password) |
 | `postgres.auth.existingSecret` / `existingSecretPasswordKey` | `""` / `password` | Read the bundled Postgres password from a Secret you created |
+| `postgres.persistence.keepOnUninstall` | `true` | The same for the bundled Postgres's PVC |
 | `postgres.podSecurityContext` / `postgres.securityContext` | uid/gid/fsGroup 70, no capabilities | Security context of the bundled Postgres pod; set both to `null` to drop them |
 | `externalDatabase.*` | — | External Postgres (used when `postgres.enabled=false`) |
 | `externalDatabase.requireExistingSecret` | `false` | Refuse to render unless the DB password comes from `existingSecret` |
@@ -207,6 +209,39 @@ exist; mount a `server.yaml` with `extraVolumes` / `extraVolumeMounts` (see
 | `resources` | requests 100m/256Mi | Pod resources |
 
 See [`values.yaml`](values.yaml) for the full list.
+
+## Uninstall
+
+Capsules are evidence: a volume left behind can be deleted later, a deleted one cannot be brought
+back. So by default the chart marks both of its PVCs, the `/data` volume (capsules, registry,
+KuzuDB) and the bundled Postgres's volume, with `helm.sh/resource-policy: keep`. Helm then skips
+deleting them on `helm uninstall`, and on an upgrade or rollback that would remove them, for
+example after setting `persistence.enabled=false`
+([Helm: tell Helm not to uninstall a resource](https://helm.sh/docs/howto/charts_tips_and_tricks/#tell-helm-not-to-uninstall-a-resource)).
+
+```bash
+helm uninstall <release> -n <namespace>     # the Deployment, Services and Secrets go; the PVCs stay
+kubectl get pvc -n <namespace>              # <release>-novafabric-data (and -postgres) remain
+```
+
+- **Install again and keep the data:** `helm install` the same release name into the same namespace,
+  with the same database password (`postgres.auth.password` or `postgres.auth.existingSecret`):
+  the chart's password Secret is removed with the release, and Postgres keeps the password already
+  stored in its kept volume. Helm adopts the kept PVCs, and the server starts on the existing
+  capsules and database. The kind smoke below checks this for the data PVC on every chart change;
+  it runs with an external Postgres, so the bundled Postgres's PVC is checked only by rendering. A
+  different release name creates new, empty volumes.
+- **Delete the data too, deliberately:** take and verify a backup first
+  ([backup and restore](../../../docs/ops/backup-restore.md)), then
+  `kubectl delete pvc <release>-novafabric-data <release>-novafabric-postgres -n <namespace>`.
+  Whether the underlying volume is then erased depends on its StorageClass's reclaim policy.
+  Or set `persistence.keepOnUninstall=false` (and `postgres.persistence.keepOnUninstall=false`)
+  with `helm upgrade` before you uninstall.
+- **A release installed with an earlier chart** carries no such annotation: run `helm upgrade` to
+  this chart before you uninstall it.
+- A kept PVC is no longer managed by Helm. Helm's documentation warns that
+  `helm install --replace` on an uninstalled release with kept resources can fail; install afresh
+  instead.
 
 ## Values schema
 
@@ -236,7 +271,7 @@ mode against the Kubernetes 1.37.0 API schemas, the version of the node image `h
 wrong type or a missing required field fails the pull request. The steps are in
 [`scripts/chart_schema_check.sh`](../../../scripts/chart_schema_check.sh).
 
-## CI: Kind install, upgrade and rollback
+## CI: Kind install, upgrade, rollback and reinstall
 
 **Status: experimental** (the job is new). The
 [`helm-kind.yml`](../../../.github/workflows/helm-kind.yml) workflow installs this chart into a
@@ -267,7 +302,11 @@ The steps live in [`scripts/helm_kind_smoke.sh`](../../../scripts/helm_kind_smok
    `upgradeAcknowledged: true`), check the Deployment picked it up, smoke again, and check that
    the data PVC and a marker file written to it survived.
 6. `helm rollback` to revision 1, check the value is back, smoke again and repeat the PVC check.
-7. Check that neither generated value appears in any container log, `helm get values --all` or
+7. `helm uninstall`, then check that the Deployment is gone and the data PVC is still there with
+   the same UID ([Uninstall](#uninstall)).
+8. `helm install` the same release again, then check that it adopted the kept PVC (same UID, the
+   marker file still there) and smoke again.
+9. Check that neither generated value appears in any container log, `helm get values --all` or
    `helm get manifest`.
 
 A second lifecycle then runs in its own namespace (`upgrade-from-published`):

@@ -50,6 +50,22 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Changed
 
+- **The Helm chart keeps its data volumes on `helm uninstall`.**
+  - Both PVCs, `/data` (capsules, registry, KuzuDB) and the bundled Postgres's, now carry
+    `helm.sh/resource-policy: keep` by default. Before, `helm uninstall` deleted them, and with the
+    usual `Delete` reclaim policy every capsule went too. This matches the OpenTofu module, which
+    already protects its data disk by default.
+  - Installing the same release name again, with the same database password, adopts the kept
+    volumes. Only an explicit `false` drops the protection; a null keeps it. Set
+    `persistence.keepOnUninstall=false` (and `postgres.persistence.keepOnUninstall=false`) to have
+    Helm delete them deliberately. A release installed with an earlier chart is protected only
+    after a `helm upgrade` to this one.
+  - The kind smoke now uninstalls, checks the data PVC survives with the same UID, reinstalls and
+    checks the data is still there.
+  - The deployment matrix's teardown row said no path had a teardown checklist, although the
+    OpenTofu examples, the Ansible role and the Compose bundle README each had one. It now points
+    to each path's steps. Refs #226, #242.
+
 - **CI runs the MCP evidence server's conformance gate from the built wheel.**
   - The `golden-capsule` job now installs the wheel in a clean virtual environment with the official
     MCP client (`mcp`, the version in `uv.lock`) and runs every test in `tests/mcp_evidence_server/`.

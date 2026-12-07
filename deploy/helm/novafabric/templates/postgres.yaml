@@ -98,6 +98,12 @@ metadata:
   labels:
     {{- include "novafabric.labels" . | nindent 4 }}
     app.kubernetes.io/component: postgres
+  {{- /* Only an explicit false drops it: a null or missing value keeps the volume. */}}
+  {{- if ne .Values.postgres.persistence.keepOnUninstall false }}
+  annotations:
+    # The registry and metadata database: helm uninstall leaves this volume in place.
+    helm.sh/resource-policy: keep
+  {{- end }}
 spec:
   accessModes:
     - ReadWriteOnce

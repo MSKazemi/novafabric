@@ -5,6 +5,12 @@ metadata:
   name: {{ include "novafabric.fullname" . }}-data
   labels:
     {{- include "novafabric.labels" . | nindent 4 }}
+  {{- /* Only an explicit false drops it: a null or missing value keeps the volume. */}}
+  {{- if ne .Values.persistence.keepOnUninstall false }}
+  annotations:
+    # Capsules are evidence: helm uninstall leaves this volume in place.
+    helm.sh/resource-policy: keep
+  {{- end }}
 spec:
   accessModes:
     - {{ .Values.persistence.accessMode }}
