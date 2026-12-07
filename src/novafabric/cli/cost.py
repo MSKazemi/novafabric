@@ -64,6 +64,9 @@ def cost_report_cmd(
     Breaks down token usage and estimated cost by model, run, and asset.
     Requires NOVA_CLICKHOUSE_URL to be set.
 
+    Unpriced calls are not marked: they add 0.0 to total_usd, so 0.0 does
+    not mean free.
+
     Scope: single capsule or registry-wide.
 
     \b

@@ -1802,13 +1802,17 @@ def create_app(
             verdict = refuse(
                 AggregateCondition.ABSENT_CONTRIBUTOR,
                 reason=(
-                    f"no catalog price is known for any of the {calls_total} model "
-                    "call(s) in this selection, so the cost sum is 0.00 because it is "
+                    f"none of the {calls_total} model call(s) in this selection has "
+                    "an established USD cost, so the cost sum is 0.00 because it is "
                     "unpriced — not because the runs were free"
                 ),
                 remedy=(
-                    "add prices for these models with `nova cost pricing` (ADR-0133), "
-                    "then re-ingest; or read token counts, which are exact regardless"
+                    "a call is unpriced when its recorded amount is not USD, is "
+                    "negative or is not finite, or when it has no recorded amount and "
+                    "its model has no USD price. A price added with `nova pricing add` "
+                    "(ADR-0133) applies only to calls ingested later with no recorded "
+                    "amount; ingested rows are not rewritten. Token counts are exact "
+                    "regardless"
                 ),
                 unpriced_calls=unpriced_total,
                 calls=calls_total,
@@ -6734,9 +6738,12 @@ def create_app(
         so cost data is always available without external infrastructure.
 
         ``backend`` names which of the three answered.  ``unpriced_models`` lists
-        models that were used but are absent from the price table: their tokens
-        and call counts are real, their ``cost_usd`` is 0.0 because no price is
-        known, not because the calls were free.
+        models with at least one call that has no established USD cost.  In the
+        ClickHouse store that is a recorded amount that is not USD, is negative
+        or is not finite, or no recorded amount and no USD price for the model.
+        Other calls of the same model may be priced.  Token and call counts are
+        real; an unpriced call adds 0.0 to ``cost_usd``, which does not mean it
+        was free.
         """
         import datetime as _dt  # noqa: PLC0415
 
@@ -6764,12 +6771,15 @@ def create_app(
                         AggregateCondition.ABSENT_CONTRIBUTOR,
                         reason=(
                             f"none of the {ch_unpriced_calls} model call(s) in this "
-                            f"window has a catalog price ({', '.join(ch_unpriced)}), "
-                            "so no cost can be stated"
+                            "window has an established USD cost "
+                            f"({', '.join(ch_unpriced)}), so no cost can be stated"
                         ),
                         remedy=(
-                            "add the model(s) to the price table, or read token "
-                            "counts — which are exact — instead of cost"
+                            "a call is unpriced when its recorded amount is not USD, "
+                            "is negative or is not finite, or when it has no recorded "
+                            "amount and its model has no USD price; adding a price "
+                            "does not rewrite ingested rows. Read token counts — "
+                            "which are exact — instead of cost"
                         ),
                         unpriced_models=ch_unpriced,
                         backend="clickhouse",

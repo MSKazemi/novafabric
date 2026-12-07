@@ -112,18 +112,20 @@ function ReportPanel({ report }: { report: CostReport }) {
         </div>
       </div>
 
-      {/* A model with no published price contributes $0.00 to the total. That is
-          not a measurement that the calls were free, so the figure must not be
-          shown bare — the tokens above are real either way. */}
+      {/* An unpriced call contributes $0.00 to the total. That is not a
+          measurement that it was free, so the figure must not be shown bare —
+          the tokens above are real either way. A listed model may also have
+          priced calls. */}
       {report.unpriced_models && report.unpriced_models.length > 0 && (
         <div className="rounded border border-[var(--color-status-warning)] bg-[var(--color-bg-sunken)] px-3 py-2 text-xs">
           <span className="font-mono uppercase tracking-wider text-[var(--color-status-warning)]">
-            no published price
+            unpriced calls
           </span>
           <span className="ml-2 text-[var(--color-text-muted)]">
-            {report.unpriced_models.join(', ')} — token counts above are exact; the
-            cost excludes {report.unpriced_models.length === 1 ? 'this model' : 'these models'}{' '}
-            because no price is known, not because the calls were free.
+            {report.unpriced_models.join(', ')} — token counts above are exact; some or
+            all calls of {report.unpriced_models.length === 1 ? 'this model' : 'these models'}{' '}
+            have no established USD cost and are not in the cost total. That does not
+            mean they were free.
           </span>
         </div>
       )}
