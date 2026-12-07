@@ -61,6 +61,19 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Changed
 
+- **The IaC guide labels the staged AWS and Google Cloud extensions** (#239, #241).
+  `docs/ops/infrastructure-as-code.md` gains "Staged cloud extensions (not tested)", covering:
+  - managed Kubernetes (EKS, GKE);
+  - managed PostgreSQL (RDS, Cloud SQL);
+  - key management (AWS KMS, Cloud KMS);
+  - object storage (S3, GCS).
+
+  Each row keeps the code that exists here (NovaSeal's cloud KMS backends, the WORM adapters, the
+  generic chart and external-Postgres settings) apart from the deployment extension, which is
+  **future design** for all four: none has run against a live cloud service. There is no Cloud
+  Run path. A test keeps one label per row, the named install extras real, and the object-storage
+  row in line with the server's filesystem-only capsule storage.
+
 - **The deployment matrix says, per provider, what a path bills and who holds the identity** (#242).
   `docs/ops/deployment-matrix.md` gains two tables covering on-premises, AWS, Google Cloud and Azure.
   - "What each path bills" names, without prices, the resources each path creates and what keeps
