@@ -159,10 +159,11 @@ The `requests` and `urllib3` hooks use a shared layering guard so a single
 `requests.post()` produces exactly one record even though `requests` calls
 `urllib3` internally.
 
-**Streaming timing (works today).** A streamed call is recorded with
-`nova.streaming.first_token_ms`. Despite its name, it is **not** a measurement of
-time to first token. It is a client-side timing whose start and stop points
-depend on how the call was captured:
+**Streaming timing (works today).** A streamed call captured through one of the
+paths in the table below records `nova.streaming.first_token_ms`; streamed calls
+captured any other way carry no `nova.streaming` timing. Despite its name, the
+value is **not** a measurement of time to first token. It is a client-side timing
+whose start and stop points depend on how the call was captured:
 
 | Capture path | Timer starts | Timer stops when your code reads |
 |---|---|---|
