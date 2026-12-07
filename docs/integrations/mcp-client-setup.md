@@ -32,6 +32,12 @@ client version and what you ran is welcome. The fourth and fifth tools, `diff_ca
 `get_capsule_lineage`, were added after these checks and are not part of them; the conformance gate
 in CI covers them, from the source tree and from the built wheel.
 
+Checked later, on 2026-12-07, from a source checkout of the change that added `2026-07-28`:
+
+| Client | Result | What was exercised |
+|---|---|---|
+| MCP Python SDK 2.3.0 (`Client` over stdio) | **verified** | Negotiated `2026-07-28` in `auto` mode and `2025-11-25` in `legacy` mode, listed five tools, called `verify_capsule`, and got a refusal for `../signed`. CI repeats this against the built wheel. |
+
 ## Before you configure any client
 
 You need two absolute paths.
@@ -153,9 +159,10 @@ gives for your version, with `"type": "stdio"`, the same `command` and the same 
 
 The server speaks the MCP stdio transport: newline-delimited JSON-RPC 2.0 on stdin and stdout. It
 prints nothing but protocol messages on stdout, logs to stderr, and exits 0 when the client closes
-stdin. A client that can start a command with arguments can use it. It answers `initialize`,
-`ping`, `tools/list` and `tools/call`, and accepts protocol revisions `2025-11-25`, `2025-06-18`
-and `2025-03-26`.
+stdin. A client that can start a command with arguments can use it. It accepts protocol revisions
+`2025-11-25`, `2025-06-18` and `2025-03-26` through `initialize`, and on `main` (not in v0.110.0)
+also `2026-07-28`, which has no handshake. See
+[Protocol versions](mcp-evidence-server.md#protocol-versions).
 
 This is the client used for the "MCP Python SDK" row above (the SDK is not a NovaFabric
 dependency; install `mcp` wherever you run the client):

@@ -16,13 +16,13 @@ import pytest
 
 from novafabric.mcp import evidence_server
 from novafabric.mcp.evidence_server import (
+    HANDSHAKE_PROTOCOL_VERSIONS,
     INTERNAL_ERROR,
     INVALID_PARAMS,
     INVALID_REQUEST,
     METHOD_NOT_FOUND,
     PARSE_ERROR,
     SERVER_NOT_INITIALIZED,
-    SUPPORTED_PROTOCOL_VERSIONS,
     TOOLS,
     EvidenceServer,
     serve,
@@ -58,7 +58,7 @@ def _call(server: EvidenceServer, name: str, arguments: object = None) -> dict[s
 # -- lifecycle ---------------------------------------------------------------
 
 
-@pytest.mark.parametrize("version", SUPPORTED_PROTOCOL_VERSIONS)
+@pytest.mark.parametrize("version", HANDSHAKE_PROTOCOL_VERSIONS)
 def test_initialize_echoes_a_supported_version(runs: Path, version: str) -> None:
     server = EvidenceServer(EvidenceScope.from_paths([runs]))
     result = server.handle_message(_rpc("initialize", {"protocolVersion": version}))["result"]
@@ -74,7 +74,7 @@ def test_initialize_offers_the_newest_supported_version_otherwise(
 ) -> None:
     server = EvidenceServer(EvidenceScope.from_paths([runs]))
     result = server.handle_message(_rpc("initialize", {"protocolVersion": version}))["result"]
-    assert result["protocolVersion"] == SUPPORTED_PROTOCOL_VERSIONS[0]
+    assert result["protocolVersion"] == HANDSHAKE_PROTOCOL_VERSIONS[0]
 
 
 def test_tools_need_initialize_first_but_ping_does_not(runs: Path) -> None:

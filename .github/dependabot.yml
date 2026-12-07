@@ -20,6 +20,13 @@
 # and confirm each result is covered by a directory or directories entry.
 version: 2
 updates:
+  # CI-only MCP SDK 2.x client (#244), hash-locked apart from uv.lock.
+  - package-ecosystem: "pip"
+    directory: "/.github/tools/mcp-client"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+
   # Python dependencies. The repo is uv-managed (pyproject.toml + uv.lock),
   # so the dedicated uv ecosystem keeps the lockfile authoritative.
   - package-ecosystem: "uv"

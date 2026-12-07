@@ -1,0 +1,4 @@
+# CI-only client for tests/mcp_evidence_server/test_modern_client.py (#244).
+# Kept apart from uv.lock, which holds the 1.x SDK the product is tested with.
+# Regenerate: uv pip compile requirements.in --universal --python-version 3.12 --generate-hashes -o requirements.txt
+mcp==2.3.0

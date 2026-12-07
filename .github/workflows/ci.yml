@@ -477,15 +477,23 @@ jobs:
         # The same pythonpath override: the server under test, the `nova mcp serve` command
         # and the `python -m` module the official MCP client starts all come from the
         # installed wheel. The official-client test importorskips `mcp`, so any skip or
-        # xfail fails this step rather than passing a smaller gate.
+        # xfail fails this step rather than passing a smaller gate. The venv's `mcp` is
+        # the 1.x SDK (initialize handshake); MCP 2026-07-28 needs 2.x, which gets its own
+        # hash-locked venv and drives the same wheel from outside.
         run: |
           set -o pipefail
           V="$RUNNER_TEMP/golden-venv/bin"
+          C="$RUNNER_TEMP/mcp-client-venv"
+          uv venv --python 3.12 "$C"
+          # --no-config: the project's unpinned uv constraints would break hash checking.
+          uv pip install --no-config --python "$C/bin/python" --require-hashes \
+            -r .github/tools/mcp-client/requirements.txt
           mkdir -p "$RUNNER_TEMP/mcp-home"
           env -i PATH="$V:/usr/bin:/bin" HOME="$RUNNER_TEMP/mcp-home" \
             "$V/python" -c "import sys; sys.path.insert(0, 'tests'); import novafabric; assert 'site-packages' in novafabric.__file__, novafabric.__file__"
           env -i PATH="$V:/usr/bin:/bin" HOME="$RUNNER_TEMP/mcp-home" \
             NOVAFABRIC_AUDIT_LOG_PATH="$RUNNER_TEMP/mcp-home/audit.log" \
+            NOVA_MCP_MODERN_CLIENT_PYTHON="$C/bin/python" \
             "$V/python" -m pytest -q -rsx -p no:cacheprovider -o pythonpath=tests -o addopts="" \
             tests/mcp_evidence_server \
             | tee "$RUNNER_TEMP/mcp-conformance.log"
