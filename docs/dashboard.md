@@ -1693,7 +1693,7 @@ palette's search box (**Ctrl/⌘ K**) has no outline of its own. It fills the to
 palette, which identifies it together with its placeholder and focus, and the rule under it
 (`--color-border`, about 1.2:1) is a divider between the box and the result list, not the
 field's edge. Warnings use `--color-status-warning` everywhere; the
-Cost tab's *no published price* notice used an undeclared `--color-warning` with a hard-coded
+Cost tab's *unpriced calls* notice used an undeclared `--color-warning` with a hard-coded
 fallback colour and now uses it too.
 
 ### How this is checked

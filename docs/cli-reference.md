@@ -10318,6 +10318,13 @@ recorded amount is estimated from its input and output tokens only; cache,
 reasoning and other usage types are not priced by this store, so the figure can
 differ from `nova cost estimate`. Rows already in ClickHouse are not rewritten.
 
+**Limitation: this report does not mark unpriced calls.** Its rows sum `cost_usd`
+by model and date from the `cost_by_model_mv` view, which keeps no priced state,
+and the table, JSON and CSV outputs carry no unpriced count. An unpriced call adds
+`0.0` to `total_usd`: a row with no priced call reads `0.0`, and a row with some is
+a lower bound. Do not read `0.0` as free. With ClickHouse configured, `nova serve`'s
+`GET /api/cost/report` does return `unpriced_calls` and `unpriced_models`.
+
 **Token usage-type accounting (ADR-0132 — works today).** `nova capture`
 automatically records the full provider-reported token usage breakdown on each
 model-call record as an additive, optional `nova.usage` block — `cached_tokens`
