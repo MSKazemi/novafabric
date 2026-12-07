@@ -19,6 +19,7 @@ What this pins:
 from __future__ import annotations
 
 import ast
+import gzip
 import hashlib
 import importlib.util
 import io
@@ -33,6 +34,7 @@ import textwrap
 import tomllib
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 
@@ -1144,3 +1146,455 @@ def test_a_chart_that_changes_while_it_is_bundled_is_refused(
     monkeypatch.setattr(builder, "read_chart", changing)
     with pytest.raises(builder.ClosureError, match="changed while it was being bundled"):
         builder.build_closure(helm_chart=_chart_tgz(tmp_path), **_closure_kwargs(tmp_path))
+
+
+# --- the container image (ADR-0249 D1, #234 slice 2) -------------------------------------------
+
+
+def _image_entries(
+    *, tag: str = "novafabric:9.9.9", os_name: str = "linux", arch: str = "amd64"
+) -> dict[str, object]:
+    """The parts of a single-platform ``docker save --platform`` archive (Docker 25+ layout)."""
+    layer = b"layer-bytes"
+    layer_d = hashlib.sha256(layer).hexdigest()
+    config = json.dumps({"os": os_name, "architecture": arch, "rootfs": {}}).encode()
+    config_d = hashlib.sha256(config).hexdigest()
+    manifest_blob = json.dumps(
+        {
+            "schemaVersion": 2,
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "config": {"digest": f"sha256:{config_d}", "size": len(config)},
+            "layers": [{"digest": f"sha256:{layer_d}", "size": len(layer)}],
+        }
+    ).encode()
+    manifest_d = hashlib.sha256(manifest_blob).hexdigest()
+    return {
+        "blobs": {layer_d: layer, config_d: config, manifest_d: manifest_blob},
+        "index": {
+            "schemaVersion": 2,
+            "manifests": [
+                {
+                    "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                    "digest": f"sha256:{manifest_d}",
+                    # As Docker 25+ writes it: the expanded name, and the tag alone.
+                    "annotations": {
+                        "io.containerd.image.name": builder._full_name(tag),
+                        "org.opencontainers.image.ref.name": tag.rpartition(":")[2],
+                    },
+                }
+            ],
+        },
+        "manifest": [
+            {
+                "Config": f"blobs/sha256/{config_d}",
+                "RepoTags": [tag],
+                "Layers": [f"blobs/sha256/{layer_d}"],
+            }
+        ],
+        "extra": [],
+    }
+
+
+def _image_tar(tmp_path: Path, tweak: Any = None, name: str = "image.tar", **kw: str) -> Path:
+    parts = _image_entries(**kw)
+    if tweak is not None:
+        tweak(parts)
+    path = tmp_path / name
+    with tarfile.open(path, "w") as tar:
+        for d in ("blobs/", "blobs/sha256/"):
+            info = tarfile.TarInfo(d)
+            info.type = tarfile.DIRTYPE
+            tar.addfile(info)
+        entries = [(f"blobs/sha256/{k}", v) for k, v in parts["blobs"].items()]  # type: ignore[union-attr]
+        entries += [
+            ("index.json", parts.get("index_raw") or json.dumps(parts["index"]).encode()),
+            ("oci-layout", b'{"imageLayoutVersion": "1.0.0"}'),
+        ]
+        if parts.get("manifest_link"):
+            link = tarfile.TarInfo("manifest.json")
+            link.type = tarfile.SYMTYPE
+            link.linkname = "/etc/passwd"
+            tar.addfile(link)
+        else:
+            entries.append(("manifest.json", json.dumps(parts["manifest"]).encode()))
+        entries += parts["extra"]  # type: ignore[operator]
+        for arc, data in entries:
+            info = tarfile.TarInfo(arc)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return path
+
+
+def test_the_image_travels_as_a_signed_member(tmp_path: Path, keys: tuple[Path, Path]) -> None:
+    priv, pub = keys
+    image = _image_tar(tmp_path, tag="ghcr.io/example/novafabric:9.9.9")
+    members, version = builder.build_closure(image_archive=image, **_closure_kwargs(tmp_path))
+    arc = "images/novafabric-9.9.9-linux-amd64.tar"
+    assert members[arc].read_bytes() == image.read_bytes()
+    bundle = build_bundle(tmp_path / "closure.tar", members, signing_key=priv, nova_version=version)
+    out = tmp_path / "out"
+    r = _run_verifier("--bundle", str(bundle), "--public-key", str(pub), "--extract-to", str(out))
+    assert r.returncode == 0, r.stderr
+    assert (out / arc).read_bytes() == image.read_bytes()
+
+    info = json.loads((out / "bundle-info.json").read_text())
+    with tarfile.open(image) as tar:
+        config_path = json.load(tar.extractfile("manifest.json"))[0]["Config"]  # type: ignore[arg-type]
+        manifest_digest = json.load(tar.extractfile("index.json"))["manifests"][0]["digest"]  # type: ignore[arg-type]
+    assert info["image"] == {
+        "member": arc,
+        "tag": "ghcr.io/example/novafabric:9.9.9",
+        "version": "9.9.9",
+        "config_digest": "sha256:" + config_path.rsplit("/", 1)[1],
+        "manifest_digest": manifest_digest,
+        "os": "linux",
+        "architecture": "amd64",
+        "sha256": hashlib.sha256(image.read_bytes()).hexdigest(),
+    }
+    sums, errors = verifier.parse_sha256sums((out / "SHA256SUMS").read_text())
+    assert not errors and sums[arc] == info["image"]["sha256"]
+    install = (out / "INSTALL.txt").read_text()
+    assert f"docker load -i ./nova-airgap/{arc}" in install
+    assert "docker push <your-registry>/novafabric:9.9.9" in install
+
+
+def test_with_image_and_chart_the_chart_step_follows_the_image_step(tmp_path: Path) -> None:
+    members, _ = builder.build_closure(
+        image_archive=_image_tar(tmp_path),
+        helm_chart=_chart_tgz(tmp_path),
+        **_closure_kwargs(tmp_path),
+    )
+    install = members["INSTALL.txt"].read_text()
+    assert install.index("4. Container image") < install.index("5. Kubernetes")
+    assert "No container image is in this bundle" not in install
+
+
+def test_without_an_image_the_bundle_says_so(tmp_path: Path) -> None:
+    members, _ = builder.build_closure(**_closure_kwargs(tmp_path))
+    assert not any(arc.startswith("images/") for arc in members)
+    assert json.loads(members["bundle-info.json"].read_text())["image"] is None
+    assert "docker load" not in members["INSTALL.txt"].read_text()
+
+
+def _second_index_entry(p: dict[str, Any]) -> None:
+    p["index"]["manifests"].append(dict(p["index"]["manifests"][0]))
+
+
+def _index_points_at_an_index(p: dict[str, Any]) -> None:
+    p["index"]["manifests"][0]["mediaType"] = "application/vnd.oci.image.index.v1+json"
+
+
+def _index_names_other_image(p: dict[str, Any]) -> None:
+    p["index"]["manifests"][0]["annotations"]["io.containerd.image.name"] = "evil:6.6.6"
+
+
+def _index_drops_the_full_name(p: dict[str, Any]) -> None:
+    # containerd falls back to ref.name for the image name when the full name is absent.
+    del p["index"]["manifests"][0]["annotations"]["io.containerd.image.name"]
+    p["index"]["manifests"][0]["annotations"]["org.opencontainers.image.ref.name"] = (
+        "docker.io/library/postgres:16-alpine"
+    )
+
+
+def _ref_name_names_other_tag(p: dict[str, Any]) -> None:
+    p["index"]["manifests"][0]["annotations"]["org.opencontainers.image.ref.name"] = "latest"
+
+
+def _attestation(subject: str) -> dict[str, Any]:
+    return {
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "digest": "sha256:" + "a" * 64,
+        "annotations": {"io.containerd.manifest.subject": subject},
+    }
+
+
+def _attestation_for_this_image(p: dict[str, Any]) -> None:
+    p["index"]["manifests"].append(_attestation(p["index"]["manifests"][0]["digest"]))
+
+
+def _attestation_for_another_image(p: dict[str, Any]) -> None:
+    p["index"]["manifests"].append(_attestation("sha256:" + "b" * 64))
+
+
+def _unnamed_second_image(p: dict[str, Any]) -> None:
+    extra = dict(p["index"]["manifests"][0])
+    del extra["annotations"]
+    p["index"]["manifests"].append(extra)
+
+
+def _named_attestation(p: dict[str, Any]) -> None:
+    a = _attestation(p["index"]["manifests"][0]["digest"])
+    a["annotations"]["io.containerd.image.name"] = "docker.io/library/postgres:16-alpine"
+    p["index"]["manifests"].append(a)
+
+
+def _rewrite_image_manifest(p: dict[str, Any], change: Any) -> None:
+    """Edit the image manifest blob and keep its digest (and the index's) consistent."""
+    desc = p["index"]["manifests"][0]
+    old = desc["digest"][7:]
+    body = json.loads(p["blobs"].pop(old))
+    change(body)
+    raw = json.dumps(body).encode()
+    new = hashlib.sha256(raw).hexdigest()
+    p["blobs"][new] = raw
+    desc["digest"] = f"sha256:{new}"
+
+
+def _attestation_with_a_ref_name(p: dict[str, Any]) -> None:
+    # containerd names an image from ref.name too: such an entry is an image, not an attestation.
+    a = _attestation(p["index"]["manifests"][0]["digest"])
+    a["annotations"]["org.opencontainers.image.ref.name"] = "latest"
+    p["index"]["manifests"].append(a)
+
+
+def _layer_digest_not_sha256(p: dict[str, Any]) -> None:
+    def change(body: dict[str, Any]) -> None:
+        body["layers"][0]["digest"] = "sha512:" + body["layers"][0]["digest"][7:]
+
+    _rewrite_image_manifest(p, change)
+
+
+def _image_manifest_without_layers(p: dict[str, Any]) -> None:
+    _rewrite_image_manifest(p, lambda body: body.pop("layers"))
+
+
+def _config_not_a_blob(p: dict[str, Any]) -> None:
+    p["manifest"][0]["Config"] = "config.json"
+
+
+def _layers_not_a_list(p: dict[str, Any]) -> None:
+    p["manifest"][0]["Layers"] = "blobs/sha256/x"
+
+
+def _config_not_an_object(p: dict[str, Any]) -> None:
+    raw = b"[]"
+    d = hashlib.sha256(raw).hexdigest()
+    p["blobs"][d] = raw
+    p["manifest"][0]["Config"] = f"blobs/sha256/{d}"
+    _rewrite_image_manifest(p, lambda body: body["config"].update(digest=f"sha256:{d}"))
+
+
+def _index_not_json(p: dict[str, Any]) -> None:
+    p["index_raw"] = b"{not json"
+
+
+def _manifest_json_is_a_link(p: dict[str, Any]) -> None:
+    p["manifest_link"] = True
+
+
+def _manifest_names_other_config(p: dict[str, Any]) -> None:
+    other = json.dumps({"os": "linux", "architecture": "amd64"}).encode()
+    d = hashlib.sha256(other).hexdigest()
+    p["blobs"][d] = other
+    p["manifest"][0]["Config"] = f"blobs/sha256/{d}"
+
+
+def _manifest_names_other_layers(p: dict[str, Any]) -> None:
+    p["manifest"][0]["Layers"] = []
+
+
+def _blob_does_not_match_digest(p: dict[str, Any]) -> None:
+    d = p["manifest"][0]["Config"].rsplit("/", 1)[1]
+    p["blobs"][d] = json.dumps({"os": "linux", "architecture": "arm64"}).encode()
+
+
+def _two_tags(p: dict[str, Any]) -> None:
+    p["manifest"][0]["RepoTags"].append("novafabric:latest")
+
+
+def _two_images(p: dict[str, Any]) -> None:
+    p["manifest"].append(p["manifest"][0])
+
+
+def _backslash_name(p: dict[str, Any]) -> None:
+    p["extra"].append(("blobs\\sha256\\x", b"x"))
+
+
+def _dot_name(p: dict[str, Any]) -> None:
+    p["extra"].append(("./manifest.json", b"[]"))
+
+
+def _escape_name(p: dict[str, Any]) -> None:
+    p["extra"].append(("../evil", b"x"))
+
+
+def _duplicate_manifest(p: dict[str, Any]) -> None:
+    p["extra"].append(("manifest.json", b"[]"))
+
+
+@pytest.mark.parametrize(
+    ("tweak", "kw", "message"),
+    [
+        (None, {"tag": "novafabric:1.0.0"}, "the image tag is 'novafabric:1.0.0'"),
+        (None, {"tag": "other:9.9.9"}, "the image tag is 'other:9.9.9'"),
+        (None, {"tag": "ghcr.io/x/novafabric-evil:9.9.9"}, "the image tag is"),
+        (None, {"os_name": "windows"}, "the image is for 'windows'"),
+        (None, {"arch": "AMD64!"}, "has no os/architecture"),
+        (_second_index_entry, {}, "index.json must name exactly one image"),
+        (_index_points_at_an_index, {}, "does not point at one image manifest"),
+        (_index_names_other_image, {}, "index.json names another image"),
+        (_index_drops_the_full_name, {}, "index.json names another image"),
+        (_ref_name_names_other_tag, {}, "index.json names another image"),
+        (_attestation_for_another_image, {}, "lists a manifest for another image"),
+        (_unnamed_second_image, {}, "index.json must name exactly one image"),
+        (_named_attestation, {}, "index.json must name exactly one image"),
+        (_attestation_with_a_ref_name, {}, "index.json must name exactly one image"),
+        (_layer_digest_not_sha256, {}, "a layer has no sha256 digest"),
+        (_image_manifest_without_layers, {}, "the image manifest is malformed"),
+        (_config_not_a_blob, {}, "manifest.json Config is not a blob"),
+        (_layers_not_a_list, {}, "manifest.json Layers is not a list"),
+        (_config_not_an_object, {}, "the image config is not an object"),
+        (_index_not_json, {}, "index.json is not valid JSON"),
+        (_manifest_json_is_a_link, {}, "manifest.json is not a regular file"),
+        (None, {"tag": "novafabric:9x9x9"}, "the image tag is"),
+        (None, {"tag": "a/B/novafabric:9.9.9"}, "the image tag is"),
+        (None, {"tag": "x/../novafabric:9.9.9"}, "the image tag is"),
+        (_manifest_names_other_config, {}, "name different configs"),
+        (_manifest_names_other_layers, {}, "name different layers"),
+        (_blob_does_not_match_digest, {}, "does not match its digest"),
+        (_two_tags, {}, "exactly one tag"),
+        (_two_images, {}, "manifest.json must list exactly one image"),
+        (_backslash_name, {}, "a member name is not a plain path"),
+        (_dot_name, {}, "a member name is not a plain path"),
+        (_escape_name, {}, "a member name is not a plain path"),
+        (_duplicate_manifest, {}, "more than one manifest.json"),
+    ],
+)
+def test_an_image_archive_that_is_not_this_release_is_refused(
+    tmp_path: Path, tweak: Any, kw: dict[str, str], message: str
+) -> None:
+    image = _image_tar(tmp_path, tweak, **kw)
+    with pytest.raises(builder.ClosureError, match=re.escape(message)):
+        builder.check_image(image, "9.9.9")
+
+
+def test_a_compressed_or_missing_archive_is_refused(tmp_path: Path) -> None:
+    gz = tmp_path / "image.tar.gz"
+    with gzip.open(gz, "wb") as fh:
+        fh.write(_image_tar(tmp_path).read_bytes())
+    for path in (gz, tmp_path / "absent.tar"):
+        with pytest.raises(builder.ClosureError, match="not a readable docker save archive"):
+            builder.read_image(path)
+
+
+def test_the_image_is_checked_before_any_download(tmp_path: Path) -> None:
+    kwargs = _closure_kwargs(tmp_path)
+    kwargs["pip_python"] = str(tmp_path / "no-such-python")  # a download would fail differently
+    with pytest.raises(builder.ClosureError, match="the image tag is"):
+        builder.build_closure(image_archive=_image_tar(tmp_path, tag="novafabric:1.0.0"), **kwargs)
+
+
+def test_an_image_that_changes_while_it_is_bundled_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = builder.read_image
+    calls = {"n": 0}
+
+    def changing(archive: Path) -> dict[str, str]:
+        calls["n"] += 1
+        meta = real(archive)
+        return meta if calls["n"] == 1 else {**meta, "config_digest": "sha256:" + "0" * 64}
+
+    monkeypatch.setattr(builder, "read_image", changing)
+    with pytest.raises(builder.ClosureError, match="changed while it was being bundled"):
+        builder.build_closure(image_archive=_image_tar(tmp_path), **_closure_kwargs(tmp_path))
+
+
+def test_the_image_flag_needs_closure_mode_and_images_is_reserved(
+    tmp_path: Path, keys: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    priv, _ = keys
+    with pytest.raises(SystemExit):
+        builder.main(["--out", str(tmp_path / "b.tar"), "--signing-key", str(priv),
+                      "--image-archive", str(_image_tar(tmp_path))])  # fmt: skip
+    assert "--image-archive needs --closure-wheel" in capsys.readouterr().err
+    _, wheel = _project(tmp_path)
+    src = tmp_path / "x"
+    src.write_text("x")
+    with pytest.raises(SystemExit):
+        builder.main(["--out", str(tmp_path / "b.tar"), "--signing-key", str(priv),
+                      "--closure-wheel", str(wheel), "--member", f"images/x.tar={src}"])  # fmt: skip
+    assert "reserved by closure mode: images/x.tar" in capsys.readouterr().err
+
+
+def test_a_tampered_image_member_fails_naming_it(tmp_path: Path, keys: tuple[Path, Path]) -> None:
+    priv, pub = keys
+    members, version = builder.build_closure(
+        image_archive=_image_tar(tmp_path), **_closure_kwargs(tmp_path)
+    )
+    arc = "images/novafabric-9.9.9-linux-amd64.tar"
+    bundle = build_bundle(tmp_path / "c.tar", members, signing_key=priv, nova_version=version)
+    tampered = tmp_path / "tampered.tar"
+    with tarfile.open(bundle) as src, tarfile.open(tampered, "w") as dst:
+        for info in src.getmembers():
+            data = src.extractfile(info).read()  # type: ignore[union-attr]
+            if info.name == arc:
+                data = data[:-1] + bytes([data[-1] ^ 1])  # same size, one bit flipped
+            dst.addfile(info, io.BytesIO(data))
+    r = _run_verifier("--bundle", str(tampered), "--public-key", str(pub))
+    assert r.returncode == 1
+    assert f"member {arc!r} hash mismatch" in r.stdout + r.stderr
+
+
+@pytest.mark.parametrize(
+    ("limit", "value", "message"),
+    [
+        ("MAX_IMAGE_MEMBERS", 3, "the archive is too large"),
+        ("MAX_IMAGE_BYTES", 100, "the archive is too large"),
+        ("MAX_IMAGE_JSON_BYTES", 16, "manifest.json is too large"),
+    ],
+)
+def test_the_image_archive_pass_is_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: str, value: int, message: str
+) -> None:
+    monkeypatch.setattr(builder, limit, value)
+    with pytest.raises(builder.ClosureError, match=re.escape(message)):
+        builder.read_image(_image_tar(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "tag",
+    [
+        "novafabric:9.9.9",
+        "localhost/novafabric:9.9.9",
+        "localhost:5000/novafabric:9.9.9",
+        "ghcr.io/example/novafabric:9.9.9",
+        "registry.example.com:443/team/sub/novafabric:9.9.9",
+    ],
+)
+def test_release_tags_docker_writes_are_accepted(tmp_path: Path, tag: str) -> None:
+    assert builder.check_image(_image_tar(tmp_path, tag=tag), "9.9.9")["tag"] == tag
+
+
+def test_an_attestation_for_the_image_is_accepted(tmp_path: Path) -> None:
+    """The containerd store keeps provenance manifests even with `docker save --platform`."""
+    image = _image_tar(tmp_path, _attestation_for_this_image)
+    meta = builder.check_image(image, "9.9.9")
+    with tarfile.open(image) as tar:
+        index = json.load(tar.extractfile("index.json"))  # type: ignore[arg-type]
+    assert meta["manifest_digest"] == index["manifests"][0]["digest"]
+
+
+@pytest.mark.parametrize(
+    ("ref", "full"),
+    [
+        ("novafabric:1", "docker.io/library/novafabric:1"),
+        ("team/novafabric:1", "docker.io/team/novafabric:1"),
+        ("index.docker.io/novafabric:1", "docker.io/library/novafabric:1"),
+        ("localhost/novafabric:1", "localhost/novafabric:1"),
+        ("localhost:5000/novafabric:1", "localhost:5000/novafabric:1"),
+        ("ghcr.io/team/novafabric:1", "ghcr.io/team/novafabric:1"),
+    ],
+)
+def test_short_names_expand_the_way_docker_writes_them(ref: str, full: str) -> None:
+    assert builder._full_name(ref) == full
+
+
+def test_an_oversized_file_is_refused_before_it_is_opened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    image = _image_tar(tmp_path)
+    monkeypatch.setattr(builder, "MAX_IMAGE_BYTES", image.stat().st_size - 1)
+    monkeypatch.setattr(tarfile, "open", None)  # opening it at all would fail differently
+    with pytest.raises(builder.ClosureError, match="the archive is too large"):
+        builder.read_image(image)

@@ -214,7 +214,10 @@ def verify_bundle(bundle_path: Path, *, public_key_pem: bytes) -> VerifyResult:
             if fobj is None:
                 errors.append(f"member {path!r} is in the manifest but missing")
                 continue
-            digest = hashlib.sha256(fobj.read()).hexdigest()
+            h = hashlib.sha256()
+            for chunk in iter(lambda: fobj.read(1 << 20), b""):  # an image member is ~1 GiB
+                h.update(chunk)
+            digest = h.hexdigest()
             if digest != member["sha256"]:
                 errors.append(
                     f"member {path!r} hash mismatch: manifest {member['sha256'][:12]}…, "
