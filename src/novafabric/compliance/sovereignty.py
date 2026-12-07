@@ -14,24 +14,30 @@
 """Multi-region log sovereignty — jurisdiction site-seals + residency policy.
 
 Implements the pure-code core of ADR-0077 (Multi-Region Log Sovereignty for
-Jurisdictional Data Residency). Two properties, both verifiable offline with no
-infrastructure:
+Jurisdictional Data Residency). Both parts run offline with no infrastructure:
 
-**Cryptographic proof of residency (ADR-0077 §3).** A capsule carrying
-``jurisdiction=EU`` must be countersigned by the *EU* jurisdiction site-seal key.
-:func:`verify_site_seal` verifies the seal's signature under the public key
-*registered for the jurisdiction the seal claims* — so a capsule that claims ``EU``
-but was sealed by any other key is rejected. The residency claim cannot be forged.
+**Jurisdiction-designated key signature (ADR-0077 §3).**
+:func:`verify_site_seal` verifies a seal's signature under the public key
+*registered for the jurisdiction the seal declares* — so a seal that declares
+``EU`` but was made with any other key is rejected. A ``True`` result means only
+that the holder of the registered key signed this ``(jurisdiction, content_digest)``
+pair. It is a signed claim, **not evidence of physical data residency**: the data,
+ciphertext, backups or replicas may still be stored, read or processed elsewhere.
+The verifier does not hash any data either; the caller must compare
+``content_digest`` with a digest it computes from the bytes it holds.
 
-**Residency-respecting reads (ADR-0077 §2).** :func:`check_cross_jurisdiction_read`
-denies a cross-border read unless the :class:`ResidencyPolicy` explicitly grants
-that border. Same-jurisdiction reads are always allowed; the grant is directional.
+**Read-side policy decision (ADR-0077 §2).** :func:`check_cross_jurisdiction_read`
+denies a cross-jurisdiction read unless the :class:`ResidencyPolicy` explicitly
+grants it. Same-jurisdiction reads are always allowed; the grant is directional.
+It returns a decision and nothing else: only callers that ask and obey it are
+restricted.
 
-Deferred to later ADR-0077 slices (infra-gated, not shipped here): per-jurisdiction
-capsule stores and the storage-layer routing that binds a capsule to its regional
-backend (ADR-0077 §2 second half), and the jurisdiction-scoped lineage traversal
-filter (ADR-0077 §4). This module ships only the format + verifier + policy, which
-those slices consume without a format change.
+Not in this module: placement of writes (see
+:mod:`novafabric.object_capsule_store.jurisdiction_router`), infrastructure access
+restrictions, and any independent evidence of where data physically is. The
+capture-time jurisdiction field and the jurisdiction-scoped lineage traversal
+filter (ADR-0077 §4) are future design. The assurance levels are set out in
+``docs/ops/data-residency.md``.
 """
 
 from __future__ import annotations
@@ -49,11 +55,12 @@ _SEAL_CONTEXT = b"novafabric.sovereignty.site-seal.v1\x00"
 
 
 class SiteSeal(BaseModel):
-    """A jurisdiction-scoped countersignature binding a digest to a jurisdiction.
+    """A signed jurisdiction claim over a digest.
 
-    ``jurisdiction`` is the region the sealing site *claims* (e.g. ``"EU"``).
-    ``signature`` is an Ed25519 signature, by that site's key, over the
-    domain-separated ``(jurisdiction, content_digest)`` tuple.
+    ``jurisdiction`` is the region the signer *declares* (e.g. ``"EU"``).
+    ``signature`` is an Ed25519 signature, by the key designated for that
+    jurisdiction, over the domain-separated ``(jurisdiction, content_digest)``
+    tuple. It records no location, time or storage system.
     """
 
     jurisdiction: str
@@ -67,6 +74,10 @@ class ResidencyPolicy(BaseModel):
     ``allow_cross_read`` maps a *data* jurisdiction to the list of *reader*
     jurisdictions permitted to read that data. The grant is directional: listing
     ``CH`` under ``EU`` lets a CH reader read EU data, not the reverse.
+
+    This is a read-side decision table only. Despite the name, it does not place,
+    move or locate data and does not restrict access made outside the code paths
+    that consult it.
     """
 
     allow_cross_read: dict[str, list[str]] = Field(default_factory=dict)
@@ -90,10 +101,10 @@ def issue_site_seal(
     jurisdiction: str,
     content_digest: str,
 ) -> SiteSeal:
-    """Countersign ``content_digest`` for ``jurisdiction`` with a site-seal key.
+    """Sign ``content_digest`` and a declared ``jurisdiction`` with a site-seal key.
 
     Raises :class:`ValueError` if ``jurisdiction`` or ``content_digest`` is empty —
-    an unlabelled seal proves nothing about residency.
+    a seal with no declared jurisdiction or no digest claims nothing.
     """
     if not jurisdiction:
         raise ValueError("jurisdiction is required for a site-seal")
@@ -112,13 +123,16 @@ def verify_site_seal(
     *,
     jurisdiction_pubkeys: dict[str, bytes],
 ) -> bool:
-    """Verify a site-seal against the key registered for the jurisdiction it claims.
+    """Verify a site-seal against the key registered for the jurisdiction it declares.
 
-    Returns ``True`` only if the jurisdiction the seal claims has a registered public
-    key *and* the seal's signature verifies under that key over its
-    ``(jurisdiction, content_digest)`` tuple. A capsule claiming a jurisdiction it was
-    not sealed by, a tampered digest, or an unknown jurisdiction all return ``False``.
-    Never raises — a verification failure is a ``False``, not an exception.
+    Returns ``True`` only if the declared jurisdiction has a registered public key
+    *and* the seal's signature verifies under that key over its
+    ``(jurisdiction, content_digest)`` tuple. A seal made with a key other than the
+    registered one, a tampered digest, or an unknown jurisdiction all return
+    ``False``. Never raises — a verification failure is a ``False``, not an exception.
+
+    ``True`` authenticates the claim, not the location: it says nothing about where
+    the data behind ``content_digest`` is stored, copied or processed.
     """
     raw = jurisdiction_pubkeys.get(seal.jurisdiction)
     if raw is None:

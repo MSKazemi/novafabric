@@ -2083,7 +2083,7 @@ them yet, so build against the module, not a shipped command:
 | `did:key` + Verifiable Credentials (ADR-0075) | Python API only | `trust/did.py` |
 | "Acted-as" delegation chains (ADR-0106) | Python API only | `trust/delegation.py` |
 | Transparency-log witness cosigning (ADR-0097) | Python API only | `trust/novaseal/witness.py` |
-| Jurisdiction sovereignty site-seals (ADR-0077) | Python API only | `compliance/sovereignty.py` |
+| Jurisdiction site-seals: a signed jurisdiction claim, [not proof of residency](ops/data-residency.md#what-each-level-of-assurance-needs) (ADR-0077) | Python API only | `compliance/sovereignty.py` |
 
 The Python-API-only rows above have no `nova` command and no dashboard panel —
 they are real, tested modules (see the corresponding ADR for design intent),

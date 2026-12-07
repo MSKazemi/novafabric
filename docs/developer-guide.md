@@ -1472,7 +1472,7 @@ the change into `docs/user-guide.md`'s v0.75–v0.94 cohort table, and note it i
 | `trust/did.py` | 0075 | Self-certifying `did:key` (Ed25519, base58btc + multicodec, no network lookup) plus Verifiable Credential issue/verify. |
 | `trust/delegation.py` | 0106 | Signed user → agent → sub-agent "acted-as" delegation chain (`issue_grant`, `verify_delegation_chain`) — scope only ever attenuates down the chain, never escalates. |
 | `trust/novaseal/witness.py` | 0097 | Checkpoint + witness cosigning over the existing NovaSeal Merkle log's consistency proofs — anti-split-view; a second party corroborates the log hasn't forked. |
-| `compliance/sovereignty.py` | 0077 | Jurisdiction site-seals (`issue_site_seal`/`verify_site_seal`) — an Ed25519 countersignature verified under the key registered for the *claimed* jurisdiction, so a forged residency claim fails verification; `check_cross_jurisdiction_read` enforces a `ResidencyPolicy`. |
+| `compliance/sovereignty.py` | 0077 | Jurisdiction site-seals (`issue_site_seal`/`verify_site_seal`) — an Ed25519 signature verified under the key registered for the *declared* jurisdiction, so a seal made with any other key fails verification. It is a signed claim, [not proof of physical residency](ops/data-residency.md#what-each-level-of-assurance-needs). `check_cross_jurisdiction_read` returns a read decision from a `ResidencyPolicy`; the caller enforces it. |
 
 None of these modules write to a capsule or mutate shipped schemas — they are
 additive, standalone primitives you import directly. Tests live alongside the

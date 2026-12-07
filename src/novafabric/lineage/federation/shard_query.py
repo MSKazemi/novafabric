@@ -1,4 +1,9 @@
-"""Shard-local query router — FR-10 sovereignty enforcement point (C-2)."""
+"""Shard-local query router — FR-10 response-minimisation point (C-2).
+
+Responses carry node rows (``node_id``, ``kind``, ``ref``) and no raw edges. This
+limits what one query returns; it does not control where lineage data is stored or
+evidence its physical location.
+"""
 
 from __future__ import annotations
 

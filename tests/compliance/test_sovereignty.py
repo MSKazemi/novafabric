@@ -13,17 +13,22 @@
 # limitations under the License.
 """ADR-0077 — jurisdiction site-seals + residency policy.
 
-Two load-bearing properties:
+Three load-bearing properties:
 
-* **Cryptographic proof of residency.** A capsule claiming ``jurisdiction=EU`` must
-  carry a site-seal made by the *EU* jurisdiction key. A capsule that claims EU but
-  is sealed by a different jurisdiction's key is rejected — the residency claim
-  cannot be forged.
-* **Residency-respecting reads.** A cross-jurisdiction read is denied unless the
-  federation policy explicitly grants that border.
+* **Jurisdiction-designated key signature.** A seal declaring ``jurisdiction=EU``
+  verifies only under the key registered for ``EU``; one made with a different key
+  is rejected.
+* **Read-side decision.** A cross-jurisdiction read is denied unless the federation
+  policy explicitly grants that border.
+* **No residency claim.** A valid seal says nothing about where the bytes are, and
+  no verifier output says otherwise.
 """
 
 from __future__ import annotations
+
+import hashlib
+import re
+from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -47,7 +52,7 @@ def _pub(k: Ed25519PrivateKey) -> bytes:
 
 
 class TestSiteSeal:
-    def test_valid_residency_seal_verifies(self) -> None:
+    def test_valid_jurisdiction_seal_verifies(self) -> None:
         eu = _key()
         seal = issue_site_seal(eu, jurisdiction="EU", content_digest=DIGEST)
         assert verify_site_seal(seal, jurisdiction_pubkeys={"EU": _pub(eu)}) is True
@@ -103,6 +108,39 @@ def test_issue_and_verify_round_trip_multi_jurisdiction() -> None:
     # A US capsule cannot masquerade as EU even with both keys registered.
     forged = issue_site_seal(us, jurisdiction="EU", content_digest=DIGEST)
     assert verify_site_seal(forged, jurisdiction_pubkeys=pubs) is False
+
+
+def test_valid_eu_seal_does_not_evidence_where_the_bytes_are(tmp_path: Path) -> None:
+    payload = b"capsule bytes holding EU data"
+    eu_copy = tmp_path / "eu-region" / "capsule.bin"
+    us_copy = tmp_path / "us-region" / "capsule.bin"
+    for copy in (eu_copy, us_copy):
+        copy.parent.mkdir()
+        copy.write_bytes(payload)
+
+    eu = _key()
+    digest = "sha256:" + hashlib.sha256(eu_copy.read_bytes()).hexdigest()
+    seal = issue_site_seal(eu, jurisdiction="EU", content_digest=digest)
+    verified = verify_site_seal(seal, jurisdiction_pubkeys={"EU": _pub(eu)})
+
+    # The seal verifies, and its digest matches the copy outside the EU just as well.
+    assert verified is True
+    assert seal.content_digest == "sha256:" + hashlib.sha256(us_copy.read_bytes()).hexdigest()
+
+    # The read policy denies the cross-jurisdiction read; it cannot reach the other copy.
+    decision = check_cross_jurisdiction_read("EU", "US", ResidencyPolicy())
+    assert decision.allowed is False
+    assert us_copy.read_bytes() == payload
+
+    # No output claims residency: the verifier returns a bare bool, the seal carries
+    # no location field, and the decision text speaks only of the read.
+    assert type(verified) is bool
+    assert set(type(seal).model_fields) == {"jurisdiction", "content_digest", "signature"}
+    assert set(type(decision).model_fields) == {"allowed", "cross_jurisdiction", "reason"}
+    over_claim = re.compile(r"proof|proven|proves|resides|located|stored|compliant|sovereign", re.I)
+    for reader in ("EU", "US"):
+        reason = check_cross_jurisdiction_read("EU", reader, ResidencyPolicy()).reason
+        assert not over_claim.search(reason), reason
 
 
 def test_issue_requires_a_jurisdiction() -> None:

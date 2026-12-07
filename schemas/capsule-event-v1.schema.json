@@ -71,7 +71,7 @@
     "allowed_processing_regions": {
       "type": "array",
       "items": {"type": "string"},
-      "description": "Data sovereignty: list of allowed processing regions (empty = no restriction)",
+      "description": "Processing regions the producer declares as allowed (empty = none declared). Declarative only: NovaFabric does not enforce this list or verify where processing or storage happens.",
       "default": []
     },
     "cost_facet": {
