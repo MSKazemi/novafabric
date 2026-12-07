@@ -108,13 +108,17 @@ exported in your shell. Every variable is in the
 
 That is the entire point. A capsule is a self-contained folder. Copy it, tar it, put
 it in object storage, email it to an auditor — `nova validate`, `nova verify` and the
-`forensic`, `semantic` and `exact` replay modes work on it anywhere the CLI runs,
+`forensic`, `semantic` and `exact` capsule checks work on it anywhere the CLI runs,
 offline. `mocked` replay re-runs the recorded command, so the other machine also needs
 the workload's code and dependencies; differences from the recorded `env.lock` are
 reported as `env_warnings`. For a third party, export a signed
 [Evidence Bundle](concepts.md#evidence-bundle) instead of the bare folder.
 
 ### Which replay mode should I use?
+
+`mocked` and `intervention` are the replay modes: they re-run the workload. `forensic`,
+`exact` and `semantic` are capsule checks: they execute nothing. All are selected with
+`--mode`.
 
 | Mode | Use when | Maturity |
 |---|---|---|
@@ -128,7 +132,7 @@ To block the network and keep writes inside the working directory during a mocke
 replay, add `--hermetic` (experimental, Linux only; it uses `bwrap`, or Landlock + seccomp
 when `bwrap` is unavailable, chosen with `--hermetic-backend`). NovaFabric does
 **not** claim exact replay of remote LLM calls. A remote model is not deterministic;
-`mocked` and `semantic` exist precisely because pretending otherwise would be
+`mocked` replay and the `semantic` check exist precisely because pretending otherwise would be
 dishonest. Full contract: [Replay modes](architecture/replay-modes.md).
 
 ### Why does `nova replay` refuse my capsule?

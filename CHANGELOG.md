@@ -11,6 +11,13 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+### Changed
+
+- **Docs: replay modes and capsule checks.** The documentation now calls only `mocked` and
+  `intervention` (experimental) replay modes, because only they re-run the workload. `forensic`,
+  `exact` and `semantic` are called capsule checks: they read the capsule and execute nothing.
+  Wording only — `nova replay --mode` values, exit codes, schemas and behaviour are unchanged.
+
 ### Added
 
 - **Air-gap bundles for arm64, and a check that the image matches the wheels (#234,

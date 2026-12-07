@@ -17,10 +17,9 @@ signed evidence is produced.
 - How **zero-code-change capture** works via a `sitecustomize.py` loader and
   per-SDK plus wire-level hooks, and what each **capture level** stores — model
   prompts and responses are stored at every level.
-- The **five replay modes** — `forensic`, `mocked`, `semantic`, `exact`, and experimental
-  `intervention` — and what each one honestly promises. Only `mocked` and `intervention`
-  re-execute the workload; `forensic`, `semantic` and `exact` are checks over the capsule
-  that execute nothing.
+- The two **replay modes** (`mocked` and experimental `intervention`), which re-execute
+  the workload, and the three **capsule checks** (`forensic`, `exact` and `semantic`),
+  which execute nothing — and what each one honestly promises.
 - How **structural diff** becomes a CI regression gate, and how **lineage**
   answers provenance and blast-radius questions.
 - How the **Asset Registry lifecycle** works and why promotion is governance
@@ -613,10 +612,12 @@ audit artifact.
 
 ## Replay Modes
 
-A replay re-executes or inspects a capsule. When it re-executes, NovaFabric
+`nova replay --mode` takes five values in two groups. The **replay modes**,
+`mocked` and `intervention`, re-execute the workload; `intervention` is the
+**experimental** counterfactual mode. The **capsule checks**, `forensic`, `exact`
+and `semantic`, only read the capsule. When a replay mode re-executes, NovaFabric
 controls only the calls it intercepts (see [`mocked` mode](#mocked-mode)); the
-rest run live. There are **five explicit, falsifiable modes**; `intervention` is the
-**experimental** counterfactual mode. Every mode writes a `replay_result.yaml`
+rest run live. Every `--mode` value writes a `replay_result.yaml`
 report; only `intervention` also writes a new (counterfactual) capsule, which you
 can `nova diff` against the original run.
 
