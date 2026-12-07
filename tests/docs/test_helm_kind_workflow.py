@@ -236,6 +236,7 @@ def test_every_workflow_installs_the_helm_the_kind_gate_proves() -> None:
                     pins[f"{path.name}:{name}"] = str((step.get("with") or {}).get("version"))
     # Every job that runs helm outside the gate, so none falls back to the runner's own Helm.
     assert {
+        "airgap-bundle.yml:core-bundle",
         "publish-chart.yml:chart",
         "release-toolchain.yml:chart-toolchain",
         "verify-release.yml:check",

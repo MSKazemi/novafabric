@@ -4,7 +4,8 @@ name: airgap-bundle
 #
 # Builds a small signed bundle for the CORE install (no extras) — the
 # NovaFabric wheel built from this commit plus a wheelhouse of every dependency
-# pinned in uv.lock — then, the way an isolated operator would:
+# pinned in uv.lock, and the Helm chart packaged at the same version — then, the
+# way an isolated operator would:
 #
 #   1. verifies it with the standard-library verifier shipped inside it, using
 #      a Python that has neither NovaFabric nor `cryptography` installed (so the
@@ -15,7 +16,9 @@ name: airgap-bundle
 #   3. installs from the extracted wheelhouse inside a network namespace with
 #      no route out (`unshare --net`), with `uv pip install --no-index
 #      --require-hashes` (the flags the docs give pip; CI installs with uv), and
-#      runs `nova --version`, one `nova capture` and `nova validate` there.
+#      runs `nova --version`, one `nova capture` and `nova validate` there;
+#   4. renders the bundled chart with `helm template` in the same kind of
+#      namespace, from the extracted bytes only.
 #
 # The signing key is ephemeral, generated in the runner's temp dir, and never
 # leaves it. This job builds nothing that is published: release workflows are
@@ -28,6 +31,7 @@ on:
       - scripts/verify_airgap_bundle.py
       - src/novafabric/export_blob/airgap.py
       - .github/workflows/airgap-bundle.yml
+      - deploy/helm/novafabric/**
   workflow_dispatch:
 
 permissions:
@@ -66,19 +70,32 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Set up Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          # The Helm the Kind release gate installs (helm-kind.yml HELM_VERSION); a test
+          # keeps every Helm pin equal.
+          version: v3.22.1
+
       - name: Build the wheel and the signed core bundle
         env:
           PIP_PY: ${{ steps.py.outputs.python-path }}
         run: |
           set -euo pipefail
           uv build --wheel --out-dir "$RUNNER_TEMP/dist"
+          WHEEL="$(ls "$RUNNER_TEMP"/dist/novafabric-*.whl)"
+          VERSION="$(basename "$WHEEL" | cut -d- -f2)"
+          # Packaged as publish-chart.yml packages the released chart.
+          helm package deploy/helm/novafabric --version "$VERSION" --app-version "$VERSION" \
+            --destination "$RUNNER_TEMP/chart"
           KEYS="$RUNNER_TEMP/airgap-keys"
           uv run --no-dev python -c 'import sys; from pathlib import Path; from novafabric.evidence.signing import generate_keypair; generate_keypair(Path(sys.argv[1]))' "$KEYS"
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
             uv run --no-dev python scripts/build_airgap_bundle.py \
               --out "$RUNNER_TEMP/bundle/novafabric-airgap-core.tar" \
               --signing-key "$KEYS/ed25519.pem" \
-              --closure-wheel "$(ls "$RUNNER_TEMP"/dist/novafabric-*.whl)" \
+              --closure-wheel "$WHEEL" \
+              --helm-chart "$RUNNER_TEMP/chart/novafabric-$VERSION.tgz" \
               --pip-python "$PIP_PY"
           ls -l "$RUNNER_TEMP/bundle"
           tar -tvf "$RUNNER_TEMP/bundle/novafabric-airgap-core.tar"
@@ -154,9 +171,26 @@ jobs:
           nova capture python -c "print('captured with no network')"
           CAPSULE="$(ls -d "$NOVAFABRIC_CAPSULE_DIR"/*/ | head -n 1)"
           nova validate "$CAPSULE"
+          # The bundled chart renders from the extracted bytes, with no route out, with
+          # the settings INSTALL.txt gives: both images from a mirror (the Postgres digest
+          # kept) and a database password. Nothing may still pull from a public registry.
+          CHART="$(ls "$A"/charts/novafabric-*.tgz)"
+          PG_IMAGE="$(helm show values "$CHART" | sed -n 's/^  image: \(postgres:[^ ]*@sha256:[0-9a-f]\{64\}\)$/\1/p')"
+          [ -n "$PG_IMAGE" ] || { echo "::error::no pinned postgres image in the bundled chart"; exit 1; }
+          helm template nova "$CHART" \
+            --set image.repository=registry.invalid/novafabric \
+            --set postgres.image="registry.invalid/$PG_IMAGE" \
+            --set postgres.auth.password=airgap-ci-only > "$T/rendered.yaml"
+          images="$(sed -n 's/^ *image: "\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$T/rendered.yaml" | sort -u)"
+          printf 'rendered images:\n%s\n' "$images"
+          if printf '%s\n' "$images" | grep -v '^registry.invalid/'; then
+            echo "::error::the rendered chart still pulls from a public registry"; exit 1
+          fi
+          echo "bundled chart rendered offline: $(basename "$CHART")"
           SH
           UV_DIR="$(dirname "$(command -v uv)")"
-          sudo unshare --net -- env -i PATH="$UV_DIR:/usr/sbin:/usr/bin:/sbin:/bin" \
+          HELM_DIR="$(dirname "$(command -v helm)")"
+          sudo unshare --net -- env -i PATH="$UV_DIR:$HELM_DIR:/usr/sbin:/usr/bin:/sbin:/bin" \
             LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" \
             PY="$PY" T="$T" A="$RUNNER_TEMP/offline/nova-airgap" \
             HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" XDG_DATA_HOME="$T/home/.local/share" \

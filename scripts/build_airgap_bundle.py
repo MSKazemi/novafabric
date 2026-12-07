@@ -21,6 +21,11 @@ members are inventoried in a DSSE-signed ``airgap-manifest.json``):
   - ``SHA256SUMS``: ``sha256sum -c`` format, for a check with coreutils alone.
   - ``verify_airgap_bundle.py``: the standard-library offline verifier.
   - ``INSTALL.txt``: the three offline commands.
+  - ``charts/novafabric-<version>.tgz`` (with ``--helm-chart``): the Helm chart,
+    as ``helm package`` wrote it. The builder reads its ``Chart.yaml`` without
+    extracting anything and refuses a chart whose name is not ``novafabric`` or
+    whose ``version`` or ``appVersion`` is not the wheel's version. The container
+    image is not bundled: install the chart against a registry mirror.
 
 The bundle is always signed (ed25519, ``--signing-key``); a bundle that
 cannot be verified offline defeats its purpose. The signing key is refused as
@@ -38,7 +43,8 @@ Usage:
         --out dist/novafabric-airgap-core.tar \\
         --signing-key ~/.novafabric/keys/airgap.pem \\
         --closure-wheel dist/novafabric-0.110.0-py3-none-any.whl \\
-        --extras server,query --pip-python /usr/bin/python3.12
+        --extras server,query --pip-python /usr/bin/python3.12 \\
+        --helm-chart dist/novafabric-0.110.0.tgz
 
     # slice-1 form, still supported:
     uv run python scripts/build_airgap_bundle.py \\
@@ -75,6 +81,12 @@ SUMS_NAME = "SHA256SUMS"
 VERIFIER_NAME = "verify_airgap_bundle.py"
 INSTALL_NAME = "INSTALL.txt"
 CLOSURE_NAMES = frozenset({REQUIREMENTS_NAME, INFO_NAME, SUMS_NAME, VERIFIER_NAME, INSTALL_NAME})
+CHARTS_DIR = "charts"
+#: Largest ``Chart.yaml`` the builder reads out of a chart archive.
+MAX_CHART_YAML_BYTES = 64 * 1024
+#: Bounds on the one pass over a chart archive (this chart packs ~40 files, ~200 KiB).
+MAX_CHART_MEMBERS = 10_000
+MAX_CHART_BYTES = 64 * 1024 * 1024
 
 _EXTRA = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 
@@ -144,6 +156,7 @@ def bundle_info(
     lock_sha256: str,
     tools: dict[str, str],
     wheel_count: int,
+    chart: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     return {
         "schema": INFO_SCHEMA,
@@ -160,11 +173,112 @@ def bundle_info(
         "wheel_count": wheel_count,
         "requirements": REQUIREMENTS_NAME,
         "verifier": VERIFIER_NAME,
+        "chart": chart,
     }
 
 
-def install_text(extras: list[str]) -> str:
+def read_chart(chart: Path) -> dict[str, str]:
+    """``name``, ``version`` and ``appVersion`` of a ``helm package`` archive.
+
+    One bounded pass over the archive, nothing extracted. Helm reads a chart by
+    dropping each member's top directory and cleaning the rest, so every member
+    must sit under ``novafabric/`` and exactly one must clean to
+    ``novafabric/Chart.yaml``: otherwise the file checked here could differ from
+    the one Helm installs. That one is read as a regular file of at most
+    :data:`MAX_CHART_YAML_BYTES`.
+    """
+    import posixpath
+    import tarfile
+
+    import yaml
+
+    wanted = f"{PROJECT_NAME}/Chart.yaml"
+    raw: bytes | None = None
+    try:
+        with tarfile.open(chart, "r:gz") as tar:
+            count = total = 0
+            for info in tar:
+                count += 1
+                total += max(info.size, 0)
+                if count > MAX_CHART_MEMBERS or total > MAX_CHART_BYTES:
+                    raise ClosureError(f"--helm-chart {chart.name}: the chart archive is too large")
+                # Helm splits on "\\" when a name holds one, so "novafabric/x\\Chart.yaml"
+                # would be its root Chart.yaml; and it rejects a name that is not
+                # already clean ("./novafabric/...", "novafabric//..."). Refuse both.
+                clean = posixpath.normpath(info.name)
+                if "\\" in info.name or info.name.rstrip("/") != clean:
+                    raise ClosureError(
+                        f"--helm-chart {chart.name}: a member name is not a plain chart path"
+                    )
+                if clean.startswith("/") or clean.split("/")[0] != PROJECT_NAME:
+                    raise ClosureError(
+                        f"--helm-chart {chart.name}: a member is outside {PROJECT_NAME}/"
+                    )
+                if posixpath.basename(clean) != "Chart.yaml" or clean.count("/") != 1:
+                    continue
+                if raw is not None:
+                    raise ClosureError(f"--helm-chart {chart.name}: more than one {wanted}")
+                if not info.isfile():
+                    raise ClosureError(f"--helm-chart {chart.name}: {wanted} is not a regular file")
+                if info.size > MAX_CHART_YAML_BYTES:
+                    raise ClosureError(f"--helm-chart {chart.name}: {wanted} is too large")
+                handle = tar.extractfile(info)
+                raw = handle.read(MAX_CHART_YAML_BYTES + 1) if handle else b""
+    except (OSError, tarfile.TarError, EOFError) as exc:
+        raise ClosureError(f"--helm-chart {chart}: not a readable chart archive ({exc})") from exc
+    if raw is None:
+        raise ClosureError(f"--helm-chart {chart.name} has no {wanted}")
+    try:
+        meta = yaml.safe_load(raw.decode("utf-8"))
+    except (UnicodeDecodeError, yaml.YAMLError, ValueError, RecursionError) as exc:
+        # ValueError: PyYAML turns an integer of over 4300 digits into an error, not YAML.
+        raise ClosureError(f"--helm-chart {chart.name}: {wanted} is not valid YAML") from exc
+    if not isinstance(meta, dict):
+        raise ClosureError(f"--helm-chart {chart.name}: {wanted} is not a mapping")
+    out: dict[str, str] = {}
+    for key in ("name", "version", "appVersion"):
+        value = meta.get(key)
+        # A string only: `version: 1.10` is the float 1.1, and an aliased structure
+        # would expand without bound if it were turned into text.
+        if not isinstance(value, str):
+            raise ClosureError(
+                f"--helm-chart {chart.name}: Chart.yaml {key} is missing or not a string"
+            )
+        out[key] = value
+    return out
+
+
+def check_chart(chart: Path, version: str) -> dict[str, str]:
+    """Refuse a chart that is not this release's ``novafabric`` chart."""
+    meta = read_chart(chart)
+    for key, want in (("name", PROJECT_NAME), ("version", version), ("appVersion", version)):
+        if meta[key] != want:
+            shown = meta[key] if len(meta[key]) <= 64 else meta[key][:64] + "..."
+            raise ClosureError(
+                f"--helm-chart {chart.name}: Chart.yaml {key} is {shown!r}, expected {want!r}"
+            )
+    return meta
+
+
+def install_text(extras: list[str], chart_member: str | None = None) -> str:
     target = PROJECT_NAME + (f"[{','.join(extras)}]" if extras else "")
+    chart_step = (
+        ""
+        if chart_member is None
+        else (
+            "\n4. Kubernetes: no container image is in this bundle. Mirror the\n"
+            "   NovaFabric image and the Postgres image the chart pins (keep its\n"
+            "   digest) into a registry the cluster can reach, then install the\n"
+            "   chart from the extracted bundle (see the chart README for an\n"
+            "   external database instead of the bundled one):\n\n"
+            "   helm install nova ./nova-airgap/" + chart_member + " \\\n"
+            "       --set image.repository=<your-registry>/novafabric \\\n"
+            "       --set postgres.image=<your-registry>/postgres:16-alpine@sha256:<digest> \\\n"
+            "       --set postgres.auth.password=<password>\n\n"
+            "   (postgres.auth.existingSecret keeps the password out of the Helm\n"
+            "   release record.)\n"
+        )
+    )
     return (
         f"NovaFabric air-gap bundle ({target})\n\n"
         "1. Verify with the public key you received out of band (never one\n"
@@ -179,7 +293,7 @@ def install_text(extras: list[str]) -> str:
         "       -r ./nova-airgap/requirements.txt\n\n"
         "3. Check: ./nova-venv/bin/nova --version\n\n"
         "bundle-info.json records the Python version and platform this bundle\n"
-        "was built for; install on a matching host.\n"
+        "was built for; install on a matching host.\n" + chart_step
     )
 
 
@@ -280,6 +394,7 @@ def build_closure(
     platforms: list[str],
     staging: Path,
     uv: str = "uv",
+    helm_chart: Path | None = None,
 ) -> tuple[dict[str, Path], str]:
     """Assemble the closure in *staging*; return ({arcname: file}, nova_version)."""
     name, version = parse_wheel_filename(wheel)
@@ -287,6 +402,8 @@ def build_closure(
         raise ClosureError(f"--closure-wheel must be a {PROJECT_NAME} wheel, got {wheel.name}")
     if not wheel.is_file():
         raise ClosureError(f"--closure-wheel {wheel} is not a file")
+    # Checked first: a chart from another release fails before any download.
+    chart_meta = None if helm_chart is None else check_chart(helm_chart, version)
     extras = parse_extras(extras_spec, declared_extras(project_dir / "pyproject.toml"))
     pip_cmd = [pip_python, "-m", "pip"]
     try:
@@ -314,6 +431,23 @@ def build_closure(
         deps.rstrip("\n") + "\n" + project_requirement(version, extras, wheel_sha),
         encoding="utf-8",
     )
+    chart_member: str | None = None
+    chart_info: dict[str, str] | None = None
+    bundled_chart: Path | None = None
+    if helm_chart is not None and chart_meta is not None:
+        chart_member = f"{CHARTS_DIR}/{PROJECT_NAME}-{version}.tgz"
+        bundled_chart = staging / chart_member
+        bundled_chart.parent.mkdir()
+        shutil.copy2(helm_chart, bundled_chart)  # the bytes checked above, signed below
+        if read_chart(bundled_chart) != chart_meta:
+            raise ClosureError(f"--helm-chart {helm_chart} changed while it was being bundled")
+        chart_info = {
+            "member": chart_member,
+            "name": chart_meta["name"],
+            "version": chart_meta["version"],
+            "app_version": chart_meta["appVersion"],
+            "sha256": sha256_file(bundled_chart),
+        }
     commit = _git(project_dir, "rev-parse", "HEAD")
     status = _git(project_dir, "status", "--porcelain", "--untracked-files=no")
     info = bundle_info(
@@ -326,12 +460,15 @@ def build_closure(
         lock_sha256=sha256_file(project_dir / "uv.lock"),
         tools={"uv": uv_version, "pip": pip_version},
         wheel_count=len(dep_wheels) + 1,
+        chart=chart_info,
     )
     (staging / INFO_NAME).write_text(json.dumps(info, indent=2, sort_keys=True) + "\n")
-    (staging / INSTALL_NAME).write_text(install_text(extras), encoding="utf-8")
+    (staging / INSTALL_NAME).write_text(install_text(extras, chart_member), encoding="utf-8")
     shutil.copy2(VERIFIER, staging / VERIFIER_NAME)
 
     members: dict[str, Path] = {f"{WHEELS_DIR}/{p.name}": p for p in sorted(wheels_dir.iterdir())}
+    if chart_member is not None and bundled_chart is not None:
+        members[chart_member] = bundled_chart
     for arc in (REQUIREMENTS_NAME, INFO_NAME, INSTALL_NAME, VERIFIER_NAME):
         members[arc] = staging / arc
     sums = staging / SUMS_NAME
@@ -380,6 +517,11 @@ def main(argv: list[str] | None = None) -> int:
         help="repeatable, passed to pip download (e.g. manylinux_2_28_x86_64)",
     )
     closure.add_argument("--project-dir", type=Path, default=REPO_ROOT)
+    closure.add_argument(
+        "--helm-chart",
+        type=Path,
+        help="the chart archive `helm package` wrote for this release (bundled under charts/)",
+    )
     args = parser.parse_args(argv)
 
     members: dict[str, Path] = {}
@@ -391,6 +533,8 @@ def main(argv: list[str] | None = None) -> int:
     closure_only = (args.extras, args.python_version, args.platform)
     if args.closure_wheel is None and any(closure_only):
         parser.error("--extras/--python-version/--platform need --closure-wheel")
+    if args.closure_wheel is None and args.helm_chart is not None:
+        parser.error("--helm-chart needs --closure-wheel")
 
     from novafabric.export_blob.airgap import AirgapBundleError, build_bundle
 
@@ -399,7 +543,9 @@ def main(argv: list[str] | None = None) -> int:
             nova_version = pkg_version("novafabric")
             if args.closure_wheel is not None:
                 clash = sorted(
-                    a for a in members if a in CLOSURE_NAMES or a.startswith(f"{WHEELS_DIR}/")
+                    a
+                    for a in members
+                    if a in CLOSURE_NAMES or a.startswith((f"{WHEELS_DIR}/", f"{CHARTS_DIR}/"))
                 )
                 if clash:
                     parser.error(f"--member names reserved by closure mode: {', '.join(clash)}")
@@ -411,6 +557,7 @@ def main(argv: list[str] | None = None) -> int:
                     python_version=args.python_version,
                     platforms=args.platform,
                     staging=Path(tmp),
+                    helm_chart=args.helm_chart,
                 )
                 members.update(closure_members)
             out = build_bundle(
