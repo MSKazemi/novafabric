@@ -189,7 +189,9 @@ Run it as `python client.py /abs/path/to/venv/bin/python /abs/path/to/capsules`.
 
 ## What the server exposes, and what it never does
 
-It exposes five tools, each annotated `readOnlyHint: true`, `destructiveHint: false`,
+**Not all of this is released yet** (as of 2026-12-07). v0.110.0, the latest release on PyPI, has three tools: `list_capsules`, `get_capsule_summary` and `verify_capsule`. `diff_capsules`, `get_capsule_lineage` and `--call-timeout` are on `main` and ship in the next release.
+
+On `main` it exposes five tools, each annotated `readOnlyHint: true`, `destructiveHint: false`,
 `idempotentHint: true` and `openWorldHint: false`:
 
 | Tool | Gives the client |
