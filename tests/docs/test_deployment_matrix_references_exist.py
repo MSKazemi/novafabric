@@ -107,3 +107,13 @@ def test_a_retired_workflow_is_really_gone() -> None:
     """A name listed as retired must not exist again; otherwise the exemption hides a real row."""
     back = sorted(name for name in RETIRED_WORKFLOWS if (WORKFLOWS / name).exists())
     assert not back, f"retired workflow names exist again in .github/workflows/: {back}"
+
+
+def test_the_uv_row_matches_the_dockerfile_pin() -> None:
+    """The matrix kept an old ``uv`` version after every pin had moved (#242)."""
+    dockerfile = (REPO / "deploy" / "docker" / "Dockerfile").read_text(encoding="utf-8")
+    pinned = re.search(r"^FROM ghcr\.io/astral-sh/uv:([\d.]+)@", dockerfile, re.MULTILINE)
+    assert pinned, "the Dockerfile no longer pins a uv stage"
+    row = re.search(r"^\| `uv` \| ([\d.]+) \|", PAGE.read_text(encoding="utf-8"), re.MULTILINE)
+    assert row, "the matrix no longer has a `uv` version row"
+    assert row.group(1) == pinned.group(1), "update the `uv` row in deployment-matrix.md"

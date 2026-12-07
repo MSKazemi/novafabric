@@ -121,6 +121,12 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Changed
 
+- **The operator playbook now describes v0.110.0 (#226).** Install pins, hashes, image and chart digests,
+  signer identities, restore notes and the roll-back rule moved from v0.109.0 to v0.110.0, checked against
+  the published artifacts. The release process gained a manual step to refresh the page after each
+  release. The deployment matrix's `uv` version is corrected to 0.13.12, with a test that keeps it equal
+  to the Dockerfile pin.
+
 - **The IaC guide labels the staged AWS and Google Cloud extensions** (#239, #241).
   `docs/ops/infrastructure-as-code.md` gains "Staged cloud extensions (not tested)", covering:
   - managed Kubernetes (EKS, GKE);

@@ -452,6 +452,10 @@ A release whose deployments are still waiting for approval fails the daily run (
 version yet), and the scheduled-run alert opens an issue for it. That is expected: the issue closes
 on the first green daily run after every channel is published.
 
+**Then refresh the operator playbook (manual).** [Operator playbook](ops/playbook.md) names one release,
+with its hashes, digests and signer identities, and nothing updates it. Once the release check has
+passed, run the page's §2 and §4 to §6 against the new version and update the page in a pull request.
+
 ### When a channel is missing or wrong
 
 The check detects; nothing is repaired or rolled back automatically. What each channel allows:
