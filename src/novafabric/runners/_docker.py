@@ -278,12 +278,11 @@ class DockerRunner:
             else in_container_capsule
         )
         # The capsule dir is bind-mounted read-write, so a container interpreter
-        # would write `__pycache__/sitecustomize.*.pyc` into it. Python gives a
-        # .pyc the mode of its source, and the source is 0600 (capsule files are
-        # private): the container's root writes a file the host user cannot read,
-        # and the capsule's residual secret scan fails with PermissionError. The
-        # loader is tiny; skipping bytecode costs nothing and keeps the capsule
-        # free of files the host cannot read. An operator's extra_env still wins.
+        # would write a root-owned `__pycache__/sitecustomize.*.pyc` into it. Python
+        # gives a .pyc the mode of its source, so under a restrictive umask (077)
+        # the host user cannot read it and the capsule's residual secret scan fails
+        # with PermissionError. The loader is tiny; skipping bytecode costs nothing
+        # and keeps stray files out of the capsule. An operator's extra_env wins.
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         env.update(extra_env)
 
