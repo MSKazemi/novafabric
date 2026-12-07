@@ -60,7 +60,8 @@ Three rules, enforced not documented:
 - **Unmapped tenants keep today's behavior** (the default pool). Existing
   single-store deployments observe zero change. A router built without a
   `default` backend refuses those writes too (`JurisdictionRoutingError`),
-  as it does for keys outside the `capsules/{tenant}/…` layout.
+  as it does for keys outside the `capsules/{tenant}/…` and
+  `_capsule_log/{tenant}/…` layouts.
 - **Cross-border reads deny by default.** `get_object_checked(key, reader)`
   runs the ADR-0077 residency gate: same-jurisdiction always passes,
   cross-jurisdiction needs a directional grant, denial carries the reason.

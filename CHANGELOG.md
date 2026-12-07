@@ -484,6 +484,17 @@ longer forwards the submitting shell's environment (ADR-0270).
     verification is future design and refuses every token. The bundled dashboard picks this up at
     its next rebuild.
 
+- **Jurisdiction routing: chain-log objects can be read and deleted where they were written
+  (ADR-0247, experimental).** `JurisdictionRoutingAdapter` wrote `_capsule_log/{tenant}/…` objects
+  to the tenant's regional backend, but looked for them in the default backend on
+  `get_object`, `object_exists` and `delete_object`. A mapped tenant's chain log was reported absent,
+  could not be read back or deleted, and a run could not take a second commit. All key operations now
+  resolve the same backend, and an unroutable key is refused as a `capsules/` key is.
+  - `get_object_checked` now applies the residency policy to chain-log keys too.
+  - If you mapped a tenant after it had written chain-log objects to the default backend, the router
+    no longer reads them from there (as already true of its capsule data). They still appear in
+    listings; move them to the regional backend yourself.
+
 - **The local test suite no longer fails on a maintainer's own machine (developer tooling).**
   Two kinds of test failed on every local full run and never in CI. Every push then needed the gate skipped.
   - The release-workflow fixture ran `git` with the developer's global config. An `init.templateDir`
