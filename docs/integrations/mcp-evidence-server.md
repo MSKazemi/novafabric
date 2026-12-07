@@ -278,7 +278,28 @@ The `golden-capsule` CI job runs every test in `tests/mcp_evidence_server/` a se
 the built wheel installed in a clean virtual environment, with the official client (`mcp`, the
 version in `uv.lock`) installed. There, the server, the `nova mcp serve` command and the module
 the client starts all come from the installed package, not the source tree, and a skipped or
-expected-failure test fails the job. A smoke test with the MCP Inspector is not run in CI yet.
+expected-failure test fails the job.
+
+The `inspector-smoke` job in `mcp-conformance.yml` drives the server with a third client, the
+official [MCP Inspector](https://github.com/modelcontextprotocol/inspector) CLI. Its version is
+pinned and locked in `.github/tools/mcp-inspector`. The job runs `tests/mcp_inspector/` inside a
+network namespace with no route out, with an empty environment and no API key. A skipped test fails
+the job. Through the Inspector, on fixed fixtures (an unsealed, a sealed and a tampered capsule), it
+checks the following:
+
+- `tools/list` returns the server's tool names in order, with the same input schemas and the
+  read-only and non-destructive hints. It also passes the Inspector's `--strict` schema-portability
+  check.
+- Every listed tool is called at least once.
+- `verify_capsule` gives `"valid": true` only for the intact seal.
+- Traversal and unknown capsule names are tool errors with the documented codes.
+- No output carries the prompt, the command-line secret, the host, a fixture path or the Python
+  environment path.
+- The capsule tree is unchanged afterwards.
+
+The job uploads the call transcript as an artifact, with the fixture and Python paths replaced. It
+runs when any of these change: the evidence server, its `nova mcp serve` entry, the modules it reads
+capsules and verifies seals with, these tests, or the pin. It is not part of `ci-ok`.
 
 ## Not in this slice
 

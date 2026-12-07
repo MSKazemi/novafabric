@@ -1,0 +1,9 @@
+{
+  "name": "novafabric-ci-mcp-inspector",
+  "private": true,
+  "description": "CI-only pin of the MCP Inspector CLI for the evidence-server smoke (issue #245). Never shipped.",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@modelcontextprotocol/inspector": "2.18.0"
+  }
+}

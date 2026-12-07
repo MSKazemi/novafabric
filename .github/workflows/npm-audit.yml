@@ -22,6 +22,7 @@ on:
       - "ui/dashboard/package-lock.json"
       - "packages/nova-dashboard/package-lock.json"
       - "packages/nova-sdk-ts/package-lock.json"
+      - ".github/tools/mcp-inspector/package-lock.json"
       - ".npm-audit-waivers.toml"
       - "scripts/npm_audit_gate.py"
       - ".github/workflows/npm-audit.yml"
@@ -31,6 +32,7 @@ on:
       - "ui/dashboard/package-lock.json"
       - "packages/nova-dashboard/package-lock.json"
       - "packages/nova-sdk-ts/package-lock.json"
+      - ".github/tools/mcp-inspector/package-lock.json"
       - ".npm-audit-waivers.toml"
       - "scripts/npm_audit_gate.py"
       - ".github/workflows/npm-audit.yml"
@@ -66,6 +68,7 @@ jobs:
           - ui/dashboard
           - packages/nova-dashboard
           - packages/nova-sdk-ts
+          - .github/tools/mcp-inspector  # CI-only: the MCP Inspector smoke (#245)
 
     steps:
       - name: Checkout

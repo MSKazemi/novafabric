@@ -25,6 +25,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 _GITHUB = Path(__file__).resolve().parents[2] / ".github"
 
 #: An invocation of pip or pipx, not a mention of it in prose or in a tool name
@@ -35,6 +37,10 @@ _PIP = re.compile(r"(?<!uv )(?<![\w-])(?:python3?\s+-m\s+pip|pipx?)\s+(?:install
 def _executable_lines() -> list[tuple[str, int, str]]:
     found = []
     for path in sorted(_GITHUB.rglob("*.y*ml")):
+        # `npm ci` in .github/tools/mcp-inspector (the #245 smoke) leaves a git-ignored
+        # node_modules of third-party files; they are not our workflows or actions.
+        if "node_modules" in path.relative_to(_GITHUB).parts:
+            continue
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if not line.lstrip().startswith("#"):
                 found.append((str(path.relative_to(_GITHUB.parent)), number, line))
@@ -72,3 +78,17 @@ def test_the_sweep_is_not_vacuous() -> None:
     lines = _executable_lines()
     assert len(lines) > 1000, f"expected the whole .github tree, read {len(lines)} lines"
     assert any("actions/capture/action.yml" in p for p, _, _ in lines)
+
+
+def test_installed_node_modules_are_not_read_as_workflows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    github = tmp_path / ".github"
+    vendored = github / "tools" / "x" / "node_modules" / "dep"
+    vendored.mkdir(parents=True)
+    (vendored / ".travis.yml").write_text("install: pip install codecov\n")
+    (github / "workflows").mkdir()
+    (github / "workflows" / "ci.yml").write_text("run: pip install x\n")
+    monkeypatch.setattr(f"{__name__}._GITHUB", github)
+    files = {p for p, _, _ in _executable_lines()}
+    assert files == {".github/workflows/ci.yml"}
