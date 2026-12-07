@@ -198,7 +198,12 @@ def test_the_official_mcp_client_can_use_the_server(
 
     assert out["version"] in SUPPORTED_PROTOCOL_VERSIONS
     assert out["server"] == "novafabric-evidence"
-    assert out["tools"] == ["list_capsules", "get_capsule_summary", "verify_capsule"]
+    assert out["tools"] == [
+        "list_capsules",
+        "get_capsule_summary",
+        "diff_capsules",
+        "verify_capsule",
+    ]
     assert all(out["read_only"])
     assert out["listed"]["capsules"] == [{"root": 0, "capsule": "signed", "sealed": True}]
     assert out["verified"]["valid"] is True

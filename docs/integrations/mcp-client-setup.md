@@ -20,15 +20,17 @@ a clean virtual environment (the version string still reads `0.109.0`):
 
 | Client | Result | What was exercised |
 |---|---|---|
-| Plain JSON-RPC over a pipe (no SDK) | **verified** | `initialize`, `tools/list`, all three tools, and a refused `capsule` argument (`../etc`). The [offline walkthrough](#offline-check-a-sealed-and-a-tampered-capsule) repeats part of it. |
-| MCP Python SDK 1.30.0 (`stdio_client` + `ClientSession`) | **verified** | Negotiated protocol `2025-11-25`, listed the three tools, called `list_capsules` and `verify_capsule`. |
+| Plain JSON-RPC over a pipe (no SDK) | **verified** | `initialize`, `tools/list`, all three tools the server had then, and a refused `capsule` argument (`../etc`). The [offline walkthrough](#offline-check-a-sealed-and-a-tampered-capsule) repeats part of it. |
+| MCP Python SDK 1.30.0 (`stdio_client` + `ClientSession`) | **verified** | Negotiated protocol `2025-11-25`, listed the three tools the server had then, called `list_capsules` and `verify_capsule`. |
 | Claude Code 2.1.332 | **verified: connects** | `claude mcp add` registered the server and `claude mcp list` reported `✔ Connected`. Tool calls from inside a Claude Code conversation were **not** exercised. |
 | Claude Desktop | **not verified with this client** | Configuration shape below is from the client's own documentation. |
 | Cursor | **not verified with this client** | Same. |
 | VS Code | **not verified with this client** | Same. |
 
 "Verified" means only what the row says. If you confirm another client, a PR adding a row with the
-client version and what you ran is welcome.
+client version and what you ran is welcome. The fourth tool, `diff_capsules`, was added after these
+checks and is not part of them; the conformance gate in CI covers it, from the source tree and from
+the built wheel.
 
 ## Before you configure any client
 
@@ -187,13 +189,14 @@ Run it as `python client.py /abs/path/to/venv/bin/python /abs/path/to/capsules`.
 
 ## What the server exposes, and what it never does
 
-It exposes three tools, each annotated `readOnlyHint: true`, `destructiveHint: false`,
+It exposes four tools, each annotated `readOnlyHint: true`, `destructiveHint: false`,
 `idempotentHint: true` and `openWorldHint: false`:
 
 | Tool | Gives the client |
 |---|---|
 | `list_capsules` | Capsule directory names under the scope directories, and whether each has a seal (not whether it verifies). |
 | `get_capsule_summary` | Allowlisted manifest fields (run id, status, times, exit code, call counts), the names of withheld fields, and the evidence file names. It does not check the seal. |
+| `diff_capsules` | What two capsules' manifests claim, compared: summary fields that are the same, different or on one side only, and evidence files only on one side or with a different digest (by name; no digest value). It does not check either seal. |
 | `verify_capsule` | An offline seal check of one capsule, with each check's result and the reasons for a failure. |
 
 It never:

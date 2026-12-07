@@ -1,6 +1,6 @@
 """Read-only evidence lookups over an explicit capsule-directory scope (issue #244).
 
-**Experimental.** These are the three tools the stdio MCP evidence server
+**Experimental.** These are the four tools the stdio MCP evidence server
 (:mod:`novafabric.mcp.evidence_server`) exposes. They are plain functions over an
 :class:`EvidenceScope`, with no protocol code in them, so the safety rules can
 be tested without a client.
@@ -41,6 +41,7 @@ Errors a client can act on raise :class:`EvidenceToolError` with one of the
 from __future__ import annotations
 
 import datetime as _dt
+import hashlib
 import itertools
 import math
 import os
@@ -51,7 +52,11 @@ from pathlib import Path
 from typing import Any, Final
 
 from novafabric._capsule_fs import is_capsule_regular_file, iter_capsule_dirs
-from novafabric._capsule_manifest import CapsuleManifestError, read_capsule_manifest
+from novafabric._capsule_manifest import (
+    CapsuleManifest,
+    CapsuleManifestError,
+    read_capsule_manifest,
+)
 from novafabric._safe_path import (
     PathEscapeError,
     UnsafePathSegmentError,
@@ -86,6 +91,10 @@ MAX_ERRORS: Final[int] = 50
 MAX_NODES: Final[int] = 2000
 #: Most characters of text (strings and keys) one returned manifest value may hold.
 MAX_TEXT_CHARS: Final[int] = 64 * 1024
+#: Most ``evidence_digests`` entries ``diff_capsules`` reads from one manifest.
+MAX_DIGEST_ENTRIES: Final[int] = 10_000
+#: Deepest nesting ``diff_capsules`` walks when comparing two field values.
+MAX_COMPARE_DEPTH: Final[int] = 32
 
 #: A directory is a capsule when it holds one of these as a regular file.
 CAPSULE_MARKERS: Final[tuple[str, ...]] = ("capsule.yaml", "capsule.json", ".seal/manifest.dsse")
@@ -123,6 +132,13 @@ VERIFICATION_LEVEL: Final[str] = (
     "evidence digests, a carried Merkle inclusion proof and RFC 3161 token if present; "
     "no CA bundle, TSA anchor or sealer Merkle log is consulted, so signer identity "
     "and timestamp are at most self-asserted (see unanchored_claims)"
+)
+
+#: What ``diff_capsules`` compares, stated in every diff result.
+DIFF_BASIS: Final[str] = (
+    "what the two manifests claim: the summary fields and the evidence file digests; "
+    "no evidence file is opened and no seal is checked, so run verify_capsule on each "
+    "side before relying on a difference or a match"
 )
 
 INVALID_ARGUMENT: Final[str] = "invalid_argument"
@@ -229,6 +245,82 @@ def _walk(value: Any, depth: int, budget: _Budget) -> Any:
     text = str(value)
     budget.spend(len(text))
     return text
+
+
+def _fingerprint(value: Any) -> str | None:
+    """A digest of *value* for equality only (never returned), or None past the budget.
+
+    Every node is tagged with its type, so ``.inf`` and ``"inf"``, or a YAML
+    timestamp and the same text as a string, compare as different. Mapping
+    entries are order-independent. The walk spends a :class:`_Budget` and stops
+    at :data:`MAX_COMPARE_DEPTH`, so a YAML alias bomb or a self-referencing
+    alias costs at most the budget instead of expanding.
+    """
+    budget = _Budget()
+
+    def walk(node: Any, depth: int) -> bytes:
+        if depth > MAX_COMPARE_DEPTH:
+            raise _OverBudget
+        if node is None or isinstance(node, bool | int | float):
+            budget.spend()
+            token = f"{type(node).__name__}:{node!r}"
+        elif isinstance(node, str):
+            budget.spend(len(node))
+            token = "str:" + node
+        elif isinstance(node, _dt.datetime | _dt.date):
+            budget.spend()
+            token = f"{type(node).__name__}:{node.isoformat()}"
+        elif isinstance(node, dict):
+            budget.spend()
+            entries = sorted(walk(k, depth + 1) + walk(v, depth + 1) for k, v in node.items())
+            token = "dict:" + b"".join(entries).hex()
+        elif isinstance(node, list | tuple):
+            budget.spend()
+            token = "list:" + b"".join(walk(item, depth + 1) for item in node).hex()
+        else:
+            budget.spend()
+            token = f"other:{type(node).__name__}"
+        return hashlib.sha256(token.encode("utf-8", "surrogatepass")).digest()
+
+    try:
+        return walk(value, 0).hex()
+    except _OverBudget:
+        return None
+
+
+#: ``evidence_files.recorded`` values: whether a side's manifest lists evidence digests.
+RECORDED_PRESENT: Final[str] = "present"
+RECORDED_ABSENT: Final[str] = "absent"
+RECORDED_UNUSABLE: Final[str] = "unusable"
+
+
+def _digests(data: dict[str, Any]) -> tuple[str, dict[str, str]]:
+    """``(recorded, {name: sha256})`` from a manifest's ADR-0251 ``evidence_digests``.
+
+    Each entry is ``{"sha256": "sha256:<hex>", "size_bytes": n}``, keyed by a
+    capsule-relative path, and is compared by its ``sha256`` alone, as
+    ``nova verify`` does. The map is used only when every name is a string, every
+    entry carries a string ``sha256`` and there are at most
+    :data:`MAX_DIGEST_ENTRIES` entries; otherwise it is ``unusable`` and empty, and
+    no value in it is turned into text.
+    """
+    if "evidence_digests" not in data:
+        return RECORDED_ABSENT, {}
+    digests = data["evidence_digests"]
+    if not isinstance(digests, dict) or len(digests) > MAX_DIGEST_ENTRIES:
+        return RECORDED_UNUSABLE, {}
+    out: dict[str, str] = {}
+    for name, entry in digests.items():
+        sha = entry.get("sha256") if isinstance(entry, dict) else None
+        if not isinstance(name, str) or not isinstance(sha, str):
+            return RECORDED_UNUSABLE, {}
+        out[name] = sha
+    return RECORDED_PRESENT, out
+
+
+def _name_list(names: list[str]) -> dict[str, Any]:
+    """Sorted *names*, at most :data:`MAX_ITEMS` of them, with the full count."""
+    return {"names": names[:MAX_ITEMS], "count": len(names), "truncated": len(names) > MAX_ITEMS}
 
 
 def _int_arg(name: str, value: object, *, default: int, low: int, high: int) -> int:
@@ -419,16 +511,7 @@ class EvidenceScope:
     def get_capsule_summary(self, capsule: object, root: object = None) -> dict[str, Any]:
         """Allowlisted manifest fields of one capsule; never content, never verified here."""
         index, directory = self.resolve(capsule, root)
-        try:
-            manifest = read_capsule_manifest(directory, operation=_OPERATION)
-        except CapsuleManifestError as exc:
-            raise EvidenceToolError(
-                CAPSULE_UNREADABLE,
-                f"the capsule manifest {exc.rel} is present but cannot be used "
-                "(a link, special file, over-size or not a mapping)",
-            ) from None
-        if manifest is None:
-            raise EvidenceToolError(CAPSULE_UNREADABLE, "the capsule has no manifest")
+        manifest = self._read_manifest(directory)
         data = manifest.data
         fields = {key: _bounded(data[key]) for key in SUMMARY_FIELDS if key in data}
         withheld = sorted(
@@ -455,6 +538,116 @@ class EvidenceScope:
                 "evidence_files": _bounded(evidence_files),
             }
         )
+
+    @staticmethod
+    def _read_manifest(directory: Path) -> CapsuleManifest:
+        """The capsule's manifest (the signed payload when sealed), or a tool error."""
+        try:
+            manifest = read_capsule_manifest(directory, operation=_OPERATION)
+        except CapsuleManifestError as exc:
+            raise EvidenceToolError(
+                CAPSULE_UNREADABLE,
+                f"the capsule manifest {exc.rel} is present but cannot be used "
+                "(a link, special file, over-size or not a mapping)",
+            ) from None
+        if manifest is None:
+            raise EvidenceToolError(CAPSULE_UNREADABLE, "the capsule has no manifest")
+        return manifest
+
+    def diff_capsules(
+        self,
+        capsule_a: object,
+        capsule_b: object,
+        root_a: object = None,
+        root_b: object = None,
+    ) -> dict[str, Any]:
+        """Compare what two manifests claim: summary fields and evidence digests.
+
+        Opens no evidence file and returns no digest value; fields outside
+        :data:`SUMMARY_FIELDS` are not compared. The claims are not verified.
+        """
+        index_a, dir_a, manifest_a = self._diff_side("a", capsule_a, root_a)
+        index_b, dir_b, manifest_b = self._diff_side("b", capsule_b, root_b)
+        data_a, data_b = manifest_a.data, manifest_b.data
+
+        same: list[str] = []
+        different: dict[str, Any] = {}
+        only_a: dict[str, Any] = {}
+        only_b: dict[str, Any] = {}
+        not_compared: list[str] = []
+        for key in SUMMARY_FIELDS:
+            if key in data_a and key in data_b:
+                print_a, print_b = _fingerprint(data_a[key]), _fingerprint(data_b[key])
+                if print_a is None or print_b is None:
+                    not_compared.append(key)
+                elif print_a == print_b:
+                    same.append(key)
+                else:
+                    different[key] = {"a": _bounded(data_a[key]), "b": _bounded(data_b[key])}
+            elif key in data_a:
+                only_a[key] = _bounded(data_a[key])
+            elif key in data_b:
+                only_b[key] = _bounded(data_b[key])
+
+        recorded_a, digests_a = _digests(data_a)
+        recorded_b, digests_b = _digests(data_b)
+        files_only_a: list[str] = []
+        files_only_b: list[str] = []
+        digest_differs: list[str] = []
+        same_count = 0
+        if recorded_a == recorded_b == RECORDED_PRESENT:
+            files_only_a = sorted(set(digests_a) - set(digests_b))
+            files_only_b = sorted(set(digests_b) - set(digests_a))
+            common = set(digests_a) & set(digests_b)
+            digest_differs = sorted(n for n in common if digests_a[n] != digests_b[n])
+            same_count = len(common) - len(digest_differs)
+
+        def side(index: int, directory: Path, manifest: CapsuleManifest) -> dict[str, Any]:
+            return {
+                "root": index,
+                "capsule": directory.name,
+                "manifest_source": manifest.source,
+                "sealed": manifest.sealed,
+            }
+
+        result = self._clean(
+            {
+                "a": side(index_a, dir_a, manifest_a),
+                "b": side(index_b, dir_b, manifest_b),
+                "signature_checked": False,
+                "basis": DIFF_BASIS,
+                "fields": {
+                    "same": same,
+                    "different": different,
+                    "only_a": only_a,
+                    "only_b": only_b,
+                    "not_compared": not_compared,
+                },
+                "evidence_files": {
+                    "recorded": {"a": recorded_a, "b": recorded_b},
+                    "only_a": _name_list(files_only_a),
+                    "only_b": _name_list(files_only_b),
+                    "digest_differs": _name_list(digest_differs),
+                    "same_count": same_count,
+                },
+            }
+        )
+        # Values are compared whole but shown cut, masked and bounded: say so when
+        # two different values look the same once shown.
+        for shown in result["fields"]["different"].values():
+            shown["display_identical"] = shown["a"] == shown["b"]
+        return result
+
+    def _diff_side(
+        self, side: str, capsule: object, root: object
+    ) -> tuple[int, Path, CapsuleManifest]:
+        """Resolve and read one side of a diff; a refusal names the side."""
+        try:
+            index, directory = self.resolve(capsule, root)
+            return index, directory, self._read_manifest(directory)
+        except EvidenceToolError as exc:
+            message = exc.message.replace("; pass root", f"; pass root_{side}")
+            raise EvidenceToolError(exc.code, f"capsule_{side}: {message}") from None
 
     def verify_capsule(self, capsule: object, root: object = None) -> dict[str, Any]:
         """Verify one capsule offline, from the capsule alone. Fails closed."""

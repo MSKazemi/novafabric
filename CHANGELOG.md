@@ -13,12 +13,22 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Added
 
+- **`diff_capsules` on the MCP evidence server (#244, experimental).** A fourth read-only tool
+  compares what two capsules' manifests claim: the summary fields that are the same, different or
+  on one side only, and the evidence files that are on one side only or have a different digest.
+  It opens no evidence file and returns no digest value, prompt, response or path. It does not
+  check either seal: `signature_checked` is always `false`, and the result says to run
+  `verify_capsule` on each side. A sealed side is read from its signed payload. Values are compared
+  whole and by type, within the summary's size budget: a field past it, such as a YAML alias bomb,
+  is listed as `not_compared` instead of being expanded. The conformance gate runs every hostile
+  capsule through it on both sides. A lineage tool is not implemented yet.
+
 - **Two read-only Claude Code skills, `novafabric-audit` and `novafabric-debug` (experimental).**
-  They answer questions about recorded Run Capsules through the evidence server's three tools
-  (`list_capsules`, `get_capsule_summary`, `verify_capsule`), and every answer separates recorded
-  evidence, derived inference and unknown or unsupported operations. They never replay, redact,
-  delete or show prompt text, and say "unsupported here" for a diff, lineage or replay question,
-  because the server has no such tool yet. The CLI fallback (`nova validate`, `nova verify`)
+  They answer questions about recorded Run Capsules through the evidence server's read-only tools
+  (`list_capsules`, `get_capsule_summary`, `diff_capsules`, `verify_capsule`), and every answer
+  separates recorded evidence, derived inference and unknown or unsupported operations. They never
+  replay, redact, delete or show prompt text, and say "unsupported here" for a lineage, replay or
+  content-level diff question, because the server has no such tool yet. The CLI fallback (`nova validate`, `nova verify`)
   changes no capsule, but it may send configured events or a critical seal-failure alert, and
   the skills say so. The plugin is now 0.3.0. Tests pin the tool and argument names to the
   server's `tools/list`, allow only `nova validate`, `verify` and `mcp`, pin the debug skill's

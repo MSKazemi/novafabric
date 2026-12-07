@@ -50,6 +50,7 @@ PARTS = ("Recorded evidence", "Derived inference", "Unknown or unsupported")
 
 _TOOL_NAMES = {tool["name"]: tool for tool in TOOLS}
 _MCP_REF = re.compile(r"mcp__[A-Za-z0-9-]+__([a-z_]+)")
+_EVIDENCE_TOOL = re.compile(r"`(" + "|".join(_TOOL_NAMES) + r")`")
 _TABLE_ROW = re.compile(r"^\|\s*`([a-z_]+)`\s*\|\s*([^|]*)\|", re.M)
 _FENCED = re.compile(r"^```[^\n]*\n(.*?)^```", re.M | re.S)
 _NOVA_CMD = re.compile(r"(?<![\w/.-])nova\s+([a-z][a-z0-9-]*)(\s+--help\b)?")
@@ -107,11 +108,11 @@ def part_problems(text: str) -> list[str]:
 def test_skill_exists_and_names_only_declared_tools(name: str) -> None:
     text = skill_text(name)
     assert tool_problems(text) == []
-    named = set(re.findall(r"`(list_capsules|get_capsule_summary|verify_capsule)`", text))
+    named = set(_EVIDENCE_TOOL.findall(text))
     assert named, "the skill no longer names any evidence tool"
 
 
-def test_the_audit_skill_lists_all_three_tools_with_their_arguments() -> None:
+def test_the_audit_skill_lists_every_tool_with_its_arguments() -> None:
     rows = dict(_TABLE_ROW.findall(skill_text("novafabric-audit")))
     assert set(rows) == set(_TOOL_NAMES)
     for tool, cell in rows.items():
@@ -122,7 +123,7 @@ def test_the_audit_skill_lists_all_three_tools_with_their_arguments() -> None:
 @pytest.mark.parametrize("name", SKILL_NAMES)
 def test_every_tool_the_skills_name_is_read_only(name: str) -> None:
     text = skill_text(name)
-    for tool in set(re.findall(r"`(list_capsules|get_capsule_summary|verify_capsule)`", text)):
+    for tool in set(_EVIDENCE_TOOL.findall(text)):
         annotations = _TOOL_NAMES[tool]["annotations"]
         assert annotations["readOnlyHint"] is True
         assert annotations["destructiveHint"] is False

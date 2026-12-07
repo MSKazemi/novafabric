@@ -93,8 +93,13 @@ NOT_RESULT_FIELDS = frozenset(
     {
         "list_capsules",
         "get_capsule_summary",
+        "diff_capsules",
         "verify_capsule",
         "capsule",
+        "capsule_a",
+        "capsule_b",
+        "root_a",
+        "root_b",
         "cursor",
         "limit",
         "root",
@@ -134,10 +139,13 @@ def test_every_result_field_the_skills_name_is_returned(
     runs.mkdir()
     sealed(runs, "r1")
     scope = EvidenceScope.from_paths([runs])
+    diff = scope.diff_capsules("r1", "r1")
     keys = (
         set(scope.verify_capsule("r1"))
         | set(scope.get_capsule_summary("r1"))
         | set(scope.list_capsules())
+        | set(diff)
+        | {f"{part}.{key}" for part in ("fields", "evidence_files") for key in diff[part]}
     )
     keys |= {f"fields.{name}" for name in SUMMARY_FIELDS}
     names = _skill_field_names()
