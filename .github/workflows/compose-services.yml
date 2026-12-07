@@ -1,0 +1,76 @@
+name: compose-services
+
+# Starts the optional services of the source Compose stack for real (#231):
+# the `prod` profile (ClickHouse, NATS, Kafka, PgBouncer, JanusGraph) and the
+# `age` profile (Apache AGE), beside PostgreSQL. Before this job nothing started
+# them, and two had never worked (Kafka refused its listener address, JanusGraph's
+# healthcheck called a tool its image lacks).
+#
+# scripts/compose_services_smoke.py generates the secrets with
+# scripts/compose_bootstrap.py, starts the seven services under a project name of
+# its own, and checks that each is healthy and hardened as the Compose file says
+# (all capabilities dropped bar a fixed allowance, no-new-privileges, a read-only
+# root except Kafka's, ports on 127.0.0.1 only and answering their protocol,
+# PostgreSQL on the internal network only); that PgBouncer refuses a wrong
+# password; that data written to PostgreSQL (through PgBouncer), ClickHouse, AGE
+# and Kafka survives removing and recreating the containers; and that no secret
+# or permission error reaches the logs. It removes its project and volumes at the
+# end, also after a failure or a cancelled run.
+#
+# The `nova` service is not started here: release-toolchain.yml and helm-kind.yml
+# build its image, and verify-release.yml deploys the release bundle.
+#
+# Weekly as well as on changes: several images float on a minor tag
+# (clickhouse 24.12-alpine, nats 2.10-alpine), so a new patch image can break a
+# service with no change in this repository. A failed scheduled run opens an
+# issue through scheduled-run-alerts.yml.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "deploy/docker/docker-compose.yml"
+      - "scripts/compose_services_smoke.py"
+      - "scripts/compose_bootstrap.py"
+      - ".github/workflows/compose-services.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "deploy/docker/docker-compose.yml"
+      - "scripts/compose_services_smoke.py"
+      - "scripts/compose_bootstrap.py"
+      - ".github/workflows/compose-services.yml"
+  schedule:
+    - cron: "30 4 * * 1" # Mondays 04:30 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A pull request cancels its own older run; every other run is grouped by its
+# commit, so a run on main is never cancelled by another commit's run.
+concurrency:
+  group: compose-services-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  smoke:
+    name: compose services (prod + age profiles)
+    runs-on: ubuntu-24.04
+    # CI and every other action belong to the PUBLIC repository. The private
+    # mirror carries the same .github/ tree, so without this it runs the whole
+    # suite again on billable minutes and leaves that repo permanently red.
+    if: github.repository == 'MSKazemi/novafabric'
+    # Pulling seven images and two starts with JanusGraph's warm-up: ~10 min. The
+    # script's own worst case (pull 15 min, two `up --wait` of 9 min, teardown 5)
+    # stays under this, so a hung step fails in the script and still tears down.
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Start the optional services and check them
+        run: python3 -I scripts/compose_services_smoke.py --workdir "$RUNNER_TEMP/compose-services"

@@ -13,10 +13,10 @@ scripts/compose_bundle_smoke.py; these tests keep the files from drifting.
 
 The source tree's optional services (the ``prod`` and ``age`` profiles) drop
 every capability and cannot escalate. Each runs read-only except Kafka, and
-adds back only what its entrypoint needs. CI never starts them: they were
-checked live on fresh volumes and again after a stop and start, with clients in
-another container and on the host (a ClickHouse row over HTTP, a Kafka message,
-a graph and JanusGraph's store survived; no permission error logged).
+adds back only what its entrypoint needs. These tests read the files; the
+running containers are checked by ``scripts/compose_services_smoke.py``
+(``compose-services.yml``), which starts the services and reads ``docker
+inspect``.
 """
 
 from __future__ import annotations
@@ -258,3 +258,11 @@ def test_janusgraph_health_uses_a_tool_the_image_has() -> None:
     test = _load(SOURCE)["services"]["janusgraph"]["healthcheck"]["test"]
     assert "nc" not in " ".join(test).split()
     assert test[:3] == ["CMD", "bash", "-c"]
+
+
+@pytest.mark.parametrize("name", ["postgres", "age"])
+def test_a_postgres_healthcheck_asks_over_tcp(name: str) -> None:
+    """On a fresh volume the image first runs a temporary server on the Unix socket only:
+    ``pg_isready`` over the socket reports that one ready, before the real server listens."""
+    test = " ".join(_load(SOURCE)["services"][name]["healthcheck"]["test"])
+    assert "pg_isready -h 127.0.0.1" in test
