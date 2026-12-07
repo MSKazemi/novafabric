@@ -30,7 +30,7 @@ before submitting, because they change; the items below were checked against the
 Every claim in the listing's `title` and `description` (the registry caps `description` at 100
 characters) must be true of the release being listed. Check each before submitting:
 
-- [ ] Read-only: four tools, all annotated `readOnlyHint: true` and `openWorldHint: false` (see
+- [ ] Read-only: five tools, all annotated `readOnlyHint: true` and `openWorldHint: false` (see
   `TOOLS` in `src/novafabric/mcp/evidence_server.py`).
 - [ ] Offline: no network use, no subprocess, no writes. The
   [offline walkthrough](mcp-client-setup.md#offline-check-a-sealed-and-a-tampered-capsule) runs with

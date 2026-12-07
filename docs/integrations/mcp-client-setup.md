@@ -28,9 +28,9 @@ a clean virtual environment (the version string still reads `0.109.0`):
 | VS Code | **not verified with this client** | Same. |
 
 "Verified" means only what the row says. If you confirm another client, a PR adding a row with the
-client version and what you ran is welcome. The fourth tool, `diff_capsules`, was added after these
-checks and is not part of them; the conformance gate in CI covers it, from the source tree and from
-the built wheel.
+client version and what you ran is welcome. The fourth and fifth tools, `diff_capsules` and
+`get_capsule_lineage`, were added after these checks and are not part of them; the conformance gate
+in CI covers them, from the source tree and from the built wheel.
 
 ## Before you configure any client
 
@@ -189,7 +189,7 @@ Run it as `python client.py /abs/path/to/venv/bin/python /abs/path/to/capsules`.
 
 ## What the server exposes, and what it never does
 
-It exposes four tools, each annotated `readOnlyHint: true`, `destructiveHint: false`,
+It exposes five tools, each annotated `readOnlyHint: true`, `destructiveHint: false`,
 `idempotentHint: true` and `openWorldHint: false`:
 
 | Tool | Gives the client |
@@ -197,6 +197,7 @@ It exposes four tools, each annotated `readOnlyHint: true`, `destructiveHint: fa
 | `list_capsules` | Capsule directory names under the scope directories, and whether each has a seal (not whether it verifies). |
 | `get_capsule_summary` | Allowlisted manifest fields (run id, status, times, exit code, call counts), the names of withheld fields, and the evidence file names. It does not check the seal. |
 | `diff_capsules` | What two capsules' manifests claim, compared: summary fields that are the same, different or on one side only, and evidence files only on one side or with a different digest (by name; no digest value). It does not check either seal. |
+| `get_capsule_lineage` | The lineage edges recorded inside one capsule, structural fields only (ids, edge type, direction, endpoint kind, run id, asset reference), and the manifest's parent, replay and session links. Free-form blocks, registry locations, and values not of their field's form (paths, URLs, sentences) are withheld and named. It does not read the registry lineage store and does not check the seal. |
 | `verify_capsule` | An offline seal check of one capsule, with each check's result and the reasons for a failure. |
 
 It never:

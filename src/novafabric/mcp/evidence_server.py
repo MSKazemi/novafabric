@@ -9,12 +9,14 @@ Run it as::
 
 An MCP client (an IDE assistant, an agent host) starts this process and talks
 newline-delimited JSON-RPC 2.0 over its stdin/stdout, the MCP stdio transport.
-It offers four tools, all implemented in :mod:`novafabric.mcp.evidence_tools`:
+It offers five tools, all implemented in :mod:`novafabric.mcp.evidence_tools`:
 
 * ``list_capsules`` — the capsules directly under the scope directories, paged;
 * ``get_capsule_summary`` — allowlisted manifest fields of one capsule;
 * ``diff_capsules`` — what two manifests claim, compared: summary fields and
   evidence file digests, with no digest value or content returned;
+* ``get_capsule_lineage`` — one capsule's own lineage edges (structural fields
+  only, paged) and its run links; the registry lineage store is not read;
 * ``verify_capsule`` — offline seal verification of one capsule, from the
   capsule alone.
 
@@ -210,6 +212,31 @@ TOOLS: Final[list[dict[str, Any]]] = [
         "annotations": _READ_ONLY,
     },
     {
+        "name": "get_capsule_lineage",
+        "title": "Show one capsule's own lineage",
+        "description": (
+            "Return the lineage edges recorded inside one capsule (lineage.jsonl), one "
+            "page at a time, as structural fields only (ids, edge type, direction, "
+            "endpoint kind, run id, asset reference), plus the manifest's parent, replay "
+            "and session links. Free-form blocks, registry locations, and any value not of "
+            "its field's expected form (such as a path, URL or sentence) are left out and "
+            "named. The registry lineage store is not read. Does not check the seal: use "
+            "verify_capsule."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "capsule": _CAPSULE_ARGS["capsule"],
+                "root": _CAPSULE_ARGS["root"],
+                "cursor": {"type": "string", "description": "next_cursor from a previous page."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+            },
+            "required": ["capsule"],
+            "additionalProperties": False,
+        },
+        "annotations": _READ_ONLY,
+    },
+    {
         "name": "verify_capsule",
         "title": "Verify one capsule offline",
         "description": (
@@ -231,6 +258,7 @@ _TOOL_ARGS: Final[dict[str, frozenset[str]]] = {
     "list_capsules": frozenset({"root", "cursor", "limit"}),
     "get_capsule_summary": frozenset({"capsule", "root"}),
     "diff_capsules": frozenset({"capsule_a", "capsule_b", "root_a", "root_b"}),
+    "get_capsule_lineage": frozenset({"capsule", "root", "cursor", "limit"}),
     "verify_capsule": frozenset({"capsule", "root"}),
 }
 
@@ -463,6 +491,13 @@ class EvidenceServer:
                     arguments.get("capsule_b"),
                     arguments.get("root_a"),
                     arguments.get("root_b"),
+                )
+            elif name == "get_capsule_lineage":
+                outcome.payload = self._scope.get_capsule_lineage(
+                    arguments.get("capsule"),
+                    arguments.get("root"),
+                    arguments.get("cursor"),
+                    arguments.get("limit"),
                 )
             else:
                 outcome.payload = self._scope.verify_capsule(

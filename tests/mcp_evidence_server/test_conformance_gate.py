@@ -63,7 +63,13 @@ ENV_CANARY = "ENV-CANARY-NEVER-RETURNED"
 #: Content of a file outside every scope, reachable only through a link.
 OUTSIDE = "OUTSIDE-SCOPE-NEVER-RETURNED"
 
-_TOOL_NAMES = {"list_capsules", "get_capsule_summary", "diff_capsules", "verify_capsule"}
+_TOOL_NAMES = {
+    "list_capsules",
+    "get_capsule_summary",
+    "diff_capsules",
+    "get_capsule_lineage",
+    "verify_capsule",
+}
 
 
 # -- session helpers ---------------------------------------------------------
@@ -211,6 +217,30 @@ def hostile(
     )
     with (runs / "plain" / "tool-calls.jsonl").open("w") as fh:
         fh.write(json.dumps({"tool": "t", "arguments": {"q": TOOL_ARGUMENT, "k": SECRET}}) + "\n")
+    # A lineage file carrying content, secrets, an outside path and a host in the
+    # free-form slots and in the allowlisted ones, plus a line that is not JSON.
+    hostile_edge = {
+        "schema_version": "1.0.0",
+        "edge_id": f"{PROMPT} {SECRET}",
+        "edge_type": f"spawned {TOOL_ARGUMENT}",
+        "direction": "source_to_target",
+        "created_at": f"2026-12-07 {ENV_CANARY}",
+        "capsule_run_id": str(outside),
+        # A host with a port is not id-shaped; an id-shaped string is returned as recorded.
+        "emitter": {"name": "build-host-7:22", "version": "1.0.0", "host": "build-host-7"},
+        "source": {"kind": "run", "run_id": "plain", "artifact_ref": {"text": PROMPT}},
+        "target": {
+            "kind": "asset",
+            "asset_ref": str(outside / "secret.txt"),
+            "registry": "https://build-host-7/registry",
+        },
+        "facets": {"arguments": TOOL_ARGUMENT, "env": ENV_CANARY},
+        "attributes": {"key": SECRET},
+        "evidence_refs": [f"{SECRET}.jsonl", str(outside / "secret.txt")],
+    }
+    (runs / "plain" / "lineage.jsonl").write_text(
+        json.dumps(hostile_edge) + "\n" + f"not json {PROMPT}\n"
+    )
     make_sealed(runs, "sealed")
     tampered = make_sealed(runs, "tampered")
     with (tampered / "model-calls.jsonl").open("a") as fh:
@@ -384,9 +414,14 @@ def test_the_server_advertises_exactly_what_it_implements(runs: Path) -> None:
         "root_b": 0,
     }
     messages: list[object] = []
+    # Each paged tool has its own cursor form.
+    cursors = {"list_capsules": "0/a", "get_capsule_lineage": "e:0"}
     for index, tool in enumerate(TOOLS):
         declared = tool["inputSchema"]["properties"]
-        messages.append(_tool_call(index * 10, tool["name"], {k: valid[k] for k in declared}))
+        arguments = {k: valid[k] for k in declared}
+        if "cursor" in arguments:
+            arguments["cursor"] = cursors[tool["name"]]
+        messages.append(_tool_call(index * 10, tool["name"], arguments))
         messages.append(_tool_call(index * 10 + 1, tool["name"], {"path": "/etc/passwd"}))
         if tool["inputSchema"].get("required"):
             messages.append(_tool_call(index * 10 + 2, tool["name"], {}))
@@ -435,6 +470,8 @@ def test_no_result_or_refusal_leaks_content_secrets_env_or_paths(
         for tool in ("get_capsule_summary", "verify_capsule"):
             messages.append(_tool_call(req, tool, {"capsule": name, "root": 0}))
             req += 1
+        messages.append(_tool_call(req, "get_capsule_lineage", {"capsule": name, "root": 0}))
+        req += 1
         # Each hostile capsule on either side of a diff, against the content-heavy one.
         for pair in ((name, "plain"), ("plain", name)):
             arguments = {"capsule_a": pair[0], "capsule_b": pair[1], "root_a": 0, "root_b": 0}
@@ -465,6 +502,32 @@ def test_no_result_or_refusal_leaks_content_secrets_env_or_paths(
         for call, reply in zip(messages, responses, strict=True)
         if isinstance(call, dict) and call.get("params", {}).get("name") == "diff_capsules"
     }
+    lineages = [
+        reply
+        for call, reply in zip(messages, responses, strict=True)
+        if isinstance(call, dict)
+        and call.get("params", {}).get("name") == "get_capsule_lineage"
+        and call["params"]["arguments"]["capsule"] == "plain"
+    ]
+    is_error, plain_lineage = _tool_payload(lineages[0], version)
+    assert is_error is False, plain_lineage
+    assert plain_lineage["count"] == 1 and plain_lineage["skipped_lines"] == 1
+    assert plain_lineage["edges"][0]["source"] == {"kind": "run", "run_id": "plain"}
+    assert set(plain_lineage["withheld_edge_fields"]["names"]) >= {
+        "attributes",
+        "capsule_run_id",
+        "created_at",
+        "edge_id",
+        "edge_type",
+        "emitter.host",
+        "emitter.name",
+        "evidence_refs",
+        "facets",
+        "source.artifact_ref",
+        "target.asset_ref",
+        "target.registry",
+    }
+
     is_error, plain_vs_sealed = _tool_payload(diffs[("plain", "sealed")], version)
     assert is_error is False, plain_vs_sealed
     assert plain_vs_sealed["evidence_files"]["recorded"] == {"a": "present", "b": "present"}

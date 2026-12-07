@@ -202,6 +202,7 @@ def test_the_official_mcp_client_can_use_the_server(
         "list_capsules",
         "get_capsule_summary",
         "diff_capsules",
+        "get_capsule_lineage",
         "verify_capsule",
     ]
     assert all(out["read_only"])

@@ -1,6 +1,6 @@
 """Read-only evidence lookups over an explicit capsule-directory scope (issue #244).
 
-**Experimental.** These are the four tools the stdio MCP evidence server
+**Experimental.** These are the five tools the stdio MCP evidence server
 (:mod:`novafabric.mcp.evidence_server`) exposes. They are plain functions over an
 :class:`EvidenceScope`, with no protocol code in them, so the safety rules can
 be tested without a client.
@@ -43,15 +43,22 @@ from __future__ import annotations
 import datetime as _dt
 import hashlib
 import itertools
+import json
 import math
 import os
+import re
 import stat
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
-from novafabric._capsule_fs import is_capsule_regular_file, iter_capsule_dirs
+from novafabric._capsule_fs import (
+    CapsuleEntryError,
+    is_capsule_regular_file,
+    iter_capsule_dirs,
+    read_capsule_file,
+)
 from novafabric._capsule_manifest import (
     CapsuleManifest,
     CapsuleManifestError,
@@ -95,6 +102,14 @@ MAX_TEXT_CHARS: Final[int] = 64 * 1024
 MAX_DIGEST_ENTRIES: Final[int] = 10_000
 #: Deepest nesting ``diff_capsules`` walks when comparing two field values.
 MAX_COMPARE_DEPTH: Final[int] = 32
+#: Largest ``lineage.jsonl`` ``get_capsule_lineage`` reads; a larger one is ``unusable``.
+MAX_LINEAGE_BYTES: Final[int] = 16 * 1024 * 1024
+#: ``get_capsule_lineage`` page size when the client gives none, and the largest allowed.
+DEFAULT_LINEAGE_PAGE: Final[int] = 50
+MAX_LINEAGE_PAGE: Final[int] = 200
+#: Most non-blank lines one ``get_capsule_lineage`` page reads; a page that reaches it
+#: ends early with a ``next_cursor``, so a file of unusable lines cannot stall a call.
+MAX_LINEAGE_SCAN_LINES: Final[int] = 10_000
 
 #: A directory is a capsule when it holds one of these as a regular file.
 CAPSULE_MARKERS: Final[tuple[str, ...]] = ("capsule.yaml", "capsule.json", ".seal/manifest.dsse")
@@ -140,6 +155,59 @@ DIFF_BASIS: Final[str] = (
     "no evidence file is opened and no seal is checked, so run verify_capsule on each "
     "side before relying on a difference or a match"
 )
+
+#: What ``get_capsule_lineage`` reads, stated in every lineage result.
+LINEAGE_BASIS: Final[str] = (
+    "this capsule's own lineage.jsonl and the run links in its manifest; the registry "
+    "lineage store outside the scope is not read, so cross-run lineage recorded only "
+    "there is not shown; the file is not checked against the seal, so run "
+    "verify_capsule before relying on it"
+)
+#: Manifest fields that link this run to others, returned by ``get_capsule_lineage``.
+RUN_LINK_FIELDS: Final[tuple[str, ...]] = (
+    "parent_run_id",
+    "replay_of_run_id",
+    "replay_mode",
+    "session_id",
+)
+#: Edge fields returned as strings; every other top-level field is withheld by name.
+EDGE_STRING_FIELDS: Final[tuple[str, ...]] = (
+    "schema_version",
+    "edge_id",
+    "edge_type",
+    "direction",
+    "created_at",
+    "confidence",
+    "capsule_run_id",
+)
+#: Endpoint (``source``/``target``) fields returned; ``registry`` and ``artifact_ref``
+#: are withheld (a registry URL names a host; an artifact reference is free-form).
+ENDPOINT_FIELDS: Final[tuple[str, ...]] = ("kind", "run_id", "asset_ref")
+#: The values ``schemas/lineage-edge.schema.json`` allows (``edge_type`` includes the
+#: legacy values the writer still emits); a value outside them is withheld by name.
+EDGE_TYPES: Final[frozenset[str]] = frozenset(
+    {
+        "contains",
+        "spawned",
+        "delegated_to",
+        "replayed_from",
+        "member_of_session",
+        "wrote_memory",
+        "read_memory",
+        "migration_source",
+        "consumed",
+        "produced_by",
+        "derived_from",
+        "evaluated_by",
+        "attested_by",
+        "depends_on",
+    }
+)
+EDGE_DIRECTIONS: Final[frozenset[str]] = frozenset({"source_to_target", "target_to_source"})
+ENDPOINT_KINDS: Final[frozenset[str]] = frozenset(
+    {"run", "asset", "artifact", "external", "attestation"}
+)
+EDGE_CONFIDENCES: Final[frozenset[str]] = frozenset({"observed", "inferred", "declared"})
 
 INVALID_ARGUMENT: Final[str] = "invalid_argument"
 OUTSIDE_SCOPE: Final[str] = "outside_scope"
@@ -327,6 +395,169 @@ def _digests(data: dict[str, Any]) -> tuple[str, dict[str, str]]:
 def _name_list(names: list[str]) -> dict[str, Any]:
     """Sorted *names*, at most :data:`MAX_ITEMS` of them, with the full count."""
     return {"names": names[:MAX_ITEMS], "count": len(names), "truncated": len(names) > MAX_ITEMS}
+
+
+#: An id, version or asset reference (ULIDs, ``name@1.0.0``, ``0.110.0.dev3+g1``): no
+#: separator a path, URL, host or sentence needs (``/``, ``\\``, ``:``, space).
+_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}")
+#: An asset reference: ``name@version``, or typed and pinned as
+#: ``model:foo@1.0.0+sha256:<hex>``. Like a token, but ``:`` is allowed.
+_ASSET_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@+:-]{0,255}")
+#: An ISO 8601 timestamp, as the lineage writer records ``created_at``.
+_TIMESTAMP = re.compile(
+    r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:?\d{2})?"
+)
+#: A capsule-relative file name: up to four segments, no ``..``, no absolute path.
+_CAPSULE_REF = re.compile(
+    r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}(?:/[A-Za-z0-9][A-Za-z0-9._-]{0,127}){0,3}"
+)
+#: A field name shown in ``withheld_edge_fields``; any other name is shown as
+#: :data:`UNNAMED_FIELD`, so a key cannot carry content into the result.
+_FIELD_NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+UNNAMED_FIELD: Final[str] = "<unnamed field>"
+#: The cursor form ``get_capsule_lineage`` returns: a byte offset into the file.
+_LINEAGE_CURSOR = re.compile(r"e:([0-9]{1,12})")
+
+
+def _token(value: object) -> str | None:
+    return value if isinstance(value, str) and _TOKEN.fullmatch(value) else None
+
+
+def _asset_ref(value: object) -> str | None:
+    return value if isinstance(value, str) and _ASSET_REF.fullmatch(value) else None
+
+
+def _member(allowed: frozenset[str]) -> Callable[[object], str | None]:
+    def check(value: object) -> str | None:
+        return value if isinstance(value, str) and value in allowed else None
+
+    return check
+
+
+def _timestamp(value: object) -> str | None:
+    return value if isinstance(value, str) and _TIMESTAMP.fullmatch(value) else None
+
+
+#: Each returned top-level edge field and the check its value must pass.
+_EDGE_CHECKS: Final[dict[str, Callable[[object], str | None]]] = {
+    "schema_version": _token,
+    "edge_id": _token,
+    "edge_type": _member(EDGE_TYPES),
+    "direction": _member(EDGE_DIRECTIONS),
+    "created_at": _timestamp,
+    "confidence": _member(EDGE_CONFIDENCES),
+    "capsule_run_id": _token,
+}
+_ENDPOINT_CHECKS: Final[dict[str, Callable[[object], str | None]]] = {
+    "kind": _member(ENDPOINT_KINDS),
+    "run_id": _token,
+    "asset_ref": _asset_ref,
+}
+
+
+def _field_name(name: object) -> str:
+    text = str(name)
+    return text if _FIELD_NAME.fullmatch(text) else UNNAMED_FIELD
+
+
+def _edge_view(record: dict[str, Any], withheld: set[str]) -> dict[str, Any]:
+    """The structural fields of one lineage edge whose values have their expected form.
+
+    A field outside the allowlist, or an allowlisted field whose value is not of its
+    expected form (an enum member, an id-shaped token, a timestamp, a capsule-relative
+    file name), is left out and its name added to *withheld*. Values are never
+    rewritten: they are returned exactly or not at all.
+    """
+    view: dict[str, Any] = {}
+    allowed = {*_EDGE_CHECKS, "emitter", "source", "target", "evidence_refs"}
+    for key in record:
+        if key not in allowed:
+            withheld.add(_field_name(key))
+    for key, check in _EDGE_CHECKS.items():
+        if key in record:
+            value = check(record[key])
+            if value is None:
+                withheld.add(key)
+            else:
+                view[key] = value
+    emitter = record.get("emitter")
+    if "emitter" in record and not isinstance(emitter, dict):
+        withheld.add("emitter")
+    elif isinstance(emitter, dict):
+        shown: dict[str, str] = {}
+        for key, item in emitter.items():
+            value = _token(item) if key in ("name", "version") else None
+            if value is None:
+                withheld.add("emitter." + _field_name(key))
+            else:
+                shown[key] = value
+        view["emitter"] = shown
+    for end in ("source", "target"):
+        endpoint: dict[str, Any] = record[end]
+        shown = {}
+        for key, item in endpoint.items():
+            endpoint_check = _ENDPOINT_CHECKS.get(key)
+            value = endpoint_check(item) if endpoint_check is not None else None
+            if value is None:
+                withheld.add(f"{end}." + _field_name(key))
+            else:
+                shown[key] = value
+        view[end] = shown
+    if "evidence_refs" in record:
+        refs = record["evidence_refs"]
+        kept = (
+            [ref for ref in refs if isinstance(ref, str) and _CAPSULE_REF.fullmatch(ref)]
+            if isinstance(refs, list)
+            else []
+        )
+        if not isinstance(refs, list) or len(kept) < len(refs) or len(kept) > MAX_ITEMS:
+            withheld.add("evidence_refs")
+        view["evidence_refs"] = kept[:MAX_ITEMS]
+    return view
+
+
+def _lineage_page(
+    data: bytes, start: int, page: int
+) -> tuple[list[dict[str, Any]], int, int | None]:
+    """Up to *page* usable edge records of ``lineage.jsonl``, from byte offset *start*.
+
+    Returns the records, the number of unusable lines passed over on the way, and
+    the byte offset of the next usable-or-not line still to read (None at the end
+    of the file). A page reads at most :data:`MAX_LINEAGE_SCAN_LINES` non-blank
+    lines, so it can end with fewer than *page* records and a next offset.
+    A line is usable when it is a JSON object whose ``source`` and
+    ``target`` are objects. Lines are split on ``\\n`` only, so a U+2028 inside a
+    value does not cut an edge in two. Blank lines are not counted, and no
+    unusable line is ever returned.
+    """
+    records: list[dict[str, Any]] = []
+    skipped = 0
+    scanned = 0
+    pos = start
+    if pos == 0 and data.startswith(b"\xef\xbb\xbf"):  # a UTF-8 BOM an editor added
+        pos = 3
+    while pos < len(data):
+        newline = data.find(b"\n", pos)
+        line_end = len(data) if newline < 0 else newline
+        line = data[pos:line_end]
+        if line.strip():
+            if len(records) == page or scanned == MAX_LINEAGE_SCAN_LINES:
+                return records, skipped, pos
+            scanned += 1
+            try:
+                record = json.loads(line.decode("utf-8", errors="replace"))
+            except (ValueError, RecursionError):
+                record = None
+            if (
+                isinstance(record, dict)
+                and isinstance(record.get("source"), dict)
+                and isinstance(record.get("target"), dict)
+            ):
+                records.append(record)
+            else:
+                skipped += 1
+        pos = line_end + 1
+    return records, skipped, None
 
 
 def _int_arg(name: str, value: object, *, default: int, low: int, high: int) -> int:
@@ -656,6 +887,79 @@ class EvidenceScope:
             if message.startswith("root must"):
                 message = f"root_{side}" + message[len("root") :]
             raise EvidenceToolError(exc.code, f"capsule_{side}: {message}") from None
+
+    def get_capsule_lineage(
+        self,
+        capsule: object,
+        root: object = None,
+        cursor: object = None,
+        limit: object = None,
+    ) -> dict[str, Any]:
+        """One page of a capsule's own lineage edges (structure only) and its run links.
+
+        Reads ``lineage.jsonl`` inside the capsule and never the registry lineage
+        store. The file is not checked against the seal. A page parses only its
+        own lines: ``next_cursor`` is a byte offset into the file.
+        """
+        page = _int_arg("limit", limit, default=DEFAULT_LINEAGE_PAGE, low=1, high=MAX_LINEAGE_PAGE)
+        start = self._lineage_cursor(cursor)
+        index, directory = self.resolve(capsule, root)
+        manifest = self._read_manifest(directory)
+
+        run_links: dict[str, str] = {}
+        withheld_links: list[str] = []
+        for key in RUN_LINK_FIELDS:
+            if manifest.data.get(key) is not None:
+                value = _token(manifest.data[key])
+                if value is None:
+                    withheld_links.append(key)
+                else:
+                    run_links[key] = value
+
+        state = "present"
+        data = b""
+        try:
+            data = read_capsule_file(
+                directory, "lineage.jsonl", max_bytes=MAX_LINEAGE_BYTES, operation=_OPERATION
+            )
+        except FileNotFoundError:
+            state = "absent"
+        except (CapsuleEntryError, OSError, ValueError):
+            state = "unusable"
+        if start and (start > len(data) or data[start - 1 : start] != b"\n"):
+            raise EvidenceToolError(INVALID_ARGUMENT, "cursor is not one this server returned")
+        records, skipped, next_offset = _lineage_page(data, start, page)
+
+        withheld: set[str] = set()
+        edges = [_edge_view(record, withheld) for record in records]
+        names = sorted(withheld)
+        return self._clean(
+            {
+                "root": index,
+                "capsule": directory.name,
+                "manifest_source": manifest.source,
+                "sealed": manifest.sealed,
+                "signature_checked": False,
+                "basis": LINEAGE_BASIS,
+                "run_links": run_links,
+                "withheld_run_links": withheld_links,
+                "lineage_file": state,
+                "edges": edges,
+                "count": len(edges),
+                "withheld_edge_fields": _name_list(names),
+                "skipped_lines": skipped,
+                "next_cursor": None if next_offset is None else f"e:{next_offset}",
+            }
+        )
+
+    @staticmethod
+    def _lineage_cursor(cursor: object) -> int:
+        if cursor is None:
+            return 0
+        match = _LINEAGE_CURSOR.fullmatch(cursor) if isinstance(cursor, str) else None
+        if match is None:
+            raise EvidenceToolError(INVALID_ARGUMENT, "cursor is not one this server returned")
+        return int(match.group(1))
 
     def verify_capsule(self, capsule: object, root: object = None) -> dict[str, Any]:
         """Verify one capsule offline, from the capsule alone. Fails closed."""

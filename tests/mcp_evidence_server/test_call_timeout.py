@@ -157,6 +157,7 @@ def test_the_session_still_answers_while_a_late_call_runs(runs: Path, gate: _Gat
         "list_capsules",
         "get_capsule_summary",
         "diff_capsules",
+        "get_capsule_lineage",
         "verify_capsule",
     }
 

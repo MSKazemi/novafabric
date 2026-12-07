@@ -12,7 +12,7 @@ result fields may still change.
 
 ## Tools you may use
 
-Use only these four read-only MCP tools. If the server is not registered, say so and offer
+Use only these five read-only MCP tools. If the server is not registered, say so and offer
 the setup in the `novafabric-instrument` skill (step 8); do not register it unasked.
 Claude Code names them `mcp__<server name>__<tool>`, for example
 `mcp__novafabric-evidence__list_capsules`.
@@ -22,6 +22,7 @@ Claude Code names them `mcp__<server name>__<tool>`, for example
 | `list_capsules` | `root`, `cursor`, `limit` | find capsules; `sealed` only means a seal is present |
 | `get_capsule_summary` | `capsule`, `root` | read allowlisted manifest fields; it does **not** check the seal |
 | `diff_capsules` | `capsule_a`, `capsule_b`, `root_a`, `root_b` | compare two manifests' claims (fields, evidence file names, digest changes); checks no seal |
+| `get_capsule_lineage` | `capsule`, `root`, `cursor`, `limit` | read the capsule's own lineage edges and run links (structure only); checks no seal |
 | `verify_capsule` | `capsule`, `root` | check the seal offline; only `valid: true` means it checked out |
 
 `capsule` is the directory name exactly as `list_capsules` returned it. Without the MCP
@@ -44,7 +45,10 @@ check tell the user it may notify whatever their event or alert settings point a
 - `diff_capsules` compares what two manifests claim: summary fields, and which evidence files
   are on one side only or have a different digest. It opens no evidence file and checks no seal,
   so call `verify_capsule` on both sides before relying on a difference or a match.
-- There is no MCP tool for lineage, replay, export or a content-level diff. Say "unsupported
+- `get_capsule_lineage` shows only the lineage recorded inside the capsule, never the registry's
+  cross-run lineage, and leaves out free-form blocks and any value not of its field's form,
+  naming each in `withheld_edge_fields`.
+- There is no MCP tool for cross-run lineage, replay, export or a content-level diff. Say "unsupported
   here" instead of approximating one with another tool.
 
 ## Procedure

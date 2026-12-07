@@ -13,6 +13,19 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Added
 
+- **`get_capsule_lineage` on the MCP evidence server (#244, experimental).** A fifth read-only
+  tool returns one page of the lineage edges recorded inside a capsule (`lineage.jsonl`) and the
+  manifest's parent, replay and session links. Each edge carries only structural fields: ids, edge
+  type, direction, endpoint kind, run id and asset reference. Each is returned exactly as recorded
+  only when its value has its field's form (a schema enum value, an id-shaped token, an asset
+  reference such as `model:foo@1.0.0`, a timestamp, a capsule-relative file name), so a path, URL or
+  sentence is left out and named.
+  Free-form `facets` and `attributes`, registry locations, artifact references and unknown fields
+  are always withheld and named. Unusable lines are counted, never echoed, and each page parses
+  only its own lines, at most 10,000 of them. The file is read without following links and up to 16 MiB. The registry lineage store outside `--scope` is
+  never read, and the seal is not checked: the result says to run `verify_capsule`. The
+  conformance gate runs every hostile capsule through it.
+
 - **`diff_capsules` on the MCP evidence server (#244, experimental).** A fourth read-only tool
   compares what two capsules' manifests claim: the summary fields that are the same, different or
   on one side only, and the evidence files that are on one side only or have a different digest.
@@ -21,15 +34,15 @@ longer forwards the submitting shell's environment (ADR-0270).
   `verify_capsule` on each side. A sealed side is read from its signed payload. Values are compared
   whole and by type, within the summary's size budget: a field past it, such as a YAML alias bomb,
   is listed as `not_compared` instead of being expanded. The conformance gate runs every hostile
-  capsule through it on both sides. A lineage tool is not implemented yet.
+  capsule through it on both sides.
 
 - **Two read-only Claude Code skills, `novafabric-audit` and `novafabric-debug` (experimental).**
   They answer questions about recorded Run Capsules through the evidence server's read-only tools
-  (`list_capsules`, `get_capsule_summary`, `diff_capsules`, `verify_capsule`), and every answer
-  separates recorded evidence, derived inference and unknown or unsupported operations. They never
-  replay, redact, delete or show prompt text, and say "unsupported here" for a lineage, replay or
-  content-level diff question, because the server has no such tool yet. The CLI fallback (`nova validate`, `nova verify`)
-  changes no capsule, but it may send configured events or a critical seal-failure alert, and
+  (`list_capsules`, `get_capsule_summary`, `diff_capsules`, `get_capsule_lineage`,
+  `verify_capsule`), and every answer separates recorded evidence, derived inference and unknown
+  or unsupported operations. They never replay, redact, delete or show prompt text, and say
+  "unsupported here" for a cross-run lineage, replay or content-level diff question, because the
+  server has no such tool yet. The CLI fallback (`nova validate`, `nova verify`) changes no capsule, but it may send configured events or a critical seal-failure alert, and
   the skills say so. The plugin is now 0.3.0. Tests pin the tool and argument names to the
   server's `tools/list`, allow only `nova validate`, `verify` and `mcp`, pin the debug skill's
   error codes and every result field the skills name to the server, and compare the skills'
