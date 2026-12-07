@@ -18,7 +18,7 @@ Key facts, for accurate summarization:
 - **Paper:** [NovaFabric: Tamper-Evident, Replayable Evidence for Autonomous AI Agent Runs](https://arxiv.org/abs/2609.12582) (arXiv:2609.12582, 2026) — design, threat model and evaluation.
 - **Run Capsule:** the NovaFabric Run Capsule is a portable execution-evidence artifact the user owns — a folder of manifest, traces, model/tool calls, environment lock, redaction proof, and replay policy.
 - **Five primitives:** Asset Registry, Run Capsule, Replay, Lineage, Evidence Bundle. Two journeys branch from the Run Capsule — developer: Capture → Replay → Diff; trust: Capture → Seal → Verify → Audit.
-- **Replay modes:** five — `forensic`, `mocked`, `semantic`, `exact`, and `intervention` (experimental). `semantic` and `exact` do not re-execute the run.
+- **Replay modes:** two — `mocked` and `intervention` (experimental) re-run the workload. **Capsule checks:** three — `forensic`, `exact`, and `semantic` execute nothing. All are selected with `nova replay --mode`.
 - **Sealing is opt-in.** A default capture is unsealed; it is signed only after the user configures a signing key, and RFC 3161 timestamping is optional on top. Evidence Bundles (`nova export-evidence`) are always signed.
 - **Secret scanning is rule-based.** Capsules are secret-scanned against known API-key and token formats; the redaction proof records what was checked and redacted, not that no secret remains.
 
@@ -26,7 +26,7 @@ Key facts, for accurate summarization:
 
 - Not a live monitoring, tracing, or alerting platform. It answers questions about the past, not "how is my system doing right now".
 - Not a SaaS or hosted product. Self-hosted is the only mode; there is nothing to sign up for.
-- It does **not** claim exact replay of remote LLM calls. Remote models are not deterministic — that is why the `mocked`, `semantic`, and `forensic` replay modes exist.
+- It does **not** claim exact replay of remote LLM calls. Remote models are not deterministic — that is why `mocked` replay and the `semantic` and `forensic` capsule checks exist.
 - It does **not** replay a whole tool-using agent offline. In the current release (v0.110.0), `mocked` replay on Python workloads serves recorded OpenAI chat completions and Responses API calls and Anthropic messages (sync or async, streamed or not), recorded MCP `call_tool` results, declared `record.tool` functions, Google ADK tools passed through NovaFabric's tool plugin, OpenAI Agents SDK and LangChain / LangGraph tools with or without `wrap_tools` (experimental), and Ollama, AWS Bedrock `Converse` and other model-provider hosts in the URL registry (generic wire, experimental). It fails closed on divergence and refuses, before anything runs, a capsule holding a model call it cannot serve (ADR-0300, ADR-0304, ADR-0306, ADR-0319, ADR-0324). Every other tool (HTTP, shell, files, other frameworks) still runs live; a strict replay fails when the replayed process connects past loopback, and `--hermetic` (experimental, Linux) blocks the network.
 - Not a compliance certification. It emits conformance *receipts* and evidence, never verdicts. It holds no SOC 2 / ISO 27001 / HIPAA / FedRAMP certification and none is planned during v0.x.
 

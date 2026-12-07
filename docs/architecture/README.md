@@ -30,7 +30,7 @@ also has a plain Mermaid diagram that diffs cleanly in review.
 | 2 | [The pipeline: capture → seal → replay → diff → audit](pipeline.md) | The verb chain end to end, with the CLI command and module behind each step |
 | 3 | [Run Capsule anatomy](run-capsule.md) | Every file in a capsule directory, who writes it, and in what order |
 | 4 | [Sealing and verification](sealing-and-verification.md) | NovaSeal DSSE signatures, RFC 3161 timestamps, the Merkle log, the redaction proof, and `nova verify` |
-| 5 | [Replay modes](replay-modes.md) | What each of the five `nova replay` modes does, and what it does not do |
+| 5 | [Replay modes](replay-modes.md) | What each `nova replay` replay mode and capsule check does, and what it does not do |
 | 6 | [The lineage graph](lineage-graph.md) | Node and edge types, the four traversals, and the storage backends |
 | 7 | [Deployment topologies](deployment-topologies.md) | Local, server and cluster-scale deployments, with a maturity label on each component |
 | 8 | [OTLP ingest](otlp-ingest.md) | `POST /api/otlp/v1/traces` into a new capsule versus `POST /api/otlp/v1/logs` into the append-only sidecar store, and why a sealed capsule is never touched |

@@ -115,8 +115,9 @@ Run each step, read its output, and confirm it before moving on.
 - **Python only for automatic capture.** Hooks cover common SDKs and HTTP clients (OpenAI,
   Anthropic, Bedrock, httpx, requests, aiohttp, urllib3, MCP, Ollama). `nova api-proxy` and
   `nova mcp-proxy` cover other clients.
-- **Replay has five modes** (`forensic`, `mocked`, `semantic`, `exact`, and the
-  experimental `intervention`). Only `mocked` and `intervention` re-run the command:
+- **`nova replay --mode` has two replay modes and three capsule checks.** The checks
+  (`forensic`, `exact`, `semantic`) execute nothing. Only the replay modes, `mocked` and
+  the experimental `intervention`, re-run the command:
   - `mocked` serves recorded responses for OpenAI chat completions and responses and
     Anthropic messages (works today). Experimental: Ollama `/api/chat` and
     `/api/generate`, AWS Bedrock `Converse` / `ConverseStream`, and a call sent through

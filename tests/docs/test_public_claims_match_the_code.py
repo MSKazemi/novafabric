@@ -164,7 +164,7 @@ def test_readme_secret_rule_count_matches_the_rule_pack() -> None:
     )
 
 
-_NUMBER_WORDS = {3: "three", 4: "four", 5: "five", 6: "six", 7: "seven"}
+_NUMBER_WORDS = {2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven"}
 
 
 def _replay_modes() -> tuple[str, ...]:
@@ -191,24 +191,37 @@ def test_no_claim_surface_states_a_stale_secret_pattern_count() -> None:
     assert not offenders, "\n".join(offenders)
 
 
+#: ``--mode`` values that re-run the workload; the docs call the rest "capsule checks".
+_REEXECUTING = {"mocked", "intervention"}
+
+
+def _group_words() -> tuple[str, str]:
+    modes = set(_replay_modes())
+    assert _REEXECUTING <= modes
+    return _NUMBER_WORDS[len(_REEXECUTING)], _NUMBER_WORDS[len(modes - _REEXECUTING)]
+
+
 def test_readme_replay_mode_count_and_table_match_the_engine() -> None:
-    modes = _replay_modes()
-    word = _NUMBER_WORDS[len(modes)]
+    replays, checks = _group_words()
     readme = (REPO / "README.md").read_text(encoding="utf-8")
-    assert f"**{word} explicit, falsifiable modes**" in readme
-    for mode in modes:
-        assert re.search(rf"^\| `{mode}`", readme, re.M), f"README replay table lacks `{mode}`"
+    assert f"**{replays} replay modes and {checks} capsule checks**" in readme
+    for mode in _replay_modes():
+        group = "Replay mode" if mode in _REEXECUTING else "Capsule check"
+        assert re.search(rf"^\| `{mode}`[^|]*\| {group} \|", readme, re.M), (
+            f"README replay table lacks `{mode}` as a {group.lower()}"
+        )
     llms = (REPO / "llms.txt").read_text(encoding="utf-8")
-    assert f"**Replay modes:** {word}" in llms
+    assert f"**Replay modes:** {replays}" in llms
+    assert f"**Capsule checks:** {checks}" in llms
 
 
 def test_citation_and_zenodo_name_every_replay_mode() -> None:
-    modes = _replay_modes()
-    word = _NUMBER_WORDS[len(modes)]
+    replays, checks = _group_words()
     for rel in ("CITATION.cff", ".zenodo.json"):
         text = " ".join((REPO / rel).read_text(encoding="utf-8").split())
-        assert f"{word} " in text and "replay modes" in text, f"{rel} lost its mode count"
-        for mode in modes:
+        assert f"{replays} replay modes" in text, f"{rel} lost its replay-mode count"
+        assert f"{checks} capsule checks" in text, f"{rel} lost its capsule-check count"
+        for mode in _replay_modes():
             assert mode in text, f"{rel} does not name replay mode {mode!r}"
 
 

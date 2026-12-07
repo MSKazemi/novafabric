@@ -72,7 +72,7 @@ knowing what you are trying to do:
 
 - **Capture** a run into a portable, secret-scanned **Run Capsule** — see
   [Capture commands](#capture-commands-v02).
-- **Replay** that capsule in one of five modes, or **diff** two runs as a
+- **Replay** that capsule (or run a capsule check on it), or **diff** two runs as a
   CI gate — see [Replay commands](#replay-commands-v03).
 - Trace **Lineage** (provenance, blast-radius, replay-chain, time-travel) and
   emit OpenLineage — see [Lineage commands](#lineage-commands-v04).
@@ -729,7 +729,8 @@ Subcommands:
   [--turn-mode SEQ=MODE]... [--dry-run]` — **experimental,
   [ADR-0123](./decisions.md) P1 + P5.** Replay every member
   capsule in ascending `sequence` order by invoking the **existing**
-  single-capsule replay engine (the four ADR-0005 modes; default `mocked`)
+  single-capsule replay engine (the four ADR-0005 `--mode` values: replay mode
+  `mocked`, the default, or capsule check `forensic`, `semantic`, `exact`)
   once per turn — no new replay mode, no bypass of the inherited
   mutating-tool/secret-gate defaults (ADR-0012). Each turn produces its own
   replay capsule under `--output-dir` (default `$NOVAFABRIC_HOME/replays`), and
@@ -1341,7 +1342,7 @@ nova replay .novafabric/runs/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --output-dir /mnt/repla
 ```
 
 Options:
-- `--mode {mocked,forensic,semantic,exact,intervention}` — replay mode (default: `mocked`). Tab-completion available via `nova --install-completion`.
+- `--mode {mocked,forensic,semantic,exact,intervention}` — a **replay mode** (`mocked`, `intervention`: re-runs the workload) or a **capsule check** (`forensic`, `exact`, `semantic`: reads the capsule, executes nothing). Default: `mocked`. Tab-completion available via `nova --install-completion`.
   `exact` re-executes nothing: it checks whether the recorded run meets the exact-replay preconditions and exits `0` with `eligible for exact replay` when it does. An ineligible capsule (`env.lock` not `deterministic`, an unseeded model call, a non-re-runnable command, schema drift) exits `1` with `status: failure` in `replay_result.yaml` and each reason printed; it was a green tick and exit `0`. `semantic` prints the mean pairwise similarity of the recorded responses; with fewer than two responses there is nothing to compare, so `similarity_score` is absent (it read `1.0`) and `divergence_reason` says why.
 - `--dry-run` — report what would execute without running; writes dry-run report and exits 0 — or exits 1, with the same `REFUSED: …` message and `error.type: CapsuleNotReplayable`, when the selected mode is `mocked` and the capsule records no command to re-run (see below) or records a model call mocked replay cannot serve (`error.type: ModelSurfaceNotServable`; each listed as `[LIVE] model call (<system>, <host>)`, see below), or records an observed LangChain tool call (not passed through `wrap_tools`) mocked replay cannot serve (`error.type: ToolSurfaceNotServed`; each listed as `[NOT SERVED] LangChain tool call (<name>)` with its reason), or exits 3 with `ToolOverrideUnenforceable` when a strict mocked replay would refuse to start (see *Per-tool overrides* below). In `mocked` mode each recorded tool call is labelled with exactly what the replay will do (`[MOCK]`, `[MOCK (never live)]`, `[MOCK (override not honoured: needs --allow-…)]`, `[LIVE]`, `[LIVE (override honoured)]`, `[DENY]`, `[COVERED by <tool>]` for a call recorded inside a tool call the replay is certain to serve, ADR-0306 r3c), followed by a `Tool overrides (replay.yaml)` table
 - `--allow-readonly` — safety-ladder rung: permit `read-only` tools
@@ -1358,7 +1359,7 @@ Options:
 - `--environment ENV` — experimental (ADR-0126): only replay a capsule that recorded `ENV` as its `deployment_environment` (exact match, case-sensitive). Otherwise exit 2 before anything runs; a capsule with no recorded environment is refused. Usable as a CI gate, e.g. `nova replay --environment staging --dry-run <run-id>`. The `replay_mutating` policy input also carries the recorded value as `input.resource.deployment_environment` (`null` when absent).
 - `--intervention-file PATH` — InterventionSpec YAML for `--mode intervention` (experimental, ADR-0086): one target selector (`event_index` or `span_id`) + exactly one substitution (`replace_model_response` / `replace_tool_result` / `mutate_payload`) + optional named check-functions (`fatal: true` aborts). The output capsule is diffable against the baseline with `nova diff`. Only a `model-calls` substitution reaches the re-executed workload; a `tool-calls` one changes the output capsule and the checks only (tools run live), which the result records as `intervention.substitution_delivered_to_workload: false` and the CLI reports as a warning. `replace_model_response` is the response text (`"DENY"`), a message (`{content: …, tool_calls: …, finish_reason: …}`) or a list of choices; it replaces the record's `gen_ai.response.choices`, which is what replay serves (any other shape is refused). A check's `field` is a dotted path into the record, where a number indexes a list: `gen_ai.response.choices.0.message.content`. Releases up to v0.107.0 wrote the value to a `response` field replay never read, so the re-run was served the recorded answer although the result said the substitution was delivered.
 
-**Mode contracts:**
+**Mode contracts.** Replay modes: `mocked`, `intervention`. Capsule checks: `forensic`, `exact`, `semantic`.
 
 | Mode | Re-executes command? | Re-executes models? | Re-executes tools? | Output |
 |---|---|---|---|---|

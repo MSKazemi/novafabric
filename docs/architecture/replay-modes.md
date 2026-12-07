@@ -5,9 +5,18 @@
 > Verified against code on 2026-11-27.
 
 `nova replay <capsule|run-id> --mode <mode>` (`cli/replay.py:replay_cmd`) loads a
-capsule and passes it to `replay/_engine.py:ReplayEngine.run`. There are five
-modes. Two of them, `mocked` and `intervention`, run the captured command again.
-The other three read the capsule and execute nothing.
+capsule and passes it to `replay/_engine.py:ReplayEngine.run`. `--mode` takes five
+values, in two groups:
+
+- **Replay modes** — `mocked` (default) and `intervention` (experimental) run the
+  captured command again.
+- **Capsule checks** — `forensic`, `exact` and `semantic` read the capsule and
+  execute nothing. They are not replays of the run: `forensic` inspects it,
+  `exact` reports whether it meets the preconditions for a byte-exact re-run, and
+  `semantic` scores how similar its recorded responses are to each other.
+
+The grouping is wording only. All five are selected with `--mode` and write a
+`replay_result.yaml`, and schemas and output call each of them a `mode`.
 
 Every flag of these commands: [CLI reference — nova replay, diff and diagnose](../cli-reference.md#replay-commands-v03).
 
@@ -16,7 +25,8 @@ this page's per-mode contract for one run — what each mode executes, whether t
 whether the network is reachable — with the run's replayability report (classified now by
 `replay/_replayability_summary.py:assess_capsule`, beside the capsule's own
 `replayability.json`) and the exact command to copy. It starts only modes that execute
-nothing; `mocked` and `intervention` are copy-only. See
+nothing; `mocked` and `intervention` are copy-only. (The view lists all five under
+one "Replay modes" label.) See
 [the dashboard reference](../dashboard.md#replay-workspace-experimental).
 
 > **Release scope.** This page describes **v0.109.0**, the current release. The following
@@ -41,7 +51,7 @@ nothing; `mocked` and `intervention` are copy-only. See
 > **experimental**) is new in v0.109.0, as is re-running **framework-adapter capsules** from the
 > process invocation they record (ADR-0306 open question 7, **experimental**).
 
-![The five replay modes](../assets/architecture/replay-modes.svg)
+![Two replay modes and three capsule checks](../assets/architecture/replay-modes.svg)
 
 ```mermaid
 flowchart LR
@@ -87,14 +97,16 @@ directory.
 
 ## The modes
 
+The first two rows are the replay modes, the last three the capsule checks. With
+`--dry-run`, no value of `--mode` executes the command.
+
 | Mode | Executes the command? | What it does | Maturity |
 |---|---|---|---|
 | `mocked` (default) | **Yes**, in a subprocess, with a 600 s timeout | Re-runs `capsule.yaml:command` (a capsule with no command to re-run is refused up front — see [which capsules each mode accepts](#which-capsules-each-mode-accepts)). A `sitecustomize.py` installs `replay/_dispatcher.py:MockModelDispatcher` (recorded responses for the supported model surfaces — sync or async, streamed or not — one queue per API surface) and `MockToolDispatcher` (recorded MCP `ClientSession.call_tool` results, and — experimental, ADR-0306 — results of functions declared with `record.tool`, both matched one-to-one). **Fail-closed** on divergence; `--permissive` only reports. Tools on other surfaces run live; outbound connections are reported, not blocked — and in a strict replay a connection past loopback fails the replay (`unserved_network`, below). See [the mocked-replay contract](#the-mocked-replay-contract-adr-0300-adr-0304) and the [support matrix](#support-matrix). | works today (Python workloads, supported surfaces only) — the MCP, async/streamed and error serving shipped in v0.105.0 (error serving is experimental); see *Release scope* above |
+| `intervention` | **Yes**, under mocked semantics — not when the capsule has no command to re-run or a fatal check fails | Needs `--intervention-file spec.yaml`. Substitutes one recorded model or tool event as the `InterventionSpec` describes (`replay/_intervention.py`), re-runs everything downstream with zero live model calls (a substituted **model** response reaches the re-run; a substituted **tool** result does not — tools run live, and the result records `intervention.substitution_delivered_to_workload: false`), and writes a minimal counterfactual capsule (`capsule.yaml` with `replay_mode: intervention` and `replay_of_run_id`, plus the call streams), so you can `nova diff` it against the original. | experimental (ADR-0086) |
 | `forensic` | No | Read-only inspection. Reports call counts, environment warnings and schema drift. | works today |
 | `semantic` | No | Scores how similar the recorded model responses within the capsule are to one another: the mean pairwise `difflib.SequenceMatcher` ratio, from 0.0 to 1.0. This is a **text** similarity, not a judgment of meaning, and no live model is called. | works today |
-| `exact` | No | An **eligibility check** for byte-exact replay. It requires `env.lock` mode `deterministic` and a `gen_ai.request.seed` on every model call, and refuses if there is any tool-schema drift. Reports `exact_eligible` and `exact_reasons`. | works today |
-| `intervention` | **Yes**, under mocked semantics | Needs `--intervention-file spec.yaml`. Substitutes one recorded model or tool event as the `InterventionSpec` describes (`replay/_intervention.py`), re-runs everything downstream with zero live model calls (a substituted **model** response reaches the re-run; a substituted **tool** result does not — tools run live, and the result records `intervention.substitution_delivered_to_workload: false`), and writes a minimal counterfactual capsule (`capsule.yaml` with `replay_mode: intervention` and `replay_of_run_id`, plus the call streams), so you can `nova diff` it against the original. | experimental (ADR-0086) |
-
+| `exact` | No | An **eligibility check** for byte-exact replay. It requires a command to re-run, `env.lock` mode `deterministic` and a `gen_ai.request.seed` on every model call, and refuses if there is any tool-schema drift. Reports `exact_eligible` and `exact_reasons`. | works today |
 ## Which capsules each mode accepts
 
 `mocked` and `intervention` re-run `capsule.yaml:command`, so they need a capsule that

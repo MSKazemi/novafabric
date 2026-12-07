@@ -48,7 +48,7 @@ server running.
 | Capability | What you get | Maturity |
 |---|---|---|
 | **Zero-code capture** | `nova capture <command>` records OpenAI, Anthropic, MCP and HTTP-client calls; transparent proxies cover non-Python clients | works today |
-| **Replay** | Five modes, from read-only forensic inspection to mocked re-execution against recorded responses | works today (`intervention` experimental) |
+| **Replay** | Mocked re-execution against recorded responses (and counterfactual `intervention`), plus capsule checks that execute nothing | works today (`intervention` experimental) |
 | **Diff and CI gate** | Align two runs call by call; `--assert-no-regressions` fails the build on behavioural change | works today |
 | **Lineage** | Provenance and blast-radius queries; OpenLineage and W3C PROV export | works today |
 | **Signed evidence** | DSSE-signed seals and a Merkle log (opt-in), plus Evidence Bundles anyone can verify with standard tools | works today |
@@ -180,15 +180,17 @@ values are redacted in place, and a hash-chained `redaction-proof.json` records 
 checked. The scanner matches **known key formats**: a capsule is *secret-scanned*, not
 guaranteed secret-free. See [what the scan does not catch](docs/faq.md#what-does-the-secret-scan-not-catch).
 
-**Replay** has **five explicit, falsifiable modes**:
+**Replay** has **two replay modes and three capsule checks**, all selected with
+`nova replay --mode`. The replay modes re-run the workload; the capsule checks only read
+the capsule.
 
-| Mode | What it does | Use for |
-|---|---|---|
-| `forensic` | Read-only inspection. No subprocess, no network | Audit, post-incident review |
-| `mocked` | Re-runs a Python workload. Recorded OpenAI and Anthropic replies and MCP tool results are served from the capsule; other tools run live. Fails closed on any unmatched call | CI, regression testing |
-| `semantic` | Scores how similar the recorded responses are. Does not re-execute or call a model | Consistency checks |
-| `exact` | Checks whether the run is eligible for a byte-exact re-run, and why. Does not re-execute | Local, on-premises and compliance runs |
-| `intervention` *(experimental)* | Mocked replay after substituting one captured model or tool event | Counterfactual root-cause analysis |
+| `--mode` | Group | What it does | Use for |
+|---|---|---|---|
+| `mocked` (default) | Replay mode | Re-runs a Python workload. Recorded OpenAI and Anthropic replies and MCP tool results are served from the capsule; other tools run live. Fails closed on any unmatched call | CI, regression testing |
+| `intervention` *(experimental)* | Replay mode | Mocked replay after substituting one captured model or tool event (tools run live, so only a model substitution reaches the workload) | Counterfactual root-cause analysis |
+| `forensic` | Capsule check | Read-only inspection. No subprocess, no network | Audit, post-incident review |
+| `exact` | Capsule check | Checks whether the run is eligible for a byte-exact re-run, and why. Does not re-execute | Local, on-premises and compliance runs |
+| `semantic` | Capsule check | Scores how similar the recorded responses are. Does not re-execute or call a model | Consistency checks |
 
 NovaFabric does **not** claim exact replay of remote LLM calls. See the
 [replay support matrix](docs/architecture/replay-modes.md#support-matrix).
@@ -235,7 +237,7 @@ OpenAI Agents SDK do, and sits beside inference servers, never in the request pa
 | Deployment | Self-hosted CLI, server optional, **no account** | Self-hosted server and database | Managed cloud service |
 | Primary artifact | Portable evidence **capsule** (a folder) | Trace row in a database | Trace row in a vendor cloud |
 | Where data lives | **On your machine** | Your server | Vendor cloud |
-| Replay of a run | **Five modes** | — | — |
+| Replay of a run | **Two replay modes**, plus three capsule checks | — | — |
 | Run-to-run structural diff | **Yes** | Partial (evals) | Partial (evals) |
 | Cryptographic provenance | **Yes**, opt-in: in-toto DSSE, Sigstore, RFC 3161 | — | — |
 | Capture without code changes | **Yes**: SDK, wire-level, proxy | SDK instrumentation | SDK or proxy |

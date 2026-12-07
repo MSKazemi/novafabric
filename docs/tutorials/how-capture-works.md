@@ -412,8 +412,8 @@ subprocess; under the hood it calls `install_all(writer, parent_span_id)`
 - **Run it:** capture a real command and inspect the capsule, then validate it with
   `nova validate`.
 - **Replay it:** inspect the capsule, or re-run it with model calls served from the
-  recording — see the Replay primitive's five modes (`forensic`, `mocked`, `semantic`,
-  `exact`, and experimental `intervention`).
+  recording — see the Replay primitive's replay modes (`mocked`, experimental
+  `intervention`) and capsule checks (`forensic`, `exact`, `semantic`).
 - **Compare runs:** use `nova diff` (with `--assert-no-regressions` as a CI gate) to
   see exactly what changed between two capsules.
 - **Prove it:** export a signed Evidence Bundle with `nova export-evidence` — an

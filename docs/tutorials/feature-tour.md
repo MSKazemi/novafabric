@@ -215,9 +215,10 @@ changes, so a flaky prod agent that "worked yesterday, fails today" is caught be
 
 **Primitive:** Replay · **Maturity:** works today (v0.3)
 
-Replay re-executes or inspects a capsule with external calls controlled, in five
-honest, falsifiable modes. This section uses `forensic` (read-only, no subprocess, no
-network — the mode for audit and post-incident work):
+`nova replay` either re-runs a capsule with external calls controlled (the **replay
+modes**) or checks it without executing anything (the **capsule checks**). This section
+uses the `forensic` check (read-only, no subprocess, no network — for audit and
+post-incident work):
 
 ```bash
 nova replay ~/.novafabric/capsules/01KR9Q2AD… --mode forensic
@@ -230,7 +231,8 @@ change it). To check whether the agent reproduces its behaviour, re-run it under
 `mocked` replay (recorded model replies served back) or capture it again and diff the
 two capsules.
 
-The five modes, and when to reach for each:
+The five `--mode` values, and when to reach for each (`mocked` and `intervention` are
+replay modes; `forensic`, `semantic` and `exact` are capsule checks):
 
 | Mode | What it does | Use for |
 |------|--------------|---------|
@@ -241,7 +243,7 @@ The five modes, and when to reach for each:
 | `intervention` | **Experimental** (ADR-0086). Re-runs a counterfactual with one recorded event changed, and writes the result as a new capsule | Root-cause questions ("what if this reply had been different?") |
 
 > NovaFabric does **not** claim byte-exact replay of remote LLM calls — remote models
-> drift, so `semantic` is the honest mode for them. See the
+> drift, so a `semantic` score of the recorded replies is the honest check for them. See the
 > [replay section of the user guide](../user-guide.md) for the full mode reference.
 
 Every replay records a `replay_result.yaml`. A `mocked` replay also writes a minimal
@@ -1149,7 +1151,7 @@ severity, never downgrade it, and the check is detection-only (no remediation).
 
 **Primitive:** Replay (5th mode) · **Maturity:** experimental (v0.50.0, ADR-0086)
 
-The five replay modes in [§3](#3-replay-a-past-run) answer *"what happened?"*.
+The `mocked` replay and capsule checks in [§3](#3-replay-a-past-run) answer *"what happened?"*.
 **Intervention replay** answers the counterfactual: *what if the model had answered
 differently? What if the tool had returned something else?* You supply an
 **InterventionSpec** — one target selector plus exactly one substitution — and the
@@ -2355,7 +2357,7 @@ Where to go next:
 |---|---|
 | See every CLI flag and command | [CLI reference](../cli-reference.md) |
 | Understand capsule structure and schema fields | [Concepts](../concepts.md) |
-| Read the five replay modes in depth | [User guide: replay](../user-guide.md) |
+| Read the replay modes and capsule checks in depth | [User guide: replay](../user-guide.md) |
 | Write a custom capture hook plugin | [Writing a hook plugin](../integrations/writing-a-hook-plugin.md) |
 | Dig into the security graph | [Security knowledge graph](../security-knowledge-graph.md) |
 | See what is shipped vs planned | [ROADMAP.md](../../ROADMAP.md) |

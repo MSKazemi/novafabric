@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 420" width="980" height="420" role="img" aria-labelledby="t d">
 <title id="t">The five NovaFabric primitives</title>
-<desc id="d">The Run Capsule sits in the centre. Around it: the Asset Registry (SQLite, name@version assets, linked through assets.jsonl consumed edges), Replay (five modes, writes replay_result.yaml), Lineage (a provenance graph indexed from each capsule's lineage.jsonl) and the Evidence Bundle (a signed offline-verifiable ZIP built by nova export-evidence). Sealing is a trust layer, not a sixth primitive.</desc>
+<desc id="d">The Run Capsule sits in the centre. Around it: the Asset Registry (SQLite, name@version assets, linked through assets.jsonl consumed edges), Replay (replay modes and capsule checks, writes replay_result.yaml), Lineage (a provenance graph indexed from each capsule's lineage.jsonl) and the Evidence Bundle (a signed offline-verifiable ZIP built by nova export-evidence). Sealing is a trust layer, not a sixth primitive.</desc>
 <style>
 svg{--bg:#111114;--card:#1c1c22;--card2:#24242c;--stroke:#3a3a44;--fg:#ececf1;--muted:#a8a8b3;--line:#6b6b78;--cap:#7dd3fc;--seal:#c4b5fd;--rep:#5eead4;--diff:#fcd34d;--aud:#c4f0a8;--warn:#fda4af}
 @media (prefers-color-scheme:light){svg{--bg:#fafaf9;--card:#ffffff;--card2:#f1f1f3;--stroke:#d4d4d8;--fg:#18181b;--muted:#52525b;--line:#a1a1aa;--cap:#0369a1;--seal:#6d28d9;--rep:#0f766e;--diff:#a16207;--aud:#3f6212;--warn:#be123c}}
@@ -52,7 +52,7 @@ text{font-family:ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvet
 <text class="s mono" x="362.0" y="280" text-anchor="end">replay_result.yaml</text>
 <rect class="card" x="30" y="302" width="220" height="80" rx="12"/><rect class="f-rep" x="30" y="302" width="220" height="4" rx="2"/>
 <text class="h" x="140" y="330" text-anchor="middle">Replay</text>
-<text class="t" x="140" y="349" text-anchor="middle">five modes</text>
+<text class="t" x="140" y="349" text-anchor="middle">re-run · capsule checks</text>
 <text class="s mono" x="140" y="368" text-anchor="middle">replay/_engine.py</text>
 <rect class="ring3 c-diff" x="726" y="86" width="228" height="88" rx="13" fill="none" stroke-width="2.5"/>
 <path class="flow c-diff" d="M730 130 C670.0 130 670.0 210 610.0 210"/>
