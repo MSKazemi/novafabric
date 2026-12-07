@@ -106,20 +106,21 @@ class BaseCheck(ABC):
 
 
 class LLM01Check(BaseCheck):
+    """OWASP LLM01 (2025): always SKIP, meaning not assessed.
+
+    ``nova assure`` has no prompt injection assessment to read from a capsule,
+    so the check reads no file. ``redaction-proof.json`` records secret scanning
+    (LLM02's subject): neither its presence nor its absence says anything about
+    prompt injection.
+    """
+
     check_id = "LLM01"
     category = "LLM01-PromptInjection"
 
     def run(self, capsule_dir: Path) -> AssuranceResult:
-        proof_path = capsule_dir / "redaction-proof.json"
-        if not proof_path.exists():
-            return self._fail(
-                "redaction-proof.json missing — prompt injection scanning"
-                " was not performed",
-                {"missing": "redaction-proof.json"},
-            )
-        return self._pass(
-            "Redaction proof present — secret scanning executed before capsule write",
-            {"proof_file": "redaction-proof.json"},
+        return self._skip(
+            "Prompt injection not assessed — nova assure reads no prompt injection"
+            " assessment from a capsule; secret redaction is not one"
         )
 
 
@@ -129,7 +130,9 @@ class LLM02Check(BaseCheck):
 
     def run(self, capsule_dir: Path) -> AssuranceResult:
         proof_path = capsule_dir / "redaction-proof.json"
-        if not proof_path.exists():
+        # A dangling link is present, not absent: it must reach the reader, which
+        # refuses it, instead of being reported as a capsule without a proof.
+        if not proof_path.exists() and not proof_path.is_symlink():
             return self._skip(
                 "redaction-proof.json missing — cannot assess secret disclosure"
             )

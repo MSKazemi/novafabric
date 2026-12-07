@@ -31,9 +31,10 @@ def assure_cmd(
 ) -> None:
     """Run OWASP Top 10 for LLMs evidence checks against a capsule.
 
-    Checks for evidence of prompt injection protection, output sanitisation,
-    model theft prevention, and other OWASP LLM Top 10 (2025) controls.
-    Exits 0 if all checks pass or warn; exits 1 if any check fails; exits 2
+    One check per OWASP LLM Top 10 (2025) category, each reading only what the
+    capsule records. SKIP means not assessed: LLM01 (prompt injection) is
+    always SKIP. Exits 0 if no check fails (PASS, WARN or SKIP), so exit 0 does
+    not mean every category was assessed; exits 1 if any check fails; exits 2
     (no report) if an evidence file a check reads is present but unusable (a
     link, FIFO or directory), so no check passes on evidence nobody read.
 

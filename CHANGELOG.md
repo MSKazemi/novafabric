@@ -455,6 +455,20 @@ longer forwards the submitting shell's environment (ADR-0270).
   tooling).** `test_gate_mode_prints_a_known_tier_first` called `.venv/bin/python` directly, and
   in a fresh worktree `subprocess` raised before its "no .venv" skip could run.
 
+- **`nova assure` no longer passes LLM01 (prompt injection) because a redaction proof exists.**
+  The check reported PASS whenever `redaction-proof.json` was present, without reading it, and FAIL
+  when it was absent. Secret redaction is not a prompt injection assessment.
+  - LLM01 is now SKIP (not assessed) for every capsule. The CLI, `--format json`,
+    `GET /api/assure/{run_id}` and the dashboard panel show it that way, and `pass_count` no longer
+    includes it.
+  - **Exit code change:** a capsule with no redaction proof no longer exits `1` on that account,
+    because LLM01 and LLM02 both report SKIP. A pipeline that requires the proof should require
+    LLM02 to be `PASS` in the JSON output.
+  - The overall status still ignores SKIP, so an overall `PASS` does not mean every category was
+    assessed.
+  - A dangling `redaction-proof.json` link is now refused with exit `2` like any other unusable
+    proof. LLM02 used to report it as a missing file.
+
 - **The local test suite no longer fails on a maintainer's own machine (developer tooling).**
   Two kinds of test failed on every local full run and never in CI. Every push then needed the gate skipped.
   - The release-workflow fixture ran `git` with the developer's global config. An `init.templateDir`

@@ -3395,7 +3395,7 @@ Performs 10 deterministic checks against capsule artifacts:
 
 | Check | OWASP Category | What is verified |
 |---|---|---|
-| LLM01 | Prompt Injection | `redaction-proof.json` captured |
+| LLM01 | Prompt Injection | nothing: always SKIP (not assessed), because `nova assure` reads no prompt injection assessment from a capsule |
 | LLM02 | Sensitive Info Disclosure | the redaction proof's `findings_count.total` is 0 and it records no `unsafe_skips` (a secret kept unredacted); SKIP without a count |
 | LLM03 | Supply Chain | `env.lock` + `novafabric_version` recorded |
 | LLM04 | Data/Model Poisoning | the sum of `gen_ai.usage.input_tokens` over the model calls < 100,000 |
@@ -3408,10 +3408,14 @@ Performs 10 deterministic checks against capsule artifacts:
 
 Releases up to v0.107.0 read LLM02, LLM04 and LLM07 from fields no capsule carries (`secrets_found`, `tokens.input`, a `level: DEBUG` record with a `system_prompt` key), so the three passed for every capsule.
 
+Releases up to v0.110.0 reported LLM01 as PASS whenever `redaction-proof.json` existed, without reading it, and as FAIL when it did not. A redaction proof records secret scanning, not prompt injection, so neither verdict was supported. LLM01 is now SKIP for every capsule. A capsule with no redaction proof therefore no longer makes `nova assure` exit `1` on its own (LLM02 also reports SKIP for it). A pipeline that requires the proof must check for it, for example by requiring LLM02 to be `PASS` in the `--format json` output.
+
+SKIP means the category was not assessed. It is neither a finding nor a clean result: the overall status is `FAIL` if any check fails, else `WARN` if any warns, else `PASS`, so an overall `PASS` can include skipped checks. Read `skip_count` and the per-check statuses.
+
 Options:
 - `--format {rich,json}` — Output format: `rich` (default, colored table) or `json`. Tab-completion available via `nova --install-completion`.
 
-Exit codes: `0` = all PASS/WARN/SKIP, `1` = any FAIL, `2` = capsule path not found.
+Exit codes: `0` = all PASS/WARN/SKIP, `1` = any FAIL, `2` = capsule path not found, or an evidence file is present but unusable (a link, FIFO or directory).
 
 ---
 
