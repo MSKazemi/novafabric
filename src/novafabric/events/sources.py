@@ -159,7 +159,7 @@ def emit_seal_verify_failed_alert(
     if claimed_run_id:
         payload["claimed_run_id"] = claimed_run_id
     if first_divergence:
-        # File granularity only (issue #74) — refs, enums and a count, no content.
+        # The alert stays file-level (issue #74) — refs, enums and a count, no content.
         payload["first_divergence"] = {
             key: first_divergence.get(key)
             for key in ("path", "reason", "stream", "divergent_files")

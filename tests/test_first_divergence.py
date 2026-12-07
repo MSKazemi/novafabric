@@ -9,6 +9,7 @@ record index is never claimed (``index`` is null).
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -568,8 +569,8 @@ def test_tampered_record_stream_is_named_at_file_granularity(
     sealed: tuple[Path, Path],
 ) -> None:
     cap, config = sealed
-    with (cap / "model-calls.jsonl").open("a") as fh:
-        fh.write('{"model":"gpt-4o","tokens_in":1}\n')  # a fabricated call
+    # An in-place edit: the seal proves the file changed, not which record.
+    (cap / "model-calls.jsonl").write_text('{"model":"gpt-4o","tokens_in":1}\n')
 
     result = _verify(cap, config, "--json")
     assert result.exit_code == 1 and isinstance(result.exception, SystemExit)
@@ -605,6 +606,90 @@ def test_a_deleted_stream_is_reported_missing(sealed: tuple[Path, Path]) -> None
     (cap / "outputs" / "stdout.txt").unlink()
     fd = json.loads(_verify(cap, config, "--json").stdout)["first_divergence"]
     assert (fd["path"], fd["reason"], fd["event_type"]) == ("outputs/stdout.txt", "missing", None)
+
+
+def test_an_appended_record_is_located_by_the_sealed_prefix(
+    sealed: tuple[Path, Path],
+) -> None:
+    cap, config = sealed
+    with (cap / "model-calls.jsonl").open("a") as fh:
+        fh.write('{"forged":1}\n\n{"forged":2}\n')
+
+    result = _verify(cap, config, "--json")
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit)
+    assert json.loads(result.stdout)["first_divergence"] == {
+        "path": "model-calls.jsonl",
+        "stream": "model_calls",
+        "event_type": "model_call",
+        "index": 1,
+        "reason": "modified",
+        "granularity": "record",
+        "divergent_files": 1,
+        "appended_records": 2,
+    }
+    text = _verify(cap, config).stdout
+    assert "first divergent record: index 1 (model_call)" in text
+    assert "not locatable" not in text
+
+
+@pytest.mark.parametrize(
+    "tampered",
+    [
+        # first record edited, then one appended: no sealed prefix survives
+        '{"model":"gpt-4o","tokens_in":1}\n{"forged":1}\n',
+        # truncated
+        "",
+        # bytes glued onto the sealed record: an edit, not an appended record
+        '{"model":"gpt-4o","tokens_in":77}',
+        '{"model":"gpt-4o","tokens_in":77}x\n',
+        # only blank lines added: no record to name
+        '{"model":"gpt-4o","tokens_in":77}\n\n  \n',
+    ],
+)
+def test_no_index_is_guessed_without_a_sealed_prefix(
+    sealed: tuple[Path, Path], tampered: str
+) -> None:
+    cap, config = sealed
+    (cap / "model-calls.jsonl").write_text(tampered)
+    fd = json.loads(_verify(cap, config, "--json").stdout)["first_divergence"]
+    assert (fd["index"], fd["granularity"]) == (None, "file")
+    assert "appended_records" not in fd
+
+
+@pytest.mark.parametrize(
+    ("sealed_bytes", "appended", "expected"),
+    [
+        (b"", b'{"a":1}\n', (0, 1)),
+        (b'{"a":1}', b'\n{"b":2}', (1, 1)),
+        (b'{"a":1}\n\n{"b":2}\n', b'{"c":3}\n', (2, 1)),
+    ],
+)
+def test_sealed_prefix_boundaries(
+    tmp_path: Path, sealed_bytes: bytes, appended: bytes, expected: tuple[int, int]
+) -> None:
+    (tmp_path / "trace.jsonl").write_bytes(sealed_bytes + appended)
+    binding = CapsuleBinding(
+        digests_present=True,
+        mismatched=("trace.jsonl",),
+        sealed_digests=(("trace.jsonl", "sha256:" + hashlib.sha256(sealed_bytes).hexdigest()),),
+    )
+    fd = binding_first_divergence(binding, tmp_path, signature_ok=True)
+    assert fd is not None
+    assert (fd["index"], fd["appended_records"]) == expected
+    # An unverified signature means the digest proves nothing about the seal.
+    unverified = binding_first_divergence(binding, tmp_path, signature_ok=False)
+    assert unverified is not None and unverified["index"] is None
+
+
+def test_a_file_added_after_sealing_is_a_benign_divergence(
+    sealed: tuple[Path, Path],
+) -> None:
+    cap, config = sealed
+    (cap / "c2pa-manifest.json").write_text("{}\n")
+    result = _verify(cap, config, "--json")
+    assert result.exit_code == 0, result.output
+    doc = json.loads(result.stdout)
+    assert doc["valid"] is True and doc["first_divergence"] is None
 
 
 def test_no_digests_means_nothing_to_name() -> None:

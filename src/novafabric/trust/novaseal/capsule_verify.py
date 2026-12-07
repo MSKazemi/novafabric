@@ -113,6 +113,9 @@ class CapsuleBinding:
     unsealed_manifests: tuple[str, ...] = ()
     unsealed_refs: tuple[str, ...] = ()
     reasons: tuple[str, ...] = ()
+    #: ``(path, sealed "sha256:<hex>")`` for each ``mismatched`` file the seal
+    #: holds a digest string for.
+    sealed_digests: tuple[tuple[str, str], ...] = ()
 
     @property
     def ok(self) -> bool:
@@ -569,6 +572,12 @@ def capsule_binding(capsule_dir: Path, dsse_bytes: bytes) -> CapsuleBinding:
         digests_ok=not mismatched and not missing,
         mismatched=tuple(mismatched),
         missing=tuple(missing),
+        sealed_digests=tuple(
+            (rel, entry["sha256"])
+            for rel in mismatched
+            if isinstance(entry := digests.get(rel), dict)
+            and isinstance(entry.get("sha256"), str)
+        ),
         # Derived files added after sealing are legitimate (`nova export-c2pa`
         # writes one): reported, never fatal (ADR-0251 §5). A manifest-named file
         # or a signed ref's target is never one of them — those fail above.

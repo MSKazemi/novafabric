@@ -521,13 +521,16 @@ def _verify_capsule_dir(
     _print_sealer_log(result.sealer_log)
     binding_ok = _print_capsule_binding(binding)
     # Issue #74: name the first evidence file the seal no longer matches. The
-    # seal holds one digest per file, so no record index is ever claimed.
+    # seal holds one digest per file, so a record index is claimed only for
+    # records appended after the sealed bytes.
     from novafabric.trust.novaseal.first_divergence import (  # noqa: PLC0415
         binding_first_divergence,
         format_binding_first_divergence,
     )
 
-    first_divergence = binding_first_divergence(binding)
+    first_divergence = binding_first_divergence(
+        binding, capsule_dir, signature_ok=result.signature_ok
+    )
     for line in (
         format_binding_first_divergence(first_divergence) if first_divergence else []
     ):
@@ -608,7 +611,7 @@ def _verify_capsule_dir(
                 "unsealed_refs": list(binding.unsealed_refs),
                 "binding_errors": binding.failure_reasons(),
                 # Additive (issue #74): first modified/missing evidence file, or
-                # null; file granularity only (index is always null).
+                # null; index is null unless records were provably appended.
                 "first_divergence": first_divergence,
                 "capsule_id_ok": capsule_id_ok,
                 "ca_chain_checked": chain_check is not None,
