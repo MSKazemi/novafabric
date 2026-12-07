@@ -1,17 +1,22 @@
 """Jurisdiction-aware storage routing (ADR-0247 slice 1).
 
-ADR-0077 shipped the *proof* layer (site seals, `ResidencyPolicy`) and left
-placement as declared future design; nothing decided **where bytes land**.
-This decorator decides it, with the slice-1 granularity the integration
-audit settled on: a **tenant → jurisdiction** map (tenant resolved from the
-``capsules/{tenant}/…`` CAS layout, exactly like per-tenant KEKs), routing
-each write to the backend registered for that jurisdiction.
+ADR-0077 shipped signed jurisdiction claims (site seals) and a read-decision
+table (`ResidencyPolicy`) and left placement as declared future design; nothing
+chose **which backend gets the bytes**. This decorator chooses it, with the
+slice-1 granularity the integration audit settled on: a **tenant → jurisdiction**
+map (tenant resolved from the ``capsules/{tenant}/…`` CAS layout, exactly like
+per-tenant KEKs), routing each write to the backend registered for that
+jurisdiction.
 
 The load-bearing rule is **fail closed at write time**: a jurisdiction with
-no registered backend refuses the write with a typed error — a
-mis-configured region never silently lands elsewhere. Tenants without a
-mapping use the default pool: existing single-store deployments observe zero
-change.
+no registered backend refuses the write with a typed error rather than falling
+back to another backend. Tenants without a mapping use the default pool:
+existing single-store deployments observe zero change.
+
+This is storage-policy enforcement inside this adapter only. The jurisdiction
+tags are operator configuration: nothing here checks where a registered backend
+physically is, or prevents backups, replicas or direct access from putting the
+data elsewhere.
 
 Read-side residency enforcement wires ADR-0077's shipped-but-previously
 unconsumed :func:`check_cross_jurisdiction_read` gate:
@@ -157,8 +162,9 @@ class JurisdictionRoutingAdapter(WormAdapter):
 
         Same-jurisdiction reads always pass; cross-jurisdiction reads need a
         directional grant in the policy (deny by default). No policy
-        configured + no jurisdiction on the key → plain read (nothing to
-        enforce)."""
+        configured, or no jurisdiction on the key → plain read (nothing to
+        enforce). *reader_jurisdiction* is declared by the caller and is not
+        verified."""
         data_jurisdiction = self.jurisdiction_for_key(key)
         if data_jurisdiction is not None and self._policy is not None:
             from novafabric.compliance.sovereignty import check_cross_jurisdiction_read

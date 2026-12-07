@@ -185,7 +185,8 @@ which no workflow has applied.
 ## Data residency and identity ownership
 
 Every path above is self-hosted, so capsules, registries and backups stay on
-storage you provision. Jurisdiction-aware capsule placement is a separate,
+storage you provision. NovaFabric does not verify where that storage physically
+is. Jurisdiction-aware capsule placement is a separate,
 **experimental** feature: see [Data residency](data-residency.md). Identity
 stays with you: a local token generated on the host, offline ed25519 tokens
 signed by your own key, or your OIDC identity provider (`oidc_issuer_url` in

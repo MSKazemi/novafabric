@@ -35,6 +35,9 @@ class DSARCapsuleRecord(BaseModel):
     purpose: str | None = None
     redaction_proof_ref: str | None = None  # reference to the sealed redaction proof, never a value
     transfer_basis: str | None = None
+    # A residency label as supplied by the caller. It is not verified against any
+    # storage system, and upgrading evidence_source does not make it evidence of
+    # where the data physically is.
     residency: str | None = None
     lineage_neighbours: list[str] = []
     # ADR-0197: the first-slice assembler projects supplied records without

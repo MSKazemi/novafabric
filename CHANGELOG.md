@@ -470,6 +470,20 @@ longer forwards the submitting shell's environment (ADR-0270).
   - A dangling `redaction-proof.json` link is now refused with exit `2` like any other unusable
     proof. LLM02 used to report it as a missing file.
 
+- **A jurisdiction site seal is a signed claim, not proof of data residency.** Wording and tests
+  only: no signing, verification, routing or schema behaviour changed.
+  - A valid seal shows that the holder of the key registered for a jurisdiction signed a digest and
+    that declared jurisdiction. Data, ciphertext, backups or replicas may still be stored, read or
+    processed elsewhere, and `ResidencyPolicy` is a read-side decision only.
+  - Corrected the module docstrings, README index, ROADMAP, developer and user guides, the 0.83.0
+    and 0.101.0 release notes and CHANGELOG entries, and the description of the declarative
+    `allowed_processing_regions` field.
+  - [`docs/ops/data-residency.md`](docs/ops/data-residency.md#what-each-level-of-assurance-needs)
+    now sets out the assurance levels, the evidence each needs, and what NovaFabric does not provide.
+  - The dashboard's component card no longer lists cross-site reference tokens as shipped: their
+    verification is future design and refuses every token. The bundled dashboard picks this up at
+    its next rebuild.
+
 - **The local test suite no longer fails on a maintainer's own machine (developer tooling).**
   Two kinds of test failed on every local full run and never in CI. Every push then needed the gate skipped.
   - The release-workflow fixture ran `git` with the developer's global config. An `init.templateDir`
@@ -9024,14 +9038,14 @@ Full narrative: [docs/releases/v0.101.0.md](docs/releases/v0.101.0.md).
   image, chart, docs, CVE snapshot) and the network-disabled install gate
   stay **planned** (recorded in the ADR).
 
-### Added (jurisdiction-aware storage routing — residency enforced, not just proven, first slice)
+### Added (jurisdiction-aware storage routing — write placement and checked reads, first slice)
 
 - **`JurisdictionRoutingAdapter`** (ADR-0247): capsule writes route to the
   WORM backend registered for the tenant's jurisdiction
   (tenant→jurisdiction map, tenant resolved from the `capsules/{tenant}/…`
   layout). The load-bearing rule is **fail closed at write time** — a
   jurisdiction with no registered backend refuses the write with a typed
-  error; a mis-configured region never silently lands elsewhere. Unmapped
+  error instead of falling back to another backend. Unmapped
   tenants keep today's behavior (default pool). `apply_identical` refuses
   cross-region pairs. And ADR-0077's shipped-but-never-consumed residency
   gate finally has a caller: `get_object_checked` denies cross-border reads
@@ -11288,14 +11302,15 @@ big-data reliability, end to end (experimental surface per ADR-0027 unchanged).
 ### Added
 - **Multi-region log sovereignty — jurisdiction site-seals + residency policy
   (ADR-0077, first slice, experimental).** `compliance/sovereignty.py` ships the
-  pure-code, infrastructure-free core of jurisdictional data residency:
-  - **Cryptographic proof of residency.** `issue_site_seal(...)` mints a
-    jurisdiction-scoped Ed25519 countersignature over a domain-separated
-    `(jurisdiction, content_digest)` tuple; `verify_site_seal(...)` verifies it
-    against the public key *registered for the jurisdiction the seal claims*. A
-    capsule that claims `jurisdiction=EU` but was sealed by any other key — or has a
-    tampered digest, or an unknown jurisdiction — is rejected. The residency claim
-    cannot be forged, and verification is offline with no infrastructure.
+  pure-code, infrastructure-free core of jurisdictional data residency
+  (wording corrected after release: a site seal does not prove residency):
+  - **Signed jurisdiction claims.** `issue_site_seal(...)` mints an Ed25519
+    signature over a domain-separated `(jurisdiction, content_digest)` tuple;
+    `verify_site_seal(...)` verifies it against the public key *registered for the
+    jurisdiction the seal declares*. A seal that declares `EU` but was made with any
+    other key — or has a tampered digest, or an unknown jurisdiction — is rejected.
+    Verification is offline with no infrastructure. It authenticates the claim, not
+    where any data is.
   - **Residency-respecting reads.** `ResidencyPolicy` + `check_cross_jurisdiction_read(...)`
     allow same-jurisdiction reads always and deny a cross-border read unless the policy
     explicitly grants that (directional) border — the storage-abstraction gate of
