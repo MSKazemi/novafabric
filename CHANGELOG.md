@@ -517,10 +517,12 @@ longer forwards the submitting shell's environment (ADR-0270).
     rewritten.
   - Known limitation: `nova cost report` does not mark unpriced calls. They add `0.0` to
     `total_usd`, so `0.0` there does not mean free. Its help and the CLI reference now say so.
-  - The unpriced wording of `/api/cost/report`, `/api/runs/cost-summary` and the dashboard source
-    no longer says that a listed model has no price or that all its calls are excluded. Field
-    names and values are unchanged. The prebuilt dashboard bundle keeps the old notice until it
-    is rebuilt.
+  - For the ClickHouse store, the unpriced wording of `/api/cost/report`,
+    `/api/runs/cost-summary` and the dashboard source no longer says that a listed model has no
+    price or that all its calls are excluded. The local fallbacks of `/api/cost/report` are
+    unchanged: they price only from the built-in price table and ignore user price catalogs and
+    recorded `nova.cost`. Field names and values are unchanged. The prebuilt dashboard bundle
+    keeps the old notice until it is rebuilt.
 - **`nova cost usage-breakdown` no longer presents its sum as a token total.** `counted_tokens`
   adds the reported usage categories, and providers count some inside others (OpenAI cached and
   reasoning tokens). The text output, help, dashboard source and docs now say so, and that

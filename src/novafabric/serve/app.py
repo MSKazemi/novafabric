@@ -6738,12 +6738,15 @@ def create_app(
         so cost data is always available without external infrastructure.
 
         ``backend`` names which of the three answered.  ``unpriced_models`` lists
-        models with at least one call that has no established USD cost.  In the
+        models with at least one call that is not priced in ``cost_usd``.  In the
         ClickHouse store that is a recorded amount that is not USD, is negative
-        or is not finite, or no recorded amount and no USD price for the model.
-        Other calls of the same model may be priced.  Token and call counts are
-        real; an unpriced call adds 0.0 to ``cost_usd``, which does not mean it
-        was free.
+        or is not finite, or no recorded amount and no USD price for the model;
+        other calls of the same model may be priced.  The local fallbacks price
+        only from the built-in price table and ignore user price catalogs and
+        recorded ``nova.cost``: the capsule fallback lists the models missing
+        from that table, while the DuckDB accumulator lists none.  Token and
+        call counts are real; an unpriced call adds 0.0 to ``cost_usd``, which
+        does not mean it was free.
         """
         import datetime as _dt  # noqa: PLC0415
 
