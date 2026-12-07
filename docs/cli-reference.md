@@ -3396,7 +3396,7 @@ Performs 10 deterministic checks against capsule artifacts:
 | Check | OWASP Category | What is verified |
 |---|---|---|
 | LLM01 | Prompt Injection | nothing: always SKIP (not assessed), because `nova assure` reads no prompt injection assessment from a capsule |
-| LLM02 | Sensitive Info Disclosure | the redaction proof's `findings_count.total` is 0 and it records no `unsafe_skips` (a secret kept unredacted); SKIP without a count |
+| LLM02 | Sensitive Info Disclosure | the redaction proof's `findings_count.total` is 0 and it records no `unsafe_skips` (a secret kept unredacted); FAIL when `redaction-proof.json` is absent; SKIP when it has no count |
 | LLM03 | Supply Chain | `env.lock` + `novafabric_version` recorded |
 | LLM04 | Data/Model Poisoning | the sum of `gen_ai.usage.input_tokens` over the model calls < 100,000 |
 | LLM05 | Improper Output Handling | `tool-calls.jsonl` present when `tool_call_count > 0` |
@@ -3408,7 +3408,7 @@ Performs 10 deterministic checks against capsule artifacts:
 
 Releases up to v0.107.0 read LLM02, LLM04 and LLM07 from fields no capsule carries (`secrets_found`, `tokens.input`, a `level: DEBUG` record with a `system_prompt` key), so the three passed for every capsule.
 
-Releases up to v0.110.0 reported LLM01 as PASS whenever `redaction-proof.json` existed, without reading it, and as FAIL when it did not. A redaction proof records secret scanning, not prompt injection, so neither verdict was supported. LLM01 is now SKIP for every capsule. A capsule with no redaction proof therefore no longer makes `nova assure` exit `1` on its own (LLM02 also reports SKIP for it). A pipeline that requires the proof must check for it, for example by requiring LLM02 to be `PASS` in the `--format json` output.
+Releases up to v0.110.0 reported LLM01 as PASS whenever `redaction-proof.json` existed, without reading it, and as FAIL when it did not. A redaction proof records secret scanning, not prompt injection, so neither verdict was supported. LLM01 is now SKIP for every capsule. A capsule with no redaction proof still makes `nova assure` exit `1`: LLM02 now reports FAIL for it (up to v0.110.0 it reported SKIP), because the proof is a [required capsule file](concepts.md). A proof that is present but has no `findings_count.total` (an empty file, `{}`) is SKIP and does not fail the run, so a pipeline that requires a clean proof should require LLM02 to be `PASS` in the `--format json` output.
 
 SKIP means the category was not assessed. It is neither a finding nor a clean result: the overall status is `FAIL` if any check fails, else `WARN` if any warns, else `PASS`, so an overall `PASS` can include skipped checks. Read `skip_count` and the per-check statuses.
 

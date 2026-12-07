@@ -461,8 +461,9 @@ longer forwards the submitting shell's environment (ADR-0270).
   - LLM01 is now SKIP (not assessed) for every capsule. The CLI, `--format json`,
     `GET /api/assure/{run_id}` and the dashboard panel show it that way, and `pass_count` no longer
     includes it.
-  - **Exit code change:** a capsule with no redaction proof no longer exits `1` on that account,
-    because LLM01 and LLM02 both report SKIP. A pipeline that requires the proof should require
+  - LLM02 now reports FAIL, not SKIP, when `redaction-proof.json` is absent (a required capsule
+    file), so such a capsule still exits `1`. A proof that is present but has no
+    `findings_count.total` is still SKIP; a pipeline that requires a clean proof should require
     LLM02 to be `PASS` in the JSON output.
   - The overall status still ignores SKIP, so an overall `PASS` does not mean every category was
     assessed.
