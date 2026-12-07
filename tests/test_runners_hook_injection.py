@@ -126,6 +126,31 @@ class TestDockerInjectsTheHookLoader:
         )
 
 
+    def test_the_container_does_not_write_bytecode_into_the_capsule_dir(
+        self, tmp_path: Path
+    ) -> None:
+        # A root-written, 0600 `sitecustomize.*.pyc` in the mounted capsule dir
+        # is unreadable to the host user and fails the residual secret scan.
+        self._argv(tmp_path)
+        assert self._env.get("PYTHONDONTWRITEBYTECODE") == "1"
+
+    def test_an_operator_can_still_override_bytecode_writing(
+        self, tmp_path: Path
+    ) -> None:
+        spec = _spec(
+            tmp_path,
+            runner_options={
+                "image": "img",
+                "extra_env": {"PYTHONDONTWRITEBYTECODE": "0"},
+            },
+        )
+        fail = subprocess.CompletedProcess([], 1, b"", b"stop\n")
+        with patch("shutil.which", return_value="/usr/bin/docker"), \
+             patch("subprocess.run", return_value=fail) as run:
+            DockerRunner().run(spec)
+        assert docker_run_container_env(run)["PYTHONDONTWRITEBYTECODE"] == "0"
+
+
 class TestSlurmInjectsTheHookLoader:
     def test_slurm_batch_script_sets_pythonpath(self, tmp_path: Path) -> None:
         from novafabric.runners._slurm import _build_batch_script

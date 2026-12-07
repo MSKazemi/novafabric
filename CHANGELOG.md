@@ -147,6 +147,13 @@ longer forwards the submitting shell's environment (ADR-0270).
   error codes and every result field the skills name to the server, and compare the skills'
   tamper and zero-call examples with real server results. No model API is needed. Refs #247.
 
+### Fixed
+
+- **`--runner docker` no longer leaves a file the host cannot read in the capsule.**
+  - The container's Python wrote a root-owned, owner-only `sitecustomize.*.pyc` into the mounted capsule
+    directory, and the host-side residual secret scan then failed with `PermissionError`.
+  - The runner now sets `PYTHONDONTWRITEBYTECODE=1` in the container. An operator's `extra_env` still overrides it.
+
 ### Changed
 
 - **The operator playbook now describes v0.110.0 (#226).** Install pins, hashes, image and chart digests,

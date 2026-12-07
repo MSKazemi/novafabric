@@ -386,7 +386,9 @@ def test_run_sh_issues_the_documented_unprivileged_docker_run(tmp_path: Path) ->
     env_keys = {e.split("=", 1)[0] for e in value_of("-e")}
     assert "EXAMPLE_HOST_SECRET" not in env_keys
     assert "do-not-forward" not in "\n".join(argv)
-    assert env_keys <= {"PYTHONPATH"} | {k for k in env_keys if k.startswith("NOVAFABRIC_")}
+    assert env_keys <= {"PYTHONPATH", "PYTHONDONTWRITEBYTECODE"} | {
+        k for k in env_keys if k.startswith("NOVAFABRIC_")
+    }
     # `-e NAME` only (ADR-0311 Amendment 3): the value rides in the docker
     # client's environment, never on its command line.
     assert "NOVAFABRIC_CAPSULE_DIR" in value_of("-e")
