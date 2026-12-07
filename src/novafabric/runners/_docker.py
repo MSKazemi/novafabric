@@ -277,6 +277,14 @@ class DockerRunner:
             if _existing_pp
             else in_container_capsule
         )
+        # The capsule dir is bind-mounted read-write, so a container interpreter
+        # would write `__pycache__/sitecustomize.*.pyc` into it. Python gives a
+        # .pyc the mode of its source, and the source is 0600 (capsule files are
+        # private): the container's root writes a file the host user cannot read,
+        # and the capsule's residual secret scan fails with PermissionError. The
+        # loader is tiny; skipping bytecode costs nothing and keeps the capsule
+        # free of files the host cannot read. An operator's extra_env still wins.
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
         env.update(extra_env)
 
         # docker run argv. Order matters: --rm, env, volumes, image-level
@@ -301,7 +309,7 @@ class DockerRunner:
         env_flags, client_env = docker_env_args(
             forwardable_env(
                 env,
-                also_allow={"PYTHONPATH", *extra_env},
+                also_allow={"PYTHONPATH", "PYTHONDONTWRITEBYTECODE", *extra_env},
             ),
             os.environ,
         )
