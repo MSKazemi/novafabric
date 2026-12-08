@@ -287,6 +287,71 @@ For v0.110.0, run on 2026-12-06, the dry run reported:
 
 The verdict was `BLOCK`. All five informational checks passed.
 
+## Golden-capsule receipt check (experimental, offline)
+
+`check_golden_receipt` in `scripts/require_green_ci.py` answers one question about the
+`golden-capsule` artifact that `ci.yml` uploads: is it evidence about **this** release
+commit? It takes the release facts, the `ci.yml` runs and jobs on the commit, the run's
+artifact listing, the downloaded zip and a clock value. It does no I/O.
+
+**It is not part of the verdict.** Nothing calls it: no workflow, no dry run. `golden-capsule`
+stays *not implemented* in `RELEASE_POLICY_V1`, and the policy digest is unchanged.
+
+| It requires | Otherwise |
+|---|---|
+| The release identity holds and the request declares `RELEASE_POLICY_V1`'s digest | `INVALID` |
+| The deciding `ci.yml` run and its `golden-capsule` job succeeded, by the manifest's own evidence rules | `PENDING` while absent or running, `BLOCK` if unsuccessful, `INVALID` for another SHA, fork or workflow |
+| One `golden-capsule` job in the run, and exactly one `golden-capsule` artifact uploaded between that job's start and end | `BLOCK` (missing, stale or ambiguous) |
+| That artifact names the run, the release SHA and the canonical repository | `INVALID` |
+| Not expired | `BLOCK` (stale) |
+| The zip's sha256 equals the digest GitHub recorded | `BLOCK` with no digest or no download, `INVALID` if different |
+| Exactly the expected files, stored or deflated, bounded in size, each a JSON object | `BLOCK` |
+| Both profile reports name the release SHA and package version | `INVALID` |
+| Both reports record an unmodified example directory and a successful walkthrough, and the signed profile proved its seals | `BLOCK` |
+| Verifier results: signed capsules valid, zero-key capsules unsealed, every broken copy refused | `BLOCK` |
+
+The upload window is taken from the job, not from the run's `run_started_at`, because of two
+GitHub behaviours (seen on `pull_request` runs, which this check never accepts as evidence):
+
+* "Re-run failed jobs" restarts the run but keeps a job that already passed, with its
+  first-attempt times and artifact (runs 47648088418, 47627137069, 47195519351).
+* A job that *is* re-run leaves its earlier artifact listed under the same name (run
+  47648088418 lists `unit-shard-5` twice).
+
+Checked by hand on 2026-12-08 against the real records and artifact of
+[run 48144611124](https://github.com/MSKazemi/novafabric/actions/runs/48144611124) (a push to
+`main`, with a hypothetical `v0.110.0` request for that commit, which carries that version but
+is not the tagged release): `PASS` on the real inputs, `BLOCK` or `INVALID` when each was
+broken. Tests: `tests/test_release_golden_receipt.py`.
+
+What a `PASS` does **not** show:
+
+* **Not the published wheel.** The job builds its own wheel; `publish-pypi.yml` builds another.
+  The receipt records the source commit and version, not the wheel's digest.
+* **Not a clean source tree.** The report's `lab_has_uncommitted_changes` covers
+  `examples/evidence_lab` only. A modified `src/` would not show; CI's fresh checkout is what
+  rules it out.
+* **Not re-judged.** From each verifier result only `sealed` and `valid` are read. The diff,
+  replay and lineage outcomes count through the walkthrough's own report.
+* **Not signed.** The files are written by the candidate commit's own `ci.yml` and example
+  code, so a candidate that changes them can write a passing receipt. This is the same residual
+  as in the [threat model](#threat-model) (#216).
+* **Not all of #225.** The default prompt and response privacy criterion is still open. The
+  replay-fidelity and MCP tests in the same job count only through the job's conclusion.
+* **Seven days.** The artifact's retention is 7 days. A release tagged later needs a new CI run
+  on the tag (`gh workflow run ci.yml --ref vX.Y.Z`).
+
+### Next owner decision: what must golden evidence be about?
+
+| Option | Meaning | Cost and residual |
+|---|---|---|
+| **A. The source commit** (what this check proves) | Make `golden-capsule` implemented with this check; the gate downloads the artifact (`actions: read`) | Smallest. Changes the policy digest. The published wheel itself is not exercised |
+| **B. The published wheel** | Build once: the golden job runs against the wheel `publish-pypi.yml` then publishes | Strongest. Changes a publishing workflow |
+| **C. Matching rebuilds** | Record the wheel's sha256 in the receipt and compare it with the published build | Needs a rebuild-reproducibility proof that does not exist yet (#220) |
+
+Recommendation: **A** as the check, then **B** as its own slice. Separately decide whether A may
+be activated while #225's privacy criterion is open.
+
 ## Owner decisions and prerequisites
 
 | # | Decision or prerequisite | Related issue |
@@ -306,6 +371,7 @@ The verdict was `BLOCK`. All five informational checks passed.
 | 13 | Who may authorize a release, how the approver is authenticated and where the authorization record is stored | #219 |
 | 14 | How a standalone-versus-in-job image scan is represented in the verdict | #218, #219 |
 | 15 | Housekeeping outside this change: link this page from the docs index, a ROADMAP and CHANGELOG entry, and whether the threat-model prose belongs in a private ADR rather than a public page | #219 |
+| 16 | What golden-capsule evidence must be about: the source commit, the published wheel, or matching rebuilds (see [Next owner decision](#next-owner-decision-what-must-golden-evidence-be-about)) | #219, #225 |
 
 ## What this does not do
 
