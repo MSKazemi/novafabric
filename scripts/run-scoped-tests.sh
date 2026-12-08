@@ -21,7 +21,11 @@ unset FORCE_COLOR COLORTERM
 #
 # Size `-n auto` to the cores/memory that are actually free, and run niced so
 # an automated QA pass never outcompetes interactive work. See scripts/test-workers.sh.
-export PYTEST_XDIST_AUTO_NUM_WORKERS="${PYTEST_XDIST_AUTO_NUM_WORKERS:-$(./scripts/test-workers.sh)}"
+# The marker lets test-pool.sh size the pool again if this run waits for another one.
+if [ -z "${PYTEST_XDIST_AUTO_NUM_WORKERS:-}" ]; then
+  export PYTEST_XDIST_AUTO_NUM_WORKERS="$(./scripts/test-workers.sh)"
+  export NOVA_TEST_WORKERS_AUTO=default
+fi
 
 # .venv/bin directly, not `uv run`: uv serializes on a project-wide lock that
 # every concurrent session contends for. Automated runs must never queue on it;

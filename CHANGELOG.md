@@ -471,6 +471,14 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **A test run that waited for the shared pool now sizes its pool after the wait (developer
+  tooling).** The Makefile, the scoped runner and the push gate measured free cores and memory
+  before `scripts/test-pool.sh` waited for the lock, so a run queued behind another pool kept a
+  count taken while that pool held the memory. One push gate ran the full suite on 1 worker
+  for about 1.5 hours. `test-pool.sh` now measures again after a wait, keeping the gate's floor,
+  but only for a count those callers computed (marked `NOVA_TEST_WORKERS_AUTO`); a count you
+  set is kept.
+
 - **A push-gate tier test skips instead of failing in a tree with no `.venv` (developer
   tooling).** `test_gate_mode_prints_a_known_tier_first` called `.venv/bin/python` directly, and
   in a fresh worktree `subprocess` raised before its "no .venv" skip could run.

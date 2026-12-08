@@ -8,7 +8,12 @@
 # cores and memory that are actually free (scripts/test-workers.sh) instead of
 # claiming all of them. The pytest command lines are untouched — `test-par`
 # stays byte-for-byte CI's command. Override: NOVA_TEST_WORKERS=8 make test-fast
-export PYTEST_XDIST_AUTO_NUM_WORKERS ?= $(shell ./scripts/test-workers.sh)
+# NOVA_TEST_WORKERS_AUTO marks a count computed here, so scripts/test-pool.sh may
+# measure it again if the run had to wait for another pool; a count you set is kept.
+ifeq ($(origin PYTEST_XDIST_AUTO_NUM_WORKERS),undefined)
+export PYTEST_XDIST_AUTO_NUM_WORKERS = $(shell ./scripts/test-workers.sh)
+export NOVA_TEST_WORKERS_AUTO = default
+endif
 
 COMPOSE      := docker compose -f deploy/docker/docker-compose.yml
 COMPOSE_PROD := docker compose -f deploy/docker/docker-compose.yml --profile prod

@@ -79,8 +79,12 @@ def test_non_numeric_override_is_refused() -> None:
 
 
 def test_makefile_exports_the_throttle() -> None:
+    """Computed only when the caller set no count; marked so test-pool.sh may re-size it."""
     assert re.search(
-        r"^export PYTEST_XDIST_AUTO_NUM_WORKERS \?= \$\(shell \./scripts/test-workers\.sh\)$",
+        r"^ifeq \(\$\(origin PYTEST_XDIST_AUTO_NUM_WORKERS\),undefined\)\n"
+        r"export PYTEST_XDIST_AUTO_NUM_WORKERS = \$\(shell \./scripts/test-workers\.sh\)\n"
+        r"export NOVA_TEST_WORKERS_AUTO = default\n"
+        r"endif$",
         MAKEFILE,
         re.MULTILINE,
     ), "Makefile no longer exports PYTEST_XDIST_AUTO_NUM_WORKERS from scripts/test-workers.sh"
