@@ -330,6 +330,35 @@ export class ServeApiError extends Error {
   }
 }
 
+/**
+ * How long the connect probes and the doctor panel wait for an answer. `fetch`
+ * has no deadline of its own that a page can rely on, so without this a server
+ * that accepts a connection and never answers is never reported.
+ */
+export const SERVE_DEADLINE_MS = 30_000;
+
+export class ServeTimeoutError extends Error {
+  constructor() {
+    super(`the server did not answer within ${SERVE_DEADLINE_MS / 1000} s`);
+    this.name = 'TimeoutError';
+  }
+}
+
+/** Run a request, headers and body, under SERVE_DEADLINE_MS. */
+async function withDeadline<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(new ServeTimeoutError()), SERVE_DEADLINE_MS);
+  try {
+    return await run(abort.signal);
+  } catch (e) {
+    // A status that did arrive says more than the deadline that followed it.
+    if (abort.signal.aborted && !(e instanceof ServeApiError)) throw new ServeTimeoutError();
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function getCfg(): { token: string | null; base: string } {
   if (typeof localStorage === 'undefined') return { token: null, base: 'http://127.0.0.1:4321' };
   return {
@@ -384,7 +413,11 @@ function bodyMessage(body: unknown, fallback: string): string {
   return fallback;
 }
 
-async function request<T>(path: string, query: Record<string, unknown> = {}): Promise<T> {
+async function request<T>(
+  path: string,
+  query: Record<string, unknown> = {},
+  signal?: AbortSignal,
+): Promise<T> {
   const { token, base } = getCfg();
   if (!token) throw new ServeApiError(401, 'no token configured — connect first');
   // An absent value is absent, not the string "undefined" (a default Cost view asked for run
@@ -398,7 +431,7 @@ async function request<T>(path: string, query: Record<string, unknown> = {}): Pr
   );
   const res = await fetch(
     `${base}${path}${queryString(params, path.includes('?') ? '&' : '?')}`,
-    withBearer(token),
+    withBearer(token, { signal }),
   );
   if (res.status === 401) {
     // Stale or invalid token — wipe localStorage and notify the app to drop back to the connect screen.
@@ -534,17 +567,21 @@ export interface ServerVersionInfo {
 }
 
 export async function ping(base: string): Promise<{ ok: boolean; version: string }> {
-  const res = await fetch(`${base.replace(/\/$/, '')}/api/health`);
-  if (!res.ok) throw new ServeApiError(res.status, 'health check failed');
-  return res.json();
+  return withDeadline(async (signal) => {
+    const res = await fetch(`${base.replace(/\/$/, '')}/api/health`, { signal });
+    if (!res.ok) throw new ServeApiError(res.status, 'health check failed');
+    return res.json();
+  });
 }
 
 /** Validate a token against an authenticated endpoint. Used at connect time to catch
  *  wrong/stale tokens before the user sees a 401 in some other tab. */
 export async function validateToken(base: string, token: string): Promise<void> {
-  const res = await fetch(`${base.replace(/\/$/, '')}/api/runs`, withBearer(token));
-  if (res.status === 401) throw new ServeApiError(401, 'token rejected');
-  if (!res.ok) throw new ServeApiError(res.status, `validation failed: ${res.statusText}`);
+  await withDeadline(async (signal) => {
+    const res = await fetch(`${base.replace(/\/$/, '')}/api/runs`, withBearer(token, { signal }));
+    if (res.status === 401) throw new ServeApiError(401, 'token rejected');
+    if (!res.ok) throw new ServeApiError(res.status, `validation failed: ${res.statusText}`);
+  });
 }
 
 export interface EvidenceSummary {
@@ -2128,16 +2165,17 @@ export const api = {
 
   serverVersion: () => request<ServerVersionInfo>('/api/version'),
 
-  doctor: () =>
-    request<{
+  /** `deadline` gives up after SERVE_DEADLINE_MS; other readers keep waiting. */
+  doctor: ({ deadline = false }: { deadline?: boolean } = {}) => {
+    const read = (signal?: AbortSignal) => request<{
       ok: boolean;
       checks: Array<{ name: string; ok: boolean; detail: string; db_path?: string }>;
       // Optional extras (`nova doctor --check-extras` as data). Absent on older
       // servers; read through lib/capabilities.ts, never as "missing".
       extras?: Array<{ name: string; installed: boolean; requires?: string[]; missing?: string[]; install?: string }>;
-    }>(
-      '/api/doctor'
-    ),
+    }>('/api/doctor', {}, signal);
+    return deadline ? withDeadline(read) : read();
+  },
 
   policyTest: (bundlePath?: string) =>
     postJson<{ ok: boolean; exit_code?: number; output: string; bundle_path?: string; backend?: string; reason?: string }>(

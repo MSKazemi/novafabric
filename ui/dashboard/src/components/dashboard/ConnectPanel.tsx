@@ -2,11 +2,12 @@ import { useState, useCallback } from 'react';
 import { ping, validateToken, setConnection } from '../../lib/api';
 import SupportHandoff from './SupportHandoff';
 import { FIELD_EDGE } from '../../lib/fieldClass';
+import { classifySupportFailure, type ConnectFailure } from '../../lib/supportFailure';
 
 interface ConnectPanelProps {
   onConnected: (info: { version: string; base: string }) => void;
-  bootError: string | null;
-  setBootError: (m: string | null) => void;
+  bootError: ConnectFailure | null;
+  setBootError: (failure: ConnectFailure | null) => void;
 }
 
 export default function ConnectPanel({ onConnected, bootError, setBootError }: ConnectPanelProps) {
@@ -24,7 +25,10 @@ export default function ConnectPanel({ onConnected, bootError, setBootError }: C
       setConnection(token.trim(), base.trim());
       onConnected({ version: h.version, base: base.trim() });
     } catch (e) {
-      setBootError(`Could not connect: ${(e as Error).message}`);
+      setBootError({
+        message: `Could not connect: ${(e as Error).message}`,
+        kind: classifySupportFailure(e),
+      });
     } finally {
       setBusy(false);
     }
@@ -80,7 +84,7 @@ export default function ConnectPanel({ onConnected, bootError, setBootError }: C
 
           {bootError && (
             <div className="rounded border border-[color-mix(in_oklab,var(--color-status-failure)_30%,transparent)] bg-[var(--color-danger-tint)] p-3 text-xs text-[var(--color-status-failure)]">
-              {bootError}
+              {bootError.message}
             </div>
           )}
 
@@ -92,7 +96,7 @@ export default function ConnectPanel({ onConnected, bootError, setBootError }: C
             {busy ? 'Connecting…' : 'Connect →'}
           </button>
         </form>
-        {bootError && <SupportHandoff context="disconnected" />}
+        {bootError && <SupportHandoff context={bootError.kind ?? 'disconnected'} />}
       </div>
     </main>
   );

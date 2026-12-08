@@ -11,6 +11,17 @@ The dashboard is an **opt-in local-only HTTP server** (`nova serve --experimenta
 
 If connecting to the dashboard fails, the connection form displays a **Troubleshoot locally** panel. From the Admin tab, an unsuccessful `nova doctor` check displays the same help. A successful check does not show failure guidance, and rerunning the check clears its prior results while it is pending.
 
+The panel's first paragraph depends on what the request returned:
+
+| What happened | What the panel says |
+|---|---|
+| HTTP 401: the token is wrong, or the session expired | The server did not accept this session token. |
+| HTTP 403: the server refused the request | The token may lack a permission, or the address is not a localhost one. |
+| No answer within 30 seconds | The server did not answer in time. This is not a failed check. |
+| Any other failure | The dashboard is not connected, or (Admin tab) a health check failed or could not complete. |
+
+The 30-second limit applies to the connection checks and to the Admin tab's `nova doctor` button. A missing optional extra is not covered here: the view that needs it says so itself.
+
 The panel offers two **copy-only** commands: `nova doctor` to inspect the local installation and `nova support-bundle` to write an experimental diagnostics archive to the **local filesystem**. Clicking **Copy** does not run either command, read diagnostic files or upload anything. The second command remains **CLI-only**, not a dashboard action. You must paste and execute it in a terminal yourself. The CLI chooses an output filename in your current directory unless you supply `--output`.
 
 The support bundle uses an allowlisted, redacted file set, but **inspect its contents (including optional logs) before choosing to share it**. The dashboard never shares it automatically. A support bundle is troubleshooting material, not a Run Capsule, Evidence Bundle, verification result, or guarantee that every possible secret has been removed.

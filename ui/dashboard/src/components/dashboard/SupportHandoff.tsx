@@ -1,6 +1,16 @@
 import { useState } from 'react';
+import type { SupportFailureKind } from '../../lib/supportFailure';
 
-type SupportContext = 'disconnected' | 'health';
+export type SupportContext = 'disconnected' | 'health' | SupportFailureKind;
+
+/** Intro copy per context. Never claims success; never asks for a token to be pasted. */
+const INTRO: Record<SupportContext, string> = {
+  disconnected: 'The dashboard is not connected. Check that nova serve --experimental is running, then retry with your current session token.',
+  health: 'A health check failed or could not complete. The following commands can help investigate locally.',
+  unauthorized: 'The server did not accept this session token (HTTP 401). It may have expired or belong to an earlier nova serve run. Check that the token matches the nova serve --experimental process that is running now.',
+  forbidden: 'The server answered but refused this request (HTTP 403). The token may lack the permission it needs, or the address may not be one the server accepts: nova serve answers only to localhost, 127.0.0.1 or [::1].',
+  timeout: 'The server did not answer in time. It may be busy, or it may not be running at this address. This does not confirm that a check failed.',
+};
 
 /**
  * Read-only support handoff. Commands are static; the browser never executes
@@ -27,9 +37,7 @@ export default function SupportHandoff({ context }: { context: SupportContext })
     <section aria-label="Local troubleshooting" className="mt-4 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-sunken)] p-3">
       <h2 className="text-sm font-semibold text-[var(--color-text)]">Troubleshoot locally</h2>
       <p className="mt-1 text-xs leading-relaxed text-[var(--color-text-muted)]">
-        {context === 'disconnected'
-          ? 'The dashboard is not connected. Check that nova serve --experimental is running, then retry with your current session token.'
-          : 'A health check failed or could not complete. The following commands can help investigate locally.'}
+        {INTRO[context]}
       </p>
       <ol className="mt-3 space-y-2">
         {commands.map(({ command, description }) => (

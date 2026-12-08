@@ -221,6 +221,12 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Changed
 
+- **The dashboard's troubleshooting help now says why it is not connected (#312, partial).**
+  A rejected or expired token (HTTP 401), a refusal (HTTP 403) and a server that does not
+  answer each get their own guidance, on reload, on connect and when a session expires.
+  The connect checks and the Admin doctor panel now give up after 30 seconds instead of
+  waiting without limit. The help stays copy-only; no new API.
+
 - **The operator playbook now describes v0.110.0 (#226).** Install pins, hashes, image and chart digests,
   signer identities, restore notes and the roll-back rule moved from v0.109.0 to v0.110.0, checked against
   the published artifacts. The release process gained a manual step to refresh the page after each

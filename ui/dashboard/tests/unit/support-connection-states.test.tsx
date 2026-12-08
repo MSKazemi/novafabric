@@ -1,0 +1,185 @@
+/**
+ * #312 — which support guidance each connection failure really selects.
+ *
+ * `@/lib/api` is NOT mocked: only `fetch` is stubbed, so every state here is
+ * produced by the same code that produces it in the browser.
+ */
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import DashboardApp from '@/components/dashboard/DashboardApp';
+import DoctorPanel from '@/components/dashboard/tabs/admin/DoctorPanel';
+import { api } from '@/lib/api';
+
+const TOKEN_KEY = 'novafabric.serve-token';
+const DENIED = 'did not accept this session token';
+const FORBIDDEN = 'refused this request (HTTP 403)';
+const TIMEOUT = 'did not answer in time';
+const DISCONNECTED = 'The dashboard is not connected';
+
+type Answer = Response | 'hang' | 'hang-body';
+
+/** A request that never answers, but gives up when its signal does, like real fetch. */
+function never<T>(signal?: AbortSignal | null): Promise<T> {
+  return new Promise<T>((_resolve, reject) => {
+    signal?.addEventListener('abort', () => reject(signal.reason));
+  });
+}
+
+/** Answer by path; a path with no answer stays pending, so unrelated views just load. */
+function serve(answers: Record<string, () => Answer>) {
+  vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+    const answer = answers[new URL(url).pathname]?.() ?? 'hang';
+    if (answer === 'hang') return never<Response>(init?.signal);
+    if (answer === 'hang-body') {
+      return Promise.resolve({ ok: true, status: 200, json: () => never(init?.signal) } as Response);
+    }
+    return Promise.resolve(answer);
+  }));
+}
+
+const ok = (body: unknown = {}) => () => new Response(JSON.stringify(body), { status: 200 });
+const status = (code: number) => () => new Response('{}', { status: code });
+const HEALTHY = { '/api/runs': ok(), '/api/health': ok({ ok: true, version: '0.0.0' }) };
+
+const help = () => screen.getByRole('region', { name: 'Local troubleshooting' });
+const findHelp = () => screen.findByRole('region', { name: 'Local troubleshooting' });
+
+function storeToken() {
+  localStorage.setItem(TOKEN_KEY, 'tok-SECRET-123');
+  localStorage.setItem('novafabric.serve-base', 'http://127.0.0.1:4321');
+}
+
+function submitToken() {
+  fireEvent.change(screen.getByPlaceholderText('paste token from terminal'), { target: { value: 'tok-SECRET-123' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Connect →' }));
+}
+
+const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+beforeEach(() => localStorage.clear());
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe('a token the server no longer accepts', () => {
+  it('gives denied-token guidance when a connected session expires', async () => {
+    storeToken();
+    let expired = false;
+    serve({ ...HEALTHY, '/api/doctor': () => (expired ? status(401)() : 'hang') });
+    render(<DashboardApp />);
+    await screen.findByText('connected');
+
+    expired = true;
+    await act(async () => { await api.doctor().catch(() => undefined); });
+
+    expect(await findHelp()).toHaveTextContent(DENIED);
+    expect(help()).not.toHaveTextContent(DISCONNECTED);
+    expect(screen.getByText(/Session expired/)).toBeInTheDocument();
+  });
+
+  it('gives denied-token guidance when a reload finds the stored token stale', async () => {
+    storeToken();
+    serve({ '/api/runs': status(401) });
+    render(<DashboardApp />);
+    expect(await findHelp()).toHaveTextContent(DENIED);
+    expect(screen.getByText(/Token rejected/)).toBeInTheDocument();
+  });
+
+  it('gives denied-token guidance when a typed token is rejected', async () => {
+    serve({ '/api/runs': status(401) });
+    render(<DashboardApp />);
+    submitToken();
+    expect(await findHelp()).toHaveTextContent(DENIED);
+  });
+});
+
+describe('a request the server refuses with 403', () => {
+  it('does not call the token expired or the server unreachable on reload', async () => {
+    storeToken();
+    serve({ '/api/runs': status(403) });
+    render(<DashboardApp />);
+    expect(await findHelp()).toHaveTextContent(FORBIDDEN);
+    expect(help()).not.toHaveTextContent(DENIED);
+    expect(screen.queryByText(/Could not reach the server/)).toBeNull();
+    expect(localStorage.getItem(TOKEN_KEY)).toBe('tok-SECRET-123');
+  });
+
+  it('gives the same guidance for a typed token', async () => {
+    serve({ '/api/runs': status(403) });
+    render(<DashboardApp />);
+    submitToken();
+    expect(await findHelp()).toHaveTextContent(FORBIDDEN);
+  });
+});
+
+describe('a server that does not answer', () => {
+  it.each([
+    ['the token check', {}],
+    ['the health read', { '/api/runs': ok() }],
+    ['the health response body', { '/api/runs': ok(), '/api/health': () => 'hang-body' as const }],
+  ])('gives timeout guidance on reload when %s hangs, and keeps the token', async (_what, answers) => {
+    vi.useFakeTimers();
+    storeToken();
+    serve(answers);
+    render(<DashboardApp />);
+
+    await advance(29_000);
+    expect(screen.queryByRole('region', { name: 'Local troubleshooting' })).toBeNull();
+    await advance(1_000);
+
+    expect(help()).toHaveTextContent(TIMEOUT);
+    expect(screen.getByText(/did not answer within 30 s.*Your token was kept/)).toBeInTheDocument();
+    expect(localStorage.getItem(TOKEN_KEY)).toBe('tok-SECRET-123');
+  });
+
+  it('gives timeout guidance for a typed token and lets the user retry', async () => {
+    vi.useFakeTimers();
+    serve({});
+    render(<DashboardApp />);
+    submitToken();
+    await advance(30_000);
+    expect(help()).toHaveTextContent(TIMEOUT);
+    expect(screen.getByRole('button', { name: 'Connect →' })).toBeEnabled();
+  });
+
+  it.each(['hang', 'hang-body'] as const)('gives timeout guidance when the doctor request stalls (%s)', async (stall) => {
+    vi.useFakeTimers();
+    storeToken();
+    serve({ '/api/doctor': () => stall });
+    render(<DoctorPanel />);
+    fireEvent.click(screen.getByRole('button', { name: 'nova doctor' }));
+    await advance(30_000);
+    expect(help()).toHaveTextContent(TIMEOUT);
+    expect(screen.getByRole('button', { name: 'nova doctor' })).toBeEnabled();
+  });
+
+  it('puts no deadline on other doctor readers, so a slow server still reports its extras', async () => {
+    vi.useFakeTimers();
+    storeToken();
+    serve({});
+    let settled = false;
+    void api.doctor().finally(() => { settled = true; });
+    await advance(120_000);
+    expect(settled).toBe(false);
+  });
+});
+
+describe('failures that are neither', () => {
+  it('keeps the disconnected guidance for a network error', async () => {
+    storeToken();
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
+    render(<DashboardApp />);
+    await waitFor(() => expect(help()).toHaveTextContent(DISCONNECTED));
+  });
+
+  it('keeps the health guidance when the doctor request fails with a 500', async () => {
+    storeToken();
+    serve({ '/api/doctor': status(500) });
+    render(<DoctorPanel />);
+    fireEvent.click(screen.getByRole('button', { name: 'nova doctor' }));
+    expect(await findHelp()).toHaveTextContent('A health check failed or could not complete');
+  });
+});
