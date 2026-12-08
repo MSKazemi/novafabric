@@ -522,6 +522,20 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **One call through httpx over aiohttp was recorded twice.** With
+  `openai.DefaultAioHttpClient` (or any httpx client whose transport sends through
+  `aiohttp`, such as `httpx_aiohttp`), both the httpx and the aiohttp hooks recorded the
+  same request: one extra wire model-call record and one extra network event per call.
+  The httpx hook now claims the one request it sends (its URL, taken at most once), and
+  the aiohttp hook passes that request through, so the call is recorded once, by httpx.
+  Every other aiohttp request is still recorded, including one an httpx event hook or a
+  task started during the send makes; the `requests`/`urllib3` guard is unchanged.
+  Checked with the real `openai` SDK and `DefaultAioHttpClient` against a local server:
+  3 model-call records and 2 network events before, 2 and 1 after, the same as the
+  default httpx client. Known limit: when httpx follows a redirect itself (the vendored
+  transport turns aiohttp's redirects off), the next hop goes to another URL and the
+  aiohttp hook records that hop too (2 model-call records for such a call, 3 before).
+
 - **A test run that waited for the shared pool now sizes its pool after the wait (developer
   tooling).** The Makefile, the scoped runner and the push gate measured free cores and memory
   before `scripts/test-pool.sh` waited for the lock, so a run queued behind another pool kept a

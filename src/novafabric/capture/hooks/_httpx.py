@@ -59,6 +59,7 @@ from novafabric.capture.hooks._fail_open import (
     fail_open,
     note_capture_failure,
 )
+from novafabric.capture.hooks._layering import claim_request
 from novafabric.capture.hooks._ollama import (
     NdjsonSplitter,
     OllamaAccumulator,
@@ -101,10 +102,15 @@ _recording_send: ContextVar[bool] = ContextVar("novafabric_httpx_recording_send"
 
 
 @contextmanager
-def _owning_send() -> Iterator[None]:
+def _owning_send(request: Any) -> Iterator[None]:
+    """Own one send: a nested httpx-family send passes through unrecorded, and so
+    does the one ``aiohttp`` request the transport makes for it (``httpx_aiohttp``,
+    behind ``openai.DefaultAioHttpClient``). Other requests made during the send
+    (event hooks, auth flows) are still recorded by their own hooks."""
     token = _recording_send.set(True)
     try:
-        yield
+        with claim_request(str(request.url)):
+            yield
     finally:
         _recording_send.reset(token)
 
@@ -535,7 +541,7 @@ class HttpxHook:
         error_status: int | None = None
         raised: BaseException | None = None
         try:
-            with _owning_send():
+            with _owning_send(request):
                 response = original(request, **kwargs)
         except BaseException as exc:
             # BaseException: a cancelled task (CancelledError) or Ctrl-C never got a
@@ -562,7 +568,7 @@ class HttpxHook:
         error_status: int | None = None
         raised: BaseException | None = None
         try:
-            with _owning_send():
+            with _owning_send(request):
                 response = await original(request, **kwargs)
         except BaseException as exc:
             # BaseException: a cancelled task (CancelledError) or Ctrl-C never got a
