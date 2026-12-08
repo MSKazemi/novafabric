@@ -12,7 +12,7 @@ import ShowcaseBadge from '../components/layout/ShowcaseBadge.astro';
       <ShowcaseBadge variant="page" />
       <h1 class="mt-4 text-4xl md:text-5xl font-medium tracking-tight text-balance">Concepts</h1>
       <p class="mt-4 text-lg text-[var(--color-text-muted)]">
-        The five primitives, the five replay modes, and the boundaries that
+        The five primitives, replay and capsule checks, and the boundaries that
         keep NovaFabric self-hosted and CLI-first.
       </p>
     </header>
@@ -46,29 +46,25 @@ import ShowcaseBadge from '../components/layout/ShowcaseBadge.astro';
       </section>
 
       <section id="replay-modes">
-        <h2 class="text-2xl font-medium text-[var(--color-text)] tracking-tight mb-3">Five replay modes</h2>
+        <h2 class="text-2xl font-medium text-[var(--color-text)] tracking-tight mb-3">Replay modes and capsule checks</h2>
         <ul class="space-y-3">
           <li>
-            <strong class="text-[var(--color-text)]">exact</strong> — re-execute end-to-end. Available only
-            for local models or fully containerized environments. Greyed out for remote LLMs because we will
-            not pretend a remote API call is deterministic.
+            <strong class="text-[var(--color-text)]">mocked</strong> — replay mode. Re-runs the command (Python workloads) and serves the recorded model calls and
+            supported tool results from the capsule. Other tools run live.
           </li>
           <li>
-            <strong class="text-[var(--color-text)]">mocked</strong> — re-execute the agent code, serve every
-            model and tool call from the capsule's cache. Same control flow, same outputs, no network.
+            <strong class="text-[var(--color-text)]">intervention</strong> <em>(experimental)</em> — replay mode. Substitutes one captured model or tool event and replays downstream under
+            mocked semantics for counterfactual root-cause analysis.
           </li>
           <li>
-            <strong class="text-[var(--color-text)]">semantic</strong> — re-execute, then a judge model
-            compares meaning. Requires a judge model in real use. Useful for "did the meaning change?"
+            <strong class="text-[var(--color-text)]">forensic</strong> — capsule check. Read-only inspection of what the capsule recorded. Executes nothing.
           </li>
           <li>
-            <strong class="text-[var(--color-text)]">forensic</strong> — no re-execution. Read-only inspection
-            of what the capsule recorded. The audit mode.
+            <strong class="text-[var(--color-text)]">exact</strong> — capsule check. Reports whether a byte-exact re-run is possible. Executes nothing.
           </li>
           <li>
-            <strong class="text-[var(--color-text)]">intervention</strong> <em>(experimental)</em> —
-            substitute one captured model/tool event and replay downstream under mocked semantics for
-            counterfactual root-cause analysis.
+            <strong class="text-[var(--color-text)]">semantic</strong> — capsule check. Scores the text similarity of the recorded responses to each other.
+            Executes nothing and calls no model.
           </li>
         </ul>
       </section>

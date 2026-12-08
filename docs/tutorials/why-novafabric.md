@@ -59,7 +59,7 @@ schema-valid, secret-scanned record of what capture observed, written on both su
 |---|---|---|
 | **Asset Registry** | Local SQLite registry of versioned assets (`name@version`), pinned to a git SHA, with a six-state lifecycle | v0.1 |
 | **Run Capsule** | The unit of capture: a ULID-named directory holding every observable fact of one execution | v0.2 |
-| **Replay** | Re-execute or inspect a capsule under control, in four honest modes (`forensic`, `mocked`, `semantic`, `exact`) plus the experimental `intervention` mode | v0.3 |
+| **Replay** | Re-execute a capsule under control (`mocked`; `intervention` experimental), or check it without executing (`forensic`, `exact`, `semantic`) | v0.3 |
 | **Lineage** | A directed provenance graph (SQLite) derived from capsules: `provenance`, `blast-radius`, `replay-chain`, `time-travel` | v0.4 |
 | **Evidence Bundle** | A signed, self-contained ZIP an auditor can verify offline with only `sha256sum` + an ed25519 verifier | v0.5 |
 
@@ -178,9 +178,8 @@ find out if something drifted.
 **Without NovaFabric:** You'd have to hope the same log file is still there, hope the
 model hasn't changed, and re-run manually.
 
-**With NovaFabric:** Replay has four honest, falsifiable modes (plus the experimental
-`intervention` mode) — pick the one that
-matches what you're trying to establish:
+**With NovaFabric:** `nova replay --mode` offers two replay modes (`mocked`, and experimental `intervention`) and the three capsule checks (`forensic`, `exact`, `semantic`).
+Pick the one that matches what you're trying to establish:
 
 | Mode | What it does | Use it for |
 |---|---|---|

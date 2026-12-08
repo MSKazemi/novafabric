@@ -208,7 +208,9 @@ def replay_cmd(
 ) -> None:
     """Re-run a captured run against recorded or mocked LLM responses.
 
-    Five modes control how outbound calls are handled:
+    --mode takes five values. mocked and intervention are replay modes and
+    re-run the workload; forensic, exact and semantic are capsule checks that
+    execute nothing.
       mocked       — re-runs the command (Python workloads). Serves the
                      recorded model calls listed under "Model calls served"
                      below, and recorded results for MCP ClientSession.call_tool,

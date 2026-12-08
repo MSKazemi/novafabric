@@ -159,8 +159,8 @@ evaluating the project.
 
 4. **No byte-exact replay of remote LLM calls.** `exact` mode requires a deterministic
    environment and a per-call seed — realistic for a local or on-prem model, not for a
-   hosted endpoint that can change under you. For drifting remote models, `semantic` mode
-   scores similarity of meaning on a 0.0–1.0 scale. Any claim of "deterministic replay" for
+   hosted endpoint that can change under you. The `semantic` check re-executes nothing: it
+   scores the text similarity of the recorded responses on a 0.0–1.0 scale. Any claim of "deterministic replay" for
    hosted models should be read carefully, including ours.
 
 5. **Capsule and Evidence Bundle formats are not frozen.** They change until the v1.0
