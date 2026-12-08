@@ -218,8 +218,9 @@ make typecheck     # mypy src
 make check-links   # every relative link in a public doc resolves
 ```
 
-All must pass before a PR is merged. For a CLI change, also smoke-test
-`uv run nova --help` and the affected sub-command.
+All three must pass before a PR is merged, and GitHub enforces them through the required
+`ci-ok` check: lint and typecheck are `ci.yml` jobs, and the unit tests run the link check
+too. For a CLI change, also smoke-test `uv run nova --help` and the affected sub-command.
 
 ### Dashboard bundle
 
@@ -250,6 +251,9 @@ correct.
 - Ensure the gates pass locally before pushing
 - A PR merges only once the `ci-ok` check is green on its head: `main` requires it, and it
   fails when any job in `ci.yml` failed or was cancelled
+- The `pip-audit` and `npm audit` jobs are not required checks; a maintainer still expects
+  them to be green. GitHub requires no approving review on `main`
+  ([what gates what](docs/ci.md#what-actually-gates-what-works-today))
 - For non-trivial changes, open an issue or Discussion first — it saves you from
   building something that was going to be declined
 
@@ -306,9 +310,10 @@ The process itself: [docs/governance/rfc-process.md](docs/governance/rfc-process
 Public RFCs live in [`docs/rfcs/`](docs/rfcs/); accepted architectural decisions
 are indexed in [`docs/decisions.md`](docs/decisions.md).
 
-**The license tiers are enforced, not just documented.**
-`scripts/license_gate.py` runs in CI on every push and PR, plus weekly so an
-upstream *relicense* cannot slip through an unchanged lockfile. Run it locally
+**The license tiers are checked in CI, not just documented.**
+`scripts/license_gate.py` runs on every push and PR, plus weekly so an
+upstream *relicense* cannot slip through an unchanged lockfile. The unit tests run the
+same gate, so a violation also turns `ci-ok` red and blocks the merge. Run it locally
 before opening a PR that adds a dependency:
 
 ```bash

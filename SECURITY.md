@@ -34,7 +34,7 @@ when a complete fix needs longer than the window.
 - CI runs [pip-audit](https://pypi.org/project/pip-audit/) against every
   tracked Python lockfile (the root `uv.lock` and
   `examples/plugin-hook-reference/uv.lock`) on every pull request and weekly;
-  HIGH/CRITICAL findings block merges.
+  HIGH/CRITICAL findings fail the job.
 - CI runs `npm audit` against every tracked npm lockfile (`ui/dashboard/`,
   `packages/nova-dashboard/`, `packages/nova-sdk-ts/`) on lockfile changes
   and weekly, behind the same severity gate; HIGH/CRITICAL advisories fail the job.
@@ -50,9 +50,13 @@ when a complete fix needs longer than the window.
   the [release process](docs/release-process.md). The GHCR push uses the job's own token, not
   an environment secret. This ordering is **experimental** until a tag run has executed it
   (see "The image gate" there).
-- The pip-audit and npm-audit jobs report their result on the pull request.
-  `main` has no required-status-check rule, so a failing audit stops a merge
-  by maintainer practice, not by a repository setting.
+- `main` requires one status check, `ci-ok`, which covers the jobs of
+  `ci.yml` only. The pip-audit and npm-audit jobs are not required checks: a
+  failing one turns the pull request red, but GitHub still allows the merge, so
+  it is stopped by maintainer practice, not by a repository setting. (The
+  Python license policy does block: the unit tests run it too.) No approving
+  review is required. See
+  [what gates what](docs/ci.md#what-actually-gates-what-works-today).
 - Exceptions go through the checked-in waiver files
   [`.pip-audit-waivers.toml`](.pip-audit-waivers.toml) and
   [`.npm-audit-waivers.toml`](.npm-audit-waivers.toml) — one schema, parsed

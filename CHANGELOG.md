@@ -13,6 +13,13 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Changed
 
+- **Docs: what GitHub enforces on a merge to `main` (#216).** `SECURITY.md` said that
+  HIGH/CRITICAL audit findings block merges and that `main` had no required status check; both
+  were wrong. `main` requires `ci-ok`, which also carries the Python license policy and the link
+  check; `pip-audit` and `npm audit` do not block a merge, and no approving review is required.
+  `docs/ci.md` now defines what happens to a failed, missing or skipped check. No workflow or
+  repository setting changed.
+
 - **Docs: replay modes and capsule checks.** The documentation now calls only `mocked` and
   `intervention` (experimental) replay modes, because only they re-run the workload. `forensic`,
   `exact` and `semantic` are called capsule checks: they read the capsule and execute nothing.
