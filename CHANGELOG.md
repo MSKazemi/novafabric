@@ -522,6 +522,22 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **The Slurm epilog no longer calls a `nats` command that does not exist.**
+  `deploy/hpc/epilog.sh` ran `nats stream flush` to "drain the spool" at job end, but the
+  nats CLI has no such subcommand (natscli 0.5.1: `error: expected command but got
+  "flush"`). The error went to `epilog.log` and the exit code was ignored, so on nodes with
+  `nats` installed nothing was ever flushed. The epilog now sends one JetStream request
+  for the per-job stream's info (`nats request --raw '$JS.API.STREAM.INFO.…'`), capped by
+  the wall clock at `NOVAFABRIC_EPILOG_FLUSH_TIMEOUT` seconds, connect included; writes
+  the answer to `epilog.log`; logs a failed or timed-out request with its exit code; and
+  says it drains nothing. It still stops the leaf process and always exits 0. No
+  NovaFabric component creates that per-job stream yet, so the usual answer is
+  JetStream's `stream not found`; a real drain waits for the leaf node
+  (`novafabric-hpc-hub`, future design). Checked with the real CLI against a JetStream
+  server: stream present, absent, no server, and a server that never answers.
+  The CLI reference also told admins to set `NOVAFABRIC_HPC_STORAGE=spool` for a spool-backed
+  leaf store; no shipped binary reads that, and the Prolog/Epilog act only on `lustre`, which
+  is what it now documents (the leaf store is future design).
 - **The HTTP MCP proxy relays an SSE answer as it arrives.** `nova mcp-proxy --listen`
   read each upstream answer whole before sending the client a byte, so a client saw no
   progress notification and no response until the server closed the stream; a server that

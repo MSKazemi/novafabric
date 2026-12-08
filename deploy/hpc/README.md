@@ -21,7 +21,7 @@ the process exits at once and no leaf NATS instance runs.
 | Slurm | 22.05 | Required for `PrologFlags=Alloc` |
 | NATS Server | 2.10 | JetStream enabled; leaf node support |
 | `novafabric-hpc-hub` | 0.1.0 | Built from `collector/cmd/novafabric-hpc-hub`; **future design** — a stub that exits `1` |
-| `nats` CLI | 0.1.0 | Used by epilog for stream flush |
+| `nats` CLI | 0.5.1 | Used by epilog for one `$JS.API.STREAM.INFO` request (`nats request --raw`); 0.5.1 is the version checked, older ones were not |
 
 ---
 
@@ -85,7 +85,7 @@ novafabric-forwarder --config forwarder.yaml
 | `NOVAFABRIC_SPOOL_BASE` | `/tmp/novafabric` | Base directory for per-job spools (local disk). |
 | `NOVAFABRIC_HPC_STORAGE` | _(unset)_ | Set to `lustre` to use a Lustre-based spool path instead of local disk. |
 | `LUSTRE_SPOOL_PATH` | _(unset)_ | Lustre mount point for spool; required when `NOVAFABRIC_HPC_STORAGE=lustre`. |
-| `NOVAFABRIC_EPILOG_FLUSH_TIMEOUT` | `50` | Seconds to wait for NATS stream flush in epilog before proceeding. |
+| `NOVAFABRIC_EPILOG_FLUSH_TIMEOUT` | `50` | Wall-clock seconds the epilog's stream-info request may take, connect included (capped with `timeout` when the node has it). Stopping the leaf takes up to 5 s more; keep the sum below Slurm's `EpilogTimeout` (or `PrologEpilogTimeout`). The name is historical: nothing is flushed. |
 | `NOVAFABRIC_HUB_ADDRESS` | `localhost:4222` | NATS cluster hub address (`host:port`). |
 | `NOVAFABRIC_CLUSTER_ID` | `local` | Cluster identifier string, embedded in NATS subjects and event envelopes. |
 | `NOVASEAL_KMS_ENDPOINT` | _(required in prod)_ | NovaSeal KMS gRPC endpoint for batch signing. |
@@ -121,7 +121,7 @@ The spool contains:
 - `novafabric-job.conf` — per-job config written by prolog
 - `hpc-hub.pid` — PID of the NATS leaf node process
 - `hpc-hub.log` — leaf node stdout/stderr
-- `epilog.log` — epilog flush and shutdown log
+- `epilog.log` — JetStream's answer about `novafabric-$SLURM_JOB_ID` at job end, or why the request failed. No NovaFabric component creates that stream today, so the usual answer is `stream not found`
 - `nats-store/` — JetStream file store (bounded to 1 GB; see `leaf-node.conf.tmpl`)
 
 **Note:** The forwarder consumes from the hub stream, not from individual spool
