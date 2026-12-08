@@ -827,13 +827,38 @@ flagged `io.novafabric.stream_complete: false`. Every other answer is sent whole
 
 ### nova mcp-proxy (experimental, v0.5.x)
 
-Transparent stdio proxy that sits between an MCP client and an upstream MCP
+Transparent proxy that sits between an MCP client and an upstream MCP
 server, recording every `tools/call` request/response pair into the active
-capsule. Implements ADR-0015 §Secondary.
+capsule. Implements ADR-0015 §Secondary. Stdio mode (the default) spawns the
+upstream server; HTTP mode (`--listen`, `--upstream-url`) forwards to an upstream
+HTTP MCP server.
 
 ```bash
+# stdio mode
 nova mcp-proxy -- npx -y @modelcontextprotocol/server-filesystem /tmp
+
+# HTTP mode
+nova mcp-proxy --listen 127.0.0.1:8765 --upstream-url http://upstream-mcp.internal:9000/mcp
 ```
+
+Options:
+- `--listen host:port` — HTTP mode: bind a TCP listener; requires `--upstream-url`, and a trailing command is refused
+- `--upstream-url URL` — HTTP mode: the upstream MCP server URL
+- `--capsule-dir PATH` — active capsule directory (see below)
+- `--span-id HEX` — parent OTel span id (16 hex chars); falls back to `$NOVAFABRIC_SPAN_ID`
+
+In HTTP mode an SSE answer (`text/event-stream`) is relayed to the client as it
+arrives, so progress notifications and the response are not held back until the
+server closes the stream; a JSON answer is sent whole. Headers such as
+`Mcp-Session-Id` and `Authorization` cross the proxy. A `tools/call` is recorded
+once its answer ends. If no JSON-RPC response to it arrived, the record says why:
+status `timeout` (`UpstreamTimeout`) when the upstream sent nothing for 60 s, or
+status `error` with `UpstreamError` (the upstream failed), `ClientDisconnected`
+(the client hung up), `NoResponse` (the stream ended without it) or `HttpError` (an
+HTTP error status with no JSON-RPC body). The 60 s is an idle limit per read, not a
+limit on the call: a tool that runs longer must send progress notifications, or the
+proxy cuts the stream. Only POST is proxied: a GET (a server-initiated stream) or
+DELETE (ending a session) gets `501`.
 
 Which capsule it records into: `--capsule-dir` if given; inside a `nova capture` child (the runner
 sets `NOVAFABRIC_CAPSULE_DIR` **and** `NOVAFABRIC_SPAN_ID`) the capture's own capsule; otherwise
@@ -872,10 +897,9 @@ and `extensions["io.novafabric.mcp_protocol_version"]` (sniffed from the
 upstream's `initialize` response). Verbatim JSON-RPC envelopes — request and
 response — are recorded; the proxy never rewrites bytes.
 
-**Status: experimental.** Stdio transport only. HTTP/SSE transport,
-`resources/read`, `prompts/get`, and `sampling/createMessage` capture are
-deferred to v0.6+. Multi-upstream routing and config files are out of scope —
-one proxy invocation per upstream server.
+**Status: experimental.** `resources/read`, `prompts/get`, and
+`sampling/createMessage` are forwarded but not recorded. Multi-upstream routing and
+config files are out of scope — one proxy invocation per upstream server.
 
 ---
 
