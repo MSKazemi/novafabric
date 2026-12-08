@@ -2,10 +2,12 @@ name: airgap-bundle
 
 # Air-gap closure bundle smoke (ADR-0249, #234).
 #
-# Builds a small signed bundle for the CORE install (no extras) — the
+# Builds a small signed bundle for the CORE install (no extras), once per CPU
+# architecture the release image ships (linux/amd64 and linux/arm64, each on a
+# native runner: a bundle is for one architecture) — the
 # NovaFabric wheel built from this commit plus a wheelhouse of every dependency
 # pinned in uv.lock, the Helm chart packaged at the same version, the container
-# image built from this tree (linux/amd64, `docker save --platform`), the docs
+# image built from this tree (the runner's platform, `docker save --platform`), the docs
 # site `make site` builds (ui/dashboard/dist) and an OSV advisory snapshot of the
 # same pins (scripts/build_advisory_snapshot.py; the one step that reaches a
 # service other than the package indexes) — then, the way an isolated operator
@@ -64,9 +66,20 @@ concurrency:
 
 jobs:
   core-bundle:
-    name: air-gap bundle (core, offline install)
-    runs-on: ubuntu-24.04
+    name: air-gap bundle (core, offline install, ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
     if: github.repository == 'MSKazemi/novafabric'
+    strategy:
+      fail-fast: false
+      matrix:
+        # The platforms release-image.yml publishes. Native runners only: the wheelhouse
+        # is downloaded for the build host's own tags, and the builder refuses an image
+        # for another architecture than its wheels.
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     # The image build (about 1.1 GiB) dominates; helm-kind.yml builds the same image in 40.
     timeout-minutes: 40
 
@@ -112,14 +125,14 @@ jobs:
         with:
           context: .
           file: deploy/docker/Dockerfile
-          platforms: linux/amd64
+          platforms: linux/${{ matrix.arch }}
           push: false
           # Into the runner's Docker daemon, so `docker save` can write the bundle member.
           load: true
           tags: novafabric:${{ steps.ver.outputs.version }}
           # Own scope so this job never evicts or reuses another workflow's cache.
-          cache-from: type=gha,scope=airgap-bundle
-          cache-to: type=gha,scope=airgap-bundle,mode=max
+          cache-from: type=gha,scope=airgap-bundle-${{ matrix.arch }}
+          cache-to: type=gha,scope=airgap-bundle-${{ matrix.arch }},mode=max
         env:
           DOCKER_BUILD_RECORD_UPLOAD: false
 
@@ -143,6 +156,7 @@ jobs:
         env:
           PIP_PY: ${{ steps.py.outputs.python-path }}
           IMAGE_VERSION: ${{ steps.ver.outputs.version }}
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
           uv build --wheel --out-dir "$RUNNER_TEMP/dist"
@@ -151,7 +165,7 @@ jobs:
           [ "$VERSION" = "$IMAGE_VERSION" ] || { echo "::error::wheel $VERSION != image $IMAGE_VERSION"; exit 1; }
           # One platform: the builder refuses a multi-platform index.
           mkdir -p "$RUNNER_TEMP/image"
-          docker save --platform linux/amd64 -o "$RUNNER_TEMP/image/novafabric-$VERSION.tar" \
+          docker save --platform "linux/$ARCH" -o "$RUNNER_TEMP/image/novafabric-$VERSION.tar" \
             "novafabric:$VERSION"
           # Packaged as publish-chart.yml packages the released chart.
           helm package deploy/helm/novafabric --version "$VERSION" --app-version "$VERSION" \
@@ -181,6 +195,7 @@ jobs:
       - name: Verify offline with the shipped stdlib verifier and extract
         env:
           PY: ${{ steps.py.outputs.python-path }}
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
           B="$RUNNER_TEMP/bundle/novafabric-airgap-core.tar"
@@ -204,6 +219,10 @@ jobs:
             echo "::error::a private key reached the bundle"; exit 1
           fi
           "$PY" -I -m json.tool "$W/nova-airgap/bundle-info.json"
+          # The wheelhouse and the image are for this runner's architecture.
+          "$PY" -I -c 'import json, sys; t = json.load(open(sys.argv[1]))["target"]; sys.exit(t["architecture"] != sys.argv[2])' \
+            "$W/nova-airgap/bundle-info.json" "$ARCH" \
+            || { echo "::error::bundle-info target is not $ARCH"; exit 1; }
 
       - name: The verifier fails closed (extra member, wrong key)
         env:
@@ -304,12 +323,13 @@ jobs:
         env:
           VERSION: ${{ steps.ver.outputs.version }}
           PY: ${{ steps.py.outputs.python-path }}
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
           A="$RUNNER_TEMP/offline/nova-airgap"
           field() { "$PY" -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["image"][sys.argv[2]])' "$A/bundle-info.json" "$1"; }
           MEMBER="$(field member)"
-          [ "$MEMBER" = "images/novafabric-$VERSION-linux-amd64.tar" ] || { echo "::error::unexpected image member $MEMBER"; exit 1; }
+          [ "$MEMBER" = "images/novafabric-$VERSION-linux-$ARCH.tar" ] || { echo "::error::unexpected image member $MEMBER"; exit 1; }
           # The image the build loaded is removed first: what runs below can only come from
           # the verified, extracted bundle member.
           docker image rm "novafabric:$VERSION"

@@ -270,9 +270,10 @@ VERSION=0.110.0                          # the version of the wheel you just bui
 # Optional: the Helm chart, packaged the way the release packages it.
 helm package deploy/helm/novafabric --version "$VERSION" --app-version "$VERSION" \
     --destination dist
-# Optional: the container image, built from the same checkout, one platform.
+# Optional: the container image, built from the same checkout, for this host's
+# architecture. The builder refuses an image for another architecture than the wheels.
 docker build -f deploy/docker/Dockerfile -t "novafabric:$VERSION" .
-docker save --platform linux/amd64 -o "dist/novafabric-$VERSION.tar" "novafabric:$VERSION"
+docker save --platform "linux/$(docker version -f '{{.Server.Arch}}')" -o "dist/novafabric-$VERSION.tar" "novafabric:$VERSION"
 # Optional: the docs site (needs Node 22, see ui/dashboard/package.json "engines").
 (cd ui/dashboard && npm ci) && make site
 # Optional: an advisory snapshot of exactly the pins the builder bundles (§8.6).
@@ -314,6 +315,13 @@ refuses, also before any download, an archive that:
   and repository path (`ghcr.io/<owner>/novafabric:<version>`,
   `localhost:5000/novafabric:<version>`);
 - is for an OS other than Linux;
+- is for another CPU architecture than the wheelhouse: `linux/arm64` with wheels
+  for x86_64, for example. The wheels' architecture comes from the `--platform`
+  tags when you pass any (they must all name one architecture), else from the
+  `--pip-python` interpreter's platform; `bundle-info.json` records it as
+  `target.architecture` (`amd64`, `arm64`, `ppc64le` or `s390x`). An image is
+  refused when that cannot be told, which includes 32-bit targets (a 32-bit
+  Python on a 64-bit host downloads 32-bit wheels) and any non-Linux tag;
 - has a `manifest.json` and `index.json` that name different configs or layers.
 
 Depending on its image store and version, Docker loads the image that
@@ -412,7 +420,7 @@ With an image in the bundle, load it from the verified, extracted copy and push
 it to a registry your hosts or cluster can reach:
 
 ```bash
-docker load -i ./nova-airgap/images/novafabric-<version>-linux-amd64.tar
+docker load -i ./nova-airgap/images/novafabric-<version>-linux-<arch>.tar
 docker tag novafabric:<version> <your-registry>/novafabric:<version>
 docker push <your-registry>/novafabric:<version>
 ```
@@ -465,8 +473,8 @@ part of the dependency closure.
 The `airgap-bundle` CI job renders the bundled chart with these settings inside
 the network-disabled namespace and fails if any rendered image still names a
 public registry. It does not install into a cluster. It also builds the image from
-the same commit (linux/amd64), bundles it, removes it from the runner, loads the
-verified member with `docker load`, checks that the loaded image's ID is a digest
+the same commit (once on linux/amd64 and once on linux/arm64), bundles it, removes
+it from the runner, loads the verified member with `docker load`, checks that the loaded image's ID is a digest
 `bundle-info.json` records, and runs `nova --version` in it with `--pull=never`
 and `--network none`. It does not push the image to a registry or start the server.
 It also builds the docs site with `make site` and bundles it, and at the end
@@ -509,18 +517,20 @@ only: it catches corruption in transit, not a substituted bundle, and says so.
   `--platform` are passed to `pip download` as-is, but pip uses them for
   wheel-tag and `Requires-Python` checks only; environment markers in the
   pinned requirements are still evaluated against the interpreter running
-  pip. **Build on a host that matches the target.** CI covers Linux x86_64,
-  CPython 3.12, core install only, renders the bundled chart with
-  `helm template` inside the same network-disabled namespace, and loads and
-  runs the bundled linux/amd64 image.
+  pip. **Build on a host that matches the target.** CI builds a bundle on
+  Linux x86_64 and on Linux aarch64, each on a native runner, CPython 3.12,
+  core install only; on each it installs from the bundle, renders the bundled
+  chart with `helm template` inside the same network-disabled namespace, and
+  loads and runs the bundled image (linux/amd64 and linux/arm64, the two
+  platforms the release image is published for).
 - **Wheels only.** A dependency that publishes no wheel cannot be bundled:
   today that is `python-louvain`, so the `serve` and `all` extras fail closed
   at build time, naming it. Mirror those per §2 or build that wheel yourself.
-- **One image platform.** `--image-archive` carries a single-platform image;
-  build one bundle per CPU architecture. A multi-platform image archive, the
-  Postgres image the chart pins and a CVE advisory snapshot are not in the
-  bundle yet (below); mirror Postgres per §2. To carry the Compose
-  stack's images, see §8.5.
+- **One architecture per bundle.** `--image-archive` carries the image for the
+  wheelhouse's own architecture, and the builder refuses any other; build one
+  bundle per CPU architecture, on a host of that architecture. The Postgres
+  image the chart pins is not in the bundle; mirror it per §2. To carry the
+  Compose stack's images, see §8.5.
 - **Optional features that need a network stay unavailable** inside the
   enclave regardless of how NovaFabric was installed (§5).
 
@@ -538,9 +548,9 @@ against Sigstore's online infrastructure by default (§5).
   root alongside it so `cosign` can check it offline. Which key or identity
   signs official bundles is an owner decision; nothing in a release workflow
   builds or signs a bundle today.
-- **planned** (tracked in ADR-0249): a multi-platform image archive as a bundle
-  member, and a release job that publishes the bundle. The Helm chart
-  (`--helm-chart`), a single-platform image (`--image-archive`), the docs site
+- **planned** (tracked in ADR-0249): a release job that publishes the bundles,
+  one per architecture. The Helm chart
+  (`--helm-chart`), the image for the bundle's architecture (`--image-archive`), the docs site
   (`--docs-site`) and an advisory snapshot (`--advisory-snapshot`, read by
   `nova doctor --check-cves`, §8.6) are members today, **experimental** like the
   rest of §8.

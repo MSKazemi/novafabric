@@ -27,8 +27,10 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
+import sysconfig
 import tarfile
 import textwrap
 import tomllib
@@ -617,7 +619,7 @@ def _stub_tools(tmp_path: Path, *, hashes: bool = True) -> tuple[Path, Path]:
             a = sys.argv[1:]
             if a[:1] == ["-c"]:
                 print(json.dumps({"python_version": "3.12", "platform": "linux-x86_64",
-                                  "implementation": "cpython"}))
+                                  "implementation": "cpython", "pointer_bits": 64}))
             elif a[:3] == ["-m", "pip", "--version"]:
                 print("pip 99.0 from /stub (python 3.12)")
             elif a[:3] == ["-m", "pip", "download"]:
@@ -698,6 +700,7 @@ def test_closure_bundle_builds_and_verifies(tmp_path: Path, keys: tuple[Path, Pa
         "build_host_platform": "linux-x86_64",
         "implementation": "cpython",
         "built_for_build_host": True,
+        "architecture": "amd64",
     }
     assert info["tools"] == {"uv": "uv 0.0.0-stub", "pip": "99.0"}
     assert info["source"]["uv_lock_sha256"] == hashlib.sha256(b"version = 1\n").hexdigest()
@@ -2180,3 +2183,102 @@ def test_install_says_novafabric_and_pip_are_expected_to_be_uncovered(tmp_path: 
     install = members["INSTALL.txt"].read_text()
     step = install[install.index("Known advisories") :]
     assert "novafabric" in step and "pip" in step and "WARN" in step
+
+
+# --- one bundle per architecture: the image must match the wheelhouse (#234 slice 7) ----------
+
+
+@pytest.mark.parametrize(
+    ("tags", "host", "bits", "want"),
+    [
+        ([], "linux-x86_64", 64, "amd64"),
+        ([], "linux-aarch64", 64, "arm64"),
+        ([], "linux-ppc64le", 64, "ppc64le"),
+        ([], "linux-s390x", 64, "s390x"),
+        # A 32-bit interpreter on a 64-bit kernel: sysconfig names the kernel's machine,
+        # but pip downloads i686 / armv7l wheels.
+        ([], "linux-x86_64", 32, None),
+        ([], "linux-aarch64", 32, None),
+        ([], "linux-armv7l", 32, None),  # 32-bit ARM: the image variant is not settled
+        ([], "linux-i686", 32, None),
+        (["manylinux_2_28_x86_64"], "linux-aarch64", 64, "amd64"),  # the tags win
+        (["manylinux_2_28_x86_64"], "linux-x86_64", 32, "amd64"),  # ... and so do their bits
+        (["manylinux_2_28_aarch64", "manylinux2014_aarch64"], "linux-x86_64", 64, "arm64"),
+        (["manylinux1_x86_64", "manylinux2010_x86_64"], "linux-x86_64", 64, "amd64"),
+        (["musllinux_1_2_aarch64"], "linux-x86_64", 64, "arm64"),
+        (["linux_x86_64"], "linux-x86_64", 64, "amd64"),
+        (["manylinux_2_28_x86_64", "manylinux_2_28_aarch64"], "linux-x86_64", 64, None),
+        (["any"], "linux-x86_64", 64, None),
+        (["manylinux_2_28_x86_64", "any"], "linux-x86_64", 64, None),  # one names no machine
+        (["macosx_11_0_x86_64"], "linux-x86_64", 64, None),  # not a Linux tag
+        (["win_amd64"], "linux-x86_64", 64, None),
+        (["manylinux_2_28_x86_64_v2"], "linux-x86_64", 64, None),  # the whole tag must match
+        (["py3_manylinux_2_28_x86_64"], "linux-x86_64", 64, None),
+        (["musllinux_1_2_armv7l"], "linux-x86_64", 64, None),
+        ([], "freebsd-x86_64", 64, None),  # a machine the table knows, but not Linux
+        ([], "macosx-14.0-arm64", 64, None),  # not a Linux build host
+        ([], "win-amd64", 64, None),
+    ],
+)
+def test_the_wheelhouse_target_architecture(
+    tags: list[str], host: str, bits: int, want: str | None
+) -> None:
+    assert builder.target_architecture(tags, host, bits) == want
+
+
+def test_the_target_probe_reports_the_interpreter_width() -> None:
+    """The real probe runs in a real interpreter: its pointer width decides 32-bit hosts."""
+    target = builder.describe_target(sys.executable, None, [])
+    assert target["architecture"] == builder.target_architecture(
+        [], sysconfig.get_platform(), struct.calcsize("P") * 8
+    )
+
+
+def test_an_image_for_another_architecture_is_refused_before_any_download(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_download(*_a: object, **_k: object) -> list[Path]:
+        raise AssertionError("a wheel was downloaded before the image was checked")
+
+    monkeypatch.setattr(builder, "download_wheels", no_download)
+    with pytest.raises(
+        builder.ClosureError,
+        match=r"the image is for linux/arm64, but the wheels target amd64 \(build host linux-x86_64\)",
+    ):
+        builder.build_closure(
+            image_archive=_image_tar(tmp_path, arch="arm64"), **_closure_kwargs(tmp_path)
+        )
+
+
+def test_platform_tags_decide_the_target_for_the_image(tmp_path: Path) -> None:
+    kwargs = _closure_kwargs(tmp_path)
+    kwargs["platforms"] = ["manylinux_2_28_aarch64"]
+    members, _ = builder.build_closure(image_archive=_image_tar(tmp_path, arch="arm64"), **kwargs)
+    assert "images/novafabric-9.9.9-linux-arm64.tar" in members
+    info = json.loads(members["bundle-info.json"].read_text())
+    assert info["target"]["architecture"] == "arm64"
+
+
+def test_an_image_needs_a_known_single_target_architecture(tmp_path: Path) -> None:
+    kwargs = _closure_kwargs(tmp_path)
+    kwargs["platforms"] = ["manylinux_2_28_x86_64", "manylinux_2_28_aarch64"]
+    with pytest.raises(builder.ClosureError, match="cannot tell which CPU architecture"):
+        builder.build_closure(image_archive=_image_tar(tmp_path), **kwargs)
+
+
+def test_without_an_image_an_unknown_architecture_is_fine(tmp_path: Path) -> None:
+    kwargs = _closure_kwargs(tmp_path)
+    kwargs["platforms"] = ["any"]
+    members, _ = builder.build_closure(**kwargs)
+    assert json.loads(members["bundle-info.json"].read_text())["target"]["architecture"] is None
+
+
+def test_ci_builds_and_installs_a_bundle_natively_on_both_architectures() -> None:
+    workflow = (REPO_ROOT / ".github" / "workflows" / "airgap-bundle.yml").read_text()
+    assert "runner: ubuntu-24.04\n" in workflow and "runner: ubuntu-24.04-arm\n" in workflow
+    assert "arch: amd64\n" in workflow and "arch: arm64\n" in workflow
+    assert "runs-on: ${{ matrix.runner }}" in workflow
+    # Every image platform and bundle name follows the matrix; nothing is fixed to amd64.
+    job = workflow.split("jobs:", 1)[1].replace("arch: amd64", "")
+    for fixed in ("amd64", "x86_64", "x64", "aarch64"):
+        assert fixed not in job, fixed

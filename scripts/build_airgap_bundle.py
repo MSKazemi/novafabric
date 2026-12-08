@@ -29,7 +29,9 @@ members are inventoried in a DSSE-signed ``airgap-manifest.json``):
     the container image, as ``docker save --platform`` wrote it. The builder reads
     its ``manifest.json`` and ``index.json`` without extracting anything and
     refuses an archive that does not hold exactly one image tagged
-    ``<registry/>novafabric:<version>``, or whose two indexes disagree about it.
+    ``<registry/>novafabric:<version>``, or whose two indexes disagree about it,
+    or whose CPU architecture is not the one the wheelhouse targets: a bundle is
+    for one architecture (build one per architecture).
   - ``site/`` (with ``--docs-site``): the docs site ``make site`` builds. The
     builder checks the copy it signs and refuses links, special files, unplain
     names, a missing entry page, and any HTML, SVG or CSS file with a remote
@@ -162,6 +164,15 @@ ADVISORY_MEMBER = f"{ADVISORIES_DIR}/osv-snapshot.json"
 MAX_UNCOVERED_SHOWN = 10
 
 _EXTRA = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+#: 64-bit Linux machine names (wheel tags, ``sysconfig``) → the architecture an image
+#: names. Only architectures with no image variant: a 32-bit ARM image also carries a
+#: variant (v6, v7) the wheel tag does not settle, so those, like any machine not
+#: listed, count as unknown and an image is refused for them.
+_MACHINES = {"x86_64": "amd64", "aarch64": "arm64", "ppc64le": "ppc64le", "s390x": "s390x"}
+#: A Linux wheel platform tag: manylinux1/2010/2014, manylinux_X_Y, musllinux_X_Y, linux.
+_LINUX_TAG = re.compile(
+    r"(?:manylinux(?:1|2010|2014|_\d+_\d+)|musllinux_\d+_\d+|linux)_(" + "|".join(_MACHINES) + r")"
+)
 
 
 class ClosureError(Exception):
@@ -852,14 +863,58 @@ def export_requirements(project_dir: Path, extras: list[str], uv: str) -> str:
     return text
 
 
+def target_architecture(
+    platform_tags: list[str], build_host_platform: str, pointer_bits: int
+) -> str | None:
+    """The CPU architecture the wheelhouse is for, as an image names it, or None.
+
+    From the ``--platform`` wheel tags when any are given (each must be a Linux tag,
+    and all must name one machine), else from the build host Python's ``sysconfig``
+    platform. That names the kernel's machine, so a 32-bit interpreter on a 64-bit
+    kernel (pip then picks i686 or armv7l wheels) counts as unknown. None when the
+    target is not one 64-bit Linux machine this table knows.
+    """
+    if platform_tags:
+        found = [m.group(1) for t in platform_tags if (m := _LINUX_TAG.fullmatch(t))]
+        if len(found) != len(platform_tags) or len(set(found)) != 1:
+            return None
+        return _MACHINES[found[0]]
+    os_name, _, machine = build_host_platform.partition("-")
+    if os_name != "linux" or pointer_bits != 64:
+        return None
+    return _MACHINES.get(machine)
+
+
+def check_image_architecture(archive: Path, image_arch: str, target: dict[str, Any]) -> None:
+    """Refuse an image that cannot run where the bundled wheels install."""
+    tags = target["platform_tags"]
+    source = (
+        "--platform " + " ".join(tags) if tags else f"build host {target['build_host_platform']}"
+    )
+    if target["architecture"] is None:
+        raise ClosureError(
+            f"--image-archive {archive.name}: cannot tell which CPU architecture the wheels "
+            f"target ({source}). An image can be bundled for 64-bit Linux wheels of one "
+            "architecture (x86_64, aarch64, ppc64le, s390x); pass --platform tags for one, "
+            "such as manylinux_2_28_x86_64 or manylinux_2_28_aarch64"
+        )
+    if image_arch != target["architecture"]:
+        raise ClosureError(
+            f"--image-archive {archive.name}: the image is for linux/{image_arch[:32]}, but the "
+            f"wheels target {target['architecture']} ({source}). A bundle is for one "
+            "architecture: build one per architecture"
+        )
+
+
 def describe_target(
     pip_python: str, python_version: str | None, platforms: list[str]
 ) -> dict[str, Any]:
     probe = (
-        "import json, sys, sysconfig; print(json.dumps({"
+        "import json, struct, sys, sysconfig; print(json.dumps({"
         "'python_version': '%d.%d' % sys.version_info[:2], "
         "'platform': sysconfig.get_platform(), "
-        "'implementation': sys.implementation.name}))"
+        "'implementation': sys.implementation.name, "
+        "'pointer_bits': struct.calcsize('P') * 8}))"
     )
     host = json.loads(_run([pip_python, "-c", probe]))
     return {
@@ -869,6 +924,10 @@ def describe_target(
         "build_host_platform": host["platform"],
         "implementation": host["implementation"],
         "built_for_build_host": python_version is None and not platforms,
+        # as an image names it (amd64, arm64, ...); None when it cannot be told
+        "architecture": target_architecture(
+            list(platforms), host["platform"], host["pointer_bits"]
+        ),
     }
 
 
@@ -942,6 +1001,10 @@ def build_closure(
             f"no usable pip for {pip_python}; pass --pip-python <a python with pip>"
         ) from exc
     uv_version = _run([uv, "--version"]).strip()
+    # Before any download: an image for another architecture than the wheels is refused.
+    target = describe_target(pip_python, python_version, platforms)
+    if image_meta is not None and image_archive is not None:
+        check_image_architecture(image_archive, image_meta["architecture"], target)
 
     deps = export_requirements(project_dir, extras, uv)
     # Before any download: a snapshot that misses a pin would fail after the slow part.
@@ -1025,7 +1088,7 @@ def build_closure(
         nova_version=version,
         wheel_name=wheel.name,
         extras=extras,
-        target=describe_target(pip_python, python_version, platforms),
+        target=target,
         source_commit=commit,
         source_dirty=None if status is None else bool(status),
         lock_sha256=sha256_file(project_dir / "uv.lock"),
