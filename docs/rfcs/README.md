@@ -28,6 +28,7 @@ answer within a week.
 | RFC | Title | Status | Window |
 |---|---|---|---|
 | [0001](RFC-0001-runs-partition-key-vs-tenant-idempotency.md) | `runs` partition key vs. tenant idempotency | **Accepted** (option C) | closed 2026-08-06 |
+| [0002](RFC-0002-required-checks-and-review.md) | Required checks, review rules and emergency override on `main` | **Draft** | not started |
 
 RFC-0001 is the worked example: a real defect, four options with no free one,
 accepted as option C and implemented the same day. Read it before writing your
