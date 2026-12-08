@@ -722,9 +722,10 @@ def write_ingest_capsule_finalized(
     # Every file is written before finalization, which scans them all (ADR-0009).
     # env.lock describes the importing machine as it is now, so it is stamped with
     # the ingest time, not with a time copied from the export.
-    writer.write_text(
-        "env.lock", yaml.dump(capture_environment(now, run_id), allow_unicode=True)
-    )
+    env_lock = capture_environment(now, run_id)
+    # The schema defines this one as the run's start, equal to the capsule's created_at.
+    env_lock["runtime"]["wallclock_at_start"] = created_at
+    writer.write_text("env.lock", yaml.dump(env_lock, allow_unicode=True))
     writer.write_text("replay.yaml", yaml.dump(minimal_replay_policy(), allow_unicode=True))
 
     any_error = any(e.get("status") == "error" for e in events)

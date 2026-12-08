@@ -174,3 +174,4 @@ def test_ingest_time_is_recorded_apart_from_export_times(
     # env.lock describes the importing machine, so it carries the ingest time.
     env_lock = yaml.safe_load((capsule / "env.lock").read_text())
     assert env_lock["captured_at"] == ingested_at
+    assert env_lock["runtime"]["wallclock_at_start"] == manifest["created_at"]

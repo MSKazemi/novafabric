@@ -263,7 +263,14 @@ timestamp the ingest time is only the importing machine's clock.
 - Trace ids, span ids, parent links, resource and scope attributes.
 - OpenInference's flattened messages (`llm.input_messages.0.message.content` and the like).
 - Values of other attributes outside `gen_ai.*`/`novafabric.*`. Their keys appear in
-  `result.dropped_keys` in Python; the HTTP response and the capsule do not list them.
+  `result.dropped_keys` in Python (which also lists some keys whose values were mapped,
+  such as `llm.model_name`); the HTTP response and the capsule do not list them.
+- Some `gen_ai.*`/`novafabric.*` attributes, with no entry in any list: on tool spans the
+  provider, model, response id, operation name and agent name; on model spans
+  `novafabric.content.truncated`, `novafabric.semconv_maturity` and `gen_ai.tool.call.id`.
+  So the capsule does not show that an exporter had truncated the content.
+- The model call of an OpenInference LLM span that also carries `graph.node.name`: the span
+  is read as an agent span.
 - Span events, except for their severity.
 - Spans with nothing mappable (only counted), and agent or chain spans beyond the first
   one's name.
