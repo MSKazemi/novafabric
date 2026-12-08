@@ -522,6 +522,22 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **`nova api-proxy` relays a stream as it arrives.** It read each upstream answer whole
+  before sending the client a byte, so a streaming client saw no token until the model had
+  finished. A request that asks for a stream (`"stream": true` in its JSON body, or
+  `alt=sse` in its query) is now forwarded with `httpx.stream`, and a `text/event-stream`
+  answer goes to the client piece by piece, with the upstream headers. An HTTP/1.1 client
+  gets it with chunked transfer encoding, so a stream the upstream cuts short arrives
+  visibly incomplete; an HTTP/1.0 client gets it delimited by the connection close. The
+  record is unchanged for a stream that runs to its end. One that does not (the upstream
+  failed part-way, or the client hung up, which now closes the upstream stream instead of
+  reading it to the end) holds what reached the client and is flagged
+  `io.novafabric.stream_complete: false`; an upstream failure also makes it an error record
+  (`error.type: UpstreamError`). A failure to write the record is logged and never cuts the
+  client's stream, and a relayed stream gives up on a client that takes no bytes for the
+  `--upstream-timeout`.
+  Any other answer, a JSON error to a stream request included, is still sent whole. The
+  HTTP MCP proxy still buffers.
 - **One call through httpx over aiohttp was recorded twice.** With
   `openai.DefaultAioHttpClient` (or any httpx client whose transport sends through
   `aiohttp`, such as `httpx_aiohttp`), both the httpx and the aiohttp hooks recorded the

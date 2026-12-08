@@ -185,7 +185,7 @@ These are known limits left after the review batch in CHANGELOG `[0.108.0]` (and
 | ~~`capsule_migration` edge type~~ | **Resolved:** `migration_source` is an additive lineage `edge_type` (ADR-0034 §6) | resolved |
 | ~~Writers never write through a link~~ | **Resolved:** both writers open the file through `_capsule_fs.open_capsule_member_for_write`, which refuses a symlink (`registry/service.py`, `energy/_attribution.py`; re-checked 2026-12-08) | resolved |
 | ~~Collector 500 on an event without `event_type`~~ | **Resolved:** a malformed event is refused with 422 and the batch is not stored | resolved |
-| Stream relay in `nova api-proxy` and the HTTP MCP proxy | Both buffer each upstream response whole, so a streaming client sees no token until the model finishes; headers are relayed since v0.108.0 | planned |
+| Stream relay in the HTTP MCP proxy | It buffers each upstream response whole, so a streaming client sees nothing until the server finishes; headers are relayed since v0.108.0. `nova api-proxy` relays streams as they arrive (unreleased, `tests/test_api_proxy_stream_relay.py`) | planned |
 | `novafabric-hpc-hub` | The binary is a stub that exits `1` as not implemented (subscribe, sign, publish to Kafka are not written) | future design |
 | KMS keystore for the collector's `novaseal_batch_signer` | `keystore_endpoint` is refused: the config has no fields for the mTLS client certificate; only `local_wal` (dev) works | planned |
 | `capsule_verified` for unsealed derived exports | Annex IV and NIS2 mark values derived from an unsealed capsule `capsule_verified` (a re-performable derivation, ADR-0197); whether that should require a verifying seal changes five test files and the ADR | owner decision |
