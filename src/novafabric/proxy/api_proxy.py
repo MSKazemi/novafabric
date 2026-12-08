@@ -15,10 +15,16 @@ Scope locked by ADR-0026:
 * **Stdlib + httpx only.**
 * **Non-streaming responses captured fully.** Streaming SSE responses
   (OpenAI-style delta streams) are recorded with a ``streaming: true`` flag.
-  Every response is BUFFERED: the whole upstream body arrives before the
-  client sees a byte, so a streaming client gets no early tokens (planned:
-  chunk relay with ``httpx.stream``). Upstream response headers (retry hints,
-  rate limits, request ids) are relayed.
+* **Streams are relayed as they arrive.** A request that asks for a stream
+  (``"stream": true`` in its JSON body, or ``alt=sse`` in its query) is sent
+  with ``httpx.stream``; when the upstream answers ``text/event-stream``, each
+  piece goes to the client as soon as it is read (chunked transfer encoding for
+  an HTTP/1.1 client, so a stream cut short by the upstream is visibly
+  incomplete; delimited by the connection close for an HTTP/1.0 client). The
+  record is written once the stream ends; a stream that did not run to its end
+  is flagged ``io.novafabric.stream_complete: false``. Every other answer is
+  buffered whole, as is every answer through :meth:`ApiProxy.serve_one_request_for_test`.
+  Upstream response headers (retry hints, rate limits, request ids) are relayed.
 
 Anti-patterns (per ADR-0026):
 
@@ -31,9 +37,11 @@ Anti-patterns (per ADR-0026):
 from __future__ import annotations
 
 import json
+import logging
 import time
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
+from urllib.parse import parse_qs, urlsplit
 
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.hooks._finish_reason import (
@@ -54,6 +62,8 @@ from novafabric.capture.hooks._url_registry import load_url_registry
 
 if TYPE_CHECKING:
     from novafabric.capture.capsule import CapsuleWriter
+
+_log = logging.getLogger(__name__)
 
 
 def _now() -> str:
@@ -362,6 +372,34 @@ def _filter_response_headers(headers: Any) -> list[tuple[str, str]]:
     ]
 
 
+def _asks_for_stream(path: str, body: bytes) -> bool:
+    """True when a request asks for a streamed answer: ``"stream": true`` in its JSON
+    body (OpenAI, Anthropic) or ``alt=sse`` in its query (Gemini)."""
+    if "sse" in parse_qs(urlsplit(path).query).get("alt", []):
+        return True
+    try:
+        parsed = json.loads(body) if body else None
+    except (ValueError, UnicodeDecodeError):
+        return False
+    return isinstance(parsed, dict) and parsed.get("stream") is True
+
+
+class _ResponseSink(Protocol):
+    """Where :meth:`ApiProxy._relay_stream` writes the client's response."""
+
+    def start(
+        self, status: int, content_type: str | None,
+        headers: list[tuple[str, str]], length: int | None,
+    ) -> None:
+        """Send the status and headers; ``length`` None means the body is streamed."""
+
+    def write(self, data: bytes) -> None:
+        """Send body bytes now. Raises :class:`OSError` once the client has gone."""
+
+    def end(self) -> None:
+        """Mark a streamed body complete. Not called for a stream cut short."""
+
+
 class ApiProxy:
     """Transparent LLM API proxy.
 
@@ -381,7 +419,9 @@ class ApiProxy:
     parent_span_id:
         16-char hex span id used as ``parent_span_id`` in emitted records.
     upstream_timeout_s:
-        Wall-clock timeout for each upstream call. Default 60s.
+        Timeout in seconds for each upstream connect and read, not for the whole
+        call (a stream may run longer). A relayed stream also gives up on a client
+        that accepts no bytes for this long. Default 60s.
     """
 
     def __init__(
@@ -421,7 +461,9 @@ class ApiProxy:
 
         Used by unit tests to exercise the request-handler logic without
         binding a port. The real HTTP server uses the same internal
-        method (:meth:`_handle_request`).
+        method (:meth:`_handle_request`), except for a POST that asks for a
+        stream, which it relays through :meth:`_relay_stream`; this seam always
+        buffers.
         """
         return self._handle_request(method, path, headers, body)
 
@@ -519,6 +561,99 @@ class ApiProxy:
             _filter_response_headers(response.headers),
         )
 
+    def _relay_stream(
+        self, path: str, headers: dict[str, str], body: bytes, sink: _ResponseSink,
+    ) -> None:
+        """Forward a POST that asked for a stream, relaying an SSE answer as it arrives.
+
+        Any other answer (a JSON error, say) is read whole and sent with its length,
+        as :meth:`_handle_request_ex` does. Exactly one record is written once the
+        request has been sent upstream, after the stream ends and before the client
+        is told it is complete; a failure to record never cuts the client's stream.
+        """
+        import httpx
+
+        full_upstream = f"{self._upstream_url}{path if path.startswith('/') else '/' + path}"
+        started_at = _now()
+        t0 = time.monotonic()
+        relayed: list[bytes] = []
+        status = 502
+        content_type = "application/json"
+        relayed_headers: list[tuple[str, str]] = []
+        streaming = False
+        client_gone = False
+        failure: Exception | None = None
+        try:
+            with httpx.stream(
+                "POST", full_upstream, content=body,
+                headers=_filter_forwarded_headers(headers),
+                timeout=self._upstream_timeout_s,
+            ) as response:
+                status = response.status_code
+                content_type = (
+                    response.headers.get("content-type", "application/json").split(";")[0].strip()
+                )
+                relayed_headers = _filter_response_headers(response.headers)
+                if content_type != "text/event-stream":
+                    relayed.append(response.read())
+                else:
+                    streaming = True
+                    try:
+                        sink.start(status, content_type, relayed_headers, None)
+                        for piece in response.iter_bytes():
+                            sink.write(piece)
+                            relayed.append(piece)
+                    except OSError:
+                        # The client hung up (or stopped reading past the write
+                        # timeout): leaving the block closes the upstream stream
+                        # instead of draining it.
+                        client_gone = True
+        except httpx.HTTPError as exc:
+            failure = exc
+        except Exception as exc:  # noqa: BLE001 - recorded and logged, never silent
+            failure = exc
+            _log.warning("api-proxy: stream relay to %s failed: %r", full_upstream, exc)
+        duration_ms = int((time.monotonic() - t0) * 1000)
+        failure_text = (str(failure) or type(failure).__name__) if failure is not None else None
+
+        if failure is not None and not streaming:
+            self._record_safely(
+                request_body=body, request_url=full_upstream, response_body=b"",
+                response_status=502, content_type="application/json",
+                started_at=started_at, duration_ms=duration_ms, upstream_error=failure_text,
+            )
+            prefix = (
+                "upstream unreachable" if isinstance(failure, httpx.HTTPError)
+                else "upstream request failed"
+            )
+            error_body = json.dumps({
+                "error": {"type": type(failure).__name__, "message": f"{prefix}: {failure_text}"}
+            }).encode()
+            sink.start(502, "application/json", [], len(error_body))
+            sink.write(error_body)
+            return
+
+        response_body = b"".join(relayed)
+        cut_short = streaming and (failure is not None or client_gone)
+        self._record_safely(
+            request_body=body, request_url=full_upstream, response_body=response_body,
+            response_status=status, content_type=content_type, started_at=started_at,
+            duration_ms=duration_ms, upstream_error=failure_text,
+            stream_complete=False if cut_short else None,
+        )
+        if not streaming:
+            sink.start(status, content_type, relayed_headers, len(response_body))
+            sink.write(response_body)
+        elif not cut_short:
+            sink.end()
+
+    def _record_safely(self, **fields: Any) -> None:
+        """:meth:`_record_call`, logged instead of raised: recording never breaks the relay."""
+        try:
+            self._record_call(**fields)
+        except Exception as exc:  # noqa: BLE001 - logged; the client's response comes first
+            _log.warning("api-proxy: could not record a call: %r", exc)
+
     # ── Recording ────────────────────────────────────────────────────────────
 
     def _record_call(
@@ -532,8 +667,14 @@ class ApiProxy:
         started_at: str,
         duration_ms: int,
         upstream_error: str | None,
+        stream_complete: bool | None = None,
     ) -> None:
-        """Build and persist one model-calls.jsonl record."""
+        """Build and persist one model-calls.jsonl record.
+
+        ``stream_complete=False`` flags a relayed stream that did not run to its end
+        (the upstream failed part-way, or the client hung up); the record holds what
+        reached the client.
+        """
         try:
             body_dict: dict[str, Any] = json.loads(request_body) if request_body else {}
         except (json.JSONDecodeError, UnicodeDecodeError):
@@ -564,13 +705,15 @@ class ApiProxy:
         ext: dict[str, Any] = record["extensions"]
         ext["io.novafabric.capture_method"] = "api-proxy"
         ext["io.novafabric.transport_kind"] = "http"
+        if stream_complete is False:
+            ext["io.novafabric.stream_complete"] = False
 
         # Streaming responses (v0.6.5): walk the SSE delta stream,
         # synthesize a merged response envelope (content concatenation,
         # tool_calls accumulation, usage extraction), and treat the result
         # as if it were a non-streaming response for record purposes.
-        # The client is sent the original bytes unmodified (after they were
-        # buffered) — this merge only affects what we record.
+        # The client is sent the original bytes unmodified (relayed as they
+        # arrived, or buffered) — this merge only affects what we record.
         if content_type == "text/event-stream":
             ext["io.novafabric.streaming"] = {
                 "streamed": True,
@@ -707,6 +850,12 @@ class ApiProxy:
                 body = self.rfile.read(length) if length > 0 else b""
                 # Convert headers to a plain dict (Message-like → dict[str,str]).
                 hdrs = {str(k): str(v) for k, v in self.headers.items()}
+                if method == "POST" and _asks_for_stream(self.path, body):
+                    proxy_self._relay_stream(
+                        self.path, hdrs, body,
+                        _HandlerSink(self, write_timeout_s=proxy_self._upstream_timeout_s),
+                    )
+                    return
                 status, response_body, content_type, extra = proxy_self._handle_request_ex(
                     method, self.path, hdrs, body,
                 )
@@ -740,3 +889,56 @@ class ApiProxy:
             self._server = srv
             srv.serve_forever()
         return 0
+
+
+class _HandlerSink:
+    """A :class:`_ResponseSink` over one ``BaseHTTPRequestHandler`` request.
+
+    A streamed body goes out with chunked transfer encoding to an HTTP/1.1 client:
+    the terminating chunk is sent only by :meth:`end`, so a stream the upstream cut
+    short reaches the client visibly incomplete. An HTTP/1.0 client cannot take
+    chunks; its stream ends with the connection close. Either way the connection
+    closes after the response.
+    """
+
+    def __init__(self, handler: Any, write_timeout_s: float | None = None) -> None:
+        self._handler = handler
+        self._chunked = False
+        if write_timeout_s is not None:
+            # A client that stops reading must not hold this thread and the
+            # upstream stream forever: a blocked write raises TimeoutError (an
+            # OSError), which the relay treats as the client having gone.
+            handler.connection.settimeout(write_timeout_s)
+
+    def start(
+        self, status: int, content_type: str | None,
+        headers: list[tuple[str, str]], length: int | None,
+    ) -> None:
+        h = self._handler
+        self._chunked = length is None and h.request_version != "HTTP/1.0"
+        if self._chunked:
+            h.protocol_version = "HTTP/1.1"  # chunked needs an HTTP/1.1 status line
+        h.send_response(status)
+        for name, value in headers:
+            h.send_header(name, value)
+        if content_type:
+            h.send_header("Content-Type", content_type)
+        if length is not None:
+            h.send_header("Content-Length", str(length))
+        elif self._chunked:
+            h.send_header("Transfer-Encoding", "chunked")
+        h.send_header("Connection", "close")
+        h.end_headers()
+
+    def write(self, data: bytes) -> None:
+        if not data:
+            return  # an empty chunk would end a chunked body
+        if self._chunked:
+            data = b"%x\r\n%s\r\n" % (len(data), data)
+        self._handler.wfile.write(data)
+        self._handler.wfile.flush()
+
+    def end(self) -> None:
+        if self._chunked:
+            self._handler.wfile.write(b"0\r\n\r\n")
+            self._handler.wfile.flush()

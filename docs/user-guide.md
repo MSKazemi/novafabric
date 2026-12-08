@@ -1557,13 +1557,21 @@ export ANTHROPIC_BASE_URL=http://127.0.0.1:8765
 | `--capsule-dir` | auto-allocated | Where to write `model-calls.jsonl`; falls back to `NOVAFABRIC_CAPSULE_DIR` |
 | `--upstream-timeout` | `60.0` | Timeout per upstream read, in seconds (httpx applies it to each connect/read, not to the whole call) |
 
-**The proxy buffers every response.** It relays the upstream status, body and
-headers (including `retry-after`, `x-should-retry`, `x-ratelimit-*` and
-`request-id`, so client SDK retries see them) only after the whole upstream
-response has arrived. A `stream: true` client therefore receives nothing until
-the model finishes — time to first token equals total latency (**planned**:
-relaying chunks as they arrive). For the record, an SSE stream is merged into
-a synthesized non-streaming envelope.
+**Streams are relayed as they arrive.** A request that asks for a stream
+(`"stream": true` in its JSON body, or `alt=sse` in its query, as Gemini uses)
+gets the upstream's `text/event-stream` answer piece by piece, so the client sees
+tokens as the model produces them. An HTTP/1.1 client receives it with chunked
+transfer encoding, so a stream the upstream cuts short arrives visibly
+incomplete. Every other answer, including a JSON error to a stream request, is
+sent whole once it has arrived. Either way the upstream status and headers are
+relayed (including `retry-after`, `x-should-retry`, `x-ratelimit-*` and
+`request-id`, so client SDK retries see them).
+
+For the record, an SSE stream is merged into a synthesized non-streaming
+envelope, written when the stream ends. A stream that did not run to its end
+(the upstream failed part-way, or the client hung up, which closes the upstream
+stream) keeps what reached the client and is flagged
+`extensions."io.novafabric.stream_complete": false`.
 
 The proxy is base-URL override only. No TLS MITM, no local CA.
 

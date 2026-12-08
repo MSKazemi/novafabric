@@ -817,7 +817,11 @@ Options:
 - `--upstream-timeout FLOAT` — timeout in seconds for each upstream connect/read, not for the whole call (default: `60.0`)
 
 The proxy performs base-URL-override only — no TLS MITM, no local CA. Both
-streaming (`text/event-stream`) and non-streaming responses are captured.
+streaming (`text/event-stream`) and non-streaming responses are captured. A request
+that asks for a stream (`"stream": true` in its JSON body, or `alt=sse` in its query)
+is relayed as the upstream sends it, so the client sees tokens as they arrive; its
+record is written when the stream ends, and a stream that did not run to its end is
+flagged `io.novafabric.stream_complete: false`. Every other answer is sent whole.
 
 ---
 

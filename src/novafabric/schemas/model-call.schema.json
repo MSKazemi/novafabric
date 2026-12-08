@@ -526,7 +526,7 @@
         },
         "io.novafabric.stream_complete": {
           "type": "boolean",
-          "description": "ADR-0304 (additive, optional). false: the record was folded from a stream that did not run to its end -- abandoned by the workload, or failed part-way (then the record also carries status 'error' and io.novafabric.sdk_error); it holds what was delivered. Absent: the stream ran to its end, or the call was not streamed."
+          "description": "ADR-0304 (additive, optional). false: the record was folded from a stream that did not run to its end -- abandoned by the workload, or failed part-way (then the record also carries status 'error' and io.novafabric.sdk_error; an api-proxy record carries status 'error' and an UpstreamError error instead); it holds what was delivered. nova api-proxy also writes false for a relayed stream the client hung up on. Absent: the stream ran to its end, or the call was not streamed."
         },
         "io.novafabric.response_status": {
           "type": "object",
