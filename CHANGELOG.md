@@ -13,6 +13,16 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Added
 
+- **Air-gap bundles for arm64, and a check that the image matches the wheels (#234,
+  experimental).** `scripts/build_airgap_bundle.py --image-archive` now refuses, before any
+  download, an image whose CPU architecture is not the one the wheelhouse targets (from the
+  `--platform` tags, else the `--pip-python` platform), and an image when that architecture
+  cannot be told. Before, an arm64 image and x86_64 wheels made one bundle without a warning.
+  `bundle-info.json` records `target.architecture`. The `airgap-bundle` CI job now builds,
+  verifies and installs a bundle natively on linux/amd64 and linux/arm64, the platforms the
+  release image ships. A bundle stays one architecture: build one per architecture
+  ([air-gapped install §8.1, §8.3](docs/ops/air-gapped-install.md)).
+
 - **The air-gap bundle can carry the advisory snapshot (experimental, ADR-0249 D4,
   #234).** `scripts/build_airgap_bundle.py --advisory-snapshot FILE` bundles the
   snapshot `scripts/build_advisory_snapshot.py` wrote as the signed member
