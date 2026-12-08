@@ -233,7 +233,9 @@ nova support-bundle                   # diagnostics, offline-safe
 - **Vulnerability-management cadence** (pip-audit/Dependabot,
   [ADR-0186](../decisions.md))
   runs in this repo's CI, not in your
-  enclave — mirror updated wheels on your own schedule.
+  enclave — mirror updated wheels on your own schedule. Inside the enclave,
+  `nova doctor --check-cves` reports known advisories only as of the date of
+  the snapshot you brought in (§8.6).
 - Anything labelled **future design** elsewhere (federation, at-scale graph
   backends, …) is equally unimplemented offline — the air gap changes
   nothing about the honesty labels.
@@ -504,8 +506,9 @@ against Sigstore's online infrastructure by default (§5).
   signs official bundles is an owner decision; nothing in a release workflow
   builds or signs a bundle today.
 - **planned** (tracked in ADR-0249): a multi-platform image archive and a CVE
-  advisory snapshot as bundle members; a release job that publishes the
-  bundle; and `nova doctor --check-cves` offline reporting. The Helm chart
+  advisory snapshot as bundle members, and a release job that publishes the
+  bundle. `nova doctor --check-cves` reads a snapshot offline today (§8.6,
+  **experimental**). The Helm chart
   (`--helm-chart`), a single-platform image (`--image-archive`) and the docs
   site (`--docs-site`) are members today, **experimental** like the rest of §8.
 
@@ -525,3 +528,45 @@ To sign that directory with your own ed25519 key, add its files to the bundle
 above as `--member <name>=<file>`, verify and extract it with §8.2, then run
 the check on the extracted directory. No release publishes such a directory
 yet.
+
+### 8.6 Known advisories, offline (experimental)
+
+`nova doctor --check-cves` compares the packages installed in the current
+Python environment with an *advisory snapshot*: for each pinned package, the
+[OSV.dev](https://osv.dev) advisories known when the snapshot was built. It
+never goes online, and it reports **as of the snapshot's date**: an advisory
+published later is not shown. To learn about newer advisories, bring in a
+newer snapshot.
+
+On the connected machine, build the snapshot from the same pins you bundle (a
+bundle's `requirements.txt`, or `uv export --no-emit-project`):
+
+```bash
+uv run python scripts/build_advisory_snapshot.py \
+    --requirements requirements.txt --out osv-snapshot.json
+```
+
+It queries OSV.dev for every exact `name==version` pin and refuses anything
+else (a range, a URL, an editable). If any request fails it writes nothing, so
+a snapshot never silently skips a package. `--osv-url` points it at another
+OSV-compatible API.
+
+On the isolated host, in the environment you installed:
+
+```bash
+nova doctor --check-cves --advisory-snapshot osv-snapshot.json
+```
+
+- **FAIL** (exit 1): an installed package, at the version the snapshot
+  recorded, has advisories. Each is listed with its id, severity and fixed
+  versions.
+- **WARN** (exit 0): installed packages the snapshot does not cover were not
+  checked; they are counted and the first ten named.
+- **PASS** (exit 0): no covered package has an advisory. A snapshot that covers
+  none of the installed packages checked nothing, and is a **FAIL**.
+
+The snapshot is plain JSON and is not signed on its own. Carry it beside a
+signed bundle with the same care as any other input until the bundle carries
+it as a signed member (**planned**, ADR-0249 D4). The full output is described
+in the [CLI reference](../cli-reference.md).
+

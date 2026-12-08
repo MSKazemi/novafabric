@@ -13,6 +13,23 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Added
 
+- **`nova doctor --check-cves`: known advisories from an offline snapshot (#234, ADR-0249 D4,
+  experimental).** It compares the installed packages with an advisory snapshot, a JSON file
+  listing the OSV.dev advisories for each pinned package, and never goes online. Every report
+  states the snapshot's date and age: advisories published later are not shown.
+  - It exits 1 when an installed package has advisories, listing each one with its id,
+    severity and fixed versions.
+  - Installed packages the snapshot does not cover are counted and named as a warning; a
+    snapshot that covers none of them checked nothing, and fails.
+  - With no snapshot (`--advisory-snapshot` or `NOVAFABRIC_ADVISORY_SNAPSHOT`) it fails and
+    does not fall back to a network lookup.
+
+  `scripts/build_advisory_snapshot.py` builds a snapshot on a connected machine from a
+  hashed requirements file. It takes exact pins only, reads comments and continuations as
+  pip does, retries rate limits and server errors with backoff, and writes nothing if any OSV
+  request still fails, so a snapshot never silently skips a package. Carrying the snapshot inside the
+  signed air-gap bundle is the next slice.
+
 - **CI starts the Compose stack's optional services (#231).** A new workflow,
   `compose-services.yml`, runs `scripts/compose_services_smoke.py` on pull requests and pushes
   that change the Compose file, weekly (several images float on a minor tag), and by hand. It starts the `prod`

@@ -300,7 +300,7 @@ Status: **experimental**.
 | [`nova server api-key`](#nova-server-api-key-create-experimental-adr-0193) | First-class API keys: create, list, revoke, rotate (experimental) |
 | [`nova server usage`](#nova-server-usage-reconcile-experimental-adr-0208) | Usage-ledger drift reconciliation and chargeback CSV/NDJSON export (experimental) |
 | [`nova login`](#nova-login) / [`nova logout`](#nova-logout) | Log in through a server's demo device grant (testing only) / remove stored credentials |
-| [`nova doctor`](#nova-doctor---check-extras---check-storage---check-scheduler---check-tokens---check-server) | Installation, storage, scheduler/env-var, token-at-rest diagnostics, and a read-only server deployment preflight |
+| [`nova doctor`](#nova-doctor---check-extras---check-storage---check-scheduler---check-tokens---check-server---check-cves) | Installation, storage, scheduler/env-var, token-at-rest diagnostics, a read-only server deployment preflight, and known advisories from an offline snapshot |
 | [`nova migrate-to-postgres`](#nova-migrate-to-postgres) | Migrate the local SQLite registry to Postgres |
 | [`nova migrate-format`](#nova-migrate-format-experimental-adr-0165-nf-332) | Record a format-migration hop in a preservation facet; verify the chain offline (experimental) |
 | [`nova preservation`](#nova-preservation-experimental-adr-0165-nf-333334) | Record/verify crypto re-seal events and LTV timestamp-renewal chains in a preservation facet (experimental, record-only) |
@@ -7638,7 +7638,7 @@ Options:
 
 Requires: `pip install 'novafabric[server]'`
 
-### nova doctor [--check-extras] [--check-storage] [--check-scheduler] [--check-tokens] [--check-server]
+### nova doctor [--check-extras] [--check-storage] [--check-scheduler] [--check-tokens] [--check-server] [--check-cves]
 
 Run diagnostic checks on the NovaFabric installation.
 
@@ -7652,6 +7652,7 @@ nova doctor --check-scheduler
 nova doctor --check-tokens
 nova doctor --check-server
 nova doctor --check-server --server-config /etc/novafabric/server.yaml
+nova doctor --check-cves --advisory-snapshot osv-snapshot.json
 ```
 
 With `--check-tokens`: reports how many serve-token records still store the secret itself
@@ -7723,6 +7724,46 @@ Options:
 - `--check-server` — read-only preflight for a `nova server start` deployment (see below)
 - `--server-config PATH` — server YAML for `--check-server`; defaults to
   `~/.config/novafabric/server.yaml`, the file `nova server start` reads
+- `--check-cves` — known advisories for the installed packages, from an offline snapshot
+  (see below)
+- `--advisory-snapshot PATH` — the snapshot `--check-cves` reads; defaults to
+  `NOVAFABRIC_ADVISORY_SNAPSHOT`. Given without `--check-cves`, it is a usage error (exit 2)
+
+#### `--check-cves`: known advisories, offline (**experimental**, ADR-0249 D4)
+
+Compares the packages installed in this Python environment with an *advisory snapshot*: a
+JSON file listing, for each pinned package of a closure, the OSV.dev advisories known when
+the snapshot was built. It never goes online. Without a snapshot it fails (exit 1) and says
+where to get one; it does not fall back to a network lookup.
+
+Every report starts with the snapshot's source and date and its age in days:
+**advisories published after that date are not shown.** To learn about newer ones, get a
+newer snapshot.
+
+- **FAIL** (exit 1): an installed package, at the exact version the snapshot recorded, has
+  advisories. Each one is listed with its id, severity (`UNKNOWN` when OSV gave none) and
+  the versions OSV lists as fixed (from its version ranges; commit ranges are left out). One issue can appear twice, as a `GHSA-` and a `PYSEC-`
+  record that alias each other: they can carry different severities, so both are shown.
+- **WARN** (exit 0): installed packages the snapshot does not cover, at all or at this
+  version, are counted and the first ten named. They were not checked. Build the snapshot
+  from the same pins you install, so that only packages installed outside the closure
+  (such as `pip` itself) are left uncovered.
+- **PASS** (exit 0): no covered package has an advisory. If the snapshot covers *none* of
+  the installed packages, nothing was checked, and that is a **FAIL** (exit 1).
+
+Where a snapshot comes from:
+
+- `scripts/build_advisory_snapshot.py --requirements requirements.txt --out
+  osv-snapshot.json`, on a connected machine, from a hashed requirements file (an air-gap
+  bundle's `requirements.txt`, or `uv export --no-emit-project`). It queries OSV.dev for each
+  exact pin (a wildcard or range is refused) and
+  fails without writing anything if any request fails, so a snapshot is never partial.
+  `--osv-url` points it at another OSV-compatible API.
+- **planned** (#234): the air-gap bundle carries one as a signed member.
+
+A snapshot is plain JSON and is not signed on its own; until a bundle carries it as a signed
+member, move it with the same care as any other input. Names are compared PEP 503-normalized; versions as written, because
+the snapshot is built from the same pins that are installed.
 
 #### `--check-server`: server deployment preflight (**experimental**)
 

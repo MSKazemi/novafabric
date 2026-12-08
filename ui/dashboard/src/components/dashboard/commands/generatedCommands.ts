@@ -3128,6 +3128,20 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "flag": "--check-server"
       },
       {
+        "key": "check-cves",
+        "label": "--check-cves",
+        "type": "toggle",
+        "hint": "Compare the installed packages with an offline advisory snapshot (ADR-0249 D4) and report any with known advisories, as of the snapshot's date. Never goes online; needs --advisory-snapshot. Exits 1 when an installed package has an advisory.",
+        "flag": "--check-cves"
+      },
+      {
+        "key": "advisory-snapshot",
+        "label": "--advisory-snapshot",
+        "type": "text",
+        "hint": "Advisory snapshot for --check-cves: an air-gap bundle's advisories/osv-snapshot.json, or one written by scripts/build_advisory_snapshot.py.",
+        "flag": "--advisory-snapshot"
+      },
+      {
         "key": "server-config",
         "label": "--server-config",
         "type": "text",
