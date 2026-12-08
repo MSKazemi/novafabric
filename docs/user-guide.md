@@ -12,7 +12,7 @@ once you are capturing, replaying, diffing, and auditing real runs.
   [Run Capsule](concepts.md) — with no changes to your application code.
 - How to **inspect and validate** a capsule, and how to gate CI on capsule
   integrity and on the secret scanner's findings.
-- How to **replay** a captured run in each of the five honest modes
+- How to **replay** a captured run, and how to run the checks that execute nothing
   (`forensic`, `semantic`, `exact`, `mocked`, and the experimental
   `intervention`) and **diff** two runs
   structurally as a regression gate.

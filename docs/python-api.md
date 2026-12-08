@@ -10,8 +10,8 @@ test harness, a CI script, an internal tool, or a notebook without shelling out.
 
 - How to capture a run in-process with the `@agent` decorator, or capture an
   arbitrary command with `CaptureOrchestrator`.
-- How to replay a capsule in any of the five honest modes (`forensic`,
-  `mocked`, `semantic`, `exact`, and the experimental `intervention`) and read
+- How to replay a capsule (`mocked`, and the experimental `intervention`) or
+  check it without executing it (`forensic`, `exact`, `semantic`), and read
   back a structured `ReplayResult`.
 - How to structurally diff two capsules and serialise the report for a CI gate.
 - How to build and query the lineage graph (`provenance`, `blast_radius`,

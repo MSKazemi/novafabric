@@ -49,7 +49,7 @@ Evidence Bundle / trust layer, not a sixth primitive.
 |---|---|---|---|
 | 1 | **Asset Registry** | Local SQLite registry of versioned AI assets (`name@version`), pinned to a git SHA, with a six-state lifecycle | v0.1 |
 | 2 | **Run Capsule** | The fundamental unit of capture: a ULID-named directory holding every observable fact of one execution | v0.2 |
-| 3 | **Replay** | Re-execute or inspect a capsule with external calls controlled, in five explicit modes | v0.3 |
+| 3 | **Replay** | Re-execute a capsule with external calls controlled (two replay modes), or check it without executing (three capsule checks) | v0.3 |
 | 4 | **Lineage** | A directed provenance graph (SQLite cache) with mechanical edge types and OpenLineage emission | v0.4 |
 | 5 | **Evidence Bundle** | A signed, self-contained ZIP an auditor can verify offline with only `sha256sum` + an ed25519 verifier | v0.4 |
 
@@ -1416,9 +1416,9 @@ You now have the vocabulary NovaFabric is built on:
   execution, written on success and failure.
 - **Capture** — zero-code-change instrumentation via a `sitecustomize.py`
   loader, per-SDK hooks, and a wire-level safety net down to `urllib3`.
-- **Replay** — five explicit modes (`forensic`, `mocked`, `semantic`, `exact`,
-  `intervention`); only `mocked` and `intervention` re-execute, and `intervention`
-  remains experimental, used for counterfactual replay.
+- **Replay** — two replay modes that re-execute (`mocked`, and experimental
+  `intervention` for counterfactual replay) and three capsule checks that execute
+  nothing (`forensic`, `exact`, `semantic`).
 - **Diff** — field-by-field structural comparison, wireable as a CI regression
   gate with `--assert-no-regressions`.
 - **Diagnose** — structural (no-LLM) causal-graph attribution over a failed

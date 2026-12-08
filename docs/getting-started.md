@@ -354,12 +354,11 @@ rule knows is not found.
 
 ## Step 6: Replay the capsule (read-only inspection)
 
-Replay re-executes or inspects a capsule with external calls controlled. There
-are four honest, falsifiable modes for reproducing or judging a run —
-`forensic`, `mocked`, `semantic`, `exact` — plus a fifth, **experimental**
-`intervention` mode for counterfactual root-cause analysis (see the table
-below). We'll start with the safest — **forensic** — which reads the capsule
-without re-executing anything:
+`nova replay --mode` takes five values. The two **replay modes**, `mocked` and the
+**experimental** `intervention` (counterfactual root-cause analysis), re-execute the
+workload with external calls controlled. The three **capsule checks**, `forensic`,
+`exact` and `semantic`, execute nothing (see the table below). We'll start with the
+safest, **forensic**, which reads the capsule without re-executing anything:
 
 ```bash
 nova replay $RUN --mode forensic

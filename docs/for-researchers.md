@@ -163,8 +163,9 @@ none.
 
 **Byte-exact replay against a hosted model is not offered.** It would require a deterministic
 environment and a per-call seed that hosted endpoints do not provide. `exact` mode is
-realistic for a local or on-prem model. For models that drift, `semantic` mode re-executes
-and scores similarity of meaning on a 0.0–1.0 scale. If you have seen "deterministic replay"
+realistic for a local or on-prem model. The `semantic` check does not re-execute and calls
+no model: it scores the text similarity of the recorded responses to each other on a 0.0–1.0
+scale. If you have seen "deterministic replay"
 advertised for hosted models, read the fine print — including ours.
 
 **A capsule does not make a result correct.** It records what happened. A faithfully captured
