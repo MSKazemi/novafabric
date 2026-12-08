@@ -68,7 +68,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.12"  # keep equal to the uv stage in deploy/docker/Dockerfile
+          version: "0.13.13"  # keep equal to the uv stage in deploy/docker/Dockerfile
           enable-cache: true
 
       - name: Set up Python (matches requires-python in pyproject.toml)
@@ -150,7 +150,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.12"  # keep equal to the uv stage in deploy/docker/Dockerfile
+          version: "0.13.13"  # keep equal to the uv stage in deploy/docker/Dockerfile
           # Keep the uv binary cached across runs.
           enable-cache: true
 
@@ -267,7 +267,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.12"  # keep equal to the uv stage in deploy/docker/Dockerfile
+          version: "0.13.13"  # keep equal to the uv stage in deploy/docker/Dockerfile
           enable-cache: true
 
       - name: Set up Python (matches requires-python in pyproject.toml)
@@ -357,7 +357,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.12"  # keep equal to the uv stage in deploy/docker/Dockerfile
+          version: "0.13.13"  # keep equal to the uv stage in deploy/docker/Dockerfile
           enable-cache: true
 
       - name: Set up Python (matches requires-python in pyproject.toml)
@@ -392,7 +392,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.12"  # keep equal to the uv stage in deploy/docker/Dockerfile
+          version: "0.13.13"  # keep equal to the uv stage in deploy/docker/Dockerfile
           enable-cache: true
 
       - name: Set up Python (matches requires-python in pyproject.toml)
@@ -542,7 +542,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.12"  # keep equal to the uv stage in deploy/docker/Dockerfile
+          version: "0.13.13"  # keep equal to the uv stage in deploy/docker/Dockerfile
           enable-cache: true
 
       - name: Set up Python
@@ -596,7 +596,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.12"  # keep equal to the uv stage in deploy/docker/Dockerfile
+          version: "0.13.13"  # keep equal to the uv stage in deploy/docker/Dockerfile
           enable-cache: true
 
       - name: Set up Python
@@ -766,7 +766,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.12"  # keep equal to the uv stage in deploy/docker/Dockerfile
+          version: "0.13.13"  # keep equal to the uv stage in deploy/docker/Dockerfile
           enable-cache: true
 
       - name: Set up Python (matches requires-python in pyproject.toml)
@@ -855,7 +855,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.12"  # keep equal to the uv stage in deploy/docker/Dockerfile
+          version: "0.13.13"  # keep equal to the uv stage in deploy/docker/Dockerfile
           enable-cache: true
 
       - name: Set up Python (matches requires-python in pyproject.toml)
