@@ -85,7 +85,6 @@ ALLOWLIST: dict[tuple[str, str], str] = {
     ("docs/integrations/writing-a-hook-plugin.md", "nova plugins list / disable / enable"): (
         _ABSENT
     ),
-    ("docs/ops/air-gapped-install.md", "nova doctor --check-cves"): _PLANNED,
     ("docs/ops/cluster-scale-migration.md", "nova lineage store"): _ABSENT,
     ("docs/ops/data-residency.md", "nova lineage --jurisdiction"): _PLANNED,
     ("docs/ops/data-residency.md", "nova storage relocate"): _PLANNED,
@@ -367,7 +366,7 @@ def test_how_to_guides_outside_docs_are_scanned(guide: str) -> None:
     [
         ("```bash\nnova db status\n```", "unknown command nova db status"),
         ("Run `nova policy check` first.", "unknown command nova policy check"),
-        ("```bash\nnova doctor --check-cves\n```", "unknown option --check-cves"),
+        ("```bash\nnova doctor --check-everything\n```", "unknown option --check-everything"),
         ("`nova api-proxy --port 9900`", "unknown option --port"),
         ("```bash\nnova eval my-agent@1.0.0\n```", "unknown command nova eval my-agent@1.0.0"),
         ("```bash\nnova seal bypass X [--valid-hours N]\n```", "unknown option --valid-hours"),

@@ -10,8 +10,9 @@ Slice 1 is the *format/verifier* half (the repo's standing slice rule).
 ``scripts/build_airgap_bundle.py --closure-wheel`` adds the Python wheelhouse
 closure on top of it, and ``scripts/verify_airgap_bundle.py`` is a
 standard-library re-implementation of :func:`verify_bundle` that runs before
-anything is installed (a test pins the two to the same format). The image,
-chart, docs and advisory snapshot members are still to come (ADR-0249).
+anything is installed (a test pins the two to the same format). The builder
+also bundles the Helm chart, a single-platform image and the docs site; the
+advisory snapshot member is still to come (ADR-0249 D4).
 """
 
 from __future__ import annotations

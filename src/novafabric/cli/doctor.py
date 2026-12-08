@@ -48,6 +48,7 @@ def troubleshooting_url() -> str | None:
 
 
 def doctor_cmd(
+    ctx: typer.Context,
     check_storage: Annotated[
         bool,
         typer.Option(
@@ -104,6 +105,30 @@ def doctor_cmd(
             ),
         ),
     ] = False,
+    check_cves: Annotated[
+        bool,
+        typer.Option(
+            "--check-cves",
+            help=(
+                "Compare the installed packages with an offline advisory snapshot "
+                "(ADR-0249 D4) and report any with known advisories, as of the "
+                "snapshot's date. Never goes online; needs --advisory-snapshot. "
+                "Exits 1 when an installed package has an advisory."
+            ),
+        ),
+    ] = False,
+    advisory_snapshot: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--advisory-snapshot",
+            help=(
+                "Advisory snapshot for --check-cves, written on a connected machine "
+                "by scripts/build_advisory_snapshot.py."
+            ),
+            envvar="NOVAFABRIC_ADVISORY_SNAPSHOT",
+            show_default=False,
+        ),
+    ] = None,
     server_config: Annotated[
         Optional[Path],
         typer.Option(
@@ -167,16 +192,30 @@ def doctor_cmd(
       # Check a specific database path
       nova doctor --db-path ~/custom/novafabric.db
 
+      # Known advisories for what is installed, from an offline snapshot
+      nova doctor --check-cves --advisory-snapshot osv-snapshot.json
+
       # Read-only preflight before `nova server start`
       nova doctor --check-server --server-config /etc/novafabric/server.yaml
     """
-    if not any((check_storage, check_scheduler, check_extras, check_tokens, check_server)):
+    # By name: typer vendors its own click, whose ParameterSource is not click's.
+    source = ctx.get_parameter_source("advisory_snapshot")
+    given = source is not None and source.name == "COMMANDLINE"
+    if given and not check_cves:  # the env var alone stays harmless for other checks
+        raise typer.BadParameter(
+            "--advisory-snapshot is only read by --check-cves", param_hint="--advisory-snapshot"
+        )
+    if not any(
+        (check_storage, check_scheduler, check_extras, check_tokens, check_server, check_cves)
+    ):
         console.print(
             "[yellow]Hint:[/yellow] pass [bold]--check-extras[/bold] to see which "
             "optional extras are installed, [bold]--check-storage[/bold] to inspect "
             "the storage backend, [bold]--check-scheduler[/bold] to detect a "
             "scheduler/env-var contract mismatch, [bold]--check-tokens[/bold] "
-            "to audit serve tokens still stored in cleartext, or "
+            "to audit serve tokens still stored in cleartext, "
+            "[bold]--check-cves[/bold] to check installed packages against an offline "
+            "advisory snapshot, or "
             "[bold]--check-server[/bold] for a read-only server deployment preflight."
         )
         return
@@ -188,6 +227,9 @@ def doctor_cmd(
 
     if check_extras:
         _print_extras_report()
+
+    if check_cves and not _print_cve_report(advisory_snapshot):
+        failed = True
 
     if check_storage:
         try:
@@ -241,6 +283,104 @@ def _print_troubleshooting_pointer(*sections: str) -> None:
         "redacted diagnostics archive on this computer (nothing is uploaded). "
         "Read its MANIFEST.txt and logs/ before you share it."
     )
+
+
+#: Uncovered packages named before the list is cut.
+_UNCOVERED_SHOWN = 10
+#: Control (C0, DEL, C1), format (bidi overrides, zero-width) and line/paragraph separators.
+_UNPRINTABLE = frozenset({"Cc", "Cf", "Zl", "Zp"})
+
+
+def _plain(text: str, limit: int = 200) -> str:
+    """Snapshot text made safe to print: no control or bidi characters, no Rich markup."""
+    import unicodedata
+
+    text = "".join(c for c in text if unicodedata.category(c) not in _UNPRINTABLE)
+    return escape(text if len(text) <= limit else text[: limit - 1] + "…")
+
+
+def _print_cve_report(snapshot_path: Optional[Path]) -> bool:
+    """Print the --check-cves report; True when no installed package has an advisory."""
+    import datetime as dt
+
+    from novafabric.export_blob import advisory_snapshot as snapshots
+
+    console.print()
+    console.print("[bold]Known advisories (offline snapshot)[/bold]")
+    if snapshot_path is None:
+        console.print(
+            "[red]FAIL[/red] --check-cves needs an advisory snapshot: pass "
+            "--advisory-snapshot FILE or set NOVAFABRIC_ADVISORY_SNAPSHOT. "
+            "scripts/build_advisory_snapshot.py writes one on a connected machine. "
+            "nova doctor never goes online: nothing is fetched.",
+            soft_wrap=True,
+        )
+        return False
+    try:
+        snapshot = snapshots.load_snapshot(snapshot_path)
+    except snapshots.AdvisorySnapshotError as exc:
+        console.print(f"[red]FAIL[/red] {_plain(str(exc), 400)}", soft_wrap=True)
+        return False
+
+    report = snapshots.check_installed(snapshot, snapshots.installed_distributions())
+    taken = report.snapshot_at.astimezone(dt.UTC)
+    elapsed = dt.datetime.now(dt.UTC) - taken
+    if elapsed < dt.timedelta(0):
+        age = "dated in the future: check this host's clock and the snapshot's origin"
+    else:
+        age = f"{elapsed.days} day{'s' if elapsed.days != 1 else ''} old"
+    console.print(
+        f"Snapshot from {_plain(report.source)}, as of {taken.date().isoformat()} "
+        f"({age}). Advisories published after that date are not shown.",
+        soft_wrap=True,
+    )
+    for package in report.affected:
+        console.print(f"[red]FAIL[/red] {_plain(package.name)} {_plain(package.version)}")
+        for adv in package.advisories:
+            fixed = f", fixed in {_plain(', '.join(adv.fixed_in))}" if adv.fixed_in else ""
+            summary = f": {_plain(adv.summary)}" if adv.summary else ""
+            console.print(
+                f"     {_plain(adv.id)} ({_plain(adv.severity)}){fixed}{summary}", soft_wrap=True
+            )
+    if report.uncovered:
+        names = []
+        for item in report.uncovered[:_UNCOVERED_SHOWN]:
+            also = (
+                f" (snapshot has {_plain(', '.join(item.snapshot_versions))})"
+                if item.snapshot_versions
+                else ""
+            )
+            names.append(f"{_plain(item.name)} {_plain(item.version)}{also}")
+        more = len(report.uncovered) - _UNCOVERED_SHOWN
+        tail = f", and {more} more" if more > 0 else ""
+        count = len(report.uncovered)
+        console.print(
+            f"[yellow]WARN[/yellow] {count} installed package{'s are' if count != 1 else ' is'} "
+            f"not covered by the snapshot, so not checked: {'; '.join(names)}{tail}",
+            soft_wrap=True,
+        )
+    if report.affected:
+        count = len(report.affected)
+        console.print(
+            f"{count} installed package{'s have' if count != 1 else ' has'} advisories "
+            f"in the snapshot; {report.clean} covered package"
+            f"{'s have' if report.clean != 1 else ' has'} none.",
+            soft_wrap=True,
+        )
+        return False
+    if report.clean == 0:
+        console.print(
+            "[red]FAIL[/red] The snapshot covers none of the packages installed here, so "
+            "nothing was checked. Build it from the pins this environment was installed from.",
+            soft_wrap=True,
+        )
+        return False
+    console.print(
+        f"[green]PASS[/green] No advisory in the snapshot affects the {report.clean} covered "
+        f"package{'s' if report.clean != 1 else ''} installed here.",
+        soft_wrap=True,
+    )
+    return True
 
 
 _STATUS_STYLE = {
