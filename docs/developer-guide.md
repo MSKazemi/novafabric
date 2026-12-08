@@ -249,7 +249,14 @@ instead of starting a second pool; two full pools at once have ended in a SIGKIL
 on this class of machine. `NOVA_TEST_POOL_WAIT=<seconds>` bounds the wait (exit 75 when it runs
 out; the Stop hook waits 240 s and then skips), and `NOVA_TEST_POOL_LOCK=off` turns the lock
 off. `make test-par` and `make test-container` do not take it, so they stay byte-for-byte what
-CI runs. A pytest started by hand outside these targets is not covered. Guard:
+CI runs. A pytest started by hand outside these targets is not covered.
+
+A run that had to wait sizes its pool again once it has the lock. The count measured before
+it queued saw the memory the previous pool was using, and could be 1. This applies only to a
+count the Makefile, the scoped runner or the gate computed, which they mark with
+`NOVA_TEST_WORKERS_AUTO`; the gate keeps its `--gate` floor. A count you set yourself
+(`NOVA_TEST_WORKERS`, or `PYTEST_XDIST_AUTO_NUM_WORKERS`) is never changed. The log line
+`test-pool: sized again after the wait: workers M -> N` shows the change. Guard:
 `tests/docs/test_test_pool_lock.py`.
 
 **The stamp works in a git worktree.** It lives in `git rev-parse --absolute-git-dir`, so

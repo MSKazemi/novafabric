@@ -153,8 +153,12 @@ fi
 # user waits on, so it gets a floor of half the cores even on a loaded box —
 # `nice` keeps it polite on CPU, and the memory cap still applies because swap,
 # not CPU, is what actually kills this machine. A background Stop-hook run gets
-# no such floor.
-export PYTEST_XDIST_AUTO_NUM_WORKERS="${PYTEST_XDIST_AUTO_NUM_WORKERS:-$(./scripts/test-workers.sh --gate)}"
+# no such floor. The marker lets test-pool.sh size the pool again, with the same floor,
+# if the gate waits behind another pool: the count measured now would see that pool's memory.
+if [ -z "${PYTEST_XDIST_AUTO_NUM_WORKERS:-}" ]; then
+  export PYTEST_XDIST_AUTO_NUM_WORKERS="$(./scripts/test-workers.sh --gate)"
+  export NOVA_TEST_WORKERS_AUTO=gate
+fi
 
 # ⚠ GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE are unset deliberately.
 #
@@ -170,7 +174,7 @@ export PYTEST_XDIST_AUTO_NUM_WORKERS="${PYTEST_XDIST_AUTO_NUM_WORKERS:-$(./scrip
 CLEAN_ENV=(env -u FORCE_COLOR -u COLORTERM -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE)
 
 if [ "$TIER" = "full" ]; then
-  echo "test-gate: running make test-fast with $PYTEST_XDIST_AUTO_NUM_WORKERS workers" >&2
+  echo "test-gate: running make test-fast with $PYTEST_XDIST_AUTO_NUM_WORKERS workers (sized again if it waits for the pool)" >&2
   if "${CLEAN_ENV[@]}" nice -n 10 make test-fast >&2; then
     _stamp
     exit 0

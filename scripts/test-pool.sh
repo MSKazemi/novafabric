@@ -13,6 +13,11 @@
 #   NOVA_TEST_POOL_WAIT=<seconds>  give up after that long and exit 75 (EX_TEMPFAIL);
 #                                  empty (the default) waits as long as it takes
 #   NOVA_TEST_POOL_LOCK=<path>     a different lock file; "off" runs with no lock
+#   NOVA_TEST_WORKERS_AUTO=default|gate
+#                                  set by a caller that sized the pool itself
+#                                  (scripts/test-workers.sh, plain or --gate). After a
+#                                  wait the size is measured again: the one taken before
+#                                  queueing saw the memory the previous pool was using.
 #
 # The lock is a fixed path under /tmp, not $TMPDIR or $HOME, on purpose: sessions
 # and isolated test runs override both, and a lock each run sees privately locks
@@ -37,6 +42,13 @@ case "$WAIT" in
   ''|*[!0-9]*) [ -n "$WAIT" ] && { echo "test-pool: NOVA_TEST_POOL_WAIT='$WAIT' is not a number" >&2; exit 2; } ;;
 esac
 
+WORKER_ARGS=()
+case "${NOVA_TEST_WORKERS_AUTO:-}" in
+  ''|default) ;;
+  gate) WORKER_ARGS=(--gate) ;;
+  *) echo "test-pool: NOVA_TEST_WORKERS_AUTO='$NOVA_TEST_WORKERS_AUTO' is not default or gate" >&2; exit 2 ;;
+esac
+
 LOCK="${NOVA_TEST_POOL_LOCK:-/tmp/nova-test-pool-$(id -u).lock}"
 HOLDER="$LOCK.holder"
 if ! exec 9>>"$LOCK"; then
@@ -52,6 +64,15 @@ if ! flock -n 9; then
     flock 9
   fi
   echo "test-pool: lock acquired, starting" >&2
+  if [ -n "${NOVA_TEST_WORKERS_AUTO:-}" ]; then
+    WORKERS_BEFORE="${PYTEST_XDIST_AUTO_NUM_WORKERS:-unset}"
+    if WORKERS_NOW="$("$(dirname "${BASH_SOURCE[0]}")/test-workers.sh" "${WORKER_ARGS[@]}")"; then
+      export PYTEST_XDIST_AUTO_NUM_WORKERS="$WORKERS_NOW"
+      echo "test-pool: sized again after the wait: workers $WORKERS_BEFORE -> $WORKERS_NOW (test-workers.sh ${WORKER_ARGS[*]:-default})" >&2
+    else
+      echo "test-pool: could not size the pool again; keeping workers $WORKERS_BEFORE" >&2
+    fi
+  fi
 fi
 
 printf 'pid %s since %s in %s\n' "$$" "$(date '+%F %T')" "$PWD" > "$HOLDER" 2>/dev/null || true
