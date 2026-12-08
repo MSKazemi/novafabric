@@ -13,6 +13,18 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Added
 
+- **The air-gap bundle can carry the advisory snapshot (experimental, ADR-0249 D4,
+  #234).** `scripts/build_airgap_bundle.py --advisory-snapshot FILE` bundles the
+  snapshot `scripts/build_advisory_snapshot.py` wrote as the signed member
+  `advisories/osv-snapshot.json`, for `nova doctor --check-cves` on the isolated host.
+  Before any download, the builder refuses a snapshot that is not valid or that does
+  not record every pin of the closure at the pinned version, naming the first ten it
+  misses. `bundle-info.json` records the snapshot's date, its coverage of the closure
+  and its advisory counts; `INSTALL.txt` ends with the check and the snapshot's date.
+  The `airgap-bundle` CI job builds a core snapshot from OSV.dev, bundles it, and runs
+  the check with no network. The builder and the snapshot script now read pins with one
+  shared parser.
+
 - **`nova doctor --check-cves`: known advisories from an offline snapshot (#234, ADR-0249 D4,
   experimental).** It compares the installed packages with an advisory snapshot, a JSON file
   listing the OSV.dev advisories for each pinned package, and never goes online. Every report

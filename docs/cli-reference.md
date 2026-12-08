@@ -7763,10 +7763,12 @@ Where a snapshot comes from:
   exact pin (a wildcard or range is refused) and
   fails without writing anything if any request fails, so a snapshot is never partial.
   `--osv-url` points it at another OSV-compatible API.
-- **planned** (#234): the air-gap bundle carries one as a signed member.
+- `scripts/build_airgap_bundle.py --advisory-snapshot FILE` (**experimental**) bundles it as
+  the signed member `advisories/osv-snapshot.json`, refusing one that does not record every
+  pin of the closure; the bundle's `INSTALL.txt` ends with the command to run.
 
-A snapshot is plain JSON and is not signed on its own; until a bundle carries it as a signed
-member, move it with the same care as any other input. Names are compared PEP 503-normalized; versions as written, because
+A snapshot is plain JSON and is not signed on its own; inside a verified bundle it is signed
+with the rest. Moved on its own, it needs the same care as any other input. Names are compared PEP 503-normalized; versions as written, because
 the snapshot is built from the same pins that are installed.
 
 #### `--check-server`: server deployment preflight (**experimental**)

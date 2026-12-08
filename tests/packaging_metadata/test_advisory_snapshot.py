@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from novafabric.export_blob import advisory_snapshot
 from novafabric.export_blob.advisory_snapshot import (
     MAX_SNAPSHOT_BYTES,
     SCHEMA,
@@ -253,6 +254,15 @@ def test_comments_end_a_line_before_continuations_join(
 def test_no_pins_at_all_is_refused() -> None:
     with pytest.raises(snap.SnapshotError, match="no pinned"):
         snap.parse_pins("# only a comment\n")
+
+
+def test_the_script_reads_pins_with_the_library_parser() -> None:
+    """One parser: the air-gap builder checks coverage with the same reading of a pin."""
+    assert snap.parse_pins(UV_EXPORT) == advisory_snapshot.exact_pins(UV_EXPORT)
+    with pytest.raises(advisory_snapshot.AdvisorySnapshotError, match="exact"):
+        advisory_snapshot.exact_pins("jinja2>=3.1\n")
+    with pytest.raises(advisory_snapshot.AdvisorySnapshotError, match="no pinned"):
+        advisory_snapshot.exact_pins("\n")
 
 
 # --- the builder script: OSV --------------------------------------------------------------

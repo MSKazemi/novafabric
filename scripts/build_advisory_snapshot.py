@@ -27,7 +27,6 @@ import http.client
 import importlib.util
 import json
 import os
-import re
 import sys
 import tempfile
 import time
@@ -38,7 +37,13 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from novafabric.export_blob.advisory_snapshot import SCHEMA, AdvisorySnapshot, normalize_name
+from novafabric.export_blob.advisory_snapshot import (
+    SCHEMA,
+    AdvisorySnapshot,
+    AdvisorySnapshotError,
+    exact_pins,
+    normalize_name,
+)
 
 #: Override with --osv-url (a mirror, or a test server).
 DEFAULT_OSV_URL = "https://api.osv.dev"
@@ -52,12 +57,6 @@ TIMEOUT = 30.0
 ATTEMPTS = 3
 #: Longest wait before a retry, whatever Retry-After asks for.
 MAX_BACKOFF = 30.0
-
-# PEP 440 characters only: a wildcard (``1.0.*``) or a second clause (``1.0,<2``) is
-# not an exact pin.
-_PIN = re.compile(r"([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(\[[^\]]*\])?==([A-Za-z0-9.+!_-]+)")
-# A comment starts a line or follows whitespace, as pip reads it.
-_COMMENT = re.compile(r"(^|\s+)#.*$")
 
 PostJson = Callable[[str, dict[str, Any]], Any]
 GetJson = Callable[[str], Any]
@@ -86,44 +85,13 @@ def _severity_from_record() -> Callable[[dict[str, object]], str | None]:
 def parse_pins(text: str) -> list[tuple[str, str]]:
     """Exact ``name==version`` pins from a requirements file, sorted and unique.
 
-    Backslash continuations are joined; ``--hash`` options, environment markers
-    and comments are ignored. Any other line (a range, an unpinned name, a URL,
-    an editable, an option) is refused: the snapshot must name exact versions.
+    The library's reading (``exact_pins``), so the air-gap builder checks a
+    snapshot's coverage against the same pins this script recorded.
     """
-    pins: set[tuple[str, str]] = set()
-    for logical in _logical_lines(text):
-        line = logical.strip()
-        if not line:
-            continue
-        requirement = " ".join(t for t in line.split() if not t.startswith("--hash="))
-        requirement = requirement.split(";", 1)[0].strip()
-        match = _PIN.fullmatch(requirement)
-        if match is None:
-            raise SnapshotError(f"not an exact name==version pin: {logical.strip()!r}")
-        pins.add((normalize_name(match.group(1)), match.group(3)))
-    if not pins:
-        raise SnapshotError("no pinned requirements found")
-    return sorted(pins)
-
-
-def _logical_lines(text: str) -> list[str]:
-    """Lines as pip reads them: comments stripped first, then continuations joined.
-
-    A comment ends its line, so a backslash after one does not continue it and
-    cannot swallow the next requirement.
-    """
-    lines: list[str] = []
-    pending = ""
-    for physical in text.splitlines():
-        line = _COMMENT.sub("", physical)
-        if line.endswith("\\"):
-            pending += line[:-1] + " "
-            continue
-        lines.append(pending + line)
-        pending = ""
-    if pending:
-        lines.append(pending)
-    return lines
+    try:
+        return exact_pins(text)
+    except AdvisorySnapshotError as exc:
+        raise SnapshotError(str(exc)) from exc
 
 
 def _read_json(response: Any) -> Any:

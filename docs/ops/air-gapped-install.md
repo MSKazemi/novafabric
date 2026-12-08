@@ -235,7 +235,7 @@ nova support-bundle                   # diagnostics, offline-safe
   runs in this repo's CI, not in your
   enclave — mirror updated wheels on your own schedule. Inside the enclave,
   `nova doctor --check-cves` reports known advisories only as of the date of
-  the snapshot you brought in (§8.6).
+  the snapshot your bundle carries or you brought in (§8.6).
 - Anything labelled **future design** elsewhere (federation, at-scale graph
   backends, …) is equally unimplemented offline — the air gap changes
   nothing about the honesty labels.
@@ -275,8 +275,14 @@ docker build -f deploy/docker/Dockerfile -t "novafabric:$VERSION" .
 docker save --platform linux/amd64 -o "dist/novafabric-$VERSION.tar" "novafabric:$VERSION"
 # Optional: the docs site (needs Node 22, see ui/dashboard/package.json "engines").
 (cd ui/dashboard && npm ci) && make site
+# Optional: an advisory snapshot of exactly the pins the builder bundles (§8.6).
+# These are the builder's own export flags; add --extra <name> for each extra.
+uv export --locked --no-dev --no-emit-project --format requirements-txt --no-header \
+    --quiet --extra server --extra query > dist/pins.txt
+uv run python scripts/build_advisory_snapshot.py \
+    --requirements dist/pins.txt --out dist/osv-snapshot.json
 # --pip-python: a Python with pip, matching the target.
-# --helm-chart, --image-archive and --docs-site are optional.
+# --helm-chart, --image-archive, --docs-site and --advisory-snapshot are optional.
 uv run python scripts/build_airgap_bundle.py \
     --out dist/novafabric-airgap.tar \
     --signing-key airgap-signing.pem \
@@ -285,7 +291,8 @@ uv run python scripts/build_airgap_bundle.py \
     --pip-python /usr/bin/python3.12 \
     --helm-chart "dist/novafabric-$VERSION.tgz" \
     --image-archive "dist/novafabric-$VERSION.tar" \
-    --docs-site ui/dashboard/dist
+    --docs-site ui/dashboard/dist \
+    --advisory-snapshot dist/osv-snapshot.json
 ```
 
 `--helm-chart` takes the archive `helm package` wrote. The builder reads its
@@ -352,6 +359,15 @@ the manifest timestamp.
 
 What the bundle (a tar) contains:
 
+`--advisory-snapshot` takes the file `scripts/build_advisory_snapshot.py` wrote
+(§8.6). The builder never fetches advisories itself. Before it downloads a
+single wheel, it refuses a snapshot that is not a valid snapshot, or that does
+not record every pin of this closure at the pinned version (it names the first
+ten it misses): build the snapshot from the builder's own export, as above. The
+NovaFabric wheel itself is not required, and extra packages in the snapshot do
+no harm. The bundle's `INSTALL.txt` then ends with the `nova doctor --check-cves`
+command and the snapshot's date.
+
 | Member | Purpose |
 |---|---|
 | `wheels/` | The NovaFabric wheel and one wheel per pinned dependency |
@@ -363,6 +379,7 @@ What the bundle (a tar) contains:
 | `charts/novafabric-<version>.tgz` | Only with `--helm-chart`: the chart archive, byte for byte. `bundle-info.json` records its name, version, `appVersion` and SHA-256 under `chart` (`null` without one) |
 | `images/novafabric-<version>-linux-<arch>.tar` | Only with `--image-archive`: the `docker save` archive, byte for byte. `bundle-info.json` records its tag, config digest, image manifest digest, OS, architecture and SHA-256 under `image` (`null` without one) |
 | `site/` | Only with `--docs-site`: every file of the built site, byte for byte. `bundle-info.json` records the prefix, the entry page (`site/docs/index.html`), the file count and the total bytes under `site` (`null` without one); each file is in the signed inventory |
+| `advisories/osv-snapshot.json` | Only with `--advisory-snapshot`: the snapshot, byte for byte. `bundle-info.json` records its schema, source, `snapshot_at`, how many packages it lists, how many of this closure's pins it covers, how many of those have advisories and how many distinct advisories that is, and its SHA-256 |
 | `airgap-manifest.json` + `airgap-manifest.dsse.json` | The inventory (path, SHA-256, size of every member) and its DSSE ed25519 signature |
 
 The builder refuses to add the signing key as a member, whether as the key
@@ -433,6 +450,18 @@ python3 -m http.server --bind 127.0.0.1 --directory ./nova-airgap/site 8000
 
 then open `http://127.0.0.1:8000/docs/`. Links to other sites need a network.
 
+With an advisory snapshot in the bundle, check the installed packages against
+it (§8.6). The report is as of the snapshot's date, which it prints; nothing is
+fetched:
+
+```bash
+./nova-venv/bin/nova doctor --check-cves \
+    --advisory-snapshot ./nova-airgap/advisories/osv-snapshot.json
+```
+
+A WARN naming `novafabric` and `pip` as not covered is expected: they are not
+part of the dependency closure.
+
 The `airgap-bundle` CI job renders the bundled chart with these settings inside
 the network-disabled namespace and fails if any rendered image still names a
 public registry. It does not install into a cluster. It also builds the image from
@@ -443,7 +472,11 @@ and `--network none`. It does not push the image to a registry or start the serv
 It also builds the docs site with `make site` and bundles it, and at the end
 serves the extracted `site/` with the command above in a network namespace where
 only loopback is up, fetching `/docs/`, every site-relative `src`, `srcset` and
-`href` on it, and the `url()` assets of its stylesheets.
+`href` on it, and the `url()` assets of its stylesheets. It builds an OSV
+snapshot of the core pins (the one step that reaches a service other than the
+package indexes), bundles it, and runs the command above in the network-disabled
+namespace. A published advisory on a core pin is printed as a warning there, not
+a job failure; any other failure of the check fails the job.
 
 The verifier needs only Python 3.12 and either the `cryptography` package or
 the `openssl` command (OpenSSL 3.0 or later) for the ed25519 check; with
@@ -505,12 +538,12 @@ against Sigstore's online infrastructure by default (§5).
   root alongside it so `cosign` can check it offline. Which key or identity
   signs official bundles is an owner decision; nothing in a release workflow
   builds or signs a bundle today.
-- **planned** (tracked in ADR-0249): a multi-platform image archive and a CVE
-  advisory snapshot as bundle members, and a release job that publishes the
-  bundle. `nova doctor --check-cves` reads a snapshot offline today (§8.6,
-  **experimental**). The Helm chart
-  (`--helm-chart`), a single-platform image (`--image-archive`) and the docs
-  site (`--docs-site`) are members today, **experimental** like the rest of §8.
+- **planned** (tracked in ADR-0249): a multi-platform image archive as a bundle
+  member, and a release job that publishes the bundle. The Helm chart
+  (`--helm-chart`), a single-platform image (`--image-archive`), the docs site
+  (`--docs-site`) and an advisory snapshot (`--advisory-snapshot`, read by
+  `nova doctor --check-cves`, §8.6) are members today, **experimental** like the
+  rest of §8.
 
 The slice-1 form, `make airgap-bundle` (bundles `dist/` as named members, no
 dependency wheelhouse), still works, and the same verifier checks it.
@@ -538,12 +571,16 @@ never goes online, and it reports **as of the snapshot's date**: an advisory
 published later is not shown. To learn about newer advisories, bring in a
 newer snapshot.
 
-On the connected machine, build the snapshot from the same pins you bundle (a
-bundle's `requirements.txt`, or `uv export --no-emit-project`):
+On the connected machine, build the snapshot from the same pins you install.
+For a bundle, that is the builder's own export (§8.1), with one `--extra` per
+extra; the builder refuses a snapshot that misses any of its pins. A bundle's
+`requirements.txt` works as well:
 
 ```bash
+uv export --locked --no-dev --no-emit-project --format requirements-txt --no-header \
+    --quiet --extra server > pins.txt
 uv run python scripts/build_advisory_snapshot.py \
-    --requirements requirements.txt --out osv-snapshot.json
+    --requirements pins.txt --out osv-snapshot.json
 ```
 
 It queries OSV.dev for every exact `name==version` pin and refuses anything
@@ -561,12 +598,16 @@ nova doctor --check-cves --advisory-snapshot osv-snapshot.json
   recorded, has advisories. Each is listed with its id, severity and fixed
   versions.
 - **WARN** (exit 0): installed packages the snapshot does not cover were not
-  checked; they are counted and the first ten named.
+  checked; they are counted and the first ten named. In an environment
+  installed from a bundle, expect `novafabric` itself and `pip` here: neither
+  is part of the dependency closure the snapshot records.
 - **PASS** (exit 0): no covered package has an advisory. A snapshot that covers
   none of the installed packages checked nothing, and is a **FAIL**.
 
-The snapshot is plain JSON and is not signed on its own. Carry it beside a
-signed bundle with the same care as any other input until the bundle carries
-it as a signed member (**planned**, ADR-0249 D4). The full output is described
-in the [CLI reference](../cli-reference.md).
+The snapshot is plain JSON and is not signed on its own. Bundled with
+`--advisory-snapshot` (§8.1), it is a signed member,
+`advisories/osv-snapshot.json`, verified with the rest of the bundle; the
+bundle's `INSTALL.txt` gives the command for it. A snapshot moved on its own
+needs the same care as any other input. The full output is described in the
+[CLI reference](../cli-reference.md).
 
