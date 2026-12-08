@@ -8,9 +8,9 @@ The answer is only as current as the snapshot: an advisory published after
 ``snapshot_at`` is not in it. Every report carries that date so it is never
 read as a live result.
 
-A snapshot is plain JSON and is not signed on its own. Carrying it as a signed
-air-gap bundle member is planned (ADR-0249 D4); until then, move it with the same
-care as any other input to an isolated host.
+A snapshot is plain JSON and is not signed on its own. A closure-mode air-gap
+bundle can carry it as a signed member (``advisories/osv-snapshot.json``); a
+snapshot moved on its own needs the same care as any other input to an isolated host.
 """
 
 from __future__ import annotations
@@ -32,6 +32,11 @@ SCHEMA_FAMILY = "novafabric-advisory-snapshot/0."
 MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
 
 _SEPARATORS = re.compile(r"[-_.]+")
+# PEP 440 characters only: a wildcard (``1.0.*``) or a second clause (``1.0,<2``) is
+# not an exact pin.
+_PIN = re.compile(r"([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(\[[^\]]*\])?==([A-Za-z0-9.+!_-]+)")
+# A comment starts a line or follows whitespace, as pip reads it.
+_COMMENT = re.compile(r"(^|\s+)#.*$")
 
 
 class AdvisorySnapshotError(Exception):
@@ -41,6 +46,50 @@ class AdvisorySnapshotError(Exception):
 def normalize_name(name: str) -> str:
     """A distribution name as PEP 503 compares it (``Zope.Interface`` → ``zope-interface``)."""
     return _SEPARATORS.sub("-", name).lower()
+
+
+def exact_pins(text: str) -> list[tuple[str, str]]:
+    """Exact ``name==version`` pins from a requirements file, sorted and unique.
+
+    Names are PEP 503 normalized. Backslash continuations are joined; ``--hash``
+    options, environment markers and comments are ignored. Any other line (a range,
+    an unpinned name, a URL, an editable, an option) is refused: a snapshot, and the
+    coverage check against one, need exact versions.
+    """
+    pins: set[tuple[str, str]] = set()
+    for logical in _logical_lines(text):
+        line = logical.strip()
+        if not line:
+            continue
+        requirement = " ".join(t for t in line.split() if not t.startswith("--hash="))
+        requirement = requirement.split(";", 1)[0].strip()
+        match = _PIN.fullmatch(requirement)
+        if match is None:
+            raise AdvisorySnapshotError(f"not an exact name==version pin: {logical.strip()!r}")
+        pins.add((normalize_name(match.group(1)), match.group(3)))
+    if not pins:
+        raise AdvisorySnapshotError("no pinned requirements found")
+    return sorted(pins)
+
+
+def _logical_lines(text: str) -> list[str]:
+    """Lines as pip reads them: comments stripped first, then continuations joined.
+
+    A comment ends its line, so a backslash after one does not continue it and
+    cannot swallow the next requirement.
+    """
+    lines: list[str] = []
+    pending = ""
+    for physical in text.splitlines():
+        line = _COMMENT.sub("", physical)
+        if line.endswith("\\"):
+            pending += line[:-1] + " "
+            continue
+        lines.append(pending + line)
+        pending = ""
+    if pending:
+        lines.append(pending)
+    return lines
 
 
 class Advisory(BaseModel):

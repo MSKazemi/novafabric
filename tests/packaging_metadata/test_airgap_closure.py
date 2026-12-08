@@ -1910,3 +1910,273 @@ def test_the_check_reads_the_staged_copy_not_the_source(
     monkeypatch.setattr(builder, "_network_loads", rewrite_source_then_check)
     members, _ = builder.build_closure(docs_site=site, **_closure_kwargs(tmp_path))
     assert members["site/docs/index.html"].read_text() == _PAGE
+
+
+# --- the advisory snapshot (ADR-0249 D4, #234 slice 6b) ----------------------------------------
+
+_ADVISORY = {
+    "id": "GHSA-xxxx-yyyy-zzzz",
+    "aliases": ["CVE-2026-0001"],
+    "summary": "dep-a does something bad",
+    "severity": "HIGH",
+    "fixed_in": ["1.1"],
+}
+
+
+def _snapshot(
+    tmp_path: Path,
+    packages: list[tuple[str, str, list[dict[str, Any]]]] | None = None,
+    *,
+    name: str = "osv.json",
+    raw: str | None = None,
+    snapshot_at: str = "2026-12-01T00:00:00Z",
+) -> Path:
+    """A snapshot for the stub closure (its one pin is dep-a==1.0)."""
+    if packages is None:
+        packages = [("dep-a", "1.0", [_ADVISORY]), ("unrelated", "2.0", [])]
+    path = tmp_path / name
+    doc = {
+        "schema": "novafabric-advisory-snapshot/0.1",
+        "source": "osv.dev",
+        "ecosystem": "PyPI",
+        "snapshot_at": snapshot_at,
+        "packages": [{"name": n, "version": v, "advisories": a} for n, v, a in packages],
+    }
+    path.write_text(raw if raw is not None else json.dumps(doc), encoding="utf-8")
+    return path
+
+
+def test_the_advisory_snapshot_travels_as_a_signed_member(
+    tmp_path: Path, keys: tuple[Path, Path]
+) -> None:
+    priv, pub = keys
+    snapshot = _snapshot(tmp_path)
+    members, version = builder.build_closure(
+        advisory_snapshot=snapshot, **_closure_kwargs(tmp_path)
+    )
+    assert members["advisories/osv-snapshot.json"].read_bytes() == snapshot.read_bytes()
+    bundle = build_bundle(tmp_path / "closure.tar", members, signing_key=priv, nova_version=version)
+    out = tmp_path / "out"
+    r = _run_verifier("--bundle", str(bundle), "--public-key", str(pub), "--extract-to", str(out))
+    assert r.returncode == 0, r.stderr
+    assert (out / "advisories" / "osv-snapshot.json").read_bytes() == snapshot.read_bytes()
+
+    info = json.loads((out / "bundle-info.json").read_text())
+    assert info["advisories"] == {
+        "member": "advisories/osv-snapshot.json",
+        "schema": "novafabric-advisory-snapshot/0.1",
+        "source": "osv.dev",
+        "snapshot_at": "2026-12-01T00:00:00Z",
+        "packages": 2,
+        "closure_pins": 1,
+        "affected_pins": 1,
+        "advisories": 1,
+        "sha256": hashlib.sha256(snapshot.read_bytes()).hexdigest(),
+    }
+    sums, errors = verifier.parse_sha256sums((out / "SHA256SUMS").read_text())
+    assert not errors
+    assert sums["advisories/osv-snapshot.json"] == info["advisories"]["sha256"]
+
+    install = (out / "INSTALL.txt").read_text()
+    step = install[install.index("nova doctor --check-cves") - 300 :]
+    assert (
+        "nova doctor --check-cves \\\n"
+        "       --advisory-snapshot ./nova-airgap/advisories/osv-snapshot.json"
+    ) in install
+    assert "as of 2026-12-01" in step and "never" in step and "newer bundle" in step
+
+
+def test_without_a_snapshot_the_bundle_says_so(tmp_path: Path) -> None:
+    members, _ = builder.build_closure(**_closure_kwargs(tmp_path))
+    assert not any(arc.startswith("advisories/") for arc in members)
+    assert json.loads(members["bundle-info.json"].read_text())["advisories"] is None
+    assert "check-cves" not in members["INSTALL.txt"].read_text()
+
+
+def test_the_snapshot_step_is_numbered_after_every_other_step(tmp_path: Path) -> None:
+    install = builder.install_text(
+        [],
+        chart_member="charts/novafabric-9.9.9.tgz",
+        image={"member": "images/x.tar", "tag": "novafabric:9.9.9", "version": "9.9.9"},
+        site={"prefix": "site/"},
+        advisories={
+            "member": "advisories/osv-snapshot.json",
+            "snapshot_at": "2026-12-01T00:00:00Z",
+        },
+    )
+    assert "\n7. Known advisories" in install
+    alone = builder.install_text(
+        [],
+        advisories={
+            "member": "advisories/osv-snapshot.json",
+            "snapshot_at": "2026-12-01T00:00:00Z",
+        },
+    )
+    assert "\n4. Known advisories" in alone
+
+
+@pytest.mark.parametrize(
+    ("raw", "message"),
+    [
+        ("{not json", "not valid JSON"),
+        ('{"schema": "novafabric-advisory-snapshot/0.1"}', "not a valid advisory snapshot"),
+        (json.dumps({"schema": "something-else/1", "source": "x", "ecosystem": "PyPI",
+                     "snapshot_at": "2026-12-01T00:00:00Z", "packages": []}), "schema"),
+    ],
+)  # fmt: skip
+def test_an_invalid_snapshot_is_refused_before_any_download(
+    tmp_path: Path, raw: str, message: str
+) -> None:
+    kwargs = _closure_kwargs(tmp_path)
+    kwargs["pip_python"] = str(tmp_path / "no-such-python")  # a download would fail differently
+    with pytest.raises(builder.ClosureError, match=f"--advisory-snapshot .*{message}"):
+        builder.build_closure(advisory_snapshot=_snapshot(tmp_path, raw=raw), **kwargs)
+
+
+def test_a_missing_snapshot_file_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(builder.ClosureError, match="--advisory-snapshot"):
+        builder.build_closure(
+            advisory_snapshot=tmp_path / "absent.json", **_closure_kwargs(tmp_path)
+        )
+
+
+@pytest.mark.parametrize(
+    "packages",
+    [
+        [("unrelated", "2.0", [])],  # dep-a is not recorded at all
+        [("dep-a", "0.9", [])],  # recorded at another version
+    ],
+)
+def test_a_snapshot_that_misses_a_closure_pin_is_refused(
+    tmp_path: Path, packages: list[tuple[str, str, list[dict[str, Any]]]]
+) -> None:
+    with pytest.raises(
+        builder.ClosureError,
+        match=r"does not cover 1 pinned package of this closure: dep-a==1\.0\. ",
+    ):
+        builder.build_closure(
+            advisory_snapshot=_snapshot(tmp_path, packages), **_closure_kwargs(tmp_path)
+        )
+
+
+def test_snapshot_names_are_compared_as_pep_503_names(tmp_path: Path) -> None:
+    members, _ = builder.build_closure(
+        advisory_snapshot=_snapshot(tmp_path, [("Dep_A", "1.0", [])]), **_closure_kwargs(tmp_path)
+    )
+    info = json.loads(members["bundle-info.json"].read_text())["advisories"]
+    assert (info["closure_pins"], info["affected_pins"], info["advisories"]) == (1, 0, 0)
+
+
+def test_a_long_list_of_missing_pins_is_cut_short() -> None:
+    pins = [(f"pkg-{i:02d}", "1.0") for i in range(25)]
+    message = builder.uncovered_message(pins)
+    assert "does not cover 25 pinned packages" in message
+    assert "pkg-09==1.0" in message and "pkg-10==1.0" not in message
+    assert "and 15 more" in message
+
+
+def test_a_snapshot_that_changes_while_it_is_bundled_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    snapshot = _snapshot(tmp_path)
+    real = builder.load_snapshot
+    calls = {"n": 0}
+
+    def changing(path: Path) -> Any:
+        calls["n"] += 1
+        if calls["n"] == 2:  # the staged copy differs from what was checked
+            path.write_text(_snapshot(tmp_path, [("dep-a", "1.0", [])], name="b.json").read_text())
+        return real(path)
+
+    monkeypatch.setattr(builder, "load_snapshot", changing)
+    with pytest.raises(builder.ClosureError, match="changed while it was being bundled"):
+        builder.build_closure(advisory_snapshot=snapshot, **_closure_kwargs(tmp_path))
+
+
+def test_the_snapshot_flag_needs_closure_mode_and_advisories_is_reserved(
+    tmp_path: Path, keys: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    priv, _ = keys
+    with pytest.raises(SystemExit):
+        builder.main(["--out", str(tmp_path / "b.tar"), "--signing-key", str(priv),
+                      "--advisory-snapshot", str(_snapshot(tmp_path))])  # fmt: skip
+    assert "--advisory-snapshot needs --closure-wheel" in capsys.readouterr().err
+    _, wheel = _project(tmp_path)
+    src = tmp_path / "x"
+    src.write_text("x")
+    with pytest.raises(SystemExit):
+        builder.main(["--out", str(tmp_path / "b.tar"), "--signing-key", str(priv),
+                      "--closure-wheel", str(wheel), "--member", f"advisories/x.json={src}"])  # fmt: skip
+    assert "reserved by closure mode: advisories/x.json" in capsys.readouterr().err
+
+
+def test_ci_checks_the_bundled_snapshot_offline() -> None:
+    workflow = (REPO_ROOT / ".github" / "workflows" / "airgap-bundle.yml").read_text()
+    for path in (
+        "scripts/build_advisory_snapshot.py",
+        "src/novafabric/export_blob/advisory_snapshot.py",
+    ):
+        assert f"      - {path}\n" in workflow, f"a change to {path} must re-run the job"
+    # The snapshot is built from the same export the builder downloads the wheelhouse from.
+    flags = '"--locked", "--no-dev", "--no-emit-project",'
+    assert flags in BUILDER.read_text()
+    assert "uv export --locked --no-dev --no-emit-project --format requirements-txt" in workflow
+    assert (
+        "--advisory-snapshot" in workflow.split("Build the wheel and the signed core bundle", 1)[1]
+    )
+    offline = workflow.split("Install, capture and validate with no network", 1)[1].split(
+        "- name:", 1
+    )[0]
+    assert "nova doctor --check-cves" in offline and "advisories/osv-snapshot.json" in offline
+
+
+@pytest.mark.parametrize(
+    ("written", "utc"),
+    [
+        ("2026-12-08T00:30:00+01:00", "2026-12-07T23:30:00Z"),
+        ("2026-12-07T23:30:00-05:00", "2026-12-08T04:30:00Z"),
+    ],
+)
+def test_the_snapshot_date_is_recorded_in_utc_as_doctor_prints_it(
+    tmp_path: Path, written: str, utc: str
+) -> None:
+    """bundle-info, INSTALL.txt and `nova doctor` name the same (UTC) day."""
+    members, _ = builder.build_closure(
+        advisory_snapshot=_snapshot(tmp_path, snapshot_at=written), **_closure_kwargs(tmp_path)
+    )
+    info = json.loads(members["bundle-info.json"].read_text())["advisories"]
+    assert info["snapshot_at"] == utc
+    assert f"as of {utc[:10]}," in members["INSTALL.txt"].read_text()
+
+
+def test_coverage_is_refused_before_any_wheel_is_downloaded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_download(*_a: object, **_k: object) -> list[Path]:
+        raise AssertionError("a wheel was downloaded before the snapshot was checked")
+
+    monkeypatch.setattr(builder, "download_wheels", no_download)
+    with pytest.raises(builder.ClosureError, match="does not cover"):
+        builder.build_closure(
+            advisory_snapshot=_snapshot(tmp_path, [("unrelated", "2.0", [])]),
+            **_closure_kwargs(tmp_path),
+        )
+
+
+def test_the_refusal_points_at_the_recipe_with_the_builders_own_flags() -> None:
+    message = builder.uncovered_message([("dep-a", "1.0")])
+    assert "section 8.1" in message
+    guide = (REPO_ROOT / "docs" / "ops" / "air-gapped-install.md").read_text()
+    section = guide[guide.index("### 8.1 ") : guide.index("### 8.2 ")]
+    assert "uv export --locked --no-dev --no-emit-project --format requirements-txt" in section
+    known = guide[guide.index("### 8.6 ") :]
+    assert "uv export --locked --no-dev --no-emit-project" in known
+
+
+def test_install_says_novafabric_and_pip_are_expected_to_be_uncovered(tmp_path: Path) -> None:
+    members, _ = builder.build_closure(
+        advisory_snapshot=_snapshot(tmp_path), **_closure_kwargs(tmp_path)
+    )
+    install = members["INSTALL.txt"].read_text()
+    step = install[install.index("Known advisories") :]
+    assert "novafabric" in step and "pip" in step and "WARN" in step

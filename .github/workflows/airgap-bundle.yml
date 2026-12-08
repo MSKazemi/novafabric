@@ -5,8 +5,10 @@ name: airgap-bundle
 # Builds a small signed bundle for the CORE install (no extras) — the
 # NovaFabric wheel built from this commit plus a wheelhouse of every dependency
 # pinned in uv.lock, the Helm chart packaged at the same version, the container
-# image built from this tree (linux/amd64, `docker save --platform`) and the docs
-# site `make site` builds (ui/dashboard/dist) — then, the way an isolated operator
+# image built from this tree (linux/amd64, `docker save --platform`), the docs
+# site `make site` builds (ui/dashboard/dist) and an OSV advisory snapshot of the
+# same pins (scripts/build_advisory_snapshot.py; the one step that reaches a
+# service other than the package indexes) — then, the way an isolated operator
 # would:
 #
 #   1. verifies it with the standard-library verifier shipped inside it, using
@@ -18,7 +20,9 @@ name: airgap-bundle
 #   3. installs from the extracted wheelhouse inside a network namespace with
 #      no route out (`unshare --net`), with `uv pip install --no-index
 #      --require-hashes` (the flags the docs give pip; CI installs with uv), and
-#      runs `nova --version`, one `nova capture` and `nova validate` there;
+#      runs `nova --version`, one `nova capture` and `nova validate` there, then
+#      `nova doctor --check-cves` against the extracted snapshot (an advisory on a
+#      core pin is printed, not a job failure; any other failure is one);
 #   4. renders the bundled chart with `helm template` in the same kind of
 #      namespace, from the extracted bytes only;
 #   5. removes the image from the runner, `docker load`s the extracted member and
@@ -39,6 +43,8 @@ on:
       - scripts/build_airgap_bundle.py
       - scripts/verify_airgap_bundle.py
       - src/novafabric/export_blob/airgap.py
+      - scripts/build_advisory_snapshot.py
+      - src/novafabric/export_blob/advisory_snapshot.py
       - .github/workflows/airgap-bundle.yml
       - deploy/helm/novafabric/**
       - deploy/docker/Dockerfile
@@ -150,6 +156,12 @@ jobs:
           # Packaged as publish-chart.yml packages the released chart.
           helm package deploy/helm/novafabric --version "$VERSION" --app-version "$VERSION" \
             --destination "$RUNNER_TEMP/chart"
+          # The advisory snapshot records the pins the builder exports (the same flags as
+          # export_requirements, core: no extras); the builder refuses one that misses a pin.
+          uv export --locked --no-dev --no-emit-project --format requirements-txt --no-header \
+            --quiet > "$RUNNER_TEMP/core-pins.txt"
+          uv run --no-dev python scripts/build_advisory_snapshot.py \
+            --requirements "$RUNNER_TEMP/core-pins.txt" --out "$RUNNER_TEMP/osv-snapshot.json"
           KEYS="$RUNNER_TEMP/airgap-keys"
           uv run --no-dev python -c 'import sys; from pathlib import Path; from novafabric.evidence.signing import generate_keypair; generate_keypair(Path(sys.argv[1]))' "$KEYS"
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
@@ -160,6 +172,7 @@ jobs:
               --helm-chart "$RUNNER_TEMP/chart/novafabric-$VERSION.tgz" \
               --image-archive "$RUNNER_TEMP/image/novafabric-$VERSION.tar" \
               --docs-site ui/dashboard/dist \
+              --advisory-snapshot "$RUNNER_TEMP/osv-snapshot.json" \
               --pip-python "$PIP_PY"
           rm -rf "$RUNNER_TEMP/image"  # the bundle holds the only copy now (runner disk)
           ls -l "$RUNNER_TEMP/bundle"
@@ -243,6 +256,23 @@ jobs:
           nova capture python -c "print('captured with no network')"
           CAPSULE="$(ls -d "$NOVAFABRIC_CAPSULE_DIR"/*/ | head -n 1)"
           nova validate "$CAPSULE"
+          # Known advisories from the bundled snapshot, still with no route out (ADR-0249 D4).
+          # Exit 1 is accepted only when it reports advisories on installed packages: that
+          # is the check working on a real disclosure, printed here. Any other exit 1 (a
+          # snapshot that covers nothing, an unreadable one) and any other code fail the job.
+          rc=0
+          nova doctor --check-cves --advisory-snapshot "$A/advisories/osv-snapshot.json" \
+            > "$T/cves.txt" || rc=$?
+          cat "$T/cves.txt"
+          AS_OF="$("$PY" -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["advisories"]["snapshot_at"][:10])' "$A/bundle-info.json")"
+          grep -F "as of $AS_OF" "$T/cves.txt" || { echo "::error::the report does not name the snapshot date $AS_OF"; exit 1; }
+          if [ "$rc" -eq 1 ]; then
+            grep -E "^[0-9]+ installed packages? ha(s|ve) advisories in the snapshot" "$T/cves.txt" \
+              || { echo "::error::nova doctor --check-cves failed for a reason other than an advisory"; exit 1; }
+            echo "::warning::a core pin has a published advisory (listed above)"
+          elif [ "$rc" -ne 0 ]; then
+            echo "::error::nova doctor --check-cves exited $rc"; exit 1
+          fi
           # The bundled chart renders from the extracted bytes, with no route out, with
           # the settings INSTALL.txt gives: both images from a mirror (the Postgres digest
           # kept) and a database password. Nothing may still pull from a public registry.

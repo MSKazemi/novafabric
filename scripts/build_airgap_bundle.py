@@ -34,6 +34,11 @@ members are inventoried in a DSSE-signed ``airgap-manifest.json``):
     builder checks the copy it signs and refuses links, special files, unplain
     names, a missing entry page, and any HTML, SVG or CSS file with a remote
     URL where a browser would fetch it (scripts, fonts and images are not read).
+  - ``advisories/osv-snapshot.json`` (with ``--advisory-snapshot``): the advisory
+    snapshot ``scripts/build_advisory_snapshot.py`` wrote (ADR-0249 D4), for
+    ``nova doctor --check-cves`` on the isolated host. The builder refuses a snapshot
+    that is not valid or that does not record every pin of this closure at the
+    pinned version; it never fetches advisories itself.
 
 The bundle is always signed (ed25519, ``--signing-key``); a bundle that
 cannot be verified offline defeats its purpose. The signing key is refused as
@@ -53,7 +58,8 @@ Usage:
         --closure-wheel dist/novafabric-0.110.0-py3-none-any.whl \\
         --extras server,query --pip-python /usr/bin/python3.12 \\
         --helm-chart dist/novafabric-0.110.0.tgz \\
-        --image-archive dist/novafabric-0.110.0-linux-amd64.tar
+        --image-archive dist/novafabric-0.110.0-linux-amd64.tar \\
+        --advisory-snapshot dist/osv-snapshot.json
 
     # slice-1 form, still supported:
     uv run python scripts/build_airgap_bundle.py \\
@@ -65,6 +71,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import hashlib
 import json
 import os
@@ -79,6 +86,14 @@ from html.parser import HTMLParser
 from importlib.metadata import version as pkg_version
 from pathlib import Path
 from typing import Any
+
+from novafabric.export_blob.advisory_snapshot import (
+    AdvisorySnapshot,
+    AdvisorySnapshotError,
+    exact_pins,
+    load_snapshot,
+    normalize_name,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 VERIFIER = Path(__file__).resolve().with_name("verify_airgap_bundle.py")
@@ -141,6 +156,10 @@ _LOADING_ATTRS = frozenset({"src", "srcset", "poster", "data", "background", "im
 #: Bounds on the one pass over a chart archive (this chart packs ~40 files, ~200 KiB).
 MAX_CHART_MEMBERS = 10_000
 MAX_CHART_BYTES = 64 * 1024 * 1024
+ADVISORIES_DIR = "advisories"
+ADVISORY_MEMBER = f"{ADVISORIES_DIR}/osv-snapshot.json"
+#: Uncovered pins named in a refusal; the rest are counted.
+MAX_UNCOVERED_SHOWN = 10
 
 _EXTRA = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 
@@ -213,6 +232,7 @@ def bundle_info(
     chart: dict[str, str] | None = None,
     image: dict[str, str] | None = None,
     site: dict[str, Any] | None = None,
+    advisories: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     return {
         "schema": INFO_SCHEMA,
@@ -232,6 +252,7 @@ def bundle_info(
         "chart": chart,
         "image": image,
         "site": site,
+        "advisories": advisories,
     }
 
 
@@ -675,11 +696,50 @@ def stage_site(site: Path, staging: Path) -> dict[str, Any]:
     }
 
 
+def uncovered_message(missing: list[tuple[str, str]]) -> str:
+    """Why a snapshot is refused: the closure pins it does not record."""
+    shown = ", ".join(f"{n}=={v}" for n, v in missing[:MAX_UNCOVERED_SHOWN])
+    more = len(missing) - MAX_UNCOVERED_SHOWN
+    noun = "package" if len(missing) == 1 else "packages"
+    return (
+        f"--advisory-snapshot does not cover {len(missing)} pinned {noun} of this closure: "
+        f"{shown}{f', and {more} more' if more > 0 else ''}. Build it from the same "
+        "`uv export` as the builder (docs/ops/air-gapped-install.md, section 8.1)"
+    )
+
+
+def read_snapshot(path: Path) -> AdvisorySnapshot:
+    try:
+        return load_snapshot(path)
+    except AdvisorySnapshotError as exc:
+        raise ClosureError(f"--advisory-snapshot {path}: {exc}") from None
+
+
+def snapshot_coverage(snapshot: AdvisorySnapshot, deps: str) -> dict[str, int]:
+    """Counts for bundle-info; raises if a closure pin is not in the snapshot."""
+    try:
+        pins = exact_pins(deps)
+    except AdvisorySnapshotError as exc:
+        raise ClosureError(f"cannot read the closure's pins: {exc}") from None
+    recorded = {(normalize_name(p.name), p.version): p.advisories for p in snapshot.packages}
+    missing = [pin for pin in pins if pin not in recorded]
+    if missing:
+        raise ClosureError(uncovered_message(missing))
+    ids = {a.id for pin in pins for a in recorded[pin]}
+    return {
+        "packages": len(snapshot.packages),
+        "closure_pins": len(pins),
+        "affected_pins": sum(1 for pin in pins if recorded[pin]),
+        "advisories": len(ids),
+    }
+
+
 def install_text(
     extras: list[str],
     chart_member: str | None = None,
     image: dict[str, str] | None = None,
     site: dict[str, Any] | None = None,
+    advisories: dict[str, Any] | None = None,
 ) -> str:
     target = PROJECT_NAME + (f"[{','.join(extras)}]" if extras else "")
     image_step = ""
@@ -725,6 +785,19 @@ def install_text(
             "   then open http://127.0.0.1:8000/docs/ (links to other sites need a\n"
             "   network).\n"
         )
+    advisories_step = ""
+    if advisories is not None:
+        step = str(4 + (image is not None) + (chart_member is not None) + (site is not None))
+        as_of = str(advisories["snapshot_at"])[:10]
+        advisories_step = (
+            f"\n{step}. Known advisories for the installed packages, as of {as_of}, the date\n"
+            "   this bundle's snapshot was taken. Nothing is fetched, so an advisory\n"
+            "   published later is never shown; a newer bundle brings a newer snapshot:\n\n"
+            "   ./nova-venv/bin/nova doctor --check-cves \\\n"
+            f"       --advisory-snapshot ./nova-airgap/{advisories['member']}\n\n"
+            "   Expect a WARN that novafabric itself and pip are not covered: they\n"
+            "   are not part of the dependency closure the snapshot records.\n"
+        )
     return (
         f"NovaFabric air-gap bundle ({target})\n\n"
         "1. Verify with the public key you received out of band (never one\n"
@@ -739,7 +812,11 @@ def install_text(
         "       -r ./nova-airgap/requirements.txt\n\n"
         "3. Check: ./nova-venv/bin/nova --version\n\n"
         "bundle-info.json records the Python version and platform this bundle\n"
-        "was built for; install on a matching host.\n" + image_step + chart_step + site_step
+        "was built for; install on a matching host.\n"
+        + image_step
+        + chart_step
+        + site_step
+        + advisories_step
     )
 
 
@@ -843,6 +920,7 @@ def build_closure(
     helm_chart: Path | None = None,
     image_archive: Path | None = None,
     docs_site: Path | None = None,
+    advisory_snapshot: Path | None = None,
 ) -> tuple[dict[str, Path], str]:
     """Assemble the closure in *staging*; return ({arcname: file}, nova_version)."""
     name, version = parse_wheel_filename(wheel)
@@ -853,6 +931,7 @@ def build_closure(
     # Checked first: a chart from another release fails before any download.
     chart_meta = None if helm_chart is None else check_chart(helm_chart, version)
     image_meta = None if image_archive is None else check_image(image_archive, version)
+    snapshot = None if advisory_snapshot is None else read_snapshot(advisory_snapshot)
     staged_site = None if docs_site is None else stage_site(docs_site, staging)
     extras = parse_extras(extras_spec, declared_extras(project_dir / "pyproject.toml"))
     pip_cmd = [pip_python, "-m", "pip"]
@@ -865,6 +944,8 @@ def build_closure(
     uv_version = _run([uv, "--version"]).strip()
 
     deps = export_requirements(project_dir, extras, uv)
+    # Before any download: a snapshot that misses a pin would fail after the slow part.
+    coverage = None if snapshot is None else snapshot_coverage(snapshot, deps)
     deps_file = staging / "deps.txt"  # input to pip only; not a bundle member
     deps_file.write_text(deps, encoding="utf-8")
     wheels_dir = staging / WHEELS_DIR
@@ -920,6 +1001,24 @@ def build_closure(
             "architecture": image_meta["architecture"],
             "sha256": sha256_file(bundled_image),
         }
+    advisories_info: dict[str, Any] | None = None
+    if advisory_snapshot is not None and snapshot is not None and coverage is not None:
+        bundled_snapshot = staging / ADVISORY_MEMBER
+        bundled_snapshot.parent.mkdir()
+        shutil.copy2(advisory_snapshot, bundled_snapshot)  # the bytes checked above, signed below
+        if read_snapshot(bundled_snapshot) != snapshot:
+            raise ClosureError(
+                f"--advisory-snapshot {advisory_snapshot} changed while it was being bundled"
+            )
+        advisories_info = {
+            "member": ADVISORY_MEMBER,
+            "schema": snapshot.schema_id,
+            "source": snapshot.source,
+            # In UTC, as `nova doctor` prints it, so every surface names the same day.
+            "snapshot_at": snapshot.snapshot_at.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            **coverage,
+            "sha256": sha256_file(bundled_snapshot),
+        }
     commit = _git(project_dir, "rev-parse", "HEAD")
     status = _git(project_dir, "status", "--porcelain", "--untracked-files=no")
     info = bundle_info(
@@ -937,10 +1036,12 @@ def build_closure(
         site=None
         if staged_site is None
         else {k: v for k, v in staged_site.items() if k != "names"},
+        advisories=advisories_info,
     )
     (staging / INFO_NAME).write_text(json.dumps(info, indent=2, sort_keys=True) + "\n")
     (staging / INSTALL_NAME).write_text(
-        install_text(extras, chart_member, image_info, staged_site), encoding="utf-8"
+        install_text(extras, chart_member, image_info, staged_site, advisories_info),
+        encoding="utf-8",
     )
     shutil.copy2(VERIFIER, staging / VERIFIER_NAME)
 
@@ -951,6 +1052,8 @@ def build_closure(
         members[image_info["member"]] = bundled_image
     for rel in [] if staged_site is None else staged_site["names"]:
         members[f"{SITE_DIR}/{rel}"] = staging / SITE_DIR / rel
+    if advisories_info is not None:
+        members[ADVISORY_MEMBER] = staging / ADVISORY_MEMBER
     for arc in (REQUIREMENTS_NAME, INFO_NAME, INSTALL_NAME, VERIFIER_NAME):
         members[arc] = staging / arc
     sums = staging / SUMS_NAME
@@ -1016,6 +1119,12 @@ def main(argv: list[str] | None = None) -> int:
         help="the built docs site (`make site` writes ui/dashboard/dist), bundled under site/; "
         "refused if a page loads anything from another host",
     )
+    closure.add_argument(
+        "--advisory-snapshot",
+        type=Path,
+        help="the advisory snapshot scripts/build_advisory_snapshot.py wrote for this "
+        "closure, bundled under advisories/; refused unless it records every pin",
+    )
     args = parser.parse_args(argv)
 
     members: dict[str, Path] = {}
@@ -1033,6 +1142,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--image-archive needs --closure-wheel")
     if args.closure_wheel is None and args.docs_site is not None:
         parser.error("--docs-site needs --closure-wheel")
+    if args.closure_wheel is None and args.advisory_snapshot is not None:
+        parser.error("--advisory-snapshot needs --closure-wheel")
 
     from novafabric.export_blob.airgap import AirgapBundleError, build_bundle
 
@@ -1045,7 +1156,13 @@ def main(argv: list[str] | None = None) -> int:
                     for a in members
                     if a in CLOSURE_NAMES
                     or a.startswith(
-                        (f"{WHEELS_DIR}/", f"{CHARTS_DIR}/", f"{IMAGES_DIR}/", f"{SITE_DIR}/")
+                        (
+                            f"{WHEELS_DIR}/",
+                            f"{CHARTS_DIR}/",
+                            f"{IMAGES_DIR}/",
+                            f"{SITE_DIR}/",
+                            f"{ADVISORIES_DIR}/",
+                        )
                     )
                 )
                 if clash:
@@ -1061,6 +1178,7 @@ def main(argv: list[str] | None = None) -> int:
                     helm_chart=args.helm_chart,
                     image_archive=args.image_archive,
                     docs_site=args.docs_site,
+                    advisory_snapshot=args.advisory_snapshot,
                 )
                 members.update(closure_members)
             out = build_bundle(
