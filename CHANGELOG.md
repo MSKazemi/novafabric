@@ -444,6 +444,10 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **A push-gate tier test skips instead of failing in a tree with no `.venv` (developer
+  tooling).** `test_gate_mode_prints_a_known_tier_first` called `.venv/bin/python` directly, and
+  in a fresh worktree `subprocess` raised before its "no .venv" skip could run.
+
 - **The local test suite no longer fails on a maintainer's own machine (developer tooling).**
   Two kinds of test failed on every local full run and never in CI. Every push then needed the gate skipped.
   - The release-workflow fixture ran `git` with the developer's global config. An `init.templateDir`
