@@ -96,9 +96,9 @@ func TestLeaf_EpilogFlushWithinTimeout(t *testing.T) {
 }
 
 // TestEpilogScript_ExitsZeroWithinTimeout runs deploy/hpc/epilog.sh with a
-// short flush timeout and verifies it always exits 0 within the PrologEpilogTimeout
-// deadline (BQ-011 criterion: "Slurm Epilog flush completes within
-// PrologEpilogTimeout on representative test cluster").
+// short NOVAFABRIC_EPILOG_FLUSH_TIMEOUT and verifies it always exits 0 within the
+// PrologEpilogTimeout deadline (BQ-011 criterion). The epilog flushes nothing: it
+// sends one capped stream-info request and stops the leaf.
 func TestEpilogScript_ExitsZeroWithinTimeout(t *testing.T) {
 	// Locate epilog.sh relative to repo root.
 	// Test working dir is collector/internal/hpc/; repo root is ../../../
@@ -119,7 +119,7 @@ func TestEpilogScript_ExitsZeroWithinTimeout(t *testing.T) {
 	cmd.Env = append(os.Environ(),
 		"SLURM_JOB_ID="+jobID,
 		"NOVAFABRIC_SPOOL_BASE="+dir,
-		// Short flush timeout so the script completes quickly in CI (no NATS available).
+		// Short request cap so the script completes quickly in CI (no NATS available).
 		"NOVAFABRIC_EPILOG_FLUSH_TIMEOUT=2",
 	)
 	out, err := cmd.CombinedOutput()

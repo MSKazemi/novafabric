@@ -190,7 +190,7 @@ These are known limits left after the review batch in CHANGELOG `[0.108.0]` (and
 | KMS keystore for the collector's `novaseal_batch_signer` | `keystore_endpoint` is refused: the config has no fields for the mTLS client certificate; only `local_wal` (dev) works | planned |
 | `capsule_verified` for unsealed derived exports | Annex IV and NIS2 mark values derived from an unsealed capsule `capsule_verified` (a re-performable derivation, ADR-0197); whether that should require a verifying seal changes five test files and the ADR | owner decision |
 | SAML session credential | A verified SAML assertion answers `501 saml_session_unavailable` until the session credential is decided | owner decision |
-| `deploy/hpc/epilog.sh` flush | It runs `nats stream flush`, which was not checked against a real `nats` CLI | planned (verify) |
+| ~~`deploy/hpc/epilog.sh` flush~~ | **Resolved (unreleased):** checked against natscli 0.5.1, which has no `stream flush` ("expected command but got flush"), so the epilog never flushed anything. It now sends one wall-clock-capped `$JS.API.STREAM.INFO` request, logs the answer and says it drains nothing (`tests/deploy/test_hpc_epilog.py`, under sh, dash and busybox). Still open: nothing creates the per-job stream, and a real drain waits for the leaf node (`novafabric-hpc-hub`, future design) | resolved |
 | Lineage JanusGraph batch checks | Need a live graph to reproduce | planned |
 
 ### Next — specified, unclaimed, ready to build
