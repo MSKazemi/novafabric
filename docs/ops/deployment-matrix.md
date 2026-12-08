@@ -75,7 +75,7 @@ whatever the runner or the action provides on the day.
 | Runner OS | `ubuntu-24.04`, x86_64, for every job | every `.github/workflows/*.yml` | Image label pinned (never `-latest`); patch level is GitHub's |
 | Python | 3.12 (the only version in any matrix; patch floats with the runner tool cache) | `python-version: "3.12"` in `ci.yml`, `nightly-scale-gates.yml`, `airgap-bundle.yml`, `publish-pypi.yml` and others | Minor only |
 | Python in the image | `python:3.12-slim` | `deploy/docker/Dockerfile` | Tag + digest |
-| `uv` | 0.13.12 | every `astral-sh/setup-uv` step; the Dockerfile `uv` stage | Exact |
+| `uv` | 0.13.13 | every `astral-sh/setup-uv` step; the Dockerfile `uv` stage | Exact |
 | Postgres (CI services) | `postgres:16` (16.16 when pinned) in `ci.yml` `integration` and `nightly-scale-gates.yml` `postgres-scale`; `postgres:16-alpine` in `metadata_store_security_gate.yml` | `services:` blocks | Tag + digest |
 | Postgres (Kind smoke) | `postgres:16-alpine` | `PG_IMAGE` in `scripts/helm_kind_smoke.sh` | Tag only |
 | Postgres (Compose, chart, release bundle) | `postgres:16-alpine` (16.16) | `deploy/docker/docker-compose.yml`, `deploy/docker/release/compose.yaml`, `deploy/helm/novafabric/values.yaml` (`postgres.image`) | Tag + digest of the multi-arch index, equal in all three (`tests/deploy/test_compose_bundle.py`, `tests/deploy/test_chart_db_password.py`). Dependabot (`docker-compose` ecosystem, majors ignored) moves the two Compose files; copy the digest into the chart by hand |

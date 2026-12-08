@@ -95,7 +95,7 @@ runs:
     - name: Set up uv
       uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
-        version: "0.13.12"  # keep equal to the uv stage in deploy/docker/Dockerfile
+        version: "0.13.13"  # keep equal to the uv stage in deploy/docker/Dockerfile
         # The cache would key on files in the CALLER's repository, which says
         # nothing about this install; keep the action's footprint to its job.
         enable-cache: false
