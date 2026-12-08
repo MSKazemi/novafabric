@@ -3991,7 +3991,8 @@ The seal holds **one SHA-256 per file** (ADR-0251), so `nova verify` can prove *
 record*: `index` is `null` and `granularity` is `file`. Locating those would need per-record
 digests in the seal, which captures do not write. `reason` is `modified` or `missing`.
 
-**Appended records are located (experimental; unreleased).** When the signature verifies and
+**Appended records are located (experimental; unreleased).** When the signature verifies (and,
+with `--ca-bundle`, the signer passes the chain check) and
 the bytes up to a line boundary of an event stream still hash to the sealed SHA-256, those
 bytes are the sealed file and the rest was added later. `index` is then the position of the
 first appended record, counted from 0 over the non-blank lines **of that file** (not the

@@ -1,13 +1,14 @@
 """Issue #74 — ``nova diff`` and ``nova verify`` name the first divergent step.
 
 diff: the earliest changed/added/removed model or tool call, with its step
-index in each run. verify: the first evidence file the seal no longer matches —
-file granularity only, because the seal holds one sha256 per file, so the
-record index is never claimed (``index`` is null).
+index in each run. verify: the first evidence file the seal no longer matches.
+The seal holds one sha256 per file, so a record index is claimed only for records
+appended after the sealed bytes, and only when the signer's checks pass.
 """
 
 from __future__ import annotations
 
+import base64
 import datetime
 import hashlib
 import json
@@ -722,3 +723,41 @@ def test_format_binding_first_divergence_neutralises_hostile_paths() -> None:
     assert len(lines) == 2
     assert all("\n" not in ln and "\x1b" not in ln for ln in lines)
     assert len(lines[0]) < 300
+
+
+def _append_forged(cap: Path) -> None:
+    with (cap / "model-calls.jsonl").open("a") as fh:
+        fh.write('{"forged":1}\n')
+
+
+def test_a_bad_signature_never_locates_a_record(sealed: tuple[Path, Path]) -> None:
+    cap, config = sealed
+    _append_forged(cap)
+    envelope_path = cap / ".seal" / "manifest.dsse"
+    envelope = json.loads(envelope_path.read_bytes())
+    sig = bytearray(base64.b64decode(envelope["signatures"][0]["sig"]))
+    sig[-1] ^= 1
+    envelope["signatures"][0]["sig"] = base64.b64encode(bytes(sig)).decode()
+    envelope_path.write_text(json.dumps(envelope))
+
+    doc = json.loads(_verify(cap, config, "--json").stdout)
+    assert doc["signature_ok"] is False
+    fd = doc["first_divergence"]
+    assert (fd["index"], fd["granularity"]) == (None, "file")
+
+
+def test_a_signer_the_ca_bundle_rejects_never_locates_a_record(
+    sealed: tuple[Path, Path], tmp_path: Path
+) -> None:
+    cap, config = sealed
+    _append_forged(cap)
+    other = tmp_path / "other"
+    other.mkdir()
+    _build_sealed(other)  # a second, unrelated self-signed certificate
+
+    result = _verify(cap, config, "--json", "--ca-bundle", str(other / "seal.crt"))
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit)
+    doc = json.loads(result.stdout)
+    assert (doc["signature_ok"], doc["ca_chain_ok"]) == (True, False)
+    fd = doc["first_divergence"]
+    assert (fd["index"], fd["granularity"]) == (None, "file")

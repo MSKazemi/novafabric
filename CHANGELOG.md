@@ -31,7 +31,8 @@ longer forwards the submitting shell's environment (ADR-0270).
   ([air-gapped install §8.1, §8.3](docs/ops/air-gapped-install.md)).
 - **Standards evidence matrix.** `docs/standards-evidence-matrix.md` maps ten standards claims to code, tests and limits at a pinned commit; it is not a certification.
 
-- **`nova verify` names the first appended record (experimental).** When the signature verifies and
+- **`nova verify` names the first appended record (experimental).** When the signature verifies,
+  the signer passes any `--ca-bundle` check, and
   the bytes before a line boundary of an event stream still match the sealed SHA-256,
   `first_divergence` carries the record's `index` (0-based within that file), `granularity:
   "record"` and an optional `appended_records` count, and the text report prints them. Edited,

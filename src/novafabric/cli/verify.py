@@ -528,8 +528,11 @@ def _verify_capsule_dir(
         format_binding_first_divergence,
     )
 
+    # A signer the CA bundle rejected could have signed any prefix, so its digest
+    # does not show which records were appended.
+    chain_passed = chain_check is None or chain_check.ok
     first_divergence = binding_first_divergence(
-        binding, capsule_dir, signature_ok=result.signature_ok
+        binding, capsule_dir, signature_ok=result.signature_ok and chain_passed
     )
     for line in (
         format_binding_first_divergence(first_divergence) if first_divergence else []
