@@ -8,11 +8,12 @@ Two transport modes:
 * **HTTP** — listens on a TCP port, forwards HTTP POST + SSE between
   client and an upstream HTTP MCP server. Shipped in v0.6.3 (C-3.4).
   SSE responses are aggregated into one ``tool-calls.jsonl`` record per
-  ``tools/call`` (per the C-3.4 design call: aggregated, not per-chunk). In
-  HTTP mode the whole upstream response is BUFFERED before the client sees
-  it (planned: chunk relay); request and response headers (``Mcp-Session-Id``,
-  ``Authorization``, ``MCP-Protocol-Version``, ``WWW-Authenticate``) cross the
-  proxy.
+  ``tools/call`` (per the C-3.4 design call: aggregated, not per-chunk). The
+  listener relays an SSE answer to the client as it arrives, so progress
+  notifications and the response are not held back until the server closes the
+  stream; a JSON answer is sent whole. Request and response headers
+  (``Mcp-Session-Id``, ``Authorization``, ``MCP-Protocol-Version``,
+  ``WWW-Authenticate``) cross the proxy.
 
 Every ``tools/call`` request that receives a matching response is recorded
 as one ``tool-calls.jsonl`` entry in the active capsule, regardless of
@@ -24,8 +25,9 @@ Design constraints (apply to both modes):
 
 * **Byte fidelity** for stdio; body fidelity (not chunk timing) for HTTP. The proxy
   parses for inspection only; it never re-serializes the bodies it forwards.
-* **stdio: no buffering of bodies on the forward path** — pumps stream as
-  they arrive. **HTTP mode buffers** each upstream response whole.
+* **No buffering of streamed bodies on the forward path** — stdio pumps, and the
+  HTTP listener's SSE relay, pass bytes on as they arrive. An HTTP JSON answer is
+  read whole first, and :meth:`MCPHttpProxy.serve_one_request_for_test` buffers.
 * **Stdlib + httpx only.** httpx is already a runtime dep; no new deps.
 
 Still out of scope: ``resources/read``, ``prompts/get``,
@@ -35,19 +37,24 @@ routing, auth, message rewriting.
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import IO, TYPE_CHECKING, Any
+from typing import IO, TYPE_CHECKING, Any, TypeGuard
+from urllib.parse import urlsplit, urlunsplit
 
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.hooks._fail_open import note_capture_failure
 from novafabric.capture.hooks._mcp import mcp_tool_error
 from novafabric.mcp.exchanges import ExchangeTracker
+from novafabric.proxy._relay import HandlerSink, ResponseSink
 from novafabric.proxy.api_proxy import _filter_forwarded_headers, _filter_response_headers
+
+_log = logging.getLogger(__name__)
 
 
 def _new_tracker() -> ExchangeTracker:
@@ -374,6 +381,26 @@ def _mark_tool_error(record: dict[str, Any], result: dict[str, Any]) -> None:
         record["error"] = tool_error
 
 
+def _is_initialize(msg: Any) -> bool:
+    return isinstance(msg, dict) and msg.get("method") == "initialize"
+
+
+def _redacted(url: str) -> str:
+    """*url* without userinfo, query or fragment, which may carry a secret."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    netloc = f"{host}:{parts.port}" if parts.port else host
+    return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+
+
+def _is_tools_call(msg: Any) -> bool:
+    return (
+        isinstance(msg, dict)
+        and msg.get("method") == "tools/call"
+        and msg.get("id") is not None
+    )
+
+
 def _safe_parse(raw: bytes) -> Any:
     """Parse a raw line as JSON; return None on any failure."""
     text = raw.strip()
@@ -460,10 +487,12 @@ def _record_from_http_call(
             "chunk_count": chunk_count,
         }
     if is_error:
-        err = response_envelope.get("error") or {}
+        err = response_envelope.get("error")
+        # An OAuth-style 401 body carries ``"error": "invalid_token"``, a string.
+        message = err.get("message", "") if isinstance(err, dict) else err
         record["error"] = {
             "type": "JsonRpcError",
-            "message": str(err.get("message", "")),
+            "message": str(message if message is not None else ""),
             "traceback_ref": None,
         }
     else:
@@ -476,7 +505,7 @@ def _record_from_http_call(
 
 def _aggregate_sse_for_response(body: bytes, request_id: Any) -> dict[str, Any]:
     """Walk an SSE byte stream, parse JSON-RPC payloads in ``data:`` lines,
-    and return the one whose ``id`` matches the request's ``id``.
+    and return the JSON-RPC response to the request (see :func:`_is_response_to`).
 
     SSE format: events separated by blank lines; each event has
     ``data:``-prefixed lines. The MCP HTTP+SSE transport sends each
@@ -486,7 +515,6 @@ def _aggregate_sse_for_response(body: bytes, request_id: Any) -> dict[str, Any]:
     If no matching response is found, returns an empty dict — caller
     can treat that as "no record" or build an error envelope.
     """
-    target = str(request_id)
     chunks: list[bytes] = []
     for line in body.split(b"\n"):
         if line.startswith(b"data:"):
@@ -498,7 +526,7 @@ def _aggregate_sse_for_response(body: bytes, request_id: Any) -> dict[str, Any]:
                 msg = json.loads(payload)
             except (json.JSONDecodeError, UnicodeDecodeError):
                 continue
-            if isinstance(msg, dict) and str(msg.get("id", "")) == target:
+            if _is_response_to(msg, request_id):
                 return msg
     # Trailing event without blank-line terminator.
     if chunks:
@@ -506,9 +534,25 @@ def _aggregate_sse_for_response(body: bytes, request_id: Any) -> dict[str, Any]:
             msg = json.loads(b"".join(chunks))
         except (json.JSONDecodeError, UnicodeDecodeError):
             msg = None
-        if isinstance(msg, dict) and str(msg.get("id", "")) == target:
+        if _is_response_to(msg, request_id):
             return msg
     return {}
+
+
+def _is_response_to(msg: Any, request_id: Any) -> TypeGuard[dict[str, Any]]:
+    """True for the JSON-RPC response to *request_id*: a message with that id and a
+    ``result`` or ``error``, and no ``method``. A request the server sends the client
+    (``elicitation/create``, ``sampling/createMessage``) numbers its ids on its own,
+    so it can carry the same id and is not the response; a notification has no id at
+    all. Ids compare as strings, so a server answering ``"42"`` to ``42`` still
+    matches (deliberately lenient, as before)."""
+    return (
+        isinstance(msg, dict)
+        and "method" not in msg
+        and ("result" in msg or "error" in msg)
+        and "id" in msg
+        and str(msg["id"]) == str(request_id)
+    )
 
 
 def _count_sse_events(body: bytes) -> int:
@@ -601,21 +645,8 @@ class MCPHttpProxy:
         """
         import httpx
 
-        upstream_headers = {
-            k: v for k, v in _filter_forwarded_headers(request_headers or {}).items()
-            if k.lower() not in _MCP_PROXY_SET_HEADERS
-        }
-        upstream_headers.update({
-            "Content-Type": "application/json",
-            "Accept": "application/json, text/event-stream",
-        })
-
+        upstream_headers = self._upstream_headers(request_headers)
         request_msg = _safe_parse(request_body)
-        is_tools_call = (
-            isinstance(request_msg, dict)
-            and request_msg.get("method") == "tools/call"
-            and request_msg.get("id") is not None
-        )
 
         started_at = _now()
         t0 = time.monotonic()
@@ -629,23 +660,8 @@ class MCPHttpProxy:
         except httpx.HTTPError as exc:
             # Upstream unreachable. Synthesize a JSON-RPC error response so
             # the client gets something structured back.
-            error_body = json.dumps({
-                "jsonrpc": "2.0",
-                "id": (request_msg or {}).get("id") if isinstance(request_msg, dict) else None,
-                "error": {
-                    "code": -32000,
-                    "message": f"upstream unreachable: {exc}",
-                },
-            }).encode()
-            if is_tools_call and isinstance(request_msg, dict):
-                self._record_tools_call(
-                    request_msg=request_msg,
-                    response_msg=json.loads(error_body),
-                    started_at=started_at,
-                    duration_ms=int((time.monotonic() - t0) * 1000),
-                    streamed=False,
-                    chunk_count=0,
-                )
+            error_body = self._unreachable(request_msg, f"upstream unreachable: {exc}",
+                                           started_at, t0)
             return 502, error_body, "application/json", []
 
         duration_ms = int((time.monotonic() - t0) * 1000)
@@ -653,19 +669,168 @@ class MCPHttpProxy:
         ct_header = response.headers.get("content-type", "application/json")
         content_type = ct_header.split(";")[0].strip()
         body_bytes = response.content
+        self._after_response(request_msg, content_type, body_bytes, started_at, duration_ms)
+        return response.status_code, body_bytes, content_type, relay_headers
 
+    def _relay(
+        self, request_body: bytes, request_headers: dict[str, str] | None, sink: ResponseSink,
+    ) -> None:
+        """Forward one POST, relaying an SSE answer to the client as it arrives.
+
+        A JSON answer is read whole and sent with its length, as
+        :meth:`_handle_request_ex` does. A ``tools/call`` is recorded once the
+        stream ends, from what reached the client, before the client is told the
+        stream is complete; a failure to record never cuts the client's stream.
+        If the matching JSON-RPC response arrived, the record is that response
+        however the stream ended. If it did not, the record is an error: the
+        upstream failed (``UpstreamError``) or the client hung up
+        (``ClientDisconnected``); ``mcp.response_envelope`` stays empty.
+        """
+        import httpx
+
+        request_msg = _safe_parse(request_body)
+        # Keep the bytes only for an answer the proxy reads: a long stream of
+        # anything else is relayed without being held.
+        keep = _is_tools_call(request_msg) or _is_initialize(request_msg)
+        started_at = _now()
+        t0 = time.monotonic()
+        relayed: list[bytes] = []
+        status = 502
+        content_type = "application/json"
+        relay_headers: list[tuple[str, str]] = []
+        streaming = False
+        client_gone = False
+        failure: Exception | None = None
+        try:
+            with httpx.stream(
+                "POST", self._upstream_url, content=request_body,
+                headers=self._upstream_headers(request_headers),
+                timeout=self._upstream_timeout_s,
+            ) as response:
+                status = response.status_code
+                content_type = (
+                    response.headers.get("content-type", "application/json").split(";")[0].strip()
+                )
+                relay_headers = _filter_response_headers(response.headers)
+                if content_type != "text/event-stream":
+                    relayed.append(response.read())
+                else:
+                    streaming = True
+                    try:
+                        sink.start(status, content_type, relay_headers, None)
+                        for piece in response.iter_bytes():
+                            sink.write(piece)
+                            if keep:
+                                relayed.append(piece)
+                    except OSError:
+                        # The client hung up (or took no bytes for the write
+                        # timeout): leaving the block closes the upstream stream.
+                        client_gone = True
+        except httpx.HTTPError as exc:
+            failure = exc
+        except Exception as exc:  # noqa: BLE001 - recorded and logged, never silent
+            failure = exc
+            _log.warning("mcp-proxy: relay to %s failed: %r", _redacted(self._upstream_url), exc)
+        failure_text = (str(failure) or type(failure).__name__) if failure is not None else None
+
+        if failure is not None and not streaming:
+            prefix = (
+                "upstream unreachable" if isinstance(failure, httpx.HTTPError)
+                else "upstream request failed"
+            )
+            error_body = self._unreachable(request_msg, f"{prefix}: {failure_text}", started_at, t0)
+            sink.start(502, "application/json", [], len(error_body))
+            sink.write(error_body)
+            return
+
+        duration_ms = int((time.monotonic() - t0) * 1000)
+        body_bytes = b"".join(relayed)
+        # Why a streamed tools/call has no response, if it has none: applied only
+        # when the matching response did not arrive.
+        no_response: tuple[str, str, str] | None = None
+        if streaming and isinstance(failure, httpx.TimeoutException):
+            no_response = ("timeout", "UpstreamTimeout",
+                           f"no bytes from the upstream for {self._upstream_timeout_s:g} s")
+        elif streaming and failure_text is not None:
+            no_response = ("error", "UpstreamError", failure_text)
+        elif client_gone:
+            no_response = ("error", "ClientDisconnected",
+                           "the client closed the connection mid-stream")
+        elif streaming:
+            no_response = ("error", "NoResponse",
+                           "the stream ended without the response to this request")
+        elif status >= 400:
+            no_response = ("error", "HttpError", f"HTTP {status} without a JSON-RPC response")
+        try:
+            self._after_response(request_msg, content_type, body_bytes, started_at,
+                                 duration_ms, no_response=no_response)
+        except Exception as exc:  # noqa: BLE001 - logged; the client's response comes first
+            _log.warning("mcp-proxy: could not record a call: %r", exc)
+        if not streaming:
+            sink.start(status, content_type, relay_headers, len(body_bytes))
+            sink.write(body_bytes)
+        elif failure is None and not client_gone:
+            sink.end()
+
+    def _upstream_headers(self, request_headers: dict[str, str] | None) -> dict[str, str]:
+        headers = {
+            k: v for k, v in _filter_forwarded_headers(request_headers or {}).items()
+            if k.lower() not in _MCP_PROXY_SET_HEADERS
+        }
+        headers.update({
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        })
+        return headers
+
+    def _unreachable(
+        self, request_msg: Any, message: str, started_at: str, t0: float,
+    ) -> bytes:
+        """The JSON-RPC error the client gets when the upstream gave no answer; a
+        ``tools/call`` is recorded with it."""
+        error_body = json.dumps({
+            "jsonrpc": "2.0",
+            "id": request_msg.get("id") if isinstance(request_msg, dict) else None,
+            "error": {"code": -32000, "message": message},
+        }).encode()
+        if _is_tools_call(request_msg):
+            self._record_tools_call(
+                request_msg=request_msg,
+                response_msg=json.loads(error_body),
+                started_at=started_at,
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                streamed=False,
+                chunk_count=0,
+            )
+        return error_body
+
+    def _after_response(
+        self,
+        request_msg: Any,
+        content_type: str,
+        body_bytes: bytes,
+        started_at: str,
+        duration_ms: int,
+        *,
+        no_response: tuple[str, str, str] | None = None,
+    ) -> None:
+        """Note the server identity from an ``initialize`` answer and record a
+        ``tools/call``, from the answer body as the client received it."""
         # Capture the initialize response's serverInfo so subsequent
         # tools/call records carry the right server identity.
-        if isinstance(request_msg, dict) and request_msg.get("method") == "initialize":
-            try:
-                resp = json.loads(body_bytes) if content_type == "application/json" else {}
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                resp = {}
+        if _is_initialize(request_msg):
+            if content_type == "text/event-stream":
+                resp = _aggregate_sse_for_response(body_bytes, request_msg.get("id"))
+            else:
+                try:
+                    resp = json.loads(body_bytes) if content_type == "application/json" else {}
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    resp = {}
             if isinstance(resp, dict) and isinstance(resp.get("result"), dict):
                 self._capture_initialize(resp["result"])
 
-        if not is_tools_call or not isinstance(request_msg, dict):
-            return response.status_code, body_bytes, content_type, relay_headers
+        if not _is_tools_call(request_msg):
+            return
 
         # Build the response envelope to record.
         if content_type == "text/event-stream":
@@ -690,8 +855,8 @@ class MCPHttpProxy:
             duration_ms=duration_ms,
             streamed=streamed,
             chunk_count=chunk_count,
+            no_response=no_response if not response_msg else None,
         )
-        return response.status_code, body_bytes, content_type, relay_headers
 
     def _record_tools_call(
         self,
@@ -702,7 +867,10 @@ class MCPHttpProxy:
         duration_ms: int,
         streamed: bool,
         chunk_count: int,
+        no_response: tuple[str, str, str] | None = None,
     ) -> None:
+        """Record one ``tools/call``. ``no_response`` is ``(status, error type,
+        message)`` when no JSON-RPC response to it arrived."""
         with self._state.lock:
             server = _ServerIdentity(
                 name=self._state.server.name,
@@ -720,6 +888,11 @@ class MCPHttpProxy:
             streamed=streamed,
             chunk_count=chunk_count,
         )
+        if no_response is not None:
+            record["status"] = no_response[0]
+            record["error"] = {
+                "type": no_response[1], "message": no_response[2], "traceback_ref": None,
+            }
         try:
             self._writer.append_tool_call(record)
         except Exception:
@@ -755,18 +928,10 @@ class MCPHttpProxy:
                 length = int(self.headers.get("Content-Length", "0") or "0")
                 body = self.rfile.read(length) if length > 0 else b""
                 hdrs = {str(k): str(v) for k, v in self.headers.items()}
-                status, response_body, content_type, extra = proxy_self._handle_request_ex(
-                    body, hdrs
+                proxy_self._relay(
+                    body, hdrs,
+                    HandlerSink(self, write_timeout_s=proxy_self._upstream_timeout_s),
                 )
-                self.send_response(status)
-                for name, value in extra:
-                    self.send_header(name, value)
-                if content_type:
-                    self.send_header("Content-Type", content_type)
-                self.send_header("Content-Length", str(len(response_body)))
-                self.end_headers()
-                if response_body:
-                    self.wfile.write(response_body)
 
             def log_message(self, fmt: str, *args: Any) -> None:  # noqa: N802
                 # Silence stdlib's per-request stderr logging; the proxy is

@@ -522,6 +522,27 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **The HTTP MCP proxy relays an SSE answer as it arrives.** `nova mcp-proxy --listen`
+  read each upstream answer whole before sending the client a byte, so a client saw no
+  progress notification and no response until the server closed the stream; a server that
+  kept the stream open past the 60 s read timeout got the client a 502 instead of the
+  response it had sent. An SSE answer now goes to the client piece
+  by piece, as in `nova api-proxy` (same framing: chunked for an HTTP/1.1 client, ending
+  visibly incomplete when the upstream cuts the stream). A JSON answer is still sent whole.
+  A `tools/call` record is unchanged when its response arrives, however the stream ends
+  after it. When no JSON-RPC response to it arrives, the record now says why, with an empty
+  `mcp.response_envelope`: status `timeout` (`UpstreamTimeout`, no bytes for the 60 s read
+  limit) or `error` (`UpstreamError`, `ClientDisconnected`, `NoResponse` when the stream
+  ended without it, `HttpError` for an HTTP error status with no JSON-RPC body); each used
+  to be a `success` with no result, or a 502. The response is now matched only on a
+  JSON-RPC response (an id plus a `result` or `error`, no `method`): a request the server
+  sent the client with the same id (`elicitation/create`) was taken as the tool's response,
+  and an id-less notification as the response to a request with id `""`. A 401 whose body
+  is `{"error": "<string>"}` dropped the connection, so the client never saw the 401 or its
+  `WWW-Authenticate`; it is relayed and recorded. An `initialize` answered over SSE now
+  sets the server identity (only a JSON answer did, so SSE servers were recorded as
+  `mcp://unknown`). A failure to record is logged and never cuts the client's stream. Also corrected: the CLI reference said `nova mcp-proxy` was stdio-only, with HTTP
+  deferred; it now documents HTTP mode and its POST-only limit.
 - **`nova api-proxy` relays a stream as it arrives.** It read each upstream answer whole
   before sending the client a byte, so a streaming client saw no token until the model had
   finished. A request that asks for a stream (`"stream": true` in its JSON body, or
@@ -536,8 +557,7 @@ longer forwards the submitting shell's environment (ADR-0270).
   (`error.type: UpstreamError`). A failure to write the record is logged and never cuts the
   client's stream, and a relayed stream gives up on a client that takes no bytes for the
   `--upstream-timeout`.
-  Any other answer, a JSON error to a stream request included, is still sent whole. The
-  HTTP MCP proxy still buffers.
+  Any other answer, a JSON error to a stream request included, is still sent whole.
 - **One call through httpx over aiohttp was recorded twice.** With
   `openai.DefaultAioHttpClient` (or any httpx client whose transport sends through
   `aiohttp`, such as `httpx_aiohttp`), both the httpx and the aiohttp hooks recorded the
