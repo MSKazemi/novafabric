@@ -182,8 +182,11 @@ def test_the_push_requirement_only_ever_raises_the_tier(
 
 
 def test_gate_mode_prints_a_known_tier_first(testsel) -> None:
+    python = REPO / ".venv" / "bin" / "python"
+    if not python.exists():  # a fresh worktree: subprocess would raise, not report it
+        pytest.skip("no .venv in this tree")
     out = subprocess.run(
-        [str(REPO / ".venv" / "bin" / "python"), str(SELECTOR), "--mode", "gate"],
+        [str(python), str(SELECTOR), "--mode", "gate"],
         cwd=REPO,
         capture_output=True,
         text=True,
