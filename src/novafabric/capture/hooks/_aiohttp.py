@@ -13,6 +13,12 @@ Patching that one method catches the long tail of async-first AI SDKs
 (LangChain async paths, FastAPI agents, streaming clients).
 
 This is RFC-0001 Option C, sub-track C-3.1.
+
+Layering (C-3.2): the one request an ``httpx`` send makes through ``aiohttp``
+(``httpx_aiohttp``, behind ``openai.DefaultAioHttpClient``) passes through
+unrecorded; the httpx hook records it once. Any other aiohttp request is
+recorded, including one an httpx event hook makes during the send
+(:func:`~novafabric.capture.hooks._layering.take_claimed_request`).
 """
 from __future__ import annotations
 
@@ -30,6 +36,7 @@ from novafabric.capture.hooks._fail_open import (
     fail_open,
     note_capture_failure,
 )
+from novafabric.capture.hooks._layering import take_claimed_request
 from novafabric.capture.hooks._otel_genai import (
     build_record_envelope,
     extract_request_attributes,
@@ -134,7 +141,7 @@ class AiohttpHook:
         original: Any = None,
         **kwargs: Any,
     ) -> Any:
-        url = self._target_url(str_or_url)
+        url = None if take_claimed_request(str(str_or_url)) else self._target_url(str_or_url)
         if url is None:
             if original is not None:
                 return await original(method, str_or_url, **kwargs)

@@ -14,12 +14,29 @@ future async hook layered above ``urllib3`` would Just Work.
 
 Design rule: only the **higher** layer needs to know about the lower.
 The lower layer only needs to consult the guard.
+
+Two guards live here. :func:`claim_higher_layer` covers everything the higher
+call does (``requests`` over ``urllib3``: the whole send is one request).
+:func:`claim_request` covers one request only: an ``httpx`` send whose transport
+sends through ``aiohttp`` (``httpx_aiohttp``, behind
+``openai.DefaultAioHttpClient``). The httpx send also runs event hooks, auth
+flows and redirects, which may make requests of their own, and an ``asyncio``
+task started inside it copies the context, so a blanket guard would hide those.
+The request claim names the URL being sent and is taken at most once: the first
+lower-layer request to that URL is the higher call's own and passes through;
+any other request is recorded as usual. Known limit: a redirect that the httpx
+client follows itself sends the next hop to another URL, which the claim does
+not name, so the lower hook records that hop.
 """
 from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Iterator
+from urllib.parse import urlsplit
+
+_DEFAULT_PORTS = {"http": 80, "https": 443}
 
 # True while a higher-layer hook is processing a call that will reach
 # the lower layer. Lower-layer hooks must check this before recording.
@@ -53,3 +70,57 @@ def claim_higher_layer() -> Iterator[None]:
         yield
     finally:
         _in_higher_layer.reset(token)
+
+
+def _request_key(url: str) -> tuple[str, str, int | None, str, str] | None:
+    """A URL as the two layers both spell it: scheme and host lower-cased, the
+    default port made explicit, an empty path as ``/``. None if it cannot be read."""
+    try:
+        parts = urlsplit(url)
+        scheme = parts.scheme.lower()
+        port = parts.port if parts.port is not None else _DEFAULT_PORTS.get(scheme)
+        return (scheme, (parts.hostname or "").lower(), port, parts.path or "/", parts.query)
+    except ValueError:
+        return None
+
+
+@dataclass
+class _ClaimedRequest:
+    key: tuple[str, str, int | None, str, str]
+    taken: bool = False
+
+
+_claimed_request: ContextVar[_ClaimedRequest | None] = ContextVar(
+    "novafabric_claimed_request", default=None
+)
+
+
+@contextmanager
+def claim_request(url: str) -> Iterator[None]:
+    """Mark *url* as the one request a higher-layer hook is recording.
+
+    The first lower-layer request to the same URL inside this context is the
+    higher call's own: :func:`take_claimed_request` returns True for it, once.
+    A URL that cannot be read claims nothing.
+    """
+    key = _request_key(url)
+    token = _claimed_request.set(_ClaimedRequest(key) if key is not None else None)
+    try:
+        yield
+    finally:
+        _claimed_request.reset(token)
+
+
+def take_claimed_request(url: str) -> bool:
+    """True, once, when *url* is the request a higher-layer hook claimed here.
+
+    Lower-layer hooks call this before recording and pass the call through on
+    True. Any other request, a second request to the same URL, and one made by a
+    task that outlived the higher call after the claim was taken, return False
+    and are recorded as usual.
+    """
+    claimed = _claimed_request.get()
+    if claimed is None or claimed.taken or _request_key(url) != claimed.key:
+        return False
+    claimed.taken = True
+    return True

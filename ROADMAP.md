@@ -165,13 +165,13 @@ These are known limits left after the review batch in CHANGELOG `[0.108.0]` (and
 |---|---|---|
 | Capsule-scoped legal holds | Holds are registry-wide and a subject's DEK covers all their capsules, so **any** active hold defers every PII erasure | planned |
 | Retention sweep sees `capsule.yaml` capsules | The sweep enumerates `capsule.json` only, so no retention action reaches capsules NovaFabric writes; enabling it starts real deletion for deployments with bindings | owner decision |
-| ~~`nova retention plan/apply` paths under `$NOVAFABRIC_HOME`~~ | **Resolved:** read from `$NOVAFABRIC_HOME/registries/<r>/`, legacy copy still honoured (`nova export-retention` still cwd-relative — open) | resolved |
+| ~~`nova retention plan/apply` paths under `$NOVAFABRIC_HOME`~~ | **Resolved:** read from `$NOVAFABRIC_HOME/registries/<r>/`, legacy copy still honoured and `nova export-retention` reads the same locations (`cli/export_retention.py`, `retention_collect.py`; re-checked 2026-12-08) | resolved |
 | Pin the signer trust list | `NOVAFABRIC_PROMOTE_SIGNERS` / `NOVAFABRIC_HOME` choose the trust list (ADR-0312 Limits); proposal: pin its sha256 in the registry | owner decision |
 | Annotation sign-off keys | `eval/annotation_store.py` still creates a keypair on first use | owner decision (which trust list/roles) |
 | `extra_env` from the environment | `--runner-option extra_env=K=V` puts the value in `nova capture`'s argv; a bare `extra_env=NAME` would copy it from the submitting shell (needs a CLI ADR). The JSON form is **resolved** (parsed strictly) | planned |
 | Capture-level enforcement | `minimal`/`standard` do not reduce capture; `GET /api/policy/capture-level` reports tiers as if enforced | planned |
-| Workload-process capture drops in `capture-health.json` | Drops counted in the workload's child process never reach the capsule's health file | planned |
-| `openai.DefaultAioHttpClient` double network events | httpx2 over aiohttp is recorded by both hooks (one logical call) | planned |
+| ~~Workload-process capture drops in `capture-health.json`~~ | **Resolved:** the workload hands its drop counts to the orchestrator at exit (`runners/_sitecustomize.py`, `capture/workload_health.py`), merged before the health file is written, labelled unverified; a process that ends with `os._exit` or is killed still loses them (re-checked 2026-12-08) | resolved |
+| ~~`openai.DefaultAioHttpClient` double network events~~ | **Resolved (unreleased):** the httpx hook claims the one request it sends and the aiohttp hook passes it through, so one call is one wire record and one network event; other aiohttp requests are still recorded. Left: a redirect httpx follows itself records the next hop through aiohttp too (`tests/capture/test_httpx_over_aiohttp_recorded_once.py`) | resolved |
 | Hard links inside a capsule | Not detected by exporters (mitigated by `fs.protected_hardlinks`) | documented limit |
 | Opt-in dual-approval hold release | ADR-0031 §3 promises "dual-approval if configured"; nothing implements it (release is `admin` now) | planned |
 | Erasure replay on restore | `nova pii erase` / the erasure queue write no `RETENTION_ACTION`, so a restore never replays those erasures; receipt paths are absolute | planned |
@@ -183,7 +183,7 @@ These are known limits left after the review batch in CHANGELOG `[0.108.0]` (and
 | `nova seal bypass --notify <email>` | No email transport exists; the signed status is honest (`pending`) | planned |
 | Promote-bundle `--data-dir` default | The CLI defaults to `~/.local/share/novafabric`, `nova serve` to `$NOVAFABRIC_HOME` | planned |
 | ~~`capsule_migration` edge type~~ | **Resolved:** `migration_source` is an additive lineage `edge_type` (ADR-0034 §6) | resolved |
-| Writers never write through a link | `registry/service.py` (`assets.jsonl`) and `energy/_attribution.py` open a capsule path for writing | planned |
+| ~~Writers never write through a link~~ | **Resolved:** both writers open the file through `_capsule_fs.open_capsule_member_for_write`, which refuses a symlink (`registry/service.py`, `energy/_attribution.py`; re-checked 2026-12-08) | resolved |
 | ~~Collector 500 on an event without `event_type`~~ | **Resolved:** a malformed event is refused with 422 and the batch is not stored | resolved |
 | Stream relay in `nova api-proxy` and the HTTP MCP proxy | Both buffer each upstream response whole, so a streaming client sees no token until the model finishes; headers are relayed since v0.108.0 | planned |
 | `novafabric-hpc-hub` | The binary is a stub that exits `1` as not implemented (subscribe, sign, publish to Kafka are not written) | future design |
