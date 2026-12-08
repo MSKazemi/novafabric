@@ -17,10 +17,10 @@ The panel's first paragraph depends on what the request returned:
 |---|---|
 | HTTP 401: the token is wrong, or the session expired | The server did not accept this session token. |
 | HTTP 403: the server refused the request | The token may lack a permission, or the address is not a localhost one. |
-| No answer within 30 seconds | The server did not answer in time. This is not a failed check. |
+| No answer within the time limit | The server did not answer in time. This is not a failed check. |
 | Any other failure | The dashboard is not connected, or (Admin tab) a health check failed or could not complete. |
 
-The 30-second limit applies to the connection checks and to the Admin tab's `nova doctor` button. A missing optional extra is not covered here: the view that needs it says so itself.
+The limit is 30 seconds for the health check and the Admin tab's `nova doctor` button, and 5 minutes for the token check, which reads the run list and can be slow on a large store. A missing optional extra is not covered here: the view that needs it says so itself.
 
 The panel offers two **copy-only** commands: `nova doctor` to inspect the local installation and `nova support-bundle` to write an experimental diagnostics archive to the **local filesystem**. Clicking **Copy** does not run either command, read diagnostic files or upload anything. The second command remains **CLI-only**, not a dashboard action. You must paste and execute it in a terminal yourself. The CLI chooses an output filename in your current directory unless you supply `--output`.
 

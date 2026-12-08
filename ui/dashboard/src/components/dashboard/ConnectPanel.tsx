@@ -20,8 +20,9 @@ export default function ConnectPanel({ onConnected, bootError, setBootError }: C
     setBootError(null);
     setBusy(true);
     try {
-      await validateToken(base.trim(), token.trim());
+      // Health first: a server that is not there is reported after the short deadline.
       const h = await ping(base.trim());
+      await validateToken(base.trim(), token.trim());
       setConnection(token.trim(), base.trim());
       onConnected({ version: h.version, base: base.trim() });
     } catch (e) {

@@ -336,23 +336,29 @@ export class ServeApiError extends Error {
  * that accepts a connection and never answers is never reported.
  */
 export const SERVE_DEADLINE_MS = 30_000;
+// The token check reads /api/runs, which on a large store with no run cache reads every
+// capsule before answering. Such a server is slow, not gone, so it gets longer.
+export const TOKEN_CHECK_DEADLINE_MS = 300_000;
 
 export class ServeTimeoutError extends Error {
-  constructor() {
-    super(`the server did not answer within ${SERVE_DEADLINE_MS / 1000} s`);
+  constructor(ms: number = SERVE_DEADLINE_MS) {
+    super(`the server did not answer within ${ms / 1000} s`);
     this.name = 'TimeoutError';
   }
 }
 
-/** Run a request, headers and body, under SERVE_DEADLINE_MS. */
-async function withDeadline<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+/** Run a request, headers and body, under a deadline. */
+async function withDeadline<T>(
+  run: (signal: AbortSignal) => Promise<T>,
+  ms: number = SERVE_DEADLINE_MS,
+): Promise<T> {
   const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(new ServeTimeoutError()), SERVE_DEADLINE_MS);
+  const timer = setTimeout(() => abort.abort(new ServeTimeoutError(ms)), ms);
   try {
     return await run(abort.signal);
   } catch (e) {
     // A status that did arrive says more than the deadline that followed it.
-    if (abort.signal.aborted && !(e instanceof ServeApiError)) throw new ServeTimeoutError();
+    if (abort.signal.aborted && !(e instanceof ServeApiError)) throw new ServeTimeoutError(ms);
     throw e;
   } finally {
     clearTimeout(timer);
@@ -581,7 +587,7 @@ export async function validateToken(base: string, token: string): Promise<void> 
     const res = await fetch(`${base.replace(/\/$/, '')}/api/runs`, withBearer(token, { signal }));
     if (res.status === 401) throw new ServeApiError(401, 'token rejected');
     if (!res.ok) throw new ServeApiError(res.status, `validation failed: ${res.statusText}`);
-  });
+  }, TOKEN_CHECK_DEADLINE_MS);
 }
 
 export interface EvidenceSummary {

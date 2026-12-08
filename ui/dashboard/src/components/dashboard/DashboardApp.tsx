@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useMemo, lazy, Suspense } from 'react';
+import { useRef, useEffect, useState, useCallback, useMemo, lazy, Suspense } from 'react';
 import { api, getConnection, clearConnection, ping, validateToken, onAuthChange, setConnection, ServeApiError } from '../../lib/api';
 // #283: the launcher checks /api/version before opening a view the server does not mount.
 import TopologyLauncher, { requestTopology } from './TopologyLauncher';
@@ -162,6 +162,9 @@ function DashboardInner() {
   // refreshes immediately on return (no background full-table query storms).
   usePolling(() => setRefreshTick(t => t + 1), 30000, autoRefresh);
 
+  // Set by a connect from the form, so a slower startup attempt does not report over it.
+  const connectedByHand = useRef(false);
+
   // Initial connect / token-from-URL
   useEffect(() => {
     (async () => {
@@ -169,13 +172,15 @@ function DashboardInner() {
       const { token, base } = getConnection();
       if (!token) return;
       try {
-        await validateToken(base, token);
         const h = await ping(base);
+        await validateToken(base, token);
+        if (connectedByHand.current) return;
         setServerInfo({ version: h.version, base });
         setConnected(true);
       } catch (e) {
         // Only a 401 means the token is bad. A server that is briefly down, or a network
         // error on reload, must not delete a good token (review frontend-dashboard-18).
+        if (connectedByHand.current) return;
         const kind = classifySupportFailure(e);
         const reason = e instanceof Error ? e.message : String(e);
         let message = `Could not reach the server at ${base} (${reason}). Your token was kept — check that \`nova serve\` is running, then reload.`;
@@ -431,7 +436,7 @@ function DashboardInner() {
   if (!connected) {
     return (
       <ConnectPanel
-        onConnected={(info) => { setServerInfo(info); setConnected(true); setBootError(null); }}
+        onConnected={(info) => { connectedByHand.current = true; setServerInfo(info); setConnected(true); setBootError(null); }}
         bootError={bootError}
         setBootError={setBootError}
       />

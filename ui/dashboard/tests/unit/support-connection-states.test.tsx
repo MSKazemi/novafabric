@@ -40,7 +40,8 @@ function serve(answers: Record<string, () => Answer>) {
 
 const ok = (body: unknown = {}) => () => new Response(JSON.stringify(body), { status: 200 });
 const status = (code: number) => () => new Response('{}', { status: code });
-const HEALTHY = { '/api/runs': ok(), '/api/health': ok({ ok: true, version: '0.0.0' }) };
+const UP = { '/api/health': ok({ ok: true, version: '0.0.0' }) };
+const HEALTHY = { ...UP, '/api/runs': ok() };
 
 const help = () => screen.getByRole('region', { name: 'Local troubleshooting' });
 const findHelp = () => screen.findByRole('region', { name: 'Local troubleshooting' });
@@ -82,14 +83,14 @@ describe('a token the server no longer accepts', () => {
 
   it('gives denied-token guidance when a reload finds the stored token stale', async () => {
     storeToken();
-    serve({ '/api/runs': status(401) });
+    serve({ ...UP, '/api/runs': status(401) });
     render(<DashboardApp />);
     expect(await findHelp()).toHaveTextContent(DENIED);
     expect(screen.getByText(/Token rejected/)).toBeInTheDocument();
   });
 
   it('gives denied-token guidance when a typed token is rejected', async () => {
-    serve({ '/api/runs': status(401) });
+    serve({ ...UP, '/api/runs': status(401) });
     render(<DashboardApp />);
     submitToken();
     expect(await findHelp()).toHaveTextContent(DENIED);
@@ -99,7 +100,7 @@ describe('a token the server no longer accepts', () => {
 describe('a request the server refuses with 403', () => {
   it('does not call the token expired or the server unreachable on reload', async () => {
     storeToken();
-    serve({ '/api/runs': status(403) });
+    serve({ ...UP, '/api/runs': status(403) });
     render(<DashboardApp />);
     expect(await findHelp()).toHaveTextContent(FORBIDDEN);
     expect(help()).not.toHaveTextContent(DENIED);
@@ -108,7 +109,7 @@ describe('a request the server refuses with 403', () => {
   });
 
   it('gives the same guidance for a typed token', async () => {
-    serve({ '/api/runs': status(403) });
+    serve({ ...UP, '/api/runs': status(403) });
     render(<DashboardApp />);
     submitToken();
     expect(await findHelp()).toHaveTextContent(FORBIDDEN);
@@ -117,21 +118,21 @@ describe('a request the server refuses with 403', () => {
 
 describe('a server that does not answer', () => {
   it.each([
-    ['the token check', {}],
-    ['the health read', { '/api/runs': ok() }],
-    ['the health response body', { '/api/runs': ok(), '/api/health': () => 'hang-body' as const }],
-  ])('gives timeout guidance on reload when %s hangs, and keeps the token', async (_what, answers) => {
+    ['the health read', {}, 30],
+    ['the health response body', { '/api/health': () => 'hang-body' as const }, 30],
+    ['the token check', UP, 300],
+  ])('gives timeout guidance on reload when %s hangs, and keeps the token', async (_what, answers, seconds) => {
     vi.useFakeTimers();
     storeToken();
     serve(answers);
     render(<DashboardApp />);
 
-    await advance(29_000);
+    await advance(seconds * 1000 - 1_000);
     expect(screen.queryByRole('region', { name: 'Local troubleshooting' })).toBeNull();
     await advance(1_000);
 
     expect(help()).toHaveTextContent(TIMEOUT);
-    expect(screen.getByText(/did not answer within 30 s.*Your token was kept/)).toBeInTheDocument();
+    expect(screen.getByText(new RegExp(`No answer from .*within ${seconds} s.*Your token was kept`))).toBeInTheDocument();
     expect(localStorage.getItem(TOKEN_KEY)).toBe('tok-SECRET-123');
   });
 
@@ -143,6 +144,25 @@ describe('a server that does not answer', () => {
     await advance(30_000);
     expect(help()).toHaveTextContent(TIMEOUT);
     expect(screen.getByRole('button', { name: 'Connect →' })).toBeEnabled();
+  });
+
+  it('shows no stale startup timeout after a connect from the form succeeded', async () => {
+    vi.useFakeTimers();
+    storeToken();
+    let up = false;
+    serve({ '/api/health': () => (up ? UP['/api/health']() : 'hang'), '/api/runs': ok() });
+    render(<DashboardApp />);
+    up = true;
+    submitToken();
+    await advance(0);
+    expect(screen.getByText('connected')).toBeInTheDocument();
+
+    await advance(30_000);
+    fireEvent.click(screen.getByRole('button', { name: /disconnect/i }));
+    await advance(0);
+
+    expect(screen.getByRole('button', { name: 'Connect →' })).toBeInTheDocument();
+    expect(screen.queryByText(/No answer from/)).toBeNull();
   });
 
   it.each(['hang', 'hang-body'] as const)('gives timeout guidance when the doctor request stalls (%s)', async (stall) => {
