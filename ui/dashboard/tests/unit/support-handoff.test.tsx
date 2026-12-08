@@ -45,7 +45,7 @@ describe('local support handoff', () => {
   });
 
   it('shows offline guidance when the connection panel has an error', () => {
-    render(<ConnectPanel bootError="Server is unreachable" setBootError={vi.fn()} onConnected={vi.fn()} />);
+    render(<ConnectPanel bootError={{ message: 'Server is unreachable', kind: null }} setBootError={vi.fn()} onConnected={vi.fn()} />);
     expect(screen.getByRole('region', { name: 'Local troubleshooting' })).toBeInTheDocument();
     expect(screen.getByText(/Server is unreachable/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Copy nova doctor' })).toBeInTheDocument();
@@ -106,4 +106,35 @@ describe('local support handoff', () => {
     await screen.findByText('ready');
     expect(screen.queryByRole('region', { name: 'Local troubleshooting' })).not.toBeInTheDocument();
   });
+});
+
+describe('distinct support-handoff variants', () => {
+  const variantCopy = [
+    ['unauthorized', /did not accept this session token/i],
+    ['forbidden', /refused this request \(HTTP 403\)/i],
+    ['timeout', /did not answer in time/i],
+  ] as const;
+
+  it.each(variantCopy)('renders the %s guidance', (context, copy) => {
+    render(<SupportHandoff context={context} />);
+    expect(screen.getByRole('region', { name: 'Local troubleshooting' })).toHaveTextContent(copy);
+  });
+
+  it.each(['disconnected', 'health', 'unauthorized', 'forbidden', 'timeout'] as const)(
+    '%s guidance never claims success, asks for a token, or shows the stored token',
+    (context) => {
+      localStorage.setItem('novafabric.serve-token', 'tok-SECRET-123');
+      try {
+        render(<SupportHandoff context={context} />);
+        const region = screen.getByRole('region', { name: 'Local troubleshooting' });
+        expect(region.textContent).not.toMatch(/\b(success|successful|succeeded|fixed|resolved|healthy|passed)\b/i);
+        // Pasting the *commands* into a terminal is the intended flow; asking for a token is not.
+        expect(region.textContent).not.toMatch(/\b(paste|enter|type)\b[^.]*\btoken\b/i);
+        expect(document.body.innerHTML).not.toContain('tok-SECRET-123');
+        expect(screen.getByRole('button', { name: 'Copy nova doctor' })).toBeInTheDocument();
+      } finally {
+        localStorage.removeItem('novafabric.serve-token');
+      }
+    },
+  );
 });

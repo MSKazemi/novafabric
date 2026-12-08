@@ -6,6 +6,7 @@ import { TabCapabilityGate } from '../ui/CapabilityGate';
 import { TAB_CAPABILITY, primeCapabilities } from '../../lib/featureGate';
 import Sidebar, { type Tab, ALL_TABS, NAV_GROUPS, SHORTCUT_TAB, TAB_SHORTCUT } from './Sidebar';
 import ConnectPanel from './ConnectPanel';
+import { classifySupportFailure, type ConnectFailure } from '../../lib/supportFailure';
 import KeyboardHelp from '../ui/KeyboardHelp';
 import { AboutVersions, VersionNotice } from './VersionDiagnostics';
 import ErrorBoundary from '../ui/ErrorBoundary';
@@ -107,7 +108,7 @@ function DashboardInner() {
   const { toast } = useToast();
   // Connection
   const [connected, setConnected] = useState(false);
-  const [bootError, setBootError] = useState<string | null>(null);
+  const [bootError, setBootError] = useState<ConnectFailure | null>(null);
   const [serverInfo, setServerInfo] = useState<{ version: string; base: string } | null>(null);
 
   // Layout
@@ -175,19 +176,25 @@ function DashboardInner() {
       } catch (e) {
         // Only a 401 means the token is bad. A server that is briefly down, or a network
         // error on reload, must not delete a good token (review frontend-dashboard-18).
+        const kind = classifySupportFailure(e);
+        const reason = e instanceof Error ? e.message : String(e);
+        let message = `Could not reach the server at ${base} (${reason}). Your token was kept — check that \`nova serve\` is running, then reload.`;
         if (e instanceof ServeApiError && e.status === 401) {
           clearConnection();
-          setBootError('Token rejected — get the current token from the terminal: cat "${NOVAFABRIC_HOME:-$HOME/.novafabric}/.serve-token"');
-        } else {
-          setBootError(`Could not reach the server at ${base} (${e instanceof Error ? e.message : String(e)}). Your token was kept — check that \`nova serve\` is running, then reload.`);
+          message = 'Token rejected — get the current token from the terminal: cat "${NOVAFABRIC_HOME:-$HOME/.novafabric}/.serve-token"';
+        } else if (kind === 'forbidden') {
+          message = `The server at ${base} refused the request (HTTP 403). Your token was kept.`;
+        } else if (kind === 'timeout') {
+          message = `No answer from ${base}: ${reason}. Your token was kept — check that \`nova serve\` is running, then reload.`;
         }
+        setBootError({ message, kind });
       }
     })();
 
     const unsubscribe = onAuthChange(() => {
       setConnected(false);
       setServerInfo(null);
-      setBootError('Session expired — please reconnect with the current token.');
+      setBootError({ message: 'Session expired — please reconnect with the current token.', kind: 'unauthorized' });
     });
     return unsubscribe;
   }, []);

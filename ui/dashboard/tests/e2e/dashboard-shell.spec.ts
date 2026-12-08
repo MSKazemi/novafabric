@@ -64,6 +64,7 @@ test.describe('boot (journey 1)', () => {
     await expect(help).toBeVisible();
     await expect(help.getByRole('button', { name: 'Copy nova doctor' })).toBeVisible();
     await expect(help.getByRole('button', { name: 'Copy nova support-bundle' })).toBeVisible();
+    await expect(help).toContainText('did not accept this session token');
     await expect(help.getByText(/nothing is uploaded automatically/i)).toBeVisible();
     expect(page.url()).not.toContain('token=');
   });

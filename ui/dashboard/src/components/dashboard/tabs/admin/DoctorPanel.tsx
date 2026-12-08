@@ -5,25 +5,29 @@ import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
 import { Panel, SectionHeading } from './helpers';
 import SupportHandoff from '../../SupportHandoff';
+import { classifySupportFailure, type SupportFailureKind } from '../../../../lib/supportFailure';
 
 export default function DoctorPanel() {
   const [checks, setChecks] = useState<Array<{ name: string; ok: boolean; detail: string }> | null>(null);
   const [loading, setLoading] = useState(false);
   const [doctorOk, setDoctorOk] = useState<boolean | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [errKind, setErrKind] = useState<SupportFailureKind | null>(null);
 
   const run = useCallback(async () => {
     setLoading(true);
     setErr(null);
+    setErrKind(null);
     // Clear previous results so a stale failure is not shown as the new check runs.
     setChecks(null);
     setDoctorOk(null);
     try {
-      const r = await api.doctor();
+      const r = await api.doctor({ deadline: true });
       setDoctorOk(r.ok ?? null);
       setChecks(r.checks);
     } catch (e) {
       setErr((e as Error).message);
+      setErrKind(classifySupportFailure(e));
     } finally {
       setLoading(false);
     }
@@ -81,7 +85,7 @@ export default function DoctorPanel() {
           </table>
         </div>
       )}
-      {(err !== null || doctorOk === false || checks?.some((c) => !c.ok) === true) && <SupportHandoff context="health" />}
+      {(err !== null || doctorOk === false || checks?.some((c) => !c.ok) === true) && <SupportHandoff context={errKind ?? 'health'} />}
     </Panel>
   );
 }
