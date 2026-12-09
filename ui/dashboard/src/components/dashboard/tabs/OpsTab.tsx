@@ -9,22 +9,38 @@ import { api } from '../../../lib/api';
 import { useMutation } from '../../../lib/useMutation';
 import TabShell from './TabShell';
 import ActionButton from '../../ui/ActionButton';
+import SupportHandoff from '../SupportHandoff';
+import { classifySupportFailure, type SupportFailureKind } from '../../../lib/supportFailure';
 
 export default function OpsTab() {
   const [checks, setChecks] = useState<Array<{ name: string; ok: boolean; detail: string }>>([]);
   const [doctorLoading, setDoctorLoading] = useState(true);
-  const [daemon, setDaemon] = useState<{ alive: boolean; socket_path?: string } | null>(null);
+  const [doctorOk, setDoctorOk] = useState<boolean | null>(null);
+  const [doctorError, setDoctorError] = useState<{ message: string; kind: SupportFailureKind | null } | null>(null);
+  // null: not answered yet. 'unknown': the request failed, which is not "not running".
+  const [daemon, setDaemon] = useState<{ alive: boolean; socket_path?: string } | 'unknown' | null>(null);
 
   const load = () => {
     setDoctorLoading(true);
-    api.doctor().then((r) => setChecks(r.checks ?? [])).catch(() => setChecks([])).finally(() => setDoctorLoading(false));
-    api.daemonStatus().then((r) => setDaemon({ alive: r.alive, socket_path: r.socket_path })).catch(() => setDaemon(null));
+    setChecks([]);
+    setDoctorOk(null);
+    setDoctorError(null);
+    setDaemon(null);
+    api.doctor({ deadline: true })
+      .then((r) => { setChecks(r.checks ?? []); setDoctorOk(r.ok ?? null); })
+      .catch((e: Error) => setDoctorError({ message: e.message, kind: classifySupportFailure(e) }))
+      .finally(() => setDoctorLoading(false));
+    api.daemonStatus()
+      .then((r) => setDaemon({ alive: r.alive, socket_path: r.socket_path }))
+      .catch(() => setDaemon('unknown'));
   };
   useEffect(load, []);
 
   const flushJwks = useMutation(() => api.flushJwksCache(), { successMessage: 'JWKS cache flushed' });
 
   const okCount = checks.filter((c) => c.ok).length;
+  const status = daemon === 'unknown' ? null : daemon;
+  const daemonLabel = daemon === null ? 'Checking…' : status === null ? 'Status unknown' : status.alive ? 'Running' : 'Not running';
 
   return (
     <TabShell
@@ -38,19 +54,28 @@ export default function OpsTab() {
       <section className="space-y-2">
         <h3 className="text-xs font-semibold text-[var(--color-text-muted)] uppercase tracking-wider">Warm capture daemon</h3>
         <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-3 py-2 flex items-center gap-3">
-          <span className="w-2 h-2 rounded-full shrink-0" style={{ background: daemon?.alive ? 'var(--color-status-success)' : 'var(--color-text-faint)' }} />
-          <span className="text-sm text-[var(--color-text)]">{daemon?.alive ? 'Running' : 'Not running'}</span>
-          {daemon?.socket_path && <code className="text-[10px] font-mono text-[var(--color-text-faint)] truncate">{daemon.socket_path}</code>}
+          <span className="w-2 h-2 rounded-full shrink-0" style={{ background: status?.alive ? 'var(--color-status-success)' : 'var(--color-text-faint)' }} />
+          <span className="text-sm text-[var(--color-text)]">{daemonLabel}</span>
+          {status?.socket_path && <code className="text-[10px] font-mono text-[var(--color-text-faint)] truncate">{status.socket_path}</code>}
         </div>
       </section>
 
       {/* Doctor */}
       <section className="space-y-2">
         <h3 className="text-xs font-semibold text-[var(--color-text-muted)] uppercase tracking-wider">
-          Diagnostics {!doctorLoading && <span className="font-mono text-[var(--color-text-faint)]">{okCount}/{checks.length} ok</span>}
+          Diagnostics {!doctorLoading && !doctorError && <span className="font-mono text-[var(--color-text-faint)]">{okCount}/{checks.length} ok</span>}
         </h3>
+        {doctorOk === false && (
+          <p role="alert" className="text-xs text-[var(--color-status-failure)]">
+            The overall diagnostic check reported a failure, even if no individual check is listed as failed.
+          </p>
+        )}
         {doctorLoading ? (
           <p className="text-xs text-[var(--color-text-faint)]">Running checks…</p>
+        ) : doctorError ? (
+          <p role="alert" className="text-xs text-[var(--color-status-failure)] font-mono">
+            Diagnostics unavailable: {doctorError.message}
+          </p>
         ) : (
           <div className="rounded border border-[var(--color-border)] divide-y divide-[var(--color-border)]">
             {checks.map((c) => (
@@ -61,6 +86,9 @@ export default function OpsTab() {
               </div>
             ))}
           </div>
+        )}
+        {!doctorLoading && (doctorError !== null || doctorOk === false || checks.some((c) => !c.ok)) && (
+          <SupportHandoff context={doctorError?.kind ?? 'health'} />
         )}
       </section>
 

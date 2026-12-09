@@ -522,6 +522,10 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **The Ops tab no longer shows `0/0 ok` when diagnostics fail (#312, partial).** A failed
+  doctor request now reads "Diagnostics unavailable" with the reason, a report whose overall
+  verdict is a failure says so, and a failed daemon status request reads `Status unknown`
+  instead of `Not running`.
 - **The Slurm epilog no longer calls a `nats` command that does not exist.**
   `deploy/hpc/epilog.sh` ran `nats stream flush` to "drain the spool" at job end, but the
   nats CLI has no such subcommand (natscli 0.5.1: `error: expected command but got
