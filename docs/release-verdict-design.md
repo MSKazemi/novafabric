@@ -301,7 +301,7 @@ stays *not implemented* in `RELEASE_POLICY_V1`, and the policy digest is unchang
 |---|---|
 | The release identity holds and the request declares `RELEASE_POLICY_V1`'s digest | `INVALID` |
 | The deciding `ci.yml` run and its `golden-capsule` job succeeded, by the manifest's own evidence rules | `PENDING` while absent or running, `BLOCK` if unsuccessful, `INVALID` for another SHA, fork or workflow |
-| One `golden-capsule` job in the run, and exactly one `golden-capsule` artifact uploaded between that job's start and end | `BLOCK` (missing, stale or ambiguous) |
+| One `golden-capsule` job in the run, recorded as `completed`, and exactly one `golden-capsule` artifact uploaded between that job's start and end | `BLOCK` (missing, stale or ambiguous) |
 | That artifact names the run, the release SHA and the canonical repository | `INVALID` |
 | Not expired | `BLOCK` (stale) |
 | The zip's sha256 equals the digest GitHub recorded | `BLOCK` with no digest or no download, `INVALID` if different |

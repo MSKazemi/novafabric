@@ -271,6 +271,13 @@ def test_a_green_run_without_a_successful_golden_job_blocks(jobs: list[dict[str,
     assert check(ev=evidence(run_record(), jobs=jobs))[0] == "BLOCK"
 
 
+@pytest.mark.parametrize("status", ["in_progress", "queued", ""])
+def test_a_job_that_is_not_completed_never_passes(status: str) -> None:
+    """``conclusion: success`` beside another status contradicts itself: not evidence."""
+    state, reason = check(ev=evidence(run_record(), jobs=[job_record(status=status)]))
+    assert state == "BLOCK", reason
+
+
 def test_a_newer_failed_run_is_not_hidden_by_an_older_receipt() -> None:
     newer = run_record(id=RUN_ID + 1, created_at="2026-12-09T08:00:00Z", conclusion="failure")
     assert check(ev=evidence(run_record(), newer))[0] == "BLOCK"

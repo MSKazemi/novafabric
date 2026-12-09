@@ -765,6 +765,8 @@ def check_golden_receipt(
     if len(jobs) != 1:
         return "BLOCK", f"{key}: run {run['id']} lists {len(jobs)} {key!r} jobs"
     job = jobs[0]
+    if job["status"] != "completed":  # conclusion=success beside this contradicts itself
+        return "BLOCK", f"{key}: run {run['id']}: the {key!r} job is {job['status']!r}"
 
     try:
         if isinstance(artifacts, EvidenceError):
