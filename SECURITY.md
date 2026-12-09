@@ -36,7 +36,8 @@ when a complete fix needs longer than the window.
   `examples/plugin-hook-reference/uv.lock`) on every pull request and weekly;
   HIGH/CRITICAL findings fail the job.
 - CI runs `npm audit` against every tracked npm lockfile (`ui/dashboard/`,
-  `packages/nova-dashboard/`, `packages/nova-sdk-ts/`) on lockfile changes
+  `packages/nova-dashboard/`, `packages/nova-sdk-ts/` and
+  `.github/tools/mcp-inspector/`) on lockfile changes
   and weekly, behind the same severity gate; HIGH/CRITICAL advisories fail the job.
 - Release container images are built into a throw-away local registry and scanned with
   trivy on each platform (linux/amd64 and linux/arm64) before any tag is pushed to GHCR

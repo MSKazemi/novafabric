@@ -239,7 +239,9 @@ def test_the_unit_job_scans_the_environment_the_license_job_scans() -> None:
     def environment(workflow: str, job_id: str) -> tuple[list[str], list[str]]:
         steps = _load(WORKFLOWS / workflow)["jobs"][job_id]["steps"]
         syncs = [s["run"].strip() for s in steps if str(s.get("run", "")).startswith("uv sync")]
-        pythons = [s["with"]["python-version"] for s in steps if "python-version" in s.get("with", {})]
+        pythons = [
+            s["with"]["python-version"] for s in steps if "python-version" in s.get("with", {})
+        ]
         return syncs, pythons
 
     unit = environment("ci.yml", "unit")
@@ -311,3 +313,34 @@ def test_the_ci_doc_lists_every_path_filtered_pull_request_workflow() -> None:
     finding = text.split("**Path-filtered workflows cannot simply be made required checks.**", 1)[1]
     finding = finding.split("\n7. ", 1)[0]
     assert set(re.findall(r"`([\w-]+\.yml)`", finding)) == filtered
+
+
+def test_security_names_every_npm_lockfile_the_audit_covers() -> None:
+    """SECURITY.md says ``npm audit`` covers every tracked lockfile; the list must be that set."""
+    tracked = {
+        line
+        for line in subprocess.run(
+            ["git", "ls-files", "*package-lock.json"],
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.splitlines()
+        if line
+    }
+    audited = set(_on(_load(WORKFLOWS / "npm-audit.yml"))["pull_request"]["paths"]) & tracked
+    assert audited == tracked, f"tracked but not audited: {sorted(tracked - audited)}"
+    bullet = (
+        _read("SECURITY.md")
+        .split("CI runs `npm audit` against every tracked", 1)[1]
+        .split("on lockfile changes", 1)[0]
+    )
+    named = {f"{d}package-lock.json" for d in re.findall(r"`([\w./-]+/)`", bullet)}
+    assert named == tracked, f"SECURITY.md names {sorted(named)}, tracked {sorted(tracked)}"
+
+
+def test_the_ci_doc_does_not_call_the_run_alerts_unexercised() -> None:
+    """#509 was opened by ``scheduled-run-alerts.yml``; the doc must not say it never ran."""
+    text = (REPO / "docs" / "ci.md").read_text(encoding="utf-8")
+    assert "no scheduled run has exercised it yet" not in text
+    assert "until a scheduled failure has exercised it" not in text

@@ -17,8 +17,10 @@ longer forwards the submitting shell's environment (ADR-0270).
   HIGH/CRITICAL audit findings block merges and that `main` had no required status check; both
   were wrong. `main` requires `ci-ok`, which also carries the Python license policy and the link
   check; `pip-audit` and `npm audit` do not block a merge, and no approving review is required.
-  `docs/ci.md` now defines what happens to a failed, missing or skipped check. No workflow or
-  repository setting changed.
+  `docs/ci.md` now defines what happens to a failed, missing or skipped check. `SECURITY.md` now
+  lists all four npm lockfiles the audit covers (it named three), and `docs/ci.md` says that
+  `scheduled-run-alerts.yml` has opened an issue on a real failure (#509) but that closing one
+  automatically has not been observed. No workflow or repository setting changed.
 
 - **Docs: replay modes and capsule checks.** The documentation now calls only `mocked` and
   `intervention` (experimental) replay modes, because only they re-run the workload. `forensic`,
