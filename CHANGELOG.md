@@ -522,6 +522,11 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **Console: the live Runs list respects the applied search and filters (#282).** The run
+  stream pushes every new run, and the list prepended each one, so with a status, text or date
+  filter applied it showed runs that did not match. While a filter is applied the list now asks
+  the server for the first page again, at most once a second, and adds only what it returns;
+  pages already loaded are kept.
 - **The Slurm epilog no longer calls a `nats` command that does not exist.**
   `deploy/hpc/epilog.sh` ran `nats stream flush` to "drain the spool" at job end, but the
   nats CLI has no such subcommand (natscli 0.5.1: `error: expected command but got

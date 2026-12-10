@@ -3,7 +3,7 @@
  * at its cap, and reloads after a reconnect before it is called live again.
  */
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ServeApiError, type RunStreamStatus, type RunSummary } from '@/lib/api';
 import { refusalText } from '@/lib/freshness';
 
@@ -26,7 +26,7 @@ vi.mock('@/lib/api', async (orig) => ({
   },
 }));
 
-import { COST_SUMMARY_BATCH, costIdsToFetch, useRunSearch } from '@/components/dashboard/tabs/runs/useRunSearch';
+import { COST_SUMMARY_BATCH, LIVE_QUERY_SYNC_MS, costIdsToFetch, useRunSearch } from '@/components/dashboard/tabs/runs/useRunSearch';
 import { LIVE_RUNS_MAX } from '@/lib/boundedList';
 import { livePhase } from '@/lib/freshness';
 
@@ -259,5 +259,107 @@ describe('per-run cost requests', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('useRunSearch live stream while a search or filter is applied', () => {
+  const filtered: Parameters<typeof useRunSearch>[0] = { ...props, statusFilter: 'failure' };
+  const push = (run_id: string) => pushRun({ run_id, status: 'success' } as RunSummary);
+  const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(LIVE_QUERY_SYNC_MS); });
+  const shown = (r: { current: { runs: RunSummary[] | null } }) => r.current.runs?.map((x) => x.run_id);
+  const mount = async (p = filtered) => {
+    const hook = renderHook((q: Parameters<typeof useRunSearch>[0]) => useRunSearch(q), { initialProps: p });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    return hook;
+  };
+
+  beforeEach(() => { searchRuns.mockReset(); token = null; vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it.each([
+    ['status', { statusFilter: 'failure' as const }],
+    ['search', { search: 'train.py' }],
+    ['since', { since: '2026-01-01' }],
+    ['until', { until: '2026-01-01' }],
+  ])('does not show a pushed run the server does not match (%s)', async (_name, over) => {
+    searchRuns.mockResolvedValue(page(['f1']));
+    const { result } = await mount({ ...props, ...over });
+    act(() => push('ok1'));
+    expect(shown(result)).toEqual(['f1']);
+    await tick();
+    expect(shown(result)).toEqual(['f1']);
+    expect(searchRuns).toHaveBeenCalledTimes(2);
+    expect(searchRuns.mock.calls[1][0]).toEqual(searchRuns.mock.calls[0][0]);
+  });
+
+  it('adds matching new runs from one query per burst and keeps the loaded pages', async () => {
+    searchRuns
+      .mockResolvedValueOnce(page(['f2'], 'c1', 3))
+      .mockResolvedValueOnce(page(['f1'], 'c2', 3))
+      .mockResolvedValueOnce(page(['f4', 'f3', 'f2'], 'c9', 5));
+    const onCountChange = vi.fn();
+    const { result } = await mount({ ...filtered, onCountChange });
+    await act(async () => { await result.current.loadMore(); });
+    act(() => { push('f3'); push('f4'); push('ok1'); });
+    await tick();
+    expect(searchRuns).toHaveBeenCalledTimes(3);
+    expect(shown(result)).toEqual(['f4', 'f3', 'f2', 'f1']);
+    expect(result.current.totalApprox).toBe(5);
+    expect(onCountChange).toHaveBeenLastCalledWith(5);
+    expect(result.current.hasMore).toBe(true);
+  });
+
+  it('reloads when more runs matched than one page holds, rather than leaving a gap', async () => {
+    searchRuns
+      .mockResolvedValueOnce(page(['f1'], null, 1))
+      .mockResolvedValue(page(['f9', 'f8'], 'c1', 80));
+    const { result } = await mount();
+    act(() => push('f9'));
+    await tick();
+    expect(searchRuns).toHaveBeenCalledTimes(3);
+    expect(shown(result)).toEqual(['f9', 'f8']);
+    expect(result.current.hasMore).toBe(true);
+  });
+
+  it('drops the answer if the filter changed while it was in flight', async () => {
+    let late!: (v: ReturnType<typeof page>) => void;
+    searchRuns
+      .mockResolvedValueOnce(page(['f1']))
+      .mockReturnValueOnce(new Promise((res) => { late = res; }))
+      .mockResolvedValueOnce(page(['s1']));
+    const { result, rerender } = await mount();
+    act(() => push('f2'));
+    await tick();
+    rerender({ ...props, statusFilter: 'success' as const });
+    await act(async () => { late(page(['f2', 'f1'])); await vi.advanceTimersByTimeAsync(0); });
+    expect(shown(result)).toEqual(['s1']);
+  });
+
+  it('asks again for runs pushed while a query was in flight', async () => {
+    let first!: (v: ReturnType<typeof page>) => void;
+    searchRuns
+      .mockResolvedValueOnce(page(['f1']))
+      .mockReturnValueOnce(new Promise((res) => { first = res; }))
+      .mockResolvedValueOnce(page(['f3', 'f2', 'f1']));
+    const { result } = await mount();
+    act(() => push('f2'));
+    await tick();
+    act(() => push('f3'));
+    await tick();
+    expect(searchRuns).toHaveBeenCalledTimes(2); // never two at once
+    await act(async () => { first(page(['f2', 'f1'])); await vi.advanceTimersByTimeAsync(0); });
+    await tick();
+    expect(shown(result)).toEqual(['f3', 'f2', 'f1']);
+  });
+
+  it('a refused query clears the list', async () => {
+    searchRuns
+      .mockResolvedValueOnce(page(['f1']))
+      .mockRejectedValueOnce(new ServeApiError(403, 'scope revoked'));
+    const { result } = await mount();
+    act(() => push('f2'));
+    await tick();
+    expect(result.current.runs).toBeNull();
+    expect(result.current.refusal).toBe('scope revoked');
   });
 });
