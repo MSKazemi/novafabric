@@ -2,6 +2,7 @@
 // (dashboard-modernization split).
 import { useEffect, useState } from 'react';
 import { api } from '../../../../lib/api';
+import LoadError from '../../../ui/LoadError';
 import { BADGE_COLOR, StatRow } from './badges';
 
 type StorageStats = Awaited<ReturnType<typeof api.storageStats>>;
@@ -18,6 +19,7 @@ export default function ObjectStoreCard() {
   const [stats, setStats] = useState<StorageStats | null>(null);
   const [chain, setChain] = useState<ManifestChain | null>(null);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<unknown>(null);
 
   const doFetch = () => {
     setLoading(true);
@@ -28,8 +30,9 @@ export default function ObjectStoreCard() {
       .then(([s, c]) => {
         setStats(s);
         setChain(c);
+        setError(null);
       })
-      .catch(() => {/* silently ignore */})
+      .catch(setError)
       .finally(() => setLoading(false));
   };
 
@@ -83,8 +86,10 @@ export default function ObjectStoreCard() {
       <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-3 py-2.5 space-y-2">
         <div className="text-[10px] font-medium uppercase tracking-wider text-[var(--color-text-faint)]">Storage Stats</div>
 
+        {error != null && <LoadError what="the object store" error={error} cli="nova storage inspect" />}
+
         {stats === null ? (
-          <p className="text-[11px] text-[var(--color-text-faint)]">Loading…</p>
+          error != null ? null : <p className="text-[11px] text-[var(--color-text-faint)]">Loading…</p>
         ) : !stats.configured ? (
           <div className="space-y-1.5">
             <div className="flex items-center gap-1.5">
@@ -119,7 +124,7 @@ export default function ObjectStoreCard() {
         <div className="text-[10px] font-medium uppercase tracking-wider text-[var(--color-text-faint)]">Manifest Chain (last 20)</div>
 
         {chain === null ? (
-          <p className="text-[11px] text-[var(--color-text-faint)]">Loading…</p>
+          <p className="text-[11px] text-[var(--color-text-faint)]">{error != null ? 'Not loaded.' : 'Loading…'}</p>
         ) : chain.entries.length === 0 ? (
           <p className="text-[11px] text-[var(--color-text-faint)] italic">No manifest entries yet.</p>
         ) : (

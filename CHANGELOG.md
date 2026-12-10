@@ -522,6 +522,10 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **A refused or failed read is no longer shown as "nothing configured" (dashboard).** The
+  promotion policy, object store, collector and backup panels reported an error as no policy,
+  not configured, no collector, or loading without end. They now say it was refused or failed,
+  with the server's reason and a terminal command.
 - **The Slurm epilog no longer calls a `nats` command that does not exist.**
   `deploy/hpc/epilog.sh` ran `nats stream flush` to "drain the spool" at job end, but the
   nats CLI has no such subcommand (natscli 0.5.1: `error: expected command but got

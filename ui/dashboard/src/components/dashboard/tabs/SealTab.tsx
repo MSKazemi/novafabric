@@ -20,14 +20,14 @@ import {
 
 export default function SealTab() {
   const [policy, setPolicy] = useState<SealPolicyResponse | null>(null);
-  const [policyError, setPolicyError] = useState<string | null>(null);
+  const [policyError, setPolicyError] = useState<unknown>(null);
   const [runIds, setRunIds] = useState<string[]>([]);
 
   // Load policy on mount
   useEffect(() => {
     api.sealGetPolicy()
       .then(setPolicy)
-      .catch(() => setPolicyError('not found'));
+      .catch(setPolicyError);
   }, []);
 
   // Load run IDs for SuggestInput
