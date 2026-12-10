@@ -522,6 +522,12 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **The dashboard's Commands tab no longer builds commands the CLI rejects.** `nova capture`,
+  `nova experiment run` and `nova mcp-proxy` quoted the whole command line as one word; it now
+  follows `--`, one word per argument, and shell syntax disables Copy with the reason. Enum
+  defaults were written as `DiffOutputFormat.text` instead of `text`. Hand-written definitions
+  passed a positional argument to commands that take none (`nova report`, `nova audit
+  report`, `bundle`, `coverage`, and others), and `nova promote` is now `nova promote direct`.
 - **The Slurm epilog no longer calls a `nats` command that does not exist.**
   `deploy/hpc/epilog.sh` ran `nats stream flush` to "drain the spool" at job end, but the
   nats CLI has no such subcommand (natscli 0.5.1: `error: expected command but got

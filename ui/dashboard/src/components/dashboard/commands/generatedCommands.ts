@@ -377,7 +377,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "round-robin (next pending) | manual (reviewer names the item).",
         "flag": "--policy",
-        "defaultValue": "AssignmentPolicy.ROUND_ROBIN"
+        "defaultValue": "round-robin"
       },
       {
         "key": "select",
@@ -720,7 +720,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output format.",
         "flag": "--format",
-        "defaultValue": "AssureOutputFormat.rich"
+        "defaultValue": "rich"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -1521,6 +1521,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Positional argument <command>.",
         "positional": true,
+        "argv": true,
         "required": true
       },
       {
@@ -1536,7 +1537,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Runner backend for executing the captured command.",
         "flag": "--runner",
-        "defaultValue": "RunnerName.local"
+        "defaultValue": "local"
       },
       {
         "key": "runner-option",
@@ -2894,7 +2895,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output format.",
         "flag": "--output",
-        "defaultValue": "DiagnoseOutputFormat.text"
+        "defaultValue": "text"
       },
       {
         "key": "intervene",
@@ -2955,7 +2956,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output format: text, json or github-annotation. Applies to capsule and name@version asset diffs alike; --media and --significance take text or json.",
         "flag": "--output-format",
-        "defaultValue": "DiffOutputFormat.text"
+        "defaultValue": "text"
       },
       {
         "key": "assert-no-regressions",
@@ -3138,7 +3139,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "advisory-snapshot",
         "label": "--advisory-snapshot",
         "type": "text",
-        "hint": "Advisory snapshot for --check-cves: an air-gap bundle's advisories/osv-snapshot.json, or one written by scripts/build_advisory_snapshot.py.",
+        "hint": "Advisory snapshot for --check-cves, written on a connected machine by scripts/build_advisory_snapshot.py.",
         "flag": "--advisory-snapshot"
       },
       {
@@ -4360,7 +4361,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "boolean|categorical|numeric.",
         "flag": "--value-type",
-        "defaultValue": "ScoreValueType.NUMERIC"
+        "defaultValue": "numeric"
       },
       {
         "key": "source",
@@ -4368,7 +4369,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "human|heuristic|code|judge.",
         "flag": "--source",
-        "defaultValue": "ScoreSource.JUDGE"
+        "defaultValue": "judge"
       },
       {
         "key": "name",
@@ -4693,7 +4694,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Replay mode for re-performance",
         "flag": "--mode",
-        "defaultValue": "AttestReplayMode.mocked"
+        "defaultValue": "mocked"
       },
       {
         "key": "output",
@@ -5029,6 +5030,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Positional argument <command>.",
         "positional": true,
+        "argv": true,
         "required": true
       },
       {
@@ -5053,7 +5055,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Target kind.",
         "flag": "--target-kind",
-        "defaultValue": "TargetKind.AGENT"
+        "defaultValue": "agent"
       },
       {
         "key": "target-label",
@@ -6333,7 +6335,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Regime tag rendered on the attestation.",
         "flag": "--regime",
-        "defaultValue": "RegimeOption.sec_17a_4"
+        "defaultValue": "17a-4"
       },
       {
         "key": "registry",
@@ -7018,7 +7020,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Report target: aim|nis2|dora",
         "flag": "--format",
-        "defaultValue": "ExportFormat.AIM"
+        "defaultValue": "aim"
       },
       {
         "key": "output",
@@ -7217,7 +7219,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output format.",
         "flag": "--output",
-        "defaultValue": "InsightsOutputFormat.table"
+        "defaultValue": "table"
       },
       {
         "key": "out",
@@ -8516,7 +8518,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output format.",
         "flag": "--output",
-        "defaultValue": "LineageOutputFormat.text"
+        "defaultValue": "text"
       },
       {
         "key": "edge-type",
@@ -8651,7 +8653,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Export format: graphml (Gephi/yEd), gexf (Gephi), or cypher (Neo4j MERGE statements).",
         "flag": "--format",
-        "defaultValue": "GraphExportFormat.graphml"
+        "defaultValue": "graphml"
       },
       {
         "key": "out",
@@ -8757,7 +8759,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output format.",
         "flag": "--output",
-        "defaultValue": "MetricsOutputFormat.text"
+        "defaultValue": "text"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -8798,7 +8800,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output format.",
         "flag": "--output",
-        "defaultValue": "LineageOutputFormat.text"
+        "defaultValue": "text"
       },
       {
         "key": "edge-type",
@@ -8838,7 +8840,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output format.",
         "flag": "--output",
-        "defaultValue": "LineageOutputFormat.text"
+        "defaultValue": "text"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -8879,7 +8881,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output format.",
         "flag": "--output",
-        "defaultValue": "RootCauseOutputFormat.text"
+        "defaultValue": "text"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -8920,7 +8922,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output format.",
         "flag": "--output",
-        "defaultValue": "LineageOutputFormat.text"
+        "defaultValue": "text"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -9222,7 +9224,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Minimum severity to fail on.",
         "flag": "--threshold",
-        "defaultValue": "ScanThreshold.HIGH"
+        "defaultValue": "HIGH"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -9263,7 +9265,8 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "label": "command",
         "type": "text",
         "hint": "Positional argument <command>.",
-        "positional": true
+        "positional": true,
+        "argv": true
       },
       {
         "key": "capsule-dir",
@@ -9342,7 +9345,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output format.",
         "flag": "--output",
-        "defaultValue": "MemoryOutputFormat.text"
+        "defaultValue": "text"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -9376,7 +9379,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output format.",
         "flag": "--output",
-        "defaultValue": "MemoryOutputFormat.text"
+        "defaultValue": "text"
       },
       {
         "key": "also-capsule",
@@ -11335,7 +11338,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Replay mode.",
         "flag": "--mode",
-        "defaultValue": "ReplayMode.mocked"
+        "defaultValue": "mocked"
       },
       {
         "key": "dry-run",
@@ -11518,7 +11521,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output format.",
         "flag": "--format",
-        "defaultValue": "ReportFormat.markdown"
+        "defaultValue": "markdown"
       },
       {
         "key": "output",
@@ -12119,7 +12122,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output format",
         "flag": "--format",
-        "defaultValue": "ExportFormat.markdown"
+        "defaultValue": "markdown"
       },
       {
         "key": "output",
@@ -12448,7 +12451,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "boolean|categorical|numeric.",
         "flag": "--value-type",
-        "defaultValue": "ScoreValueType.NUMERIC"
+        "defaultValue": "numeric"
       },
       {
         "key": "source",
@@ -12456,7 +12459,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "human|heuristic|code|judge.",
         "flag": "--source",
-        "defaultValue": "ScoreSource.CODE"
+        "defaultValue": "code"
       },
       {
         "key": "subject-kind",
@@ -13894,7 +13897,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Session kind: conversation | workflow | custom.",
         "flag": "--kind",
-        "defaultValue": "SessionKindOpt.conversation"
+        "defaultValue": "conversation"
       },
       {
         "key": "user",
@@ -13958,7 +13961,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Per-turn replay mode (the four single-capsule modes of ADR-0005), applied to every member. Default: mocked.",
         "flag": "--mode",
-        "defaultValue": "SessionReplayModeOpt.mocked"
+        "defaultValue": "mocked"
       },
       {
         "key": "on-divergence",
@@ -13966,7 +13969,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "stop (default): halt at the first diverged turn; continue: record the drift and keep replaying later turns.",
         "flag": "--on-divergence",
-        "defaultValue": "OnDivergenceOpt.stop"
+        "defaultValue": "stop"
       },
       {
         "key": "continue-past-refusal",

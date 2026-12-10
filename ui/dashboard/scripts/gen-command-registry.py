@@ -18,6 +18,7 @@ introspection and fails if the checked-in file drifts from the CLI.
 """
 from __future__ import annotations
 
+import enum
 import json
 import typing
 from pathlib import Path
@@ -101,6 +102,8 @@ def stringify_default(default) -> str | None:
         return None
     if default is True:
         return "true"
+    if isinstance(default, enum.Enum):  # str(member) is "Class.member", not the value
+        return str(default.value)
     if isinstance(default, (str, int, float)):
         return str(default)
     return None
@@ -141,6 +144,8 @@ def make_field(p: click.Parameter) -> dict | None:
     help_txt = _plain(getattr(p, "help", None) or "")
     if positional:
         field["positional"] = True
+        if p.nargs == -1:  # the words of a command line, not one quoted value
+            field["argv"] = True
         field["hint"] = f"Positional argument <{p.name}>."
     else:
         field["flag"] = opt or f"--{key}"

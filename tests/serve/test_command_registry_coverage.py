@@ -71,3 +71,9 @@ def test_no_stale_commands_in_the_dashboard() -> None:
 def test_coverage_is_complete(_run: int) -> None:
     """Sanity: the registry covers the full surface (>= 200 commands today)."""
     assert _cli_command_paths() == _registry_command_names()
+
+
+def test_no_default_is_a_python_enum_repr() -> None:
+    """``str(SomeEnum.member)`` is ``SomeEnum.member``, which no option accepts."""
+    text = GENERATED_TS.read_text(encoding="utf-8")
+    assert re.findall(r'"defaultValue": "([A-Z]\w*\.\w+)"', text) == []
