@@ -3274,7 +3274,7 @@ def create_app(
                 result = ingest_otlp_json(json.loads(body))
         except OTLPIngestError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        except (ValueError, RecursionError) as exc:  # bad JSON, encoding or depth
             raise HTTPException(status_code=400, detail=f"invalid JSON body: {exc}") from exc
 
         if result.genai_spans == 0:

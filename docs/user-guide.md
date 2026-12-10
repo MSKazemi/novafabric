@@ -296,6 +296,34 @@ or defaulted to `chat`, `tool_name` when taken from the span name, call counts a
 - `host` and `env.lock`: these describe the **importing** machine, not the one that ran
   the agent
 
+**Unavailable** (not recorded, and not guessed): the command line and process output, span
+and parent ids, anything the exporter sampled out or never emitted, and whether the trace is
+complete. A span with no end time gets no `finished_at` and no `duration_ms`.
+**Estimated:** nothing. Ingest computes no estimate; a cost figure derived later is not part
+of what the export reported.
+
+**Missing, repeated and malformed spans (experimental).**
+
+| In the export | In the capsule |
+|---|---|
+| A span is missing | Its call is absent. Nothing reports the gap |
+| A span with no status, or no end time | `status: success`. The record schemas have no "unknown" status, so this does **not** show the operation succeeded |
+| The same span twice | Two calls. Span ids are not stored, so nothing is deduplicated |
+| Spans out of order | The same calls, written in export order |
+| A token count that is text, negative or fractional | Not recorded as usage; kept under `otlp.unmapped` |
+| `NaN` or `Infinity` | The string `"NaN"`, `"Infinity"` or `"-Infinity"` |
+| An attribute value nested more than 32 levels, or a body that is not valid JSON or protobuf | The whole export is refused with HTTP 400; nothing is written |
+
+**Size and time.** Both OTLP routes refuse a body over 16 MiB. Measured on one 12-thread
+laptop (three runs per size, signing off): 1,000 spans (0.36 MiB) took 0.7 s; 10,000
+(3.6 MiB) 4.4 s; 40,000 (14.5 MiB) about 18 s and 99 MiB of extra memory, giving an 11 MiB
+capsule. An OTLP exporter's default timeout is 10 s, so keep batches well below the cap: a
+retry of an export the server already accepted makes a second capsule.
+
+`tests/otel/test_synthetic_agent_evidence.py` runs one synthetic agent trace from export to
+offline verification against an expected outcome written by hand
+(`tests/fixtures/otlp/synthetic-agent/`).
+
 Content attributes are stored when the export carries them. The usual secret scan runs
 first and rewrites matches, so a copied value can differ from the export; it is not a
 general PII filter.

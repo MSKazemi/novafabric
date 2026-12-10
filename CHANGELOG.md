@@ -522,6 +522,13 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **A malformed OTLP export no longer crashes ingest or corrupts a capsule (experimental
+  routes).** A list or map as `gen_ai.operation.name`, a non-list `arrayValue`, an
+  `Infinity` timestamp or a very deeply nested value raised an unhandled error and lost the
+  whole export; `NaN` was written into `model-calls.jsonl`, which is not JSON. Such values
+  are now skipped or stored as text, nesting beyond 32 levels is refused with HTTP 400, and a
+  token count that is not a non-negative integer is kept under `otlp.unmapped` instead of
+  being recorded as usage.
 - **The Slurm epilog no longer calls a `nats` command that does not exist.**
   `deploy/hpc/epilog.sh` ran `nats stream flush` to "drain the spool" at job end, but the
   nats CLI has no such subcommand (natscli 0.5.1: `error: expected command but got
