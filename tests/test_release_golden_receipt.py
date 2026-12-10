@@ -630,3 +630,78 @@ def test_what_the_walkthrough_writes_is_a_receipt_this_check_accepts(tmp_path: P
         workflow_run={**artifact(body)["workflow_run"], "head_sha": sha},
     )  # fmt: skip
     assert state == "PASS", reason
+
+
+# --- gaps found by independent review of the draft ------------------------------------
+
+
+@pytest.mark.parametrize("total", [None, "999", 999.0, True, "absent"])
+def test_a_listing_that_cannot_show_it_is_complete_blocks(total: Any) -> None:
+    payload = listing(artifact(zip_of(receipt_files())))
+    if total == "absent":
+        del payload["total_count"]
+    else:
+        payload["total_count"] = total
+    state, reason = check(arts=payload)
+    assert state == "BLOCK" and "total_count" in reason
+
+
+def test_a_clock_without_a_timezone_is_invalid_not_a_crash() -> None:
+    state, reason = check(now=NOW.replace(tzinfo=None))
+    assert state == "INVALID" and "timezone" in reason
+
+
+def test_an_archive_that_is_not_bytes_blocks_not_crashes() -> None:
+    files = receipt_files()
+    state, reason = check(archive="PK", arts=listing(artifact(zip_of(files))))
+    assert state == "BLOCK" and "not bytes" in reason
+
+
+@pytest.mark.parametrize("value", [None, "absent"])
+def test_an_unstated_lab_tree_state_does_not_pass(value: Any) -> None:
+    files = receipt_files()
+    source = files["zero-key/evidence-lab-report.json"]["source_revision"]
+    if value == "absent":
+        del source["lab_has_uncommitted_changes"]
+    else:
+        source["lab_has_uncommitted_changes"] = value
+    assert check(files=files)[0] == "BLOCK"
+
+
+@pytest.mark.parametrize("value", ["yes", 1])
+def test_a_truthy_check_outcome_is_not_as_expected(value: Any) -> None:
+    files = receipt_files()
+    files["zero-key/evidence-lab-report.json"]["checks"][0]["as_expected"] = value
+    assert check(files=files)[0] == "BLOCK"
+
+
+@pytest.mark.parametrize(
+    ("member", "outcome"),
+    [
+        ("signed-offline/unsafe/verify.json", {"sealed": 1, "valid": 1}),
+        ("signed-offline/negative/wrong-ca-verify.json", {"sealed": True, "valid": 0}),
+    ],
+)
+def test_numbers_are_not_verifier_booleans(member: str, outcome: dict[str, Any]) -> None:
+    files = receipt_files()
+    files[member] = outcome
+    assert check(files=files)[0] == "BLOCK"
+
+
+def test_an_artifact_has_expired_at_the_instant_it_expires() -> None:
+    art = artifact(zip_of(receipt_files()), expires_at="2026-12-09T12:00:00Z")
+    state, reason = check(arts=listing(art))
+    assert state == "BLOCK" and "expired" in reason
+
+
+def test_a_member_is_never_read_without_a_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    sizes: list[int] = []
+    real = zipfile.ZipExtFile.read
+
+    def spy(self: zipfile.ZipExtFile, n: int = -1) -> bytes:
+        sizes.append(n)
+        return real(self, n)
+
+    monkeypatch.setattr(zipfile.ZipExtFile, "read", spy)
+    assert check()[0] == "PASS"
+    assert sizes and all(0 < n <= gate._MAX_MEMBER_BYTES + 1 for n in sizes)

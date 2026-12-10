@@ -621,13 +621,14 @@ def test_17_an_api_timeout_fails_closed() -> None:
         [],
         {},
         {"workflow_runs": "nope"},
-        {"workflow_runs": [{"id": 1}]},
-        {"workflow_runs": [run(1, "p") | {"id": "1"}]},
-        {"workflow_runs": [run(1, "p") | {"created_at": "yesterday"}]},
-        {"workflow_runs": [run(1, "p") | {"head_repository": "attacker/x"}]},  # not an object
-        {"workflow_runs": [run(1, "p") | {"head_repository": {"full_name": 7}}]},
-        {"workflow_runs": [run(1, "p") | {"head_branch": 5}]},
+        {"total_count": 1, "workflow_runs": [{"id": 1}]},
+        {"total_count": 1, "workflow_runs": [run(1, "p") | {"id": "1"}]},
+        {"total_count": 1, "workflow_runs": [run(1, "p") | {"created_at": "yesterday"}]},
+        {"total_count": 1, "workflow_runs": [run(1, "p") | {"head_repository": "attacker/x"}]},  # not an object
+        {"total_count": 1, "workflow_runs": [run(1, "p") | {"head_repository": {"full_name": 7}}]},
+        {"total_count": 1, "workflow_runs": [run(1, "p") | {"head_branch": 5}]},
         {"total_count": 3, "workflow_runs": [run(1, "p")]},  # pagination: 2 runs missing
+        {"workflow_runs": [run(1, "p")]},  # nothing says the page is complete
     ],
 )
 def test_17b_malformed_or_truncated_run_payloads_are_rejected(payload: Any) -> None:
@@ -639,9 +640,9 @@ def test_17b_malformed_or_truncated_run_payloads_are_rejected(payload: Any) -> N
     "payload",
     [
         None,
-        {"jobs": [{"conclusion": "success", "status": "completed"}]},  # no job identity
-        {"jobs": [{"name": "", "conclusion": "success", "status": "completed"}]},
-        {"jobs": [{"name": "x", "status": "completed"}]},
+        {"total_count": 1, "jobs": [{"conclusion": "success", "status": "completed"}]},  # no job identity
+        {"total_count": 1, "jobs": [{"name": "", "conclusion": "success", "status": "completed"}]},
+        {"total_count": 1, "jobs": [{"name": "x", "status": "completed"}]},
         {"total_count": 2, "jobs": [job("x")]},  # pagination
     ],
 )
@@ -1216,7 +1217,7 @@ def test_28f_a_null_head_branch_never_crashes_and_is_never_release_evidence() ->
 def test_28g_other_malformed_fields_are_still_rejected() -> None:
     for bad in ({"id": None}, {"event": None}, {"path": None}, {"head_sha": None}):
         with pytest.raises(gate.EvidenceError):
-            gate.parse_runs({"workflow_runs": [run(1, "p") | bad]})
+            gate.parse_runs({"total_count": 1, "workflow_runs": [run(1, "p") | bad]})
 
 
 def test_29_the_higher_run_id_breaks_a_created_at_tie_in_either_list_order() -> None:
@@ -1236,7 +1237,7 @@ def test_29_the_higher_run_id_breaks_a_created_at_tie_in_either_list_order() -> 
 def test_29b_a_timezone_naive_created_at_is_rejected() -> None:
     naive = run(1, "p") | {"created_at": "2026-11-22T16:28:52"}
     with pytest.raises(gate.EvidenceError, match="timezone"):
-        gate.parse_runs({"workflow_runs": [naive]})
+        gate.parse_runs({"total_count": 1, "workflow_runs": [naive]})
 
 
 def test_21b_invalid_evidence_outranks_a_missing_authorization() -> None:

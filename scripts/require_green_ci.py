@@ -357,7 +357,9 @@ def _listing(payload: Any, key: str) -> list[Any]:
         raise EvidenceError(f"payload has no {key!r} list")
     items: list[Any] = payload[key]
     total = payload.get("total_count")
-    if isinstance(total, int) and total > len(items):
+    if type(total) is not int:  # without it a truncated page looks like the whole listing
+        raise EvidenceError(f"{key}: total_count is missing or not an integer: {total!r}")
+    if total > len(items):
         raise EvidenceError(f"truncated {key}: {len(items)} of {total} returned (pagination)")
     return items
 
@@ -748,6 +750,8 @@ def check_golden_receipt(
     problems = _identity_problems(req)
     if req.policy_digest != policy_digest(RELEASE_POLICY_V1):
         problems.append("the request does not declare the release policy this check reads")
+    if now.utcoffset() is None:
+        problems.append("the evaluation time has no timezone")
     if problems:
         return "INVALID", f"{key}: " + "; ".join(problems)
     if evidence is None:
@@ -806,8 +810,9 @@ def check_golden_receipt(
         digest = found.get("digest")
         if not isinstance(digest, str) or not _DIGEST.match(digest):
             return "BLOCK", f"{key}: artifact {found['id']} records no sha256 digest"
-        if archive is None:
-            return "BLOCK", f"{key}: artifact {found['id']} was not downloaded"
+        if not isinstance(archive, bytes):
+            why = "was not downloaded" if archive is None else "was read as something not bytes"
+            return "BLOCK", f"{key}: artifact {found['id']} {why}"
         actual = "sha256:" + hashlib.sha256(archive).hexdigest()
         if actual != digest:
             return "INVALID", f"{key}: downloaded digest {actual} is not the recorded {digest}"
