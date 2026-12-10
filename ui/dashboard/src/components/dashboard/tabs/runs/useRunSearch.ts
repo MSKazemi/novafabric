@@ -224,6 +224,7 @@ export function useRunSearch({
   const syncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const syncing = useRef(false);
   const syncAgain = useRef(false);
+  const syncBroke = useRef(false);
   const scheduleSync = useCallback(() => {
     if (syncing.current) { syncAgain.current = true; return; }
     if (syncTimer.current) return;
@@ -247,10 +248,16 @@ export function useRunSearch({
         totalApproxRef.current = r.total_approx;
         setTotalApprox(r.total_approx);
         onCountChangeRef.current?.(r.total_approx);
+        // Only now is the list current; `synced` also clears this query's own earlier failure.
+        dispatchLive({ type: syncBroke.current ? 'synced' : 'stream-message', at: Date.now() });
+        syncBroke.current = false;
       } catch (e) {
         if (mine !== generation.current) return;
         if (isRefusal(e)) refuseRef.current(e.message);
-        else dispatchLive({ type: 'sync-failed', at: Date.now() });
+        else {
+          syncBroke.current = true;
+          dispatchLive({ type: 'sync-failed', at: Date.now() });
+        }
       } finally {
         syncing.current = false;
         if (syncAgain.current) { syncAgain.current = false; scheduleSync(); }
@@ -271,10 +278,10 @@ export function useRunSearch({
     const handle = openManagedRunStream(
       (newRun) => {
         if (refusedRef.current) return; // refused: nothing may be shown until a load succeeds
-        dispatchLive({ type: 'stream-message', at: Date.now() });
         const { q, status, since: from, until: to } = queryRef.current;
         if (q || status || from || to) { scheduleSync(); return; }
         setRuns(prev => prependBounded(prev, newRun, LIVE_RUNS_MAX, r => r.run_id, selectedRef.current));
+        dispatchLive({ type: 'stream-message', at: Date.now() });
         const next = totalApproxRef.current + 1;
         totalApproxRef.current = next;
         setTotalApprox(next);

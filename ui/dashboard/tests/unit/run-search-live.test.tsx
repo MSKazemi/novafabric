@@ -352,6 +352,25 @@ describe('useRunSearch live stream while a search or filter is applied', () => {
     expect(shown(result)).toEqual(['f3', 'f2', 'f1']);
   });
 
+  it('is current only once the query answers, and again after a failed one', async () => {
+    searchRuns
+      .mockResolvedValueOnce(page(['f1']))
+      .mockRejectedValueOnce(new Error('server unreachable'))
+      .mockResolvedValueOnce(page(['f3', 'f1']));
+    const { result } = await mount();
+    act(() => pushStatus(true, status(true)));
+    const loaded = result.current.liveTracker.currentAt;
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    act(() => push('f2'));
+    expect(result.current.liveTracker.currentAt).toBe(loaded);
+    await tick();
+    expect(livePhase(result.current.liveTracker, Date.now())).toBe('stale');
+    act(() => push('f3'));
+    await tick();
+    expect(livePhase(result.current.liveTracker, Date.now())).toBe('live');
+    expect(result.current.liveTracker.currentAt).toBeGreaterThan(loaded!);
+  });
+
   it('a refused query clears the list', async () => {
     searchRuns
       .mockResolvedValueOnce(page(['f1']))
