@@ -80,7 +80,10 @@ preflight() {
       die "kind $version found, $KIND_VERSION expected (the node image is built for it); set NOVA_KIND_VERSION_CHECK=0 to try anyway"
     fi
   fi
-  if kind get clusters 2>/dev/null | grep -Fx -- "$CLUSTER" >/dev/null; then
+  # Fail closed: a listing that fails must not read as "the name is free".
+  local clusters
+  clusters="$(kind get clusters 2>/dev/null)" || die "could not list Kind clusters"
+  if grep -Fx -- "$CLUSTER" >/dev/null <<<"$clusters"; then
     die "a Kind cluster named $CLUSTER already exists; pick another NOVA_KIND_CLUSTER"
   fi
 }
@@ -89,8 +92,14 @@ create_cluster() {
   log "creating Kind cluster $CLUSTER ($KIND_NODE_IMAGE)"
   # Set before the create: a create that fails half-way can leave a node container.
   CREATED=1
-  kind create cluster --name "$CLUSTER" --image "$KIND_NODE_IMAGE" \
-    --kubeconfig "$KUBECONFIG" --wait 120s
+  if ! kind create cluster --name "$CLUSTER" --image "$KIND_NODE_IMAGE" \
+    --kubeconfig "$KUBECONFIG" --wait 120s 2>"$WORK/create.err"; then
+    cat "$WORK/create.err" >&2
+    # Someone else created this name between the check and the create: not ours to delete.
+    grep -q 'already exist' "$WORK/create.err" && CREATED=0
+    die "kind create cluster failed"
+  fi
+  cat "$WORK/create.err" >&2
   kubectl cluster-info >/dev/null
   # The live test creates its Job in `default` with the default service account,
   # which the controller manager creates shortly after the API server is up.
