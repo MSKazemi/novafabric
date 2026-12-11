@@ -24,8 +24,9 @@ repository root::
     python3 scripts/sync_uv_pins.py --check   # exit 1 and list the drift, write nothing
 
 Exit codes: 0 in sync (or rewritten), 1 drift found with ``--check``, 2 no uv stage in the
-Dockerfile, no setup-uv step found, or a setup-uv step without ``version:`` (nothing is
-written).
+Dockerfile, no setup-uv step found, a setup-uv step without ``version:``, or a Dockerfile
+(the runtime image's or a follower's) without exactly one uv stage pinned as
+``uv:<tag>@sha256:<64 lowercase hex>`` (nothing is written).
 """
 
 from __future__ import annotations
@@ -45,7 +46,8 @@ FOLLOWER_DOCKERFILES = (Path("deploy/hpc/slurm-testbed/Dockerfile"),)
 
 _DOCKERFILE_UV = re.compile(r"^FROM\s+ghcr\.io/astral-sh/uv:(?P<tag>[^@\s]+)@sha256:", re.M)
 _DOCKERFILE_UV_REF = re.compile(
-    r"^(?P<head>FROM\s+ghcr\.io/astral-sh/uv:)(?P<ref>[^@\s]+@sha256:[0-9a-f]{64})", re.M
+    r"^(?P<head>FROM\s+ghcr\.io/astral-sh/uv:)(?P<ref>[^@\s]+@sha256:[0-9a-f]{64})(?![0-9A-Za-z])",
+    re.M,
 )
 _SETUP_UV_USES = re.compile(r"^\s*(?:-\s+)?uses:\s*[\"']?astral-sh/setup-uv@")
 _STEP_START = re.compile(r"^(?P<indent>\s*)-\s")
@@ -76,10 +78,13 @@ def image_uv_version(dockerfile: str) -> str:
 
 def image_uv_ref(dockerfile: str, rel: Path) -> str:
     """The ``<tag>@sha256:<digest>`` of a Dockerfile's uv stage."""
-    match = _DOCKERFILE_UV_REF.search(dockerfile)
-    if match is None:
-        raise SyncError(f"{rel}: no `FROM ghcr.io/astral-sh/uv:<tag>@sha256:<digest>` stage")
-    return match["ref"]
+    found = [m["ref"] for m in _DOCKERFILE_UV_REF.finditer(dockerfile)]
+    if len(found) != 1:
+        raise SyncError(
+            f"{rel}: expected one `FROM ghcr.io/astral-sh/uv:<tag>@sha256:<digest>` stage, "
+            f"found {len(found)}"
+        )
+    return found[0]
 
 
 def _indent(line: str) -> int:
@@ -199,7 +204,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.check:
         print(
-            f"sync-uv-pins: {DOCKERFILE} builds with uv {want}; these steps differ:",
+            f"sync-uv-pins: {DOCKERFILE} builds with uv {want}; these differ:",
             file=sys.stderr,
         )
         for pin in drift:

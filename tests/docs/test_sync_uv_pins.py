@@ -243,3 +243,28 @@ def test_the_slurm_test_bed_is_a_follower_and_uses_the_image_uv() -> None:
     assert sync_uv_pins.image_uv_ref(bed, FOLLOWER) == sync_uv_pins.image_uv_ref(
         image, Path("deploy/docker/Dockerfile")
     )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # A digest longer than 64 hex characters is not a valid pin, so it must not read as one.
+        _FOLLOWER_TEXT.format(ref="0.14.1@sha256:" + "b" * 64 + "ff"),
+        # A second uv stage could stay stale behind the first.
+        _FOLLOWER_TEXT.format(ref=_IMAGE_REF)
+        + "FROM ghcr.io/astral-sh/uv:0.1.0@sha256:"
+        + "e" * 64
+        + " AS uv2\n",
+    ],
+    ids=["digest-too-long", "two-uv-stages"],
+)
+def test_a_follower_without_exactly_one_valid_uv_stage_is_an_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], text: str
+) -> None:
+    root = make_tree(tmp_path)
+    (root / FOLLOWER).parent.mkdir(parents=True)
+    (root / FOLLOWER).write_text(text, encoding="utf-8")
+    before = snapshot(root)
+    assert sync_uv_pins.main(["--root", str(root)]) == 2
+    assert str(FOLLOWER) in capsys.readouterr().err
+    assert snapshot(root) == before

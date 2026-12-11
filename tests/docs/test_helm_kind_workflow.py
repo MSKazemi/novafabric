@@ -256,7 +256,7 @@ def test_the_kind_node_image_is_pinned_and_matches_the_schema_check() -> None:
 
 
 def test_the_live_runner_smoke_pins_the_same_kind_as_the_workflow() -> None:
-    """scripts/kind_live_runner_smoke.sh refuses any other Kind release, so its pins follow CI's."""
+    """scripts/kind_live_runner_smoke.sh refuses another Kind release by default, so its pins follow CI's."""
     kind = next(s for s in _steps() if str(s.get("uses", "")).startswith("helm/kind-action@"))
     smoke = (REPO / "scripts" / "kind_live_runner_smoke.sh").read_text(encoding="utf-8")
     assert f'KIND_VERSION="{kind["with"]["version"]}"' in smoke
