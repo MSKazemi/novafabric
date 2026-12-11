@@ -2,6 +2,7 @@
 // (dashboard-modernization split).
 import { useEffect, useState } from 'react';
 import { api } from '../../../../lib/api';
+import LoadError from '../../../ui/LoadError';
 import { usePolling } from '../../../../lib/usePolling';
 import { BADGE_COLOR } from './badges';
 
@@ -23,12 +24,13 @@ function fmtBytes(n: number | null | undefined): string {
 export default function BackupCard() {
   const [data, setData] = useState<BackupData | null>(null);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<unknown>(null);
 
   const doFetch = () => {
     setLoading(true);
     api.backupStatus()
-      .then(setData)
-      .catch(() => {/* endpoint may be unavailable — degrade silently */})
+      .then((d) => { setData(d); setError(null); })
+      .catch(setError) // an earlier listing stays, under the reason it is not current
       .finally(() => setLoading(false));
   };
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -64,8 +66,10 @@ export default function BackupCard() {
         <code className="font-mono">nova backup verify</code> to hash-check members and validate signatures (ADR-0181).
       </p>
 
+      {error != null && <LoadError what="the backup listing" error={error} cli="nova backup --help" />}
+
       {data == null ? (
-        <p className="text-[11px] text-[var(--color-text-faint)]">Checking backups…</p>
+        error != null ? null : <p className="text-[11px] text-[var(--color-text-faint)]">Checking backups…</p>
       ) : !data.detected ? (
         <div className="rounded border border-dashed border-[var(--color-border)] px-3 py-2 space-y-1">
           <span className="text-[11px] text-[var(--color-status-pending)] font-medium">Backup directory not configured</span>

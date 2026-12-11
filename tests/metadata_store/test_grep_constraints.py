@@ -277,6 +277,12 @@ KNOWN_GOOD_SITES: tuple[KnownGood, ...] = (
               "v004: RLS on the re-keyed runs table"),
     KnownGood("migrations/postgres/versions/v004_runs_tenant_in_pk.py",
               re.compile(r"\s*" + _POLICY_DDL.pattern + r"\s*"), "v004: policy"),
+    KnownGood("migrations/_copy_guard.py",
+              re.compile(r"do \$\$ declare tenant text; begin if row_security_active\('\{\}'\) "
+                         r"then begin tenant := current_setting\('app\.current_tenant_id'\); "
+                         r"exception when undefined_object then tenant := ''; end; "
+                         r"if tenant <> '' then raise exception '[^']*'; end if; end if; end \$\$"),
+              "v002/v004 rebuild guard: reads the GUC to refuse a one-tenant copy, never writes it"),
 )
 
 

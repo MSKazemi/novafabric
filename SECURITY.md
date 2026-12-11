@@ -34,9 +34,10 @@ when a complete fix needs longer than the window.
 - CI runs [pip-audit](https://pypi.org/project/pip-audit/) against every
   tracked Python lockfile (the root `uv.lock` and
   `examples/plugin-hook-reference/uv.lock`) on every pull request and weekly;
-  HIGH/CRITICAL findings block merges.
+  HIGH/CRITICAL findings fail the job.
 - CI runs `npm audit` against every tracked npm lockfile (`ui/dashboard/`,
-  `packages/nova-dashboard/`, `packages/nova-sdk-ts/`) on lockfile changes
+  `packages/nova-dashboard/`, `packages/nova-sdk-ts/` and
+  `.github/tools/mcp-inspector/`) on lockfile changes
   and weekly, behind the same severity gate; HIGH/CRITICAL advisories fail the job.
 - Release container images are built into a throw-away local registry and scanned with
   trivy on each platform (linux/amd64 and linux/arm64) before any tag is pushed to GHCR
@@ -50,9 +51,13 @@ when a complete fix needs longer than the window.
   the [release process](docs/release-process.md). The GHCR push uses the job's own token, not
   an environment secret. This ordering is **experimental** until a tag run has executed it
   (see "The image gate" there).
-- The pip-audit and npm-audit jobs report their result on the pull request.
-  `main` has no required-status-check rule, so a failing audit stops a merge
-  by maintainer practice, not by a repository setting.
+- `main` requires one status check, `ci-ok`, which covers the jobs of
+  `ci.yml` only. The pip-audit and npm-audit jobs are not required checks: a
+  failing one turns the pull request red, but GitHub still allows the merge, so
+  it is stopped by maintainer practice, not by a repository setting. (The
+  Python license policy does block: the unit tests run it too.) No approving
+  review is required. See
+  [what gates what](docs/ci.md#what-actually-gates-what-works-today).
 - Exceptions go through the checked-in waiver files
   [`.pip-audit-waivers.toml`](.pip-audit-waivers.toml) and
   [`.npm-audit-waivers.toml`](.npm-audit-waivers.toml) — one schema, parsed
@@ -77,6 +82,35 @@ current version.
 The full policy — what upgrading promises today, the runtime support matrix,
 and the channel/LTS structure that takes effect at the v1.0 freeze — lives in
 [`docs/support-policy.md`](docs/support-policy.md).
+
+## Security fixes by release
+
+### 0.111.0 (2026-12-11)
+
+Seven Medium-severity issues fixed in 0.111.0 are published as
+[GitHub security advisories](https://github.com/MSKazemi/novafabric/security/advisories).
+Three Low-severity issues were fixed in the same release and are recorded here
+rather than as advisories. All three affect 0.110.0 and earlier; upgrade to
+0.111.0 or later.
+
+- **`nova server` step-up exempted offline tokens minted with roles.** With
+  step-up enabled (experimental, off by default), a credential without an
+  authentication time skipped the re-authentication check, and offline tokens
+  never carried one, so a role-bearing offline token kept destructive-route
+  access for its whole lifetime. An offline token's issue time now serves as
+  its authentication time; only role-less service-account tokens stay exempt.
+- **Some capsule readers followed symbolic links and opened FIFOs.** The OTel
+  GenAI span emitter, the run-tree reader (`nova run show --with-children`,
+  `GET /api/runs/{id}/tree`) and `nova comment` read capsule files without the
+  no-follow, regular-file checks the other readers use, so a link planted in a
+  capsule could pull a host file into it, and a FIFO could hang the command.
+  They now refuse both.
+- **`nova verify` could report a certificate that did not hold the signing
+  key.** When a signature entry carried both a public key and a certificate,
+  the signature was checked with the key but the subject and fingerprint shown
+  came from the certificate. The trust level stayed `self-asserted`, so
+  `--ca-bundle` and `--strict` were not affected. A certificate whose key did
+  not verify the signature now fails the identity check (`certificate_not_bound`).
 
 ## Scope
 

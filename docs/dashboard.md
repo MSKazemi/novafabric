@@ -9,7 +9,7 @@ The dashboard is an **opt-in local-only HTTP server** (`nova serve --experimenta
 
 ## Troubleshooting and support handoff (experimental)
 
-If connecting to the dashboard fails, the connection form displays a **Troubleshoot locally** panel. From the Admin tab, an unsuccessful `nova doctor` check displays the same help. A successful check does not show failure guidance, and rerunning the check clears its prior results while it is pending.
+If connecting to the dashboard fails, the connection form displays a **Troubleshoot locally** panel. From the Admin and Ops tabs, an unsuccessful `nova doctor` check displays the same help. If the Ops tab cannot get a report, it says the diagnostics are unavailable and shows no pass count; if the daemon status request fails, it shows `Status unknown`, not `Not running`. A successful check does not show failure guidance, and rerunning the check clears its prior results while it is pending.
 
 The panel's first paragraph depends on what the request returned:
 
@@ -20,7 +20,7 @@ The panel's first paragraph depends on what the request returned:
 | No answer within the time limit | The server did not answer in time. This is not a failed check. |
 | Any other failure | The dashboard is not connected, or (Admin tab) a health check failed or could not complete. |
 
-The limit is 30 seconds for the health check and the Admin tab's `nova doctor` button, and 5 minutes for the token check, which reads the run list and can be slow on a large store. A missing optional extra is not covered here: the view that needs it says so itself.
+The limit is 30 seconds for the health check the Admin tab's `nova doctor` button and the Ops tab's diagnostics, and 5 minutes for the token check, which reads the run list and can be slow on a large store. A missing optional extra is not covered here: the view that needs it says so itself.
 
 The panel offers two **copy-only** commands: `nova doctor` to inspect the local installation and `nova support-bundle` to write an experimental diagnostics archive to the **local filesystem**. Clicking **Copy** does not run either command, read diagnostic files or upload anything. The second command remains **CLI-only**, not a dashboard action. You must paste and execute it in a terminal yourself. The CLI chooses an output filename in your current directory unless you supply `--output`.
 
@@ -1884,6 +1884,7 @@ grow only when you press **Load more**, and both stop at a display limit (below)
 | `offline — showing data from HH:MM` | The browser reports no network, or the stream has been down for 30 s or more. The list shows what was loaded before, and the time it was last known to be current. |
 | `update failed — showing data from HH:MM` | Reloading the list failed while the stream was open. Press **↻ refresh** to retry. |
 | `Access refused (…)` in place of the list | The server refused a reload, a **Load more** page or the live stream's handshake with HTTP 403. The runs listed so far are **cleared**: the list and this header are replaced by the refusal, the server's reason and a **Retry** button. The stream keeps reconnecting with backoff; its next open reloads the list, and any successful load restores it. |
+| `Loading runs failed (…)` above the list | A reload or a **Load more** page failed (not a refusal). The runs already listed stay; the line goes away when a reload or a retried page answers. |
 
 Only `live` uses the green dot. The state word is in a polite live region
 (`role="status"`), so a screen reader announces it when it changes; the ageing

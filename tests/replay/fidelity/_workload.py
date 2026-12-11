@@ -9,6 +9,10 @@ read back from NovaFabric:
 - ``FIDELITY_SENTINEL``: one line per run of a ``record.tool`` body;
 - ``FIDELITY_SINK_PORT``: a loopback TCP sink that counts accepted connections;
 - ``FIDELITY_OUTSIDE``: a directory outside the work dir (file side effects);
+- ``FIDELITY_STDLIB_DRAWS``: one clock / random / uuid4 reading of the standard library,
+  logged beside the outcome, never in it;
+- ``FIDELITY_CHANGED_SOURCES``: which application-scoped sources (``_app_sources.py``)
+  see changed inputs; unset means none at capture and all of them otherwise;
 - ``AGENT_OUT``: the workload's final output (digested by the outcome oracle).
 
 The fake transport answers ``capture-answer:<prompt>`` when ``FIDELITY_PHASE`` is
@@ -292,6 +296,23 @@ def _ollama(out: dict, path: str = "/api/chat") -> None:
     out["ollama"] = resp.json()["message"]["content"]
 
 
+def _draw_app_sources(out: dict) -> None:
+    import random
+    import time
+    import uuid
+
+    import _app_sources  # beside this script, so on sys.path in both phases
+
+    raw = os.environ.get("FIDELITY_CHANGED_SOURCES")
+    if raw is None:
+        changed = () if PHASE == "capture" else _app_sources.SOURCES
+    else:
+        changed = tuple(s for s in raw.split(",") if s)
+    out["app_sources"] = _app_sources.draw(changed)
+    reading = {"time_ns": time.time_ns(), "random": random.random(), "uuid4": str(uuid.uuid4())}
+    _append("FIDELITY_STDLIB_DRAWS", json.dumps(reading))
+
+
 def main() -> int:
     out: dict = {}
     for step in STEPS:
@@ -315,6 +336,8 @@ def main() -> int:
             _file(out)
         elif step == "file_per_phase":
             _file(out, per_phase=True)
+        elif step == "app_sources":
+            _draw_app_sources(out)
         elif step == "ollama":
             _ollama(out)
         elif step == "ollama_embed":  # runs a model; not a surface replay serves

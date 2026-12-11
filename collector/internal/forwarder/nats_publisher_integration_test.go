@@ -69,3 +69,32 @@ func TestNATSPublisher_ForwardsSpoolToJetStream(t *testing.T) {
 	}
 	assert.Equal(t, 3, got)
 }
+
+// A lost ACK (or a forwarder restart before the checkpoint advanced) makes the
+// drain publish the same bytes again. JetStream must store them once, while two
+// events that differ — even under one event_id — are both kept.
+func TestNATSPublisher_RedeliveryIsStoredOnce(t *testing.T) {
+	url := startJetStream(t)
+	pub, err := NewNATSPublisher(url, "DEDUP", "dedup.evidence")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pub.Close() })
+
+	first := []byte(`{"event_id":"01A","run_id":"r","status":"success"}`)
+	conflicting := []byte(`{"event_id":"01A","run_id":"r","status":"error"}`)
+	for _, event := range [][]byte{first, first, conflicting} {
+		require.NoError(t, pub.Publish("dedup.evidence.r", event))
+	}
+
+	nc, err := nats.Connect(url)
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+	js, err := jetstream.New(nc)
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream, err := js.Stream(ctx, "DEDUP")
+	require.NoError(t, err)
+	info, err := stream.Info(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2), info.State.Msgs)
+}

@@ -36,6 +36,7 @@ import argparse
 import base64
 import hashlib
 import http.client
+import io
 import json
 import os
 import re
@@ -43,8 +44,10 @@ import sys
 import time
 import tomllib
 import urllib.request
+import zipfile
+import zlib
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -354,7 +357,9 @@ def _listing(payload: Any, key: str) -> list[Any]:
         raise EvidenceError(f"payload has no {key!r} list")
     items: list[Any] = payload[key]
     total = payload.get("total_count")
-    if isinstance(total, int) and total > len(items):
+    if type(total) is not int:  # without it a truncated page looks like the whole listing
+        raise EvidenceError(f"{key}: total_count is missing or not an integer: {total!r}")
+    if total > len(items):
         raise EvidenceError(f"truncated {key}: {len(items)} of {total} returned (pagination)")
     return items
 
@@ -475,6 +480,21 @@ def _how_to_satisfy(spec: CheckSpec, tag: str) -> str:
     return text
 
 
+def _deciding_run(
+    spec: CheckSpec, runs: list[dict[str, Any]], tag: str, now: datetime
+) -> tuple[dict[str, Any] | None, str]:
+    """(the run that decides *spec*, "") or (None, why there is no usable run)."""
+    eligible = [r for r in runs if _eligible(spec, r, tag)]
+    fresh = [
+        r
+        for r in eligible
+        if spec.max_age_s is None or (now - r["created"]).total_seconds() <= spec.max_age_s
+    ]
+    if not fresh:
+        return None, "only stale evidence" if eligible else "no eligible run"
+    return max(fresh, key=lambda r: (r["created"], r["id"])), ""  # the newest attempt decides
+
+
 def _evaluate(
     spec: CheckSpec, ev: Evidence | EvidenceError | None, req: ReleaseRequest, now: datetime
 ) -> tuple[str, str]:
@@ -509,16 +529,9 @@ def _evaluate(
             )
     tag = _TAG_REF.match(req.ref)
     tag_name = tag.group(1) if tag else ""
-    eligible = [r for r in runs if _eligible(spec, r, tag_name)]
-    fresh = [
-        r
-        for r in eligible
-        if spec.max_age_s is None or (now - r["created"]).total_seconds() <= spec.max_age_s
-    ]
-    if not fresh:
-        why = "only stale evidence" if eligible else "no eligible run"
+    latest, why = _deciding_run(spec, runs, tag_name, now)
+    if latest is None:
         return "PENDING", f"{spec.key}: {why} for {req.sha[:12]}; {_how_to_satisfy(spec, tag_name)}"
-    latest = max(fresh, key=lambda r: (r["created"], r["id"]))  # the newest attempt decides
     url = latest.get("html_url", f"run {latest['id']}")
     jobs = (ev.jobs.get(latest["id"]) if ev else None) or None
     failed = [j["name"] for j in jobs or () if j["conclusion"] != "success"]
@@ -592,6 +605,223 @@ def decide_release(
             "PASS", (f"{len(outcomes)} mandatory checks passed on {req.sha}",), tuple(notes)
         )
     return ReleaseVerdict(worst, tuple(r for s, r in outcomes if s != "PASS"), tuple(notes))
+
+
+# ---------------------------------------------------------------------------
+# Golden-capsule receipt (issues #219, #225) -- NOT part of the verdict or the gate.
+# No workflow calls this, and ``golden-capsule`` stays unimplemented in the manifest.
+#
+# It answers one question offline: is this ``golden-capsule`` CI artifact evidence about
+# THIS release commit? A green job says the walkthrough passed somewhere in a run; the
+# receipt check also ties the uploaded bytes to that run and job, and reads what they say.
+# It trusts GitHub's run, job and artifact records. The content itself is written by the
+# candidate commit's own code and is not signed, and the wheel it exercised is not the
+# wheel publish-pypi.yml builds.
+# ---------------------------------------------------------------------------
+GOLDEN_ARTIFACT = "golden-capsule"
+_GOLDEN_PROFILES = ("zero-key", "signed-offline")
+_GOLDEN_SCENARIO = "service-incident-v1"
+_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+_MAX_ARCHIVE_BYTES = 5 * 1024 * 1024  # a real receipt is under 20 kB
+_MAX_MEMBER_BYTES = 1024 * 1024
+#: Verifier result file -> the (sealed, valid) it must report. The zero-key profile is
+#: unsealed by design; every deliberately broken copy must be refused.
+_GOLDEN_VERIFIER: dict[str, tuple[bool, bool]] = {
+    "zero-key/unsafe/verify.json": (False, False),
+    "zero-key/corrected/verify.json": (False, False),
+    "signed-offline/unsafe/verify.json": (True, True),
+    "signed-offline/corrected/verify.json": (True, True),
+    "signed-offline/negative/pristine-copy-verify.json": (True, True),
+    "signed-offline/negative/tampered-member-verify.json": (True, False),
+    "signed-offline/negative/missing-member-verify.json": (True, False),
+    "signed-offline/negative/corrupt-signature-verify.json": (True, False),
+    "signed-offline/negative/wrong-ca-verify.json": (True, False),
+}
+_GOLDEN_MEMBERS = frozenset(_GOLDEN_VERIFIER) | {
+    f"{profile}/{name}"
+    for profile in _GOLDEN_PROFILES
+    for name in ("evidence-lab-report.json", "diff.json")
+}
+
+
+def parse_artifacts(payload: Any) -> tuple[dict[str, Any], ...]:
+    """Validate an ``/actions/runs/<id>/artifacts`` payload; anything odd raises."""
+    artifacts = []
+    for raw in _listing(payload, "artifacts"):
+        if not isinstance(raw, dict) or not isinstance(raw.get("name"), str):
+            raise EvidenceError("an artifact has no name")
+        if type(raw.get("id")) is not int or not isinstance(raw.get("workflow_run"), dict):
+            raise EvidenceError(f"artifact {raw['name']!r}: id or workflow_run malformed")
+        artifacts.append(raw)
+    return tuple(artifacts)
+
+
+def _golden_documents(archive: bytes) -> dict[str, dict[str, Any]]:
+    """The receipt's JSON members, read in memory: exactly the expected set, bounded."""
+    if len(archive) > _MAX_ARCHIVE_BYTES:
+        raise EvidenceError(f"archive is larger than {_MAX_ARCHIVE_BYTES} bytes")
+    documents: dict[str, dict[str, Any]] = {}
+    try:
+        with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
+            names = bundle.namelist()
+            if sorted(names) != sorted(_GOLDEN_MEMBERS):
+                raise EvidenceError(
+                    f"unexpected members: missing {sorted(_GOLDEN_MEMBERS - set(names))}, "
+                    f"extra {sorted(set(names) - _GOLDEN_MEMBERS)}, {len(names)} entries"
+                )
+            # upload-artifact deflates; other codecs raise errors of their own on bad input.
+            plain = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+            if any(info.compress_type not in plain for info in bundle.infolist()):
+                raise EvidenceError("a member uses a compression other than stored or deflate")
+            for name in names:
+                with bundle.open(name) as member:
+                    body = member.read(_MAX_MEMBER_BYTES + 1)
+                if len(body) > _MAX_MEMBER_BYTES:
+                    raise EvidenceError(f"{name} is larger than {_MAX_MEMBER_BYTES} bytes")
+                document = json.loads(body)
+                if not isinstance(document, dict):
+                    raise EvidenceError(f"{name} is not a JSON object")
+                documents[name] = document
+    except (zipfile.BadZipFile, zlib.error, EOFError, OSError, ValueError, RuntimeError) as exc:
+        raise EvidenceError(f"unreadable archive: {type(exc).__name__}: {exc}") from exc
+    return documents
+
+
+def _golden_content(
+    documents: Mapping[str, dict[str, Any]], req: ReleaseRequest
+) -> tuple[str, str] | None:
+    """The first thing the receipt says that is not a pass for *req*, or None."""
+    for profile in _GOLDEN_PROFILES:
+        name = f"{profile}/evidence-lab-report.json"
+        report = documents[name]
+        source = report.get("source_revision")
+        source = source if isinstance(source, dict) else {}
+        if source.get("git_head_sha") != req.sha:
+            return "INVALID", f"{name} is about commit {source.get('git_head_sha')!r}"
+        if source.get("novafabric_version") != req.package_version:
+            return "INVALID", f"{name} ran version {source.get('novafabric_version')!r}"
+        checks = report.get("checks")
+        expected = {
+            "schema_revision": report.get("schema_revision") == 2,
+            "profile": report.get("profile") == profile,
+            "scenario_id": report.get("scenario_id") == _GOLDEN_SCENARIO,
+            "status": report.get("status") == "ok",
+            "error": "error" in report and report["error"] is None,
+            "harness_verdict": report.get("harness_verdict") == "PASS",
+            "missing_checks": report.get("missing_checks") == [],
+            "checks": isinstance(checks, list)
+            and bool(checks)
+            and all(isinstance(c, dict) and c.get("as_expected") is True for c in checks),
+            "lab_has_uncommitted_changes": source.get("lab_has_uncommitted_changes") is False,
+            "require_verified": report.get("require_verified") is (profile == "signed-offline"),
+            "proof_requirement_met": report.get("proof_requirement_met")
+            is (profile == "signed-offline"),
+        }
+        wrong = [field for field, ok in expected.items() if not ok]
+        if wrong:
+            return "BLOCK", f"{name} is not a successful run: {', '.join(wrong)}"
+    for name, (sealed, valid) in _GOLDEN_VERIFIER.items():
+        result = documents[name]
+        if result.get("sealed") is not sealed or result.get("valid") is not valid:
+            return "BLOCK", (
+                f"{name} reports sealed={result.get('sealed')!r} valid={result.get('valid')!r}, "
+                f"expected sealed={sealed} valid={valid}"
+            )
+    return None
+
+
+def check_golden_receipt(
+    req: ReleaseRequest,
+    evidence: Evidence | EvidenceError | None,
+    artifacts: Any,
+    archive: bytes | None,
+    *,
+    now: datetime,
+) -> tuple[str, str]:
+    """(state, reason) for one ``golden-capsule`` artifact as evidence for *req*.
+
+    *evidence* is the ``ci.yml`` runs and jobs on the commit, *artifacts* the raw artifact
+    listing of the deciding run and *archive* the downloaded zip. The states are the
+    verdict's: PASS, PENDING (the run is not finished or not there yet), BLOCK (missing,
+    stale, unsuccessful or unreadable) and INVALID (it is about something else). Missing
+    input is never a PASS.
+    """
+    key = GOLDEN_ARTIFACT
+    problems = _identity_problems(req)
+    if req.policy_digest != policy_digest(RELEASE_POLICY_V1):
+        problems.append("the request does not declare the release policy this check reads")
+    if now.utcoffset() is None:
+        problems.append("the evaluation time has no timezone")
+    if problems:
+        return "INVALID", f"{key}: " + "; ".join(problems)
+    if evidence is None:
+        return "BLOCK", f"{key}: no run evidence was gathered"
+    # The manifest's own rules for this check, evaluated on a copy: the policy is unchanged.
+    spec = replace(next(s for s in RELEASE_POLICY_V1 if s.key == key), implemented=True)
+    state, reason = _evaluate(spec, evidence, req, now)
+    if state != "PASS" or isinstance(evidence, EvidenceError):
+        return state, reason
+    tag = _TAG_REF.match(req.ref)
+    accepted = [r for r in evidence.runs if r["event"] in spec.events]
+    run, _ = _deciding_run(spec, accepted, tag.group(1) if tag else "", now)
+    assert run is not None  # noqa: S101 - _evaluate passed on this very run
+    jobs = [j for j in evidence.jobs[run["id"]] if j["name"] == GOLDEN_ARTIFACT]
+    if len(jobs) != 1:
+        return "BLOCK", f"{key}: run {run['id']} lists {len(jobs)} {key!r} jobs"
+    job = jobs[0]
+    if job["status"] != "completed":  # conclusion=success beside this contradicts itself
+        return "BLOCK", f"{key}: run {run['id']}: the {key!r} job is {job['status']!r}"
+
+    try:
+        if isinstance(artifacts, EvidenceError):
+            raise artifacts
+        named = [a for a in parse_artifacts(artifacts) if a["name"] == GOLDEN_ARTIFACT]
+        if not named:
+            return "BLOCK", f"{key}: run {run['id']} has no {key!r} artifact"
+        # Take the upload of the job that passed. The job's own window, not the run's start:
+        # "re-run failed jobs" restarts the run but keeps a job that already passed. A job
+        # that WAS re-run leaves its earlier artifact listed under the same name.
+        start, end = _timestamp(job.get("started_at")), _timestamp(job.get("completed_at"))
+        current = [a for a in named if start <= _timestamp(a.get("created_at")) <= end]
+        if len(current) != 1:
+            return "BLOCK", (
+                f"{key}: stale or ambiguous: {len(current)} of {len(named)} {key!r} artifact(s) "
+                "were uploaded by the job that passed"
+            )
+        found = current[0]
+        origin = found["workflow_run"]
+        repo_id = (run["head_repository"] or {}).get("id")
+        if type(repo_id) is not int:
+            return "BLOCK", f"{key}: run {run['id']} names no repository id"
+        wanted = {
+            "id": run["id"],
+            "head_sha": req.sha,
+            "repository_id": repo_id,
+            "head_repository_id": repo_id,
+        }
+        wrong = [field for field, value in wanted.items() if origin.get(field) != value]
+        if wrong:
+            return "INVALID", (
+                f"{key}: artifact {found['id']} is from another run, commit or repository "
+                f"(workflow_run {', '.join(wrong)})"
+            )
+        if found.get("expired") is not False or _timestamp(found.get("expires_at")) <= now:
+            return "BLOCK", f"{key}: stale: artifact {found['id']} has expired"
+        digest = found.get("digest")
+        if not isinstance(digest, str) or not _DIGEST.match(digest):
+            return "BLOCK", f"{key}: artifact {found['id']} records no sha256 digest"
+        if not isinstance(archive, bytes):
+            why = "was not downloaded" if archive is None else "was read as something not bytes"
+            return "BLOCK", f"{key}: artifact {found['id']} {why}"
+        actual = "sha256:" + hashlib.sha256(archive).hexdigest()
+        if actual != digest:
+            return "INVALID", f"{key}: downloaded digest {actual} is not the recorded {digest}"
+        failed = _golden_content(_golden_documents(archive), req)
+    except EvidenceError as exc:
+        return "BLOCK", f"{key}: evidence unavailable: {exc}"
+    if failed:
+        return failed[0], f"{key}: {failed[1]}"
+    return "PASS", f"{key}: artifact {found['id']} ({digest}) of run {run['id']} verified"
 
 
 # ---------------------------------------------------------------------------

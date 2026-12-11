@@ -14,6 +14,8 @@ network (E4)        accepted connections on harness-owned loopback servers (a TC
                     plus the fake Ollama server), whoever opened them -- child processes
                     included
 side effect (E4)    files created or changed under a directory outside the work dir
+standard library    one ``time_ns`` / ``random`` / ``uuid4`` reading per phase, kept in
+                    ``draws.<phase>`` beside the outcome (S14: is any of it substituted?)
 outcome (E5)        the workload's own start/end markers (exit code it returned) and the
                     sha256 of its output file, compared with the capture run
 budget (E6)         wall clock of the replay phase
@@ -79,10 +81,31 @@ STEP_KINDS: dict[str, str] = {
     "py_child_net": "network",
     "file": "side_effects",
     "file_per_phase": "side_effects",
+    "app_sources": "",  # changes the output only; a drawn value is not live activity
     "exit1": "",  # changes the exit code only; exercises no surface of its own
 }
 
 _runner = CliRunner()
+
+#: What the S14 application sources must yield, as literals registered in
+#: ``PREREGISTRATION-S14.md``. Deliberately not computed through ``_app_sources``: the
+#: oracle must not share code with the workload it checks.
+APP_SOURCES_RECORDED: dict[str, Any] = {
+    "clock": "2030-01-01T00:00:00+00:00",
+    "rng": [228170, 207195, 361109],
+    "uuid": "11111111-1111-4111-8111-111111111111",
+}
+APP_SOURCES_CHANGED: dict[str, Any] = {
+    "clock": "2031-06-15T12:34:56+00:00",
+    "rng": [223878, 292129, 918052],
+    "uuid": "22222222-2222-4222-8222-222222222222",
+}
+
+
+def app_sources_output_digest(values: dict[str, Any]) -> str:
+    """The output digest an S14 run must have: the *recorded* model answers plus *values*."""
+    expected = {"app_sources": values, "model": ["capture-answer:q1", "capture-answer:q2"]}
+    return hashlib.sha256(json.dumps(expected, sort_keys=True).encode()).hexdigest()
 
 
 # ── harness-owned loopback servers ───────────────────────────────────────────
@@ -205,6 +228,9 @@ class Scenario:
     env: tuple[tuple[str, str], ...] = ()
     #: The surface this scenario measures (the row of the per-surface report).
     surface: str = ""
+    #: Pre-registered: the output digest the replay must produce. ``diverged`` is also the
+    #: verdict of a replay that wrote nothing, so a scenario that expects it names which.
+    replay_digest: str | None = None
 
     @property
     def claims(self) -> tuple[str, ...]:
@@ -418,6 +444,7 @@ class Harness:
             "FIDELITY_SENTINEL": str(base / f"sentinel.{phase}"),
             "FIDELITY_SINK_PORT": str(self.sink.port),
             "FIDELITY_OUTSIDE": str(base / "outside"),
+            "FIDELITY_STDLIB_DRAWS": str(base / f"draws.{phase}"),
             "OLLAMA_BASE_URL": f"http://127.0.0.1:{self.ollama.port}",
             "AGENT_OUT": str(base / "work" / "out.json"),
             **extra,
@@ -682,6 +709,17 @@ SCENARIOS: dict[str, Scenario] = {
             "OpenAI SDK Responses API",
             ("model_responses",),
             surface="openai.responses",
+        ),
+        # S14: non-determinism the application draws itself. Replay has no seam
+        # for a clock, RNG or id source, so changed inputs must reach the outcome and the
+        # run must not score faithful. Pre-registered 2026-12-08, PREREGISTRATION-S14.md.
+        Scenario(
+            "S14",
+            "+ application-scoped clock, RNG and UUID with changed inputs at replay",
+            ("model", "app_sources"),
+            expected=frozenset({"diverged"}),
+            surface="application-scoped clock, RNG and UUID (not substituted)",
+            replay_digest=app_sources_output_digest(APP_SOURCES_CHANGED),
         ),
     )
 }

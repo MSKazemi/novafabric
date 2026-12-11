@@ -7,6 +7,12 @@ from "events were not captured" (EU AI Act Art. 12 distinction).
 Honest limitation (recorded in ADR-0087): the assertion is a claim by the
 capture plane about itself — drop counters and the active-hooks list let
 auditors cross-check, but no stronger guarantee is claimed.
+
+``dropped_counts`` comes from ``capture-health.json``, which ``nova capture``
+writes only when it counted a drop. An empty map therefore means "no drop was
+counted", not "nothing was lost": a workload killed before it handed off its
+counts, an action no hook observed, and an in-process (``@agent`` / framework
+adapter) capsule, which writes no health report, all show ``{}``.
 """
 
 from __future__ import annotations
@@ -20,7 +26,12 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, Field
 
-from novafabric._capsule_fs import read_required_capsule_file, read_required_capsule_member
+from novafabric._capsule_fs import (
+    CapsuleRequiredFileError,
+    read_required_capsule_file,
+    read_required_capsule_member,
+)
+from novafabric.capture.streams import CAPSULE_STREAMS
 from novafabric.evidence.intoto import (
     CapsuleManifestMissingError,
     dsse_sign,
@@ -40,9 +51,14 @@ _EVENT_STREAMS = (
     "file_events.jsonl",
     "tool-permission-events.jsonl",
 )
+#: ... plus every other stream a capture writer appends to (the recorder's).
+_COUNTED_STREAMS = _EVENT_STREAMS + tuple(sorted(CAPSULE_STREAMS - set(_EVENT_STREAMS)))
+
+#: the capture plane's drop report (``EventRecorder.finalize_health``)
+_HEALTH_REPORT = "capture-health.json"
 
 #: record keys probed (in order) for an event timestamp
-_TS_KEYS = ("started", "timestamp", "ts", "created_at", "finished")
+_TS_KEYS = ("started", "timestamp", "timestamp_utc", "ts", "created_at", "finished")
 
 
 class TimeWindow(BaseModel):
@@ -116,11 +132,40 @@ def _read_manifest(capsule_dir: Path) -> dict[str, Any]:
         return {}
 
 
+def _health_drops(capsule_dir: Path) -> dict[str, int]:
+    """Per-stream drops from ``capture-health.json``; ``{}`` when there is none.
+
+    A report that is present but unusable raises
+    :class:`~novafabric._capsule_fs.CapsuleRequiredFileError`: it exists because
+    capture had a loss or tampering to declare, so it never reads as "no drops".
+    """
+    text = read_required_capsule_member(
+        capsule_dir / _HEALTH_REPORT, operation="evidence completeness"
+    )
+    if text is None:
+        return {}
+    try:
+        report = json.loads(text)
+    except (ValueError, RecursionError):
+        report = None
+    drops = report.get("dropped_events") if isinstance(report, dict) else None
+    if not isinstance(drops, dict) or not all(
+        type(n) is int and n >= 0 for n in drops.values()
+    ):
+        reason = "not a drop report (dropped_events: {stream: count})"
+        raise CapsuleRequiredFileError(
+            f"{_HEALTH_REPORT}: {reason}; the drop counts cannot be asserted",
+            rel=_HEALTH_REPORT,
+            reason=reason,
+        )
+    return drops
+
+
 def compute_completeness(capsule_dir: Path, run_id: str) -> CompletenessAssertion:
     """Compute the assertion from the capsule's actual contents."""
     counts: dict[str, int] = {}
     stamps: list[str] = []
-    for stream in _EVENT_STREAMS:
+    for stream in _COUNTED_STREAMS:
         # Absent: not counted. Present but unusable (a link, FIFO, directory):
         # CapsuleRequiredFileError -- a signed completeness assertion never
         # reports 0 events for a stream nobody could read.
@@ -144,6 +189,9 @@ def compute_completeness(capsule_dir: Path, run_id: str) -> CompletenessAssertio
         if isinstance(dropped_raw, dict)
         else {}
     )
+    for stream, n in _health_drops(capsule_dir).items():
+        if n:
+            dropped[stream] = max(n, dropped.get(stream, 0))
 
     window = None
     if stamps:

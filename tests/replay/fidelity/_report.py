@@ -38,7 +38,13 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from replay.fidelity._harness import REPLAY_BUDGET_S, SCENARIOS
+from replay.fidelity._harness import (
+    APP_SOURCES_CHANGED,
+    APP_SOURCES_RECORDED,
+    REPLAY_BUDGET_S,
+    SCENARIOS,
+    app_sources_output_digest,
+)
 
 Z95 = 1.959963984540054
 
@@ -61,7 +67,11 @@ ORACLE_SCOPE = (
     "replayable: full -- vacuously true, and silent about any call capture did not recognise "
     "and so did not record. The harness scores that case unmeasured and never counts it.",
     "'N surfaces met their pre-registered verdict' is not 'N faithful replays': a surface "
-    "pre-registered as refused or live-reported meets it by being refused or reported.",
+    "pre-registered as refused, live-reported or diverged meets it by being refused, "
+    "reported or not reproduced.",
+    "Outcome oracle: exit code and the output file's digest. The workload's stdout is not part "
+    "of it. Non-determinism is scored for synthetic application-scoped clock, RNG and UUID "
+    "sources only.",
 )
 
 #: Control name -> the verdicts that prove the control did its job. ``faithful`` is in none of
@@ -81,6 +91,13 @@ for _sid in ("S10", "S11", "S12"):
     REQUIRED_CONTROLS[f"drop-response:{_sid}"] = REQUIRED_CONTROLS["drop-response"]
     REQUIRED_CONTROLS[f"force-live:{_sid}"] = REQUIRED_CONTROLS["force-live"]
     REQUIRED_CONTROLS[f"mutated-output:{_sid}"] = REQUIRED_CONTROLS["mutated-output"]
+#: Control name -> the replay output digest that shows it diverged for its own reason.
+CONTROL_REPLAY_DIGESTS: dict[str, str] = {}
+for _source in ("clock", "rng", "uuid"):
+    REQUIRED_CONTROLS[f"changed-source:{_source}"] = frozenset({"diverged"})
+    CONTROL_REPLAY_DIGESTS[f"changed-source:{_source}"] = app_sources_output_digest(
+        {**APP_SOURCES_RECORDED, _source: APP_SOURCES_CHANGED[_source]}
+    )
 
 #: Provenance fields two sessions must share to be combined into one report.
 PINNED_PROVENANCE = (
@@ -115,7 +132,7 @@ class EvidenceError(Exception):
 
 
 _SEG = r"[A-Za-z0-9][A-Za-z0-9._-]*"
-_TOP_FILE = re.compile(r"(?:markers|model-hits|sentinel)\.[A-Za-z0-9._:-]+")
+_TOP_FILE = re.compile(r"(?:markers|model-hits|sentinel|draws)\.[A-Za-z0-9._:-]+")
 #: Directory name -> the file names kept from each run directory beneath it.
 _RUN_FILES = {
     "runs": frozenset({"model-calls.jsonl", "tool-calls.jsonl", "replayability.json"}),
@@ -125,7 +142,7 @@ _RUN_FILES = {
 #: The only shape a manifest path may have: <scenario>/<file> or <scenario>/<dir>/<run>/<file>.
 _EVIDENCE = re.compile(
     rf"{_SEG}/(?:"
-    r"(?:markers|model-hits|sentinel)\.[A-Za-z0-9._:-]+"
+    r"(?:markers|model-hits|sentinel|draws)\.[A-Za-z0-9._:-]+"
     rf"|runs(?:-mutated)?/{_SEG}/(?:model-calls\.jsonl|tool-calls\.jsonl|replayability\.json)"
     rf"|replays/{_SEG}/replay_result\.yaml"
     r")"
@@ -200,6 +217,7 @@ def metrics(sid: str, summary: dict[str, Any]) -> dict[str, Any]:
             "outcome_equal": bool(summary["outcome_equal"]),
             "exit_code": {"capture": cap["exit_code"], "replay": rep["exit_code"]},
             "output_digest_equal": cap["output_digest"] == rep["output_digest"],
+            "replay_output_digest": rep["output_digest"],
         },
         "e6": {
             "wall_s": rep["wall_s"],
@@ -346,7 +364,10 @@ def build(
                 row["unmeasured"] += 1
                 continue
             row["measured"] += 1
-            if verdict not in scenario.expected:
+            predicted = scenario.replay_digest
+            if verdict not in scenario.expected or (
+                predicted is not None and r["metrics"]["e5"]["replay_output_digest"] != predicted
+            ):
                 row["unexpected"] += 1
                 continue
             row["met_preregistration"] += 1
@@ -429,9 +450,19 @@ def _headline(surfaces: dict[str, dict[str, Any]]) -> dict[str, int]:
             classes["correctly_refused"] += 1
         elif seen == {"live-reported"}:
             classes["live_reported"] += 1
+        elif seen == {"diverged"}:
+            classes["diverged"] += 1
         else:
             classes["mixed"] += 1
-    keys = ("faithful", "correctly_refused", "live_reported", "mixed", "unexpected", "unmeasured")
+    keys = (
+        "faithful",
+        "correctly_refused",
+        "live_reported",
+        "diverged",
+        "mixed",
+        "unexpected",
+        "unmeasured",
+    )
     return {
         "surfaces": len(surfaces),
         "met_preregistration": sum(r["status"] == "OK" for r in surfaces.values()),
@@ -561,6 +592,9 @@ def _control_run_ok(name: str, record: Any) -> bool:
     if expected is None:  # not pre-registered: at least it must not have come back faithful
         return verdict is not None and verdict != "faithful"
     if verdict not in expected:
+        return False
+    predicted = CONTROL_REPLAY_DIGESTS.get(name)
+    if predicted is not None and record.get("replay_output_digest") != predicted:
         return False
     # the "replace the oracle with the report's counters" mutation must actually flip it
     return not (name == "report-only:S6b" and record.get("report_only") == verdict)
@@ -939,7 +973,8 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"**Read this first.** {h['met_preregistration']} of {h['surfaces']} surfaces met their "
         f"pre-registered verdict: {h['faithful']} as faithful replay, {h['correctly_refused']} "
         f"as correctly refused, {h['live_reported']} as live-reported (activity the engine "
-        f"disclosed). That is not {h['surfaces']}/{h['surfaces']} faithful replays, and not "
+        f"disclosed), {h['diverged']} as diverged (the outcome was not reproduced). That is "
+        f"not {h['surfaces']}/{h['surfaces']} faithful replays, and not "
         "production validation.",
         "",
     ]

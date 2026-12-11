@@ -8,6 +8,7 @@ red-green pair.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -17,10 +18,13 @@ pytest.importorskip("openai")
 pytest.importorskip("httpx")
 
 from replay.fidelity._harness import (  # noqa: E402
+    APP_SOURCES_CHANGED,
+    APP_SOURCES_RECORDED,
     CANARY,
     Corpus,
     Scenario,
     Score,
+    app_sources_output_digest,
     score_from_report_only,
 )
 
@@ -34,6 +38,7 @@ def _record(corpus: Corpus, name: str, score: Score) -> None:
         "verdict": score.verdict,
         "live": score.replay.live,
         "outcome_equal": score.outcome_equal,
+        "replay_output_digest": score.replay.output_digest,
         "report": score.report,
     }
 
@@ -143,6 +148,52 @@ def test_a_mutated_output_on_each_call_shape_fails_the_outcome_check(
     assert score.replay.output_digest != score.capture.output_digest
     assert not score.outcome_equal
     assert score.verdict == "diverged"
+
+
+def test_s14_with_the_recorded_inputs_is_faithful(corpus: Corpus) -> None:
+    """Positive control: S14 diverges because of its inputs, not because of the step.
+
+    Not ``_record``-ed: every recorded control is a negative one. ``faithful`` here means
+    "same inputs, same outcome" -- the standard-library reading still differs, so nothing
+    was replayed into the application.
+    """
+    captured = corpus.captured("S14")
+    score = corpus.harness.replay(
+        captured, extra={"FIDELITY_CHANGED_SOURCES": ""}, name="pinned-sources"
+    )
+    assert score.replay.output_digest == app_sources_output_digest(APP_SOURCES_RECORDED)
+    assert score.verdict == "faithful", score
+    assert score.report["fidelity_verdict"] == "faithful", score.report
+    recorded = json.loads((captured.base / "draws.capture").read_text())
+    replayed = json.loads((captured.base / "draws.replay-pinned-sources").read_text())
+    for stdlib in ("time_ns", "random", "uuid4"):
+        assert recorded[stdlib] != replayed[stdlib], stdlib
+    # Two replays must also differ from each other: a replay that froze or seeded a source
+    # would differ from the capture too, and pass the line above.
+    corpus.score("S14")
+    changed = json.loads((captured.base / "draws.replay").read_text())
+    for stdlib in ("time_ns", "random", "uuid4"):
+        assert changed[stdlib] != replayed[stdlib], stdlib
+
+
+@pytest.mark.parametrize("source", ["clock", "rng", "uuid"])
+def test_changing_one_application_source_is_not_scored_faithful(
+    corpus: Corpus, source: str
+) -> None:
+    """Each source is in the outcome on its own; a UUID in a file is not masked."""
+    score = corpus.harness.replay(
+        corpus.captured("S14"),
+        extra={"FIDELITY_CHANGED_SOURCES": source},
+        name=f"changed-source-{source}",
+    )
+    _record(corpus, f"changed-source:{source}", score)
+    expected = {**APP_SOURCES_RECORDED, source: APP_SOURCES_CHANGED[source]}
+    assert score.replay.output_digest == app_sources_output_digest(expected)
+    assert score.replay.live == {"model": 0, "tool": 0, "network": 0, "side_effects": 0}
+    assert not score.outcome_equal
+    assert score.verdict == "diverged"
+    assert score.report["fidelity_verdict"] == "diverged", score.report
+    assert score.report["fidelity_failing"] == ["file_effects"], score.report
 
 
 #: A workload that calls no model, tool, socket or file: ``0 of 0`` served.

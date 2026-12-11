@@ -4152,6 +4152,20 @@ nova evidence attest-replay <capsule> --key ed25519.pem --mode mocked
 nova evidence attest-replay <capsule> --key ed25519.pem --mode exact --certify --anchor
 ```
 
+**What the completeness assertion does and does not say.** `dropped_counts`
+comes from the capsule's `capture-health.json`. An empty map means no drop was
+*counted*, not that nothing was lost. It stays empty when:
+
+- the workload process was killed before it handed its counts to `nova capture`;
+- an action happened that no capture hook observed;
+- the capsule was written in-process (`@agent` or a framework adapter), which
+  writes no health report even when a record is lost.
+
+A `capture-health.json` that is present but is not a drop report makes the
+command fail (exit 2) rather than assert no drops. `event_counts` covers every
+JSONL stream capture writes, and counts lines, not logical calls. `nova verify`
+checks that sealed bytes are unchanged; it does not check completeness.
+
 Options:
 - `--key PATH` — unencrypted PEM-encoded ed25519 private key; when given, output is a DSSE-signed in-toto envelope (predicate types `novafabric.io/{completeness,criterion-binding,reperformance}/v0`). `attest-replay` always requires it. A passphrase-protected key is refused with exit 1 and a "passphrase-protected" message, as is every other command's `--key`; there is no passphrase option.
 - `--profile ID|PATH` — audit profile (`eu-ai-act-high-risk`, `gdpr`, `iso42001`, `nist-ai-rmf`, `scientific-reproducibility`, `soc2-type2`, or a YAML path).

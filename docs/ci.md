@@ -2,8 +2,9 @@
 
 This page lists every GitHub Actions workflow in `.github/workflows/`: what starts it, what its jobs
 check, what it gates, and how it is configured. It also lists what the audit for issue #217 found.
-It describes the tree as of 2026-11-27 and the run history up to that date. When you add or change a
-workflow, update its row here.
+It describes the tree as of 2026-11-27 and the run history up to that date; the merge rules and the
+settings in "What actually gates what" were re-read on 2026-12-08. When you add or change a workflow,
+update its row here.
 
 Related pages: [Release process](release-process.md) (how a tag becomes a release),
 [Developer guide](developer-guide.md) ("How CI runs the suite": the six-shard `unit` job), and the
@@ -14,19 +15,33 @@ dry run works today).
 
 - **A change reaches `main` only after `ci-ok` passed on it.** `main` has no classic branch
   protection; two rulesets apply (GitHub API, `repos/MSKazemi/novafabric/rules/branches/main`,
-  read 2026-12-06). "main: no force-push or deletion" holds the `non_fast_forward` and `deletion`
+  read 2026-12-08). "main: no force-push or deletion" holds the `non_fast_forward` and `deletion`
   rules. "main: ci-ok required" (since 2026-12-06) requires the `ci-ok` check from GitHub Actions
   on the commit, and has no bypass actors. It does not require the branch to be up to date with
   `main`. A pull request cannot be merged until `ci-ok` passed on its head, and a direct push to
-  `main` is refused unless that exact commit already passed `ci-ok`. Every other check below is
-  rolled into `ci-ok` or is advisory (finding 6: path-filtered workflows cannot be required).
+  `main` is refused unless that exact commit already passed `ci-ok`. Every job of `ci.yml` is rolled
+  into `ci-ok`. The jobs of other workflows are not required checks: they can turn a pull request
+  red, and GitHub still allows the merge (finding 6: path-filtered workflows cannot simply be
+  required). Part of what some of them check is also in the unit suite, so it does block:
+  - **blocks through `ci-ok`:** the Python license policy
+    (`tests/packaging_metadata/test_license_policy.py`, the same gate over the same install as
+    `license-policy.yml`) and the documentation link check (`tests/docs/test_doc_links.py`)
+    (finding 2 lists test files that other workflows share with the unit shards);
+  - **does not block**, for example: `pip-audit` and `npm-audit` advisories, CodeQL, and what only
+    Collector CI runs (govulncheck, the Go license check).
 - **`ci-ok` is the one required check.** The last job of `ci.yml` needs every other job there,
   runs even when one of them failed (`if: always()`), and fails unless each concluded `success` or
   `skipped`; a `failure` or `cancelled` job fails it. A ruleset names required checks by job name,
   and `ci.yml`'s job list changes, so requiring only `ci-ok` keeps that setting stable. The rule
   binds the maintainer too: there is no admin bypass, because automation that merges with the
   maintainer's token would otherwise bypass it silently. To land an emergency fix without CI, a
-  maintainer disables the ruleset in the repository settings and enables it again afterwards.
+  maintainer disables the ruleset in the repository settings and enables it again afterwards. No
+  procedure for recording or reviewing such an override is defined.
+- **No approving review is required.** Neither ruleset requires a pull request or a review, and
+  `.github/CODEOWNERS` requests a review without enforcing it. The repository has one maintainer
+  ([MAINTAINERS](../MAINTAINERS.md)) and GitHub does not let an author approve their own pull request,
+  so requiring one approval today would block the maintainer's own changes. Changing this needs an
+  [RFC](governance/rfc-process.md).
 - **A release is blocked by exactly one workflow: `ci.yml`.** Every tag-triggered workflow
   (`release.yml`, `publish-pypi.yml`, `release-image.yml`, `publish-chart.yml`) first calls
   `require-green-ci.yml`. That job waits for the `ci.yml` run on the tagged commit and fails unless
@@ -43,7 +58,28 @@ dry run works today).
 - **Every job runs only in the public repository** (`if: github.repository ==
   'MSKazemi/novafabric'`, enforced by `tests/docs/test_workflows_run_only_on_the_public_repo.py`).
   It runs on the pinned `ubuntu-24.04` image, never `ubuntu-latest`
-  (`tests/docs/test_workflow_runner_images_are_pinned.py`).
+  (`tests/docs/test_workflow_runner_images_are_pinned.py`). A mirror that carries the same workflow
+  files therefore skips every job: nothing there tests, builds or publishes from them.
+
+## Check states at the merge gate (works today)
+
+A **mandatory** check is a job of `ci.yml`; `ci-ok` stands for all of them. GitHub accepts
+`success`, `skipped` and `neutral` for a required check
+([troubleshooting required status checks](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks)),
+which decides the cases below.
+
+| State | When | What happens |
+|---|---|---|
+| Applicable | Every `ci.yml` job, on every pull request to `main`. Nothing is selected by changed files: a docs-only or dependency-update pull request runs them all | The job must conclude `success` |
+| Not applicable | No `ci.yml` job is. A path-filtered workflow whose paths did not change is, and none of those is mandatory | It does not start, reports nothing and blocks nothing |
+| Failed | A mandatory job concluded `failure` or `cancelled` | `ci-ok` fails and the merge is blocked |
+| Missing | `ci-ok` never reported on the commit: the run did not start (a `[skip ci]` commit message, a first-time contributor's run waiting for approval, a disabled workflow), or only a manual run exists | The check stays pending and the merge is blocked |
+| Unexpectedly skipped | A mandatory job concluded `skipped` although nothing it needs failed | `ci-ok` and GitHub both count it as passed. It is prevented by construction: `tests/docs/test_merge_gate_contract.py` refuses a job condition that could skip a `ci.yml` job, and `continue-on-error` |
+
+**One case fails open.** Every job, `ci-ok` included, runs only when `github.repository` is
+`MSKazemi/novafabric`. If the repository were renamed or transferred without updating those
+conditions, every job would be skipped, and a skipped required check passes. A rename or transfer
+must update them without a window in which no job runs.
 
 ## Workflow matrix
 
@@ -55,7 +91,7 @@ listed are the values after this change.
 
 | Workflow | Trigger | Jobs | What it gates | Timeout (min) | Permissions | Pinned | Required |
 |---|---|---|---|---|---|---|---|
-| `ci.yml` | PR, push, manual | `lint`, `unit` ×6 shards, `coverage`, `typecheck`, `golden-capsule`, `seal-latency-gate`, `capture-overhead-gate`, `web`, `browser-gates`, `integration`, `ci-ok` | Lockfile sync, ruff, CLI smoke, dashboard API contract version against the previous release tag (`scripts/check_api_contract.py`; `lint` checks out full history for it), the whole pytest suite (90% coverage floor, shard partition), mypy strict, wheel-installed EvidenceLab, replay oracles and MCP evidence-server conformance, seal median latency, capture p95, Astro site build and vitest, the real-browser gates (see below), Postgres integration tier; `ci-ok` fails unless every other job succeeded or was skipped | 10 / 30 / 15 / 15 / 20 / 5 / 10 / 10 / 20 / 20 / 5 | `contents: read` | yes | **release gate** (via `require-green-ci.yml`); `ci-ok` is the check a maintainer can require for merges (see above) |
+| `ci.yml` | PR, push, manual | `lint`, `unit` ×6 shards, `coverage`, `typecheck`, `golden-capsule`, `seal-latency-gate`, `capture-overhead-gate`, `web`, `browser-gates`, `integration`, `ci-ok` | Lockfile sync, ruff, CLI smoke, dashboard API contract version against the previous release tag (`scripts/check_api_contract.py`; `lint` checks out full history for it), the whole pytest suite (90% coverage floor, shard partition), mypy strict, wheel-installed EvidenceLab, replay oracles and MCP evidence-server conformance, seal median latency, capture p95, Astro site build and vitest, the real-browser gates (see below), Postgres integration tier; `ci-ok` fails unless every other job succeeded or was skipped | 10 / 30 / 15 / 15 / 20 / 5 / 10 / 10 / 20 / 20 / 5 | `contents: read` | yes | **release gate** (via `require-green-ci.yml`); `ci-ok` is **required** to merge (see above) |
 | `collector-ci.yml` | PR *(paths)*, push *(paths)* | `Lint`, `Vulnerability Scan`, `Unit Tests`, `Spec Corpus Validation`, `Build Artifacts`, `Security Scan` | Go collector: vet and a spool lock-primitive ban, govulncheck (blocking), `go test -race`, event-envelope corpus fields, binary build, `--help` smoke tests (blocking) plus the OCB distribution build and smoke test, licence allowlist (blocking, `go-licenses check`) | 10 / 10 / 15 / 5 / 20 / 15 (**added**) | `contents: read` | yes | no |
 | `metadata_store_security_gate.yml` | PR *(paths)*, push *(paths)*, manual | `MetadataStore Security Gate` | ruff, mypy on `metadata_store/`, two RLS grep invariants, metadata-store tests (85% floor), SET LOCAL kill proof | 20 (**added**) | `contents: read` | yes | no |
 | `mcp-conformance.yml` | PR *(paths)*, push *(paths)* | `conformance`, `inspector-smoke` | MCP conformance vectors, Server Card validation, MCP proxy tests; the evidence server driven by the pinned MCP Inspector CLI with no network (#245) | 10 / 15 | `contents: read` | yes | no |
@@ -80,7 +116,7 @@ listed are the values after this change.
 | `publish-pypi.yml` | tag `v*`, manual | `ci-green` → `build` → `publish` | Build, twine check, SBOM, SLSA provenance, PyPI trusted publishing (`pypi` environment) | 10 / 10 | workflow `contents: read`; jobs `id-token: write`, `attestations: write` | yes | release |
 | `release-image.yml` | tag `v*`, manual | `ci-green` → `image` | Multi-arch candidate in a job-local registry, trivy CRITICAL gate per platform, then (on a `v*` tag ref only, in the `release` environment) copy by digest to GHCR (and Docker Hub when a token is set), cosign signature, provenance, release tags; a manual run on any other ref is scan-only | 60 | workflow `contents: read`; job `packages`, `id-token`, `attestations` write | yes | release |
 | `publish-chart.yml` | tag `v*`, manual | `ci-green` → `kind` (calls `helm-kind.yml`) → `chart` | Pushes only after the Kind lifecycle passed on the chart packaged at the release version. Helm lint, package, push to GHCR OCI (`release` environment). Never overwrites a published version: it pulls the version first, pushes only when the registry answers "not found", skips the push when the published chart has the same files, and fails on other files or any other registry error | 10 | workflow `contents: read`; job `packages: write` | yes | release |
-| `scheduled-run-alerts.yml` | `workflow_run` (completed) of every scheduled workflow except Scorecard | `alert` | Nothing: when a **scheduled** run fails, times out or fails to start (`startup_failure`), opens one issue per workflow ("Scheduled workflow failing: <name>", label `scheduled-failure`) or comments on the open one; the next successful scheduled run closes it. Alerts for the same workflow and the same `main` commit run one at a time; overlapping alerts at different commits may both open an issue, so after opening one it closes any newer duplicate in favour of the oldest. Other events and conclusions are ignored. Experimental: no scheduled run has exercised it yet | 5 | workflow `{}`; job `issues: write` | yes | no |
+| `scheduled-run-alerts.yml` | `workflow_run` (completed) of every scheduled workflow except Scorecard | `alert` | Nothing: when a **scheduled** run fails, times out or fails to start (`startup_failure`), opens one issue per workflow ("Scheduled workflow failing: <name>", label `scheduled-failure`) or comments on the open one; the next successful scheduled run closes it. Alerts for the same workflow and the same `main` commit run one at a time; overlapping alerts at different commits may both open an issue, so after opening one it closes any newer duplicate in favour of the oldest. Other events and conclusions are ignored. Opening an issue is exercised (#509, opened on the nightly scale gate's failure of 2026-12-05); closing one on a later success has not been observed (#509 was closed by hand) | 5 | workflow `{}`; job `issues: write` | yes | no |
 | `verify-release.yml` | sched (daily), manual | `check` → `smoke`; `check` → `compose` → `compose-smoke`; then `sign` → `attach` | Nothing; it checks a release after publication. `check` takes the `version` input or the latest GitHub Release and the commit its tag points at, and, from a clean runner, checks PyPI (one wheel and one sdist, none yanked, SHA-256 equal to PyPI's, attestation from `publish-pypi.yml` for that tag and commit), the GHCR image (tag digest, cosign signature and attestation from the image workflow for that tag and commit) and the Helm OCI chart (`version`/`appVersion`, every file equal to the chart in the tagged source, and the project image it renders is the image checked). It runs none of the downloaded code, writes `release-manifest.json` from the downloaded files and re-verifies it; a manifest already attached must verify, and the files must verify against it. `smoke`, with no token, installs the checked wheel (wheels only) and runs the checked image (`nova --version`). `compose` builds the Compose bundle from the tagged source, pinned to the checked image digest; `compose-smoke`, with no token, deploys a bundle not attached yet with `scripts/compose_bundle_smoke.py`, then upgrades to it from the newest earlier release's bundle (fetched and signature-checked by `compose`) and rolls back (`--upgrade-from`). `sign` signs the manifest, and the bundle only after `compose-smoke` passed, keyless with cosign; `attach` uploads them and their Sigstore bundles to the GitHub Release without replacing any asset. The daily run attaches when nothing is attached yet; a manual run only when `attach` is set, and only from `main`. A missing or wrong channel fails the run, and the scheduled alert opens an issue. Experimental: its first run attached the signed manifest of v0.109.0 (2026-12-05) | 30 / 15 / 10 / 45 / 10 / 5 | workflow `{}`; `check` `contents: read`, `attestations: read`; `smoke` `{}`; `compose` `contents: read`; `compose-smoke` `{}`; `sign` `id-token: write`; `attach` `contents: write` | yes | no |
 | `ansible.yml` | PR *(paths)*, push *(paths)*, manual | `lint` | The single-host Ansible role in `deploy/ansible/`: `ansible-playbook --syntax-check` on `site.yml`, `restore.yml` and `uninstall.yml`, and `ansible-lint --offline --strict` (production profile). Static only: nothing is installed on a host, so it does not prove that a re-run changes nothing. ansible-core and ansible-lint (GPL-3.0) run as external tools through `uvx`; they are not in `uv.lock` and not shipped | 10 | `contents: read` | yes | no |
 | `iac-validate.yml` | PR *(paths)*, push *(paths)*, manual | `validate` | OpenTofu templates under `deploy/iac/` (experimental), offline: `tofu fmt -check`, `tofu init -backend=false` and `tofu validate` for the provider-neutral module and the AWS and GCP examples, then the module's plan-only `tofu test` contract tests and the examples' `tofu test` against mock providers (the real provider is never started). No cloud credentials, secrets or OIDC token; nothing is applied to a real provider or deployed | 15 | `contents: read` | yes | no |
@@ -330,19 +366,20 @@ so they are listed for review instead of fixed.
 5. **Fixed on 2026-12-02 for the pull-request workflows** (see item 5 of the fixed list above).
    `nightly-scale-gates.yml`, `scorecard.yml` and `cla.yml` still have no group. The first two
    never run on a pull request, so they have no superseded run to cancel.
-6. **Path-filtered workflows cannot simply be made required checks.** These are `collector-ci.yml`,
-   `metadata_store_security_gate.yml`, `mcp-conformance.yml`, `dashboard.yml`,
-   `sdk-ts.yml`, `npm-audit.yml` and `release-toolchain.yml`. A workflow that is skipped by its path filter never
-   reports, so a required check on it would leave unrelated pull requests pending. This bears on
-   any future merge rules.
+6. **Path-filtered workflows cannot simply be made required checks.** These are `airgap-bundle.yml`,
+   `ansible.yml`, `backup-restore-drill.yml`, `collector-ci.yml`, `compose-services.yml`,
+   `dashboard.yml`, `helm-kind.yml`, `iac-validate.yml`, `mcp-conformance.yml`,
+   `metadata_store_security_gate.yml`, `npm-audit.yml`, `release-toolchain.yml` and `sdk-ts.yml`.
+   A workflow that is skipped by its path filter never reports, so a required check on it would leave
+   unrelated pull requests pending. This bears on any future merge rules.
 7. **Fixed by #220: Dependabot now watches the composite actions.** The `github-actions` entry
    lists `/` and `/.github/actions/*`, and the capture action's `setup-uv` pin was moved to the
    v10.4.0 SHA the workflows use. See [Pinned build inputs](#pinned-build-inputs-works-today).
 8. **Fixed on 2026-12-03 for SAST: CodeQL default setup is on** (see the section above), including
    the `actions` language, which analyzes the workflows. Nothing else lints the workflows.
-9. **The repository does not require SHA-pinned actions.** The setting is
-    `sha_pinning_required: false` with `allowed_actions: all`. Every workflow pins today, but
-    nothing outside the tests enforces it.
+9. **Fixed: the repository requires SHA-pinned actions.** The setting is
+    `sha_pinning_required: true` (GitHub API, `actions/permissions`, read 2026-12-08), with
+    `allowed_actions: all`.
 10. **Addressed for scheduled runs: a failed scheduled run now opens an issue.** Before
     `scheduled-run-alerts.yml`, a red scheduled run (the nightly gates, the weekly audits) produced
     no issue and no notification other than GitHub's own email to the person who last edited the
@@ -350,7 +387,8 @@ so they are listed for review instead of fixed.
     2026-11-22). The cause was `pg_restore` 17 on the `ubuntu-latest` image sending
     `SET transaction_timeout` to a Postgres 16 server. It was fixed by pinning the runner (#207).
     The watcher covers every scheduled workflow except Scorecard (informational; see its finding
-    above). It is experimental until a scheduled failure has exercised it. A red push or
+    above). Opening an issue has been exercised once (#509, 2026-12-05); the automatic close on the next
+    successful scheduled run has not been observed, because #509 was closed by hand. A red push or
     pull-request run still notifies only through GitHub's defaults.
 
 ### Release and publish workflows
@@ -371,3 +409,4 @@ Release and publish workflows were audited separately; findings are tracked priv
 | `tests/docs/test_build_inputs_are_pinned.py` | A tag-pinned action in any workflow or composite action, a Dockerfile image without tag and digest, an unverified or piped-to-shell download, an empty checksum `ARG`, an unversioned `uvx` or `go install`, an `npm install`, a composite action outside Dependabot's reach, a `setup-uv` step without an exact `version:` or with one that differs from the image's uv, a tag-only `services:`/`container:`/`docker run` image, an unbounded `[build-system] requires` (#220) |
 | `tests/test_check_api_contract.py` | The `lint` job no longer running `scripts/check_api_contract.py` or no longer checking out full history (the guard needs the release tags); the guard itself letting a removal pass without a MAJOR bump or an addition without a bump (#263) |
 | `tests/docs/test_ci_ok_and_scheduled_alerts.py` | `ci-ok` not needing every other `ci.yml` job, missing `if: always()`, or passing a `failure`/`cancelled` result; `scheduled-run-alerts.yml` watching a list that differs from the scheduled workflows minus Scorecard, acting on non-scheduled runs, writing beyond `issues` or from more than its job, or pasting an expression into its script; both scripts are run against stubbed inputs |
+| `tests/docs/test_merge_gate_contract.py` | `ci-ok` renamed, matrixed or reported by a second job; `ci.yml` not starting on every pull request; a `ci.yml` job that can be skipped or can hide a failure; a gate workflow that needs a secret or write token on a dependency update, or runs outside the public repository; an audit job name the release manifest no longer finds; the unit suite no longer running the license or link gate; a missing check-state row or an incomplete path-filter list on this page |

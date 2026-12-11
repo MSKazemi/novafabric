@@ -231,7 +231,7 @@ def test_the_record_round_trips() -> None:
 
 _WORKLOAD = textwrap.dedent("""
     import os, sys
-    open("result.json", "w").write('{"answer": 42}')
+    open("result.json", "w").write('{"answer": "content-sentinel"}')
     with open(sys.argv[1], "a") as fh:
         fh.write("secret-free row\\n")
 """)
@@ -255,10 +255,11 @@ def test_nova_capture_records_paths_and_digests_never_contents(
     record = parse_record(raw)
     assert record.complete, record
     assert {f.path: f.sha256 for f in record.files} == {
-        "result.json": _sha(b'{"answer": 42}'),
+        "result.json": _sha(b'{"answer": "content-sentinel"}'),
         str(outside / "ledger.txt"): _sha(b"secret-free row\n"),
     }
-    assert b"42" not in raw.replace(_sha(b'{"answer": 42}').encode(), b"")
+    # A sentinel, not a short number: the record holds absolute tmp paths.
+    assert b"content-sentinel" not in raw
     assert b"secret-free row" not in raw
     manifest = yaml.safe_load((capsule / "capsule.yaml").read_text())
     assert manifest["evidence_digests"]["file-effects.json"]["sha256"] == _sha(raw)

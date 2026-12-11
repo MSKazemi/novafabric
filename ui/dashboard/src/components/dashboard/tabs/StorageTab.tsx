@@ -12,6 +12,7 @@ import { useMutation } from '../../../lib/useMutation';
 import { useUrlState } from '../../../lib/useUrlState';
 import TabShell from './TabShell';
 import ActionButton from '../../ui/ActionButton';
+import LoadError from '../../ui/LoadError';
 import DataTable, { type Column } from '../../ui/DataTable';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 
@@ -33,10 +34,14 @@ export default function StorageTab() {
   const [chainLoading, setChainLoading] = useState(true);
   const [chainError, setChainError] = useState<string | null>(null);
   const [runId, setRunId] = useUrlState('run_id', '');
+  const [statsError, setStatsError] = useState<unknown>(null);
+  const [collectorError, setCollectorError] = useState<unknown>(null);
 
   const load = () => {
-    api.storageStats().then(setStats).catch(() => setStats(null));
-    api.collectorStatus().then(setCollector).catch(() => setCollector(null));
+    setStatsError(null);
+    setCollectorError(null);
+    api.storageStats().then(setStats).catch((e) => { setStats(null); setStatsError(e); });
+    api.collectorStatus().then(setCollector).catch((e) => { setCollector(null); setCollectorError(e); });
     setChainLoading(true);
     setChainError(null);
     api.storageManifestChain(50)
@@ -74,7 +79,11 @@ export default function StorageTab() {
       {/* Storage stats */}
       <section className="space-y-2">
         <h3 className="text-xs font-semibold text-[var(--color-text-muted)] uppercase tracking-wider">Object store (WORM)</h3>
-        {stats ? (
+        {statsError ? (
+          <LoadError what="object store statistics" error={statsError} cli="nova storage inspect" />
+        ) : !stats ? (
+          <p className="text-xs text-[var(--color-text-faint)]">Loading…</p>
+        ) : stats.configured !== false ? (
           <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
             <Stat label="Backend" value={stats.backend_type || '—'} />
             <Stat label="Chunks" value={stats.total_chunks ?? '—'} />
@@ -97,7 +106,11 @@ export default function StorageTab() {
       {/* Collector */}
       <section className="space-y-2">
         <h3 className="text-xs font-semibold text-[var(--color-text-muted)] uppercase tracking-wider">Collector</h3>
-        {collector?.detected ? (
+        {collectorError ? (
+          <LoadError what="collector status" error={collectorError} cli="nova collector status" />
+        ) : !collector ? (
+          <p className="text-xs text-[var(--color-text-faint)]">Loading…</p>
+        ) : collector.detected ? (
           <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
             <Stat label="Spool lag" value={collector.spool_lag ?? '—'} />
             <Stat label="Sign p99" value={collector.signing_p99_ms != null ? `${collector.signing_p99_ms} ms` : '—'} />

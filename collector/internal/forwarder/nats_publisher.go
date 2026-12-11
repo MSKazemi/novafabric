@@ -2,6 +2,8 @@ package forwarder
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"time"
 
@@ -47,10 +49,18 @@ func NewNATSPublisher(url, streamName, subjectPrefix string) (*NATSPublisher, er
 
 // Publish sends one event to subject via JetStream, blocking until the server
 // acknowledges persistence (so a publish "success" means the event is durable).
+//
+// The message id is the digest of the bytes, so a re-publish of the same event
+// (a lost ACK, a restart before the spool checkpoint advanced) is stored once
+// within the stream's duplicate window (JetStream default: 2 minutes), and two
+// events that differ are never collapsed, even if they share an event_id. A
+// redelivery after the window is still a duplicate.
 func (p *NATSPublisher) Publish(subject string, eventJSON []byte) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := p.js.Publish(ctx, subject, eventJSON); err != nil {
+	digest := sha256.Sum256(eventJSON)
+	id := jetstream.WithMsgID(hex.EncodeToString(digest[:]))
+	if _, err := p.js.Publish(ctx, subject, eventJSON, id); err != nil {
 		return fmt.Errorf("forwarder: jetstream publish %q: %w", subject, err)
 	}
 	return nil

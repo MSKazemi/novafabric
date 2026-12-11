@@ -149,6 +149,10 @@ never calls that code, so the variable has no effect on it.
   fails, the process exits `1` without advancing it. After a restart the spool resumes
   from the first unacknowledged event, so delivery is at least once and consumers should
   deduplicate by `event_id`.
+- Each publish carries a JetStream message id, the SHA-256 of the event bytes, so the
+  server stores a re-published event once if it arrives within the stream's duplicate
+  window (JetStream default: 2 minutes). A restart that takes longer still produces a
+  duplicate, and the DuckDB and ClickHouse accumulators do not remove it.
 - Connecting to NATS and creating or updating the stream happen once at start (the
   stream step has a 10 s timeout). An unreachable server is an exit `1`, not a retry
   loop.

@@ -435,6 +435,17 @@ export default function RunsTab({
             onOpen={setSelected}
           />
         )}
+        {/* A failed "Load more" (or reload) kept the list as it was and said nothing, so the
+            click looked ignored and the loaded page read as all there is. */}
+        {error && !filterActive && (
+          <p
+            role="alert"
+            className="shrink-0 border-b border-[var(--color-border)] bg-[var(--color-danger-tint)] px-3 py-1.5 text-[11px] font-mono text-[var(--color-status-failure)]"
+          >
+            Loading runs failed ({error}). The list shows what loaded before and may be
+            incomplete or out of date.
+          </p>
+        )}
         <RunList
           visibleRuns={visibleRuns}
           loadedCount={runs.length}

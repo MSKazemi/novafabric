@@ -333,6 +333,12 @@ database its `CREATE … IF NOT EXISTS` statements change nothing.
   `unrecognized configuration parameter "app.current_tenant_id"` and the whole
   migration rolls back. Nothing is changed and the init container fails. Run
   that first migration once as a role with `BYPASSRLS`, or as an administrator.
+  If such a role has `app.current_tenant_id` set for its session (a role or
+  database default, `PGOPTIONS`, a session handed over by a pooler), the copy
+  would see that one tenant's rows and the rebuild would drop the others, so
+  `v002` and `v004` refuse before changing anything: `Refusing to rebuild runs:
+  row-level security applies to the migrating role …`. Clear the setting and use
+  a superuser or `BYPASSRLS` role.
 
 ---
 

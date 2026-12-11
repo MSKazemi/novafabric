@@ -12,13 +12,22 @@ than an artefact of the harness.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
 # The workload needs the optional `openai` extra; httpx drives every fake transport.
 pytest.importorskip("openai")
 pytest.importorskip("httpx")
 
-from replay.fidelity._harness import SCENARIOS, Corpus  # noqa: E402
+from replay.fidelity._harness import (  # noqa: E402
+    APP_SOURCES_CHANGED,
+    APP_SOURCES_RECORDED,
+    SCENARIOS,
+    Corpus,
+    app_sources_output_digest,
+)
 
 #: One xdist group: the session-scoped corpus (conftest.py) is then built once per
 #: worker instead of once per worker that happens to receive a fidelity test.
@@ -143,6 +152,32 @@ def test_s9_unserved_ollama_call_is_refused_before_anything_runs(corpus: Corpus)
     assert not score.replay.started
     assert score.replay.model_hits == 0
     assert score.verdict == "refused"
+
+
+def test_s14_changed_inputs_reach_the_outcome_and_are_not_scored_faithful(
+    corpus: Corpus,
+) -> None:
+    """No clock / RNG / id seam: the model answers are served, the drawn values are not."""
+    score = corpus.score("S14")
+    assert score.capture.output_digest == app_sources_output_digest(APP_SOURCES_RECORDED)
+    assert score.replay.output_digest == app_sources_output_digest(APP_SOURCES_CHANGED)
+    assert score.replay.finished and score.replay.exit_code == 0
+    assert score.replay.live == {"model": 0, "tool": 0, "network": 0, "side_effects": 0}
+    assert score.verdict == "diverged"
+    # E7: the process succeeded, and the report does not call the outcome faithful.
+    assert score.report["status"] == "success"
+    assert score.report["fidelity_verdict"] == "diverged", score.report
+    assert score.report["fidelity_failing"] == ["file_effects"], score.report
+
+
+def test_s14_replay_does_not_substitute_the_standard_library_sources(corpus: Corpus) -> None:
+    """``time_ns``, ``random`` and ``uuid4`` are read again at replay, not replayed."""
+    corpus.score("S14")
+    base: Path = corpus.captured("S14").base
+    (recorded,) = (base / "draws.capture").read_text().splitlines()
+    (replayed,) = (base / "draws.replay").read_text().splitlines()
+    for source in ("time_ns", "random", "uuid4"):
+        assert json.loads(recorded)[source] != json.loads(replayed)[source], source
 
 
 # ── E7 report truthfulness: the true behaviour, xfail until fixed ────────────

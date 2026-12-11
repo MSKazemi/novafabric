@@ -18,11 +18,13 @@ import pytest
 
 from replay.fidelity import _report
 from replay.fidelity._harness import (
+    APP_SOURCES_CHANGED,
     REPLAY_BUDGET_S,
     SCENARIOS,
     PhaseObservation,
     Scenario,
     Score,
+    app_sources_output_digest,
     classify,
 )
 
@@ -204,7 +206,13 @@ def _control_entry(name: str) -> dict[str, Any]:
     if name == "report-only:S6b":
         return {"oracle": "live-unreported", "report_only": "faithful"}
     verdict = sorted(_report.REQUIRED_CONTROLS[name])[0]
-    return {"verdict": verdict, "live": None, "outcome_equal": False, "report": None}
+    return {
+        "verdict": verdict,
+        "live": None,
+        "outcome_equal": False,
+        "report": None,
+        "replay_output_digest": _report.CONTROL_REPLAY_DIGESTS.get(name),
+    }
 
 
 def _good_controls() -> dict[str, Any]:
@@ -544,7 +552,9 @@ def test_required_controls_are_exactly_the_ones_the_controls_module_records() ->
     source = (Path(__file__).parent / "test_fidelity_controls.py").read_text()
     recorded = set(re.findall(r'_record\(corpus, "([^"{]+)"', source))
     shaped = set(re.findall(r'_record\(corpus, f"([^"{]+):\{sid\}"', source))
+    per_source = set(re.findall(r'_record\(corpus, f"([^"{]+):\{source\}"', source))
     expected = recorded | {f"{name}:{sid}" for name in shaped for sid in ("S10", "S11", "S12")}
+    expected |= {f"{name}:{app}" for name in per_source for app in ("clock", "rng", "uuid")}
     expected.add("report-only:S6b")  # recorded through a dict literal, not _record()
     assert set(_report.REQUIRED_CONTROLS) == expected
 
@@ -664,6 +674,73 @@ def test_headline_separates_faithful_refused_and_live_reported_surfaces() -> Non
     assert h["surfaces"] == 3 and h["met_preregistration"] == 3
     assert (h["faithful"], h["correctly_refused"], h["live_reported"]) == (1, 1, 1)
     assert h["faithful"] < h["met_preregistration"]
+
+
+def test_headline_counts_a_preregistered_divergence_as_diverged_not_as_a_replay() -> None:
+    """S14 meets its pre-registration by NOT being reproduced: its own class."""
+    diverged = _summary("S14", output_digest=app_sources_output_digest(APP_SOURCES_CHANGED))
+    assert diverged["verdict"] == "diverged"
+    report = _ok_report_from(_summary("S1"), diverged)
+    h = report["headline"]
+    assert h["surfaces"] == h["met_preregistration"] == 2
+    assert (h["faithful"], h["diverged"], h["mixed"]) == (1, 1, 0)
+    assert "1 as diverged" in _report.render_markdown(report)
+
+
+def test_a_surface_registered_as_diverged_fails_when_it_comes_back_faithful() -> None:
+    """If replay starts supplying these values, the registration must be revisited."""
+    report = _ok_report_from(_summary("S14"))
+    assert report["surfaces"][SCENARIOS["S14"].surface]["status"] == "UNEXPECTED"
+    assert report["ok"] is False
+
+
+@pytest.mark.parametrize("digest", [None, "another-output"])
+def test_a_divergence_other_than_the_registered_one_is_not_a_met_preregistration(
+    digest: str | None,
+) -> None:
+    """A replay that wrote nothing, or something unforeseen, also reads ``diverged``."""
+    summary = _summary("S14", output_digest=digest)
+    assert summary["verdict"] == "diverged"
+    report = _ok_report_from(summary)
+    row = report["surfaces"][SCENARIOS["S14"].surface]
+    assert (row["met_preregistration"], row["unexpected"]) == (0, 1)
+    assert row["status"] == "UNEXPECTED" and report["ok"] is False
+    assert report["headline"]["diverged"] == 0
+
+
+@pytest.mark.parametrize("source", ["clock", "rng", "uuid"])
+def test_a_changed_source_control_that_diverged_some_other_way_fails(source: str) -> None:
+    controls = _good_controls()
+    controls[f"changed-source:{source}"]["replay_output_digest"] = None
+    report = _ok_report(controls=controls)
+    assert report["controls"][f"changed-source:{source}"]["status"] == "FAILED"
+
+
+def test_a_surface_with_a_diverged_and_a_faithful_scenario_is_not_counted_as_diverged() -> None:
+    other = dataclasses.replace(SCENARIOS["S1"], sid="S98", surface=SCENARIOS["S14"].surface)
+    SCENARIOS["S98"] = other
+    try:
+        diverged = _summary(
+            "S14", output_digest=app_sources_output_digest(APP_SOURCES_CHANGED)
+        )
+        headline = _ok_report_from(diverged, _summary("S98"))["headline"]
+    finally:
+        del SCENARIOS["S98"]
+    assert (headline["diverged"], headline["mixed"] + headline["unexpected"]) == (0, 1)
+
+
+def test_an_unregistered_divergence_is_counted_as_unexpected_not_as_diverged() -> None:
+    headline = _ok_report_from(_summary("S1", output_digest="another-output"))["headline"]
+    assert (headline["unexpected"], headline["diverged"]) == (1, 0)
+
+
+def test_the_raw_draws_files_are_retained_as_evidence(tmp_path: Path) -> None:
+    scenario = tmp_path / "root" / "S14"
+    scenario.mkdir(parents=True)
+    (scenario / "draws.replay").write_text("{}\n")
+    manifest = _report.collect_evidence(tmp_path / "root", tmp_path / "kept")
+    assert list(manifest) == ["S14/draws.replay"]
+    assert _report.verify_evidence(tmp_path / "kept", manifest) == []
 
 
 def test_markdown_states_that_met_preregistration_is_not_all_faithful() -> None:

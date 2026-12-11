@@ -21,8 +21,13 @@
  * handshake), and prepending to the cleared list would show rows under "access
  * refused". The stream is deliberately not closed: dropping is enough, and the
  * next successful reload is a full first page, so nothing dropped is missed.
+ *
+ * The stream pushes every new run, whatever is searched for. While a search,
+ * status or date filter is applied a pushed run is therefore not prepended: the
+ * first page is asked again with the same query, at most once per
+ * `LIVE_QUERY_SYNC_MS`, so the server alone decides what matches.
  */
-import { useState, useEffect, useCallback, useRef, type Dispatch, type SetStateAction } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, type Dispatch, type SetStateAction } from 'react';
 import { api, getConnection, openManagedRunStream, type RunStreamHandle } from '../../../../lib/api';
 import type { RunSummary } from '../../../../lib/api';
 import { withBearer } from '../../../../lib/bearer';
@@ -35,6 +40,9 @@ const PAGE_SIZE = 50;
 
 /** `/api/runs/cost-summary` answers for at most 100 run ids per request. */
 export const COST_SUMMARY_BATCH = 100;
+
+/** While a query is applied, pushed runs are re-asked for at most this often (ms). */
+export const LIVE_QUERY_SYNC_MS = 1000;
 
 /**
  * Run ids whose cost still needs fetching: those not asked about yet, plus
@@ -142,18 +150,25 @@ export function useRunSearch({
     dispatchLive({ type: 'refused', at: Date.now() });
   }, [dispatchLive]);
 
+  /** The query of the applied search and filters, as `searchRuns` takes it. */
+  const query = useMemo(() => ({
+    limit: PAGE_SIZE,
+    q: search.trim() || undefined,
+    status: statusFilter !== 'all' ? statusFilter : undefined,
+    since: since || undefined,
+    until: endOfDay(until),
+  }), [search, statusFilter, since, until]);
+  const queryRef = useRef(query);
+  useEffect(() => { queryRef.current = query; }, [query]);
+  const runsRef = useRef(runs);
+  useEffect(() => { runsRef.current = runs; }, [runs]);
+
   const refresh = useCallback(async () => {
     const mine = ++generation.current;
     setError(null);
     setNextCursor(null);
     try {
-      const r = await api.searchRuns({
-        limit: PAGE_SIZE,
-        q: search.trim() || undefined,
-        status: statusFilter !== 'all' ? statusFilter : undefined,
-        since: since || undefined,
-        until: endOfDay(until),
-      });
+      const r = await api.searchRuns(query);
       if (mine !== generation.current) return;
       refusedRef.current = false;
       setRuns(r.items);
@@ -175,7 +190,7 @@ export function useRunSearch({
         }
       }
     }
-  }, [onCountChange, search, since, until, statusFilter, dispatchLive, refuse]);
+  }, [onCountChange, query, dispatchLive, refuse]);
   const refreshRef = useRef(refresh);
   useEffect(() => { refreshRef.current = refresh; }, [refresh]);
 
@@ -184,20 +199,16 @@ export function useRunSearch({
     const mine = generation.current;
     setLoadingMore(true);
     try {
-      const r = await api.searchRuns({
-        limit: PAGE_SIZE,
-        cursor: nextCursor,
-        q: search.trim() || undefined,
-        status: statusFilter !== 'all' ? statusFilter : undefined,
-        since: since || undefined,
-        until: endOfDay(until),
-      });
+      const r = await api.searchRuns({ ...query, cursor: nextCursor });
       if (mine !== generation.current) return; // the list was refreshed meanwhile
       // Bounded (LIVE_RUNS_MAX): a page that does not fit loses its oldest rows,
       // and `capped` then stops further loads, so the stale cursor is never used.
       setRuns(prev => appendBounded(prev, r.items, LIVE_RUNS_MAX).items);
       setNextCursor(r.next_cursor);
       setHasMore(r.next_cursor !== null);
+      // A retried page that answered ends the failure it reported. A failed refresh
+      // cannot be hidden here: it clears the cursor, so no load-more runs after one.
+      setError(null);
     } catch (e) {
       if (mine === generation.current) {
         if (isRefusal(e)) refuse(e.message);
@@ -206,11 +217,56 @@ export function useRunSearch({
     } finally {
       setLoadingMore(false);
     }
-  }, [nextCursor, loadingMore, capped, search, since, until, statusFilter, refuse]);
+  }, [nextCursor, loadingMore, capped, query, refuse]);
 
   useEffect(() => { refresh(); }, [refresh, refreshTick]);
   // Keep ref current so the SSE callback (captured once) always calls the latest prop
   useEffect(() => { onCountChangeRef.current = onCountChange; }, [onCountChange]);
+
+  // Pushed runs under an applied query: one timer, one request at a time.
+  const syncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const syncing = useRef(false);
+  const syncAgain = useRef(false);
+  const syncBroke = useRef(false);
+  const scheduleSync = useCallback(() => {
+    if (syncing.current) { syncAgain.current = true; return; }
+    if (syncTimer.current) return;
+    syncTimer.current = setTimeout(async () => {
+      syncTimer.current = null;
+      syncing.current = true;
+      const mine = generation.current;
+      try {
+        const r = await api.searchRuns(queryRef.current);
+        if (mine !== generation.current || refusedRef.current) return;
+        const listed = new Set((runsRef.current ?? []).map(x => x.run_id));
+        // A full page with nothing already listed: more matched than it holds.
+        if (r.next_cursor !== null && listed.size > 0 && !r.items.some(x => listed.has(x.run_id))) {
+          void refreshRef.current();
+          return;
+        }
+        setRuns(prev => [...r.items].reverse().reduce(
+          (list, run) => prependBounded(list, run, LIVE_RUNS_MAX, x => x.run_id, selectedRef.current),
+          prev ?? [],
+        ));
+        totalApproxRef.current = r.total_approx;
+        setTotalApprox(r.total_approx);
+        onCountChangeRef.current?.(r.total_approx);
+        // Only now is the list current; `synced` also clears this query's own earlier failure.
+        dispatchLive({ type: syncBroke.current ? 'synced' : 'stream-message', at: Date.now() });
+        syncBroke.current = false;
+      } catch (e) {
+        if (mine !== generation.current) return;
+        if (isRefusal(e)) refuseRef.current(e.message);
+        else {
+          syncBroke.current = true;
+          dispatchLive({ type: 'sync-failed', at: Date.now() });
+        }
+      } finally {
+        syncing.current = false;
+        if (syncAgain.current) { syncAgain.current = false; scheduleSync(); }
+      }
+    }, LIVE_QUERY_SYNC_MS);
+  }, [dispatchLive]);
 
   // SSE live stream — prepend newly-captured runs (B-3), bounded to LIVE_RUNS_MAX
   // (the oldest drop off the tail). The managed stream reconnects with jittered
@@ -225,6 +281,8 @@ export function useRunSearch({
     const handle = openManagedRunStream(
       (newRun) => {
         if (refusedRef.current) return; // refused: nothing may be shown until a load succeeds
+        const { q, status, since: from, until: to } = queryRef.current;
+        if (q || status || from || to) { scheduleSync(); return; }
         setRuns(prev => prependBounded(prev, newRun, LIVE_RUNS_MAX, r => r.run_id, selectedRef.current));
         dispatchLive({ type: 'stream-message', at: Date.now() });
         const next = totalApproxRef.current + 1;
@@ -252,7 +310,12 @@ export function useRunSearch({
       },
     );
     sseRef.current = handle;
-    return () => { handle.close(); setLiveConnected(false); };
+    return () => {
+      handle.close();
+      setLiveConnected(false);
+      if (syncTimer.current) { clearTimeout(syncTimer.current); syncTimer.current = null; }
+      syncAgain.current = false;
+    };
   // only open once; don't re-open on filter changes
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

@@ -130,6 +130,13 @@ def _swap(op: Any, *, pkey_columns: str, dedupe_on: str) -> None:
     sharing a timestamp then collide and the copy aborts halfway. Caught by
     ``test_v004_downgrade_returns_to_the_narrow_key``.
     """
+    from novafabric.metadata_store.migrations._copy_guard import (  # noqa: PLC0415
+        refuse_partial_copy,
+    )
+
+    # A copy that row-level security narrows to one tenant would drop every other
+    # tenant's rows with the old table; refuse before changing anything.
+    refuse_partial_copy(op, "runs")
     op.execute("DROP TABLE IF EXISTS runs_rekeyed CASCADE")
     _create_runs(op, "runs_rekeyed", pkey_columns=pkey_columns)
 

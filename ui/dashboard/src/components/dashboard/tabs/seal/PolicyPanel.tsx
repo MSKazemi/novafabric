@@ -2,15 +2,26 @@
 // (dashboard-modernization split).
 import type { SealPolicyResponse } from '../../../../lib/api';
 import EmptyState from '../../../ui/EmptyState';
+import LoadError from '../../../ui/LoadError';
 import { fmt } from './helpers';
 
-export default function PolicyPanel({ policy, error }: { policy: SealPolicyResponse | null; error: string | null }) {
+export default function PolicyPanel({ policy, error }: { policy: SealPolicyResponse | null; error: unknown }) {
   const labelClass = 'text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]';
   const valueClass = 'text-xs font-mono text-[var(--color-text)]';
 
-  // Unconfigured (200 with configured:false) or a genuine fetch error both
-  // render the same "no policy yet" empty state.
-  if (error || (policy && (policy.configured === false || !policy.predicate))) {
+  // "No policy yet" is the server's 200 with configured:false, never a failed read.
+  if (error) {
+    return (
+      <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4">
+        <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--color-text-faint)] mb-3">
+          Promotion Policy
+        </p>
+        <LoadError what="the promotion policy" error={error} cli="nova policy --help" />
+      </div>
+    );
+  }
+
+  if (policy && (policy.configured === false || !policy.predicate)) {
     return (
       <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4">
         <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--color-text-faint)] mb-3">

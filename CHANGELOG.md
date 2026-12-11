@@ -11,8 +11,55 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+### Changed
+
+
+- **Docs: what GitHub enforces on a merge to `main` (#216).** `SECURITY.md` said that
+  HIGH/CRITICAL audit findings block merges and that `main` had no required status check; both
+  were wrong. `main` requires `ci-ok`, which also carries the Python license policy and the link
+  check; `pip-audit` and `npm audit` do not block a merge, and no approving review is required.
+  `docs/ci.md` now defines what happens to a failed, missing or skipped check. `SECURITY.md` now
+  lists all four npm lockfiles the audit covers (it named three), and `docs/ci.md` says that
+  `scheduled-run-alerts.yml` has opened an issue on a real failure (#509) but that closing one
+  automatically has not been observed. No workflow or repository setting changed.
 ### Fixed
 
+- **Dashboard Runs tab: a failed "Load more" now says so.** The page's error was shown only
+  when no list had loaded, so a failed **Load more** left the list as it was with no
+  message: the click looked ignored and the loaded page read as all there is. A "Loading
+  runs failed (…)" line now sits above the list, and a retried page that answers clears it.
+
+- **Console: the live Runs list respects the applied search and filters (#282).** The run
+  stream pushes every new run, and the list prepended each one, so with a status, text or date
+  filter applied it showed runs that did not match. While a filter is applied the list now asks
+  the server for the first page again, at most once a second, and adds only what it returns;
+  pages already loaded are kept.
+- **The Ops tab no longer shows `0/0 ok` when diagnostics fail (#312, partial).** A failed
+  doctor request now reads "Diagnostics unavailable" with the reason, a report whose overall
+  verdict is a failure says so, and a failed daemon status request reads `Status unknown`
+  instead of `Not running`.
+- **A refused or failed read is no longer shown as "nothing configured" (dashboard).** The
+  promotion policy, object store, collector and backup panels reported an error as no policy,
+  not configured, no collector, or loading without end. They now say it was refused or failed,
+  with the server's reason and a terminal command.
+- **The completeness assertion declares the records capture lost (ADR-0087).**
+  `nova evidence completeness` read drop counts from a manifest field that capture never
+  writes, so a capsule that had lost records to a full disk asserted
+  `dropped_counts: {}`, signed or not, and a safety case could treat it as supporting
+  evidence. The counts now come from `capture-health.json`; a report that cannot be read as
+  one fails the command (exit 2). `event_counts` and the time window now include every
+  stream capture writes. Assertions computed with an earlier version should be recomputed.
+  An empty map still does not prove that nothing was lost (see the CLI reference).
+- **The spool forwarder no longer stores a re-published event twice.** Each JetStream
+  publish carries the digest of the event as its message id, so a retry after a lost ACK
+  is de-duplicated within the stream's duplicate window.
+- **MetadataStore migrations `v002`/`v004` no longer drop other tenants' runs.** Both rebuild
+  `runs` by copying its rows into a new table and dropping the old one, and the copy reads
+  through forced row-level security. A migrating role without `BYPASSRLS` whose session had
+  `app.current_tenant_id` set (a role or database default, `PGOPTIONS`, a pooled session) copied
+  that one tenant's rows, dropped every other tenant's, and the migration reported success. The
+  revisions now refuse before changing anything; a superuser or `BYPASSRLS` role, or an unset
+  setting, behaves as before.
 - **CLI messages print paths and reports as written, never re-wrapped.** `nova replay --dry-run`
   wrapped long policy-report lines on an 80-column console, so the printed report no longer matched
   `dry_run_report.txt`; `nova capture --emit-otel-genai`, the "not found" errors of `nova drift`,
