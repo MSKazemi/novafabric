@@ -4,7 +4,7 @@ region             = "eu-south-1"
 vpc_id             = "vpc-0123456789abcdef0"
 subnet_id          = "subnet-0123456789abcdef0"
 ami_id             = "ami-0123456789abcdef0" # an Ubuntu 24.04 LTS AMI for the region
-novafabric_version = "0.110.0"
+novafabric_version = "0.111.0"
 
 # Nothing is reachable from outside until you name ranges:
 # admin_cidrs  = ["203.0.113.0/24"]   # SSH

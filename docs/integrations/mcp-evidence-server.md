@@ -48,7 +48,7 @@ child directories** are capsules (`~/.novafabric/capsules` is where `nova captur
 default). Repeat `--scope` to allow more than one directory, up to 16. Each is resolved once to its
 real path when the server starts. The filesystem root is refused.
 
-`--call-timeout SECONDS` (on `main`, not in v0.110.0) sets the wall-clock limit of one tool call: 60 seconds by default, more
+`--call-timeout SECONDS` (new in v0.111.0, not in v0.110.0) sets the wall-clock limit of one tool call: 60 seconds by default, more
 than 0 and at most 3600. A call still running at the limit is answered with a `timeout` tool error
 and its result is discarded, so a slow disk or a very large capsule never produces a late or
 partial answer. Python cannot stop the running call, so it carries on until its read returns.
@@ -89,7 +89,7 @@ Desktop, Cursor, VS Code), what was verified with each, and troubleshooting are 
 
 ## Tools
 
-**Not all of this is released yet** (as of 2026-12-10). v0.110.0, the latest release on PyPI, has three tools: `list_capsules`, `get_capsule_summary` and `verify_capsule`. `diff_capsules`, `get_capsule_lineage` and `--call-timeout` are on `main` and ship in the next release.
+**Two tools and one option are new in v0.111.0.** v0.110.0 has three tools: `list_capsules`, `get_capsule_summary` and `verify_capsule`. `diff_capsules`, `get_capsule_lineage` and `--call-timeout` first ship in v0.111.0.
 
 All five tools are declared `readOnlyHint: true`, `destructiveHint: false`,
 `idempotentHint: true`, `openWorldHint: false`, and accept no arguments other than the ones listed.
@@ -234,7 +234,7 @@ The server speaks both kinds of MCP revision, and one process serves either or b
 
 | Revision | How a client starts | Methods |
 |---|---|---|
-| `2026-07-28` (on `main`, not in v0.110.0) | No handshake. Each request carries `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities` in `params._meta`. | `server/discover`, `tools/list`, `tools/call` |
+| `2026-07-28` (new in v0.111.0, not in v0.110.0) | No handshake. Each request carries `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities` in `params._meta`. | `server/discover`, `tools/list`, `tools/call` |
 | `2025-11-25`, `2025-06-18`, `2025-03-26` | `initialize` | `initialize`, `ping`, `tools/list`, `tools/call` |
 
 For `2026-07-28`:
@@ -253,7 +253,7 @@ For the older revisions, if `initialize` asks for a revision not listed above, t
 with `2025-11-25`, and the client decides whether to continue.
 
 The server handles one request at a time, in the order received. In every revision it honours
-`notifications/cancelled` (on `main`, not in v0.110.0, which ignores it):
+`notifications/cancelled` (new in v0.111.0; v0.110.0 ignores it):
 
 - A request cancelled while it waits its turn is never run.
 - A request cancelled while it runs is never answered. The tool itself is not interrupted,

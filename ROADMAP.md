@@ -83,6 +83,23 @@ Ten more accepted-ADR slices, all **experimental**, none changing `schemas/run-c
 | 0306 slice 1 | Python functions declared with `record.tool` are captured as `transport: python` tool records and served by mocked replay before the body runs, one-to-one, fail-closed (`tool_result_not_servable`), `--permissive` gated by the safety ladder; per-surface tool counters; indexed tool matcher | `novafabric.capture.record.tool`, `replay_contract.tool_calls_by_surface` / `tool_calls_refused`, `docs/architecture/replay-modes.md#support-matrix` | **experimental** (v0.105.0). Payloads kept only at `forensic`/`air_gapped`; non-JSON results not servable; nested boundaries not servable in v0.105.0 (served since slice 4, v0.106.0); ~~slice 2~~ shipped (row below), slice 3 (framework seams) planned, ~~slice 4~~ landed in v0.106.0 (row below) |
 | 0306 slice 2 | `replay.yaml` `tool_overrides` enforced inside the mocked replay on MCP and `record.tool` (one decision shared with `--dry-run`, pinned dry-run == replay over every override × surface × flag); a capsule's restriction holds even under `--permissive`, its permission needs the operator's ladder flag; a strict replay refuses to start when an `allow: false` cannot be enforced (`ToolOverrideUnenforceable`, exit 3); `--permissive` runs an unmatched MCP call live only with `--allow-unknown-mutation` (behaviour change) | `nova replay` (`--permissive`, `--allow-*`, `--dry-run`), `replay_contract.tool_overrides`, divergence `override_unenforceable` | **experimental** (v0.105.0). Overrides are not enforced in `--mode intervention` (no tool dispatcher); a capsule-supplied class is never used to permit; slice 3 (framework seams) planned; ~~nested coverage, echo check, redact-then-hash for MCP~~ landed in v0.106.0 as slice 4 (row below) |
 
+### Landed — v0.111.0 (2026-12-11)
+
+Report what could not be read; stop calling it verified. A hardening and correctness release
+(experimental unless marked): readers, exporters and verifiers across the CLI and both servers name a
+file, store or seal they could not read instead of treating it as empty, complete or verified;
+`nova serve` caps request bodies at 16 MiB by default, refuses `?token=` on plain HTTP routes and no
+longer prints its admin token to a non-interactive stdout (works today); mocked and intervention replay
+check a sealed capsule's seal before anything runs; `nova api-proxy` and the HTTP MCP proxy relay a
+streamed answer as it arrives; a server can revoke an offline token itself, and OIDC tokens must carry
+`sub` and `iat`; seal bypasses respect the policy's `--bypass-valid-hours` and sign their start
+(works today); the MCP evidence server gains `diff_capsules`, `get_capsule_lineage`, `--call-timeout`
+and MCP `2026-07-28`; the Kubernetes runner can fill a variable from a `Secret` (`secret_env`); the
+Helm chart keeps its data volumes on `helm uninstall`, its Kind job pins Kubernetes 1.37 and a chart is
+pushed only after that lifecycle passes; the Compose release bundle is built, deployed on a clean runner,
+signed and attached to the GitHub Release, with a post-publication check that signs the release
+manifest. Full list: CHANGELOG `[0.111.0]` and [docs/releases/v0.111.0.md](docs/releases/v0.111.0.md).
+
 ### Landed — v0.110.0 (2026-12-04)
 
 Operable on one host and checkable end to end. Highlights (experimental unless marked): a Helm
@@ -171,10 +188,10 @@ These are known limits left after the review batch in CHANGELOG `[0.108.0]` (and
 | `extra_env` from the environment | `--runner-option extra_env=K=V` puts the value in `nova capture`'s argv; a bare `extra_env=NAME` would copy it from the submitting shell (needs a CLI ADR). The JSON form is **resolved** (parsed strictly) | planned |
 | Capture-level enforcement | `minimal`/`standard` do not reduce capture. `GET /api/policy/capture-level` already says so: it returns `allowlist_enforced: false` and, per level, `enforcement.<level>.enforced` (only `forensic` and `air_gapped` change behaviour) | planned |
 | ~~Workload-process capture drops in `capture-health.json`~~ | **Resolved:** the workload hands its drop counts to the orchestrator at exit (`runners/_sitecustomize.py`, `capture/workload_health.py`), merged before the health file is written, labelled unverified; a process that ends with `os._exit` or is killed still loses them (re-checked 2026-12-08) | resolved |
-| ~~`openai.DefaultAioHttpClient` double network events~~ | **Resolved (unreleased):** the httpx hook claims the one request it sends and the aiohttp hook passes it through, so one call is one wire record and one network event; other aiohttp requests are still recorded. Left: a redirect httpx follows itself records the next hop through aiohttp too (`tests/capture/test_httpx_over_aiohttp_recorded_once.py`) | resolved |
+| ~~`openai.DefaultAioHttpClient` double network events~~ | **Resolved in v0.111.0:** the httpx hook claims the one request it sends and the aiohttp hook passes it through, so one call is one wire record and one network event; other aiohttp requests are still recorded. Left: a redirect httpx follows itself records the next hop through aiohttp too (`tests/capture/test_httpx_over_aiohttp_recorded_once.py`) | resolved |
 | Hard links inside a capsule | Not detected by exporters (mitigated by `fs.protected_hardlinks`) | documented limit |
 | Opt-in dual-approval hold release | ADR-0031 §3 promises "dual-approval if configured"; nothing implements it (release is `admin` now) | planned |
-| Erasure replay on restore | **Unreleased:** completed `nova pii erase` / REST / queue erasures log a key fingerprint that restore replays. Erasures logged before that carry none and are counted, not replayed; sweep receipt paths (`erasure_receipt_ref`) are still absolute | works today (unreleased); absolute receipt paths planned |
+| Erasure replay on restore | **New in v0.111.0:** completed `nova pii erase` / REST / queue erasures log a key fingerprint that restore replays. Erasures logged before that carry none and are counted, not replayed; sweep receipt paths (`erasure_receipt_ref`) are still absolute | works today (v0.111.0); absolute receipt paths planned |
 | ~~Rollback evidence survives a SQLite→Postgres migration~~ | **Resolved:** `nova migrate-to-postgres` copies `asset_status_history` | resolved |
 | Per-track Alembic version table | Registry keeps `alembic_version`; the MetadataStore track moves to its own version table by an idempotent one-time stamp move that refuses ambiguous states; container init runs both tracks | works today (v0.110.0) |
 | Capture tamper sweep under a live child | A process the workload leaves running can re-plant a link after the sweep (refused, never followed; capture may stop with an error) | documented limit |
@@ -185,13 +202,13 @@ These are known limits left after the review batch in CHANGELOG `[0.108.0]` (and
 | ~~`capsule_migration` edge type~~ | **Resolved:** `migration_source` is an additive lineage `edge_type` (ADR-0034 §6) | resolved |
 | ~~Writers never write through a link~~ | **Resolved:** both writers open the file through `_capsule_fs.open_capsule_member_for_write`, which refuses a symlink (`registry/service.py`, `energy/_attribution.py`; re-checked 2026-12-08) | resolved |
 | ~~Collector 500 on an event without `event_type`~~ | **Resolved:** a malformed event is refused with 422 and the batch is not stored | resolved |
-| ~~Stream relay in `nova api-proxy` and the HTTP MCP proxy~~ | **Resolved (unreleased):** both relay an SSE answer as it arrives (`tests/test_api_proxy_stream_relay.py`, `tests/test_mcp_proxy_http_stream_relay.py`); headers are relayed since v0.108.0. Left: the HTTP MCP proxy proxies POST only (a GET for a server-initiated stream gets 501) | resolved |
+| ~~Stream relay in `nova api-proxy` and the HTTP MCP proxy~~ | **Resolved in v0.111.0:** both relay an SSE answer as it arrives (`tests/test_api_proxy_stream_relay.py`, `tests/test_mcp_proxy_http_stream_relay.py`); headers are relayed since v0.108.0. Left: the HTTP MCP proxy proxies POST only (a GET for a server-initiated stream gets 501) | resolved |
 | `novafabric-hpc-hub` | The binary is a stub that exits `1` as not implemented (subscribe, sign, publish to Kafka are not written) | future design |
 | Streaming evidence-fabric rebuild | `nova collector rebuild` drains the whole JetStream buffer into one in-memory list (`OffsetReplayRebuilder.drain`) before it writes any partition, so its memory grows with the stream. Writing each event to its run partition as it arrives (`rebuild_from_events` already accepts any iterable) is the intended design; nothing implements it yet | future design |
 | KMS keystore for the collector's `novaseal_batch_signer` | `keystore_endpoint` is refused: the config has no fields for the mTLS client certificate; only `local_wal` (dev) works | planned |
 | `capsule_verified` for unsealed derived exports | Annex IV and NIS2 mark values derived from an unsealed capsule `capsule_verified` (a re-performable derivation, ADR-0197); whether that should require a verifying seal changes five test files and the ADR | owner decision |
 | SAML session credential | A verified SAML assertion answers `501 saml_session_unavailable` until the session credential is decided | owner decision |
-| ~~`deploy/hpc/epilog.sh` flush~~ | **Resolved (unreleased):** checked against natscli 0.5.1, which has no `stream flush` ("expected command but got flush"), so the epilog never flushed anything. It now sends one wall-clock-capped `$JS.API.STREAM.INFO` request, logs the answer and says it drains nothing (`tests/deploy/test_hpc_epilog.py`, under sh, dash and busybox). Still open: nothing creates the per-job stream, and a real drain waits for the leaf node (`novafabric-hpc-hub`, future design) | resolved |
+| ~~`deploy/hpc/epilog.sh` flush~~ | **Resolved in v0.111.0:** checked against natscli 0.5.1, which has no `stream flush` ("expected command but got flush"), so the epilog never flushed anything. It now sends one wall-clock-capped `$JS.API.STREAM.INFO` request, logs the answer and says it drains nothing (`tests/deploy/test_hpc_epilog.py`, under sh, dash and busybox). Still open: nothing creates the per-job stream, and a real drain waits for the leaf node (`novafabric-hpc-hub`, future design) | resolved |
 | Lineage JanusGraph batch checks | Need a live graph to reproduce | planned |
 
 ### Next — specified, unclaimed, ready to build
@@ -229,7 +246,7 @@ RFC 3161 `genTime` instead of "now"; an opt-in fail-closed "seal or abort" captu
 (future design).)*
 
 *(**Erasure queue on the CLI — `nova pii erasure-queue list`** (ADR-0210 P2,
-**experimental**, unreleased): a read-only listing of `$NOVAFABRIC_HOME/erasure.db`, the
+**experimental**, new in v0.111.0): a read-only listing of `$NOVAFABRIC_HOME/erasure.db`, the
 queue the dashboard's erasure flow writes. Still **planned** from the same phase: the `/v0`
 server mirror with RBAC and tenancy, and re-execution of a DEFERRED request after its
 retention window.)*
@@ -243,7 +260,7 @@ and each one names the files, the test to add, and what "done" means.
 **Kubernetes runner `secretKeyRef` passthrough** (follows ADR-0270). `extra_env`
 values become literal `value:` entries in the `Job` object, so the docs say "do not put
 credentials here" — guidance, not enforcement. **First slice implemented
-(experimental, unreleased):** a `secret_env` runner option
+(experimental, new in v0.111.0):** a `secret_env` runner option
 (`NAME=SECRET:KEY`) emits `valueFrom.secretKeyRef`, so the pod references a Kubernetes
 `Secret` instead of carrying the value; malformed input fails setup, and a container
 stuck on a missing Secret or key (`CreateContainerConfigError`) for 30 s fails the run at

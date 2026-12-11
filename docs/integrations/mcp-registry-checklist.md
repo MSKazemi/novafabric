@@ -39,7 +39,7 @@ against them on 2026-12-07.
 **Which version can be listed: not v0.110.0.** The registry confirms that the publisher owns a
 PyPI package by finding `mcp-name: <server name>` in that version's PyPI description, and
 v0.110.0's description does not contain it. The marker is in `README.md` from 2026-12-07, so the
-first version that can be listed is the next release. Everything below is checked against
+first version that can be listed is v0.111.0, once it is on PyPI. Everything below is checked against
 v0.110.0, installed from PyPI into a clean environment on 2026-12-07, unless it says `main`.
 
 ## 1. A release a registry client can install and start
@@ -54,8 +54,7 @@ v0.110.0, installed from PyPI into a clean environment on 2026-12-07, unless it 
 - [ ] **The launch arguments in the metadata match `--help` of the release being listed.**
   - The draft lists `--scope` (required, repeatable, no default) and `--call-timeout` (default
     60), which are the options on `main`.
-  - v0.110.0's `nova mcp serve --help` has `--scope` only; `--call-timeout` ships in the next
-    release.
+  - v0.110.0's `nova mcp serve --help` has `--scope` only; `--call-timeout` ships in v0.111.0.
   - Check this again against the release you list.
 - [ ] **The status label is decided.** The server is **experimental**. Either that changes, or
   the listing says so.
@@ -72,7 +71,7 @@ offline MCP server: list, summarize, diff and verify NovaFabric Run Capsules".
     installed release).
   - `main` adds `diff_capsules` and `get_capsule_lineage` (see `TOOLS` in
     `src/novafabric/mcp/evidence_server.py`).
-  - The draft's word "diff" is true only from the next release.
+  - The draft's word "diff" is true only from v0.111.0.
 - [ ] Offline: no network use, no subprocess, no writes. The
   [offline walkthrough](mcp-client-setup.md#offline-check-a-sealed-and-a-tampered-capsule) runs with
   networking disabled. Not re-run for this review: run it from the listed release.

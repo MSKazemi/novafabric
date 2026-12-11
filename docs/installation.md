@@ -580,7 +580,7 @@ dashboard. Then it restarts the stack, stops and starts it again, and checks
 each time that the logs still hold no secret and that the token, the capsule
 and a PostgreSQL row are still there. Releases up to v0.110.0 print the
 dashboard URL with its token in the container log (their bundle README says
-so), so for them a token in the logs is a `WARN`; from the next release it
+so), so for them a token in the logs is a `WARN`; from v0.111.0 it
 fails the smoke. To run it yourself, on a host with no NovaFabric deployment
 (it refuses to start next to a `novafabric` project, needs an empty
 `--workdir`, ignores `COMPOSE_*` variables, and removes its own volumes at
@@ -592,7 +592,7 @@ python3 scripts/compose_bundle_smoke.py novafabric-compose-<version>.tar.gz \
 ```
 
 With `--upgrade-from <older bundle>` it follows the README's upgrade and
-roll-back sections instead (works today; from the first release after v0.110.0,
+roll-back sections instead (works today; from v0.111.0, the first release after v0.110.0,
 `verify-release.yml` runs it before signing a bundle, upgrading from the
 previous release's signed bundle):
 
@@ -619,8 +619,8 @@ The upgrade kept everything. 0.109.0 did not start on the schema 0.110.0 left
 (0.110.0 moved the MetadataStore migration stamp to its own table, see the
 [upgrade guide](ops/upgrade-guide.md#4b-the-metadatastore-version-table-and-the-one-time-stamp-move)),
 and the restore brought back the token, the capsule, the row, and the roles
-and grants. The only failure was 0.110.0's own TV-5 startup error, fixed for
-the next release.
+and grants. The only failure was 0.110.0's own TV-5 startup error, fixed in
+v0.111.0.
 
 ## Air-gap release directory (experimental)
 

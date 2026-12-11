@@ -133,7 +133,7 @@ Two non-obvious limits at the top end:
 
 ### Query timeout (experimental)
 
-**Status: experimental** (unreleased). Queries that take user input on Postgres
+**Status: experimental** (new in v0.111.0). Queries that take user input on Postgres
 run under a `statement_timeout`, so one slow request cannot hold a primary
 connection indefinitely:
 

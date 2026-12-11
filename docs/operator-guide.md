@@ -677,7 +677,7 @@ nova capture --runner kubernetes \
 > `secret_env` (below), or bake the credential into the image's own secret mount,
 > so the value never enters the manifest.
 
-**Credentials from a Secret — `secret_env` (experimental, unreleased).** Name the
+**Credentials from a Secret — `secret_env` (experimental, new in v0.111.0).** Name the
 variable and a key of a `Secret` that already exists in the Job's namespace:
 
 ```bash

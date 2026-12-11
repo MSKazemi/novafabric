@@ -196,6 +196,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v0/admin/offline-tokens/{token_id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revoke Offline Token
+         * @description Revoke an offline token (its ``jti``) in this server's registry (admin only).
+         *
+         *     Every offline-token request checks this store, so the revocation takes effect
+         *     on the next call even when the server holds only the public key and never
+         *     saw the token issued. Idempotent: revoking again returns 200 and keeps the
+         *     first record (``already_revoked: true``). No issue record is required.
+         */
+        post: operations["revoke_offline_token_v0_admin_offline_tokens__token_id__revoke_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v0/admin/roles": {
         parameters: {
             query?: never;
@@ -819,7 +844,10 @@ export interface paths {
          * Get Registration Suggestions
          * @description Aggregate asset registration suggestions across the most recent capsules.
          *
-         *     Skips assets already present in the registry.
+         *     Skips assets already present in the registry — the configured one, or the
+         *     default registry when ``server.db_path`` is unset (``db_path`` is then
+         *     ``None``, which the engine reads as "do not filter"). ``total_capsules_analyzed``
+         *     is the number of capsules read, at most ``capsule_limit``.
          */
         get: operations["get_registration_suggestions_v0_runs_suggest_register_get"];
         put?: never;
@@ -939,8 +967,13 @@ export interface paths {
          * Disable Service Account
          * @description Disable a service account and revoke its outstanding token (admin only).
          *
-         *     Revocation reuses the existing ``token_audit`` path; independently, the
-         *     disabled flag is checked at token verification time (spec I4).
+         *     The token minted at creation (``token_jti``) is revoked in two places: the
+         *     server registry (``offline_token_revocations``, A13), which every
+         *     offline-token request checks, and the ``token_audit`` file beside the key
+         *     when that file has a record of it. Independently, the disabled flag is
+         *     checked at token verification time (spec I4). Tokens minted for the same
+         *     subject outside this API (``nova server issue-token --subject svc:<name>``)
+         *     are unknown here; the disabled flag still blocks them.
          */
         post: operations["disable_service_account_v0_service_accounts__account_id__disable_post"];
         delete?: never;
@@ -1312,7 +1345,10 @@ export interface components {
         };
         /** Body_uploadCapsule */
         Body_uploadCapsule: {
-            /** Capsule */
+            /**
+             * Capsule
+             * Format: binary
+             */
             capsule: string;
         };
         /**
@@ -1554,6 +1590,11 @@ export interface components {
             timestamp: string;
             /** Uuid */
             uuid: string;
+        };
+        /** RevokeOfflineTokenRequest */
+        RevokeOfflineTokenRequest: {
+            /** Reason */
+            reason?: string | null;
         };
         /**
          * Role
@@ -2058,6 +2099,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    revoke_offline_token_v0_admin_offline_tokens__token_id__revoke_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RevokeOfflineTokenRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

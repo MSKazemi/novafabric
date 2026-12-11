@@ -391,7 +391,7 @@ Governed by [ADR-0181](../decisions.md)
   not cover those subjects, then restore again.
 
   **Erasures outside the retention sweep are replayed too** (works today,
-  unreleased; a DEK protects only PII captured with `--pii-subject`). `nova pii erase`, `POST /api/compliance/pii/erase` and the erasure
+  new in v0.111.0; a DEK protects only PII captured with `--pii-subject`). `nova pii erase`, `POST /api/compliance/pii/erase` and the erasure
   queue log a completed erasure as an `erasure.request` audit entry carrying
   `dek_fingerprint`, a domain-separated SHA-256 of the destroyed key. It never
   names the subject, and needs no `NOVA_PII_PEPPER`. The replay fingerprints

@@ -17,7 +17,7 @@ variable "name" {
 }
 
 variable "novafabric_version" {
-  description = "Exact NovaFabric release to install from the package index, e.g. \"0.110.0\". Required and exact: a moving \"latest\" would make two applies of the same configuration install different software."
+  description = "Exact NovaFabric release to install from the package index, e.g. \"0.111.0\". Required and exact: a moving \"latest\" would make two applies of the same configuration install different software."
   type        = string
 
   validation {

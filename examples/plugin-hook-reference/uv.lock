@@ -547,7 +547,7 @@ wheels = [
 
 [[package]]
 name = "novafabric"
-version = "0.110.0"
+version = "0.111.0"
 source = { editable = "../../" }
 dependencies = [
     { name = "cryptography" },
@@ -655,7 +655,7 @@ dev = [
     { name = "langgraph", specifier = ">=1.2.23" },
     { name = "lxml", specifier = ">=5.2.1" },
     { name = "moto", specifier = ">=5.0" },
-    { name = "mutmut", specifier = ">=3.0,<3.10" },
+    { name = "mutmut", specifier = ">=3.0,<3.11" },
     { name = "mypy", specifier = ">=1.14" },
     { name = "novafabric", editable = "../../" },
     { name = "openai", specifier = ">=2.37.0" },

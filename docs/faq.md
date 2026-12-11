@@ -282,7 +282,7 @@ The built-in scanner (rule pack `gitleaks-core-v0`, in `novafabric.capture.secre
 matches **known key formats**: OpenAI, Anthropic, Hugging Face, Replicate, Langfuse,
 LangSmith, Weaviate, Qdrant, Cohere, Together, Mistral and Pinecone keys, NovaFabric's
 own API keys and webhook secrets, and — from pack 0.7.0, shipped in v0.105.0 — AWS and
-GitHub credentials. From pack 0.8.0 (not yet released) it also masks the password in a
+GitHub credentials. From pack 0.8.0, new in v0.111.0, it also masks the password in a
 `scheme://user:password@host` URL, such as a database connection string. That is why the project says *secret-scanned*, never
 *secret-free*. It does **not** detect:
 

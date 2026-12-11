@@ -160,7 +160,7 @@ gives for your version, with `"type": "stdio"`, the same `command` and the same 
 The server speaks the MCP stdio transport: newline-delimited JSON-RPC 2.0 on stdin and stdout. It
 prints nothing but protocol messages on stdout, logs to stderr, and exits 0 when the client closes
 stdin. A client that can start a command with arguments can use it. It accepts protocol revisions
-`2025-11-25`, `2025-06-18` and `2025-03-26` through `initialize`, and on `main` (not in v0.110.0)
+`2025-11-25`, `2025-06-18` and `2025-03-26` through `initialize`, and from v0.111.0 (not in v0.110.0)
 also `2026-07-28`, which has no handshake. See
 [Protocol versions](mcp-evidence-server.md#protocol-versions).
 
@@ -196,9 +196,9 @@ Run it as `python client.py /abs/path/to/venv/bin/python /abs/path/to/capsules`.
 
 ## What the server exposes, and what it never does
 
-**Not all of this is released yet** (as of 2026-12-10). v0.110.0, the latest release on PyPI, has three tools: `list_capsules`, `get_capsule_summary` and `verify_capsule`. `diff_capsules`, `get_capsule_lineage` and `--call-timeout` are on `main` and ship in the next release.
+**Two tools and one option are new in v0.111.0.** v0.110.0 has three tools: `list_capsules`, `get_capsule_summary` and `verify_capsule`. `diff_capsules`, `get_capsule_lineage` and `--call-timeout` first ship in v0.111.0.
 
-On `main` it exposes five tools, each annotated `readOnlyHint: true`, `destructiveHint: false`,
+From v0.111.0 it exposes five tools, each annotated `readOnlyHint: true`, `destructiveHint: false`,
 `idempotentHint: true` and `openWorldHint: false`:
 
 | Tool | Gives the client |

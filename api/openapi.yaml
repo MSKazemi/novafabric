@@ -157,6 +157,7 @@ components:
       properties:
         capsule:
           contentMediaType: application/octet-stream
+          format: binary
           title: Capsule
           type: string
       required:
@@ -590,6 +591,16 @@ components:
       - has_approval
       title: ProposalSummary
       type: object
+    RevokeOfflineTokenRequest:
+      properties:
+        reason:
+          anyOf:
+          - maxLength: 1024
+            type: string
+          - type: 'null'
+          title: Reason
+      title: RevokeOfflineTokenRequest
+      type: object
     Role:
       enum:
       - reader
@@ -755,7 +766,7 @@ info:
     name: Apache-2.0
     url: https://www.apache.org/licenses/LICENSE-2.0
   title: NovaFabric Multi-User REST API
-  version: 0.110.0
+  version: 0.111.0
 openapi: 3.1.0
 paths:
   /.well-known/mcp.json:
@@ -1056,6 +1067,51 @@ paths:
               schema: {}
           description: Successful Response
       summary: Flush Jwks
+      tags:
+      - admin
+  /v0/admin/offline-tokens/{token_id}/revoke:
+    post:
+      description: 'Revoke an offline token (its ``jti``) in this server''s registry
+        (admin only).
+
+
+        Every offline-token request checks this store, so the revocation takes effect
+
+        on the next call even when the server holds only the public key and never
+
+        saw the token issued. Idempotent: revoking again returns 200 and keeps the
+
+        first record (``already_revoked: true``). No issue record is required.'
+      operationId: revoke_offline_token_v0_admin_offline_tokens__token_id__revoke_post
+      parameters:
+      - in: path
+        name: token_id
+        required: true
+        schema:
+          pattern: ^[A-Za-z0-9._:-]{1,128}$
+          title: Token Id
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              anyOf:
+              - $ref: '#/components/schemas/RevokeOfflineTokenRequest'
+              - type: 'null'
+              title: Body
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: {}
+          description: Successful Response
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+          description: Validation Error
+      summary: Revoke Offline Token
       tags:
       - admin
   /v0/admin/roles:
@@ -1905,8 +1961,23 @@ paths:
                 significance:
                   anyOf:
                   - additionalProperties: false
-                    description: Optional ADR-0080 significance context carried on
+                    description: 'Optional ADR-0080 significance context carried on
                       a score (requirement 7).
+
+
+                      Every bound must be finite, for the reason ``Score`` refuses
+                      a non-finite
+
+                      ``value`` (review eval-02): JSON has no spelling for NaN or
+                      ±inf, pydantic
+
+                      writes them as ``null``, and a ``null`` ``ci_low`` fails every
+                      later read of
+
+                      the append-only ``scores.jsonl`` -- one bad submission made
+                      the whole log
+
+                      unreadable and refused every later submission to that capsule.'
                     properties:
                       ci_high:
                         title: Ci High
@@ -2591,7 +2662,13 @@ paths:
         capsules.
 
 
-        Skips assets already present in the registry.'
+        Skips assets already present in the registry — the configured one, or the
+
+        default registry when ``server.db_path`` is unset (``db_path`` is then
+
+        ``None``, which the engine reads as "do not filter"). ``total_capsules_analyzed``
+
+        is the number of capsules read, at most ``capsule_limit``.'
       operationId: get_registration_suggestions_v0_runs_suggest_register_get
       parameters:
       - in: query
@@ -2760,9 +2837,19 @@ paths:
         only).
 
 
-        Revocation reuses the existing ``token_audit`` path; independently, the
+        The token minted at creation (``token_jti``) is revoked in two places: the
 
-        disabled flag is checked at token verification time (spec I4).'
+        server registry (``offline_token_revocations``, A13), which every
+
+        offline-token request checks, and the ``token_audit`` file beside the key
+
+        when that file has a record of it. Independently, the disabled flag is
+
+        checked at token verification time (spec I4). Tokens minted for the same
+
+        subject outside this API (``nova server issue-token --subject svc:<name>``)
+
+        are unknown here; the disabled flag still blocks them.'
       operationId: disable_service_account_v0_service_accounts__account_id__disable_post
       parameters:
       - in: path

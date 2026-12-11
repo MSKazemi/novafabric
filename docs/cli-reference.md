@@ -450,7 +450,7 @@ Options:
     Job object as a literal `value:`. Treat
     `extra_env` as visible to the cluster's operators, and prefer a credential the job
     reads from a file only you can read.
-  - **`kubernetes`: `secret_env` (experimental, unreleased).**
+  - **`kubernetes`: `secret_env` (experimental, new in v0.111.0).**
     `--runner-option secret_env=OPENAI_API_KEY=llm-creds:api-key` (or a JSON object,
     `'{"OPENAI_API_KEY":"llm-creds:api-key"}'`) fills the variable from key `api-key`
     of the `Secret` `llm-creds` in the Job's namespace: the Job carries
@@ -1225,7 +1225,7 @@ nova mcp serve --scope DIR [--scope DIR ...] [--call-timeout SECONDS]
 | Flag | Default | Description |
 |---|---|---|
 | `--scope DIR` | _(required)_ | A directory whose direct child directories are capsules, for example `~/.novafabric/capsules`. Repeat for more than one (at most 16). There is no default scope. |
-| `--call-timeout SECONDS` | `60` | On `main`; not in v0.110.0. Wall-clock limit of one tool call (more than 0, at most 3600). A call over the limit is answered with a `timeout` error and its result is discarded; new tool calls get `busy` until it finishes. Not yet in a release. |
+| `--call-timeout SECONDS` | `60` | New in v0.111.0; not in v0.110.0. Wall-clock limit of one tool call (more than 0, at most 3600). A call over the limit is answered with a `timeout` error and its result is discarded; new tool calls get `busy` until it finishes. |
 
 ```bash
 # From a checkout of main
@@ -4255,7 +4255,7 @@ The seal holds **one SHA-256 per file** (ADR-0251), so `nova verify` can prove *
 record*: `index` is `null` and `granularity` is `file`. Locating those would need per-record
 digests in the seal, which captures do not write. `reason` is `modified` or `missing`.
 
-**Appended records are located (experimental; unreleased).** When the signature verifies (and,
+**Appended records are located (experimental; new in v0.111.0).** When the signature verifies (and,
 with `--ca-bundle`, the signer passes the chain check) and
 the bytes up to a line boundary of an event stream still hash to the sealed SHA-256, those
 bytes are the sealed file and the rest was added later. `index` is then the position of the
@@ -5912,7 +5912,7 @@ Scope: single data subject. Requires DEK store at `$NOVAFABRIC_HOME/dek.db`.
 
 #### nova pii erasure-queue list
 
-**experimental** (ADR-0210 P2, unreleased) — List the persisted GDPR erasure requests in
+**experimental** (ADR-0210 P2, new in v0.111.0) — List the persisted GDPR erasure requests in
 `$NOVAFABRIC_HOME/erasure.db`, newest first: the CLI mirror of
 `GET /api/compliance/erasure/status`. The queue is written by the dashboard's erasure flow
 (`POST /api/compliance/erasure/request`); **`nova pii erase` does not use it**, so its
@@ -9937,7 +9937,7 @@ failed).
 | `NOVA_NATS_STREAM` | `NOVA_EVIDENCE` | NATS JetStream stream name for the Evidence Fabric consumer and `nova collector rebuild`; matches the spool forwarder's default stream (v0.29.0). Changed in v0.110.0: the default was `nova-evidence` up to v0.109.0, see CHANGELOG `[0.110.0]` |
 | `NOVA_NATS_SUBJECT` | `nova.evidence.>` | NATS subject filter for Evidence Fabric consumer (v0.29.0) |
 | `NOVA_NATS_CONSUMER` | `nova-evidence-consumer` | NATS durable consumer name for Evidence Fabric consumer (v0.29.0) |
-| `NOVA_NATS_MAX_DELIVER` | `10` | Deliveries of one event before the Evidence Fabric consumer dead-letters a failed ingest (`max_deliver_reached`) and terminates its redelivery; a positive integer, anything else fails the constructor. Set as `max_deliver` on a consumer it creates; an existing durable consumer is left unchanged and the bound is applied client-side (Unreleased) |
+| `NOVA_NATS_MAX_DELIVER` | `10` | Deliveries of one event before the Evidence Fabric consumer dead-letters a failed ingest (`max_deliver_reached`) and terminates its redelivery; a positive integer, anything else fails the constructor. Set as `max_deliver` on a consumer it creates; an existing durable consumer is left unchanged and the bound is applied client-side (new in v0.111.0) |
 | `NOVA_CLICKHOUSE_URL` | — | ClickHouse HTTP URL for `ClickHouseAccumulator` (Evidence Fabric Tier 2); e.g. `http://clickhouse:8123`. Requires `pip install novafabric[clickhouse]`. Also enables `nova cost report` (v0.29.0) |
 | `NOVA_CLICKHOUSE_DB` | `nova` | ClickHouse database name used by `ClickHouseAccumulator` and `nova cost report`. |
 | `NOVA_CLICKHOUSE_USER` | `default` | ClickHouse username for Evidence Fabric Tier 2 connection. |
