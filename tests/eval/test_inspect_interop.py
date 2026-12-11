@@ -25,8 +25,10 @@ import pytest
 from novafabric.eval.inspect_interop import (
     IMPORT_RECORD_PATH,
     INSPECT_MAPPING_VERSION,
+    SUPPORTED_LOG_VERSIONS,
     InspectLogError,
     export_inspect_log,
+    import_inspect_data,
     import_inspect_log,
 )
 from novafabric.eval.scores import (
@@ -357,3 +359,35 @@ def test_export_reads_a_correction_in_place_of_the_score_it_supersedes(tmp_path:
     assert entry["metrics"]["mean"]["value"] == pytest.approx(
         sum(float(s.value) for s in effective) / len(effective)
     )
+
+
+# ── run status and non-finite values ─────────────────────────────────────────
+
+
+def test_import_keeps_status_and_lists_error_without_its_content() -> None:
+    result = import_inspect_data(
+        {
+            "version": SUPPORTED_LOG_VERSIONS[-1],
+            "status": "error",
+            "error": {"message": "prompt text"},
+            "eval": {},
+            "results": {"total_samples": 3, "scores": [{"scorer": "s", "metrics": []}]},
+        },
+        "log",
+    )
+    assert result.unmapped["status"] == "error"
+    assert result.unmapped["results.total_samples"] == 3
+    assert result.unmapped["results.scores[0].metrics"] == []
+    assert "error" in result.omitted
+    assert "prompt text" not in json.dumps(result.unmapped)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), 10**400])
+def test_import_unrepresentable_value_is_unmapped_not_a_crash(bad: float) -> None:
+    sample = {"id": 1, "scores": {"match": {"value": bad}}}
+    result = import_inspect_data(
+        {"version": SUPPORTED_LOG_VERSIONS[-1], "eval": {}, "samples": [sample]}, "log"
+    )
+    assert result.scores == []
+    assert "samples[0].scores.match.value" in result.unmapped
+    json.dumps(result.unmapped, allow_nan=False)

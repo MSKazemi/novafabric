@@ -8,6 +8,7 @@ if TYPE_CHECKING:
 
 import yaml
 from pydantic import TypeAdapter, ValidationError
+from rich.markup import escape
 
 from novafabric.spec.models import AssetSpec, AssetStatus, AssetType, BaseAssetSpec
 
@@ -33,10 +34,11 @@ class SpecValidationError(Exception):
 def print_spec_error(
     console: "Console", spec_file: "Path", exc: SpecValidationError
 ) -> None:
-    console.print(f"[red]✗[/red] {spec_file}")
-    console.print(f"  [bold red]{exc}[/bold red]")
+    # The path, message and hint can echo the file's text, which is not markup.
+    console.print(f"[red]✗[/red] {escape(str(spec_file))}")
+    console.print(f"  [bold red]{escape(str(exc))}[/bold red]")
     if exc.hint:
-        console.print(f"\n  [yellow]Hint:[/yellow] {exc.hint}")
+        console.print(f"\n  [yellow]Hint:[/yellow] {escape(exc.hint)}")
 
 
 _adapter: TypeAdapter[Any] = TypeAdapter(AssetSpec)
@@ -83,6 +85,25 @@ def _hint_for_error(error: Any) -> str | None:
     return None
 
 
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """``SafeLoader`` that refuses a repeated key instead of keeping the last one."""
+
+    def compose_mapping_node(self, anchor: Any) -> yaml.MappingNode:
+        # Checked on the composed node, before ``<<`` merge keys are expanded:
+        # overriding a merged key is not a duplicate.
+        node = super().compose_mapping_node(anchor)
+        seen: set[tuple[str, str]] = set()
+        for key, _ in node.value:
+            if not isinstance(key, yaml.ScalarNode):
+                continue
+            if (key.tag, key.value) in seen:
+                raise yaml.constructor.ConstructorError(
+                    None, None, f"found duplicate key {key.value!r}", key.start_mark
+                )
+            seen.add((key.tag, key.value))
+        return node
+
+
 def validate_spec(yaml_path: Path) -> BaseAssetSpec:
     """Load *yaml_path* and validate it as an asset spec.
 
@@ -99,12 +120,21 @@ def validate_spec(yaml_path: Path) -> BaseAssetSpec:
         )
 
     try:
-        with open(yaml_path) as f:
-            data = yaml.safe_load(f)
-    except yaml.YAMLError as exc:
+        # Bytes, so that PyYAML detects the encoding and reports a bad one itself.
+        with open(yaml_path, "rb") as f:
+            data = yaml.load(f, Loader=_UniqueKeyLoader)
+    except OSError as exc:
+        raise SpecValidationError(
+            f"Cannot read {yaml_path}: {exc.strerror or exc}",
+            hint="Pass a readable YAML file.",
+        ) from exc
+    # PyYAML lets a ValueError (an impossible date, an oversized integer) and a
+    # RecursionError (very deep nesting) through unwrapped.
+    except (yaml.YAMLError, ValueError, RecursionError) as exc:
         raise SpecValidationError(
             f"YAML parse error in {yaml_path.name}: {exc}",
-            hint="Check for unbalanced quotes, bad indentation, or invalid characters.",
+            hint="Check for repeated keys, unbalanced quotes, bad indentation, or invalid "
+            "characters.",
         ) from exc
 
     if not isinstance(data, dict):

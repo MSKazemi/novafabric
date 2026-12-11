@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -18,7 +19,11 @@ from rich.markup import escape
 
 from novafabric import _paths as _nf_paths
 from novafabric.promote.bundle_store import PromoteBundleStore
-from novafabric.promote.exceptions import BundleNotFoundError, PolicyNotFoundError
+from novafabric.promote.exceptions import (
+    BundleNotFoundError,
+    DamagedBundleError,
+    PolicyNotFoundError,
+)
 from novafabric.promote.policy_store import PolicyStore
 from novafabric.promote.predicates import (
     APPROVAL_PAYLOAD_TYPE,
@@ -49,6 +54,10 @@ _DB_HELP = (
 _DB_UNUSED_HELP = (
     "Accepted for compatibility; this command does not read the policy "
     "(nova seal propose and nova seal verify do)."
+)
+_DB_BYPASS_HELP = (
+    "Promotion-policy SQLite DB, read to refuse a window longer than the latest "
+    "policy allows. Default: as for nova seal verify."
 )
 _DEFAULT_DATA_DIR = Path.home() / ".local" / "share" / "novafabric"
 _DATA_DIR_HELP = (
@@ -388,6 +397,9 @@ def seal_approve_cmd(
     # Fetch proposal
     try:
         proposal_envelope = bundle_store.get_proposal(capsule_id, proposal_uuid)
+    except DamagedBundleError as exc:
+        err_console.print(f"[red]Error:[/red] {escape(str(exc))}. Nothing was approved.")
+        raise typer.Exit(code=1) from exc
     except BundleNotFoundError:
         err_console.print(
             f"[red]Error:[/red] Proposal not found: capsule={capsule_id!r} uuid={proposal_uuid!r}"
@@ -406,6 +418,13 @@ def seal_approve_cmd(
         raise
     except Exception as exc:  # pragma: no cover
         err_console.print(f"[red]Error:[/red] Cannot read proposal envelope: {exc}")
+        raise typer.Exit(code=1)
+
+    if proposal_pred.get("capsule_id") != capsule_id:
+        err_console.print(
+            "[red]Error:[/red] --capsule-id does not match the proposal: it was signed for "
+            f"{escape(repr(proposal_pred.get('capsule_id')))}. Nothing was approved."
+        )
         raise typer.Exit(code=1)
 
     console.print("\n[bold]Proposal details:[/bold]")
@@ -522,6 +541,32 @@ def _capsule_digest_or_exit(capsule_id: str, consequence: str) -> str:
         raise typer.Exit(code=1) from exc
 
 
+def _policy_bypass_limit(db_path: Path | None) -> float | None:
+    """The latest stored policy's bypass limit in hours, or None when none can be read.
+
+    An unusable store does not stop a bypass here (``seal verify`` decides whether
+    it counts), and a missing one is not created.
+    """
+    from novafabric.promote.policy_location import (  # noqa: PLC0415
+        PolicyDbLocationError,
+        default_policy_db,
+    )
+    from novafabric.promote.predicates import stored_bypass_limit_hours  # noqa: PLC0415
+
+    try:
+        path = db_path if db_path is not None else default_policy_db()
+        if not path.is_file():
+            return None
+        store = PolicyStore(path)
+        try:
+            return stored_bypass_limit_hours(store.get_latest())
+        finally:
+            store.close()
+    except (PolicyDbLocationError, PolicyNotFoundError, OSError, sqlite3.Error) as exc:
+        err_console.print(f"[yellow]Note:[/yellow] {escape(str(exc))}")
+        return None
+
+
 def _parse_duration_hours(duration: str) -> int:
     """Parse e.g. '24h' → 24, '7d' → 168. Raises ValueError on bad format."""
     m = re.fullmatch(r"(\d+)(h|d)", duration.strip().lower())
@@ -568,6 +613,7 @@ def seal_verify_cmd(
       10 — the capsule does not exist (also: a path that names no capsule), or is
            not the one that was proposed (its capsule.yaml changed since, or the
            proposal signed a hash of the id)
+      11 — the proposal or approval bundle file is damaged and cannot be read
     """
     capsule_dir = _capsule_dir_or_absent(capsule_id)
     capsule_id = _run_id_or_exit(capsule_id, code=10)
@@ -586,7 +632,7 @@ def seal_verify_cmd(
             console.print("[yellow]  (bypass active — SoD checks skipped)[/yellow]")
         raise typer.Exit(code=0)
     else:
-        err_console.print(f"[red]SoD verification failed:[/red] {result.message}")
+        err_console.print(f"[red]SoD verification failed:[/red] {escape(result.message)}")
         sys.exit(result.exit_code)
 
 
@@ -613,7 +659,7 @@ def seal_bypass_cmd(
             "itself sends no email."
         ),
     ),
-    db_path: Path | None = typer.Option(None, "--db", help=_DB_UNUSED_HELP),
+    db_path: Path | None = typer.Option(None, "--db", help=_DB_BYPASS_HELP),
     data_dir: Path = typer.Option(
         _DEFAULT_DATA_DIR,
         "--data-dir",
@@ -624,6 +670,10 @@ def seal_bypass_cmd(
 
     The bypass is signed with the operator's key and stored locally.
     Use sparingly — every bypass creates a permanent audit trail.
+
+    A --duration longer than the latest promotion policy's
+    bypass_valid_duration_hours is refused (exit 1): seal verify would ignore it.
+    When no policy can be read, the bypass is created with a warning.
 
     Fail closed: the bypass is stored only after its seal.bypass.create entry is
     in the hash-chained audit log. If that entry cannot be written, the bypass is
@@ -665,6 +715,19 @@ def seal_bypass_cmd(
     if hours > 168:
         err_console.print("[red]Error:[/red] --duration cannot exceed 168h (7 days)")
         raise typer.Exit(code=1)
+    max_hours = _policy_bypass_limit(db_path)
+    if max_hours is None:
+        err_console.print(
+            "[yellow]Warning:[/yellow] no promotion policy could be read, so --duration "
+            "was not checked against it. nova seal verify applies the policy's limit."
+        )
+    elif hours > max_hours:
+        err_console.print(
+            f"[red]Error:[/red] --duration is {hours}h but the latest promotion policy "
+            f"allows a bypass of at most {max_hours}h; nova seal verify would ignore it. "
+            "No bypass was created."
+        )
+        raise typer.Exit(code=1)
 
     # Extract signer subject from cert
     try:
@@ -704,6 +767,7 @@ def seal_bypass_cmd(
         valid_until=valid_until_str,
         notification_sent_to=notification["notification_sent_to"],
         notification_status=notification["notification_status"],
+        issued_at=now.isoformat(),
     )
 
     try:

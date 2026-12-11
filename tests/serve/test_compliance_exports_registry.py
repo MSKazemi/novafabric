@@ -261,6 +261,19 @@ class TestRunExport:
         ]
         assert entries and entries[-1]["result"] == "error"
 
+    def test_whistleblower_document_says_it_is_operator_asserted(
+        self, client: TestClient
+    ) -> None:
+        # Parity with `nova export-whistleblower --json`: the digest and signature
+        # reference are copied as given, never verified (ADR-0197).
+        res = client.post(
+            "/api/compliance/export/whistleblower",
+            json={"content_digest": "sha256:" + "c" * 64, "authenticity_attestation": "s:1"},
+            headers=AUTH_HEADERS,
+        )
+        assert res.status_code == 200, res.text
+        assert res.json()["document"]["evidence_basis"] == "operator_asserted"
+
     def test_invalid_enum_maps_to_400(self, client: TestClient) -> None:
         res = client.post(
             "/api/compliance/export/election-disclosure",

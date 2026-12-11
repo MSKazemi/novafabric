@@ -32,6 +32,7 @@ _KINDS = [
     "NetworkPolicy",
     "Ingress",
     "PodDisruptionBudget",
+    "Route",
 ]
 
 # helm stub: records each call's arguments (one line per call), prints one document
@@ -90,6 +91,7 @@ def test_seven_renders_are_validated_strictly_at_a_pinned_schema_commit(tmp_path
     assert proc.returncode == 0, proc.stderr
     assert args is not None
     assert "-strict" in args
+    assert args[args.index("-skip") + 1] == "Route"
     assert args[args.index("-kubernetes-version") + 1] == "1.37.0"
     location = args[args.index("-schema-location") + 1]
     assert "/kubernetes-json-schema/e62c03bd5a52fd34ff6ac28d083e2a300e0ae7c1/" in location
@@ -124,6 +126,7 @@ def test_a_refused_render_fails_before_kubeconform_runs(tmp_path: Path) -> None:
         "NetworkPolicy",
         "PodDisruptionBudget",
         "Secret",
+        "Route",
     ],
 )
 def test_a_render_missing_a_resource_fails(tmp_path: Path, kind: str) -> None:
@@ -180,6 +183,8 @@ def test_editing_the_script_triggers_the_toolchain_job() -> None:
         ("podDisruptionBudget.enabled=true", 2),
         ("mode=dashboard", 2),
         ("values-production.yaml", 1),
+        ("values-openshift.yaml", 1),
+        ("route.enabled=true", 1),
         # The branches only the two `branches-*` renders reach.
         ("imagePullSecrets[0].name=regcred", 1),
         ("serviceAccount.create=false", 1),

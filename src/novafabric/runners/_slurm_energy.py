@@ -15,9 +15,12 @@ Slurm cluster to validate.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
-from novafabric.energy._attribution import load_receipts, write_receipts
+from novafabric._capsule_fs import open_capsule_member_for_write
+from novafabric.capture._line_append import append_line
+from novafabric.energy._attribution import RECEIPTS_FILE
 from novafabric.energy._receipt import (
     ActionKind,
     ActionRef,
@@ -67,6 +70,19 @@ def _elapsed_to_seconds(value: str) -> float | None:
     return float(days * 86400 + seconds)
 
 
+def _append_receipt(capsule_dir: Path, receipt: EnergyReceipt) -> None:
+    """Add one receipt line to ``energy-receipts.jsonl``.
+
+    The file is never rewritten, so every line it already holds stays, including
+    one no reader can parse.
+    """
+    line = json.dumps(receipt.to_record(), separators=(",", ":")) + "\n"
+    with open_capsule_member_for_write(
+        capsule_dir / RECEIPTS_FILE, mode="a", operation="writing energy receipts"
+    ) as fh:
+        append_line(fh, line.encode("utf-8"))
+
+
 def capture_slurm_energy(
     *,
     capsule_dir: Path,
@@ -109,8 +125,7 @@ def capture_slurm_energy(
             counters_available=(),
             wall_clock_s=elapsed_s,
         )
-        existing = load_receipts(capsule_dir)
-        write_receipts(capsule_dir, [*existing, receipt])
+        _append_receipt(capsule_dir, receipt)
         return receipt
 
     receipt = sacct_job_receipt(
@@ -122,8 +137,7 @@ def capture_slurm_energy(
         elapsed_s=elapsed_s,
     )
 
-    existing = load_receipts(capsule_dir)
-    write_receipts(capsule_dir, [*existing, receipt])
+    _append_receipt(capsule_dir, receipt)
     return receipt
 
 

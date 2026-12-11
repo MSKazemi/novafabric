@@ -694,7 +694,14 @@ class EvidenceScope:
         name is not one safe, decodable path segment (a non-UTF-8 byte name,
         a control or invisible formatting character) could never be named in
         a later call, so it is skipped and counted in ``skipped_unaddressable``.
+        So is a name the secret-redaction pass would change (a 64-hex digest,
+        say, matches a bare-key rule): it would be returned masked, so it could
+        not be named either, and a cursor built from the masked text would
+        resume the next page at the wrong place, skipping or repeating
+        capsules.
         """
+        from novafabric.capture.secrets import redact_secrets_in_text  # noqa: PLC0415
+
         page = _int_arg("limit", limit, default=DEFAULT_PAGE_SIZE, low=1, high=MAX_PAGE_SIZE)
         indices = self._root_indices(root)
         start_index, after = self._parse_cursor(cursor, indices)
@@ -708,7 +715,7 @@ class EvidenceScope:
                 name = directory.name
                 if index == start_index and after is not None and name <= after:
                     continue
-                if not is_safe_path_segment(name):
+                if not is_safe_path_segment(name) or redact_secrets_in_text(name) != name:
                     skipped += 1
                     continue
                 if len(items) == page:

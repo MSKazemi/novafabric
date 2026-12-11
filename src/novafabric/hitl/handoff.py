@@ -373,9 +373,8 @@ def check_handoff_signature(record: HandoffRecord) -> SignatureCheck:
     except (ValueError, binascii.Error):
         valid = False
     binding: KeyBinding = "unbound"
-    match = _FP_REF_RE.fullmatch(record.signer or "")
-    if match is not None:
-        fp = match.group(1).lower()
+    fp = fingerprint_hex(record.signer or "")
+    if fp is not None:
         binding = (
             "fingerprint_match"
             if hashlib.sha256(raw).hexdigest().startswith(fp)

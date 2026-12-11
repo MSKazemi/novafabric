@@ -3,7 +3,9 @@
 A transparent HTTP proxy for non-Python LLM clients (Claude Code, Cursor,
 Continue, custom Node/Go/Rust agents, …). Listens on a TCP port, forwards
 POST requests to an upstream LLM API URL, and records each call into
-the active capsule's ``model-calls.jsonl``.
+the active capsule's ``model-calls.jsonl``. Token-count requests
+(``/messages/count_tokens``, ``/responses/input_tokens``) are forwarded but not
+recorded: they are not model calls.
 
 Scope locked by ADR-0026:
 
@@ -12,7 +14,8 @@ Scope locked by ADR-0026:
   rejected: TLS MITM with a local CA.
 * **Captures into model-calls.jsonl** (LLM calls), reusing the wire-level
   pipeline: URL registry → body adapter → OTel GenAI extractor.
-* **Stdlib + httpx only.**
+* **Stdlib + httpx only.** One client per proxy, so upstream connections are
+  reused; it stores no cookies.
 * **Non-streaming responses captured fully.** Streaming SSE responses
   (OpenAI-style delta streams) are recorded with a ``streaming: true`` flag.
 * **Streams are relayed as they arrive.** A request that asks for a stream
@@ -40,6 +43,7 @@ import json
 import logging
 import time
 from datetime import datetime, timezone
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -48,9 +52,17 @@ from novafabric.capture.hooks._finish_reason import (
     attach_provider_finish_reasons,
     canonical_finish_reason,
 )
+from novafabric.capture.hooks._openai import responses_choice
 from novafabric.capture.hooks._otel_genai import (
     build_record_envelope,
     extract_request_attributes,
+)
+from novafabric.capture.hooks._sdk_streams import (
+    RESPONSE_STATUS_EXT,
+    STREAM_ERROR_EVENT_EXT,
+    OpenAIResponsesStreamAccumulator,
+    response_status_detail,
+    stream_error_event_detail,
 )
 from novafabric.capture.hooks._tool_call_refs import (
     anthropic_tool_call_refs_with_dropped,
@@ -59,10 +71,13 @@ from novafabric.capture.hooks._tool_call_refs import (
     parse_tool_arguments,
 )
 from novafabric.capture.hooks._url_registry import load_url_registry
+from novafabric.cost.usage_types import usage_from_anthropic, usage_from_openai
 from novafabric.proxy._relay import HandlerSink as _HandlerSink
 from novafabric.proxy._relay import ResponseSink as _ResponseSink
 
 if TYPE_CHECKING:
+    import httpx
+
     from novafabric.capture.capsule import CapsuleWriter
 
 _log = logging.getLogger(__name__)
@@ -70,6 +85,16 @@ _log = logging.getLogger(__name__)
 
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+#: Endpoints that only count the tokens of a prompt (Anthropic, OpenAI). Nothing is
+#: generated, so they are forwarded but not recorded as model calls.
+_TOKEN_COUNT_PATHS = ("/messages/count_tokens", "/responses/input_tokens")
+
+
+def _endpoint_path(url: str) -> str:
+    """The path of a request URL, without query or trailing slash."""
+    return urlsplit(url).path.rstrip("/")
 
 
 def _count_sse_events(body: bytes) -> int:
@@ -146,8 +171,7 @@ def _merge_anthropic_streaming_response(body: bytes) -> dict[str, Any]:
                         response[key] = value
                 usage = message.get("usage")
                 if isinstance(usage, dict):
-                    if isinstance(usage.get("input_tokens"), int):
-                        response.setdefault("usage", {})["input_tokens"] = usage["input_tokens"]
+                    response.setdefault("usage", {}).update(usage)
         elif ev_type == "content_block_start":
             idx = event.get("index", 0)
             if not isinstance(idx, int):
@@ -190,8 +214,9 @@ def _merge_anthropic_streaming_response(body: bytes) -> dict[str, Any]:
                     response["stop_reason"] = stop_reason
             usage = event.get("usage")
             if isinstance(usage, dict):
-                if isinstance(usage.get("output_tokens"), int):
-                    response.setdefault("usage", {})["output_tokens"] = usage["output_tokens"]
+                response.setdefault("usage", {}).update(
+                    {k: v for k, v in usage.items() if v is not None}
+                )
         # message_stop has no payload to merge; it's just a sentinel.
 
     # Finalize tool_use blocks by parsing the accumulated JSON. A stream that
@@ -336,6 +361,87 @@ def _merge_openai_streaming_response(body: bytes) -> dict[str, Any]:
     return response
 
 
+def _field(obj: Any, key: str) -> Any:
+    """A field of a parsed JSON object, or of the accumulator's partial fold."""
+    return obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
+
+
+def _responses_usage(usage: dict[str, Any]) -> dict[str, Any] | None:
+    """``nova.usage`` for a Responses API usage block: the Chat Completions counts
+    under other names."""
+    chat_names = {
+        "input_tokens": "prompt_tokens",
+        "output_tokens": "completion_tokens",
+        "input_tokens_details": "prompt_tokens_details",
+        "output_tokens_details": "completion_tokens_details",
+    }
+    return usage_from_openai({chat_names.get(k, k): v for k, v in usage.items()})
+
+
+def _record_responses_reply(
+    record: dict[str, Any], content_type: str, body: bytes,
+) -> None:
+    """Fold an OpenAI Responses API reply (``output`` items, streamed or not) into
+    *record*, by the same rules as the SDK hook (ADR-0304)."""
+    response: Any = None
+    error_event: Any = None
+    if content_type == "text/event-stream":
+        accumulator = OpenAIResponsesStreamAccumulator()
+        for raw in _iter_sse_data_payloads(body):
+            try:
+                event = json.loads(raw)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(event, dict):
+                accumulator.add(event)
+        response = accumulator.response()
+        error_event = accumulator.error_event
+    else:
+        try:
+            response = json.loads(body) if body else None
+        except (ValueError, RecursionError):
+            return
+
+    for field, attr in (("id", "gen_ai.response.id"), ("model", "gen_ai.response.model")):
+        value = _field(response, field)
+        if isinstance(value, str) and value:
+            record[attr] = value
+    choice, dropped = responses_choice(response)
+    note_dropped_tool_calls(record, dropped)
+    if choice:
+        record["gen_ai.response.choices"] = [choice]
+        if choice["finish_reason"] is not None:
+            record["gen_ai.response.finish_reasons"] = [choice["finish_reason"]]
+    usage = _field(response, "usage")
+    if isinstance(usage, dict):
+        for field in ("input_tokens", "output_tokens"):
+            if isinstance(usage.get(field), int):
+                record[f"gen_ai.usage.{field}"] = usage[field]
+        usage_block = _responses_usage(usage)
+        if usage_block is not None:
+            record["nova.usage"] = usage_block
+
+    error: Any = None
+    if _field(response, "status") == "failed":
+        error = _field(response, "error") or {"code": "ResponseFailed",
+                                              "message": "the response failed"}
+    elif error_event is not None:
+        error = error_event
+    if error is not None:
+        record["status"] = "error"
+        record["error"] = {
+            "type": str(_field(error, "code") or _field(error, "type") or "error"),
+            "message": str(_field(error, "message") or ""),
+            "traceback_ref": None,
+        }
+    event_detail = stream_error_event_detail(error_event)
+    if event_detail is not None:
+        record["extensions"][STREAM_ERROR_EVENT_EXT] = event_detail
+    status_detail = response_status_detail(response)
+    if status_detail is not None:
+        record["extensions"][RESPONSE_STATUS_EXT] = status_detail
+
+
 # Headers we strip when forwarding (hop-by-hop or set by the listener).
 # Per RFC 7230 §6.1, these MUST NOT be forwarded by intermediaries.
 _HOP_BY_HOP_HEADERS = frozenset({
@@ -386,11 +492,32 @@ def _asks_for_stream(path: str, body: bytes) -> bool:
     return isinstance(parsed, dict) and parsed.get("stream") is True
 
 
+#: Longest wait for one upstream address to accept a connection. httpx tries the
+#: addresses of a host in turn (IPv6 first, usually), so on a host that silently
+#: drops one family this is what each new connection costs.
+_CONNECT_TIMEOUT_S = 5.0
+
+
+def _upstream_client(timeout_s: float) -> httpx.Client:
+    """The one client a proxy sends every call through, so connections are reused.
+
+    It keeps no cookies: a shared jar would add to later requests a header the
+    client never sent. The pool is unbounded, as a client per call was.
+    """
+    import httpx
+
+    return httpx.Client(
+        timeout=httpx.Timeout(timeout_s, connect=min(timeout_s, _CONNECT_TIMEOUT_S)),
+        limits=httpx.Limits(max_connections=None, max_keepalive_connections=20),
+        cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
+    )
+
+
 class ApiProxy:
     """Transparent LLM API proxy.
 
     Forwards every POST request to ``upstream_url + path`` and records
-    each call as a ``model-calls.jsonl`` entry. GET and other non-POST
+    each call as a ``model-calls.jsonl`` entry (token counts excepted). GET and other non-POST
     requests are forwarded but not recorded (they are not LLM calls).
 
     Parameters
@@ -405,9 +532,10 @@ class ApiProxy:
     parent_span_id:
         16-char hex span id used as ``parent_span_id`` in emitted records.
     upstream_timeout_s:
-        Timeout in seconds for each upstream connect and read, not for the whole
-        call (a stream may run longer). A relayed stream also gives up on a client
-        that accepts no bytes for this long. Default 60s.
+        Timeout in seconds for each upstream read and write, not for the whole
+        call (a stream may run longer). Connecting gives up sooner, after 5s per
+        upstream address. A relayed stream also gives up on a client that accepts
+        no bytes for this long. Default 60s.
     """
 
     def __init__(
@@ -431,6 +559,7 @@ class ApiProxy:
         self._parent_span_id = parent_span_id
         self._upstream_timeout_s = upstream_timeout_s
         self._registry = load_url_registry()
+        self._client = _upstream_client(upstream_timeout_s)
         self._server: Any = None  # set in run()
 
     # ── Test seam: process one request without binding a socket ──────────────
@@ -486,10 +615,8 @@ class ApiProxy:
         # Non-POST: forward but don't record (these are not LLM calls).
         if method.upper() != "POST":
             try:
-                resp = httpx.request(
-                    method, full_upstream,
-                    headers=forward_headers,
-                    timeout=self._upstream_timeout_s,
+                resp = self._client.request(
+                    method, full_upstream, headers=forward_headers,
                 )
             except httpx.HTTPError as exc:
                 return 502, json.dumps({
@@ -502,11 +629,10 @@ class ApiProxy:
         started_at = _now()
         t0 = time.monotonic()
         try:
-            response = httpx.post(
+            response = self._client.post(
                 full_upstream,
                 content=body,
                 headers=forward_headers,
-                timeout=self._upstream_timeout_s,
             )
         except httpx.HTTPError as exc:
             duration_ms = int((time.monotonic() - t0) * 1000)
@@ -570,10 +696,9 @@ class ApiProxy:
         client_gone = False
         failure: Exception | None = None
         try:
-            with httpx.stream(
+            with self._client.stream(
                 "POST", full_upstream, content=body,
                 headers=_filter_forwarded_headers(headers),
-                timeout=self._upstream_timeout_s,
             ) as response:
                 status = response.status_code
                 content_type = (
@@ -660,8 +785,11 @@ class ApiProxy:
 
         ``stream_complete=False`` flags a relayed stream that did not run to its end
         (the upstream failed part-way, or the client hung up); the record holds what
-        reached the client.
+        reached the client. A token-count request writes nothing.
         """
+        if _endpoint_path(request_url).endswith(_TOKEN_COUNT_PATHS):
+            return
+
         try:
             body_dict: dict[str, Any] = json.loads(request_body) if request_body else {}
         except (json.JSONDecodeError, UnicodeDecodeError):
@@ -701,15 +829,32 @@ class ApiProxy:
         # as if it were a non-streaming response for record purposes.
         # The client is sent the original bytes unmodified (relayed as they
         # arrived, or buffered) — this merge only affects what we record.
+        merged: dict[str, Any] = {}
         if content_type == "text/event-stream":
             ext["io.novafabric.streaming"] = {
                 "streamed": True,
                 "chunk_count": _count_sse_events(response_body),
             }
+        if _endpoint_path(request_url).endswith("/responses"):
+            try:
+                _record_responses_reply(record, content_type, response_body)
+            except Exception as exc:  # noqa: BLE001 - the call is still recorded
+                _log.warning("api-proxy: could not read a Responses reply: %r", exc)
+        elif content_type == "text/event-stream":
             try:
                 merged = _merge_streaming_response(response_body, gen_ai_system)
             except Exception:
                 merged = {}
+        else:
+            # Non-streaming: the body already has the shape the stream merge
+            # produces. An unreadable body leaves the record without a reply.
+            try:
+                parsed = json.loads(response_body) if response_body else {}
+            except (ValueError, RecursionError):
+                parsed = {}
+            if isinstance(parsed, dict):
+                merged = parsed
+        if merged:
             response_id = merged.get("id")
             if isinstance(response_id, str) and response_id:
                 record["gen_ai.response.id"] = response_id
@@ -720,6 +865,7 @@ class ApiProxy:
             # + 'stop_reason'. Normalize both into gen_ai.response.choices.
             choices = merged.get("choices")
             if isinstance(choices, list):
+                choices = [c for c in choices if isinstance(c, dict)]
                 # The delta merge accumulates OpenAI's nested wire shape
                 # ({id, function: {name, arguments}}); the record carries the
                 # canonical Message.tool_calls shape {id, name, arguments: object}
@@ -791,21 +937,14 @@ class ApiProxy:
                     record["gen_ai.usage.output_tokens"] = usage["completion_tokens"]
                 elif isinstance(usage.get("output_tokens"), int):
                     record["gen_ai.usage.output_tokens"] = usage["output_tokens"]
-        else:
-            # Non-streaming: try to parse the response body for richer
-            # response-side fields. Failures fall back silently.
-            try:
-                resp_dict = json.loads(response_body) if response_body else {}
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                resp_dict = {}
-            if isinstance(resp_dict, dict):
-                response_id = resp_dict.get("id")
-                if isinstance(response_id, str) and response_id:
-                    record["gen_ai.response.id"] = response_id
-                response_model = resp_dict.get("model")
-                if isinstance(response_model, str) and response_model:
-                    record["gen_ai.response.model"] = response_model
-
+                # ADR-0132: cache and reasoning counts, which the two scalars lose.
+                usage_block = None
+                if "prompt_tokens" in usage:
+                    usage_block = usage_from_openai(usage)
+                elif "content" in merged:
+                    usage_block = usage_from_anthropic(usage)
+                if usage_block is not None:
+                    record["nova.usage"] = usage_block
         if upstream_error:
             record["error"] = {
                 "type": "UpstreamError",
@@ -874,5 +1013,8 @@ class ApiProxy:
 
         with ThreadingHTTPServer((self._listen_host, self._listen_port), _Handler) as srv:
             self._server = srv
-            srv.serve_forever()
+            try:
+                srv.serve_forever()
+            finally:
+                self._client.close()
         return 0

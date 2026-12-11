@@ -23,6 +23,9 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.markup import escape
+
+from novafabric.cli.assure_case import resolvable_digests_from
 
 console = Console()
 err_console = Console(stderr=True)
@@ -73,12 +76,19 @@ def assure_coverage_cmd(
     from novafabric.assure.defeater import Defeater
 
     if not document.exists():
-        err_console.print(f"[red]Assurance-case document not found:[/red] {document}")
+        err_console.print(
+            f"[red]Assurance-case document not found:[/red] {escape(str(document))}"
+        )
         raise typer.Exit(2)
     try:
-        doc = json.loads(document.read_text())
+        doc = json.loads(document.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as exc:
+        err_console.print(
+            f"[red]Could not read document:[/red] {escape(str(document))} is not UTF-8 text"
+        )
+        raise typer.Exit(2) from exc
     except (json.JSONDecodeError, OSError) as exc:
-        err_console.print(f"[red]Could not read document:[/red] {exc}")
+        err_console.print(f"[red]Could not read document:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict) or "case" not in doc:
         err_console.print("[red]Document must be a JSON object with a 'case' field.[/red]")
@@ -101,12 +111,17 @@ def assure_coverage_cmd(
     except typer.Exit:
         raise
     except Exception as exc:  # pydantic ValidationError / bad --as-of → malformed input (exit 2)
-        err_console.print(f"[red]Invalid coverage input:[/red] {exc}")
+        err_console.print(f"[red]Invalid coverage input:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
+
+    resolvable = resolvable_digests_from(doc)
+    if resolvable is None:
+        err_console.print("[red]'resolvable_digests' must be a list of strings.[/red]")
+        raise typer.Exit(2)
 
     coverage = compute_argument_coverage(
         case,
-        resolvable_digests=frozenset(doc.get("resolvable_digests", [])),
+        resolvable_digests=resolvable,
         defeaters=defeaters,
         ledger=ledger,
         as_of=at,
@@ -117,7 +132,7 @@ def assure_coverage_cmd(
         raise typer.Exit(0)
 
     console.print(
-        f"[bold]Argument coverage[/bold] for {case.case_id} "
+        f"[bold]Argument coverage[/bold] for {escape(case.case_id)} "
         "(structural — never a grade or score):"
     )
     console.print(
@@ -126,10 +141,10 @@ def assure_coverage_cmd(
     )
     console.print(f"  unsupported leaves: {len(coverage.unsupported_leaves)}")
     for leaf in coverage.unsupported_leaves:
-        console.print(f"    [yellow]unsupported:[/yellow] {leaf}")
+        console.print(f"    [yellow]unsupported:[/yellow] {escape(leaf)}")
     console.print(f"  open defeaters: {coverage.open_defeaters}")
     console.print(f"  overdue nodes: {len(coverage.overdue_nodes)}")
     for nid in coverage.overdue_nodes:
-        console.print(f"    [red]overdue:[/red] {nid}")
+        console.print(f"    [red]overdue:[/red] {escape(nid)}")
 
     raise typer.Exit(0)

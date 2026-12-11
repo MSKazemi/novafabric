@@ -9,6 +9,8 @@ SQL, no subprocess. See src/novafabric/serve/routers/query_panel.py.
 from __future__ import annotations
 
 import json
+import logging
+import re
 from pathlib import Path
 from typing import Iterator
 
@@ -19,6 +21,7 @@ pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from novafabric.query import QueryIndexError  # noqa: E402
 from novafabric.serve import routers as _routers_pkg  # noqa: E402, F401
 from novafabric.serve.app import create_app  # noqa: E402
 from novafabric.serve.routers import query_panel  # noqa: E402
@@ -189,3 +192,35 @@ class TestRowCap:
         assert len(body["rows"]) == 5000
         assert body["row_count"] == 5000
         assert body["truncated"] is True
+
+
+@pytest.mark.parametrize("scope", ["root", "tree"])
+def test_cli_equivalent_keeps_the_scope(client: TestClient, scope: str) -> None:
+    r = _post(client, json.dumps({"select": ["count()"], "scope": scope}))
+    assert r.status_code == 200, r.text
+    assert f"--scope {scope}" in r.json()["cli_equivalent"]
+
+
+def test_index_failure_answers_with_an_error_reference(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The index error names capsule paths and OSError text: logged, not returned."""
+    server_path = "/srv/nova/capsules/RUN-7/model-calls.jsonl"
+
+    def _raise(*_args: object, **_kwargs: object) -> None:
+        raise QueryIndexError(f"{server_path}: not read: [Errno 13] Permission denied")
+
+    monkeypatch.setattr(query_panel, "run_query", _raise)
+    with caplog.at_level(logging.ERROR, logger="novafabric.serve.safe_errors"):
+        res = _post(client, json.dumps({"select": ["count()"]}))
+
+    assert res.status_code == 500
+    detail = res.json()["detail"]
+    ref = re.fullmatch(
+        r"indexing the capsule store failed \(details in the server log, "
+        r"error ref ([0-9a-f]{12})\)",
+        detail,
+    )
+    assert ref is not None, detail
+    assert ref.group(1) in caplog.text
+    assert server_path in caplog.text

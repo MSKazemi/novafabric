@@ -10,6 +10,7 @@ Anonymous admin survives only behind the explicit ``insecure_no_auth`` opt-out.
 from __future__ import annotations
 
 import logging
+import math
 import secrets
 import threading
 import time
@@ -56,9 +57,10 @@ class AuthContext:
     roles: list[str] = field(default_factory=list)
     workspace: str | None = None
     # ADR-0246: when the credential carries a freshness signal (OIDC
-    # ``auth_time``, else ``iat``), its POSIX timestamp; None for credential
-    # classes without one (API keys, local token) — the step-up gate treats
-    # those as exempt in slice 1.
+    # ``auth_time``, else ``iat``; an offline token: its ``iat``), its POSIX
+    # timestamp; None for credential classes without one (API keys, local
+    # token, a role-less ``svc:`` service-account token) — the step-up gate
+    # treats those as exempt.
     auth_time: float | None = None
     inherits_subject_roles: bool = True
 
@@ -69,6 +71,26 @@ class AuthContext:
 # Anonymous admin — ADR-0184: only reachable via the explicit
 # ``insecure_no_auth`` opt-out (pre-0184 this was the no-OIDC default).
 LOCAL_AUTH = AuthContext(subject="local", roles=["admin"])
+
+
+def numeric_date(value: object) -> float | None:
+    """*value* as a POSIX timestamp when it is a JWT NumericDate, else None.
+
+    RFC 7519 §2 defines a NumericDate as a JSON number of seconds since the
+    epoch. A bool, a string, NaN, an infinity, a negative number or an integer
+    too large for a float is not one: each would otherwise either crash a
+    ``float()`` call or make a freshness check meaningless (``inf`` is always
+    fresh).
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        as_float = float(value)
+    except OverflowError:
+        return None
+    if not math.isfinite(as_float) or as_float < 0:
+        return None
+    return as_float
 
 # Asymmetric JWT algorithms accepted for JWKS/OIDC verification. Symmetric
 # families (HS256/384/512) are deliberately excluded — accepting them here is
@@ -275,7 +297,9 @@ def _try_api_key(request: Request) -> AuthContext | None:
 
     Returns None when the bearer is not API-key-shaped (non-``nvfk_`` tokens
     follow the existing paths unchanged). Raises ``_Unauthenticated`` when an
-    ``nvfk_``-shaped key is malformed, unknown, revoked, or expired.
+    ``nvfk_``-shaped key is malformed, unknown, revoked, or expired, or when
+    its owner was de-provisioned by SCIM (``active: false`` or deleted;
+    ADR-0139). A SCIM store that cannot be read refuses the key.
     """
     auth_header = request.headers.get("Authorization", "")
     if not auth_header.startswith("Bearer "):
@@ -288,9 +312,11 @@ def _try_api_key(request: Request) -> AuthContext | None:
 
     config = getattr(request.app.state, "config", None)
     configured = getattr(config, "db_path", None)
-    ctx = verify_key(raw_token, db_path=Path(configured) if configured else None)
+    db_path = Path(configured) if configured else None
+    ctx = verify_key(raw_token, db_path=db_path)
     if ctx is None:
         raise _unauthenticated("Invalid, revoked, or expired API key")
+    _refuse_if_deprovisioned(ctx.subject, credential="API key", db_path=db_path)
     # ADR-0294 D2 (experimental, opt-in): a bound key used outside its
     # workspace is refused with 403 before any route runs. No-op by default.
     from novafabric.server.key_binding import enforce_key_binding
@@ -310,8 +336,9 @@ def _try_offline_token(request: Request, config: ServerConfig) -> AuthContext | 
     is), so pre-existing deployments are unaffected.
 
     Returns None when not applicable; raises ``_Unauthenticated`` when a
-    JWT-shaped token fails verification, is revoked, or belongs to a disabled
-    or unknown service account (spec I4).
+    JWT-shaped token fails verification, is revoked, belongs to a disabled
+    or unknown service account (spec I4), or names a subject SCIM has
+    de-provisioned (``active: false``; ADR-0139).
     """
     if not config.offline_key_path:
         return None
@@ -325,9 +352,29 @@ def _try_offline_token(request: Request, config: ServerConfig) -> AuthContext | 
     from novafabric.server.offline_tokens import verify_offline_token
 
     try:
-        ctx = verify_offline_token(raw_token, Path(config.offline_key_path))
+        ctx, token_id = verify_offline_token(
+            raw_token, Path(config.offline_key_path), return_token_id=True
+        )
     except Exception as exc:  # noqa: BLE001 — any failure is a clean 401
         raise _unauthenticated(f"Invalid offline token: {exc}")
+
+    # A13: revocations recorded in the server registry (POST
+    # /v0/admin/offline-tokens/{token_id}/revoke). The file beside the key, which
+    # verify_offline_token already consulted, is absent on a server given only
+    # the .pub. An unreadable registry fails closed.
+    from novafabric.server import offline_revocations
+
+    try:
+        revoked = offline_revocations.is_revoked(
+            token_id, db_path=Path(config.db_path) if config.db_path else None
+        )
+    except Exception:  # noqa: BLE001 — an unreadable revocation store fails closed
+        logger.exception("Offline-token revocation check failed; refusing the token")
+        raise _unauthenticated(
+            "Offline token refused: the revocation store could not be read"
+        )
+    if revoked:
+        raise _unauthenticated(f"Offline token '{token_id}' has been revoked")
 
     if ctx.subject.startswith("svc:"):
         # Spec I4: a disabled service account invalidates all its outstanding
@@ -343,8 +390,41 @@ def _try_offline_token(request: Request, config: ServerConfig) -> AuthContext | 
                 f"Service account for subject {ctx.subject!r} is disabled or unknown"
             )
 
+    _refuse_if_deprovisioned(
+        ctx.subject,
+        credential="Offline token",
+        db_path=Path(config.db_path) if config.db_path else None,
+    )
+
     request.state.auth = ctx
     return ctx
+
+
+def _refuse_if_deprovisioned(subject: str, *, credential: str, db_path: Path | None) -> None:
+    """Raise ``_Unauthenticated`` when SCIM de-provisioned *subject* (ADR-0139).
+
+    SCIM spec ("Deactivation semantics"): a credential issued to a subject SCIM
+    de-provisioned MUST fail validation. De-provisioning revokes the subject's
+    role rows, but an offline token minted with roles and an API key both carry
+    their whole grant and never read those rows, so without this check they kept
+    working. Covers ``active: false`` and a hard DELETE (tombstone). An
+    unreadable identity store fails closed.
+    """
+    from novafabric.server import scim_store
+
+    try:
+        deprovisioned = scim_store.is_deprovisioned(subject, db_path=db_path)
+    except Exception:  # noqa: BLE001 — an unreadable identity store fails closed
+        logger.exception(
+            "SCIM de-provisioning check failed; refusing the %s", credential.lower()
+        )
+        raise _unauthenticated(
+            f"{credential} refused: the SCIM identity store could not be read"
+        )
+    if deprovisioned:
+        raise _unauthenticated(
+            f"{credential} refused: subject {subject!r} was de-provisioned by SCIM"
+        )
 
 
 def _unverified_issuer(raw_token: str) -> str | None:
@@ -367,6 +447,39 @@ def _accepted_issuers(configured: str) -> list[str]:
     """
     stripped = configured.rstrip("/")
     return [configured] if configured == stripped else [configured, stripped]
+
+
+#: How far an OIDC ``auth_time`` may lie after the token's ``iat`` (clock
+#: rounding). Authentication precedes issuance, so a later ``auth_time`` would
+#: only make a token look fresh to the step-up gate for longer than it is.
+AUTH_TIME_LEEWAY_SECONDS = 60.0
+
+
+def _oidc_identity_claims(payload: dict[str, Any]) -> tuple[str, float]:
+    """The subject and freshness time of a verified OIDC token (owner decision A15).
+
+    ``sub`` must be a non-empty string: an empty subject must never
+    authenticate. ``iat`` must be a NumericDate (PyJWT accepts any ``int()``-able
+    value, a string included). ``auth_time``, when present, must be a
+    NumericDate no later than ``iat`` (plus :data:`AUTH_TIME_LEEWAY_SECONDS`);
+    it is the freshness time, else ``iat`` is. Any violation is a 401, never a
+    500 from a bare ``float()``.
+    """
+    subject = payload.get("sub")
+    if not isinstance(subject, str) or not subject.strip():
+        raise _unauthenticated("Invalid token: 'sub' claim must be a non-empty string")
+    issued_at = numeric_date(payload.get("iat"))
+    if issued_at is None:
+        raise _unauthenticated("Invalid token: 'iat' claim must be a NumericDate")
+    raw_auth_time = payload.get("auth_time")
+    if raw_auth_time is None:
+        return subject, issued_at
+    auth_time = numeric_date(raw_auth_time)
+    if auth_time is None:
+        raise _unauthenticated("Invalid token: 'auth_time' claim must be a NumericDate")
+    if auth_time > issued_at + AUTH_TIME_LEEWAY_SECONDS:
+        raise _unauthenticated("Invalid token: 'auth_time' is later than 'iat'")
+    return subject, auth_time
 
 
 async def verify_token(request: Request) -> AuthContext:
@@ -460,7 +573,7 @@ async def verify_token(request: Request) -> AuthContext:
             algorithms=[alg],
             audience=config.oidc.audience,
             issuer=_accepted_issuers(config.oidc.issuer_url),
-            options={"require": ["exp", "iss", "aud"]},
+            options={"require": ["exp", "iss", "aud", "sub", "iat"]},
         )
     except jwt.ExpiredSignatureError:
         raise _unauthenticated("Token has expired")
@@ -471,9 +584,7 @@ async def verify_token(request: Request) -> AuthContext:
     except jwt.exceptions.PyJWTError as exc:
         raise _unauthenticated(f"Invalid token: {exc}")
 
-    subject: str = payload.get("sub", "")
-    _freshness = payload.get("auth_time") or payload.get("iat")
-    auth_time: float | None = float(_freshness) if _freshness is not None else None
+    subject, auth_time = _oidc_identity_claims(payload)
     # Support both "roles" and "nova_roles" claim names
     raw_roles: Any = payload.get("nova_roles") or payload.get("roles") or []
     roles: list[str] = list(raw_roles) if isinstance(raw_roles, list) else []

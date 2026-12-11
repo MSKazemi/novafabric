@@ -102,6 +102,46 @@ def test_a_missing_card_exits_two(tmp_path: Path) -> None:
     assert result.exit_code == 2
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        b'{"name": "\xff"}',
+        b'{"name": ' + b"1" * 5000 + b"}",
+        b"[" * 200_000 + b"]" * 200_000,
+        # Parses, but is too deep to be written back indented.
+        b'{"name": "a", "x": ' + b"[" * 2000 + b"]" * 2000 + b"}",
+    ],
+    ids=["not-utf8", "huge-int", "deep-nesting", "too-deep-to-write"],
+)
+@pytest.mark.parametrize("command", [("capture", "--card"), ("verify", "--facet")])
+def test_an_unreadable_input_file_exits_two(
+    tmp_path: Path, command: tuple[str, str], content: bytes
+) -> None:
+    doc = tmp_path / "input.json"
+    doc.write_bytes(content)
+    result = runner.invoke(app, ["a2a-card", command[0], command[1], str(doc)])
+    assert result.exit_code == 2, result.output
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert "could not read" in result.output.lower()
+
+
+def test_a_card_with_an_unencodable_string_exits_two(tmp_path: Path) -> None:
+    p = tmp_path / "card.json"
+    p.write_text('{"name": "\\ud800"}')
+    result = runner.invoke(app, ["a2a-card", "capture", "--card", str(p)])
+    assert result.exit_code == 2, result.output
+    assert isinstance(result.exception, SystemExit), result.exception
+
+
+def test_verify_prints_markup_like_input_literally(tmp_path: Path) -> None:
+    p = tmp_path / "facet.json"
+    p.write_text(json.dumps({"card": "[/x]"}))
+    result = runner.invoke(app, ["a2a-card", "verify", "--facet", str(p)])
+    assert result.exit_code == 2, result.output
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert "[/x]" in result.output
+
+
 def test_a_non_object_card_exits_two(tmp_path: Path) -> None:
     p = tmp_path / "card.json"
     p.write_text("[1,2,3]")

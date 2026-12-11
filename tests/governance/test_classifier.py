@@ -347,7 +347,7 @@ class TestOmbFlags:
         result = classifier.classify(record)
         assert "rights_impacting" in result.omb_flags
 
-    def test_high_impact_without_oversight_flag(
+    def test_high_impact_oversight_is_reported_unknown(
         self, classifier: RiskTierClassifier
     ) -> None:
         record = _record(
@@ -358,7 +358,19 @@ class TestOmbFlags:
             affects_fundamental_rights=True,
         )
         result = classifier.classify(record)
-        assert "high_impact_without_oversight" in result.omb_flags
+        # The record carries no oversight information, so none is claimed.
+        assert "high_impact_oversight_unknown" in result.omb_flags
+        assert "high_impact_without_oversight" not in result.omb_flags
+        assert "Finding: human oversight is unknown" in result.rationale
+        assert "without adequate" not in result.rationale
+
+    def test_no_oversight_finding_below_high_impact(
+        self, classifier: RiskTierClassifier
+    ) -> None:
+        result = classifier.classify(_record())
+        assert result.nist_rmf_impact not in ("high", "critical")
+        assert "high_impact_oversight_unknown" not in result.omb_flags
+        assert "oversight" not in result.rationale
 
     def test_no_omb_flags_for_minimal_system(
         self, classifier: RiskTierClassifier

@@ -8,6 +8,8 @@ carries the binding medical-honesty banner (ADR-0160, "in every artifact and CLI
 """
 from __future__ import annotations
 
+import pytest
+
 from novafabric.compliance.export.healthcare.part11 import (
     MEDICAL_HONESTY_BANNER,
     PART11_ELEMENTS,
@@ -67,3 +69,21 @@ def test_summary_counts():
     )
     assert rec.summary["complete"] == 2
     assert rec.summary["missing"] == len(PART11_ELEMENTS) - 2
+
+
+@pytest.mark.parametrize("ref", [None, "", "  ", False, 0, []])
+def test_element_without_a_source_ref_is_refused_not_complete(ref):
+    with pytest.raises(ValueError, match="signer_identity"):
+        build_part11_record(capsule_root="r" * 64, elements={"signer_identity": ref})
+
+
+def test_partial_element_needs_no_source_ref():
+    rec = build_part11_record(capsule_root="r" * 64, partial={"audit_trail": "gaps"})
+    trail = next(f for f in rec.fields if f.element == "audit_trail")
+    assert trail.status == "partial"
+
+
+@pytest.mark.parametrize("argument", ["elements", "partial"])
+def test_unknown_element_name_is_refused_not_ignored(argument):
+    with pytest.raises(ValueError, match=f"{argument} has unknown name"):
+        build_part11_record(capsule_root="r" * 64, **{argument: {"audit_trial": "x"}})

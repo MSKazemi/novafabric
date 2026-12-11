@@ -34,6 +34,7 @@ from typing import Any
 import yaml
 
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
+from novafabric._paths import current_dir, recorded_working_directory
 from novafabric.adapters._streaming import (
     Closer,
     close_when_collected,
@@ -96,6 +97,7 @@ def _run_capture(
     root_span_id: str,
     run_id: str,
     cap_dir: Path,
+    cwd: Path | None,
     partial_reason: str | None = None,
     steps: TeardownSteps | None = None,
     process_invocation: dict[str, Any] | None = None,
@@ -130,7 +132,8 @@ def _run_capture(
         "attributes": {"run_name": run_name, **tags},
     }))
     steps.do("env.lock", lambda: writer.write_text("env.lock", yaml.dump(
-        capture_environment(created_at=created_at, run_id=run_id), allow_unicode=True
+        capture_environment(created_at=created_at, run_id=run_id, cwd=cwd),
+        allow_unicode=True
     )))
     steps.do("replay.yaml", lambda: writer.write_text(
         "replay.yaml", yaml.dump(minimal_replay_policy(), allow_unicode=True)
@@ -157,7 +160,7 @@ def _run_capture(
         "command": [f"@langgraph:{run_name}"],
         "capture_mode": "sdk-decorator",
         "novafabric_version": novafabric_version(),
-        "working_directory": str(Path.cwd()).replace(str(Path.home()), "~"),
+        "working_directory": recorded_working_directory(cwd),
         "host": host,
         "environment_ref": "env.lock",
         "replay_policy_ref": "replay.yaml",
@@ -203,6 +206,7 @@ class _GraphRun:
         from novafabric.capture.hooks import install_all_or_discard
 
         self._graph = graph
+        self.cwd = current_dir()  # the graph may remove it
         # ADR-0306 Q7: counted before the store is opened, so a re-run process
         # numbers its runs the same way; under mocked replay nothing is written.
         self._run = begin_adapter_run("langgraph")
@@ -259,6 +263,7 @@ class _GraphRun:
             root_span_id=self.root_span_id,
             run_id=self.run_id,
             cap_dir=self.cap_dir,
+            cwd=self.cwd,
             partial_reason=self.partial_reason,
             steps=steps,
             process_invocation=self._run.facet,

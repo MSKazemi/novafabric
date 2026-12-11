@@ -41,7 +41,11 @@ Every `nova safety` output prints it, and the code enforces it:
   list` exits `0` when triggers are present. Recording is **fail-open**: invalid material is
   dropped with a warning (error type and field names only, never values) and the run continues.
 - **No payloads.** Prompts (including monitor prompts), transcripts, exploit payloads, weights and
-  activations are rejected (`PayloadCaptureError`); only `sha256:` digests and references are kept.
+  activations are rejected (`PayloadCaptureError`) on every object, the threshold eval and
+  commitment binding included; only `sha256:` digests and references are kept. For the threshold
+  eval and commitment binding, new facets are refused; existing ones are read with those fields
+  withheld (`[withheld: payload-shaped field]`), and a warning names the keys, never the values;
+  `nova safety` prints those names on stderr.
   An autonomy attempt is **counts plus a report digest** — exploit steps, commands and exfiltrated
   data are rejected too, and its string extras must be identifier-shaped labels or digests.
   Field names are matched case- and separator-insensitively by substring (`exploitSteps`,
@@ -117,7 +121,8 @@ capsule = record_elicitation_record(capsule, {
 
 Every helper returns a new capsule dict and never raises for bad safety material. Offline checks:
 `verify_governed_action(decision, action_json)`, `verify_tripwire_commitment(trigger, binding)`, and
-`verify_guardrail_link(record, guardrail_decision)`.
+`verify_guardrail_link(record, guardrail_decision)`. The guardrail decision may be the model or
+its serialised mapping: null fields are ignored at every depth, so both digest the same way.
 
 ## Reading
 
@@ -132,6 +137,8 @@ including when nothing is recorded, which means *not evaluated*, never "safe", a
 tripwire fired or a successful sandbox escape was reported. Exit `2` for a missing capsule, a
 malformed facet, or an unknown option value — including a misspelt `--framework`
 (only `anthropic_rsp`, `openai_preparedness`, `deepmind_fsf` and `other` are accepted), so a typo
-can never read as "nothing fired". See the [CLI reference](cli-reference.md#nova-safety-control-show).
+can never read as "nothing fired". When `--action`, `--framework` or `--type` filters every record
+away, the text output says that none matches and how many the capsule holds, not that none was
+recorded. See the [CLI reference](cli-reference.md#nova-safety-control-show).
 
 `nova safety` is unrelated to `nova safety-case` (the ADR-0095 Claims-Arguments-Evidence builder).

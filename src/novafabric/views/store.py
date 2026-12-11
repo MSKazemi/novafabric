@@ -66,6 +66,10 @@ def _parse_view_file(path: Path) -> SavedView:
         text = path.read_text(encoding="utf-8")
     except OSError as exc:
         raise ViewParseError(f"cannot read view file {path}: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        # A ValueError, not an OSError: uncaught, one such file crashed every
+        # listing and name lookup instead of being skipped like a corrupt one.
+        raise ViewParseError(f"view file {path} is not UTF-8 text: {exc}") from exc
     try:
         if path.suffix.lower() == ".json":
             obj = json.loads(text)
@@ -73,10 +77,19 @@ def _parse_view_file(path: Path) -> SavedView:
             obj = yaml.safe_load(text)
     except (json.JSONDecodeError, yaml.YAMLError) as exc:
         raise ViewParseError(f"view file {path} is not valid JSON/YAML: {exc}") from exc
+    # Both parsers raise a plain ValueError for an integer past Python's
+    # 4300-digit conversion limit, and RecursionError for deep nesting. Uncaught,
+    # one such file crashed every listing and name lookup, like a non-UTF-8 one.
+    except RecursionError as exc:
+        raise ViewParseError(f"view file {path} is nested too deeply to parse") from exc
+    except ValueError as exc:
+        raise ViewParseError(f"view file {path} cannot be parsed: {exc}") from exc
     if not isinstance(obj, dict):
         raise ViewParseError(f"view file {path} must contain a single saved-view object")
     try:
         return SavedView.model_validate(obj)
+    except RecursionError as exc:
+        raise ViewParseError(f"view file {path} is nested too deeply to validate") from exc
     except ValueError as exc:
         raise ViewParseError(f"view file {path} is not a valid saved view: {exc}") from exc
 
@@ -89,7 +102,14 @@ def _view_files(views_dir: Path) -> list[Path]:
 
 
 def _files_for_id(views_dir: Path, view_id: str) -> list[Path]:
-    """Existing files whose stem is ``view_id`` (any recognized suffix)."""
+    """Existing files whose stem is ``view_id`` (any recognized suffix).
+
+    A reference with a directory part (``../x``, ``/etc/x``) is not a file stem:
+    it matches nothing here, so no lookup or delete leaves *views_dir*. It can
+    still match a view's ``name`` in the scan of :func:`resolve_view_file`.
+    """
+    if view_id != Path(view_id).name:
+        return []
     return [
         views_dir / f"{view_id}{suffix}"
         for suffix in VIEW_SUFFIXES

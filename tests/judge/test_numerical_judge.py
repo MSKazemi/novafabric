@@ -72,11 +72,26 @@ class TestNumericalJudge:
         result = judge.judge("this is way too long for the constraint")
         assert result.verdict == "fail"
 
-    def test_no_criteria_returns_uncertain(self) -> None:
-        judge = NumericalJudge("no criteria configured")
-        result = judge.judge("anything")
-        assert result.verdict == "uncertain"
-        assert result.score == pytest.approx(0.5)
+    def test_no_criteria_is_refused_at_construction(self) -> None:
+        """A judge with nothing to check gives no score: it used to answer 0.5."""
+        with pytest.raises(ValueError, match="at least one criterion"):
+            NumericalJudge("no criteria configured")
+
+    def test_one_criterion_is_enough(self) -> None:
+        judge = NumericalJudge("length only", length_range=(0, 3))
+        assert judge.judge("abc").verdict == "pass"
+
+    def test_criteria_cleared_after_construction_raise_at_judge_time(self) -> None:
+        judge = NumericalJudge("exact", exact_match="x")
+        judge.exact_match = None
+        with pytest.raises(ValueError, match="nothing to judge"):
+            judge.judge("anything")
+
+    def test_an_empty_exact_match_is_a_criterion(self) -> None:
+        """``exact_match=""`` is configured (only None means absent)."""
+        judge = NumericalJudge("must be empty", exact_match="")
+        assert judge.judge("").verdict == "pass"
+        assert judge.judge("x").verdict == "fail"
 
     def test_combined_criteria_mixed_result(self) -> None:
         """One criterion passes, one fails → average score below threshold."""

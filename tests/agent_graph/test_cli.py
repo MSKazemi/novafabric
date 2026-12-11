@@ -110,3 +110,20 @@ def test_agent_missing_capsule_fails_cleanly(tmp_path: Path) -> None:
     result = runner.invoke(app, ["graph", "agent", str(tmp_path / "missing")])
     assert result.exit_code == 1
     assert "Graph error" in result.output
+
+
+def test_agent_linked_source_file_fails_cleanly(
+    make_capsule: CapsuleFactory, tmp_path: Path
+) -> None:
+    # Before: exit 0 with a graph (and --digest) silently missing the tool call.
+    capsule = make_capsule(spans=[span(SP, None)], model_calls=[model_call(MC, SP)])
+    elsewhere = tmp_path / "elsewhere.jsonl"
+    elsewhere.write_text(json.dumps(tool_call(TC, SP, MC)) + "\n", encoding="utf-8")
+    (capsule / "tool-calls.jsonl").unlink(missing_ok=True)
+    (capsule / "tool-calls.jsonl").symlink_to(elsewhere)
+    result = runner.invoke(app, ["graph", "agent", str(capsule), "--digest"])
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "Graph error" in result.output
+    assert "tool-calls.jsonl" in result.output
+    assert "sha256:" not in result.output

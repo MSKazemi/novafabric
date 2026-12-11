@@ -69,6 +69,51 @@ def test_json_and_html_files_written_instead_of_stdout(
     assert "schema_version" not in result.stdout  # no JSON dump when files written
 
 
+def test_json_output_path_that_is_a_directory_is_exit_1(
+    make_capsule: CapsuleFactory,
+    capsule_dir: Path,
+    model_call: RecordFactory,
+    tmp_path: Path,
+) -> None:
+    """``--json out/`` naming an existing directory is a runtime error, not a traceback."""
+    _seed(make_capsule, model_call)
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    result = runner.invoke(
+        app,
+        ["trend", "--metric", "cost", *_WINDOW,
+         "--capsule-dir", str(capsule_dir), "--json", str(out_dir)],
+    )
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert result.exit_code == 1, result.output
+    assert "cannot write output" in result.output
+    assert "schema_version" not in result.output  # no report claimed as written
+
+
+def test_html_output_under_a_regular_file_is_exit_1(
+    make_capsule: CapsuleFactory,
+    capsule_dir: Path,
+    model_call: RecordFactory,
+    tmp_path: Path,
+) -> None:
+    """The parent of ``--html`` is a file, so the directory cannot be created."""
+    _seed(make_capsule, model_call)
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("x", encoding="utf-8")
+    json_out = tmp_path / "trend.json"
+    result = runner.invoke(
+        app,
+        ["trend", "--metric", "cost", *_WINDOW,
+         "--capsule-dir", str(capsule_dir),
+         "--html", str(blocker / "trend.html"), "--json", str(json_out)],
+    )
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert result.exit_code == 1, result.output
+    assert "cannot write output" in result.output
+    assert "Wrote" not in result.output
+    assert blocker.read_text(encoding="utf-8") == "x"
+
+
 def test_stat_on_non_latency_is_usage_error(capsule_dir: Path) -> None:
     result = runner.invoke(
         app,

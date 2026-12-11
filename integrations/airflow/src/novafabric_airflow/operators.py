@@ -1,0 +1,130 @@
+"""``NovaCaptureOperator`` and ``NovaVerifyOperator`` (experimental).
+
+Uses only the public Task SDK: ``BaseOperator`` and the task instance in the
+context. Importing this module requires Airflow 3.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
+from airflow.sdk import BaseOperator  # type: ignore[import-not-found,unused-ignore]
+
+from novafabric_airflow import evidence
+
+XCOM_KEY = "nova_evidence"
+
+
+class WorkloadFailedError(RuntimeError):
+    """The captured command exited non-zero."""
+
+
+class EvidenceGateError(RuntimeError):
+    """The capsule did not pass the check."""
+
+
+def _argv(value: object, name: str) -> list[str]:
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+        raise TypeError(f"{name} must be a list of strings, not a shell string")
+    if not all(isinstance(item, str) for item in value):
+        raise TypeError(f"{name} must contain only strings")
+    return list(value)
+
+
+class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
+    """Run a command under ``nova capture``; the task fails if the command fails.
+
+    *command* is never templated, so a DAG run's parameters cannot choose the
+    program. *arguments* are templated and appended, each as one argv element.
+    Capture problems do not fail the task; add :class:`NovaVerifyOperator` for that.
+    """
+
+    template_fields: Sequence[str] = ("arguments",)
+
+    def __init__(
+        self,
+        *,
+        command: Sequence[str],
+        capsule_root: str,
+        arguments: Sequence[str] = (),
+        nova_executable: str | None = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(**kwargs)
+        self.command = _argv(command, "command")
+        if not self.command:
+            raise ValueError("command must not be empty")
+        self.arguments = arguments
+        self.capsule_root = capsule_root
+        self.nova_executable = nova_executable
+
+    def execute(self, context: Any) -> dict[str, object]:
+        ti = context["ti"]
+        attempt = evidence.Attempt(
+            ti.dag_id, ti.run_id, ti.task_id, ti.map_index, ti.try_number
+        )
+        outcome = evidence.capture(
+            [*self.command, *_argv(self.arguments, "arguments")],
+            self.capsule_root,
+            attempt,
+            nova=self.nova_executable,
+        )
+        reference = outcome.reference(attempt)
+        # Pushed before raising, so a failed command still leaves its reference.
+        ti.xcom_push(key=XCOM_KEY, value=reference)
+        if outcome.exit_code != 0:
+            raise WorkloadFailedError(f"command exited with status {outcome.exit_code}")
+        return reference
+
+
+class NovaVerifyOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
+    """Fail unless the capsule from *capture_task_id* is ``VALID``.
+
+    A mapped check looks up the same map index of the capture task. Set
+    ``trigger_rule="all_done"`` to also check the capsule of a failed command,
+    and then make later tasks depend on the capture task as well.
+    """
+
+    def __init__(
+        self,
+        *,
+        capture_task_id: str,
+        capsule_root: str,
+        require_seal: bool = False,
+        ca_bundle: str | None = None,
+        nova_executable: str | None = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(**kwargs)
+        if ca_bundle and not require_seal:
+            raise ValueError("ca_bundle has no effect without require_seal=True")
+        self.capture_task_id = capture_task_id
+        self.capsule_root = capsule_root
+        self.require_seal = require_seal
+        self.ca_bundle = ca_bundle
+        self.nova_executable = nova_executable
+
+    def execute(self, context: Any) -> dict[str, object]:
+        ti = context["ti"]
+        reference = ti.xcom_pull(
+            task_ids=self.capture_task_id, key=XCOM_KEY, map_indexes=ti.map_index
+        )
+        state = evidence.check(
+            reference,
+            self.capsule_root,
+            dag_id=ti.dag_id,
+            dag_run_id=ti.run_id,
+            task_id=self.capture_task_id,
+            map_index=ti.map_index,
+            nova=self.nova_executable,
+            require_seal=self.require_seal,
+            ca_bundle=self.ca_bundle,
+        )
+        if state != evidence.VALID:
+            raise EvidenceGateError(f"evidence gate: {state}")
+        return {
+            "state": state,
+            "capsule_dir": reference["capsule_dir"],
+            "seal_checked": self.require_seal,
+        }

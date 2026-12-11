@@ -6,6 +6,7 @@ from typing import Optional
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from novafabric.registry.service import (
     AssetNotFoundError,
@@ -88,6 +89,11 @@ def unregister_cmd(
         raise typer.Exit(code=1)
     except UnregisterBlockedError as exc:
         console.print(f"[red]Blocked:[/red] {exc}")
+        raise typer.Exit(code=1)
+    except OSError as exc:
+        console.print(
+            f"[red]Not unregistered:[/red] the audit entry could not be written: {escape(str(exc))}"
+        )
         raise typer.Exit(code=1)
 
     console.print(f"[green]Unregistered[/green] {name}@{version} (actor={actor!r})")

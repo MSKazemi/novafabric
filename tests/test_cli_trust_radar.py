@@ -77,3 +77,15 @@ def test_malformed_json_exits_two(tmp_path):
     p.write_text("{not json")
     result = runner.invoke(app, ["trust-radar", str(p)])
     assert result.exit_code == 2
+
+
+def test_a_verdict_from_a_supplied_file_says_the_flags_were_not_checked(tmp_path):
+    result = runner.invoke(app, ["trust-radar", str(_write(tmp_path, _FULL))])
+    assert result.exit_code == 0, result.output
+    text = " ".join(result.output.split())
+    assert "from supplied flags, not checked" in text
+
+
+def test_the_json_names_where_the_flags_came_from(tmp_path):
+    result = runner.invoke(app, ["trust-radar", str(_write(tmp_path, _FULL)), "--json"])
+    assert json.loads(result.output)["flags_source"] == "supplied"

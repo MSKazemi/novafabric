@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from novafabric._capsule_fs import open_capsule_member_for_write
+from novafabric._paths import default_capsule_dir
 from novafabric.adapters.git import get_head_sha
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
 from novafabric.capture._line_append import append_line
@@ -528,7 +529,7 @@ def get_asset(
                     ).fetchone()
         else:
             row = conn.execute(
-                "SELECT * FROM assets WHERE name = ? ORDER BY created_at DESC LIMIT 1",
+                f"SELECT * FROM assets WHERE name = ? ORDER BY {ASSET_KEYSET_ORDER} LIMIT 1",
                 (name,),
             ).fetchone()
         if not row:
@@ -678,6 +679,38 @@ def _significant_regression(
     return False, verdict.value
 
 
+def _recorded_unsafe_skips(
+    name: str, version: str, db_path: Path | None
+) -> tuple[int | None, str]:
+    """``(count, "")`` over the capsules recorded as consuming ``name@version``.
+
+    ``(None, why)`` when the count cannot be determined: no consuming capsule is
+    recorded, one is not in the capsule directory, or its redaction proof cannot
+    be read. Never 0 for lack of evidence.
+    """
+    from novafabric.export_blob.service import _check_unsafe_skips  # noqa: PLC0415
+    from novafabric.lineage._store import LineageStore  # noqa: PLC0415
+
+    try:
+        with LineageStore(db_path) as store:
+            run_ids = [
+                str(r[0])
+                for r in store._conn.execute(
+                    "SELECT DISTINCT capsule_run_id FROM lineage_edges "
+                    "WHERE edge_type = 'consumed' "
+                    "AND json_extract(payload, '$.target.asset_ref') = ? "
+                    "ORDER BY capsule_run_id",
+                    (f"{name}@{version}",),
+                )
+            ]
+        if not run_ids:
+            return None, "no capsule is recorded as consuming this asset version"
+        base = default_capsule_dir()
+        return sum(_check_unsafe_skips(base / run_id) for run_id in run_ids), ""
+    except Exception as exc:  # any failure to read the evidence is "unknown"
+        return None, str(exc)
+
+
 def promote_asset(
     name: str,
     version: str,
@@ -723,6 +756,7 @@ def promote_asset(
             to_status,
             actor=actor,
             force=force,
+            db_path=db_path,
             significance_gate=significance_gate,
             sig_p0=sig_p0,
             sig_p1=sig_p1,
@@ -774,6 +808,7 @@ def _check_promote_gates(
     *,
     actor: str,
     force: bool,
+    db_path: Path | None = None,
     significance_gate: bool = False,
     sig_p0: float = _SIG_DEFAULT_P0,
     sig_p1: float = _SIG_DEFAULT_P1,
@@ -803,6 +838,7 @@ def _check_promote_gates(
     # Policy gate — evaluated before the eval-score gate so that OPA
     # decisions are always logged regardless of the eval state.
     engine = get_policy_engine()
+    unsafe_skips, unknown_why = _recorded_unsafe_skips(name, version, db_path)
     inp = PolicyInput(
         action="promote",
         subject=PolicySubject(user=actor),
@@ -811,7 +847,7 @@ def _check_promote_gates(
             ref=f"{name}@{version}",
             asset_type=row["asset_type"],
             eval_score=_latest_eval_score(conn, row["id"]),
-            unsafe_skips=0,
+            unsafe_skips=unsafe_skips,
         ),
     )
     decision = engine.evaluate(inp)
@@ -859,6 +895,7 @@ def _check_promote_gates(
         raise PromotionBlockedError(
             f"Policy denied promotion of '{name}@{version}': "
             f"{decision.reason} (decision_id={decision.decision_id})"
+            + (f"; unsafe_skips unknown: {unknown_why}" if unsafe_skips is None else "")
         )
 
     if (
@@ -1252,17 +1289,26 @@ def rollback_asset(
         # ------------------------------------------------------------------ #
         # 1. Find the current production version.                             #
         # ------------------------------------------------------------------ #
-        prod_row = conn.execute(
-            "SELECT * FROM assets WHERE name = ? AND status = ?",
-            (name, AssetStatus.production.value),
-        ).fetchone()
-        if not prod_row:
+        in_production = {
+            str(r["version"]): r
+            for r in conn.execute(
+                "SELECT * FROM assets WHERE name = ? AND status = ?",
+                (name, AssetStatus.production.value),
+            )
+        }
+        if not in_production:
             raise RollbackError(
                 f"No current production version found for asset '{name}'. "
                 "Use 'nova list --status production' to check the registry."
             )
-        current_version = prod_row["version"]
         previously_production = _production_history(conn, name)
+        # `promote` does not archive the version already in production, so there
+        # can be several: the one to withdraw is the latest to enter it.
+        current_version = next(
+            (v for v in previously_production if v in in_production),
+            next(iter(in_production)),
+        )
+        prod_row = in_production[current_version]
 
         # ------------------------------------------------------------------ #
         # 2. Resolve the target version.                                      #
@@ -1326,7 +1372,12 @@ def rollback_asset(
                 via="rollback",
             )
             _check_promote_gates(
-                conn, target_row, AssetStatus.production, actor=actor, force=False
+                conn,
+                target_row,
+                AssetStatus.production,
+                actor=actor,
+                force=False,
+                db_path=db_path,
             )
 
         # ------------------------------------------------------------------ #
@@ -1456,6 +1507,11 @@ def unregister_asset(
     written by :func:`_record_declared_deps`.  Real consumed/depends_on edges
     are preserved — they record what actually happened in captured runs.
 
+    The ``UNREGISTER`` audit entry is appended before the delete commits, so a
+    delete never happens without one: if the entry cannot be written, the delete
+    is rolled back and the error propagates. (If the commit itself then fails,
+    the log holds an entry for a delete that did not happen.)
+
     Returns a snapshot of the deleted asset row.
     """
     conn = get_connection(db_path)
@@ -1493,6 +1549,16 @@ def unregister_asset(
                 "WHERE asset_name = ? AND asset_version = ? AND state = 'open'",
                 (name, version),
             )
+            AuditLog(resolve_audit_log_path()).append(
+                event_type=AuditEventType.UNREGISTER,
+                actor=actor,
+                resource_id=f"{name}@{version}",
+                details={
+                    "asset_id": asset_id,
+                    "status_at_deletion": current_status.value,
+                    "forced": force,
+                },
+            )
             conn.commit()
         except Exception:
             conn.rollback()
@@ -1501,17 +1567,6 @@ def unregister_asset(
         conn.close()
 
     _delete_synthetic_lineage_edges(name, version, db_path)
-
-    AuditLog(resolve_audit_log_path()).append(
-        event_type=AuditEventType.UNREGISTER,
-        actor=actor,
-        resource_id=f"{name}@{version}",
-        details={
-            "asset_id": asset_id,
-            "status_at_deletion": current_status.value,
-            "forced": force,
-        },
-    )
     return snapshot
 
 
@@ -1525,8 +1580,8 @@ def _delete_synthetic_lineage_edges(
 
         store = LineageStore(db_path)
         store._conn.execute(
-            "DELETE FROM lineage_edges WHERE payload LIKE ?",
-            (f'%"capsule_run_id": "{synthetic_run_id}"%',),
+            "DELETE FROM lineage_edges WHERE capsule_run_id = ?",
+            (synthetic_run_id,),
         )
         store._conn.commit()
     except Exception:

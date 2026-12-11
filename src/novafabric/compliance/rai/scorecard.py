@@ -16,6 +16,7 @@ from enum import Enum
 
 from pydantic import BaseModel
 
+from novafabric.compliance.export._refs import require_known_names, require_str_list
 from novafabric.compliance.export.provenance import EvidenceSource, source_for_status
 
 #: Coverage states denoting a checked gap (dimension applicable, no evidence) → unverifiable.
@@ -66,13 +67,23 @@ def build_rai_scorecard(
     A dimension declared ``not_applicable`` wins over any evidence; otherwise a dimension with
     refs is ``supported`` (or ``partial`` if flagged), and a dimension with no refs is
     ``unsupported``. Nothing is scored or graded.
+
+    Raises:
+        ValueError: ``evidence`` is not a mapping, a dimension's refs, ``not_applicable``
+            or ``partial`` is not a list of non-empty strings, or one of the three names
+            something that is not a dimension.
     """
-    na_set = set(not_applicable)
-    partial_set = set(partial)
+    if not isinstance(evidence, Mapping):
+        raise ValueError("evidence must be a mapping of dimension to a list of refs")
+    na_set = set(require_str_list("not_applicable", not_applicable))
+    partial_set = set(require_str_list("partial", partial))
+    require_known_names("evidence", evidence, RAI_DIMENSIONS)
+    require_known_names("not_applicable", na_set, RAI_DIMENSIONS)
+    require_known_names("partial", partial_set, RAI_DIMENSIONS)
 
     cells: list[ScorecardCell] = []
     for dim in RAI_DIMENSIONS:
-        refs = list(evidence.get(dim, []))
+        refs = require_str_list(f"evidence.{dim}", evidence.get(dim, []))
         if dim in na_set:
             coverage = CellCoverage.not_applicable
             refs = []

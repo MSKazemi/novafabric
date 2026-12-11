@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Callable
 
 import pytest
+from _help_assert import assert_flag_in_help, strip_ansi
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -537,3 +538,475 @@ def test_cli_verify_exits_1_on_mismatch(
 def test_cli_verify_missing_set_exits_1(tmp_path: Path) -> None:
     verified = runner.invoke(app, ["backup", "verify", str(tmp_path / "nope.tar.gz")])
     assert verified.exit_code == 1
+
+
+# ---------------------------------------------------------------------------
+# The DSSE check is against the key the set carries: name that key
+# ---------------------------------------------------------------------------
+#
+# `nova backup verify` printed "DSSE signature verified", but the envelope carries
+# its own certificate and nothing compares it with the deployment's key: anyone
+# who rewrites a set can re-sign it with a key of their own and the check passes.
+# The verdict now names the signer key (sha256 over its DER SubjectPublicKeyInfo,
+# what `openssl x509 -pubkey | openssl pkey -pubin -outform DER | sha256sum` gives),
+# and the CLI says what was and was not checked.
+
+
+def _spki_fingerprint_of_cert(cert_path: Path) -> str:
+    import hashlib
+
+    cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
+    der = cert.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    return "sha256:" + hashlib.sha256(der).hexdigest()
+
+
+def _cert_path(novaseal_yaml: Path) -> Path:
+    import yaml
+
+    return Path(yaml.safe_load(novaseal_yaml.read_text())["cert_path"])
+
+
+def test_a_signed_verdict_names_the_signer_key(
+    home: Path, tmp_path: Path, novaseal_local: Path
+) -> None:
+    result = create_backup(tmp_path / "set.tar.gz", home=home)
+    verdict = verify_backup(result.archive_path)
+    assert verdict.signature_verified is True
+    assert verdict.signer_fingerprints == [_spki_fingerprint_of_cert(_cert_path(novaseal_local))]
+
+
+def test_an_unsigned_verdict_names_no_signer(
+    home: Path, tmp_path: Path, _no_signing: None
+) -> None:
+    verdict = verify_backup(create_backup(tmp_path / "set.tar.gz", home=home).archive_path)
+    assert verdict.signer_fingerprints == []
+
+
+def test_a_set_signed_by_any_other_key_also_passes_so_the_signer_is_shown(
+    home: Path, tmp_path: Path, novaseal_local: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The limit this change makes visible: a valid signature under a different key."""
+    ours = verify_backup(create_backup(tmp_path / "ours.tar.gz", home=home).archive_path)
+
+    other_key = ec.generate_private_key(ec.SECP256R1())
+    material = tmp_path / "other"
+    material.mkdir()
+    (material / "k.pem").write_bytes(other_key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ))
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Someone-Else")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name)
+        .public_key(other_key.public_key()).serial_number(x509.random_serial_number())
+        .not_valid_before(now).not_valid_after(now + datetime.timedelta(days=1))
+        .sign(other_key, hashes.SHA256())
+    )
+    (material / "c.crt").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    cfg = material / "novaseal.yaml"
+    cfg.write_text(
+        f"profile: local\nkey_path: {material / 'k.pem'}\ncert_path: {material / 'c.crt'}\n"
+        f"merkle_db: {material / 'merkle.db'}\n"
+    )
+    monkeypatch.setenv("NOVAFABRIC_SEAL_CONFIG", str(cfg))
+    theirs = verify_backup(create_backup(tmp_path / "theirs.tar.gz", home=home).archive_path)
+
+    assert ours.signature_verified is True and theirs.signature_verified is True
+    assert theirs.signer_fingerprints == [_spki_fingerprint_of_cert(material / "c.crt")]
+    assert theirs.signer_fingerprints != ours.signer_fingerprints
+
+
+def test_cli_verify_says_whose_key_was_checked_not_just_verified(
+    home: Path, tmp_path: Path, novaseal_local: Path
+) -> None:
+    out = create_backup(tmp_path / "set.tar.gz", home=home).archive_path
+    res = runner.invoke(app, ["backup", "verify", str(out)])
+    assert res.exit_code == 0, res.output
+    text = " ".join(res.output.split())
+    assert "DSSE signature verified" not in text
+    assert "the key the set carries" in text
+    assert _spki_fingerprint_of_cert(_cert_path(novaseal_local)) in text
+    assert "does not show who signed it" in text
+
+
+# ---------------------------------------------------------------------------
+# ADR-0331: --signer-key pins the trust anchor
+# ---------------------------------------------------------------------------
+#
+# A valid signature under the key the set carries shows integrity, not origin.
+# With a pinned signer key (a PEM public key or certificate, or the sha256: SPKI
+# fingerprint verify prints) a set passes only if a signature that verifies on
+# its own was made with that key.
+
+
+def _other_signer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Switch signing to a fresh key and return that key's certificate path."""
+    other_key = ec.generate_private_key(ec.SECP256R1())
+    material = tmp_path / "other-signer"
+    material.mkdir()
+    (material / "k.pem").write_bytes(other_key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ))
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Someone-Else")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name)
+        .public_key(other_key.public_key()).serial_number(x509.random_serial_number())
+        .not_valid_before(now).not_valid_after(now + datetime.timedelta(days=1))
+        .sign(other_key, hashes.SHA256())
+    )
+    (material / "c.crt").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    cfg = material / "novaseal.yaml"
+    cfg.write_text(
+        f"profile: local\nkey_path: {material / 'k.pem'}\ncert_path: {material / 'c.crt'}\n"
+        f"merkle_db: {material / 'merkle.db'}\n"
+    )
+    monkeypatch.setenv("NOVAFABRIC_SEAL_CONFIG", str(cfg))
+    return material / "c.crt"
+
+
+def _public_key_pem(cert_path: Path, dest: Path) -> Path:
+    cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
+    dest.write_bytes(cert.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    ))
+    return dest
+
+
+@pytest.fixture()
+def _no_alert(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "novafabric.events.sources.emit_backup_failed_alert", lambda *a, **k: None
+    )
+
+
+def test_resolve_signer_key_from_certificate_and_public_key_agree(
+    novaseal_local: Path, tmp_path: Path
+) -> None:
+    from novafabric.backup.verify import resolve_signer_key
+
+    cert = _cert_path(novaseal_local)
+    expected = _spki_fingerprint_of_cert(cert)
+    assert resolve_signer_key(str(cert)) == expected
+    assert resolve_signer_key(str(_public_key_pem(cert, tmp_path / "pub.pem"))) == expected
+    # A fingerprint is taken as given, normalised to lower-case hex.
+    assert resolve_signer_key(expected.upper().replace("SHA256:", "sha256:")) == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["sha256:", "sha256:xyz", "sha256:" + "0" * 63, "sha256:" + "g" * 64],
+)
+def test_resolve_signer_key_rejects_malformed_fingerprints(value: str) -> None:
+    from novafabric.backup.verify import SignerKeyError, resolve_signer_key
+
+    with pytest.raises(SignerKeyError, match="sha256:<64 hex digits>"):
+        resolve_signer_key(value)
+
+
+def test_resolve_signer_key_rejects_unusable_files(tmp_path: Path) -> None:
+    from novafabric.backup.verify import SignerKeyError, resolve_signer_key
+
+    with pytest.raises(SignerKeyError, match="Cannot read"):
+        resolve_signer_key(str(tmp_path / "absent.pem"))
+    with pytest.raises(SignerKeyError, match="Cannot read"):
+        resolve_signer_key(str(tmp_path))  # a directory
+
+    garbage = tmp_path / "garbage.pem"
+    garbage.write_text("not a key\n")
+    with pytest.raises(SignerKeyError, match="not a PEM public key"):
+        resolve_signer_key(str(garbage))
+
+    # A private key passed by mistake is refused and its bytes are not echoed.
+    private = tmp_path / "private.pem"
+    private.write_bytes(ec.generate_private_key(ec.SECP256R1()).private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ))
+    with pytest.raises(SignerKeyError) as excinfo:
+        resolve_signer_key(str(private))
+    assert "PRIVATE KEY" not in str(excinfo.value)
+
+    huge = tmp_path / "huge.pem"
+    huge.write_bytes(b"A" * ((1 << 20) + 1))
+    with pytest.raises(SignerKeyError, match="larger than"):
+        resolve_signer_key(str(huge))
+
+
+def test_pinned_signer_key_match_passes(
+    home: Path, tmp_path: Path, novaseal_local: Path
+) -> None:
+    archive = create_backup(tmp_path / "set.tar.gz", home=home).archive_path
+    pin = _spki_fingerprint_of_cert(_cert_path(novaseal_local))
+    verdict = verify_backup(archive, signer_key=pin)
+    assert verdict.ok is True
+    assert verdict.signer_pinned is True
+    assert verdict.pinned_signer_fingerprint == pin
+    assert verdict.errors == []
+
+
+def test_pinned_signer_key_mismatch_fails_and_names_both_keys(
+    home: Path, tmp_path: Path, novaseal_local: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ours = _spki_fingerprint_of_cert(_cert_path(novaseal_local))
+    theirs_cert = _other_signer(tmp_path, monkeypatch)
+    archive = create_backup(tmp_path / "theirs.tar.gz", home=home).archive_path
+
+    verdict = verify_backup(archive, signer_key=ours)
+    assert verdict.signature_verified is True  # intact under its own key ...
+    assert verdict.signer_pinned is False  # ... but not ours
+    assert verdict.ok is False
+    message = " ".join(verdict.errors)
+    assert ours in message and _spki_fingerprint_of_cert(theirs_cert) in message
+
+
+def test_pinned_signer_key_fails_an_unsigned_set(
+    home: Path, tmp_path: Path, _no_signing: None
+) -> None:
+    archive = create_backup(tmp_path / "set.tar.gz", home=home).archive_path
+    verdict = verify_backup(archive, signer_key="sha256:" + "a" * 64)
+    assert verdict.signature_verified is None
+    assert verdict.signer_pinned is False
+    assert verdict.ok is False
+    assert any("unsigned" in e for e in verdict.errors)
+
+
+def test_pinned_signer_key_fails_a_broken_signature(
+    home: Path, tmp_path: Path, novaseal_local: Path
+) -> None:
+    archive = create_backup(tmp_path / "set.tar.gz", home=home).archive_path
+
+    def edit_manifest(workdir: Path) -> None:
+        manifest = json.loads((workdir / "manifest.json").read_text())
+        manifest["created_at"] = "1999-01-01T00:00:00+00:00"
+        (workdir / "manifest.json").write_text(json.dumps(manifest))
+
+    verdict = verify_backup(
+        _tamper(archive, edit_manifest),
+        signer_key=_spki_fingerprint_of_cert(_cert_path(novaseal_local)),
+    )
+    assert verdict.signature_verified is False
+    assert verdict.signer_pinned is False
+    assert verdict.ok is False
+
+
+def test_an_entry_that_only_names_the_pinned_key_does_not_satisfy_the_pin(
+    home: Path, tmp_path: Path, novaseal_local: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """verify_envelope accepts ANY valid signature: an attacker re-signs with their
+    own key and adds an entry carrying our certificate with a signature that does
+    not verify under it. Only an entry that verifies on its own names a signer."""
+    import base64
+
+    our_cert = _cert_path(novaseal_local)
+    ours = _spki_fingerprint_of_cert(our_cert)
+    _other_signer(tmp_path, monkeypatch)
+    archive = create_backup(tmp_path / "theirs.tar.gz", home=home).archive_path
+    our_der = x509.load_pem_x509_certificate(our_cert.read_bytes()).public_bytes(
+        serialization.Encoding.DER
+    )
+
+    def add_forged_entry(workdir: Path) -> None:
+        env = json.loads((workdir / "manifest.dsse.json").read_text())
+        forged = dict(env["signatures"][0])
+        forged["cert"] = base64.b64encode(our_der).decode("ascii")
+        forged.pop("pubkey", None)
+        env["signatures"].append(forged)
+        (workdir / "manifest.dsse.json").write_text(json.dumps(env))
+
+    verdict = verify_backup(_tamper(archive, add_forged_entry), signer_key=ours)
+    assert verdict.signature_verified is True  # the attacker's own entry verifies
+    assert ours not in verdict.signer_fingerprints
+    assert verdict.signer_pinned is False
+    assert verdict.ok is False
+
+
+def test_without_signer_key_verify_is_unchanged(
+    home: Path, tmp_path: Path, novaseal_local: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _other_signer(tmp_path, monkeypatch)
+    archive = create_backup(tmp_path / "theirs.tar.gz", home=home).archive_path
+    verdict = verify_backup(archive)
+    assert verdict.ok is True  # another signer is not a failure without a pin
+    assert verdict.signer_pinned is None
+    assert verdict.pinned_signer_fingerprint is None
+
+    res = runner.invoke(app, ["backup", "verify", str(archive)])
+    assert res.exit_code == 0, res.output
+    assert "does not show who signed it" in " ".join(res.output.split())
+
+
+def test_cli_verify_signer_key_certificate_match_exits_0(
+    home: Path, tmp_path: Path, novaseal_local: Path
+) -> None:
+    archive = create_backup(tmp_path / "set.tar.gz", home=home).archive_path
+    cert = _cert_path(novaseal_local)
+    res = runner.invoke(app, ["backup", "verify", str(archive), "--signer-key", str(cert)])
+    assert res.exit_code == 0, res.output
+    text = " ".join(res.output.split())
+    assert "made with the pinned signer key" in text
+    assert _spki_fingerprint_of_cert(cert) in text
+    assert "does not show who signed it" not in text
+
+
+def test_cli_verify_signer_key_fingerprint_and_public_key_match_exit_0(
+    home: Path, tmp_path: Path, novaseal_local: Path
+) -> None:
+    archive = create_backup(tmp_path / "set.tar.gz", home=home).archive_path
+    cert = _cert_path(novaseal_local)
+    for value in (
+        _spki_fingerprint_of_cert(cert),
+        str(_public_key_pem(cert, tmp_path / "pub.pem")),
+    ):
+        res = runner.invoke(app, ["backup", "verify", str(archive), "--signer-key", value])
+        assert res.exit_code == 0, res.output
+
+
+def test_cli_verify_signer_key_mismatch_exits_1_naming_both(
+    home: Path,
+    tmp_path: Path,
+    novaseal_local: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    _no_alert: None,
+) -> None:
+    our_cert = _cert_path(novaseal_local)
+    theirs_cert = _other_signer(tmp_path, monkeypatch)
+    archive = create_backup(tmp_path / "theirs.tar.gz", home=home).archive_path
+    res = runner.invoke(
+        app, ["backup", "verify", str(archive), "--signer-key", str(our_cert)]
+    )
+    assert res.exit_code == 1, res.output
+    text = " ".join(res.output.split())
+    assert "Signer key mismatch" in text
+    assert _spki_fingerprint_of_cert(our_cert) in text
+    assert _spki_fingerprint_of_cert(theirs_cert) in text
+    assert "FAILED" in text
+
+
+def test_cli_verify_bad_signer_key_file_exits_2_without_checking(
+    home: Path, tmp_path: Path, novaseal_local: Path
+) -> None:
+    archive = create_backup(tmp_path / "set.tar.gz", home=home).archive_path
+    bad = tmp_path / "bad.pem"
+    bad.write_text("nope\n")
+    for value in (str(bad), str(tmp_path / "absent.pem"), "sha256:abc"):
+        res = runner.invoke(app, ["backup", "verify", str(archive), "--signer-key", value])
+        assert res.exit_code == 2, res.output
+        assert "--signer-key" in strip_ansi(res.output)
+        assert "Members:" not in res.output  # the set was not checked
+
+
+def test_cli_verify_help_lists_signer_key() -> None:
+    res = runner.invoke(app, ["backup", "verify", "--help"])
+    assert res.exit_code == 0
+    assert_flag_in_help(res, "--signer-key")
+
+
+def test_restore_refuses_a_set_signed_by_another_key_before_writing(
+    home: Path, tmp_path: Path, novaseal_local: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.backup.restore import RestoreError, restore_backup
+
+    ours = _spki_fingerprint_of_cert(_cert_path(novaseal_local))
+    _other_signer(tmp_path, monkeypatch)
+    archive = create_backup(tmp_path / "theirs.tar.gz", home=home).archive_path
+    target = tmp_path / "restore-target"
+
+    with pytest.raises(RestoreError, match="Signer key mismatch"):
+        restore_backup(archive, home=target, signer_key=ours)
+    assert not target.exists()
+
+
+def test_cli_restore_signer_key_mismatch_exits_1(
+    home: Path,
+    tmp_path: Path,
+    novaseal_local: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    _no_alert: None,
+) -> None:
+    our_cert = _cert_path(novaseal_local)
+    _other_signer(tmp_path, monkeypatch)
+    archive = create_backup(tmp_path / "theirs.tar.gz", home=home).archive_path
+    target = tmp_path / "cli-restore-target"
+
+    res = runner.invoke(
+        app,
+        ["restore", str(archive), "--home", str(target), "--signer-key", str(our_cert)],
+    )
+    assert res.exit_code == 1, res.output
+    assert "Signer key mismatch" in " ".join(res.output.split())
+    assert not target.exists()
+
+
+def test_cli_restore_bad_signer_key_exits_2_before_reading_the_set(tmp_path: Path) -> None:
+    target = tmp_path / "cli-restore-target"
+    res = runner.invoke(
+        app,
+        [
+            "restore", str(tmp_path / "absent.tar.gz"), "--home", str(target),
+            "--signer-key", str(tmp_path / "absent.pem"),
+        ],
+    )
+    assert res.exit_code == 2, res.output
+    assert "--signer-key" in res.output
+    assert not target.exists()
+
+
+def test_an_entry_whose_signature_does_not_verify_names_no_signer(
+    home: Path, tmp_path: Path, novaseal_local: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The envelope passes when ANY signature verifies, so an extra entry carrying
+    another certificate with a signature that does not verify under it must not
+    be listed as a signer."""
+    import base64
+
+    our_cert = _cert_path(novaseal_local)
+    ours = _spki_fingerprint_of_cert(our_cert)
+
+    other_key = ec.generate_private_key(ec.SECP256R1())
+    material = tmp_path / "other"
+    material.mkdir()
+    (material / "k.pem").write_bytes(other_key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ))
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Someone-Else")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name)
+        .public_key(other_key.public_key()).serial_number(x509.random_serial_number())
+        .not_valid_before(now).not_valid_after(now + datetime.timedelta(days=1))
+        .sign(other_key, hashes.SHA256())
+    )
+    (material / "c.crt").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    cfg = material / "novaseal.yaml"
+    cfg.write_text(
+        f"profile: local\nkey_path: {material / 'k.pem'}\ncert_path: {material / 'c.crt'}\n"
+        f"merkle_db: {material / 'merkle.db'}\n"
+    )
+    monkeypatch.setenv("NOVAFABRIC_SEAL_CONFIG", str(cfg))
+    archive = create_backup(tmp_path / "theirs.tar.gz", home=home).archive_path
+    our_der = x509.load_pem_x509_certificate(our_cert.read_bytes()).public_bytes(
+        serialization.Encoding.DER
+    )
+
+    def add_forged_entry(workdir: Path) -> None:
+        env = json.loads((workdir / "manifest.dsse.json").read_text())
+        forged = dict(env["signatures"][0])
+        forged["cert"] = base64.b64encode(our_der).decode("ascii")
+        forged.pop("pubkey", None)
+        env["signatures"].append(forged)
+        (workdir / "manifest.dsse.json").write_text(json.dumps(env))
+
+    tampered = _tamper(archive, add_forged_entry)
+    verdict = verify_backup(tampered)
+    assert verdict.signature_verified is True  # the genuine entry still verifies
+    assert verdict.signer_fingerprints == [_spki_fingerprint_of_cert(material / "c.crt")]
+    assert ours not in verdict.signer_fingerprints
+
+    res = runner.invoke(app, ["backup", "verify", str(tampered)])
+    assert ours not in " ".join(res.output.split())

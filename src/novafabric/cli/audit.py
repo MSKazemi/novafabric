@@ -168,8 +168,13 @@ def _print_report_summary(report: AuditReport) -> None:
     console.print(f"  Score    : [{colour}]{score_pct}[/{colour}]")
     if report.findings:
         _print_findings(report)
-    elif report.evidence_seal_verified:
-        console.print("  Seals    : [green]verified[/green]")
+    # "verified" alone read as "the capsules are sealed": the flag is "at least one",
+    # and an unsealed capsule is not a finding. Say how many (a fresh scan always
+    # sets the count).
+    console.print(
+        f"  Seals    : {report.sealed_capsule_count or 0} of {report.capsule_count} capsules "
+        "carry a seal that verifies and covers their evidence (signer self-asserted)"
+    )
     console.print()
 
 
@@ -375,7 +380,15 @@ def audit_verify(
         f"  Score    : {report.overall_score * 100:.1f}%  "
         f"({report.covered_controls}/{report.total_controls} controls covered)"
     )
-    seal_claim = "a verified seal" if report.evidence_seal_verified else "no verified seal"
+    if report.sealed_capsule_count is not None:
+        seal_claim = (
+            f"{report.sealed_capsule_count} of {report.capsule_count} capsules with a seal "
+            "that verifies and covers their evidence"
+        )
+    elif report.evidence_seal_verified:
+        seal_claim = "at least one capsule with a seal that verified"
+    else:
+        seal_claim = "no capsule with a seal that verified"
     console.print(
         f"  Seals    : {seal_claim} — claimed by the report, not re-checked here; "
         "nova audit map recomputes it"

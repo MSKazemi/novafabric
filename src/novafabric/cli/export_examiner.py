@@ -27,6 +27,8 @@ from typing import Optional
 import typer
 from rich.console import Console
 
+from novafabric.cli._markup import safe
+
 console = Console()
 
 app = typer.Typer(
@@ -91,7 +93,7 @@ def export_bagit(
         from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
         from novafabric.compliance.export.examiner import BagItExporter
     except ImportError as exc:
-        console.print(f"[red]✗[/red] examiner module not available: {exc}")
+        console.print(f"[red]✗[/red] examiner module not available: {safe(exc)}")
         raise typer.Exit(code=1) from exc
 
     exporter = BagItExporter(capsule_id=capsule_id, data_dir=data_dir)
@@ -105,11 +107,11 @@ def export_bagit(
         # A seal that exists but fails is evidence of tampering: exit 2, no bag written.
         raise typer.BadParameter(str(exc)) from exc
     except Exception as exc:
-        console.print(f"[red]✗[/red] BagIt export failed: {exc}")
+        console.print(f"[red]✗[/red] BagIt export failed: {safe(exc)}")
         raise typer.Exit(code=1) from exc
 
     console.print(
-        f"[green]✓[/green] BagIt package written: {bag_path} "
+        f"[green]✓[/green] BagIt package written: {safe(bag_path)} "
         f"({bag_path.stat().st_size} bytes)"
     )
 
@@ -166,7 +168,7 @@ def export_pccp(
         from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
         from novafabric.compliance.export.examiner import PCCPExporter
     except ImportError as exc:
-        console.print(f"[red]✗[/red] examiner module not available: {exc}")
+        console.print(f"[red]✗[/red] examiner module not available: {safe(exc)}")
         raise typer.Exit(code=1) from exc
 
     exporter = PCCPExporter(
@@ -181,11 +183,11 @@ def export_pccp(
         # exit 2, no file written.
         raise typer.BadParameter(str(exc)) from exc
     except Exception as exc:
-        console.print(f"[red]✗[/red] PCCP export failed: {exc}")
+        console.print(f"[red]✗[/red] PCCP export failed: {safe(exc)}")
         raise typer.Exit(code=1) from exc
 
     console.print(
-        f"[green]✓[/green] PCCP document written: {out_path} "
+        f"[green]✓[/green] PCCP document written: {safe(out_path)} "
         f"({out_path.stat().st_size} bytes)"
     )
 
@@ -244,7 +246,7 @@ def export_iso42001(
         from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
         from novafabric.compliance.export.examiner import ISO42001Exporter
     except ImportError as exc:
-        console.print(f"[red]✗[/red] examiner module not available: {exc}")
+        console.print(f"[red]✗[/red] examiner module not available: {safe(exc)}")
         raise typer.Exit(code=1) from exc
 
     # Parse ISO 8601 interval: YYYY-MM-DD/YYYY-MM-DD
@@ -256,7 +258,7 @@ def export_iso42001(
         period_end = datetime.fromisoformat(parts[1]).replace(tzinfo=timezone.utc)
     except (ValueError, TypeError) as exc:
         console.print(
-            f"[red]✗[/red] Invalid period format: {exc}. "
+            f"[red]✗[/red] Invalid period format: {safe(exc)}. "
             "Use YYYY-MM-DD/YYYY-MM-DD (e.g. 2026-01-01/2026-06-30)."
         )
         raise typer.Exit(code=1) from exc
@@ -273,10 +275,10 @@ def export_iso42001(
         # package written.
         raise typer.BadParameter(str(exc)) from exc
     except Exception as exc:
-        console.print(f"[red]✗[/red] ISO 42001 export failed: {exc}")
+        console.print(f"[red]✗[/red] ISO 42001 export failed: {safe(exc)}")
         raise typer.Exit(code=1) from exc
 
     console.print(
-        f"[green]✓[/green] ISO 42001 evidence package written: {out_path} "
+        f"[green]✓[/green] ISO 42001 evidence package written: {safe(out_path)} "
         f"({out_path.stat().st_size} bytes)"
     )

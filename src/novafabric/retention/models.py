@@ -144,6 +144,9 @@ class RetentionActionRecord(BaseModel):
     erasure_receipt_ref: str | None = None
     dual_object: dict[str, Any] | None = None
     description: str | None = None
+    #: ``sha256:<hex>`` of the sealed manifest (the DSSE payload of
+    #: ``.seal/manifest.dsse``) of a sealed capsule purged with ``--include-sealed``.
+    seal_root_digest: str | None = None
 
 
 #: Manifest file names the sweep enumerates. ``capsule.json`` is the legacy
@@ -167,6 +170,17 @@ class SweepItem(BaseModel):
     #: ``sha256:`` subject HMACs of spans ``nova capture --pii-subject`` encrypted
     #: under a subject DEK (``redaction_manifest.json``, ``protection: envelope``).
     pii_subject_refs: list[str] = Field(default_factory=list)
+    #: Why ``redaction_manifest.json`` is present but unusable (a link, over-size,
+    #: not JSON, wrong shape); ``None`` when it was read or is absent. When set,
+    #: ``pii_subject_refs`` is unknown, not empty: crypto-shred refuses to act.
+    redaction_manifest_error: str | None = None
+    #: Set when the manifest's ``run_id`` is not the capsule directory's name. The
+    #: item is then refused (``identity_mismatch``): WORM locks, receipts and the
+    #: purge must all name the same capsule, and here they would not.
+    identity_error: str | None = None
+    #: The capsule carries a NovaSeal ``.seal/`` directory (the check
+    #: ``nova capsule delete`` uses). A purge skips it unless the sweep opts in.
+    sealed: bool = False
     expired: bool = False
 
 

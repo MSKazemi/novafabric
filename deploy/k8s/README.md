@@ -69,8 +69,10 @@ The Deployment references `novafabric-collector-secrets` by name.
 |---|---|---|
 | `NOVASEAL_KMS_ENDPOINT` | NovaSeal KMS gRPC endpoint for batch signing | Yes |
 | `KAFKA_BOOTSTRAP_SERVERS` | Kafka bootstrap server(s) (`host:port,host:port`) | Yes |
-| `NOVAFABRIC_CLUSTER_ID` | Cluster identifier (used in Kafka topic name) | Recommended |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP endpoint for Fluent Bit output (injected into DaemonSet) | Recommended |
+| `OTLP_COLLECTOR_HOST` | Host name of the gateway collector Service the Fluent Bit output sends to on port 4318 (set in the DaemonSet; a host name, not a URL) | Set |
+
+The Kafka topic is fixed (`nova.evidence` in `configmap-collector.yaml`); no cluster
+identifier is read by these manifests.
 
 Create the required secret:
 
@@ -112,6 +114,12 @@ This path must be created by the agent SDK before events are written:
 # In the novafabric Python SDK (local mode):
 # NOVAFABRIC_SPOOL_DIR=/var/lib/novafabric/spool/<run_id>/events.jsonl
 ```
+
+The spool is mounted read-only. Fluent Bit keeps its read offsets in
+`/var/lib/novafabric/fluent-bit-state/tail-spool.db`, a separate hostPath
+(`DirectoryOrCreate`) mounted read-write, so lines written while its pod was down are read
+when it returns. A spool file it has not seen before is read from the start
+(`Read_from_Head On`).
 
 The hostPath mount assumes the agent runs as a Pod on the same node. For sidecar
 injection patterns, mount the spool as an emptyDir shared between the agent

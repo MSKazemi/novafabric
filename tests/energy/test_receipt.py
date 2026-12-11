@@ -201,3 +201,56 @@ def test_consistency_errors_empty_for_honest_receipts():
     )
     assert declared.consistency_errors() == []
     assert unavailable.consistency_errors() == []
+
+
+# --- forgery guard: every counter-backed figure names its own counter ---------
+
+
+def test_apportioned_receipt_with_no_counter_is_inconsistent():
+    # An apportioned figure is a counter's total shared down; with no counter on
+    # the node there was nothing to share. It used to pass the guard.
+    r = _measured(hardware={"node_id": "n1", "counters_available": []})
+    errors = r.consistency_errors()
+    assert any("apportioned" in e and "no counter" in e for e in errors)
+
+
+def test_counter_backed_figure_from_a_counter_the_node_lacks_is_inconsistent():
+    # An NVML figure on a node whose only counter is RAPL is not backed by it.
+    for confidence in (Confidence.MEASURED, Confidence.APPORTIONED):
+        r = _measured(
+            measurement_source=MeasurementSource.NVML,
+            confidence=confidence,
+            hardware={"node_id": "n1", "counters_available": ["rapl_pkg"]},
+        )
+        errors = r.consistency_errors()
+        assert len(errors) == 1, errors
+        assert "nvml" in errors[0] and "counters_available" in errors[0]
+
+
+def test_declared_confidence_under_a_physical_source_is_inconsistent():
+    # An estimate filed as source=rapl_pkg reads as a RAPL reading in reports.
+    r = _measured(
+        confidence=Confidence.DECLARED,
+        hardware={"node_id": "n1", "counters_available": []},
+    )
+    errors = r.consistency_errors()
+    assert len(errors) == 1, errors
+    assert "declared source" in errors[0] and "rapl_pkg" in errors[0]
+
+
+def test_counter_backed_figures_naming_their_counter_stay_consistent():
+    apportioned = _measured()  # rapl_pkg source, rapl_pkg counter
+    dram = _measured(
+        measurement_source=MeasurementSource.RAPL_DRAM,
+        hardware={"node_id": "n1", "counters_available": ["rapl_pkg", "rapl_dram"]},
+    )
+    sacct = _measured(
+        measurement_source=MeasurementSource.SACCT_ENERGY,
+        confidence=Confidence.MEASURED,
+        measurement_scope="per_job",
+        attribution_method="direct_counter",
+        hardware={"node_id": "n1", "counters_available": ["sacct_energy"]},
+    )
+    assert apportioned.consistency_errors() == []
+    assert dram.consistency_errors() == []
+    assert sacct.consistency_errors() == []

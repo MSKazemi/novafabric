@@ -10,6 +10,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric.cli._markup import safe
 from novafabric.lineage._store import LineageStore
 from novafabric.lineage.analytics.root_cause import (
     UnknownLineageRunError,
@@ -67,7 +68,7 @@ def root_cause_cmd(
             store, run_id, depth=depth, capsule_dir=capsule_dir
         )
     except UnknownLineageRunError:
-        console.print(f"[red]x[/red] Unknown run: {run_id}")
+        console.print(f"[red]x[/red] Unknown run: {safe(run_id)}")
         raise typer.Exit(code=1) from None
 
     if output == RootCauseOutputFormat.json:
@@ -75,30 +76,32 @@ def root_cause_cmd(
         return
 
     if not report.suspects:
-        console.print(f"[dim]No upstream provenance for {run_id}[/dim]")
+        console.print(f"[dim]No upstream provenance for {safe(run_id)}[/dim]")
         for note in report.notes:
-            console.print(f"[dim]{note}[/dim]")
+            console.print(f"[dim]{safe(note)}[/dim]")
         return
 
     if report.responsible is None:
         console.print(
-            f"[yellow]![/yellow] No error signal upstream of {run_id} — "
+            f"[yellow]![/yellow] No error signal upstream of {safe(run_id)} — "
             "no responsible node."
         )
     else:
         console.print(
             f"[bold]Most likely root cause:[/bold] "
-            f"[cyan]{report.responsible.kind}[/cyan]:"
-            f"[yellow]{report.responsible.ref}[/yellow] "
-            f"(taxonomy: {report.taxonomy.value})"
+            f"[cyan]{safe(report.responsible.kind)}[/cyan]:"
+            f"[yellow]{safe(report.responsible.ref)}[/yellow] "
+            f"(taxonomy: {safe(report.taxonomy.value)})"
         )
-    table = Table(title=f"Ranked suspects upstream of {run_id}")
+    table = Table(title=f"Ranked suspects upstream of {safe(run_id)}")
     table.add_column("kind", style="cyan")
     table.add_column("ref", style="yellow")
     table.add_column("score", justify="right")
     table.add_column("signals")
     for s in report.suspects:
-        table.add_row(s.kind, s.ref, f"{s.score:.4f}", "; ".join(s.signals) or "-")
+        table.add_row(
+            safe(s.kind), safe(s.ref), f"{s.score:.4f}", safe("; ".join(s.signals) or "-")
+        )
     console.print(table)
     for note in report.notes:
-        console.print(f"[dim]{note}[/dim]")
+        console.print(f"[dim]{safe(note)}[/dim]")

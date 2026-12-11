@@ -60,6 +60,19 @@ _ATTEMPT_TEXT_KEY_RE = re.compile(
     re.IGNORECASE,
 )
 
+#: Word boundaries inside a camelCase / PascalCase key. The key rule above
+#: anchors on ``_`` and the ends of the name, so without this split
+#: ``attackPrompt`` or ``matchedText`` would pass where ``attack_prompt`` and
+#: ``matched_text`` are refused — and a short payload under such a name is
+#: below the length rule too, so nothing else would catch it.
+_CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+
+
+def _is_payload_key(name: str) -> bool:
+    """True when ``name``, in snake_case or camelCase, names adversarial text."""
+    return bool(_ATTEMPT_TEXT_KEY_RE.search(_CAMEL_BOUNDARY_RE.sub("_", name)))
+
+
 #: Length above which a string in an attempt record is treated as payload text.
 #:
 #: A judgement call the ADR does not settle — it says "never the raw payload"
@@ -169,7 +182,7 @@ def reject_attempt_text(value: Any, *, path: str = "") -> None:
         for key, child in value.items():
             name = str(key)
             child_path = f"{path}.{name}" if path else name
-            if _ATTEMPT_TEXT_KEY_RE.search(name):
+            if _is_payload_key(name):
                 raise RawAttemptTextRejectedError(child_path, "payload-named field")
             reject_attempt_text(child, path=child_path)
         return

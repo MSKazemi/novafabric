@@ -98,7 +98,7 @@ def test_approve_changes_status(tmp_path: Path) -> None:
     q = _queue(tmp_path)
     item = _item("approve-me")
     q.enqueue(item)
-    q.approve(item.item_id, canonical="gpt-4o", resolved_by="alice")
+    assert q.approve(item.item_id, canonical="gpt-4o", resolved_by="alice") is True
 
     # Approved items no longer appear in list_pending
     pending = q.list_pending()
@@ -130,9 +130,39 @@ def test_approve_sets_suggested_canonical(tmp_path: Path) -> None:
 def test_approve_only_affects_pending_items(tmp_path: Path) -> None:
     """approve() on a non-pending item_id is a no-op (status stays unchanged)."""
     q = _queue(tmp_path)
-    # Approve a non-existent item — should not raise
-    q.approve("nonexistent-id", canonical="x", resolved_by="test")
+    # Approve a non-existent item — should not raise, and must not claim success
+    assert q.approve("nonexistent-id", canonical="x", resolved_by="test") is False
     assert q.stats()["approved"] == 0
+    q.close()
+
+
+def _resolution(q, item_id: str) -> tuple[str, str | None, str | None]:
+    row = q._get_conn().execute(
+        "SELECT status, suggested_canonical, resolved_by FROM entity_review_queue "
+        "WHERE item_id = ?",
+        (item_id,),
+    ).fetchone()
+    return row["status"], row["suggested_canonical"], row["resolved_by"]
+
+
+def test_approve_of_an_already_resolved_item_reports_false_and_keeps_it(
+    tmp_path: Path,
+) -> None:
+    """A second approve, or approve after reject, changes nothing and says so."""
+    q = _queue(tmp_path)
+    approved = _item("first-approval")
+    rejected = _item("first-rejection")
+    q.enqueue(approved)
+    q.enqueue(rejected)
+    assert q.approve(approved.item_id, canonical="gpt-4o", resolved_by="alice") is True
+    assert q.reject(rejected.item_id, resolved_by="bob") is True
+
+    assert q.approve(approved.item_id, canonical="other", resolved_by="mallory") is False
+    assert q.approve(rejected.item_id, canonical="other", resolved_by="mallory") is False
+
+    assert _resolution(q, approved.item_id) == ("approved", "gpt-4o", "alice")
+    assert _resolution(q, rejected.item_id) == ("rejected", None, "bob")
+    assert q.stats() == {"pending": 0, "approved": 1, "rejected": 1}
     q.close()
 
 
@@ -146,7 +176,7 @@ def test_reject_changes_status(tmp_path: Path) -> None:
     q = _queue(tmp_path)
     item = _item("reject-me")
     q.enqueue(item)
-    q.reject(item.item_id, resolved_by="charlie")
+    assert q.reject(item.item_id, resolved_by="charlie") is True
 
     pending = q.list_pending()
     assert not any(i.item_id == item.item_id for i in pending)
@@ -160,8 +190,29 @@ def test_reject_changes_status(tmp_path: Path) -> None:
 def test_reject_only_affects_pending(tmp_path: Path) -> None:
     """reject() on a non-pending item_id is a no-op."""
     q = _queue(tmp_path)
-    q.reject("nonexistent-id", resolved_by="nobody")
+    assert q.reject("nonexistent-id", resolved_by="nobody") is False
     assert q.stats()["rejected"] == 0
+    q.close()
+
+
+def test_reject_of_an_already_resolved_item_reports_false_and_keeps_it(
+    tmp_path: Path,
+) -> None:
+    """A second reject, or reject after approve, changes nothing and says so."""
+    q = _queue(tmp_path)
+    approved = _item("approved-first")
+    rejected = _item("rejected-first")
+    q.enqueue(approved)
+    q.enqueue(rejected)
+    assert q.approve(approved.item_id, canonical="gpt-4o", resolved_by="alice") is True
+    assert q.reject(rejected.item_id, resolved_by="bob") is True
+
+    assert q.reject(approved.item_id, resolved_by="mallory") is False
+    assert q.reject(rejected.item_id, resolved_by="mallory") is False
+
+    assert _resolution(q, approved.item_id) == ("approved", "gpt-4o", "alice")
+    assert _resolution(q, rejected.item_id) == ("rejected", None, "bob")
+    assert q.stats() == {"pending": 0, "approved": 1, "rejected": 1}
     q.close()
 
 

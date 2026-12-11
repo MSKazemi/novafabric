@@ -729,3 +729,24 @@ def test_unexpected_match_error_becomes_named_error(
     monkeypatch.setattr(ci, "build_match_expression", lambda q: "AND AND")
     with pytest.raises(ci.ContentSearchError):
         search_content(conn, "anything")
+
+
+def test_row_cap_does_not_drop_matching_runs(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One run with many hits must not use up the row cap and hide other runs."""
+    monkeypatch.setattr(ci, "_SCAN_ROW_CAP", 3)
+    noisy = [
+        ci.Doc(run_id="noisy", stream="trace", ref="trace.jsonl", line_no=n, text="needle")
+        for n in range(1, 6)
+    ]
+    quiet = ci.Doc(
+        run_id="quiet", stream="trace", ref="trace.jsonl", line_no=1,
+        text="needle among many other words that rank this document lower",
+    )
+    ci.index_docs(conn, "noisy", noisy)
+    ci.index_docs(conn, "quiet", [quiet])
+
+    hits = ci.search_content(conn, "needle")
+
+    assert [h.run_id for h in hits] == ["noisy", "quiet"]

@@ -47,6 +47,11 @@
       "type": "array",
       "items": {"type": "string"}
     },
+    "issued_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the bypass starts. valid_until minus issued_at may not exceed the policy's bypass_valid_duration_hours, and the bypass does not count before issued_at. Absent only on bypasses signed by releases before 0.111.0, which are refused from 0.112.0."
+    },
     "notification_status": {
       "type": "string",
       "description": "What the signer knew at signing time. pending: at least one channel was configured; delivery follows the signature and its outcome is the seal.bypass.notify audit entry. not_configured: no channel. sent and failed are legacy values written before 2026-10-23; new bypasses never sign them.",

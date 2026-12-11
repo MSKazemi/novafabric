@@ -398,6 +398,9 @@
   "nova eval import-inspect": {
     "status": "builder-only"
   },
+  "nova eval inter-rater": {
+    "status": "builder-only"
+  },
   "nova eval list": {
     "status": "real-panel",
     "tab": "eval",
@@ -718,6 +721,9 @@
   "nova insurance coverage check": {
     "status": "builder-only"
   },
+  "nova insurance insurability": {
+    "status": "builder-only"
+  },
   "nova insurance liability show": {
     "status": "builder-only"
   },
@@ -971,6 +977,11 @@
     "status": "real-panel",
     "tab": "compliance",
     "api": "/api/compliance/pii/erase"
+  },
+  "nova pii erasure-queue list": {
+    "status": "real-panel",
+    "tab": "compliance",
+    "api": "/api/compliance/erasure/status"
   },
   "nova pii status": {
     "status": "builder-only"

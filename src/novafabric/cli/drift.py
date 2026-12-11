@@ -20,6 +20,7 @@ from typing import Annotated, Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from novafabric.assure._honesty import HONESTY_LINE
 
@@ -73,12 +74,12 @@ def detect(
     )
 
     if not document.exists():
-        err_console.print(f"[red]Document not found:[/red] {document}")
+        err_console.print(f"[red]Document not found:[/red] {escape(str(document))}")
         raise typer.Exit(2)
     try:
         doc = json.loads(document.read_text())
-    except (json.JSONDecodeError, OSError) as exc:
-        err_console.print(f"[red]Could not read document:[/red] {exc}")
+    except (ValueError, OSError, RecursionError) as exc:
+        err_console.print(f"[red]Could not read document:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict):
         err_console.print("[red]Document must be a JSON object.[/red]")
@@ -90,7 +91,11 @@ def detect(
         if kind == "behavioral":
             record = build_behavioral_drift(
                 dimension=str(doc["dimension"]),
-                distance=str(doc.get("distance", "psi")),
+                # Absent → None: the detector picks the statistic it computes (JSD for
+                # mappings, psi for sequences), so a mix is never labelled psi.
+                distance=(
+                    str(doc["distance"]) if doc.get("distance") is not None else None
+                ),
                 baseline=doc["baseline"],
                 window=doc["window"],
                 threshold=float(doc["threshold"]),
@@ -107,13 +112,13 @@ def detect(
             )
         else:
             err_console.print(
-                f"[red]Unknown drift kind:[/red] {kind!r} (expected output|behavioral)"
+                f"[red]Unknown drift kind:[/red] {escape(repr(kind))} (expected output|behavioral)"
             )
             raise typer.Exit(2)
     except typer.Exit:
         raise
     except (ValueError, TypeError, KeyError) as exc:
-        err_console.print(f"[red]Invalid drift input:[/red] {exc}")
+        err_console.print(f"[red]Invalid drift input:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
     if isinstance(record, OutputDriftRecord):
@@ -142,7 +147,7 @@ def detect(
 
     flag = "[red]DRIFTED[/red]" if record.drifted else "[green]stable[/green]"
     console.print(
-        f"Drift ({record.kind}) — {label}: {flag}\n"
+        f"Drift ({record.kind}) — {escape(label)}: {flag}\n"
         f"  {stat} = {record.value:.4f}   threshold = {record.threshold}"
     )
     _honesty(json_out=False)
@@ -177,12 +182,12 @@ def silent_failure(
     from novafabric.drift.silent_failure import detect_silent_failures
 
     if not document.exists():
-        err_console.print(f"[red]Document not found:[/red] {document}")
+        err_console.print(f"[red]Document not found:[/red] {escape(str(document))}")
         raise typer.Exit(2)
     try:
         doc = json.loads(document.read_text())
-    except (json.JSONDecodeError, OSError) as exc:
-        err_console.print(f"[red]Could not read document:[/red] {exc}")
+    except (ValueError, OSError, RecursionError) as exc:
+        err_console.print(f"[red]Could not read document:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict):
         err_console.print("[red]Document must be a JSON object.[/red]")
@@ -196,6 +201,9 @@ def silent_failure(
     if not isinstance(success_statuses, list):
         err_console.print("[red]`success_statuses` must be an array.[/red]")
         raise typer.Exit(2)
+    if not all(isinstance(r, dict) for r in runs):
+        err_console.print("[red]Each entry of `runs` must be an object.[/red]")
+        raise typer.Exit(2)
 
     try:
         report = detect_silent_failures(
@@ -204,7 +212,7 @@ def silent_failure(
             success_statuses=[str(s) for s in success_statuses],
         )
     except (ValueError, TypeError, KeyError) as exc:
-        err_console.print(f"[red]Invalid silent-failure input:[/red] {exc}")
+        err_console.print(f"[red]Invalid silent-failure input:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
     if json_out:
@@ -219,8 +227,8 @@ def silent_failure(
     for rec in report.records:
         if rec.silent_failure:
             console.print(
-                f"  [red]silent-failure[/red] {rec.run_id} "
-                f"(status={rec.status}, quality={rec.quality_signal})"
+                f"  [red]silent-failure[/red] {escape(rec.run_id)} "
+                f"(status={escape(rec.status)}, quality={rec.quality_signal})"
             )
 
     _honesty(json_out=False)
@@ -254,12 +262,12 @@ def root_cause(
     from novafabric.drift.root_cause import find_root_cause
 
     if not document.exists():
-        err_console.print(f"[red]Document not found:[/red] {document}")
+        err_console.print(f"[red]Document not found:[/red] {escape(str(document))}")
         raise typer.Exit(2)
     try:
         doc = json.loads(document.read_text())
-    except (json.JSONDecodeError, OSError) as exc:
-        err_console.print(f"[red]Could not read document:[/red] {exc}")
+    except (ValueError, OSError, RecursionError) as exc:
+        err_console.print(f"[red]Could not read document:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict):
         err_console.print("[red]Document must be a JSON object.[/red]")
@@ -269,6 +277,11 @@ def root_cause(
     drifted = doc.get("drifted")
     if not isinstance(baseline, list) or not isinstance(drifted, list):
         err_console.print("[red]`baseline` and `drifted` must be arrays.[/red]")
+        raise typer.Exit(2)
+    if not all(isinstance(r, dict) for r in (*baseline, *drifted)):
+        err_console.print(
+            "[red]Each entry of `baseline` and `drifted` must be an object.[/red]"
+        )
         raise typer.Exit(2)
     kinds = doc.get("kinds")
     kwargs = {}
@@ -281,7 +294,7 @@ def root_cause(
     try:
         hypothesis = find_root_cause(baseline, drifted, **kwargs)
     except (ValueError, TypeError) as exc:
-        err_console.print(f"[red]Invalid root-cause input:[/red] {exc}")
+        err_console.print(f"[red]Invalid root-cause input:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
     if json_out:
@@ -295,7 +308,7 @@ def root_cause(
     )
     for change in hypothesis.changes:
         console.print(
-            f"  {change.kind}: {change.removed or '—'} -> {change.added or '—'}"
+            escape(f"  {change.kind}: {change.removed or '—'} -> {change.added or '—'}")
         )
 
     _honesty(json_out=False)
@@ -339,12 +352,12 @@ def fingerprint(
     )
 
     if not document.exists():
-        err_console.print(f"[red]Document not found:[/red] {document}")
+        err_console.print(f"[red]Document not found:[/red] {escape(str(document))}")
         raise typer.Exit(2)
     try:
         doc = json.loads(document.read_text())
-    except (json.JSONDecodeError, OSError) as exc:
-        err_console.print(f"[red]Could not read document:[/red] {exc}")
+    except (ValueError, OSError, RecursionError) as exc:
+        err_console.print(f"[red]Could not read document:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict):
         err_console.print("[red]Document must be a JSON object.[/red]")
@@ -359,8 +372,15 @@ def fingerprint(
         err_console.print("[red]`baseline` must be an object when present.[/red]")
         raise typer.Exit(2)
 
-    commutable = [str(t) for t in doc.get("commutable", [])]
-    idempotent = [str(t) for t in doc.get("idempotent", [])]
+    tool_lists: dict[str, list[str]] = {}
+    for key in ("commutable", "idempotent"):
+        value = doc.get(key, [])
+        if not isinstance(value, list):
+            err_console.print(f"[red]`{key}` must be an array when present.[/red]")
+            raise typer.Exit(2)
+        tool_lists[key] = [str(t) for t in value]
+    commutable = tool_lists["commutable"]
+    idempotent = tool_lists["idempotent"]
 
     def _build(block: dict[str, Any], what: str) -> BehavioralFingerprint:
         calls = block.get("calls", [])
@@ -386,7 +406,7 @@ def fingerprint(
             else None
         )
     except (FingerprintError, ValueError, TypeError, KeyError) as exc:
-        err_console.print(f"[red]Invalid fingerprint input:[/red] {exc}")
+        err_console.print(f"[red]Invalid fingerprint input:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
     payload = (comparison or record).model_dump(mode="json")
@@ -396,15 +416,15 @@ def fingerprint(
         raise typer.Exit(0)
 
     console.print(
-        f"Behavioral fingerprint — {record.run_id}\n"
+        f"Behavioral fingerprint — {escape(record.run_id)}\n"
         f"  signature = {record.signature}\n"
-        f"  basis     = {', '.join(record.basis)}"
+        f"  basis     = {escape(', '.join(record.basis))}"
     )
     if comparison is not None:
         if comparison.distance is None:
             console.print(
                 f"  vs baseline {comparison.baseline_signature}: "
-                f"[yellow]unknown[/yellow] — {comparison.note}"
+                f"[yellow]unknown[/yellow] — {escape(str(comparison.note))}"
             )
         else:
             flag = (
@@ -417,7 +437,7 @@ def fingerprint(
             )
             for component in comparison.components:
                 console.print(
-                    f"    {component.component}: {component.distance:.4f}"
+                    f"    {escape(component.component)}: {component.distance:.4f}"
                 )
 
     _honesty(json_out=False)
@@ -555,14 +575,14 @@ def collect(
 
     if emit not in {"runs", "detect", "silent-failure", "fingerprint", "root-cause"}:
         err_console.print(
-            f"[red]Unknown --emit {emit!r}:[/red] "
+            f"[red]Unknown --emit {escape(repr(emit))}:[/red] "
             "runs | detect | silent-failure | fingerprint | root-cause."
         )
         raise typer.Exit(2)
     if emit != "root-cause" and not capsules.is_dir():
         # root-cause reads the lineage store, not the capsule tree, so it must not fail on a
         # capsule directory it never opens.
-        err_console.print(f"[red]Capsule directory not found:[/red] {capsules}")
+        err_console.print(f"[red]Capsule directory not found:[/red] {escape(str(capsules))}")
         raise typer.Exit(2)
 
     if emit == "root-cause":
@@ -585,7 +605,7 @@ def collect(
                 depth=depth,
             )
         except (CollectError, ValueError) as exc:
-            err_console.print(f"[red]Could not collect:[/red] {exc}")
+            err_console.print(f"[red]Could not collect:[/red] {escape(str(exc))}")
             raise typer.Exit(2) from exc
         if json_out:
             print(json.dumps(payload, indent=2))
@@ -594,8 +614,8 @@ def collect(
         meta = payload["collected"]
         console.print(
             f"Collected provenance at depth {meta['depth']} — "
-            f"baseline {meta['baseline_run']}: {meta['baseline_ancestors']} ancestor(s), "
-            f"drifted {meta['drifted_run']}: {meta['drifted_ancestors']} ancestor(s)"
+            f"baseline {escape(meta['baseline_run'])}: {meta['baseline_ancestors']} ancestor(s), "
+            f"drifted {escape(meta['drifted_run'])}: {meta['drifted_ancestors']} ancestor(s)"
         )
         console.print("  Re-run with [bold]--json[/bold] for the document the detector reads.")
         _honesty(json_out=False)
@@ -615,7 +635,7 @@ def collect(
                 idempotent=idempotent or (),
             )
         except (CollectError, ValueError) as exc:
-            err_console.print(f"[red]Could not collect:[/red] {exc}")
+            err_console.print(f"[red]Could not collect:[/red] {escape(str(exc))}")
             raise typer.Exit(2) from exc
         if json_out:
             print(json.dumps(payload, indent=2))
@@ -623,7 +643,8 @@ def collect(
             raise typer.Exit(0)
         target = payload["run"]
         console.print(
-            f"Collected the trajectory of {target['run_id']} from {capsules} — "
+            f"Collected the trajectory of {escape(target['run_id'])} "
+            f"from {escape(str(capsules))} — "
             f"{len(target['calls'])} tool call(s)"
         )
         console.print("  Re-run with [bold]--json[/bold] for the document the detector reads.")
@@ -667,7 +688,7 @@ def collect(
                 baseline_id=baseline_id,
             )
     except (CollectError, ValueError) as exc:
-        err_console.print(f"[red]Could not collect:[/red] {exc}")
+        err_console.print(f"[red]Could not collect:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
     if json_out:
@@ -676,7 +697,8 @@ def collect(
         raise typer.Exit(0)
 
     console.print(
-        f"Collected {len(runs)} run(s) from {capsules} — window {window}, emitting {emit!r}"
+        f"Collected {len(runs)} run(s) from {escape(str(capsules))} — "
+        f"window {escape(window)}, emitting {emit!r}"
     )
     collected = payload.get("collected")
     if isinstance(collected, dict):

@@ -511,3 +511,22 @@ def check_extra_fields(extra: dict[str, Any] | None, *, owner: str) -> None:
             "the facets.safety decision by digest via guardrail_decision_ref "
             "instead (ADR-0167 D6, spec §3.15 — no NF-131..140 duplication)"
         )
+
+
+def offending_extra_fields(extra: dict[str, Any] | None) -> list[str]:
+    """Return the top-level extra keys :func:`check_extra_fields` would refuse.
+
+    A key is offending when anything under it — the key itself, a nested key,
+    or a nesting deeper than :data:`MAX_EXTRA_DEPTH` — trips the check. Used to
+    *withhold* those values when a stored facet is read back, where raising
+    would make sealed evidence unreadable. Sorted for a deterministic report.
+    """
+    if not extra:
+        return []
+    offending: list[str] = []
+    for key, value in extra.items():
+        try:
+            check_extra_fields({key: value}, owner="")
+        except FrontierSafetyError:
+            offending.append(str(key))
+    return sorted(offending)

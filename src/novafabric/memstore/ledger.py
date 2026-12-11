@@ -71,10 +71,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 FACET_NAME = "memstore_mutation"
 SCHEMA_VERSION = "0.1.0"
@@ -218,6 +218,24 @@ def digest_value(content: str | bytes) -> str:
     return f"sha256:{hashlib.sha256(raw).hexdigest()}"
 
 
+def _guard_extra_fields(model: type[BaseModel], data: object) -> None:
+    """Refuse store content carried in an undeclared (``extra="allow"``) key (I-2).
+
+    The declared fields have their own validators, but ``extra="allow"`` also
+    admits any other key — ``{"value": "<entry text>"}`` or ``{"embedding":
+    [...]}`` — and an admitted extra is hashed into the chain and written into
+    the capsule facet. The access ledger (``access.py``) closed that door with
+    :func:`~novafabric.memstore.access.guard_payload`; the mutation ledger
+    applies the same guard, so a reference-shaped extra such as ``source_ref``
+    still passes and a content-bearing one raises :class:`ContentCaptureError`.
+    """
+    if isinstance(data, Mapping):
+        # Deferred import: access.py imports this module at load time.
+        from novafabric.memstore.access import guard_payload
+
+        guard_payload(data, known=frozenset(model.model_fields))
+
+
 # ── Objects ───────────────────────────────────────────────────────────────
 
 
@@ -234,6 +252,12 @@ class MutationActor(BaseModel):
 
     agent: str
     run: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _guard(cls, data: Any) -> Any:
+        _guard_extra_fields(cls, data)
+        return data
 
     @field_validator("agent", mode="before")
     @classmethod
@@ -278,6 +302,12 @@ class MutationRecord(BaseModel):
     by: MutationActor
     at: str
     prev_record_hash: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _guard(cls, data: Any) -> Any:
+        _guard_extra_fields(cls, data)
+        return data
 
     @field_validator("store_id", "namespace", "entry_id", mode="before")
     @classmethod

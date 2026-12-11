@@ -32,6 +32,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 from collections.abc import Mapping
@@ -226,9 +227,9 @@ def find_catalog_file(directory: Path) -> Path | None:
 def builtin_entries() -> list[PricingEntry]:
     """The built-in ``PRICE_TABLE`` (ADR-0066) as catalog entries.
 
-    Input/output per-1k USD prices only — exactly the shape the legacy
-    ``_estimate_cost`` used, so pricing a known model through the merged
-    catalog reproduces today's figures bit-for-bit.
+    Per-1k USD input and output prices, plus a cache-read price for the models
+    in ``CACHE_READ_PRICE_TABLE`` — the same figures the fallback in
+    ``_estimate_cost`` uses, so both paths agree.
     """
     from novafabric.cost.interceptor import (  # noqa: PLC0415 — avoid import cycle
         CostInterceptor,
@@ -240,6 +241,11 @@ def builtin_entries() -> list[PricingEntry]:
             pricing=UsagePricing(
                 input=Price(amount=input_per_1k, unit="per_1k"),
                 output=Price(amount=output_per_1k, unit="per_1k"),
+                cached=(
+                    Price(amount=CostInterceptor.CACHE_READ_PRICE_TABLE[model_id], unit="per_1k")
+                    if model_id in CostInterceptor.CACHE_READ_PRICE_TABLE
+                    else None
+                ),
             ),
             currency="USD",
             source="built-in PRICE_TABLE (ADR-0066)",
@@ -445,6 +451,63 @@ def recorded_cost(record: Mapping[str, Any]) -> tuple[int | float, str] | None:
     return amount, currency if isinstance(currency, str) and currency else "USD"
 
 
+def charge_gaps(
+    record: Mapping[str, Any], entry: PricingEntry
+) -> tuple[list[str], list[str]]:
+    """``(uncharged, double_charged)`` usage types of an estimated call.
+
+    Describes what :func:`price_usage` does with ``record`` under ``entry``; it
+    changes no amount. ``uncharged``: reported tokens no rate covered.
+    ``double_charged``: priced at their own rate although the provider also
+    counts them inside the priced input or output tokens. Overlap is claimed
+    only for the providers whose semantics are known (``gen_ai.system``).
+    """
+    block = record.get("nova.usage")
+    counts: dict[str, int] = {}
+    extra: list[str] = []
+    if isinstance(block, Mapping):
+        for field_name in (*_USAGE_FIELD_TO_PRICING_TYPE, "cache_write_tokens"):
+            count = _as_count(block.get(field_name))
+            if count:
+                counts[field_name] = count
+        raw_extra = block.get("extra")
+        if isinstance(raw_extra, Mapping):
+            extra = [f"extra.{k}" for k, v in raw_extra.items() if _as_count(v)]
+    for field_name in ("input_tokens", "output_tokens"):
+        count = _as_count(record.get(f"gen_ai.usage.{field_name}"))
+        if count and not (isinstance(block, Mapping) and block):
+            counts[field_name] = count
+
+    system = record.get("gen_ai.system")
+    parents: dict[str, str] = {}
+    if system == "openai":
+        parents = {
+            "cached_tokens": "input",
+            "audio_input_tokens": "input",
+            "image_input_tokens": "input",
+            "reasoning_tokens": "output",
+            "audio_output_tokens": "output",
+            "image_output_tokens": "output",
+        }
+        extra = []  # OpenAI details are parts of input/output as well
+    elif system == "anthropic":
+        parents = {"reasoning_tokens": "output"}
+
+    def priced(usage_type: str | None) -> bool:
+        return usage_type is not None and getattr(entry.pricing, usage_type) is not None
+
+    uncharged = list(extra)
+    double_charged: list[str] = []
+    for field_name in counts:
+        own = priced(_USAGE_FIELD_TO_PRICING_TYPE.get(field_name))
+        within = priced(parents.get(field_name))
+        if own and within:
+            double_charged.append(field_name)
+        elif not own and not within:
+            uncharged.append(field_name)
+    return sorted(uncharged), sorted(double_charged)
+
+
 def cost_for_model_call_record(
     record: Mapping[str, Any],
     catalog: MergedCatalog,
@@ -469,8 +532,13 @@ def cost_for_model_call_record(
         amount, currency = recorded
         return {"currency": currency, "amount": float(amount), "basis": "recorded"}
 
-    model = record.get("gen_ai.response.model") or record.get("gen_ai.request.model")
-    if not isinstance(model, str) or not model:
+    # The model the reply names, else the requested one: a provider may report a
+    # dated snapshot id that the catalog only knows by the requested alias.
+    models = [
+        m for key in ("gen_ai.response.model", "gen_ai.request.model")
+        if isinstance(m := record.get(key), str) and m
+    ]
+    if not models:
         return None
 
     block = record.get("nova.usage")
@@ -486,8 +554,11 @@ def cost_for_model_call_record(
     if not counts:
         return None
 
-    resolved = resolve_entry(catalog, model, at=at)
-    if resolved is None:
+    for model in models:
+        resolved = resolve_entry(catalog, model, at=at)
+        if resolved is not None:
+            break
+    else:
         return None
     return {
         "currency": resolved.entry.currency,
@@ -497,3 +568,23 @@ def cost_for_model_call_record(
         "pricing_source_layer": resolved.layer,
         "pricing_catalog_digest": catalog.digest,
     }
+
+
+def usd_cost_for_model_call_record(
+    record: Mapping[str, Any],
+    catalog: MergedCatalog,
+    at: date | None = None,
+) -> float | None:
+    """:func:`cost_for_model_call_record` for a store that holds USD only.
+
+    ``None`` means unpriced: no price or usage, another currency (nothing is
+    converted), or an amount that cannot be summed (negative, non-finite).
+    """
+    try:
+        cost = cost_for_model_call_record(record, catalog, at=at)
+    except OverflowError:
+        return None
+    if cost is None or cost["currency"] != "USD":
+        return None
+    amount = float(cost["amount"])
+    return amount if math.isfinite(amount) and amount >= 0 else None

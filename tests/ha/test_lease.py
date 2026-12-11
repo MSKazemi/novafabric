@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from novafabric.ha import LeaseState, SqliteLeaseStore, WriterLeaseStore
+from novafabric.ha import lease as lease_mod
 
 
 @pytest.fixture()
@@ -66,8 +67,78 @@ def run_lease_contract(store: WriterLeaseStore) -> None:
     assert store.release("writer-a") is True
 
 
+def run_db_clock_contract(store: WriterLeaseStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Expiry is judged by the database clock, never the node's (ADR-0244 D1).
+
+    Shared with the Postgres tier. Before the fix, ``acquire``/``renew`` read
+    ``time.time()``: a node whose clock ran ahead took over a live lease, and one
+    whose clock ran behind could neither take over nor be refused correctly.
+    """
+    real_now = time.time()
+    day = 86_400.0
+
+    # A live lease (30 s left by the database clock) held by writer-a.
+    held = store.acquire("clock-a", ttl_seconds=30.0)
+    assert held is not None and held.holder_id == "clock-a"
+    token = held.fencing_token
+
+    # writer-b's clock runs a year fast: by its clock the lease lapsed long
+    # ago, but the database says it is live, so there is no takeover.
+    # monkeypatch.context(), not undo(): undo() would also revert patches that
+    # autouse fixtures made with the same monkeypatch (env isolation).
+    with monkeypatch.context() as mp:
+        mp.setattr(lease_mod.time, "time", lambda: real_now + 365 * day)
+        assert store.acquire("clock-b", ttl_seconds=30.0) is None
+        current = store.current()
+        assert current is not None
+        assert current.holder_id == "clock-a" and current.fencing_token == token
+        # The holder's own renewal is likewise judged by the database: still live.
+        assert store.renew("clock-a", ttl_seconds=30.0) is True
+
+    # Expire the lease by database time (negative TTL), then give every node a
+    # clock a day SLOW. By the slow clock the lease is still live; by the
+    # database it has expired, so a takeover succeeds and bumps the fence...
+    assert store.acquire("clock-a", ttl_seconds=-1.0) is not None
+    with monkeypatch.context() as mp:
+        mp.setattr(lease_mod.time, "time", lambda: real_now - day)
+        # ...and the lapsed holder cannot renew it on the strength of its slow clock.
+        assert store.renew("clock-a", ttl_seconds=30.0) is False
+        taken = store.acquire("clock-b", ttl_seconds=30.0)
+        assert taken is not None
+        assert taken.holder_id == "clock-b"
+        assert taken.fencing_token == token + 1
+
+    # expires_at is database time in Unix epoch seconds: ~30 s past the real
+    # clock, not offset by any node's skew.
+    assert abs(taken.expires_at - (time.time() + 30.0)) < 10.0
+
+    assert store.release("clock-b") is True
+
+
 def test_lease_contract_sqlite(store: SqliteLeaseStore) -> None:
     run_lease_contract(store)
+
+
+def test_expiry_uses_the_database_clock_sqlite(
+    store: SqliteLeaseStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_db_clock_contract(store, monkeypatch)
+
+
+def test_a_fast_local_clock_cannot_take_over_a_live_lease(
+    store: SqliteLeaseStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert store.acquire("a", ttl_seconds=30.0) is not None
+    monkeypatch.setattr(lease_mod.time, "time", lambda: 4_102_444_800.0)  # year 2100
+    assert store.acquire("b", ttl_seconds=30.0) is None
+
+
+def test_zero_ttl_lease_is_immediately_takeable(store: SqliteLeaseStore) -> None:
+    # Edge: a lease that expires "now" by the database clock is expired
+    # (expires_at <= now), so the next contender wins.
+    assert store.acquire("a", ttl_seconds=0.0) is not None
+    taken = store.acquire("b", ttl_seconds=30.0)
+    assert taken is not None and taken.holder_id == "b"
 
 
 def test_expired_check_uses_caller_time(store: SqliteLeaseStore) -> None:

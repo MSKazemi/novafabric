@@ -29,6 +29,7 @@ from typing import Annotated, Any, Optional
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.tree import Tree
 
 from novafabric._capsule_fs import read_capsule_member_or_none, read_required_capsule_member
@@ -41,6 +42,28 @@ capsule_phase3_app = typer.Typer(
     help="Phase 3 parent/child capsule operations",
     no_args_is_help=True,
 )
+
+
+def _manifest_object_or_exit(text: str, capsule_dir: Path) -> dict[str, Any]:
+    """Parse capsule.json *text* as a JSON object, or print one error and exit 1.
+
+    Malformed JSON (``JSONDecodeError``) and valid JSON that is not an object
+    (``AttributeError`` on ``.get``) were both tracebacks.
+    """
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        console.print(
+            f"[red]x[/red] capsule.json in {escape(str(capsule_dir))} is not valid JSON: "
+            f"{escape(str(exc))}"
+        )
+        raise typer.Exit(code=1) from exc
+    if not isinstance(data, dict):
+        console.print(
+            f"[red]x[/red] capsule.json in {escape(str(capsule_dir))} is not a JSON object"
+        )
+        raise typer.Exit(code=1)
+    return data
 
 
 @capsule_phase3_app.command("new-run-id")
@@ -77,8 +100,11 @@ def validate_distributed_cmd(
 ) -> None:
     """Validate a distributed multi-worker run and report child capsule status.
 
-    Checks that all expected worker capsules were created and that none
-    are in an orphaned or failed state.
+    Reads the parent's capsule.json: its status and its child counts
+    (children_expected, children_arrived). A parent marked COMPLETE whose
+    counts disagree (fewer children arrived than expected, or none at all
+    in a dynamic world) is reported as FAILED, never COMPLETE. The child
+    capsules themselves are not opened.
 
     Exit codes: 0=COMPLETE, 1=FAILED, 2=PARTIALLY_COMPLETE, 3=RUNNING (not finished).
 
@@ -104,8 +130,10 @@ def validate_distributed_cmd(
         console.print(f"[red]x[/red] capsule.json not found in {capsule_dir}")
         raise typer.Exit(code=1)
 
+    # Parsed even with --parent-run-id: the validator reads the same file, and
+    # malformed JSON there was a traceback, not a clean exit.
+    data = _manifest_object_or_exit(manifest_text, capsule_dir)
     if not parent_run_id:
-        data = json.loads(manifest_text)
         parent_run_id = data.get("run_id", "unknown")
 
     validator = DistributedCapsuleValidator(capsule_dir)
@@ -166,7 +194,7 @@ def show_cmd(
     )
     if manifest_text is not None and not run_id:
         # capsule_dir IS the capsule dir itself
-        data = json.loads(manifest_text)
+        data = _manifest_object_or_exit(manifest_text, capsule_dir)
         run_id = data.get("run_id", "")
         spool_dir = capsule_dir.parent
     elif run_id:
@@ -180,7 +208,16 @@ def show_cmd(
     assembler = CapsuleTreeAssembler(spool_dir)
 
     if with_children:
-        tree_result = assembler.assemble_tree(run_id)
+        from novafabric.capsule.tree_assembler import (
+            CyclicLineageError,
+            TreeDepthExceededError,
+        )
+
+        try:
+            tree_result = assembler.assemble_tree(run_id)
+        except (CyclicLineageError, TreeDepthExceededError) as exc:
+            console.print(f"[red]x[/red] {escape(str(exc))}")
+            raise typer.Exit(code=1) from exc
         if output == "json":
             def _node_dict(n: object) -> dict[str, Any]:
                 from novafabric.capsule.tree_assembler import CapsuleNode
@@ -311,12 +348,19 @@ def lineage_cmd(
                     record = json.loads(line)
                 except json.JSONDecodeError:
                     continue
+                # A valid JSON line that is not an edge object (a list, a
+                # number) was an AttributeError traceback; skip it like a
+                # malformed line.
+                if not isinstance(record, dict):
+                    continue
                 src = record.get("source_run_id", "")
                 tgt = record.get("target_run_id", "")
                 if run_id not in (src, tgt):
                     continue
                 et = record.get("edge_type", "contains")
-                if filter_types and et not in filter_types:
+                # An unhashable edge_type (a list) raised TypeError on the
+                # set lookup; a non-string type can never match the filter.
+                if filter_types and (not isinstance(et, str) or et not in filter_types):
                     continue
                 edges.append(record)
 

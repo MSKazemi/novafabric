@@ -39,6 +39,7 @@ import yaml
 from rich.console import Console
 from rich.markup import escape
 
+from novafabric._safe_path import is_safe_path_segment
 from novafabric.capsule._manifest_write import (
     FORCE_UNSEAL_FLAG,
     FORCE_UNSEAL_HELP,
@@ -412,6 +413,9 @@ def consent_attest(
     except ConsentAttestationError as exc:
         raise _fail(f"consent attestation refused: {exc}") from exc
     run_id = str(manifest.data.get("run_id", "capsule"))
+    # run_id comes from the capsule: it may name the default file, never a directory.
+    if output is None and not is_safe_path_segment(run_id):
+        raise _fail("the capsule's run_id cannot be used as a file name; pass --output <file>")
     dest = output or Path(f"{run_id}.consent.intoto.json")
     try:
         dest.write_text(json.dumps(envelope, sort_keys=True, indent=2) + "\n", encoding="utf-8")

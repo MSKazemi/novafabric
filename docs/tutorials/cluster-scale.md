@@ -68,8 +68,10 @@ Go node-collector (`collector/`, Lustre-safe spool + NovaSeal batch signing,
 (`collector_app/`, `POST /capsule`) both exist. They do different jobs: the Go
 spool forwarder publishes events over NATS (the event bus) for a hub to
 batch-sign, while `collector_app` accumulates the events it receives into
-DuckDB (in-memory by default) or ClickHouse (when `NOVA_CLICKHOUSE_URL` is set).
-Neither writes capsules to the object store; that tier (`ObjectCapsuleStore`) is
+DuckDB (in-memory by default) or ClickHouse (when `NOVA_CLICKHOUSE_URL` is set). With
+`NOVA_CLICKHOUSE_URL` set but `clickhouse-connect` missing, the collector refuses to start
+and names the fix (`pip install 'novafabric[clickhouse]'`); it no longer falls back to the
+in-memory store, which lost every event on restart. Neither writes capsules to the object store; that tier (`ObjectCapsuleStore`) is
 a separate library and server component. The hub signing step is **future design**: the
 forwarder's envelopes reach NATS unsigned, and the Go collector binary that carries the
 signing processor cannot run a pipeline yet (see the
@@ -112,6 +114,12 @@ uvicorn --factory novafabric.collector_app:create_collector_app --host 0.0.0.0 -
   event `tenant` that differs from `NOVA_COLLECTOR_TENANT` is refused with `403` and
   nothing in the batch is ingested. `tenant_id` is optional. Serving several tenants
   means one collector, with its own token, per tenant.
+- **The caller is checked before the body is read, and the body is bounded.** A
+  request that fails the token or local-mode check gets its `401`/`403` before any of
+  its body is read. The body is then read up to 16 MiB; a larger one (by its
+  `Content-Length`, or by the bytes actually sent) is refused with `413` and nothing is
+  ingested. Split a bigger batch into several requests. The body must be sent as
+  `Content-Type: application/json`; any other type is refused with `422`.
 - **A malformed event is refused with `422`.** Every event needs a non-empty string
   `event_type`. `run_id`, `model`, `model_id` and `tool_name` must be strings when
   present; `tokens_in`/`tokens_out` must be integers in 0–2³¹−1 and `tokens_total`
@@ -123,6 +131,10 @@ uvicorn --factory novafabric.collector_app:create_collector_app --host 0.0.0.0 -
   `tokens_in + tokens_out`, and `NULL` when the event reports no count (not reported is
   not zero). DuckDB stores `tokens_in` and `tokens_out`; it does not split a bare
   `tokens_total`, so send `tokens_in`/`tokens_out` when DuckDB backs the collector.
+- **A slow backend delays only the writes.** Each batch is written in a worker thread,
+  one batch at a time, so while ClickHouse is slow or unreachable `GET /health` still
+  answers and a refused caller still gets its `401`/`403` at once. Other accepted
+  batches wait their turn; a batch whose write fails gets `500`.
 
 ---
 

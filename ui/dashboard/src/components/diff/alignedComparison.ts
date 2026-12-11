@@ -92,6 +92,7 @@ const ASPECTS: Record<StreamKey, Array<[string, string]>> = {
     ['response_changed', 'response'],
     ['provider_changed', 'provider'],
     ['params_changed', 'params'],
+    ['status_changed', 'status'],
   ],
   tool_calls: [
     ['arguments_changed', 'arguments'],
@@ -271,7 +272,7 @@ export function differenceKeys(c: AlignedComparison): string[] {
 
 const PAIR_KEYS: Record<StreamKey, string[]> = {
   model_calls: ['changed', 'added', 'removed', ...ASPECTS.model_calls.map(([flag]) => flag), 'changed_params',
-    ...ID_KEYS.model_calls, 'replay_placeholder_a', 'replay_placeholder_b'],
+    'status_a', 'status_b', ...ID_KEYS.model_calls, 'replay_placeholder_a', 'replay_placeholder_b'],
   tool_calls: ['changed', 'added', 'removed', ...ASPECTS.tool_calls.map(([flag]) => flag), 'tool_name',
     'status_a', 'status_b', ...ID_KEYS.tool_calls, 'replay_placeholder_a', 'replay_placeholder_b'],
 };
@@ -350,6 +351,8 @@ export function describeRow(row: AlignedRow): string {
   if (row.verdict === 'unchanged') return '—';
   const parts = row.aspects.map(a => {
     if (a === 'params' && row.changedParams.length > 0) return `params (${row.changedParams.join(', ')})`;
+    // The engine also compares the error type, so equal statuses can differ.
+    if (a === 'status' && row.statusA !== null && row.statusA === row.statusB) return `status ${row.statusA} (error type changed)`;
     if (a === 'status' && (row.statusA !== null || row.statusB !== null)) return `status ${row.statusA ?? '—'} → ${row.statusB ?? '—'}`;
     return a;
   });

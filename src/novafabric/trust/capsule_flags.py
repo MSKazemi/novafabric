@@ -146,6 +146,13 @@ def _redaction_flags(capsule_dir: Path) -> dict[str, Any]:
         return {}
 
     findings = proof.get("findings") or []
+    targets = proof.get("targets")
+    if not findings and isinstance(targets, list) and any(
+        isinstance(t, dict) and t.get("skipped") for t in targets
+    ):
+        # A file the scanner did not read: neither a clean scan nor a finding,
+        # and coverage of an unread surface is unknown.
+        return {"secret_scan_clean": 0.5}
     flags: dict[str, Any] = {
         # No findings means nothing sensitive was detected — a clean scan.
         "secret_scan_clean": len(findings) == 0,

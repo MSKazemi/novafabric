@@ -17,20 +17,23 @@ chunked decompression, no unbounded buffering. Stdlib only (ADR-0024).
 
 from __future__ import annotations
 
+import errno
 import io
+import lzma
 import shutil
 import tempfile
 import time as _time
 import zipfile
+import zlib
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from fastapi import UploadFile
 
 from novafabric.server.config import IngestConfig
-from novafabric.server.errors import PayloadTooLargeError, ValidationError
+from novafabric.server.errors import BadRequestError, PayloadTooLargeError, ValidationError
 
 # ``details.reason`` vocabulary (closed set, spec v0).
 REASON_ENTRY_COUNT = "entry_count"
@@ -79,6 +82,52 @@ def _guard_violation(
     if member is not None:
         details["member"] = member
     return ValidationError(message, code="zip_guard_violation", details=details)
+
+
+#: ZIP general-purpose flag bit 0: the member is encrypted (traditional PKWARE).
+_ENCRYPTED_FLAG = 0x1
+
+#: What :mod:`zipfile` and its decompressors raise for a member whose bytes are
+#: bad: a CRC mismatch or a bad local header (``BadZipFile``), corrupt deflate or
+#: LZMA data, a truncated member (``EOFError``), or a compression method this
+#: Python cannot read (``NotImplementedError``). All describe the uploaded
+#: archive, never the server, so they are a 400 like an unreadable ZIP, not a 500.
+_CORRUPT_MEMBER_ERRORS: tuple[type[BaseException], ...] = (
+    zipfile.BadZipFile,
+    zlib.error,
+    lzma.LZMAError,
+    EOFError,
+    NotImplementedError,
+)
+
+
+def _unreadable_member(name: str, why: str) -> BadRequestError:
+    return BadRequestError(f"Archive member '{name}' cannot be read: {why}.")
+
+
+def _open_member(zf: zipfile.ZipFile, info: zipfile.ZipInfo) -> IO[bytes]:
+    """``zf.open(info)``, with an unreadable member reported as a 400."""
+    if info.flag_bits & _ENCRYPTED_FLAG:
+        # zipfile would raise a bare RuntimeError asking for a password.
+        raise _unreadable_member(info.filename, "it is encrypted")
+    try:
+        return zf.open(info)
+    except _CORRUPT_MEMBER_ERRORS as exc:
+        raise _unreadable_member(info.filename, str(exc) or type(exc).__name__) from exc
+
+
+def _read_member_chunk(src: IO[bytes], size: int, info: zipfile.ZipInfo) -> bytes:
+    """``src.read(size)``, with corrupt member data reported as a 400."""
+    try:
+        return src.read(size)
+    except _CORRUPT_MEMBER_ERRORS as exc:
+        raise _unreadable_member(info.filename, str(exc) or type(exc).__name__) from exc
+    except OSError as exc:
+        # The bz2 decompressor reports corrupt data as a plain OSError. Any other
+        # OSError here is the server's own disk and stays a 500.
+        if info.compress_type == zipfile.ZIP_BZIP2:
+            raise _unreadable_member(info.filename, str(exc) or "corrupt bzip2 data") from exc
+        raise
 
 
 # --------------------------------------------------------------------------- #
@@ -246,15 +295,16 @@ def read_member_guarded(
 
     Used only for the ``capsule.yaml`` peek that must happen before
     extraction (run_id resolution + duplicate/orphan checks). Memory is
-    bounded by the zip guards, not by the archive's declared sizes.
+    bounded by the zip guards, not by the archive's declared sizes. A member
+    that is encrypted or corrupt raises :class:`BadRequestError` (400).
     """
     info = zf.getinfo(name)
     compressed = max(info.compress_size, 1)
     out = io.BytesIO()
     produced = 0
-    with zf.open(info) as src:
+    with _open_member(zf, info) as src:
         while True:
-            chunk = src.read(limits.spool_chunk_bytes)
+            chunk = _read_member_chunk(src, limits.spool_chunk_bytes, info)
             if not chunk:
                 break
             produced += len(chunk)
@@ -417,6 +467,38 @@ class _GuardState:
                 )
 
 
+def _member_clash(name: str, rel: Path, why: str) -> ValidationError:
+    return _guard_violation(
+        REASON_UNSAFE_MEMBER_NAME,
+        f"Archive member '{name}' cannot be extracted to '{rel.as_posix()}': {why}.",
+        0,
+        0,
+        member=name,
+    )
+
+
+def _create_member_file(out_path: Path, name: str, rel: Path) -> IO[bytes]:
+    """Create the extraction target for one member, parents included.
+
+    *tmp_root* is a fresh directory only this request writes, so a path that
+    already exists as the other kind (``EEXIST``/``ENOTDIR``/``EISDIR``) can only
+    be a clash between two members, and ``ENAMETOOLONG`` is a name the archive
+    chose. Those are the client's archive (422); any other ``OSError`` (a full
+    disk) is the server's and propagates.
+    """
+    try:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        return out_path.open("wb")
+    except (FileExistsError, NotADirectoryError, IsADirectoryError) as exc:
+        raise _member_clash(
+            name, rel, "another member uses that path as both a file and a directory"
+        ) from exc
+    except OSError as exc:
+        if exc.errno == errno.ENAMETOOLONG:
+            raise _member_clash(name, rel, "the name is too long for the filesystem") from exc
+        raise
+
+
 def extract_archive(
     zf: zipfile.ZipFile, tmp_root: Path, limits: IngestConfig
 ) -> None:
@@ -426,15 +508,27 @@ def extract_archive(
     bounded chunk loop, with the entry-count, total-uncompressed and
     compression-ratio guards re-measured as bytes are produced, aborting
     mid-member on violation. The caller owns *tmp_root* cleanup.
+
+    Two members that extract to one path (an exact duplicate name, or
+    ``a/x`` and ``a/./x``) are refused as ``unsafe_member_name``: the later
+    one would silently replace the earlier (the B12 loss again). So is a
+    member that clashes with another as file versus directory (``a`` and
+    ``a/x``), or whose name is too long for the filesystem — both used to
+    surface as an unhandled ``OSError`` (a 500). An encrypted or corrupt
+    member raises :class:`BadRequestError` (400).
     """
     resolved_root = tmp_root.resolve()
     state = _GuardState(limits=limits)
     strip_top = archive_strip_top(m.filename for m in zf.infolist())
+    claimed: set[Path] = set()
     for member in zf.infolist():
         state.add_entry()
         rel = safe_member_relpath(member.filename, strip_top=strip_top)
         if rel is None:
             continue
+        if rel in claimed:
+            raise _member_clash(member.filename, rel, "another member extracts to the same path")
+        claimed.add(rel)
         out_path = tmp_root / rel
         if not out_path.resolve().is_relative_to(resolved_root):
             # Defense in depth: unreachable while safe_member_relpath rejects
@@ -448,12 +542,13 @@ def extract_archive(
                 0,
                 member=member.filename,
             )
-        out_path.parent.mkdir(parents=True, exist_ok=True)
         member_compressed = max(member.compress_size, 1)
         produced = 0
-        with zf.open(member) as src, out_path.open("wb") as dst:
+        with _open_member(zf, member) as src, _create_member_file(
+            out_path, member.filename, rel
+        ) as dst:
             while True:
-                chunk = src.read(limits.spool_chunk_bytes)
+                chunk = _read_member_chunk(src, limits.spool_chunk_bytes, member)
                 if not chunk:
                     break
                 produced += len(chunk)

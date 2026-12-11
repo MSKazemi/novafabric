@@ -58,6 +58,7 @@ from novafabric.settlement import (
     digest_artifact,
     finality_state,
     is_final,
+    non_repudiation_failure,
     reconcile,
     verify_non_repudiation,
 )
@@ -714,7 +715,11 @@ def test_verification_against_the_wrong_artifact_is_false() -> None:
         signer_ref=SIGNER,
         bound_root=ROOT_REF,
     )
-    assert verify_non_repudiation(binding, artifact=MANDATE) is False
+    assert verify_non_repudiation(binding, artifact=MANDATE, capsule_root=ROOT_REF) is False
+    assert (
+        non_repudiation_failure(binding, artifact=MANDATE, capsule_root=ROOT_REF)
+        == "digest_mismatch"
+    )
 
 
 def test_verification_against_the_wrong_root_is_false() -> None:
@@ -724,7 +729,79 @@ def test_verification_against_the_wrong_root_is_false() -> None:
         signer_ref=SIGNER,
         bound_root=ROOT_REF,
     )
-    assert verify_non_repudiation(binding, capsule_root=OTHER_ROOT_REF) is False
+    assert (
+        verify_non_repudiation(binding, artifact=CONFIRMATION, capsule_root=OTHER_ROOT_REF)
+        is False
+    )
+    assert (
+        non_repudiation_failure(binding, artifact=CONFIRMATION, capsule_root=OTHER_ROOT_REF)
+        == "root_mismatch"
+    )
+
+
+def _intact_binding() -> NonRepudiationBinding:
+    return build_non_repudiation(
+        sig_scheme="iso20022_cms",
+        signed_digest=CONFIRMATION_REF,
+        signer_ref=SIGNER,
+        bound_root=ROOT_REF,
+    )
+
+
+def test_verification_with_both_inputs_matching_is_true() -> None:
+    binding = _intact_binding()
+    assert verify_non_repudiation(binding, artifact=CONFIRMATION, capsule_root=ROOT_REF) is True
+    assert non_repudiation_failure(binding, artifact=CONFIRMATION, capsule_root=ROOT_REF) is None
+
+
+def test_verification_with_only_the_root_is_not_a_pass() -> None:
+    """A matching root says nothing about the signed digest, which was never re-derived."""
+    binding = _intact_binding()
+    assert verify_non_repudiation(binding, capsule_root=ROOT_REF) is False
+    assert non_repudiation_failure(binding, capsule_root=ROOT_REF) == "artifact_not_supplied"
+
+
+def test_verification_with_only_the_artifact_is_not_a_pass() -> None:
+    """A matching digest says nothing about which capsule the anchor names."""
+    binding = _intact_binding()
+    assert verify_non_repudiation(binding, artifact=CONFIRMATION) is False
+    assert non_repudiation_failure(binding, artifact=CONFIRMATION) == "root_not_supplied"
+
+
+def test_a_tampered_signed_digest_fails_with_both_inputs() -> None:
+    """A record whose signed_digest was swapped for another artifact's is caught."""
+    tampered = _intact_binding().model_copy(update={"signed_digest": MANDATE_REF})
+    assert verify_non_repudiation(tampered, artifact=CONFIRMATION, capsule_root=ROOT_REF) is False
+    assert (
+        non_repudiation_failure(tampered, artifact=CONFIRMATION, capsule_root=ROOT_REF)
+        == "digest_mismatch"
+    )
+
+
+def test_a_recorded_broken_binding_reports_why() -> None:
+    broken = NonRepudiationBinding(sig_scheme="w3c_vc")
+    assert (
+        non_repudiation_failure(broken, artifact=CONFIRMATION, capsule_root=ROOT_REF)
+        == "recorded_broken"
+    )
+
+
+def test_an_unvalidated_record_missing_a_reference_is_incomplete() -> None:
+    """model_construct skips the validator; the verifier re-checks shape itself."""
+    forged = NonRepudiationBinding.model_construct(
+        sig_scheme="iso20022_cms", signed_digest=CONFIRMATION_REF, signer_ref=SIGNER,
+        bound_root=None, non_repudiation_broken=False,
+    )
+    assert verify_non_repudiation(forged, artifact=CONFIRMATION, capsule_root=ROOT_REF) is False
+    assert (
+        non_repudiation_failure(forged, artifact=CONFIRMATION, capsule_root=ROOT_REF)
+        == "incomplete_anchor"
+    )
+    blank_signer = forged.model_copy(update={"bound_root": ROOT_REF, "signer_ref": "  "})
+    assert (
+        non_repudiation_failure(blank_signer, artifact=CONFIRMATION, capsule_root=ROOT_REF)
+        == "incomplete_anchor"
+    )
 
 
 def test_verification_with_nothing_to_check_is_not_a_pass() -> None:

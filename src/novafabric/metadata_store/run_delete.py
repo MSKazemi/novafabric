@@ -16,8 +16,9 @@ module is the policy that every caller outside tests must go through:
 * **WORM** — an unexpired lock refuses that run; a configured ``worm.db`` that
   cannot be read refuses every run with ``worm_state_unavailable`` (fail closed).
 * **Sealed-capsule immutability** — this code never writes to or removes anything
-  inside a capsule directory. A run whose capsule is NovaSeal-sealed (``.seal/``
-  present) is additionally refused by default: dropping its index row while the
+  inside a capsule directory. A run whose capsule is NovaSeal-sealed (any
+  ``.seal`` entry — a file or symlink counts too, fail closed) is additionally
+  refused by default: dropping its index row while the
   sealed evidence stays on disk is allowed only with an explicit
   ``allow_sealed=True`` (the row is rebuildable from the capsule).
 * **Audit** — deletion is evidence (ADR-0134): one ``run.index_delete`` entry per
@@ -43,6 +44,7 @@ from novafabric.metadata_store.interface import MetadataStore
 from novafabric.server.capsule_delete import (
     DeleteBlockedError,
     active_hold_ids,
+    sealed_capsule,
     worm_locked_until,
 )
 
@@ -139,7 +141,7 @@ def check_runs_deletable(
         if locked is not None:
             refusals.append(RunRefusal(name, "worm_hold", {"locked_until": locked.isoformat()}))
             continue
-        if not allow_sealed and (capsule_dir / name / SEAL_DIR_NAME).is_dir():
+        if not allow_sealed and sealed_capsule(capsule_dir, name):
             refusals.append(RunRefusal(name, "sealed_capsule", {"seal_dir": SEAL_DIR_NAME}))
     return refusals
 

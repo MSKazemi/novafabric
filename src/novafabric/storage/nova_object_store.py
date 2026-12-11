@@ -36,6 +36,26 @@ class ObjectLockModeError(ObjectLockNotSupportedError):
 #: exists (``Rule.DefaultRetention`` absent).
 NO_DEFAULT_RETENTION = "none"
 
+#: S3 error codes meaning "this bucket has no Object Lock configuration".
+_NO_OBJECT_LOCK_CODES = ("ObjectLockConfigurationNotFoundError", "NoSuchObjectLockConfiguration")
+
+
+def _is_no_object_lock_error(exc: BaseException) -> bool:
+    """True when *exc* is S3's "no Object Lock configuration" error.
+
+    botocore puts the S3 error code in ``exc.response["Error"]["Code"]`` and raises
+    a plain ``ClientError`` for codes its service model does not name, which
+    includes this one; matching on the class name alone never matched a real
+    bucket, so a bucket without Object Lock was reported as a connection error.
+    """
+    response = getattr(exc, "response", None)
+    error = response.get("Error") if isinstance(response, dict) else None
+    code = error.get("Code") if isinstance(error, dict) else None
+    if isinstance(code, str) and code in _NO_OBJECT_LOCK_CODES:
+        return True
+    name = type(exc).__name__
+    return any(known in name for known in _NO_OBJECT_LOCK_CODES)
+
 
 class NovaObjectStore:
     """S3-compatible object store abstraction.
@@ -90,13 +110,11 @@ class NovaObjectStore:
         try:
             resp = client.get_bucket_object_lock_configuration(Bucket=self.bucket)
         except Exception as exc:
-            # Surface boto3 error about missing config as our domain error.
-            exc_name = type(exc).__name__
-            is_no_lock = (
-                "ObjectLockConfigurationNotFoundError" in exc_name
-                or "NoSuchObjectLockConfiguration" in exc_name
-            )
-            if is_no_lock:
+            # Surface the S3 "no Object Lock configuration" error as our domain error.
+            # botocore raises a plain ``ClientError`` for it (S3's service model has no
+            # modeled exception of that name), so the code is read from the response;
+            # the class name is still checked for clients that do model it.
+            if _is_no_object_lock_error(exc):
                 raise ObjectLockNotSupportedError(
                     f"Bucket {self.bucket!r} has no Object Lock configuration"
                 ) from exc

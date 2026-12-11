@@ -116,6 +116,10 @@ def _scan_tolerant(
 ) -> tuple[IndexRows, int]:
     """Scan every capsule under ``base``, skipping (never aborting on) bad ones.
 
+    Lists the same entries :func:`novafabric.query.indexer.scan_capsule_dir`
+    does, so ``nova trend`` and ``nova query`` agree on which capsules exist:
+    an entry that is a symbolic link is not a capsule of this store.
+
     Returns ``(rows, skipped)`` where ``skipped`` counts unreadable capsules
     plus — when ``guard_currency`` — in-window capsules whose recorded cost
     currency cannot be normalized to :data:`REPORT_CURRENCY` (ADR-0131 D6).
@@ -127,7 +131,11 @@ def _scan_tolerant(
     capsule_count = 0
     skipped = 0
     for child in sorted(base.iterdir()):
-        if not child.is_dir():
+        # The ADR-0129 scan rule (``scan_capsule_dir``): a linked entry is never
+        # listed. It is either an alias of a capsule already scanned
+        # (``latest -> 01J...``), which would count its cost and latency twice,
+        # or a directory pulled in from outside ``base`` (novafabric._capsule_fs).
+        if child.is_symlink() or not child.is_dir():
             continue
         try:
             scanned = scan_capsule(child)
@@ -236,6 +244,16 @@ def build_trend_report(
         )
     except QueryParseError as exc:
         raise TrendUsageError(str(exc)) from exc
+    # An empty or inverted window can match nothing; refuse it as a usage
+    # error rather than report "no capsules matched", which reads as an
+    # empty store.
+    if since_epoch is not None and since_epoch >= until_epoch:
+        since_raw = since or DEFAULT_SINCE
+        until_raw = until if until is not None else "now"
+        raise TrendUsageError(
+            f"--since must be before --until: --since {since_raw!r} resolves to "
+            f"{since_iso}, --until {until_raw!r} resolves to {until_iso}"
+        )
     time_buckets: list[tuple[str, datetime]] = []
     if group_by != "asset":
         # ``since`` always resolves (DEFAULT_SINCE applies when omitted);

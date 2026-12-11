@@ -35,6 +35,7 @@ from rich.console import Console
 
 from novafabric._capsule_fs import read_required_capsule_member
 from novafabric.capture.ui import KEYSTROKE_RESIDUAL_RISK
+from novafabric.cli._markup import safe
 
 app = typer.Typer(
     name="capture-ui",
@@ -56,19 +57,19 @@ HONESTY_LINE = (
 
 def _capsule_manifest(capsule: Path) -> dict[str, Any]:
     if not capsule.is_dir():
-        err_console.print(f"[red]Capsule directory not found:[/red] {capsule}")
+        err_console.print(f"[red]Capsule directory not found:[/red] {safe(capsule)}")
         raise typer.Exit(2)
     # Present but unusable (a link, FIFO, directory): CapsuleRequiredFileError.
     capsule_text = read_required_capsule_member(
         capsule / "capsule.yaml", operation="nova capture-ui"
     )
     if capsule_text is None:
-        err_console.print(f"[red]capsule.yaml not found in[/red] {capsule}")
+        err_console.print(f"[red]capsule.yaml not found in[/red] {safe(capsule)}")
         raise typer.Exit(2)
     try:
         data = yaml.safe_load(capsule_text)
     except (OSError, yaml.YAMLError) as exc:
-        err_console.print(f"[red]Could not read capsule.yaml:[/red] {exc}")
+        err_console.print(f"[red]Could not read capsule.yaml:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
     if not isinstance(data, dict):
         err_console.print("[red]capsule.yaml is not a mapping.[/red]")
@@ -125,26 +126,28 @@ def show(
 
     if actions is not None:
         console.print(
-            f"ui_actions v{actions.schema_version} — {len(actions.actions)} action(s)"
+            f"ui_actions v{safe(actions.schema_version)} — {len(actions.actions)} action(s)"
             + (f", [red]{actions.dropped} dropped[/red]" if actions.dropped else "")
         )
         for act in actions.actions:
             detail = ""
             if act.typed is not None:
                 if act.typed.redacted:
-                    detail = f" text=[yellow]redacted[/yellow] ({act.typed.redaction_reason})"
+                    detail = (
+                        f" text=[yellow]redacted[/yellow] ({safe(act.typed.redaction_reason)})"
+                    )
                 elif act.typed.text_digest:
-                    detail = f" text_digest={act.typed.text_digest[:19]}…"
+                    detail = f" text_digest={safe(act.typed.text_digest[:19])}…"
             console.print(
-                f"  {act.action_seq:>3} {act.kind:<10} "
-                f"{act.target_ref or act.url or '—'}{detail}"
+                f"  {act.action_seq:>3} {safe(act.kind):<10} "
+                f"{safe(act.target_ref or act.url or '—')}{detail}"
             )
         if actions.text_digest_salt:
             console.print(f"[dim]{KEYSTROKE_RESIDUAL_RISK}[/dim]")
 
     if observations is not None:
         console.print(
-            f"ui_observations v{observations.schema_version} — "
+            f"ui_observations v{safe(observations.schema_version)} — "
             f"{len(observations.observations)} observation(s)"
             + (
                 f", [red]{observations.dropped} dropped[/red]"
@@ -154,7 +157,7 @@ def show(
         )
         for obs in observations.observations:
             console.print(
-                f"  {obs.obs_seq:>3} {obs.kind:<13} {obs.content_hash[:19]}… "
+                f"  {obs.obs_seq:>3} {safe(obs.kind):<13} {safe(obs.content_hash[:19])}… "
                 f"{obs.byte_size}B blob={'yes' if obs.blob_ref else 'reference-only'}"
             )
     console.print(f"[dim]{HONESTY_LINE}[/dim]")
@@ -220,7 +223,9 @@ def verify(
         f"{len(bad)} unresolved."
     )
     for obs in bad:
-        console.print(f"  [red]unresolved[/red] {obs.content_hash[:19]}… {obs.blob_ref}")
+        console.print(
+            f"  [red]unresolved[/red] {safe(obs.content_hash[:19])}… {safe(obs.blob_ref)}"
+        )
     if not stored:
         console.print(
             "[dim]All observations are reference-metadata-only — nothing to resolve, "

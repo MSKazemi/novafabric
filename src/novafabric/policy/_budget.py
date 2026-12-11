@@ -17,6 +17,15 @@ kept as such. Mixed recorded currencies are never silently summed
 (cross-currency normalization is out of scope for v0): the cost dimension is
 then reported unmeasured.
 
+Evidence that is present but unusable is not skipped either. A ceiling gate
+compares the sum against a maximum, so a dropped record makes the sum smaller
+and reads as *under budget*. A stream with a non-blank line that is not a JSON
+object, or a recorded quantity that is negative, NaN, infinite or out of float
+range, therefore makes the dimensions read from it unmeasured: the total cannot
+be certified. (``NaN``/``Infinity`` also serialise as ``null`` in the policy
+input, and ``null > ceiling`` is false in Rego.) Streams are opened without
+following a link, like every other capsule reader.
+
 The returned block is the spec shape defined in ``the private design/spec/budget-gate-v0.md``
 and is consumed by the reference policy
 ``policies/novafabric/defaults/budget_gate.rego``.
@@ -25,10 +34,11 @@ and is consumed by the reference policy
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+import math
 from pathlib import Path
 from typing import Any
 
+from novafabric._capsule_fs import read_capsule_member_or_none
 from novafabric.capture.record_roles import logical_model_calls
 
 MODEL_CALLS_FILE = "model-calls.jsonl"
@@ -37,42 +47,76 @@ ENERGY_RECEIPTS_FILE = "energy-receipts.jsonl"
 _JOULES_PER_KWH = 3.6e6
 
 
-def _iter_jsonl(path: Path) -> Iterator[dict[str, Any]]:
-    """Yield JSON objects from a JSONL file, skipping unusable lines.
+class _UnusableQuantityError(ValueError):
+    """A recorded number that cannot be summed: negative, NaN, infinite or out of range."""
 
-    A blank or unparseable line carries no recorded evidence; skipping it can
-    only make the rollup *smaller*, never fabricate a quantity.
+
+def _read_jsonl(path: Path) -> tuple[list[dict[str, Any]], bool]:
+    """``(objects, complete)`` from a capsule JSONL stream.
+
+    Opened without following a link: a planted link, a FIFO or an unreadable
+    file reads as no records (so the dimension is unmeasured), as does an
+    absent stream. *complete* is False when a non-blank line is not a JSON
+    object. Such a line may have held a quantity, so a sum without it is not a
+    total and must not be reported as measured.
     """
-    if not path.is_file():
-        return
-    for line in path.read_text(encoding="utf-8").splitlines():
+    try:
+        text = read_capsule_member_or_none(path, operation="the budget rollup")
+    except OSError:
+        return [], False
+    if text is None:
+        return [], True
+    records: list[dict[str, Any]] = []
+    complete = True
+    for line in text.splitlines():
         stripped = line.strip()
         if not stripped:
             continue
         try:
             obj = json.loads(stripped)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
+            complete = False
             continue
         if isinstance(obj, dict):
-            yield obj
+            records.append(obj)
+        else:
+            complete = False
+    return records, complete
 
 
 def _number(value: Any) -> float | None:
-    """Return *value* as a float when it is a real number (bools excluded)."""
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value)
-    return None
+    """*value* as a float when it is a real number (bools excluded), else ``None``.
+
+    Raises:
+        _UnusableQuantityError: *value* is a number but negative, NaN, infinite
+            or too large for a float. It is not evidence that can be summed, and
+            dropping it would understate the total.
+    """
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        raise _UnusableQuantityError(f"recorded quantity out of range: {value!r:.40}") from None
+    if not math.isfinite(number) or number < 0:
+        raise _UnusableQuantityError(
+            f"recorded quantity is not a finite non-negative number: {number!r}"
+        )
+    return number
 
 
 def _rollup_cost(model_calls: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, bool]:
-    """Sum recorded ``nova.cost`` amounts; ``(None, False)`` without evidence."""
+    """Sum recorded ``nova.cost`` amounts; ``(None, False)`` without usable evidence."""
     amounts: list[float] = []
     currencies: set[str] = set()
     for record in model_calls:
         cost = record.get("nova.cost")
         if not isinstance(cost, dict):
             continue
-        amount = _number(cost.get("amount"))
+        try:
+            amount = _number(cost.get("amount"))
+        except _UnusableQuantityError:
+            return None, False
         currency = cost.get("currency")
         if amount is None or not isinstance(currency, str) or not currency:
             continue  # amount=null ⇒ provider exposed no rates ⇒ not evidence
@@ -84,17 +128,26 @@ def _rollup_cost(model_calls: list[dict[str, Any]]) -> tuple[dict[str, Any] | No
         # Cross-currency rollup is out of scope for v0 (ADR-0136): never
         # silently sum across currencies — report the dimension unmeasured.
         return None, False
-    return {"currency": next(iter(currencies)), "amount": sum(amounts)}, True
+    total = sum(amounts)
+    if not math.isfinite(total):
+        return None, False
+    return {"currency": next(iter(currencies)), "amount": total}, True
 
 
 def _rollup_energy(receipts: list[dict[str, Any]]) -> tuple[float | None, bool]:
-    """Sum non-null ``measured_joules`` to kWh; ``(None, False)`` without evidence."""
-    joules = [
-        value for r in receipts if (value := _number(r.get("measured_joules"))) is not None
-    ]
+    """Sum non-null ``measured_joules`` to kWh; ``(None, False)`` without usable evidence."""
+    try:
+        joules = [
+            value for r in receipts if (value := _number(r.get("measured_joules"))) is not None
+        ]
+    except _UnusableQuantityError:
+        return None, False
     if not joules:
         return None, False
-    return sum(joules) / _JOULES_PER_KWH, True
+    total = sum(joules)
+    if not math.isfinite(total):
+        return None, False
+    return total / _JOULES_PER_KWH, True
 
 
 def _rollup_tokens(model_calls: list[dict[str, Any]]) -> tuple[dict[str, int] | None, bool]:
@@ -109,6 +162,8 @@ def _rollup_tokens(model_calls: list[dict[str, Any]]) -> tuple[dict[str, int] | 
         ):
             value = record.get(key)
             if isinstance(value, int) and not isinstance(value, bool):
+                if value < 0:
+                    return None, False  # not a count; dropping it would understate
                 measured = True
                 if bucket == "input":
                     input_tokens += value
@@ -139,14 +194,28 @@ def budget_block_from_capsule(capsule_dir: Path) -> dict[str, Any]:
 
     For a single-run capsule ``cost_per_run`` equals ``total_cost`` (per the
     v0 spec); the value is an independent copy, never an alias.
-    """
-    # ADR-0305: roll up logical calls only (transport records are wire copies).
-    model_calls = logical_model_calls(_iter_jsonl(capsule_dir / MODEL_CALLS_FILE))
-    receipts = list(_iter_jsonl(capsule_dir / ENERGY_RECEIPTS_FILE))
 
-    total_cost, cost_measured = _rollup_cost(model_calls)
-    energy_kwh, energy_measured = _rollup_energy(receipts)
-    tokens, tokens_measured = _rollup_tokens(model_calls)
+    A stream holding a line that is not a JSON object leaves the dimensions read
+    from it (cost and tokens from ``model-calls.jsonl``, energy from
+    ``energy-receipts.jsonl``) ``None`` and unmeasured, as does an unusable
+    recorded quantity; see the module docstring. Never raises on capsule content.
+    """
+    calls, calls_complete = _read_jsonl(capsule_dir / MODEL_CALLS_FILE)
+    receipts, receipts_complete = _read_jsonl(capsule_dir / ENERGY_RECEIPTS_FILE)
+    # ADR-0305: roll up logical calls only (transport records are wire copies).
+    model_calls = logical_model_calls(calls)
+
+    total_cost: dict[str, Any] | None = None
+    cost_measured = False
+    tokens: dict[str, int] | None = None
+    tokens_measured = False
+    if calls_complete:
+        total_cost, cost_measured = _rollup_cost(model_calls)
+        tokens, tokens_measured = _rollup_tokens(model_calls)
+    energy_kwh: float | None = None
+    energy_measured = False
+    if receipts_complete:
+        energy_kwh, energy_measured = _rollup_energy(receipts)
 
     return {
         "total_cost": total_cost,

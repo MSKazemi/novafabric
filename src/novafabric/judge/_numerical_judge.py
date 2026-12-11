@@ -7,9 +7,19 @@ from typing import Literal
 
 from .models import JudgeResult
 
+_NO_CRITERIA = (
+    "NumericalJudge needs at least one criterion (exact_match, regex_pattern, "
+    "numeric_range or length_range): with none there is nothing to judge"
+)
+
 
 class NumericalJudge:
-    """Judges outputs using numerical metrics (exact match, regex, length, numeric range)."""
+    """Judges outputs using numerical metrics (exact match, regex, length, numeric range).
+
+    At least one criterion must be configured: a judge with none has nothing to
+    check, so it is refused at construction rather than answering every output
+    with a score nobody computed.
+    """
 
     def __init__(
         self,
@@ -21,6 +31,13 @@ class NumericalJudge:
         length_range: tuple[int, int] | None = None,
         pass_threshold: float = 0.5,
     ) -> None:
+        if (
+            exact_match is None
+            and regex_pattern is None
+            and numeric_range is None
+            and length_range is None
+        ):
+            raise ValueError(_NO_CRITERIA)
         self.criteria = criteria
         self.exact_match = exact_match
         self.regex_pattern = regex_pattern
@@ -86,17 +103,15 @@ class NumericalJudge:
             )
 
         if not scores:
-            # No criteria configured — uncertain
-            final_score = 0.5
-            verdict = "uncertain"
-            rationale = "No criteria configured"
+            # Every criterion was cleared after construction: nothing was judged,
+            # so there is no score to report.
+            raise ValueError(_NO_CRITERIA)
+        final_score = sum(scores) / len(scores)
+        if final_score >= self.pass_threshold:
+            verdict = "pass"
         else:
-            final_score = sum(scores) / len(scores)
-            if final_score >= self.pass_threshold:
-                verdict = "pass"
-            else:
-                verdict = "fail"
-            rationale = "; ".join(rationale_parts)
+            verdict = "fail"
+        rationale = "; ".join(rationale_parts)
 
         latency_ms = (time.monotonic() - t0) * 1000
 

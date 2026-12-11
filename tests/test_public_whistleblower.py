@@ -1,4 +1,4 @@
-"""ADR-0169 D1 / NF-375 — journalism/whistleblower tamper-evident, source-protecting attestation.
+"""ADR-0169 D1 / NF-375 — journalism/whistleblower source-protecting attestation.
 
 A statement over an already-sealed bundle that proves authenticity **without revealing the source**:
 a ``content_digest``, an ``authenticity_attestation`` (a reference to the bundle's existing
@@ -76,3 +76,31 @@ def test_missing_required_fields_raise():
 def test_model_has_no_source_identity_field():
     for forbidden in ("source", "submitter", "identity", "contact", "email", "routing", "name"):
         assert not any(forbidden in f for f in WhistleblowerAttestation.model_fields)
+
+
+def test_cli_says_the_digest_and_signature_reference_were_not_verified(tmp_path):
+    """The attestation copies content_digest and authenticity_attestation as given and
+    opens no bundle: the header called it "tamper-evident", which nothing checked."""
+    import json as _json
+
+    from typer.testing import CliRunner
+
+    from novafabric.cli.main import app
+
+    doc = tmp_path / "wb.json"
+    doc.write_text(_json.dumps({
+        "content_digest": "sha256:" + "a" * 64,
+        "authenticity_attestation": "sig:ref",
+    }))
+    runner = CliRunner()
+    text = " ".join(runner.invoke(app, ["export-whistleblower", str(doc)]).output.split())
+    assert "tamper-evident" not in text
+    assert "operator-asserted" in text and "not verified" in text
+
+    res = runner.invoke(app, ["export-whistleblower", str(doc), "--json"])
+    assert res.exit_code == 0, res.output
+    payload = _json.loads(res.output)
+    assert payload["evidence_basis"] == "operator_asserted"
+    from novafabric.compliance.export.public._whistleblower import source_identifying_fields
+
+    assert source_identifying_fields(payload) == []  # the marker trips no I-5 pattern

@@ -224,6 +224,30 @@ def create(
     console.print(f"[dim]Verify with: nova backup verify {result.archive_path}[/dim]")
 
 
+SIGNER_KEY_HELP = (
+    "Pin the set's signer (ADR-0331): a PEM public key or certificate file, or a "
+    "sha256: SPKI fingerprint as `nova backup verify` prints it. The set passes "
+    "only if it is signed with this key; an unusable key file exits 2."
+)
+
+
+def _resolve_signer_key_or_exit(value: Optional[str]) -> Optional[str]:
+    """The pinned fingerprint for *value*, or exit 2 when it is unusable.
+
+    Exit 2 is Click's usage-error code: the set was not checked at all, so this
+    is not a verification failure and raises no backup-failed alert.
+    """
+    if value is None:
+        return None
+    from novafabric.backup.verify import SignerKeyError, resolve_signer_key
+
+    try:
+        return resolve_signer_key(value)
+    except SignerKeyError as exc:
+        err_console.print(f"[red]✗[/red] --signer-key: {exc}")
+        raise typer.Exit(code=2) from exc
+
+
 @app.command("verify")
 def verify(
     set_path: Annotated[
@@ -232,6 +256,14 @@ def verify(
             help="Backup-set archive (.tar.gz) to verify offline.",
         ),
     ],
+    signer_key: Annotated[
+        Optional[str],
+        typer.Option(
+            "--signer-key",
+            help=SIGNER_KEY_HELP,
+            show_default=False,
+        ),
+    ] = None,
 ) -> None:
     """Verify a backup set offline against its manifest (exit 1 on any mismatch).
 
@@ -239,14 +271,22 @@ def verify(
     manifest's DSSE envelope. Requires no live deployment, network, or private
     keys.
 
+    The envelope carries its own signing certificate, so without --signer-key a
+    valid signature shows the manifest is intact, not who signed it. With
+    --signer-key the set passes only if it was signed with that key (ADR-0331);
+    a mismatch exits 1 and names both keys, an unusable key file exits 2.
+
     \b
     Examples:
       nova backup verify nova-backup-01J....tar.gz
+      nova backup verify set.tar.gz --signer-key /etc/novafabric/seal.crt
+      nova backup verify set.tar.gz --signer-key sha256:3f1c…
     """
     from novafabric.backup.verify import BackupVerifyError, verify_backup
 
+    pinned = _resolve_signer_key_or_exit(signer_key)
     try:
-        result = verify_backup(set_path)
+        result = verify_backup(set_path, signer_key=pinned)
     except (BackupVerifyError, OSError) as exc:
         # OSError is caught deliberately: pointing --set at a directory or an
         # unreadable file is a routine operator mistake, and `verify_backup`
@@ -272,8 +312,23 @@ def verify(
             "--include-keys) — handle with key-custody care.[/yellow]"
         )
 
-    if result.signature_verified is True:
-        console.print("Signing: [green]DSSE signature verified[/green]")
+    if result.signer_pinned is True:
+        console.print(
+            "Signing: [green]DSSE signature valid[/green] and made with the pinned "
+            f"signer key\n         signer key {result.pinned_signer_fingerprint}",
+            soft_wrap=True,
+        )
+    elif result.signature_verified is True:
+        # The envelope carries its own certificate: a valid signature shows the
+        # manifest was signed by *that* key, not by this deployment's.
+        signers = ", ".join(result.signer_fingerprints) or "(key could not be read)"
+        console.print(
+            "Signing: [green]DSSE signature valid[/green] under the key the set carries\n"
+            f"         signer key {signers}\n"
+            "         This does not show who signed it: compare the signer key with your "
+            "signing certificate's (docs/cli-reference.md, nova backup verify).",
+            soft_wrap=True,
+        )
     elif result.signature_verified is False:
         console.print("Signing: [red]DSSE signature INVALID[/red]")
     else:
@@ -364,6 +419,15 @@ def restore_cmd(
             "hashes against the live bucket (0 = off).",
         ),
     ] = 0,
+    signer_key: Annotated[
+        Optional[str],
+        typer.Option(
+            "--signer-key",
+            help=SIGNER_KEY_HELP + " A set signed with another key is refused "
+            "before anything is written.",
+            show_default=False,
+        ),
+    ] = None,
 ) -> None:
     """Restore a local-profile backup set, then run the verification chain.
 
@@ -384,11 +448,13 @@ def restore_cmd(
       nova restore nova-backup-01J….tar.gz
       nova restore set.tar.gz --home /srv/novafabric --force
       nova restore pg-nightly.tar.gz --dsn postgresql://…
+      nova restore set.tar.gz --signer-key /etc/novafabric/seal.crt
     """
     from novafabric._paths import nova_home
     from novafabric.backup.restore import RestoreError, restore_backup
     from novafabric.backup.restore_manifest import BucketUnreachableError
 
+    pinned = _resolve_signer_key_or_exit(signer_key)
     resolved_home = home or nova_home()
 
     try:
@@ -400,6 +466,7 @@ def restore_cmd(
             dsn=dsn,
             backend=backend,
             sample=sample,
+            signer_key=pinned,
         )
     except RestoreError as exc:
         err_console.print(f"[red]✗[/red] {exc}")

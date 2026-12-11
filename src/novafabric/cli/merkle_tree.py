@@ -9,8 +9,11 @@ The tree is derived from NovaSeal's canonical layer enumerator, so the recompute
 sealed root byte-for-byte. Full leaf hashes are never printed — only short prefixes (ADR-0009);
 leaf labels are field paths, never values.
 
-Exit codes: 0 — rendered (sealed+verified, or unsealed); 1 — a seal-root mismatch (tamper);
-2 — the input is missing or malformed.
+Both the leaf hashes and ``sealed_root`` come from the input document, so a match shows the
+document is self-consistent; nothing here reads a capsule or its ``.seal/`` (``nova verify`` does).
+
+Exit codes: 0 — rendered (root matches the supplied sealed_root, or none given); 1 — the recomputed
+root differs from the supplied sealed_root; 2 — the input is missing or malformed.
 """
 from __future__ import annotations
 
@@ -91,13 +94,18 @@ def merkle_tree_cmd(
     if mismatch:
         state = "[red]MISMATCH[/red]"
     elif tree.sealed:
-        state = "sealed"
+        state = "root matches the supplied sealed_root"
     else:
-        state = "[dim]unsealed[/dim]"
+        state = "[dim]no sealed_root supplied[/dim]"
     header = f"Merkle proof tree: {state}"
     if tree.capsule_id:
         header += f"   capsule: {tree.capsule_id}"
     console.print(header)
+    console.print(
+        "[dim]Leaf hashes and sealed_root are taken from the input file as given; no capsule "
+        "or seal was read (nova verify checks a capsule's seal).[/dim]",
+        soft_wrap=True,
+    )
     for node in tree.nodes:
         indent = "  " * (node.layer + 1)
         mark = _MARK.get(node.verify_state.value, "○")

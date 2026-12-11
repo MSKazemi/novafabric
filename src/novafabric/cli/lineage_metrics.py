@@ -9,6 +9,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric.cli._markup import safe
 from novafabric.lineage._store import LineageGraphTooLargeError, LineageStore
 from novafabric.lineage.analytics.centrality import compute_graph_metrics
 
@@ -48,7 +49,7 @@ def metrics_cmd(
     try:
         report = compute_graph_metrics(LineageStore(), top_n=top)
     except LineageGraphTooLargeError as exc:
-        console.print(f"[red]x[/red] {exc}")
+        console.print(f"[red]x[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
 
     if output == MetricsOutputFormat.json:
@@ -74,8 +75,8 @@ def metrics_cmd(
     table.add_column("SPOF", justify="center")
     for m in report.top_hubs:
         table.add_row(
-            m.kind,
-            m.ref,
+            safe(m.kind),
+            safe(m.ref),
             str(m.degree_in),
             str(m.degree_out),
             f"{m.pagerank:.4f}",
@@ -87,7 +88,7 @@ def metrics_cmd(
         console.print(
             "[bold]Articulation points (single points of failure):[/bold] "
             + ", ".join(
-                f"{m.kind}:{m.ref}" for m in report.articulation_points
+                f"{safe(m.kind)}:{safe(m.ref)}" for m in report.articulation_points
             )
         )
-    console.print(f"[dim]{report.note}[/dim]")
+    console.print(f"[dim]{safe(report.note)}[/dim]")

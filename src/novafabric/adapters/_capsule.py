@@ -7,7 +7,7 @@ own copy of that body: ``a2a``, ``google_adk``, ``langgraph`` and
 ``openai_agents``.
 
 New adapters use this instead (``autogen``, ``bedrock_agentcore``, ``crewai``,
-``dspy``, ``haystack``, ``llamaindex``, ``pydantic_ai`` and ``smolagents`` do). It is
+``dspy``, ``haystack``, ``llamaindex``, ``pydantic_ai``, ``ray_core`` and ``smolagents`` do). It is
 **additive**: an existing adapter moves onto it only when its own body is broken
 — ``bedrock_agentcore`` did for review eval-adapters-query-12 (no capsule for an
 abandoned stream), and ``autogen``, ``crewai`` and ``dspy`` for -19 (a changed
@@ -35,6 +35,7 @@ from typing import Any
 import yaml
 
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
+from novafabric._paths import current_dir, recorded_working_directory
 from novafabric.capture.env import capture_environment, host_info
 from novafabric.capture.finalize import finalize_in_process_capsule
 from novafabric.capture.process_invocation import AdapterRun, attach_facet, begin_adapter_run
@@ -97,6 +98,8 @@ class AdapterCapture:
     #: ADR-0306 Q7: how this process was started (the ``process_invocation``
     #: facet), so replay can re-run it; ``None`` when it could not be taken.
     invocation: dict[str, Any] | None = None
+    #: Read at start: the workload may remove it before :meth:`finish`.
+    cwd: Path | None = field(default_factory=current_dir)
 
     def fail(self, exc: BaseException) -> None:
         """Record *exc* as the run's failure. Never swallows it."""
@@ -158,7 +161,7 @@ class AdapterCapture:
             "attributes": {"run_name": self.run_name, **tags},
         }))
         steps.do("env.lock", lambda: self.writer.write_text("env.lock", yaml.dump(
-            capture_environment(created_at=self.created_at, run_id=self.run_id),
+            capture_environment(created_at=self.created_at, run_id=self.run_id, cwd=self.cwd),
             allow_unicode=True,
         )))
         steps.do("replay.yaml", lambda: self.writer.write_text(
@@ -184,7 +187,7 @@ class AdapterCapture:
             "command": [f"@{self.framework}:{self.run_name}"],
             "capture_mode": "sdk-decorator",
             "novafabric_version": novafabric_version(),
-            "working_directory": str(Path.cwd()).replace(str(Path.home()), "~"),
+            "working_directory": recorded_working_directory(self.cwd),
             "host": host,
             "environment_ref": "env.lock",
             "replay_policy_ref": "replay.yaml",

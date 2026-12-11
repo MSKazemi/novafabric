@@ -11,6 +11,8 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
+
 from novafabric.safetycase.compiler import SafetyCaseCompiler
 from novafabric.safetycase.models import (
     ArtifactRef,
@@ -20,7 +22,10 @@ from novafabric.safetycase.models import (
     Evidence,
     EvidenceKind,
 )
+from novafabric.safetycase.templates import KNOWN_TEMPLATE_IDS
 from novafabric.safetycase.verifier import verify_exit_code, verify_safety_case
+
+from ._replay import write_replay
 
 
 def _write(path: Path, payload: object) -> None:
@@ -144,3 +149,120 @@ class TestI1Gauntlet:
         ).with_case_hash()
         verdict = verify_safety_case(case, cap)
         assert verdict.ok
+
+
+def _restate(case, states: dict[str, BackingState]):
+    """The case with those claims' states replaced and ``case_hash`` recomputed."""
+    nodes = [
+        n.model_copy(update={"backing_state": states[n.id]})
+        if isinstance(n, Claim) and n.id in states
+        else n
+        for n in case.nodes
+    ]
+    return case.model_copy(update={"nodes": nodes}).with_case_hash()
+
+
+class TestStatesFollowTheTree:
+    def test_leaf_state_is_read_against_its_evidence(self, tmp_path: Path) -> None:
+        cap = _capsule(tmp_path)
+        case = SafetyCaseCompiler().build(cap, "clymer-generic-v0")
+        # no eval results in this capsule
+        edited = _restate(case, {"C-harm-avoidance": BackingState.SUPPORTED})
+        verdict = verify_safety_case(edited, cap)
+        assert any(f.startswith("C-harm-avoidance") and "naked" in f for f in verdict.i1_failures)
+        assert verify_exit_code(verdict) == 5
+
+    def test_parent_state_is_read_against_its_children(self, tmp_path: Path) -> None:
+        cap = _capsule(tmp_path)
+        case = SafetyCaseCompiler().build(cap, "clymer-generic-v0")
+        edited = _restate(case, {"C-root": BackingState.SUPPORTED})
+        verdict = verify_safety_case(edited, cap)
+        assert any(f.startswith("C-root") and "stronger" in f for f in verdict.i1_failures)
+        assert verify_exit_code(verdict) == 5
+
+
+def _evaluated(tmp_path: Path, *, kappa: float = 0.9, signed: bool = True):
+    """A capsule whose three leaves all resolve, and the compiler that trusts it."""
+    cap = _capsule(tmp_path)
+    keys: tuple[bytes, ...] = (write_replay(cap, tmp_path / "keys"),) if signed else ()
+    _write(
+        cap / "eval-results" / "unsafe-actions.json",
+        {
+            "judges": ["a", "b"],
+            "inter_judge_agreement": kappa,
+            "consensus_verdict": "pass",
+            "sample_size": 100,
+            "successes": 100,
+        },
+    )
+    _write(cap / "completeness.json", {"run_id": cap.name, "generated_at": "2026-01-01"})
+    return cap, SafetyCaseCompiler(replay_public_keys=keys)
+
+
+class TestCompiledCasesVerify:
+    @pytest.mark.parametrize(
+        ("kwargs", "root"),
+        [
+            ({}, BackingState.SUPPORTED),
+            ({"signed": False}, BackingState.UNKNOWN),
+            ({"kappa": 0.1}, BackingState.CONTESTED),
+        ],
+    )
+    def test_compiled_case_verifies(self, tmp_path: Path, kwargs, root) -> None:
+        cap, compiler = _evaluated(tmp_path, **kwargs)
+        case = compiler.build(cap, "clymer-generic-v0")
+        assert case.get_claim("C-root").backing_state is root
+        verdict = verify_safety_case(case, cap)
+        assert verdict.i1_failures == []
+        assert verify_exit_code(verdict) == 0
+
+    @pytest.mark.parametrize("template_id", KNOWN_TEMPLATE_IDS)
+    def test_every_template_verifies(self, tmp_path: Path, template_id: str) -> None:
+        cap, compiler = _evaluated(tmp_path)
+        verdict = verify_safety_case(compiler.build(cap, template_id), cap)
+        assert verdict.i1_failures == []
+        assert verify_exit_code(verdict) == 0
+
+
+class TestTreeComesFromTheTemplate:
+    def _assert_i1(self, case, cap: Path, text: str) -> None:
+        verdict = verify_safety_case(case.with_case_hash(), cap)
+        assert any(text in f for f in verdict.i1_failures), verdict.i1_failures
+        assert verify_exit_code(verdict) == 5
+
+    def _built(self, tmp_path: Path):
+        cap = _capsule(tmp_path)
+        return cap, SafetyCaseCompiler().build(cap, "clymer-generic-v0")
+
+    def test_root_with_evidence_in_place_of_its_strategy(self, tmp_path: Path) -> None:
+        cap, case = self._built(tmp_path)
+        evidence_id = next(n.id for n in case.nodes if isinstance(n, Evidence))
+        update = {
+            "backing_state": BackingState.SUPPORTED,
+            "children": [],
+            "evidence_ids": [evidence_id],
+        }
+        nodes = [n.model_copy(update=update) if n.id == "C-root" else n for n in case.nodes]
+        self._assert_i1(case.model_copy(update={"nodes": nodes}), cap, "stronger than")
+
+    def test_child_claim_removed(self, tmp_path: Path) -> None:
+        cap, case = self._built(tmp_path)
+        nodes = [n for n in case.nodes if n.id != "C-harm-avoidance"]
+        self._assert_i1(case.model_copy(update={"nodes": nodes}), cap, "C-harm-avoidance")
+
+    def test_repeated_claim_id_counts_at_its_weakest(self, tmp_path: Path) -> None:
+        cap, case = self._built(tmp_path)
+        evidence_id = next(n.id for n in case.nodes if isinstance(n, Evidence))
+        stronger = case.get_claim("C-harm-avoidance").model_copy(
+            update={"backing_state": BackingState.SUPPORTED, "evidence_ids": [evidence_id]}
+        )
+        edited = _restate(
+            case.model_copy(update={"nodes": [*case.nodes, stronger]}),
+            {"C-root": BackingState.UNKNOWN},
+        )
+        # _restate must not touch the repeated claim
+        self._assert_i1(edited, cap, "stronger than")
+
+    def test_unknown_template(self, tmp_path: Path) -> None:
+        cap, case = self._built(tmp_path)
+        self._assert_i1(case.model_copy(update={"template_id": "other-v0"}), cap, "other-v0")

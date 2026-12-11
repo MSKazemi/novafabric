@@ -80,6 +80,20 @@ def test_a_capsule_path_with_a_space_and_a_dollar_is_exported_verbatim(
     assert not (tmp_path / "pwned").exists()  # the $(...) in the path never ran
 
 
+def test_an_lsf_extra_env_pythonpath_goes_behind_the_loader(tmp_path: Path) -> None:
+    capsule = tmp_path / "cap"
+    script, result = _lsf_script(_spec(capsule, extra_env={"PYTHONPATH": "/app/src"}))
+    assert result.runner_status != "failed_setup", result.runner_error
+    # Every export line, in script order: the last PYTHONPATH assignment wins.
+    exports = "\n".join(ln for ln in script.splitlines() if ln.startswith("export "))
+    done = subprocess.run(
+        ["bash", "-c", f'{exports}\nprintf %s "$PYTHONPATH"'], capture_output=True,
+        text=True, env={"PATH": "/usr/bin:/bin"}, timeout=10, cwd=tmp_path,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == f"{capsule}:/app/src"
+
+
 @pytest.mark.parametrize("build", [_lsf_script, _pbs_script], ids=["lsf", "pbs"])
 @pytest.mark.parametrize("option,value", [
     ("job_name", "nova\n#BSUB -q evil"),
@@ -93,6 +107,24 @@ def test_a_directive_value_that_cannot_be_carried_is_refused(
     assert result.runner_status == "failed_setup"
     assert option in (result.runner_error or "")
     assert script == ""  # nothing was submitted
+
+
+@pytest.mark.parametrize("n_cores", ["4x", "4.5", "-1", "0", 0])
+def test_a_core_count_that_is_not_a_positive_integer_is_refused(
+    tmp_path: Path, n_cores: object
+) -> None:
+    script, result = _lsf_script(_spec(tmp_path / "cap", n_cores=n_cores))
+    assert (result.exit_code, result.runner_status) == (127, "failed_setup")
+    assert "n_cores" in (result.runner_error or "")
+    assert script == ""
+
+
+@pytest.mark.parametrize(("options", "slots"), [({}, 1), ({"n_cores": "8"}, 8)])
+def test_the_core_count_reaches_the_script(
+    tmp_path: Path, options: dict[str, object], slots: int
+) -> None:
+    script, _ = _lsf_script(_spec(tmp_path / "cap", **options))
+    assert f"#BSUB -n {slots}\n" in script
 
 
 def test_an_lsf_resource_requirement_keeps_its_spaces(tmp_path: Path) -> None:

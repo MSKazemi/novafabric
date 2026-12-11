@@ -134,12 +134,12 @@ class GDPRRoPAExporter:
 
         # Security measures: only what this capsule shows (review
         # compliance-privacy-12). Signing was listed "always", and a "seal.json"
-        # nothing writes stood for an RFC 3161 timestamp.
+        # nothing writes stood for an RFC 3161 timestamp. Likewise any file named
+        # evidence_bundle.json (nothing writes one into a capsule, and nothing
+        # here checked it) used to add "evidence_bundle_integrity".
         security: list[str] = []
         if sealed:
             security.append("dsse_envelope_signing")
-        if (capsule_dir / "evidence_bundle.json").exists():
-            security.append("evidence_bundle_integrity")
 
         # Identify missing fields.
         missing: list[str] = []

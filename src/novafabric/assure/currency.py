@@ -13,10 +13,20 @@ function of the ledger plus that time — reproducible and auditable.
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator, model_validator
+
+
+def _as_utc(moment: datetime) -> datetime:
+    """Return ``moment`` timezone-aware: a naive value is read as UTC.
+
+    The same rule ``nova assure-case`` / ``nova assure-coverage`` apply to
+    ``--as-of``. Without it a naive ``last_refreshed`` compared against an aware
+    ``as_of`` raised ``TypeError`` and the command crashed with a traceback.
+    """
+    return moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment
 
 
 class IntervalStatus(str, Enum):
@@ -41,6 +51,25 @@ class NodeCurrency(BaseModel):
     evidence_window: timedelta  # how long the evidence stays valid
     due_lead: timedelta = timedelta(0)  # how long before expiry to flag `due`
 
+    @field_validator("last_refreshed")
+    @classmethod
+    def _aware(cls, v: datetime) -> datetime:
+        return _as_utc(v)
+
+    @model_validator(mode="after")
+    def _window_is_representable(self) -> NodeCurrency:
+        # An expiry (or due point) outside datetime's range raised OverflowError —
+        # not a ValueError — at status time, so a document with a huge window
+        # crashed the command instead of being refused as invalid input.
+        try:
+            _ = (self.last_refreshed + self.evidence_window) - self.due_lead
+        except OverflowError as exc:
+            raise ValueError(
+                f"node {self.node_id!r}: last_refreshed + evidence_window (- due_lead) "
+                "falls outside the representable date range"
+            ) from exc
+        return self
+
 
 class DriftRecord(BaseModel):
     """A recorded staleness fact for one node — the argument drifted, not re-decided."""
@@ -55,9 +84,11 @@ def compute_interval_status(node: NodeCurrency, *, as_of: datetime) -> IntervalS
     """Return the node's currency status at ``as_of`` (a supplied sealed time).
 
     ``as_of`` is required and never defaulted to the system clock — currency is
-    computed only against sealed timestamps (ADR-0166 D2).
+    computed only against sealed timestamps (ADR-0166 D2). A naive ``as_of``
+    (or ``last_refreshed``) is read as UTC.
     """
-    expiry = node.last_refreshed + node.evidence_window
+    as_of = _as_utc(as_of)
+    expiry = _as_utc(node.last_refreshed) + node.evidence_window
     if as_of >= expiry:
         return IntervalStatus.overdue
     if as_of >= expiry - node.due_lead:

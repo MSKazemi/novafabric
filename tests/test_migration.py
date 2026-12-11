@@ -992,3 +992,113 @@ def test_the_default_source_follows_novafabric_home_set_after_import(
     monkeypatch.delenv("NOVAFABRIC_POSTGRES_DSN", raising=False)
     result = CliRunner().invoke(app, ["migrate-to-postgres", "--dry-run"])
     assert "not found" not in result.output, result.output
+
+
+# ── A source row skipped on a non-primary unique key is lost, not "verified" ─────
+# The insert is ON CONFLICT DO NOTHING and the check compared counts only. Into a
+# Postgres that already held rows, a source asset with the same (name, version)
+# under another id was skipped while the target's own row kept the count equal:
+# PASS, exit 0, row missing.
+
+
+def _target_with_rows(path: Path, *rows: tuple[str, tuple[Any, ...]]) -> None:
+    """A psycopg-faked target that already holds *rows* (table, values) pairs."""
+    conn = sqlite3.connect(str(path))
+    conn.executescript(_DDL)
+    for table, values in rows:
+        marks = ",".join("?" for _ in values)
+        conn.execute(f"INSERT INTO {table} VALUES ({marks})", values)  # noqa: S608
+    conn.commit()
+    conn.close()
+
+
+_COLLIDING_ASSET = ("pg-1",) + _ASSET_ROW[1:]  # model-a 1.0, a different id
+
+
+def test_a_row_skipped_on_another_unique_key_fails_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "registry.db"
+    _make_sqlite_db(source)
+    target = tmp_path / "pg.db"
+    _target_with_rows(target, ("assets", _COLLIDING_ASSET))
+    _install_sqlite_backed_psycopg(monkeypatch, target)
+
+    summary = run_migration(source, target_dsn="postgresql://localhost/test")
+
+    # The counts alone still agree: 1 source asset, 1 Postgres asset.
+    assert summary.sqlite_counts["assets"] == 1
+    assert summary.postgres_counts["assets"] == 1
+    assert summary.not_landed == {"assets": 1}
+    assert summary.verification_passed is False
+    assert summary.exit_code() == 1
+    results = {r.table: r for r in summary.table_results}
+    assert results["assets"].rows_written == 0
+    assert results["assets"].status == "error"
+    assert results["assets"].error is not None and "1 source row" in results["assets"].error
+    # The other tables landed and stay "ok".
+    assert results["eval_results"].status == "ok"
+    assert results["eval_results"].rows_written == 1
+
+
+def test_a_lineage_node_colliding_on_kind_and_ref_is_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "registry.db"
+    _make_sqlite_db(source)
+    target = tmp_path / "pg.db"
+    _target_with_rows(target, ("lineage_nodes", ("other-node",) + _NODE_ROW[1:]))
+    _install_sqlite_backed_psycopg(monkeypatch, target)
+
+    summary = run_migration(source, target_dsn="postgresql://localhost/test")
+
+    assert summary.not_landed == {"lineage_nodes": 1}
+    assert summary.verification_passed is False
+
+
+def test_extra_target_rows_and_a_rerun_still_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rows skipped because their primary key is already there have landed."""
+    source = tmp_path / "registry.db"
+    _make_sqlite_db(source)
+    target = tmp_path / "pg.db"
+    _target_with_rows(target, ("assets", _ASSET_ROW2))  # unrelated: model-b
+    _install_sqlite_backed_psycopg(monkeypatch, target)
+
+    first = run_migration(source, target_dsn="postgresql://localhost/test")
+    second = run_migration(source, target_dsn="postgresql://localhost/test")
+
+    for summary in (first, second):
+        assert summary.not_landed == {}
+        assert summary.verification_passed is True
+        assert summary.exit_code() == 0
+    assert {r.table: r.rows_written for r in second.table_results}["assets"] == 0
+    assert second.postgres_counts["assets"] == 2
+
+
+def test_the_cli_names_rows_skipped_on_a_unique_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "registry.db"
+    _make_sqlite_db(source)
+    target = tmp_path / "pg.db"
+    _target_with_rows(target, ("assets", _COLLIDING_ASSET))
+    _install_sqlite_backed_psycopg(monkeypatch, target)
+    log_path = tmp_path / "migrate.jsonl"
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "migrate-to-postgres", "--source", str(source),
+            "--target", "postgresql://localhost/test", "--log", str(log_path),
+        ],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit)
+    assert "PASS" not in result.output
+    assert "source rows not in Postgres" in result.output
+    records = {r["table"]: r for r in map(json.loads, log_path.read_text().splitlines())}
+    assert records["assets"]["status"] == "error"
+    assert records["lineage_nodes"]["status"] == "ok"

@@ -29,6 +29,7 @@ from novafabric.eval.experiment_compare import (
     DatasetMismatchError,
     MetricTypeMismatchError,
     NoPairedObservationsError,
+    ScoreEvidenceMissingError,
     compare_experiments,
 )
 from novafabric.eval.scores import (
@@ -283,3 +284,104 @@ def test_a_corrected_score_is_compared_by_its_correction(tmp_path: Path) -> None
     comparison = compare_experiments(baseline, candidate, metric="exact_match")
     assert comparison.exit_code == 0
     assert all(item.candidate == 1.0 for item in comparison.per_item)
+
+
+# ── a recorded score that is gone is lost evidence, not an unscored item ─────
+
+
+def _regressing_pair(tmp_path: Path) -> tuple[Experiment, Experiment]:
+    """Baseline passes all 10 items; the candidate fails the first 8."""
+    items = [f"i{k}" for k in range(10)]
+    baseline = _make_experiment(tmp_path, "base", dict.fromkeys(items, True))
+    candidate = _make_experiment(
+        tmp_path, "cand", {item: k >= 8 for k, item in enumerate(items)}
+    )
+    return baseline, candidate
+
+
+def test_deleted_baseline_capsules_are_an_error_not_a_pass(tmp_path: Path) -> None:
+    """The items a deleted capsule held were dropped from the pairs, and the gate
+    judged the two candidate passes that were left: CONTINUE, exit 0."""
+    import shutil
+
+    baseline, candidate = _regressing_pair(tmp_path)
+    assert compare_experiments(baseline, candidate, metric="exact_match").exit_code == 3
+    for run in baseline.runs[:8]:  # e.g. a retention sweep removed these capsules
+        shutil.rmtree(run.capsule_ref)
+    with pytest.raises(ScoreEvidenceMissingError, match=r"item 'i0'.*does not hold them"):
+        compare_experiments(baseline, candidate, metric="exact_match")
+
+
+def test_a_replaced_score_log_is_an_error(tmp_path: Path) -> None:
+    baseline, candidate = _regressing_pair(tmp_path)
+    run = candidate.runs[3]
+    log = Path(run.capsule_ref) / SCORES_FILENAME
+    log.write_text(  # same metric, but not the record the experiment names
+        Score(
+            subject=_DIGEST,
+            name="exact_match",
+            value=True,
+            value_type=ScoreValueType.BOOLEAN,
+            source=ScoreSource.CODE,
+            evaluator_id="ev",
+            eval_card_digest=_DIGEST,
+        ).model_dump_json()
+        + "\n"
+    )
+    with pytest.raises(ScoreEvidenceMissingError, match=run.score_ids[0]):
+        compare_experiments(baseline, candidate, metric="exact_match")
+
+
+def test_an_unreadable_score_log_is_an_error(tmp_path: Path) -> None:
+    baseline, candidate = _regressing_pair(tmp_path)
+    log = Path(baseline.runs[0].capsule_ref) / SCORES_FILENAME
+    moved = tmp_path / "elsewhere.jsonl"
+    log.rename(moved)
+    log.symlink_to(moved)  # a capsule member is never read through a link
+    with pytest.raises(ScoreEvidenceMissingError, match="cannot be read"):
+        compare_experiments(baseline, candidate, metric="exact_match")
+
+
+def test_intact_evidence_still_compares_and_unscored_items_stay_unmatched(
+    tmp_path: Path,
+) -> None:
+    baseline = _make_experiment(tmp_path, "base", {"a": True, "b": True, "c": None})
+    candidate = _make_experiment(tmp_path, "cand", {"a": True, "b": True, "c": None})
+    comparison = compare_experiments(baseline, candidate, metric="exact_match")
+    assert comparison.exit_code == 0
+    per_item = {item.item_id: item for item in comparison.per_item}
+    assert per_item["c"].baseline is None and per_item["c"].candidate is None
+
+
+def test_cli_compare_exits_2_on_missing_score_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+
+    from _help_assert import strip_ansi
+    from typer.testing import CliRunner
+
+    from novafabric.cli.main import app
+    from novafabric.eval.experiment import save_experiment
+
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "nfhome"))
+    baseline, candidate = _regressing_pair(tmp_path)
+    store = tmp_path / "exps"
+    save_experiment(baseline, store)
+    save_experiment(candidate, store)
+    for run in baseline.runs[:8]:
+        shutil.rmtree(run.capsule_ref)
+    result = CliRunner().invoke(
+        app,
+        [
+            "experiment",
+            "compare",
+            baseline.experiment_id,
+            candidate.experiment_id,
+            "--experiments-dir",
+            str(store),
+        ],
+    )
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert result.exit_code == 2
+    assert "does not hold them" in " ".join(strip_ansi(result.output).split())

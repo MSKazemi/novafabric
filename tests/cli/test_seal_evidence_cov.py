@@ -412,6 +412,35 @@ class TestSealApprove:
         assert result.exit_code == 0, result.output
         rec.record_human_approval.assert_called_once()
 
+    def test_approve_proposal_signed_for_another_capsule_exits_1(
+        self, tmp_path: Path
+    ) -> None:
+        from novafabric.promote.bundle_store import PromoteBundleStore
+
+        capsule_id, uuid, _key, _cert, data_dir = self._make_proposal(tmp_path)
+        store = PromoteBundleStore(data_dir)
+        moved = store.put_proposal("cap-other", store.get_proposal(capsule_id, uuid))
+        approver_key, approver_cert = _gen_key_cert(tmp_path, "Bob")
+        result = runner.invoke(
+            seal_app,
+            [
+                "approve",
+                moved,
+                "--capsule-id",
+                "cap-other",
+                "--key",
+                str(approver_key),
+                "--cert",
+                str(approver_cert),
+                "--data-dir",
+                str(data_dir),
+            ],
+            input="y\n",
+        )
+        assert result.exit_code == 1, result.output
+        assert "does not match the proposal" in result.output
+        assert "Approval recorded" not in result.output
+
     def test_approve_confirmed_success(self, tmp_path: Path) -> None:
         capsule_id, uuid, key_path, cert_path, data_dir = self._make_proposal(tmp_path)
         approver_key, approver_cert = _gen_key_cert(tmp_path, "Bob")

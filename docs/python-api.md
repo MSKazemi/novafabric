@@ -130,6 +130,11 @@ wrote every call into `capsule_dir` itself, so a second call overwrote
   function, and the capture stays open until the coroutine finishes, so model and
   tool calls after an `await` are recorded. Releases up to v0.107.0 finalised the
   capsule before an async agent ran and recorded `success, 0 model calls`.
+- Generator and async generator agents are supported the same way: the capture
+  opens on the first `next()` and stays open until the generator is exhausted,
+  raises, or is closed (closing early is not a failure). Calls the consumer makes
+  between two `yield`s are recorded too. Releases up to v0.110.0 finalised the
+  capsule before the generator body ran.
 - **Fail-open:** capture never replaces your result or exception. If the capsule
   store is unwritable, the call runs uncaptured (logged as
   `sdk_capsule_not_started`). If a teardown step fails (for example, ENOSPC
@@ -167,7 +172,7 @@ capsule is written on both success and failure (a failed run sets
 |---|---|---|
 | `base_dir` | `Path \| None` | `./.novafabric/runs/` (relative to the working directory) |
 | `runner` | `RunnerSpec \| None` | `None` — run locally; a `RunnerSpec` dispatches to docker/kubernetes/slurm/lsf/pbs like `nova capture --runner` |
-| `pii_gate` | `Any \| None` | `None` |
+| `pii_gate` | `Any \| None` | `None` — e.g. a `PIIDetectionGate`; overlapping detections are replaced by one `[REDACTED:<hmac>:<TYPE+TYPE>]` token, and a detector span outside the value fails the scan. The gate's `field_paths` argument is not applied yet: every string field is scanned, and passing it logs a warning |
 | `legal_hold` | `bool` | `False` — only acts with a `pii_gate`: the gate scans the manifest and, when it redacts anything, also writes the redacted copy to `<base_dir>/../legal_hold/<run_id>/`; a scan error exits 3. With a gate but no `legal_hold`, the scan is skipped. There is no `nova capture` flag for it |
 | `mark_provenance` | `bool` | `False` |
 | `fast_emit` | `bool` | `False` |
@@ -309,7 +314,9 @@ producer would invite double-recording.
 
 Wraps any sync callable retriever; emits `VectorRetrievalStarted` before the
 call, `…Completed` (with `returned_count`, `duration_ms`) on return,
-`…Failed` (with `error`) on exception — then re-raises. Document payloads
+`…Failed` (with `error`) on exception — then re-raises. `error` always holds
+the exception type; its message is added only at `forensic`/`air_gapped`
+capture level (it may quote the query), as for `record.tool`. Document payloads
 are recorded only at `forensic`/`air_gapped` capture level.
 
 ```python
@@ -814,6 +821,7 @@ from novafabric.lineage import (
     PostgresLineageStore,    # PostgresLineageStore(dsn, site_id="local"); needs psycopg
     AGELineageStore,         # AGELineageStore(dsn, site_id="local"); Postgres with Apache AGE
     JanusGraphLineageStore,  # JanusGraphLineageStore(gremlin_endpoint="ws://localhost:8182/gremlin", site_id="local")
+    LineageQueryTimeoutError,  # a Postgres or AGE read cancelled by statement_timeout
 )
 ```
 
@@ -1193,7 +1201,11 @@ this signer (one of the `SEALER_LOG_*` values below).
 `log_inclusion` is `not-checked` (and `valid` stays True) when the capsule carries no
 inclusion proof and no log holding its entry was supplied — a capsule sealed by v0.102.x
 or earlier, verified away from the sealer's log. Any inconsistency (an entry that names
-another capsule, a proof that does not recompute its root) is `failed`.
+another capsule, a proof that does not recompute its root) is `failed`. So is a
+`log-entry.json` that does not decode (an integer too long to convert, nesting deeper than
+the JSON decoder allows) or records a `leaf_index` or `tree_size` above 2^63 - 1, the
+largest position a log can store; a `manifest.dsse` that does not decode fails the
+signature check. Neither raises out of `verify_seal_dir` or `verify_capsule`.
 
 `seal.verify()` passes the sealer's own log, and `verify_seal_dir(..., merkle_log=log)`
 any log you open. The log is checked at the index `log-entry.json` records, so a manifest
@@ -1218,6 +1230,10 @@ not invalidate the seal; a present but invalid TSR fails verification
 (`timestamp_ok=False`). `result.identity_trust` is `"self-asserted"` when the
 signature verifies (no CA bundle is consulted here) and `"none"` otherwise;
 `result.signer_subject` is the embedded certificate's subject, an unverified claim.
+A certificate is described only when its public key is the key the signature verified
+under; a verifying entry whose `cert` holds another key fails with "certificate not bound
+to signing key" (`result.certificate_bound` False, `identity_trust` `"none"`, no subject,
+`valid` False).
 `result.ca_chain_ok` is `False` unless a CA bundle validated the chain
 (`nova verify --ca-bundle`).
 
@@ -1272,7 +1288,7 @@ the rest of NovaSeal).
 | `timestamp_trust_for(timestamp_ok, tsa_chain_ok) → str` | The `TIMESTAMP_TRUST_*` value for a token check and an optional anchored check. |
 | `request_timestamp(dsse_bytes, tsa_url, *, tsa_urls=None, nonce_store_path=None, offline_mode=False, verify_chain=True, tsa_cert_max_depth=4) → bytes` | Request an RFC 3161 token (DER) for an envelope, with a random nonce recorded in a `NonceStore` and an optional TSA chain check. |
 | `verify_timestamp(tsr_bytes, dsse_bytes) → bool` | Is the token a valid timestamp of these envelope bytes. |
-| `verify_tsa_cert_chain(tsr_bytes, max_depth=4) → CertChainResult` | Walk the TSA certificate chain embedded in a token. Never raises; failures are in `CertChainResult.error`. |
+| `verify_tsa_cert_chain(tsr_bytes, max_depth=4) → CertChainResult` | Walk the TSA certificate chain embedded in a token, verifying each certificate's signature under its issuer's key up to a self-signed root that is also embedded. The signer is found by its id-kp-timeStamping EKU (else signing keyUsage, else the only certificate), never by position. A missing issuer, a bad signature or an unidentifiable signer is `valid=False`. Not a trust decision: use `verify_tsa_trust_chain` with operator anchors for that. Never raises; failures are in `CertChainResult.error`. |
 | `CertChainResult` | `valid`, `depth`, `subject`, `issuer`, `eku_present`, `self_signed`, `chain_subjects`, `error`. |
 | `NonceStore(path=None, *, offline_mode=False)` | SQLite store of RFC 3161 request nonces, under `$NOVAFABRIC_HOME` by default; `offline_mode=True` makes it a no-op. |
 | `LOG_INCLUSION_LOCAL`, `LOG_INCLUSION_PROOF`, `LOG_INCLUSION_NOT_CHECKED`, `LOG_INCLUSION_FAILED` | The `log_inclusion` values: `"local-log"`, `"carried-proof"`, `"not-checked"`, `"failed"`. |
@@ -1430,14 +1446,19 @@ Contract points (normative spec: `design/spec/python-client-v0.md` (private)):
   `ConflictError` 409, `PreconditionFailedError` 412, `ValidationFailedError`
   422, `RateLimitedError` 429 with `.retry_after`, `ServerError` 5xx) carrying
   the envelope `code` verbatim, with an `unknown_error` fallback for
-  non-envelope bodies. Transport failures raise `NovaFabricTransportError`
+  non-envelope bodies. Redirects are not followed: a 3xx raises
+  `NovaFabricAPIError`, and so does a 2xx body that is not the expected JSON
+  (`code="invalid_response"`). Transport failures raise `NovaFabricTransportError`
   (`NovaFabricTimeout` for timeouts) — never an API error.
 - **Retries** — bounded, **GET-only** (no POST is ever auto-retried), on
-  connect errors and 429/502/503/504, honoring `Retry-After` (capped 30 s);
-  tune or disable via `RetryConfig` (`max_attempts=1` disables). Default
+  connect errors and 429/502/503/504, honoring `Retry-After` (capped 30 s; a
+  value that cannot be parsed falls back to the computed backoff, which is
+  capped at `backoff_max` however many attempts are allowed); tune or disable via `RetryConfig`
+  (`max_attempts=1` disables). Default
   timeouts: connect 5 s, read/write 30 s, pool 5 s.
 - **Pagination** — cursors are opaque strings; `iter_*` fetches lazily, one
-  page ahead at most, and terminates on `next_cursor: null`.
+  page ahead at most, and terminates on `next_cursor: null`. A server that
+  repeats a cursor raises `NovaFabricAPIError` (`code="pagination_loop"`).
 - **Testing seam** — pass any `httpx.BaseTransport` as `transport=` (e.g.
   `httpx.MockTransport`) for hermetic tests.
 

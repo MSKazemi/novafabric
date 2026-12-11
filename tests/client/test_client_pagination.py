@@ -9,8 +9,9 @@ from __future__ import annotations
 from typing import Any
 
 import httpx
+import pytest
 
-from novafabric.client import NovaFabricClient, Page
+from novafabric.client import NovaFabricAPIError, NovaFabricClient, Page
 
 from .conftest import ScriptedTransport
 
@@ -116,3 +117,17 @@ class TestIterAssets:
         assert params["asset_type"] == "model"
         assert params["status"] == "prod"
         assert transport.requests[1].url.params["cursor"] == "n1"
+
+
+@pytest.mark.parametrize("method", ["iter_capsules", "iter_assets"])
+@pytest.mark.parametrize("cursors", [["C1", "C1"], ["C1", "C2", "C1"]])
+def test_a_repeated_cursor_raises_instead_of_looping(method: str, cursors: list[str]) -> None:
+    pages = [_page([{}], cursor, 9) for cursor in cursors]
+    transport = ScriptedTransport(*pages, _page([], None, 9))  # ends if unguarded
+    client = NovaFabricClient("http://x.example/v0", transport=transport)
+    seen: list[object] = []
+    with pytest.raises(NovaFabricAPIError) as info:
+        for item in getattr(client, method)():
+            seen.append(item)
+    assert (info.value.status, info.value.code) == (200, "pagination_loop")
+    assert len(seen) == len(transport.requests) == len(cursors)

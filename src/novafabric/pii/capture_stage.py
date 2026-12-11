@@ -64,6 +64,7 @@ from novafabric._capsule_fs import (
     replace_capsule_file,
 )
 from novafabric.capture import secrets as _secrets
+from novafabric.capture.file_effects import FILE_EFFECTS_REF
 from novafabric.compliance.pii.detector import PIIDetector, PIISpan, RegexDetector
 from novafabric.compliance.pii.manifest import RedactionManifest, RedactionManifestEntry
 from novafabric.masking._pipeline import _walk, _walk_mode, default_targets
@@ -86,6 +87,8 @@ SUBJECT_ENTITY = "SUBJECT_ID"
 _MIN_LITERAL_SUBJECT = 4
 #: The ``operation`` named in a ``_capsule_fs`` refusal.
 _FILE_OPERATION = "the --pii-subject capture stage"
+#: ``reason`` of a file-effects record this stage changed (marked ``complete: false``).
+_FILE_EFFECTS_REDACTED_REASON = "the --pii-subject capture stage redacted this record at capture"
 
 #: Markers earlier stages wrote; a span overlapping one is never re-processed.
 _EXISTING_MARKER_RE = re.compile(r"\[(?:NFPII|REDACTED|MASKED)[^\]]*\]")
@@ -359,8 +362,14 @@ class SubjectEnvelopeStage:
         if mode == "jsonl":
             self._jsonl(root, filename, run_id, errors, mask_only)
         elif mode == "yaml":
+            # A ``.json`` file (file-effects.json) is read and written as JSON, in
+            # the layout file_effects.render_record writes: a YAML rewrite left it
+            # unreadable to every JSON reader. Text that is not valid JSON raises,
+            # and run() falls back to mask-only, then to dropping the content.
+            as_json = filename.endswith(".json")
             data, file_mode = _read(root, filename)
-            obj = yaml.safe_load(data.decode("utf-8"))
+            raw = data.decode("utf-8")
+            obj = json.loads(raw) if as_json else yaml.safe_load(raw)
             if not isinstance(obj, (dict, list)):
                 return
 
@@ -370,7 +379,18 @@ class SubjectEnvelopeStage:
 
             new_obj, changed = _walk(obj, "", apply)
             if changed:
-                _rewrite(root, filename, yaml.dump(new_obj, allow_unicode=True), file_mode)
+                if filename == FILE_EFFECTS_REF and isinstance(new_obj, dict):
+                    # Replay resolves the recorded paths. A protected path names no
+                    # file, so it would be counted as one the run never touched: the
+                    # record has to say itself that it cannot be used.
+                    new_obj["complete"] = False
+                    new_obj["reason"] = _FILE_EFFECTS_REDACTED_REASON
+                text = (
+                    json.dumps(new_obj, indent=2, sort_keys=True) + "\n"
+                    if as_json
+                    else yaml.dump(new_obj, allow_unicode=True)
+                )
+                _rewrite(root, filename, text, file_mode)
         else:
             self._text(root, filename, run_id, errors, mask_only)
 

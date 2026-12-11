@@ -16,6 +16,7 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 console = Console()
 err_console = Console(stderr=True)
@@ -41,13 +42,23 @@ def export_model_risk_cmd(
       nova export-model-risk evidence.json
       nova export-model-risk evidence.json --json
     """
-    from novafabric.compliance.export.finance.model_risk import build_model_risk_file
+    from novafabric.compliance.export._refs import require_known_names
+    from novafabric.compliance.export.finance.model_risk import (
+        MODEL_RISK_PILLARS,
+        build_model_risk_file,
+    )
 
     if not evidence.exists():
         err_console.print(f"[red]Evidence document not found:[/red] {evidence}")
         raise typer.Exit(2)
     try:
-        doc = json.loads(evidence.read_text())
+        doc = json.loads(evidence.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as exc:
+        err_console.print(
+            f"[red]Could not read evidence document:[/red] {escape(str(evidence))} "
+            "is not UTF-8 text"
+        )
+        raise typer.Exit(2) from exc
     except (json.JSONDecodeError, OSError) as exc:
         err_console.print(f"[red]Could not read evidence document:[/red] {exc}")
         raise typer.Exit(2) from exc
@@ -56,6 +67,9 @@ def export_model_risk_cmd(
         raise typer.Exit(2)
 
     try:
+        require_known_names(
+            "document", doc, ("model_id", *MODEL_RISK_PILLARS, "partial"), noun="key"
+        )
         mrf = build_model_risk_file(
             model_id=str(doc["model_id"]),
             development=doc.get("development", []),
@@ -65,7 +79,7 @@ def export_model_risk_cmd(
             partial=doc.get("partial", []),
         )
     except (ValueError, TypeError) as exc:
-        err_console.print(f"[red]Invalid evidence document:[/red] {exc}")
+        err_console.print(f"[red]Invalid evidence document:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
     if json_out:

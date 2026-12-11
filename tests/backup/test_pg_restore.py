@@ -396,3 +396,89 @@ def test_skewed_restore_that_succeeds_carries_no_mismatch_hint(
 def test_server_major_probe_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     _fake_psycopg(monkeypatch, table_count=0)  # fake connection has no .info
     assert restore._pg_server_major(FAKE_DSN) is None
+
+
+# --- pg-migrations runs BOTH Alembic tracks (ADR-0211 D4) ---------------------
+
+
+def _stub_tracks(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    metadata: tuple[bool, str] = (True, "alembic upgrade head complete (backend=postgres)"),
+    registry: object = "p0002",
+) -> list[tuple[str, str]]:
+    """Stub both track runners; *registry* is a head revision or an exception to raise."""
+    calls: list[tuple[str, str]] = []
+
+    def _metadata(backend: str, *, dsn: str | None = None, revision: str = "head"):
+        calls.append(("metadata", backend))
+        return metadata
+
+    def _registry(backend: str, url: str, *, script_dir: Path | None = None):
+        calls.append(("registry", backend))
+        if isinstance(registry, BaseException):
+            raise registry
+        return registry
+
+    monkeypatch.setattr("novafabric.metadata_store.cli.run_alembic_upgrade", _metadata)
+    monkeypatch.setattr(
+        "novafabric.migrations.registry_track.upgrade_registry_to_head", _registry
+    )
+    return calls
+
+
+def test_pg_migrations_runs_metadata_and_registry_tracks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _stub_tracks(monkeypatch)
+    step = restore._run_pg_migrations(FAKE_DSN)
+    assert step.ok is True
+    assert calls == [("metadata", "postgres"), ("registry", "postgres")]
+    assert "metadata track:" in step.detail
+    assert "registry track:" in step.detail
+    assert "head=p0002" in step.detail
+
+
+def test_pg_migrations_fails_when_registry_track_fails_without_echoing_dsn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class DuplicateTable(Exception):
+        pass
+
+    _stub_tracks(
+        monkeypatch, registry=DuplicateTable(f"relation exists; url={FAKE_DSN}")
+    )
+    step = restore._run_pg_migrations(FAKE_DSN)
+    assert step.ok is False
+    assert "registry track:" in step.detail
+    assert "DuplicateTable" in step.detail
+    assert "nova db upgrade --track registry --backend postgres" in step.detail
+    assert FAKE_DSN not in step.detail
+    assert "sup3r-secret-pw" not in step.detail
+
+
+def test_pg_migrations_fails_when_registry_scripts_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from novafabric.migrations.registry_track import RegistryMigrationsUnavailableError
+
+    _stub_tracks(
+        monkeypatch,
+        registry=RegistryMigrationsUnavailableError("Registry migration scripts not found"),
+    )
+    step = restore._run_pg_migrations(FAKE_DSN)
+    assert step.ok is False
+    assert "registry migrations unavailable" in step.detail
+
+
+def test_pg_migrations_metadata_failure_still_runs_and_reports_registry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _stub_tracks(
+        monkeypatch, metadata=(False, "alembic exited 1: <dsn redacted> refused")
+    )
+    step = restore._run_pg_migrations(FAKE_DSN)
+    assert step.ok is False, "a failed metadata track must fail the step"
+    assert ("registry", "postgres") in calls
+    assert "alembic exited 1" in step.detail
+    assert "head=p0002" in step.detail

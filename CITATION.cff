@@ -56,6 +56,21 @@ preferred-citation:
       value: "arXiv:2609.12582"
       description: "arXiv identifier"
   url: "https://arxiv.org/abs/2609.12582"
+references:
+  - type: report
+    title: "NovaFabric: A Black-Box Recorder for AI Agents with Sealed, Replayable, Diffable and Auditable Runs"
+    authors:
+      - family-names: "Seyedkazemi Ardebili"
+        given-names: "Mohsen"
+        orcid: "https://orcid.org/0000-0002-1166-6559"
+    year: 2026
+    date-published: 2026-10-25
+    identifiers:
+      - type: other
+        value: "arXiv:2610.34594"
+        description: "arXiv identifier"
+    url: "https://arxiv.org/abs/2610.34594"
+    notes: "Companion technical report on NovaFabric v0.107.0; no new experiments."
 keywords:
   - ai-agents
   - llm

@@ -12,6 +12,10 @@ NOVAFABRIC_METADATA_DB_POOL
     pool (ADR-0221). Default off — unchanged per-request connect/close.
 NOVAFABRIC_METADATA_DB_POOL_MIN / _MAX
     Pool sizing when the pool is enabled (defaults 1 / 10).
+NOVAFABRIC_PG_STATEMENT_TIMEOUT_MS
+    ``statement_timeout`` for every statement inside a tenant context, in
+    milliseconds (default 30000; ``0`` disables it). Read by the postgres store
+    itself, so it applies with or without the pool.
 """
 from __future__ import annotations
 

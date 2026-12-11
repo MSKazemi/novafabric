@@ -241,3 +241,77 @@ def test_a_requeued_delta_keeps_its_counts_across_two_restarts(tmp_path: Path) -
     again.confirm(requeue=again.pending())
     (delta,) = CRDTAccumulator(wal_path=wal).flush()
     assert (delta["call_count"], delta["verified_count"]) == (3, 2)
+
+
+# ---------------------------------------------------------------------------
+# One malformed entry costs that entry, never the whole replay
+# ---------------------------------------------------------------------------
+
+_GOOD_1 = b'{"k":["a","b","CALLS"],"cid":"cap-1","v":0}\n'
+_GOOD_2 = b'{"k":["a","c","USES_TOOL"],"cid":"cap-2","v":1}\n'
+
+
+def _replayed(wal: Path, middle: bytes) -> list[tuple[str, int]]:
+    from novafabric.kg.crdt import CRDTAccumulator
+
+    wal.write_bytes(_GOOD_1 + middle + _GOOD_2)
+    acc = CRDTAccumulator(wal_path=wal)
+    return sorted((str(d["edge_type"]), int(d["call_count"])) for d in acc.pending())
+
+
+def test_a_json_line_that_is_not_an_object_skips_only_that_line(tmp_path: Path) -> None:
+    # Before: entry["k"] raised TypeError and the replay cleared everything.
+    assert _replayed(tmp_path / "w.wal", b"123\n") == [("CALLS", 1), ("USES_TOOL", 1)]
+
+
+def test_an_entry_without_k_skips_only_that_line(tmp_path: Path) -> None:
+    middle = b'{"cid":"cap-9","v":1}\n'
+    assert _replayed(tmp_path / "w.wal", middle) == [("CALLS", 1), ("USES_TOOL", 1)]
+
+
+def test_a_non_integer_count_skips_only_that_line(tmp_path: Path) -> None:
+    middle = b'{"k":["a","d","CALLS"],"cid":"cap-9","n":"lots","nv":0}\n'
+    assert _replayed(tmp_path / "w.wal", middle) == [("CALLS", 1), ("USES_TOOL", 1)]
+
+
+def test_a_negative_count_never_shrinks_the_grow_only_counter(tmp_path: Path) -> None:
+    middle = b'{"k":["a","b","CALLS"],"cid":"cap-9","n":-5,"nv":0}\n'
+    assert _replayed(tmp_path / "w.wal", middle) == [("CALLS", 1), ("USES_TOOL", 1)]
+
+
+def test_bytes_that_are_not_utf8_skip_only_that_line(tmp_path: Path) -> None:
+    # UnicodeDecodeError is a ValueError but not a JSONDecodeError.
+    assert _replayed(tmp_path / "w.wal", b"\xff\xfe\xfd\n") == [
+        ("CALLS", 1),
+        ("USES_TOOL", 1),
+    ]
+
+
+def test_a_k_that_is_a_string_is_not_split_into_characters(tmp_path: Path) -> None:
+    middle = b'{"k":"xyz","cid":"cap-9","v":0}\n'
+    assert _replayed(tmp_path / "w.wal", middle) == [("CALLS", 1), ("USES_TOOL", 1)]
+
+
+def test_a_valid_counted_line_still_replays_beside_a_bad_one(tmp_path: Path) -> None:
+    middle = b'null\n{"k":["a","b","CALLS"],"cid":"cap-3","n":4,"nv":2}\n'
+    assert _replayed(tmp_path / "w.wal", middle) == [("CALLS", 5), ("USES_TOOL", 1)]
+
+
+def test_recovered_increments_survive_the_next_confirm(tmp_path: Path) -> None:
+    from novafabric.kg.crdt import CRDTAccumulator
+
+    wal = tmp_path / "w.wal"
+    wal.write_bytes(_GOOD_1 + b"[]\n" + _GOOD_2)
+    acc = CRDTAccumulator(wal_path=wal)
+    acc.confirm(requeue=acc.pending())  # the store refused everything
+    again = CRDTAccumulator(wal_path=wal)
+    assert len(again) == 2  # type: ignore[arg-type]
+
+
+def test_an_unreadable_wal_still_starts_empty(tmp_path: Path) -> None:
+    from novafabric.kg.crdt import CRDTAccumulator
+
+    wal = tmp_path / "w.wal"
+    wal.mkdir()  # exists, but open() raises IsADirectoryError (an OSError)
+    acc = CRDTAccumulator(wal_path=wal)
+    assert len(acc) == 0  # type: ignore[arg-type]

@@ -78,7 +78,9 @@ novafabric_backup_before_upgrade: true
 novafabric_backup_timer_enabled: false
 novafabric_backup_dir: /var/backups/novafabric
 novafabric_backup_on_calendar: daily
-novafabric_backup_profile: local      # local | pg
+# local | pg. Only `pg` dumps Postgres (it needs pg_dump on the host), so it is
+# the default with the postgres backend.
+novafabric_backup_profile: "{{ 'pg' if novafabric_backend == 'postgres' else 'local' }}"
 novafabric_backup_include_keys: false
 
 # --- Restore (restore.yml) -----------------------------------------------------------

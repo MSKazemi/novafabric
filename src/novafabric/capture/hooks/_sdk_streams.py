@@ -68,6 +68,16 @@ API_SURFACE_EXT = "io.novafabric.api_surface"
 OPENAI_CHAT_SURFACE = "openai.chat.completions"
 OPENAI_RESPONSES_SURFACE = "openai.responses"
 ANTHROPIC_MESSAGES_SURFACE = "anthropic.messages"
+#: A ``with_raw_response`` / ``with_streaming_response`` Messages call: recorded,
+#: and on no replay queue, so it is never served (replay cannot build the wrapper).
+ANTHROPIC_RAW_SURFACE = "anthropic.messages.with_raw_response"
+
+#: Reverse-DNS extension key naming the SDK helper that made the call, on a
+#: record of a helper that does not go through ``create``. Mocked replay serves
+#: such a helper only from a capsule that carries the key: an older capsule never
+#: recorded those calls.
+SDK_HELPER_EXT = "io.novafabric.sdk_helper"
+ANTHROPIC_STREAM_HELPER = "messages.stream"
 
 #: Reverse-DNS extension key on a Responses API record: the provider's own
 #: ``status``, ``incomplete_details`` and ``error``, verbatim (issue #16). The SDK
@@ -109,6 +119,26 @@ def _get(obj: Any, key: str) -> Any:
 
 
 # ── accumulators ─────────────────────────────────────────────────────────────
+
+
+class _StreamUsage(types.SimpleNamespace):
+    """A folded usage payload: attributes, and ``model_dump`` like the SDK's model."""
+
+    def model_dump(self) -> dict[str, Any]:
+        return dict(vars(self))
+
+
+def _token_counts(usage: Any) -> dict[str, int]:
+    """The ``*_tokens`` counts one stream event reported (absent and null skipped)."""
+    if usage is None:
+        return {}
+    if not isinstance(usage, dict):
+        dump = getattr(usage, "model_dump", None)
+        usage = dump() if callable(dump) else vars(usage)
+    return {
+        k: v for k, v in usage.items()
+        if k.endswith("_tokens") and isinstance(v, int) and not isinstance(v, bool)
+    }
 
 
 class OpenAIChatStreamAccumulator:
@@ -185,8 +215,8 @@ class AnthropicStreamAccumulator:
         self.id: str | None = None
         self.model: str | None = None
         self.stop_reason: str | None = None
-        self.input_tokens = 0
-        self.output_tokens = 0
+        #: ``message_start``'s counts, updated by each ``message_delta``.
+        self.usage: dict[str, int] = {}
         self._blocks: dict[int, dict[str, Any]] = {}
 
     def add(self, event: Any) -> None:
@@ -195,9 +225,7 @@ class AnthropicStreamAccumulator:
             message = _get(event, "message")
             self.id = _get(message, "id")
             self.model = _get(message, "model")
-            usage = _get(message, "usage")
-            self.input_tokens = int(_get(usage, "input_tokens") or 0)
-            self.output_tokens = int(_get(usage, "output_tokens") or 0)
+            self.usage = _token_counts(_get(message, "usage"))
         elif kind == "content_block_start":
             block = _get(event, "content_block")
             self._blocks[int(_get(event, "index") or 0)] = {
@@ -223,9 +251,7 @@ class AnthropicStreamAccumulator:
             delta = _get(event, "delta")
             if _get(delta, "stop_reason"):
                 self.stop_reason = _get(delta, "stop_reason")
-            usage = _get(event, "usage")
-            if _get(usage, "output_tokens") is not None:
-                self.output_tokens = int(_get(usage, "output_tokens") or 0)
+            self.usage.update(_token_counts(_get(event, "usage")))
 
     @staticmethod
     def _tool_input(slot: dict[str, Any]) -> Any:
@@ -248,14 +274,15 @@ class AnthropicStreamAccumulator:
                 ))
             elif slot["type"] == "text":
                 content.append(types.SimpleNamespace(type="text", text="".join(slot["text"])))
+            else:
+                # Type only: the record names it as not recorded.
+                content.append(types.SimpleNamespace(type=slot["type"]))
         return types.SimpleNamespace(
             id=self.id,
             model=self.model,
             stop_reason=self.stop_reason,
             content=content,
-            usage=types.SimpleNamespace(
-                input_tokens=self.input_tokens, output_tokens=self.output_tokens
-            ),
+            usage=_StreamUsage(**self.usage),
         )
 
 

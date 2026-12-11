@@ -320,6 +320,24 @@ def test_report_is_a_reproducibility_manifest(generated: Generated) -> None:
     json.dumps(report)  # serialisable as written
 
 
+@pytest.mark.parametrize("sealed", [False, True])
+def test_report_lists_what_the_run_did_not_cover(generated: Generated, sealed: bool) -> None:
+    """A PASS must not read as covering a dimension the harness never generated."""
+    report = wl.build_report(
+        generated.plan,
+        generated.gen,
+        _verify(generated),
+        limits=wl.Limits(),
+        command=[],
+        sealed=sealed,
+    )
+    ids = [item["id"] for item in report["not_covered"]]
+    assert {"tenants", "server_mode", "rejected_count", "capacity"} <= set(ids)
+    assert ("sealing" in ids) is not sealed
+    assert len(ids) == len(set(ids))
+    assert all(item["reason"] for item in report["not_covered"])
+
+
 # --------------------------------------------------------- broken proof -> FAIL
 
 
@@ -709,7 +727,9 @@ def _cli_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.delenv("NOVAFABRIC_DB_PATH")
 
 
-def test_cli_writes_a_passing_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cli_writes_a_passing_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     _cli_env(monkeypatch, tmp_path)
     out = tmp_path / "wl"
     code = wl.main(["--out", str(out), "--runs", "2", "--seed", "11", "--failure-rate", "0"])
@@ -724,6 +744,8 @@ def test_cli_writes_a_passing_report(tmp_path: Path, monkeypatch: pytest.MonkeyP
     }
     assert report["counts"]["cli_validated"] == 2
     assert report["counts"]["cli_lineage_matched"] == 2
+    assert "tenants" in {item["id"] for item in report["not_covered"]}
+    assert "not covered: " in capsys.readouterr().out
     assert isinstance(report["timing"]["oracle_s"], float)
     assert (out / "home" / "registry.db").is_file()  # lineage indexed inside --out
     # The report names no local path: the --out value is redacted.

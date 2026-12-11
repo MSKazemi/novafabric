@@ -27,6 +27,8 @@ def upgrade() -> None:
         sa.Column("approver", sa.Text, nullable=False),
         sa.Column("approved_at", sa.Text, nullable=False),
         sa.Column("note", sa.Text, nullable=False, server_default=""),
+        # IF NOT EXISTS, as in the SQLite track (s0002) and p0001.
+        if_not_exists=True,
     )
 
 

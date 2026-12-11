@@ -190,6 +190,29 @@ def test_round_trip_through_a_capsule(facet) -> None:
     assert roundtrip(facet_from_capsule(capsule)).matches is True
 
 
+@pytest.mark.parametrize(
+    "sections",
+    [
+        # one object where the list belongs
+        {"tasks": TASK},
+        {"messages": MESSAGE},
+        {"tasks": [1]},
+        {"artifacts": "r.pdf"},
+        {"messages": [{"messageId": "m", "role": "agent", "parts": ["text"]}]},
+    ],
+)
+def test_a_wrongly_shaped_section_is_a_named_error(sections) -> None:
+    with pytest.raises(A2AObjectsError, match="list of"):
+        map_objects(**sections)
+
+
+def test_a_null_section_is_an_empty_one() -> None:
+    mapped = map_objects(tasks=None, messages=[MESSAGE])
+    assert mapped is not None
+    assert mapped.tasks == []
+    assert len(mapped.messages) == 1
+
+
 def test_an_invalid_facet_is_reported(facet) -> None:
     with pytest.raises(A2AObjectsError, match="invalid a2a_objects facet"):
         facet_from_capsule({"facets": {"a2a_objects": {"tasks": "not-a-list"}}})

@@ -31,14 +31,17 @@ from __future__ import annotations
 import json
 from enum import Enum
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
+import jsonschema  # type: ignore[import-untyped]
 import typer
 import yaml
 from rich.console import Console
+from rich.markup import escape
 
 from novafabric.cli._output import emit_json
 from novafabric.eval.offline import (
+    CapsuleRecordError,
     ContractSchemaError,
     MetamorphicSpecError,
     run_contract,
@@ -55,6 +58,31 @@ class OfflineCheck(str, Enum):
     coverage = "coverage"
     contract = "contract"
     metamorphic = "metamorphic"
+
+
+def _load_schema(path: Path) -> Any:
+    try:
+        schema_obj = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(schema_obj, (dict, bool)):
+            raise ValueError("a JSON Schema is an object or a boolean")
+        jsonschema.Draft202012Validator.check_schema(schema_obj)
+    except jsonschema.SchemaError as exc:
+        raise typer.BadParameter(
+            f"{path}: not a valid JSON Schema: {exc.message}", param_hint="--schema"
+        ) from exc
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(f"{path}: {exc}", param_hint="--schema") from exc
+    return schema_obj
+
+
+def _load_spec(path: Path) -> dict[str, Any]:
+    try:
+        spec_obj = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        raise typer.BadParameter(f"{path}: {exc}", param_hint="--spec") from exc
+    if not isinstance(spec_obj, dict):
+        raise typer.BadParameter("check-spec must be a mapping", param_hint="--spec")
+    return spec_obj
 
 
 def offline_cmd(
@@ -87,35 +115,38 @@ def offline_cmd(
     if not capsule.is_dir():
         raise typer.BadParameter(f"not a capsule directory: {capsule}")
 
-    if check is OfflineCheck.coverage:
-        if not declared_tools:
-            raise typer.BadParameter("coverage requires --declared-tools")
-        tools = [t.strip() for t in declared_tools.split(",") if t.strip()]
-        score = run_coverage(capsule, tools)
-    elif check is OfflineCheck.contract:
-        if schema is None:
-            raise typer.BadParameter("contract requires --schema")
-        schema_obj = json.loads(schema.read_text(encoding="utf-8"))
-        try:
-            score = run_contract(capsule, schema_obj, field=field, records_file=records_file)
-        except ContractSchemaError as exc:
-            raise typer.BadParameter(str(exc), param_hint="--schema") from exc
-    else:  # metamorphic
-        if spec is None:
-            raise typer.BadParameter("metamorphic requires --spec")
-        spec_obj = yaml.safe_load(spec.read_text(encoding="utf-8"))
-        if not isinstance(spec_obj, dict):
-            raise typer.BadParameter("check-spec must be a mapping")
-        try:
-            score = run_metamorphic_spec(capsule, spec_obj)
-        except MetamorphicSpecError as exc:
-            raise typer.BadParameter(str(exc)) from exc
+    try:
+        if check is OfflineCheck.coverage:
+            if not declared_tools:
+                raise typer.BadParameter("coverage requires --declared-tools")
+            tools = [t.strip() for t in declared_tools.split(",") if t.strip()]
+            score = run_coverage(capsule, tools)
+        elif check is OfflineCheck.contract:
+            if schema is None:
+                raise typer.BadParameter("contract requires --schema")
+            schema_obj = _load_schema(schema)
+            try:
+                score = run_contract(capsule, schema_obj, field=field, records_file=records_file)
+            except ContractSchemaError as exc:
+                raise typer.BadParameter(str(exc), param_hint="--schema") from exc
+        else:  # metamorphic
+            if spec is None:
+                raise typer.BadParameter("metamorphic requires --spec")
+            spec_obj = _load_spec(spec)
+            try:
+                score = run_metamorphic_spec(capsule, spec_obj)
+            except MetamorphicSpecError as exc:
+                raise typer.BadParameter(str(exc)) from exc
+    except CapsuleRecordError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--capsule") from exc
 
     if as_json:
         emit_json(score.model_dump_json(exclude_none=True))
     else:
-        console.print(f"{score.name} = {score.value}  (source={score.source.value}, zero-token)")
+        source = score.source.value
+        console.print(f"{escape(score.name)} = {score.value}  (source={source}, zero-token)")
 
     if emit_score:
         append_score(capsule / SCORES_FILENAME, score)
-        err_console.print(f"[green]Recorded[/green] {score.score_id} → {capsule / SCORES_FILENAME}")
+        recorded = escape(str(capsule / SCORES_FILENAME))
+        err_console.print(f"[green]Recorded[/green] {score.score_id} → {recorded}")

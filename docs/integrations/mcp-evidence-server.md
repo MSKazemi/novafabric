@@ -89,14 +89,14 @@ Desktop, Cursor, VS Code), what was verified with each, and troubleshooting are 
 
 ## Tools
 
-**Not all of this is released yet** (as of 2026-12-07). v0.110.0, the latest release on PyPI, has three tools: `list_capsules`, `get_capsule_summary` and `verify_capsule`. `diff_capsules`, `get_capsule_lineage` and `--call-timeout` are on `main` and ship in the next release.
+**Not all of this is released yet** (as of 2026-12-10). v0.110.0, the latest release on PyPI, has three tools: `list_capsules`, `get_capsule_summary` and `verify_capsule`. `diff_capsules`, `get_capsule_lineage` and `--call-timeout` are on `main` and ship in the next release.
 
 All five tools are declared `readOnlyHint: true`, `destructiveHint: false`,
 `idempotentHint: true`, `openWorldHint: false`, and accept no arguments other than the ones listed.
 
 | Tool | Arguments | Returns |
 |---|---|---|
-| `list_capsules` | `root` (scope index, optional), `cursor` (optional), `limit` (1–200, default 50) | `capsules`: `{root, capsule, sealed}` per capsule, `count`, `next_cursor` (`null` on the last page) and `skipped_unaddressable`, the number of capsule directories skipped because their name could not be passed back as a `capsule` argument (not valid UTF-8, or a control or invisible character). `sealed` means a seal is present, not that it verifies. |
+| `list_capsules` | `root` (scope index, optional), `cursor` (optional), `limit` (1–200, default 50) | `capsules`: `{root, capsule, sealed}` per capsule, `count`, `next_cursor` (`null` on the last page) and `skipped_unaddressable`, the number of capsule directories skipped because their name could not be passed back as a `capsule` argument (not valid UTF-8, a control or invisible character, or a name the secret-redaction rules would mask, such as a 64-character hex digest; the other tools still accept that name). `sealed` means a seal is present, not that it verifies. |
 | `get_capsule_summary` | `capsule`, `root` (optional) | Allowlisted manifest fields (`fields`), the names of the fields it withheld (`withheld_fields`), the evidence file names the seal covers (`evidence_files`), `manifest_source` and `sealed`. `signature_checked` is always `false`. |
 | `diff_capsules` | `capsule_a`, `capsule_b`, `root_a` and `root_b` (both optional) | What the two manifests claim, compared. `fields` holds `same` (field names), `different` (both values and `display_identical`), `only_a`, `only_b` and `not_compared` (field names), for the same allowlist the summary uses. `evidence_files` holds `only_a`, `only_b` and `digest_differs` (each `{names, count, truncated}`), `same_count`, and `recorded`: `present`, `absent` or `unusable` for each side. Also `a` and `b` (`root`, `capsule`, `manifest_source`, `sealed`), `basis`, and `signature_checked`, always `false`. |
 | `get_capsule_lineage` | `capsule`, `root` (optional), `cursor` (optional), `limit` (1–200, default 50) | One page of the edges in the capsule's own `lineage.jsonl` (`edges`, and `count`, the number on this page), with only structural fields: `edge_id`, `edge_type`, `direction`, `created_at`, `confidence`, `schema_version`, `capsule_run_id`, `emitter` (`name`, `version`), `source` and `target` (`kind`, `run_id`, `asset_ref`) and `evidence_refs`. Also `withheld_edge_fields` (`{names, count, truncated}`), `skipped_lines`, `next_cursor`, `run_links` (`parent_run_id`, `replay_of_run_id`, `replay_mode`, `session_id` from the manifest), `withheld_run_links`, `lineage_file` (`present`, `absent` or `unusable`), `basis`, `manifest_source`, `sealed`, and `signature_checked`, always `false`. |
@@ -252,9 +252,20 @@ For `2026-07-28`:
 For the older revisions, if `initialize` asks for a revision not listed above, the server answers
 with `2025-11-25`, and the client decides whether to continue.
 
-The server handles one request at a time, in the order received, and ignores
-`notifications/cancelled`: a request already sent still runs, within the time limit, and is
-answered.
+The server handles one request at a time, in the order received. In every revision it honours
+`notifications/cancelled` (on `main`, not in v0.110.0, which ignores it):
+
+- A request cancelled while it waits its turn is never run.
+- A request cancelled while it runs is never answered. The tool itself is not interrupted,
+  because Python cannot stop a thread: it runs to its end or its time limit, and the requests
+  behind it wait for that, as before.
+- Nothing else is sent for a cancelled request, not even a `timeout`. `initialize` cannot be
+  cancelled. A cancellation that names no pending request, or is malformed, is ignored, and the
+  string `"1"` does not name the request with the integer id `1`.
+
+To see a cancellation behind a running call, the server reads up to 32 requests ahead. With more
+than that waiting, it stops reading until there is room, so a cancellation further down the pipe
+takes effect only then.
 
 There are no resources, prompts, sampling or subscriptions in any revision. JSON-RPC batches are
 refused. Responses are written as ASCII-only JSON, so a non-ASCII or lone-surrogate
@@ -296,7 +307,8 @@ calls get `busy` and never run beside it, while `ping` answers. The late result 
 the stdio loop still ends at end of input. The slow read is simulated with an event the test
 controls rather than a real slow device, so the test does not depend on machine speed.
 
-`tests/mcp_evidence_server/test_modern_protocol.py` covers the `2026-07-28` rules above.
+`tests/mcp_evidence_server/test_modern_protocol.py` covers the `2026-07-28` rules above, and
+`tests/mcp_evidence_server/test_cancellation.py` covers cancellation and the read-ahead limit.
 
 `tests/mcp_evidence_server/test_stdio_transport.py` drives the real process, with and without a
 handshake, and with the official MCP Python SDK client when it is installed.

@@ -4,8 +4,12 @@
 (`novafabric.audit`, `alert.delivery` entries carry endpoint_id/outcome/
 attempts) with recent `ops.*` events from the durable `events.jsonl`
 (emitted-but-maybe-undelivered ⇒ outcome ``emitted``), newest-first and capped
-at ``limit``. Bounded read — no capsule scans — and fail-safe: a missing audit
-log or events file yields an empty result, never a 500.
+at ``limit``. Bounded read — no capsule scans. A missing audit log or events
+file is an empty source: nothing was recorded there, so an empty result is the
+truth. A source that exists but cannot be read (a directory, no permission, an
+I/O error) is a 503 whose detail names the operation and a log reference, never
+the path: an empty list there would tell the operator "no alerts" about a log
+nobody read. Malformed lines inside a readable log are still skipped one by one.
 
 Built by a factory so the caller injects its own auth dependency
 (ADR-0183 §3): ``serve`` passes its shared-token ``verify_token`` closure;
@@ -20,12 +24,16 @@ import re
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, Final
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from novafabric._oneline import PATH_LIMIT, one_line
 from novafabric.serve.http_cache import conditional_json
+from novafabric.serve.safe_errors import client_error_text
+
+if TYPE_CHECKING:
+    from novafabric.serve.audit import TailBudget
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +42,13 @@ logger = logging.getLogger(__name__)
 _OUTCOME_MAP = {"error": "failed"}
 
 _EPOCH = datetime.min.replace(tzinfo=timezone.utc)
+
+#: Most bytes one ``GET /api/alerts/recent`` reads back from the end of each
+#: log. The row cap alone did not bound IO: with few ``alert.delivery`` entries
+#: in a large hash-chained audit log, a poll scanned the whole file looking for
+#: them. When this window runs out before the row cap is met, the response says
+#: ``truncated: true`` — older alerts may exist that were not read.
+MAX_ALERT_SCAN_BYTES: Final[int] = 8 * 1024 * 1024
 
 #: Same bound `nova verify` applies before it records a run id (issue #276): no
 #: ``/`` and never only dots, so the id cannot address another API path.
@@ -95,14 +110,15 @@ def parse_alert_ts(value: str) -> datetime:
 
 
 def delivery_rows(
-    audit_path: Path, limit: int
+    audit_path: Path, limit: int, *, budget: TailBudget | None = None
 ) -> tuple[list[dict[str, Any]], set[str]]:
     """Up to *limit* newest `alert.delivery` audit rows + covered event ids.
 
     Bounded tail read (ADR-0199 shared helper): scans backwards from EOF in
-    64 KiB blocks and stops once *limit* delivery rows are collected, so IO
-    stays O(limit-ish blocks) instead of re-reading the whole hash-chained
-    log on every request.
+    64 KiB blocks and stops once *limit* delivery rows are collected. The row
+    cap alone bounds IO only when delivery entries are dense; *budget* (a
+    :class:`~novafabric.serve.audit.TailBudget`) also caps the bytes read and
+    records in ``budget.cut`` that the window ran out first.
     """
     from pydantic import ValidationError  # noqa: PLC0415
 
@@ -111,7 +127,7 @@ def delivery_rows(
 
     rows: list[dict[str, Any]] = []
     covered: set[str] = set()
-    for _off, raw in tail_lines(audit_path):
+    for _off, raw in tail_lines(audit_path, budget=budget):
         try:
             entry = AuditEntry.model_validate_json(raw)
         except ValidationError:
@@ -139,17 +155,21 @@ def delivery_rows(
 
 
 def emitted_rows(
-    events_path: Path, covered: set[str], limit: int
+    events_path: Path,
+    covered: set[str],
+    limit: int,
+    *,
+    budget: TailBudget | None = None,
 ) -> list[dict[str, Any]]:
     """Up to *limit* newest `emitted` rows for `ops.*` events lacking delivery.
 
     Same bounded tail read as :func:`delivery_rows` — newest-first from EOF,
-    stopping at *limit* rows rather than scanning the whole events log.
+    stopping at *limit* rows, and at *budget*'s byte window when one is given.
     """
     from novafabric.serve.audit import tail_lines  # noqa: PLC0415
 
     rows: list[dict[str, Any]] = []
-    for _off, raw in tail_lines(events_path):
+    for _off, raw in tail_lines(events_path, budget=budget):
         try:
             rec = json.loads(raw.decode("utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError):
@@ -203,23 +223,44 @@ def build_alerts_router(
         # so `total` stays exact for any log within the tail window (and the
         # merged sort still has more than `limit` candidates to pick from).
         scan_cap = 2 * limit
+        # A missing file yields no rows (tail_lines). Any exception here is a log
+        # that exists and was not read: answering 200 with fewer (or no) rows
+        # would present an unread log as "no alerts", so the request fails
+        # instead and the dashboard shows the refresh as failed.
+        from novafabric.serve.audit import TailBudget  # noqa: PLC0415
+
+        # Each log is read at most MAX_ALERT_SCAN_BYTES back from its end; a
+        # window that runs out before the row cap is reported as truncated.
+        audit_budget = TailBudget(MAX_ALERT_SCAN_BYTES)
+        events_budget = TailBudget(MAX_ALERT_SCAN_BYTES)
         rows: list[dict[str, Any]] = []
         covered: set[str] = set()
         try:
-            rows, covered = delivery_rows(audit_path, scan_cap)
-        except Exception as exc:  # noqa: BLE001 — a read must never 500
-            logger.warning("reading alert audit log failed: %s", exc)
+            rows, covered = delivery_rows(audit_path, scan_cap, budget=audit_budget)
+        except Exception as exc:  # noqa: BLE001 — any read failure is reported
+            raise HTTPException(
+                status_code=503,
+                detail=client_error_text(exc, where="reading the alert audit log"),
+            ) from exc
         if events_cfg.log_path is not None:
             try:
-                rows.extend(emitted_rows(events_cfg.log_path, covered, scan_cap))
-            except Exception as exc:  # noqa: BLE001 — a read must never 500
-                logger.warning("reading events log failed: %s", exc)
+                rows.extend(
+                    emitted_rows(events_cfg.log_path, covered, scan_cap, budget=events_budget)
+                )
+            except Exception as exc:  # noqa: BLE001 — any read failure is reported
+                raise HTTPException(
+                    status_code=503,
+                    detail=client_error_text(exc, where="reading the events log"),
+                ) from exc
 
         rows.sort(key=lambda r: parse_alert_ts(r["timestamp"]), reverse=True)
         payload = {
             "alerts": rows[:limit],
             "total": len(rows),
             "alerting_configured": alerts_cfg.enabled,
+            # True when a log's byte window ran out before the row cap was met:
+            # older alerts may exist that this response did not read.
+            "truncated": audit_budget.cut or events_budget.cut,
         }
         return conditional_json(request, payload, max_age=15)
 

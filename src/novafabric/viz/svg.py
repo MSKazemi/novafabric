@@ -61,9 +61,16 @@ def _fmt(value: float) -> str:
 
 
 def _scale(values: list[float]) -> tuple[float, float]:
-    """Y-axis domain: zero-based unless the data dips below zero."""
+    """Y-axis domain: always spans zero, extended to cover every value.
+
+    Zero is in the domain on both sides: bars grow from the zero line, so a
+    domain that stopped short of zero put the zero line outside the plot. With
+    all-negative data (a release-comparison delta where every suite regressed)
+    the smallest drop drew no visible bar and the largest drew a full-height
+    one.
+    """
     low = min(0.0, min(values))
-    high = max(values)
+    high = max(0.0, max(values))
     if high == low:
         high = low + 1.0
     return low, high

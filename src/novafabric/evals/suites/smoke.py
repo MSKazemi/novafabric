@@ -14,6 +14,10 @@ _SUITE_ID = "novafabric-smoke-v1"
 _SUITE_VERSION = "0.1.0"
 #: What every capture path writes, and records as ``replay_policy_ref``.
 _DEFAULT_REPLAY_POLICY = "replay.yaml"
+#: The bound every other manifest reader applies (``_capsule_manifest``,
+#: ``promote.capsule_digest``). A larger ``capsule.yaml`` is refused, not read
+#: whole into memory, and fails ``capsule_schema``.
+_MAX_CAPSULE_YAML_BYTES = 16 * 1024 * 1024
 
 
 class SmokeAdapter:
@@ -21,7 +25,8 @@ class SmokeAdapter:
 
     Checks two invariants on the capsule directory:
 
-    1. ``capsule.yaml`` exists and is valid YAML containing a ``run_id`` field.
+    1. ``capsule.yaml`` exists, is at most 16 MiB, and is valid YAML whose
+       ``run_id`` is a non-empty string (``run_id: null`` or ``""`` is no run id).
     2. The replay policy the manifest names in ``replay_policy_ref`` (default
        ``replay.yaml``) is a regular file directly in the capsule root — not a
        symlink, not a path outside the root.
@@ -49,13 +54,23 @@ class SmokeAdapter:
         if capsule_yaml_path.exists():
             try:
                 capsule_text = (
-                    read_capsule_member_or_none(capsule_yaml_path, operation="smoke eval") or ""
+                    read_capsule_member_or_none(
+                        capsule_yaml_path,
+                        operation="smoke eval",
+                        max_bytes=_MAX_CAPSULE_YAML_BYTES,
+                    )
+                    or ""
                 )
                 data = yaml.safe_load(capsule_text)
-                if isinstance(data, dict) and "run_id" in data:
+                run_id = data.get("run_id") if isinstance(data, dict) else None
+                # A key that is present but null, empty or not a string is not a
+                # run id: it passed before and was reported as capsule_id "None".
+                if isinstance(run_id, str) and run_id.strip():
                     capsule_schema_passed = True
-                    capsule_id = str(data["run_id"])
-            except yaml.YAMLError:
+                    capsule_id = run_id
+            except (yaml.YAMLError, RecursionError):
+                # RecursionError: PyYAML composes nested nodes recursively, so a
+                # deeply nested document fails the check instead of the whole run.
                 pass
 
         metrics.append(

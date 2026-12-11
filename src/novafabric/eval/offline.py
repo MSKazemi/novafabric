@@ -69,6 +69,10 @@ class ContractSchemaError(ValueError):
     """
 
 
+class CapsuleRecordError(ValueError):
+    """A capsule record stream holds a line that is not a JSON object."""
+
+
 def _capsule_subject(capsule_dir: Path) -> str:
     return capsule_merkle_root(capsule_dir)
 
@@ -85,10 +89,17 @@ def _read_jsonl(capsule_dir: Path, rel: str) -> list[dict[str, Any]]:
     if text is None:
         return []
     records: list[dict[str, Any]] = []
-    for line in text.splitlines():
+    for number, line in enumerate(text.splitlines(), start=1):
         line = line.strip()
-        if line:
-            records.append(json.loads(line))
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise CapsuleRecordError(f"{rel} line {number} is not valid JSON") from exc
+        if not isinstance(record, dict):
+            raise CapsuleRecordError(f"{rel} line {number} is not a JSON object")
+        records.append(record)
     return records
 
 
@@ -277,12 +288,19 @@ def run_metamorphic_spec(
         raise MetamorphicSpecError("check-spec requires 'transform' and 'invariant'")
 
     transform_raw = spec["transform"]
-    transform_names = [transform_raw] if isinstance(transform_raw, str) else list(transform_raw)
+    transform_names = [transform_raw] if isinstance(transform_raw, str) else transform_raw
+    if not isinstance(transform_names, list) or not all(
+        isinstance(item, str) for item in transform_names
+    ):
+        raise MetamorphicSpecError("'transform' must be a name or a list of names")
     if not transform_names:
         raise MetamorphicSpecError("'transform' must name at least one transform")
     transform = _compose_transform(transform_names)
 
-    tolerance = float(spec.get("tolerance", 0) or 0)
+    try:
+        tolerance = float(spec.get("tolerance", 0) or 0)
+    except (TypeError, ValueError) as exc:
+        raise MetamorphicSpecError("'tolerance' must be a number") from exc
     invariant = _make_invariant(str(spec["invariant"]), tolerance)
 
     input_field = str(spec.get("input_field", "input"))

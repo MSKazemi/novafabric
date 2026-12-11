@@ -97,10 +97,13 @@ class RegressionAlarm(BaseModel):
 def _validate(outcomes: Sequence[int], *, field: str) -> list[int]:
     if not outcomes:
         raise AlarmError(f"{field} must not be empty")
-    bad = {o for o in outcomes if o not in (0, 1)}
+    # repr, not the values themselves: a JSON window can hold a list or an object,
+    # which cannot go in a set — collecting them raised TypeError past AlarmError
+    # and out of the CLI as a traceback.
+    bad = {repr(o) for o in outcomes if o not in (0, 1)}
     if bad:
         raise AlarmError(
-            f"{field} must contain only 0 or 1; got {sorted(bad)!r}. "
+            f"{field} must contain only 0 or 1; got [{', '.join(sorted(bad))}]. "
             "An outcome sequence is Bernoulli — a score belongs in the numeric "
             "drift signal, not here."
         )

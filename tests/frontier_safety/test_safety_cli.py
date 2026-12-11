@@ -241,6 +241,9 @@ def test_missing_capsule_exits_2(tmp_path: Path, sub: list[str]) -> None:
     [
         "run_id: [unclosed\n",  # YAML error
         "- just\n- a list\n",  # not a mapping
+        {"facets": {FACET_NAME: [{"tripwire_trigger": {"indicator_id": "x"}}]}},
+        {"facets": {FACET_NAME: "tripwire fired"}},
+        {"facets": {FACET_NAME: []}},
         {"facets": {FACET_NAME: {"control_decisions": [{"protocol": "resample"}]}}},
         {
             "facets": {

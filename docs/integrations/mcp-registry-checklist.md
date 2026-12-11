@@ -17,6 +17,25 @@ The registry's own requirements are in its
 pages. Re-read them before submitting, because they change. The items below were last checked
 against them on 2026-12-07.
 
+**Re-checked on 2026-12-10** against the registry repository's `main` branch
+(`docs/reference/server-json/CHANGELOG.md`, `official-registry-requirements.md` and
+`docs/modelcontextprotocol-io/package-types.mdx`):
+
+- `2025-12-11` is still the newest released `server.json` schema. The registry's changelog lists
+  one unreleased "Draft" change, template variables in remote transport URLs, which does not
+  affect a stdio package.
+- The draft still validates against the `2025-12-11` schema with no errors.
+- Two publishing rules from the official requirements, both met by the draft:
+  - each version must carry at least one package, remote endpoint or HTTPS `websiteUrl`
+    (registry PR #1954, merged 2026-12-06). The draft has one PyPI package;
+  - a record may be at most 128 KiB, and each string in `packages` at most 4,096 bytes (registry
+    PR #1932, merged 2026-11-27). The draft file is 1,523 bytes.
+- PyPI ownership is still checked through an `mcp-name: <server name>` string in the package
+  description, followed by a newline, whitespace, an HTML tag or `-->`. The `README.md` marker is
+  on its own line inside an HTML comment.
+- PyPI's JSON API still names v0.110.0, uploaded 2026-12-06, as the newest `novafabric` release,
+  and its description still has no `mcp-name:` string.
+
 **Which version can be listed: not v0.110.0.** The registry confirms that the publisher owns a
 PyPI package by finding `mcp-name: <server name>` in that version's PyPI description, and
 v0.110.0's description does not contain it. The marker is in `README.md` from 2026-12-07, so the

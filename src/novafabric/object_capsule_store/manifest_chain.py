@@ -34,6 +34,7 @@ import logging
 import time
 from typing import Any
 
+from novafabric.object_capsule_store.cas import validate_key_component
 from novafabric.object_capsule_store.exceptions import ChainCommitConflict, ChainIntegrityError
 from novafabric.object_capsule_store.models import ManifestCommit
 from novafabric.object_capsule_store.worm.base import ConditionalPutConflict, WormAdapter
@@ -50,7 +51,11 @@ _MAX_RETRIES = 32
 # ---------------------------------------------------------------------------
 
 def _version_key(tenant: str, run_id: str, version: int) -> str:
-    """Return the object-store key for a single chain commit."""
+    """Return the object-store key for a single chain commit.
+
+    Formatting only: the backup lister rebuilds keys it already found in the
+    store. Writers validate the segments first (see :meth:`ManifestChainWriter.append`).
+    """
     return f"_capsule_log/{tenant}/{run_id}/{version:010d}.json"
 
 
@@ -60,7 +65,39 @@ def _tombstone_key(tenant: str, run_id: str, version: int) -> str:
 
 
 def _chain_prefix(tenant: str, run_id: str) -> str:
+    """Return ``_capsule_log/<tenant>/<run_id>/``; each must be one key segment.
+
+    The listing under this prefix is recursive, so a ``run_id`` of ``r1/x``
+    (or a tenant of ``t/r1``) would nest a second chain inside run ``r1``'s
+    and the two would be read, versioned and appended as one.
+    """
+    validate_key_component("tenant", tenant)
+    validate_key_component("run_id", run_id)
     return f"_capsule_log/{tenant}/{run_id}/"
+
+
+def _direct_children(prefix: str, keys: list[str]) -> tuple[list[str], int]:
+    """Split a recursive listing of *prefix* into its direct children.
+
+    Adapters list recursively (S3, GCS and Azure list every key under the
+    prefix; :meth:`WormAdapter.list_objects` takes no delimiter). A chain
+    written before tenant and run_id had to be single key segments sits
+    nested under another chain's prefix (tenant ``acme/x`` run ``r`` is under
+    tenant ``acme``'s run ``x``); its keys have a ``/`` after the prefix and
+    are not this chain's.
+
+    Returns ``(direct_keys, nested_count)``.
+    """
+    direct: list[str] = []
+    nested = 0
+    for key in keys:
+        if not key.startswith(prefix):
+            continue
+        if "/" in key[len(prefix):]:
+            nested += 1
+            continue
+        direct.append(key)
+    return direct, nested
 
 
 # ---------------------------------------------------------------------------
@@ -70,10 +107,11 @@ def _chain_prefix(tenant: str, run_id: str) -> str:
 def _get_current_version(adapter: WormAdapter, tenant: str, run_id: str) -> int:
     """Scan chain log prefix and return the highest committed version number.
 
-    Returns 0 if no commits exist yet.
+    Only direct children of the prefix count: a nested chain's versions
+    must not move this chain's head. Returns 0 if no commits exist yet.
     """
     prefix = _chain_prefix(tenant, run_id)
-    keys = adapter.list_objects(prefix)
+    keys, _nested = _direct_children(prefix, adapter.list_objects(prefix))
     versions = []
     for k in keys:
         fname = k.split("/")[-1]
@@ -150,7 +188,10 @@ class ManifestChainWriter:
 
         Raises:
             ChainCommitConflict: if retries are exhausted.
+            ValueError: if ``tenant`` or ``run_id`` is not one key segment
+                (checked before anything is read or written).
         """
+        _chain_prefix(tenant, run_id)  # validates both segments
         for attempt in range(self._max_retries):
             next_version = self._get_next_version(tenant, run_id)
 
@@ -234,13 +275,29 @@ class ManifestChainWriter:
                 - Hash-chain linkage: when ``prev_commit_hash`` is present in a
                   commit, verify it equals SHA-256 of the previous commit's
                   canonical JSON.  Old commits without the field are skipped.
+                - Ownership: every commit names this ``tenant`` and ``run_id``.
+                  A commit file of another chain copied in beside this
+                  chain's commits is refused.
+
+        Only direct children of ``_capsule_log/<tenant>/<run_id>/`` are read.
+        A chain nested deeper (written before key segments were validated,
+        e.g. tenant ``acme/x`` run ``r`` under tenant ``acme``'s run ``x``) is
+        not this chain: its keys are skipped and counted in a warning log.
 
         Raises:
+            ValueError: if ``tenant`` or ``run_id`` is not one key segment.
             ChainIntegrityError: if any integrity check fails and
                 ``verify_integrity=True``.
         """
         prefix = _chain_prefix(tenant, run_id)
-        keys = self._adapter.list_objects(prefix)
+        keys, nested = _direct_children(prefix, self._adapter.list_objects(prefix))
+        if nested:
+            log.warning(
+                "Chain read skipped %d nested key(s) under %s: they belong to "
+                "another chain written before tenant and run_id had to be "
+                "single key segments",
+                nested, prefix,
+            )
         commits: list[ManifestCommit] = []
         for key in sorted(keys):
             if key.endswith(".checkpoint.ndjson"):
@@ -294,6 +351,16 @@ def _verify_chain_integrity(
     """
     prev_bytes: bytes | None = None
     for i, commit in enumerate(commits):
+        if commit.tenant != tenant or commit.run_id != run_id:
+            raise ChainIntegrityError(
+                tenant=tenant,
+                run_id=run_id,
+                reason=(
+                    f"commit version {commit.version} belongs to "
+                    f"tenant={commit.tenant!r} run_id={commit.run_id!r}, "
+                    "not to this chain"
+                ),
+            )
         expected_version = i + 1
         if commit.version != expected_version:
             raise ChainIntegrityError(

@@ -48,8 +48,6 @@ def sample_bundle(evidence_dir: Path) -> str:
 @pytest.fixture()
 def client(tmp_path: Path, evidence_dir: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setenv("NOVAFABRIC_EVIDENCE_DIR", str(evidence_dir))
-    # Prevent a real novaseal.yaml (from env or ~/.novafabric/) from leaking into tests
-    monkeypatch.setenv("NOVAFABRIC_SEAL_CONFIG", "/tmp/_novafabric_no_such_seal_config_test.yaml")
     app = create_app(token=TOKEN, capsule_dir=tmp_path, db_path=None)
     return TestClient(app)
 
@@ -322,7 +320,6 @@ def test_verify_evidence_a_valid_signature_alone_is_not_a_valid_bundle(
     from novafabric.evidence.signing import LocalSigner, generate_keypair
 
     monkeypatch.setenv("NOVAFABRIC_EVIDENCE_DIR", str(evidence_dir))
-    monkeypatch.setenv("NOVAFABRIC_SEAL_CONFIG", "/tmp/_novafabric_no_such_seal_config_test.yaml")
 
     key_dir = tmp_path / "keys"
     priv_path, _pub_path = generate_keypair(key_dir)
@@ -370,7 +367,6 @@ def test_verify_evidence_tampered_signature(
     from novafabric.evidence.signing import LocalSigner, generate_keypair
 
     monkeypatch.setenv("NOVAFABRIC_EVIDENCE_DIR", str(evidence_dir))
-    monkeypatch.setenv("NOVAFABRIC_SEAL_CONFIG", "/tmp/_novafabric_no_such_seal_config_test.yaml")
 
     key_dir = tmp_path / "keys2"
     priv_path, _pub_path = generate_keypair(key_dir)
@@ -413,7 +409,6 @@ def test_verify_evidence_bad_zip_returns_422(
 ) -> None:
     """Verify on a corrupt ZIP returns 422."""
     monkeypatch.setenv("NOVAFABRIC_EVIDENCE_DIR", str(evidence_dir))
-    monkeypatch.setenv("NOVAFABRIC_SEAL_CONFIG", "/tmp/_novafabric_no_such_seal_config_test.yaml")
     run_id = "bad-zip-verify"
     (evidence_dir / f"{run_id}.zip").write_bytes(b"garbage")
     app = create_app(token=TOKEN, capsule_dir=tmp_path, db_path=None)

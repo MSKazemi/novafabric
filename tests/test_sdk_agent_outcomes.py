@@ -218,3 +218,56 @@ def test_a_teardown_failure_is_recorded_and_the_capsule_left_unsealed(
     assert manifest["metadata"]["finalization_error"] == "capture incomplete: env.lock: OSError"
     assert sealed == []
     assert not (only_capsule(tmp_path / "caps") / ".seal").exists()
+
+
+# --------------------------------------------------------- the working directory
+
+
+def test_home_is_abbreviated_only_as_a_leading_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = tmp_path / "bobby"
+    work.mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "bob"))
+    monkeypatch.chdir(work)
+
+    @agent(name="where", version="1.0", capsule_dir=tmp_path / "caps")
+    def where() -> None:
+        return None
+
+    where()
+    assert _manifest(tmp_path / "caps")["working_directory"] == str(work)
+
+
+def test_a_workload_that_removes_its_cwd_keeps_its_result_and_capsule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+
+    @agent(name="cleans", version="1.0", capsule_dir=tmp_path / "caps")
+    def cleans() -> int:
+        work.rmdir()
+        return 7
+
+    assert cleans() == 7
+    manifest = _manifest(tmp_path / "caps")
+    assert (manifest["status"], manifest["working_directory"]) == ("success", str(work))
+    assert "finalization_error" not in manifest.get("metadata", {})
+
+
+def test_an_already_removed_cwd_does_not_block_the_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = tmp_path / "gone"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    work.rmdir()
+
+    @agent(name="adrift", version="1.0", capsule_dir=tmp_path / "caps")
+    def adrift() -> int:
+        return 7
+
+    assert adrift() == 7
+    assert _manifest(tmp_path / "caps")["working_directory"] == "unknown"

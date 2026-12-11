@@ -24,7 +24,7 @@ def _capsule(root: Path, run_id: str = "cap-1") -> Path:
     cap = root / run_id
     cap.mkdir(parents=True)
     (cap / "capsule.yaml").write_text(
-        f"run_id: {run_id}\nasset:\n  name: helper\n  description: a chat helper\n"
+        f"run_id: {run_id}\nasset:\n  name: helper\n  description: a chat helper\n  domain: general\n"
     )
     return cap
 

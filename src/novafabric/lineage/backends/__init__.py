@@ -4,7 +4,7 @@
 
 from novafabric.lineage.backends.age import AGELineageStore
 from novafabric.lineage.backends.janusgraph import JanusGraphLineageStore
-from novafabric.lineage.backends.postgres import PostgresLineageStore
+from novafabric.lineage.backends.postgres import LineageQueryTimeoutError, PostgresLineageStore
 from novafabric.lineage.backends.sqlite import SqliteLineageStore
 
 # KuzuDB is an optional dependency — import only if kuzu is installed.
@@ -18,6 +18,7 @@ except ImportError:
 __all__ = [
     "AGELineageStore",
     "JanusGraphLineageStore",
+    "LineageQueryTimeoutError",
     "PostgresLineageStore",
     "SqliteLineageStore",
     "KuzuLineageStore",

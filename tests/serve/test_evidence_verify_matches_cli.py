@@ -99,7 +99,6 @@ def evidence_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     d = tmp_path / "evidence"
     d.mkdir()
     monkeypatch.setenv("NOVAFABRIC_EVIDENCE_DIR", str(d))
-    monkeypatch.setenv("NOVAFABRIC_SEAL_CONFIG", str(tmp_path / "no-novaseal.yaml"))
     return d
 
 

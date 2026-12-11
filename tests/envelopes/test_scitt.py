@@ -1,0 +1,169 @@
+"""Evidence Bundles as SCITT Signed Statements (experimental)."""
+
+from __future__ import annotations
+
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from novafabric.capture.orchestrator import CaptureOrchestrator
+from novafabric.envelopes import _cbor
+from novafabric.envelopes.scitt import (
+    ALG_EDDSA,
+    CONTENT_TYPE,
+    STATEMENT_TYPE,
+    ScittError,
+    sign_evidence_bundle,
+    verify_signed_statement,
+)
+from novafabric.evidence.bundle import EvidenceBundleBuilder
+from novafabric.evidence.signing import LocalSigner, generate_keypair
+
+_ISSUER = "https://issuer.example"
+
+
+@pytest.fixture(scope="module")
+def built(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, LocalSigner]:
+    root = tmp_path_factory.mktemp("scitt")
+    mp = pytest.MonkeyPatch()
+    mp.setenv("NOVAFABRIC_HOME", str(root / "home"))
+    mp.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(root / "home" / "audit.jsonl"))
+    for name in ("NOVAFABRIC_SEAL_CONFIG", "NOVAFABRIC_SEAL_DB_PATH", "NOVAFABRIC_CAPSULE_DIR"):
+        mp.delenv(name, raising=False)
+    try:
+        capsule = (
+            CaptureOrchestrator(base_dir=root / "runs")
+            .run(command=[sys.executable, "-c", "print('hi')"])
+            .capsule_dir
+        )
+        private, _ = generate_keypair(root / "keys")
+        signer = LocalSigner(private)
+        bundle = EvidenceBundleBuilder(capsule, signer, root / "bundle.zip").build()
+    finally:
+        mp.undo()
+    return bundle, signer
+
+
+def test_round_trip_verifies_offline(built: tuple[Path, LocalSigner]) -> None:
+    bundle, signer = built
+    statement = sign_evidence_bundle(bundle, signer, issuer=_ISSUER)
+    result = verify_signed_statement(statement, public_pem=signer.public_pem, bundle_path=bundle)
+    assert result.issuer == _ISSUER
+    assert result.subject == f"urn:novafabric:evidence-bundle:{result.payload['bundle_id']}"
+    assert result.payload["type"] == STATEMENT_TYPE
+    assert result.key_id == signer.keyid.encode()
+    assert result.bundle_checked
+    assert result.unverified_receipts == 0
+
+
+def test_statement_is_cose_sign1_with_required_headers(
+    built: tuple[Path, LocalSigner],
+) -> None:
+    bundle, signer = built
+    item = _cbor.decode(sign_evidence_bundle(bundle, signer, issuer=_ISSUER, subject="s"))
+    assert item.number == 18
+    protected, unprotected, payload, signature = item.value
+    header = _cbor.decode(protected)
+    assert header[1] == -19
+    assert header[3] == CONTENT_TYPE
+    assert header[15] == {1: _ISSUER, 2: "s"}
+    assert unprotected == {}
+    assert len(signature) == 64
+    # Reference only: no capsule content travels in the statement.
+    assert b"model-calls" not in payload
+
+
+def test_eddsa_algorithm_is_accepted(built: tuple[Path, LocalSigner]) -> None:
+    bundle, signer = built
+    statement = sign_evidence_bundle(bundle, signer, issuer=_ISSUER, algorithm=ALG_EDDSA)
+    verify_signed_statement(statement, public_pem=signer.public_pem)
+
+
+def test_wrong_key_is_refused(built: tuple[Path, LocalSigner], tmp_path: Path) -> None:
+    bundle, signer = built
+    statement = sign_evidence_bundle(bundle, signer, issuer=_ISSUER)
+    other, _ = generate_keypair(tmp_path / "other")
+    with pytest.raises(ScittError, match="signature"):
+        verify_signed_statement(statement, public_pem=LocalSigner(other).public_pem)
+
+
+def test_tampered_payload_is_refused(built: tuple[Path, LocalSigner]) -> None:
+    bundle, signer = built
+    statement = sign_evidence_bundle(bundle, signer, issuer=_ISSUER)
+    tampered = statement.replace(b'"bundle_id"', b'"bundle_iD"', 1)
+    assert tampered != statement
+    with pytest.raises(ScittError, match="signature"):
+        verify_signed_statement(tampered, public_pem=signer.public_pem)
+
+
+def test_another_bundle_is_refused(built: tuple[Path, LocalSigner], tmp_path: Path) -> None:
+    bundle, signer = built
+    statement = sign_evidence_bundle(bundle, signer, issuer=_ISSUER)
+    # Same members, different archive bytes: not the file that was signed.
+    copy = tmp_path / "copy.zip"
+    with zipfile.ZipFile(bundle) as src, zipfile.ZipFile(copy, "w", zipfile.ZIP_STORED) as out:
+        for name in src.namelist():
+            out.writestr(name, src.read(name))
+    with pytest.raises(ScittError, match="not the one"):
+        verify_signed_statement(statement, public_pem=signer.public_pem, bundle_path=copy)
+
+
+def test_a_broken_bundle_is_never_signed(tmp_path: Path) -> None:
+    private, _ = generate_keypair(tmp_path / "keys")
+    bad = tmp_path / "bad.zip"
+    bad.write_bytes(b"not a zip")
+    with pytest.raises(ScittError, match="not a verifiable"):
+        sign_evidence_bundle(bad, LocalSigner(private), issuer=_ISSUER)
+    with pytest.raises(ScittError, match="cannot open"):
+        sign_evidence_bundle(tmp_path / "absent.zip", LocalSigner(private), issuer=_ISSUER)
+
+
+def test_empty_issuer_and_unknown_algorithm_are_refused(
+    built: tuple[Path, LocalSigner],
+) -> None:
+    bundle, signer = built
+    with pytest.raises(ScittError, match="issuer"):
+        sign_evidence_bundle(bundle, signer, issuer="")
+    with pytest.raises(ScittError, match="algorithm"):
+        sign_evidence_bundle(bundle, signer, issuer=_ISSUER, algorithm=-7)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"",
+        b"\xd2\x84",  # truncated COSE_Sign1
+        b"\x81" * 100 + b"\x00",  # too deep
+        b"\xa2\x01\x01\x01\x02",  # duplicate map key
+        b"\x9f\xff",  # indefinite length
+        b"\x00\x00",  # trailing byte
+        b"\xfb" + b"\x00" * 8,  # float
+        b"\x9b" + b"\xff" * 8,  # absurd array length
+        b"\x00" * (1024 * 1024 + 1),
+    ],
+)
+def test_hostile_input_raises_scitt_error(data: bytes, tmp_path: Path) -> None:
+    private, _ = generate_keypair(tmp_path / "keys")
+    with pytest.raises(ScittError):
+        verify_signed_statement(data, public_pem=LocalSigner(private).public_pem)
+
+
+@pytest.mark.parametrize(
+    ("value", "encoded"),
+    [
+        (23, "17"),
+        (24, "1818"),
+        (-19, "32"),
+        (1000, "1903e8"),
+        (b"\x01\x02", "420102"),
+        ("a", "6161"),
+        ([1, [2, 3]], "8201820203"),
+        ({2: 1, 1: 2}, "a201020201"),
+        (_cbor.Tag(18, []), "d280"),
+    ],
+)
+def test_cbor_matches_rfc8949_encodings(value: object, encoded: str) -> None:
+    assert _cbor.encode(value).hex() == encoded
+    assert _cbor.decode(bytes.fromhex(encoded)) == value

@@ -200,16 +200,21 @@ class HumanReviewQueueWriter:
             ).fetchone()
             return int(row[0])
 
-    def approve(self, item_id: str, canonical: str, resolved_by: str) -> None:
+    def approve(self, item_id: str, canonical: str, resolved_by: str) -> bool:
         """Mark *item_id* as approved and record the canonical name.
 
         Also updates ``suggested_canonical`` so callers can read back the
         resolution without a separate query.
+
+        Returns ``True`` when a pending item was approved, and ``False`` when
+        nothing changed: *item_id* is unknown, or the item was already
+        approved or rejected (a resolution is never overwritten). Callers must
+        check the result; ``False`` is not a success to report.
         """
         now = datetime.now(timezone.utc).isoformat()
         with self._lock:
             conn = self._get_conn()
-            conn.execute(
+            cursor = conn.execute(
                 "UPDATE entity_review_queue "
                 "SET status = 'approved', suggested_canonical = ?, "
                 "    resolved_at = ?, resolved_by = ? "
@@ -217,21 +222,37 @@ class HumanReviewQueueWriter:
                 (canonical, now, resolved_by, item_id),
             )
             conn.commit()
-            logger.debug("ReviewQueue: approved item_id=%s → %r", item_id, canonical)
+            changed = cursor.rowcount == 1
+            if changed:
+                logger.debug("ReviewQueue: approved item_id=%s → %r", item_id, canonical)
+            else:
+                logger.debug("ReviewQueue: approve item_id=%s matched no pending item", item_id)
+            return changed
 
-    def reject(self, item_id: str, resolved_by: str) -> None:
-        """Mark *item_id* as rejected."""
+    def reject(self, item_id: str, resolved_by: str) -> bool:
+        """Mark *item_id* as rejected.
+
+        Returns ``True`` when a pending item was rejected, and ``False`` when
+        nothing changed: *item_id* is unknown, or the item was already
+        approved or rejected (a resolution is never overwritten). Callers must
+        check the result; ``False`` is not a success to report.
+        """
         now = datetime.now(timezone.utc).isoformat()
         with self._lock:
             conn = self._get_conn()
-            conn.execute(
+            cursor = conn.execute(
                 "UPDATE entity_review_queue "
                 "SET status = 'rejected', resolved_at = ?, resolved_by = ? "
                 "WHERE item_id = ? AND status = 'pending'",
                 (now, resolved_by, item_id),
             )
             conn.commit()
-            logger.debug("ReviewQueue: rejected item_id=%s by %s", item_id, resolved_by)
+            changed = cursor.rowcount == 1
+            if changed:
+                logger.debug("ReviewQueue: rejected item_id=%s by %s", item_id, resolved_by)
+            else:
+                logger.debug("ReviewQueue: reject item_id=%s matched no pending item", item_id)
+            return changed
 
     def stats(self) -> dict[str, int]:
         """Return ``{"pending": N, "approved": N, "rejected": N}``."""

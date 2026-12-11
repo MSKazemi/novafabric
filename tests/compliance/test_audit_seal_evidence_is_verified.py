@@ -158,3 +158,94 @@ def test_audit_map_exits_1_when_a_required_control_has_no_evidence(
         _capsule(data / "capsules", "c1")
     res = runner.invoke(audit_app, ["map", "--data-dir", str(data), "--profile", "iso42001"])
     assert res.exit_code == (1 if missing else 0), res.output
+
+
+def test_the_verify_api_says_it_checked_the_schema_only(tmp_path: Path) -> None:
+    """`POST /api/compliance/audit/verify` returned `valid: true` with the report's own
+    score and no caveat, and the dashboard showed a green "valid" badge. The CLI
+    already says "schema check only"; the API now says the same, and returns the
+    seal flag as a claim, not a finding."""
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from novafabric.serve.app import create_app
+
+    capsule_root = tmp_path / "data" / "capsules"
+    _capsule(capsule_root, "c1")
+    report = AuditEngine(tmp_path / "data", load_profile("iso42001")).scan()
+    data = json.loads(report.model_dump_json())
+    data["evidence_seal_verified"] = True  # a hand-edited claim
+    (tmp_path / "runs").mkdir()
+    client = TestClient(create_app(
+        token="t" * 16, capsule_dir=tmp_path / "runs", db_path=tmp_path / "registry.db"
+    ))
+    res = client.post(
+        "/api/compliance/audit/verify",
+        json={"report": data},
+        headers={"host": "127.0.0.1:4321", "Authorization": "Bearer " + "t" * 16},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["valid"] is True  # unchanged meaning: the report is well-formed
+    assert body["checked"] == "schema"
+    assert body["claimed_evidence_seal_verified"] is True
+    assert "evidence_seal_verified" not in body
+    assert "not signed" in body["note"] and "claimed by the report" in body["note"]
+
+
+def test_the_verify_api_reports_a_malformed_report_as_not_valid(tmp_path: Path) -> None:
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from novafabric.serve.app import create_app
+
+    (tmp_path / "runs").mkdir()
+    client = TestClient(create_app(
+        token="t" * 16, capsule_dir=tmp_path / "runs", db_path=tmp_path / "registry.db"
+    ))
+    res = client.post(
+        "/api/compliance/audit/verify",
+        json={"report": {"report_id": "x"}},
+        headers={"host": "127.0.0.1:4321", "Authorization": "Bearer " + "t" * 16},
+    )
+    body = res.json()
+    assert body["valid"] is False and body["errors"]
+    assert body["checked"] == "schema"
+
+
+def test_audit_map_counts_sealed_capsules_instead_of_saying_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One sealed capsule among unsealed ones printed "Seals : verified": the flag is
+    "at least one", and an unsealed capsule is not a finding. Say how many."""
+    root = tmp_path / "data" / "capsules"
+    _seal(_capsule(root, "c1"), tmp_path)
+    _capsule(root, "c2")
+    _capsule(root, "c3")
+    res = runner.invoke(audit_app, ["map", "--data-dir", str(tmp_path / "data"), "--profile", "iso42001"])
+    flat = " ".join(res.output.split())
+    assert "Seals : verified" not in flat
+    assert "1 of 3 capsules carry a seal that verifies and covers their evidence" in flat
+
+    report = AuditEngine(tmp_path / "data", load_profile("iso42001")).scan()
+    assert report.sealed_capsule_count == 1
+    assert report.evidence_seal_verified is True  # unchanged meaning: at least one
+
+
+def test_audit_verify_repeats_the_reports_count_not_a_verified_seal(tmp_path: Path) -> None:
+    root = tmp_path / "data" / "capsules"
+    _seal(_capsule(root, "c1"), tmp_path)
+    _capsule(root, "c2")
+    report = AuditEngine(tmp_path / "data", load_profile("iso42001")).scan()
+    path = tmp_path / "report.json"
+    path.write_text(report.model_dump_json())
+    flat = " ".join(runner.invoke(audit_app, ["verify", str(path)]).output.split())
+    assert "a verified seal" not in flat
+    assert "1 of 2 capsules with a seal that verifies" in flat
+    assert "claimed by the report" in flat
+
+    legacy = json.loads(report.model_dump_json())
+    del legacy["sealed_capsule_count"]  # a report written before the count existed
+    path.write_text(json.dumps(legacy))
+    flat = " ".join(runner.invoke(audit_app, ["verify", str(path)]).output.split())
+    assert "at least one capsule with a seal that verified" in flat

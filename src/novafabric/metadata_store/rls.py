@@ -36,40 +36,75 @@ TENANT_SCOPED_TABLES = ("runs", "capsules", "signatures", "retention_policies")
 CANONICAL_POLICY_QUAL = "(tenant_id = (current_setting('app.current_tenant_id'::text))::uuid)"
 
 
-def verify_force_rls(conn: psycopg.Connection[Any], tables: tuple[str, ...]) -> dict[str, bool]:
+def _store_schema(conn: psycopg.Connection[Any], schema: str | None) -> str | None:
+    """The schema the store's tables live in: *schema*, else ``current_schema()``.
+
+    The store creates its tables unqualified and sets no ``search_path``, so they land
+    in the connection's ``current_schema()``. ``None`` means no schema on the search
+    path exists, so the store's tables cannot exist either.
+    """
+    if schema is not None:
+        return schema
+    row = conn.execute("SELECT current_schema()").fetchone()
+    return None if row is None or row[0] is None else str(row[0])
+
+
+def verify_force_rls(
+    conn: psycopg.Connection[Any], tables: tuple[str, ...], *, schema: str | None = None
+) -> dict[str, bool]:
     """Return {table_name: bool} — True only when row security is ENABLED *and* FORCED.
 
     ``relforcerowsecurity`` alone enforces nothing: FORCE only extends an enabled policy set to
     the table owner, so FORCE without ENABLE (``relrowsecurity`` false) leaves every row
     visible to every role (review storage-backup-19).
+
+    Only tables in the store's schema (:func:`_store_schema`) count. Matched by name
+    alone, a same-named table in another schema could stand in for the store's own; a
+    table not found in that schema is left out, which callers read as a failure.
     """
+    target = _store_schema(conn, schema)
+    if target is None:
+        return {}
     rows = conn.execute(
-        "SELECT relname, relrowsecurity, relforcerowsecurity FROM pg_class"
-        " WHERE relname = ANY(%s)",
-        (list(tables),),
+        "SELECT n.nspname, c.relname, c.relrowsecurity, c.relforcerowsecurity"
+        " FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
+        " WHERE c.relname = ANY(%s) AND n.nspname = %s",
+        (list(tables), target),
     ).fetchall()
-    return {row[0]: bool(row[1]) and bool(row[2]) for row in rows}
+    # The schema is checked again here, not only in SQL: a row from any other
+    # schema must never decide the answer.
+    return {row[1]: bool(row[2]) and bool(row[3]) for row in rows if row[0] == target}
 
 
-def verify_policy_text(conn: psycopg.Connection[Any], tables: tuple[str, ...]) -> dict[str, bool]:
+def verify_policy_text(
+    conn: psycopg.Connection[Any], tables: tuple[str, ...], *, schema: str | None = None
+) -> dict[str, bool]:
     """Return {table_name: bool} — True if the policy's USING *and* WITH CHECK match the
     canonical form.
 
     The comment on :data:`CANONICAL_POLICY_QUAL` always said both must match, but only
     ``polqual`` (USING) was compared, so a drifted ``WITH CHECK (true)`` — which lets any
     tenant write rows into any other — passed (review storage-backup-19).
+
+    Only policies on tables in the store's schema count (see :func:`verify_force_rls`).
     """
+    target = _store_schema(conn, schema)
+    if target is None:
+        return {}
     rows = conn.execute(
-        """SELECT c.relname, pg_get_expr(p.polqual, p.polrelid) AS qual,
+        """SELECT n.nspname, c.relname, pg_get_expr(p.polqual, p.polrelid) AS qual,
                   pg_get_expr(p.polwithcheck, p.polrelid) AS withcheck
            FROM pg_policy p
            JOIN pg_class c ON c.oid = p.polrelid
-           WHERE c.relname = ANY(%s) AND p.polname = 'tenant_isolation'""",
-        (list(tables),),
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE c.relname = ANY(%s) AND n.nspname = %s
+             AND p.polname = 'tenant_isolation'""",
+        (list(tables), target),
     ).fetchall()
     return {
-        row[0]: row[1] == CANONICAL_POLICY_QUAL and row[2] == CANONICAL_POLICY_QUAL
+        row[1]: row[2] == CANONICAL_POLICY_QUAL and row[3] == CANONICAL_POLICY_QUAL
         for row in rows
+        if row[0] == target
     }
 
 

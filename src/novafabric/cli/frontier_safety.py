@@ -53,10 +53,12 @@ import typer
 import yaml
 from pydantic import ValidationError
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 from novafabric.frontier_safety import (
+    FACET_NAME,
     IN_MISSION_BOUNDARY,
     AutonomyAttempt,
     ControlDecision,
@@ -122,7 +124,7 @@ JsonOpt = Annotated[bool, typer.Option("--json", help="Emit machine-readable JSO
 def _fail(message: str) -> typer.Exit:
     """Print the boundary line and an input error, and return exit code 2."""
     err_console.print(IN_MISSION_BOUNDARY, markup=False, highlight=False)
-    err_console.print(f"[red]{message}[/red]")
+    err_console.print(f"[red]{escape(message)}[/red]")
     return typer.Exit(2)
 
 
@@ -139,24 +141,39 @@ def _load_facet(capsule: str) -> tuple[Path, FrontierSafetyFacet | None]:
         raise _fail(str(exc)) from exc
     try:
         manifest = yaml.safe_load((capsule_dir / _MANIFEST_NAME).read_text("utf-8"))
-    except (OSError, yaml.YAMLError) as exc:
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         raise _fail(f"Could not read {_MANIFEST_NAME}: {exc}") from exc
     if not isinstance(manifest, dict):
         raise _fail(f"{_MANIFEST_NAME} is not a mapping.")
+    facets = manifest.get("facets")
+    block = facets.get(FACET_NAME) if isinstance(facets, dict) else None
+    if block is not None and not isinstance(block, dict):
+        # The library reader treats this as absent; here it must not read as
+        # "nothing recorded".
+        raise _fail("facets.frontier_safety is malformed (not a mapping).")
     try:
-        return capsule_dir, facet_from_capsule(manifest)
+        facet = facet_from_capsule(manifest)
     except (FrontierSafetyError, ValidationError) as exc:
         raise _fail(
             f"facets.frontier_safety is malformed ({type(exc).__name__}); "
             "the capsule may predate this schema or have been edited."
         ) from exc
+    if facet is not None and (withheld := facet.withheld_fields()):
+        # Names only; on stderr so ``--json`` output stays parseable.
+        err_console.print(
+            f"[yellow]Withheld payload-shaped field(s): {escape(', '.join(withheld))}[/yellow]"
+        )
+    return capsule_dir, facet
 
 
 def _short(ref: str | None) -> str:
-    """Abbreviate a digest for a table cell; full values are in ``--json``."""
+    """Abbreviate a digest for a table cell; full values are in ``--json``.
+
+    A URI reference may hold ``[...]``, so the cell is escaped from Rich markup.
+    """
     if ref is None:
         return "-"
-    return ref if len(ref) <= 23 else f"{ref[:19]}…"
+    return escape(ref if len(ref) <= 23 else f"{ref[:19]}…")
 
 
 def _emit_json(payload: dict[str, Any]) -> None:
@@ -202,6 +219,7 @@ def control_show(
     """
     capsule_dir, facet = _load_facet(capsule)
     decisions = facet.all_control_decisions() if facet else ()
+    recorded = len(decisions)
     if action is not None:
         decisions = decisions_for_action(decisions, action)
     if as_json:
@@ -216,12 +234,18 @@ def control_show(
         return
     console.print(IN_MISSION_BOUNDARY, markup=False, highlight=False)
     if not decisions:
+        if recorded:
+            console.print(
+                f"No control-protocol decision matches --action ({recorded} recorded "
+                "in this capsule)."
+            )
+            return
         console.print(
             "No control-protocol decisions recorded (not evaluated — this is "
             "neither safe nor unsafe)."
         )
         return
-    console.print(f"{len(decisions)} control-protocol decision(s) in {capsule_dir}")
+    console.print(f"{len(decisions)} control-protocol decision(s) in {escape(str(capsule_dir))}")
     console.print(_decision_rows(decisions))
 
 
@@ -234,7 +258,7 @@ def _trigger_rows(triggers: tuple[TripwireTrigger, ...]) -> Table:
         table.add_column(col)
     for t in triggers:
         table.add_row(
-            t.indicator_id,
+            escape(t.indicator_id),
             t.framework,
             _short(t.commitment_ref),
             _short(t.triggered_by_ref),
@@ -277,6 +301,7 @@ def tripwire_list(
     """
     capsule_dir, facet = _load_facet(capsule)
     triggers = facet.all_tripwire_triggers() if facet else ()
+    fired = len(triggers)
     if framework is not None:
         triggers = tuple(t for t in triggers if t.framework == framework.value)
     if as_json:
@@ -291,9 +316,14 @@ def tripwire_list(
         return
     console.print(IN_MISSION_BOUNDARY, markup=False, highlight=False)
     if not triggers:
+        if fired:
+            console.print(
+                f"No tripwire trigger matches --framework ({fired} fired in this capsule)."
+            )
+            return
         console.print("No tripwire triggers recorded.")
         return
-    console.print(f"{len(triggers)} tripwire trigger(s) fired in {capsule_dir}")
+    console.print(f"{len(triggers)} tripwire trigger(s) fired in {escape(str(capsule_dir))}")
     console.print(_trigger_rows(triggers))
 
 
@@ -436,6 +466,13 @@ def signal_list(
         return
     console.print(IN_MISSION_BOUNDARY, markup=False, highlight=False)
     if not any(records[k] for k in kinds):
+        others = sum(len(rows) for rows in records.values())
+        if others:
+            console.print(
+                f"No signal matches --type ({others} alignment-risk record(s) of other "
+                "types in this capsule)."
+            )
+            return
         console.print(
             "No alignment-risk signals recorded (not evaluated — this is neither safe nor unsafe)."
         )
@@ -445,7 +482,7 @@ def signal_list(
         if not rows:
             console.print(f"No {_SIGNAL_LABELS[k]} recorded.")
             continue
-        console.print(f"{len(rows)} {_SIGNAL_LABELS[k]} in {capsule_dir}")
+        console.print(f"{len(rows)} {_SIGNAL_LABELS[k]} in {escape(str(capsule_dir))}")
         console.print(_signal_table(k, rows))
     if SignalKind.autonomy in kinds and records[SignalKind.autonomy]:
         console.print(

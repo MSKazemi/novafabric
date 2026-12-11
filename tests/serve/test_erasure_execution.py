@@ -534,3 +534,34 @@ def test_failed_request_audits_error_result(
     ]
     assert entries[-1]["result"] == "error"
     assert entries[-1]["error"] == "subject_not_found"
+
+
+def test_a_completed_queue_erasure_logs_the_destroyed_keys_fingerprint(
+    client: TestClient,
+    nova_home: Path,
+    audit_log_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ADR-0181 D4: `nova restore` re-destroys a key a backup brings back by matching
+    this fingerprint; it names the key, never the subject, and needs no pepper."""
+    from novafabric.pii.dek.store import dek_fingerprint
+
+    monkeypatch.setenv("NOVA_AI_ACT_RETENTION_MONTHS", "0")
+    monkeypatch.delenv("NOVA_PII_PEPPER", raising=False)
+    _seed_dek(nova_home)
+    store = DEKStore(nova_home / "dek.db")
+    try:
+        key = store.get_dek(SUBJECT)
+    finally:
+        store.close()
+    assert key is not None
+
+    res = _post(client, {"subject_id": SUBJECT, "confirmed": True})
+    assert res.status_code == 200, res.text
+
+    chained = [json.loads(x) for x in audit_log_path.read_text().splitlines() if x]
+    [event] = [e for e in chained if e["event_type"] == "erasure.request"]
+    assert event["details"]["state"] == "COMPLETED"
+    assert event["details"]["dek_fingerprint"] == dek_fingerprint(key.dek_hex)
+    assert key.dek_hex not in audit_log_path.read_text()
+    assert SUBJECT not in audit_log_path.read_text()

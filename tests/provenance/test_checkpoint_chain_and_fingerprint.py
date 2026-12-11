@@ -211,6 +211,62 @@ def test_longer_cycle_is_rejected_and_the_reported_path_closes() -> None:
     assert set(cycle) == {BASE, SFT, RLHF}
 
 
+# Fixed digests so the lexicographic tie-break in the cycle walk is known: the
+# acyclic root sorts *before* both cycle members, the downstream hop before all.
+_ROOT_D = "sha256:" + "1" * 64
+_CYC_X_D = "sha256:" + "2" * 64
+_CYC_Y_D = "sha256:" + "3" * 64
+_DOWNSTREAM_D = "sha256:" + "0" * 64
+
+
+def _cycle_with_an_acyclic_parent() -> list[CheckpointHop]:
+    """X <-> Y is a cycle, and X also descends from an ordinary root R."""
+    return [
+        _hop("base", "R", _ROOT_D),
+        _hop("merged", "X", _CYC_X_D, [_ROOT_D, _CYC_Y_D]),
+        _hop("sft", "Y", _CYC_Y_D, _CYC_X_D),
+    ]
+
+
+def test_reported_cycle_does_not_walk_out_to_an_acyclic_parent() -> None:
+    """The reported path must be the cycle, never a walk to a root.
+
+    X's parents are R (emitted by Kahn's algorithm) and Y (on the cycle). R
+    sorts first, so a walk that followed every resolved parent reported
+    ``X -> R`` — a path that is not a cycle and does not name Y.
+    """
+    with pytest.raises(CyclicCheckpointChainError) as exc:
+        build_chain(_cycle_with_an_acyclic_parent())
+    cycle = exc.value.cycle
+    assert cycle[0] == cycle[-1], cycle
+    assert set(cycle) == {_CYC_X_D, _CYC_Y_D}
+    assert _ROOT_D not in cycle
+    assert _ROOT_D not in str(exc.value)
+
+
+def test_cycle_reached_from_a_downstream_hop_trims_the_lead_in() -> None:
+    """A hop hanging off the cycle is rejected too, but is not on the cycle."""
+    # Sorts first among the rejected hops, so the walk starts here.
+    downstream = _hop("rlhf", "Z", _DOWNSTREAM_D, _CYC_Y_D)
+    with pytest.raises(CyclicCheckpointChainError) as exc:
+        build_chain([*_cycle_with_an_acyclic_parent(), downstream])
+    cycle = exc.value.cycle
+    assert cycle[0] == cycle[-1], cycle
+    assert set(cycle) == {_CYC_X_D, _CYC_Y_D}
+    assert _DOWNSTREAM_D not in cycle
+
+
+def test_acyclic_multi_parent_chain_still_builds() -> None:
+    """The fix narrows only the error path: R -> X, R -> Y -> X is not a cycle."""
+    hops = [
+        _hop("merged", "X", _CYC_X_D, [_ROOT_D, _CYC_Y_D]),
+        _hop("sft", "Y", _CYC_Y_D, _ROOT_D),
+        _hop("base", "R", _ROOT_D),
+    ]
+    assert [h.checkpoint_id for h in build_chain(hops)] == ["R", "Y", "X"]
+    assert verify_chain(hops).acyclic is True
+
+
 def test_a_cycle_still_reports_that_every_parent_resolved() -> None:
     """That is precisely how the walk got far enough to find the cycle."""
     flags = verify_chain(

@@ -20,6 +20,7 @@ from collections.abc import Iterable
 
 from pydantic import BaseModel
 
+from .._refs import require_known_names, require_str_list
 from ..provenance import EvidenceSource, source_for_status
 
 #: Pillar statuses denoting a checked gap (evidence expected, absent) → unverifiable.
@@ -58,7 +59,7 @@ class ModelRiskFile(BaseModel):
 
 
 def _pillar(name: str, refs: Iterable[str], *, is_partial: bool) -> PillarEvidence:
-    ref_list = list(refs)
+    ref_list = require_str_list(name, refs)
     if not ref_list:
         status, reason = "missing", _MISSING_REASON.format(pillar=name)
     elif is_partial:
@@ -88,8 +89,13 @@ def build_model_risk_file(
     Each pillar's refs mark it ``complete``; an empty pillar is ``missing`` (with a reason); a
     pillar named in ``partial`` (and non-empty) is ``partial``. Nothing is fabricated or
     adjudicated.
+
+    Raises:
+        ValueError: a pillar or ``partial`` is not a list of non-empty strings, or ``partial``
+            names something that is not a pillar.
     """
-    partial_set = set(partial)
+    partial_set = set(require_str_list("partial", partial))
+    require_known_names("partial", partial_set, MODEL_RISK_PILLARS)
     inputs = {
         "development": development,
         "independent_validation": independent_validation,

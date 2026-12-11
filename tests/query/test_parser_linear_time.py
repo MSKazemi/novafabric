@@ -56,6 +56,15 @@ def test_a_malformed_predicate_is_rejected_quickly(text: str) -> None:
         parse_predicate(text)
 
 
+@pytest.mark.parametrize(
+    "text",
+    ["asset = a" + " " * _N + "b", "asset = a" + " and x" * _N],
+    ids=["blanks-inside-value", "repeated-connector"],
+)
+def test_the_connector_check_is_quick(text: str) -> None:
+    assert _elapsed(parse_predicate, text) < _BUDGET_S
+
+
 def test_a_long_run_of_blanks_in_where_is_split_quickly() -> None:
     assert _elapsed(parse_where, " " * _N) < _BUDGET_S
     assert _elapsed(parse_where, "asset = a" + " " * _N + "model = b") < _BUDGET_S

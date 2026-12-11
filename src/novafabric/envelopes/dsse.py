@@ -48,12 +48,40 @@ def unwrap_bundle(envelope: dict[str, Any]) -> bytes:
     return base64.b64decode(envelope["payload"])
 
 
-def verify_bundle_envelope(envelope: dict[str, Any], verify_fn: Any) -> bytes:
+def verify_bundle_envelope(
+    envelope: dict[str, Any], verify_fn: Any, payload_type: str = BUNDLE_PAYLOAD_TYPE
+) -> bytes:
     """Verify a bundle DSSE envelope and return the raw bundle bytes.
 
     ``verify_fn(pae_bytes, signature_bytes) -> bool`` performs the cryptographic check
-    (e.g. an Ed25519 public-key verify). Raises ``ValueError`` on signature failure.
-    Reuses :func:`novafabric.evidence.intoto.dsse_verify` for the PAE + signature check.
+    (e.g. an Ed25519 public-key verify). Reuses
+    :func:`novafabric.evidence.intoto.dsse_verify` for the PAE + signature check.
+
+    The envelope's ``payloadType`` must equal ``payload_type`` (the type
+    :func:`wrap_bundle` signs). The same key signs in-toto Statements and SLSA
+    provenance too; a valid signature over one of those is not a signed bundle, and
+    returning its payload as "bundle bytes" would be type confusion.
+
+    Raises:
+        ValueError: on a malformed envelope, a ``payloadType`` other than
+            ``payload_type``, or a signature that does not verify.
     """
+    if not isinstance(envelope, dict):
+        raise ValueError("DSSE envelope must be a JSON object")
+    declared = envelope.get("payloadType")
+    if declared != payload_type:
+        raise ValueError(
+            f"DSSE payloadType {declared!r} is not {payload_type!r}; "
+            "refusing to read another signed artifact as an Evidence Bundle"
+        )
+    signatures = envelope.get("signatures")
+    if (
+        not isinstance(envelope.get("payload"), str)
+        or not isinstance(signatures, list)
+        or not signatures
+        or not isinstance(signatures[0], dict)
+        or not isinstance(signatures[0].get("sig"), str)
+    ):
+        raise ValueError("malformed DSSE envelope: needs a payload string and a signature")
     dsse_verify(envelope, verify_fn)
     return unwrap_bundle(envelope)

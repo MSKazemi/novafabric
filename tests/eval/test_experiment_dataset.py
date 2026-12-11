@@ -99,3 +99,68 @@ def test_empty_dataset_raises(tmp_path: Path) -> None:
     path = _write(tmp_path, [""])
     with pytest.raises(DatasetError, match="no items"):
         load_dataset(path)
+
+
+def test_non_utf8_bytes_raise_dataset_error_with_line_number(tmp_path: Path) -> None:
+    # Line 2 holds a Latin-1 "é" (0xE9): a UnicodeDecodeError escaped as a traceback.
+    path = tmp_path / "items.jsonl"
+    path.write_bytes(
+        json.dumps({"item_id": "a"}).encode() + b"\n" + b'{"item_id": "caf\xe9"}\n'
+    )
+    with pytest.raises(DatasetError, match=r"items\.jsonl:2: not UTF-8 text") as info:
+        load_dataset(path)
+    assert isinstance(info.value.__cause__, UnicodeDecodeError)
+
+
+def test_utf16_file_raises_dataset_error_on_line_one(tmp_path: Path) -> None:
+    path = tmp_path / "items.jsonl"
+    path.write_text(json.dumps({"item_id": "a"}) + "\n", encoding="utf-16")
+    with pytest.raises(DatasetError, match=r":1: not UTF-8 text"):
+        load_dataset(path)
+
+
+def test_non_ascii_utf8_still_loads(tmp_path: Path) -> None:
+    path = _write(tmp_path, [json.dumps({"item_id": "café", "input": "naïve"}, ensure_ascii=False)])
+    loaded = load_dataset(path)
+    assert [item.item_id for item in loaded.items] == ["café"]
+    assert loaded.items[0].input == "naïve"
+
+
+def test_cli_reports_non_utf8_dataset_without_a_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    from _help_assert import strip_ansi
+    from typer.testing import CliRunner
+
+    from novafabric.cli.main import app
+
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "nfhome"))
+    monkeypatch.setenv("NOVAFABRIC_DB_PATH", str(tmp_path / "nfhome" / "registry.db"))
+    path = tmp_path / "items.jsonl"
+    path.write_bytes(b'{"item_id": "caf\xe9"}\n')
+    result = CliRunner().invoke(
+        app,
+        [
+            "experiment",
+            "run",
+            "--dataset",
+            str(path),
+            "--target",
+            "stub-agent@1.0.0",
+            "--runs-dir",
+            str(tmp_path / "runs"),
+            "--experiments-dir",
+            str(tmp_path / "exps"),
+            sys.executable,
+            "-c",
+            "print('x')",
+        ],
+    )
+    # A clean usage error (exit 2), not an exception, and nothing was run.
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert result.exit_code == 2
+    assert "not UTF-8 text" in " ".join(strip_ansi(result.output).split())
+    assert not (tmp_path / "runs").exists()
+    assert not (tmp_path / "exps").exists()

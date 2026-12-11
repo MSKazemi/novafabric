@@ -25,7 +25,9 @@ Four invariants from ADR-0153 shape every choice in this module:
 - **I-1 Record-only / never fetches.** NovaFabric records a fetch that already
   happened. It never fetches or re-fetches on its own behalf — this module
   imports no HTTP client, and verification is a pure function of the record.
-- **I-2 No payloads, no credentials.** The body is a ``sha256:`` digest; the
+- **I-2 No payloads, no credentials.** The body is a ``sha256:`` digest — a
+  ``body_content_hash`` of any other shape is refused, so the body cannot be
+  stored under the digest's name; the
   certificate is a leaf fingerprint, never a key. Cookies, bearer tokens, API
   keys and private keys must never reach the capsule through this path, and
   the guards below refuse them loudly rather than dropping them silently.
@@ -146,6 +148,10 @@ class InvalidRedirectChainError(Exception):
     """Raised when a redirect chain is not a redirect chain."""
 
 
+class PayloadMaterialError(Exception):
+    """Raised when something other than a digest is offered as the body digest (I-2)."""
+
+
 class RedirectHop(BaseModel):
     """One hop the fetch was redirected through, in the order it happened."""
 
@@ -170,7 +176,9 @@ class FetchProvenance(BaseModel):
     fetched_at: str
     #: ``sha256:`` of the DER-encoded leaf certificate. Never a key (I-2).
     tls_cert_fingerprint: str | None = None
-    #: ``sha256:`` of the response body. The body itself is not stored (I-2).
+    #: ``sha256:`` of the response body. The body itself is not stored (I-2):
+    #: anything other than ``sha256:<64 lowercase hex>`` raises
+    #: :class:`PayloadMaterialError`.
     body_content_hash: str | None = None
     #: RFC-3161 timestamp digest / WACZ / Memento URI the *agent* produced.
     #: NovaFabric references an archive; it does not create one.
@@ -204,6 +212,18 @@ class FetchProvenance(BaseModel):
             raise SecretMaterialError(
                 "tls_cert_fingerprint must be a sha256:<hex> digest of the leaf "
                 "certificate; raw certificate or key material is never stored"
+            )
+        # The body field is the one place a response body could ride into the
+        # capsule under a digest's name: a caller passing ``response.text``
+        # instead of ``digest_body(response.text)`` stored the whole body. The
+        # value is never echoed — it may be exactly the payload being refused.
+        if self.body_content_hash is not None and not _SHA256_REF.match(
+            self.body_content_hash
+        ):
+            raise PayloadMaterialError(
+                "body_content_hash must be a sha256:<64 lowercase hex> digest of the "
+                "response body (use digest_body()); the body itself is never stored "
+                "(ADR-0153 I-2)"
             )
         return self
 

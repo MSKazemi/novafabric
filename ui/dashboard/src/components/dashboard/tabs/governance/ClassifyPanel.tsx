@@ -23,16 +23,12 @@ interface ClassifyResult {
 
 function ClassifyResultPanel({
   result,
-  runId,
-  vocabulary,
 }: {
   result: ClassifyResult;
-  runId: string;
-  vocabulary: string;
 }) {
   const euConfig = EU_TIER_CONFIG[result.eu_ai_act_tier] ?? { label: result.eu_ai_act_tier, colorClass: 'text-[var(--color-text-muted)]' };
   const nistConfig = NIST_IMPACT_CONFIG[result.nist_rmf_impact] ?? { label: result.nist_rmf_impact, colorClass: 'text-[var(--color-text-muted)]' };
-  const cliCmd = `nova classify from-capsule <capsule_dir> --vocabulary ${vocabulary}`;
+  const cliCmd = 'nova classify from-capsule <capsule_dir>';
 
   return (
     <div className="space-y-3">
@@ -101,7 +97,8 @@ function ClassifyResultPanel({
           </div>
         </div>
         <p className="text-2xs text-[var(--color-text-faint)]">
-          Note: dashboard classification uses minimal capsule metadata. Run the CLI with a full system description file for detailed results.
+          Note: dashboard classification uses minimal capsule metadata. For detailed results, describe the system in a file and run{' '}
+          <code className="font-mono">nova classify run --input system.yaml</code>.
         </p>
       </div>
     </div>
@@ -202,7 +199,7 @@ export default function ClassifyPanel({ runIds }: { runIds: string[] }) {
       )}
 
       {result && (
-        <ClassifyResultPanel result={result} runId={runId.trim()} vocabulary={vocabulary} />
+        <ClassifyResultPanel result={result} />
       )}
     </section>
   );

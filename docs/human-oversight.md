@@ -87,7 +87,12 @@ Each receipt carries a `context_root`: a SHA-256 Merkle root over the ordered sh
 same way as the capsule's own Merkle root. `context verify` recomputes it, so reordering, dropping,
 or swapping a shown item is caught. The receipt lives in `capsule.yaml`, which the capsule seal
 covers, so the root is bound into the sealed capsule. A dangling `turn_ref`, two receipts for one
-turn, or a malformed stored record is a defect (exit 1), never skipped. All commands are read-only.
+turn, a shown item whose `rendered_at` is later than the receipt's `decided_at` (it was not on the
+screen when the human decided), a `decided_by` that is not the author of the human turn at
+`turn_ref`, or a malformed stored record is a defect (exit 1), never skipped. With no `decided_at`
+that ordering is reported as not checked (`shown_before_decision: null`); a receipt anchored to an
+agent or system turn reports `decider_is_turn_author: null` for the same reason. All commands are
+read-only.
 
 ## Consent, handoff, and acted-on-behalf (P3)
 

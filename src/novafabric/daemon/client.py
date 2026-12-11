@@ -12,6 +12,12 @@ socket, unreachable, or it *refuses* the run (``busy``, ``bad-op``,
 worker, so the fallback can never start a second copy of the workload. A daemon
 that disappears *after* accepting a run is reported as a failure (exit 1) and the
 workload is not re-run, because it may already have side effects.
+
+The client checks who it is talking to before it sends anything: the request
+carries the caller's whole environment and its stdin/stdout/stderr. A socket
+served by another user's process (a shared ``NOVAFABRIC_HOME``, a
+``NOVAFABRIC_CAPTURE_SOCKET`` in a shared directory) — or one whose owner cannot
+be read — gets nothing, and the run goes direct as for a refusal.
 """
 
 from __future__ import annotations
@@ -26,6 +32,7 @@ from typing import Any
 
 PROTO_VERSION = 1
 _HEADER = struct.Struct(">I")
+_UCRED = struct.Struct("iII")  # pid, uid, gid (Linux ``struct ucred``)
 
 
 class DaemonRefused(Exception):
@@ -62,6 +69,35 @@ def try_connect() -> socket.socket | None:
         return sock
     except OSError:
         return None
+
+
+def peer_uid(sock: socket.socket) -> int | None:
+    """UID of the process serving *sock* (``SO_PEERCRED``), or ``None`` if unknown.
+
+    On a connected ``AF_UNIX`` socket the kernel reports the credentials of the
+    process that called ``listen()`` — the daemon itself, not whoever owns the
+    socket file. ``None`` when the platform has no ``SO_PEERCRED`` or the query
+    fails; the caller treats that as "not verified", never as "ours".
+    """
+    option = getattr(socket, "SO_PEERCRED", None)
+    if option is None:
+        return None
+    try:
+        raw = sock.getsockopt(socket.SOL_SOCKET, option, _UCRED.size)
+        _pid, uid, _gid = _UCRED.unpack(raw)
+    except (OSError, struct.error):
+        return None
+    return int(uid)
+
+
+def _foreign_daemon_message(owner: int | None) -> str:
+    who = "an unknown user" if owner is None else f"uid {owner}"
+    return (
+        f"the capture daemon socket {resolve_socket_path()} is served by {who}, "
+        f"not by you (uid {os.getuid()}); sending it nothing and running the "
+        "workload directly via `nova capture --no-daemon`. Check "
+        "NOVAFABRIC_CAPTURE_SOCKET / NOVAFABRIC_HOME"
+    )
 
 
 def _write_frame(sock: socket.socket, obj: dict[str, Any]) -> None:
@@ -179,6 +215,13 @@ def main(argv: list[str] | None = None) -> int:
     sock = try_connect()
     if sock is None:
         os.execvp("nova", build_fallback_argv(command))  # pragma: no cover
+    owner = peer_uid(sock)
+    if owner != os.getuid():
+        # Checked before the first byte: the request carries the environment
+        # (tokens, keys) and this terminal's stdio descriptors.
+        _warn(_foreign_daemon_message(owner))
+        _close_quietly(sock)
+        os.execvp("nova", build_fallback_argv(command))
     try:
         _send_request(sock, command)
     except (OSError, ValueError):  # pragma: no cover - request never delivered

@@ -13,6 +13,7 @@ The safety properties under test:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -184,6 +185,58 @@ def test_list_pages_with_an_opaque_cursor(tmp_path: Path) -> None:
     assert seen == [(0, "r1"), (0, "r2"), (0, "r3"), (1, "r0")]
     assert pages == 2
     assert [c["capsule"] for c in scope.list_capsules(root=1)["capsules"]] == ["r0"]
+
+
+def _digest_name() -> str:
+    """A 64-hex capsule name (the bare-hex ``together-api-key`` rule masks it) that sorts
+    after ``0-run`` and before ``Z-run``."""
+    return "2" + hashlib.sha256(b"capsule").hexdigest()[1:]
+
+
+def test_a_name_the_redaction_pass_would_mask_does_not_break_paging(tmp_path: Path) -> None:
+    runs = tmp_path / "runs"
+    digest = _digest_name()
+    for name in ("0-run", digest, "Z-run", "b-run"):
+        write_capsule(runs, name)
+    scope = EvidenceScope.from_paths([runs])
+    seen: list[str] = []
+    pages: list[dict[str, object]] = []
+    cursor = None
+    while True:
+        page = scope.list_capsules(cursor=cursor, limit=1)
+        pages.append(page)
+        seen += [c["capsule"] for c in page["capsules"]]
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+    # Before the fix the digest came back masked, the next cursor was built from the
+    # mask, and "Z-run" (which sorts below "[") was never listed.
+    assert seen == ["0-run", "Z-run", "b-run"]
+    assert "[REDACTED" not in json.dumps(pages)
+    assert scope.list_capsules()["skipped_unaddressable"] == 1
+
+
+def test_a_skipped_masked_name_is_still_reachable_by_name(tmp_path: Path) -> None:
+    runs = tmp_path / "runs"
+    name = "NightlyRegressionSuiteBuild20261"  # 32 alphanumerics: the mistral-key shape
+    assert len(name) == 32
+    write_capsule(runs, name)
+    write_capsule(runs, "plain")
+    scope = EvidenceScope.from_paths([runs])
+    listed = scope.list_capsules()
+    assert [c["capsule"] for c in listed["capsules"]] == ["plain"]
+    assert listed["skipped_unaddressable"] == 1
+    assert scope.get_capsule_summary(name)["root"] == 0
+
+
+def test_ordinary_names_are_not_counted_as_unaddressable(tmp_path: Path) -> None:
+    runs = tmp_path / "runs"
+    names = ["01JEXAMPLE0000000000000000", "nightly-2026-12-11", "sha256-0123abcd"]
+    for name in names:
+        write_capsule(runs, name)
+    listed = EvidenceScope.from_paths([runs]).list_capsules()
+    assert [c["capsule"] for c in listed["capsules"]] == sorted(names)
+    assert listed["skipped_unaddressable"] == 0
 
 
 def test_list_reports_seal_presence(runs: Path, sealed: Callable[[Path, str], Path]) -> None:

@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import signal
 import socket
+import stat
 import struct
 from pathlib import Path
 from types import FrameType
@@ -20,6 +21,54 @@ from novafabric.daemon.worker import run_worker
 
 _SO_PEERCRED = getattr(socket, "SO_PEERCRED", 17)
 _UCRED = struct.Struct("iII")  # pid, uid, gid
+
+#: The accept loop reads each request itself, so a client that connects and sends
+#: nothing would stall every other capture. A real client sends at once.
+REQUEST_TIMEOUT_S = 10.0
+
+
+class DaemonSocketError(RuntimeError):
+    """The daemon will not use this socket path; nothing there was changed."""
+
+
+def _ensure_private_dir(path: Path) -> None:
+    """Create *path* with mode 0700, or accept it if it is already private to us.
+
+    An existing directory is never chmodded: with a socket path override it can
+    be the home directory or a shared one.
+    """
+    try:
+        path.mkdir(mode=0o700, parents=True)
+    except FileExistsError:
+        pass
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode):
+        problem = "it is not a real directory"
+    elif info.st_uid != os.geteuid():
+        problem = f"it is owned by uid {info.st_uid}, not by you"
+    elif info.st_mode & 0o077:
+        problem = f"mode {stat.S_IMODE(info.st_mode):04o} gives group or others access"
+    else:
+        return
+    raise DaemonSocketError(
+        f"refusing to put the capture daemon socket in {path}: {problem}. If the "
+        f"directory is only for the daemon, run `chmod 700 {path}`; otherwise point "
+        "NOVAFABRIC_CAPTURE_SOCKET into a directory that is."
+    )
+
+
+def _remove_stale_socket(path: Path) -> None:
+    """Unlink the socket a previous daemon of ours left at *path*, nothing else."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.geteuid():
+        raise DaemonSocketError(
+            f"refusing to replace {path}: it is not a socket of yours. Remove it, or "
+            "set NOVAFABRIC_CAPTURE_SOCKET to another path."
+        )
+    path.unlink()
 
 
 def peer_uid_ok(conn: socket.socket, allowed_uid: int) -> bool:
@@ -39,19 +88,20 @@ class CaptureDaemon:
         self.max_concurrency = max_concurrency
         self.allowed_uid = os.getuid() if allowed_uid is None else allowed_uid
         self._sock: socket.socket | None = None
+        self._bound: tuple[int, int] | None = None  # (st_dev, st_ino) we created
         self._active: set[int] = set()
         self._stop = False
 
     def bind(self) -> None:
-        self.socket_path.parent.mkdir(parents=True, exist_ok=True)
-        os.chmod(self.socket_path.parent, 0o700)
-        if self.socket_path.exists():
-            self.socket_path.unlink()
+        _ensure_private_dir(self.socket_path.parent)
+        _remove_stale_socket(self.socket_path)
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.bind(str(self.socket_path))
         os.chmod(self.socket_path, 0o600)
         sock.listen(128)
         self._sock = sock
+        info = self.socket_path.lstat()
+        self._bound = (info.st_dev, info.st_ino)
 
     def _reap(self, _signum: int, _frame: FrameType | None) -> None:
         while True:
@@ -96,11 +146,13 @@ class CaptureDaemon:
                 write_frame(conn, {"event": "error", "reason": "uid-denied"})
                 conn.close()
                 return
+            conn.settimeout(REQUEST_TIMEOUT_S)
             request = read_frame(conn)
             if request is None:  # bare probe / disconnect → no fork
                 conn.close()
                 return
-            if request.get("op") != "capture":
+            conn.settimeout(None)  # the worker reads the fds and signals
+            if not isinstance(request, dict) or request.get("op") != "capture":
                 write_frame(conn, {"event": "error", "reason": "bad-op"})
                 conn.close()
                 return
@@ -108,7 +160,8 @@ class CaptureDaemon:
                 write_frame(conn, {"event": "error", "reason": "busy"})
                 conn.close()
                 return
-        except OSError:
+        except (OSError, ValueError, RecursionError):
+            # Timed out, disconnected, or not a JSON frame: drop this client only.
             try:
                 conn.close()
             except OSError:
@@ -137,5 +190,10 @@ class CaptureDaemon:
             except OSError:
                 pass
             self._sock = None
-        if self.socket_path.exists():
-            self.socket_path.unlink()
+        bound, self._bound = self._bound, None
+        try:
+            info = self.socket_path.lstat()
+        except OSError:
+            return
+        if bound == (info.st_dev, info.st_ino):  # not a later daemon's socket
+            self.socket_path.unlink(missing_ok=True)

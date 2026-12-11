@@ -53,7 +53,37 @@ Legal holds (no own override)
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
+
+
+def abbreviate_home(path: str, home: str) -> str:
+    """*path* with a leading *home* replaced by ``~``, for paths written to a capsule.
+
+    Only whole path components match: ``/home/bob`` leaves ``/home/bobby`` and
+    ``/mnt/home/bob`` alone. A home of ``/`` (a container user without one)
+    abbreviates nothing.
+    """
+    home = home.rstrip(os.sep)
+    if not home:
+        return path
+    return re.sub(rf"^{re.escape(home)}(?={re.escape(os.sep)}|$)", "~", path)
+
+
+def current_dir() -> Path | None:
+    """The working directory, or ``None`` when it no longer exists.
+
+    Read it before the workload runs, which may remove or rename it.
+    """
+    try:
+        return Path.cwd()
+    except OSError:
+        return None
+
+
+def recorded_working_directory(cwd: Path | None) -> str:
+    """A capsule's ``working_directory`` for *cwd*, ``"unknown"`` for ``None``."""
+    return "unknown" if cwd is None else abbreviate_home(str(cwd), str(Path.home()))
 
 
 def nova_home() -> Path:

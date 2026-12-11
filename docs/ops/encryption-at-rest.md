@@ -54,7 +54,10 @@ Per-object envelope scheme (`src/novafabric/trust/envelope_encryption.py`):
    schema marker fields and decrypts. A stored object that is **not** an
    envelope raises `PlaintextObjectRefusedError`: the reader cannot tell
    "written before encryption was enabled" from "plaintext substituted by
-   someone with write access to the store". See
+   someone with write access to the store". A JSON object that carries the
+   marker fields but fails the envelope schema (a missing field, an unknown
+   `envelope_version`, a field of the wrong type) is not an envelope either and
+   gets the same refusal. See
    [§2.1](#21-migrating-a-store-that-already-holds-plaintext) for stores that
    genuinely hold pre-encryption objects.
 6. **Chain-log objects are never encrypted.** They are integrity metadata,
@@ -172,7 +175,17 @@ export NOVA_OBJECT_STORE_TENANT_KEK_DIR=/secure/tenant-keks
 
 Tenants **without** a `<tenant>.kek` file keep using the default KEK — zero
 change for existing deployments — and every pre-existing envelope stays
-readable forever (the `tenant_key_id` field is additive). The registry
+readable forever (the `tenant_key_id` field is additive).
+
+> **Removing a tenant's KEK does not stop new writes for that tenant.** The
+> fail-closed rule covers reads of envelopes that recorded the tenant's KEK.
+> After you delete `<tenant>.kek`, a process that had already used that
+> tenant's KEK fails its next write for the tenant, because the file is gone.
+> Otherwise (after any restart, and in the same process once a read of one of
+> the tenant's objects has hit the missing key) the tenant counts as one
+> without a KEK file: its new capsules are wrapped under the **default** KEK,
+> with no warning or log line, and anyone holding the default KEK can read
+> them. Stop the tenant's writes before you remove its KEK. The registry
 resolves tenants from the `capsules/{tenant}/…` key layout the store already
 uses. Customer-held cloud KMS keys (BYOK), rotation campaigns, and the
 maker-checker `tenant-keys shred` command are later ADR-0243 slices —
@@ -261,7 +274,15 @@ it yet.
       *without* the env vars gets the bare adapter and silently returns the
       stored envelope JSON (ciphertext) as the object's bytes — no error. A
       truthy flag without a KEK path refuses to start; a wrong KEK raises
-      `DekUnwrapError`.
+      `DekUnwrapError`. The KEK **file** is loaded once at startup: a path that
+      does not exist, cannot be read, or does not hold 32 raw bytes or 64 hex
+      characters refuses to start with `KekUnavailableError`. After that the
+      file is read again on every wrap and unwrap, so replacing it takes
+      effect in a running process at once, and a file removed or damaged
+      after startup fails each write with `DekWrapError` (nothing is written)
+      and each read with `DekUnwrapError`. Per-tenant `<tenant>.kek` files
+      are not loaded at startup. Do one encrypted write and read after every
+      deploy.
 - [ ] `NOVA_OBJECT_STORE_ALLOW_PLAINTEXT_READS` unset in steady state (set
       only for a documented migration window, see §2.1).
 - [ ] Documented owner for the KEK lifecycle. There is **no KEK rotation

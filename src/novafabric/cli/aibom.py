@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Annotated, Optional
 
@@ -25,21 +26,57 @@ _REGULATION = "EU Cyber Resilience Act (Regulation 2024/2847)"
 _AIBOM_FILENAME = "aibom.json"
 
 
-def _count_capsule_coverage(capsules_dir: Path) -> tuple[int, int]:
-    """Return (total_capsules, capsules_with_aibom)."""
+def _aibom_state(capsule: Path) -> str:
+    """``"missing"``, ``"valid"`` or ``"invalid"`` for a capsule's ``aibom.json``.
+
+    Valid means the file parses as a JSON object and passes
+    :meth:`AIBOMExporter.validate` (the ``nova aibom validate`` check). An empty,
+    corrupt or schema-invalid file, or one that cannot be read safely (a link, a
+    FIFO), is invalid: it used to count as coverage because it existed.
+    """
+    from novafabric._capsule_fs import CapsuleEntryError, read_required_capsule_member
+    from novafabric.compliance.export.aibom import AIBOMExporter
+
+    try:
+        text = read_required_capsule_member(
+            capsule / _AIBOM_FILENAME, operation="aibom status"
+        )
+    except (CapsuleEntryError, OSError):
+        return "invalid"
+    if text is None:
+        return "missing"
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        return "invalid"
+    if not isinstance(payload, dict):
+        return "invalid"
+    try:
+        errors = AIBOMExporter.validate(payload)
+    except (AttributeError, TypeError, ValueError):  # a nested field of the wrong type
+        return "invalid"
+    return "invalid" if errors else "valid"
+
+
+def _count_capsule_coverage(capsules_dir: Path) -> tuple[int, int, int]:
+    """Return (total_capsules, capsules_with_a_valid_aibom, capsules_with_an_invalid_one)."""
     if not capsules_dir.is_dir():
-        return 0, 0
+        return 0, 0, 0
     total = 0
     covered = 0
+    invalid = 0
     for entry in capsules_dir.iterdir():
         if not entry.is_dir():
             continue
         if not (entry / "capsule.yaml").exists():
             continue
         total += 1
-        if (entry / _AIBOM_FILENAME).exists():
+        state = _aibom_state(entry)
+        if state == "valid":
             covered += 1
-    return total, covered
+        elif state == "invalid":
+            invalid += 1
+    return total, covered, invalid
 
 
 @aibom_app.command("generate")
@@ -217,25 +254,38 @@ def aibom_status_cmd(
 ) -> None:
     """Show AI-SBOM compliance status and EU CRA readiness.
 
-    Reports whether the capsule contains the AI component metadata required
-    by the EU Cyber Resilience Act SBOM mandate (deadline 2026-09-11).
+    Reports how many capsules in a capsule store carry a valid aibom.json, the
+    AI component metadata required by the EU Cyber Resilience Act SBOM mandate
+    (deadline 2026-09-11). A capsule counts as covered only when its aibom.json
+    passes the `nova aibom validate` check; an empty, corrupt or schema-invalid
+    one is reported as invalid and is not coverage. A --capsules-dir that is
+    not a directory exits 1.
 
-    Scope: single capsule.
+    Scope: one capsule store (every capsule directly under --capsules-dir).
 
     \b
     Examples:
-      nova aibom status path/to/my-capsule/
+      nova aibom status
+      nova aibom status --capsules-dir ~/novafabric-data/capsules
     """
+    if capsules_dir is not None and not capsules_dir.is_dir():
+        console.print(f"[red]✗[/red] Capsules directory not found: {capsules_dir}")
+        raise typer.Exit(code=1)
     resolved_dir = (capsules_dir or default_capsule_dir()).resolve()
-    total, covered = _count_capsule_coverage(resolved_dir)
+    total, covered, invalid = _count_capsule_coverage(resolved_dir)
 
     if total == 0:
         coverage_str = "[dim]no capsules found[/dim]"
     elif covered == total:
         coverage_str = f"[green]{covered}/{total} (complete)[/green]"
     else:
-        missing = total - covered
-        coverage_str = f"[yellow]{covered}/{total} — {missing} capsule(s) missing AIBOM[/yellow]"
+        missing = total - covered - invalid
+        gaps = []
+        if missing:
+            gaps.append(f"{missing} capsule(s) missing AIBOM")
+        if invalid:
+            gaps.append(f"{invalid} invalid AIBOM(s), not counted")
+        coverage_str = f"[yellow]{covered}/{total} — {', '.join(gaps)}[/yellow]"
 
     table = Table(title="AI-SBOM / CRA Compliance Status", show_header=False)
     table.add_column("Key", style="bold")
@@ -251,6 +301,12 @@ def aibom_status_cmd(
         console.print(
             "\n[dim]Run [bold]nova export-aibom <capsule_dir> --output "
             f"<capsule_dir>/{_AIBOM_FILENAME}[/bold] for each uncovered capsule.[/dim]"
+        )
+    if invalid:
+        console.print(
+            "[dim]See why with [bold]nova aibom validate <capsule_dir>/"
+            f"{_AIBOM_FILENAME}[/bold]; replace it with [bold]nova aibom generate "
+            "<capsule_dir> --force[/bold].[/dim]"
         )
 
 

@@ -136,6 +136,19 @@ def check_operator_ref(value: Any) -> str:
     return value
 
 
+def _finite(value: int | float) -> bool:
+    """``math.isfinite`` that answers ``False`` for an int past float range.
+
+    ``math.isfinite`` converts an int to float first, so a recorded
+    ``latency_ms`` of 10**400 raised ``OverflowError`` — not a named error,
+    and not one pydantic or ``nova embodied teleop list`` catches.
+    """
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 def _has_letters_after_scheme(value: str) -> bool:
     body = value.split(":", 1)[-1]
     return any(ch.isalpha() for ch in body)
@@ -197,7 +210,7 @@ class TeleopHandoff(BaseModel):
     def _check_latency(cls, value: Any) -> Any:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise InvalidLatencyError("latency_ms must be a number of milliseconds")
-        if not math.isfinite(value) or value < 0 or value > MAX_LATENCY_MS:
+        if not _finite(value) or value < 0 or value > MAX_LATENCY_MS:
             raise InvalidLatencyError(
                 f"latency_ms must be finite and within [0, {MAX_LATENCY_MS:.0f}] "
                 "milliseconds; a larger value is a unit error, not a measurement"

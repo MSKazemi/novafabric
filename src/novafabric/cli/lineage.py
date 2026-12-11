@@ -9,6 +9,7 @@ from typing import Annotated, Any, Optional
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.tree import Tree
 
 from novafabric.lineage._importer import (
@@ -315,7 +316,11 @@ def time_travel_cmd(
       nova lineage time-travel my-agent@v1.0 --asof 2026-05-01T12:00:00Z --output json
     """
     store = _get_store()
-    results = store.time_travel(ref=ref, asof=asof, kind=kind)
+    try:
+        results = store.time_travel(ref=ref, asof=asof, kind=kind)
+    except ValueError as exc:
+        console.print(f"x --asof is {exc}", style="red", markup=False, highlight=False)
+        raise typer.Exit(code=1) from None
     if output == "json":
         typer.echo(json.dumps(results, indent=2))
     else:
@@ -377,7 +382,7 @@ def import_cmd(
 def _print_import_result(r: ImportResult) -> None:
     if r.skipped:
         msg = r.warning or "no lineage.jsonl"
-        console.print(f"[yellow]![/yellow] skipped {r.capsule_run_id} ({msg})")
+        console.print(f"[yellow]![/yellow] skipped {r.capsule_run_id} ({escape(msg)})")
     else:
         console.print(
             f"[green]ok[/green] indexed {r.capsule_run_id} "

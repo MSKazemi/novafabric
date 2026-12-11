@@ -221,6 +221,12 @@ def _query_error() -> type[Exception]:
     return QueryIndexError
 
 
+def _agent_graph_error() -> type[Exception]:
+    from novafabric.agent_graph.errors import GraphSourceUnreadableError
+
+    return GraphSourceUnreadableError
+
+
 def _diff_error() -> type[Exception]:
     from novafabric.diff._engine import CapsuleFileError
 
@@ -238,7 +244,12 @@ READERS: dict[str, Reader] = {
     "query-index": Reader(_query_index, scan=True, refusals=(_query_error(),)),
     "openlineage": Reader(_lineage_facets, target="capsule.yaml", marker=RUN),
     "annex-iv": Reader(_annex_iv, target="capsule.yaml", marker=RUN),  # refuses
-    "agent-graph": Reader(_agent_graph, target="tool-calls.jsonl", marker="real_tool"),
+    "agent-graph": Reader(
+        _agent_graph,
+        target="tool-calls.jsonl",
+        refusals=(_agent_graph_error(),),
+        marker="real_tool",
+    ),
     "export-html": Reader(_viewer),
     "export-html-cli": Reader(_viewer_cli, target="tool-calls.jsonl"),
     "kg-consumer": Reader(_kg_consumer, scan=True),

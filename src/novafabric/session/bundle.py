@@ -33,7 +33,8 @@ Guarantees:
 - **Verification is total** — every listed digest recomputed, unlisted
   files rejected, ``session.json`` digest and ordering re-checked, every
   member's ``capsule.yaml`` digest matched to its ``capsule_ref`` and its
-  Merkle root recomputed.
+  Merkle root recomputed. A ``session.json`` with no members fails, as
+  export refuses to write one.
 - **Import is guarded** — absolute / ``..`` / backslash / drive-letter member
   names, duplicates, symlink entries, entries whose compression ratio marks
   them as a zip bomb, and archives past the entry-count or byte ceilings are
@@ -657,6 +658,13 @@ def _check_session(payload: Path, index: dict[str, Any], report: SessionBundleVe
 
     indexed = {str(m.get("run_id")): m for m in index.get("members") or []}
     report.members = len(manifest.member_runs)
+    if not manifest.member_runs:
+        # Export refuses an empty session for exactly this reason; a bundle
+        # carrying none has nothing to verify and must not read as PASSED.
+        report.problems.append(
+            f"{SESSION_MANIFEST_FILENAME} has no members — an empty session bundle "
+            "proves nothing (export never writes one)"
+        )
     for member in manifest.member_runs:
         entry = indexed.pop(member.run_id, None)
         if entry is None or not _ULID_RE.match(member.run_id):

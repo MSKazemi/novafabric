@@ -4,13 +4,14 @@ Merges the hash-chained delivery audit log (`alert.delivery` entries carry
 endpoint_id/outcome/attempts) with recent `ops.*` events from the durable
 `events.jsonl` (emitted-but-maybe-undelivered ⇒ outcome ``emitted``), sorted
 newest-first and capped at ``limit``. Bounded read; never 500s on missing
-files.
+files, and a log that exists but cannot be read is a 503, never "no alerts".
 """
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -121,7 +122,9 @@ def test_empty_returns_empty_shape(client: TestClient) -> None:
     r = client.get("/api/alerts/recent", headers=AUTH_HEADERS)
     assert r.status_code == 200
     data = r.json()
-    assert data == {"alerts": [], "total": 0, "alerting_configured": False}
+    assert data == {
+        "alerts": [], "total": 0, "alerting_configured": False, "truncated": False
+    }
 
 
 def test_delivery_audit_entry_surfaces(
@@ -194,7 +197,9 @@ def test_non_ops_events_in_log_are_ignored(
     )
     monkeypatch.setenv("NOVA_EVENTS_LOG", str(events_path))
     r = client.get("/api/alerts/recent", headers=AUTH_HEADERS)
-    assert r.json() == {"alerts": [], "total": 0, "alerting_configured": False}
+    assert r.json() == {
+        "alerts": [], "total": 0, "alerting_configured": False, "truncated": False
+    }
 
 
 def test_delivered_event_not_double_counted(
@@ -310,6 +315,148 @@ def test_missing_files_never_500(
     r = client.get("/api/alerts/recent", headers=AUTH_HEADERS)
     assert r.status_code == 200
     assert r.json()["total"] == 0
+
+
+def _assert_unread_is_503(r: Any, *, where: str, path: Path) -> None:
+    """An unread log is a 503 naming the operation, never an empty 200 or the path."""
+    assert r.status_code == 503
+    detail = r.json()["detail"]
+    assert detail.startswith(f"{where} failed")
+    assert "error ref" in detail
+    assert str(path) not in r.text
+    assert "alerts" not in r.json()
+
+
+def test_unreadable_audit_log_is_503_not_an_empty_feed(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A log that exists but cannot be read is not "no alerts" (A23)."""
+    audit_path = tmp_path / "audit-is-a-dir"
+    audit_path.mkdir()  # exists, but opening it for reading raises
+    monkeypatch.setenv("NOVA_ALERTS_AUDIT_LOG", str(audit_path))
+    r = client.get("/api/alerts/recent", headers=AUTH_HEADERS)
+    _assert_unread_is_503(r, where="reading the alert audit log", path=audit_path)
+
+
+def test_unreadable_events_log_is_503_even_when_the_audit_log_read(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Half a feed is not presented as the whole one: the delivery rows that did
+    read are not returned on their own."""
+    _seed_delivery(tmp_path / "audit.jsonl", event_id="READ-OK")
+    events_path = tmp_path / "events-is-a-dir"
+    events_path.mkdir()
+    monkeypatch.setenv("NOVA_EVENTS_LOG", str(events_path))
+    r = client.get("/api/alerts/recent", headers=AUTH_HEADERS)
+    _assert_unread_is_503(r, where="reading the events log", path=events_path)
+
+
+def test_a_missing_events_log_beside_a_readable_audit_log_still_lists_deliveries(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Missing is not unreadable: an events log that was never written is empty."""
+    _seed_delivery(tmp_path / "audit.jsonl", event_id="READ-OK")
+    monkeypatch.setenv("NOVA_EVENTS_LOG", str(tmp_path / "never-written.jsonl"))
+    r = client.get("/api/alerts/recent", headers=AUTH_HEADERS)
+    assert r.status_code == 200
+    assert [a["outcome"] for a in r.json()["alerts"]] == ["delivered"]
+    assert r.json()["total"] == 1
+
+
+# --------------------------------------------------------------------------- #
+# Byte cap: a poll never reads the whole audit log, and says when it stopped
+# --------------------------------------------------------------------------- #
+
+_FILLER = b'{"filler": "' + b"x" * 200 + b'"}\n'  # not an AuditEntry: skipped
+
+
+def _append_filler(path: Path, n_bytes: int) -> None:
+    with path.open("ab") as fh:
+        for _ in range(n_bytes // len(_FILLER) + 1):
+            fh.write(_FILLER)
+
+
+def _append_audit_filler(path: Path, n_bytes: int) -> None:
+    """Valid chained entries that are not deliveries, so later appends still chain."""
+    log = AuditLog(path)
+    start = path.stat().st_size if path.exists() else 0
+    while (path.stat().st_size if path.exists() else 0) - start <= n_bytes:
+        log.append(
+            event_type=AuditEventType.HOLD_CREATE,
+            actor="filler",
+            resource_id="reg",
+            details={"pad": "y" * 200},
+        )
+
+
+def test_delivery_older_than_the_byte_window_is_reported_truncated(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delivery buried under more than the window of other entries is not read,
+    and the response says so instead of claiming the feed is complete."""
+    from novafabric.serve.routers import alerts as alerts_module
+
+    monkeypatch.setattr(alerts_module, "MAX_ALERT_SCAN_BYTES", 4096)
+    audit_path = tmp_path / "audit.jsonl"
+    _seed_delivery(audit_path, event_id="OLD")
+    _append_filler(audit_path, 3 * 4096)
+    r = client.get("/api/alerts/recent", headers=AUTH_HEADERS)
+    assert r.status_code == 200
+    data = r.json()
+    assert data["alerts"] == []
+    assert data["truncated"] is True
+
+
+def test_delivery_inside_the_byte_window_is_listed_and_not_truncated_when_cap_met(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Older bytes exist, but the row cap was met inside the window: nothing missing."""
+    from novafabric.serve.routers import alerts as alerts_module
+
+    monkeypatch.setattr(alerts_module, "MAX_ALERT_SCAN_BYTES", 4096)
+    audit_path = tmp_path / "audit.jsonl"
+    _append_audit_filler(audit_path, 3 * 4096)  # old bytes beyond the window
+    _seed_delivery(audit_path, event_id="NEW-1")
+    _seed_delivery(audit_path, event_id="NEW-2")
+    # limit=1 → scan cap 2: both deliveries sit inside the window, so the scan
+    # stops on the row cap before the window runs out.
+    r = client.get("/api/alerts/recent", params={"limit": 1}, headers=AUTH_HEADERS)
+    data = r.json()
+    assert data["total"] == 2
+    assert len(data["alerts"]) == 1
+    assert data["truncated"] is False
+
+
+def test_small_log_that_fits_the_window_is_not_truncated(
+    client: TestClient, tmp_path: Path
+) -> None:
+    _seed_delivery(tmp_path / "audit.jsonl", event_id="ONLY")
+    data = client.get("/api/alerts/recent", headers=AUTH_HEADERS).json()
+    assert data["total"] == 1
+    assert data["truncated"] is False
+
+
+def test_events_log_window_also_reports_truncation(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.serve.routers import alerts as alerts_module
+
+    monkeypatch.setattr(alerts_module, "MAX_ALERT_SCAN_BYTES", 4096)
+    events_path = tmp_path / "events.jsonl"
+    _write_events(
+        events_path, [_ops_event(event_id="E-OLD", occurred_at="2026-07-17T10:00:00.000000Z")]
+    )
+    _append_filler(events_path, 3 * 4096)
+    monkeypatch.setenv("NOVA_EVENTS_LOG", str(events_path))
+    data = client.get("/api/alerts/recent", headers=AUTH_HEADERS).json()
+    assert data["alerts"] == []
+    assert data["truncated"] is True
+
+
+def test_the_default_byte_cap_is_eight_mebibytes() -> None:
+    from novafabric.serve.routers.alerts import MAX_ALERT_SCAN_BYTES
+
+    assert MAX_ALERT_SCAN_BYTES == 8 * 1024 * 1024
 
 
 # --------------------------------------------------------------------------- #

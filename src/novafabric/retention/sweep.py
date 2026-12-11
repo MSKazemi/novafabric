@@ -28,6 +28,8 @@ from __future__ import annotations
 import fnmatch
 import json
 import logging
+import os
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, Mapping
@@ -37,7 +39,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from novafabric._capsule_fs import (
     CapsuleEntryError,
-    read_capsule_member_or_none,
+    read_capsule_file,
     read_capsule_text,
 )
 from novafabric.retention.models import (
@@ -146,26 +148,95 @@ def _read_manifest(manifest_path: Path) -> dict[str, object]:
     return data
 
 
+class RedactionManifestUnreadableError(Exception):
+    """A capsule's ``redaction_manifest.json`` exists but cannot be used.
+
+    A link, a special file, an over-size or undecodable file, bad JSON, or JSON
+    of the wrong shape. The subjects whose PII the capsule encrypted are then
+    unknown, which is not the same as "none": a crypto-shred must not act on
+    the capsule, nor destroy a key the capsule may still need.
+    """
+
+    def __init__(self, path: Path, reason: str) -> None:
+        super().__init__(f"{path}: {reason}")
+        self.path = path
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class UnreadableCapsule:
+    """A capsule directory whose manifest cannot be read: its contents are unknown."""
+
+    path: Path
+    reason: str
+
+    @property
+    def name(self) -> str:
+        return self.path.name
+
+
+@dataclass(frozen=True)
+class CapsuleInventory:
+    """Every capsule directory a sweep found, readable or not.
+
+    ``items`` are the capsules the planner may act on. ``unreadable`` are
+    directories with a manifest the sweep could not read: never acted on, but a
+    crypto-shred is refused while any is present, because one of them may carry
+    the subject whose key would be destroyed.
+    """
+
+    items: list[SweepItem]
+    unreadable: list[UnreadableCapsule] = field(default_factory=list)
+
+
+def _redaction_manifest_present(path: Path) -> bool:
+    """True when any directory entry is at *path* (a dangling link included).
+
+    Only a truly absent entry means "no bookkeeping"; an entry that cannot even
+    be examined is unreadable bookkeeping, not absent bookkeeping.
+    """
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as exc:
+        raise RedactionManifestUnreadableError(path, f"cannot be examined: {exc}") from exc
+    return True
+
+
 def _envelope_subject_refs(capsule_dir: Path) -> list[str]:
     """Subject HMACs whose PII ``nova capture --pii-subject`` encrypted in this capsule.
 
     Read from ``redaction_manifest.json`` entries with ``protection: envelope``
     (ADR-0314 D5; only capsules captured with ``--pii-subject`` have them). The
     raw subject id is never in the capsule; it is resolved against ``dek.db``
-    with ``NOVA_PII_PEPPER`` at apply time. Unreadable or absent bookkeeping
-    yields ``[]``.
+    with ``NOVA_PII_PEPPER`` at apply time. Absent bookkeeping yields ``[]``.
+
+    Raises:
+        RedactionManifestUnreadableError: the file is present but is a link, a
+            special file, over-size, not UTF-8, not JSON, or not shaped as
+            ``{"entries": [...]}``. "Unknown subjects" is never read as "none".
     """
     path = capsule_dir / REDACTION_MANIFEST
-    text = read_capsule_member_or_none(
-        path, operation="a retention sweep", max_bytes=MAX_SWEEP_FILE_BYTES
-    )
-    if text is None:
+    if not _redaction_manifest_present(path):
         return []
     try:
-        entries = json.loads(text).get("entries") or []
-    except (ValueError, AttributeError) as exc:
-        log.warning("retention: unreadable %s: %s", path, exc)
-        return []
+        # No link, FIFO or device is followed, and the read is bounded (R6 helpers).
+        text = read_capsule_text(
+            capsule_dir,
+            REDACTION_MANIFEST,
+            operation="a retention sweep",
+            max_bytes=MAX_SWEEP_FILE_BYTES,
+        )
+        data = json.loads(text)
+    except (OSError, ValueError, CapsuleEntryError) as exc:
+        # OSError includes a file removed between lstat and open: fail closed.
+        raise RedactionManifestUnreadableError(path, str(exc)) from exc
+    if not isinstance(data, dict):
+        raise RedactionManifestUnreadableError(path, "not a JSON object")
+    entries = data.get("entries") or []
+    if not isinstance(entries, list):
+        raise RedactionManifestUnreadableError(path, "'entries' is not a list")
     refs = {
         str(e["subject_id_hmac"])
         for e in entries
@@ -174,26 +245,99 @@ def _envelope_subject_refs(capsule_dir: Path) -> list[str]:
     return sorted(refs)
 
 
-def _manifest_paths(capsule_dir: Path) -> list[Path]:
+#: Plan / record reason for a capsule whose manifest names another run.
+IDENTITY_MISMATCH = "identity_mismatch"
+#: Plan / record reason for a NovaSeal-sealed capsule a purge leaves alone.
+SEALED_SKIPPED = "sealed_capsule"
+
+
+def _identity_error(data: Mapping[str, object], item_dir: Path) -> str | None:
+    """``identity_mismatch: …`` when the manifest's ``run_id`` is not the directory name.
+
+    WORM locks are keyed by run id while a purge removes the directory: a capsule
+    whose manifest names another run would be looked up under the wrong key and
+    could dodge its lock. Such a capsule is refused, never acted on. A manifest
+    without a ``run_id`` is keyed on its directory name alone.
+    """
+    raw = data.get("run_id")
+    if raw is None or str(raw) == item_dir.name:
+        return None
+    shown = str(raw)[:120]
+    return f"{IDENTITY_MISMATCH}: manifest run_id {shown!r} is not the directory {item_dir.name!r}"
+
+
+def is_sealed(item_dir: Path) -> bool:
+    """The seal check ``nova capsule delete`` makes (a ``.seal/`` directory present)."""
+    from novafabric.server.capsule_delete import sealed_capsule  # noqa: PLC0415
+
+    return sealed_capsule(item_dir.parent, item_dir.name)
+
+
+#: The sealed manifest: its DSSE payload is what the seal signs.
+SEALED_MANIFEST = ".seal/manifest.dsse"
+
+
+def read_seal_root_digest(item_dir: Path) -> str | None:
+    """``sha256:<hex>`` of the DSSE payload of ``.seal/manifest.dsse``, or ``None``.
+
+    The payload digest is the sealed capsule's id (ADR-0251 §2): it commits to
+    the signed manifest and, through its ``evidence_digests``, to every sealed
+    file. ``None`` when the envelope is absent, a link, special, over-size or
+    undecodable; a purge then refuses to delete the capsule without it.
+    """
+    from novafabric.trust.novaseal.capsule_verify import derive_capsule_id  # noqa: PLC0415
+
+    try:
+        # No link, FIFO or device is followed, and the read is bounded (R6 helpers).
+        data = read_capsule_file(
+            item_dir,
+            SEALED_MANIFEST,
+            operation="a retention sweep",
+            max_bytes=MAX_SWEEP_FILE_BYTES,
+        )
+    except (OSError, CapsuleEntryError) as exc:
+        log.warning("retention: cannot read %s/%s: %s", item_dir, SEALED_MANIFEST, exc)
+        return None
+    digest = derive_capsule_id(data)
+    return f"sha256:{digest}" if digest else None
+
+
+def _manifest_paths(capsule_dir: Path) -> tuple[list[Path], list[Path]]:
     """One manifest per capsule directory; ``capsule.json`` wins when both exist.
 
     Preferring ``capsule.json`` keeps a directory that has both manifests swept
-    exactly as before ``capsule.yaml`` was enumerated.
+    exactly as before ``capsule.yaml`` was enumerated. The second list holds the
+    linked run directories, which are never read through.
     """
     found: dict[Path, Path] = {}
+    linked: set[Path] = set()
     for name in (MANIFEST_YAML, MANIFEST_JSON):  # JSON last, so it overrides
         for manifest_path in capsule_dir.glob(f"*/{name}"):
             if manifest_path.parent.is_symlink():
                 # A linked run directory is not a capsule this sweep owns: never
                 # expire, purge or shred through a link.
                 log.warning("retention: skipping linked capsule dir %s", manifest_path.parent)
+                linked.add(manifest_path.parent)
                 continue
             found[manifest_path.parent] = manifest_path
-    return [found[d] for d in sorted(found)]
+    return [found[d] for d in sorted(found)], sorted(linked)
 
 
 def enumerate_capsules(capsule_dir: Path) -> list[SweepItem]:
-    """Enumerate sweepable capsules: ``<capsule_dir>/<run_id>/capsule.{json,yaml}``.
+    """The readable capsules under *capsule_dir* (:func:`scan_capsules` ``.items``).
+
+    A crypto-shred must not use this alone: it drops the capsules whose manifest
+    cannot be read, and a key shared with one of them is not safe to destroy.
+    """
+    return scan_capsules(capsule_dir).items
+
+
+def scan_capsules(capsule_dir: Path) -> CapsuleInventory:
+    """Inventory sweepable capsules: ``<capsule_dir>/<run_id>/capsule.{json,yaml}``.
+
+    An item's id is its directory name. A manifest whose ``run_id`` differs
+    carries ``identity_error`` and is refused by :func:`plan_sweep`; ``sealed``
+    records a NovaSeal ``.seal/`` directory.
 
     Matching attributes are read from the capsule manifest:
     ``deployment_environment`` (``metadata.deployment_environment`` in
@@ -203,13 +347,27 @@ def enumerate_capsules(capsule_dir: Path) -> list[SweepItem]:
     refs in ``redaction_manifest.json``, and ``alias`` (matched by the ``asset``
     predicate). Each item records which manifest it came from: whether ``apply``
     may act on a ``capsule.yaml`` capsule is decided by the policy
-    (:func:`split_by_scope`). Unreadable manifests are skipped with a warning —
-    a broken capsule is never deleted by accident.
+    (:func:`split_by_scope`).
+
+    A capsule whose manifest cannot be read is never an item — a broken capsule
+    is never deleted by accident — but it is listed in ``unreadable``, so a
+    crypto-shred can tell "no other capsule carries this subject" from "some
+    capsule could not be read". An item whose ``redaction_manifest.json`` is
+    present but unusable carries ``redaction_manifest_error``. A linked run
+    directory holding a manifest is never followed: it is listed in
+    ``unreadable`` too.
     """
-    items: list[SweepItem] = []
+    inventory = CapsuleInventory(items=[])
     if not capsule_dir.is_dir():
-        return items
-    for manifest_path in _manifest_paths(capsule_dir):
+        return inventory
+    items = inventory.items
+    manifest_paths, linked = _manifest_paths(capsule_dir)
+    # A linked run directory is never read through, so its subjects are unknown.
+    inventory.unreadable.extend(
+        UnreadableCapsule(path=d, reason="linked capsule directory (not followed)")
+        for d in linked
+    )
+    for manifest_path in manifest_paths:
         try:
             data = _read_manifest(manifest_path)
             created_at = _parse_created_at(data["created_at"])
@@ -217,6 +375,9 @@ def enumerate_capsules(capsule_dir: Path) -> list[SweepItem]:
             OSError, ValueError, KeyError, TypeError, yaml.YAMLError, CapsuleEntryError
         ) as exc:
             log.warning("retention: skipping unreadable capsule %s: %s", manifest_path, exc)
+            inventory.unreadable.append(
+                UnreadableCapsule(path=manifest_path.parent, reason=str(exc)[:200])
+            )
             continue
         manifest: ManifestName = (
             MANIFEST_JSON if manifest_path.name == MANIFEST_JSON else MANIFEST_YAML
@@ -232,9 +393,20 @@ def enumerate_capsules(capsule_dir: Path) -> list[SweepItem]:
         alias = data.get("alias")
         item_dir = manifest_path.parent
         subject = metadata.get("pii_subject_id")
+        refs_error: str | None = None
+        try:
+            refs = _envelope_subject_refs(item_dir)
+        except RedactionManifestUnreadableError as exc:
+            log.warning("retention: unreadable %s: %s", exc.path, exc.reason)
+            refs, refs_error = [], exc.reason[:200]
         items.append(
             SweepItem(
-                item_id=str(data.get("run_id", item_dir.name)),
+                # The directory name, never the manifest's run_id: the purge removes
+                # the directory, so the WORM lock lookup, the receipt name and the
+                # audit record must all key on it (see identity_error).
+                item_id=item_dir.name,
+                identity_error=_identity_error(data, item_dir),
+                sealed=is_sealed(item_dir),
                 created_at=created_at,
                 path=item_dir,
                 manifest=manifest,
@@ -242,11 +414,12 @@ def enumerate_capsules(capsule_dir: Path) -> list[SweepItem]:
                 tags=tags,
                 asset_ids=[str(alias)] if alias else [],
                 pii_subject_id=str(subject) if subject is not None else None,
-                pii_subject_refs=_envelope_subject_refs(item_dir),
+                pii_subject_refs=refs,
+                redaction_manifest_error=refs_error,
                 expired=(item_dir / EXPIRED_MARKER).exists(),
             )
         )
-    return items
+    return inventory
 
 
 def split_by_scope(
@@ -332,11 +505,18 @@ def plan_sweep(
     bindings: list[RetentionBinding],
     holds: HoldContext,
     now: datetime | None = None,
+    *,
+    include_sealed: bool = False,
 ) -> list[PlannedDecision]:
     """Compute the sweep plan: one :class:`PlannedDecision` per actionable item.
 
     Items that match no binding, are not yet due, or are already in their
     terminal state (idempotency, ADR-0134 D2) produce no decision.
+
+    A due item whose manifest ``run_id`` is not its directory name is refused
+    (``identity_mismatch``) before any other check. A due purge of a NovaSeal-sealed
+    capsule is skipped (``sealed_capsule``) unless *include_sealed*, the same
+    refusal ``nova capsule delete`` makes.
     """
     now = now or datetime.now(tz=timezone.utc)
     decisions: list[PlannedDecision] = []
@@ -394,6 +574,12 @@ def plan_sweep(
                 worm_locked_until=worm_locked_until,
             )
 
+        # A capsule whose manifest names another run: the lock lookup and the
+        # purge would not agree on which capsule this is. Never acted on.
+        if item.identity_error is not None:
+            decisions.append(_make(Decision.HELD, item.identity_error))
+            continue
+
         # --- D4: holds always win, in fixed precedence -------------------
         if holds.active_hold_ids or primary.legal_hold:
             decisions.append(_make(Decision.HELD, "legal_hold_active"))
@@ -404,6 +590,9 @@ def plan_sweep(
             continue
         if action is RetentionAction.PURGE and holds.deletion_mode == "prohibited":
             decisions.append(_make(Decision.HELD, "deletion_prohibited"))
+            continue
+        if action is RetentionAction.PURGE and item.sealed and not include_sealed:
+            decisions.append(_make(Decision.HELD, SEALED_SKIPPED))
             continue
 
         decisions.append(_make(Decision.DUE))

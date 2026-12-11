@@ -8,13 +8,14 @@ ADR-0092 (extends ADR-0020).
 from __future__ import annotations
 
 import os
+import signal
 import socket
 
 import typer
 from rich.console import Console
 
 from novafabric._paths import daemon_run_dir, daemon_socket_path
-from novafabric.daemon.server import CaptureDaemon
+from novafabric.daemon.server import _SO_PEERCRED, _UCRED, CaptureDaemon, DaemonSocketError
 
 app = typer.Typer(help="Control the warm capture daemon (resident emitter).")
 console = Console()
@@ -33,6 +34,28 @@ def _socket_alive() -> bool:
         return False
 
 
+def _listener_pid() -> int | None:
+    """PID of the process listening on the daemon socket, or ``None`` if none is.
+
+    Read from the socket's peer credentials (``SO_PEERCRED`` on a connected
+    unix socket names the process that called ``listen()``), so it is the daemon
+    actually serving captures — never a PID copied from a pidfile that a killed
+    or crashed daemon left behind and the kernel has since reused. Returns ``0``
+    when a daemon answers but its PID is not visible from this PID namespace.
+    """
+    path = daemon_socket_path()
+    if not path.exists():
+        return None
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.connect(str(path))
+            raw = sock.getsockopt(socket.SOL_SOCKET, _SO_PEERCRED, _UCRED.size)
+    except OSError:
+        return None
+    pid, _uid, _gid = _UCRED.unpack(raw)
+    return max(int(pid), 0)
+
+
 @app.command()
 def start(
     max_concurrency: int = typer.Option(
@@ -47,14 +70,18 @@ def start(
     if _socket_alive():
         console.print("[yellow]capture daemon already running[/yellow]")
         raise typer.Exit(0)
-    run_dir = daemon_run_dir()
-    run_dir.mkdir(parents=True, exist_ok=True)
-    pidfile = run_dir / "capture.pid"
-    pidfile.write_text(str(os.getpid()))
     daemon = CaptureDaemon(
         socket_path=daemon_socket_path(), max_concurrency=max_concurrency
     )
-    daemon.bind()
+    try:
+        daemon.bind()
+    except DaemonSocketError as exc:
+        typer.echo(f"capture daemon not started: {exc}", err=True)
+        raise typer.Exit(1) from None
+    run_dir = daemon_run_dir()
+    run_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    pidfile = run_dir / "capture.pid"
+    pidfile.write_text(str(os.getpid()))
     console.print(
         f"[green]capture daemon listening[/green] {daemon_socket_path()} "
         f"(max_concurrency={max_concurrency})"
@@ -68,18 +95,34 @@ def start(
 
 @app.command()
 def stop() -> None:
-    """Signal a running daemon to drain and exit (SIGTERM)."""
+    """Signal a running daemon to drain and exit (SIGTERM).
+
+    The process signalled is the one listening on the daemon socket. A pidfile
+    with no daemon behind it is removed and nothing is signalled: its PID may
+    now belong to an unrelated process.
+    """
     pidfile = daemon_run_dir() / "capture.pid"
-    if not pidfile.exists():
-        console.print("capture daemon not running")
+    pid = _listener_pid()
+    if pid is None:
+        if pidfile.exists():
+            pidfile.unlink(missing_ok=True)
+            console.print("capture daemon not running (stale pidfile removed)")
+        else:
+            console.print("capture daemon not running")
         raise typer.Exit(0)
-    pid = int(pidfile.read_text().strip())
+    if pid == 0:
+        console.print(
+            f"[red]a capture daemon answers on {daemon_socket_path()} but its pid is "
+            "not visible from this PID namespace; stop it where it runs[/red]"
+        )
+        raise typer.Exit(1)
     try:
-        os.kill(pid, 15)
-        console.print(f"sent SIGTERM to capture daemon pid {pid}")
+        os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:
         pidfile.unlink(missing_ok=True)
         console.print("capture daemon not running (stale pidfile removed)")
+        raise typer.Exit(0) from None
+    console.print(f"sent SIGTERM to capture daemon pid {pid}")
 
 
 @app.command()

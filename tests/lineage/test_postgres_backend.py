@@ -136,6 +136,35 @@ class TestPostgresBehaviour:
         after = pg_store.blast_radius("01RUNA", max_depth=5)
         assert _refs(before) == _refs(after)
 
+    def test_statement_timeout_cancels_a_slow_read(self, postgres_dsn) -> None:
+        """On a real server the bound cancels the read and the named error surfaces."""
+        from novafabric.lineage.backends.postgres import (
+            LineageQueryTimeoutError,
+            PostgresLineageStore,
+        )
+
+        store = PostgresLineageStore(postgres_dsn, statement_timeout_ms=100)
+        try:
+            with pytest.raises(LineageQueryTimeoutError) as info:
+                store._read("SELECT pg_sleep(2)", ())
+            assert "pg_sleep" not in str(info.value)
+            # The bound was transaction-scoped: the session is unchanged afterwards,
+            # and the connection is still usable.
+            row = store._conn.execute("SHOW statement_timeout").fetchone()
+            assert row is not None and row[0] == "0"
+            assert store.provenance("nope", depth=1) == []
+        finally:
+            store.close()
+
+    def test_statement_timeout_zero_lets_a_slow_read_finish(self, postgres_dsn) -> None:
+        from novafabric.lineage.backends.postgres import PostgresLineageStore
+
+        store = PostgresLineageStore(postgres_dsn, statement_timeout_ms=0)
+        try:
+            assert store._read("SELECT pg_sleep(0.3), 1", ())[0][1] == 1
+        finally:
+            store.close()
+
 
 # ---------------------------------------------------------------------------
 # The shared backend contract

@@ -234,7 +234,15 @@ def incident_export_cmd(
         else:
             payload = build_nis2_report_from_incident(incident).model_dump()
         path = output or Path(f"incident-{incident.id}-{format_.value}.json")
-        path.write_text(json.dumps(payload, indent=2, default=str) + "\n")
+        try:
+            path.write_text(json.dumps(payload, indent=2, default=str) + "\n")
+        except OSError as exc:
+            # A missing parent directory, a directory at --output, or no write
+            # permission used to escape as a traceback. The incident is NOT
+            # transitioned: nothing was written to report.
+            reason = exc.strerror or type(exc).__name__
+            typer.echo(f"Error: cannot write {path}: {reason}", err=True)
+            raise typer.Exit(1) from exc
         # DORA is a non-transmitted DRAFT — never transition the incident on it.
         if format_ is not ExportFormat.DORA and incident.status is IncidentStatus.OPEN:
             store.transition(incident.id, IncidentStatus.REPORTED)

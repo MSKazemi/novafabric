@@ -22,6 +22,8 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
+from novafabric.cli._markup import safe
+
 console = Console()
 err_console = Console(stderr=True)
 
@@ -52,12 +54,12 @@ def cost_usage_breakdown_cmd(
     from novafabric.cost.usage_breakdown import compute_usage_breakdown
 
     if not document.exists():
-        err_console.print(f"[red]Document not found:[/red] {document}")
+        err_console.print(f"[red]Document not found:[/red] {safe(document)}")
         raise typer.Exit(2)
     try:
         doc = json.loads(document.read_text())
     except (json.JSONDecodeError, OSError) as exc:
-        err_console.print(f"[red]Could not read document:[/red] {exc}")
+        err_console.print(f"[red]Could not read document:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict):
         err_console.print("[red]Document must be a JSON object.[/red]")
@@ -84,7 +86,7 @@ def cost_usage_breakdown_cmd(
         "each percentage is a share of that sum."
     )
     for usage_type, share in breakdown.composition.items():
-        console.print(f"  {usage_type}: {share * 100:.1f}%")
+        console.print(f"  {safe(usage_type)}: {share * 100:.1f}%")
     if breakdown.cached_read_ratio is not None:
         console.print(
             f"  cached_tokens / input_tokens: {breakdown.cached_read_ratio * 100:.1f}%"

@@ -78,7 +78,8 @@ def doctor_cmd(
             "--check-tokens",
             help=(
                 "Audit serve tokens whose secret is still stored in cleartext "
-                "(pre-ADR-0252 records). Exits non-zero if any are found."
+                "(pre-ADR-0252 records). Exits non-zero if any are found, "
+                "or if the token store cannot be read."
             ),
         ),
     ] = False,
@@ -240,7 +241,7 @@ def doctor_cmd(
             )
             info = storage.info()
         except Exception as exc:  # noqa: BLE001
-            console.print(f"[red]Error:[/red] {exc}")
+            console.print(f"[red]Error:[/red] {escape(str(exc))}")
             _print_troubleshooting_pointer("Postgres DSN errors", "Missing optional extras")
             raise typer.Exit(1) from exc
 
@@ -257,8 +258,9 @@ def doctor_cmd(
     # will not think to pass a flag asking about them. Only an explicit
     # --check-tokens makes it affect the exit code, so no existing invocation
     # changes its result.
-    _print_legacy_token_report(explicit=check_tokens)
-    if check_tokens and _legacy_token_count() > 0:
+    legacy_tokens = _print_legacy_token_report(explicit=check_tokens)
+    # None means the store could not be read: not a pass.
+    if check_tokens and legacy_tokens != 0:
         failed = True
 
     if failed:
@@ -432,7 +434,7 @@ def _print_storage_report(info: StorageInfo) -> None:
     summary.add_row("Backend", f"[cyan]{info.backend}[/cyan]")
 
     if info.db_path:
-        summary.add_row("DB path", info.db_path)
+        summary.add_row("DB path", escape(info.db_path))
 
     if info.db_exists is False:
         # Read-only check: say what first use would do instead of doing it.
@@ -495,7 +497,7 @@ def _print_scheduler_report(diagnosis: SchedulerEnvDiagnosis) -> None:
         "[green]present[/green]" if diagnosis.contract_vars_present else "[yellow]absent[/yellow]",
     )
     if diagnosis.slurm_export_env is not None:
-        summary.add_row("SLURM_EXPORT_ENV", diagnosis.slurm_export_env)
+        summary.add_row("SLURM_EXPORT_ENV", escape(diagnosis.slurm_export_env))
 
     console.print(summary)
 
@@ -578,21 +580,21 @@ def _print_extras_report() -> None:
     console.print(f"  [dim]See 'Missing optional extras' in {TROUBLESHOOTING_DOC}.[/dim]")
 
 
-def _legacy_token_count() -> int:
-    """Cleartext serve-token records still on disk, or 0 if unreadable.
+def _legacy_token_count() -> tuple[int | None, str]:
+    """Count cleartext serve-token records, as ``(count, "")``.
 
-    Never raises: `nova doctor` reporting nothing because a diagnostic threw is
-    the failure mode this whole check exists to avoid.
+    Returns ``(None, reason)`` when the store cannot be read, which is not the
+    same as zero records. Never raises: a diagnostic must not break the command.
     """
     try:
         from novafabric.serve.token_store import legacy_plaintext_count
 
-        return legacy_plaintext_count()
-    except Exception:  # noqa: BLE001 — a diagnostic must not break the command
-        return 0
+        return legacy_plaintext_count(), ""
+    except Exception as exc:  # noqa: BLE001 — a diagnostic must not break the command
+        return None, str(exc) or type(exc).__name__
 
 
-def _print_legacy_token_report(*, explicit: bool) -> None:
+def _print_legacy_token_report(*, explicit: bool) -> int | None:
     """Report serve tokens whose secret is still stored in the clear (ADR-0252).
 
     ADR-0252 stopped writing the secret itself; it could not rewrite records
@@ -601,13 +603,18 @@ def _print_legacy_token_report(*, explicit: bool) -> None:
     silent — the token store would be *newly* correct and *historically* leaky
     with nothing saying so.
     """
-    count = _legacy_token_count()
+    count, reason = _legacy_token_count()
+    if count is None:
+        console.print()
+        console.print("[bold]Serve tokens[/bold]")
+        console.print(f"cannot read token store: {reason}", markup=False, soft_wrap=True)
+        return None
     if count == 0:
         if explicit:
             console.print()
             console.print("[bold]Serve tokens[/bold]")
             console.print("[green]OK[/green] — no token secret is stored in cleartext.")
-        return
+        return count
     console.print()
     console.print("[bold]Serve tokens[/bold]")
     console.print(
@@ -621,3 +628,4 @@ def _print_legacy_token_report(*, explicit: bool) -> None:
         "  - the running dashboard exposes them: GET /api/admin/tokens, "
         "DELETE /api/admin/tokens/{fingerprint}"
     )
+    return count

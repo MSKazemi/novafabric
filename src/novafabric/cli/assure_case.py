@@ -24,9 +24,23 @@ from typing import Annotated, Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 console = Console()
 err_console = Console(stderr=True)
+
+
+def resolvable_digests_from(doc: dict[str, Any]) -> frozenset[str] | None:
+    """Return the document's ``resolvable_digests`` as a set, or None when malformed.
+
+    Absent means none resolve. Anything other than a list of strings is malformed: a
+    string would become a set of single characters, and a non-string entry would crash
+    the digest comparison.
+    """
+    raw = doc.get("resolvable_digests", [])
+    if not isinstance(raw, list) or not all(isinstance(d, str) for d in raw):
+        return None
+    return frozenset(raw)
 
 
 def _parse_as_of(raw: str) -> datetime:
@@ -78,13 +92,20 @@ def assure_case_cmd(
     from novafabric.assure.defeater import Defeater, defeated_nodes, open_defeaters
 
     if not document.exists():
-        err_console.print(f"[red]Assurance-case document not found:[/red] {document}")
+        err_console.print(
+            f"[red]Assurance-case document not found:[/red] {escape(str(document))}"
+        )
         raise typer.Exit(2)
 
     try:
-        doc = json.loads(document.read_text())
+        doc = json.loads(document.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as exc:
+        err_console.print(
+            f"[red]Could not read document:[/red] {escape(str(document))} is not UTF-8 text"
+        )
+        raise typer.Exit(2) from exc
     except (json.JSONDecodeError, OSError) as exc:
-        err_console.print(f"[red]Could not read document:[/red] {exc}")
+        err_console.print(f"[red]Could not read document:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
     if not isinstance(doc, dict) or "case" not in doc:
@@ -94,10 +115,13 @@ def assure_case_cmd(
     try:
         case = AssuranceCase.model_validate(doc["case"])
     except Exception as exc:  # pydantic ValidationError → malformed input (exit 2)
-        err_console.print(f"[red]Invalid 'case':[/red] {exc}")
+        err_console.print(f"[red]Invalid 'case':[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
-    resolvable = frozenset(doc.get("resolvable_digests", []))
+    resolvable = resolvable_digests_from(doc)
+    if resolvable is None:
+        err_console.print("[red]'resolvable_digests' must be a list of strings.[/red]")
+        raise typer.Exit(2)
     validation = validate_case(case, resolvable)
 
     # --- currency (optional; requires --as-of) ---
@@ -113,7 +137,9 @@ def assure_case_cmd(
             ledger = CurrencyLedger.model_validate(doc["currency"])
             at = _parse_as_of(as_of)
         except Exception as exc:
-            err_console.print(f"[red]Invalid currency ledger or --as-of:[/red] {exc}")
+            err_console.print(
+                f"[red]Invalid currency ledger or --as-of:[/red] {escape(str(exc))}"
+            )
             raise typer.Exit(2) from exc
         statuses = ledger.statuses(as_of=at)
         currency_drift = [r.model_dump(mode="json") for r in drift_records(ledger, as_of=at)]
@@ -130,7 +156,9 @@ def assure_case_cmd(
             else None
         )
     except Exception as exc:
-        err_console.print(f"[red]Invalid defeaters or conformance map:[/red] {exc}")
+        err_console.print(
+            f"[red]Invalid defeaters or conformance map:[/red] {escape(str(exc))}"
+        )
         raise typer.Exit(2) from exc
 
     open_list = open_defeaters(defeaters)
@@ -165,26 +193,33 @@ def assure_case_cmd(
         raise typer.Exit(0 if is_ok else 1)
 
     # --- rich output ---
-    console.print(f"[bold]Assurance case:[/bold] {case.case_id}  ({len(case.nodes)} nodes)")
+    # Every id, statement and error below comes from the document: escape it, or a
+    # "[/x]" in a node id is read as Rich markup and crashes the command.
+    console.print(
+        f"[bold]Assurance case:[/bold] {escape(case.case_id)}  ({len(case.nodes)} nodes)"
+    )
+    top_goal = escape(validation.top_goal_id) if validation.top_goal_id else "[red](none)[/red]"
     console.print(
         f"Structure: {'[green]VALID[/green]' if validation.valid else '[red]INVALID[/red]'}"
-        f"   top goal: {validation.top_goal_id or '[red](none)[/red]'}"
+        f"   top goal: {top_goal}"
     )
     for err in validation.errors:
-        console.print(f"  [red]error:[/red] {err}")
+        console.print(f"  [red]error:[/red] {escape(err)}")
     for leaf in validation.unsupported_leaves:
-        console.print(f"  [yellow]unsupported leaf:[/yellow] {leaf}")
+        console.print(f"  [yellow]unsupported leaf:[/yellow] {escape(leaf)}")
 
     if currency_summary:
-        console.print(f"[bold]Currency[/bold] (as-of {as_of}):")
+        console.print(f"[bold]Currency[/bold] (as-of {escape(str(as_of))}):")
         for nid, status in sorted(currency_summary.items()):
             colour = {"current": "green", "due": "yellow", "overdue": "red"}.get(status, "white")
-            console.print(f"  {nid}: [{colour}]{status}[/{colour}]")
+            console.print(f"  {escape(nid)}: [{colour}]{escape(status)}[/{colour}]")
 
     if open_list:
         console.print("[bold red]Open defeaters[/bold red] (argument defeated):")
         for d in open_list:
-            console.print(f"  {d.id} → node {d.target_node_id}: {d.statement}")
+            console.print(
+                f"  {escape(d.id)} → node {escape(d.target_node_id)}: {escape(d.statement)}"
+            )
 
     if receipt is not None:
         console.print(

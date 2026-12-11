@@ -1,7 +1,7 @@
 """An evidence consumer whose JetStream stream does not exist says so (#273).
 
 ``NATSJetStreamConsumer.start`` used to swallow every error of its first
-subscribe, and ``nova collector rebuild`` surfaced the raw nats-py 404. Both now
+subscribe (that push subscribe is gone: start() now makes one pull subscribe), and ``nova collector rebuild`` surfaced the raw nats-py 404. Both now
 fail with one clear error naming the stream, ``NOVA_NATS_STREAM`` and the
 migration for a deployment that created the stream under the old consumer default
 (``NOVA_NATS_STREAM=nova-evidence``), and never fall back to another stream.
@@ -68,8 +68,8 @@ def test_consumer_start_fails_on_a_missing_stream(
 ) -> None:
     nc_mod, consumer = _consumer(monkeypatch, stream)
     js = MagicMock()
-    js.subscribe = AsyncMock(side_effect=_stream_not_found())
-    js.pull_subscribe = AsyncMock()
+    js.subscribe = AsyncMock()
+    js.pull_subscribe = AsyncMock(side_effect=_stream_not_found())
     fake, nc = _fake_nats(js)
 
     with patch.object(nc_mod, "nats", fake), pytest.raises(EvidenceStreamNotFoundError) as info:
@@ -79,39 +79,25 @@ def test_consumer_start_fails_on_a_missing_stream(
     assert info.value.stream == expected
     assert f"{expected!r} does not exist" in str(info.value)
     assert "NOVA_NATS_STREAM=nova-evidence" in str(info.value)
-    # No fallback: nothing else is subscribed, nothing runs, the connection is closed.
-    js.pull_subscribe.assert_not_awaited()
+    # No fallback: only the named stream is tried, nothing runs, the connection is closed.
+    js.pull_subscribe.assert_awaited_once()
+    assert js.pull_subscribe.await_args.kwargs["stream"] == expected
+    js.subscribe.assert_not_awaited()
     nc.close.assert_awaited_once()
     assert consumer._running is False
     assert consumer._nc is None
 
 
-def test_consumer_start_fails_when_only_the_pull_subscribe_sees_it(
+def test_consumer_start_never_creates_a_push_consumer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    nc_mod, consumer = _consumer(monkeypatch, "EVIDENCE_X")
-    js = MagicMock()
-    js.subscribe = AsyncMock(side_effect=RuntimeError("consumer already exists"))
-    js.pull_subscribe = AsyncMock(side_effect=_stream_not_found())
-    fake, nc = _fake_nats(js)
-
-    with patch.object(nc_mod, "nats", fake), pytest.raises(EvidenceStreamNotFoundError):
-        asyncio.run(consumer.start())
-
-    js.pull_subscribe.assert_awaited_once()
-    assert js.pull_subscribe.await_args.kwargs["stream"] == "EVIDENCE_X"
-    nc.close.assert_awaited_once()
-    assert consumer._running is False
-
-
-def test_consumer_start_still_tolerates_other_subscribe_errors(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+    # A push subscribe() made the durable a push consumer that the pull fetch cannot
+    # read from (the server answers 409, which nats-py reads as a timeout).
     nc_mod, consumer = _consumer(monkeypatch, None)
     sub = MagicMock()
     sub.fetch = AsyncMock(return_value=[])
     js = MagicMock()
-    js.subscribe = AsyncMock(side_effect=RuntimeError("consumer already exists"))
+    js.subscribe = AsyncMock()
     js.pull_subscribe = AsyncMock(return_value=sub)
     fake, _nc = _fake_nats(js)
 
@@ -122,7 +108,10 @@ def test_consumer_start_still_tolerates_other_subscribe_errors(
 
     with patch.object(nc_mod, "nats", fake):
         asyncio.run(scenario())
+    js.subscribe.assert_not_awaited()
     js.pull_subscribe.assert_awaited_once()
+    config = js.pull_subscribe.await_args.kwargs["config"]
+    assert config.deliver_subject is None
 
 
 def _patch_rebuild_nats(monkeypatch: pytest.MonkeyPatch, js: MagicMock) -> MagicMock:

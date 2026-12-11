@@ -94,6 +94,7 @@ class WormFacts(BaseModel):
     locked_until: AwareDatetime
     confirmation: str | None = None
     integrity_ok: bool | None = None  # local adapter only: sha256 re-check
+    hold_ids: list[str] = []  # local adapter only: legal holds on the row (no expiry)
 
 
 class TimestampFacts(BaseModel):
@@ -236,6 +237,10 @@ def worm_row(run_id: str, worm: WormFacts | None, *, as_of: datetime) -> Retenti
     }
     if worm.confirmation is not None:
         facts["confirmation"] = worm.confirmation
+    if worm.hold_ids:
+        # A legal hold has no expiry: locked_until is the collector's "held" sentinel.
+        facts["locked_until"] = "held (legal hold, no expiry)"
+        facts["legal_hold_ids"] = ",".join(worm.hold_ids)
     reason: str | None = None
     if worm.integrity_ok is False:
         reason = "WORM integrity check failed (sha256 mismatch or not found)"

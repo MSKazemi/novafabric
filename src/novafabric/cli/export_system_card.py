@@ -8,6 +8,7 @@ import typer
 from rich.console import Console
 
 from novafabric._paths import nova_home
+from novafabric.cli._markup import safe
 from novafabric.compliance.system_card import SystemCardGenerator
 from novafabric.evidence.signing import LocalSigner, generate_keypair
 
@@ -72,7 +73,7 @@ def export_system_card_cmd(
       nova export-system-card path/to/my-capsule/ -o card.intoto.json --key ed25519.pem
     """
     if not (capsule_dir / "capsule.yaml").exists():
-        console.print(f"[red]✗[/red] Not a valid capsule directory: {capsule_dir}")
+        console.print(f"[red]✗[/red] Not a valid capsule directory: {safe(capsule_dir)}")
         raise typer.Exit(code=1)
 
     out_path = output or (capsule_dir / "system-card.intoto.json")
@@ -80,7 +81,7 @@ def export_system_card_cmd(
     try:
         signer = _resolve_signer(key)
     except Exception as exc:
-        console.print(f"[red]✗[/red] failed to load signing key: {exc}")
+        console.print(f"[red]✗[/red] failed to load signing key: {safe(exc)}")
         raise typer.Exit(code=1) from exc
 
     gen = SystemCardGenerator()
@@ -88,12 +89,12 @@ def export_system_card_cmd(
         card = gen.build_card(capsule_dir)
         envelope = gen.seal_card(card, signer)
     except Exception as exc:
-        console.print(f"[red]✗[/red] system-card generation failed: {exc}")
+        console.print(f"[red]✗[/red] system-card generation failed: {safe(exc)}")
         raise typer.Exit(code=1) from exc
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(envelope, indent=2, sort_keys=True))
     console.print(
-        f"[green]✓[/green] sealed system-card written: {out_path} "
-        f"(run_id={card['run_id']}, keyid={signer.keyid})"
+        f"[green]✓[/green] sealed system-card written: {safe(out_path)} "
+        f"(run_id={safe(card['run_id'])}, keyid={safe(signer.keyid)})"
     )

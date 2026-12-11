@@ -250,7 +250,11 @@ class RequestsHook:
         if raw is None:
             return False
         headers = getattr(response, "headers", None)
-        sink = WireBodySink(encoding=content_encoding(headers))
+        # urllib3 inflates what the workload asks it to decode (br/zstd when installed).
+        sink = WireBodySink(
+            encoding=content_encoding(headers),
+            library_decodes=getattr(raw, "CONTENT_DECODERS", ()),
+        )
         if sink.not_recorded is not None:
             return False
         start_t = t0 if t0 is not None else time.monotonic()
@@ -275,7 +279,10 @@ class RequestsHook:
                 )
 
         state = _StreamState(sink, done, CaptureBinding.capture())
-        return _shadow_body_reads(raw, state.add, state.finish)
+        return _shadow_body_reads(
+            raw, state.add, state.finish,
+            decoding=lambda flag: setattr(sink, "decoded", flag),
+        )
 
 
 def _buffered_wire(response: Any, error_status: int | None) -> dict[str, Any]:

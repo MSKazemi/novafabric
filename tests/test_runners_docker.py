@@ -6,15 +6,27 @@ out of scope here (would require an image and a running daemon in CI).
 """
 from __future__ import annotations
 
+import os
 import subprocess
+import sys
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 from _docker_container_env import container_env
 
-from novafabric.runners import ContainerEvalError, DockerRunner, RunnerJobSpec, RunnerSpec
-from novafabric.runners._docker import _coerce_str_dict, _coerce_str_list
+from novafabric.runners import (
+    ContainerEvalError,
+    DockerRunner,
+    RunnerJobSpec,
+    RunnerSpec,
+    _docker,
+    _local,
+)
+
+# Bound at import, so these tests use the real function, not the conftest route.
+from novafabric.runners._docker import _coerce_str_dict, _coerce_str_list, _run_bounded
 
 
 def _spec(
@@ -156,6 +168,21 @@ class TestDockerRunnerArgvConstruction:
         expected_mount = f"{spec.capsule_dir}:/novafabric/capsule"
         assert "-v" in argv
         assert expected_mount in argv
+
+    def test_a_relative_capsule_dir_is_mounted_by_absolute_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # `--output-dir .` gives a capsule_dir that is a bare run id, which
+        # docker would read as the name of a volume.
+        monkeypatch.chdir(tmp_path)
+        run_dir = Path("01TESTDOCKER0000000000000000")
+        run_dir.mkdir()
+        spec = replace(
+            _spec(tmp_path, ["python", "agent.py"], runner_options={"image": "x"}),
+            capsule_dir=run_dir,
+        )
+        argv = self._run_with_recorded_argv(spec)
+        assert f"{tmp_path.resolve() / run_dir}:/novafabric/capsule" in argv
 
     def test_extra_volumes_are_mounted(self, tmp_path: Path) -> None:
         argv = self._run_with_recorded_argv(_spec(
@@ -450,6 +477,15 @@ class TestRunEvalContainer:
             f"expected ro mount {expected_mount!r} in argv: {run_argv}"
         )
 
+    def test_a_relative_eval_capsule_path_is_mounted_by_absolute_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        Path("mycapsule").mkdir()
+        calls, _ = self._run(Path("mycapsule"))
+        expected = f"{tmp_path.resolve() / 'mycapsule'}:/novafabric/eval-capsule:ro"
+        assert expected in calls[1], calls[1]
+
     def test_extra_env_passed_as_e_flags(self, tmp_path: Path) -> None:
         calls, _ = self._run(tmp_path, env={"SUITE_LEVEL": "2", "DEBUG": "1"})
         run_argv = calls[1]
@@ -514,6 +550,72 @@ class TestRunEvalContainer:
         calls, _ = self._run(tmp_path)
         run_argv = calls[1]
         assert "--rm" in run_argv
+
+
+class TestDockerClientOutputAndCleanup:
+    """The ``docker run`` client's output is capped, and eval containers are removed."""
+
+    def test_each_stream_is_capped_and_the_drop_is_counted(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(_local, "OUTPUT_CAP_BYTES", 10)
+        proc, truncated = _run_bounded(
+            [sys.executable, "-c", "print('x' * 100)"], timeout=60, env=dict(os.environ)
+        )
+        assert proc.returncode == 0
+        assert proc.stdout.startswith(b"x" * 10 + b"\n[novafabric] 91 byte(s) of stdout")
+        assert truncated == {"stdout_truncated_bytes": 91}
+
+    def test_a_deadline_kills_the_client_and_keeps_what_it_wrote(self) -> None:
+        code = "import time; print('early', flush=True); time.sleep(60)"
+        with pytest.raises(subprocess.TimeoutExpired) as exc_info:
+            _run_bounded([sys.executable, "-c", code], timeout=10, env=dict(os.environ))
+        assert b"early" in exc_info.value.stdout
+
+    @pytest.mark.parametrize(
+        "stop", [subprocess.TimeoutExpired(cmd=["docker"], timeout=1), KeyboardInterrupt()]
+    )
+    def test_a_stopped_eval_container_is_removed(
+        self, tmp_path: Path, stop: BaseException
+    ) -> None:
+        calls: list[list[str]] = []
+
+        def fake(argv: list[str], **_kw: object) -> subprocess.CompletedProcess[bytes]:
+            calls.append(argv)
+            if argv[1] == "run":
+                raise stop
+            return subprocess.CompletedProcess(argv, 0, b"24.0.7\n", b"")
+
+        expected = ContainerEvalError if isinstance(stop, Exception) else KeyboardInterrupt
+        with patch("shutil.which", return_value="/usr/bin/docker"), \
+             patch("subprocess.run", side_effect=fake), pytest.raises(expected):
+            DockerRunner().run_eval_container(
+                image_ref="ghcr.io/org/eval:v1", digest=_VALID_DIGEST,
+                capsule_path=tmp_path, command=["run"],
+            )
+        (run_argv,) = [c for c in calls if c[1] == "run"]
+        name = run_argv[run_argv.index("--name") + 1]
+        assert [run_argv[0], "rm", "-f", name] in calls
+
+    def test_cut_off_eval_output_is_not_read_as_a_result(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            _docker,
+            "_run_bounded",
+            lambda argv, **_kw: (
+                subprocess.CompletedProcess(argv, 0, b'{"ok": true}', b""),
+                {"stdout_truncated_bytes": 5},
+            ),
+        )
+        ok = subprocess.CompletedProcess([], 0, b"24.0.7\n", b"")
+        with patch("shutil.which", return_value="/usr/bin/docker"), \
+             patch("subprocess.run", return_value=ok), \
+             pytest.raises(ContainerEvalError, match="cut off"):
+            DockerRunner().run_eval_container(
+                image_ref="ghcr.io/org/eval:v1", digest=_VALID_DIGEST,
+                capsule_path=tmp_path, command=["run"],
+            )
 
 
 @pytest.mark.skipif(

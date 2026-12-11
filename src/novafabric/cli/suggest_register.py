@@ -120,6 +120,7 @@ def suggest_register_cmd(
         return
 
     _print_summary_table(suggestions)
+    shared = _shared_names(suggestions)
 
     if draft_only:
         _write_drafts(suggestions, output_dir or Path(".novafabric/drafts"))
@@ -133,7 +134,7 @@ def suggest_register_cmd(
             )
             return
         auto_outcomes: Counter[Outcome] = Counter(
-            _register_suggestion(s, output_dir, db_path) for s in eligible
+            _register_suggestion(s, output_dir, db_path, shared) for s in eligible
         )
         _print_outcomes(auto_outcomes)
         # A CI step must not pass when a registration failed (review cli-b-14).
@@ -160,9 +161,9 @@ def suggest_register_cmd(
             default="n",
         ).strip().lower()
         if choice == "y":
-            outcomes[_register_suggestion(s, draft_dir, db_path)] += 1
+            outcomes[_register_suggestion(s, draft_dir, db_path, shared)] += 1
         elif choice in ("e", "edit"):
-            draft_path = _write_single_draft(s, draft_dir)
+            draft_path = _write_single_draft(s, draft_dir, shared)
             console.print(f"  Draft written to: {draft_path}")
             _open_editor(draft_path)
             if typer.confirm("  Register from edited spec?", default=True):
@@ -207,26 +208,44 @@ def _write_drafts(
     suggestions: list[RegistrationSuggestion], output_dir: Path
 ) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
+    shared = _shared_names(suggestions)
     for s in suggestions:
-        path = _write_single_draft(s, output_dir)
+        path = _write_single_draft(s, output_dir, shared)
         console.print(f"  Draft: {path}")
     console.print(f"\n{len(suggestions)} draft(s) written to {output_dir}/")
     console.print("Edit them, then run: nova register <file>")
 
 
-def _write_single_draft(s: RegistrationSuggestion, output_dir: Path) -> Path:
+def _shared_names(suggestions: list[RegistrationSuggestion]) -> set[tuple[str, str]]:
+    """(type, name) pairs suggested in more than one version."""
+    versions = {(s.asset_type, s.detected_name, s.detected_version) for s in suggestions}
+    counts = Counter((asset_type, name) for asset_type, name, _ in versions)
+    return {key for key, n in counts.items() if n > 1}
+
+
+def _write_single_draft(
+    s: RegistrationSuggestion,
+    output_dir: Path,
+    shared: set[tuple[str, str]] | None = None,
+) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
-    filename = f"{s.asset_type}-{s.detected_name.replace('/', '-')}.yaml"
+    stem = f"{s.asset_type}-{s.detected_name}"
+    if shared and (s.asset_type, s.detected_name) in shared:
+        stem = f"{stem}-{s.detected_version}"
+    filename = f"{stem.replace('/', '-')}.yaml"
     path = output_dir / filename
     path.write_text(s.draft_spec_yaml)
     return path
 
 
 def _register_suggestion(
-    s: RegistrationSuggestion, draft_dir: Path | None, db_path: Path | None
+    s: RegistrationSuggestion,
+    draft_dir: Path | None,
+    db_path: Path | None,
+    shared: set[tuple[str, str]] | None = None,
 ) -> Outcome:
     draft_dir = draft_dir or Path(".novafabric/drafts")
-    draft_path = _write_single_draft(s, draft_dir)
+    draft_path = _write_single_draft(s, draft_dir, shared)
     return _register_from_file(draft_path, db_path)
 
 

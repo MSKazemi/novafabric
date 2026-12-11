@@ -544,7 +544,7 @@ def verify_dsse_signer_chain(
     """
     try:
         envelope = json.loads(dsse_bytes)
-    except (ValueError, UnicodeDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:  # RecursionError: nested too deeply
         raise X509ChainError(f"DSSE envelope is not valid JSON: {exc}") from exc
     sigs = envelope.get("signatures") if isinstance(envelope, dict) else None
     if not isinstance(sigs, list) or not sigs:

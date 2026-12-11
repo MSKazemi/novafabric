@@ -668,6 +668,17 @@ export default function LineageTab({
   return (
     <div className="space-y-3">
       <LineageInvestigationBar edges={adaptedEdges} truncated={truncated} onInvestigate={onInvestigate} />
+      {error && (
+        // A failed reload (refresh tick, or a new "Show" limit) keeps the last edges on
+        // screen; without this the count and graph read as the answer to the new request.
+        <p
+          role="alert"
+          className="rounded border border-[var(--color-status-failure)] bg-[var(--color-danger-tint)] px-3 py-2 text-xs font-mono text-[var(--color-status-failure)]"
+        >
+          Reload failed ({error}). The edges below are from the last successful load
+          ({edges.length} edge{edges.length === 1 ? '' : 's'}) and may not match the current settings.
+        </p>
+      )}
       {/* Toolbar */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">

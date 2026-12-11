@@ -66,8 +66,20 @@ def find_root_cause(
     before/after refs and the added/removed refs. ``confidence`` categorizes the diff (no_change /
     sole_change / multiple_changes). The hypothesis is ``correlation_only`` — a changed input that
     co-occurs with the drift, not a proven cause.
+
+    **An empty** ``kinds`` **is refused.** With nothing to compare, no kind can differ, so the
+    diff would always answer ``no_change`` — *"the provenance is identical"* — about two runs whose
+    provenance was never looked at. That is a finding manufactured from an empty comparison.
+
+    Raises:
+        ValueError: if ``kinds`` is empty, or a node lacks a string ``kind`` and ``ref``.
     """
     kind_set = set(kinds)
+    if not kind_set:
+        raise ValueError(
+            "kinds is empty, so no provenance would be compared; refusing to report "
+            "'no_change' about inputs that were never diffed"
+        )
     base_by_kind = _refs_by_kind(baseline, kind_set)
     drift_by_kind = _refs_by_kind(drifted, kind_set)
 

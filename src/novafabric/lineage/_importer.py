@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import functools
 import json
+import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -43,6 +44,20 @@ def _validate_edge_record(record: dict[str, Any]) -> None:
     """
     import jsonschema  # type: ignore[import-untyped]
     jsonschema.validate(record, _edge_schema())
+
+
+def _require_valid_edge(record: dict[str, Any]) -> None:
+    """Validate *record*, raising :class:`ValueError` when the schema rejects it.
+
+    ``jsonschema.ValidationError`` is not a ``ValueError``: left alone it aborts a
+    whole directory import.
+    """
+    import jsonschema
+
+    try:
+        _validate_edge_record(record)
+    except jsonschema.ValidationError as exc:
+        raise ValueError(f"invalid lineage edge: {exc.message}") from exc
 
 
 def _edge_from_dict(record: dict[str, Any]) -> LineageEdge:
@@ -132,7 +147,7 @@ def index_capsule_lineage(
             if not line:
                 continue
             record: dict[str, Any] = json.loads(line)
-            _validate_edge_record(record)
+            _require_valid_edge(record)
             run_id_for_node = record.get("capsule_run_id", capsule_run_id)
             record = {
                 **record,
@@ -145,11 +160,8 @@ def index_capsule_lineage(
                 node = _node_from_node_dict(node_dict, run_id_for_node)
                 nodes_by_id[node.node_id] = node
 
-    except (  # noqa: E501
+    except (
         json.JSONDecodeError,
-        # jsonschema.ValidationError is caught here too — its base class
-        # is ValueError so the existing handler covers it without
-        # forcing the jsonschema import at module load time.
         KeyError,
         TypeError,
         ValueError,
@@ -188,9 +200,20 @@ def index_capsule_lineage(
 
     nodes = list(nodes_by_id.values())
     store = LineageStore(db_path=db_path)
-    store.replace_capsule_lineage(
-        nodes=nodes, edges=edges, capsule_run_id=capsule_run_id
-    )
+    try:
+        store.replace_capsule_lineage(
+            nodes=nodes, edges=edges, capsule_run_id=capsule_run_id
+        )
+    except sqlite3.IntegrityError as exc:
+        # Rolled back as a whole. Typically a copy of an already indexed capsule
+        # under another directory name, or a repeated line.
+        return ImportResult(
+            capsule_run_id=capsule_run_id,
+            edges_indexed=0,
+            nodes_indexed=0,
+            skipped=True,
+            warning=f"edge_id already indexed: {exc}",
+        )
 
     return ImportResult(
         capsule_run_id=capsule_run_id,

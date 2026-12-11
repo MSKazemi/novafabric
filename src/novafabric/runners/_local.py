@@ -292,6 +292,10 @@ def _forward_termination() -> Iterator[_ForwardTarget]:
     ``Popen`` returned, a signal landing in between killed ``nova capture`` outright
     and orphaned the workload. A signal that arrives before the group exists is
     held and delivered by :meth:`_ForwardTarget.attach`.
+
+    A SIGTERM or SIGHUP that ``nova capture`` was started with *ignored* is left
+    ignored (as an ignored SIGINT is): ``nohup`` ignores SIGHUP precisely so a closing
+    terminal does not end the run, and the workload inherits the same disposition.
     """
     target = _ForwardTarget()
     if threading.current_thread() is not threading.main_thread():
@@ -312,7 +316,14 @@ def _forward_termination() -> Iterator[_ForwardTarget]:
         target.escape = True  # a second Ctrl-C: the supervisor kills the group and ends
         signal.signal(signal.SIGINT, signal.default_int_handler)  # a third raises at once
 
-    previous = {sig: signal.signal(sig, forward) for sig in _FORWARDED_SIGNALS}
+    # A signal ``nova capture`` was started with ignored stays ignored, and the
+    # workload inherits that: ``nohup nova capture ...`` ignores SIGHUP so the run
+    # survives a closed terminal, and forwarding it killed the workload anyway.
+    previous = {
+        sig: signal.signal(sig, forward)
+        for sig in _FORWARDED_SIGNALS
+        if signal.getsignal(sig) is not signal.SIG_IGN
+    }
     if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
         previous[signal.SIGINT] = signal.signal(signal.SIGINT, interrupt)
     try:

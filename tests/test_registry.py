@@ -178,6 +178,23 @@ def test_get_asset_without_version_returns_latest(
     assert asset["version"] == "2.0.0"
 
 
+def test_get_asset_latest_breaks_a_timestamp_tie_by_id(
+    tmp_db: Path, valid_model_yaml: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "novafabric.registry.service._now", lambda: "2026-01-01T00:00:00+00:00"
+    )
+    spec = validate_spec(valid_model_yaml)
+    ids = [
+        register_asset(
+            spec.model_copy(update={"version": f"1.0.{n}"}), valid_model_yaml, db_path=tmp_db
+        )["id"]
+        for n in range(8)
+    ]
+    # The same order as the keyset listing, on every database.
+    assert get_asset(spec.name, "latest", db_path=tmp_db)["id"] == max(ids)
+
+
 def test_get_asset_not_found_raises(tmp_db: Path) -> None:
     with pytest.raises(AssetNotFoundError):
         get_asset("nonexistent", "1.0.0", db_path=tmp_db)

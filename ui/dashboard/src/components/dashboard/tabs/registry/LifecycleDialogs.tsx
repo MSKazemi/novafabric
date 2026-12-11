@@ -82,6 +82,7 @@ export function EvalDialog({
   target,
   history,
   historyLoading,
+  historyError = null,
   busy,
   onConfirm,
   onCancel,
@@ -89,6 +90,8 @@ export function EvalDialog({
   target: AssetSummary | null;
   history: EvalHistoryEntry[] | null;
   historyLoading: boolean;
+  /** A failed history read: shown instead of "No eval runs recorded yet". */
+  historyError?: string | null;
   busy: boolean;
   onConfirm: () => void;
   onCancel: () => void;
@@ -107,12 +110,17 @@ export function EvalDialog({
           {historyLoading && (
             <p className="text-[10px] text-[var(--color-text-faint)]">Loading history…</p>
           )}
-          {!historyLoading && history !== null && history.length === 0 && (
+          {!historyLoading && historyError && (
+            <p role="alert" data-testid="eval-history-error" className="text-[10px] text-[var(--color-status-failure)]">
+              {historyError}
+            </p>
+          )}
+          {!historyLoading && !historyError && history !== null && history.length === 0 && (
             <p className="text-[10px] text-[var(--color-text-faint)]">
               No eval runs recorded yet for this asset.
             </p>
           )}
-          {!historyLoading && history && history.length > 0 && (
+          {!historyLoading && !historyError && history && history.length > 0 && (
             <EvalHistoryChart history={history} />
           )}
         </div>

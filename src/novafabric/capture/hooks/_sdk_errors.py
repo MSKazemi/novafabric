@@ -45,10 +45,11 @@ _HTTP_MODULES = ("httpx", "httpx2")
 
 
 def _strip_query(url: str) -> str:
-    """The URL without query string or fragment (where a key could hide)."""
+    """The URL without userinfo, query string or fragment (where a key could hide)."""
     try:
         parts = urlsplit(url)
-        return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+        host = parts.netloc.rpartition("@")[2]  # drop ``user:password@``
+        return urlunsplit((parts.scheme, host, parts.path, "", ""))
     except ValueError:
         return ""
 
@@ -92,7 +93,7 @@ def describe_sdk_error(exc: BaseException, sdk: str) -> dict[str, Any]:
     information only -- replay never imports it), ``message`` (the exception's
     ``message`` attribute, else ``str(exc)``), ``status_code``, ``body`` (the
     SDK's parsed error body, verbatim, or ``body_omitted`` with a reason),
-    ``request_id``, ``request_method``, ``request_url`` (query stripped),
+    ``request_id``, ``request_method``, ``request_url`` (userinfo and query stripped),
     ``response_headers`` (rate-limit and retry headers only),
     ``response_text`` (the raw error body the SDK parsed ``body`` from) and
     ``response_type`` (the HTTP client module of ``exc.response``).

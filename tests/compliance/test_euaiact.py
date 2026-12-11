@@ -15,6 +15,7 @@ from novafabric.compliance.euaiact import (
     EuAiActExporter,
     infer_logging_event_types,
     is_within_retention,
+    parse_range_bound,
 )
 
 
@@ -109,14 +110,45 @@ class TestInferLoggingEventTypes:
         types = infer_logging_event_types(meta, d)
         assert "human_review_event" in types
 
-    def test_fallback_returns_list(self, tmp_path: Path) -> None:
-        d = tmp_path / "empty"
-        d.mkdir()
-        (d / "capsule.yaml").write_text(yaml.dump({"run_id": "x"}))
-        meta = {"run_id": "x"}
-        types = infer_logging_event_types(meta, d)
-        assert isinstance(types, list)
-        assert len(types) >= 1
+    @pytest.mark.parametrize(
+        "tool_name",
+        ["human", "ask_human", "HumanReview", "human-in-the-loop", "mcp__ops__human_approval"],
+    )
+    def test_human_oversight_tool_names_are_detected(
+        self, tmp_path: Path, tool_name: str
+    ) -> None:
+        d = _make_capsule(tmp_path, "run-005", "2024-01-01T00:00:00Z")
+        (d / "tool-calls.jsonl").write_text(json.dumps({"tool_name": tool_name}) + "\n")
+        meta = yaml.safe_load((d / "capsule.yaml").read_text())
+        assert "human_review_event" in infer_logging_event_types(meta, d)
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            '{"tool_name": "humanize_text"}',
+            '{"tool_name": "inhumane_content_filter"}',
+            '{"tool_name": "format_human_readable"}',
+            '{"tool_name": null}',
+            '["human_approval"]',
+            "not json",
+        ],
+    )
+    def test_other_tool_calls_are_not_human_review(self, tmp_path: Path, line: str) -> None:
+        d = _make_capsule(tmp_path, "run-006", "2024-01-01T00:00:00Z")
+        (d / "tool-calls.jsonl").write_text(line + "\n")
+        meta = yaml.safe_load((d / "capsule.yaml").read_text())
+        assert "human_review_event" not in infer_logging_event_types(meta, d)
+
+    def test_capsule_recording_nothing_has_no_event_types(self, tmp_path: Path) -> None:
+        assert infer_logging_event_types({"run_id": "x"}, tmp_path) == []
+
+    @pytest.mark.parametrize("created_at", [None, "", "yesterday"])
+    def test_no_interaction_timestamp_without_a_timestamp(
+        self, tmp_path: Path, created_at: str | None
+    ) -> None:
+        d = _make_capsule(tmp_path, "run-007", "2024-01-01T00:00:00Z")
+        meta = {"run_id": "run-007", "created_at": created_at}
+        assert infer_logging_event_types(meta, d) == ["output_record"]
 
 
 class TestEuAiActExporter:
@@ -171,6 +203,55 @@ class TestEuAiActExporter:
         (caps / "not-a-capsule").mkdir()
         exporter = EuAiActExporter(caps)
         assert exporter.export() == []
+
+
+class TestDateRange:
+    def test_a_date_only_end_covers_the_whole_day(self) -> None:
+        end = parse_range_bound("2026-06-30", end=True)
+        assert end == datetime(2026, 6, 30, 23, 59, 59, 999999, tzinfo=timezone.utc)
+        assert parse_range_bound("2026-06-30") == datetime(2026, 6, 30, tzinfo=timezone.utc)
+
+    def test_an_explicit_time_is_not_widened(self) -> None:
+        end = parse_range_bound("2026-06-30T00:00:00Z", end=True)
+        assert end == datetime(2026, 6, 30, tzinfo=timezone.utc)
+
+    def test_an_offset_is_converted_not_overwritten(self) -> None:
+        start = parse_range_bound("2026-01-01T00:00:00+02:00")
+        assert start == datetime(2025, 12, 31, 22, tzinfo=timezone.utc)
+
+    def test_invalid_value_raises(self) -> None:
+        with pytest.raises(ValueError):
+            parse_range_bound("not-a-date", end=True)
+
+    @pytest.mark.parametrize(
+        "value", ["9999-12-31T23:00:00-05:00", "0001-01-01T00:00:00+05:00"]
+    )
+    def test_a_bound_outside_utc_range_raises_value_error(self, value: str) -> None:
+        with pytest.raises(ValueError):
+            parse_range_bound(value, end=True)
+
+    @pytest.mark.parametrize(
+        ("created_at", "flag", "bound"),
+        [
+            ("2026-06-30T15:00:00Z", "--to", "2026-06-30"),
+            ("2025-12-31T23:00:00Z", "--from", "2026-01-01T00:00:00+02:00"),
+        ],
+    )
+    def test_cli_export_keeps_runs_inside_the_range(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        created_at: str,
+        flag: str,
+        bound: str,
+    ) -> None:
+        caps = tmp_path / "capsules"
+        _make_capsule(caps, "run-edge", created_at)
+        monkeypatch.setenv("NOVAFABRIC_CAPSULE_DIR", str(caps))
+        out = tmp_path / "range.json"
+        result = CliRunner().invoke(app, ["euaiact", "export", flag, bound, "-o", str(out)])
+        assert result.exit_code == 0, result.output
+        assert [r["run_id"] for r in json.loads(out.read_text())] == ["run-edge"]
 
 
 class TestIsWithinRetention:
@@ -271,6 +352,50 @@ class TestEuAiActCli:
         runner = CliRunner()
         result = runner.invoke(app, ["euaiact", "export", "--from", "not-a-date"])
         assert result.exit_code == 1
+
+    @pytest.mark.parametrize("kind", ["missing", "file"])
+    def test_export_capsules_dir_that_is_not_a_directory_fails(
+        self, tmp_path: Path, kind: str
+    ) -> None:
+        target = tmp_path / "capsuels"
+        if kind == "file":
+            target.write_text("")
+        result = CliRunner().invoke(
+            app, ["euaiact", "export", "--capsules-dir", str(target)]
+        )
+        assert result.exit_code == 1, result.output
+        assert isinstance(result.exception, SystemExit)
+        assert "not a directory" in " ".join(result.output.split())
+
+    def test_export_absent_default_dir_is_empty_not_an_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("NOVAFABRIC_CAPSULE_DIR", str(tmp_path / "nothing-yet"))
+        result = CliRunner().invoke(app, ["euaiact", "export"])
+        assert result.exit_code == 0, result.output
+
+    def test_export_with_no_runs_replaces_an_earlier_output_file(self, tmp_path: Path) -> None:
+        caps = tmp_path / "capsules"
+        caps.mkdir()
+        out = tmp_path / "art12.json"
+        out.write_text('[{"run_id": "from-an-earlier-export"}]')
+        result = CliRunner().invoke(
+            app, ["euaiact", "export", "--capsules-dir", str(caps), "-o", str(out)]
+        )
+        assert result.exit_code == 0, result.output
+        assert json.loads(out.read_text()) == []
+
+    def test_export_pretty_with_output_writes_the_file(self, tmp_path: Path) -> None:
+        caps = tmp_path / "capsules"
+        _make_capsule(caps, "run-P2", "2024-01-01T00:00:00Z")
+        out = tmp_path / "art12.json"
+        result = CliRunner().invoke(
+            app,
+            ["euaiact", "export", "--capsules-dir", str(caps), "--pretty", "-o", str(out)],
+        )
+        assert result.exit_code == 0, result.output
+        assert [r["run_id"] for r in json.loads(out.read_text())] == ["run-P2"]
+        assert "Log retention floor" in result.output
 
 
 # ---------------------------------------------------------------------------

@@ -239,3 +239,43 @@ def test_config_loader_rejects_bad_shape(tmp_path: Path) -> None:
     cfg.write_text("tenants:\n  acme: [not, a, tag]\n")
     with pytest.raises(ValueError, match="tenant"):
         load_jurisdiction_config(cfg)
+
+
+# A mapped tenant name the key parser can never return used to match no key,
+# so with a default backend its writes landed there instead of its region.
+@pytest.mark.parametrize(
+    "tenant", ["Acme Corp", "_ops", "acme/eu", "-acme", "a" * 129, "acme@eu", ""]
+)
+def test_unresolvable_mapped_tenant_is_refused_at_construction(tenant: str) -> None:
+    with pytest.raises(ValueError, match="can never be resolved"):
+        JurisdictionRoutingAdapter(
+            routes={"EU": InMemoryWormAdapter()},
+            tenant_jurisdictions={"acme": "EU", tenant: "EU"},
+            default=InMemoryWormAdapter(),
+        )
+
+
+def test_unresolvable_tenant_from_a_config_file_is_refused(tmp_path: Path) -> None:
+    cfg = tmp_path / "jurisdictions.yaml"
+    cfg.write_text('tenants:\n  "Acme Corp": EU\n')
+    tenants, policy = load_jurisdiction_config(cfg)
+    with pytest.raises(ValueError, match="Acme Corp"):
+        JurisdictionRoutingAdapter(
+            routes={"EU": InMemoryWormAdapter()},
+            tenant_jurisdictions=tenants,
+            default=InMemoryWormAdapter(),
+            residency_policy=policy,
+        )
+
+
+@pytest.mark.parametrize("tenant", ["acme", "Acme-Corp", "acme.eu", "tenant_01", "a" * 128, "9lives"])
+def test_resolvable_tenant_names_still_route_to_their_region(tenant: str) -> None:
+    eu = InMemoryWormAdapter()
+    default = InMemoryWormAdapter()
+    router = JurisdictionRoutingAdapter(
+        routes={"EU": eu}, tenant_jurisdictions={tenant: "EU"}, default=default
+    )
+    key = f"capsules/{tenant}/aa/s1/data.zst"
+    _put(router, key, b"eu-bytes")
+    assert eu.all_keys() == [key]
+    assert default.all_keys() == []

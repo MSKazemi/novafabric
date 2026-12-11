@@ -17,9 +17,16 @@ from typing import Annotated
 import typer
 
 from novafabric._capsule_fs import CapsuleEntryError
-from novafabric.energy._attribution import attest_capsule, load_receipts, write_receipts
+from novafabric.energy._attribution import (
+    EnergySamplesError,
+    attest_capsule,
+    job_receipts,
+    load_receipts_strict,
+    write_receipts,
+)
 from novafabric.energy._conservation import compute_conservation
 from novafabric.energy._readers import probe_counters
+from novafabric.energy._receipt import EnergyReceipt
 from novafabric.energy._seal import receipt_integrity_errors
 
 app = typer.Typer(
@@ -65,11 +72,24 @@ def attest(
     ] = None,
     rapl_base: _RaplBase = None,
 ) -> None:
-    """Write energy receipts for every action in the capsule."""
+    """Write energy receipts for every action in the capsule.
+
+    Job-level receipts already in the capsule (the SLURM runner's) are kept.
+    """
     base = rapl_base or Path("/sys/class/powercap")
-    receipts = attest_capsule(capsule_dir, rapl_base=base, node_id=node_id)
     try:
-        path = write_receipts(capsule_dir, receipts)
+        receipts = attest_capsule(capsule_dir, rapl_base=base, node_id=node_id)
+    except EnergySamplesError as exc:
+        typer.echo(f"error: {exc}; no receipts written", err=True)
+        raise typer.Exit(code=2) from exc
+    try:
+        path = write_receipts(capsule_dir, [*job_receipts(capsule_dir), *receipts])
+    except ValueError as exc:
+        # An existing file that cannot be read may hold a measurement: keep it.
+        typer.echo(
+            f"error: energy-receipts.jsonl cannot be read, left unchanged: {exc}", err=True
+        )
+        raise typer.Exit(code=2) from exc
     except CapsuleEntryError as exc:
         # A link (or FIFO) planted at the receipts path: refuse, never write through.
         typer.echo(f"error: {exc}", err=True)
@@ -77,20 +97,29 @@ def attest(
     typer.echo(f"wrote {len(receipts)} energy receipt(s) to {path}")
 
 
+def _read_all_receipts(capsule_dir: Path) -> list[EnergyReceipt]:
+    """The capsule's receipts for ``verify`` and ``report``; exits when any is unreadable."""
+    if not capsule_dir.is_dir():
+        typer.echo(f"error: not a capsule directory: {capsule_dir}", err=True)
+        raise typer.Exit(code=2)
+    try:
+        return load_receipts_strict(capsule_dir)
+    except (ValueError, CapsuleEntryError) as exc:
+        # A line cut short or edited out of shape is an integrity failure.
+        typer.echo(f"FAIL: receipt does not conform to the EnergyReceipt schema: {exc}")
+        raise typer.Exit(_EXIT_INTEGRITY) from exc
+
+
 @app.command()
 def verify(
     capsule_dir: Annotated[Path, typer.Argument(help="Run Capsule directory.")],
 ) -> None:
-    """Verify receipt integrity + energy conservation (forgery-guard exit codes)."""
-    from pydantic import ValidationError  # noqa: PLC0415
+    """Verify receipt integrity + energy conservation (forgery-guard exit codes).
 
-    try:
-        receipts = load_receipts(capsule_dir)
-    except ValidationError as exc:
-        # A receipt that no longer parses (e.g. an out-of-enum measurement_source
-        # written by tampering) is an integrity failure, not a crash.
-        typer.echo(f"FAIL: receipt does not conform to the EnergyReceipt schema: {exc}")
-        raise typer.Exit(_EXIT_INTEGRITY) from exc
+    Every non-blank line of energy-receipts.jsonl must be a readable receipt, or
+    the check fails (exit 3). A path that is not a directory exits 2.
+    """
+    receipts = _read_all_receipts(capsule_dir)
     if not receipts:
         typer.echo("no energy-receipts.jsonl found")
         raise typer.Exit(_EXIT_OK)
@@ -123,8 +152,11 @@ def report(
         str, typer.Option("--format", help="table | json")
     ] = "table",
 ) -> None:
-    """Tabulate the energy receipts in a capsule."""
-    receipts = load_receipts(capsule_dir)
+    """Tabulate the energy receipts in a capsule.
+
+    Exits 3 when a line cannot be read, so the listing is never partial.
+    """
+    receipts = _read_all_receipts(capsule_dir)
     if output_format == "json":
         typer.echo(json.dumps([r.to_record() for r in receipts], indent=2))
         return

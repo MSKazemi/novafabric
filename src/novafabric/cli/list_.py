@@ -6,6 +6,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric.cli._markup import safe
 from novafabric.registry.service import list_assets, list_stale_assets
 
 console = Console()
@@ -76,12 +77,12 @@ def list_cmd(
             if last_act and len(last_act) > 19:
                 last_act = last_act[:19]
             table.add_row(
-                a["name"],
-                a["version"],
-                a["asset_type"],
-                a["status"],
-                last_act,
-                str(a.get("days_stale", "")),
+                safe(a["name"]),
+                safe(a["version"]),
+                safe(a["asset_type"]),
+                safe(a["status"]),
+                safe(last_act),
+                safe(a.get("days_stale", "")),
             )
         console.print(table)
         return
@@ -100,7 +101,7 @@ def list_cmd(
 
     for a in assets:
         table.add_row(
-            a["name"], a["version"], a["asset_type"], a["status"],
-            a["created_at"][:19] if a["created_at"] else "",
+            safe(a["name"]), safe(a["version"]), safe(a["asset_type"]), safe(a["status"]),
+            safe(a["created_at"][:19]) if a["created_at"] else "",
         )
     console.print(table)

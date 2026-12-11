@@ -32,6 +32,7 @@ from rich.console import Console
 
 from novafabric._capsule_fs import read_required_capsule_member
 from novafabric.capture.record_roles import logical_model_calls
+from novafabric.cli._markup import safe
 from novafabric.cli._output import emit_json
 from novafabric.replay.determinism import Eligibility, assess
 from novafabric.replay.equivalence import (
@@ -57,16 +58,16 @@ err_console = Console(stderr=True)
 def _load_trajectory(path: Path, what: str) -> list[ToolCall]:
     """Read a trajectory: a JSON array of ``{name, arguments}`` objects."""
     if not path.is_file():
-        err_console.print(f"[red]{what} not found:[/red] {path}")
+        err_console.print(f"[red]{safe(what)} not found:[/red] {safe(path)}")
         raise typer.Exit(2)
     try:
         doc: Any = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        err_console.print(f"[red]Could not read {what.lower()}:[/red] {exc}")
+        err_console.print(f"[red]Could not read {safe(what.lower())}:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, list):
         err_console.print(
-            f"[red]{what} must be a JSON array of tool calls.[/red]"
+            f"[red]{safe(what)} must be a JSON array of tool calls.[/red]"
         )
         raise typer.Exit(2)
 
@@ -74,13 +75,13 @@ def _load_trajectory(path: Path, what: str) -> list[ToolCall]:
     for index, entry in enumerate(doc):
         if not isinstance(entry, dict) or "name" not in entry:
             err_console.print(
-                f"[red]{what}[{index}] must be an object with a 'name'.[/red]"
+                f"[red]{safe(what)}[{index}] must be an object with a 'name'.[/red]"
             )
             raise typer.Exit(2)
         arguments = entry.get("arguments", {})
         if not isinstance(arguments, dict):
             err_console.print(
-                f"[red]{what}[{index}].arguments must be an object.[/red]"
+                f"[red]{safe(what)}[{index}].arguments must be an object.[/red]"
             )
             raise typer.Exit(2)
         calls.append(ToolCall(name=str(entry["name"]), arguments=arguments, index=index))
@@ -127,8 +128,8 @@ def check(
         match_mode = MatchMode(mode)
     except ValueError:
         err_console.print(
-            f"[red]Unknown mode:[/red] {mode!r} "
-            f"(expected {', '.join(m.value for m in MatchMode)})"
+            f"[red]Unknown mode:[/red] {safe(repr(mode))} "
+            f"(expected {safe(', '.join(m.value for m in MatchMode))})"
         )
         raise typer.Exit(2) from None
     if tolerance < 0:
@@ -148,7 +149,7 @@ def check(
             idempotent=idempotent or (),
         )
     except UnknownRuleError as exc:
-        err_console.print(f"[red]Unknown canonicalization rule:[/red] {exc}")
+        err_console.print(f"[red]Unknown canonicalization rule:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
 
     verdict = compare(
@@ -196,10 +197,10 @@ def regime(
     """
     calls_file = capsule / "model-calls.jsonl"
     if not capsule.is_dir():
-        err_console.print(f"[red]Capsule directory not found:[/red] {capsule}")
+        err_console.print(f"[red]Capsule directory not found:[/red] {safe(capsule)}")
         raise typer.Exit(2)
     if not calls_file.is_file():
-        err_console.print(f"[red]No model-calls.jsonl in:[/red] {capsule}")
+        err_console.print(f"[red]No model-calls.jsonl in:[/red] {safe(capsule)}")
         raise typer.Exit(2)
 
     calls: list[dict[str, Any]] = []
@@ -215,7 +216,7 @@ def regime(
             record = json.loads(line)
         except json.JSONDecodeError as exc:
             err_console.print(
-                f"[red]model-calls.jsonl line {lineno} is not valid JSON:[/red] {exc}"
+                f"[red]model-calls.jsonl line {lineno} is not valid JSON:[/red] {safe(exc)}"
             )
             raise typer.Exit(2) from exc
         if not isinstance(record, dict):
@@ -229,7 +230,7 @@ def regime(
     result = assess(logical_model_calls(calls))
     emit_json(json.dumps(result.model_dump(mode="json")))
     for reason in result.reasons:
-        err_console.print(f"[dim]{reason}[/dim]")
+        err_console.print(f"[dim]{safe(reason)}[/dim]")
 
     if result.eligibility is not Eligibility.eligible:
         raise typer.Exit(1)

@@ -10,7 +10,8 @@ import io
 from pathlib import Path
 from typing import Any
 
-from novafabric import _paths as _nf_paths
+from fastapi import HTTPException
+
 from novafabric._safe_path import is_safe_path_segment
 from novafabric.serve.capsule_loader import list_run_summaries
 
@@ -392,47 +393,34 @@ def report_executive_summary(
 
 # ── 5. Evidence Inventory ─────────────────────────────────────────────────────
 
-EVIDENCE_COLS = ["bundle_id", "run_id", "created_at", "size_bytes", "verified"]
+EVIDENCE_COLS = ["bundle_id", "run_id", "created_at", "size_bytes", "verified", "signer_trust"]
 
 def report_evidence_inventory(
     from_ts: str | None = None,
     to_ts: str | None = None,
 ) -> tuple[list[str], list[dict[str, Any]]]:
-    import zipfile
+    """One row per Evidence Bundle, with the verdict ``GET /api/evidence`` gives it.
 
-    from novafabric.evidence.bundle_verify import verify_bundle_archive
+    Same reader as the list route: regular files only (a planted link is not
+    listed), the operator's signer trust list (``NOVAFABRIC_EVIDENCE_TRUSTED_KEYS``)
+    and the TSA chain check. This report used to run the verifier with no anchors,
+    so a bundle signed outside the trust list read ``verified: True`` here and
+    ``False`` in the list. ``signer_trust`` says whether a trusted key was checked.
+    """
+    from novafabric.serve.app import _list_evidence_bundles  # noqa: PLC0415
 
-    evidence_dir = _nf_paths.evidence_dir()
-    if not evidence_dir.is_dir():
-        return EVIDENCE_COLS, []
-
-    out: list[dict[str, Any]] = []
-    for zp in sorted(evidence_dir.glob("*.zip"), key=lambda p: p.stat().st_mtime, reverse=True):
-        bundle_id = zp.stem
-        size_bytes = zp.stat().st_size
-        run_id = bundle_id
-        created_at: str | None = None
-        verified = False
-        try:
-            with zipfile.ZipFile(zp, "r") as zf:
-                # The recipe `nova verify <bundle>.zip` and the verify route run
-                # (review serve-17: a home-grown manifest_hash recomputation used a
-                # different canonicalisation, so every valid bundle read False).
-                outcome = verify_bundle_archive(zf)
-                m = outcome.manifest
-                run_id = m.get("run_id", bundle_id)
-                created_at = m.get("created_at") or m.get("timestamp")
-                verified = outcome.ok
-        except Exception:  # noqa: BLE001 — an unreadable bundle is listed unverified
-            pass
-        out.append({
-            "bundle_id": bundle_id,
-            "run_id": run_id,
-            "created_at": created_at,
-            "size_bytes": size_bytes,
-            "verified": verified,
-        })
-
+    listed, _total = _list_evidence_bundles()
+    out = [
+        {
+            "bundle_id": item["bundle_id"],
+            "run_id": item["run_id"],
+            "created_at": item["timestamp"] or None,
+            "size_bytes": item["size_bytes"],
+            "verified": item["verified"],
+            "signer_trust": item["signer_trust"],
+        }
+        for item in listed
+    ]
     out = _filter_by_date(out, from_ts, to_ts)
     return EVIDENCE_COLS, out
 
@@ -647,6 +635,24 @@ ALERT_DIGEST_COLS = [
 ALERT_DIGEST_LIMIT = 1000
 
 
+class ReportSourceUnreadableError(HTTPException):
+    """503: a report's source exists but could not be read.
+
+    An empty report built from a log nobody read would state "nothing
+    happened". The detail names the source and a log reference
+    (:func:`~novafabric.serve.safe_errors.client_error_text`), never the
+    path or the exception text. Raised from a report builder, it reaches the
+    client unchanged on both the data route and the HTML/PDF export.
+    """
+
+    def __init__(self, source: str, exc: BaseException) -> None:
+        from novafabric.serve.safe_errors import client_error_text  # noqa: PLC0415
+
+        self.source = source
+        ref_text = client_error_text(exc, where=f"reading the {source}")
+        super().__init__(status_code=503, detail=f"{source} unreadable: {ref_text}")
+
+
 def report_alert_digest(
     from_ts: str | None = None,
     to_ts: str | None = None,
@@ -658,8 +664,13 @@ def report_alert_digest(
     row parsers in :mod:`novafabric.serve.routers.alerts`. ``kind`` is
     ``delivery`` (hash-chained audit log; ``severity_or_outcome`` carries the
     delivery outcome ``delivered``/``failed``) or ``emitted`` (durable events
-    log; ``severity_or_outcome`` carries the event severity). Missing files or
-    unreadable config degrade to empty rows — never an exception.
+    log; ``severity_or_outcome`` carries the event severity).
+
+    A missing log is an empty source: nothing was recorded there. A log that
+    exists but cannot be read, or alert configuration that cannot be loaded
+    (so the logs cannot be located), raises :class:`ReportSourceUnreadableError`
+    (503) — never an empty digest, the same rule as ``GET /api/alerts/recent``.
+    Malformed lines inside a readable log are still skipped one by one.
     """
     try:
         from novafabric.audit import resolve_audit_log_path
@@ -674,20 +685,22 @@ def report_alert_digest(
         alerts_cfg = load_alerts_config_from_env()
         events_cfg = load_config_from_env()
         audit_path = alerts_cfg.audit_log_path or resolve_audit_log_path()
-    except Exception:  # noqa: BLE001
-        return ALERT_DIGEST_COLS, []
+    except Exception as exc:  # noqa: BLE001 — logs that cannot be located were not read
+        raise ReportSourceUnreadableError("alert configuration", exc) from exc
 
+    # A missing file yields no rows (tail_lines); any exception is a log that
+    # exists and was not read.
     merged: list[dict[str, Any]] = []
     covered: set[str] = set()
     try:
         merged, covered = delivery_rows(audit_path, limit)
-    except Exception:  # noqa: BLE001
-        merged, covered = [], set()
+    except Exception as exc:  # noqa: BLE001 — any read failure is reported
+        raise ReportSourceUnreadableError("alert audit log", exc) from exc
     if events_cfg.log_path is not None:
         try:
             merged.extend(emitted_rows(events_cfg.log_path, covered, limit))
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001 — any read failure is reported
+            raise ReportSourceUnreadableError("events log", exc) from exc
     merged.sort(key=lambda r: parse_alert_ts(str(r.get("timestamp", ""))), reverse=True)
 
     out: list[dict[str, Any]] = []

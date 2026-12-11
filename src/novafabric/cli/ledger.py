@@ -23,6 +23,7 @@ from typing import Annotated, Optional
 import typer
 from rich.console import Console
 
+from novafabric.cli._markup import safe
 from novafabric.evidence.signing import LocalSigner, verify_with_pem
 from novafabric.trust.ledger._anchor import anchor_capsule, discover_jsonl_streams
 from novafabric.trust.ledger._chain import (
@@ -53,7 +54,7 @@ def _resolve_capsule(ref: str) -> Path:
     candidate = Path(ref)
     if candidate.is_dir() and (candidate / "capsule.yaml").exists():
         return candidate
-    console.print(f"[red]Not a valid capsule directory:[/red] {ref}")
+    console.print(f"[red]Not a valid capsule directory:[/red] {safe(ref)}")
     raise typer.Exit(code=1)
 
 
@@ -103,7 +104,7 @@ def ledger_anchor_cmd(
     try:
         signer = LocalSigner(key)
     except (OSError, ValueError) as exc:
-        console.print(f"[red]Failed to load signing key:[/red] {exc}")
+        console.print(f"[red]Failed to load signing key:[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
 
     record = anchor_capsule(
@@ -118,7 +119,7 @@ def ledger_anchor_cmd(
 
     console.print(
         f"[green]✓[/green] Anchored {len(streams)} stream(s); "
-        f"checkpoint {record.checkpoint_id} → {path}"
+        f"checkpoint {safe(record.checkpoint_id)} → {safe(path)}"
     )
 
 
@@ -179,7 +180,7 @@ def ledger_verify_cmd(
 
         merkle_log = open_existing_merkle_log(merkle_db)
         if merkle_log is None:
-            console.print(f"[red]Merkle log not found:[/red] {merkle_db}")
+            console.print(f"[red]Merkle log not found:[/red] {safe(merkle_db)}")
             raise typer.Exit(code=2)
 
     verify_fn = None
@@ -187,7 +188,7 @@ def ledger_verify_cmd(
         try:
             pub_pem = pubkey.read_bytes()
         except OSError as exc:
-            console.print(f"[red]Failed to read public key:[/red] {exc}")
+            console.print(f"[red]Failed to read public key:[/red] {safe(exc)}")
             raise typer.Exit(code=1) from exc
 
         def verify_fn(pae: bytes, sig: bytes) -> bool:
@@ -218,7 +219,7 @@ def ledger_verify_cmd(
     else:
         console.print(f"[red]✗ {verdict.exit.name}[/red] (exit {code})")
         for reason in verdict.reasons:
-            console.print(f"  - {reason}")
+            console.print(f"  - {safe(reason)}")
     raise typer.Exit(code=code)
 
 
@@ -277,6 +278,6 @@ def ledger_status_cmd(
 
     for row in rows:
         console.print(
-            f"{row['stream']:<18} seq_high={row['seq_high']:<4} "
+            f"{safe(row['stream']):<18} seq_high={row['seq_high']:<4} "
             f"records={row['record_count']:<4} status={row['status']}"
         )

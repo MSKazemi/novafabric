@@ -51,8 +51,8 @@ reverse proxy, firewalling, and where backup sets go after they are written.
   list (`python3`, `python3-venv`, `python3-packaging`, `acl`) uses Debian/Ubuntu names. The
   role is written for Ubuntu 24.04 and Debian 13; neither has been run in CI yet. On other
   distributions, override `novafabric_os_packages` and `novafabric_python`.
-- Postgres backend: a database you run, and `pg_dump`/`pg_restore` on the host if you
-  use `--profile pg` backups or restore a pg set. The role installs no Postgres and has
+- Postgres backend: a database you run, and `pg_dump`/`pg_restore` on the host (backups,
+  including the pre-upgrade one, use `--profile pg` by default). The role installs no Postgres and has
   no default password or DSN. The registry and the MetadataStore share that database
   (`NOVAFABRIC_METADATA_BACKEND=postgres`, with the same DSN), as in the Helm chart and the
   Docker image. The first MetadataStore migration creates the `novafabric_app` and
@@ -156,7 +156,8 @@ The ones you are most likely to set:
 | `novafabric_pip_find_links` | empty | a local wheel directory on the target; installs with `--no-index` |
 | `novafabric_pip_index_url` | empty | an internal package mirror |
 | `novafabric_backup_before_upgrade` | `true` | a backup set with the installed release before a different `novafabric_version` replaces it |
-| `novafabric_backup_timer_enabled` | `false` | daily `nova backup create`; `novafabric_backup_profile: pg` for Postgres |
+| `novafabric_backup_timer_enabled` | `false` | daily `nova backup create` |
+| `novafabric_backup_profile` | `local`; `pg` with the postgres backend | `pg` dumps the database and needs `pg_dump` on the host; used by the timer and the pre-upgrade backup |
 | `novafabric_no_log` | `true` | hides the results of the secrets template and of the `nova` commands (their output) from Ansible output. Secrets never appear in a task's arguments or environment either way: they reach `nova` only through `secrets.env`, read by systemd |
 
 ### Offline installs
@@ -170,6 +171,7 @@ and set `novafabric_pip_find_links` to it. The role then installs with
 
 With `novafabric_backup_timer_enabled: true` the role installs a daily timer that runs
 `nova backup create --home /var/lib/novafabric/home --profile local -o /var/backups/novafabric/`
+(`--profile pg` with the postgres backend)
 as the service user. SQLite stores are copied with the online-backup API, so the server
 keeps running. The role does not prune old sets or copy them off the host: put
 `novafabric_backup_dir` on another volume and ship the sets somewhere else yourself. A set

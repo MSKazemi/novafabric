@@ -13,11 +13,11 @@ even for "stream not found"; a server it cannot reach exits 1.
 """
 from __future__ import annotations
 
-import os
 import shutil
 import signal
 import subprocess
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -171,24 +171,90 @@ def test_a_missing_spool_directory_never_fails_the_node(
     assert "epilog.log" not in result.stderr  # log() keeps its own failure quiet
 
 
+def _sleeper(argv0: str) -> subprocess.Popen[bytes]:
+    """A `sleep 60` whose argv[0] is *argv0* (what the epilog reads from /proc)."""
+    sleep = shutil.which("sleep")
+    assert sleep is not None
+    return subprocess.Popen([argv0, "60"], executable=sleep,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+@pytest.fixture
+def processes() -> Iterator[list[subprocess.Popen[bytes]]]:
+    started: list[subprocess.Popen[bytes]] = []
+    yield started
+    for proc in started:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=10)
+
+
 def test_it_still_stops_the_leaf_process_from_the_pid_file(
+    node: dict[str, Path], shell: list[str], processes: list[subprocess.Popen[bytes]],
+) -> None:
+    leaf = _sleeper("novafabric-hpc-hub")
+    processes.append(leaf)
+    pid_file = node["spool"] / "4242" / "hpc-hub.pid"
+    pid_file.write_text(f"{leaf.pid}\n")
+    started = time.monotonic()
+    assert _run(node, shell).returncode == 0
+    assert time.monotonic() - started < 4  # SIGTERM worked; no 5 s wait
+    assert leaf.wait(timeout=5) == -signal.SIGTERM
+    assert not pid_file.exists()
+
+
+def test_a_pid_that_is_no_longer_the_hub_is_not_signalled(
+    node: dict[str, Path], shell: list[str], processes: list[subprocess.Popen[bytes]],
+) -> None:
+    # The hub exited long ago (it is future design and exits at once) and its PID
+    # now belongs to some other process: root must not kill that process.
+    other = _sleeper("sleep")
+    processes.append(other)
+    pid_file = node["spool"] / "4242" / "hpc-hub.pid"
+    pid_file.write_text(str(other.pid))
+    assert _run(node, shell).returncode == 0
+    assert other.poll() is None
+    assert not pid_file.exists()
+    assert f"pid {other.pid} in hpc-hub.pid is not novafabric-hpc-hub" in _log(node)
+
+
+def test_a_pid_file_that_is_not_a_plain_pid_is_dropped(
     node: dict[str, Path], shell: list[str],
 ) -> None:
-    # Start the leaf through a shell that exits at once, so it is not this
-    # process's child: a child left unreaped would answer `kill -0` as a zombie.
-    leaf_pid = int(subprocess.run(["sh", "-c", "sleep 60 >/dev/null 2>&1 & echo $!"],
-                                  capture_output=True, text=True, check=True).stdout)
     pid_file = node["spool"] / "4242" / "hpc-hub.pid"
-    pid_file.write_text(str(leaf_pid))
-    try:
-        started = time.monotonic()
-        assert _run(node, shell).returncode == 0
-        assert time.monotonic() - started < 4  # SIGTERM worked; no 5 s wait
-        with pytest.raises(ProcessLookupError):
-            os.kill(leaf_pid, 0)
-        assert not pid_file.exists()
-    finally:
-        try:
-            os.kill(leaf_pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+    pid_file.write_text("1 2\n")
+    assert _run(node, shell).returncode == 0
+    assert not pid_file.exists()
+
+
+def test_a_symlinked_spool_directory_is_not_used(
+    node: dict[str, Path], shell: list[str], processes: list[subprocess.Popen[bytes]],
+    tmp_path: Path,
+) -> None:
+    # Another user created the job's spool first, as a link to a directory of
+    # theirs holding a PID file: the epilog neither signals nor writes there.
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    leaf = _sleeper("novafabric-hpc-hub")
+    processes.append(leaf)
+    (elsewhere / "hpc-hub.pid").write_text(str(leaf.pid))
+    shutil.rmtree(node["spool"] / "4242")
+    (node["spool"] / "4242").symlink_to(elsewhere)
+    result = _run(node, shell)
+    assert result.returncode == 0
+    assert "not a directory owned by this user" in result.stderr
+    assert leaf.poll() is None
+    assert (elsewhere / "hpc-hub.pid").exists()
+    assert not (elsewhere / "epilog.log").exists()
+    assert not node["argv"].exists()  # no request whose answer has nowhere to go
+
+
+def test_a_symlinked_log_file_is_not_written_through(
+    node: dict[str, Path], shell: list[str], tmp_path: Path,
+) -> None:
+    victim = tmp_path / "victim"
+    victim.write_text("untouched\n")
+    (node["spool"] / "4242" / "epilog.log").symlink_to(victim)
+    assert _run(node, shell).returncode == 0
+    assert victim.read_text() == "untouched\n"
+    assert not node["argv"].exists()

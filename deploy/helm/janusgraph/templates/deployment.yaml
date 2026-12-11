@@ -36,6 +36,12 @@ spec:
       labels:
         {{- include "janusgraph.selectorLabels" . | nindent 8 }}
     spec:
+      # JanusGraph never calls the Kubernetes API.
+      automountServiceAccountToken: false
+      {{- with .Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -52,24 +58,40 @@ spec:
         - name: janusgraph
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with .Values.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           ports:
             - name: gremlin
               containerPort: {{ .Values.gremlinPort }}
               protocol: TCP
+          # The image copies the named template over janusgraph.properties on
+          # every start, then applies each `janusgraph.<key>` variable as an
+          # override, and each `gremlinserver.<key>` to gremlin-server.yaml.
           env:
-            - name: JANUSGRAPH_PROPS_TEMPLATE
-              value: /etc/janusgraph/janusgraph.properties
+            - name: JANUS_PROPS_TEMPLATE
+              value: {{ .Values.config.propsTemplate | quote }}
+            - name: janusgraph.storage.backend
+              value: {{ .Values.config.storageBackend | quote }}
+            - name: janusgraph.storage.directory
+              value: {{ .Values.config.storageDirectory | quote }}
+            - name: janusgraph.index.search.backend
+              value: {{ .Values.config.indexSearchBackend | quote }}
+            - name: janusgraph.index.search.directory
+              value: {{ .Values.config.indexSearchDirectory | quote }}
+            - name: gremlinserver.host
+              value: "0.0.0.0"
+            - name: gremlinserver.port
+              value: {{ .Values.gremlinPort | quote }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+          {{- if .Values.persistence.enabled }}
           volumeMounts:
-            - name: config
-              mountPath: /etc/janusgraph
-              readOnly: true
-            {{- if .Values.persistence.enabled }}
             - name: data
               mountPath: {{ .Values.config.storageDirectory | dir }}
-            {{- end }}
+          {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           livenessProbe:
@@ -84,15 +106,12 @@ spec:
             initialDelaySeconds: {{ .Values.readinessProbe.initialDelaySeconds }}
             periodSeconds: {{ .Values.readinessProbe.periodSeconds }}
             failureThreshold: {{ .Values.readinessProbe.failureThreshold }}
+      {{- if .Values.persistence.enabled }}
       volumes:
-        - name: config
-          configMap:
-            name: {{ include "janusgraph.fullname" . }}-config
-        {{- if .Values.persistence.enabled }}
         - name: data
           persistentVolumeClaim:
             claimName: {{ include "janusgraph.fullname" . }}-data
-        {{- end }}
+      {{- end }}
 ---
 {{- if .Values.persistence.enabled }}
 apiVersion: v1

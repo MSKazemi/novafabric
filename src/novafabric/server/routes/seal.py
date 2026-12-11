@@ -263,7 +263,10 @@ async def verify_seal_chain(
         policy_store.close()
 
     check_results: list[dict[str, Any]]
-    if result.passed:
+    if result.bypass_used:
+        # A bypass skips the five checks: none ran, so none is reported as passed.
+        check_results = []
+    elif result.passed:
         # All 5 checks passed
         check_results = [
             {"check": i + 1, "name": name, "passed": True, "message": "ok"}

@@ -29,6 +29,15 @@ Schema:
         roles_after     TEXT NOT NULL,
         scim_request_id TEXT
     )
+    CREATE TABLE IF NOT EXISTS scim_user_tombstones (
+        user_name  TEXT PRIMARY KEY,  -- RBAC subject of a hard-deleted User
+        user_id    TEXT NOT NULL,     -- the deleted SCIM id (provenance)
+        deleted_at TEXT NOT NULL      -- RFC 3339 UTC
+    )
+
+A tombstone keeps a hard-deleted subject blocked: without it a DELETE left no
+row for :func:`is_deprovisioned` to match, so the subject's offline tokens and
+API keys kept working. Re-creating a User with the same ``userName`` clears it.
 """
 
 from __future__ import annotations
@@ -80,6 +89,11 @@ CREATE TABLE IF NOT EXISTS scim_group_role_grants (
     subject TEXT NOT NULL,   -- RBAC subject (userName) SCIM granted a role to
     role    TEXT NOT NULL,
     PRIMARY KEY (subject, role)
+);
+CREATE TABLE IF NOT EXISTS scim_user_tombstones (
+    user_name  TEXT PRIMARY KEY,
+    user_id    TEXT NOT NULL,
+    deleted_at TEXT NOT NULL
 );
 """
 
@@ -179,6 +193,11 @@ def create_user(
                 user.last_modified,
             ),
         )
+        # A deliberate re-create of a hard-deleted userName re-provisions the
+        # subject; its new row (and its ``active`` flag) governs from now on.
+        conn.execute(
+            "DELETE FROM scim_user_tombstones WHERE user_name = ?", (user.user_name,)
+        )
         conn.commit()
     except sqlite3.IntegrityError as exc:
         raise DuplicateUserNameError(
@@ -275,10 +294,69 @@ def update_user(
     return get_user(user_id, db_path=db_path)
 
 
+def is_deprovisioned(user_name: str, *, db_path: Path | None = None) -> bool:
+    """True when SCIM de-provisioned *user_name*: ``active: false`` or hard-deleted.
+
+    The auth path asks this for every offline token and every API key (SCIM
+    spec, "Deactivation semantics": a credential issued to a de-provisioned
+    subject MUST fail validation). A hard DELETE leaves a tombstone row, so a
+    deleted subject stays blocked until a User with that ``userName`` is
+    created again. Read-only: it never creates the SCIM tables, so a registry
+    that never saw SCIM answers False with no schema change, and a registry
+    from before the tombstone table answers from ``scim_users`` alone. Store
+    errors propagate — the caller fails closed.
+    """
+    from novafabric.registry.store import get_connection, get_db_path
+
+    path = db_path or get_db_path()
+    if not path.exists():
+        # No registry file: nothing was ever recorded. Do not create one (and its
+        # directory) from the auth path; a read-only home would refuse every token.
+        return False
+    conn = get_connection(path)
+    try:
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+                " AND name IN ('scim_users', 'scim_user_tombstones')"
+            ).fetchall()
+        }
+        if "scim_user_tombstones" in tables and (
+            conn.execute(
+                "SELECT 1 FROM scim_user_tombstones WHERE user_name = ?", (user_name,)
+            ).fetchone()
+            is not None
+        ):
+            return True
+        if "scim_users" not in tables:
+            return False
+        row = conn.execute(
+            "SELECT active FROM scim_users WHERE user_name = ?", (user_name,)
+        ).fetchone()
+        return row is not None and not bool(row["active"])
+    finally:
+        conn.close()
+
+
 def delete_user(user_id: str, *, db_path: Path | None = None) -> bool:
-    """Hard-delete a user row. Returns True if a row was deleted."""
+    """Hard-delete a user row, leaving a tombstone. Returns True if a row was deleted.
+
+    The tombstone and the deletion commit together, so there is no moment in
+    which the row is gone and the subject is not yet blocked.
+    """
     conn = _get_conn(db_path)
     try:
+        row = conn.execute(
+            "SELECT user_name FROM scim_users WHERE id = ?", (user_id,)
+        ).fetchone()
+        if row is None:
+            return False
+        conn.execute(
+            "INSERT OR REPLACE INTO scim_user_tombstones (user_name, user_id, deleted_at)"
+            " VALUES (?, ?, ?)",
+            (row["user_name"], user_id, _now()),
+        )
         cursor = conn.execute("DELETE FROM scim_users WHERE id = ?", (user_id,))
         conn.commit()
         return cursor.rowcount > 0

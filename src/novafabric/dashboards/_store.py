@@ -39,7 +39,7 @@ from novafabric.dashboards._models import (
     load_widget,
 )
 
-__all__ = ["DashboardStore", "apply_path", "default_store"]
+__all__ = ["DashboardStore", "apply_path", "default_store", "load_document", "source_files"]
 
 WIDGET_SUFFIX = ".widget.json"
 DASHBOARD_SUFFIX = ".dashboard.json"
@@ -121,10 +121,32 @@ def default_store() -> DashboardStore:
 
 
 def _read_json(path: Path) -> Any:
+    """Parse *path* as UTF-8 JSON; every failure is a :class:`DashboardError`.
+
+    Callers catch ``DashboardError`` only, so a raw ``UnicodeDecodeError`` (a
+    UTF-16 file from a Windows editor) or ``OSError`` (a directory named
+    ``x.widget.json``, an unreadable file) escaped as a traceback.
+
+    ``json.loads`` can also raise a plain ``ValueError`` for well-formed JSON
+    (an integer literal longer than Python's 4300-digit conversion limit) and
+    ``RecursionError`` for deeply nested arrays or objects. Both are one bad
+    file, so both become the same per-file error rather than a traceback that
+    takes every listing down with it.
+    """
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise WidgetValidationError(f"{path} is not UTF-8 text: {exc}") from exc
+    except OSError as exc:
+        raise DashboardError(f"cannot read {path}: {exc}") from exc
+    try:
+        return json.loads(text)
     except json.JSONDecodeError as exc:
         raise WidgetValidationError(f"{path} is not valid JSON: {exc}") from exc
+    except RecursionError as exc:
+        raise WidgetValidationError(f"{path} is nested too deeply to parse") from exc
+    except ValueError as exc:
+        raise WidgetValidationError(f"{path} cannot be parsed: {exc}") from exc
 
 
 def _write_if_changed(path: Path, content: str) -> tuple[Path, bool]:
@@ -137,8 +159,11 @@ def _write_if_changed(path: Path, content: str) -> tuple[Path, bool]:
     untouched: a reader sees the old document or the new one, never a partial
     one, and a failed write leaves nothing behind.
     """
-    if path.is_file() and path.read_text(encoding="utf-8") == content:
-        return path, False
+    # A target that is not UTF-8 cannot match *content*: overwrite it. Raising
+    # here would abort after earlier documents were already written.
+    with contextlib.suppress(UnicodeDecodeError):
+        if path.is_file() and path.read_text(encoding="utf-8") == content:
+            return path, False
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
@@ -156,6 +181,42 @@ def _write_if_changed(path: Path, content: str) -> tuple[Path, bool]:
     return path, True
 
 
+def source_files(source: Path) -> list[Path]:
+    """The files ``apply`` and ``validate`` act on for *source*.
+
+    A file is taken as given; a directory contributes its ``*.widget.json`` and
+    ``*.dashboard.json`` entries. A missing path or a directory with no such
+    files is a :class:`DashboardError`: checking nothing is not a success.
+    """
+    if source.is_dir():
+        files = sorted(
+            p for p in source.iterdir() if p.name.endswith((WIDGET_SUFFIX, DASHBOARD_SUFFIX))
+        )
+        if not files:
+            raise DashboardError(
+                f"no dashboard files found: no *{WIDGET_SUFFIX} or "
+                f"*{DASHBOARD_SUFFIX} files in {source}"
+            )
+        return files
+    if source.is_file():
+        return [source]
+    raise DashboardError(f"{source} does not exist")
+
+
+def load_document(path: Path) -> tuple[str, Widget | Dashboard]:
+    """Read and validate one source file. Returns ``(kind, document)``.
+
+    A file is a dashboard when its name ends in ``.dashboard.json`` or it
+    carries the ``$novafabricDashboard`` sentinel; anything else is a widget.
+    """
+    document = _read_json(path)
+    if path.name.endswith(DASHBOARD_SUFFIX) or (
+        isinstance(document, dict) and document.get("$novafabricDashboard")
+    ):
+        return "dashboard", load_dashboard(document)
+    return "widget", load_widget(document)
+
+
 def apply_path(source: Path, store: DashboardStore) -> list[tuple[Path, bool, str]]:
     """Apply one file or a directory of them. Returns ``(path, changed, kind)`` rows.
 
@@ -163,32 +224,25 @@ def apply_path(source: Path, store: DashboardStore) -> list[tuple[Path, bool, st
     applied because the fifth file was malformed leaves the operator with a
     state that matches neither the old nor the new definition, and no obvious
     way back — so parsing is done up front and writes only start once every
-    document has been accepted.
+    document has been accepted. Two documents of the same kind with the same
+    ``id`` are refused as well: they target one store file.
     """
-    if source.is_dir():
-        files = sorted(
-            p
-            for p in source.iterdir()
-            if p.name.endswith((WIDGET_SUFFIX, DASHBOARD_SUFFIX))
-        )
-        if not files:
-            raise DashboardError(
-                f"no *{WIDGET_SUFFIX} or *{DASHBOARD_SUFFIX} files in {source}"
-            )
-    elif source.is_file():
-        files = [source]
-    else:
-        raise DashboardError(f"{source} does not exist")
+    files = source_files(source)
 
     parsed: list[tuple[str, Widget | Dashboard]] = []
+    # The store file name comes from the document's ``id``, not the source file
+    # name, so two sources with one id would write the same file: the later one
+    # silently replaces the earlier while both are reported as written.
+    sources: dict[tuple[str, str], Path] = {}
     for path in files:
-        document = _read_json(path)
-        if path.name.endswith(DASHBOARD_SUFFIX) or (
-            isinstance(document, dict) and document.get("$novafabricDashboard")
-        ):
-            parsed.append(("dashboard", load_dashboard(document)))
-        else:
-            parsed.append(("widget", load_widget(document)))
+        kind, item = load_document(path)
+        earlier = sources.setdefault((kind, item.id), path)
+        if earlier != path:
+            raise WidgetValidationError(
+                f"{earlier.name} and {path.name} both define {kind} {item.id!r}; "
+                "one would overwrite the other"
+            )
+        parsed.append((kind, item))
 
     results: list[tuple[Path, bool, str]] = []
     for kind, item in parsed:

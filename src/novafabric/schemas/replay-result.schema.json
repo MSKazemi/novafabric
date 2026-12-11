@@ -655,7 +655,7 @@
             "properties": {
               "name": {
                 "type": "string",
-                "description": "exit_code, stdout_normalized_sha256, stdout_sha256, stderr_sha256, file_effects, file_writes_not_recorded, model_call_sequence, tool_call_sequence, divergence, live_calls, tool_result_echo; more may be added."
+                "description": "exit_code, stdout_normalized_sha256, stdout_sha256, stderr_sha256, file_effects, file_writes_not_recorded, model_call_sequence, tool_call_sequence, divergence, live_calls, tool_result_echo, model_request_content; more may be added."
               },
               "equal": {
                 "type": [
@@ -711,11 +711,20 @@
               },
               "advisory": {
                 "type": "boolean",
-                "description": "true: reported but never decides the verdict (stdout_sha256 and stderr_sha256, the raw byte comparisons, and file_writes_not_recorded, ADR-0321)."
+                "description": "true: reported but never decides the verdict (stdout_sha256 and stderr_sha256, the raw byte comparisons, file_writes_not_recorded and model_request_content, ADR-0321)."
               }
             }
           }
         }
+      }
+    },
+    "capsule_seal": {
+      "type": "object",
+      "required": ["state"],
+      "description": "mocked and intervention modes (ADR-0332): the capsule's NovaSeal seal as read before anything was served; the signer is self-asserted, as in `nova verify` without a trust anchor. Additive and optional.",
+      "properties": {
+        "state": {"type": "string", "enum": ["verified", "unsealed", "invalid"], "description": "verified: the seal verifies; unsealed: the capsule has none; invalid: it has one that does not verify, and the replay was refused (error.type CapsuleSealInvalid)."},
+        "reason": {"type": "string", "description": "A seal reason code: why the state is invalid, or what a verified seal does not cover (unbound_files, no_evidence_digests)."}
       }
     },
     "replay_capsule_ref": {

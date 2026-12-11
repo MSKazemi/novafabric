@@ -10,9 +10,12 @@ by calling :func:`build_runs_index`.  It must never be the source of truth.
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS runs_cache (
@@ -89,7 +92,9 @@ def build_runs_index(
 
     When ``incremental=True`` (default), only capsule directories not yet
     in the cache are scanned — making subsequent calls O(new_runs).
-    Returns the number of rows inserted.
+    Returns the number of rows inserted. A capsule whose ``capsule.yaml`` is
+    unreadable, not a mapping, or holds a value SQLite cannot store is skipped
+    with a logged warning; it never stops the rest of the scan.
     """
     import yaml  # noqa: PLC0415
 
@@ -111,37 +116,67 @@ def build_runs_index(
         # exotic mismatch case.
         if incremental and d.name in existing:
             continue
+        # One unreadable capsule must not stop the index. Every caller (the
+        # serve watcher's poll, the maintenance reindex, server startup) used
+        # to get the exception, and the poll met the same capsule first on
+        # every pass, so no capsule after it was ever listed. Skipped, and
+        # named in the log; the capsule is still on disk for `nova verify`.
         try:
             m = load_capsule_manifest(d)
-        except (FileNotFoundError, yaml.YAMLError):
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, RecursionError, yaml.YAMLError) as exc:
+            # ValueError covers a capsule.yaml that is not UTF-8.
+            logger.warning(
+                "runs index: skipped capsule %s: capsule.yaml unreadable: %s", d.name, exc
+            )
+            continue
+        if not isinstance(m, dict):
+            logger.warning(
+                "runs index: skipped capsule %s: capsule.yaml is a %s, not a mapping",
+                d.name,
+                type(m).__name__,
+            )
             continue
         run_id = m.get("run_id", d.name)
         if incremental and run_id in existing:
             continue
         cmd = m.get("command", [])
-        conn.execute(
-            """
-            INSERT OR REPLACE INTO runs_cache (
-                run_id, status, created_at, finished_at, duration_ms,
-                exit_code, model_call_count, tool_call_count, mutating_tool_count,
-                command_json, novafabric_version, capsule_path
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-            """,
-            (
-                run_id,
-                m.get("status"),
-                m.get("created_at"),
-                m.get("finished_at"),
-                m.get("duration_ms"),
-                m.get("exit_code"),
-                m.get("model_call_count", 0),
-                m.get("tool_call_count", 0),
-                m.get("mutating_tool_count", 0),
-                json.dumps(cmd) if cmd else None,
-                m.get("novafabric_version"),
-                str(d.resolve()),
-            ),
-        )
+        try:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO runs_cache (
+                    run_id, status, created_at, finished_at, duration_ms,
+                    exit_code, model_call_count, tool_call_count, mutating_tool_count,
+                    command_json, novafabric_version, capsule_path
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    run_id,
+                    m.get("status"),
+                    m.get("created_at"),
+                    m.get("finished_at"),
+                    m.get("duration_ms"),
+                    m.get("exit_code"),
+                    m.get("model_call_count", 0),
+                    m.get("tool_call_count", 0),
+                    m.get("mutating_tool_count", 0),
+                    json.dumps(cmd) if cmd else None,
+                    m.get("novafabric_version"),
+                    str(d.resolve()),
+                ),
+            )
+        except (
+            sqlite3.ProgrammingError,
+            sqlite3.InterfaceError,
+            OverflowError,
+            TypeError,
+            ValueError,
+        ) as exc:
+            # A field SQLite cannot store (a mapping where a status belongs, an
+            # integer past 64 bits, a command json cannot encode).
+            logger.warning("runs index: skipped capsule %s: %s", d.name, exc)
+            continue
         inserted += 1
         # ADR-0204 (experimental): content-index the redacted capsule text.
         # Fail-open — never blocks runs_cache population.

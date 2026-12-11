@@ -64,3 +64,20 @@ def test_export_system_card_rejects_non_capsule(tmp_path: Path) -> None:
     empty.mkdir()
     result = runner.invoke(app, ["export-system-card", str(empty)])
     assert result.exit_code == 1
+
+
+def test_export_system_card_refuses_a_corrupt_eval_result(tmp_path: Path) -> None:
+    cap = _make_capsule(tmp_path)
+    (cap / "eval_result.json").write_text("{truncated")
+    priv, _pub = generate_keypair(tmp_path / "keys")
+    out = tmp_path / "card.intoto.json"
+
+    result = runner.invoke(
+        app, ["export-system-card", str(cap), "-o", str(out), "--key", str(priv)]
+    )
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit)
+    # Rich folds a long tmp path across lines; compare with whitespace removed.
+    assert "eval_result.jsonisnotvalidJSON" in "".join(result.output.split())
+    assert not out.exists()  # nothing signed

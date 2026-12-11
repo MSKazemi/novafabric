@@ -21,6 +21,7 @@ Experimental (v0.51.0). Spike evidence: SPK-COL-1 PASS 3/3 on the lab server 202
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -217,7 +218,12 @@ class OffsetReplayRebuilder:
         self._idle_timeout_s = idle_timeout_s
 
     async def drain(self) -> list[bytes]:
-        """Replay every message in the stream from offset 0 (ephemeral pull)."""
+        """Replay every message in the stream from offset 0 (ephemeral pull).
+
+        Only a fetch timeout ends the replay. Any other fetch error raises
+        :class:`RebuildError`, so an interrupted replay never passes for a
+        complete one.
+        """
         try:
             import nats
             from nats.js.api import ConsumerConfig, DeliverPolicy
@@ -256,8 +262,20 @@ class OffsetReplayRebuilder:
                         batch = await sub.fetch(
                             self._batch_size, timeout=self._idle_timeout_s
                         )
-                    except Exception:
-                        break  # idle — stream drained
+                    except (TimeoutError, asyncio.TimeoutError):
+                        # nats-py's fetch timeouts (nats.errors.TimeoutError,
+                        # FetchTimeoutError) subclass asyncio.TimeoutError: idle,
+                        # so the stream is drained.
+                        break
+                    except Exception as exc:
+                        # Any other failure (connection closed, API error) is a
+                        # truncated replay. Reading it as "drained" reported a
+                        # partial rebuild as a complete one, with clean digests.
+                        raise RebuildError(
+                            f"replay of stream {self._stream!r} failed after "
+                            f"{len(payloads)} event(s): {type(exc).__name__}: {exc}; "
+                            "nothing was written"
+                        ) from exc
                     if not batch:
                         break
                     for msg in batch:

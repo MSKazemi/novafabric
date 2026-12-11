@@ -90,7 +90,12 @@ def hold_list(
     table = Table("Hold ID", "Reason", "Duration", "Created")
     for h in holds:
         duration = f"{h.duration_days}d" if h.duration_days is not None else "indefinite"
-        table.add_row(h.hold_id, escape(h.reason), duration, h.created_at[:19])
+        # Every cell is ledger text: escaped so a `[` in a hand-edited or legacy ledger
+        # (or in a registry name, via the `__corrupt__:<registry>` id) cannot crash the
+        # listing with a MarkupError or hide part of a hold id.
+        table.add_row(
+            escape(h.hold_id), escape(h.reason), duration, escape(h.created_at[:19])
+        )
     console.print(table)
 
 
@@ -114,4 +119,4 @@ def hold_release(
     except (InvalidRegistryNameError, HoldNotFoundError) as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
-    console.print(f"[green]Released hold:[/green] {hold_id}")
+    console.print(f"[green]Released hold:[/green] {escape(hold_id)}")

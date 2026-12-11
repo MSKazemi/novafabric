@@ -9,6 +9,8 @@ apply any needed schema upgrades:
   - Rename ``event_log.jsonl`` → ``model-calls.jsonl`` (legacy v0 file name).
   - Add ``format_version: "1"`` to capsule metadata when absent.
 
+A sealed capsule is never changed in place; one that needs migrating fails.
+
 Exit codes
 ----------
 0 — all capsules migrated (or already at v1, nothing to do)
@@ -27,11 +29,13 @@ from typing import Annotated, List, Optional
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from novafabric import _paths as _nf_paths
 from novafabric._capsule_fs import find_capsule_links
 from novafabric._safe_path import atomic_write_bytes, fsync_dir
+from novafabric.capsule._manifest_write import is_sealed
 
 console = Console()
 
@@ -131,12 +135,13 @@ def migrate_capsule(
 
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+    except (OSError, ValueError, RecursionError) as exc:
+        # ValueError covers bad JSON and non-UTF-8 bytes.
         return _CapsuleResult(
             capsule_id=capsule_id,
             old_version="—",
             action="error",
-            result=f"invalid JSON: {exc}",
+            result=f"unreadable or invalid JSON: {exc}",
             failed=True,
         )
 
@@ -153,8 +158,15 @@ def migrate_capsule(
 
     schema_version: Optional[str] = manifest.get("schema_version")
 
+    legacy_path = capsule_dir / _LEGACY_EVENT_LOG
+    model_calls_path = capsule_dir / _MODEL_CALLS
+    rename_event_log = legacy_path.exists() and not model_calls_path.exists()
+
     # ── Already at v1: skip ───────────────────────────────────────────────
-    if not _is_v0(schema_version):
+    # Unless it still holds the legacy log: an earlier run could write the
+    # manifest and then fail to rename. A sealed capsule is not touched.
+    is_v0 = _is_v0(schema_version)
+    if not is_v0 and (not rename_event_log or is_sealed(capsule_dir)):
         return _CapsuleResult(
             capsule_id=capsule_id,
             old_version=schema_version or "—",
@@ -163,6 +175,19 @@ def migrate_capsule(
         )
 
     old_version: str = schema_version or "(absent)"
+
+    # Any rewrite or rename here would change files the seal covers.
+    if is_sealed(capsule_dir):
+        advice = "sealed capsule, not changed in place"
+        if (capsule_dir / "capsule.yaml").exists():
+            advice += "; run `nova migrate <capsule-dir> -o <new-dir>` to write a migrated copy"
+        return _CapsuleResult(
+            capsule_id=capsule_id,
+            old_version=old_version,
+            action="skip" if dry_run else "error",
+            result=advice,
+            failed=not dry_run,
+        )
     actions_taken: list[str] = []
 
     # ── Plan changes ──────────────────────────────────────────────────────
@@ -170,26 +195,24 @@ def migrate_capsule(
     new_manifest = dict(manifest)
 
     # 1. Add/update schema_version
-    if _is_v0(new_manifest.get("schema_version")):
+    if is_v0:
         new_manifest["schema_version"] = _V1
         manifest_changed = True
         actions_taken.append("schema_version→1.0.0")
 
     # 2. Add format_version to metadata block if absent
-    if "metadata" in new_manifest and isinstance(new_manifest["metadata"], dict):
-        if "format_version" not in new_manifest["metadata"]:
-            new_manifest["metadata"]["format_version"] = "1"
+    if is_v0:
+        if "metadata" in new_manifest and isinstance(new_manifest["metadata"], dict):
+            if "format_version" not in new_manifest["metadata"]:
+                new_manifest["metadata"]["format_version"] = "1"
+                manifest_changed = True
+                actions_taken.append("metadata.format_version→1")
+        elif "format_version" not in new_manifest:
+            new_manifest["format_version"] = "1"
             manifest_changed = True
-            actions_taken.append("metadata.format_version→1")
-    elif "format_version" not in new_manifest:
-        new_manifest["format_version"] = "1"
-        manifest_changed = True
-        actions_taken.append("format_version→1")
+            actions_taken.append("format_version→1")
 
     # 3. Check for legacy event_log.jsonl
-    legacy_path = capsule_dir / _LEGACY_EVENT_LOG
-    model_calls_path = capsule_dir / _MODEL_CALLS
-    rename_event_log = legacy_path.exists() and not model_calls_path.exists()
     if rename_event_log:
         actions_taken.append(f"{_LEGACY_EVENT_LOG}→{_MODEL_CALLS}")
 
@@ -213,7 +236,15 @@ def migrate_capsule(
         )
 
     # ── Apply changes ─────────────────────────────────────────────────────
+    # The manifest goes last: its new schema_version makes a re-run skip the
+    # capsule, so it is written only once everything else is done.
     try:
+        if rename_event_log:
+            if backup:
+                shutil.copy2(legacy_path, legacy_path.with_suffix(".jsonl.v0.bak"))
+            legacy_path.rename(model_calls_path)
+            fsync_dir(capsule_dir)
+
         if manifest_changed:
             if backup:
                 shutil.copy2(manifest_path, manifest_path.with_suffix(".json.v0.bak"))
@@ -223,12 +254,6 @@ def migrate_capsule(
                 json.dumps(new_manifest, indent=2, ensure_ascii=False).encode("utf-8"),
                 mode=stat.S_IMODE(os.lstat(manifest_path).st_mode),
             )
-
-        if rename_event_log:
-            if backup:
-                shutil.copy2(legacy_path, legacy_path.with_suffix(".jsonl.v0.bak"))
-            legacy_path.rename(model_calls_path)
-            fsync_dir(capsule_dir)
 
     except OSError as exc:
         return _CapsuleResult(
@@ -310,6 +335,9 @@ def migrate_schema_cmd(
     Use --dry-run to preview changes before applying them. Use --backup to
     preserve originals.
 
+    A sealed capsule is never changed in place: one that needs migrating is
+    reported as failed (a dry run lists it as skipped).
+
     Scope: a directory of capsules.
 
     \b
@@ -325,11 +353,11 @@ def migrate_schema_cmd(
     if dry_run:
         console.print(
             f"[bold yellow]Dry run[/bold yellow] — reading from "
-            f"[cyan]{capsule_dir}[/cyan] (no files will be changed)"
+            f"[cyan]{escape(str(capsule_dir))}[/cyan] (no files will be changed)"
         )
     else:
         console.print(
-            f"[bold]Migrating capsules[/bold] in [cyan]{capsule_dir}[/cyan]"
+            f"[bold]Migrating capsules[/bold] in [cyan]{escape(str(capsule_dir))}[/cyan]"
             + (" [yellow](--backup enabled)[/yellow]" if backup else "")
         )
 
@@ -347,7 +375,7 @@ def migrate_schema_cmd(
         console.print(
             f"[yellow]Dry run complete.[/yellow] "
             f"{report.migrated_count} capsule(s) would be migrated, "
-            f"{report.skipped_count} already at v1."
+            f"{report.skipped_count} skipped."
         )
     else:
         _fail_color = "red" if report.any_failed else "green"
@@ -375,11 +403,13 @@ def _print_report(report: _MigrationReport) -> None:
 
     for r in report.results:
         result_style = "red" if r.failed else ("dim" if r.action == "skip" else "green")
+        # Names and versions come from the capsule, so none of them is markup. The
+        # version is whatever the manifest holds, which need not be a string.
         tbl.add_row(
-            r.capsule_id,
-            r.old_version,
-            r.action,
-            f"[{result_style}]{r.result}[/{result_style}]",
+            escape(r.capsule_id),
+            escape(str(r.old_version)),
+            escape(r.action),
+            f"[{result_style}]{escape(r.result)}[/{result_style}]",
         )
 
     console.print()

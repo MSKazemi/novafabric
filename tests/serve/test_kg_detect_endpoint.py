@@ -193,3 +193,21 @@ def test_blast_radius_upstream(client: TestClient, capsule_dir: Path) -> None:
     assert data["direction"] == "upstream"
     refs = {e["ref"] for e in data["entities"]}
     assert {"shell", "attacker"} <= refs
+
+
+@pytest.mark.parametrize(
+    ("route", "body", "field"),
+    [
+        ("/api/kg/detect", {"top": "abc"}, "top"),
+        ("/api/kg/attack-path", {"max_depth": "x"}, "max_depth"),
+        ("/api/kg/blast-radius", {"max_depth": None}, "max_depth"),
+        ("/api/eval/compare", {"alpha": "x"}, "alpha"),
+        ("/api/eval/compare", {"min_samples": [5]}, "min_samples"),
+    ],
+)
+def test_a_non_numeric_field_is_a_422_not_a_500(
+    client: TestClient, route: str, body: dict, field: str
+) -> None:
+    r = client.post(route, json=body, headers=AUTH_HEADERS)
+    assert r.status_code == 422, r.text
+    assert field in r.json()["detail"]

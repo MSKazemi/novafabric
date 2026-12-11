@@ -14,6 +14,7 @@ import typer
 from rich.console import Console
 
 from novafabric._paths import nova_home
+from novafabric.cli._markup import safe
 
 console = Console()
 err_console = Console(stderr=True)
@@ -91,14 +92,15 @@ def seal_init_cmd(
     try:
         result = init_local_identity(root, force=force, new_ca=new_ca)
     except LocalIdentityError as exc:
-        err_console.print(f"[red]nova seal init:[/red] {exc}")
+        err_console.print(f"[red]nova seal init:[/red] {safe(exc)}")
         raise typer.Exit(code=1) from None
 
     paths = result.paths
     if result.status == "operator-managed":
         console.print(
             f"[green]Sealing already configured[/green] by an operator-managed "
-            f"{paths.config} (profile: {result.profile or 'unknown'}). Nothing changed."
+            f"{safe(paths.config)} (profile: {safe(result.profile or 'unknown')}). "
+            "Nothing changed."
         )
         console.print(
             "[dim]nova seal init never replaces a novaseal.yaml it did not write.[/dim]"
@@ -107,17 +109,17 @@ def seal_init_cmd(
         return
 
     if result.status == "already-configured":
-        console.print(f"[green]Sealing already configured:[/green] {paths.config}")
+        console.print(f"[green]Sealing already configured:[/green] {safe(paths.config)}")
     elif result.status == "rotated":
-        console.print(f"[green]Rotated the local sealing key:[/green] {paths.config}")
+        console.print(f"[green]Rotated the local sealing key:[/green] {safe(paths.config)}")
     else:
-        console.print(f"[green]Local sealing identity created:[/green] {paths.config}")
+        console.print(f"[green]Local sealing identity created:[/green] {safe(paths.config)}")
 
-    console.print(f"  signing key  → {paths.signing_key}  (mode 600)")
-    console.print(f"  certificate  → {paths.signing_cert}")
-    console.print(f"  local CA     → {paths.ca_cert}")
+    console.print(f"  signing key  → {safe(paths.signing_key)}  (mode 600)")
+    console.print(f"  certificate  → {safe(paths.signing_cert)}")
+    console.print(f"  local CA     → {safe(paths.ca_cert)}")
     if result.new_keyid:
-        console.print(f"  keyid        → {result.new_keyid}")
+        console.print(f"  keyid        → {safe(result.new_keyid)}")
     if result.leaf_not_after is not None:
         console.print(
             f"  valid until  → {result.leaf_not_after:%Y-%m-%d} "
@@ -128,14 +130,15 @@ def seal_init_cmd(
 
     if result.archive_dir is not None:
         console.print(
-            f"[yellow]⚠ Previous material archived (not deleted):[/yellow] {result.archive_dir}"
+            "[yellow]⚠ Previous material archived (not deleted):[/yellow] "
+            f"{safe(result.archive_dir)}"
         )
     if result.status == "rotated":
         if new_ca:
             console.print(
                 "[yellow]⚠ The local seal CA was replaced.[/yellow] Verifiers who pinned the "
                 "old ca.crt.pem will not validate capsules sealed from now on; give them "
-                f"{paths.ca_cert}."
+                f"{safe(paths.ca_cert)}."
             )
         else:
             console.print(
@@ -144,13 +147,13 @@ def seal_init_cmd(
             )
         if result.rotation_logged:
             console.print(
-                f"  key_rotation recorded in the Merkle log: {result.old_keyid} → "
-                f"{result.new_keyid}"
+                f"  key_rotation recorded in the Merkle log: {safe(result.old_keyid)} → "
+                f"{safe(result.new_keyid)}"
             )
         else:
             console.print(
                 "[yellow]⚠ The rotation could not be recorded in the Merkle log:[/yellow] "
-                f"{result.rotation_log_error}"
+                f"{safe(result.rotation_log_error)}"
             )
 
     console.print()
@@ -168,7 +171,7 @@ def seal_init_cmd(
         console.print("[bold]Next steps:[/bold]")
         console.print("  nova capture python my_agent.py      # new capsules are sealed")
         console.print("  nova verify <capsule-dir>            # reports identity: self-asserted")
-        console.print(f"  nova verify --ca-bundle {paths.ca_cert} <capsule-dir>")
+        console.print(f"  nova verify --ca-bundle {safe(paths.ca_cert)} <capsule-dir>")
 
 
 def _warn_env_override(written: Path) -> None:
@@ -176,6 +179,6 @@ def _warn_env_override(written: Path) -> None:
     env = os.environ.get("NOVAFABRIC_SEAL_CONFIG")
     if env and Path(env).expanduser().resolve() != written.resolve():
         console.print(
-            f"[yellow]⚠ NOVAFABRIC_SEAL_CONFIG={env} is set:[/yellow] capture and verify "
-            f"read that file, not {written}."
+            f"[yellow]⚠ NOVAFABRIC_SEAL_CONFIG={safe(env)} is set:[/yellow] capture and verify "
+            f"read that file, not {safe(written)}."
         )

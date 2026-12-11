@@ -77,11 +77,32 @@ def _parse_rfc3339(value: str, *, field: str) -> datetime:
             f"{field} must carry a UTC offset; a naive timestamp cannot be compared "
             "across hosts"
         )
-    return parsed.astimezone(timezone.utc)
+    try:
+        return parsed.astimezone(timezone.utc)
+    except OverflowError as exc:  # e.g. 0001-01-01T00:00:00+01:00 is before year 1 in UTC
+        raise AttestationError(
+            f"{field} falls outside the representable date range in UTC, got {value!r}"
+        ) from exc
 
 
 def _to_rfc3339(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _due_after(moment: datetime, cadence_seconds: int) -> datetime:
+    """Return ``moment`` + the cadence, or raise :class:`AttestationError`.
+
+    ``timedelta`` and datetime addition raise ``OverflowError`` — not a
+    ``ValueError`` — past year 9999, so a huge cadence or a ``ran_at`` near the
+    end of the range used to escape as a traceback instead of a named error.
+    """
+    try:
+        return moment + timedelta(seconds=cadence_seconds)
+    except OverflowError as exc:
+        raise AttestationError(
+            f"ran_at + cadence_seconds ({cadence_seconds}) falls outside the "
+            "representable date range; next_due cannot be computed"
+        ) from exc
 
 
 class AssuranceAttestation(BaseModel):
@@ -144,7 +165,7 @@ def record_run(
     if cadence_seconds <= 0:
         raise AttestationError("cadence_seconds must be positive")
     moment = _parse_rfc3339(ran_at, field="ran_at")
-    due = moment + timedelta(seconds=cadence_seconds)
+    due = _due_after(moment, cadence_seconds)
     try:
         return AssuranceAttestation(
             schedule_id=schedule_id,
@@ -190,8 +211,8 @@ def check_overdue(
     # Re-derived, never read back: next_due is "derived, never supplied", yet a facet
     # model accepts any stored value, and a far-future one made every missed run read
     # overdue: false (review misc-3-11).
-    due = _parse_rfc3339(attestation.ran_at, field="ran_at") + timedelta(
-        seconds=attestation.cadence_seconds
+    due = _due_after(
+        _parse_rfc3339(attestation.ran_at, field="ran_at"), attestation.cadence_seconds
     )
     late = int((moment - due).total_seconds())
     return OverdueVerdict(

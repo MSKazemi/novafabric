@@ -22,6 +22,7 @@ from typing import Annotated, Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from novafabric.assure._honesty import HONESTY_LINE
 from novafabric.assure.alarm import AlarmError, AlarmVerdict, evaluate
@@ -62,12 +63,17 @@ def check(
 ) -> None:
     """Evaluate the standing regression alarm over a window."""
     if not window.is_file():
-        err_console.print(f"[red]Window document not found:[/red] {window}")
+        err_console.print(f"[red]Window document not found:[/red] {escape(str(window))}")
         raise typer.Exit(2)
     try:
         doc: Any = json.loads(window.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as exc:
+        err_console.print(
+            f"[red]Could not read the window:[/red] {escape(str(window))} is not UTF-8 text"
+        )
+        raise typer.Exit(2) from exc
     except (OSError, json.JSONDecodeError) as exc:
-        err_console.print(f"[red]Could not read the window:[/red] {exc}")
+        err_console.print(f"[red]Could not read the window:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict):
         err_console.print("[red]Window document must be a JSON object.[/red]")
@@ -95,7 +101,7 @@ def check(
             **extra,
         )
     except AlarmError as exc:
-        err_console.print(f"[red]Cannot evaluate the alarm:[/red] {exc}")
+        err_console.print(f"[red]Cannot evaluate the alarm:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
     emit_json(json.dumps(alarm.model_dump(mode="json")))
@@ -109,7 +115,7 @@ def check(
     if alarm.fired:
         err_console.print(
             f"[red]ALARM:[/red] statistically significant regression in "
-            f"{alarm.metric} ({alarm.window_successes}/{alarm.window_n} vs "
+            f"{escape(alarm.metric)} ({alarm.window_successes}/{alarm.window_n} vs "
             f"baseline {alarm.baseline_successes}/{alarm.baseline_n})"
         )
         raise typer.Exit(1)

@@ -18,6 +18,7 @@ from typing import Any, Protocol
 
 import httpx
 
+from novafabric.capture._line_append import append_line
 from novafabric.events.hygiene import redact_url, scrub_url
 from novafabric.events.signing import SIGNATURE_HEADER
 
@@ -74,6 +75,14 @@ class FileSink:
     """Appends each event as one JSON line to a local ``events.jsonl``.
 
     Works fully offline; the durable source of truth (ADR-0137 D3).
+
+    Each record goes through :func:`~novafabric.capture._line_append.append_line`
+    (a tolerant stream): one locked ``write`` per record, a write that fails
+    part way is cut back off, and when the log ends in bytes with no newline
+    (a writer killed mid-record) the new record starts on a line of its own.
+    A plain buffered append glued the next record onto those bytes, and the
+    readers (``nova events tail``, ``GET /api/alerts/recent``) skipped the
+    merged line, losing both events.
     """
 
     outbound = False
@@ -83,9 +92,10 @@ class FileSink:
 
     def send(self, record: dict[str, Any]) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        line = json.dumps(record, ensure_ascii=False) + "\n"
-        with self._path.open("a", encoding="utf-8") as fh:
-            fh.write(line)
+        line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
+        # "a+b": append, and readable so append_line can check the last byte.
+        with self._path.open("a+b") as fh:
+            append_line(fh, line, name=self._path.name)
 
 
 class WebhookSink:

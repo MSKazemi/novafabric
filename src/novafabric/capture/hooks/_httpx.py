@@ -471,7 +471,9 @@ class HttpxHook:
             tee_cls = async_tee
         else:
             return False
-        body = WireBodySink(encoding=content_encoding(getattr(response, "headers", None)))
+        encoding = content_encoding(getattr(response, "headers", None))
+        body = WireBodySink(
+            encoding=encoding, decompressor=self._library_decompressor(encoding))
         if body.not_recorded is not None:
             return False
         start_t = t0 if t0 is not None else time.monotonic()
@@ -494,6 +496,17 @@ class HttpxHook:
         state = _StreamState(body, done, CaptureBinding.capture(self.is_live))
         response.stream = tee_cls(inner, _WireTeeSink(state))
         return True
+
+    def _library_decompressor(self, encoding: str) -> Any:
+        """A decoder of the patched client's own for ``br``/``zstd`` (``gzip`` and
+        ``deflate`` are inflated by the sink), or ``None``."""
+        if encoding not in ("br", "zstd"):
+            return None
+        try:
+            decoders = importlib.import_module(f"{self.module_name}._decoders")
+            return decoders.SUPPORTED_DECODERS[encoding]()
+        except Exception:  # noqa: BLE001 -- not installed: the body is not recorded
+            return None
 
     def _stream_wrappers(self) -> tuple[type, type] | None:
         if self._tee_types is None and self._module is not None:

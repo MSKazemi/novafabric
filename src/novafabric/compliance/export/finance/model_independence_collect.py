@@ -209,12 +209,13 @@ def collect_seal_record(
     verifier reports the policy gap itself rather than this module creating a database.
 
     Raises:
-        MakerCheckerSourceError: the policy database exists but cannot be read.
+        MakerCheckerSourceError: the policy database exists but cannot be read, or a
+            proposal or approval bundle file is damaged.
     """
     from novafabric.promote.bundle_store import PromoteBundleStore
-    from novafabric.promote.exceptions import BundleNotFoundError
+    from novafabric.promote.exceptions import BundleNotFoundError, DamagedBundleError
     from novafabric.promote.predicates import APPROVAL_PAYLOAD_TYPE, PROPOSAL_PAYLOAD_TYPE
-    from novafabric.promote.verifier import verify_sod
+    from novafabric.promote.verifier import governing_proposal, verify_sod
 
     bundle_store = PromoteBundleStore(data_dir)
     proposals = bundle_store.list_proposals(capsule_id)
@@ -230,15 +231,22 @@ def collect_seal_record(
         return None
 
     maker = checker = proposed_at = approved_at = None
-    proposal_uuid = proposals[0] if proposals else "bypass"
+    # The same proposal verify_sod judged, so identities and state describe one record.
+    proposal_uuid = (
+        governing_proposal(capsule_id, proposals, bundle_store) if proposals else "bypass"
+    )
     if proposals:
-        maker, proposed_at = _envelope_subject(
-            bundle_store.get_proposal(capsule_id, proposal_uuid), PROPOSAL_PAYLOAD_TYPE
-        )
         try:
-            approval = bundle_store.get_approval(capsule_id, proposal_uuid)
-        except BundleNotFoundError:
-            approval = None
+            proposal = bundle_store.get_proposal(capsule_id, proposal_uuid)
+            try:
+                approval = bundle_store.get_approval(capsule_id, proposal_uuid)
+            except DamagedBundleError:
+                raise
+            except BundleNotFoundError:
+                approval = None
+        except DamagedBundleError as exc:
+            raise MakerCheckerSourceError(str(exc)) from exc
+        maker, proposed_at = _envelope_subject(proposal, PROPOSAL_PAYLOAD_TYPE)
         if approval is not None:
             checker, approved_at = _envelope_subject(approval, APPROVAL_PAYLOAD_TYPE)
 

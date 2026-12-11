@@ -19,6 +19,7 @@ from typing import Any
 import yaml
 
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
+from novafabric._paths import current_dir, recorded_working_directory
 from novafabric.capture.env import capture_environment, host_info
 from novafabric.capture.finalize import finalize_in_process_capsule
 from novafabric.capture.process_invocation import attach_facet, begin_adapter_run
@@ -60,6 +61,8 @@ class NovaCapsuleTracingProcessor(_TracingProcessor):
         self._run_error: dict[str, str] = {}
         # run_id -> the process_invocation facet (ADR-0306 Q7)
         self._invocations: dict[str, dict[str, Any] | None] = {}
+        # run_id -> working directory at trace start; the run may remove it
+        self._cwds: dict[str, Path | None] = {}
 
     def on_trace_start(self, trace: Any) -> None:
         from novafabric.capture._ulid import new_span_id, new_ulid
@@ -76,6 +79,7 @@ class NovaCapsuleTracingProcessor(_TracingProcessor):
         if writer is None:  # an unusable capsule store: this trace runs uncaptured
             return
         self._invocations[run_id] = adapter_run.facet
+        self._cwds[run_id] = current_dir()
         created_at = _now()
         t0 = time.monotonic()
         hook_token = install_all_or_discard(writer=writer, parent_span_id=span_id)
@@ -96,6 +100,7 @@ class NovaCapsuleTracingProcessor(_TracingProcessor):
         failed = run_error is not None
         # eval-adapters-query-04: teardown never replaces the call's outcome.
         steps = TeardownSteps("adapter-openai_agents")
+        cwd = self._cwds.pop(run_id, None)
         _wire_state = steps.run(
             "wire-state", lambda: wire_capture_state(hook_token), "unknown"
         )
@@ -121,7 +126,8 @@ class NovaCapsuleTracingProcessor(_TracingProcessor):
         }))
 
         steps.do("env.lock", lambda: writer.write_text("env.lock", yaml.dump(
-            capture_environment(created_at=created_at, run_id=run_id), allow_unicode=True
+            capture_environment(created_at=created_at, run_id=run_id, cwd=cwd),
+            allow_unicode=True
         )))
         steps.do("replay.yaml", lambda: writer.write_text(
             "replay.yaml", yaml.dump(minimal_replay_policy(), allow_unicode=True)
@@ -146,7 +152,7 @@ class NovaCapsuleTracingProcessor(_TracingProcessor):
             "command": [f"@openai-agents:{workflow_name}"],
             "capture_mode": "sdk-decorator",
             "novafabric_version": novafabric_version(),
-            "working_directory": str(Path.cwd()).replace(str(Path.home()), "~"),
+            "working_directory": recorded_working_directory(cwd),
             "host": host,
             "environment_ref": "env.lock",
             "replay_policy_ref": "replay.yaml",

@@ -6,7 +6,7 @@ responses are captured fully; streaming responses are forwarded through
 unchanged with streaming=true flag (full delta merge queued for v0.6.5).
 
 Tests use the public ``serve_one_request_for_test`` seam plus a mocked
-``httpx.post`` so they pass without binding sockets or hitting a real
+``httpx.Client.post`` so they pass without binding sockets or hitting a real
 LLM provider.
 """
 from __future__ import annotations
@@ -92,7 +92,7 @@ class TestNonStreamingOpenAI:
             }, "finish_reason": "stop"}],
         }).encode()
 
-        with patch("httpx.post", return_value=_mock_response(body=upstream_body)):
+        with patch("httpx.Client.post", return_value=_mock_response(body=upstream_body)):
             status, body, ctype = proxy.serve_one_request_for_test(
                 method="POST",
                 path="/v1/chat/completions",
@@ -132,7 +132,7 @@ class TestNonStreamingOpenAI:
             "model": "internal-model",
             "messages": [],
         }).encode()
-        with patch("httpx.post", return_value=_mock_response(
+        with patch("httpx.Client.post", return_value=_mock_response(
             body=b'{"choices": []}'
         )):
             proxy.serve_one_request_for_test(
@@ -150,7 +150,7 @@ class TestNonStreamingOpenAI:
             writer=_writer(tmp_path), parent_span_id="0" * 16,
         )
         request_body = b'{"model":"gpt-4o","messages":[]}'
-        with patch("httpx.post", return_value=_mock_response(
+        with patch("httpx.Client.post", return_value=_mock_response(
             status=429, body=b'{"error":{"message":"rate limit"}}'
         )):
             status, _, _ = proxy.serve_one_request_for_test(
@@ -180,7 +180,7 @@ class TestBedrockBodyAdapter:
             "messages": [{"role": "user", "content": "hi"}],
             "temperature": 0.5,
         }).encode()
-        with patch("httpx.post", return_value=_mock_response(
+        with patch("httpx.Client.post", return_value=_mock_response(
             body=b'{"id":"msg-1"}'
         )):
             proxy.serve_one_request_for_test(
@@ -229,7 +229,7 @@ class TestStreamingDeltaMerge:
             {"id": "chatcmpl-x", "model": "gpt-4o-2024-08-06",
              "choices": [{"index": 0, "delta": {"content": "!"}, "finish_reason": "stop"}]},
         )
-        with patch("httpx.post", return_value=_mock_response(
+        with patch("httpx.Client.post", return_value=_mock_response(
             body=sse_body, content_type="text/event-stream",
         )):
             proxy.serve_one_request_for_test(
@@ -261,7 +261,7 @@ class TestStreamingDeltaMerge:
              "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
              "usage": {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8}},
         )
-        with patch("httpx.post", return_value=_mock_response(
+        with patch("httpx.Client.post", return_value=_mock_response(
             body=sse_body, content_type="text/event-stream",
         )):
             proxy.serve_one_request_for_test(
@@ -315,7 +315,7 @@ class TestStreamingDeltaMerge:
             }],
         }
         sse_body = self._build_openai_stream(ev1, ev2, ev3)
-        with patch("httpx.post", return_value=_mock_response(
+        with patch("httpx.Client.post", return_value=_mock_response(
             body=sse_body, content_type="text/event-stream",
         )):
             proxy.serve_one_request_for_test(
@@ -351,7 +351,7 @@ class TestStreamingDeltaMerge:
                 "finish_reason": "tool_calls",
             }],
         }
-        with patch("httpx.post", return_value=_mock_response(
+        with patch("httpx.Client.post", return_value=_mock_response(
             body=self._build_openai_stream(ev), content_type="text/event-stream",
         )):
             proxy.serve_one_request_for_test(
@@ -377,7 +377,7 @@ class TestStreamingDeltaMerge:
             b'data: ' + json.dumps(ev).encode() + b'\n\n'
             + b'data: [DONE]\n\n'
         )
-        with patch("httpx.post", return_value=_mock_response(
+        with patch("httpx.Client.post", return_value=_mock_response(
             body=sse_body, content_type="text/event-stream",
         )):
             proxy.serve_one_request_for_test(
@@ -406,7 +406,7 @@ class TestStreamingDeltaMerge:
             + b'data: ' + json.dumps(ev_end).encode() + b'\n\n'
             + b'data: [DONE]\n\n'
         )
-        with patch("httpx.post", return_value=_mock_response(
+        with patch("httpx.Client.post", return_value=_mock_response(
             body=sse_body, content_type="text/event-stream",
         )):
             proxy.serve_one_request_for_test(
@@ -433,7 +433,7 @@ class TestStreamingDeltaMerge:
                 "finish_reason": "stop",
             }],
         })
-        with patch("httpx.post", return_value=_mock_response(
+        with patch("httpx.Client.post", return_value=_mock_response(
             body=sse_body, content_type="text/event-stream",
         )):
             proxy.serve_one_request_for_test(
@@ -489,7 +489,7 @@ class TestAnthropicStreamingDeltaMerge:
              "usage": {"output_tokens": 5}},
             {"type": "message_stop"},
         )
-        with patch("httpx.post", return_value=_mock_response(
+        with patch("httpx.Client.post", return_value=_mock_response(
             body=sse_body, content_type="text/event-stream",
         )):
             proxy.serve_one_request_for_test(
@@ -540,7 +540,7 @@ class TestAnthropicStreamingDeltaMerge:
              "usage": {"output_tokens": 12}},
             {"type": "message_stop"},
         )
-        with patch("httpx.post", return_value=_mock_response(
+        with patch("httpx.Client.post", return_value=_mock_response(
             body=sse_body, content_type="text/event-stream",
         )):
             proxy.serve_one_request_for_test(
@@ -583,7 +583,7 @@ class TestAnthropicStreamingDeltaMerge:
              "usage": {"output_tokens": 2}},
             {"type": "message_stop"},
         )
-        with patch("httpx.post", return_value=_mock_response(
+        with patch("httpx.Client.post", return_value=_mock_response(
             body=sse_body, content_type="text/event-stream",
         )):
             proxy.serve_one_request_for_test(
@@ -626,7 +626,7 @@ class TestAnthropicStreamingDeltaMerge:
             }).encode() + b'\n\n'
             b'event: message_stop\ndata: {"type":"message_stop"}\n\n'
         )
-        with patch("httpx.post", return_value=_mock_response(
+        with patch("httpx.Client.post", return_value=_mock_response(
             body=sse_body, content_type="text/event-stream",
         )):
             proxy.serve_one_request_for_test(
@@ -656,7 +656,7 @@ class TestAnthropicStreamingDeltaMerge:
              "delta": {"type": "input_json_delta", "partial_json": '{not'}},
             {"type": "message_stop"},
         )
-        with patch("httpx.post", return_value=_mock_response(
+        with patch("httpx.Client.post", return_value=_mock_response(
             body=sse_body, content_type="text/event-stream",
         )):
             proxy.serve_one_request_for_test(
@@ -715,7 +715,7 @@ class TestStreamingResponses:
             b'data: {"choices":[{"delta":{"content":" world"}}]}\n\n'
             b'data: [DONE]\n\n'
         )
-        with patch("httpx.post", return_value=_mock_response(
+        with patch("httpx.Client.post", return_value=_mock_response(
             body=sse_body, content_type="text/event-stream",
         )):
             status, body, ctype = proxy.serve_one_request_for_test(
@@ -746,7 +746,7 @@ class TestUpstreamErrors:
             upstream_url="https://api.openai.com",
             writer=_writer(tmp_path), parent_span_id="0" * 16,
         )
-        with patch("httpx.post", side_effect=httpx.ConnectError("nope")):
+        with patch("httpx.Client.post", side_effect=httpx.ConnectError("nope")):
             status, body, ctype = proxy.serve_one_request_for_test(
                 method="POST", path="/v1/chat/completions",
                 headers={}, body=b'{"model":"gpt-4o","messages":[]}',
@@ -770,7 +770,7 @@ class TestNonPostRequests:
             upstream_url="https://api.openai.com",
             writer=_writer(tmp_path), parent_span_id="0" * 16,
         )
-        with patch("httpx.request", return_value=_mock_response(
+        with patch("httpx.Client.request", return_value=_mock_response(
             body=b'{"data":[]}'
         )) as mock_req:
             status, body, _ = proxy.serve_one_request_for_test(
@@ -808,7 +808,7 @@ class TestAuthHeaderForwarding:
             captured_kwargs.update(kwargs)
             return _mock_response(body=b'{"choices":[]}')
 
-        with patch("httpx.post", side_effect=capture):
+        with patch("httpx.Client.post", side_effect=capture):
             proxy.serve_one_request_for_test(
                 method="POST", path="/v1/chat/completions",
                 headers={
@@ -879,7 +879,7 @@ class TestRequestBodyParsing:
         )
         # Top-level array — valid JSON, not a dict.
         request_body = b'["not","a","dict"]'
-        with patch("httpx.post", return_value=_mock_response(
+        with patch("httpx.Client.post", return_value=_mock_response(
             body=b'{"choices":[]}',
         )):
             proxy.serve_one_request_for_test(
@@ -902,7 +902,7 @@ class TestRequestBodyParsing:
             upstream_url="https://api.openai.com",
             writer=_writer(tmp_path), parent_span_id="0" * 16,
         )
-        with patch("httpx.post", return_value=_mock_response(
+        with patch("httpx.Client.post", return_value=_mock_response(
             body=b'{"choices":[]}',
         )):
             proxy.serve_one_request_for_test(
@@ -934,7 +934,7 @@ class TestNoRewriting:
             forwarded["content"] = kwargs.get("content", b"")
             return _mock_response(body=b'{"choices":[]}')
 
-        with patch("httpx.post", side_effect=capture):
+        with patch("httpx.Client.post", side_effect=capture):
             proxy.serve_one_request_for_test(
                 method="POST", path="/v1/chat/completions",
                 headers={}, body=original_bytes,
@@ -966,7 +966,7 @@ class TestResponseHeaders:
             "content-length": "999",
             "connection": "keep-alive",
         }
-        with patch("httpx.post", return_value=resp):
+        with patch("httpx.Client.post", return_value=resp):
             status, _body, ctype, headers = self._proxy(tmp_path).serve_one_request_with_headers_for_test(
                 method="POST", path="/v1/chat/completions",
                 headers={"content-type": "application/json"},
@@ -985,7 +985,7 @@ class TestResponseHeaders:
     def test_a_non_post_relays_headers_too(self, tmp_path: Path) -> None:
         resp = _mock_response(status=200, body=b"[]")
         resp.headers = {"content-type": "application/json", "x-request-id": "r1"}
-        with patch("httpx.request", return_value=resp):
+        with patch("httpx.Client.request", return_value=resp):
             _s, _b, _c, headers = self._proxy(tmp_path).serve_one_request_with_headers_for_test(
                 method="GET", path="/v1/models", headers={}, body=b"",
             )
@@ -1003,7 +1003,7 @@ class TestResponseHeaders:
         )
         resp = _mock_response(status=429, body=b"{}")
         resp.headers = {"content-type": "application/json", "retry-after": "3"}
-        with patch("httpx.post", return_value=resp):
+        with patch("httpx.Client.post", return_value=resp):
             thread = threading.Thread(target=proxy.run, daemon=True)
             thread.start()
             deadline = time.time() + 5

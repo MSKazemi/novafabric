@@ -24,6 +24,7 @@ def judgment_to_rego_input(judgment: AggregatedJudgment) -> dict[str, Any]:
             "consensus_verdict": judgment.consensus_verdict,
             "consensus_score": judgment.consensus_score,
             "inter_judge_agreement": judgment.inter_judge_agreement,
+            "raw_agreement": judgment.raw_agreement,
             "judge_count": len(judgment.judges),
             # all([]) is True: a judgment with no results is not "all pass".
             "all_pass": bool(judgment.results)

@@ -251,6 +251,61 @@ def test_node_ref_that_does_not_bind_fails(node_ref: str, capsule: Any) -> None:
     assert result.lineage_node_resolves is False and not result.ok
 
 
+def _capsule_with_root(root: object) -> dict[str, Any]:
+    capsule = _capsule_with_dag()
+    capsule["facets"][FACET_NAME]["bound_root"] = root
+    return capsule
+
+
+def test_capsule_root_equal_to_facet_root_matches() -> None:
+    inst = [_instrument()]
+    root = digest_node("science root")
+    exp = _experiment(inst, capsule_root=root)
+    result = verify_lab(LabProvenance(exp, tuple(inst)), capsule=_capsule_with_root(root))
+    assert result.capsule_root_matches is True
+    assert result.ok
+
+
+def test_capsule_root_from_another_capsule_fails() -> None:
+    # The experiment digest re-derives (capsule_root is hashed in, and was not
+    # edited); only the comparison with the facet's root sees the carry-over.
+    inst = [_instrument()]
+    exp = _experiment(inst, capsule_root=digest_node("other capsule's root"))
+    capsule = _capsule_with_root(digest_node("science root"))
+    result = verify_lab(LabProvenance(exp, tuple(inst)), capsule=capsule)
+    assert result.experiment_digest_ok is True
+    assert result.capsule_root_matches is False
+    assert not result.ok
+    assert result.model_dump(mode="json")["capsule_root_matches"] is False
+
+
+@pytest.mark.parametrize(
+    ("exp_root", "capsule"),
+    [
+        (None, "rooted"),  # the experiment names no root
+        ("set", None),  # no capsule passed
+        ("set", "unrooted"),  # the facet records no root
+        ("set", {"facets": {FACET_NAME: "not a mapping"}}),
+    ],
+)
+def test_capsule_root_not_compared_is_none_not_true(exp_root: Any, capsule: Any) -> None:
+    root = digest_node("science root")
+    if capsule == "rooted":
+        capsule = _capsule_with_root(root)
+    elif capsule == "unrooted":
+        capsule = _capsule_with_dag()
+    inst = [_instrument()]
+    exp = _experiment(inst, capsule_root=root if exp_root == "set" else None)
+    result = verify_lab(LabProvenance(exp, tuple(inst)), capsule=capsule)
+    assert result.capsule_root_matches is None
+    assert result.ok
+
+
+def test_no_experiment_leaves_capsule_root_uncompared() -> None:
+    result = verify_lab(LabProvenance(None, (_instrument(),)))
+    assert result.capsule_root_matches is None and not result.ok
+
+
 # ── Golden fixtures ───────────────────────────────────────────────────────
 
 
@@ -260,6 +315,7 @@ def test_golden_valid_fixture_verifies_and_round_trips() -> None:
     assert lab is not None and lab.experiment is not None
     result = verify_lab(lab, capsule=capsule)
     assert result.ok and result.lineage_node_resolves is True
+    assert result.capsule_root_matches is True
     rebuilt = attach_lab(dict(capsule), lab.experiment, list(lab.instruments))
     assert rebuilt == capsule
     # The P1 facet still parses: lab blocks ride its extra="allow".

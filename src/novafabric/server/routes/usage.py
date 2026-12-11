@@ -12,7 +12,9 @@ rollups from the metering ledger (``server/usage.py``), with:
   showing the **all-time** metered consumption (the enforcement figure);
 - ``drift`` = global derived (``measure_capsule_store``) minus metered sums —
   pre-metering capsules appear only in the derived figures (spec: stated so
-  nobody files the discrepancy as a bug).
+  nobody files the discrepancy as a bug). ``drift.truncated`` is true when the
+  store walk stopped at its entry budget: the derived side, and so the drift,
+  is then a lower bound.
 
 The route is always mounted (ADR-0205 precedent: registry reads stay
 available); with metering off it reports whatever was ever metered — for a
@@ -248,6 +250,9 @@ async def get_usage(
         body["drift"] = {
             "capsules": derived.capsules - metered_capsules,
             "bytes": derived.total_bytes - metered_bytes,
+            # True when the store walk stopped at its entry budget: derived
+            # (and so drift) is then a lower bound, not a measurement.
+            "truncated": derived.truncated,
             "note": (
                 "global derived minus metered; includes pre-metering capsules"
             ),

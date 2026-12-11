@@ -361,9 +361,12 @@ def test_symlink_entry_is_refused(tmp_path: Path, keys: tuple[Path, Path]) -> No
 
 @pytest.mark.parametrize("name", ["../escape.txt", "a/../../escape.txt", "./x"])
 def test_unsafe_manifest_path_is_refused(
-    tmp_path: Path, keys: tuple[Path, Path], name: str
+    tmp_path: Path, keys: tuple[Path, Path], name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     priv, pub = keys
+    # build_bundle refuses an unsafe name; switch its check off to sign one anyway,
+    # as a hostile or older builder would.
+    monkeypatch.setattr(airgap, "unsafe_name_reason", lambda _name: None)
     bundle = _bundle(tmp_path, priv, {name: b"x"})
     out = tmp_path / "out"
     report = verifier.verify_bundle(bundle, public_key_pem=pub.read_bytes(), extract_to=out)

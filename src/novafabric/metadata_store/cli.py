@@ -71,6 +71,7 @@ def migrate_to_postgres_cmd(
         int,
         typer.Option(
             "--batch-size",
+            min=1,
             help="Number of rows per INSERT batch.",
         ),
     ] = 1000,
@@ -89,7 +90,8 @@ def migrate_to_postgres_cmd(
     times is safe — all inserts use ON CONFLICT DO NOTHING.
 
     Exit code 0 → success (row counts verified).
-    Exit code 1 → verification failure (Postgres count < SQLite count).
+    Exit code 1 → verification failure (Postgres count < SQLite count, or a
+    sampled primary key is missing).
     Exit code 2 → connection / import error.
     """
     # --- validate source -------------------------------------------------
@@ -119,6 +121,28 @@ def migrate_to_postgres_cmd(
     except Exception as exc:  # noqa: BLE001
         console.print(f"[red]Error:[/red] cannot open SQLite source: {exc}")
         raise typer.Exit(code=2) from exc
+
+    # --- the source must be a MetadataStore database ----------------------
+    # Every absent table is skipped below, so a wrong or empty file used to
+    # migrate nothing and still report PASS.
+    try:
+        names = {
+            row[0]
+            for row in sqlite_conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+    except sqlite3.DatabaseError as exc:
+        console.print(f"[red]Error:[/red] cannot read SQLite source: {exc}")
+        sqlite_conn.close()
+        raise typer.Exit(code=2) from exc
+    if not names.intersection(_TABLES):
+        console.print(
+            f"[red]Error:[/red] {source} holds no MetadataStore table "
+            f"({', '.join(_TABLES)}). Nothing to migrate; the registry database "
+            "is migrated with `nova migrate-to-postgres`.",
+            highlight=False,
+        )
+        sqlite_conn.close()
+        raise typer.Exit(code=2)
 
     try:
         pg_conn = psycopg.connect(target)
@@ -171,8 +195,8 @@ def migrate_to_postgres_cmd(
             verification_passed = False
 
         # 1 % checksum sample
-        if sqlite_count > 0:
-            _checksum_sample(sqlite_conn, pg_conn, table)
+        if sqlite_count > 0 and not _checksum_sample(sqlite_conn, pg_conn, table):
+            verification_passed = False
 
     sqlite_conn.close()
     pg_conn.close()
@@ -192,7 +216,7 @@ def migrate_to_postgres_cmd(
         console.print("\n[bold green]PASS[/bold green] — row counts verified.")
     else:
         console.print(
-            "\n[bold red]FAIL[/bold red] — row count mismatch detected. "
+            "\n[bold red]FAIL[/bold red] — verification failed. "
             "Check the output above."
         )
         raise typer.Exit(code=1)
@@ -666,8 +690,8 @@ def _migrate_table(
         batch = [tuple(row) for row in rows[i : i + batch_size]]
         with pg_conn.transaction():
             for row_vals in batch:
-                pg_conn.execute(sql, row_vals)
-        total_written += len(batch)
+                # 0 when ON CONFLICT DO NOTHING skipped a row already there.
+                total_written += pg_conn.execute(sql, row_vals).rowcount
 
     # Commit explicitly. psycopg3 starts an implicit transaction on the first bare
     # execute() — the `SELECT * FROM {table}` read above does exactly that — after
@@ -696,8 +720,10 @@ def _checksum_sample(
     sqlite_conn: sqlite3.Connection,
     pg_conn: Any,
     table: str,
-) -> None:
-    """Pick 1% of rows (min 1) from SQLite and verify they exist in Postgres by PK."""
+) -> bool:
+    """Pick 1% of rows (min 1) from SQLite and verify they exist in Postgres by PK.
+
+    Returns False when a sampled row is missing."""
     pks: dict[str, tuple[str, ...]] = {
         "runs": ("run_id", "tenant_id"),
         "capsules": ("capsule_uri",),
@@ -706,27 +732,30 @@ def _checksum_sample(
     }
     pk_cols = pks.get(table)
     if not pk_cols:
-        return
+        return True
 
     all_rows = sqlite_conn.execute(
         f"SELECT {', '.join(pk_cols)} FROM {table}"  # noqa: S608
     ).fetchall()
     if not all_rows:
-        return
+        return True
 
     sample_size = max(1, len(all_rows) // 100)
     sample = random.sample(all_rows, min(sample_size, len(all_rows)))
 
     where_clause = " AND ".join([f"{col} = %s" for col in pk_cols])
+    found = True
     for row in sample:
         result = pg_conn.execute(              f"SELECT 1 FROM {table} WHERE {where_clause}",  # noqa: S608
             tuple(str(v) for v in row),
         ).fetchone()
         if result is None:
+            found = False
             console.print(
-                f"  [yellow]WARNING[/yellow] checksum sample miss in {table}: "
-                f"PK={row!r} not found in Postgres"
+                f"  [red]FAIL[/red] checksum sample miss in {table}: "
+                f"PK={tuple(row)!r} not found in Postgres"
             )
+    return found
 
 
 def _print_summary_table(summary: dict[str, dict[str, int]]) -> None:

@@ -169,6 +169,15 @@ class TestMeasureDrift:
     def test_in_sync_is_serialized(self) -> None:
         assert _report().model_dump()["in_sync"] is True
 
+    def test_truncated_defaults_to_false_and_is_serialized(self) -> None:
+        # Additive field: a report built without it (older callers) reads False.
+        assert _report().truncated is False
+        assert _report().model_dump()["truncated"] is False
+
+    def test_full_scan_is_not_truncated(self, db_path: Path, capsule_dir: Path) -> None:
+        _meter(db_path, "r1", _capsule(capsule_dir, "r1", 10))
+        assert measure_drift(capsule_dir, db_path=db_path, now=NOW).truncated is False
+
 
 class TestAdjustmentEntries:
     def test_only_nonzero_dimensions_become_rows(self) -> None:
@@ -318,6 +327,123 @@ class TestReconcile:
         with pytest.raises(ReconciliationAuditError, match="recorded"):
             reconcile(capsule_dir, apply=True, db_path=db_path, now=NOW)
         assert len(_ledger(db_path)) == 2  # committed; the error says so
+
+
+# --------------------------------------------------------------------------- #
+# Reconcile — a truncated store scan is a lower bound, never a measurement
+# --------------------------------------------------------------------------- #
+
+
+def _budgeted_scan(monkeypatch: pytest.MonkeyPatch, max_entries: int) -> None:
+    """Make reconcile's store scan stop after *max_entries* directory entries."""
+    from novafabric.server import quotas, usage_reconcile
+
+    real = quotas.measure_capsule_store
+
+    def scan(capsule_dir: Path) -> quotas.QuotaUsage:
+        return real(capsule_dir, max_entries=max_entries)
+
+    monkeypatch.setattr(usage_reconcile, "measure_capsule_store", scan)
+
+
+class TestReconcileTruncatedScan:
+    def _metered_store(self, db_path: Path, capsule_dir: Path) -> None:
+        for run_id in ("r1", "r2", "r3"):
+            _meter(db_path, run_id, _capsule(capsule_dir, run_id, 64))
+        # Sanity: a full scan of this store is exactly in sync with the ledger.
+        assert measure_drift(capsule_dir, db_path=db_path, now=NOW).in_sync
+
+    def test_apply_refuses_when_the_scan_is_truncated(
+        self,
+        db_path: Path,
+        capsule_dir: Path,
+        audit_log: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        self._metered_store(db_path, capsule_dir)
+        before = _ledger(db_path)
+        _budgeted_scan(monkeypatch, max_entries=2)
+        with pytest.raises(ReconciliationRefusedError, match="lower bound"):
+            reconcile(capsule_dir, apply=True, db_path=db_path, now=NOW)
+        # Nothing booked: before the fix the unscanned bytes became a negative
+        # adjustment that shrank the default workspace's metered total.
+        assert _ledger(db_path) == before
+        assert _recon_rows(db_path) == []
+        assert usage.all_time_totals(db_path=db_path)["default"][METRIC_CAPSULES] == 3
+        assert _audit_entries(audit_log) == []
+
+    def test_apply_refuses_a_truncated_scan_even_with_positive_drift(
+        self,
+        db_path: Path,
+        capsule_dir: Path,
+        audit_log: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # Unmetered capsules only: the partial scan still shows positive drift,
+        # but its size is a guess all the same.
+        for run_id in ("a", "b", "c"):
+            _capsule(capsule_dir, run_id, 32)
+        _budgeted_scan(monkeypatch, max_entries=2)
+        with pytest.raises(ReconciliationRefusedError, match="entry budget"):
+            reconcile(capsule_dir, apply=True, db_path=db_path, now=NOW)
+        assert _ledger(db_path) == []
+
+    def test_report_only_still_reports_and_warns(
+        self,
+        db_path: Path,
+        capsule_dir: Path,
+        audit_log: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        self._metered_store(db_path, capsule_dir)
+        before = _ledger(db_path)
+        _budgeted_scan(monkeypatch, max_entries=2)
+        with caplog.at_level("WARNING", logger="novafabric.server.usage_reconcile"):
+            res = reconcile(capsule_dir, db_path=db_path, now=NOW)
+        assert not res.applied and res.audited
+        assert res.report.drift_bytes < 0  # the partial scan's lower bound
+        assert res.report.truncated is True  # ...and the report says so
+        assert _ledger(db_path) == before
+        assert any("truncated" in r.getMessage() for r in caplog.records)
+
+    def test_report_only_audit_entry_records_the_truncation(
+        self,
+        db_path: Path,
+        capsule_dir: Path,
+        audit_log: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        self._metered_store(db_path, capsule_dir)
+        _budgeted_scan(monkeypatch, max_entries=2)
+        reconcile(capsule_dir, db_path=db_path, now=NOW)
+        entries = _audit_entries(audit_log)
+        assert entries, "a report-only run appends one usage.reconcile entry"
+        assert entries[-1]["details"]["truncated"] is True
+
+    def test_measure_drift_flags_a_reused_truncated_scan(
+        self, db_path: Path, capsule_dir: Path
+    ) -> None:
+        from novafabric.server.quotas import measure_capsule_store
+
+        self._metered_store(db_path, capsule_dir)
+        partial = measure_capsule_store(capsule_dir, max_entries=2)
+        assert partial.truncated  # precondition: the budget really cut the walk
+        rep = measure_drift(capsule_dir, db_path=db_path, now=NOW, derived=partial)
+        assert rep.truncated is True
+
+    def test_untruncated_scan_applies_as_before(
+        self,
+        db_path: Path,
+        capsule_dir: Path,
+        audit_log: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        _capsule(capsule_dir, "legacy", 16)
+        _budgeted_scan(monkeypatch, max_entries=1_000)
+        res = reconcile(capsule_dir, apply=True, db_path=db_path, now=NOW)
+        assert res.applied and res.rows_recorded == 2
+        assert res.report.truncated is False
 
 
 # --------------------------------------------------------------------------- #
@@ -794,6 +920,71 @@ class TestCli:
         )
         assert res.exit_code == 1
         assert "below zero" in res.output
+
+    def test_reconcile_text_marks_a_truncated_scan_as_a_lower_bound(
+        self,
+        db_path: Path,
+        capsule_dir: Path,
+        audit_log: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        for run_id in ("a", "b", "c"):
+            _capsule(capsule_dir, run_id, 32)
+        _budgeted_scan(monkeypatch, max_entries=2)
+        res = _cli(
+            "reconcile",
+            "--db-path",
+            str(db_path),
+            "--capsule-dir",
+            str(capsule_dir),
+            tmp=tmp_path,
+        )
+        assert res.exit_code == 0, res.output
+        derived = next(line for line in res.output.splitlines() if "derived :" in line)
+        drift = next(line for line in res.output.splitlines() if "drift   :" in line)
+        assert "lower bound (scan truncated)" in derived
+        assert "lower bound (scan truncated)" in drift
+        # The --apply hint would be refused on this scan, so it is not offered.
+        assert "re-run with --apply" not in res.output
+        assert "In sync" not in res.output
+        assert _ledger(db_path) == []
+
+    def test_reconcile_json_carries_the_truncated_flag(
+        self,
+        db_path: Path,
+        capsule_dir: Path,
+        audit_log: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        for run_id in ("a", "b", "c"):
+            _capsule(capsule_dir, run_id, 32)
+        args = ("--json", "--db-path", str(db_path), "--capsule-dir", str(capsule_dir))
+        full = json.loads(_cli("reconcile", *args, tmp=tmp_path).output)
+        assert full["report"]["truncated"] is False
+        _budgeted_scan(monkeypatch, max_entries=2)
+        partial = json.loads(_cli("reconcile", *args, tmp=tmp_path).output)
+        assert partial["report"]["truncated"] is True
+        # Only the byte walk is budgeted (the capsule count is a top-level
+        # listing), so the lower bound shows in the bytes.
+        assert partial["report"]["derived_bytes"] < full["report"]["derived_bytes"]
+
+    def test_untruncated_text_has_no_lower_bound_marker(
+        self, db_path: Path, capsule_dir: Path, audit_log: Path, tmp_path: Path
+    ) -> None:
+        _capsule(capsule_dir, "legacy", 3)
+        res = _cli(
+            "reconcile",
+            "--db-path",
+            str(db_path),
+            "--capsule-dir",
+            str(capsule_dir),
+            tmp=tmp_path,
+        )
+        assert res.exit_code == 0, res.output
+        assert "lower bound" not in res.output
+        assert "Report only" in res.output
 
     def test_invalid_config_exits_2(self, tmp_path: Path, db_path: Path) -> None:
         bad = tmp_path / "bad.yaml"

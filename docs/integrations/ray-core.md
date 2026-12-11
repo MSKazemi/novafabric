@@ -1,0 +1,68 @@
+# Ray Core tasks and actors (experimental)
+
+An opt-in decorator that writes one Run Capsule for each execution of a Ray task or actor method.
+Ray is not a NovaFabric dependency; install it yourself (`pip install "ray>=2.61"`).
+
+```python
+import ray
+from novafabric.adapters.ray_core import capture_task, child_invocation, new_invocation
+
+
+@ray.remote
+@capture_task("score")
+def score(item: str) -> str:
+    return item.upper()
+
+
+@ray.remote
+@capture_task("fan-out")
+def fan_out(items: list[str]) -> list[str]:
+    # child_invocation() names this execution as the parent of each nested call.
+    return ray.get([score.remote(i, nova_context=child_invocation()) for i in items])
+
+
+ray.get(fan_out.remote(["a", "b"], nova_context=new_invocation()))
+```
+
+Put `capture_task` **under** `ray.remote`. For an actor, decorate the methods, not the class.
+`async def` methods work. Generator tasks are refused. `nova_context` is optional.
+
+## Where capsules go
+
+On the node that ran the task, in `data_dir` if you pass one, else the usual adapter store of that
+worker process. Nothing is sent anywhere. On a multi-node cluster, collect the directories
+yourself or point `data_dir` at shared storage.
+
+## What a capsule says
+
+`extensions["io.novafabric.ray"]` in `capsule.yaml`:
+
+| Field | Meaning |
+|---|---|
+| `logical_id` | The operation. The same across Ray retries **only** when the caller passed `nova_context`. |
+| `logical_id_source` | `caller`, `nested_local_call` or `generated_in_worker`. |
+| `parent_run_id`, `parent_resolution` | The declared parent. `found_locally` means its directory is in this node's store; `unresolved` means it could not be seen here, not that it does not exist. |
+| `ray` | `job_id`, `node_id`, `worker_id`, `task_id`, `actor_id` as Ray reports them; a missing one was not readable. |
+
+The capsule's own `run_id` identifies this one execution attempt.
+
+## Observed and not observed
+
+| Observed | Not observed |
+|---|---|
+| The function started, and how it ended: success, exception, cancelled (`partial`) | Ray's attempt number |
+| Model calls made inside it over the hooked clients | Calls that were queued, rejected or never reached the function |
+| | The outcome when the worker process dies: a directory without `capsule.yaml` is left |
+| | Arguments and return values (not recorded by this adapter) |
+
+## Limits
+
+- The top-level `parent_run_id` manifest field is not set yet, so tools that build a run tree from
+  it do not see these links; read the extension.
+- Each execution writes and scans a capsule on local disk. Do not put it on very short, high-rate
+  tasks without measuring the cost on your hardware; no figure is published.
+- In an async actor, concurrent methods share one set of process-wide hooks. Check
+  `metadata.wire_capture`: anything other than `installed` means the model-call stream of that
+  capsule may be incomplete or mixed.
+- An exception message is stored in the capsule after the secret scan.
+- These capsules cannot re-run the task: replay has no command to start.

@@ -41,6 +41,8 @@ from novafabric.query import (
     run_query,
     validate_query_object,
 )
+from novafabric.query.model import Scope
+from novafabric.serve.safe_errors import client_error_text
 
 #: Router-level bound on returned rows, independent of the plan's own
 #: ``limit`` (which a caller can raise up to ``MAX_LIMIT`` = 10_000). Keeps
@@ -83,6 +85,8 @@ def _cli_equivalent(plan: QueryPlan) -> str:
         parts += ["--where", _shq(" AND ".join(p.normalized() for p in plan.where))]
     if plan.group_by:
         parts += ["--group-by", ",".join(plan.group_by)]
+    if plan.scope is not Scope.NODE:
+        parts += ["--scope", plan.scope.value]
     if plan.since is not None:
         parts += ["--since", plan.since]
     if plan.until is not None:
@@ -125,7 +129,12 @@ def build_query_panel_router(
             # own defensive branch raises plain ValueError, not a QueryError).
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except QueryIndexError as exc:
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            # The index error names capsule paths and OSError text: logged
+            # under a reference, never returned.
+            raise HTTPException(
+                status_code=500,
+                detail=client_error_text(exc, where="indexing the capsule store"),
+            ) from exc
 
         rows = result["rows"]
         capped_rows = rows[:ROW_CAP]

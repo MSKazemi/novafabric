@@ -37,6 +37,8 @@ import yaml
 from rich.console import Console
 from rich.markup import escape
 
+from novafabric.cli._markup import safe
+
 console = Console()
 err_console = Console(stderr=True)
 
@@ -141,26 +143,29 @@ def cost_rollup_cmd(
     cons = report.conservation
     cur = cons.currency
     console.print(
-        f"Acted-as cost rollup (NF-142) — basis: [bold]{report.basis}[/bold], "
+        f"Acted-as cost rollup (NF-142) — basis: [bold]{safe(report.basis)}[/bold], "
         "signatures not re-verified"
     )
     for hop in report.hops:
         grantees = ", ".join(hop.grantees) or "-"
         console.print(
-            f"  {'  ' * hop.depth}{escape(hop.agent_id)}  self={_money(hop.self_cost, cur)}  "
-            f"subtree={_money(hop.subtree_cost, cur)}  grantees={escape(f'[{grantees}]')}"
+            f"  {'  ' * hop.depth}{escape(hop.agent_id)}  "
+            f"self={safe(_money(hop.self_cost, cur))}  "
+            f"subtree={safe(_money(hop.subtree_cost, cur))}  grantees={escape(f'[{grantees}]')}"
         )
     for agent in report.unchained:
         console.print(
-            f"  (unchained) {escape(agent.agent_id)}  self={_money(agent.self_cost, cur)}"
+            f"  (unchained) {escape(agent.agent_id)}  self={safe(_money(agent.self_cost, cur))}"
         )
     console.print(
-        f"Conservation: root_subtree={_money(cons.root_subtree_cost, cur)}  "
-        f"run_total={_money(cons.run_total_cost, cur)}  "
-        f"unchained={_money(cons.unchained_cost, cur)}  "
-        f"unattributed={_money(cons.unattributed_cost, cur)}  ok={cons.ok}"
+        f"Conservation: root_subtree={safe(_money(cons.root_subtree_cost, cur))}  "
+        f"run_total={safe(_money(cons.run_total_cost, cur))}  "
+        f"unchained={safe(_money(cons.unchained_cost, cur))}  "
+        f"unattributed={safe(_money(cons.unattributed_cost, cur))}  ok={cons.ok}"
     )
     for finding in report.findings:
-        console.print(f"  [yellow]finding[/yellow] {finding.code}: {escape(finding.detail)}")
+        console.print(
+            f"  [yellow]finding[/yellow] {safe(finding.code)}: {escape(finding.detail)}"
+        )
     console.print(report.record_only)
     raise typer.Exit(0)

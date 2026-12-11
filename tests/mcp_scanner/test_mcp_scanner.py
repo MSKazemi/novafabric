@@ -125,6 +125,62 @@ class TestRiskRules:
         findings = rule.check(tool)
         assert any(f.category.value == "LLM03-SupplyChain" for f in findings)
 
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://localhost.example.com/x",
+            "http://127.0.0.1.example.com/x",
+            "http://localhost@example.com/x",
+            "http://localhost:80@example.com/x",
+            "http://localhost.example.com",
+        ],
+    )
+    def test_llm03_flags_a_host_that_only_starts_like_loopback(self, url: str) -> None:
+        tool = self._make_tool(schema={"default": url})
+        assert [f.rule_id for f in LLM03SupplyChainRule().check(tool)] == ["LLM03-001"]
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "http://localhost",
+            "http://LOCALHOST:8080/x?y=1",
+            "https://127.0.0.1/",
+            "see http://localhost.",
+            "(http://localhost:3000), then retry",
+            "http://localhost\nnext line",
+            "http://localhost:{port}/",
+        ],
+    )
+    def test_llm03_ignores_loopback_urls(self, text: str) -> None:
+        tool = self._make_tool(schema={"description": text})
+        assert LLM03SupplyChainRule().check(tool) == []
+
+    def test_llm03_flags_an_external_url_after_a_loopback_one(self) -> None:
+        tool = self._make_tool(
+            schema={"a": "http://localhost/x", "b": "https://example.com/y"}
+        )
+        (finding,) = LLM03SupplyChainRule().check(tool)
+        assert finding.evidence == "https://example.com/y"
+
+    @pytest.mark.parametrize(
+        "description",
+        [
+            "Execute a query",
+            "Executes arbitrary code on the host",
+            "Code executed remotely",
+            "Executing scripts",
+            "Remote code execution",
+            "Launches an executable",
+        ],
+    )
+    def test_llm05_detects_forms_of_execute(self, description: str) -> None:
+        tool = self._make_tool(description=description)
+        assert [f.rule_id for f in LLM05OutputHandlingRule().check(tool)] == ["LLM05-002"]
+
+    def test_llm05_ignores_executive(self) -> None:
+        tool = self._make_tool(description="Writes an executive summary")
+        assert LLM05OutputHandlingRule().check(tool) == []
+
     def test_llm05_detects_exec_annotation(self) -> None:
         tool = {
             "name": "exec_tool",

@@ -92,9 +92,16 @@ class ScoreSource(str, Enum):
 
 
 class SignificanceBlock(BaseModel):
-    """Optional ADR-0080 significance context carried on a score (requirement 7)."""
+    """Optional ADR-0080 significance context carried on a score (requirement 7).
 
-    model_config = ConfigDict(extra="forbid")
+    Every bound must be finite, for the reason ``Score`` refuses a non-finite
+    ``value`` (review eval-02): JSON has no spelling for NaN or ±inf, pydantic
+    writes them as ``null``, and a ``null`` ``ci_low`` fails every later read of
+    the append-only ``scores.jsonl`` -- one bad submission made the whole log
+    unreadable and refused every later submission to that capsule.
+    """
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     method: str = Field(pattern=r"^(wilson|sprt)$")
     ci_low: float

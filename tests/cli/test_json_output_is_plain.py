@@ -235,8 +235,12 @@ def _aibom_validate(tmp: Path) -> list[str]:
 
 
 def _subject_proof(tmp: Path) -> list[str]:
-    # No redaction index under NOVAFABRIC_HOME: the legal-hold report, warning on stderr.
-    return ["subject-proof", "user@example.com"]
+    from novafabric.compliance.pii.index import RedactionSubjectIndex
+
+    db = tmp / "redaction_subject_idx.db"
+    with RedactionSubjectIndex(db_path=db):
+        pass
+    return ["subject-proof", "user@example.com", "--db", str(db)]
 
 
 def _verify(tmp: Path) -> list[str]:

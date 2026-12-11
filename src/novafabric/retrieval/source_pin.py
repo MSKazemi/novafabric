@@ -38,11 +38,21 @@ Four invariants from ADR-0153 shape every choice in this module:
 must never pass a verifier that exists to check pins (the same stance
 ``trust/capsule_flags.py`` takes when it leaves an unverifiable axis absent
 rather than reporting a failure).
+
+**Unreadable is not changed either.** ``content_hash`` is caller-supplied text.
+A pin that is not a ``sha256:<hex>`` digest (another algorithm, a bare hex
+string whose algorithm is unknown, a truncated value) cannot be compared, so
+``pin_status`` reports ``unverifiable`` rather than ``mismatch`` — a mismatch
+is tamper evidence, and this module never accuses a source of changing when it
+could not check. Letter case and surrounding whitespace carry no meaning in a
+hex digest, so ``sha256:ABC…`` (PowerShell's ``Get-FileHash`` prints upper
+case) is compared as ``sha256:abc…``.
 """
 
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Iterable
 from typing import Literal
 
@@ -51,7 +61,17 @@ from novafabric.capture.events import RetrievedDocument
 #: ``match`` — the pin re-computes over the supplied content.
 #: ``mismatch`` — the content changed since retrieval (tamper/drift evidence).
 #: ``unpinned`` — the document carries no pin; the question is unanswerable.
-PinStatus = Literal["match", "mismatch", "unpinned"]
+#: ``unverifiable`` — the pin is not a ``sha256:`` digest this module can
+#: re-compute; no verdict either way.
+PinStatus = Literal["match", "mismatch", "unpinned", "unverifiable"]
+
+_SHA256_PIN = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+def _comparable_pin(value: str) -> str | None:
+    """Return the pin in canonical ``sha256:<lowercase hex>`` form, or None."""
+    candidate = value.strip().lower()
+    return candidate if _SHA256_PIN.fullmatch(candidate) else None
 
 
 def digest_document(content: str | bytes) -> str:
@@ -71,16 +91,23 @@ def pin_status(document: RetrievedDocument, content: str | bytes) -> PinStatus:
     ``content_hash``. Collapsing "no pin" into either verdict would fabricate
     a finding: a green "match" for a document nobody pinned, or a "mismatch"
     accusing an unpinned source of tampering.
+
+    Returns ``unverifiable`` — never ``mismatch`` — when the pin is not a
+    ``sha256:<hex>`` digest, for the same reason.
     """
     if not document.content_hash:
         return "unpinned"
-    return "match" if document.content_hash == digest_document(content) else "mismatch"
+    recorded = _comparable_pin(document.content_hash)
+    if recorded is None:
+        return "unverifiable"
+    return "match" if recorded == digest_document(content) else "mismatch"
 
 
 def verify_document_pin(document: RetrievedDocument, content: str | bytes) -> bool:
     """Re-verify a document's integrity pin offline.
 
-    Returns False for an unpinned document. An unpinned document is not
+    Returns False for an unpinned document and for a pin it cannot read
+    (``unverifiable``). An unpinned document is not
     "trivially intact" — it is precisely the gap ADR-0153 wants surfaced, and
     returning True would let a document with no binding pass a verifier whose
     only job is to check bindings. Callers that need to tell "unpinned" from

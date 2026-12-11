@@ -1,13 +1,19 @@
 """Initial Postgres schema — equivalent to the SQLite schema with Postgres-native types.
 
+Every table and index is created ``IF NOT EXISTS``, as in the SQLite track (s0001). An
+unstamped database can already hold these tables: ``nova migrate-to-postgres`` and the
+Postgres lineage store create them without an Alembic stamp. A plain ``CREATE TABLE`` then
+failed with ``DuplicateTable`` and rolled the whole upgrade back, so such a database could
+never be brought under the registry track.
+
 Revision ID: p0001
 Revises:
 Create Date: 2026-05-10
 """
 from __future__ import annotations
 
-from alembic import op
 import sqlalchemy as sa
+from alembic import op
 
 revision: str = "p0001"
 down_revision: str | None = None
@@ -19,6 +25,7 @@ def upgrade() -> None:
     op.create_table(
         "schema_version",
         sa.Column("version", sa.Integer, primary_key=True),
+        if_not_exists=True,
     )
     op.execute("INSERT INTO schema_version VALUES (1) ON CONFLICT DO NOTHING")
 
@@ -36,6 +43,7 @@ def upgrade() -> None:
         sa.Column("promoted_by", sa.Text),
         sa.Column("forced_promotion", sa.Integer, nullable=False, server_default="0"),
         sa.UniqueConstraint("name", "version"),
+        if_not_exists=True,
     )
 
     op.create_table(
@@ -47,6 +55,7 @@ def upgrade() -> None:
         sa.Column("score_json", sa.Text),
         sa.Column("run_at", sa.Text, nullable=False),
         sa.ForeignKeyConstraint(["asset_id"], ["assets.id"]),
+        if_not_exists=True,
     )
 
     op.create_table(
@@ -57,6 +66,7 @@ def upgrade() -> None:
         sa.Column("first_seen_capsule_run_id", sa.Text),
         sa.Column("payload", sa.Text, nullable=False),
         sa.UniqueConstraint("kind", "ref"),
+        if_not_exists=True,
     )
 
     op.create_table(
@@ -71,13 +81,18 @@ def upgrade() -> None:
         sa.Column("payload", sa.Text, nullable=False),
         sa.ForeignKeyConstraint(["source_id"], ["lineage_nodes.node_id"]),
         sa.ForeignKeyConstraint(["target_id"], ["lineage_nodes.node_id"]),
+        if_not_exists=True,
     )
 
-    op.create_index("lineage_edges_source", "lineage_edges", ["source_id"])
-    op.create_index("lineage_edges_target", "lineage_edges", ["target_id"])
-    op.create_index("lineage_edges_capsule", "lineage_edges", ["capsule_run_id"])
-    op.create_index("lineage_nodes_ref", "lineage_nodes", ["ref"])
-    op.create_index("lineage_nodes_kind_ref", "lineage_nodes", ["kind", "ref"])
+    op.create_index("lineage_edges_source", "lineage_edges", ["source_id"], if_not_exists=True)
+    op.create_index("lineage_edges_target", "lineage_edges", ["target_id"], if_not_exists=True)
+    op.create_index(
+        "lineage_edges_capsule", "lineage_edges", ["capsule_run_id"], if_not_exists=True
+    )
+    op.create_index("lineage_nodes_ref", "lineage_nodes", ["ref"], if_not_exists=True)
+    op.create_index(
+        "lineage_nodes_kind_ref", "lineage_nodes", ["kind", "ref"], if_not_exists=True
+    )
 
 
 def downgrade() -> None:

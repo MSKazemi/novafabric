@@ -44,7 +44,8 @@ stays valid while honestly flagging its gaps.
 ## 2. Checking a case: nova assure-case
 
 The document is a JSON bundle: `case` (required — `{case_id, nodes[]}`) plus
-optional `resolvable_digests` (evidence digests that currently resolve),
+optional `resolvable_digests` (a list of strings: the evidence digests that
+currently resolve; any other shape exits `2`),
 `currency` (a D2 ledger — requires `--as-of`), `conformance` (D3 clause
 mappings), and `defeaters` (D4 challenges).
 
@@ -85,7 +86,9 @@ the result is a pure, reproducible function of the ledger plus that time.
 Each `solution` node's evidence has a validity window (`last_refreshed` +
 `evidence_window`). At the supplied `--as-of` instant, each node is
 `current`, `due` (inside the due-lead before expiry — refresh soon), or
-`overdue` (no longer current). Overdue nodes yield `stale` drift records
+`overdue` (no longer current). A `last_refreshed` without a UTC offset is
+read as UTC, as `--as-of` is; a window whose expiry falls outside the
+representable date range is refused as invalid input (exit 2). Overdue nodes yield `stale` drift records
 (reason `evidence_expired`) — an assurance-case drift record defined in
 `assure/currency.py` (its own shape, not the [drift detection
 subsystem](drift-gate.md)'s records), so staleness is recorded evidence, not a
@@ -113,7 +116,8 @@ undermines its target and `nova assure-case` exits `1` — the argument is
 honestly *defeated at that node*. Clearing requires `withdrawn` or
 `rebutted`, and a rebuttal **must** bind the evidence that answers it
 (`resolved_by`) — you cannot declare a challenge answered without saying
-what answered it. Open defeaters also emit `defeater_open` drift records.
+what answered it. An empty or whitespace-only `resolved_by` is refused (the
+document exits `2`). Open defeaters also emit `defeater_open` drift records.
 
 ## 6. Coverage — counts and gaps, never a grade: nova assure-coverage
 
@@ -128,7 +132,10 @@ Reports the **structural** coverage of the argument: `total_goals`,
 pass/fail field** — an "assurance score" would read as a verdict. The command
 exits `0` whenever it renders: open defeaters and unsupported leaves are
 coverage *facts* here (contrast `assure-case`, which treats an open defeater
-as a failing state).
+as a failing state). `unsupported_leaves` lists every unresolved `solution`
+node even when the case exceeds the 100,000-node structural limit that
+`assure-case` reports as an error, and the walk is linear in the size of the
+graph.
 
 ## 7. What remains future design
 
@@ -138,7 +145,10 @@ Per the ADR-0166 status record, be precise about what you can rely on:
   ledger (explicit `--as-of` only), the D3 conformance receipt, the D4
   defeater model and coverage, the `nova assure-case` / `nova assure-coverage`
   read-side CLIs, and the D5 assessor-package **models** (package
-  composition, deterministic digest, renewal delta — Python API only).
+  composition, deterministic digest, renewal delta — Python API only). The
+  delta reports a clause as `<node_id>@<clause_id>`; when a node maps that
+  clause id under more than one standard, a change under any of them is a
+  revision.
 - **Future design (not implemented):**
   - sealing the assessor package through the Evidence-Bundle DSSE+timestamp
     path, and the `nova assure-case package` / `renewal` CLI surface;

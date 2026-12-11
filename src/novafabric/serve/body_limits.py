@@ -1,4 +1,4 @@
-"""Bounded request-body reads for ``nova serve`` ingest routes.
+"""Bounded request-body reads for ``nova serve``.
 
 ``await request.body()`` buffers whatever the client sends before any size check
 can run. :func:`read_body_capped` reads the ASGI stream chunk by chunk and stops
@@ -6,15 +6,42 @@ as soon as the running total passes the cap, so the memory a single request can
 pin is bounded by the cap (plus one chunk) whether or not the client sent an
 honest ``Content-Length``. A declared ``Content-Length`` over the cap is refused
 before the first chunk is read.
+
+:class:`BodyLimitMiddleware` applies the same two checks to every other route,
+whose body the framework reads for it. Its cap is ``NOVA_SERVE_MAX_BODY_BYTES``
+(default 16 MiB); the OTLP routes are exempt and keep their own.
 """
 
 from __future__ import annotations
 
+import os
 from typing import Protocol
 
 from fastapi import HTTPException
+from fastapi.responses import JSONResponse
+from starlette.datastructures import Headers
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-__all__ = ["BodyTooLargeError", "read_body_capped"]
+__all__ = [
+    "BodyLimitMiddleware",
+    "BodyTooLargeError",
+    "max_body_bytes",
+    "read_body_capped",
+]
+
+_DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024
+#: Routes that read their own body through :func:`read_body_capped`.
+_OWN_CAP_PATHS = frozenset({"/api/otlp/v1/traces", "/api/otlp/v1/logs"})
+
+
+def max_body_bytes() -> int:
+    """The request-body cap from ``NOVA_SERVE_MAX_BODY_BYTES``; default 16 MiB."""
+    raw = os.environ.get("NOVA_SERVE_MAX_BODY_BYTES", "")
+    try:
+        value = int(raw) if raw else _DEFAULT_MAX_BODY_BYTES
+    except ValueError:
+        value = _DEFAULT_MAX_BODY_BYTES
+    return max(1, value)
 
 
 class _StreamingRequest(Protocol):
@@ -48,3 +75,43 @@ async def read_body_capped(request: _StreamingRequest, limit: int) -> bytes:
         if len(buf) > limit:
             raise BodyTooLargeError(limit)
     return bytes(buf)
+
+
+class BodyLimitMiddleware:
+    """413 for a request body over *limit* bytes.
+
+    A declared ``Content-Length`` over the limit is answered without reading the
+    body. A body with no honest length is counted as it is read, and the read
+    that passes the limit raises :class:`BodyTooLargeError`.
+    """
+
+    def __init__(self, app: ASGIApp, *, limit: int) -> None:
+        self.app = app
+        self.limit = limit
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["path"] in _OWN_CAP_PATHS:
+            await self.app(scope, receive, send)
+            return
+
+        declared = Headers(scope=scope).get("content-length", "")
+        if declared.isdigit() and int(declared) > self.limit:
+            refusal = BodyTooLargeError(self.limit)
+            response = JSONResponse(
+                status_code=refusal.status_code, content={"detail": refusal.detail}
+            )
+            await response(scope, receive, send)
+            return
+
+        read = 0
+
+        async def counted_receive() -> Message:
+            nonlocal read
+            message = await receive()
+            if message["type"] == "http.request":
+                read += len(message.get("body", b""))
+                if read > self.limit:
+                    raise BodyTooLargeError(self.limit)
+            return message
+
+        await self.app(scope, counted_receive, send)

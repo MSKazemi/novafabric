@@ -27,7 +27,10 @@ Three properties this has to get right, each of which fails quietly:
 
 - **``unknown`` never defaults to safe.** A schema built from ``allOf``/``anyOf``/``oneOf``/
   ``not``/``$ref`` is not traversed here, and is reported as ``unknown`` with a reason. Calling
-  it ``additive`` would read as "safe to ship" about a schema nobody analysed.
+  it ``additive`` would read as "safe to ship" about a schema nobody analysed. The same holds for
+  every keyword this does not compare: a change to ``items``, ``enum``, ``additionalProperties``,
+  ``pattern``, a bound or a boolean schema is ``unknown``, never an empty diff classed additive.
+  Only the annotations in :data:`ANNOTATION_KEYWORDS` may change without a verdict.
 - **Truncating the diff must not change the class.** The diff is bounded, but classification runs
   over the *whole* comparison — a breaking change past the cap still classifies as breaking, and
   ``diff_truncated`` says the list is partial so nobody reads it as complete.
@@ -64,6 +67,17 @@ MAX_DIFF_ENTRIES = 100
 #: Keywords whose semantics this does not attempt to diff. Encountering one anywhere it walks
 #: makes the result ``unknown`` — see the module docstring.
 UNTRAVERSED_KEYWORDS: tuple[str, ...] = ("allOf", "anyOf", "oneOf", "not", "$ref")
+
+#: Keywords this module compares itself, at every node it walks.
+_COMPARED_KEYWORDS = frozenset({"type", "properties", "required", "deprecated"})
+
+#: Annotations: they describe a schema and do not change what validates against it, so a change
+#: to one alone is not a change to the contract. Every other keyword that changes (``items``,
+#: ``enum``, ``const``, ``additionalProperties``, ``pattern``, ``maximum`` …) is not analysed
+#: here and makes the result ``unknown``.
+ANNOTATION_KEYWORDS: frozenset[str] = frozenset({"title", "description", "examples", "$comment"})
+
+_ABSENT = object()
 
 
 class ToolSchemaChangeError(ValueError):
@@ -150,12 +164,43 @@ def _walk(
         if keyword is not None:
             unknown.append(f"{path} uses {keyword!r} in the {side} schema")
 
-    before_props = before.get("properties", {}) if isinstance(before, dict) else {}
-    after_props = after.get("properties", {}) if isinstance(after, dict) else {}
-    if not isinstance(before_props, dict) or not isinstance(after_props, dict):
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        # A boolean schema (``true``/``false``) or a malformed node: nothing here to diff, so a
+        # change to it is unanalysed rather than absent.
+        if before != after:
+            unknown.append(f"{path} is not an object schema in both versions and changed")
         return
-    before_required = set(before.get("required", []) or []) if isinstance(before, dict) else set()
-    after_required = set(after.get("required", []) or []) if isinstance(after, dict) else set()
+
+    skipped = _COMPARED_KEYWORDS | ANNOTATION_KEYWORDS | set(UNTRAVERSED_KEYWORDS)
+    changed = sorted(
+        key
+        for key in (set(before) | set(after)) - skipped
+        if before.get(key, _ABSENT) != after.get(key, _ABSENT)
+    )
+    if changed:
+        unknown.append(f"{path} changes {', '.join(repr(k) for k in changed)}")
+
+    before_props = before.get("properties", {})
+    after_props = after.get("properties", {})
+    if not isinstance(before_props, dict) or not isinstance(after_props, dict):
+        if before_props != after_props:
+            unknown.append(f"{path} has a 'properties' that is not an object and changed")
+        return
+    before_required = _required(before)
+    after_required = _required(after)
+    if before_required is None or after_required is None:
+        if before.get("required") != after.get("required"):
+            unknown.append(f"{path} has a 'required' that is not a list of names and changed")
+        before_required = before_required or set()
+        after_required = after_required or set()
+
+    # A name required without a property schema still has to be present in every payload.
+    for name in sorted(after_required - before_required - set(before_props) - set(after_props)):
+        diff.append(
+            SchemaDiffEntry(
+                op="tightened", path=f"{path}.properties.{name}", was="absent", now="required"
+            )
+        )
 
     for name in sorted(set(before_props) | set(after_props)):
         child = f"{path}.properties.{name}"
@@ -194,6 +239,16 @@ def _walk(
             )
 
         _walk(before_child, after_child, child, diff, unknown)
+
+
+def _required(node: dict[str, Any]) -> set[str] | None:
+    """The ``required`` names of *node*, or None when the keyword is not a list of strings."""
+    raw = node.get("required")
+    if raw is None:
+        return set()
+    if isinstance(raw, list) and all(isinstance(name, str) for name in raw):
+        return set(raw)
+    return None
 
 
 def _deprecated(node: Any) -> bool:
@@ -244,6 +299,10 @@ def classify_schema_change(
 
     diff: list[SchemaDiffEntry] = []
     unknown: list[str] = []
+    # A property's type is compared by its parent; the root has none, so compare it here.
+    from_type, to_type = _type_of(from_schema), _type_of(to_schema)
+    if from_type != to_type:
+        diff.append(SchemaDiffEntry(op="tightened", path="$", was=from_type, now=to_type))
     _walk(from_schema, to_schema, "$", diff, unknown)
 
     from_digest = schema_digest(from_schema)
@@ -316,6 +375,7 @@ def facet_from_capsule(capsule: dict[str, Any]) -> list[ToolSchemaChange] | None
 
 
 __all__ = [
+    "ANNOTATION_KEYWORDS",
     "FACET_NAME",
     "MAX_DIFF_ENTRIES",
     "SCHEMA_VERSION",

@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Any
@@ -79,6 +80,33 @@ def _parse_rfc3339(value: str, *, field: str) -> datetime:
             "across hosts"
         )
     return parsed.astimezone(timezone.utc)
+
+
+def _check_drift_score(value: object) -> float | None:
+    """Return *value* as a C3 distance in ``[0, 1]``, or raise naming the problem.
+
+    Checked here, at construction, and not on :class:`CanaryRun`: a validator on the
+    model would make an already-stored facet unreadable (owner decision A26). A NaN
+    passed through compares false with every number and serialises as ``NaN``,
+    which is not JSON.
+    """
+    if value is None:
+        return None
+    # The message names the type, never a non-numeric value: it is printed by the
+    # CLI, and a user-supplied string there would be read as Rich markup.
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise CanaryError(
+            f"drift_score must be a number in [0, 1], got a {type(value).__name__}"
+        )
+    try:
+        score = float(value)
+    except (ValueError, OverflowError) as exc:  # "abc"; an int too large for a float
+        raise CanaryError(
+            f"drift_score must be a number in [0, 1], got an unusable {type(value).__name__}"
+        ) from exc
+    if not math.isfinite(score) or not 0.0 <= score <= 1.0:
+        raise CanaryError(f"drift_score must be a finite C3 distance in [0, 1], got {score!r}")
+    return score
 
 
 def stack_fingerprint(components: Mapping[str, str]) -> str:
@@ -151,8 +179,13 @@ def record_canary_run(
 
     *equivalent* is the C3 verdict — this function does not score equivalence.
     ``alarm`` is derived from it, never passed in, so the two cannot disagree.
+
+    Raises:
+        CanaryError: on a bad ``ran_at``, an empty stack, or a ``drift_score``
+            that is not a finite number in ``[0, 1]``.
     """
     moment = _parse_rfc3339(ran_at, field="ran_at")
+    score = _check_drift_score(drift_score)
     fingerprint = stack_fingerprint(stack)
     baseline_fp = stack_fingerprint(baseline_stack) if baseline_stack else None
 
@@ -164,7 +197,7 @@ def record_canary_run(
             baseline_stack_fingerprint=baseline_fp,
             same_stack=None if baseline_fp is None else baseline_fp == fingerprint,
             verdict=equivalent,
-            drift_score=drift_score,
+            drift_score=score,
             # Derived, not supplied: NF-153 alarms on not_equivalent, and an
             # alarm that could disagree with its own verdict is worthless.
             alarm=not equivalent,

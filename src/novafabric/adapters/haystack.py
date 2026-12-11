@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from novafabric.adapters._capsule import begin_capture, require
+from novafabric.adapters._streaming import record_outcome
 
 #: Set while a capture is in flight on this task; a nested call records into it.
 _in_flight: contextvars.ContextVar[bool] = contextvars.ContextVar(
@@ -74,8 +75,8 @@ def wrap_pipeline(
             token = _in_flight.set(True)
             try:
                 return original_run(*args, **kwargs)
-            except Exception as exc:
-                cap.fail(exc)
+            except BaseException as exc:
+                record_outcome(cap, exc)
                 raise
             finally:
                 _in_flight.reset(token)
@@ -94,8 +95,8 @@ def wrap_pipeline(
             token = _in_flight.set(True)
             try:
                 return await original_run_async(*args, **kwargs)
-            except Exception as exc:
-                cap.fail(exc)
+            except BaseException as exc:
+                record_outcome(cap, exc)
                 raise
             finally:
                 _in_flight.reset(token)

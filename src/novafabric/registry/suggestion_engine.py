@@ -95,16 +95,17 @@ class SuggestionEngine:
             reverse=True,
         )[:limit]
 
-        merged: dict[tuple[str, str], RegistrationSuggestion] = {}
+        merged: dict[tuple[str, str, str], RegistrationSuggestion] = {}
         for cdir in capsule_dirs:
             for s in self.analyze(cdir, db_path=None):
-                key = (s.asset_type, s.detected_name)
+                # Two dated releases of one model share a name, not a version.
+                key = (s.asset_type, s.detected_name, s.detected_version)
                 if key in merged:
                     prev = merged[key]
                     merged[key] = RegistrationSuggestion(
                         asset_type=s.asset_type,
                         detected_name=s.detected_name,
-                        detected_version=prev.detected_version or s.detected_version,
+                        detected_version=s.detected_version,
                         confidence=max(prev.confidence, s.confidence),
                         call_count=prev.call_count + s.call_count,
                         evidence=list(dict.fromkeys(prev.evidence + s.evidence)),

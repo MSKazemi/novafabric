@@ -233,6 +233,47 @@ def test_a_plausible_reference_that_looks_like_an_iban_is_allowed() -> None:
     reject_payment_secrets({"scheme_ref": "EU2026SETTLEMENT0001"})
 
 
+@pytest.mark.parametrize(
+    "field",
+    [
+        "cardCvv",
+        "cardCVV2",
+        "creditCardNumber",
+        "walletPrivateKey",
+        "privateKeyHex",
+        "walletSeedPhrase",
+        "PANHash",
+        "rawPaymentToken",
+    ],
+)
+def test_camel_case_secret_named_fields_are_rejected(field: str) -> None:
+    """The key rule is the only one that sees a CVV or seed phrase; casing must not hide one.
+
+    Payment-protocol JSON is mostly camelCase. Before the fix the key rule split
+    names only on non-alphanumerics, so ``card_cvv`` was refused and ``cardCvv``
+    stored a three-digit CVV that no value rule can recognise.
+    """
+    with pytest.raises(PaymentSecretRejectedError) as excinfo:
+        _facet(psp_metadata={field: "123"})
+    assert excinfo.value.rule == "payment secret field"
+    assert excinfo.value.path == f"psp_metadata.{field}"
+
+
+def test_camel_case_secret_field_is_rejected_through_model_validate() -> None:
+    """Untrusted JSON takes the same path: I-2 stays structural."""
+    with pytest.raises(PaymentSecretRejectedError):
+        SettlementFacet.model_validate({"protocol": "x402", "cardCvv": "123"})
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["spanId", "parentSpanId", "companyName", "japanRegion", "panelState", "signerRef"],
+)
+def test_camel_case_names_that_merely_contain_a_secret_word_are_allowed(field: str) -> None:
+    """Splitting on camelCase must not turn ``span`` or ``company`` into a PAN field."""
+    reject_payment_secrets({field: "x"})
+
+
 def test_ordinary_settlement_facet_is_clean() -> None:
     reject_payment_secrets(_facet(amount=Money(amount_minor=16240, currency="EUR")).model_dump())
 

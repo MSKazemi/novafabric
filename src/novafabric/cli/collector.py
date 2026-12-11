@@ -14,6 +14,8 @@ from typing import Annotated, Optional
 import typer
 from rich.console import Console
 
+from novafabric.cli._markup import safe
+
 console = Console()
 
 collector_app = typer.Typer(
@@ -79,23 +81,23 @@ def collector_rebuild_cmd(
     try:
         report = asyncio.run(rebuilder.rebuild(target))
     except RebuildError as exc:
-        console.print(f"[red]✗[/red] {exc}")
+        console.print(f"[red]✗[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
     except OSError as exc:
-        console.print(f"[red]✗[/red] broker unreachable: {exc}")
+        console.print(f"[red]✗[/red] broker unreachable: {safe(exc)}")
         raise typer.Exit(code=1) from exc
 
     console.print(
         f"[green]✓[/green] Replayed {report.events_replayed} event(s) into "
-        f"{report.target_dir} ({len(report.runs)} run partition(s))"
+        f"{safe(report.target_dir)} ({len(report.runs)} run partition(s))"
     )
     for run in report.runs:
         flag = "" if run.order_preserved else "  [red]ORDER VIOLATION[/red]"
         console.print(
-            f"  {run.run_id}: {run.events} events  sha256={run.sha256[:16]}…{flag}"
+            f"  {safe(run.run_id)}: {run.events} events  sha256={safe(run.sha256[:16])}…{flag}"
         )
     if report_path is not None:
         report_path.write_text(report.model_dump_json(indent=2) + "\n")
-        console.print(f"Report written to {report_path}")
+        console.print(f"Report written to {safe(report_path)}")
     if not report.order_preserved:
         raise typer.Exit(code=2)

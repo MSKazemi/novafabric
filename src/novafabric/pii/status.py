@@ -170,7 +170,7 @@ def _load_manifest(manifest_path: Path) -> RedactionManifest:
     try:
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
         return RedactionManifest.model_validate(data)
-    except (OSError, json.JSONDecodeError, ValidationError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValidationError) as exc:
         raise ManifestInvalidError(
             f"Cannot parse redaction manifest at {manifest_path}: {exc}"
         ) from exc
@@ -204,11 +204,14 @@ def _resolve_capsule(
 
     if capsule_dir.is_dir():
         for manifest_path in sorted(capsule_dir.rglob(_MANIFEST_FILENAME)):
+            # Any file of that name under the store is scanned, a workload's own
+            # output included: one that is not a UTF-8 JSON object is skipped, never
+            # a traceback that hides every other capsule.
             try:
                 data = json.loads(manifest_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
                 continue
-            if data.get("capsule_id") == capsule:
+            if isinstance(data, dict) and data.get("capsule_id") == capsule:
                 return capsule, manifest_path.parent, manifest_path
 
     raise CapsuleNotFoundError(

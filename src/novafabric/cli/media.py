@@ -10,6 +10,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric.cli._markup import safe
 from novafabric.cli._output import emit_json
 
 console = Console()
@@ -47,7 +48,7 @@ def list_cmd(
     """
     if not (capsule_dir / "capsule.yaml").exists():
         console.print(
-            f"[red]✗[/red] not a capsule directory (no capsule.yaml): {capsule_dir}"
+            f"[red]✗[/red] not a capsule directory (no capsule.yaml): {safe(capsule_dir)}"
         )
         raise typer.Exit(code=2)
 
@@ -67,7 +68,7 @@ def list_cmd(
         console.print("No media parts recorded in this capsule.")
         return
 
-    table = Table(title=f"Media parts — {capsule_dir.name}")
+    table = Table(title=f"Media parts — {safe(capsule_dir.name)}")
     table.add_column("model_call_id", overflow="fold")
     table.add_column("type")
     table.add_column("media_type")
@@ -77,12 +78,12 @@ def list_cmd(
     table.add_column("redacted")
     for call_id, media in rows:
         table.add_row(
-            call_id or "?",
-            str(media.get("type", "?")),
-            str(media.get("media_type", "?")),
-            str(media.get("content_hash", "?")),
-            str(media.get("byte_size", "?")),
-            str(media.get("blob_ref") or "— (reference-only)"),
+            safe(call_id or "?"),
+            safe(media.get("type", "?")),
+            safe(media.get("media_type", "?")),
+            safe(media.get("content_hash", "?")),
+            safe(media.get("byte_size", "?")),
+            safe(media.get("blob_ref") or "— (reference-only)"),
             "yes" if media.get("redacted") else "no",
         )
     console.print(table)

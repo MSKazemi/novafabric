@@ -161,6 +161,54 @@ def test_drift_is_unknown_when_either_side_is_unresolved_or_targets_differ() -> 
     assert check_revision_drift(resolved, other) == "unknown"
 
 
+# A receipt read back from a manifest is hand-editable. Drift, the eval receipt's limitations
+# and its .eval_results export all read `resolved_sha` (and `canonical_repo_id`) as "the Hub
+# confirmed this", so an unresolved receipt may not carry them.
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        {"resolved_sha": SHA_A},
+        {"resolved_at": CLOCK},
+        {"canonical_repo_id": "other/repo"},
+        {"hub_last_modified": "2026-01-02T03:04:05Z"},
+    ],
+)
+@pytest.mark.parametrize("status", ["declared_only", "unavailable", "error"])
+def test_an_unresolved_receipt_cannot_carry_hub_reported_fields(
+    field: dict[str, str], status: str
+) -> None:
+    data = declare_reference("model", "acme/tiny", revision="main").model_dump() | field
+    data["resolution_status"] = status
+    with pytest.raises(ValueError, match="completed resolution"):
+        HubReference.model_validate(data)
+    with pytest.raises(InvalidHubReferenceError):
+        references_from_manifest({"extensions": {EXTENSION_KEY: {"references": [data]}}})
+
+
+def test_a_forged_sha_on_a_failed_resolution_cannot_make_drift_read_same() -> None:
+    ref = declare_reference("model", "acme/tiny", revision="main")
+    resolved = _resolve(ref, FakeApi(_info()))
+    down = _resolve(ref, FakeApi(error=RepositoryNotFoundError(404)))
+    forged = down.model_dump() | {"resolved_sha": resolved.resolved_sha}
+    manifest = {"extensions": {EXTENSION_KEY: {"references": [forged]}}}
+    with pytest.raises(InvalidHubReferenceError):
+        references_from_manifest(manifest)
+
+
+def test_receipts_the_module_writes_still_read_back_resolved_failed_and_declared() -> None:
+    ref = declare_reference("model", "acme/tiny", revision="main")
+    resolved = _resolve(ref, FakeApi(_info(repo_id="acme/renamed")))
+    down = _resolve(resolved, FakeApi(error=RepositoryNotFoundError(404)))
+    assert resolved.canonical_repo_id == "acme/renamed" and resolved.hub_last_modified
+    assert down.resolved_sha is None and down.canonical_repo_id is None
+    refs = [resolved, down, ref]
+    assert references_from_manifest(attach_hub_references({}, refs)) == sorted(
+        refs, key=hf_hub._sort_key
+    )
+
+
 # ── failure vocabulary: truthful, closed, never raised ───────────────────────
 
 

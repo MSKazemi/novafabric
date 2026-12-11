@@ -54,9 +54,10 @@ config is what lets a later slice add them without a schema break.
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, ValidationInfo, field_validator, model_validator
 
 from novafabric.frontier_safety import _common
 from novafabric.frontier_safety._common import (
@@ -70,7 +71,9 @@ from novafabric.frontier_safety._common import (
     _ExternalVerdict,
     _validate_digest,
     _validate_ref,
+    check_extra_fields,
     digest_ref,
+    offending_extra_fields,
 )
 from novafabric.frontier_safety.alignment import (
     AutonomyAttempt,
@@ -115,6 +118,51 @@ SCHEMA_VERSION: str = _common.SCHEMA_VERSION
 #: incident→commitment direction the spec requires; the others cover the
 #: run→commitment direction.
 SubjectType = Literal["run", "threshold_eval", "incident", "other"]
+
+logger = logging.getLogger(__name__)
+
+#: Validation-context key marking material as a *stored* facet being read back
+#: (``model_validate(..., context={STORED_CONTEXT: True})``). A new P1 object
+#: with a payload-shaped extra is refused; a sealed one is evidence that cannot
+#: be rewritten, so on read its offending values are withheld instead.
+STORED_CONTEXT = "stored"
+
+#: What a withheld extra value reads as after a stored facet is loaded.
+WITHHELD_VALUE = "[withheld: payload-shaped field]"
+
+
+def _guard_p1_extras(record: _ExternalVerdict, info: ValidationInfo) -> None:
+    """Refuse payload-shaped extras on construction; withhold them on a stored read.
+
+    ``extra="allow"`` used to keep the P1 objects' undeclared fields unchecked
+    while the P2/P3 objects guarded theirs (I-5). The withheld path logs the
+    offending key names — never their values.
+    """
+    owner = type(record).__name__
+    stored = isinstance(info.context, dict) and info.context.get(STORED_CONTEXT) is True
+    if not stored:
+        check_extra_fields(record.model_extra, owner=owner)
+        return
+    withheld = offending_extra_fields(record.model_extra)
+    extra = record.__pydantic_extra__
+    if not withheld or extra is None:
+        return
+    for key in withheld:
+        extra[key] = WITHHELD_VALUE
+    # Key names in the message too: with no logging configured (the nova CLI
+    # configures none) Python's last-resort handler prints only the message to
+    # stderr, so this is the line a reader sees. Names only, never values.
+    logger.warning(
+        "frontier_safety.stored_facet.withheld: %s payload-shaped field(s) withheld: %s",
+        owner,
+        ", ".join(withheld),
+        extra={"owner": owner, "fields": withheld, "fail_open": True},
+    )
+
+
+def _withheld_keys(record: BaseModel | None) -> list[str]:
+    extra = record.model_extra if record is not None else None
+    return sorted(k for k, v in (extra or {}).items() if v == WITHHELD_VALUE)
 
 
 # ── Objects ───────────────────────────────────────────────────────────────
@@ -173,6 +221,12 @@ class ThresholdEval(_ExternalVerdict):
             )
         return v
 
+    @model_validator(mode="after")
+    def _check_shape(self, info: ValidationInfo) -> ThresholdEval:
+        # Refused on construction; withheld when a stored facet is read back.
+        _guard_p1_extras(self, info)
+        return self
+
 
 class CommitmentBinding(_ExternalVerdict):
     """Which published framework commitment a run or incident implicates (NF-353).
@@ -219,6 +273,13 @@ class CommitmentBinding(_ExternalVerdict):
         if not v.strip():
             raise ValueError("commitment_id must be non-empty (NF-353)")
         return v
+
+    @model_validator(mode="after")
+    def _check_shape(self, info: ValidationInfo) -> CommitmentBinding:
+        # Same I-5 / C4 extra-field guard as the P2/P3 objects: the commitment
+        # text is held by digest only, never under an undeclared key.
+        _guard_p1_extras(self, info)
+        return self
 
 
 class VerificationFlags(BaseModel):
@@ -321,6 +382,17 @@ class FrontierSafetyFacet(BaseModel):
         single = (self.elicitation_record,) if self.elicitation_record is not None else ()
         return single + tuple(self.elicitation_records or ())
 
+    def withheld_fields(self) -> list[str]:
+        """``member.key`` for every extra value withheld when this stored facet was read.
+
+        Empty for a facet built in this process or read back clean. A reader
+        should show these names, so a withheld field is visible rather than
+        silently missing; the values were never loaded.
+        """
+        return [f"threshold_eval.{k}" for k in _withheld_keys(self.threshold_eval)] + [
+            f"commitment_binding.{k}" for k in _withheld_keys(self.commitment_binding)
+        ]
+
     @property
     def has_material(self) -> bool:
         """True when the facet carries safety evidence worth sealing.
@@ -401,11 +473,20 @@ def attach_facet(capsule: dict[str, Any], facet: FrontierSafetyFacet) -> dict[st
     return out
 
 
-def facet_from_capsule(capsule: dict[str, Any]) -> FrontierSafetyFacet | None:
+def facet_from_capsule(
+    capsule: dict[str, Any], *, stored: bool = True
+) -> FrontierSafetyFacet | None:
     """Read the frontier-safety facet back out of a capsule dict.
 
     Returns None when the capsule has no facet — the overwhelmingly common
     case, and not an error (I-2 fail-open).
+
+    ``stored=True`` (the default) reads the facet as sealed evidence: a
+    payload-shaped extra on a threshold eval or commitment binding is withheld
+    (:data:`WITHHELD_VALUE`, see :meth:`FrontierSafetyFacet.withheld_fields`)
+    rather than refused, because a sealed capsule cannot be rewritten and must
+    stay readable. A write path that re-emits the facet passes
+    ``stored=False`` so such material is refused, as on construction.
     """
     facets = capsule.get("facets")
     if not isinstance(facets, dict):
@@ -413,7 +494,8 @@ def facet_from_capsule(capsule: dict[str, Any]) -> FrontierSafetyFacet | None:
     block = facets.get(FACET_NAME)
     if not isinstance(block, dict):
         return None
-    return FrontierSafetyFacet.model_validate(block)
+    context = {STORED_CONTEXT: True} if stored else None
+    return FrontierSafetyFacet.model_validate(block, context=context)
 
 
 # ── Verification ──────────────────────────────────────────────────────────

@@ -110,6 +110,21 @@ MAX_SCAN_FILE_BYTES = 1 << 30
 _SCAN_CHUNK = 1 << 20
 #: Failures listed in the report; the counts stay exact beyond it.
 MAX_REPORTED_FAILURES = 50
+#: What no run of this harness exercises, written into every report so a PASS is
+#: not read as covering it. ``sealing`` is listed only for an unsealed run.
+#: Mirrors "What it does not cover" in docs/ops/synthetic-workload.md.
+NOT_COVERED: dict[str, str] = {
+    "tenants": "no tenant dimension: the local write path records no tenant, "
+    "so tenant isolation is not generated or checked",
+    "server_mode": "server mode, Postgres, object storage and concurrent writers",
+    "sealing": "capsules were not sealed (see --seal)",
+    "timestamps_and_kms": "RFC 3161 timestamps and KMS-backed signing keys",
+    "model_providers": "real model providers, provider SDK hooks and streamed responses",
+    "dashboard_api": "the nova serve /api read path",
+    "browser": "browser rendering",
+    "rejected_count": "a local in-process write has no ingest step that can refuse a record",
+    "capacity": "no operating envelope or capacity claim",
+}
 #: Capture levels that keep tool arguments verbatim (NOVA_CAPTURE_LEVEL).
 _PAYLOAD_LEVELS = frozenset({"forensic", "air_gapped"})
 _SKIP_DIGEST_TOP = frozenset({"capsule.yaml", ".seal"})
@@ -1213,6 +1228,11 @@ def build_report(
                 else []
             ),
         },
+        "not_covered": [
+            {"id": key, "reason": reason}
+            for key, reason in NOT_COVERED.items()
+            if not (sealed and key == "sealing")
+        ],
         "stopped_reason": gen.stopped_reason,
         "oracle_stopped_reason": oracle.stopped_reason,
         "not_run": len(plan.runs) - len(gen.executed),
@@ -1392,6 +1412,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"{report['verdict']}: {c['verified']}/{len(plan.runs)} runs verified "
         f"(plan {plan.digest[:19]}…, seed {spec.seed}); report: {out_dir / REPORT_NAME}"
     )
+    print("not covered: " + ", ".join(item["id"] for item in report["not_covered"]))
     for item in report["failures"][:10]:
         where = "home" if item["run"] is None else f"run {item['run']}"
         print(f"  {where}: {item['check']}: {item['detail']}", file=sys.stderr)

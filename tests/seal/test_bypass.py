@@ -72,6 +72,24 @@ LONG_REASON = "This is an emergency bypass for production incident INC-00123 aff
 # ---------------------------------------------------------------------------
 
 class TestBypassPredicate:
+    def test_issued_at_defaults_to_now_and_is_optional_in_the_schema(self):
+        from datetime import datetime
+
+        before = datetime.now(UTC)
+        predicate = build_bypass_predicate(
+            capsule_id="cap-1",
+            capsule_digest_hex="0" * 64,
+            target_environment="production",
+            bypass_reason=LONG_REASON,
+            bypass_authorized_by="BypassOperator",
+            valid_until=(before + timedelta(hours=1)).isoformat(),
+            notification_sent_to=[],
+        )
+        assert before <= datetime.fromisoformat(predicate["issued_at"]) <= datetime.now(UTC)
+        validate_predicate("promote_bypass_v1.json", predicate)
+        del predicate["issued_at"]
+        validate_predicate("promote_bypass_v1.json", predicate)
+
     def test_bypass_predicate_valid(self, tmp_path):
         """build_bypass_predicate produces a dict that passes schema validation."""
         import hashlib
@@ -239,7 +257,7 @@ class TestBypassSignVerify:
 # ---------------------------------------------------------------------------
 
 class TestVerifySodBypass:
-    def _make_policy_store(self, tmp_path, key_path, cert_path):
+    def _make_policy_store(self, tmp_path, key_path, cert_path, bypass_hours=24):
         """Create a policy store with a valid policy including the cert CN.
 
         ADR-0315: a bypass counts only when its signer is a policy approver, so the
@@ -256,6 +274,7 @@ class TestVerifySodBypass:
         predicate = build_policy_predicate(
             proposer_key_ids=["proposer"],
             approver_key_ids=["approver", "BypassOperator"],
+            bypass_valid_duration_hours=bypass_hours,
         )
         payload = json.dumps(predicate).encode()
         envelope = sign_promote_envelope(payload, POLICY_PAYLOAD_TYPE, key_path, cert_path)
@@ -296,6 +315,122 @@ class TestVerifySodBypass:
         assert result.bypass_used is True
         assert result.exit_code == 0
         assert "bypass active" in result.message
+
+    @pytest.mark.parametrize(
+        ("policy_hours", "bypass_hours", "require_audit", "active"),
+        [
+            (1, 24, True, False),
+            (1, 24, False, False),
+            (24, 24, True, True),
+            (24, 24, False, True),
+        ],
+    )
+    def test_verify_sod_bypass_window_is_capped_by_policy(
+        self, tmp_path, policy_hours, bypass_hours, require_audit, active
+    ):
+        """A bypass signed for longer than the policy allows does not count."""
+        import hashlib
+        from datetime import datetime
+
+        from novafabric.promote.verifier import verify_sod
+
+        key_path, cert_path = _gen_key_cert(tmp_path, "BypassOperator")
+        capsule_id = "cap-bypass-window"
+        valid_until = (datetime.now(UTC) + timedelta(hours=bypass_hours)).isoformat()
+        predicate = build_bypass_predicate(
+            capsule_id=capsule_id,
+            capsule_digest_hex=hashlib.sha256(capsule_id.encode()).hexdigest(),
+            target_environment="production",
+            bypass_reason=LONG_REASON,
+            bypass_authorized_by="BypassOperator",
+            valid_until=valid_until,
+            notification_sent_to=[],
+        )
+        envelope = sign_promote_envelope(
+            json.dumps(predicate).encode(), BYPASS_PAYLOAD_TYPE, key_path, cert_path
+        )
+        bundle_store = PromoteBundleStore(tmp_path)
+        bundle_store.put_bypass(capsule_id, envelope, valid_until)
+        policy_store = self._make_policy_store(
+            tmp_path, key_path, cert_path, bypass_hours=policy_hours
+        )
+
+        result = verify_sod(
+            capsule_id, policy_store, bundle_store, require_bypass_audit=require_audit
+        )
+
+        assert result.bypass_used is active
+        assert result.passed is active
+
+    def _verify_with(
+        self, tmp_path, *, issued_in_hours, until_in_hours, policy_hours=24,
+        require_audit=True, drop_issued_at=False,
+    ):
+        """verify_sod for one bypass whose issued_at and valid_until are given."""
+        import hashlib
+        from datetime import datetime
+
+        from novafabric.promote.verifier import verify_sod
+
+        key_path, cert_path = _gen_key_cert(tmp_path, "BypassOperator")
+        capsule_id = "cap-bypass-issued"
+        now = datetime.now(UTC)
+        valid_until = (now + timedelta(hours=until_in_hours)).isoformat()
+        predicate = build_bypass_predicate(
+            capsule_id=capsule_id,
+            capsule_digest_hex=hashlib.sha256(capsule_id.encode()).hexdigest(),
+            target_environment="production",
+            bypass_reason=LONG_REASON,
+            bypass_authorized_by="BypassOperator",
+            valid_until=valid_until,
+            notification_sent_to=[],
+            issued_at=(now + timedelta(hours=issued_in_hours)).isoformat(),
+        )
+        if drop_issued_at:
+            del predicate["issued_at"]
+        envelope = sign_promote_envelope(
+            json.dumps(predicate).encode(), BYPASS_PAYLOAD_TYPE, key_path, cert_path
+        )
+        bundle_store = PromoteBundleStore(tmp_path)
+        bundle_store.put_bypass(capsule_id, envelope, valid_until)
+        policy_store = self._make_policy_store(
+            tmp_path, key_path, cert_path, bypass_hours=policy_hours
+        )
+        return verify_sod(
+            capsule_id, policy_store, bundle_store, require_bypass_audit=require_audit
+        )
+
+    @pytest.mark.parametrize("require_audit", [True, False])
+    def test_window_is_measured_from_the_signed_issued_at(self, tmp_path, require_audit):
+        """A 24h bypass under a 1h policy stays refused in its last hour."""
+        result = self._verify_with(
+            tmp_path, issued_in_hours=-23.5, until_in_hours=0.5, policy_hours=1,
+            require_audit=require_audit,
+        )
+        assert result.bypass_used is False
+
+    def test_a_bypass_does_not_count_before_issued_at(self, tmp_path):
+        result = self._verify_with(tmp_path, issued_in_hours=2, until_in_hours=12)
+        assert result.bypass_used is False
+
+    def test_a_small_clock_difference_is_tolerated(self, tmp_path):
+        result = self._verify_with(tmp_path, issued_in_hours=1 / 60, until_in_hours=12)
+        assert result.bypass_used is True
+
+    @pytest.mark.parametrize(
+        ("release", "honoured"),
+        [("0.111.0", True), ("0.111.3", True), ("0.112.0", False), ("1.0.0", False)],
+    )
+    def test_a_bypass_without_issued_at_is_honoured_for_one_minor_release(
+        self, tmp_path, monkeypatch, release, honoured
+    ):
+        monkeypatch.setattr("novafabric.__version__", release)
+        result = self._verify_with(
+            tmp_path, issued_in_hours=0, until_in_hours=12, drop_issued_at=True
+        )
+        assert result.bypass_used is honoured
+        if honoured:
+            assert "no signed issued_at, refused from 0.112.0" in result.message
 
     def test_verify_sod_expired_bypass_falls_through(self, tmp_path):
         """Expired bypass falls through to 5-check SoD (fails with exit_code=9 — no proposal)."""

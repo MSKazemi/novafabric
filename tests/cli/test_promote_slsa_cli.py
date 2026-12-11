@@ -201,3 +201,63 @@ def test_slsa_ml_profile_without_an_eval_verdict_claims_none(
     byproducts = _ml_provenance(promote_env, "none")
     assert "eval-verdict" not in byproducts
 
+
+
+def _gate_names(result_path: Path) -> set[str]:
+    statement = json.loads(base64.b64decode(json.loads(result_path.read_text())["payload"]))
+    byproducts = statement["predicate"]["runDetails"]["byproducts"]
+    return {b["name"] for b in byproducts} & {"promotion-gate", "gate-rule"}
+
+
+def _promote_with_gate(ref: str, out: Path, *extra: str, confirm: str = "") -> str:
+    result = runner.invoke(
+        app,
+        [
+            "promote", "direct", ref, "--to", "staging", "--significance-gate",
+            "--slsa-provenance", "--slsa-out", str(out), "--identity", "tester", *extra,
+        ],
+        input=confirm,
+    )
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+def test_no_gate_entry_for_a_model(promote_env: Path, fixtures_dir: Path) -> None:
+    _register_model(fixtures_dir)
+    out = promote_env / "model.slsa.json"
+    output = _promote_with_gate("fraud-model@1.0.0", out, "--slsa-ml-profile")
+    assert "did not run" in output
+    assert _gate_names(out) == set()
+
+
+def test_no_gate_entry_for_a_forced_agent(promote_env: Path, fixtures_dir: Path) -> None:
+    result = runner.invoke(app, ["register", str(fixtures_dir / "valid_agent.yaml")])
+    assert result.exit_code == 0, result.output
+    out = promote_env / "forced.slsa.json"
+    output = _promote_with_gate(
+        "kube-rca-agent@v1.0.0", out, "--force", confirm="kube-rca-agent\n"
+    )
+    assert "did not run" in output
+    assert _gate_names(out) == set()
+
+
+def test_gate_entry_when_the_gate_ran(promote_env: Path, fixtures_dir: Path) -> None:
+    from novafabric.registry.service import get_asset
+    from novafabric.registry.store import get_connection, init_schema
+
+    result = runner.invoke(app, ["register", str(fixtures_dir / "valid_agent.yaml")])
+    assert result.exit_code == 0, result.output
+    asset = get_asset("kube-rca-agent", "v1.0.0")
+    conn = get_connection()
+    init_schema(conn)
+    conn.execute(
+        "INSERT INTO eval_results (id, asset_id, suite_name, passed, score_json, run_at) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        ("eval-1", asset["id"], "basic", 1, "{}", "2026-10-24T00:00:00+00:00"),
+    )
+    conn.commit()
+    conn.close()
+    out = promote_env / "ran.slsa.json"
+    output = _promote_with_gate("kube-rca-agent@v1.0.0", out)
+    assert "did not run" not in output
+    assert _gate_names(out) == {"promotion-gate"}

@@ -250,6 +250,73 @@ def test_list_of_ids_extra_is_allowed() -> None:
     guard_payload({"labels": ["x", "y"]}, known=frozenset())
 
 
+# ── Walk bounds: lists nest no deeper than mappings, total work is capped ──
+
+
+def _nested_lists(levels: int) -> list[Any]:
+    value: list[Any] = ["x"]
+    for _ in range(levels - 1):
+        value = [value]
+    return value
+
+
+def test_lists_nested_to_the_depth_cap_pass() -> None:
+    guard_payload({"meta": _nested_lists(access_mod._MAX_EXTRA_DEPTH)}, known=frozenset())
+
+
+def test_lists_nested_past_the_depth_cap_are_rejected() -> None:
+    extra = {"meta": _nested_lists(access_mod._MAX_EXTRA_DEPTH + 1)}
+    with pytest.raises(ContentCaptureError, match="nests deeper"):
+        guard_payload(extra, known=frozenset())
+
+
+def test_deeply_nested_lists_raise_the_guard_error_not_recursion_error() -> None:
+    # Before the fix a list of lists recursed with no depth check: 5,000 levels
+    # ended in RecursionError, which no caller catches as malformed evidence.
+    data = _rows()[0].model_dump()
+    data["meta"] = _nested_lists(5_000)
+    with pytest.raises(ContentCaptureError, match="nests deeper"):
+        AccessRecord.model_validate(data)
+
+
+def test_repeated_list_fan_out_stops_at_the_value_limit() -> None:
+    # One list repeated inside another, as a YAML alias yields: inside the depth
+    # and per-list caps, but 64**4 values. The walk stops at the value limit
+    # instead of scanning every one of them.
+    value: list[Any] = ["x"] * access_mod._MAX_EXTRA_LIST
+    for _ in range(access_mod._MAX_EXTRA_DEPTH - 1):
+        value = [value] * access_mod._MAX_EXTRA_LIST
+    with pytest.raises(ContentCaptureError, match="value limit"):
+        guard_payload({"meta": value}, known=frozenset())
+
+
+def test_yaml_alias_fan_out_in_a_capsule_is_rejected() -> None:
+    import yaml
+
+    text = (
+        "facets:\n"
+        "  memstore_mutation:\n"
+        "    schema_version: '0.1.0'\n"
+        f"    store_id: {STORE}\n"
+        "    access:\n"
+        f"      store_id: {STORE}\n"
+        "      l1: &l1 [" + ", ".join(["x"] * 64) + "]\n"
+        "      l2: &l2 [" + ", ".join(["*l1"] * 64) + "]\n"
+        "      l3: &l3 [" + ", ".join(["*l2"] * 64) + "]\n"
+    )
+    capsule = yaml.safe_load(text)
+    with pytest.raises(ContentCaptureError, match="value limit"):
+        access_block_from_capsule(capsule)
+
+
+def test_value_limit_never_rejects_extras_the_byte_cap_admits() -> None:
+    # Each visited value costs at least one byte of canonical JSON.
+    assert access_mod._MAX_EXTRA_NODES <= access_mod.MAX_EXTRA_BYTES
+    guard_payload(
+        {f"k{i}": ["a"] * access_mod._MAX_EXTRA_LIST for i in range(8)}, known=frozenset()
+    )
+
+
 # ── Payload guard hardening (review defect 7) ─────────────────────────────
 
 

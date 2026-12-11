@@ -26,18 +26,44 @@ import codecs
 import hashlib
 import json
 import os
-from collections.abc import Iterable
+import zlib
+from collections.abc import Collection, Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
 from novafabric.capture.hooks._ollama import RESPONSE_NOT_RECORDED_EXT
 from novafabric.capture.hooks._sdk_streams import API_SURFACE_EXT
+from novafabric.capture.hooks._wire_usage import apply_usage
 
 #: ``API_SURFACE_EXT`` value -- and replay queue -- of a generic wire record.
 GENERIC_WIRE_SURFACE = "generic-wire"
 #: Reverse-DNS extension keys (additive, optional).
 WIRE_REQUEST_EXT = "io.novafabric.wire.request"
 WIRE_RESPONSE_EXT = "io.novafabric.wire.response"
+#: Reverse-DNS extension key (additive, optional): the SDK method a wire call was made
+#: through, when mocked replay refuses that method and so never serves the record.
+UNSERVED_SURFACE_EXT = "io.novafabric.unserved_sdk_surface"
+#: The values capture writes there (the dispatcher's names for the refused methods).
+UNSERVED_SDK_SURFACES: frozenset[str] = frozenset(
+    f"anthropic.beta.messages.{method}"
+    for method in ("create", "create (async)", "stream", "stream (async)")
+)
+_unserved_surface: ContextVar[str | None] = ContextVar(
+    "novafabric_unserved_sdk_surface", default=None)
+
+
+@contextmanager
+def unserved_sdk_call(surface: str) -> Iterator[None]:
+    """Name *surface* on every generic-wire record written inside this context."""
+    token = _unserved_surface.set(surface)
+    try:
+        yield
+    finally:
+        _unserved_surface.reset(token)
+
+
 #: Format version of both extensions.
 WIRE_FORMAT_VERSION = 1
 
@@ -48,6 +74,12 @@ _OFF_VALUES = frozenset({"off", "0", "false", "no"})
 #: Caps per response (fail closed: past either, the body is dropped, never truncated).
 MAX_WIRE_BODY_CHARS = 8 * 1024 * 1024
 MAX_WIRE_CHUNKS = 65_536
+#: Encodings capture inflates itself (``zlib``), with their window bits. ``br``/``zstd``
+#: need a decoder of the observing library: its own decoded bytes, or a second
+#: instance of its decoder (``decompressor``).
+_ZLIB_WBITS: dict[str, int] = {
+    "gzip": 16 + zlib.MAX_WBITS, "x-gzip": 16 + zlib.MAX_WBITS, "deflate": zlib.MAX_WBITS,
+}
 
 #: Response headers kept (exact names), and kept prefixes. Everything else -- notably
 #: ``set-cookie``, ``authorization``, ``www-authenticate``, ``location``, and the framing
@@ -186,17 +218,37 @@ def content_encoding(headers: Any) -> str:
 class WireBodySink:
     """The body of one response, as UTF-8 text chunks in read order. Never raises.
 
+    ``add`` takes the bytes as the workload's read returned them. ``gzip``/``deflate``
+    bytes are inflated here, incrementally and bounded by the cap; a library that
+    decodes itself sets ``decoded`` before each ``add`` (``library_decodes``: the
+    encodings it can decode). ``decompressor`` is a fresh decoder of the observing
+    library (``decode``/``flush``) for an encoding not inflated here, used on the
+    copy only. The workload's own bytes are never changed.
+
     ``not_recorded`` is set (and the chunks dropped) on the first reason the body cannot
-    be recorded faithfully: a non-identity ``content-encoding`` on bytes not decoded by
-    the library, bytes that are not UTF-8, or a cap.
+    be recorded faithfully: a ``content-encoding`` nobody here decodes, a compressed
+    body that does not inflate cleanly, bytes that are not UTF-8, or a cap.
     """
 
-    def __init__(self, *, encoding: str = "") -> None:
+    def __init__(
+        self, *, encoding: str = "", library_decodes: Collection[str] = (),
+        decompressor: Any = None,
+    ) -> None:
         self.chunks: list[str] = []
         self.not_recorded: str | None = None
+        #: Whether the next ``add`` receives bytes the library already decoded.
+        self.decoded = False
         self._chars = 0
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="strict")
-        if encoding not in ("", "identity"):
+        self._encoding = "" if encoding == "identity" else encoding
+        self._library_decodes = frozenset(library_decodes)
+        #: How the compressed body is being read, fixed by the first ``add``.
+        self._mode: bool | None = None
+        self._inflater: Any = None
+        self._decompressor = decompressor
+        self._cut_short = False
+        known = {*_ZLIB_WBITS, *self._library_decodes}
+        if self._encoding and self._encoding not in known and decompressor is None:
             self._drop(f"the body was read with content-encoding {encoding!r}, "
                        "which capture does not decode")
 
@@ -209,7 +261,13 @@ class WireBodySink:
         if self.not_recorded is not None or not data:
             return
         try:
-            text = self._decoder.decode(bytes(data))
+            raw = bytes(data)
+            if self._encoding:
+                inflated = self._inflate(raw)
+                if inflated is None:
+                    return
+                raw = inflated
+            text = self._decoder.decode(raw)
         except UnicodeDecodeError:
             self._drop("the response body is not UTF-8 text")
             return
@@ -217,6 +275,85 @@ class WireBodySink:
             self._drop("the response body could not be copied")
             return
         self._append(text)
+
+    def _inflate(self, data: bytes) -> bytes | None:
+        """The identity bytes of one read of a compressed body, or ``None`` (dropped)."""
+        if self._mode is None:
+            self._mode = self.decoded
+        if self._mode != self.decoded:
+            self._drop("the response body was read both decoded and compressed")
+        elif self.decoded:
+            if self._encoding in self._library_decodes:
+                return data
+        elif self._encoding in _ZLIB_WBITS:
+            return self._zlib(data)
+        elif self._decompressor is not None:
+            return self._library(data)
+        self._drop(f"content-encoding {self._encoding!r} is not decoded by capture")
+        return None
+
+    def _zlib(self, data: bytes) -> bytes | None:
+        first = self._inflater is None
+        if first:
+            self._inflater = zlib.decompressobj(_ZLIB_WBITS[self._encoding])
+        try:
+            try:
+                out: bytes = self._inflater.decompress(data, MAX_WIRE_BODY_CHARS + 1)
+            except zlib.error:
+                if not (first and self._encoding == "deflate"):
+                    raise
+                # Some servers send raw deflate under that name; httpx accepts both.
+                self._inflater = zlib.decompressobj(-zlib.MAX_WBITS)
+                out = self._inflater.decompress(data, MAX_WIRE_BODY_CHARS + 1)
+        except zlib.error:
+            self._drop(f"the {self._encoding} response body could not be decompressed")
+            return None
+        if self._inflater.unconsumed_tail:
+            self._drop(f"the response body exceeds the {MAX_WIRE_BODY_CHARS}-character cap")
+            return None
+        if self._inflater.unused_data:
+            self._drop(f"the response body holds data after its {self._encoding} stream")
+            return None
+        return out
+
+    def _library(self, data: bytes) -> bytes | None:
+        """One read through the library's decoder (``bytes``, or an iterator of
+        them in ``httpx2``), or ``None`` (dropped)."""
+        out = bytearray()
+        try:
+            decoded = self._decompressor.decode(data)
+            for piece in (decoded,) if isinstance(decoded, bytes) else decoded:
+                out += piece
+                if len(out) > MAX_WIRE_BODY_CHARS:
+                    self._drop(
+                        f"the response body exceeds the {MAX_WIRE_BODY_CHARS}-character cap")
+                    return None
+        except Exception:  # noqa: BLE001 -- the library's own error types
+            self._drop(f"the {self._encoding} response body could not be decompressed")
+            return None
+        return bytes(out)
+
+    @property
+    def truncated(self) -> bool:
+        """The compressed bytes read so far stop inside the compressed stream."""
+        if self._inflater is not None:
+            return not self._inflater.eof
+        return self._cut_short
+
+    def _check_library_end(self) -> None:
+        """Whether the library's decoder saw the end of its stream: ``brotli`` is
+        asked directly, the others raise from ``flush``."""
+        if self._decompressor is None or self._mode is not False:
+            return
+        try:
+            finished = getattr(
+                getattr(self._decompressor, "decompressor", None), "is_finished", None)
+            if callable(finished) and not finished():
+                self._cut_short = True
+            for _ in self._decompressor.flush():  # nothing is left to emit
+                pass
+        except Exception:  # noqa: BLE001
+            self._cut_short = True
 
     def _append(self, text: str) -> None:
         if not text:
@@ -233,6 +370,7 @@ class WireBodySink:
         """Flush the decoder: a body that ends inside a multi-byte character is not text."""
         if self.not_recorded is not None:
             return
+        self._check_library_end()
         try:
             self._append(self._decoder.decode(b"", final=True))
         except UnicodeDecodeError:
@@ -249,6 +387,9 @@ def mark_generic(record: dict[str, Any], method: str, url: str, body: bytes | st
         ext = record.setdefault("extensions", {})
         ext[API_SURFACE_EXT] = GENERIC_WIRE_SURFACE
         ext[WIRE_REQUEST_EXT] = request_key(method, url, body)
+        surface = _unserved_surface.get()
+        if surface is not None:
+            ext[UNSERVED_SURFACE_EXT] = surface
     except Exception:  # noqa: BLE001 -- capture must never fail the workload
         pass
 
@@ -267,6 +408,8 @@ def apply_response(
         off or not_recorded
         or (sink.not_recorded if sink is not None else "the response body was not read")
     )
+    if why is None and complete and sink is not None and sink.truncated:
+        why = "the compressed response body ended early"
     if why is None and not 100 <= status <= 599:
         why = "no HTTP response was received"
     if why is not None:
@@ -283,6 +426,8 @@ def apply_response(
         "bytes": sum(len(c.encode("utf-8")) for c in sink.chunks),
         "chunks": list(sink.chunks),
     }
+    if status < 400:
+        apply_usage(record, sink.chunks)
 
 
 def has_wire_response(record: Any) -> bool:

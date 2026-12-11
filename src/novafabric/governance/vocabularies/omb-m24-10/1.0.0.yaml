@@ -1,4 +1,4 @@
-version: "1.0.0"
+version: "1.1.0"
 reference: "OMB M-24-10 Advancing Governance, Innovation, and Risk Management for Agency Use of AI"
 
 flags:
@@ -27,8 +27,12 @@ flags:
         - energy
         - transport
         - water
-  high_impact_without_oversight:
-    description: "High-impact AI used without adequate human oversight"
+  # Not "without oversight": the input carries no oversight information to judge.
+  high_impact_oversight_unknown:
+    description: "High-impact AI whose human oversight has not been assessed"
+    finding: >-
+      human oversight is unknown for this high-impact system. No oversight information
+      is part of the input; confirm the oversight measures separately.
     triggers:
       nist_rmf_impact:
         - high

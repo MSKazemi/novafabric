@@ -25,23 +25,23 @@ spec:
         - name: fluent-bit
           image: fluent/fluent-bit:3.0
           env:
-            - name: NOVAFABRIC_CLUSTER_ID
-              valueFrom:
-                fieldRef:
-                  fieldPath: metadata.annotations['novafabric.io/cluster-id']
             - name: NOVAFABRIC_NODE_ID
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
-            - name: OTEL_EXPORTER_OTLP_ENDPOINT
-              value: "http://novafabric-gateway-collector:4318"
+            # A host name, not a URL: the opentelemetry output's `Host` takes a
+            # name or address and `Port` the port (a value such as
+            # "http://name:4318" is looked up as a host name and never connects).
+            - name: OTLP_COLLECTOR_HOST
+              value: "novafabric-gateway-collector"
           volumeMounts:
-            - name: varlog
-              mountPath: /var/log
-              readOnly: true
             - name: nova-spool
               mountPath: /var/lib/novafabric/spool
               readOnly: true
+            # The tail input's offset database, on its own host directory so it
+            # survives a pod restart. The spool itself stays read-only.
+            - name: fluent-bit-state
+              mountPath: /var/lib/novafabric/fluent-bit-state
             - name: fluent-bit-config
               mountPath: /fluent-bit/etc/
           resources:
@@ -52,12 +52,14 @@ spec:
               cpu: 200m
               memory: 256Mi
       volumes:
-        - name: varlog
-          hostPath:
-            path: /var/log
+        # Only the spool is read; the node's /var/log is not mounted.
         - name: nova-spool
           hostPath:
             path: /var/lib/novafabric/spool
+        - name: fluent-bit-state
+          hostPath:
+            path: /var/lib/novafabric/fluent-bit-state
+            type: DirectoryOrCreate
         - name: fluent-bit-config
           configMap:
             name: novafabric-fluent-bit-config
@@ -87,11 +89,15 @@ data:
         Rotate_Wait       30
         Mem_Buf_Limit     32MB
         Skip_Long_Lines   Off
+        # Offsets persist across restarts, so lines written while the pod was
+        # down are read on its return; a file first seen is read from its start.
+        DB                /var/lib/novafabric/fluent-bit-state/tail-spool.db
+        Read_from_Head    On
 
     [OUTPUT]
         Name                 opentelemetry
         Match                nova.*
-        Host                 ${OTEL_EXPORTER_OTLP_ENDPOINT}
+        Host                 ${OTLP_COLLECTOR_HOST}
         Port                 4318
         Logs_uri             /v1/logs
         Log_response_payload True

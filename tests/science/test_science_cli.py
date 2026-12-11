@@ -101,6 +101,40 @@ def test_build_write_then_verify_round_trip(capsule_factory: Callable[..., Path]
     assert code == 0
 
 
+@pytest.mark.parametrize("receipt_kwargs", [None, {"code_digest": CODE}])
+@pytest.mark.parametrize("extra", [[], ["--force-unseal"]])
+def test_build_write_with_nothing_to_record_says_so_and_writes_nothing(
+    capsule_factory: Callable[..., Path],
+    receipt_kwargs: dict[str, str] | None,
+    extra: list[str],
+) -> None:
+    # The fixture capsule is sealed; an older receipt, when present, must stay.
+    capsule = capsule_factory(receipt_kwargs=receipt_kwargs)
+    before = (capsule / "capsule.yaml").read_bytes()
+    code, out = _invoke(
+        "science", "receipt", "build", "--capsule", str(capsule), "--write", *extra
+    )
+    assert code == 0, out
+    flat = _flat(out)
+    assert "Nothing to record" in flat and "capsule.yaml was not written" in flat
+    assert "Wrote" not in out and "no longer matches" not in flat
+    assert (capsule / "capsule.yaml").read_bytes() == before
+
+
+def test_build_write_json_with_nothing_to_record_notes_it_on_stderr(
+    capsule_factory: Callable[..., Path],
+) -> None:
+    capsule = capsule_factory()
+    before = (capsule / "capsule.yaml").read_bytes()
+    result = runner.invoke(
+        app, ["science", "receipt", "build", "--capsule", str(capsule), "--write", "--json"]
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["receipt_incomplete"]
+    assert "was not written" in _flat(result.stderr)
+    assert (capsule / "capsule.yaml").read_bytes() == before
+
+
 def test_build_json_output(capsule_factory: Callable[..., Path]) -> None:
     capsule = capsule_factory(with_facet=False)
     code, out = _invoke(
@@ -160,6 +194,41 @@ def test_verify_tampered_exits_1(capsule_factory: Callable[..., Path]) -> None:
     body = json.loads(out)
     assert code == 1 and body["sealed_into_root"] is False
     assert body["re_executed"] is False and body["reproducible_in_fact"] is None
+
+
+@pytest.mark.parametrize("recorded", [digest_node("another capsule's root"), 7])
+def test_verify_and_export_refuse_a_receipt_naming_another_science_root(
+    capsule_factory: Callable[..., Path], recorded: object, tmp_path: Path
+) -> None:
+    capsule = capsule_factory(receipt_kwargs=FULL_RECEIPT)
+    path = capsule / "capsule.yaml"
+    manifest = yaml.safe_load(path.read_text())
+    manifest["facets"][FACET_NAME]["bound_root"] = recorded
+    path.write_text(yaml.safe_dump(manifest))
+
+    code, out = _invoke("science", "receipt", "verify", "--capsule", str(capsule), "--json")
+    assert code == 1, out
+    body = json.loads(out)
+    assert body["sealed_into_root"] is True  # the receipt's own root still re-derives
+    assert body["capsule_root_matches"] is False
+
+    code, out = _invoke("export-rocrate-science", "--capsule", str(capsule), "--out", str(tmp_path))
+    assert code == 1, out
+    assert not list(tmp_path.glob("*.science.rocrate.zip"))
+
+
+@pytest.mark.parametrize(
+    ("bound_root", "expected"), [(SEALED_ROOT, True), (None, None)]
+)
+def test_verify_reports_whether_the_capsule_root_was_compared(
+    capsule_factory: Callable[..., Path], bound_root: str | None, expected: bool | None
+) -> None:
+    capsule = capsule_factory(receipt_kwargs=FULL_RECEIPT, bound_root=bound_root)
+
+    code, out = _invoke("science", "receipt", "verify", "--capsule", str(capsule), "--json")
+
+    assert code == 0, out
+    assert json.loads(out)["capsule_root_matches"] is expected
 
 
 def test_verify_malformed_exits_1(capsule_factory: Callable[..., Path]) -> None:

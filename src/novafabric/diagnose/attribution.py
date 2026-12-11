@@ -29,7 +29,11 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from novafabric._capsule_fs import read_required_capsule_member, read_required_capsule_text
+from novafabric._capsule_fs import (
+    CapsuleRequiredFileError,
+    read_required_capsule_member,
+    read_required_capsule_text,
+)
 from novafabric.capture.record_roles import logical_model_calls
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -163,6 +167,10 @@ class RunAttribution:
     taxonomy: AgentErrorTaxonomy
     ranked: list[StepAttribution]
     note: str
+    #: Stream ref -> lines that were not a JSON object and so were not
+    #: considered. Empty when every line parsed. A failing step on such a line
+    #: is invisible to the ranking, so the note says so whenever this is set.
+    skipped_malformed_lines: dict[str, int] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -172,6 +180,7 @@ class RunAttribution:
             "responsible": self.responsible.as_dict() if self.responsible else None,
             "ranked": [s.as_dict() for s in self.ranked],
             "note": self.note,
+            "skipped_malformed_lines": dict(self.skipped_malformed_lines),
         }
 
 
@@ -184,29 +193,98 @@ class CapsuleNotFoundError(FileNotFoundError):
     """Raised when the capsule directory or its manifest cannot be read."""
 
 
-def _read_jsonl(capsule_dir: Path, ref: str) -> list[dict[str, Any]]:
-    """Records of stream *ref* in *capsule_dir*; ``[]`` only when it is absent.
+def _load_manifest(capsule_dir: Path) -> dict[str, Any]:
+    """The parsed ``capsule.yaml`` of *capsule_dir*.
+
+    Absent: :class:`CapsuleNotFoundError`. Present but unusable (a link, FIFO,
+    directory) or present but not a YAML mapping (a syntax error, a list or a
+    scalar, nesting too deep to parse, an integer too long to convert):
+    :class:`~novafabric._capsule_fs.CapsuleRequiredFileError`, so the CLI prints
+    one ``error:`` line and exits 2 instead of a traceback. The YAML parser's
+    message is not repeated, since it quotes the offending manifest text. An
+    empty file is an empty manifest, as before.
+    """
+    manifest_text = read_required_capsule_member(
+        capsule_dir / "capsule.yaml", operation="nova diagnose"
+    )
+    if manifest_text is None:
+        raise CapsuleNotFoundError(f"No capsule.yaml under {capsule_dir}")
+    try:
+        manifest = yaml.safe_load(manifest_text)
+    except (yaml.YAMLError, ValueError, RecursionError) as exc:
+        mark = getattr(exc, "problem_mark", None)
+        where = f" at line {mark.line + 1}" if mark is not None else ""
+        raise _unusable_manifest(
+            capsule_dir, f"not valid YAML{where}: {type(exc).__name__}"
+        ) from exc
+    if manifest is None:
+        return {}
+    if not isinstance(manifest, dict):
+        raise _unusable_manifest(
+            capsule_dir, f"not a YAML mapping but a {type(manifest).__name__}"
+        )
+    return manifest
+
+
+def _unusable_manifest(capsule_dir: Path, reason: str) -> CapsuleRequiredFileError:
+    return CapsuleRequiredFileError(
+        f"capsule.yaml in capsule {capsule_dir} is present but cannot be used "
+        f"({reason}); nova diagnose refuses to produce a result without it.",
+        rel="capsule.yaml",
+        reason=reason,
+    )
+
+
+def _read_jsonl_counted(capsule_dir: Path, ref: str) -> tuple[list[dict[str, Any]], int]:
+    """Records of stream *ref* plus how many non-blank lines were not a JSON object.
 
     *ref* comes from the manifest, so it is opened relative to the capsule and
     refused if it leaves it. A stream that is present but unusable raises
     :class:`~novafabric._capsule_fs.CapsuleRequiredFileError`: a diagnosis never
-    runs on a silently missing stream.
+    runs on a silently missing stream. A line that is not JSON (a write cut off
+    by the crash being diagnosed, say), is nested too deep to parse, holds an
+    integer too long to convert, or is JSON but not an object is skipped and
+    counted, never silently dropped.
     """
     text = read_required_capsule_text(capsule_dir, ref, operation="nova diagnose")
     if text is None:
-        return []
+        return [], 0
     out: list[dict[str, Any]] = []
+    skipped = 0
     for line in text.splitlines():
         line = line.strip()
         if not line:
             continue
         try:
             rec = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):  # JSONDecodeError is a ValueError
+            skipped += 1
             continue
         if isinstance(rec, dict):
             out.append(rec)
-    return out
+        else:
+            skipped += 1
+    return out, skipped
+
+
+def _read_jsonl(capsule_dir: Path, ref: str) -> list[dict[str, Any]]:
+    """Records of stream *ref* in *capsule_dir*; ``[]`` only when it is absent.
+
+    See :func:`_read_jsonl_counted`, which also reports the skipped lines.
+    """
+    return _read_jsonl_counted(capsule_dir, ref)[0]
+
+
+def _skipped_note(skipped: dict[str, int]) -> str:
+    """One sentence naming the streams with unparseable lines; ``""`` if none."""
+    if not skipped:
+        return ""
+    parts = ", ".join(f"{count} in {ref}" for ref, count in skipped.items())
+    total = sum(skipped.values())
+    return (
+        f"{total} malformed line(s) ({parts}) could not be parsed and were not "
+        "considered; a failing step on one of them is not in this ranking."
+    )
 
 
 def _error_text(rec: dict[str, Any]) -> str:
@@ -271,8 +349,58 @@ def record_step_id(rec: dict[str, Any]) -> Any:
     )
 
 
-def _load_steps(capsule_dir: Path, manifest: dict[str, Any]) -> list[Step]:
-    """Decompose the run into ordered steps from trace + tool + model streams."""
+def _parent_span_id(rec: dict[str, Any]) -> str | None:
+    """The parent span id a record names, under any of its spellings; else ``None``."""
+    for key in ("parent_span_id", "parent_id", "parentSpanId"):
+        val = rec.get(key)
+        if isinstance(val, str) and val:
+            return val
+    return None
+
+
+def _is_run_root(step: Step, root_id: str) -> bool:
+    return step.kind == "span" and step.step_id == root_id
+
+
+def outcome_root_to_drop(manifest: dict[str, Any], steps: list[Step]) -> str | None:
+    """The run's own root span id, when it must be left out of attribution; else ``None``.
+
+    Every capture path (``nova capture``, the SDK agent, each adapter) writes one
+    trace span for the whole run, records its id as the manifest's
+    ``trace_root_span_id``, gives it no parent, starts it when the run starts and
+    marks it ``error`` whenever the run fails. That span is the run's *outcome*,
+    not a step: ranked, it took the earliest-error bias and outranked the tool or
+    model call that actually failed, and in the causal graph it hid every call
+    hooked under it (they carry its id as ``parent_span_id``).
+
+    It is identified by structure only (the manifest's root id, kind ``span``, no
+    parent), never by name. It is dropped only while it errors **and** some other
+    step errors too; when it is the only error it stays the answer. A capsule
+    whose manifest records no root id is ranked as before.
+    """
+    root_id = manifest.get("trace_root_span_id")
+    if not isinstance(root_id, str) or not root_id:
+        return None
+    roots = [s for s in steps if _is_run_root(s, root_id)]
+    if not roots or any(_parent_span_id(s.raw) is not None for s in roots):
+        return None
+    if not any(s.has_error for s in roots):
+        return None
+    if not any(s.has_error for s in steps if not _is_run_root(s, root_id)):
+        return None
+    return root_id
+
+
+def _load_steps(
+    capsule_dir: Path,
+    manifest: dict[str, Any],
+    skipped: dict[str, int] | None = None,
+) -> list[Step]:
+    """Decompose the run into ordered steps from trace + tool + model streams.
+
+    When *skipped* is given, the number of malformed lines of each stream that
+    had any is added to it, keyed by the stream's ref.
+    """
     steps: list[Step] = []
     ordinal = 0
     sources = [
@@ -283,7 +411,9 @@ def _load_steps(capsule_dir: Path, manifest: dict[str, Any]) -> list[Step]:
     for ref, kind in sources:
         if not isinstance(ref, str):
             continue
-        records = _read_jsonl(capsule_dir, ref)
+        records, n_skipped = _read_jsonl_counted(capsule_dir, ref)
+        if n_skipped and skipped is not None:
+            skipped[ref] = skipped.get(ref, 0) + n_skipped
         if kind == "model":
             # ADR-0305: a transport record is a wire attempt, not a step.
             records = logical_model_calls(records)
@@ -298,14 +428,19 @@ def _load_steps(capsule_dir: Path, manifest: dict[str, Any]) -> list[Step]:
                 or rec.get("gen_ai.response.model")
                 or kind
             )
+            # Schema: both are strings. Anything else (an epoch number, a
+            # list) made the sort below and the downstream-run lookup raise
+            # TypeError, so it counts as absent.
+            started_at = rec.get("started_at")
+            step_run_id = rec.get("run_id")
             steps.append(
                 Step(
                     step_id=step_id,
                     ordinal=ordinal,
                     name=name,
                     kind=kind,
-                    started_at=rec.get("started_at"),
-                    run_id=rec.get("run_id"),
+                    started_at=started_at if isinstance(started_at, str) else None,
+                    run_id=step_run_id if isinstance(step_run_id, str) else None,
                     has_error=_has_error(rec),
                     error_text=_error_text(rec),
                     raw=rec,
@@ -355,27 +490,30 @@ def attribute_failure(
     Pure and read-only. See ADR-0084 for the algorithm.
     """
     capsule_dir = Path(capsule_dir)
-    manifest_path = capsule_dir / "capsule.yaml"
-    # Absent: CapsuleNotFoundError. Present but unusable (a link, FIFO,
-    # directory): CapsuleRequiredFileError. Never a verdict on an empty manifest.
-    manifest_text = read_required_capsule_member(manifest_path, operation="nova diagnose")
-    if manifest_text is None:
-        raise CapsuleNotFoundError(f"No capsule.yaml under {capsule_dir}")
-    manifest = yaml.safe_load(manifest_text) or {}
+    # Absent: CapsuleNotFoundError. Present but unusable or not a YAML mapping:
+    # CapsuleRequiredFileError. Never a verdict on an unreadable manifest.
+    manifest = _load_manifest(capsule_dir)
     run_id = str(manifest.get("run_id", capsule_dir.name))
     status = str(manifest.get("status", "unknown"))
 
-    steps = _load_steps(capsule_dir, manifest)
+    skipped: dict[str, int] = {}
+    steps = _load_steps(capsule_dir, manifest, skipped)
+    skipped_note = _skipped_note(skipped)
     downstream = _downstream_run_ids(run_id, lineage_store)
 
-    erroring = [s for s in steps if s.has_error]
+    # The run's own root span records the outcome, not a step: left out while
+    # another step errors, kept when it is the only error (ADR-0084, A27).
+    dropped_root = outcome_root_to_drop(manifest, steps)
+    erroring = [
+        s
+        for s in steps
+        if s.has_error and not (dropped_root is not None and _is_run_root(s, dropped_root))
+    ]
     n_err = len(erroring)
 
     # --- Coarse pass: score every step with bounded, additive signals. -------
     candidates: list[StepAttribution] = []
-    for step in steps:
-        if not step.has_error:
-            continue
+    for step in erroring:
         score = 1.0  # base weight for any hard error signal
 
         # Earliest-failure bias (src-411): earlier errors are likelier root
@@ -430,18 +568,31 @@ def attribute_failure(
     candidates.sort(key=lambda c: (-c.score, ordinal_of.get(c.step_id, 1 << 30)))
 
     if not candidates:
+        where = "in the lines that could be parsed" if skipped else "in capsule"
         return RunAttribution(
             run_id=run_id,
             status=status,
             responsible=None,
             taxonomy=AgentErrorTaxonomy.UNKNOWN,
             ranked=[],
-            note=(
-                "No error signal found in capsule; cannot attribute a culprit. "
-                + _RANKING_NOTE
+            note=" ".join(
+                part
+                for part in (
+                    f"No error signal found {where}; cannot attribute a culprit.",
+                    skipped_note,
+                    _RANKING_NOTE,
+                )
+                if part
             ),
+            skipped_malformed_lines=skipped,
         )
 
+    root_note = (
+        f"The run's root span '{dropped_root}' also reports the failure; it records "
+        "the run's outcome, so it is left out while another step has an error."
+        if dropped_root is not None
+        else ""
+    )
     responsible = candidates[0]
     return RunAttribution(
         run_id=run_id,
@@ -449,5 +600,6 @@ def attribute_failure(
         responsible=responsible,
         taxonomy=responsible.taxonomy,
         ranked=candidates,
-        note=_RANKING_NOTE,
+        note=" ".join(part for part in (_RANKING_NOTE, root_note, skipped_note) if part),
+        skipped_malformed_lines=skipped,
     )

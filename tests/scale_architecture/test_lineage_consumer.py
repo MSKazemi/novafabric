@@ -300,3 +300,50 @@ class TestMalformedEvents:
         event = {"event_id": "e2", "event_type": "ArtifactProduced", "run_id": "r", "artifact_id": "a"}
         assert _run(consumer.run_once([event])) == []
         assert len(_run(consumer.run_once([event]))) == 1
+
+
+class TestFieldTypes:
+    """An unhashable event_id raised TypeError out of run_once (from the NATS loop: no
+    ack, redelivered into the same crash), and a non-string run/artifact id reached the
+    string-typed COPY, where it failed the flush and dropped every buffered edge."""
+
+    _GOOD = {"event_id": "ok", "event_type": "ArtifactProduced", "run_id": "r", "artifact_id": "a"}
+
+    @pytest.mark.parametrize("event_id", [["x"], {"id": "x"}, 7, 1.5, True])
+    def test_a_non_string_event_id_is_skipped_and_the_batch_kept(
+        self, consumer: LineageConsumer, event_id: Any
+    ) -> None:
+        bad = {**self._GOOD, "event_id": event_id}
+        edges = _run(consumer.run_once([bad, self._GOOD]))
+        assert [(e["src"], e["dst"], e["source_event_id"]) for e in edges] == [("r", "a", "ok")]
+        assert consumer.malformed_events == 1
+
+    def test_a_skipped_event_id_is_not_remembered(self, consumer: LineageConsumer) -> None:
+        _run(consumer.run_once([{**self._GOOD, "event_id": ["ok"]}]))
+        assert len(_run(consumer.run_once([self._GOOD]))) == 1
+
+    @pytest.mark.parametrize(
+        "event",
+        [
+            {"event_type": "ArtifactProduced", "run_id": 123, "artifact_id": "a"},
+            {"event_type": "ArtifactProduced", "run_id": "r", "artifact_id": ["a"]},
+            {"event_type": "ArtifactConsumed", "run_id": "r", "artifact_id": None},
+            {"event_type": "RunStarted", "run_id": {"x": 1}, "parent_run_id": "p"},
+            {"event_type": "RunStarted", "run_id": "c", "parent_run_id": 9},
+        ],
+    )
+    def test_a_non_string_endpoint_is_skipped_not_buffered(
+        self, consumer: LineageConsumer, event: dict[str, Any]
+    ) -> None:
+        edges = _run(consumer.run_once([{**event, "event_id": "bad"}, self._GOOD]))
+        assert [(e["src"], e["dst"]) for e in edges] == [("r", "a")]
+        assert all(isinstance(e["src"], str) and isinstance(e["dst"], str) for e in edges)
+        assert consumer.malformed_events == 1
+
+    def test_a_missing_artifact_id_still_records_an_empty_endpoint(
+        self, consumer: LineageConsumer
+    ) -> None:
+        """Unchanged edge case: an absent artifact_id defaults to "" (a string)."""
+        event = {"event_id": "e", "event_type": "ArtifactProduced", "run_id": "r"}
+        assert [(e["src"], e["dst"]) for e in _run(consumer.run_once([event]))] == [("r", "")]
+        assert consumer.malformed_events == 0

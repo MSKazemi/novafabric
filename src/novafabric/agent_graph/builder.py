@@ -23,13 +23,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from novafabric._capsule_fs import read_capsule_member_or_none
+from novafabric._capsule_fs import CapsuleRequiredFileError, read_required_capsule_member
 from novafabric._capsule_manifest import (
     MANIFEST_NAMES,
     CapsuleManifestError,
     read_capsule_manifest,
 )
-from novafabric.agent_graph.errors import CapsuleNotFoundError
+from novafabric.agent_graph.errors import CapsuleNotFoundError, GraphSourceUnreadableError
 from novafabric.agent_graph.model import (
     NODE_STATUS_VALUES,
     ROOT_NODE_ID,
@@ -76,12 +76,19 @@ def parse_jsonl_text(text: str) -> tuple[list[tuple[int, dict[str, Any]]], int]:
 
 
 def _read_jsonl(path: Path) -> list[tuple[int, dict[str, Any]]]:
-    """Best-effort JSONL read: blank/unparsable/non-object lines are skipped."""
-    if not path.is_file():
-        return []
+    """Records of one graph source file; ``[]`` only when the file is absent.
+
+    Blank/unparsable/non-object lines are skipped (:func:`parse_jsonl_text`).
+    A file that is present but unusable (a link, FIFO, device, directory, or a
+    file the process may not read) raises :class:`GraphSourceUnreadableError`:
+    read as empty, it would produce a graph and ``graph_digest`` that silently
+    omit every record of that file.
+    """
     try:
-        text = (read_capsule_member_or_none(path, operation="agent graph") or "")
-    except OSError:
+        text = read_required_capsule_member(path, operation="agent graph")
+    except CapsuleRequiredFileError as exc:
+        raise GraphSourceUnreadableError(str(exc)) from exc
+    if text is None:
         return []
     return parse_jsonl_text(text)[0]
 
@@ -172,8 +179,10 @@ def build_agent_graph(capsule_dir: Path) -> AgentExecutionGraph:
     """Project one captured Run Capsule into its execution DAG (read-only).
 
     Raises :class:`CapsuleNotFoundError` when ``capsule_dir`` is not a capsule
-    directory; anything readable is reconstructed best-effort, with gaps
-    surfaced as ``reconstruction_notes`` rather than errors.
+    directory, and :class:`GraphSourceUnreadableError` when a source file is
+    present but unusable (never read as empty); anything readable is
+    reconstructed best-effort, with gaps surfaced as ``reconstruction_notes``
+    rather than errors.
     """
     capsule_dir = Path(capsule_dir)
     if not capsule_dir.is_dir():

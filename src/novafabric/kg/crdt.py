@@ -26,7 +26,10 @@ Recovery rule: replay all lines; after the last ``FLUSH_CONFIRMED`` line
 restart accumulation from zero (everything before was already flushed to
 KGStore). The sentinel is written only after the store write
 (:meth:`CRDTAccumulator.confirm`), so a crash in between replays the
-unconfirmed deltas: delivery is at-least-once.
+unconfirmed deltas: delivery is at-least-once. A line that is not valid JSON,
+or an entry of the wrong shape (not an object, no 3-item ``k``, a count that is
+not a non-negative integer), is skipped with a warning; the other entries are
+still replayed.
 """
 from __future__ import annotations
 
@@ -151,7 +154,7 @@ class CRDTAccumulator:
         if not self._wal_path.exists():
             return
         try:
-            pending: list[dict[str, Any]] = []
+            pending: list[Any] = []
             with self._wal_path.open("rb") as fh:
                 for raw in fh:
                     line = raw.rstrip(b"\n")
@@ -160,34 +163,55 @@ class CRDTAccumulator:
                         pending = []
                     else:
                         try:
-                            entry = json.loads(line)
-                            pending.append(entry)
-                        except json.JSONDecodeError:
+                            pending.append(json.loads(line))
+                        except (ValueError, RecursionError):
+                            # bad JSON, bytes that are not UTF-8, or nesting too deep
                             logger.warning("WAL: skipping invalid line: %r", line[:80])
-            # Replay pending entries without writing back to WAL
-            for entry in pending:
-                k = tuple(entry["k"])  # (src, dst, edge_type)
-                if len(k) != 3:
-                    continue
-                key = (str(k[0]), str(k[1]), str(k[2]))
-                if key not in self._counters:
-                    self._counters[key] = GCounter()
-                capsule_id = str(entry.get("cid", ""))
-                if "n" in entry:  # a re-queued delta: one counted line
-                    self._counters[key].absorb(
-                        call_count=int(entry["n"]),
-                        verified_count=int(entry.get("nv", 0)),
-                        capsule_id=capsule_id,
-                    )
-                else:
-                    self._counters[key].increment(
-                        novaseal_valid=bool(entry.get("v", 0)), capsule_id=capsule_id
-                    )
-            if pending:
-                logger.info("WAL: replayed %d pending increments after crash", len(pending))
-        except Exception as exc:
+        except OSError as exc:
             logger.error("WAL: replay failed (%s) — starting with empty state", exc)
             self._counters.clear()
+            return
+        # Replay pending entries without writing back to WAL. One malformed
+        # entry is skipped like a bad JSON line: it used to abort the replay
+        # and clear every recovered increment, which the next confirm() then
+        # erased from the WAL for good.
+        skipped = 0
+        for entry in pending:
+            if not self._replay_entry(entry):
+                skipped += 1
+        if skipped:
+            logger.warning("WAL: skipped %d malformed entr(y/ies) on replay", skipped)
+        if pending:
+            logger.info(
+                "WAL: replayed %d pending increments after crash", len(pending) - skipped
+            )
+
+    def _replay_entry(self, entry: Any) -> bool:
+        """Apply one replayed WAL entry; False (nothing applied) when it is malformed.
+
+        A malformed entry is not a dict, has no 3-item ``k`` list, or carries a
+        count that is not a non-negative integer — a negative one would shrink
+        a grow-only counter.
+        """
+        if not isinstance(entry, dict):
+            return False
+        k = entry.get("k")
+        if not isinstance(k, list) or len(k) != 3:
+            return False
+        key = (str(k[0]), str(k[1]), str(k[2]))
+        capsule_id = str(entry.get("cid", ""))
+        if "n" in entry:  # a re-queued delta: one counted line
+            n, nv = entry["n"], entry.get("nv", 0)
+            if not all(type(c) is int and c >= 0 for c in (n, nv)):
+                return False
+            self._counters.setdefault(key, GCounter()).absorb(
+                call_count=n, verified_count=nv, capsule_id=capsule_id
+            )
+        else:
+            self._counters.setdefault(key, GCounter()).increment(
+                novaseal_valid=bool(entry.get("v", 0)), capsule_id=capsule_id
+            )
+        return True
 
     def _wal_append(
         self,

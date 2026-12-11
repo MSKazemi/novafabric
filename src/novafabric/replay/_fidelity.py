@@ -24,6 +24,9 @@ comparing the replay with what the capsule recorded:
 * ``file_writes_not_recorded`` -- files only the replay wrote, listed by path;
   advisory (such names are often volatile). A recorded write the replay did not
   repeat is not judged: it cannot be told from a served tool's effect;
+* ``model_request_content`` -- advisory (issue #59): the model and messages of
+  each served request against the recorded ones (``_request_compare.py``).
+  Responses are served by position, so a changed prompt does not change them;
 * ``model_call_sequence`` / ``tool_call_sequence`` -- the calls the replay
   served, in the order it served them, against the recorded order. Model calls
   are compared in strict order; tool calls in strict order *across* model turns
@@ -72,6 +75,7 @@ from novafabric.capture.file_effects import (
     replay_written_paths,
     resolve_recorded_path,
 )
+from novafabric.pii.envelope import TOKEN_RE
 from novafabric.replay._contract import (
     MODEL_SURFACES,
     TOOL_SURFACE_MCP,
@@ -111,7 +115,7 @@ UNCHECKED_WHEN_UNRECORDED: frozenset[str] = frozenset({"file_effects"})
 
 #: Checks that are computed and reported but never decide the verdict.
 ADVISORY_CHECKS: frozenset[str] = frozenset(
-    {"stdout_sha256", "stderr_sha256", "file_writes_not_recorded"}
+    {"stdout_sha256", "stderr_sha256", "file_writes_not_recorded", "model_request_content"}
 )
 
 #: Largest stored stream read to normalise (capture keeps at most 64 MiB).
@@ -430,6 +434,22 @@ def _uncompared_files(note: str, *, unrecorded: bool = False) -> FidelityCheck:
     return FidelityCheck("file_effects", None, None, None, note, unrecorded=unrecorded)
 
 
+def _names_file_effects(ref: str) -> bool:
+    """Is *ref* ``file-effects.json`` or a locator inside it (``<file> <path>``)?"""
+    return ref == FILE_EFFECTS_REF or ref.startswith(FILE_EFFECTS_REF + " ")
+
+
+def _manifest_field_paths(capsule_dir: Path) -> list[str]:
+    """``redaction_manifest.json`` field paths; empty when absent or unreadable (a
+    replaced path is still recognised by its marker)."""
+    data = _stored(capsule_dir, "redaction_manifest.json")[0]
+    try:
+        entries = json.loads(data or b"{}")["entries"]
+        return [str(e.get("field_path")) for e in entries]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return []
+
+
 class _NoFileEffectsRecord(Exception):
     """The capsule holds no file-effects record at all (not an unusable one)."""
 
@@ -460,17 +480,21 @@ def _recorded_file_effects(
         )
     if bound is not None and bound != _sha(data):
         return None, f"{FILE_EFFECTS_REF} does not match its evidence digest"
-    if FILE_EFFECTS_REF in (
-        _finding_refs(proof, "findings") | _finding_refs(proof, "masker_findings")
-    ):
-        return None, (
-            f"redaction changed {FILE_EFFECTS_REF} at capture, so its paths cannot be "
-            "resolved at replay"
-        )
+    redacted = (
+        f"redaction changed {FILE_EFFECTS_REF} at capture, so its paths cannot be "
+        "resolved at replay"
+    )
+    refs = set().union(
+        *(_finding_refs(proof, k) for k in ("findings", "masker_findings", "masker_errors"))
+    )
+    if any(map(_names_file_effects, refs | set(_manifest_field_paths(capsule_dir)))):
+        return None, redacted
     try:
         record = parse_record(data)
     except InvalidFileEffectsError as exc:
         return None, str(exc)
+    if any("[REDACTED:" in f.path or TOKEN_RE.search(f.path) for f in record.files):
+        return None, redacted
     if not record.complete:
         return None, "the recorded file effects are incomplete: " + (record.reason or "unknown")
     return record.files, None
@@ -905,6 +929,38 @@ def _echo_check(report: ReplayContractReport) -> FidelityCheck:
     )
 
 
+def model_request_check(events: list[dict[str, Any]]) -> FidelityCheck:
+    """Issue #59, advisory: did the replay send the recorded model requests?
+    ``recorded`` counts the requests compared, ``replayed`` those that matched.
+    ``null`` when any could not be compared and none differs."""
+    name = "model_request_content"
+    outcomes = [ev for ev in events if ev.get("event") == "model_request"]
+    differing = [ev for ev in outcomes if ev.get("outcome") == "mismatched"]
+    compared = len(differing) + sum(1 for ev in outcomes if ev.get("outcome") == "matched")
+    skipped = len(outcomes) - compared
+    notes = []
+    if differing:
+        listed = ", ".join(
+            f"{ev.get('surface')}#{int(ev.get('call_index') or 0) + 1}:"
+            f"{ev.get('model_call_id')} ({', '.join(ev.get('fields') or [])})"
+            for ev in differing[:5]
+        )
+        more = f" (+{len(differing) - 5} more)" if len(differing) > 5 else ""
+        notes.append(
+            f"{len(differing)} of {compared} compared model requests differ from the "
+            f"recording; the recorded responses were served anyway: {listed}{more}"
+        )
+    if skipped:
+        notes.append(f"{skipped} served request(s) could not be compared")
+    if not outcomes:
+        notes.append("no served model request to compare")
+    equal = False if differing else True if compared and not skipped else None
+    return FidelityCheck(
+        name, equal, compared if outcomes else None,
+        compared - len(differing) if outcomes else None, "; ".join(notes) or None,
+    )
+
+
 def _adapter_outcome_check(
     recorded_exit: int, events: list[dict[str, Any]], process_exit: int | None
 ) -> FidelityCheck:
@@ -1007,6 +1063,7 @@ def compute_fidelity(
 
     checks.append(_sequence_check("model_call_sequence", *model_sequences(model_calls, events)))
     checks.append(tool_sequence_check(model_calls, tool_calls, events))
+    checks.append(model_request_check(events))
     checks.append(FidelityCheck(
         "divergence", not report.diverged, 0, len(report.divergences), report.divergence_reason
     ))

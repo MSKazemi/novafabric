@@ -164,8 +164,8 @@ def test_a_cached_price_is_added_on_top_of_the_input_charge(tmp_path: Path) -> N
     assert offline is not None
     assert offline["amount"] == pytest.approx(1.0 + 2.0 + 0.1)
     assert CostInterceptor._estimate_cost("m", 1000, 1000, 1000) == pytest.approx(3.1)
-    # The ingest estimate passes no cache count at all.
-    assert _ingest(tmp_path, record) == (pytest.approx(3.0), 1)
+    # Ingest prices the record the same way, cache reads included.
+    assert _ingest(tmp_path, record) == (pytest.approx(3.1), 1)
 
 
 def test_the_built_in_table_has_no_cached_price(tmp_path: Path) -> None:
@@ -177,3 +177,20 @@ def test_the_built_in_table_has_no_cached_price(tmp_path: Path) -> None:
     assert offline is not None
     assert offline["amount"] == pytest.approx(_GPT4O_1000_1000)
     assert _ingest(tmp_path, record)[0] == pytest.approx(_GPT4O_1000_1000)
+
+
+def test_unpriced_response_model_is_priced_as_the_requested_one(tmp_path: Path) -> None:
+    """A provider reports a dated snapshot id the catalog has no entry for."""
+    record = _record(**{"gen_ai.response.model": "gpt-4o-2099-01-01"})
+    cost = _offline(record)
+    assert cost is not None
+    assert cost["amount"] == pytest.approx(_GPT4O_1000_1000)
+    assert cost["model_id"] == "gpt-4o"
+    usd, priced = _ingest(tmp_path, record)
+    assert (usd, priced) == (pytest.approx(_GPT4O_1000_1000), 1)
+
+
+def test_priced_response_model_wins_over_the_requested_one() -> None:
+    record = _record("no-such-alias", **{"gen_ai.response.model": "gpt-4o"})
+    cost = _offline(record)
+    assert cost is not None and cost["model_id"] == "gpt-4o"

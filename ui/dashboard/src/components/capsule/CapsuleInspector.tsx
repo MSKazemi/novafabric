@@ -111,6 +111,8 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
   const [ioFile, setIoFile] = useState<string | null>(null);
   const [ioContent, setIoContent] = useState<string | null>(null);
   const [ioLoading, setIoLoading] = useState(false);
+  // Only the newest file click may fill the viewer.
+  const latestIoRead = useRef(0);
   // The capsule's own redaction proof (review frontend-dashboard-03): fetched for a
   // live run, never the showcase literal.
   const [proof, setProof] = useState<
@@ -188,6 +190,7 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
   }, [pickerOpen]);
 
   const handleIOFileClick = useCallback(async (filepath: string) => {
+    const ticket = ++latestIoRead.current;
     setIoFile(filepath);
     setIoContent(null);
     setIoLoading(true);
@@ -199,11 +202,11 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
     }
     try {
       const result = await api.getRunFile(run_id, filepath);
-      setIoContent(result.content);
+      if (ticket === latestIoRead.current) setIoContent(result.content);
     } catch {
-      setIoContent('(error loading file)');
+      if (ticket === latestIoRead.current) setIoContent('(error loading file)');
     } finally {
-      setIoLoading(false);
+      if (ticket === latestIoRead.current) setIoLoading(false);
     }
   }, [data.capsule]);
 

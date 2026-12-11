@@ -105,7 +105,12 @@ def agent_cmd(
         )
 
     if output is not None:
-        output.write_text(rendered, encoding="utf-8")
+        try:
+            output.write_text(rendered, encoding="utf-8")
+        except OSError as exc:
+            # A missing parent directory, a directory at FILE, or no write
+            # permission: a clean error, not a traceback.
+            _fail(f"cannot write {output}: {exc.strerror or exc}", code=1)
         typer.echo(f"Wrote {output}")
         return
     typer.echo(rendered, nl=False)

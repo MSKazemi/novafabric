@@ -81,6 +81,7 @@ def _capsule(tmp_path: Path, *, secrets: int | None = None, unsafe_skip: bool = 
             proof["unsafe_skips"] = [_unsafe_skip()]
         jsonschema.validate(proof, _schema("secret-redaction.schema.json"))
         (cap / "redaction-proof.json").write_text(json.dumps(proof))
+        (cap / "capsule.yaml").write_text(f"run_id: {proof['capsule_run_id']}\n")
     if calls is not None:
         model_call = _schema("model-call.schema.json")
         for call in calls:

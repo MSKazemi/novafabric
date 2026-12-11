@@ -25,6 +25,7 @@ import time
 
 from novafabric.object_capsule_store.cas import compute_sha256
 from novafabric.object_capsule_store.checkpoint import CheckpointCompactor
+from novafabric.object_capsule_store.exceptions import ChainIntegrityError
 from novafabric.object_capsule_store.manifest_chain import ManifestChainWriter
 from novafabric.object_capsule_store.models import (
     IntegrityResult,
@@ -64,6 +65,17 @@ def require_durable_source(adapter: WormAdapter) -> None:
 # rebuild_metadata_db (FR-04)
 # ---------------------------------------------------------------------------
 
+
+def _prefix_components(prefix: str) -> tuple[str, ...]:
+    """Split a ``tenant`` / ``tenant/run_id`` scope into its key components.
+
+    Surrounding slashes are ignored (``"org/"`` is tenant ``org``); an empty
+    prefix yields ``()``, which every key matches.
+    """
+    stripped = prefix.strip("/")
+    return tuple(stripped.split("/")) if stripped else ()
+
+
 def rebuild_metadata_db(
     adapter: WormAdapter,
     prefix: str,
@@ -76,7 +88,10 @@ def rebuild_metadata_db(
 
     Args:
         adapter:   WormAdapter for reading chain-log objects.
-        prefix:    Tenant (or ``tenant/run_id``) prefix to scan.
+        prefix:    Tenant (or ``tenant/run_id``) to scan, matched on whole key
+                   components: ``acme`` selects tenant ``acme`` only, never
+                   ``acme-eu``; ``acme/run-1`` never selects ``acme/run-10``.
+                   Empty selects every tenant.
         target_db: Path to target SQLite database (default: ``:memory:``).
 
     Returns:
@@ -114,12 +129,33 @@ def rebuild_metadata_db(
     # rather than the total key count — safe for namespaces with millions of
     # capsules (OQ-028). (A checkpoint is no longer a read path: see the replay comment below.)
     log_prefix = f"_capsule_log/{prefix}"
+    # The listing is a plain string prefix, so `_capsule_log/acme` also lists
+    # tenant `acme-eu`. Keep only keys whose tenant (and run_id, when given)
+    # equal the requested components, or a one-tenant rebuild writes another
+    # tenant's capsules into its database.
+    scope = _prefix_components(prefix)
 
     pairs: set[tuple[str, str]] = set()
+    # A chain written before tenant and run_id had to be single key segments
+    # (a "/" in either) sits nested under another pair's prefix: tenant
+    # "acme/x" run "r" is listed as acme's run "x" with an extra segment.
+    # read_chain reads direct children only, so those commit files are never
+    # rebuilt under the key-path guess; count them here so the skip is reported.
+    nested: dict[tuple[str, str], int] = {}
     for key in adapter.iter_objects(log_prefix):
         parts = key.split("/")
-        if len(parts) >= 4:
-            pairs.add((parts[1], parts[2]))
+        if len(parts) >= 4 and tuple(parts[1 : 1 + len(scope)]) == scope:
+            pair = (parts[1], parts[2])
+            if len(parts) > 4:
+                nested[pair] = nested.get(pair, 0) + 1
+            else:
+                pairs.add(pair)
+    for (tenant, run_id), count in sorted(nested.items()):
+        warnings.append(
+            f"{tenant}/{run_id}: skipped {count} commit file(s) nested under this "
+            "chain's key path (a legacy chain whose tenant or run_id holds '/'); "
+            "they were not rebuilt"
+        )
 
     # Per-(tenant, run_id): replay from the individual, hash-verified commit files. A
     # checkpoint is NOT trusted: it is not WORM-locked, so a forged one could put a wrong pin
@@ -134,8 +170,27 @@ def rebuild_metadata_db(
             continue
         warnings.extend(f"{tenant}/{run_id}: {p}" for p in problems)
 
+        # (tenant, run_id) above is a guess from the key path, and the chain
+        # listing is recursive. A chain written before tenant and run_id were
+        # required to be single key segments, with a "/" in either, sits
+        # nested under another pair: tenant "acme/x" run "r" is listed as
+        # tenant "acme" run "x", and so passes an "acme" scope. Only a commit
+        # whose own record names this exact pair is rebuilt; the rest are
+        # counted and reported, never attributed to the key-path guess.
+        mismatched = [
+            c for c in commits if (c.tenant, c.run_id) != (tenant, run_id)
+        ]
+        if mismatched:
+            recorded = sorted({f"{c.tenant!r}/{c.run_id!r}" for c in mismatched})
+            warnings.append(
+                f"{tenant}/{run_id}: skipped {len(mismatched)} commit(s) whose record "
+                f"names tenant/run {', '.join(recorded)}, not the key path's "
+                f"{tenant!r}/{run_id!r}; they were not rebuilt"
+            )
         for commit in commits:
             if commit.operation != "put":
+                continue
+            if (commit.tenant, commit.run_id) != (tenant, run_id):
                 continue
             try:
                 conn.execute(
@@ -188,6 +243,13 @@ def reconcile_orphans(
     determine without backend metadata — assumed always non-expired here for
     safety), appends a chain-level tombstone.  NEVER hard-deletes WORM objects.
 
+    If any chain under the tenant cannot be read, the capsules it commits are
+    indistinguishable from orphans, so no tombstone is written at all and
+    ``errors`` says why; ``orphans_found`` then counts candidates, not proven
+    orphans. The same holds for a chain whose commits name a tenant/run other
+    than the key path they are listed under (a legacy chain with a ``/`` in its
+    tenant or run id): those commits are never attributed to the key-path guess.
+
     Args:
         adapter:  WormAdapter for reading.
         tenant:   Tenant to scan.
@@ -203,29 +265,87 @@ def reconcile_orphans(
     all_chain_keys = adapter.list_objects(f"_capsule_log/{tenant}/")
     committed_uris: set[str] = set()
     pairs: set[tuple[str, str]] = set()
+    # A chain written before tenant and run_id had to be single key segments
+    # (a "/" in either) sits nested under another pair's prefix: tenant
+    # "acme/x" run "r" is listed as acme's run "x" with an extra segment.
+    # read_chain reads direct children only, so those commit files would just
+    # vanish here; count them so they are reported (and block tombstones).
+    nested: dict[tuple[str, str], int] = {}
     for key in all_chain_keys:
         parts = key.split("/")
         if len(parts) >= 4:
-            pairs.add((parts[1], parts[2]))
+            pair = (parts[1], parts[2])
+            if len(parts) > 4:
+                nested[pair] = nested.get(pair, 0) + 1
+            else:
+                pairs.add(pair)
+    for (t, run_id), count in sorted(nested.items()):
+        report.errors.append(
+            f"Chain identity mismatch {t}/{run_id}: {count} commit file(s) nested under "
+            "this key path (a legacy chain whose tenant or run_id holds '/'); their "
+            "capsules were not counted as committed"
+        )
 
-    for t, run_id in pairs:
+    for t, run_id in sorted(pairs):
         try:
             commits = chain_writer.read_chain(t, run_id)
-            for c in commits:
-                committed_uris.add(c.capsule_uri)
+        except ChainIntegrityError as exc:
+            # read_chain refuses a chain holding a commit whose record names
+            # another tenant/run. Re-read it unverified only to tell that case
+            # apart (reported below as an identity mismatch, one error per
+            # chain); either way the chain commits nothing and blocks tombstones.
+            try:
+                unverified = chain_writer.read_chain(t, run_id, verify_integrity=False)
+            except Exception:
+                unverified = []
+            if not any((c.tenant, c.run_id) != (t, run_id) for c in unverified):
+                report.errors.append(f"Chain read error {t}/{run_id}: {exc}")
+                continue
+            commits = [c for c in unverified if (c.tenant, c.run_id) != (t, run_id)]
         except Exception as exc:
             report.errors.append(f"Chain read error {t}/{run_id}: {exc}")
+            continue
+        # (t, run_id) is a guess from the key path, and the chain listing is
+        # recursive: a chain whose tenant or run_id holds a "/" (tenant
+        # "acme/x" run "r") is listed as tenant "acme" run "x". Only a commit
+        # whose own record names this exact pair counts as committing its URI.
+        # The rest are reported as errors, which also stops tombstone writes:
+        # who commits those capsules is unknown, so the orphan set is unreliable.
+        mismatched = [c for c in commits if (c.tenant, c.run_id) != (t, run_id)]
+        for c in commits:
+            if (c.tenant, c.run_id) == (t, run_id):
+                committed_uris.add(c.capsule_uri)
+        if mismatched:
+            recorded = sorted({f"{c.tenant!r}/{c.run_id!r}" for c in mismatched})
+            report.errors.append(
+                f"Chain identity mismatch {t}/{run_id}: {len(mismatched)} commit(s) "
+                f"whose record names tenant/run {', '.join(recorded)}, not the key "
+                f"path's {t!r}/{run_id!r}; their capsules were not counted as committed"
+            )
 
     # List all data objects under capsules/<tenant>/
     data_keys = adapter.list_objects(f"capsules/{tenant}/")
     data_keys = [k for k in data_keys if k.endswith("/data.zst")]
+
+    # A chain that could not be read, or whose commits name another tenant/run,
+    # contributes no committed URIs, so every capsule it commits would look like
+    # an orphan here. Counting them is a report; tombstoning them would mark
+    # committed capsules as orphaned. With any such chain the orphan set is
+    # unreliable: report, never write.
+    chains_unreadable = bool(report.errors)
+    if chains_unreadable and not dry_run:
+        report.errors.append(
+            "No tombstones written: a chain above could not be read or names another "
+            "tenant/run, so capsules it commits would be wrongly classed as orphans. "
+            "Fix the chain and re-run."
+        )
 
     report.scanned = len(data_keys)
     for key in data_keys:
         if key not in committed_uris:
             report.orphans_found += 1
             log.warning("Orphan found: %s", key)
-            if not dry_run:
+            if not dry_run and not chains_unreadable:
                 # Derive (run_id) is unknown for orphans — use a sentinel run_id
                 # Extract sha256 from key: capsules/<tenant>/<sha4>/<sha256>/data.zst
                 parts = key.split("/")

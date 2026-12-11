@@ -17,6 +17,7 @@ from typing import Annotated, Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from novafabric.assure._honesty import HONESTY_LINE
 from novafabric.assure.attestation import (
@@ -75,14 +76,15 @@ def record(
             alarms_fired=alarms,
         )
     except AttestationError as exc:
-        err_console.print(f"[red]Cannot record the run:[/red] {exc}")
+        err_console.print(f"[red]Cannot record the run:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
     payload = attestation.model_dump()
     if out is not None:
         out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         console.print(
-            f"[green]Recorded[/green] {schedule_id}; next due {attestation.next_due}"
+            f"[green]Recorded[/green] {escape(schedule_id)}; "
+            f"next due {escape(str(attestation.next_due))}"
         )
     else:
         emit_json(json.dumps(payload))
@@ -101,12 +103,18 @@ def check(
 ) -> None:
     """Report whether the next assurance run is overdue."""
     if not attestation_file.is_file():
-        err_console.print(f"[red]Attestation not found:[/red] {attestation_file}")
+        err_console.print(f"[red]Attestation not found:[/red] {escape(str(attestation_file))}")
         raise typer.Exit(2)
     try:
         doc: Any = json.loads(attestation_file.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as exc:
+        err_console.print(
+            f"[red]Could not read the attestation:[/red] "
+            f"{escape(str(attestation_file))} is not UTF-8 text"
+        )
+        raise typer.Exit(2) from exc
     except (OSError, json.JSONDecodeError) as exc:
-        err_console.print(f"[red]Could not read the attestation:[/red] {exc}")
+        err_console.print(f"[red]Could not read the attestation:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict):
         err_console.print("[red]Attestation must be a JSON object.[/red]")
@@ -118,14 +126,14 @@ def check(
             attestation = AssuranceAttestation.model_validate(doc)
         verdict = check_overdue(attestation, now=now)
     except (AttestationError, ValueError) as exc:
-        err_console.print(f"[red]Invalid attestation:[/red] {exc}")
+        err_console.print(f"[red]Invalid attestation:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
     emit_json(json.dumps(verdict.model_dump()))
     err_console.print(f"[dim]{HONESTY_LINE}[/dim]")
     if verdict.overdue:
         err_console.print(
-            f"[red]overdue:[/red] {verdict.schedule_id} was due "
-            f"{verdict.next_due}, {verdict.late_by_seconds}s ago"
+            f"[red]overdue:[/red] {escape(verdict.schedule_id)} was due "
+            f"{escape(str(verdict.next_due))}, {verdict.late_by_seconds}s ago"
         )
         raise typer.Exit(1)

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from novafabric.judge._kappa import compute_kappa, interpret_kappa
+from novafabric.judge._kappa import KappaInputError, compute_kappa, interpret_kappa
 
 
 class TestComputeKappa:
@@ -51,16 +51,50 @@ class TestComputeKappa:
         result = compute_kappa(judgments)
         assert result == pytest.approx(-1.0)
 
-    def test_single_judge_per_item_returns_one(self) -> None:
-        """list[list[str]] with one judge per item → kappa=1.0 (trivially)."""
-        # Only 1 rater per item: not meaningful, returns perfect agreement
+    def test_single_judge_per_item_is_refused(self) -> None:
+        """One judge per item compares nothing: no kappa, not a perfect 1.0."""
         judgments = [["pass"], ["fail"], ["pass"]]
-        result = compute_kappa(judgments)
-        assert result == pytest.approx(1.0)
+        with pytest.raises(KappaInputError, match="at least two judges"):
+            compute_kappa(judgments)
 
-    def test_empty_judgments_returns_one(self) -> None:
-        """Empty list → 1.0 (no disagreement possible)."""
-        assert compute_kappa([]) == pytest.approx(1.0)
+    def test_empty_judgments_are_refused(self) -> None:
+        """No items → no agreement value (it used to be 1.0)."""
+        with pytest.raises(KappaInputError, match="no items"):
+            compute_kappa([])
+
+    def test_items_with_no_verdicts_are_refused(self) -> None:
+        with pytest.raises(KappaInputError):
+            compute_kappa([[], []])
+
+    def test_ragged_items_are_refused_not_truncated(self) -> None:
+        """A third verdict on one item was silently dropped to fit the shortest item."""
+        judgments = [["pass", "fail", "fail"], ["pass", "pass"]]
+        with pytest.raises(KappaInputError, match=r"same number of verdicts, got \[2, 3\]"):
+            compute_kappa(judgments)
+
+    def test_an_item_with_one_verdict_among_pairs_is_refused(self) -> None:
+        """It was filtered out silently; the caller now learns its data is ragged."""
+        with pytest.raises(KappaInputError):
+            compute_kappa([["pass", "pass"], ["fail"]])
+
+    def test_the_error_is_a_value_error(self) -> None:
+        assert issubclass(KappaInputError, ValueError)
+
+    def test_two_judges_give_scotts_pi_not_cohens_kappa(self) -> None:
+        """Judge A always passes; judge B passes 3 of 4.
+
+        Cohen's kappa (per-judge marginals): p_o = 0.75, p_e = 1*0.75 + 0*0.25 = 0.75 → 0.0.
+        Fleiss / Scott's pi (pooled marginals): p_e = (7/8)^2 + (1/8)^2 = 50/64 → -1/7.
+        """
+        judgments = [
+            ["pass", "pass"],
+            ["pass", "pass"],
+            ["pass", "pass"],
+            ["pass", "fail"],
+        ]
+        result = compute_kappa(judgments)
+        assert result == pytest.approx(-1 / 7)
+        assert result != pytest.approx(0.0)
 
     def test_kappa_with_three_classes(self) -> None:
         """Uncertain is a valid third class; kappa handles it gracefully."""
@@ -75,10 +109,10 @@ class TestComputeKappa:
         assert -1.0 <= result <= 1.0
 
     def test_kappa_single_judge_list_input(self) -> None:
-        """Single judge across multiple items (one-element lists) → 1.0."""
+        """Single judge across multiple items (one-element lists) → refused."""
         judgments = [["pass"], ["pass"], ["fail"]]
-        result = compute_kappa(judgments)
-        assert result == pytest.approx(1.0)
+        with pytest.raises(KappaInputError):
+            compute_kappa(judgments)
 
     def test_kappa_moderate_agreement(self) -> None:
         """Two judges mostly agreeing → kappa between 0 and 1."""

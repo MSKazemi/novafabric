@@ -71,6 +71,7 @@ __all__ = [
     "compute_bound_root",
     "missing_components",
     "receipt_from_capsule",
+    "science_root_from_capsule",
     "verify_receipt",
 ]
 
@@ -328,11 +329,19 @@ class ReceiptVerification(BaseModel):
     determinism_class: DeterminismClass
     re_executed: Literal[False] = False
     reproducible_in_fact: None = None
+    #: Whether the ``capsule_root`` the receipt names is the science root the
+    #: capsule records. ``None`` = not compared: one of the two is not recorded.
+    capsule_root_matches: bool | None = None
 
     @property
     def ok(self) -> bool:
-        """True when the root re-derives and the declared incompleteness is honest."""
-        return self.sealed_into_root and self.incomplete_declared_correctly
+        """True when the root re-derives, the declared incompleteness is honest,
+        and the receipt does not name another science root than the capsule's."""
+        return (
+            self.sealed_into_root
+            and self.incomplete_declared_correctly
+            and self.capsule_root_matches is not False
+        )
 
 
 # ── Build / verify ────────────────────────────────────────────────────────
@@ -393,14 +402,24 @@ def build_receipt(
     )
 
 
-def verify_receipt(receipt: ReproducibilityReceipt) -> ReceiptVerification:
+def verify_receipt(
+    receipt: ReproducibilityReceipt, *, science_root: object = None
+) -> ReceiptVerification:
     """Offline-verify a receipt without raising (record-and-report path).
 
     Confirms every present digest seals into ``bound_root`` and that the declared
     ``receipt_incomplete`` list matches what is actually absent — a receipt that
     hides a missing component is as broken as one whose root does not match.
     Pure hashing; no execution, no network.
+
+    ``science_root`` is the ``bound_root`` the capsule's science facet records
+    (:func:`science_root_from_capsule`). When both it and the receipt's
+    ``capsule_root`` are recorded they must be equal: a receipt carried over from
+    another root re-derives its own ``bound_root`` just as well.
     """
+    root_matches: bool | None = None
+    if science_root is not None and receipt.capsule_root is not None:
+        root_matches = receipt.capsule_root == science_root
     expected = receipt.recompute_root()
     incomplete = receipt.recompute_incomplete()
     return ReceiptVerification(
@@ -411,6 +430,7 @@ def verify_receipt(receipt: ReproducibilityReceipt) -> ReceiptVerification:
         incomplete_declared_correctly=sorted(incomplete) == sorted(receipt.receipt_incomplete),
         complete=not incomplete,
         determinism_class=receipt.determinism_class,
+        capsule_root_matches=root_matches,
     )
 
 
@@ -434,6 +454,13 @@ def attach_receipt(capsule: dict[str, Any], receipt: ReproducibilityReceipt) -> 
     facets[FACET_NAME] = science
     out["facets"] = facets
     return out
+
+
+def science_root_from_capsule(capsule: dict[str, Any]) -> object:
+    """The science facet's recorded ``bound_root``, as stored; None when absent."""
+    facets = capsule.get("facets")
+    science = facets.get(FACET_NAME) if isinstance(facets, dict) else None
+    return science.get("bound_root") if isinstance(science, dict) else None
 
 
 def receipt_from_capsule(capsule: dict[str, Any]) -> ReproducibilityReceipt | None:

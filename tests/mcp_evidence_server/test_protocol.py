@@ -325,15 +325,15 @@ def test_an_unexpected_failure_while_handling_a_line_keeps_the_session(
     monkeypatch: pytest.MonkeyPatch, runs: Path
 ) -> None:
     calls = {"n": 0}
-    original = EvidenceServer.handle_line
+    original = EvidenceServer.handle_message
 
-    def flaky(self: EvidenceServer, raw: bytes) -> dict[str, Any] | None:
+    def flaky(self: EvidenceServer, raw: object) -> dict[str, Any] | None:
         calls["n"] += 1
         if calls["n"] == 1:
             raise RuntimeError("simulated")
         return original(self, raw)
 
-    monkeypatch.setattr(EvidenceServer, "handle_line", flaky)
+    monkeypatch.setattr(EvidenceServer, "handle_message", flaky)
     data = json.dumps(_rpc("ping", req_id=1)) + "\n" + json.dumps(_rpc("ping", req_id=2)) + "\n"
     responses = _run(runs, data.encode())
     assert responses[0]["error"]["code"] == INTERNAL_ERROR

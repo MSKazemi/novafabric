@@ -125,6 +125,34 @@ def test_status_missing_capsule_exits_1(home: Path) -> None:
     assert "01HXNOPE" in result.output
 
 
+def test_status_non_utf8_manifest_exits_1_not_a_traceback(home: Path) -> None:
+    """docs/cli-reference.md: exit 1 when the manifest is unreadable."""
+    capsule_dir = home / "capsules" / "01HXLATIN"
+    capsule_dir.mkdir(parents=True)
+    (capsule_dir / "redaction_manifest.json").write_bytes(b'{"capsule_id": "caf\xe9"}')
+
+    result = runner.invoke(app, ["pii", "status", str(capsule_dir)])
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)  # not an escaped exception
+    assert "Cannot parse redaction manifest" in result.output
+
+
+def test_status_by_id_skips_a_json_array_manifest(home: Path, tmp_path: Path) -> None:
+    """A manifest-named JSON array elsewhere in the store no longer crashes ID lookup."""
+    store = tmp_path / "store"
+    (store / "a-run" / "outputs").mkdir(parents=True)
+    (store / "a-run" / "outputs" / "redaction_manifest.json").write_text(
+        "[]", encoding="utf-8"
+    )
+    _write_manifest(store / "b-run", "01HXFOUND", ["ivan@example.com"])
+
+    result = runner.invoke(app, ["pii", "status", "01HXFOUND", "--capsule-dir", str(store)])
+
+    assert result.exit_code == 0, result.output
+    assert "01HXFOUND" in result.output
+
+
 # ---------------------------------------------------------------------------
 # Test 4: no DEK store — still exits 0, reports store absent
 # ---------------------------------------------------------------------------

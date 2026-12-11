@@ -18,6 +18,7 @@ from agent_graph.conftest import (
 from novafabric.agent_graph import (
     AgentExecutionGraph,
     CapsuleNotFoundError,
+    GraphSourceUnreadableError,
     build_agent_graph,
 )
 
@@ -286,6 +287,49 @@ def test_non_capsule_directory_raises(tmp_path: Path) -> None:
     empty.mkdir()
     with pytest.raises(CapsuleNotFoundError):
         build_agent_graph(empty)
+
+
+def test_linked_source_file_is_refused_not_read_as_empty(
+    make_capsule: CapsuleFactory, tmp_path: Path
+) -> None:
+    # Read as empty, the tool call vanished from the graph and its digest with
+    # exit 0: a graph certified that omitted every record of the file.
+    capsule = make_capsule(
+        spans=[span(SP, None)],
+        model_calls=[model_call(MC, SP)],
+    )
+    elsewhere = tmp_path / "elsewhere.jsonl"
+    elsewhere.write_text(json.dumps(tool_call(TC1, SP, MC)) + "\n", encoding="utf-8")
+    (capsule / "tool-calls.jsonl").unlink()  # the factory writes every source file
+    (capsule / "tool-calls.jsonl").symlink_to(elsewhere)
+    with pytest.raises(GraphSourceUnreadableError, match="tool-calls.jsonl"):
+        build_agent_graph(capsule)
+
+
+def test_dangling_link_source_file_is_refused(make_capsule: CapsuleFactory) -> None:
+    capsule = make_capsule(spans=[span(SP, None)])
+    (capsule / "model-calls.jsonl").unlink()
+    (capsule / "model-calls.jsonl").symlink_to(capsule / "does-not-exist.jsonl")
+    with pytest.raises(GraphSourceUnreadableError, match="model-calls.jsonl"):
+        build_agent_graph(capsule)
+
+
+def test_directory_in_place_of_a_source_file_is_refused(
+    make_capsule: CapsuleFactory,
+) -> None:
+    capsule = make_capsule(model_calls=[model_call(MC, None)])
+    (capsule / "trace.jsonl").unlink()
+    (capsule / "trace.jsonl").mkdir()
+    with pytest.raises(GraphSourceUnreadableError, match="trace.jsonl"):
+        build_agent_graph(capsule)
+
+
+def test_absent_source_files_are_still_no_data(make_capsule: CapsuleFactory) -> None:
+    capsule = make_capsule(model_calls=[model_call(MC, None)])
+    (capsule / "tool-calls.jsonl").unlink()  # the factory writes every source file
+    (capsule / "trace.jsonl").unlink()
+    graph = build_agent_graph(capsule)
+    assert [n.id for n in graph.nodes if n.kind == "model_call"] == [MC]
 
 
 def test_malformed_jsonl_lines_are_skipped(make_capsule: CapsuleFactory) -> None:

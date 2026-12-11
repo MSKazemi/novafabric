@@ -106,7 +106,7 @@ text{font-family:ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvet
 <text class="h" x="418" y="108" text-anchor="start">Secret scan</text>
 <text class="t" x="418" y="130" text-anchor="start">SecretScannerV0</text>
 <text class="t" x="418" y="147" text-anchor="start">redact in place</text>
-<text class="t" x="418" y="164" text-anchor="start">rule pack 0.7.0</text>
+<text class="t" x="418" y="164" text-anchor="start">rule pack 0.8.0</text>
 <text class="t" x="418" y="181" text-anchor="start">+ maskers (opt-in)</text>
 <rect class="card store" x="598" y="84" width="170" height="264" rx="10"/>
 <rect class="f-ver" x="598" y="84" width="170" height="4" rx="2"/>

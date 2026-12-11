@@ -97,7 +97,7 @@ or graph.** They append to a local spool, and something else ingests it.
 | — | Kubernetes collector manifests | `deploy/k8s/`. The collector image is not published. | **planned** |
 | — | Writer lease with fencing tokens | `ha/lease.py` (Postgres and SQLite) | experimental primitive; automated failover is **planned** |
 | — | Multi-cluster federation of capsules | — | **future design** |
-| — | Cross-site lineage query federation | `lineage/federation/`: a coordinator app fanning queries out to per-site shard apps (`federation` extra); no `nova` command starts it | experimental, library-level |
+| — | Cross-site lineage query federation | `lineage/federation/`: a coordinator app fanning queries out to per-site shard apps (`federation` extra); no `nova` command starts it. A site that times out, answers with a non-2xx status or a body that is not a shard answer makes the response `partial: true`; `max_depth` is 1-20 | experimental, library-level |
 
 The cluster path does not feed the server today. Captured capsules reach a
 server only through `POST /v0/capsules` or directory indexing. The spool, NATS

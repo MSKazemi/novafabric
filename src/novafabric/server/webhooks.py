@@ -299,7 +299,14 @@ def _is_loopback_host(host: str) -> bool:
 
 
 def _blocked_ssrf_addresses(host: str) -> list[str]:
-    """Return the private/link-local/reserved addresses *host* maps to.
+    """Return the non-public addresses *host* maps to.
+
+    Non-public is anything that is not globally reachable: private,
+    link-local, reserved and unspecified, and also the ranges Python's
+    ``is_private`` leaves out, such as the shared address space
+    ``100.64.0.0/10`` (carrier-grade NAT, and the Alibaba Cloud metadata
+    service at ``100.100.100.200``) — those passed the guard while it checked
+    only the four named properties.
 
     Loopback is deliberately excluded — local http webhooks are a supported
     first-class feature. Literal IPs are checked directly; DNS names are
@@ -316,7 +323,13 @@ def _blocked_ssrf_addresses(host: str) -> list[str]:
             return None
         if ip.is_loopback:
             return None
-        if ip.is_private or ip.is_link_local or ip.is_reserved or ip.is_unspecified:
+        if (
+            not ip.is_global
+            or ip.is_private
+            or ip.is_link_local
+            or ip.is_reserved
+            or ip.is_unspecified
+        ):
             return ip_str
         return None
 
@@ -349,8 +362,9 @@ def validate_url(
     unless ``allow_insecure_url`` (``server.webhooks.allow_insecure_url``,
     default false — a documented, auditable opt-out).
 
-    SSRF guard: hosts resolving to private, link-local, reserved, or
-    unspecified addresses are rejected unless ``allow_internal_targets``
+    SSRF guard: hosts resolving to a non-public address (private, link-local,
+    reserved, unspecified, shared ``100.64.0.0/10``, or any other range that is
+    not globally reachable) are rejected unless ``allow_internal_targets``
     (``server.webhooks.allow_internal_targets``, default false). Loopback
     remains permitted — local webhooks are a supported feature.
     """
@@ -373,7 +387,8 @@ def validate_url(
         if blocked:
             raise InvalidWebhookUrlError(
                 f"webhook host {parsed.hostname!r} resolves to a private/"
-                f"link-local/reserved address ({', '.join(blocked)}); refused "
+                f"link-local/reserved or other non-public address "
+                f"({', '.join(blocked)}); refused "
                 f"to prevent SSRF (set server.webhooks.allow_internal_targets "
                 f"to override)"
             )

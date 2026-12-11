@@ -98,6 +98,44 @@ def test_pathological_window_is_refused(
         build_trend_report(capsule_dir, metric="cost", since="16000d", now=NOW)
 
 
+@pytest.mark.parametrize("group_by", ["day", "asset"])
+def test_inverted_window_is_a_usage_error_naming_both_bounds(
+    make_capsule: CapsuleFactory, capsule_dir: Path, model_call: RecordFactory,
+    group_by: str,
+) -> None:
+    # A capsule that a correctly ordered window would count: the refusal must
+    # not be the "no capsules matched" success path.
+    make_capsule("run-a", created_at="2026-07-10T08:00:00Z",
+                 model_calls=[model_call(cost=0.02)])
+    with pytest.raises(TrendUsageError, match="--since must be before --until") as exc:
+        build_trend_report(capsule_dir, metric="cost", group_by=group_by,
+                           since=UNTIL, until=SINCE, now=NOW)
+    message = str(exc.value)
+    assert UNTIL in message  # the --since value
+    assert SINCE in message  # the --until value
+
+
+def test_equal_since_and_until_is_a_usage_error(capsule_dir: Path) -> None:
+    with pytest.raises(TrendUsageError, match="--since must be before --until"):
+        build_trend_report(capsule_dir, metric="cost", since=SINCE, until=SINCE, now=NOW)
+
+
+def test_duration_since_after_explicit_until_is_a_usage_error(capsule_dir: Path) -> None:
+    # --since 1d resolves to 2026-07-14T12:00Z (NOW - 1d), after --until.
+    with pytest.raises(TrendUsageError, match="'1d' resolves to 2026-07-14T12:00:00Z"):
+        build_trend_report(capsule_dir, metric="cost", since="1d", until=UNTIL, now=NOW)
+
+
+def test_ordered_window_is_accepted(
+    make_capsule: CapsuleFactory, capsule_dir: Path, model_call: RecordFactory
+) -> None:
+    make_capsule("run-a", created_at="2026-07-10T08:00:00Z",
+                 model_calls=[model_call(cost=0.02)])
+    report = _build(capsule_dir, metric="cost", since=SINCE, until=UNTIL)
+    assert report["window"] == {"since": SINCE, "until": UNTIL}
+    assert report["capsule_count"] == 1
+
+
 # ── metric aggregation ────────────────────────────────────────────────────────
 
 
@@ -235,6 +273,56 @@ def test_unreadable_capsule_is_skipped_not_fatal(
     assert report["capsule_count"] == 1
     assert report["skipped_count"] == 1
     assert any("run-broken" in w for w in report["warnings"])
+
+
+def test_linked_alias_of_a_capsule_is_not_counted_twice(
+    make_capsule: CapsuleFactory, capsule_dir: Path, model_call: RecordFactory
+) -> None:
+    # ``latest -> run-a`` is the same capsule under a second name. Following it
+    # summed run-a's cost twice while ``n`` (distinct run ids) still said 1.
+    run_a = make_capsule("run-a", created_at="2026-07-10T08:00:00Z",
+                         model_calls=[model_call(cost=0.02)])
+    (capsule_dir / "latest").symlink_to(run_a, target_is_directory=True)
+    report = _build(capsule_dir, metric="cost", since=SINCE, until=UNTIL)
+    day_10 = next(p for p in report["series"] if p["bucket"] == "2026-07-10")
+    assert day_10["value"] == pytest.approx(0.02)
+    assert day_10["n"] == 1
+    assert report["capsule_count"] == 1
+    assert report["skipped_count"] == 0
+
+
+def test_linked_directory_outside_the_store_is_not_scanned(
+    make_capsule: CapsuleFactory, capsule_dir: Path, model_call: RecordFactory
+) -> None:
+    inside = make_capsule("run-a", created_at="2026-07-10T08:00:00Z",
+                          model_calls=[model_call(cost=0.02)])
+    outside = make_capsule("run-x", created_at="2026-07-10T09:00:00Z",
+                           model_calls=[model_call(cost=5.0)])
+    store = capsule_dir / "store"
+    store.mkdir()
+    inside.rename(store / "run-a")
+    (store / "pulled-in").symlink_to(outside, target_is_directory=True)
+    report = _build(store, metric="cost", since=SINCE, until=UNTIL)
+    day_10 = next(p for p in report["series"] if p["bucket"] == "2026-07-10")
+    assert day_10["value"] == pytest.approx(0.02)
+    assert report["capsule_count"] == 1
+    assert not any("run-x" in w for w in report.get("warnings", []))
+
+
+def test_trend_and_query_scan_list_the_same_capsules(
+    make_capsule: CapsuleFactory, capsule_dir: Path, model_call: RecordFactory
+) -> None:
+    from novafabric.query.indexer import scan_capsule_dir
+
+    run_a = make_capsule("run-a", created_at="2026-07-10T08:00:00Z",
+                         model_calls=[model_call(cost=0.02)])
+    make_capsule("run-b", created_at="2026-07-11T08:00:00Z",
+                 model_calls=[model_call(cost=0.03)])
+    (capsule_dir / "latest").symlink_to(run_a, target_is_directory=True)
+    report = _build(capsule_dir, metric="cost", since=SINCE, until=UNTIL)
+    assert report["capsule_count"] == scan_capsule_dir(capsule_dir).capsule_count == 2
+    total = sum(p["value"] for p in report["series"] if p["value"] is not None)
+    assert total == pytest.approx(0.05)
 
 
 def test_missing_metric_capsule_is_skipped_with_warning(

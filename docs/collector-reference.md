@@ -58,7 +58,14 @@ release tag for the `collector/` module yet; you build them from a checkout.
 3. **Consumers (experimental).** `nova collector rebuild` replays the stream from offset
    0 into per-run JSONL files. The `NATSJetStreamConsumer` class in
    `novafabric.evidence_fabric` pulls from the stream into an accumulator. No `nova`
-   command starts that consumer for you.
+   command starts that consumer for you. An event whose ingest fails is redelivered with
+   a growing delay until its `NOVA_NATS_MAX_DELIVER`-th delivery (default 10), which is
+   dead-lettered and terminated. When a batch's ingest fails, each failed event is retried
+   once on its own first, so only the events that fail alone are redelivered or
+   dead-lettered. During those retries the batch's messages are marked in progress, so
+   JetStream does not redeliver them mid-retry; once the first two retries both fail with
+   the same connection error, the rest are redelivered later without being tried, except
+   an event on its last allowed delivery.
 4. **Signing and verification.** The `novaseal_batch_signer` processor signs OTLP batches,
    but the only binary that registers it (`novafabric-collector`) has no receiver or
    exporter to put it in a pipeline. `novafabric-verifier` checks a signed batch offline.
@@ -112,9 +119,13 @@ Flags use Go's `flag` package, so `-spool` and `--spool` are the same flag.
 | `--spool DIR` | — (required) | `NOVAFABRIC_SPOOL_DIR` | Spool directory to drain. Created (mode 0750) if missing |
 | `--nats URL` | `nats://127.0.0.1:4222` | `NOVA_NATS_URL` | NATS server URL |
 | `--stream NAME` | `NOVA_EVIDENCE` | `NOVAFABRIC_SPOOL_STREAM` | JetStream stream. Created, or updated, at start to cover `<subject-prefix>.>` |
-| `--subject-prefix P` | `nova.evidence` | `NOVAFABRIC_SPOOL_SUBJECT` | Each event goes to `<P>.<run_id>`; an event with no parseable `run_id` goes to `<P>.unknown` |
-| `--interval D` | `500ms` | — | Pause between drain passes (Go duration: `500ms`, `2s`) |
-| `--max-events N` | `1000` | — | Most events read and published in one pass |
+| `--subject-prefix P` | `nova.evidence` | `NOVAFABRIC_SPOOL_SUBJECT` | Each event goes to `<P>.<run_id>`; an event with no parseable `run_id`, or a `run_id` that is not one NATS subject token (it contains a space, control character, `.`, `*` or `>`), goes to `<P>.unknown` |
+| `--interval D` | `500ms` | — | Pause between drain passes (Go duration: `500ms`, `2s`). Must be positive |
+| `--max-events N` | `1000` | — | Most events read and published in one pass. Must be positive |
+
+A zero or negative `--interval` or `--max-events` is refused before the first drain pass
+(after the spool is opened and NATS is connected; nothing is read or published) with exit
+`1` and a message naming the option.
 
 A flag given on the command line overrides its environment variable.
 
@@ -150,7 +161,7 @@ never calls that code, so the variable has no effect on it.
 | Code | Meaning |
 |---|---|
 | `0` | Stopped cleanly on SIGINT/SIGTERM; also `-h` / `--help` |
-| `1` | The spool could not be opened, NATS or JetStream was unreachable, the stream could not be created, or a spool read or publish failed |
+| `1` | The spool could not be opened, NATS or JetStream was unreachable, the stream could not be created, a spool read or publish failed, or `--interval` / `--max-events` was zero or negative |
 | `2` | Usage error: no spool directory (neither `--spool` nor `NOVAFABRIC_SPOOL_DIR`), or an unknown flag |
 
 **Files** (in the spool directory):
@@ -160,6 +171,7 @@ never calls that code, so the variable has no effect on it.
 | `<seq>.jsonl` | the spool writers | One committed segment: a 16-byte header (writer PID, 64-bit sequence, complete flag, version 1, little-endian) followed by JSONL events. `<seq>` is 20 zero-padded digits |
 | `<seq>[.<pid>].jsonl.tmp` | the spool writers | A segment being written. When the forwarder starts, a temp file older than 5 minutes is promoted if its header says the write completed, and deleted otherwise |
 | `checkpoint.json` | the forwarder | The last acknowledged sequence and offset |
+| `<seq>.jsonl.<unix-nanos>.unreadable` | the forwarder | A committed segment it could not read (open or read error, unknown header version, unfinished header). It is renamed aside with a warning that names it and is not forwarded. Its bytes count toward the spool's size bound. At most 16 are kept: past that the oldest is deleted and logged at error level with its path (it was already counted as a dropped segment when set aside). Inspect or remove them by hand |
 
 ---
 
@@ -231,10 +243,15 @@ config loads.
 | `local_wal` | `false` | Sign with the local dev key (see [The dev key](#the-dev-key)). The only signer that works today |
 | `fail_open` | `false` | `false`: with no signer the processor refuses to start, and a batch that fails to sign is dropped. `true`: batches go out unsigned, with a warning at start |
 | `keystore_endpoint` | — | **planned**, not usable: a set value makes the processor refuse to start, because the KMS keystore needs an mTLS client certificate the config has no fields for |
-| `timeout` | `5s` | Deadline for signing one batch |
+| `timeout` | `5s` | Deadline for signing one batch. Must be greater than 0: `0` or a negative value fails `validate` (it does not mean "no timeout") |
 | `send_batch_size` | `1000` | Accepted, no effect yet |
 | `cache_ttl` | `5m` | Accepted, no effect yet |
 | `key_rotation_interval` | `1h` | Accepted, no effect yet |
+
+The Go KMS keystore behind `keystore_endpoint` (`novaseal.NewKeystore` in
+`collector/pkg/novaseal`, used by no binary yet) refuses a negative `CacheTTL` or
+`RotationInterval` when it is constructed, before contacting the KMS; zero means the default
+(5 minutes, 1 hour).
 
 The processor drops log records whose JSON body carries an `envelope_version` other than
 `"1"`, then writes the signature into the resource attributes `nova.batch.signature`
@@ -320,11 +337,13 @@ is not shipped in any package; build it yourself (see [Building](#building)).
 |---|---|---|
 | `int SpoolWrite(const char *spool_dir, const char *event_json, int event_len)` | `0` / `-1` | Commits one event as a new `<seq>.jsonl` segment. The directory is created if missing. The sequence starts above every committed segment and the forwarder's checkpoint, and the commit uses `link(2)`, so two writers never replace each other's segment |
 | `int SpoolDrain(const char *spool_dir)` | `0` | No-op: each `SpoolWrite` is already durable when it returns |
-| `char *SpoolLastError(void)` | string | The last error message, in a newly allocated C string the caller must `free()`. Not safe to call from several threads |
+| `char *SpoolLastError(void)` | string | The last error message, in a newly allocated C string the caller must `free()`. Safe to call from several threads, but the message is process-wide: with concurrent writers it may belong to another call |
 
-`SpoolWrite` enforces no size or segment-count bound. The pure-Python `NovaPySpool`
-writer does (`max_files`, default 10 000, raises `SpoolFullError`); with the library
-loaded, that bound is not applied.
+Both writers refuse an event over 1 MiB (`SpoolWrite` returns `-1`, `NovaPySpool`
+raises `EventTooLargeError`), because the forwarder cannot read it. `SpoolWrite`
+enforces no segment-count bound. The pure-Python `NovaPySpool` writer does
+(`max_files`, default 10 000, raises `SpoolFullError`); with the library loaded, that
+bound is not applied.
 
 **Python loader** (`novafabric.collector_cffi.spool`). It looks for the library at
 `$NOVA_LIBSPOOL_PATH`, then `<repo>/lib/libnovaspool.so`, then on the dynamic linker

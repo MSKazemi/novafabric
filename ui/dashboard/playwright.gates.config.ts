@@ -51,6 +51,9 @@ export default defineConfig({
     // A refused run stream (HTTP 403 learned through the status probe) clears the
     // list and keeps the session; a 503 keeps the list (#282).
     'run-stream-refusal.spec.ts',
+    // #261: the Runs list's stale status, reload after a reconnect, and a late
+    // search answer that must not replace a newer one.
+    'live-status.spec.ts',
   ],
   timeout: 60_000,
   expect: { timeout: 10_000 },

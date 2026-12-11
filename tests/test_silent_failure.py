@@ -1,6 +1,8 @@
 """Tests for the offline silent-failure detector (ADR-0147 D6 / NF-158)."""
 from __future__ import annotations
 
+import math
+
 import pytest
 
 from novafabric.drift.silent_failure import (
@@ -74,3 +76,29 @@ def test_no_verdict_field_beyond_the_flag() -> None:
 def test_missing_quality_signal_rejected() -> None:
     with pytest.raises(ValueError):
         detect_silent_failures([{"run_id": "r1", "status": "success"}], threshold=0.5)
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
+def test_non_finite_quality_signal_is_refused_not_cleared(bad: float) -> None:
+    # NaN < threshold is False: a successful run with a NaN score was reported as not silent.
+    with pytest.raises(ValueError, match="non-finite quality_signal"):
+        detect_silent_failures([_run("r1", "success", bad)], threshold=0.5)
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
+def test_non_finite_threshold_is_refused(bad: float) -> None:
+    with pytest.raises(ValueError, match="threshold must be a finite number"):
+        detect_silent_failures([_run("r1", "success", 0.1)], threshold=bad)
+
+
+def test_non_finite_threshold_is_refused_even_with_no_runs() -> None:
+    # The policy is checked before the runs, so an empty window cannot hide a bad threshold.
+    with pytest.raises(ValueError, match="threshold must be a finite number"):
+        detect_silent_failures([], threshold=math.nan)
+
+
+def test_extreme_finite_values_still_compare() -> None:
+    report = detect_silent_failures(
+        [_run("r1", "success", -1e308), _run("r2", "success", 1e308)], threshold=0.0
+    )
+    assert [r.silent_failure for r in report.records] == [True, False]

@@ -14,6 +14,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric.cli._markup import safe
 from novafabric.registry.service import (
     AssetNotFoundError,
     InvalidLifecycleTransitionError,
@@ -84,29 +85,29 @@ def rollback_cmd(
             db_path=db_path,
         )
     except AssetNotFoundError as exc:
-        console.print(f"[red]Asset not found:[/red] {exc}")
+        console.print(f"[red]Asset not found:[/red] {safe(exc)}")
         raise typer.Exit(code=1)
     except (RollbackError, InvalidLifecycleTransitionError) as exc:
-        console.print(f"[red]Rollback failed:[/red] {exc}", soft_wrap=True)
+        console.print(f"[red]Rollback failed:[/red] {safe(exc)}", soft_wrap=True)
         raise typer.Exit(code=1)
     except PromotionBlockedError as exc:  # incl. DirectPromotionDeniedError (ADR-0312)
-        console.print(f"[red]Rollback refused:[/red] {exc}", soft_wrap=True)
+        console.print(f"[red]Rollback refused:[/red] {safe(exc)}", soft_wrap=True)
         raise typer.Exit(code=1)
 
     # Pretty confirmation table
-    table = Table(title=f"Rollback — {asset_name}", show_header=True)
+    table = Table(title=f"Rollback — {safe(asset_name)}", show_header=True)
     table.add_column("Action", style="bold")
     table.add_column("Version", style="cyan")
     table.add_column("Status after")
 
     table.add_row(
         "[yellow]Archived[/yellow]",
-        result["archived_version"],
+        safe(result["archived_version"]),
         "[yellow]archived[/yellow]",
     )
     table.add_row(
         "[green]Promoted[/green]",
-        result["restored_version"],
+        safe(result["restored_version"]),
         "[green]production[/green]",
     )
     console.print(table)
@@ -118,5 +119,5 @@ def rollback_cmd(
         )
     console.print(
         f"\n[green]✓ Rollback complete.[/green] "
-        f"actor={actor!r}  rollback_id={result['rollback_id']!r}"
+        f"actor={safe(repr(actor))}  rollback_id={safe(repr(result['rollback_id']))}"
     )

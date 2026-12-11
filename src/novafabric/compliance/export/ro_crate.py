@@ -34,6 +34,18 @@ from novafabric._capsule_fs import read_capsule_file, read_required_capsule_memb
 
 _OPERATION = "an RO-Crate export"
 
+#: The crate's own metadata member (RO-Crate 1.1 §"RO-Crate Metadata File").
+_METADATA_NAME = "ro-crate-metadata.json"
+
+
+class RoCrateReservedNameError(_capsule_fs.CapsuleEntryError):
+    """The capsule holds a top-level file named like the crate's own metadata.
+
+    Copied into the archive, it was a second ``ro-crate-metadata.json`` member, and a
+    ZIP reader takes the last member of a name: the capsule's file replaced the
+    metadata NovaFabric wrote. No archive is written.
+    """
+
 # Well-known capsule file names that become File entities in the crate graph.
 _CAPSULE_FILES = [
     "model-calls.jsonl",
@@ -126,6 +138,8 @@ def export_ro_crate(capsule_dir: Path, output_path: Path) -> Path:
         FileNotFoundError: If ``capsule_dir`` does not exist.
         CapsuleLinkError: The capsule holds a symbolic link, including one
             planted during the export. No archive is written.
+        RoCrateReservedNameError: The capsule holds a top-level
+            ``ro-crate-metadata.json``. No archive is written.
     """
     if not capsule_dir.exists():
         raise FileNotFoundError(
@@ -172,6 +186,11 @@ def export_ro_crate(capsule_dir: Path, output_path: Path) -> Path:
         for rel in listing.files
         if "/" not in rel or (rel.count("/") == 1 and rel.split("/")[0] in (".seal", "seal"))
     ]
+    if _METADATA_NAME in selected:
+        raise RoCrateReservedNameError(
+            f"{capsule_dir} holds a file named {_METADATA_NAME}, the name of the crate's "
+            "own metadata; refusing to export (it would replace the metadata in the archive)"
+        )
     payloads: dict[str, bytes] = {
         rel: read_capsule_file(listing.root, rel, operation=_OPERATION) for rel in selected
     }
@@ -193,7 +212,7 @@ def export_ro_crate(capsule_dir: Path, output_path: Path) -> Path:
     # Write ZIP
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("ro-crate-metadata.json", metadata_bytes)
+        zf.writestr(_METADATA_NAME, metadata_bytes)
         for rel, data in payloads.items():
             zf.writestr(rel, data)
 

@@ -241,8 +241,19 @@ def pillow_decoder(raw: bytes) -> tuple[int, int, list[float]]:
 # ── The diff ──────────────────────────────────────────────────────────────
 
 
-def _parts(capsule_dir: Path) -> list[dict[str, Any]]:
-    return [media for _, media in iter_media_parts(capsule_dir)]
+def _parts(capsule_dir: Path, label: str) -> list[dict[str, Any]]:
+    """Every media part of *capsule_dir*, or :class:`MediaDiffError` when they cannot be read.
+
+    ``iter_media_parts`` raises :class:`CapsuleEntryError` (``CapsuleRequiredFileError``)
+    for a ``model-calls.jsonl`` that is present but unusable: a link, a FIFO, a directory,
+    a file the process may not read. That escaped ``diff_media`` as a traceback, which
+    ``nova diff --media`` exited 1 on. Its parts are unknown, so no pair can be classified:
+    this is "cannot compare", like a missing capsule.
+    """
+    try:
+        return [media for _, media in iter_media_parts(capsule_dir)]
+    except CapsuleEntryError as exc:
+        raise MediaDiffError(f"cannot read the media parts of capsule {label}: {exc}") from exc
 
 
 def _blob_bytes(capsule_dir: Path, part: dict[str, Any]) -> bytes | None:
@@ -300,9 +311,10 @@ def diff_media(
     the distance is reported either way, so the classification can be disagreed with.
 
     Raises:
-        MediaDiffError: if a capsule directory is missing, or *perceptual* is requested without a
-            decoder. Returning exact-only results in that case would present "we could not look"
-            as "we looked and found nothing".
+        MediaDiffError: if a capsule directory is missing, its ``model-calls.jsonl`` is present
+            but cannot be read (a link, FIFO, directory or unreadable file), or *perceptual* is
+            requested without a decoder. Returning exact-only results in that case would
+            present "we could not look" as "we looked and found nothing".
     """
     dir_a, dir_b = Path(capsule_a), Path(capsule_b)
     for label, path in (("A", dir_a), ("B", dir_b)):
@@ -317,7 +329,7 @@ def diff_media(
     if threshold < 0:
         raise MediaDiffError("threshold must not be negative")
 
-    parts_a, parts_b = _parts(dir_a), _parts(dir_b)
+    parts_a, parts_b = _parts(dir_a, "A"), _parts(dir_b, "B")
     pairs: list[MediaPairDiff] = []
     for index in range(max(len(parts_a), len(parts_b))):
         part_a = parts_a[index] if index < len(parts_a) else None

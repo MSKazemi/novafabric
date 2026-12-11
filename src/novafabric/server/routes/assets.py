@@ -252,7 +252,7 @@ async def promote_asset(
     # body `actor` is ignored, so no writer can promote "as" someone else
     # (review server-18).
     actor = f"server:{_auth.subject}"
-    force = bool(body.get("force", False))
+    force = _bool_flag(body, "force")
 
     from novafabric.registry.service import (
         AssetNotFoundError,
@@ -310,6 +310,21 @@ async def promote_asset(
 
 
 # ---------- helpers ----------
+
+
+def _bool_flag(body: dict[str, Any], key: str) -> bool:
+    """A JSON boolean flag of *body*; absent or ``null`` is ``False``.
+
+    Anything else is a 400: ``bool("false")`` is ``True``, so coercing the raw
+    value turned ``"force": "false"`` into a forced promotion that skipped the
+    eval and significance gates.
+    """
+    value = body.get(key)
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise BadRequestError(f"{key} must be a JSON boolean (true or false), got {value!r}")
+    return value
 
 
 def _to_summary(row: dict[str, Any]) -> dict[str, Any]:

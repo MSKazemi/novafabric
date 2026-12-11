@@ -180,7 +180,13 @@ def verify_quorum(note: str, witness_pubkeys: dict[str, Ed25519PublicKey], k: in
     A cosignature counts only when its name is a known witness, its signature over
     the note body verifies under that witness's public key, and the witness has not
     already been counted (duplicate names never inflate the quorum).
+
+    Raises:
+        ValueError: *k* is below 1. A quorum of zero is met by a note no witness
+            signed, so it would answer True having verified nothing.
     """
+    if isinstance(k, bool) or not isinstance(k, int) or k < 1:
+        raise ValueError(f"quorum k must be an integer of at least 1, got {k!r}")
     body, cosigs = split_note(note)
     counted: set[str] = set()
     for cosig in cosigs:

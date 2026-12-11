@@ -31,9 +31,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from novafabric._capsule_fs import read_capsule_member_or_none
+
 logger = logging.getLogger(__name__)
 
 _ORPHAN_LABEL = "unknown"
+
+#: Upper bound on one capsule.json read during a spool scan (same cap as the
+#: other capsule manifest readers, e.g. ``_capsule_manifest.py``).
+_MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 
 
 class CyclicLineageError(Exception):
@@ -96,17 +102,29 @@ class CapsuleTreeAssembler:
             if not entry.is_dir():
                 continue
             manifest_path = entry / "capsule.json"
-            if not manifest_path.exists():
+            # Never through a link, never into a FIFO or device, never past
+            # _MAX_MANIFEST_BYTES: a plain read_text() here followed a planted
+            # symlink out of the spool and blocked forever on a FIFO (which
+            # hung `nova run show --with-children` and GET /api/runs/{id}/tree).
+            # A refused file is logged as capsule_file_not_followed and skipped.
+            text = read_capsule_member_or_none(
+                manifest_path,
+                operation="capsule tree assembly",
+                max_bytes=_MAX_MANIFEST_BYTES,
+            )
+            if text is None:
                 continue
             try:
-                data: dict[str, Any] = json.loads(
-                    manifest_path.read_text(encoding="utf-8")
-                )
-                run_id = data.get("run_id")
-                if run_id:
-                    manifests[run_id] = data
-            except Exception as exc:
+                data = json.loads(text)
+            except ValueError as exc:
                 logger.debug("tree_assembler: skipping %s: %s", manifest_path, exc)
+                continue
+            if not isinstance(data, dict):
+                logger.debug("tree_assembler: skipping %s: not a JSON object", manifest_path)
+                continue
+            run_id = data.get("run_id")
+            if isinstance(run_id, str) and run_id:
+                manifests[run_id] = data
         return manifests
 
     def get_children(self, parent_run_id: str) -> list[dict[str, Any]]:

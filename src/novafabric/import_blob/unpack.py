@@ -25,7 +25,10 @@ Expansion is bounded too (review storage-backup-15): the entry count, the total
 uncompressed size and the compression ratio are capped with the server ingest
 defaults (``server.config.IngestConfig``), checked from each member's header
 *before* its bytes are written, and members are streamed to disk, never read
-whole into memory.
+whole into memory. The extended headers ``tarfile`` reads whole into memory
+before it yields a member (pax and GNU long-name headers) are capped at
+:data:`MAX_EXTENDED_HEADER_BYTES` each, and a chain of them too deep to parse
+refuses the archive rather than raising ``RecursionError``.
 """
 
 from __future__ import annotations
@@ -57,6 +60,42 @@ DEFAULT_LIMITS = ExtractLimits()
 
 class UnpackError(Exception):
     """The archive (or one of its members) is unsafe or unreadable."""
+
+
+#: Largest pax or GNU long-name header body accepted. An honest one holds a path
+#: and a few numbers (the packer's are a few hundred bytes). ``tarfile`` reads
+#: such a body whole into memory before it yields the member the header
+#: describes, so the per-member budget never saw it: a ~2 MB ``.tar.gz`` whose
+#: one pax header expands to 2 GiB made ``nova import`` allocate 2 GiB.
+MAX_EXTENDED_HEADER_BYTES = 1024 * 1024
+
+_EXTENDED_HEADER_TYPES = frozenset(
+    {
+        tarfile.XHDTYPE,
+        tarfile.XGLTYPE,
+        tarfile.SOLARIS_XHDTYPE,
+        tarfile.GNUTYPE_LONGNAME,
+        tarfile.GNUTYPE_LONGLINK,
+    }
+)
+
+
+class _BoundedTarInfo(tarfile.TarInfo):
+    """A ``TarInfo`` that refuses an oversized extended header before reading it.
+
+    ``_proc_member`` is where ``tarfile`` (3.12 to 3.14) dispatches on the header
+    type, before ``_proc_pax`` / ``_proc_gnulong`` read the body. It is private,
+    so ``tests/import_blob/test_extended_header_bound.py`` pins that it exists.
+    """
+
+    def _proc_member(self, tf: tarfile.TarFile) -> tarfile.TarInfo:
+        if self.type in _EXTENDED_HEADER_TYPES and self.size > MAX_EXTENDED_HEADER_BYTES:
+            raise UnpackError(
+                f"extended tar header of {self.size} bytes exceeds "
+                f"{MAX_EXTENDED_HEADER_BYTES}; refused"
+            )
+        result: tarfile.TarInfo = super()._proc_member(tf)  # type: ignore[misc]
+        return result
 
 
 def _validate_member_name(name: str) -> PurePosixPath:
@@ -117,9 +156,11 @@ def _extract(fh: IO[bytes], compressed: int, resolved_target: Path, limits: Extr
     extracted = 0
     entries = 0
     total = 0
+    current = ""
     try:
-        with tarfile.open(fileobj=fh, mode="r|*") as tf:
+        with tarfile.open(fileobj=fh, mode="r|*", tarinfo=_BoundedTarInfo) as tf:
             for member in tf:
+                current = member.name
                 entries += 1
                 total += max(member.size, 0) if member.isreg() else 0
                 _check_budget(entries, total, compressed, limits)
@@ -151,4 +192,17 @@ def _extract(fh: IO[bytes], compressed: int, resolved_target: Path, limits: Extr
                     )
     except tarfile.TarError as exc:
         raise UnpackError(f"not a readable tar archive: {exc}") from exc
+    except RecursionError as exc:
+        # tarfile parses each pax header's successor recursively: a few hundred
+        # chained headers (a few hundred KiB, compressing to almost nothing)
+        # exhaust the stack. A refusal, not a traceback that skips the receipt.
+        raise UnpackError("archive chains too many extended tar headers; refused") from exc
+    except OSError as exc:
+        # A member whose path clashes with an earlier one (a file where a
+        # directory must go, or the reverse), a name the filesystem refuses, a
+        # full disk: the archive cannot be extracted. Raised as UnpackError so
+        # the importer records the member as failed and still writes its
+        # receipt, instead of a traceback that skips both.
+        where = f"member {current!r}" if current else "archive"
+        raise UnpackError(f"cannot extract {where}: {exc.strerror or exc}") from exc
     return extracted

@@ -18,6 +18,7 @@ from typing import Annotated, Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from novafabric.assure._honesty import HONESTY_LINE
 from novafabric.assure.impact import (
@@ -56,12 +57,17 @@ def report(
 ) -> None:
     """Aggregate per-run equivalence verdicts into an impact report."""
     if not corpus.is_file():
-        err_console.print(f"[red]Corpus not found:[/red] {corpus}")
+        err_console.print(f"[red]Corpus not found:[/red] {escape(str(corpus))}")
         raise typer.Exit(2)
     try:
         doc: Any = json.loads(corpus.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as exc:
+        err_console.print(
+            f"[red]Could not read corpus:[/red] {escape(str(corpus))} is not UTF-8 text"
+        )
+        raise typer.Exit(2) from exc
     except (OSError, json.JSONDecodeError) as exc:
-        err_console.print(f"[red]Could not read corpus:[/red] {exc}")
+        err_console.print(f"[red]Could not read corpus:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict):
         err_console.print("[red]Corpus must be a JSON object.[/red]")
@@ -85,13 +91,13 @@ def report(
             worst_n=worst_n,
         )
     except (ImpactError, ValueError) as exc:
-        err_console.print(f"[red]Cannot build the impact report:[/red] {exc}")
+        err_console.print(f"[red]Cannot build the impact report:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
     payload = built.model_dump(exclude_none=True)
     if out is not None:
         out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        console.print(f"[green]Report[/green] -> {out}")
+        console.print(f"[green]Report[/green] -> {escape(str(out))}")
     else:
         emit_json(json.dumps(payload))
 

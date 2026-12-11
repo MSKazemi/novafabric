@@ -51,6 +51,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from novafabric.context._refs import (
     ReceiptOrderError,
+    reject_extra_content,
     validate_digest,
 )
 
@@ -95,6 +96,11 @@ class ContextEntry(BaseModel):
     @classmethod
     def _check_digest(cls, v: object) -> str:
         return validate_digest(v, field="entry.digest")
+
+    @model_validator(mode="after")
+    def _no_extra_content(self) -> ContextEntry:
+        reject_extra_content(self.model_extra, where="entry")
+        return self
 
 
 class TokenBudget(BaseModel):
@@ -143,6 +149,8 @@ class ContextReceipt(BaseModel):
                     "a context manifest's order is the evidence and is never "
                     "re-sorted to fit (ADR-0143 NF-113)"
                 )
+        reject_extra_content(self.model_extra, where="receipt")
+        reject_extra_content(self.token_budget.model_extra, where="receipt.token_budget")
         return self
 
 

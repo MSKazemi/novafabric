@@ -201,7 +201,10 @@ gate as capture and size-bounded. A model/tool call that recorded a `log_level`
 (ADR-0127) also carries its OTel `SeverityNumber` projection as
 `novafabric.severity_number` / `novafabric.severity_text` (`debug`→5, `info`→9, `warn`→13,
 `error`→17; **experimental**); a call without a level gets neither attribute — no severity is
-fabricated. The OTLP ingest endpoint (`POST /api/otlp/v1/traces`) reads the pair back
+fabricated. The call streams are read without following a link: a `model-calls.jsonl` or
+`tool-calls.jsonl` that is a link, FIFO or device gives no spans (and a logged
+`capsule_file_not_followed` warning), and a line that is not a JSON object is skipped. The OTLP
+ingest endpoint (`POST /api/otlp/v1/traces`) reads the pair back
 (**experimental**, ADR-0127 P4 inbound): an exported span re-imported into a capsule keeps
 its `log_level` (recorded with `log_level_source: adapter`; an `ERROR` span status still
 wins when more severe). A span event's OTel `SeverityNumber` is consumed the same way
@@ -296,6 +299,34 @@ or defaulted to `chat`, `tool_name` when taken from the span name, call counts a
 - `host` and `env.lock`: these describe the **importing** machine, not the one that ran
   the agent
 
+**Unavailable** (not recorded, and not guessed): the command line and process output, span
+and parent ids, anything the exporter sampled out or never emitted, and whether the trace is
+complete. A span with no end time gets no `finished_at` and no `duration_ms`.
+**Estimated:** nothing. Ingest computes no estimate; a cost figure derived later is not part
+of what the export reported.
+
+**Missing, repeated and malformed spans (experimental).**
+
+| In the export | In the capsule |
+|---|---|
+| A span is missing | Its call is absent. Nothing reports the gap |
+| A span with no status, or no end time | `status: success`. The record schemas have no "unknown" status, so this does **not** show the operation succeeded |
+| The same span twice | Two calls. Span ids are not stored, so nothing is deduplicated |
+| Spans out of order | The same calls, written in export order |
+| A token count that is text, negative or fractional | Not recorded as usage; kept under `otlp.unmapped` |
+| `NaN` or `Infinity` | The string `"NaN"`, `"Infinity"` or `"-Infinity"` |
+| An attribute value nested more than 32 levels, or a body that is not valid JSON or protobuf | The whole export is refused with HTTP 400; nothing is written |
+
+**Size and time.** Both OTLP routes refuse a body over 16 MiB. Measured on one 12-thread
+laptop (three runs per size, signing off): 1,000 spans (0.36 MiB) took 0.7 s; 10,000
+(3.6 MiB) 4.4 s; 40,000 (14.5 MiB) about 18 s and 99 MiB of extra memory, giving an 11 MiB
+capsule. An OTLP exporter's default timeout is 10 s, so keep batches well below the cap: a
+retry of an export the server already accepted makes a second capsule.
+
+`tests/otel/test_synthetic_agent_evidence.py` runs one synthetic agent trace from export to
+offline verification against an expected outcome written by hand
+(`tests/fixtures/otlp/synthetic-agent/`).
+
 Content attributes are stored when the export carries them. The usual secret scan runs
 first and rewrites matches, so a copied value can differ from the export; it is not a
 general PII filter.
@@ -338,7 +369,7 @@ capsule: the call and event streams, `env.lock`, `assets.jsonl`,
 final pass rescans the finished capsule before it is digested and sealed. The
 rule pack matches known key formats (LLM providers, vector stores, AWS, GitHub,
 NovaFabric's own keys); a secret in a format it does not know is not detected —
-for example PEM private keys, JWTs, passwords and connection-string credentials.
+for example PEM private keys, JWTs and passwords outside a `user:password@` URL.
 The full list is in [what the scanner does not detect](architecture/run-capsule.md#what-the-scanner-detects-and-what-it-does-not),
 so read a clean proof as "scanned", not "secret-free". A capsule that lacks this
 proof is invalid to `nova validate` and cannot be exported as an Evidence
@@ -447,8 +478,9 @@ nova capture --runner slurm \
 > `nova capture`'s argv, readable with `ps` by every user on the host for the whole
 > run; it is then stored in the Kubernetes `Job` object, in `docker inspect`, or with
 > the SLURM/LSF job script (which `slurm` and `lsf` pipe to the scheduler on stdin,
-> never on a command line). On Kubernetes use a `Secret` bound to the pod's
-> `service_account`. See [`operator-guide.md`](operator-guide.md) §3.3–3.4,
+> never on a command line). On Kubernetes use `secret_env` (experimental),
+> `--runner-option secret_env=NAME=SECRET:KEY`, which references a `Secret` in the
+> Job's namespace instead of carrying the value. See [`operator-guide.md`](operator-guide.md) §3.3–3.4,
 > ADR-0270 and ADR-0311.
 
 Pass runner-specific options with `--runner-option key=value` (repeatable). All
@@ -531,6 +563,11 @@ same object; the patched methods take exactly the arguments the framework's do, 
 call (sync or async) is one capsule — a captured call that makes another, such as `kickoff_async` running `kickoff`,
 records into the outer capsule.
 
+An A2A call or a Google ADK invocation that ends without the framework telling the
+adapter (a transport error in A2A, an outside cancellation such as a timeout in ADK) is
+closed when the task that made it ends, as `status: partial` with
+`metadata.partial_reason` `cancelled` or `no_final_response`.
+
 **Evidence and sealing (since v0.105.0).** Every adapter finalizes its
 capsule through the same path as `nova capture`: secret scan, manifest redaction,
 residual pass, `lineage.jsonl`, `evidence_digests`, and a seal when a signing
@@ -597,7 +634,9 @@ tool body never runs. Unmatched or unservable calls are refused (fail closed), a
 mutation class that gates `--permissive` and `replay.yaml` `allow: true` is declared in
 `wrap_tools`. **Limits:** the Agents SDK has no documented way to skip a tool, so this
 replaces `FunctionTool.on_invoke_tool` — an undocumented seam, checked against
-`openai-agents` 0.17.x only; tools you do not pass through `wrap_tools` still run live; and
+`openai-agents` 0.17.x only; tools you do not pass through `wrap_tools` are observed
+through a separate private SDK helper since v0.109.0 (experimental, see
+[`cli-reference.md`](cli-reference.md)) and run live if a release renames it; and
 capsules from `register()` stay non-replayable (pseudo-command). Details:
 [`cli-reference.md`](cli-reference.md) §Agents SDK tool seam.
 
@@ -642,7 +681,8 @@ namespace defaults.
 
 **`kubernetes`.** Runs the workload as a Kubernetes `Job` via `kubectl`. Required
 options: `image`, `namespace`. Optional: `service_account`, `node_selector`,
-`resources`. Capsule artifacts are pulled back via `kubectl cp` after completion.
+`resources`. A copy-back with `kubectl cp` is attempted after completion; it fails once
+the pod has completed, and the capture's stderr says so.
 The job manifest enforces `privileged: false`, `hostNetwork: false`,
 `backoffLimit: 0` — no root, no host namespace, no silent retries. A failed status
 poll (an API-server blip, a throttled `kubectl`, an expired token) is retried until the
@@ -779,10 +819,10 @@ Clean output:
 With findings:
 
 ```
-! 01HXAY7M5JZ8R7K4P9DPBYK2WX: 2 findings (critical=1, high=1, medium=0, low=0)
+! 01HXAY7M5JZ8R7K4P9DPBYK2WX: 2 findings (critical=2, high=0, medium=0, low=0)
 rule_id          severity  target           strategy
 openai-api-key   critical  model-calls.jsonl  mask
-pii-email        high      outputs/stdout.txt  mask
+github-token     critical  outputs/stdout.txt  mask
 ```
 
 Use `--fail-on <severity>` to gate CI on severity level:
@@ -1181,6 +1221,9 @@ nova lineage time-travel <run-id> --asof 2026-05-01T00:00:00Z
 nova lineage time-travel registry:my-dataset@1.0.0 --asof 2026-04-15T12:00:00Z
 ```
 
+`--asof` is an ISO-8601 timestamp, compared as an instant: any offset works, and a value without
+one is read as UTC. A date alone means midnight UTC at the start of that day.
+
 Options: `--kind`, `--output` (same as `provenance`).
 
 ---
@@ -1304,7 +1347,10 @@ between flushes even below the batch-size threshold). **Not exactly-once:** a
 NATS message is acked once its edges are extracted, before the flush actually
 persists them — see the
 [CLI reference](cli-reference.md#nova-lineage-consume-experimental-cluster-scale)
-for the full flag list and delivery-semantics detail.
+for the full flag list and delivery-semantics detail. An event whose `event_id` is
+present but not a string, or whose edge endpoint (`run_id`, `parent_run_id` or
+`artifact_id`) is not a string, is skipped, logged and counted as malformed; the
+rest of its batch is kept.
 
 ## Trust layer
 
@@ -1323,7 +1369,8 @@ capsule whose `.seal` fails verification, in
 
 Re-scan a capsule and update its `redaction-proof.json`. Use this if you want
 to re-run the scanner with a different strategy, or if you received a capsule
-with potentially unscanned secrets.
+with potentially unscanned secrets. The rules match credentials (API keys and
+tokens), not personal data, and the proof is not signed.
 
 **Re-scan with default strategies** (mask in-place):
 
@@ -1331,12 +1378,12 @@ with potentially unscanned secrets.
 nova redact ~/.novafabric/capsules/01HX.../
 ```
 
-**Re-scan with strategy overrides.** Choose `mask` (default), `hash`
+**Re-scan with strategy overrides** (an unknown rule id exits 2). Choose `mask` (default), `hash`
 (SHA-256 first-8 hex chars), or `drop` (remove the field entirely):
 
 ```bash
 nova redact <capsule> --strategy-override openai-api-key:hash
-nova redact <capsule> --strategy-override pii-email:drop
+nova redact <capsule> --strategy-override github-token:drop
 ```
 
 **Mark a finding as an acknowledged false positive:**
@@ -1417,7 +1464,7 @@ evidence.zip
 > `NOVA_REKOR_URL` is set it uploads the run attestation's DSSE envelope to that
 > Rekor log and prints the entry id; when it is unset it prints a warning and the
 > export still exits 0. The bundle is always signed by `--key`. Sigstore keyless
-> signing is **planned**.
+> signing of the bundle is **planned**; capsule seals have it today (`nova seal sign --backend sigstore`, experimental).
 
 ---
 
@@ -1529,7 +1576,9 @@ extension field `extensions["io.novafabric.capture_method"] = "proxy"`.
 
 A transparent HTTP proxy for non-Python LLM clients. The client points its
 `*_BASE_URL` environment variable at the proxy; the proxy forwards to the
-upstream LLM API and records every call into `model-calls.jsonl`.
+upstream LLM API and records every call into `model-calls.jsonl`. Token-count
+requests (`/v1/messages/count_tokens`, `/v1/responses/input_tokens`) are
+forwarded but not recorded, because they are not model calls.
 
 ```bash
 # Terminal 1: start the proxy
@@ -1560,7 +1609,7 @@ export ANTHROPIC_BASE_URL=http://127.0.0.1:8765
 | `--upstream-url` | (required) | The LLM API base URL to forward to |
 | `--listen` | `127.0.0.1:8765` | Proxy listener address as `host:port` |
 | `--capsule-dir` | auto-allocated | Where to write `model-calls.jsonl`; falls back to `NOVAFABRIC_CAPSULE_DIR` |
-| `--upstream-timeout` | `60.0` | Timeout per upstream read, in seconds (httpx applies it to each connect/read, not to the whole call) |
+| `--upstream-timeout` | `60.0` | Timeout per upstream read, in seconds (httpx applies it to each read, not to the whole call). Connecting has its own, shorter limit: 5 s per upstream address, or this value if it is lower |
 
 **Streams are relayed as they arrive.** A request that asks for a stream
 (`"stream": true` in its JSON body, or `alt=sse` in its query, as Gemini uses)
@@ -1573,10 +1622,17 @@ relayed (including `retry-after`, `x-should-retry`, `x-ratelimit-*` and
 `request-id`, so client SDK retries see them).
 
 For the record, an SSE stream is merged into a synthesized non-streaming
-envelope, written when the stream ends. A stream that did not run to its end
+envelope, written when the stream ends. Replies of the OpenAI Chat Completions,
+OpenAI Responses (`/v1/responses`) and Anthropic Messages APIs are read into the
+reply text, tool calls, finish reason and token counts. For a Responses call, the
+request's `input` and `instructions` are not yet recorded. A stream that did not run to its end
 (the upstream failed part-way, or the client hung up, which closes the upstream
 stream) keeps what reached the client and is flagged
 `extensions."io.novafabric.stream_complete": false`.
+
+The proxy sends every call through one HTTP client, so upstream connections are
+reused; it stores no cookies. On a host whose IPv6 route silently drops packets,
+a new connection still waits up to 5 s on the IPv6 address before it tries IPv4.
 
 The proxy is base-URL override only. No TLS MITM, no local CA.
 
@@ -1841,6 +1897,8 @@ route `PUT /v0/assets/{id}/promote` (403 `promote_direct_denied`), and a `nova r
 version that was never in production all need an explicit `promote_direct` policy allow;
 `--force` does not bypass it. `PUT /v0/assets/{id}/promote` records the authenticated principal
 (`server:<subject>`) as `promoted_by`, as registration does; a request-body `actor` is ignored.
+Its `force` field must be a JSON boolean: any other value (the string `"false"` included) is a
+400.
 
 **Limit.** The trust list is the trust anchor. Anyone who can edit it — or who can set
 `NOVAFABRIC_PROMOTE_SIGNERS` / `NOVAFABRIC_HOME` for the process doing the approving — can bind

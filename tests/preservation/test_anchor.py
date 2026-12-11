@@ -663,3 +663,46 @@ def test_verify_append_only_rejects_a_changed_identity_algorithm_or_bound_root()
 def test_binding_a_previously_unbound_anchor_is_an_append() -> None:
     before = _anchor()
     verify_append_only(before, before.model_copy(update={"bound_root": digest_artifact("r")}))
+
+
+# ── A check's recorded digest is evidence, not just its flag ─────────────
+
+
+def test_a_match_claim_beside_a_different_digest_is_bit_rot() -> None:
+    # Same algorithm as the baseline, different digest, flag says "match":
+    # the record contradicts itself, and the digest is what was observed.
+    contradicting = FixityCheck(
+        checked_at="2027-01-01T00:00:00Z",
+        digest=digest_artifact("rotted"),
+        matches_original=True,
+    )
+    facet = append_fixity_check(_anchor(), contradicting)
+    assert fixity_status(facet) == "bit_rot_detected"
+    assert detected_bit_rot(facet) == [contradicting]
+
+
+def test_a_consistent_match_stays_intact() -> None:
+    facet = append_fixity_check(_anchor(), _check(True))
+    assert fixity_status(facet) == "intact"
+    assert detected_bit_rot(facet) == []
+
+
+def test_a_mismatch_verdict_beside_the_baseline_digest_still_counts() -> None:
+    # The flag is never overruled towards "intact".
+    check = FixityCheck(checked_at="2027-01-01T00:00:00Z", digest=ROOT, matches_original=False)
+    facet = append_fixity_check(_anchor(), check)
+    assert fixity_status(facet) == "bit_rot_detected"
+    assert detected_bit_rot(facet) == [check]
+
+
+def test_a_check_under_another_algorithm_is_judged_by_its_verdict() -> None:
+    # A sha512 digest cannot be compared with a sha256 baseline.
+    check = FixityCheck(
+        checked_at="2027-01-01T00:00:00Z",
+        alg="sha512",
+        digest=digest_artifact(SEALED_ARTIFACT, alg="sha512"),
+        matches_original=True,
+    )
+    facet = append_fixity_check(_anchor(), check)
+    assert fixity_status(facet) == "intact"
+    assert detected_bit_rot(facet) == []

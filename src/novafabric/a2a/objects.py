@@ -172,6 +172,17 @@ def _require(source: Mapping[str, Any], field: str, kind: str) -> Any:
     return source[field]
 
 
+def _entries(section: Any, kind: str) -> list[Mapping[str, Any]]:
+    """Return one input section as a list of objects; ``None`` means none."""
+    if section is None:
+        return []
+    if not isinstance(section, (list, tuple)) or not all(
+        isinstance(entry, Mapping) for entry in section
+    ):
+        raise A2AObjectsError(f"{kind}s must be a list of JSON objects")
+    return list(section)
+
+
 def map_task(task: Mapping[str, Any]) -> MappedTask:
     obj = MappedTask(
         task_id=str(_require(task, "id", "task")),
@@ -183,8 +194,8 @@ def map_task(task: Mapping[str, Any]) -> MappedTask:
 
 def map_message(message: Mapping[str, Any]) -> MappedMessage:
     parts = _require(message, "parts", "message")
-    if not isinstance(parts, list):
-        raise A2AObjectsError("message 'parts' must be a list")
+    if not isinstance(parts, list) or not all(isinstance(p, Mapping) for p in parts):
+        raise A2AObjectsError("message 'parts' must be a list of JSON objects")
     obj = MappedMessage(
         message_id=str(_require(message, "messageId", "message")),
         role=str(_require(message, "role", "message")),
@@ -227,6 +238,9 @@ def map_objects(
     Returns None when there is nothing to map, so a capsule with no A2A objects
     is byte-identical to one captured before this feature existed (I-3).
     """
+    tasks = _entries(tasks, "task")
+    messages = _entries(messages, "message")
+    artifacts = _entries(artifacts, "artifact")
     if not tasks and not messages and not artifacts:
         return None
 

@@ -8,9 +8,12 @@ capsule's ``energy-receipts.jsonl``. No subprocess, no Slurm.
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
+
+import pytest
 
 from novafabric.energy import Confidence, MeasurementSource
 from novafabric.energy._attribution import load_receipts
@@ -223,6 +226,34 @@ def test_zero_energy_does_not_claim_a_counter_it_never_probed(tmp_path):
     )
     assert receipt is not None
     assert list(receipt.hardware.counters_available) == []
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        b"not json\n",
+        b'{"action_ref": 1}\n',  # JSON, but not a receipt
+        b"\xff\n",
+        b'{"receipt_id": "cut',  # no newline: a write stopped part way
+    ],
+)
+def test_adding_a_receipt_keeps_every_line_the_file_held(tmp_path, held):
+    path = tmp_path / "energy-receipts.jsonl"
+    path.write_bytes(held)
+
+    receipt = capture_slurm_energy(
+        capsule_dir=tmp_path,
+        job_id="9",
+        sacct_output=_SACCT_OUTPUT,
+        run_id="r",
+        node_id="n1",
+    )
+
+    assert receipt is not None
+    lines = path.read_bytes().splitlines()
+    assert lines[0] == held.rstrip(b"\n")
+    assert len(lines) == 2
+    assert json.loads(lines[1])["receipt_id"] == receipt.receipt_id
 
 
 def test_zero_energy_is_measured_when_a_counter_is_confirmed(tmp_path):

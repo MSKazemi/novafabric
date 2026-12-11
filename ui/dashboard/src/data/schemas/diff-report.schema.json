@@ -111,7 +111,7 @@
               "items": {
                 "type": "string"
               },
-              "description": "What changed in a changed pair: request/response/provider/params (model call) or arguments/result/status (tool call)."
+              "description": "What changed in a changed pair: request/response/provider/params/status (model call) or arguments/result/status (tool call)."
             },
             "record_id_a": {
               "description": "model_call_id / tool_call_id of the call in run A, when recorded."

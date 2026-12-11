@@ -1,0 +1,66 @@
+# Derived evidence from a Kubernetes audit log
+
+**Status: experimental.** A Python API only; there is no `nova` command. Tested on synthetic
+data only, not on a real cluster (Kubernetes or OpenShift).
+
+An operator who is authorized to read the API server's audit log exports it (JSON lines of
+`audit.k8s.io/v1` events). NovaFabric reads that file, and optionally an OTLP/JSON trace
+export, and signs a derived statement. Nothing runs in the cluster and nothing is sent.
+
+```python
+from pathlib import Path
+
+from novafabric.evidence.k8s_audit import (
+    derive_k8s_audit_evidence,
+    verify_k8s_audit_evidence,
+)
+from novafabric.evidence.signing import LocalSigner
+
+signer = LocalSigner(Path("ed25519.pem"))
+envelope = derive_k8s_audit_evidence(
+    Path("audit.jsonl"),
+    namespaces=["agents"],
+    otlp_trace=Path("trace.json"),
+    signer=signer,
+)
+result = verify_k8s_audit_evidence(
+    envelope,
+    trusted_public_key_pem=Path("ed25519.pub.pem").read_bytes(),
+    audit_log=Path("audit.jsonl"),
+    otlp_trace=Path("trace.json"),
+)
+print(result.status, result.reasons)
+```
+
+## What is trusted
+
+The audit log and the trace are unsigned. The signature is yours, added after collection: it
+fixes the source digests and the derived records. It is not a signature by the cluster and it
+does not show that every action was logged. Keep the source files; the statement holds their
+digests, not their content.
+
+## Correlation
+
+A span is linked to an audit event only if it carries the same audit ID, in
+`http.response.header.audit-id`, `http.request.header.audit-id` or the custom `k8s.audit.id`.
+Nothing is joined by time or by name. A span whose audit ID has no record in scope is counted
+as a gap.
+
+## What is copied
+
+Audit ID, stages, verb, user and impersonated user names, namespace, resource, object name and
+UID, resource version, response code, authorization decision, source timestamps and line
+numbers. Request and response bodies, request URIs, source addresses, user agents and groups
+are not copied. User and object names can be sensitive; handle the statement accordingly.
+
+## Results
+
+| Status | When |
+|---|---|
+| `PASS` | Trusted signer, sources unchanged, records re-derive, no gap found |
+| `UNKNOWN` | No trusted key, a source not supplied or unreadable, unusable or duplicate lines, a truncated last line, a request with no final stage, an unmatched span, or nothing in scope |
+| `INVALID` | Bad signature or another signer, a changed source, events that contradict each other |
+
+`PASS` cannot detect whole lines removed from the log before it was ingested.
+
+Limits: audit log 64 MiB and 50,000 lines (1 MiB each), trace 16 MiB. Split larger exports.

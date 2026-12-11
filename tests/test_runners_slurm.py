@@ -589,3 +589,22 @@ class TestSlurmTerminalStateIsAuthoritative:
             result = SlurmRunner().run(spec)
         assert result.exit_code == 143  # 128 + SIGTERM
         assert result.runner_status == "killed"
+
+
+def test_extra_env_pythonpath_goes_behind_the_capture_loader(tmp_path: Path) -> None:
+    script = _build_batch_script(
+        ["true"], {"PYTHONPATH": "/from/env"}, tmp_path / "capsule",
+        {"PYTHONPATH": "/operator/lib"},
+    )
+    exports = [line for line in script.splitlines() if line.startswith("export PYTHONPATH=")]
+    assert exports[-1] == f"export PYTHONPATH={tmp_path / 'capsule'}:/operator/lib"
+
+
+@pytest.mark.parametrize(("timeout_s", "minutes"), [(119.0, 2), (120.0, 2), (30.0, 1)])
+def test_time_limit_is_never_shorter_than_the_timeout(
+    tmp_path: Path, timeout_s: float, minutes: int
+) -> None:
+    argv = TestSlurmRunnerArgvShape()._capture_argv(_spec(
+        tmp_path, ["echo"], runner_options={"partition": "gpu"}, timeout_s=timeout_s,
+    ))
+    assert f"--time={minutes}" in argv

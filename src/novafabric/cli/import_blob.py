@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Annotated, Optional
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 if TYPE_CHECKING:
     from novafabric.import_blob.service import ImportOutcome
@@ -133,7 +134,7 @@ def import_cmd(
         try:
             pem = public_key.read_bytes()
         except OSError as exc:
-            err_console.print(f"[red]Cannot read --public-key:[/red] {exc}")
+            err_console.print(f"[red]Cannot read --public-key:[/red] {escape(str(exc))}")
             raise typer.Exit(code=EXIT_USAGE)
 
     if allow_unsigned:
@@ -153,7 +154,7 @@ def import_cmd(
             reindex=not no_reindex,
         )
     except ImportUsageError as exc:
-        err_console.print(f"[red]Error:[/red] {exc}")
+        err_console.print(f"[red]Error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=EXIT_USAGE)
 
     receipt = outcome.receipt
@@ -167,6 +168,10 @@ def import_cmd(
 
 
 def _print_summary(outcome: ImportOutcome) -> None:
+    # Problems, capsule ids and failure details carry text from the export
+    # (manifest values, archive member names): escape them so a `[/x]` in a
+    # capsule id is shown as typed, never parsed as Rich markup (a stray
+    # closing tag raised MarkupError after the receipt was written).
     receipt = outcome.receipt
     counts = receipt.counts
     verification = receipt.verification
@@ -177,7 +182,7 @@ def _print_summary(outcome: ImportOutcome) -> None:
             "nothing imported"
         )
         for problem in verification.problems:
-            err_console.print(f"  [red]•[/red] {problem}")
+            err_console.print(f"  [red]•[/red] {escape(problem)}")
     else:
         label = "[cyan]DRY RUN[/cyan] — would import" if receipt.dry_run else "Imported"
         console.print(
@@ -188,21 +193,22 @@ def _print_summary(outcome: ImportOutcome) -> None:
         for member in receipt.members:
             if member.action == "collision":
                 console.print(
-                    f"  [red]collision:[/red] {member.capsule_id} — local capsule "
+                    f"  [red]collision:[/red] {escape(member.capsule_id)} — local capsule "
                     "differs from the batch (never overwritten; see receipt for "
                     "both hashes)"
                 )
             elif member.action == "failed":
                 console.print(
-                    f"  [red]failed:[/red] {member.capsule_id} — {member.detail}"
+                    f"  [red]failed:[/red] {escape(member.capsule_id)} — "
+                    f"{escape(str(member.detail))}"
                 )
         if receipt.reindex.errors:
             for error in receipt.reindex.errors:
-                err_console.print(f"  [yellow]reindex:[/yellow] {error}")
+                err_console.print(f"  [yellow]reindex:[/yellow] {escape(error)}")
 
     console.print(f"  import_id:    {receipt.import_id}")
     if receipt.export_id:
-        console.print(f"  export_id:    {receipt.export_id}")
+        console.print(f"  export_id:    {escape(receipt.export_id)}")
     console.print(f"  verification: {verification.mode} / {verification.status}")
     if outcome.receipt_path is not None:
-        console.print(f"  receipt:      {outcome.receipt_path}")
+        console.print(f"  receipt:      {escape(str(outcome.receipt_path))}")

@@ -65,6 +65,7 @@ from novafabric.serve import csp as _csp
 from novafabric.serve import paths as _serve_paths
 from novafabric.serve import reports as _reports
 from novafabric.serve.aggregates import AggregateCondition, computable, refuse
+from novafabric.serve.aibom_check import aibom_state
 from novafabric.serve.auth import (
     extract_bearer,
     is_localhost_host,
@@ -72,6 +73,7 @@ from novafabric.serve.auth import (
     token_matches,
 )
 from novafabric.serve.authz import build_authz_dependency, record_scope
+from novafabric.serve.body_limits import BodyLimitMiddleware, max_body_bytes
 from novafabric.serve.capsule_loader import (
     CAPTURE_INCOMPLETE_FIELD,
     IncompleteRunCounter,
@@ -200,6 +202,37 @@ def _effective_scope_label(record: dict[str, Any]) -> str:
     return held.value if held is not None else "none"
 
 
+def _utc_bound(value: Any, *, end_of_day: bool = False) -> _dt.datetime | None:
+    """An inclusive date-range bound in UTC; ``None`` when *value* is empty.
+
+    An offset is converted to UTC and a time without one is read as UTC. A bare
+    date is that day's first instant, or its last one with ``end_of_day``.
+    """
+    if not value:
+        return None
+    text = str(value).rstrip("Z")
+    try:
+        day = _dt.date.fromisoformat(text)
+    except ValueError:
+        moment = _dt.datetime.fromisoformat(text)
+    else:
+        edge = _dt.time.max if end_of_day else _dt.time.min
+        moment = _dt.datetime.combine(day, edge)
+    if moment.tzinfo is None:
+        return moment.replace(tzinfo=_dt.UTC)
+    return moment.astimezone(_dt.UTC)
+
+
+def _number_field[N: (int, float)](
+    body: dict[str, Any], key: str, default: N, cast: type[N]
+) -> N:
+    """``body[key]`` as a number; a value that is not one is a 422, not a 500."""
+    try:
+        return cast(body.get(key, default))
+    except (TypeError, ValueError, OverflowError):
+        raise HTTPException(status_code=422, detail=f"{key} must be a number") from None
+
+
 def _validate_bundle_id(bundle_id: str) -> None:
     """Reject any evidence bundle_id that is not a safe path segment."""
     if not _BUNDLE_ID_RE.match(bundle_id):
@@ -263,19 +296,24 @@ _decode_cursor = decode_keyset
 # ---------- SSE event bus (B-3) ----------
 
 class _RunEventBus:
-    """Thread-safe in-memory broadcast bus for new-run SSE events."""
+    """Thread-safe in-memory broadcast bus for new-run SSE events.
+
+    Each subscriber has a bounded queue. One that falls behind loses its place:
+    its queue is emptied, it is unsubscribed and ``None`` is left as the only
+    item, which tells it to reload its list (the stream has no replay).
+    """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._queues: list[asyncio.Queue[dict[str, Any]]] = []
+        self._queues: list[asyncio.Queue[dict[str, Any] | None]] = []
 
-    def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
-        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=64)
+    def subscribe(self) -> asyncio.Queue[dict[str, Any] | None]:
+        q: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=64)
         with self._lock:
             self._queues.append(q)
         return q
 
-    def unsubscribe(self, q: asyncio.Queue[dict[str, Any]]) -> None:
+    def unsubscribe(self, q: asyncio.Queue[dict[str, Any] | None]) -> None:
         with self._lock:
             try:
                 self._queues.remove(q)
@@ -289,7 +327,17 @@ class _RunEventBus:
             try:
                 q.put_nowait(run)
             except asyncio.QueueFull:
-                pass  # slow consumer — drop rather than block
+                self._drop(q)  # slow consumer — never block, never lose silently
+
+    def _drop(self, q: asyncio.Queue[dict[str, Any] | None]) -> None:
+        """Unsubscribe *q* and replace its backlog with the resync marker."""
+        self.unsubscribe(q)
+        while not q.empty():
+            try:
+                q.get_nowait()
+            except asyncio.QueueEmpty:  # pragma: no cover — consumer raced us
+                break
+        q.put_nowait(None)
 
 
 # NOTE: the bus is instantiated **per app** inside create_app(), not here. A
@@ -728,16 +776,16 @@ def _cost_report_from_capsules(
     import datetime as _dt
 
     cutoff = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=days)
-    try:
-        from novafabric.cost.interceptor import CostInterceptor
-
-        price_table = CostInterceptor.PRICE_TABLE
-    except Exception:  # noqa: BLE001 — pricing must never break the report
-        price_table = {}
+    from novafabric.cost.pricing_catalog import (  # noqa: PLC0415
+        load_merged_catalog,
+        usd_cost_for_model_call_record,
+    )
 
     agg: dict[str, dict[str, Any]] = {}
     if not capsule_dir.is_dir():
         return agg
+    # The same catalog and per-call pricing as `nova cost estimate`.
+    catalog = load_merged_catalog()
     # No link is followed: a linked capsule entry is never listed, and a linked
     # or special model-calls.jsonl reads as no records (record_roles).
     for cdir in iter_capsule_dirs(capsule_dir, markers=("model-calls.jsonl",)):
@@ -756,8 +804,8 @@ def _cost_report_from_capsules(
             if when is not None and when < cutoff:
                 continue
             model = (
-                rec.get("gen_ai.request.model")
-                or rec.get("gen_ai.response.model")
+                rec.get("gen_ai.response.model")
+                or rec.get("gen_ai.request.model")
                 or ""
             )
             if not model:
@@ -771,26 +819,29 @@ def _cost_report_from_capsules(
             )
             entry = agg.setdefault(
                 model,
-                {"calls": 0, "tokens_in": 0, "tokens_out": 0},
+                {
+                    "calls": 0,
+                    "tokens_in": 0,
+                    "tokens_out": 0,
+                    "cost_usd": 0.0,
+                    "unpriced_calls": 0,
+                },
             )
             entry["calls"] += 1
             entry["tokens_in"] += tok_in
             entry["tokens_out"] += tok_out
+            cost = usd_cost_for_model_call_record(rec, catalog)
+            if cost is None:
+                entry["unpriced_calls"] += 1
+            else:
+                entry["cost_usd"] += cost
 
-    for model, entry in agg.items():
-        prices = price_table.get(model)
-        if prices:
-            inp, outp = prices
-            cost = (entry["tokens_in"] / 1000.0) * inp + (
-                entry["tokens_out"] / 1000.0
-            ) * outp
-        else:
-            cost = 0.0
-        # A model missing from PRICE_TABLE costs $0.00 here, which is not the
-        # same claim as "this model was free".  Callers must be able to tell the
-        # two apart, so record it rather than let a zero pass for a measurement.
-        entry["priced"] = bool(prices)
-        entry["cost_usd"] = round(cost, 6)
+    for entry in agg.values():
+        # An unpriced call adds $0.00, which is not the same claim as "this
+        # call was free".  Callers must be able to tell the two apart, so record
+        # it rather than let a zero pass for a measurement.
+        entry["priced"] = not entry["unpriced_calls"]
+        entry["cost_usd"] = round(entry["cost_usd"], 6)
         entry["estimated_tokens"] = entry["tokens_in"] + entry["tokens_out"]
     return agg
 
@@ -975,6 +1026,10 @@ def create_app(
         dependencies=[Depends(build_authz_dependency(token))],
     )
 
+    # Added first, so it is innermost: the host guard and the response headers
+    # wrap its 413 like any other answer.
+    app.add_middleware(BodyLimitMiddleware, limit=max_body_bytes())
+
     # CORS: only same-origin and localhost dev servers (Astro at :4321 by default)
     app.add_middleware(
         CORSMiddleware,
@@ -1126,8 +1181,9 @@ def create_app(
         t: str | None = Query(default=None, alias="token"),
         authorization: str | None = Header(default=None),
     ) -> str:
-        # Bearer-first: when an Authorization header is present it is authoritative;
-        # the ?token= query form stays supported for the SPA and existing links.
+        # Bearer-first: when an Authorization header is present it is authoritative.
+        # ``t`` only ever arrives on QUERY_TOKEN_STREAM_ROUTES: refuse_query_token
+        # strips ?token= from every other plain HTTP request before routing.
         candidate = extract_bearer(authorization) or t
         if not candidate:
             raise HTTPException(
@@ -1623,13 +1679,17 @@ def create_app(
 
         engine = SuggestionEngine()
         try:
+            # The engine reads db_path=None as "do not filter", not "the default".
             suggestions = engine.analyze_recent(
-                capsule_dir, db_path=db_path, limit=capsule_limit
+                capsule_dir,
+                db_path=db_path or _nf_paths.registry_db_path(),
+                limit=capsule_limit,
             )
+            analyzed = min(capsule_limit, len(iter_capsule_dirs(capsule_dir)))
         except Exception:  # noqa: BLE001 — never 500 on a hints endpoint
-            suggestions = []
+            suggestions, analyzed = [], 0
         return {
-            "total_capsules_analyzed": capsule_limit,
+            "total_capsules_analyzed": analyzed,
             "suggestions": [
                 {
                     "asset_type": s.asset_type,
@@ -2037,6 +2097,8 @@ def create_app(
         """Server-Sent Events stream of new run summaries.
 
         Emits ``data: <run_json>\\n\\n`` whenever a new run capsule is detected.
+        A client that falls more than 64 runs behind gets ``event: resync`` and
+        the stream ends: it must reconnect and reload its run list.
         The token is validated inline (SSE cannot use streaming + Depends easily).
         """
         # The same check as every other route, issued (ADR-0252) tokens included:
@@ -2059,6 +2121,9 @@ def create_app(
                 while True:
                     try:
                         run = await asyncio.wait_for(q.get(), timeout=15.0)
+                        if run is None:  # events were lost for this client
+                            yield "event: resync\ndata: {}\n\n"
+                            return
                         payload = json.dumps(run, separators=(",", ":"))
                         yield f"data: {payload}\n\n"
                     except asyncio.TimeoutError:
@@ -2794,6 +2859,7 @@ def create_app(
         import zipfile
 
         from novafabric.evidence.bundle_verify import (  # noqa: PLC0415
+            _MEMBER_READ_ERRORS,
             BundleArchiveError,
             BundleTooLargeError,
             read_bundle_manifest,
@@ -2835,17 +2901,21 @@ def create_app(
                 # DSSE envelope
                 dsse_path = "attestations/run.intoto.json"
                 if dsse_path in names:
-                    envelope_raw = _json.loads(
-                        _bounded_member(zf, dsse_path, _EVIDENCE_MEMBER_MAX_BYTES)
-                    )
-                    dsse_envelope = envelope_raw
+                    raw = _bounded_member(zf, dsse_path, _EVIDENCE_MEMBER_MAX_BYTES)
+                    try:
+                        envelope_raw = _json.loads(raw)
+                    except (ValueError, RecursionError):
+                        envelope_raw = None  # the verdict already says unverified
+                    if isinstance(envelope_raw, dict):
+                        dsse_envelope = envelope_raw
                     # Decode payload field (base64)
-                    payload_b64 = envelope_raw.get("payload", "")
+                    payload_b64 = dsse_envelope.get("payload", "")
                     if payload_b64:
                         try:
-                            dsse_statement = _json.loads(base64.b64decode(payload_b64 + "=="))
+                            decoded = _json.loads(base64.b64decode(payload_b64 + "=="))
                         except Exception:  # noqa: BLE001
-                            dsse_statement = {}
+                            decoded = None
+                        dsse_statement = decoded if isinstance(decoded, dict) else {}
 
                 # File list
                 files = sorted(
@@ -2855,7 +2925,7 @@ def create_app(
                     ],
                     key=lambda f: f["path"],
                 )
-        except zipfile.BadZipFile:
+        except _MEMBER_READ_ERRORS:
             raise HTTPException(status_code=422, detail=f"Bundle '{bundle_id}' is not a valid ZIP.")
 
         timestamp = manifest.get("created_at") or manifest.get("timestamp") or ""
@@ -2973,10 +3043,12 @@ def create_app(
         """NovaSeal Merkle-log check of the *local* capsules of the signed runs.
 
         ``(log_integrity_ok, seal_available)``: False when any local sealed capsule
-        of a signed run fails its log check, True when at least one was checked and
-        none failed, ``None`` when NovaSeal is not configured or no local sealed
-        capsule exists. This checks capsules on this host, not the bundle's copies;
-        those are covered by their signed run subjects.
+        of a signed run fails its log check, or the signing profile or a check
+        raises (the reason and the exception type are appended to *errors*), True
+        when at least one was checked and none failed, ``None`` when NovaSeal is
+        not configured or no local sealed capsule exists.
+        This checks capsules on this host, not the bundle's copies; those are
+        covered by their signed run subjects.
         """
         log_integrity_ok: bool | None = None
         seal_available = False
@@ -2986,18 +3058,34 @@ def create_app(
             if profile is not None:
                 seal_available = True
                 for run_id in run_ids:
-                    run_ok = _local_run_log_ok(run_id, profile, errors)
+                    try:
+                        run_ok = _local_run_log_ok(run_id, profile, errors)
+                    except Exception as exc:  # noqa: BLE001 — unchecked is not a pass
+                        errors.append(
+                            f"run {run_id}: "
+                            + client_error_text(exc, where="capsule verification")
+                            + f" [{type(exc).__name__}]"
+                        )
+                        run_ok = False
                     if run_ok is not None:
                         log_integrity_ok = run_ok and log_integrity_ok is not False
-        except Exception:  # noqa: BLE001
-            pass  # NovaSeal not configured or unavailable
+        except Exception as exc:  # noqa: BLE001 — as the run verify route
+            # "Not configured" returns None above; anything raised is a failure.
+            errors.append(
+                "NovaSeal config: "
+                + client_error_text(exc, where="loading the NovaSeal signing profile")
+                + f" [{type(exc).__name__}]"
+            )
+            return False, True
         return log_integrity_ok, seal_available
 
     def _local_run_log_ok(run_id: str, profile: Any, errors: list[str]) -> bool | None:
         """Log check of the local sealed capsule *run_id*; None when there is none."""
         try:
             cdir = _resolve_capsule(run_id, capsule_dir)
-        except HTTPException:
+        except HTTPException as exc:
+            if exc.status_code == 403:
+                raise  # present but refused: not the same as absent
             return None
         if not (cdir / ".seal").is_dir():
             return None
@@ -3054,6 +3142,10 @@ def create_app(
             ancestors = store.time_travel(ref, asof=at)
         except AttributeError:
             ancestors = None  # backend doesn't support it
+        except ValueError:
+            raise HTTPException(
+                status_code=400, detail="'at' is not an ISO-8601 timestamp"
+            ) from None
         return {
             "ref": ref,
             "at": at,
@@ -3274,7 +3366,7 @@ def create_app(
                 result = ingest_otlp_json(json.loads(body))
         except OTLPIngestError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        except (ValueError, RecursionError) as exc:  # bad JSON, encoding or depth
             raise HTTPException(status_code=400, detail=f"invalid JSON body: {exc}") from exc
 
         if result.genai_spans == 0:
@@ -3716,8 +3808,8 @@ def create_app(
         """Compare two EvalResult JSON objects for regression — mirrors `nova eval compare`."""
         baseline_json: str = body.get("baseline_json", "")
         candidate_json: str = body.get("candidate_json", "")
-        alpha: float = float(body.get("alpha", 0.05))
-        min_samples: int = int(body.get("min_samples", 5))
+        alpha: float = _number_field(body, "alpha", 0.05, float)
+        min_samples: int = _number_field(body, "min_samples", 5, int)
         if not baseline_json.strip():
             raise HTTPException(status_code=422, detail="baseline_json is required")
         if not candidate_json.strip():
@@ -4363,13 +4455,47 @@ def create_app(
         cdir = _resolve_capsule(run_id, capsule_dir)
         try:
             from novafabric.capture.secrets import SecretScannerV0
-            from novafabric.cli.redact import _read_proof, _write_proof
+            from novafabric.cli.redact import _read_proof, _run_id_for_capsule, _write_proof
         except ImportError as e:
             raise HTTPException(status_code=501, detail=f"redact module unavailable: {e}")
 
-        proof_path = cdir / "redaction-proof.json"
+        # The proof is bound to the capsule's own run id, as `nova redact` does:
+        # the URL segment is the directory name, which may have been renamed.
         try:
-            scanner = SecretScannerV0(capsule_dir=cdir, run_id=run_id, strategy_overrides=None)
+            proof_run_id = _run_id_for_capsule(cdir)
+        except Exception as e:  # noqa: BLE001 — no usable manifest: keep the old binding
+            logger.warning(
+                "redact: %s has no usable run_id (%s); binding the proof to the directory name",
+                cdir.name,
+                type(e).__name__,
+            )
+            proof_run_id = run_id
+
+        proof_path = cdir / "redaction-proof.json"
+        # A prior proof is read before the scan: if it cannot be used, nothing is
+        # written, so what it recorded (unsafe_skips included) is not dropped.
+        prior: dict[str, Any] = {}
+        if os.path.lexists(proof_path):
+            try:
+                prior = _read_proof(proof_path)
+            except Exception as e:  # noqa: BLE001 — typer.Exit from the CLI helper
+                detail = (
+                    "redaction-proof.json cannot be used: expected a regular file "
+                    "holding a redaction proof with a findings list"
+                )
+                audit.append(
+                    action="redact",
+                    args={"run_id": run_id},
+                    cli_equivalent=f"nova redact {cdir}",
+                    actor_token_fp=actor_fp,
+                    result="error",
+                    error=repr(e),
+                )
+                raise HTTPException(status_code=409, detail=detail)
+        try:
+            scanner = SecretScannerV0(
+                capsule_dir=cdir, run_id=proof_run_id, strategy_overrides=None
+            )
             proof = scanner.scan_and_redact()
         except Exception as e:  # noqa: BLE001
             audit.append(
@@ -4383,13 +4509,8 @@ def create_app(
             raise HTTPException(status_code=500, detail=client_error_text(e, where="redaction"))
 
         # Preserve any prior unsafe_skips
-        if proof_path.exists():
-            try:
-                prior = _read_proof(proof_path)
-                if prior.get("unsafe_skips"):
-                    proof["unsafe_skips"] = prior["unsafe_skips"]
-            except Exception:  # noqa: BLE001
-                pass
+        if prior.get("unsafe_skips"):
+            proof["unsafe_skips"] = prior["unsafe_skips"]
         _write_proof(proof_path, proof)
 
         findings = len(proof.get("findings", []))
@@ -5178,10 +5299,20 @@ def create_app(
         run_id: str,
         vocabulary: str = "eu-ai-act/2024.1.0",
     ) -> dict[str, Any]:
-        """Classify an AI system risk tier inferred from a Run Capsule."""
+        """Classify the AI system declared in a capsule's ``asset`` block.
+
+        ``asset.domain`` and ``asset.description`` are required, as for ``nova
+        classify from-capsule``: without them the answer is a 422 that names
+        them and no tier. All three bundled vocabularies are applied on every
+        call; ``result.vocabulary_version`` names them. 400 when ``capsule.yaml``
+        is not a YAML mapping.
+        """
         try:
+            from novafabric.governance.capsule_record import (
+                CapsuleSystemError,
+                record_from_manifest,
+            )
             from novafabric.governance.classifier import RiskTierClassifier
-            from novafabric.governance.models import AISystemRecord
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
@@ -5201,30 +5332,20 @@ def create_app(
         manifest_text = read_required_capsule_text(
             capsule_path, "capsule.yaml", operation="nova serve"
         )
+        import yaml as _yaml
+
         try:
-            import yaml as _yaml
-            manifest: dict[str, Any] = {}
-            if manifest_text is not None:
-                raw = _yaml.safe_load(manifest_text)
-                if isinstance(raw, dict):
-                    manifest = raw
-        except Exception:
-            manifest = {}
+            manifest: Any = _yaml.safe_load(manifest_text or "")
+        except (_yaml.YAMLError, ValueError, RecursionError):  # ValueError: bad date
+            manifest = None
+        if not isinstance(manifest, dict):
+            raise HTTPException(status_code=400, detail="capsule.yaml is not a YAML mapping")
 
-        # Build a minimal AISystemRecord from capsule metadata.
-        # All fields default to safe/general-purpose values so the classifier
-        # can always return a result; operators refine via the CLI for detailed reports.
-        cmd_parts = manifest.get("command", []) or []
-        cmd_snippet = " ".join(str(p) for p in cmd_parts[:3]) if cmd_parts else "captured run"
-        asset_name = manifest.get("asset_name") or manifest.get("run_id", run_id)
-
-        record = AISystemRecord(
-            name=str(asset_name)[:60],
-            description=f"Captured run: {cmd_snippet}",
-            use_case_domain="general",
-            deployment_context="captured_run",
-            is_general_purpose=True,
-        )
+        try:
+            record = record_from_manifest(manifest, str(manifest.get("run_id", capsule_path.name)))
+        except CapsuleSystemError as exc:
+            # 422 and no tier. The message names fields, never their values.
+            raise HTTPException(status_code=422, detail=str(exc)) from None
 
         try:
             classifier = RiskTierClassifier()
@@ -5238,11 +5359,13 @@ def create_app(
         return {
             "run_id": run_id,
             "vocabulary": vocabulary,
-            "result": result.model_dump(),
+            "result": result.model_copy(
+                update={"classification_capsule_id": capsule_path.name}
+            ).model_dump(),
             "note": (
-                "Classification uses minimal capsule metadata. "
-                "For accurate results, run `nova classify from-capsule <path> --vocabulary "
-                + vocabulary + "` with a fully-populated system description."
+                "Classified from the capsule's asset block with all bundled vocabularies. "
+                "To describe the system in full, run `nova classify run --input "
+                "<system.yaml>`."
             ),
         }
 
@@ -5440,6 +5563,17 @@ def create_app(
             raise HTTPException(
                 status_code=409, detail=f"examiner export failed: {exc}"
             ) from exc
+        except FileNotFoundError as exc:
+            # PCCPExporter raises it for a run or baseline with no manifest.
+            if format != "pccp":
+                raise HTTPException(
+                    status_code=500,
+                    detail=client_error_text(exc, where="examiner export"),
+                ) from exc
+            raise HTTPException(
+                status_code=404,
+                detail="no capsule manifest (capsule.yaml) for the run or its baseline",
+            ) from exc
         except Exception as exc:
             raise HTTPException(
                 status_code=500,
@@ -5451,6 +5585,32 @@ def create_app(
     def _seal_db_path() -> Path:
         from novafabric.trust.novaseal.config import resolve_merkle_db_path
         return resolve_merkle_db_path()
+
+    def _policy_bypass_limit() -> float | None:
+        """The latest policy's bypass limit in hours, or None when none can be read.
+
+        Reads the store the verify route reads, and does not create a missing one.
+        """
+        from novafabric.promote.exceptions import PolicyNotFoundError  # noqa: PLC0415
+        from novafabric.promote.policy_store import PolicyStore  # noqa: PLC0415
+        from novafabric.promote.predicates import stored_bypass_limit_hours  # noqa: PLC0415
+        from novafabric.trust.novaseal.config import SealConfigError  # noqa: PLC0415
+
+        try:
+            path = _seal_db_path()
+            if not path.is_file():
+                return None
+            store = PolicyStore(path)
+            try:
+                return stored_bypass_limit_hours(store.get_latest())
+            finally:
+                store.close()
+        except (SealConfigError, PolicyNotFoundError, ValueError, OSError, sqlite3.Error) as exc:
+            logging.getLogger(__name__).warning(
+                "bypass duration not checked: no promotion policy could be read (%s)",
+                type(exc).__name__,
+            )
+            return None
 
     def _default_policy_db_or_http() -> Path:
         """The default promotion-policy store (the resolved NovaSeal log), or 422."""
@@ -5807,8 +5967,11 @@ def create_app(
         finally:
             policy_store.close()
 
-        if result.passed:
-            check_results: list[dict[str, Any]] = [
+        check_results: list[dict[str, Any]]
+        if result.bypass_used:
+            check_results = []  # the five checks did not run
+        elif result.passed:
+            check_results = [
                 {"check": i + 1, "name": name, "passed": True, "message": "ok"}
                 for i, name in enumerate(_SEAL_CHECK_NAMES)
             ]
@@ -5837,6 +6000,8 @@ def create_app(
             "passed": result.passed,
             "exit_code": result.exit_code,
             "message": result.message,
+            # True when an active bypass decided `passed`; no check ran.
+            "bypass_used": result.bypass_used,
             "check_results": check_results,
             # cli-b-01: whether the signed capsule digest was recomputed from the capsule.
             "content_checked": result.content_checked,
@@ -5883,7 +6048,7 @@ def create_app(
         )
 
         reason: str = body.get("reason", "")
-        duration_hours: int = int(body.get("duration_hours", 24))
+        duration_hours: int = _number_field(body, "duration_hours", 24, int)
         key_pem: str = body.get("key_pem", "")
         cert_pem: str = body.get("cert_pem", "")
         target_env: str = body.get("target_env", "production")
@@ -5896,6 +6061,15 @@ def create_app(
             raise HTTPException(status_code=422, detail="key_pem is required")
         if not cert_pem.strip():
             raise HTTPException(status_code=422, detail="cert_pem is required")
+        max_hours = _policy_bypass_limit()
+        if max_hours is not None and duration_hours > max_hours:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"duration_hours is {duration_hours} but the latest promotion policy "
+                    f"allows a bypass of at most {max_hours}h"
+                ),
+            )
 
         import json as _json
         import tempfile
@@ -5940,6 +6114,7 @@ def create_app(
             valid_until=valid_until_str,
             notification_sent_to=notification["notification_sent_to"],
             notification_status=notification["notification_status"],
+            issued_at=now.isoformat(),
         )
 
         try:
@@ -6526,6 +6701,15 @@ def create_app(
                     "state": record.state,
                     "receipt_sha256": record.receipt_sha256,
                     "error_class": record.error_class,
+                    # The destroyed key's fingerprint, never the subject: a restore
+                    # re-destroys a key a backup brings back (ADR-0181 D4).
+                    **(
+                        {"dek_fingerprint": record.receipt["dek_fingerprint"]}
+                        if record.state == eq.STATE_COMPLETED
+                        and isinstance(record.receipt, dict)
+                        and isinstance(record.receipt.get("dek_fingerprint"), str)
+                        else {}
+                    ),
                 },
             )
         except Exception as exc:  # noqa: BLE001 — the erasure already happened;
@@ -6706,22 +6890,45 @@ def create_app(
 
     @app.get("/api/cost/pricing", dependencies=[Depends(verify_token)])
     async def cost_pricing_endpoint() -> dict[str, Any]:
-        """Return the per-1k-token price table from CostInterceptor (DB-COST-1)."""
-        try:
-            from novafabric.cost.interceptor import CostInterceptor
-        except ImportError as exc:
-            raise HTTPException(status_code=501, detail=str(exc)) from exc
-        rows = [
-            {
-                "model": model,
-                "input_price_per_1k_usd": prices[0],
-                "output_price_per_1k_usd": prices[1],
-            }
-            for model, prices in CostInterceptor.PRICE_TABLE.items()
-        ]
+        """Return the per-1k-token prices the cost reports charge (DB-COST-1).
+
+        The built-in table merged with the local price catalogs of the server
+        process.  A price type an entry does not set is charged as 0.0, except
+        ``cached``, shown as null.  Cache writes are not priced.
+        """
+        from novafabric.cost.pricing_catalog import (  # noqa: PLC0415
+            load_merged_catalog,
+            price_usage,
+            resolve_entry,
+        )
+
+        catalog = load_merged_catalog()
+        rows: list[dict[str, Any]] = []
+        non_usd: list[str] = []
+        for model in sorted(catalog.entries):
+            resolved = resolve_entry(catalog, model)
+            if resolved is None:  # only a future-dated price: unpriced today
+                continue
+            if resolved.entry.currency != "USD":
+                non_usd.append(model)
+                continue
+            rows.append(
+                {
+                    "model": model,
+                    "input_price_per_1k_usd": price_usage(resolved.entry, {"input": 1000}),
+                    "output_price_per_1k_usd": price_usage(resolved.entry, {"output": 1000}),
+                    "cached_price_per_1k_usd": (
+                        None
+                        if resolved.entry.pricing.cached is None
+                        else price_usage(resolved.entry, {"cached": 1000})
+                    ),
+                    "layer": resolved.layer,
+                }
+            )
         return {
             "pricing": rows,
-            "source": "novafabric.cost.interceptor.CostInterceptor.PRICE_TABLE",
+            "non_usd_models": non_usd,
+            "source": "merged price catalog (built-in PRICE_TABLE and local pricing files)",
             "note": "All prices are estimates; actual billing may differ.",
         }
 
@@ -6741,10 +6948,10 @@ def create_app(
         models with at least one call that is not priced in ``cost_usd``.  In the
         ClickHouse store that is a recorded amount that is not USD, is negative
         or is not finite, or no recorded amount and no USD price for the model;
-        other calls of the same model may be priced.  The local fallbacks price
-        only from the built-in price table and ignore user price catalogs and
-        recorded ``nova.cost``: the capsule fallback lists the models missing
-        from that table, while the DuckDB accumulator lists none.  Token and
+        other calls of the same model may be priced.  The DuckDB accumulator and
+        the capsule fallback price each call as ``nova cost estimate`` does
+        (recorded ``nova.cost``, else the merged price catalog) and apply the
+        same rule.  Token and
         call counts are real; an unpriced call adds 0.0 to ``cost_usd``, which
         does not mean it was free.
         """
@@ -6842,7 +7049,10 @@ def create_app(
             def _duckdb_query() -> dict[str, Any]:
                 with DuckDBAccumulator(_duckdb_path) as _acc:
                     return _acc.query_cost_report(
-                        tenant="default", start=_start, end=_end
+                        tenant="default",
+                        start=_start,
+                        end=_end,
+                        run_id=run_id or None,  # "?run_id=" means every run
                     )
 
             _by_model_raw = await asyncio.get_event_loop().run_in_executor(
@@ -6884,7 +7094,7 @@ def create_app(
                 "output_tokens": v["tokens_out"],
                 "cost_usd": v["cost_usd"],
                 "calls": v["calls"],
-                "priced": bool(v.get("priced", True)),
+                "priced": bool(v["priced"]),
             }
             for model, v in _by_model_raw.items()
         ]
@@ -6892,8 +7102,8 @@ def create_app(
         total_input = sum(v["tokens_in"] for v in _by_model_raw.values())
         total_output = sum(v["tokens_out"] for v in _by_model_raw.values())
         total_cost = sum(v["cost_usd"] for v in _by_model_raw.values())
-        priced_calls = sum(int(r["calls"]) for r in by_model if r["priced"])
-        unpriced_calls = sum(int(r["calls"]) for r in by_model if not r["priced"])
+        unpriced_calls = sum(int(v["unpriced_calls"]) for v in _by_model_raw.values())
+        priced_calls = sum(int(r["calls"]) for r in by_model) - unpriced_calls
         # ADR-0234 D2: an unpriced call contributed 0.0 because no price is
         # known. If *every* call is unpriced the total is not a cost at all, so
         # it is refused (and null), never shown as $0.00. A partial total is
@@ -6903,11 +7113,11 @@ def create_app(
             verdict = refuse(
                 AggregateCondition.ABSENT_CONTRIBUTOR,
                 reason=(
-                    f"none of the {unpriced_calls} model call(s) in this window has a "
-                    f"catalog price ({', '.join(unpriced)}), so no cost can be stated"
+                    f"none of the {unpriced_calls} model call(s) in this window has an "
+                    f"established USD cost ({', '.join(unpriced)}), so no cost can be stated"
                 ),
                 remedy=(
-                    "add the model(s) to the price table, or read token counts — "
+                    "add a USD price with a local pricing catalog, or read token counts — "
                     "which are exact — instead of cost"
                 ),
                 unpriced_models=unpriced,
@@ -7153,7 +7363,7 @@ def create_app(
         detector, so this needs no optional extra.
         """
         capsule_path_str: str = body.get("capsule_path", "")
-        top: int = int(body.get("top", 5))
+        top: int = _number_field(body, "top", 5, int)
         if not capsule_path_str:
             raise HTTPException(status_code=422, detail="capsule_path is required")
         # A bare run id resolves in the capsule dir; a path is confined (serve.paths).
@@ -7192,7 +7402,7 @@ def create_app(
         capsule_path_str: str = body.get("capsule_path", "")
         from_entity: str = body.get("from_entity", "")
         to_entity: str = body.get("to_entity", "")
-        max_depth: int = int(body.get("max_depth", 6))
+        max_depth: int = _number_field(body, "max_depth", 6, int)
         if not capsule_path_str or not from_entity or not to_entity:
             raise HTTPException(
                 status_code=422,
@@ -7237,7 +7447,7 @@ def create_app(
         capsule_path_str: str = body.get("capsule_path", "")
         entity: str = body.get("entity", "")
         upstream: bool = bool(body.get("upstream", False))
-        max_depth: int = int(body.get("max_depth", 6))
+        max_depth: int = _number_field(body, "max_depth", 6, int)
         if not capsule_path_str or not entity:
             raise HTTPException(
                 status_code=422, detail="capsule_path and entity are required"
@@ -7608,43 +7818,54 @@ def create_app(
             q.close()
         return {"ok": True, **stats}
 
-    @app.post(
-        "/api/kg/entity-queue/{item_id}/approve", dependencies=[Depends(verify_token)]
-    )
+    def _no_pending_review_item(item_id: str) -> HTTPException:
+        return HTTPException(status_code=404, detail=f"no pending review item {item_id!r}")
+
+    @app.post("/api/kg/entity-queue/{item_id}/approve")
     async def kg_entity_queue_approve_endpoint(
         item_id: str,
         body: dict[str, Any] = Body(...),
+        actor_fp: str = Depends(verify_token),
     ) -> dict[str, Any]:
-        """Approve a review item.  Body: {canonical: str, resolved_by: str}."""
+        """Approve a review item.  Body: {canonical: str}.
+
+        ``resolved_by`` is the calling token; a value in the body is ignored.
+        404 when no pending item has this id.
+        """
         canonical = body.get("canonical", "")
-        resolved_by = body.get("resolved_by", "api")
         if not canonical:
             raise HTTPException(status_code=422, detail="canonical is required")
         from novafabric.kg.review_queue import HumanReviewQueueWriter
 
         q = HumanReviewQueueWriter(db_path=_queue_db_path())
         try:
-            q.approve(item_id, canonical=canonical, resolved_by=resolved_by)
+            changed = q.approve(item_id, canonical=canonical, resolved_by=f"serve:{actor_fp}")
         finally:
             q.close()
+        if not changed:
+            raise _no_pending_review_item(item_id)
         return {"ok": True, "item_id": item_id, "canonical": canonical}
 
-    @app.post(
-        "/api/kg/entity-queue/{item_id}/reject", dependencies=[Depends(verify_token)]
-    )
+    @app.post("/api/kg/entity-queue/{item_id}/reject")
     async def kg_entity_queue_reject_endpoint(
         item_id: str,
         body: dict[str, Any] = Body(default={}),
+        actor_fp: str = Depends(verify_token),
     ) -> dict[str, Any]:
-        """Reject a review item.  Body: {resolved_by: str}."""
-        resolved_by = body.get("resolved_by", "api") if body else "api"
+        """Reject a review item.
+
+        ``resolved_by`` is the calling token; a request body is ignored.
+        404 when no pending item has this id.
+        """
         from novafabric.kg.review_queue import HumanReviewQueueWriter
 
         q = HumanReviewQueueWriter(db_path=_queue_db_path())
         try:
-            q.reject(item_id, resolved_by=resolved_by)
+            changed = q.reject(item_id, resolved_by=f"serve:{actor_fp}")
         finally:
             q.close()
+        if not changed:
+            raise _no_pending_review_item(item_id)
         return {"ok": True, "item_id": item_id, "status": "rejected"}
 
     # ---------- v0.19.0: run utilities ----------
@@ -8333,7 +8554,12 @@ def create_app(
 
     @app.post("/api/compliance/audit/verify", dependencies=[Depends(verify_token)])
     async def compliance_audit_verify_endpoint(body: dict[str, Any]) -> dict[str, Any]:
-        """Validate the structure of an audit report JSON-LD (nova audit verify)."""
+        """Validate the structure of an audit report JSON-LD (nova audit verify).
+
+        A schema check only, like the CLI: the report is not signed, and its score
+        and seal flag are the report's own claims. ``valid`` means well-formed;
+        ``checked`` says what was checked and ``note`` says what was not.
+        """
         import json as _json
 
         try:
@@ -8353,17 +8579,28 @@ def create_app(
                 raise HTTPException(
                     status_code=422, detail=f"report is not valid JSON: {exc}"
                 ) from exc
+        note = (
+            "Schema check only — the report is not signed. overall_score and "
+            "claimed_evidence_seal_verified are claimed by the report, not re-checked "
+            "here; nova audit map recomputes them."
+        )
         try:
             report = AuditReport.model_validate(report_data)
             return {
                 "ok": True, "valid": True,
+                "checked": "schema",
                 "report_id": report.report_id,
                 "profile": report.profile_id,
                 "overall_score": report.overall_score,
+                "claimed_evidence_seal_verified": report.evidence_seal_verified,
+                "note": note,
                 "errors": [],
             }
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "valid": False, "errors": [str(exc)]}
+            return {
+                "ok": False, "valid": False, "checked": "schema", "note": note,
+                "errors": [str(exc)],
+            }
 
     # ---------- Assurance — OWASP LLM evidence report (E-10 / nova assure) ----------
 
@@ -8579,6 +8816,15 @@ def create_app(
             "package": "langchain-core",
             "dists": ("langchain-core",),
         },
+        {
+            "id": "ray_core",
+            "module": "novafabric.adapters.ray_core",
+            "function": "capture_task",
+            "framework": "Ray Core",
+            "extra": None,
+            "package": "ray",
+            "dists": ("ray",),
+        },
     ]
 
     def _any_dist_installed(dists: tuple[str, ...]) -> bool:
@@ -8660,21 +8906,11 @@ def create_app(
                 status_code=501,
                 detail=f"euaiact module not available: {exc}",
             ) from exc
-        from datetime import datetime, timezone  # noqa: PLC0415
-
         cfg = EuAiActConfig()
-        from_dt: datetime | None = None
-        to_dt: datetime | None = None
         try:
-            if body.get("from_date"):
-                from_dt = datetime.fromisoformat(str(body["from_date"]).rstrip("Z")).replace(
-                    tzinfo=timezone.utc
-                )
-            if body.get("to_date"):
-                to_dt = datetime.fromisoformat(str(body["to_date"]).rstrip("Z")).replace(
-                    tzinfo=timezone.utc
-                )
-        except ValueError as exc:
+            from_dt = _utc_bound(body.get("from_date"))
+            to_dt = _utc_bound(body.get("to_date"), end_of_day=True)
+        except (ValueError, OverflowError) as exc:
             raise HTTPException(status_code=422, detail=f"invalid date format: {exc}") from exc
         try:
             exporter = EuAiActExporter(capsule_dir)
@@ -9088,14 +9324,17 @@ def create_app(
         """Show CRA SBOM compliance status — nova aibom status."""
         _CRA_DEADLINE = "2026-09-11"
         caps_dir = capsule_dir
-        total = 0
-        covered = 0
-        if caps_dir.is_dir():
-            for entry in iter_capsule_dirs(caps_dir):
-                total += 1
-                if is_capsule_regular_file(entry, "aibom.json"):
-                    covered += 1
-        missing = total - covered
+
+        def _states() -> list[str]:
+            if not caps_dir.is_dir():
+                return []
+            return [aibom_state(entry) for entry in iter_capsule_dirs(caps_dir)]
+
+        states = await asyncio.to_thread(_states)
+        total = len(states)
+        covered = states.count("valid")
+        invalid = states.count("invalid")
+        missing = states.count("missing")
         if total == 0:
             coverage_status = "no_capsules"
         elif covered == total:
@@ -9111,6 +9350,7 @@ def create_app(
             "total_capsules": total,
             "capsules_with_aibom": covered,
             "capsules_missing_aibom": missing,
+            "capsules_invalid_aibom": invalid,
             "coverage_status": coverage_status,
             "note": "nova aibom status — CRA SBOM compliance coverage",
         }
@@ -10108,34 +10348,14 @@ def create_app(
 
     @app.post("/api/db/upgrade", dependencies=[Depends(verify_token)])
     async def db_upgrade_endpoint(body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
-        """Run alembic upgrade to the specified revision (default: head)."""
-        revision: str = body.get("revision", "head")
-        try:
-            from novafabric.db.migrations import (  # type: ignore[import-untyped]  # noqa: PLC0415
-                run_alembic_upgrade,
-            )
-
-            result = run_alembic_upgrade(revision=revision)
-            return {
-                "ok": True,
-                "revision": revision,
-                "output": result,
-                "note": f"Upgraded to {revision}",
-            }
-        except ImportError:
-            return {
-                "ok": False,
-                "revision": revision,
-                "note": (
-                    "Alembic migrations not available in local mode"
-                    " (requires novafabric server install)"
-                ),
-            }
-        except Exception as exc:  # noqa: BLE001
-            return {
-                "ok": False, "revision": revision,
-                "note": client_error_text(exc, where="database upgrade"),
-            }
+        """Not available over this API: migrations run from the command line."""
+        raise HTTPException(
+            status_code=501,
+            detail=(
+                "database upgrade is not available over the dashboard API; run "
+                "`nova db upgrade` on the server host (see --revision, --backend, --track)"
+            ),
+        )
 
     @app.post("/api/capsule-migrate", dependencies=[Depends(verify_token)])
     async def capsule_migrate_endpoint(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
@@ -10164,7 +10384,7 @@ def create_app(
                 "files_migrated": len(result.files_updated),
                 "files_updated": result.files_updated,
                 "lineage_edge_id": result.lineage_edge_id,
-                "note": "Migration complete",
+                "note": result.warning or "Migration complete",
             }
         except Exception as exc:  # noqa: BLE001
             return {

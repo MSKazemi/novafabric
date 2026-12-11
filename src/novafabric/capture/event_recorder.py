@@ -502,6 +502,8 @@ class EventRecorder:
         # Capsule paths the workload replaced with a link or special file
         # (capture.tamper); written to capture-health.json as evidence.
         self._tampered: list[dict[str, str]] = []
+        # Emitters that could not be set up, stream -> exception type name.
+        self._disabled: dict[str, str] = {}
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -556,6 +558,21 @@ class EventRecorder:
         finalized. Never raises; warns once per stream.
         """
         self._note_drop(stream)
+
+    def note_disabled_emitter(self, stream: str, error_type: str) -> None:
+        """An emitter could not be set up: nothing more is sent to *stream*.
+
+        Counts the one event already lost and names the emitter in the
+        ``disabled_emitters`` block of ``capture-health.json``. *error_type* is
+        the exception's type name, never its message. The caller logs the
+        warning. Never raises.
+        """
+        try:
+            with self._lock:
+                self._drops[stream] = self._drops.get(stream, 0) + 1
+                self._disabled[stream] = error_type
+        except Exception:  # pragma: no cover — last-resort guard
+            pass
 
     def merge_drops(self, counts: Mapping[str, int], *, source: str) -> None:
         """Add drops another recorder counted, e.g. the workload process's (M14).
@@ -620,6 +637,7 @@ class EventRecorder:
             drops = self.drop_counts
             with self._lock:
                 tampered = [dict(e) for e in self._tampered]
+                disabled = dict(self._disabled)
             if not drops and not tampered:
                 return
             target_dir = capsule_dir or self._capsule_dir
@@ -629,6 +647,9 @@ class EventRecorder:
                 "generated_at": self._utc_now(),
                 "dropped_events": drops,
             }
+            # Additive, optional: present only when an emitter never started.
+            if disabled:
+                report["disabled_emitters"] = disabled
             # Additive, optional (M14): present only when another process's
             # drops were merged in, so every earlier report shape is unchanged.
             sources = self._sources_block()

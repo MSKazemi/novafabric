@@ -24,6 +24,7 @@ import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Literal, overload
 
 try:
     import jwt
@@ -52,7 +53,7 @@ from cryptography.hazmat.primitives.serialization import (
 )
 
 from novafabric._safe_path import atomic_write_bytes, write_private_file
-from novafabric.server.auth import AuthContext
+from novafabric.server.auth import AuthContext, numeric_date
 
 logger = logging.getLogger(__name__)
 
@@ -271,20 +272,44 @@ def revoke_token(
     logger.info("Revoked offline token %s", token_id)
 
 
+@overload
+def verify_offline_token(
+    token: str,
+    key_path: Path,
+    *,
+    db_path: Path | None = ...,
+    return_token_id: Literal[False] = ...,
+) -> AuthContext: ...
+
+
+@overload
+def verify_offline_token(
+    token: str,
+    key_path: Path,
+    *,
+    db_path: Path | None = ...,
+    return_token_id: Literal[True],
+) -> tuple[AuthContext, str]: ...
+
+
 def verify_offline_token(
     token: str,
     key_path: Path,
     *,
     db_path: Path | None = None,
-) -> AuthContext:
+    return_token_id: bool = False,
+) -> AuthContext | tuple[AuthContext, str]:
     """Validate *token* signed by the ed25519 key at *key_path*.
 
     Checks:
     - ed25519 signature (via public key derived from private key or .pub file)
     - expiry (``exp`` claim)
-    - not revoked in the audit DB
+    - not revoked in the audit DB beside the key (the server registry's
+      revocations are checked by the caller, ``auth._try_offline_token``)
 
-    Returns AuthContext on success; raises ``jwt.exceptions.PyJWTError`` or
+    Returns AuthContext on success — or ``(AuthContext, jti)`` when
+    *return_token_id* is true, so the caller can look the token up in the
+    server registry; raises ``jwt.exceptions.PyJWTError`` or
     ``PermissionError`` on failure.
     """
     pub_key = _load_public_key(key_path)
@@ -321,7 +346,29 @@ def verify_offline_token(
     roles: list[str] = list(raw_roles) if isinstance(raw_roles, list) else []
     # A token minted with roles carries its whole grant; a role-less one (a
     # service account, ADR-0178 I3) takes its roles from bindings.
-    return AuthContext(subject=subject, roles=roles, inherits_subject_roles=not roles)
+    #
+    # ADR-0246 step-up (owner decision A12): an offline token is a bearer
+    # credential for days, so its freshness is its issue time and the step-up
+    # gate applies to it. Only a role-less service-account token (subject
+    # ``svc:<name>``) stays exempt (auth_time None) so automation keeps working.
+    # A role-less token for any other subject inherits that subject's roles —
+    # an admin's, possibly — so it is gated like a role-bearing one. A gated
+    # token without a usable ``iat`` is never fresh: 0.0, so step-up refuses it.
+    from novafabric.server.workspace_store import SERVICE_ACCOUNT_SUBJECT_PREFIX
+
+    auth_time: float | None = None
+    if roles or not subject.startswith(SERVICE_ACCOUNT_SUBJECT_PREFIX):
+        issued_at = numeric_date(payload.get("iat"))
+        auth_time = issued_at if issued_at is not None else 0.0
+    ctx = AuthContext(
+        subject=subject,
+        roles=roles,
+        auth_time=auth_time,
+        inherits_subject_roles=not roles,
+    )
+    if return_token_id:
+        return ctx, token_id
+    return ctx
 
 
 # ---------------------------------------------------------------------------

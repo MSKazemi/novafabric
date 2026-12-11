@@ -50,6 +50,12 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _discard_bundle(bundle_id: str) -> None:
+    """Forget the registry entry of an export that failed (its id was never returned)."""
+    with _BUNDLES_LOCK:
+        _BUNDLES.pop(bundle_id, None)
+
+
 # ---------- export ----------
 
 
@@ -78,7 +84,7 @@ async def export_evidence(
     _auth: Annotated[AuthContext, Depends(require_role(Role.writer))] = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     run_id, capsule_path, out_path = _export_paths(body, capsule_dir)
-    allow_unsafe_skips = bool(body.get("allow_unsafe_skips", False))
+    allow_unsafe_skips = _bool_flag(body, "allow_unsafe_skips")
     bundle_id = str(uuid.uuid4())
 
     # Check for an existing bundle for this run_id
@@ -125,22 +131,19 @@ async def export_evidence(
             _BUNDLES[bundle_id]["size_bytes"] = size
             _BUNDLES[bundle_id]["status"] = "completed"
 
+    # A failed export answers with an error and never hands out its bundle_id,
+    # so its registry entry could never be read again: drop it rather than keep
+    # one unreachable entry per refused request for the life of the process.
     except UnsafeSkipsError as exc:
-        with _BUNDLES_LOCK:
-            _BUNDLES[bundle_id]["status"] = "failed"
-            _BUNDLES[bundle_id]["error"] = str(exc)
+        _discard_bundle(bundle_id)
         raise ConflictError(str(exc))
     except CapsuleValidationError as exc:
-        with _BUNDLES_LOCK:
-            _BUNDLES[bundle_id]["status"] = "failed"
-            _BUNDLES[bundle_id]["error"] = str(exc)
+        _discard_bundle(bundle_id)
         from novafabric.server.errors import ValidationError
 
         raise ValidationError(str(exc))
-    except Exception as exc:  # noqa: BLE001
-        with _BUNDLES_LOCK:
-            _BUNDLES[bundle_id]["status"] = "failed"
-            _BUNDLES[bundle_id]["error"] = str(exc)
+    except Exception:  # noqa: BLE001
+        _discard_bundle(bundle_id)
         raise
 
     with _BUNDLES_LOCK:
@@ -208,6 +211,21 @@ async def download_evidence_bundle(
 
 
 # ---------- helpers ----------
+
+
+def _bool_flag(body: dict[str, Any], key: str) -> bool:
+    """A JSON boolean flag of *body*; absent or ``null`` is ``False``.
+
+    Anything else is a 400: ``bool("false")`` is ``True``, so coercing the raw
+    value turned ``"allow_unsafe_skips": "false"`` into a waiver — the bundle
+    was built from a capsule with unsafe skips and the policy gate saw zero.
+    """
+    value = body.get(key)
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise BadRequestError(f"{key} must be a JSON boolean (true or false), got {value!r}")
+    return value
 
 
 def _export_paths(body: dict[str, Any], capsule_dir: Path) -> tuple[str, Path, Path]:

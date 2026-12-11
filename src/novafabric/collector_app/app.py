@@ -44,25 +44,52 @@ the accumulators' own default). Local mode is the same principal. A request body
 ``403`` rather than silently rewritten, so a misconfigured client fails loudly.
 Serving several tenants means one collector (and one token) per tenant.
 
+Request body
+------------
+``POST /capsule`` authenticates **before** it reads the body: a caller that fails the
+check gets its ``401``/``403`` without the collector buffering or parsing what it
+sent. The body is then read bounded, ``413`` past :data:`MAX_BODY_BYTES` (16 MiB, the
+bound ``nova serve`` applies to OTLP ingest), and must be ``application/json`` (or
+``application/*+json``): any other ``Content-Type`` is refused with ``422``, which is
+what keeps a browser's cross-origin "simple" ``text/plain`` POST out of local mode.
+
 Accumulator selection
 ---------------------
-If ``NOVA_CLICKHOUSE_URL`` is set, a :class:`ClickHouseAccumulator` is used.
-Otherwise a :class:`DuckDBAccumulator` backed by ``:memory:`` is used.
+If ``NOVA_CLICKHOUSE_URL`` is set, a :class:`ClickHouseAccumulator` is used. When
+``clickhouse-connect`` is not installed, the factory refuses to start with
+:class:`ClickHouseNotInstalledError` (install hint included): it used to fall back to
+an in-memory DuckDB and answer ``200``, so every event the operator meant for
+ClickHouse was lost on restart. Only when no URL is configured is a
+:class:`DuckDBAccumulator` backed by ``:memory:`` used.
+
+Both write synchronously (a ClickHouse insert is a network round trip), so the route
+runs the write in a worker thread, never on the event loop: a slow or unreachable
+backend then delays that request, not ``GET /health`` and every other caller. The
+writes still go one at a time, as they did on the loop, under one lock: an
+accumulator is not assumed to be thread-safe (the ClickHouse one creates its client
+and tables lazily, unlocked).
 """
 
 from __future__ import annotations
 
+import asyncio
+import email.message
 import ipaddress
+import json
 import logging
 import os
+import threading
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Final
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from fastapi.exceptions import RequestValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from novafabric.serve.auth import is_localhost_host, token_matches
+from novafabric.serve.body_limits import read_body_capped
+from novafabric.server.schemas import request_body
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +97,10 @@ TOKEN_ENV: Final[str] = "NOVA_COLLECTOR_TOKEN"
 TENANT_ENV: Final[str] = "NOVA_COLLECTOR_TENANT"
 TOKEN_HEADER: Final[str] = "X-Nova-Token"
 DEFAULT_TENANT: Final[str] = "default"
+
+#: Largest ``POST /capsule`` body read, in bytes; ``413`` past it. The same 16 MiB
+#: bound ``nova serve`` puts on OTLP ingest (``genai_ingest.MAX_OTLP_TRACES_BYTES``).
+MAX_BODY_BYTES: Final[int] = 16 * 1024 * 1024
 
 #: Headers a reverse proxy adds. Their presence means the TCP peer is the proxy, not
 #: the caller, so a loopback peer proves nothing about where the request came from.
@@ -136,6 +167,65 @@ class CapsuleIngestionRequest(BaseModel):
     capsule_id: str
     tenant_id: str | None = None
     events: list[CapsuleEvent]
+
+
+def _is_json_content_type(value: str | None) -> bool:
+    """``application/json`` or ``application/*+json``, parameters ignored (FastAPI's rule)."""
+    if not value:
+        return False
+    message = email.message.Message()
+    message["content-type"] = value
+    if message.get_content_maintype() != "application":
+        return False
+    subtype = message.get_content_subtype()
+    return subtype == "json" or subtype.endswith("+json")
+
+
+def _parse_ingestion_body(raw: bytes, content_type: str | None) -> CapsuleIngestionRequest:
+    """Validate a ``POST /capsule`` body the way a bound FastAPI body parameter would.
+
+    The route reads its body by hand, after authentication, so it cannot bind the
+    model as a parameter (FastAPI reads and parses a bound body before it runs any
+    dependency). The answers are FastAPI's own: ``422`` with ``loc`` under ``"body"``
+    for a malformed body or a non-JSON ``Content-Type``, ``400`` for bytes that are
+    not text.
+    """
+    if not raw:
+        raise RequestValidationError(
+            [{"type": "missing", "loc": ("body",), "msg": "Field required", "input": None}]
+        )
+    data: Any = raw
+    try:
+        # Without a JSON Content-Type the bytes are not parsed, so they fail the
+        # model below as "not an object" -- FastAPI's rule, and what keeps a
+        # browser's cross-origin text/plain POST (no CORS preflight) out.
+        if _is_json_content_type(content_type):
+            data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise RequestValidationError(
+            [
+                {
+                    "type": "json_invalid",
+                    "loc": ("body", exc.pos),
+                    "msg": "JSON decode error",
+                    "input": {},
+                    "ctx": {"error": exc.msg},
+                }
+            ],
+            body=exc.doc,
+        ) from exc
+    except UnicodeDecodeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="There was an error parsing the body",
+        ) from exc
+    try:
+        return CapsuleIngestionRequest.model_validate(data)
+    except ValidationError as exc:
+        errors = [
+            {**err, "loc": ("body", *err["loc"])} for err in exc.errors(include_url=False)
+        ]
+        raise RequestValidationError(errors, body=data) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -218,8 +308,19 @@ def _tenant_mismatch(principal: CollectorPrincipal, claimed: object) -> HTTPExce
 # ---------------------------------------------------------------------------
 
 
+class ClickHouseNotInstalledError(RuntimeError):
+    """``NOVA_CLICKHOUSE_URL`` is set but ``clickhouse-connect`` cannot be imported."""
+
+
 def _default_accumulator() -> Any:
-    """Create the default accumulator based on environment."""
+    """Create the default accumulator based on environment.
+
+    Raises:
+        ClickHouseNotInstalledError: ``NOVA_CLICKHOUSE_URL`` is set but the
+            ``clickhouse`` extra is not installed. The configured sink is an explicit
+            operator choice, so the collector refuses to start rather than accept
+            events into an in-memory store that loses them on restart.
+    """
     clickhouse_url = os.environ.get("NOVA_CLICKHOUSE_URL")
     if clickhouse_url:
         try:
@@ -227,15 +328,16 @@ def _default_accumulator() -> Any:
                 ClickHouseAccumulator,
             )
 
-            logger.info(
-                "collector_app: using ClickHouseAccumulator (%s)", clickhouse_url
-            )
-            return ClickHouseAccumulator()
-        except ImportError:
-            logger.warning(
-                "collector_app: NOVA_CLICKHOUSE_URL is set but clickhouse-connect "
-                "is not installed; falling back to DuckDBAccumulator"
-            )
+            accumulator = ClickHouseAccumulator()
+        except ImportError as exc:
+            raise ClickHouseNotInstalledError(
+                "NOVA_CLICKHOUSE_URL is set but clickhouse-connect is not installed, "
+                "so the collector cannot write to ClickHouse. Install it with: "
+                "pip install 'novafabric[clickhouse]' (or unset NOVA_CLICKHOUSE_URL "
+                "to run with an in-memory DuckDB store that is lost on restart)."
+            ) from exc
+        logger.info("collector_app: using ClickHouseAccumulator (%s)", clickhouse_url)
+        return accumulator
 
     from pathlib import Path
 
@@ -258,6 +360,10 @@ def create_collector_app(accumulator: Any = None) -> FastAPI:
 
     Returns:
         A configured :class:`fastapi.FastAPI` instance.
+
+    Raises:
+        ClickHouseNotInstalledError: no ``accumulator`` was given,
+            ``NOVA_CLICKHOUSE_URL`` is set, and ``clickhouse-connect`` is not installed.
     """
     if accumulator is None:
         accumulator = _default_accumulator()
@@ -268,6 +374,14 @@ def create_collector_app(accumulator: Any = None) -> FastAPI:
         _ingest = accumulator.ingest_events
     else:
         _ingest = accumulator.ingest_capsule_events
+
+    # The write is blocking IO; it runs in a worker thread (see the module docstring),
+    # one at a time, because an accumulator is not assumed to be thread-safe.
+    ingest_lock = threading.Lock()
+
+    def _ingest_one_at_a_time(events: list[dict[str, Any]]) -> Any:
+        with ingest_lock:
+            return _ingest(events)
 
     collector_token: str | None = os.environ.get(TOKEN_ENV) or None
     tenant = os.environ.get(TENANT_ENV, "").strip() or DEFAULT_TENANT
@@ -302,23 +416,36 @@ def create_collector_app(accumulator: Any = None) -> FastAPI:
         """Liveness probe."""
         return {"status": "ok"}
 
-    @app.post("/capsule")
+    @app.post(
+        "/capsule",
+        openapi_extra=request_body(
+            CapsuleIngestionRequest,
+            description=f"A batch of capsule events, at most {MAX_BODY_BYTES} bytes.",
+        ),
+    )
     async def ingest_capsule(
-        body: CapsuleIngestionRequest,
+        request: Request,
         principal: CollectorPrincipal = Depends(auth_dep),  # noqa: B008 — FastAPI idiom
     ) -> dict[str, Any]:
         """Ingest a batch of capsule events.
+
+        The caller is authenticated first; only then is the body read, bounded by
+        :data:`MAX_BODY_BYTES` (``413`` past it). Binding the body as a parameter
+        would make FastAPI read and parse all of it before the auth dependency runs,
+        so an unauthenticated caller could make the collector buffer any size.
 
         Each event is stamped with the authenticated principal's tenant, and with
         ``run_id = capsule_id`` unless it carries its own. A body ``tenant_id`` or an
         event ``tenant`` naming another tenant fails the whole batch with ``403``;
         nothing is ingested. A malformed event (no ``event_type``, a field of the
-        wrong type, a token count out of range) fails it with ``422`` before this
-        body runs, so nothing is ingested then either.
+        wrong type, a token count out of range) fails it with ``422`` before any
+        event is handled, so nothing is ingested then either.
 
         Returns:
             ``{"ok": True, "ingested": N}``
         """
+        raw = await read_body_capped(request, MAX_BODY_BYTES)
+        body = _parse_ingestion_body(raw, request.headers.get("content-type"))
         if body.tenant_id is not None and body.tenant_id != principal.tenant:
             raise _tenant_mismatch(principal, body.tenant_id)
         enriched = []
@@ -332,7 +459,8 @@ def create_collector_app(accumulator: Any = None) -> FastAPI:
             enriched_ev["tenant"] = principal.tenant
             enriched.append(enriched_ev)
 
-        count = _ingest(enriched)
+        # Off the event loop: a blocking insert here stalled every request, /health too.
+        count = await asyncio.to_thread(_ingest_one_at_a_time, enriched)
         return {"ok": True, "ingested": count}
 
     return app

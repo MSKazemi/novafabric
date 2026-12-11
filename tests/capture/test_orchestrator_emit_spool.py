@@ -83,3 +83,28 @@ def test_cli_capture_emit_spool_writes_envelopes(
     assert result.exit_code == 0, result.output
     types = {e["event_type"] for e in _read_envelopes(spool)}
     assert {"RunStarted", "RunCompleted"} <= types
+
+
+def test_unusable_spool_dir_is_reported_and_never_blocks_the_run(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Spool setup failing used to leave no spool and no message at all."""
+    not_a_dir = tmp_path / "spool"
+    not_a_dir.write_text("in the way")
+
+    result = CaptureOrchestrator(
+        base_dir=tmp_path / "runs", emit_spool=True, spool_dir=not_a_dir
+    ).run([sys.executable, "-c", "pass"])
+
+    assert result.exit_code == 0
+    (warning,) = [
+        r for r in caplog.records
+        if getattr(r, "nova_event", None) == "capture.emitter_disabled"
+    ]
+    assert warning.levelname == "WARNING"
+    assert (warning.stream, warning.error_type) == ("spool", "FileExistsError")
+    # The type only: an exception message may quote configuration or payload.
+    assert str(not_a_dir) not in warning.getMessage()
+    health = json.loads((result.capsule_dir / "capture-health.json").read_text())
+    assert health["disabled_emitters"] == {"spool": "FileExistsError"}
+    assert health["dropped_events"] == {"spool": 1}  # RunStarted

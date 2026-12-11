@@ -145,6 +145,14 @@ class LineageConsumer:
                 }
             )
 
+        # The flush writes these into string columns: one non-string endpoint
+        # fails the whole COPY and drops every buffered edge. Refuse the event.
+        for edge in edges:
+            for key in ("src", "dst"):
+                if not isinstance(edge[key], str):
+                    raise ValueError(
+                        f"{event_type} {key} is {type(edge[key]).__name__}, not a string"
+                    )
         return edges
 
     async def run_once(
@@ -166,6 +174,16 @@ class LineageConsumer:
                 logger.warning("Skipping a lineage event that is not an object: %r", event)
                 continue
             event_id: str | None = event.get("event_id")
+            if event_id is not None and not isinstance(event_id, str):
+                # Checked before the dedup lookup: an unhashable id (a list, an
+                # object) raised TypeError out of the batch, so from the NATS loop
+                # the unacked message was redelivered into the same crash forever.
+                self.malformed_events += 1
+                logger.warning(
+                    "Skipping a lineage event whose event_id is a %s, not a string",
+                    type(event_id).__name__,
+                )
+                continue
             if event_id is not None and event_id in self._seen_event_ids:
                 logger.debug("Deduplicating event_id=%s (redelivered)", event_id)
                 continue

@@ -18,12 +18,15 @@ Evidence Bundle. Uses Jinja2 (existing Tier-A runtime dependency; ADR-0024).
 from __future__ import annotations
 
 import json
+import stat
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
 from jinja2 import Environment
 from markupsafe import Markup
 
+from novafabric._safe_path import atomic_write_bytes
 from novafabric.viewer.view import build_capsule_view
 
 _TEMPLATE = """\
@@ -67,8 +70,10 @@ offline from the capsule; it is <strong>not</strong> a cryptographic verifier an
 <td><code>{{ view.capsule.capsule_hash }}</code></td></tr>
 {% endif %}</table>
 
-<h2>Model calls ({{ view.model_calls | length }})</h2>
-{% if view.model_calls %}<table>
+<h2>Model calls
+{%- if "model-calls.jsonl" not in skipped %} ({{ view.model_calls | length }}){% endif %}</h2>
+{% if "model-calls.jsonl" in skipped %}<p class="none">{{ not_read }}</p>
+{% elif view.model_calls %}<table>
 <tr><th>ID</th><th>Model</th><th>Status</th>
 <th>Input tokens</th><th>Output tokens</th><th>Latency (ms)</th></tr>
 {% for c in view.model_calls %}<tr>
@@ -81,8 +86,10 @@ offline from the capsule; it is <strong>not</strong> a cryptographic verifier an
 </tr>
 {% endfor %}</table>{% else %}<p class="none">none recorded</p>{% endif %}
 
-<h2>Tool calls ({{ view.tool_calls | length }})</h2>
-{% if view.tool_calls %}<table>
+<h2>Tool calls
+{%- if "tool-calls.jsonl" not in skipped %} ({{ view.tool_calls | length }}){% endif %}</h2>
+{% if "tool-calls.jsonl" in skipped %}<p class="none">{{ not_read }}</p>
+{% elif view.tool_calls %}<table>
 <tr><th>ID</th><th>Tool</th><th>Mutation class</th><th>Status</th><th>Duration (ms)</th></tr>
 {% for c in view.tool_calls %}<tr>
 <td><code>{{ c.tool_call_id }}</code></td>
@@ -93,8 +100,9 @@ offline from the capsule; it is <strong>not</strong> a cryptographic verifier an
 </tr>
 {% endfor %}</table>{% else %}<p class="none">none recorded</p>{% endif %}
 
-<h2>Eval scores ({{ view.scores | length }})</h2>
-{% if view.scores %}<table>
+<h2>Eval scores{% if "scores.jsonl" not in skipped %} ({{ view.scores | length }}){% endif %}</h2>
+{% if "scores.jsonl" in skipped %}<p class="none">{{ not_read }}</p>
+{% elif view.scores %}<table>
 <tr><th>Suite / metric</th><th>Value</th></tr>
 {% for s in view.scores %}<tr>
 <td>{{ s.suite }}</td>
@@ -103,7 +111,8 @@ offline from the capsule; it is <strong>not</strong> a cryptographic verifier an
 {% endfor %}</table>{% else %}<p class="none">none recorded</p>{% endif %}
 
 <h2>Lineage references</h2>
-{% if view.lineage_refs.nodes %}<table>
+{% if "lineage.jsonl" in skipped %}<p class="none">{{ not_read }}</p>
+{% elif view.lineage_refs.nodes %}<table>
 <tr><th>From</th><th>Type</th><th>To</th></tr>
 {% for e in view.lineage_refs.edges %}<tr>
 <td><code>{{ e['from'] }}</code></td>
@@ -131,15 +140,28 @@ self-contained offline page (ADR-0140) — the embedded summary data is in the
 """
 
 
-def render_capsule_view_html(view: dict[str, Any]) -> str:
-    """Render a ``CapsuleView`` dict as the self-contained HTML page."""
+_NOT_READ = "not read — see the note at the top of this page"
+
+
+def render_capsule_view_html(view: dict[str, Any], *, skipped: Collection[str] = ()) -> str:
+    """Render a ``CapsuleView`` dict as the self-contained HTML page.
+
+    *skipped* names the section files that could not be read; those sections say
+    so instead of "none recorded".
+    """
     env = Environment(autoescape=True)
     template = env.from_string(_TEMPLATE)
     page_title = view.get("title") or f"Capsule {view['capsule']['run_id']}"
     # JSON-escape every "<" (unicode escape u003c) so the embedded payload can
     # never close the <script> block early or introduce markup; it stays valid JSON.
     view_json = json.dumps(view, indent=2, ensure_ascii=False).replace("<", "\\u003c")
-    return template.render(view=view, page_title=page_title, view_json=Markup(view_json))
+    return template.render(
+        view=view,
+        page_title=page_title,
+        view_json=Markup(view_json),
+        skipped=skipped,
+        not_read=_NOT_READ,
+    )
 
 
 def export_capsule_html(
@@ -156,5 +178,22 @@ def export_capsule_html(
     result = build_capsule_view(capsule_dir, title=title)
     out_path = Path(output)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(render_capsule_view_html(result.view), encoding="utf-8")
+    page = render_capsule_view_html(result.view, skipped=result.skipped)
+    _write_page(out_path, page)
     return out_path, result.warnings
+
+
+def _write_page(out_path: Path, page: str) -> None:
+    """Write *page*, leaving an earlier export as it was when the write fails.
+
+    A lone surrogate (half an emoji in captured text, or an argument that is not
+    UTF-8) cannot be encoded. It is written as ``\\udXXX``, which the embedded
+    JSON reads back as the same string.
+    """
+    data = page.encode("utf-8", errors="backslashreplace")
+    # A link, pipe or /dev/stdout is written through, not replaced by a file.
+    if out_path.is_symlink() or (out_path.exists() and not out_path.is_file()):
+        out_path.write_bytes(data)
+        return
+    mode = stat.S_IMODE(out_path.stat().st_mode) if out_path.exists() else None
+    atomic_write_bytes(out_path, data, mode=mode)

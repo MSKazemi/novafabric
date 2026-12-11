@@ -13,13 +13,15 @@ import os
 import warnings
 import zipfile
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, TypeVar
 from urllib.parse import quote
 
 import httpx
+from pydantic import BaseModel
 
 from novafabric._capsule_fs import list_capsule, read_capsule_file
 from novafabric.client._errors import (
+    NovaFabricAPIError,
     NovaFabricConfigError,
     NovaFabricTimeout,
     NovaFabricTransportError,
@@ -80,6 +82,44 @@ def _meta_from_response(response: httpx.Response) -> ResponseMeta:
         quota_warning=response.headers.get(_QUOTA_WARNING_HEADER),
         request_id=response.headers.get("X-Request-ID"),
     )
+
+
+_M = TypeVar("_M", bound=BaseModel)
+
+
+def _decode(model: type[_M], response: httpx.Response, meta: ResponseMeta) -> _M:
+    """Validate a success body; a captive portal or wrong URL is a client error."""
+    try:
+        return model.model_validate(response.json())
+    except ValueError as exc:  # bad JSON, bad encoding, or the wrong shape
+        raise NovaFabricAPIError(
+            status=meta.status,
+            code="invalid_response",
+            message=(
+                f"HTTP {meta.status} body is not a {model.__name__} "
+                "(check that base_url points at a NovaFabric /v0 API)"
+            ),
+            meta=meta,
+        ) from exc
+
+
+def _next_cursor(page: Page[Any], seen: set[str], meta: ResponseMeta) -> str | None:
+    """The cursor to fetch next, or ``None`` at the end.
+
+    A server that hands out a cursor twice would keep an iterator going forever.
+    """
+    cursor = page.next_cursor
+    if not cursor:
+        return None
+    if cursor in seen:
+        raise NovaFabricAPIError(
+            status=meta.status,
+            code="pagination_loop",
+            message="the server repeated a pagination cursor; stopped iterating",
+            meta=meta,
+        )
+    seen.add(cursor)
+    return cursor
 
 
 def _surface_deprecation(endpoint: str, meta: ResponseMeta) -> None:
@@ -193,7 +233,7 @@ class NovaFabricClient:
         response, meta = self._send(
             "GET", "/health", "GET /health", absolute_url=f"{root}/health"
         )
-        return ApiResult(ServerHealth.model_validate(response.json()), meta)
+        return ApiResult(_decode(ServerHealth, response, meta), meta)
 
     # ----------------------------- capsules -------------------------------
 
@@ -204,7 +244,7 @@ class NovaFabricClient:
             f"/capsules/{quote(run_id, safe='')}",
             "GET /capsules/{run_id}",
         )
-        return ApiResult(CapsuleDetail.model_validate(response.json()), meta)
+        return ApiResult(_decode(CapsuleDetail, response, meta), meta)
 
     def list_capsules(
         self, *, limit: int | None = None, cursor: str | None = None
@@ -216,21 +256,26 @@ class NovaFabricClient:
             "GET /capsules",
             params={"limit": limit, "cursor": cursor},
         )
-        return ApiResult(Page[CapsuleSummary].model_validate(response.json()), meta)
+        return ApiResult(_decode(Page[CapsuleSummary], response, meta), meta)
 
     def iter_capsules(self, *, limit: int | None = None) -> Iterator[CapsuleSummary]:
         """Lazily iterate ALL capsules, walking ``next_cursor`` pages.
 
         Fetches page *n+1* only when iteration exhausts page *n*; never
         buffers more than one page; treats cursors as opaque.
+
+        Raises:
+            NovaFabricAPIError: ``code="pagination_loop"`` when the server
+                repeats a cursor, after that page's items have been yielded.
         """
         cursor: str | None = None
+        seen: set[str] = set()
         while True:
-            page = self.list_capsules(limit=limit, cursor=cursor).data
-            yield from page.items
-            if not page.next_cursor:
+            result = self.list_capsules(limit=limit, cursor=cursor)
+            yield from result.data.items
+            cursor = _next_cursor(result.data, seen, result.meta)
+            if cursor is None:
                 return
-            cursor = page.next_cursor
 
     def upload_capsule(self, source: Path | bytes) -> ApiResult[CapsuleSummary]:
         """``POST /capsules`` — upload a capsule ZIP (multipart, never retried).
@@ -250,7 +295,7 @@ class NovaFabricClient:
             "POST /capsules",
             files={"capsule": ("capsule.zip", payload, "application/zip")},
         )
-        return ApiResult(CapsuleSummary.model_validate(response.json()), meta)
+        return ApiResult(_decode(CapsuleSummary, response, meta), meta)
 
     # ------------------------------ assets --------------------------------
 
@@ -261,7 +306,7 @@ class NovaFabricClient:
             f"/assets/{quote(asset_id, safe='')}",
             "GET /assets/{id}",
         )
-        return ApiResult(AssetDetail.model_validate(response.json()), meta)
+        return ApiResult(_decode(AssetDetail, response, meta), meta)
 
     def list_assets(
         self,
@@ -283,7 +328,7 @@ class NovaFabricClient:
                 "status": status,
             },
         )
-        return ApiResult(Page[AssetSummary].model_validate(response.json()), meta)
+        return ApiResult(_decode(Page[AssetSummary], response, meta), meta)
 
     def iter_assets(
         self,
@@ -294,14 +339,15 @@ class NovaFabricClient:
     ) -> Iterator[AssetSummary]:
         """Lazily iterate ALL assets matching the filters (see iter_capsules)."""
         cursor: str | None = None
+        seen: set[str] = set()
         while True:
-            page = self.list_assets(
+            result = self.list_assets(
                 limit=limit, cursor=cursor, asset_type=asset_type, status=status
-            ).data
-            yield from page.items
-            if not page.next_cursor:
+            )
+            yield from result.data.items
+            cursor = _next_cursor(result.data, seen, result.meta)
+            if cursor is None:
                 return
-            cursor = page.next_cursor
 
     # ------------------------------ scores --------------------------------
 
@@ -329,7 +375,7 @@ class NovaFabricClient:
         )
         if meta.status == 200:
             return ApiResult(None, meta)
-        return ApiResult(ScoreSubmissionResult.model_validate(response.json()), meta)
+        return ApiResult(_decode(ScoreSubmissionResult, response, meta), meta)
 
     # ----------------------------- lifecycle ------------------------------
 
@@ -365,7 +411,8 @@ class NovaFabricClient:
         absolute_url: str | None = None,
     ) -> tuple[httpx.Response, ResponseMeta]:
         """Shared request core: auth, bounded GET-only retries, deprecation
-        surfacing, typed errors on any non-2xx."""
+        surfacing, typed errors on any non-2xx
+        (redirects are not followed)."""
         url = absolute_url if absolute_url is not None else f"{self._base_url}{path}"
         query = {k: v for k, v in (params or {}).items() if v is not None}
         headers = {
@@ -414,6 +461,6 @@ class NovaFabricClient:
 
             meta = _meta_from_response(response)
             _surface_deprecation(endpoint, meta)
-            if response.status_code >= 400:
+            if not response.is_success:
                 raise error_from_response(response, meta)
             return response, meta

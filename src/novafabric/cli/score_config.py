@@ -39,6 +39,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric.cli._markup import safe
 from novafabric.cli._output import emit_json
 from novafabric.eval.score_config import (
     ScoreCategory,
@@ -132,7 +133,7 @@ def config_add(
         try:
             range_ = ScoreRange(min=min_, max=max_, direction=direction)
         except ValueError as exc:
-            console.print(f"[red]Invalid range:[/red] {exc}")
+            console.print(f"[red]Invalid range:[/red] {safe(exc)}")
             raise typer.Exit(code=1) from exc
     try:
         existing = find_config_for_score(name)
@@ -145,18 +146,19 @@ def config_add(
             labels=label,
         )
     except ValueError as exc:
-        console.print(f"[red]Invalid score config:[/red] {exc}")
+        console.print(f"[red]Invalid score config:[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
     ref = f"{config.name}@{config.version}"
     if existing is not None and config.content_digest == existing.content_digest:
         console.print(
-            f"[yellow]Already registered[/yellow] {ref} (identical body — no-op)\n"
-            f"  config_id={config.config_id}\n  digest={config.content_digest}"
+            f"[yellow]Already registered[/yellow] {safe(ref)} (identical body — no-op)\n"
+            f"  config_id={safe(config.config_id)}\n  digest={safe(config.content_digest)}"
         )
         return
     console.print(
-        f"[green]Registered[/green] {ref}  {value_type.value}  {_shape_summary(config)}\n"
-        f"  config_id={config.config_id}\n  digest={config.content_digest}"
+        f"[green]Registered[/green] {safe(ref)}  {safe(value_type.value)}  "
+        f"{safe(_shape_summary(config))}\n"
+        f"  config_id={safe(config.config_id)}\n  digest={safe(config.content_digest)}"
     )
 
 
@@ -178,12 +180,12 @@ def config_list(
         table.add_column(col, overflow="fold")
     for c in configs:
         table.add_row(
-            c.name,
+            safe(c.name),
             str(c.version),
-            c.value_type.value,
-            _shape_summary(c),
-            c.content_digest,
-            c.description,
+            safe(c.value_type.value),
+            safe(_shape_summary(c)),
+            safe(c.content_digest),
+            safe(c.description),
         )
     console.print(table)
 
@@ -192,7 +194,7 @@ def _resolve_or_exit(ref: str) -> ScoreConfig:
     try:
         return resolve_config_ref(ref)
     except (ScoreConfigNotFoundError, ValueError) as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{safe(exc)}[/red]")
         raise typer.Exit(code=1) from exc
 
 
@@ -213,17 +215,17 @@ def config_show(
     try:
         latest = get_config(name)
     except ScoreConfigNotFoundError as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{safe(exc)}[/red]")
         raise typer.Exit(code=1) from exc
-    console.print(f"[bold]{latest.name}[/bold]  ({latest.value_type.value})")
-    console.print(f"  {latest.description}")
-    console.print(f"  shape: {_shape_summary(latest)}")
+    console.print(f"[bold]{safe(latest.name)}[/bold]  ({safe(latest.value_type.value)})")
+    console.print(f"  {safe(latest.description)}")
+    console.print(f"  shape: {safe(_shape_summary(latest))}")
     if latest.labels:
-        console.print(f"  labels: {', '.join(latest.labels)}")
+        console.print(f"  labels: {safe(', '.join(latest.labels))}")
     history = [c for c in list_configs(all_versions=True) if c.name == name]
     table = Table(title="version history")
     for col in ("version", "content_digest", "created_at"):
         table.add_column(col, overflow="fold")
     for c in history:
-        table.add_row(str(c.version), c.content_digest, c.created_at)
+        table.add_row(str(c.version), safe(c.content_digest), safe(c.created_at))
     console.print(table)

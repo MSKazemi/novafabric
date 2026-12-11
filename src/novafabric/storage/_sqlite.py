@@ -27,6 +27,10 @@ class SQLiteBackend:
         switches the file to WAL (rewriting its header) and leaves ``-wal`` / ``-shm``
         sidecars behind. A missing database is now reported as such (it would be
         created on first use), and an existing one is read through a read-only URI.
+
+        Raises:
+            StorageReadError: the database exists but could not be read (only a
+                missing table is reported as absent).
         """
         if not self._db_path.exists():
             return StorageInfo(
@@ -56,25 +60,48 @@ class SQLiteBackend:
         )
 
 
+class StorageReadError(RuntimeError):
+    """The database exists but a read failed for a reason other than a missing table.
+
+    Raised instead of reporting the database as empty: ``info()`` used to catch every
+    ``OperationalError`` (a locked file, a disk I/O error, a ``-shm`` sidecar the
+    caller cannot open) and show "not initialised" / "No tables found" with exit 0.
+    Every caller already turns an exception from ``info()`` into a failed check.
+    """
+
+
+def _is_missing_table(exc: sqlite3.OperationalError) -> bool:
+    return "no such table" in str(exc).lower()
+
+
 def _read_schema_version(conn: sqlite3.Connection) -> int | None:
     try:
         row = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()
-        if row and row[0] is not None:
-            return int(row[0])
-        return None
-    except sqlite3.OperationalError:
-        return None
+    except sqlite3.OperationalError as exc:
+        if _is_missing_table(exc):
+            return None
+        raise StorageReadError(f"registry database could not be read: {exc}") from exc
+    if row and row[0] is not None:
+        return int(row[0])
+    return None
 
 
 def _read_row_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    """Row count per known table; a table that does not exist is left out.
+
+    Any other read failure raises :class:`StorageReadError`: a table that exists but
+    could not be counted is unknown, not absent.
+    """
     counts: dict[str, int] = {}
     for table in _KNOWN_TABLES:
         try:
             row = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()  # noqa: S608
-            if row:
-                counts[table] = int(row[0])
-        except sqlite3.OperationalError:
-            pass
+        except sqlite3.OperationalError as exc:
+            if _is_missing_table(exc):
+                continue
+            raise StorageReadError(f"registry database could not be read: {exc}") from exc
+        if row:
+            counts[table] = int(row[0])
     return counts
 
 

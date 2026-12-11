@@ -313,8 +313,10 @@ def test_existing_non_list_and_cap_are_respected(monkeypatch: pytest.MonkeyPatch
     assert "not a list" in (record_decision_context(capsule, _receipt()).reason or "")
     monkeypatch.setattr(_records, "MAX_RECORDS_PER_KIND", 1)
     capsule = record_decision_context(_load(THREADED), _receipt()).capsule
+    # t0 is alice's turn: the receipt must name her, or it is refused for the
+    # decider/author mismatch before the cap is ever consulted.
     receipt = build_decision_context(
-        "t0", _items(), decision="approve", reason="ok", decided_by=DECIDER
+        "t0", _items(), decision="approve", reason="ok", decided_by="human:did:example:alice"
     )
     assert "cap reached" in (record_decision_context(capsule, receipt).reason or "")
 

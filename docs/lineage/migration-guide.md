@@ -110,7 +110,7 @@ are **never modified** by the migration kit; they remain the authoritative sourc
 
 ---
 
-## Deployment profiles for planned backends
+## Deployment profiles for graph backends
 
 `nova lineage-store profile` prints a ready-to-use docker-compose deployment profile for a
 graph backend. It emits configuration only — it does **not** migrate data.

@@ -206,3 +206,50 @@ def test_a_missing_index_refuses_only_when_capsules_exist(tmp_path: Path) -> Non
     data = _get(c)
     assert data["aggregate"]["condition"] == "source_unavailable"
     assert data["totals"] is None
+
+
+def _upsert(db: Path, **row: object) -> None:
+    conn = get_connection(db)
+    init_schema(conn)
+    ensure_runs_cache(conn)
+    upsert_run(conn, {"command": [], "model_call_count": 0, "tool_call_count": 0, **row})
+    conn.commit()
+    conn.close()
+
+
+def test_a_new_run_on_the_until_day_is_counted(client: TestClient, tmp_path: Path) -> None:
+    """A bare ``until`` date covers its whole day, for the cache as for the totals."""
+    window = {"since": "2026-07-01", "until": "2026-07-15"}
+    assert _get(client, **window)["totals"]["run_count"] == 3
+    _upsert(
+        tmp_path / "registry.db",
+        run_id="b2",
+        status="success",
+        created_at="2026-07-15T23:00:00Z",
+    )
+    assert _get(client, **window)["totals"]["run_count"] == 4
+
+
+@pytest.mark.parametrize(
+    ("change", "total", "expected"),
+    [
+        ({"status": "error"}, "failed_count", 2),
+        ({"model_call_count": 7}, "model_call_count", 11),
+        ({"tool_call_count": 4}, "tool_call_count", 5),
+    ],
+)
+def test_a_run_updated_in_place_is_recounted(
+    client: TestClient, tmp_path: Path, change: dict, total: str, expected: int
+) -> None:
+    """A re-index changes a row without changing the row count or newest date."""
+    _get(client)
+    row = {
+        "run_id": "b1",
+        "status": "success",
+        "created_at": "2026-07-15T09:30:00Z",
+        "duration_ms": 200.0,
+        "model_call_count": 5,
+        "tool_call_count": 2,
+    }
+    _upsert(tmp_path / "registry.db", **{**row, **change})
+    assert _get(client)["totals"][total] == expected

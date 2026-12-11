@@ -144,6 +144,46 @@ def test_build_behavioral_drift_numeric_dimension_usespsi():
     assert rec.drifted is True
 
 
+def test_mapping_without_distance_is_labelled_jensen_shannon():
+    rec = build_behavioral_drift(
+        dimension="tool-call-mix",
+        baseline={"search": 0.5, "write": 0.5},
+        window={"search": 0.9, "write": 0.1},
+        threshold=0.1,
+    )
+    assert rec.distance == "jensen-shannon"
+    assert 0.0 < rec.value <= 1.0
+
+
+@pytest.mark.parametrize("bad", ["psi", "ks", "made-up"])
+def test_mapping_with_a_non_jsd_distance_is_refused(bad):
+    # Before: the record said "psi" while the value was Jensen-Shannon.
+    with pytest.raises(ValueError, match="cannot be computed over categorical"):
+        build_behavioral_drift(
+            dimension="tool-call-mix", distance=bad,
+            baseline={"search": 1.0}, window={"write": 1.0}, threshold=0.1,
+        )
+
+
+def test_sequence_without_distance_defaults_to_psi():
+    rec = build_behavioral_drift(
+        dimension="cost-per-run",
+        baseline=[0.01, 0.011, 0.012, 0.013],
+        window=[0.05, 0.051, 0.052, 0.053],
+        threshold=0.2,
+    )
+    assert rec.distance == "psi"
+
+
+def test_sequence_with_jensen_shannon_is_still_refused():
+    # Edge: JSD is categorical-only, so a numeric sample keeps refusing it.
+    with pytest.raises(ValueError, match="unknown numeric statistic"):
+        build_behavioral_drift(
+            dimension="cost-per-run", distance="jensen-shannon",
+            baseline=[1.0, 2.0], window=[3.0, 4.0], threshold=0.1,
+        )
+
+
 def test_records_have_no_remediation_or_promote_verdict():
     # ADR-0147: NovaFabric detects and evidences drift; it never remediates or gates promotion here.
     for model in (OutputDriftRecord, BehavioralDriftRecord):
@@ -187,3 +227,44 @@ def test_ordinary_inputs_are_unchanged():
     assert ks_statistic([1.0, 2.0, 3.0], [1.0, 2.0, 3.0]) == 0.0
     assert jensen_shannon_distance({"a": 1, "b": 1}, {"a": 1, "b": 1}) == 0.0
     assert jensen_shannon_distance({"a": 1}, {"b": 1}) == 1.0
+
+
+# ── a NaN / infinite threshold is refused, not read as "no drift" ──────────────────────────────
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
+def test_output_drift_refuses_a_non_finite_threshold(bad):
+    # NaN compares false with everything: `value >= NaN` read a clear shift as not drifted.
+    with pytest.raises(ValueError, match="threshold must be a finite number"):
+        build_output_drift(
+            metric="score-dist", statistic="ks",
+            baseline=[0.0, 0.1, 0.2], window=[5.0, 5.1, 5.2],
+            threshold=bad, window_meta={},
+        )
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf])
+def test_behavioral_drift_refuses_a_non_finite_threshold(bad):
+    with pytest.raises(ValueError, match="threshold must be a finite number"):
+        build_behavioral_drift(
+            dimension="tool-call-mix", distance="jensen-shannon",
+            baseline={"search": 10.0}, window={"write": 10.0}, threshold=bad,
+        )
+    with pytest.raises(ValueError, match="threshold must be a finite number"):
+        build_behavioral_drift(
+            dimension="cost-per-run", distance="ks",
+            baseline=[1.0, 2.0], window=[9.0, 10.0], threshold=bad,
+        )
+
+
+def test_finite_thresholds_still_decide_at_the_edges():
+    # A disjoint pair has ks == 1.0: threshold 1.0 fires (>=), and a zero threshold always fires.
+    rec = build_output_drift(
+        metric="score-dist", statistic="ks", baseline=[0.0], window=[1.0],
+        threshold=1.0, window_meta={},
+    )
+    assert rec.value == 1.0 and rec.drifted is True
+    same = build_behavioral_drift(
+        dimension="cost-per-run", distance="ks", baseline=[1.0], window=[1.0], threshold=0.0,
+    )
+    assert same.value == 0.0 and same.drifted is True

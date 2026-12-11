@@ -90,6 +90,26 @@ def validate_capsule_json(data: dict[str, Any]) -> None:
 # ── Distributed validate ──────────────────────────────────────────────────
 
 
+def _is_count(value: object) -> bool:
+    """True for a non-negative int child count (``bool`` is not a count)."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _counts_support_complete(expected: object, arrived: object) -> bool:
+    """True when the child counts allow a COMPLETE verdict.
+
+    The same rule as :meth:`ParentCapsuleTracker.finalize`: with a known
+    ``children_expected`` every expected child must have arrived; in a dynamic
+    world (``children_expected`` absent or null) at least one must have.
+    A count that is not a non-negative integer cannot support COMPLETE.
+    """
+    if not _is_count(arrived):
+        return False
+    if expected is None:
+        return bool(arrived)
+    return _is_count(expected) and arrived == expected
+
+
 @dataclass
 class DistributedValidationResult:
     """Result of `nova validate --distributed <parent-run-id>` (FR-06)."""
@@ -145,8 +165,20 @@ class DistributedCapsuleValidator:
         children_expected: int | None = manifest.get("children_expected")
         children_arrived: int = manifest.get("children_arrived", 0)
 
-        # Map status to exit code
-        if status == ParentStatus.COMPLETE.value:
+        # Map status to exit code. COMPLETE is believed only when the child
+        # counts agree with it (the rule ParentCapsuleTracker.finalize applies):
+        # a parent committed as COMPLETE before any child arrived used to
+        # exit 0 with "COMPLETE: 0/4 children arrived".
+        if status == ParentStatus.COMPLETE.value and not _counts_support_complete(
+            children_expected, children_arrived
+        ):
+            status = ParentStatus.FAILED.value
+            exit_code = 1
+            message = (
+                "FAILED: capsule.json says COMPLETE, but "
+                f"{children_arrived}/{children_expected} children arrived"
+            )
+        elif status == ParentStatus.COMPLETE.value:
             exit_code = 0
             message = f"COMPLETE: {children_arrived}/{children_expected} children arrived"
         elif status == ParentStatus.PARTIALLY_COMPLETE.value:

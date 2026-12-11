@@ -30,6 +30,7 @@ from novafabric.policy import (
     deployment_environment_from_capsule,
     get_policy_engine,
 )
+from novafabric.replay._capsule_seal import SERVING_MODES, CapsuleSeal, read_capsule_seal
 from novafabric.replay._child_observer import OBSERVE_ENV, ROLE_ENV, SITE_ENV
 from novafabric.replay._contract import (
     ReplayContractReport,
@@ -39,6 +40,7 @@ from novafabric.replay._contract import (
     not_served_dry_run_lines,
     not_served_tool_calls,
     read_events,
+    refused_surface,
     summarize,
 )
 from novafabric.replay._dispatcher import REPLAY_DISPATCHER_UNAVAILABLE_EXIT, TOOL_LADDER_ENV
@@ -46,6 +48,7 @@ from novafabric.replay._echo_recovery import recover_tool_results_from_echo
 from novafabric.replay._env_check import EnvironmentResolver
 from novafabric.replay._errors import (
     CapsuleNotReplayableError,
+    CapsuleSealError,
     ModelSurfaceNotServableError,
     ReplayOverrideUnenforceableError,
     ToolSurfaceNotServedError,
@@ -77,6 +80,7 @@ from novafabric.replay._servability import (
     endpoint_host,
     not_servable_by_system,
     not_servable_records,
+    refused_surfaces,
     system_of,
 )
 
@@ -152,6 +156,12 @@ def _invocation_report(plan: ReexecutionPlan) -> str:
         f"  cwd: {plan.cwd}\n"
         "  stdin: closed (/dev/null)\n\n"
     )
+
+
+def _why_unserved(record: Any) -> str:
+    """The dry-run line's reason, when the dispatcher refuses the call's method."""
+    surface = refused_surface(record)
+    return f" -- {surface} is not served by mocked replay" if surface else ""
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -263,6 +273,47 @@ class ReplayEngine:
             from novafabric.replay.environment_gate import check_replay_environment
 
             check_replay_environment(self._capsule_dir, self._flags.required_environment)
+        # ADR-0332: the seal is read before any recorded stream is.
+        if self._flags.mode not in SERVING_MODES:
+            return self._run_mode(manifest)
+        seal = read_capsule_seal(self._capsule_dir)
+        if seal.state == "invalid":
+            return self._refuse_seal(manifest, seal)
+        result = self._run_mode(manifest)
+        result.capsule_seal = seal.as_dict()
+        write_replay_result(result, self._base_dir / result.replay_id)
+        return result
+
+    def _refuse_seal(self, manifest: dict[str, Any], seal: CapsuleSeal) -> ReplayResult:
+        refusal = CapsuleSealError(self._capsule_dir, str(seal.reason), seal.detail)
+        replay_id = new_ulid()
+        result_dir = self._base_dir / replay_id
+        now = _now()
+        dry_run = self._flags.dry_run
+        result = ReplayResult(
+            replay_id=replay_id,
+            replay_of_run_id=manifest.get("run_id", "unknown"),
+            mode=self._flags.mode,
+            status="dry_run" if dry_run else "aborted",
+            start_time=now,
+            end_time=now,
+            duration_ms=0,
+            policy_flags_used=self._flags.active_flag_names(),
+            env_warnings=[],
+            error=refusal.as_error(),
+            fidelity=(
+                fidelity_not_run("the replay was refused before the command ran").as_dict()
+                if self._flags.mode == "mocked" and not dry_run else None
+            ),
+            capsule_seal=seal.as_dict(),
+        )
+        result_dir.mkdir(parents=True, exist_ok=True)
+        if dry_run:
+            (result_dir / "dry_run_report.txt").write_text(f"REFUSED: {refusal}\n")
+        write_replay_result(result, result_dir)
+        return result
+
+    def _run_mode(self, manifest: dict[str, Any]) -> ReplayResult:
         replay_policy = _load_replay_policy(self._capsule_dir)
         env_lock = _load_env_lock(self._capsule_dir)
         # ADR-0305: replay sees logical calls only -- the wire hook's transport
@@ -284,6 +335,7 @@ class ReplayEngine:
         # served is never made, so it refuses nothing up front (mocked only).
         coverage = evaluator.coverage(tool_calls)
         not_servable = not_servable_by_system(recorded_model_records, coverage)
+        refused_sdk = refused_surfaces(recorded_model_records, coverage)
 
         # ADR-0128: re-validate stored tool calls against their *current*
         # declared schemas. Drift is recorded on the replay result in every
@@ -363,6 +415,7 @@ class ReplayEngine:
             env_warnings,
             schema_drift,
             not_servable=not_servable,
+            refused_sdk=refused_sdk,
         )
 
     def _intervention(
@@ -564,10 +617,11 @@ class ReplayEngine:
             # ADR-0319: each recorded model call replay cannot serve would run live.
             coverage = evaluator.coverage(tool_calls)
             unserved = not_servable_records(recorded_model_records or [], coverage)
+            refused_sdk = refused_surfaces(recorded_model_records or [], coverage)
             if unserved:
                 report += "Model calls mocked replay cannot serve (ADR-0319):\n" + "".join(
                     f"  [LIVE] model call ({system_of(r)}, "
-                    f"{endpoint_host(r) or 'host not recorded'})\n"
+                    f"{endpoint_host(r) or 'host not recorded'}){_why_unserved(r)}\n"
                     for r in unserved
                 )
             # ADR-0306 r3c: unservable model calls made inside a served tool call.
@@ -601,7 +655,10 @@ class ReplayEngine:
             if message is None:
                 report = _invocation_report(require_reexecution_plan(manifest, "mocked")) + report
             unenforceable = evaluator.unenforceable_overrides(tool_calls)
-            surface_error = ModelSurfaceNotServableError(not_servable) if not_servable else None
+            surface_error = (
+                ModelSurfaceNotServableError(not_servable, refused_sdk)
+                if not_servable else None
+            )
             tool_error = ToolSurfaceNotServedError(not_served) if not_served else None
             if message is not None:
                 refusal = {"type": CapsuleNotReplayableError.error_type, "message": message}
@@ -827,6 +884,7 @@ class ReplayEngine:
         schema_drift: list[dict[str, Any]] | None = None,
         *,
         not_servable: dict[str, dict[str, Any]] | None = None,
+        refused_sdk: dict[str, int] | None = None,
     ) -> ReplayResult:
         start = _now()
         t0 = time.monotonic()
@@ -863,7 +921,7 @@ class ReplayEngine:
         # under a "mocked" label -- a strict replay refuses to start; under
         # --permissive it runs and is reported (below).
         if not_servable and not self._flags.permissive:
-            surface_error = ModelSurfaceNotServableError(not_servable)
+            surface_error = ModelSurfaceNotServableError(not_servable, refused_sdk)
             refused = ReplayResult(
                 replay_id=replay_id,
                 replay_of_run_id=run_id,

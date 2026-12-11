@@ -199,6 +199,48 @@ class TestEuAiActExport:
         body = res.json()
         assert body["ok"] is True
 
+    @pytest.mark.parametrize(
+        ("body", "listed"),
+        [
+            # The capsule was created at 2026-05-20T00:00:00Z.
+            ({"to_date": "2026-05-20"}, True),
+            ({"to_date": "2026-05-19"}, False),
+            ({"from_date": "2026-05-20", "to_date": "2026-05-20"}, True),
+            ({"from_date": "2026-05-20T01:00:00+02:00"}, True),
+            ({"from_date": "2026-05-19T23:00:00-02:00"}, False),
+            ({"to_date": "2026-05-20T01:00:00+02:00"}, False),
+            ({"to_date": "2026-05-19T22:00:00-02:00"}, True),
+            ({"to_date": "2026-05-20T00:00:00Z"}, True),
+            ({"to_date": "9999-12-31"}, True),
+        ],
+    )
+    def test_to_date_is_inclusive_and_offsets_are_converted(
+        self, client: TestClient, body: dict, listed: bool
+    ) -> None:
+        res = client.post("/api/compliance/euaiact/export", json=body, headers=AUTH)
+        assert res.status_code == 200, res.text
+        assert (RUN_ID in [r["run_id"] for r in res.json()["records"]]) is listed
+
+    def test_a_date_only_to_date_covers_the_whole_day(
+        self, client: TestClient, capsule_dir: Path
+    ) -> None:
+        manifest_path = capsule_dir / RUN_ID / "capsule.yaml"
+        manifest = yaml.safe_load(manifest_path.read_text())
+        manifest["created_at"] = "2026-05-20T23:59:59.999999+00:00"
+        manifest_path.write_text(yaml.safe_dump(manifest))
+        res = client.post(
+            "/api/compliance/euaiact/export", json={"to_date": "2026-05-20"}, headers=AUTH
+        )
+        assert [r["run_id"] for r in res.json()["records"]] == [RUN_ID]
+
+    def test_a_date_out_of_range_in_utc_returns_422(self, client: TestClient) -> None:
+        res = client.post(
+            "/api/compliance/euaiact/export",
+            json={"to_date": "9999-12-31T23:00:00-05:00"},
+            headers=AUTH,
+        )
+        assert res.status_code == 422
+
     def test_invalid_date_format_returns_422(self, client: TestClient) -> None:
         res = client.post(
             "/api/compliance/euaiact/export",
@@ -408,3 +450,23 @@ def _write_c2pa_stub(output_path: Path) -> Path:
         "schema_version": "2.3",
     }))
     return output_path
+
+
+# ---------- POST /api/compliance/examiner/pccp ----------
+
+
+def test_pccp_for_a_capsule_without_a_manifest_is_404(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _raise(self: object, output_path: Path) -> Path:
+        raise FileNotFoundError("no capsule manifest (capsule.yaml) found in /srv/x")
+
+    monkeypatch.setattr(
+        "novafabric.compliance.export.examiner.PCCPExporter.export", _raise
+    )
+    res = client.post(
+        "/api/compliance/examiner/pccp", json={"run_id": RUN_ID}, headers=AUTH
+    )
+    assert res.status_code == 404, res.text
+    assert "capsule.yaml" in res.json()["detail"]
+    assert "/srv/x" not in res.text

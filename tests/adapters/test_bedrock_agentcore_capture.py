@@ -178,3 +178,87 @@ def test_a_failed_invoke_call_is_captured_as_a_failure(tmp_path: Path) -> None:
         _WrappedBedrockClient(inner, tmp_path).invoke_agent(agentId="AGENT1")
     _, manifest = _capsule(tmp_path)
     assert manifest["status"] == "failure"
+
+
+# ── a capture failure never costs the caller the agent's answer ──────────────
+
+
+def test_a_failed_trace_write_does_not_break_the_stream(tmp_path: Path) -> None:
+    with patch(
+        "novafabric.capture.capsule.CapsuleWriter.append_jsonl",
+        side_effect=OSError(28, "No space left on device"),
+    ):
+        events = list(_invoke(tmp_path, iter(_events()))["completion"])
+    assert events == _events()
+    _, manifest = _capsule(tmp_path)
+    assert manifest["status"] == "success"
+    assert manifest["metadata"]["dropped_traces"] == "2"
+    assert "com.amazonaws.bedrock" not in (manifest.get("extensions") or {})
+
+
+def test_an_unserialisable_trace_body_does_not_break_the_stream(tmp_path: Path) -> None:
+    loop: dict[str, Any] = {}
+    loop["self"] = loop
+    event = _trace_event("orchestrationTrace", loop)
+    events = list(_invoke(tmp_path, iter([event, {"chunk": {"bytes": b"Hi"}}]))["completion"])
+    assert len(events) == 2
+    _, manifest = _capsule(tmp_path)
+    assert manifest["status"] == "success"
+    assert manifest["metadata"]["dropped_traces"] == "1"
+
+
+def test_a_run_with_every_trace_written_reports_no_loss(tmp_path: Path) -> None:
+    list(_invoke(tmp_path, iter(_events()))["completion"])
+    _, manifest = _capsule(tmp_path)
+    assert "dropped_traces" not in manifest["metadata"]
+
+
+# ── (d) a mocked replay is told how the replayed call ended ──────────────────
+
+
+@pytest.fixture
+def replay_events(monkeypatch: pytest.MonkeyPatch) -> Iterator[MagicMock]:
+    monkeypatch.setenv("NOVAFABRIC_REPLAY_MODE", "mocked")
+    events = MagicMock()
+    with patch("novafabric.capture.process_invocation._events", return_value=events):
+        yield events
+
+
+def _run_ends(events: MagicMock) -> list[tuple[int, str]]:
+    return [
+        (c.kwargs["exit_code"], c.kwargs["status"])
+        for c in events.emit.call_args_list
+        if c.args == ("adapter_run_end",)
+    ]
+
+
+def test_under_replay_the_finished_stream_is_reported(
+    tmp_path: Path, replay_events: MagicMock
+) -> None:
+    completion = _invoke(tmp_path, iter(_events()))["completion"]
+    assert _run_ends(replay_events) == []  # the call is not over until the stream is
+    assert len(list(completion)) == 3
+    assert _run_ends(replay_events) == [(0, "success")]
+    assert not list(tmp_path.rglob("capsule.yaml"))
+
+
+def test_under_replay_a_failing_stream_is_reported_as_a_failure(
+    tmp_path: Path, replay_events: MagicMock
+) -> None:
+    def stream() -> Iterator[dict[str, Any]]:
+        yield _events()[0]
+        raise RuntimeError("throttled")
+
+    with pytest.raises(RuntimeError):
+        list(_invoke(tmp_path, stream())["completion"])
+    assert _run_ends(replay_events) == [(1, "failure")]
+
+
+def test_under_replay_a_failing_invoke_is_reported_as_a_failure(
+    tmp_path: Path, replay_events: MagicMock
+) -> None:
+    inner = MagicMock()
+    inner.invoke_agent.side_effect = RuntimeError("AccessDenied")
+    with pytest.raises(RuntimeError):
+        _WrappedBedrockClient(inner, tmp_path).invoke_agent(agentId="AGENT1")
+    assert _run_ends(replay_events) == [(1, "failure")]

@@ -35,7 +35,8 @@ def rebuild_metadata_db(
     prefix: Annotated[
         str,
         typer.Option(
-            help="Tenant or tenant/run_id prefix to scan (empty = all tenants).",
+            help="Tenant or tenant/run_id to scan, matched on whole components "
+            "(acme never includes acme-eu; empty = all tenants).",
         ),
     ] = "",
     target_db: Annotated[

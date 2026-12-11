@@ -29,7 +29,8 @@ follow-on, and it is a capture-path change.
 **⚠ A version of ``unknown`` is a third answer, not a no.** ``tool_version``'s own schema says
 *"Semver if known; ``unknown`` otherwise"*. A run recorded that way can be neither confirmed as
 pinned to the retired version nor cleared of it. Folding it into the dependent list over-reports;
-dropping it silently under-reports while looking complete. It gets its own bucket.
+dropping it silently under-reports while looking complete. It gets its own bucket, and so does a
+call recorded with no version at all (an ADR-0321 replay placeholder need not carry one).
 
 **``capsules_scanned`` travels with the answer** for the same reason: an empty dependent list
 drawn from three capsules is not the claim an empty list drawn from three thousand makes, and
@@ -47,7 +48,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from novafabric.drift.collect import read_trajectory
+from novafabric.drift.collect import CollectError, read_trajectory
+from novafabric.query.errors import QueryIndexError
 from novafabric.query.indexer import scan_capsule
 
 SCHEMA_VERSION = "0.1.0"
@@ -56,6 +58,12 @@ FACET_NAME = "tool_deprecation"
 #: The value ``tool_version`` carries when the capture path could not determine a version
 #: (``schemas/tool-call.schema.json``). Never treated as a match, never treated as a clearance.
 UNKNOWN_VERSION = "unknown"
+
+#: Recorded versions that say nothing about which version ran. ``None`` is a record with no
+#: ``tool_version`` at all — schema-valid for an ADR-0321 replay placeholder, which carries only
+#: what the replay observed — and ``""`` is a blank one. Like ``unknown``, neither can be
+#: confirmed as pinned or cleared.
+_UNDETERMINED_VERSIONS: frozenset[str | None] = frozenset({UNKNOWN_VERSION, None, ""})
 
 
 class ToolDeprecationError(ValueError):
@@ -115,7 +123,8 @@ def scan_for_dependents(
 
     Returns ``(dependent_run_ids, unknown_version_run_ids, capsules_scanned)``. A run appears in
     the first list only when its recorded version *equals* the retired one, and in the second when
-    the capture path recorded :data:`UNKNOWN_VERSION` — a run that cannot be judged either way.
+    the capture path recorded :data:`UNKNOWN_VERSION`, a blank version, or none at all — a run
+    that cannot be judged either way.
 
     Uses the shared strict tool-call reader
     (:func:`novafabric.drift.collect.read_trajectory`) rather than a third parser of the same
@@ -123,7 +132,8 @@ def scan_for_dependents(
     (:func:`novafabric.query.indexer.scan_capsule`).
 
     Raises:
-        ToolDeprecationError: if *capsule_dir* is not a directory.
+        ToolDeprecationError: if *capsule_dir* is not a directory, or a capsule in it has a
+            manifest or record that cannot be read.
     """
     base = Path(capsule_dir)
     if not base.is_dir():
@@ -135,20 +145,25 @@ def scan_for_dependents(
     for child in sorted(base.iterdir()):
         if not child.is_dir():
             continue
-        scanned_rows = scan_capsule(child)
-        if scanned_rows is None:
-            continue
+        # A capsule that cannot be read is refused as a named error, not a traceback: skipping it
+        # would make the dependent list look complete when one capsule was never searched.
+        try:
+            scanned_rows = scan_capsule(child)
+            if scanned_rows is None:
+                continue
+            calls = read_trajectory(child)
+        except (QueryIndexError, CollectError, UnicodeDecodeError, OSError) as exc:
+            raise ToolDeprecationError(f"capsule {child.name} could not be read: {exc}") from exc
         scanned += 1
         # The manifest's run_id wins over the directory name — taken from the scanner's own rows
         # rather than re-derived, so a capsule whose directory was renamed is still reported
         # under the id it recorded.
         calls_rows, _ = scanned_rows
         run_id = calls_rows[0].run_id if calls_rows else child.name
-        calls = read_trajectory(child)
         versions = {c["version"] for c in calls if c["name"] == tool_id}
         if version in versions:
             dependent.append(run_id)
-        elif UNKNOWN_VERSION in versions:
+        elif versions & _UNDETERMINED_VERSIONS:
             unknown.append(run_id)
     return dependent, unknown, scanned
 

@@ -6,8 +6,9 @@ import hashlib
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +20,11 @@ from novafabric.promote.capsule_digest import (
     capsule_content_digest,
     id_stand_in_digest,
 )
-from novafabric.promote.exceptions import BundleNotFoundError, PolicyNotFoundError
+from novafabric.promote.exceptions import (
+    BundleNotFoundError,
+    DamagedBundleError,
+    PolicyNotFoundError,
+)
 from novafabric.promote.policy_store import PolicyStore
 from novafabric.promote.predicates import (
     APPROVAL_PAYLOAD_TYPE,
@@ -42,7 +47,8 @@ PROMOTE_BYPASS_AUDIT_OPTIONAL_ENV = "NOVAFABRIC_PROMOTE_BYPASS_AUDIT_OPTIONAL"
 class VerifyResult:
     passed: bool
     # 0=pass; 3-7 per check; 8=missing approval; 9=missing proposal;
-    # 10=the capsule is absent, or not the one that was proposed (cli-b-01)
+    # 10=the capsule is absent, or not the one that was proposed (cli-b-01);
+    # 11=the proposal or approval bundle file is damaged
     exit_code: int
     message: str
     bypass_used: bool = field(default=False)
@@ -73,6 +79,10 @@ def verify_sod(
 
     Missing approval, or a signed decision other than ``approved`` → exit 8
     Missing proposal → exit 9
+    A proposal or approval bundle file that cannot be read → exit 11
+
+    With several stored proposals, :func:`governing_proposal` picks the one the
+    checks run on.
 
     A bypass skips the checks only under the conditions of :func:`_active_bypass`.
     ``require_bypass_audit`` (default: on, unless
@@ -129,10 +139,13 @@ def verify_sod(
         log.warning(msg)
         return VerifyResult(passed=False, exit_code=9, message=msg)
 
-    proposal_uuid = proposal_uuids[0]
+    proposal_uuid = governing_proposal(capsule_id, proposal_uuids, bundle_store, trust=trust)
 
     try:
         proposal_envelope_bytes = bundle_store.get_proposal(capsule_id, proposal_uuid)
+    except DamagedBundleError as exc:
+        log.warning("%s", exc)
+        return VerifyResult(passed=False, exit_code=11, message=str(exc))
     except BundleNotFoundError as exc:  # pragma: no cover — TOCTOU: list succeeded but get failed
         msg = str(exc)
         log.warning(msg)
@@ -200,6 +213,9 @@ def verify_sod(
     # ------------------------------------------------------------------
     try:
         approval_envelope_bytes = bundle_store.get_approval(capsule_id, proposal_uuid)
+    except DamagedBundleError as exc:
+        log.warning("%s", exc)
+        return VerifyResult(passed=False, exit_code=11, message=str(exc))
     except BundleNotFoundError as exc:
         msg = str(exc)
         log.warning(msg)
@@ -270,8 +286,13 @@ def verify_sod(
     # ------------------------------------------------------------------
     # Check 5: Timestamp ordering
     # ------------------------------------------------------------------
-    proposal_ts = proposal_predicate.get("timestamp", "")
-    approval_ts = approval_predicate.get("timestamp", "")
+    proposal_ts = _parse_utc(proposal_predicate.get("timestamp"))
+    approval_ts = _parse_utc(approval_predicate.get("timestamp"))
+
+    if proposal_ts is None or approval_ts is None:
+        msg = "timestamp missing or unparseable"
+        log.warning(msg)
+        return VerifyResult(passed=False, exit_code=7, message=msg)
 
     if approval_ts <= proposal_ts:
         msg = "timestamp ordering violation"
@@ -284,6 +305,52 @@ def verify_sod(
         message="SoD verification passed",
         content_checked=checked,
     )
+
+
+def governing_proposal(
+    capsule_id: str,
+    proposal_uuids: list[str],
+    bundle_store: PromoteBundleStore,
+    *,
+    trust: PromoteTrust | None = None,
+) -> str:
+    """Which of *capsule_id*'s stored proposals decides its verification.
+
+    ``list_proposals`` orders by random UUID, so its first entry says nothing about
+    which proposal is current. A proposal file that cannot be read outranks all
+    others: it may be the newest one, so verification fails on it (exit 11) and
+    does not fall back to an older approval. Next, a proposal whose signature
+    verifies outranks one that does not; among those, the latest signed
+    ``timestamp`` wins, approved or not: a re-proposal needs its own approval.
+    *proposal_uuids* must not be empty.
+    """
+    if len(proposal_uuids) == 1:
+        return proposal_uuids[0]
+
+    def rank(proposal_uuid: str) -> tuple[bool, bool, datetime, str]:
+        damaged = False
+        verified = False
+        signed_at: datetime | None = None
+        try:
+            payload, _ = verify_promote_envelope(
+                bundle_store.get_proposal(capsule_id, proposal_uuid),
+                PROPOSAL_PAYLOAD_TYPE,
+                trust=trust,
+            )
+            signed_at = _parse_utc(json.loads(payload).get("timestamp"))
+            verified = True
+        except DamagedBundleError as exc:
+            damaged = True
+            log.warning("%s", exc)
+        except (
+            BundleNotFoundError, EnvelopeError, OSError,
+            ValueError, KeyError, TypeError, AttributeError,
+        ) as exc:
+            log.warning("proposal %s for %s is unusable: %s", proposal_uuid, capsule_id, exc)
+        oldest = datetime.min.replace(tzinfo=UTC)
+        return damaged, verified, signed_at or oldest, proposal_uuid
+
+    return max(proposal_uuids, key=rank)
 
 
 def _load_policy(policy_json: str, trust: PromoteTrust) -> dict[str, Any]:
@@ -315,8 +382,13 @@ def _parse_utc(value: object) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
-def _bypass_audit_problem(capsule_id: str, bypass_uuid: str, envelope: bytes) -> str | None:
-    """Why the audit log does not vouch for this bypass, or ``None`` when it does.
+def _bypass_audit_record(
+    capsule_id: str, bypass_uuid: str, envelope: bytes
+) -> tuple[str | None, datetime | None]:
+    """What the audit log says about this bypass: ``(problem, created_at)``.
+
+    ``problem`` says why the log does not vouch for it, or is ``None`` when it does;
+    ``created_at`` is then the time of its first ``seal.bypass.create`` entry.
 
     It vouches when it holds a self-consistent ``seal.bypass.create`` entry for this
     capsule, ``bypass_uuid`` and envelope SHA-256, and no ``seal.bypass.abort`` for
@@ -330,17 +402,40 @@ def _bypass_audit_problem(capsule_id: str, bypass_uuid: str, envelope: bytes) ->
             ("seal.bypass.create", "seal.bypass.abort")
         )
     except OSError as exc:
-        return f"audit log unreadable ({type(exc).__name__})"
+        return f"audit log unreadable ({type(exc).__name__})", None
     created = False
+    created_at: datetime | None = None
     for entry in entries:
         details = entry.get("details")
         if not isinstance(details, dict) or details.get("bypass_uuid") != bypass_uuid:
             continue
         if entry.get("event_type") == "seal.bypass.abort":
-            return "withdrawn by a seal.bypass.abort entry"
+            return "withdrawn by a seal.bypass.abort entry", None
         if entry.get("resource_id") == capsule_id and details.get("envelope_sha256") == digest:
             created = True
-    return None if created else "no matching seal.bypass.create audit entry"
+            created_at = created_at or _parse_utc(entry.get("timestamp"))
+    if not created:
+        return "no matching seal.bypass.create audit entry", None
+    return None, created_at
+
+
+#: From this release a bypass without a signed ``issued_at`` is refused. Releases
+#: before 0.111.0 signed none, so 0.111 still honours such a bypass, with a warning.
+_UNDATED_BYPASS_REFUSED_FROM = (0, 112)
+
+#: How far ahead of this host's clock a signed ``issued_at`` may be: the bypass may
+#: have been created on another host.
+_ISSUED_AT_CLOCK_SKEW = timedelta(minutes=5)
+
+
+def _undated_bypass_honoured() -> bool:
+    """Whether this release still accepts a bypass without ``issued_at``."""
+    from novafabric import __version__  # noqa: PLC0415
+
+    release = re.match(r"(\d+)\.(\d+)", __version__)
+    if release is None:
+        return False
+    return (int(release[1]), int(release[2])) < _UNDATED_BYPASS_REFUSED_FROM
 
 
 def _digest_problem(predicate: dict[str, Any], capsule_id: str, content_digest: str) -> str | None:
@@ -377,15 +472,20 @@ def _active_bypass(
     to the promote trust root; the signed predicate names this ``capsule_id``; it is
     unexpired by **both** the signed ``valid_until`` and the store's copy (the store
     file is unsigned, so it may shorten a bypass but never extend it); and its signer
-    is in the latest policy's ``approver_key_ids``. With *require_audit* (the
+    is in the latest policy's ``approver_key_ids``; its signed ``issued_at`` is not in
+    the future; and its window, ``issued_at`` to ``valid_until``, is no longer than
+    that policy's ``bypass_valid_duration_hours``. A bypass signed without
+    ``issued_at`` counts only before :data:`_UNDATED_BYPASS_REFUSED_FROM`, with its
+    window measured from the audit entry that recorded it (from now, when there is
+    no audit entry to read). With *require_audit* (the
     default, review r8) the hash-chained audit log must also hold its
     ``seal.bypass.create`` entry and no ``seal.bypass.abort``
-    (:func:`_bypass_audit_problem`), so a file planted in the store without
+    (:func:`_bypass_audit_record`), so a file planted in the store without
     ``put_bypass`` — no audit entry, no notification — does not count. Anything
     else is skipped.
     """
     now = datetime.now(UTC)
-    approvers: list[str] | None = None
+    policy: dict[str, Any] | None = None
     for bypass_uuid in bundle_store.list_bypasses(capsule_id):
         try:
             stored_until = _parse_utc(bundle_store.get_bypass_valid_until(capsule_id, bypass_uuid))
@@ -406,23 +506,54 @@ def _active_bypass(
         signed_until = _parse_utc(predicate.get("valid_until"))
         if signed_until is None or stored_until is None or min(signed_until, stored_until) <= now:
             continue
-        if approvers is None:
+        issued_at: datetime | None = None
+        if "issued_at" in predicate:
+            issued_at = _parse_utc(predicate["issued_at"])
+            if issued_at is None or issued_at > now + _ISSUED_AT_CLOCK_SKEW:
+                log.warning(
+                    "bypass %s for %s ignored: its signed issued_at is unreadable or in "
+                    "the future",
+                    bypass_uuid, capsule_id,
+                )
+                continue
+        elif not _undated_bypass_honoured():
+            log.warning(
+                "bypass %s for %s ignored: it has no signed issued_at; create a new one",
+                bypass_uuid, capsule_id,
+            )
+            continue
+        if policy is None:
             try:
-                approvers = list(_load_policy(policy_store.get_latest(), trust).get(
-                    "approver_key_ids", []
-                ))
+                policy = _load_policy(policy_store.get_latest(), trust)
             except (PolicyNotFoundError, EnvelopeError, ValueError) as exc:
                 log.warning("bypass refused: no usable promote policy: %s", exc)
                 return None
-        if subject not in approvers:
+        if subject not in list(policy.get("approver_key_ids", [])):
             log.warning("bypass %s signer %r is not a policy approver", bypass_uuid, subject)
             continue
+        created_at: datetime | None = None
         if require_audit:
-            problem = _bypass_audit_problem(capsule_id, bypass_uuid, envelope)
+            problem, created_at = _bypass_audit_record(capsule_id, bypass_uuid, envelope)
             if problem is not None:
                 log.warning("bypass %s for %s ignored: %s", bypass_uuid, capsule_id, problem)
                 continue
+        max_hours = policy.get("bypass_valid_duration_hours")
+        starts = issued_at or created_at or now
+        if max_hours is not None and signed_until - starts > timedelta(hours=max_hours):
+            log.warning(
+                "bypass %s for %s ignored: its window is longer than the %sh the "
+                "latest policy allows",
+                bypass_uuid, capsule_id, max_hours,
+            )
+            continue
         until = min(signed_until, stored_until).isoformat()
         note = "" if require_audit else "; audit entry not checked"
+        if issued_at is None:
+            refused_from = ".".join(map(str, (*_UNDATED_BYPASS_REFUSED_FROM, 0)))
+            log.warning(
+                "bypass %s for %s has no signed issued_at; releases from %s refuse it",
+                bypass_uuid, capsule_id, refused_from,
+            )
+            note += f"; no signed issued_at, refused from {refused_from}: create a new one"
         return f"bypass active until {until} (authorized by {subject}{note})"
     return None

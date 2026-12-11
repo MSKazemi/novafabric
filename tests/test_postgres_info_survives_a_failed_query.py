@@ -15,7 +15,11 @@ from novafabric.storage import _postgres
 
 
 class _Aborted(Exception):
-    pass
+    """Carries a SQLSTATE like ``psycopg.Error``: only ``42P01`` means a missing table."""
+
+    def __init__(self, message: str, sqlstate: str) -> None:
+        super().__init__(message)
+        self.sqlstate = sqlstate
 
 
 class _Conn:
@@ -24,10 +28,10 @@ class _Conn:
 
     def execute(self, sql: str) -> Any:
         if self.aborted:
-            raise _Aborted("current transaction is aborted")
+            raise _Aborted("current transaction is aborted", "25P02")
         if "schema_version" in sql:
             self.aborted = True
-            raise _Aborted('relation "schema_version" does not exist')
+            raise _Aborted('relation "schema_version" does not exist', "42P01")
         return type("Cur", (), {"fetchone": lambda self: (3,)})()
 
     def rollback(self) -> None:

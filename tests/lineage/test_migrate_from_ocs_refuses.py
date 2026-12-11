@@ -92,3 +92,74 @@ def test_migrate_help_says_from_ocs_is_not_implemented() -> None:
     result = runner.invoke(app, ["lineage-store", "migrate", "--help"])
     assert result.exit_code == 0, result.output
     assert "not implemented" in " ".join(result.output.split()).lower()
+
+
+# A23: --ocs-tenant / --ocs-run-ids exist but nothing reads them. Passing one must
+# be refused, not silently ignored, so nobody believes it narrowed a migration.
+
+
+@pytest.mark.parametrize(
+    ("flag", "value"),
+    [("--ocs-tenant", "org"), ("--ocs-run-ids", "run-1,run-2"), ("--ocs-tenant", "")],
+)
+def test_an_unread_ocs_option_is_refused_before_any_work(
+    tmp_path: Path, flag: str, value: str
+) -> None:
+    # The Parquet path does not exist: exit 2 (not the "not found" exit 1) proves the
+    # refusal comes first, and no target store is created.
+    result = runner.invoke(
+        app,
+        [
+            "lineage-store", "migrate", str(tmp_path / "missing.parquet"),
+            flag, value, "--commit", "--db", str(tmp_path / "lineage.db"),
+        ],
+    )
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert result.exit_code == 2, result.output
+    text = " ".join(result.output.split())
+    assert f"{flag} is not implemented yet; omit it." in text
+    assert "Parquet file not found" not in text
+    assert not (tmp_path / "lineage.db").exists(), "the target store was created"
+
+
+def test_both_unread_ocs_options_name_the_first_one(tmp_path: Path) -> None:
+    result = runner.invoke(
+        app,
+        [
+            "lineage-store", "migrate",
+            "--ocs-tenant", "org", "--ocs-run-ids", "run-1",
+            "--db", str(tmp_path / "lineage.db"),
+        ],
+    )
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert result.exit_code == 2, result.output
+    assert "--ocs-tenant is not implemented yet; omit it." in " ".join(result.output.split())
+
+
+def test_from_ocs_still_refuses_first_with_exit_1_when_ocs_options_are_given(
+    tmp_path: Path,
+) -> None:
+    result = _migrate(tmp_path)
+    assert result.exit_code == 1, result.output
+    assert "omit it" not in result.output
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        ([], "Provide a Parquet source file."),
+        (["missing.parquet"], "Parquet file not found"),
+    ],
+)
+def test_omitting_both_ocs_options_leaves_the_parquet_path_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: list[str], message: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(
+        app, ["lineage-store", "migrate", *args, "--db", str(tmp_path / "lineage.db")]
+    )
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert result.exit_code == 1, result.output
+    text = " ".join(result.output.split())
+    assert message in text
+    assert "omit it" not in text

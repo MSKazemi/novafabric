@@ -3533,7 +3533,14 @@ paths:
       x-nova-contract: pending
   /api/compliance/audit/verify:
     post:
-      description: Validate the structure of an audit report JSON-LD (nova audit verify).
+      description: 'Validate the structure of an audit report JSON-LD (nova audit verify).
+
+
+        A schema check only, like the CLI: the report is not signed, and its score
+
+        and seal flag are the report''s own claims. ``valid`` means well-formed;
+
+        ``checked`` says what was checked and ``note`` says what was not.'
       parameters:
       - in: query
         name: token
@@ -4412,7 +4419,14 @@ paths:
       x-nova-contract: pending
   /api/cost/pricing:
     get:
-      description: Return the per-1k-token price table from CostInterceptor (DB-COST-1).
+      description: 'Return the per-1k-token prices the cost reports charge (DB-COST-1).
+
+
+        The built-in table merged with the local price catalogs of the server
+
+        process.  A price type an entry does not set is charged as 0.0, except
+
+        ``cached``, shown as null.  Cache writes are not priced.'
       parameters:
       - in: query
         name: token
@@ -4469,13 +4483,13 @@ paths:
 
         or is not finite, or no recorded amount and no USD price for the model;
 
-        other calls of the same model may be priced.  The local fallbacks price
+        other calls of the same model may be priced.  The DuckDB accumulator and
 
-        only from the built-in price table and ignore user price catalogs and
+        the capsule fallback price each call as ``nova cost estimate`` does
 
-        recorded ``nova.cost``: the capsule fallback lists the models missing
+        (recorded ``nova.cost``, else the merged price catalog) and apply the
 
-        from that table, while the DuckDB accumulator lists none.  Token and
+        same rule.  Token and
 
         call counts are real; an unpriced call adds 0.0 to ``cost_usd``, which
 
@@ -4859,7 +4873,7 @@ paths:
       - dashboards
   /api/db/upgrade:
     post:
-      description: 'Run alembic upgrade to the specified revision (default: head).'
+      description: 'Not available over this API: migrations run from the command line.'
       parameters:
       - in: query
         name: token
@@ -5807,7 +5821,18 @@ paths:
       - filter
   /api/governance/classify:
     get:
-      description: Classify an AI system risk tier inferred from a Run Capsule.
+      description: 'Classify the AI system declared in a capsule''s ``asset`` block.
+
+
+        ``asset.domain`` and ``asset.description`` are required, as for ``nova
+
+        classify from-capsule``: without them the answer is a 422 that names
+
+        them and no tier. All three bundled vocabularies are applied on every
+
+        call; ``result.vocabulary_version`` names them. 400 when ``capsule.yaml``
+
+        is not a YAML mapping.'
       parameters:
       - in: query
         name: run_id
@@ -6827,7 +6852,12 @@ paths:
       x-nova-contract: pending
   /api/kg/entity-queue/{item_id}/approve:
     post:
-      description: 'Approve a review item.  Body: {canonical: str, resolved_by: str}.'
+      description: 'Approve a review item.  Body: {canonical: str}.
+
+
+        ``resolved_by`` is the calling token; a value in the body is ignored.
+
+        404 when no pending item has this id.'
       parameters:
       - in: path
         name: item_id
@@ -6879,7 +6909,12 @@ paths:
       x-nova-contract: pending
   /api/kg/entity-queue/{item_id}/reject:
     post:
-      description: 'Reject a review item.  Body: {resolved_by: str}.'
+      description: 'Reject a review item.
+
+
+        ``resolved_by`` is the calling token; a request body is ignored.
+
+        404 when no pending item has this id.'
       parameters:
       - in: path
         name: item_id
@@ -9583,6 +9618,10 @@ paths:
 
         Emits ``data: <run_json>\n\n`` whenever a new run capsule is detected.
 
+        A client that falls more than 64 runs behind gets ``event: resync`` and
+
+        the stream ends: it must reconnect and reload its run list.
+
         The token is validated inline (SSE cannot use streaming + Depends easily).'
       parameters:
       - in: query
@@ -10153,11 +10192,13 @@ paths:
 
         Paths and states only — a field **value** is never returned
 
-        (ADR-0009). A capsule captured without the masking pipeline yields an
+        (ADR-0009). A capsule with no redaction proof yields an empty report
 
-        empty report rather than a 404: "nothing was scanned" is a real
+        rather than a 404: "nothing was scanned" is a real answer, not a missing
 
-        answer, not a missing resource.'
+        resource. A proof that is present and unreadable, and every recorded
+
+        masker error, is reported in ``masking_failures``.'
       parameters:
       - in: path
         name: run_id

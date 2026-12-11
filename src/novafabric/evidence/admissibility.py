@@ -30,6 +30,26 @@ _DEFAULT_PROCESS = (
     "NovaFabric capture produced this record and NovaSeal DSSE-signed it; "
     "the capsule content hash is bound into the chain of custody."
 )
+#: Used when no NovaSeal seal verifies for the capsule (ADR-0095 criterion 9).
+_UNSEALED_PROCESS = (
+    "NovaFabric capture produced this record. No NovaSeal seal verifies for it, so "
+    "hash_at_acquisition is the capsule content hash when this block was bound, not "
+    "evidence of the content as acquired."
+)
+
+
+def _sealed_as_acquired(capsule_dir: Path) -> bool:
+    """The capsule's capture-time NovaSeal seal verifies against its content now.
+
+    The seal is what records the content as acquired; ``hash_at_acquisition`` is
+    computed when a custody block is bound, so comparing the two hashes alone shows
+    only that nothing changed since binding. Self-asserted signer, never anchored.
+    """
+    from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+        capsule_seal_verifies,
+    )
+
+    return capsule_seal_verifies(capsule_dir)
 
 
 def _nova_version() -> str:
@@ -245,11 +265,13 @@ def admissibility_block(
         # nothing that vouches for it is the operator's word — record it as such.
         coc.custodian = coc.custodian.model_copy(update={"provenance": "operator_declared"})
 
+    sealed = _sealed_as_acquired(capsule_dir)
     sa = build_self_authentication(
         signature_alg=alg,
         signature_verifies=signature_verifies,
         signature=material,
-        hash_verified=True,
+        hash_verified=sealed,
+        process_description=_DEFAULT_PROCESS if sealed else _UNSEALED_PROCESS,
     )
     status = compute_admissibility_status(coc, sa, timestamp_ok=timestamp_ok)
     return {
@@ -286,7 +308,8 @@ def reverify_admissibility(
        trusted key (point 2): the holder of that key asserts who the custodian is;
     2. **signature** — the carried signature verifies under *trusted_public_pem*
        over ``hash_at_acquisition`` (the block's own public key is not trusted);
-    3. **hash** — *capsule_dir*'s Merkle root equals ``hash_at_acquisition``;
+    3. **hash** — *capsule_dir*'s Merkle root equals ``hash_at_acquisition`` **and**
+       its capture-time NovaSeal seal verifies (the root alone is taken at binding);
     4. **timestamp** — the checker's own *timestamp_ok* assertion;
     5. **custody** — the local hash-chained audit log at *audit_log_path* holds
        exactly the block's custody events for this run, and its chain verifies.
@@ -338,9 +361,16 @@ def reverify_admissibility(
         reasons.append("hash: no capsule given (--capsule) to recompute it from")
         reasons.append("custody: no capsule given (--capsule) to look its run up")
     else:
-        hash_ok = capsule_merkle_root(capsule_dir) == hash_at_acquisition
-        if not hash_ok:
+        root_ok = capsule_merkle_root(capsule_dir) == hash_at_acquisition
+        sealed = _sealed_as_acquired(capsule_dir)
+        hash_ok = root_ok and sealed
+        if not root_ok:
             reasons.append("hash: the capsule's Merkle root is not hash_at_acquisition")
+        if not sealed:
+            reasons.append(
+                "hash: the capsule carries no NovaSeal seal that verifies, so nothing "
+                "shows its content as acquired (hash_at_acquisition was taken at binding)"
+            )
         if audit_log_path is None or not audit_log_path.is_file():
             reasons.append("custody: no audit log to check the custody events against")
         else:

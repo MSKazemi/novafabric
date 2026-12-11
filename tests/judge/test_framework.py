@@ -87,6 +87,9 @@ class TestJudgeFramework:
         # broken=uncertain, j_pass=pass → pass_count=1, fail_count=0 → pass
         assert result.consensus_verdict == "pass"
         assert len(result.results) == 2
+        # The broken judge scored nothing, so it does not pull the average down.
+        assert result.results[0].score is None
+        assert result.consensus_score == pytest.approx(1.0)
 
     def test_kappa_gate_above_threshold(self) -> None:
         """kappa >= threshold → check_kappa_gate returns True."""
@@ -146,11 +149,11 @@ class TestJudgeFramework:
         assert result.consensus_score == pytest.approx(0.5)
 
     def test_empty_judges_list(self) -> None:
-        """No judges → uncertain, score 0.5, no kappa."""
+        """No judges → uncertain, no score, no kappa."""
         framework = JudgeFramework([])
         result = framework.evaluate("anything")
         assert result.consensus_verdict == "uncertain"
-        assert result.consensus_score == pytest.approx(0.5)
+        assert result.consensus_score is None
         assert result.inter_judge_agreement is None
 
 

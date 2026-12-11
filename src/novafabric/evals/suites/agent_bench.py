@@ -13,7 +13,10 @@ from pathlib import Path
 
 from novafabric.evals.exceptions import EvalSuiteError
 from novafabric.evals.result import EvalResult
-from novafabric.evals.suites._container import require_pinned_image
+from novafabric.evals.suites._container import (
+    parse_container_result,
+    require_pinned_image,
+)
 from novafabric.runners._docker import EVAL_CAPSULE_MOUNTPOINT, DockerRunner
 
 _SUITE_ID = "agentbench-v1"
@@ -84,8 +87,11 @@ class AgentBenchAdapter:
         Raises
         ------
         EvalSuiteError
-            If the container exits with a nonzero return code or if the
-            stdout cannot be parsed as a valid :class:`EvalResult`.
+            If the container exits with a nonzero return code, if the
+            stdout cannot be parsed as a valid :class:`EvalResult`, or if it
+            names a ``suite_id`` other than this suite's or an ``oci_digest``
+            other than the pinned one. An empty
+            ``oci_digest`` is filled in with the pinned digest.
         """
         require_pinned_image(
             suite_id=_SUITE_ID,
@@ -108,9 +114,6 @@ class AgentBenchAdapter:
                 f"{_SUITE_ID}: eval container exited with code {returncode}. "
                 f"stderr: {stderr_text}"
             )
-        try:
-            return EvalResult.model_validate_json(stdout)
-        except Exception as exc:
-            raise EvalSuiteError(
-                f"{_SUITE_ID}: failed to parse EvalResult from stdout: {exc}"
-            ) from exc
+        return parse_container_result(
+            suite_id=_SUITE_ID, stdout=stdout, digest=self.oci_digest()
+        )

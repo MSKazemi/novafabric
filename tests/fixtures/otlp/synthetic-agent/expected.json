@@ -1,0 +1,20 @@
+{
+  "_comment": "Written by hand from the scenario, not generated from the ingest. Scenario: an agent plans, looks a service up, fails to restart it, then answers. One unrelated HTTP span.",
+  "spans_seen": 6,
+  "spans_ingested": 5,
+  "spans_skipped": 1,
+  "agent_name": "triage-agent",
+  "run_status": "partial",
+  "run_started_at": "2023-11-14T22:13:20.010000Z",
+  "model_calls": [
+    {"model": "synthetic-model-1", "input_tokens": 40, "output_tokens": 8, "status": "success", "duration_ms": 100},
+    {"model": "synthetic-model-1", "input_tokens": 60, "output_tokens": 12, "status": "success", "duration_ms": 120}
+  ],
+  "tool_calls": [
+    {"tool_name": "lookup_service", "call_id": "call-1", "status": "success", "duration_ms": 50},
+    {"tool_name": "restart_service", "call_id": "call-2", "status": "error", "duration_ms": 70}
+  ],
+  "unmapped_keys": ["gen_ai.synthetic.step"],
+  "dropped_keys": ["synthetic.note"],
+  "not_recorded": ["5b8efff798038103d269b633813fc60c", "DROPPED-VALUE-CANARY", "parentSpanId"]
+}

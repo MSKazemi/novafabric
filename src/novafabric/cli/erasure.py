@@ -22,6 +22,8 @@ from __future__ import annotations
 import typer
 from rich.console import Console
 
+from novafabric.cli._markup import safe
+
 err_console = Console(stderr=True)
 
 app = typer.Typer(
@@ -57,7 +59,7 @@ def erasure_request_cmd(
         "  Use [bold]nova pii erase <subject_id>[/bold] for GDPR Art.17 "
         "DEK destruction (experimental: covers PII captured with --pii-subject),\n"
         "  or POST /v0/erasure on the server, which uses the persisted queue.\n"
-        f"  (nothing was done for run_id={run_id})"
+        f"  (nothing was done for run_id={safe(run_id)})"
     )
     raise typer.Exit(2)
 
@@ -79,6 +81,6 @@ def erasure_status_cmd(
         "'pending' for every id, including ids that were never created.\n"
         "  Erasure receipts written by [bold]nova pii erase[/bold] are the "
         "record of what actually happened.\n"
-        f"  (no status was looked up for request_id={request_id})"
+        f"  (no status was looked up for request_id={safe(request_id)})"
     )
     raise typer.Exit(2)

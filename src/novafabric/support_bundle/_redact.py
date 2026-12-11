@@ -49,13 +49,23 @@ DENY_KEY_PATTERN = re.compile(f"({_DENY_FRAGMENTS})", re.IGNORECASE)
 #: lines: any ``<something-token/secret/…> = value`` or ``…: value`` pair has
 #: its value replaced. Applied by :func:`redact_line` to every log line
 #: collected into the bundle (ADR-0187 bounded-log slice).
+#:
+#: The key is matched as a whole run of key characters, from its first
+#: character, after a lookahead has found a deny fragment inside it. The earlier
+#: form (``[…]*`` + fragment + ``[…]*``) matched the same spans but retried the
+#: run from every position in it, so one long run with no separator (a hex dump,
+#: a long identifier) cost time quadratic in its length, and every redacted line
+#: and string value passes through here. Now each run is
+#: scanned a bounded number of times. The suffix is possessive (``*+``) because
+#: none of the separator characters is a key character, so giving one back can
+#: never produce a match.
 _LINE_SECRET_RE = re.compile(
     r"""(
-        [A-Za-z0-9_.\-]*                       # optional key prefix
-        (?:"""
+        (?<![A-Za-z0-9_.\-])                   # start of a run of key characters
+        (?=[A-Za-z0-9_.\-]*?(?:"""
     + _DENY_FRAGMENTS
-    + r""")
-        [A-Za-z0-9_.\-]*                       # optional key suffix
+    + r"""))                                   # ... that contains a deny fragment
+        [A-Za-z0-9_.\-]*+                      # the whole key
         ["']?\s*[=:]\s*                        # separator
     )(["']?)([^\s"',;]+)""",
     re.IGNORECASE | re.VERBOSE,
@@ -73,10 +83,13 @@ _LINE_SECRET_RE = re.compile(
 #: that opens with a quote ends at the next quote; any other value runs to the end
 #: of the line, because quotes *inside* it (``Cookie: a="x"; sid=…``,
 #: ``Digest username="bob", response="…"``) do not end it.
+#:
+#: The match starts at the header word itself. A prefix ends in ``_`` or ``-``,
+#: so it stays in the line untouched; matching it as well retried a long
+#: ``a_a_a_…`` run from every segment.
 _HEADER_SECRET_RE = re.compile(
     r"""(
         (?<![A-Za-z0-9])
-        (?:[A-Za-z0-9]+[_-])*
         (?:authorization|set[_-]cookie|cookie)
         (?:
             (?:\\?["'])?\s*[:=]\s*         # Name: value / "Name": "value" / NAME=value

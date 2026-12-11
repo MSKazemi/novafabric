@@ -377,3 +377,55 @@ def test_an_empty_record_needs_no_replay_observation(tmp_path: Path) -> None:
     cwd, home = _dirs(tmp_path)
     capsule, manifest = _capsule(tmp_path, [])
     assert _verdict(capsule, manifest, cwd, home, _events(None)).verdict == "faithful"
+
+
+_PII_TOKEN = (
+    "[NFPII:v1:EMAIL:sha256:" + "a" * 64 + ":" + "b" * 24 + ":" + "c" * 16 + "." + "d" * 16 + "]"
+)
+
+
+@pytest.mark.parametrize("marker", [_PII_TOKEN, "[REDACTED:sha256:" + "a" * 64 + ":EMAIL]"],
+                         ids=["envelope", "mask"])
+def test_a_replaced_path_is_not_compared(tmp_path: Path, marker: str) -> None:
+    """A replaced path can match no replay write, so the file was never compared."""
+    cwd, home = _dirs(tmp_path)
+    capsule, manifest = _capsule(tmp_path, [_entry(f"report-{marker}.txt", b"x")])
+    written = {str(cwd / "report-someone.txt")}
+    check = _check(capsule, manifest, cwd, home, written=written)
+    assert check["equal"] is None, check
+    assert "redaction changed file-effects.json" in check["note"]
+    fidelity = _verdict(capsule, manifest, cwd, home, events=_events(written))
+    assert fidelity.verdict == "not_compared", fidelity.as_dict()
+
+
+@pytest.mark.parametrize("source", ["redaction_manifest", "masker_finding", "masker_error"])
+def test_a_replaced_field_named_by_its_locator_is_not_compared(
+    tmp_path: Path, source: str
+) -> None:
+    """Both name the replaced field as ``file-effects.json <path>``, not the file alone."""
+    cwd, home = _dirs(tmp_path)
+    (cwd / "out.json").write_bytes(b"x")
+    capsule, manifest = _capsule(tmp_path, [_entry("out.json", b"x")])
+    locator = "file-effects.json files[0].path"
+    proof = None
+    if source == "redaction_manifest":
+        (capsule / "redaction_manifest.json").write_text(
+            json.dumps({"capsule_id": "R1", "entries": [{"field_path": locator}]})
+        )
+    else:
+        proof = {source + "s": [{"target_ref": locator}]}
+    check = _check(capsule, manifest, cwd, home, proof=proof)
+    assert check["equal"] is None, check
+    assert "redaction changed file-effects.json" in check["note"]
+
+
+def test_a_redaction_elsewhere_leaves_file_effects_compared(tmp_path: Path) -> None:
+    cwd, home = _dirs(tmp_path)
+    (cwd / "out.json").write_bytes(b"x")
+    capsule, manifest = _capsule(tmp_path, [_entry("out.json", b"x")])
+    (capsule / "redaction_manifest.json").write_text(json.dumps(
+        {"capsule_id": "R1", "entries": [{"field_path": "model-calls.jsonl#L1 request"}]}
+    ))
+    proof = {"masker_findings": [{"target_ref": "capsule.yaml command[0]"}]}
+    check = _check(capsule, manifest, cwd, home, proof=proof)
+    assert check["equal"] is True, check

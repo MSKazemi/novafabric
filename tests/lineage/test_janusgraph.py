@@ -427,9 +427,12 @@ class TestHelmChart:
         """templates/service.yaml must exist."""
         assert (self._CHART_DIR / "templates" / "service.yaml").is_file()
 
-    def test_configmap_yaml_exists(self) -> None:
-        """templates/configmap.yaml must exist."""
-        assert (self._CHART_DIR / "templates" / "configmap.yaml").is_file()
+    def test_no_configmap_the_image_would_ignore(self) -> None:
+        """The image rebuilds janusgraph.properties from JANUS_PROPS_TEMPLATE on
+        every start, so a mounted properties file was never read; the chart
+        configures it through ``janusgraph.<key>`` env vars instead
+        (tests/deploy/test_janusgraph_chart_security.py)."""
+        assert not (self._CHART_DIR / "templates" / "configmap.yaml").exists()
 
     def test_chart_appversion_is_1_1_0(self) -> None:
         """Chart.yaml appVersion must be '1.1.0' (matches JanusGraph image tag;

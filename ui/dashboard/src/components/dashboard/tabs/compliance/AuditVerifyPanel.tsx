@@ -58,7 +58,7 @@ export default function AuditVerifyPanel() {
                 ? 'text-[var(--color-status-success)] bg-[color-mix(in_oklab,var(--color-status-success)_10%,transparent)]'
                 : 'text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_10%,transparent)]',
             )}>
-              {result.valid ? 'valid' : 'invalid'}
+              {result.valid ? 'well-formed' : 'malformed'}
             </span>
             {result.report_id && <span className="text-[10px] font-mono text-[var(--color-text-faint)]">{result.report_id}</span>}
             {result.profile && <span className="text-[10px] font-mono text-[var(--color-text-faint)]">{result.profile}</span>}
@@ -66,6 +66,9 @@ export default function AuditVerifyPanel() {
               <span className="text-[10px] font-mono text-[var(--color-text-faint)]">{(result.overall_score * 100).toFixed(1)}%</span>
             )}
           </div>
+          {result.note && (
+            <p className="text-[10px] text-[var(--color-text-faint)]">{result.note}</p>
+          )}
           {result.errors.length > 0 && (
             <ul className="space-y-0.5">
               {result.errors.map((e, i) => (

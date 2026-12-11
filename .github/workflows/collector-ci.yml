@@ -36,7 +36,10 @@ env:
   # 1.26.11 (2026-11-22): GO-2026-6859 (net/http) is fixed only in stdlib 1.26.11; it
   # failed the v0.109.0 tag's vulnerability scan on 1.26.10. Kept on the 1.26 line
   # (go.mod `go 1.26.5`): 1.27 is a minor-version move the collector is not tested on.
-  GO_VERSION: "1.26.11"
+  # 1.26.12 (2026-12-11): GO-2026-7049, GO-2026-7051 and GO-2026-7052 (net/http) are
+  # fixed only in stdlib 1.26.12; govulncheck on 1.26.11 reports all three as reachable.
+  # 7051/7052 also affect golang.org/x/net, fixed in v0.64.0 (go.mod bumped with it).
+  GO_VERSION: "1.26.12"
   GOPATH: ${{ github.workspace }}/.gopath
 
 # Least privilege: every job here only reads the repository. Without this the

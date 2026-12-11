@@ -303,6 +303,52 @@ def test_resolve_by_id_skips_corrupt_manifests(home: Path) -> None:
     assert report.manifest_present is True
 
 
+def test_resolve_by_id_skips_non_object_and_non_utf8_manifests(home: Path) -> None:
+    """A manifest-named file that is a JSON array, a JSON scalar or not UTF-8 is
+    skipped -- e.g. a workload's own ``outputs/redaction_manifest.json``. Each one
+    used to raise AttributeError / UnicodeDecodeError out of the ID scan."""
+    store = home / "capsules"
+    # Sorted before "good-run", so the scan meets every bad file first.
+    (store / "a-list-run").mkdir(parents=True)
+    (store / "a-list-run" / "redaction_manifest.json").write_text("[1, 2]", encoding="utf-8")
+    (store / "b-scalar-run").mkdir(parents=True)
+    (store / "b-scalar-run" / "redaction_manifest.json").write_text('"x"', encoding="utf-8")
+    (store / "c-latin1-run" / "outputs").mkdir(parents=True)
+    (store / "c-latin1-run" / "outputs" / "redaction_manifest.json").write_bytes(
+        b'{"capsule_id": "caf\xe9"}'
+    )
+    _write_manifest(store / "good-run", "01HXGOOD", ["frank@example.com"])
+
+    report = build_pii_status("01HXGOOD", capsule_dir=store)
+
+    assert report.capsule_id == "01HXGOOD"
+    assert report.capsule_dir == str(store / "good-run")
+    assert report.manifest_present is True
+
+
+def test_resolve_by_id_with_only_bad_manifests_is_not_found(home: Path) -> None:
+    """Skipping bad files must not turn into a match: the ID is still not found."""
+    store = home / "capsules"
+    (store / "a-list-run").mkdir(parents=True)
+    (store / "a-list-run" / "redaction_manifest.json").write_text(
+        '[{"capsule_id": "01HXNONE"}]', encoding="utf-8"
+    )
+
+    with pytest.raises(CapsuleNotFoundError):
+        build_pii_status("01HXNONE", capsule_dir=store)
+
+
+def test_non_utf8_manifest_raises_manifest_invalid(home: Path) -> None:
+    """A capsule's own manifest that is not UTF-8 is ManifestInvalidError (exit 1),
+    not a UnicodeDecodeError traceback."""
+    capsule_dir = home / "capsules" / "01HXLATIN"
+    capsule_dir.mkdir(parents=True)
+    (capsule_dir / "redaction_manifest.json").write_bytes(b'{"capsule_id": "caf\xe9"}')
+
+    with pytest.raises(ManifestInvalidError):
+        build_pii_status(str(capsule_dir))
+
+
 # ---------------------------------------------------------------------------
 # Test 11: report JSON round-trips
 # ---------------------------------------------------------------------------

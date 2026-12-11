@@ -48,6 +48,12 @@ class AssuranceReport(BaseModel):
 
     @computed_field  # type: ignore[prop-decorator]
     @property
+    def not_assessed(self) -> list[str]:
+        """The checks that returned SKIP: ``overall_status`` says nothing about them."""
+        return [r.check_id for r in self.results if r.status == CheckStatus.SKIP]
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
     def overall_status(self) -> CheckStatus:
         if any(r.status == CheckStatus.FAIL for r in self.results):
             return CheckStatus.FAIL

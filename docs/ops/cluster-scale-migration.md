@@ -125,8 +125,13 @@ nova db migrate-to-postgres --source ~/.novafabric/metadata.db \
 append-only lifecycle history `nova rollback` reads, copied with its row ids and
 its `asset_id`/`spec_sha256` binding, NULL on rows written before the binding
 existed) followed by
-`PASS — row counts verified.`; exit `0` success, `1` row-count mismatch, `2`
-connection error. `nova db migrate-to-postgres` uses the same exit codes.
+`PASS — row counts verified.` Exit `0` success; `1` a row-count mismatch, or a
+source table with rows this migration does not carry (label protections,
+approvals and comments, for example; listed under `Tables not migrated`, and
+also on `--dry-run`); `2` a connection or driver error, a missing source
+database, or no target DSN. `nova db migrate-to-postgres` exits `1` when a
+Postgres table ends with fewer rows than its SQLite source, and `2` on a
+missing source, a missing `psycopg` or a connection or schema-bootstrap error.
 
 ### 1.3 Verify
 
@@ -145,10 +150,13 @@ hash generation.  Config files: `deploy/docker/pgbouncer.ini` and
 deploying).  Key settings: `pool_mode = transaction`,
 `default_pool_size = 20`.
 
-After deploying, update `NOVA_DSN` to point at pgBouncer (port 6432):
+After deploying, point both DSNs at PgBouncer (port 6432). Use a plain libpq
+URL, as in §1.2: NovaFabric passes these DSNs to psycopg, which rejects a
+SQLAlchemy-style scheme such as `postgresql+asyncpg://`.
 
 ```bash
-export NOVAFABRIC_METADATA_DSN="postgresql+asyncpg://novafabric_app:<pw>@pgbouncer:6432/novafabric"
+export NOVAFABRIC_POSTGRES_DSN="postgresql://novafabric_app:<pw>@pgbouncer:6432/novafabric"
+export NOVAFABRIC_METADATA_DSN="$NOVAFABRIC_POSTGRES_DSN"
 ```
 
 ---
@@ -235,8 +243,11 @@ nova storage validate
 # to S3 is not yet implemented; migrate capsules via the Object Capsule Store API.
 ```
 
-**Rollback:** OCS migration is additive — local capsules remain intact until
-you set `NOVA_OCS_BACKEND=s3` in production.
+**Rollback:** nothing to undo. No command in this phase moves or deletes local
+capsules, and there is no switch that makes capture or `nova server` store
+capsules in the object store: the server keeps capsule content on the
+filesystem. `NOVA_OCS_BACKEND` only sets the default `--backend` of
+`nova backup`, `nova restore` and `nova rebuild-metadata-db`.
 
 ---
 
@@ -381,7 +392,7 @@ uv run pytest tests/metadata_store/ -v -k "rls"
 |---|---|
 | Phase 1 (Postgres) | Start the server with `--backend sqlite` (or unset `NOVAFABRIC_SERVER_BACKEND`); the SQLite files were never modified |
 | Phase 2 (KuzuDB) | Stop `nova lineage consume`. There is no backend switch to undo: the `nova lineage` CLI always reads the local SQLite lineage store |
-| Phase 3 (OCS) | `unset NOVA_OCS_BACKEND` → local filesystem |
+| Phase 3 (OCS) | Nothing to undo: capsules stay on the local filesystem (`NOVA_OCS_BACKEND` selects a backend for `nova backup`/`restore`/`rebuild-metadata-db` only) |
 | Phase 4 (JanusGraph) | Stop writing to JanusGraph; no switch exists (the CLI never reads it) |
 | Phase 5 (NATS) | Stop `nova lineage consume` and the hub binary; an automatic in-process-queue fallback is **planned**, not implemented |
 | Phase 6 (RLS DDL) | Restore from Phase 0 backup |

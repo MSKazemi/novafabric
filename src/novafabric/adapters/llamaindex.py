@@ -50,6 +50,7 @@ from novafabric.adapters._streaming import (
     close_when_collected,
     guard_async_iterator,
     guard_iterator,
+    record_outcome,
     watch_awaitable,
     watch_thread,
 )
@@ -142,8 +143,8 @@ def wrap_engine(
                     return _finish_after(cap, result)
                 deferred = _defer_until_done(cap, result)
                 return result
-            except Exception as exc:
-                cap.fail(exc)
+            except BaseException as exc:
+                record_outcome(cap, exc)
                 raise
             finally:
                 _in_flight.reset(token)
@@ -165,11 +166,8 @@ def wrap_engine(
                 result = await original(*args, **kwargs)
                 deferred = _defer_until_done(cap, result)
                 return result
-            except asyncio.CancelledError:
-                cap.mark_partial(CANCELLED)
-                raise
-            except Exception as exc:
-                cap.fail(exc)
+            except BaseException as exc:
+                record_outcome(cap, exc)
                 raise
             finally:
                 _in_flight.reset(token)
@@ -199,11 +197,8 @@ async def _finish_after(cap: Any, coro: Any) -> Any:
         result = await coro
         deferred = _defer_until_done(cap, result)
         return result
-    except asyncio.CancelledError:
-        cap.mark_partial(CANCELLED)
-        raise
-    except Exception as exc:
-        cap.fail(exc)
+    except BaseException as exc:
+        record_outcome(cap, exc)
         raise
     finally:
         _in_flight.reset(token)

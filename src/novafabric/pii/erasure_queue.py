@@ -105,16 +105,35 @@ def receipt_sha256_of(receipt: dict[str, Any]) -> str:
     return hashlib.sha256(canonical_receipt_json(receipt).encode("utf-8")).hexdigest()
 
 
+def _escaped_forms(subject_id: str) -> list[str]:
+    """*subject_id* as it can appear inside an exception message, longest first.
+
+    ``str(KeyError(msg))`` is ``repr(msg)``, and the DEK store builds *msg* with
+    ``{subject_id!r}``: the subject arrives escaped twice. A quote or a backslash
+    then no longer reads as the raw id (``o'brien@x`` becomes ``o\\'brien@x``,
+    ``CORP\\alice`` gains three backslashes), so a plain ``replace`` missed it.
+    """
+    forms = {subject_id}
+    for _ in range(2):
+        for form in list(forms):
+            body = repr(form)[1:-1]
+            forms.update(
+                (body, body.replace("'", "\\'"), body.replace('"', '\\"'))
+            )
+    return sorted(forms, key=len, reverse=True)
+
+
 def sanitize_error_detail(detail: str, subject_id: str) -> str:
     """Replace any occurrence of the raw subject id with its hash prefix.
 
     Defense in depth: DEK-store exception messages can echo the primary key
-    (e.g. ``KeyError: "No DEK found for subject_id='user@example.com'"``).
+    (e.g. ``KeyError: "No DEK found for subject_id='user@example.com'"``),
+    escaped once or twice by ``repr`` -- every such form is replaced.
     """
     if subject_id:
-        detail = detail.replace(
-            subject_id, "sha256:" + subject_sha256(subject_id)[:12]
-        )
+        marker = "sha256:" + subject_sha256(subject_id)[:12]
+        for form in _escaped_forms(subject_id):
+            detail = detail.replace(form, marker)
     return detail[:_ERROR_DETAIL_MAX_LEN]
 
 
@@ -447,6 +466,75 @@ def erasure_db_path(home: Path | None = None) -> Path:
 def open_erasure_queue(home: Path | None = None) -> ErasureQueue:
     """Open the erasure queue at ``$NOVAFABRIC_HOME/erasure.db`` (or *home*)."""
     return ErasureQueue(erasure_db_path(home))
+
+
+class ErasureQueueUnreadable(ErasureQueueError):
+    """``erasure.db`` exists but could not be read; never an empty answer."""
+
+
+#: Upper bound for one read-only listing (``nova pii erasure-queue list --limit``).
+MAX_LIST_LIMIT = 10_000
+
+
+def read_erasure_requests(
+    db_path: Path,
+    *,
+    subject_id: str | None = None,
+    state: str | None = None,
+    limit: int = 200,
+) -> tuple[list[ErasureRequestRecord], bool]:
+    """Requests in an existing ``erasure.db``, newest first, opened **read-only**.
+
+    Unlike :class:`ErasureQueue` this never creates, migrates or writes the
+    database (ADR-0210 P2, ``nova pii erasure-queue list``): a listing must not
+    leave a file behind on a home that never had a queue. The caller decides what
+    an absent file means; an existing one that cannot be read raises.
+
+    Returns ``(records, truncated)``: *truncated* is True when more matching rows
+    exist than *limit* — a partial list is said to be partial.
+
+    Raises:
+        ValueError: *limit* is outside ``1..MAX_LIST_LIMIT``.
+        ErasureQueueUnreadable: the file cannot be listed as a request queue
+            (not a SQLite database, no ``erasure_requests`` table, a row that
+            does not parse). The message names the file, never a subject.
+    """
+    if not 1 <= limit <= MAX_LIST_LIMIT:
+        raise ValueError(f"limit must be between 1 and {MAX_LIST_LIMIT}, got {limit}")
+    where: list[str] = []
+    params: list[Any] = []
+    if subject_id is not None:
+        where.append("subject_id = ?")
+        params.append(subject_id)
+    if state is not None:
+        where.append("state = ?")
+        params.append(state)
+    sql = f"SELECT {_COLUMNS} FROM erasure_requests"  # noqa: S608 - static columns
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY request_id DESC LIMIT ?"
+    params.append(limit + 1)  # one extra row says whether the list is complete
+
+    try:
+        uri = db_path.resolve().as_uri() + "?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=5)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        raise ErasureQueueUnreadable(
+            f"cannot open {db_path} read-only: {type(exc).__name__}: {exc}"
+        ) from None
+    try:
+        rows = conn.execute(sql, params).fetchall()
+        records = [ErasureQueue._to_record(row) for row in rows]
+    except (sqlite3.Error, ValueError) as exc:
+        # ValueError covers a capsule_ids column that is not JSON and a row the
+        # record model refuses (pydantic's ValidationError is a ValueError).
+        raise ErasureQueueUnreadable(
+            f"cannot read the erasure queue in {db_path}: {type(exc).__name__}"
+            + (f": {exc}" if isinstance(exc, sqlite3.Error) else "")
+        ) from None
+    finally:
+        conn.close()
+    return records[:limit], len(records) > limit
 
 
 # ---------------------------------------------------------------------------

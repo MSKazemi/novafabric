@@ -350,3 +350,92 @@ def test_reseal_record_refuses_trailing_newline_ref() -> None:
         "--resealed-at", "2031-01-01T00:00:00Z", "--original-sig-preserved",
     )  # fmt: skip
     assert result.exit_code == 2 and result.stdout == ""
+
+
+# ── The capsule manifest is read through the capsule-file guard ──────────
+
+
+def test_symlinked_capsule_manifest_is_refused(capsule_dir: Path, tmp_path: Path) -> None:
+    outside = tmp_path / "outside.yaml"
+    outside.write_bytes((capsule_dir / "capsule.yaml").read_bytes())
+    d = tmp_path / "linked-cap"
+    d.mkdir()
+    (d / "capsule.yaml").symlink_to(outside)
+    result = _invoke("ltv", "verify", "--capsule", str(d), "--json")
+    assert result.exit_code == 2, result.output
+    assert isinstance(result.exception, SystemExit)
+    assert "cannot read capsule manifest" in _squash(result.stderr)
+    assert result.stdout == ""
+    assert _boundary(result)
+
+
+def test_regular_capsule_manifest_still_loads(capsule_dir: Path) -> None:
+    result = _invoke("reseal", "verify", "--capsule", str(capsule_dir), "--json")
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["ok"] is True
+
+
+def test_oversized_or_non_utf8_capsule_manifest_exits_2(
+    capsule_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (capsule_dir / "capsule.yaml").write_bytes(b"facets: \xff\xfe\n")
+    bad = _invoke("ltv", "verify", "--capsule", str(capsule_dir))
+    assert bad.exit_code == 2 and "cannot read capsule manifest" in _squash(bad.stderr)
+    monkeypatch.setattr(cli_mod, "MAX_INPUT_BYTES", 4)
+    (capsule_dir / "capsule.yaml").write_text("schema_version: '0.2.0'\n")
+    big = _invoke("ltv", "verify", "--capsule", str(capsule_dir))
+    assert big.exit_code == 2 and "cannot read capsule manifest" in _squash(big.stderr)
+
+
+# ── Values that look like Rich markup are printed literally ──────────────
+
+_MARKUP_VALUES = ["[/x]", "[bold]x", "[link=http://e]x"]
+
+
+@pytest.mark.parametrize("value", _MARKUP_VALUES)
+def test_stored_reseal_value_that_looks_like_markup_prints_literally(
+    tmp_path: Path, value: str
+) -> None:
+    """A stored ``resealed_at: "[/x]"`` made ``reseal verify`` raise MarkupError."""
+    data = json.loads(VALID.read_text())
+    data["crypto_migration"][0]["resealed_at"] = value
+    bad = tmp_path / "tampered.json"
+    bad.write_text(json.dumps(data))
+    human = _invoke("reseal", "verify", "--facet", str(bad))
+    assert human.exit_code == 1, human.output
+    assert isinstance(human.exception, SystemExit)  # not a MarkupError traceback
+    assert "BROKEN" in human.stderr and value in human.stderr
+    assert _boundary(human)
+    as_json = _invoke("reseal", "verify", "--facet", str(bad), "--json")
+    assert as_json.exit_code == 1, as_json.output
+    assert value in json.loads(as_json.stdout)["malformed_record"]
+
+
+@pytest.mark.parametrize("value", _MARKUP_VALUES)
+def test_stored_ltv_value_that_looks_like_markup_prints_literally(
+    tmp_path: Path, value: str
+) -> None:
+    data = json.loads(VALID.read_text())
+    data["ltv_renewal_chain"][0]["renewed_before"] = value
+    bad = tmp_path / "tampered.json"
+    bad.write_text(json.dumps(data))
+    result = _invoke("ltv", "verify", "--facet", str(bad))
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit)
+    assert "BROKEN" in result.stderr and value in result.stderr
+    assert _boundary(result)
+
+
+@pytest.mark.parametrize("value", _MARKUP_VALUES)
+def test_resealed_at_input_that_looks_like_markup_prints_literally(value: str) -> None:
+    result = _invoke(
+        "reseal", "record", "--facet", str(ANCHOR), "--to-alg", "ml-dsa-65",
+        "--from-alg", "ed25519", "--upgrade-ref", "op-1",
+        "--renewal-timestamp-ref", d256("tst"), "--resealed-at", value,
+        "--original-sig-preserved",
+    )  # fmt: skip
+    assert result.exit_code == 2, result.output
+    assert isinstance(result.exception, SystemExit)
+    assert value in result.stderr and "resealed_at" in result.stderr
+    assert result.stdout == ""
+    assert _boundary(result)

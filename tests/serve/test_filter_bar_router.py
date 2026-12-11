@@ -15,20 +15,25 @@ Acceptance criteria pinned here:
 from __future__ import annotations
 
 import json
+import logging
+import re
 from collections.abc import Iterator
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 import yaml
 
 pytest.importorskip("fastapi")
 
+import httpx  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from novafabric.query import parse_filter_bar, run_query  # noqa: E402
+from novafabric.query import QueryIndexError, parse_filter_bar, run_query  # noqa: E402
 from novafabric.query.parser import validate_query_object  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 from novafabric.serve.authz import ROUTE_SCOPES, Scope  # noqa: E402
+from novafabric.serve.routers import filter_bar as filter_bar_module  # noqa: E402
 
 VALID_TOKEN = "test-token-1234567890abcdef"
 HEADERS = {"host": "127.0.0.1:4321", "Authorization": f"Bearer {VALID_TOKEN}"}
@@ -256,3 +261,56 @@ def test_suggest_unknown_dimension_is_422(client: TestClient) -> None:
     resp = client.get("/api/filter/suggest", params={"dimension": "cost"}, headers=HEADERS)
     assert resp.status_code == 422
     assert "allowed" in resp.json()["detail"]
+
+
+# ---------- index failure: a 500 that names no server path --------------------
+
+#: What the index's own errors look like: an absolute capsule path plus OSError text.
+_SERVER_PATH = "/srv/nova-private/capsules/RUN-7/model-calls.jsonl"
+_INDEX_ERROR = f"{_SERVER_PATH}: not read: [Errno 13] Permission denied: '{_SERVER_PATH}'"
+_ERROR_REF = re.compile(r"error ref ([0-9a-f]{12})")
+
+
+def _raise_index_error(*_args: object, **_kwargs: object) -> NoReturn:
+    raise QueryIndexError(_INDEX_ERROR)
+
+
+def _assert_withheld_and_logged(
+    resp: httpx.Response, caplog: pytest.LogCaptureFixture
+) -> None:
+    assert resp.status_code == 500
+    detail = resp.json()["detail"]
+    assert _SERVER_PATH not in resp.text
+    assert "Permission denied" not in resp.text
+    assert detail.startswith("indexing the capsule store failed")
+    match = _ERROR_REF.search(detail)
+    assert match is not None, detail
+    # The operator still finds the full text in the server log, under the reference.
+    logged = [r.getMessage() for r in caplog.records if match.group(1) in r.getMessage()]
+    assert len(logged) == 1
+    assert _SERVER_PATH in logged[0]
+
+
+def test_runs_index_failure_is_500_without_the_server_path(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(filter_bar_module, "select_run_ids", _raise_index_error)
+    with caplog.at_level(logging.ERROR, logger="novafabric.serve.safe_errors"):
+        resp = client.get("/api/filter/runs", params={"f": "status:error"}, headers=HEADERS)
+    _assert_withheld_and_logged(resp, caplog)
+
+
+def test_suggest_index_failure_is_500_without_the_server_path(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(filter_bar_module, "scan_capsule_dir_cached", _raise_index_error)
+    with caplog.at_level(logging.ERROR, logger="novafabric.serve.safe_errors"):
+        resp = client.get("/api/filter/suggest", params={"dimension": "model"}, headers=HEADERS)
+    _assert_withheld_and_logged(resp, caplog)
+
+
+def test_a_parse_error_still_names_its_reason(client: TestClient) -> None:
+    """Only the index's 500 is withheld; a 422 keeps the DSL's own message."""
+    resp = client.get("/api/filter/runs", params={"scope": "galaxy"}, headers=HEADERS)
+    assert resp.status_code == 422
+    assert "galaxy" in resp.json()["detail"]

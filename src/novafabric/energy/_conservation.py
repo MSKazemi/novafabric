@@ -9,6 +9,7 @@ silently reconciled number.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable
 from datetime import datetime, timezone
 from typing import Any, Literal
@@ -47,6 +48,15 @@ class EnergyConservationAssertion(BaseModel):
     receipts_unavailable: int
 
 
+class ConservationInputError(ValueError):
+    """A threshold or idle baseline that cannot take part in the comparison."""
+
+
+def _is_joules(value: float | None) -> bool:
+    """True for a figure that is a measurement: finite and not negative."""
+    return value is not None and math.isfinite(value) and value >= 0
+
+
 def compute_conservation(
     receipts: Iterable[EnergyReceipt],
     *,
@@ -56,24 +66,48 @@ def compute_conservation(
     threshold_pct: float = 15.0,
     generated_at: str | None = None,
 ) -> EnergyConservationAssertion:
+    """Compare the measured attributed joules with an independent node total.
+
+    The status is ``unmeasurable`` — never ``balanced`` — when there is nothing
+    honest to divide by or to sum: no node total, a node total that is not a
+    positive finite number (0 J is no measurement of a running node, and a
+    percentage of 0 is undefined), or a measured receipt whose joules are not
+    finite and non-negative. Such a receipt is left out of
+    ``attributed_joules_sum``; ``nova energy verify`` rejects it separately.
+
+    Raises:
+        ConservationInputError: when ``threshold_pct`` or ``idle_baseline_j`` is
+            not a finite, non-negative number (a NaN threshold made every
+            comparison read ``balanced``).
+    """
+    if not _is_joules(threshold_pct):
+        raise ConservationInputError(
+            f"threshold_pct must be a finite, non-negative percentage, got {threshold_pct!r}"
+        )
+    if not _is_joules(idle_baseline_j):
+        raise ConservationInputError(
+            f"idle_baseline_j must be finite, non-negative joules, got {idle_baseline_j!r}"
+        )
     receipts = list(receipts)
-    attributed = sum(
-        r.measured_joules or 0.0
-        for r in receipts
-        if r.confidence in _MEASURED_CONFIDENCES and r.measured_joules is not None
-    )
-    n_measured = sum(1 for r in receipts if r.confidence in _MEASURED_CONFIDENCES)
+    measured = [r for r in receipts if r.confidence in _MEASURED_CONFIDENCES]
+    figures = [r.measured_joules for r in measured if r.measured_joules is not None]
+    attributed = sum(j for j in figures if _is_joules(j))
+    any_invalid_figure = any(not _is_joules(j) for j in figures)
+    n_measured = len(measured)
     n_declared = sum(1 for r in receipts if r.confidence is Confidence.DECLARED)
     n_unavailable = sum(1 for r in receipts if r.confidence is Confidence.UNKNOWN)
 
-    if node_measured_joules is None:
-        status: ConservationStatus = "unmeasurable"
-        divergence: float | None = None
-        unattributed: float | None = None
-    else:
+    status: ConservationStatus = "unmeasurable"
+    divergence: float | None = None
+    unattributed: float | None = None
+    if (
+        node_measured_joules is not None
+        and _is_joules(node_measured_joules)
+        and node_measured_joules > 0
+        and not any_invalid_figure
+    ):
         unattributed = node_measured_joules - (attributed + idle_baseline_j)
-        denom = node_measured_joules if node_measured_joules else 1.0
-        divergence = abs(unattributed) / denom * 100.0
+        divergence = abs(unattributed) / node_measured_joules * 100.0
         status = "diverged" if divergence > threshold_pct else "balanced"
 
     return EnergyConservationAssertion(
@@ -112,6 +146,7 @@ def attest_conservation(
 
 __all__ = [
     "CONSERVATION_PREDICATE_TYPE",
+    "ConservationInputError",
     "ConservationStatus",
     "EnergyConservationAssertion",
     "attest_conservation",

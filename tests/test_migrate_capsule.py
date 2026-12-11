@@ -344,3 +344,114 @@ def test_cli_migrate_help_example_runs(src: Path, tmp_path: Path) -> None:
     assert re.search(r"\s(-o|--output)\s", f" {' '.join(argv)} ")
     result = runner.invoke(app, argv)
     assert result.exit_code == 0, result.output
+
+
+# ── Sealed source / output inside source ──────────────────────────────────────
+
+
+def test_migrate_warns_that_a_sealed_source_yields_an_unverifiable_copy(
+    src: Path, tmp_path: Path
+) -> None:
+    (src / ".seal").mkdir()
+    (src / ".seal" / "manifest.dsse").write_text("{}")
+    out = tmp_path / "out"
+    result = runner.invoke(app, ["migrate", str(src), "--output", str(out)])
+    assert result.exit_code == 0, result.output
+    assert "source capsule is sealed" in " ".join(result.output.split())
+
+
+def test_migrate_does_not_warn_for_an_unsealed_source(src: Path, tmp_path: Path) -> None:
+    result = runner.invoke(app, ["migrate", str(src), "--output", str(tmp_path / "out")])
+    assert result.exit_code == 0, result.output
+    assert "sealed" not in result.output
+
+
+@pytest.mark.parametrize("relative", ["out", "outputs/out"])
+def test_migrate_refuses_an_output_inside_the_source(src: Path, relative: str) -> None:
+    before = sorted(p.relative_to(src) for p in src.rglob("*"))
+    with pytest.raises(CapsuleMigrationError, match="inside the source"):
+        CapsuleMigrator().migrate(source=src, output=src / relative)
+    assert sorted(p.relative_to(src) for p in src.rglob("*")) == before
+
+
+# ── Malformed capsule files ───────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [
+        ("capsule.yaml", b"a: [/x]: ["),
+        ("capsule.yaml", b"- a\n"),
+        ("capsule.yaml", b"\xff\n"),
+        ("replay.yaml", b"a: ["),
+        ("manifest.json", b"{"),
+        ("manifest.json", b"[1]"),
+        ("redaction-proof.json", b"\xff"),
+    ],
+)
+def test_migrate_reports_a_malformed_file(
+    src: Path, tmp_path: Path, name: str, content: bytes
+) -> None:
+    (src / name).write_bytes(content)
+    out = tmp_path / "out"
+    result = runner.invoke(app, ["migrate", str(src), "--output", str(out), "--json-errors"])
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert json.loads(result.stderr)["field"] == name
+    assert not out.exists()
+    # The human-readable form must not choke on file content echoed in the error.
+    human = runner.invoke(app, ["migrate", str(src), "--output", str(out)])
+    assert human.exit_code == 1
+    assert isinstance(human.exception, SystemExit), repr(human.exception)
+
+
+_HUGE_INT = b"1" * 5000
+_DEEP = b"[" * 100_000
+
+
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [
+        ("manifest.json", b'{"n": ' + _HUGE_INT + b"}"),
+        ("manifest.json", _DEEP),
+        ("replay.yaml", b"at: 2026-13-45\n"),
+        ("replay.yaml", _DEEP),
+    ],
+    ids=["json-huge-int", "json-deep", "yaml-bad-date", "yaml-deep"],
+)
+def test_migrate_reports_a_file_the_parser_gives_up_on(
+    src: Path, tmp_path: Path, name: str, content: bytes
+) -> None:
+    (src / name).write_bytes(content)
+    out = tmp_path / "out"
+    result = runner.invoke(app, ["migrate", str(src), "--output", str(out), "--json-errors"])
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert json.loads(result.stderr)["field"] == name
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("line", [b'{"n": ' + _HUGE_INT + b"}", _DEEP], ids=["huge-int", "deep"])
+def test_migrate_keeps_a_stream_line_the_parser_gives_up_on(
+    src: Path, tmp_path: Path, line: bytes
+) -> None:
+    (src / "trace.jsonl").write_bytes(line + b"\n")
+    out = tmp_path / "out"
+    CapsuleMigrator().migrate(source=src, output=out)
+    assert (out / "trace.jsonl").read_bytes() == line + b"\n"
+
+
+def test_migrate_prints_paths_as_written(src: Path, tmp_path: Path) -> None:
+    source = tmp_path / "[" / "x]"
+    source.parent.mkdir()
+    src.rename(source)
+    (source / "[red].jsonl").write_text('{"schema_version": "0.1.0"}\n')
+    out = tmp_path / "[bold]out"
+
+    result = runner.invoke(app, ["migrate", str(source), "--output", str(out)])
+
+    assert result.exit_code == 0, repr(result.exception)
+    printed = result.output.replace("\n", "")
+    assert str(source) in printed
+    assert str(out) in printed
+    assert "[red].jsonl" in printed

@@ -1,0 +1,174 @@
+"""The A2A capsule spans the whole call, as the real ``BaseClient`` drives it.
+
+``BaseClient`` calls an interceptor's ``after`` once for *every* streamed event,
+and not at all when the transport raises. Both are driven here through the real
+client with a scripted transport.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+import yaml
+
+pytest.importorskip("a2a.client.base_client")
+
+from a2a.client import ClientConfig  # noqa: E402
+from a2a.client.base_client import BaseClient  # noqa: E402
+from a2a.types.a2a_pb2 import (  # noqa: E402
+    AgentCapabilities,
+    AgentCard,
+    SendMessageRequest,
+    SendMessageResponse,
+    StreamResponse,
+    Task,
+    TaskState,
+    TaskStatus,
+    TaskStatusUpdateEvent,
+)
+
+from novafabric.adapters.a2a import NovaA2AInterceptor  # noqa: E402
+
+
+def _status(state: int) -> StreamResponse:
+    return StreamResponse(
+        status_update=TaskStatusUpdateEvent(task_id="t1", status=TaskStatus(state=state))
+    )
+
+
+class _Transport:
+    def __init__(self, events: list[Any]) -> None:
+        self.events = events
+
+    async def send_message(self, request: Any, *, context: Any = None) -> Any:
+        event = self.events[0]
+        if isinstance(event, BaseException):
+            raise event
+        return event
+
+    async def send_message_streaming(self, request: Any, *, context: Any = None) -> Any:
+        for event in self.events:
+            if isinstance(event, BaseException):
+                raise event
+            yield event
+
+
+def _client(tmp_path: Path, events: list[Any], *, streaming: bool) -> BaseClient:
+    card = AgentCard(name="remote", capabilities=AgentCapabilities(streaming=streaming))
+    return BaseClient(
+        card,
+        ClientConfig(streaming=streaming),
+        _Transport(events),  # type: ignore[arg-type]
+        [NovaA2AInterceptor(tmp_path)],  # type: ignore[list-item]
+    )
+
+
+@pytest.fixture(autouse=True)
+def released() -> Iterator[list[str]]:
+    """Count hook releases without patching live SDKs."""
+    tokens: list[str] = []
+    with (
+        patch("novafabric.adapters.a2a.capture_environment", return_value={}),
+        patch("novafabric.capture.hooks.install_all", return_value="own:test"),
+        patch("novafabric.capture.hooks.uninstall_all", side_effect=tokens.append),
+    ):
+        yield tokens
+
+
+def _manifests(tmp_path: Path) -> list[dict]:
+    return [yaml.safe_load(p.read_text()) for p in sorted(tmp_path.glob("*/capsule.yaml"))]
+
+
+def _responses(tmp_path: Path) -> list[dict]:
+    (log,) = tmp_path.glob("*/a2a-tasks.jsonl")
+    entries = [json.loads(line) for line in log.read_text().splitlines()]
+    return [e for e in entries if e["direction"] == "response"]
+
+
+async def _drain(client: BaseClient) -> None:
+    async for _ in client.send_message(SendMessageRequest()):
+        pass
+
+
+def test_stream_capsule_holds_every_event_and_closes_at_the_final_one(
+    tmp_path: Path, released: list[str]
+) -> None:
+    events = [
+        _status(TaskState.TASK_STATE_WORKING),
+        _status(TaskState.TASK_STATE_WORKING),
+        _status(TaskState.TASK_STATE_COMPLETED),
+    ]
+    open_after_first: list[int] = []
+
+    async def _main() -> None:
+        async for _ in _client(tmp_path, events, streaming=True).send_message(
+            SendMessageRequest()
+        ):
+            open_after_first.append(len(released))
+
+    asyncio.run(_main())
+
+    assert open_after_first[0] == 0, "hooks released while the stream was still running"
+    (manifest,) = _manifests(tmp_path)
+    assert manifest["status"] == "success"
+    assert len(_responses(tmp_path)) == 3
+    assert len(released) == 1
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+def test_transport_error_is_not_a_success_and_releases_the_hooks(
+    tmp_path: Path, released: list[str], streaming: bool
+) -> None:
+    events: list[Any] = [ConnectionError("peer gone")]
+    if streaming:
+        events.insert(0, _status(TaskState.TASK_STATE_WORKING))
+
+    async def _main() -> None:
+        await _drain(_client(tmp_path, events, streaming=streaming))
+
+    with pytest.raises(ConnectionError):
+        asyncio.run(_main())
+
+    (manifest,) = _manifests(tmp_path)
+    assert manifest["status"] == "partial"
+    assert manifest["metadata"]["partial_reason"] == "no_final_response"
+    assert len(released) == 1
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+def test_a_failed_task_is_a_failed_run(tmp_path: Path, streaming: bool) -> None:
+    if streaming:
+        events: list[Any] = [_status(TaskState.TASK_STATE_FAILED)]
+    else:
+        task = Task(id="t1", status=TaskStatus(state=TaskState.TASK_STATE_FAILED))
+        events = [SendMessageResponse(task=task)]
+
+    asyncio.run(_drain(_client(tmp_path, events, streaming=streaming)))
+
+    (manifest,) = _manifests(tmp_path)
+    assert manifest["status"] == "failure"
+    assert manifest["exit_code"] == 1
+
+
+def test_a_stream_advanced_one_task_per_event_stays_open(tmp_path: Path) -> None:
+    """Keep-alive servers run each ``anext`` in its own task."""
+    events = [
+        _status(TaskState.TASK_STATE_WORKING),
+        _status(TaskState.TASK_STATE_COMPLETED),
+    ]
+
+    async def _main() -> None:
+        stream = _client(tmp_path, events, streaming=True).send_message(SendMessageRequest())
+        for _ in events:
+            await asyncio.create_task(anext(stream))  # type: ignore[arg-type]
+
+    asyncio.run(_main())
+
+    (manifest,) = _manifests(tmp_path)
+    assert manifest["status"] == "success"
+    assert len(_responses(tmp_path)) == 2

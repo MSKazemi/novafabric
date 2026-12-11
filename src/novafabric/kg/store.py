@@ -265,10 +265,14 @@ class KGStore:
     # ------------------------------------------------------------------
 
     def _merge_agent(self, agent_id: str, name: str = "") -> None:
-        """MERGE Agent node — caller must hold _write_lock."""
+        """MERGE Agent node — caller must hold _write_lock.
+
+        An empty *name* (an edge upsert) leaves the stored name as it is.
+        """
         self._conn.execute(
             "MERGE (a:Agent {id: $id}) "
-            "ON MATCH SET a.last_seen = current_timestamp(), a.name = $name "
+            "ON MATCH SET a.last_seen = current_timestamp(), "
+            "a.name = CASE WHEN $name = '' THEN a.name ELSE $name END "
             "ON CREATE SET a.name = $name, a.last_seen = current_timestamp()",
             {"id": agent_id, "name": name},
         )
@@ -312,12 +316,17 @@ class KGStore:
             self._metrics.node_merge_total.labels(node_type="InferenceEndpoint").inc()
 
     def _merge_mcp_server(self, server_id: str, name: str = "") -> None:
-        """MERGE MCPServer node — caller must hold _write_lock."""
+        """MERGE MCPServer node — caller must hold _write_lock.
+
+        An empty *name* leaves the stored name as it is; a new node without one
+        is named by its id.
+        """
         self._conn.execute(
             "MERGE (s:MCPServer {id: $id}) "
-            "ON MATCH SET s.last_seen = current_timestamp(), s.name = $name "
-            "ON CREATE SET s.name = $name, s.last_seen = current_timestamp()",
-            {"id": server_id, "name": name or server_id},
+            "ON MATCH SET s.last_seen = current_timestamp(), "
+            "s.name = CASE WHEN $name = '' THEN s.name ELSE $name END "
+            "ON CREATE SET s.name = $initial, s.last_seen = current_timestamp()",
+            {"id": server_id, "name": name, "initial": name or server_id},
         )
         if self._metrics.node_merge_total is not None:
             self._metrics.node_merge_total.labels(node_type="MCPServer").inc()
@@ -591,9 +600,14 @@ class KGStore:
             try:
                 result: Any = self._conn.execute(f"MATCH ()-[e:{rel}]->() RETURN count(e)")
                 total += int(result.get_next()[0])
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("KG edge count for %s failed: %s", rel, exc)
         return total
+
+    def _count(self, cypher: str) -> int:
+        """Run a ``RETURN count(..)`` query; a failure propagates to the caller."""
+        result: Any = self._conn.execute(cypher)
+        return int(result.get_next()[0])
 
     def query_agent_models(self, agent_id: str) -> list[dict[str, Any]]:
         """Return all Model nodes called by *agent_id*, ordered by call_count desc."""
@@ -666,19 +680,31 @@ class KGStore:
         counts: dict[str, int] = {}
         for label in ("Agent", "Model", "Tool", "MCPServer", "InferenceEndpoint"):
             try:
-                result: Any = self._conn.execute(f"MATCH (n:{label}) RETURN count(n)")
-                counts[label] = int(result.get_next()[0])
-            except Exception:  # noqa: BLE001
+                counts[label] = self._count(f"MATCH (n:{label}) RETURN count(n)")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("KG node count for %s failed: %s", label, exc)
                 counts[label] = 0
         if self._metrics.node_count is not None:
             self._metrics.node_count.set(sum(counts.values()))
         return counts
 
     def get_status(self) -> dict[str, Any]:
-        """Return store health dict (safe to call without init_schema)."""
+        """Return store health dict; never raises.
+
+        A count that cannot be run (no schema yet: call :meth:`init_schema`
+        first) gives ``store_health="error"`` with the reason, not zero counts.
+        """
         try:
-            node_counts = self.get_node_counts()
-            edge_count = self.get_edge_count()
+            node_counts = {
+                label: self._count(f"MATCH (n:{label}) RETURN count(n)")
+                for label in ("Agent", "Model", "Tool", "MCPServer", "InferenceEndpoint")
+            }
+            edge_count = sum(
+                self._count(f"MATCH ()-[e:{rel}]->() RETURN count(e)")
+                for rel in ("CALLS", "USES_TOOL", "ROUTES_TO", "SERVED_BY")
+            )
+            if self._metrics.node_count is not None:
+                self._metrics.node_count.set(sum(node_counts.values()))
             return {
                 "store": "kuzu",
                 "store_health": "ok",
@@ -704,7 +730,9 @@ class KGStore:
         fell outside the node cap are dropped rather than returned dangling, so
         the client never has to reconcile an edge against a missing node. When
         either cap or the node-set filter drops data, ``truncated`` is True and
-        ``truncated_reason`` lists which guard fired. Returns
+        ``truncated_reason`` lists which guard fired. A node or edge query that
+        fails is listed there too, so a partial graph never reads as complete.
+        Returns
         ``{"nodes", "edges", "node_counts", "edge_counts", "truncated",
         "truncated_reason"}``.
         """
@@ -735,8 +763,9 @@ class KGStore:
                     for i, f in enumerate(fields):
                         node[f] = row[i] if row[i] is not None else ""
                     nodes.append(node)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("KG topology: %s nodes not read: %s", label, exc)
+                truncated_reason.append(f"{label} node query failed")
 
         # Collect edges per type
         edge_queries: list[tuple[str, str, str]] = [
@@ -755,10 +784,14 @@ class KGStore:
                 edge_cap_hit = True
                 break
             try:
+                # One row past the cap, so a cut result is always reported.
                 res = self._conn.execute(
                     f"MATCH (s:{src_label})-[e:{rel}]->(d:{dst_label}) "
-                    f"RETURN s.id, d.id, e.call_count, e.confidence LIMIT 2000"
+                    f"RETURN s.id, d.id, e.call_count, e.confidence LIMIT $lim",
+                    {"lim": max_edges + 1},
                 )
+                if res.get_num_tuples() > max_edges:
+                    edge_cap_hit = True
                 while res.has_next():
                     if len(edges) >= max_edges:
                         edge_cap_hit = True
@@ -777,8 +810,9 @@ class KGStore:
                         "call_count": int(row[2]) if row[2] is not None else 0,
                         "confidence": float(row[3]) if row[3] is not None else 0.0,
                     })
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("KG topology: %s edges not read: %s", rel, exc)
+                truncated_reason.append(f"{rel} edge query failed")
 
         node_counts = self.get_node_counts()
         if sum(node_counts.values()) > len(nodes):

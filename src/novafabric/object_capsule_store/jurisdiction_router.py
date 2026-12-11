@@ -66,6 +66,10 @@ class JurisdictionRoutingAdapter(WormAdapter):
                               write fail closed too.
         residency_policy:     optional ADR-0077 policy consulted by
                               :meth:`get_object_checked`.
+
+    Raises:
+        ValueError: a tenant in *tenant_jurisdictions* is not a name the key
+            parser can return, so no key would ever route to its jurisdiction.
     """
 
     def __init__(
@@ -75,6 +79,21 @@ class JurisdictionRoutingAdapter(WormAdapter):
         default: WormAdapter | None = None,
         residency_policy: "ResidencyPolicy | None" = None,
     ) -> None:
+        # A key resolves to a tenant only through tenant_from_object_key, which
+        # accepts [A-Za-z0-9][A-Za-z0-9._-]{0,127} and no "/". A mapped name it
+        # can never return (``Acme Corp``, ``_ops``, ``acme/eu``) matched no key,
+        # so that tenant's writes went to the default backend: placement outside
+        # the configured jurisdiction instead of the fail-closed refusal.
+        unresolvable = sorted(
+            t for t in tenant_jurisdictions if tenant_from_object_key(f"capsules/{t}/_") != t
+        )
+        if unresolvable:
+            raise ValueError(
+                f"tenant name(s) {unresolvable!r} in the jurisdiction map can never be "
+                "resolved from an object key (allowed: a letter or digit, then up to 127 "
+                "letters, digits, '.', '_' or '-'); their objects would be placed by the "
+                "default backend instead of their jurisdiction (ADR-0247)"
+            )
         self._routes = dict(routes)
         self._tenant_jurisdictions = dict(tenant_jurisdictions)
         self._default = default

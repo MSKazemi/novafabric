@@ -500,3 +500,12 @@ def test_ansible_is_not_a_python_dependency() -> None:
         assert re.search(rf'["\']{re.escape(package)}\s*[<>=~!;\[\]"\']', pyproject) is None, (
             f"{package} is in pyproject.toml"
         )
+
+
+@pytest.mark.parametrize(("backend", "profile"), [("sqlite", "local"), ("postgres", "pg")])
+def test_the_default_backup_profile_covers_the_database(backend: str, profile: str) -> None:
+    # Only the `pg` profile dumps Postgres, so `local` there backs up no database.
+    jinja2 = pytest.importorskip("jinja2")
+    default = _load(ROLE / "defaults" / "main.yml")["novafabric_backup_profile"]
+    rendered = jinja2.Environment().from_string(default).render(novafabric_backend=backend)
+    assert rendered.strip() == profile

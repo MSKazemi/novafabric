@@ -42,11 +42,23 @@ def _step_names() -> list[str]:
 
 
 def _run_step(
-    body: str, tmp_path: Path, exprs: dict[str, str], nova_rc: int = 0
+    body: str,
+    tmp_path: Path,
+    exprs: dict[str, str],
+    nova_rc: int = 0,
+    step_env: dict[str, Any] | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], dict[str, str], str]:
     for expr, value in exprs.items():
         body = body.replace("${{ " + expr + " }}", value)
     assert "${{" not in body, f"unsubstituted expression in step body:\n{body}"
+    # The step's own `env:` map, expressions substituted, as GitHub sets it.
+    extra_env: dict[str, str] = {}
+    for key, raw in (step_env or {}).items():
+        value = str(raw)
+        for expr, sub in exprs.items():
+            value = value.replace("${{ " + expr + " }}", sub)
+        assert "${{" not in value, f"unsubstituted expression in env {key}: {value}"
+        extra_env[str(key)] = value
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok=True)
     shim = bindir / "nova"
@@ -63,6 +75,7 @@ def _run_step(
         "GITHUB_ENV": str(env_file),
         "GITHUB_STEP_SUMMARY": str(summary),
         "HOME": str(tmp_path),
+        **extra_env,
     }
     # GitHub runs composite `shell: bash` steps as `bash --noprofile --norc -eo pipefail`.
     proc = subprocess.run(
@@ -121,9 +134,8 @@ def _propagate(tmp_path: Path, exit_code: str, valid: str) -> subprocess.Complet
         "steps.validate.outputs.validate-exit-code": "1" if valid == "false" else "0",
         "inputs.upload-artifact": "true",
     }
-    proc, _, _ = _run_step(
-        _step("Propagate the captured command's exit code")["run"], tmp_path, exprs
-    )
+    step = _step("Propagate the captured command's exit code")
+    proc, _, _ = _run_step(step["run"], tmp_path, exprs, step_env=step.get("env"))
     return proc
 
 

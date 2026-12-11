@@ -39,13 +39,34 @@ else
     SPOOL_DIR="${NOVAFABRIC_SPOOL_BASE}/${SLURM_JOB_ID}"
 fi
 
+# Slurm runs the epilog as root, and the spool sits under a shared base (/tmp by
+# default) where another user can create the job's directory first. So the spool
+# is used only when it is a real directory owned by the epilog's own user, as
+# the prolog creates it; otherwise root would append to whatever file a planted
+# epilog.log symlink names, and signal whatever PID a planted hpc-hub.pid holds.
+SPOOL_OK=""
+if [ -d "${SPOOL_DIR}" ] && [ ! -L "${SPOOL_DIR}" ] && [ -O "${SPOOL_DIR}" ]; then
+    SPOOL_OK=1
+elif [ -e "${SPOOL_DIR}" ] || [ -L "${SPOOL_DIR}" ]; then
+    echo "[epilog] ${SPOOL_DIR} is not a directory owned by this user; not using it" >&2
+fi
+LOG_FILE="${SPOOL_DIR}/epilog.log"
+LOG_OK=""
+if [ -n "${SPOOL_OK}" ] && [ ! -L "${LOG_FILE}" ] && { [ ! -e "${LOG_FILE}" ] || [ -O "${LOG_FILE}" ]; }; then
+    LOG_OK=1
+fi
+
 log() {
-    { echo "$(date -u +%FT%TZ) [epilog] $*" >> "${SPOOL_DIR}/epilog.log"; } 2>/dev/null || true
+    [ -n "${LOG_OK}" ] || return 0
+    { echo "$(date -u +%FT%TZ) [epilog] $*" >> "${LOG_FILE}"; } 2>/dev/null || true
 }
 
-# Record the per-job stream's state — log the result but never fail
+# Record the per-job stream's state — log the result but never fail. The answer
+# only goes to epilog.log, so without a usable log there is no request.
 STREAM_NAME="novafabric-${SLURM_JOB_ID}"
-if command -v nats > /dev/null 2>&1; then
+if [ -z "${LOG_OK}" ]; then
+    :
+elif command -v nats > /dev/null 2>&1; then
     log "info of ${STREAM_NAME} at job end (no drain: the nats CLI has no flush command)"
     # One request, bounded by the wall clock when `timeout` exists (coreutils or
     # busybox): nats --timeout bounds only the wait for a reply, not the connect.
@@ -56,7 +77,7 @@ if command -v nats > /dev/null 2>&1; then
     # The outer 2>/dev/null only hides the shell's own error when epilog.log
     # cannot be opened; nats' stderr still goes to the log.
     { ${CAP} nats request --raw "\$JS.API.STREAM.INFO.${STREAM_NAME}" "" \
-        --timeout="${FLUSH_TIMEOUT}s" >> "${SPOOL_DIR}/epilog.log" 2>&1; } 2>/dev/null
+        --timeout="${FLUSH_TIMEOUT}s" >> "${LOG_FILE}" 2>&1; } 2>/dev/null
     rc=$?
     # 124: coreutils timeout; 143: busybox timeout (SIGTERM); 137: killed by -k
     if [ "${rc}" -eq 124 ] || [ "${rc}" -eq 143 ] || [ "${rc}" -eq 137 ]; then
@@ -68,20 +89,36 @@ else
     log "nats CLI not found; not recording the state of ${STREAM_NAME}"
 fi
 
+# True while PID $1 is a running novafabric-hpc-hub (argv[0], as the prolog starts
+# it). The PID file outlives the process: novafabric-hpc-hub is future design and
+# exits at once, so by job end its PID may belong to any other process. Without
+# /proc the answer is "no", and nothing is signalled.
+is_hub() {
+    argv0=$(tr '\000' '\n' < "/proc/$1/cmdline" 2>/dev/null | head -n 1)
+    [ "${argv0##*/}" = "novafabric-hpc-hub" ]
+}
+
 # Stop the hpc-hub leaf node using the PID file
 PID_FILE="${SPOOL_DIR}/hpc-hub.pid"
-if [ -f "${PID_FILE}" ]; then
+if [ -n "${SPOOL_OK}" ] && [ -f "${PID_FILE}" ] && [ ! -L "${PID_FILE}" ] && [ -O "${PID_FILE}" ]; then
     HUB_PID=$(cat "${PID_FILE}" 2>/dev/null || true)
-    if [ -n "${HUB_PID}" ]; then
+    case "${HUB_PID}" in
+        ''|*[!0-9]*) HUB_PID="" ;;  # digits only: kill reads "-1" as every process
+    esac
+    if [ -n "${HUB_PID}" ] && is_hub "${HUB_PID}"; then
         kill -TERM "${HUB_PID}" 2>/dev/null || true
         # Give it up to 5 seconds to shut down gracefully
         WAIT=0
-        while kill -0 "${HUB_PID}" 2>/dev/null && [ "${WAIT}" -lt 5 ]; do
+        while is_hub "${HUB_PID}" && [ "${WAIT}" -lt 5 ]; do
             sleep 1
             WAIT=$((WAIT + 1))
         done
-        # Force kill if still running
-        kill -KILL "${HUB_PID}" 2>/dev/null || true
+        # Force kill only if it is still the hub
+        if is_hub "${HUB_PID}"; then
+            kill -KILL "${HUB_PID}" 2>/dev/null || true
+        fi
+    elif [ -n "${HUB_PID}" ]; then
+        log "pid ${HUB_PID} in hpc-hub.pid is not novafabric-hpc-hub; not signalled"
     fi
     rm -f "${PID_FILE}" || true
 fi

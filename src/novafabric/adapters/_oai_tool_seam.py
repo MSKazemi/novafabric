@@ -247,6 +247,12 @@ def describe_call(
         not_canonical = f"{exc.where} {exc.why}; it is not JSON-representable"
     except (TypeError, ValueError):
         not_canonical = "the tool arguments are not valid JSON"
+    except Exception as exc:  # noqa: BLE001 -- e.g. RecursionError on deeply nested JSON
+        # The SDK's own invoker turns any parse failure into a ModelBehaviorError (a
+        # model-visible error string by default); raising here, before it runs,
+        # would crash a run that works without NovaFabric. A refusal, as in the
+        # ADK and LangChain seams.
+        not_canonical = f"the tool arguments could not be copied: {type(exc).__name__}"
     if func is not None and hasattr(func, "__qualname__"):
         qualname = f"{getattr(func, '__module__', 'unknown')}:{func.__qualname__}"
     else:

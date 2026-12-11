@@ -10,7 +10,6 @@ evidence streams are never modified (additive invariant).
 from __future__ import annotations
 
 import hashlib
-import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
@@ -21,6 +20,7 @@ from novafabric.trust.ledger._checkpoint import (
     build_checkpoint,
     checkpoint_path,
     sign_checkpoint,
+    write_checkpoint,
 )
 
 
@@ -83,5 +83,5 @@ def anchor_capsule(
     }
     path = checkpoint_path(capsule_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(record.to_record(), indent=2) + "\n")
+    write_checkpoint(path, record)
     return record

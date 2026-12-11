@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -65,7 +66,9 @@ _DRAINED_POISONED = 2
 class LocalWal:
     """SQLite-backed WAL for unsigned-uploaded capsules.
 
-    Thread-safe: uses ``check_same_thread=False`` with per-call commits.
+    Thread-safe: uses ``check_same_thread=False`` with per-call commits, and
+    one lock per WAL so a statement and its commit are never interleaved
+    with another thread's (the opt-in background drainer is such a thread).
 
     Args:
         db_path: Path to the SQLite database file.  If ``":memory:"`` is
@@ -74,6 +77,7 @@ class LocalWal:
 
     def __init__(self, db_path: str | Path) -> None:
         self._db_path = str(db_path)
+        self._lock = threading.Lock()
         self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=FULL")  # fsync on every commit
@@ -130,19 +134,20 @@ class LocalWal:
             Row ID of the inserted WAL entry.
         """
         now_iso = datetime.now(tz=timezone.utc).isoformat()
-        cur = self._conn.execute(
-            """
-            INSERT INTO wal_entries (capsule_uri, capsule_sha256, tenant, run_id, uploaded_at,
-                                     compression_dict_id, stats_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                capsule_uri, capsule_sha256, tenant, run_id, now_iso,
-                compression_dict_id, json.dumps(stats) if stats else None,
-            ),
-        )
-        self._conn.commit()
-        row_id = cur.lastrowid
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                INSERT INTO wal_entries (capsule_uri, capsule_sha256, tenant, run_id,
+                                         uploaded_at, compression_dict_id, stats_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    capsule_uri, capsule_sha256, tenant, run_id, now_iso,
+                    compression_dict_id, json.dumps(stats) if stats else None,
+                ),
+            )
+            self._conn.commit()
+            row_id = cur.lastrowid
         log.debug("WAL enqueue: row_id=%d capsule_uri=%s", row_id, capsule_uri)
         return row_id  # type: ignore[return-value]
 
@@ -150,19 +155,32 @@ class LocalWal:
     # Read / drain
     # -----------------------------------------------------------------------
 
-    def pending_entries(self) -> list[tuple[int, WalEntry]]:
-        """Return all undrained WAL entries as ``(row_id, WalEntry)`` tuples."""
-        cur = self._conn.execute(
-            """
+    def pending_entries(self, limit: int | None = None) -> list[tuple[int, WalEntry]]:
+        """Return undrained WAL entries as ``(row_id, WalEntry)`` tuples, oldest first.
+
+        Args:
+            limit: Return at most this many entries (``None``: all of them).
+
+        Raises:
+            ValueError: if *limit* is not ``None`` and below 1.
+        """
+        sql = """
             SELECT id, capsule_uri, capsule_sha256, tenant, run_id, uploaded_at,
                    compression_dict_id, stats_json
             FROM wal_entries
             WHERE drained = 0
             ORDER BY id
             """
-        )
+        params: tuple[int, ...] = ()
+        if limit is not None:
+            if limit < 1:
+                raise ValueError(f"limit must be >= 1 or None, got {limit!r}")
+            sql += " LIMIT ?"
+            params = (limit,)
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
         result = []
-        for row in cur.fetchall():
+        for row in rows:
             (row_id, capsule_uri, capsule_sha256, tenant, run_id, uploaded_at,
              compression_dict_id, stats_json) = row
             result.append((
@@ -181,56 +199,70 @@ class LocalWal:
 
     def mark_drained(self, row_id: int) -> None:
         """Mark a WAL entry as successfully drained (signed + chain-committed)."""
-        self._conn.execute(
-            "UPDATE wal_entries SET drained = 1 WHERE id = ?",
-            (row_id,),
-        )
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute(
+                "UPDATE wal_entries SET drained = 1 WHERE id = ?",
+                (row_id,),
+            )
+            self._conn.commit()
         log.debug("WAL drained: row_id=%d", row_id)
 
     def record_failure(self, row_id: int) -> int:
         """Increment the drain-attempt counter for a row; return the new count."""
-        self._conn.execute(
-            "UPDATE wal_entries SET attempts = attempts + 1 WHERE id = ?",
-            (row_id,),
-        )
-        self._conn.commit()
-        cur = self._conn.execute(
-            "SELECT attempts FROM wal_entries WHERE id = ?", (row_id,)
-        )
-        row = cur.fetchone()
+        with self._lock:
+            self._conn.execute(
+                "UPDATE wal_entries SET attempts = attempts + 1 WHERE id = ?",
+                (row_id,),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT attempts FROM wal_entries WHERE id = ?", (row_id,)
+            ).fetchone()
         return int(row[0]) if row else 0
 
     def mark_poisoned(self, row_id: int) -> None:
         """Dead-letter a row: exclude it from ``pending_entries`` permanently."""
-        self._conn.execute(
-            "UPDATE wal_entries SET drained = ? WHERE id = ?",
-            (_DRAINED_POISONED, row_id),
-        )
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute(
+                "UPDATE wal_entries SET drained = ? WHERE id = ?",
+                (_DRAINED_POISONED, row_id),
+            )
+            self._conn.commit()
         log.warning("WAL poisoned (dead-lettered): row_id=%d", row_id)
 
     def poisoned_count(self) -> int:
         """Number of dead-lettered rows (for observability/alerting)."""
-        cur = self._conn.execute(
-            "SELECT COUNT(*) FROM wal_entries WHERE drained = ?", (_DRAINED_POISONED,)
-        )
-        return int(cur.fetchone()[0])
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) FROM wal_entries WHERE drained = ?", (_DRAINED_POISONED,)
+            ).fetchone()
+        return int(row[0])
 
     def pending_count(self) -> int:
-        """Return the number of undrained entries."""
-        cur = self._conn.execute(
-            "SELECT COUNT(*) FROM wal_entries WHERE drained = 0"
-        )
-        return cur.fetchone()[0]  # type: ignore[no-any-return]
+        """Return the number of undrained entries (served by ``idx_wal_undrained``)."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) FROM wal_entries WHERE drained = 0"
+            ).fetchone()
+        return int(row[0])
+
+    def oldest_pending_uploaded_at(self) -> str | None:
+        """Return ``uploaded_at`` (ISO-8601 UTC) of the oldest undrained entry, or ``None``."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT uploaded_at FROM wal_entries WHERE drained = 0 ORDER BY id LIMIT 1"
+            ).fetchone()
+        return str(row[0]) if row else None
 
     def total_count(self) -> int:
         """Return the total number of entries (drained + undrained)."""
-        cur = self._conn.execute("SELECT COUNT(*) FROM wal_entries")
-        return cur.fetchone()[0]  # type: ignore[no-any-return]
+        with self._lock:
+            row = self._conn.execute("SELECT COUNT(*) FROM wal_entries").fetchone()
+        return int(row[0])
 
     def close(self) -> None:
-        self._conn.close()
+        with self._lock:
+            self._conn.close()
 
     def __enter__(self) -> "LocalWal":
         return self

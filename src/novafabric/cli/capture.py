@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import errno
+import math
 import os
 from enum import Enum
 from pathlib import Path
@@ -34,6 +35,7 @@ from novafabric.runners import (
     UnknownRunnerError,
     get_runner,
 )
+from novafabric.runners._types import process_exit_status
 
 
 class RunnerName(str, Enum):
@@ -345,7 +347,8 @@ def capture_cmd(
             "--pii-subject",
             help=(
                 "EXPERIMENTAL (ADR-0314): the data subject this run's PII belongs to. "
-                "Detected PII (and every literal occurrence of the id) is encrypted "
+                "Detected PII (and literal, case-sensitive occurrences of an id of 4+ "
+                "characters) is encrypted "
                 "with the subject's AES-256-GCM DEK from $NOVAFABRIC_HOME/dek.db, so "
                 "`nova pii erase <id>` makes it unreadable. Requires NOVA_PII_PEPPER. "
                 "If the DEK is unavailable the PII is masked instead, never stored "
@@ -499,6 +502,13 @@ def capture_cmd(
     except UnknownRunnerError as exc:
         raise typer.BadParameter(str(exc), param_hint="'--runner'") from exc
 
+    # inf and nan crashed the batch runners' time-limit arithmetic; zero or less
+    # is no deadline a workload can meet.
+    if timeout is not None and not (math.isfinite(timeout) and timeout > 0):
+        raise typer.BadParameter(
+            f"must be a positive number of seconds, got {timeout}", param_hint="'--timeout'"
+        )
+
     options_dict: dict[str, object] = {}
     for raw in runner_options or []:
         key, value = _parse_runner_option(raw)
@@ -527,7 +537,7 @@ def capture_cmd(
     except CapsuleDirectoryError as exc:
         # B11: a full disk or unwritable output dir is an operational
         # condition, not a bug. One actionable line, not a traceback.
-        console.print(f"[red]Cannot start capture:[/red] {exc}")
+        console.print(f"[red]Cannot start capture:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
 
     try:
@@ -592,9 +602,9 @@ def capture_cmd(
         # that exits 127 produces the identical code, so the exit code alone
         # cannot carry this. Only runner_status can, so key the message on it.
         detail = result.runner_error or "the runner did not report a reason"
-        console.print(f"[red]✗[/red] Workload never started: {detail}")
+        console.print(f"[red]✗[/red] Workload never started: {escape(detail)}")
     console.print(
-        f"{status_icon} Capsule written: {result.capsule_dir}  "
+        f"{status_icon} Capsule written: {escape(str(result.capsule_dir))}  "
         f"(run_id={result.run_id})"
     )
     if result.unsealed_reason:
@@ -631,7 +641,7 @@ def capture_cmd(
     if result.exit_code == 0:
         _print_first_capsule_invite(result.capsule_dir)
     if result.exit_code != 0:
-        raise typer.Exit(code=result.exit_code)
+        raise typer.Exit(code=process_exit_status(result.exit_code))
     if require_replayable and not fully_replayable:
         console.print(
             "[red]✗[/red] --require-replayable: the capsule is not fully replayable "

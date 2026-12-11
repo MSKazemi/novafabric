@@ -11,8 +11,8 @@
 //
 // Thread-safety: SpoolWrite is goroutine-safe via the internal spool mutex, and
 // safe across processes sharing a spool directory (link(2) commit).
-// SpoolLastError is NOT goroutine-safe (uses a module-level variable for
-// simplicity; suitable for demo / single-writer use cases).
+// SpoolLastError is safe to call from several threads, but the message is
+// process-wide: with concurrent writers it may be another call's error.
 package main
 
 /*
@@ -37,9 +37,11 @@ import (
 )
 
 // lastError stores the most recent error string from SpoolWrite / SpoolDrain.
-// Accessed via SpoolLastError.  Not goroutine-safe — suitable for single-writer
-// use and demonstration purposes.
-var lastError string
+// Guarded by errMu: callers reach the exports from several threads at once.
+var (
+	errMu     sync.Mutex
+	lastError string
+)
 
 // spoolSeq is this process's next sequence number: a floor, never trusted alone.
 // Each write takes the maximum of it, every committed segment in the directory
@@ -54,6 +56,9 @@ const headerSize = 16
 
 // headerVersion is the only supported segment format version.
 const headerVersion = 1
+
+// linkFile is os.Link, replaced in tests to interleave another writer.
+var linkFile = os.Link
 
 // maxCommitAttempts bounds the retries when another process takes a sequence first.
 const maxCommitAttempts = 64
@@ -70,7 +75,9 @@ func SpoolWrite(spoolDir *C.char, eventJSON *C.char, eventLen C.int) C.int {
 	dir := C.GoString(spoolDir)
 	data := C.GoBytes(unsafe.Pointer(eventJSON), eventLen)
 	if err := writeSegment(dir, data); err != nil {
+		errMu.Lock()
 		lastError = err.Error()
+		errMu.Unlock()
 		return -1
 	}
 	return 0
@@ -87,6 +94,10 @@ func SpoolWrite(spoolDir *C.char, eventJSON *C.char, eventLen C.int) C.int {
 // it; a collision with another process moves to the next sequence. link is a
 // POSIX commit primitive, not a lock, and works on NFS and Lustre.
 func writeSegment(dir string, data []byte) error {
+	// The reader skips a longer line and acknowledges past it, so refuse it here.
+	if len(data) > spool.MaxEventBytes {
+		return spool.ErrEventTooLarge
+	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return fmt.Errorf("SpoolWrite: mkdir %s: %w", dir, err)
 	}
@@ -108,17 +119,29 @@ func writeSegment(dir string, data []byte) error {
 
 	for attempt := 0; attempt < maxCommitAttempts; attempt++ {
 		dstPath := filepath.Join(dir, fmt.Sprintf("%020d.jsonl", seq))
-		err := os.Link(tmpPath, dstPath)
-		if err == nil {
-			spoolSeq = seq + 1
-			return syncDir(dir)
-		}
-		if !errors.Is(err, fs.ErrExist) {
+		err := linkFile(tmpPath, dstPath)
+		switch {
+		case err == nil:
+			// Another writer may have committed this sequence and the forwarder
+			// drained it since it was chosen; at or below the checkpoint it is never
+			// read. A forwarder that read this very segment in between also lands
+			// here: the event is then sent twice (delivery is at-least-once).
+			cp, cpErr := spool.LoadCheckpoint(dir)
+			if cpErr != nil || !cp.HasAcked() || cp.LastAckSeq() < seq {
+				spoolSeq = seq + 1
+				return syncDir(dir)
+			}
+			if rmErr := os.Remove(dstPath); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
+				return fmt.Errorf("SpoolWrite: withdraw %s: %w", dstPath, rmErr)
+			}
+			seq = cp.LastAckSeq() + 1
+		case errors.Is(err, fs.ErrExist):
+			// Another process committed this sequence first.
+			seq++
+		default:
 			return fmt.Errorf("SpoolWrite: commit %s: %w", dstPath, err)
 		}
-		// Another process committed this sequence first. The header records the
-		// sequence, so rewrite it for the next one before retrying.
-		seq++
+		// The header records the sequence, so rewrite it before retrying.
 		if err := setHeaderSeq(tmpPath, seq); err != nil {
 			return err
 		}
@@ -242,11 +265,12 @@ func SpoolDrain(spoolDir *C.char) C.int {
 }
 
 // SpoolLastError returns the last error string from SpoolWrite or SpoolDrain.
-// The returned pointer is valid until the next SpoolWrite or SpoolLastError call.
-// This function is NOT goroutine-safe.
+// The returned string is a new C allocation that the caller must free().
 //
 //export SpoolLastError
 func SpoolLastError() *C.char {
+	errMu.Lock()
+	defer errMu.Unlock()
 	return C.CString(lastError)
 }
 

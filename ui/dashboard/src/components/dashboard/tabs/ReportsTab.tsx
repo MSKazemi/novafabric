@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { clsx } from 'clsx';
 import { api, type AggregateVerdict } from '../../../lib/api';
 import AggregateRefusal from '../AggregateRefusal';
@@ -146,6 +146,8 @@ export default function ReportsTab() {
   const [chartSpecs, setChartSpecs] = useState<Record<string, ReportChartSpec | null>>({});
   // ADR-0234 D2 — a refused aggregate report is shown as its reason, not as "no data".
   const [verdict, setVerdict] = useState<AggregateVerdict | null>(null);
+  // Only the newest run may update the preview (another report may be selected by now).
+  const latestRun = useRef(0);
 
   // Chart specs come from the server-side report registry — single source of
   // truth for which reports genuinely have a series (ADR-0200/0201).
@@ -177,6 +179,7 @@ export default function ReportsTab() {
   }, []);
 
   const runReport = useCallback(async (def: ReportDef, filters: Record<string, string>) => {
+    const ticket = ++latestRun.current;
     setLoading(true);
     setError(null);
     try {
@@ -186,13 +189,14 @@ export default function ReportsTab() {
         count: number;
         aggregate?: AggregateVerdict;
       };
+      if (ticket !== latestRun.current) return;
       setColumns(result.columns);
       setRows(result.rows);
       setVerdict(result.aggregate ?? null);
     } catch (e) {
-      setError(String(e));
+      if (ticket === latestRun.current) setError(String(e));
     } finally {
-      setLoading(false);
+      if (ticket === latestRun.current) setLoading(false);
     }
   }, []);
 

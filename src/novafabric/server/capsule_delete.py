@@ -15,10 +15,19 @@ run this pipeline per item, so their semantics cannot drift (serve's
    refuses with ``worm_hold``; a configured ``worm.db`` that cannot be read
    refuses every item with ``worm_state_unavailable`` (fail closed, no override;
    :mod:`novafabric.retention.worm_state`);
-5. sealed-capsule refusal — a NovaSeal-sealed capsule (``.seal/`` present)
+5. retention-policy refusal — a ``retention-policy.yaml`` in any registry that
+   sets ``deletion_mode: prohibited`` refuses with ``deletion_prohibited``; one
+   that cannot be read or validated refuses with ``retention_policy_unavailable``
+   (fail closed, no override). Registry-global, like holds. The retention
+   *window* is not applied here (the routes have no registry or age for a
+   capsule); ``nova capsule delete --registry`` and ``nova retention`` apply it.
+   ``nova retention apply -r <r>`` reads only its own registry's policies: a
+   sweep is per registry by design;
+6. sealed-capsule refusal — a NovaSeal-sealed capsule (any ``.seal`` entry:
+   a directory, or — fail closed — a file, a symlink or an unstattable entry)
    refuses with ``sealed_capsule`` unless ``NOVAFABRIC_ALLOW_SEALED_DELETE=1``
    (the same default as ``metadata_store.run_delete``);
-6. removal of ``capsule_dir/<run_id>`` plus **both** derived indexes: the
+7. removal of ``capsule_dir/<run_id>`` plus **both** derived indexes: the
    registry runs-cache / content-search rows (ADR-0204) and, when a
    ``store`` + ``tenant_id`` are given, the MetadataStore rows via
    ``MetadataStore.delete_run`` (ADR-0206 P2). Ordering and recovery are
@@ -74,7 +83,7 @@ INCONSISTENT_SUFFIX = ".inconsistent"
 
 
 class DeleteBlockedError(Exception):
-    """Deletion refused by a legal hold, WORM lock, unreadable WORM state or seal (→ 409)."""
+    """Deletion refused by a hold, WORM lock, retention policy, unreadable state or seal (→ 409)."""
 
     def __init__(self, message: str, code: str, details: dict[str, object]) -> None:
         super().__init__(message)
@@ -111,8 +120,21 @@ class DeleteOutcome:
 
 
 def sealed_capsule(capsule_dir: Path, run_id: str) -> bool:
-    """True when the capsule carries a NovaSeal seal directory."""
-    return (capsule_dir / run_id / SEAL_DIR_NAME).is_dir()
+    """True when anything named ``.seal`` exists in the capsule (fail closed).
+
+    Checked with ``lstat``, never ``is_dir()``: a ``.seal`` that is a regular file,
+    a symlink (dangling or not) or cannot be statted still counts as sealed, so a
+    broken or substituted seal cannot make a sealed capsule deletable. This matches
+    ``capsule_seal_verdict``, which reports such a ``.seal`` as invalid, not absent.
+    Shared by both delete gates (this module and ``metadata_store.run_delete``).
+    """
+    try:
+        os.lstat(capsule_dir / run_id / SEAL_DIR_NAME)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def sealed_delete_allowed() -> bool:
@@ -219,13 +241,93 @@ def worm_locked_until(capsule_dir: Path, run_id: str) -> datetime | None:
     return None
 
 
+def prohibiting_policies(capsule_dir: Path) -> list[str]:
+    """Every ``retention-policy.yaml``, in any registry, that sets ``deletion_mode: prohibited``.
+
+    Read from every registry directory in the locations holds and ``worm.db`` are
+    read from (:func:`novafabric.retention.holds.hold_roots` plus this capsule
+    base's ``<capsule_dir>/../registries``). Registry-global, like holds: the
+    delete routes have no registry for a capsule, so a prohibition in any
+    registry refuses. Returned sorted, as strings.
+
+    Raises:
+        DeleteBlockedError: ``retention_policy_unavailable`` — a root or registry
+            directory cannot be listed, a location or registry directory is a link
+            that does not resolve, or a policy entry cannot be read or is invalid (a
+            dangling link, a directory, malformed YAML), so an unknown policy never
+            reads as "deletion allowed".
+    """
+    import yaml
+    from pydantic import ValidationError
+
+    from novafabric.retention.holds import (
+        RETENTION_POLICY_FILENAME,
+        UNRESOLVED_LINK_REASON,
+        RegistryStateUnreadableError,
+        capsule_base_holds_root,
+        entry_present,
+        hold_roots,
+        link_does_not_resolve,
+        unresolved_link_on_path,
+    )
+    from novafabric.storage._retention import RetentionPolicy
+
+    def _unavailable(path: Path, reason: str) -> DeleteBlockedError:
+        return DeleteBlockedError(
+            f"retention_policy_unavailable: {path} {reason} (fail closed; repair the file)",
+            code="retention_policy_unavailable",
+            details={"policy": str(path), "reason": reason},
+        )
+
+    found: list[str] = []
+    for root in hold_roots((capsule_base_holds_root(capsule_dir),)):
+        # A location behind a link to unmounted storage is unreadable, not absent.
+        broken = unresolved_link_on_path(root)
+        if broken is not None:
+            raise _unavailable(broken, UNRESOLVED_LINK_REASON)
+        try:
+            names = sorted(os.listdir(root))
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as exc:
+            raise _unavailable(root, f"cannot be listed: {exc.strerror or exc}") from exc
+        for name in names:
+            if link_does_not_resolve(root / name):
+                raise _unavailable(root / name, UNRESOLVED_LINK_REASON)
+            path = root / name / RETENTION_POLICY_FILENAME
+            try:
+                # A non-directory registry entry yields NotADirectoryError, i.e. "absent".
+                if not entry_present(path):
+                    continue
+            except RegistryStateUnreadableError as exc:
+                raise _unavailable(path, exc.reason) from exc
+            try:
+                policy = RetentionPolicy.from_yaml(path)
+            # RecursionError: a deeply nested YAML document; it must refuse (409), not 500.
+            except (
+                OSError, ValueError, ValidationError, yaml.YAMLError, RecursionError
+            ) as exc:
+                raise _unavailable(
+                    path, f"is unreadable or invalid: {type(exc).__name__}"
+                ) from exc
+            if policy.deletion_mode == "prohibited":
+                found.append(str(path))
+    return sorted(found)
+
+
 def check_deletable(
-    capsule_dir: Path, run_id: str, *, allow_sealed: bool | None = None
+    capsule_dir: Path,
+    run_id: str,
+    *,
+    allow_sealed: bool | None = None,
+    retention_policies: bool = True,
 ) -> None:
-    """Raise :class:`DeleteBlockedError` if a hold, WORM lock or seal refuses.
+    """Raise :class:`DeleteBlockedError` if a hold, WORM lock, retention policy or seal refuses.
 
     Holds always win — no flag bypasses this check (ADR-0206 D2). *allow_sealed*
-    defaults to :func:`sealed_delete_allowed`; it never overrides a hold or WORM.
+    defaults to :func:`sealed_delete_allowed`; it never overrides a hold, WORM or
+    a prohibiting policy. *retention_policies* ``False`` skips the registry-global
+    ``deletion_mode: prohibited`` check; every shipped caller leaves it on.
     """
     holds = active_hold_ids(capsule_dir)
     if holds:
@@ -241,6 +343,15 @@ def check_deletable(
             code="worm_hold",
             details={"locked_until": locked_until.isoformat()},
         )
+    if retention_policies:
+        prohibiting = prohibiting_policies(capsule_dir)
+        if prohibiting:
+            raise DeleteBlockedError(
+                f"Deletion blocked: {len(prohibiting)} retention policy file(s) set "
+                "deletion_mode=prohibited.",
+                code="deletion_prohibited",
+                details={"policies": prohibiting[:3], "count": len(prohibiting)},
+            )
     if allow_sealed is None:
         allow_sealed = sealed_delete_allowed()
     if not allow_sealed and sealed_capsule(capsule_dir, run_id):

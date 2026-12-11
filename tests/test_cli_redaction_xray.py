@@ -161,3 +161,53 @@ def test_neither_document_nor_capsule_is_a_clear_error() -> None:
     result = runner.invoke(app, ["redaction-xray"])
     assert result.exit_code == 2
     assert_flag_in_help(result, "--capsule")
+
+
+def test_masker_findings_and_errors_are_reported(tmp_path: Path) -> None:
+    cap = _capsule_with_proof(
+        tmp_path,
+        {
+            "findings": [],
+            "masker_findings": [{"target_ref": "env.ID", "redaction_strategy": "mask"}],
+            "masker_errors": [
+                {"target_ref": "env.NOTE", "reason": "raised", "action_taken": "redact"}
+            ],
+        },
+    )
+    result = runner.invoke(app, ["redaction-xray", "--capsule", str(cap), "--json"])
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.output)
+    assert {f["path"]: f["state"] for f in report["fields"]} == {
+        "env.ID": "redacted",
+        "env.NOTE": "unknown",
+    }
+    assert report["coverage"] == 0.5
+    assert [f["path"] for f in report["masking_failures"]] == ["env.NOTE"]
+
+    text = runner.invoke(app, ["redaction-xray", "--capsule", str(cap)])
+    assert "masking FAILED" in text.output
+
+
+def test_a_failed_field_is_not_reported_as_protected(tmp_path: Path) -> None:
+    """A finding from one masker does not cover another masker's failure on the field."""
+    doc = _write(
+        tmp_path,
+        {
+            "findings": [{"target_ref": "p", "redaction_strategy": "mask"}],
+            "masker_errors": [{"target_ref": "p", "reason": "free text", "action_taken": "x"}],
+        },
+    )
+    result = runner.invoke(app, ["redaction-xray", str(doc), "--json"])
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.output)
+    assert report["fields"] == [{"path": "p", "state": "unknown"}]
+    assert report["masking_failures"] == [
+        {"path": "p", "reason": "other", "action_taken": "other"}
+    ]
+
+
+def test_a_masker_list_that_is_not_a_list_exits_2(tmp_path: Path) -> None:
+    cap = _capsule_with_proof(tmp_path, {"findings": [], "masker_errors": {"a": 1}})
+    result = runner.invoke(app, ["redaction-xray", "--capsule", str(cap)])
+    assert result.exit_code == 2
+    assert isinstance(result.exception, SystemExit)

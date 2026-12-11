@@ -644,8 +644,15 @@ def _find_cycle(index: dict[str, CheckpointHop], remaining: Iterable[str]) -> li
     count — because a corrupt facet is exactly the input that would blow a
     recursive walk's stack, and this code runs inside offline verifiers on
     capsules they did not produce (the repo's bounded-recursion rule).
+
+    Only parents still in ``remaining`` are followed. A rejected hop may also
+    have a parent Kahn's algorithm *did* emit (an acyclic ancestor); following
+    that edge walks out of the cycle to a root and would report a path that is
+    not a cycle at all.
     """
-    start = next(iter(remaining))
+    pending = list(remaining)
+    unemitted = set(pending)
+    start = pending[0]
     path: list[str] = []
     seen: dict[str, int] = {}
     current = start
@@ -656,15 +663,16 @@ def _find_cycle(index: dict[str, CheckpointHop], remaining: Iterable[str]) -> li
             return [*path[seen[current] :], current]
         seen[current] = len(path)
         path.append(current)
-        parents = [p for p in index[current].parent_digests if p in index]
+        parents = [p for p in index[current].parent_digests if p in unemitted]
         if not parents:
             break
         # Any parent still unemitted leads back into the cycle; picking the
         # lexicographically smallest keeps the reported path deterministic.
         current = sorted(parents)[0]
-    # Unreachable for a graph Kahn's algorithm left behind (every such hop has at
-    # least one resolved parent, so the walk cannot terminate before revisiting),
-    # but returning the path is better than raising here.
+    # Unreachable for a graph Kahn's algorithm left behind (every such hop keeps
+    # at least one unemitted parent — that is why its in-degree never reached
+    # zero — so the walk cannot terminate before revisiting), but returning the
+    # path is better than raising here.
     return path
 
 

@@ -9,6 +9,7 @@ window filtering; the stdlib-only / no-socket proof; and CLI smoke.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import socket
@@ -1131,3 +1132,218 @@ def test_a_follow_error_names_the_lines_own_number(tmp_path: Path, audit_path: P
         from_start=True, stop=_stop_after(2), sleep=lambda _s: None,
     )
     assert f"line {existing + 1}: not a JSON object" in result.chain_errors
+
+
+# ---------------------------------------------------------------------------
+# A follow that starts at EOF chains onto the last entry it skipped
+# ---------------------------------------------------------------------------
+
+
+def _follow_from_eof(path: Path, on_first_idle: Any) -> Any:
+    """Follow *path* from EOF; *on_first_idle* runs once, at the first idle poll."""
+    state = {"done": False}
+
+    def _sleep(_seconds: float) -> None:
+        if not state["done"]:
+            state["done"] = True
+            on_first_idle()
+
+    buf = io.StringIO()
+    result = follow_entries(
+        source="audit", fmt="jsonl", out=buf, path=path,
+        stop=_stop_after(4), sleep=_sleep,
+    )
+    return result, buf.getvalue()
+
+
+def test_follow_from_eof_on_a_clean_log_reports_no_chain_error(audit_path: Path) -> None:
+    """`nova audit-log tail --follow` started at EOF expected the first new entry to
+    have no predecessor, so every clean log raised a prev_hash mismatch and exit 3."""
+    result, output = _follow_from_eof(
+        audit_path,
+        lambda: AuditLog(audit_path).append(
+            AuditEventType.PROMOTE, actor="erin", resource_id="new-1"
+        ),
+    )
+    assert result.entries_emitted == 1
+    assert "new-1" in output
+    assert "asset-a" not in output  # the existing entries are still not replayed
+    assert result.chain_errors == []
+    assert result.chain_error_count == 0
+    assert AuditLog(audit_path).verify() == []
+
+
+def test_follow_from_eof_still_flags_an_entry_that_does_not_chain(audit_path: Path) -> None:
+    """The anchor is the real predecessor, so a forged prev_hash is still caught."""
+    forged: dict[str, Any] = {
+        "entry_id": "forged",
+        "timestamp": "2026-07-12T12:00:00+00:00",
+        "event_type": "promote",
+        "actor": "mallory",
+        "resource_id": "x",
+        "details": {},
+        "prev_hash": "0" * 64,
+    }
+    forged["entry_hash"] = hashlib.sha256(
+        json.dumps(forged, separators=(",", ":"), sort_keys=True).encode()
+    ).hexdigest()
+
+    def _append_forged() -> None:
+        with audit_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(forged, separators=(",", ":"), sort_keys=True) + "\n")
+
+    result, _output = _follow_from_eof(audit_path, _append_forged)
+    assert result.entries_emitted == 1
+    assert result.chain_error_count == 1
+    assert "prev_hash mismatch" in result.chain_errors[0]
+    assert "entry_hash mismatch" not in " ".join(result.chain_errors)
+
+
+def test_follow_from_eof_skips_a_corrupt_or_torn_tail_like_the_writer(
+    audit_path: Path,
+) -> None:
+    """Edge: the writer chains past a corrupt line and terminates a torn one; the
+    anchor must pick the same predecessor, or a clean append reads as tampering."""
+    with audit_path.open("a", encoding="utf-8") as fh:
+        fh.write("{not json\n")
+        fh.write('{"half": "a torn wri')  # no newline: a crash mid-write
+    result, output = _follow_from_eof(
+        audit_path,
+        lambda: AuditLog(audit_path).append(
+            AuditEventType.PROMOTE, actor="erin", resource_id="after-tear"
+        ),
+    )
+    assert result.entries_emitted == 1
+    assert "after-tear" in output
+    assert result.chain_errors == []
+
+
+def test_follow_from_eof_of_an_empty_log_expects_no_predecessor(tmp_path: Path) -> None:
+    """Edge: nothing skipped, nothing anchored — the first entry has prev_hash None."""
+    path = tmp_path / "empty-audit.jsonl"
+    path.write_text("", encoding="utf-8")
+    result, output = _follow_from_eof(
+        path,
+        lambda: AuditLog(path).append(AuditEventType.PROMOTE, actor="erin", resource_id="first"),
+    )
+    assert result.entries_emitted == 1
+    assert "first" in output
+    assert result.chain_errors == []
+
+
+# ---------------------------------------------------------------------------
+# A byte that is not UTF-8 is a chain error on its line, never a traceback
+# ---------------------------------------------------------------------------
+
+NON_UTF8_LINE = b"\xff\xfe not utf-8 \xc3\x28\n"
+
+
+def _insert_after_first_line(path: Path, data: bytes) -> None:
+    first, rest = path.read_bytes().split(b"\n", 1)
+    path.write_bytes(first + b"\n" + data + rest)
+
+
+def test_export_reports_a_non_utf8_line_and_exports_the_rest(audit_path: Path) -> None:
+    """The export read the log as text: one undecodable byte raised out of the walk."""
+    _insert_after_first_line(audit_path, NON_UTF8_LINE)
+    result, lines = _export("audit", "jsonl", audit_path)
+    assert result.entries_exported == 4
+    assert len(lines) == 5  # manifest + the four real entries
+    assert len(result.chain_errors) == 1, result.chain_errors
+    assert result.chain_errors[0].startswith("line 2: not valid UTF-8")
+
+
+def test_export_still_flags_tampering_after_a_non_utf8_line(audit_path: Path) -> None:
+    _insert_after_first_line(audit_path, NON_UTF8_LINE)
+    audit_path.write_bytes(audit_path.read_bytes().replace(b'"carol"', b'"eve"'))
+    result, _lines = _export("audit", "jsonl", audit_path)
+    assert any(e.startswith("line 2: not valid UTF-8") for e in result.chain_errors)
+    assert any(e.startswith("line 4: entry_hash mismatch") for e in result.chain_errors)
+
+
+def test_export_keeps_raw_utf8_and_crlf_lines_intact(audit_path: Path) -> None:
+    """Edge: reading bytes must not break real UTF-8 or a CRLF-converted copy."""
+    AuditLog(audit_path).append(
+        AuditEventType.PROMOTE, actor="erin", resource_id="utf8", details={"note": "café ✓"}
+    )
+    # The writer escapes non-ASCII; a re-serialised copy holding raw UTF-8 hashes
+    # the same once parsed, so it must still verify.
+    *head, last = audit_path.read_bytes().splitlines()
+    raw = json.dumps(
+        json.loads(last), separators=(",", ":"), sort_keys=True, ensure_ascii=False
+    ).encode("utf-8")
+    assert "café ✓".encode() in raw
+    audit_path.write_bytes(b"\r\n".join([*head, raw]) + b"\r\n")
+
+    result, lines = _export("audit", "jsonl", audit_path)
+    assert result.chain_errors == []
+    assert result.entries_exported == 5
+    assert lines[-1]["details"]["note"] == "café ✓"
+
+
+def test_export_of_the_dashboard_skips_a_non_utf8_line(dashboard_path: Path) -> None:
+    """The dashboard source has no chain: a bad line is skipped, the rest exported."""
+    _insert_after_first_line(dashboard_path, NON_UTF8_LINE)
+    result, _lines = _export("dashboard", "jsonl", dashboard_path)
+    assert result.entries_exported == 2
+    assert result.chain_errors == []
+
+
+def test_follow_reports_a_non_utf8_line_and_keeps_following(audit_path: Path) -> None:
+    def _append_bad_then_good() -> None:
+        with audit_path.open("ab") as fh:
+            fh.write(NON_UTF8_LINE)
+        AuditLog(audit_path).append(AuditEventType.PROMOTE, actor="erin", resource_id="after-bad")
+
+    result, output = _follow_from_eof(audit_path, _append_bad_then_good)
+    existing = 4
+    assert result.entries_emitted == 1
+    assert "after-bad" in output
+    assert len(result.chain_errors) == 1, result.chain_errors
+    assert result.chain_errors[0].startswith(f"line {existing + 1}: not valid UTF-8")
+
+
+def test_follow_from_eof_anchors_past_a_non_utf8_tail(audit_path: Path) -> None:
+    """Edge: the writer skips an undecodable last line when it picks the predecessor,
+    so the EOF anchor must skip it too, or a clean append reads as tampering."""
+    with audit_path.open("ab") as fh:
+        fh.write(NON_UTF8_LINE)
+    result, output = _follow_from_eof(
+        audit_path,
+        lambda: AuditLog(audit_path).append(
+            AuditEventType.PROMOTE, actor="erin", resource_id="after-skip"
+        ),
+    )
+    assert result.entries_emitted == 1
+    assert "after-skip" in output
+    assert result.chain_errors == []
+
+
+def test_follow_holds_a_multibyte_character_split_across_writes(tmp_path: Path) -> None:
+    """Edge: a write that ends mid-character is a partial line, not a decode error."""
+    path = tmp_path / "split.jsonl"
+    path.write_bytes(b"")
+    record = json.dumps(
+        {"audit_id": "x", "ts": "2026-07-12T12:00:00+00:00", "action": "café.write",
+         "actor_token_fp": "fp", "result": "ok"},
+        separators=(",", ":"), ensure_ascii=False,
+    ).encode("utf-8")
+    cut = record.index("é".encode()) + 1  # inside the two-byte "é"
+    state = {"cycle": 0}
+
+    def _sleep(_seconds: float) -> None:
+        state["cycle"] += 1
+        with path.open("ab") as fh:
+            if state["cycle"] == 1:
+                fh.write(record[:cut])
+            elif state["cycle"] == 2:
+                fh.write(record[cut:] + b"\n")
+
+    buf = io.StringIO()
+    result = follow_entries(
+        source="dashboard", fmt="jsonl", out=buf, path=path,
+        stop=_stop_after(5), sleep=_sleep,
+    )
+    assert result.entries_emitted == 1
+    rendered = [json.loads(line) for line in buf.getvalue().splitlines()[1:]]
+    assert [r["action"] for r in rendered] == ["café.write"]

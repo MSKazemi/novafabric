@@ -19,6 +19,7 @@ from typing import Annotated, Any
 import typer
 from rich.console import Console
 
+from novafabric.cli._markup import safe
 from novafabric.registry.service import AssetNotFoundError, get_asset
 
 console = Console()
@@ -83,13 +84,13 @@ def asset_diff_cmd(
     try:
         asset_a = get_asset(name_a, version_a)
     except AssetNotFoundError as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{safe(exc)}[/red]")
         raise typer.Exit(code=1)
 
     try:
         asset_b = get_asset(name_b, version_b)
     except AssetNotFoundError as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{safe(exc)}[/red]")
         raise typer.Exit(code=1)
 
     spec_a: dict[str, Any] = json.loads(asset_a.get("spec_json") or "{}")
@@ -147,15 +148,15 @@ def asset_diff_cmd(
         # when the output is not a TTY.
         stripped = line.rstrip("\n")
         if stripped.startswith("+++") or stripped.startswith("---"):
-            console.print(f"[bold]{stripped}[/bold]")
+            console.print(f"[bold]{safe(stripped)}[/bold]")
         elif stripped.startswith("+"):
-            console.print(f"[green]{stripped}[/green]")
+            console.print(f"[green]{safe(stripped)}[/green]")
         elif stripped.startswith("-"):
-            console.print(f"[red]{stripped}[/red]")
+            console.print(f"[red]{safe(stripped)}[/red]")
         elif stripped.startswith("@@"):
-            console.print(f"[cyan]{stripped}[/cyan]")
+            console.print(f"[cyan]{safe(stripped)}[/cyan]")
         else:
-            console.print(stripped)
+            console.print(safe(stripped))
 
     raise typer.Exit(code=1)
 

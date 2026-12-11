@@ -147,3 +147,61 @@ def test_doctype_is_rejected_before_parsing() -> None:
     with pytest.raises(SamlValidationError) as ei:
         parse_and_verify_response(xxe, idp_cert_pem=cert_pem.decode())
     assert ei.value.reason == "xxe_doctype_rejected"
+
+
+def _signed_variant(key_pem: bytes, cert_pem: bytes, old: str, new: str) -> bytes:
+    """Sign a copy of the template with one substring replaced (before signing)."""
+    import lxml.etree as ET
+    from signxml import XMLSigner
+
+    assert old in _RESPONSE_TEMPLATE  # the substitution must actually apply
+    root = ET.fromstring(_RESPONSE_TEMPLATE.replace(old, new).encode())
+    return ET.tostring(XMLSigner().sign(root, key=key_pem, cert=cert_pem))
+
+
+def test_subject_confirmation_times_are_extracted() -> None:
+    key_pem, cert_pem = _make_idp_keypair()
+    xml = _signed_variant(
+        key_pem,
+        cert_pem,
+        'InResponseTo="_req1"/>',
+        'InResponseTo="_req1" NotBefore="2026-07-25T00:00:00Z"'
+        ' NotOnOrAfter="2026-07-25T00:05:00Z"/>',
+    )
+
+    parsed = parse_and_verify_response(xml, idp_cert_pem=cert_pem.decode())
+
+    utc = datetime.timezone.utc
+    assert parsed.subject_not_before == datetime.datetime(2026, 7, 25, 0, 0, tzinfo=utc)
+    assert parsed.subject_not_on_or_after == datetime.datetime(2026, 7, 25, 0, 5, tzinfo=utc)
+
+
+def test_subject_confirmation_times_absent_stay_none() -> None:
+    key_pem, cert_pem = _make_idp_keypair()
+    parsed = parse_and_verify_response(
+        _signed_response(key_pem, cert_pem), idp_cert_pem=cert_pem.decode()
+    )
+    assert parsed.subject_not_before is None
+    assert parsed.subject_not_on_or_after is None
+
+
+@pytest.mark.parametrize("bad", ["not-a-time", "", "2026-13-45T99:00:00Z"])
+def test_unparsable_not_on_or_after_is_rejected_not_ignored(bad: str) -> None:
+    # A malformed bound used to read as "absent", which skipped the V6 check.
+    key_pem, cert_pem = _make_idp_keypair()
+    xml = _signed_variant(
+        key_pem, cert_pem, 'NotOnOrAfter="2099-01-01T00:00:00Z"', f'NotOnOrAfter="{bad}"'
+    )
+    with pytest.raises(SamlValidationError) as ei:
+        parse_and_verify_response(xml, idp_cert_pem=cert_pem.decode())
+    assert ei.value.reason == "time_malformed"
+
+
+def test_unparsable_subject_confirmation_time_is_rejected() -> None:
+    key_pem, cert_pem = _make_idp_keypair()
+    xml = _signed_variant(
+        key_pem, cert_pem, 'InResponseTo="_req1"/>', 'InResponseTo="_req1" NotOnOrAfter="soon"/>'
+    )
+    with pytest.raises(SamlValidationError) as ei:
+        parse_and_verify_response(xml, idp_cert_pem=cert_pem.decode())
+    assert ei.value.reason == "time_malformed"

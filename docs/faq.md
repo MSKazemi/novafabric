@@ -138,7 +138,8 @@ dishonest. Full contract: [Replay modes](architecture/replay-modes.md).
 ### Why does `nova replay` refuse my capsule?
 
 A strict `mocked` replay refuses before anything runs when it could not serve the
-run faithfully, and names the reason: `CapsuleNotReplayable` (the capsule records no
+run faithfully, and names the reason: `CapsuleSealInvalid` (the capsule is sealed and
+the seal does not verify; run `nova verify <capsule>`), `CapsuleNotReplayable` (the capsule records no
 command to re-run — for example one written by a framework adapter or the `@agent`
 decorator without a usable process invocation, or imported from OpenTelemetry),
 `ModelSurfaceNotServable` (a recorded model call on a surface replay cannot serve),
@@ -157,7 +158,9 @@ Not necessarily. The replay `status` says how the replayed **process** ended. Th
 `fidelity` verdict in `replay_result.yaml` (experimental, new in v0.109.0) says
 whether it **reproduced** the recording: exit code, normalized stdout, the files the
 workload wrote, and the model and tool call sequence, with no divergence and no live
-call. `nova replay --require-faithful` exits `4` unless the verdict is `faithful`. See
+call. It does not cover prompts: responses are served by position, so changed model
+requests are only reported (advisory `model_request_content` check and a warning).
+`nova replay --require-faithful` exits `4` unless the verdict is `faithful`. See
 [Fidelity verdict](architecture/replay-modes.md#fidelity-verdict-adr-0321-experimental).
 
 ### Why does `nova lineage provenance` not show the dataset my run read?
@@ -279,10 +282,12 @@ The built-in scanner (rule pack `gitleaks-core-v0`, in `novafabric.capture.secre
 matches **known key formats**: OpenAI, Anthropic, Hugging Face, Replicate, Langfuse,
 LangSmith, Weaviate, Qdrant, Cohere, Together, Mistral and Pinecone keys, NovaFabric's
 own API keys and webhook secrets, and — from pack 0.7.0, shipped in v0.105.0 — AWS and
-GitHub credentials. That is why the project says *secret-scanned*, never
+GitHub credentials. From pack 0.8.0 (not yet released) it also masks the password in a
+`scheme://user:password@host` URL, such as a database connection string. That is why the project says *secret-scanned*, never
 *secret-free*. It does **not** detect:
 
-- passwords, PEM private keys, JWTs, or database connection strings with credentials;
+- passwords outside a URL (`password=…` assignments, keyword connection strings), PEM
+  private keys or JWTs;
 - credentials of a provider that has no rule;
 - an AWS secret access key with no key name next to it (a bare 40-character value
   looks like any other identifier);

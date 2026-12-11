@@ -137,7 +137,8 @@ def _extract_inline_media(part: dict[str, Any]) -> tuple[str, str, bytes] | None
       document", "source": {"type"|"kind": "base64"|"inline", "media_type": …,
       "data": …}}``
     - OpenAI vision: ``{"type": "image_url", "image_url": {"url": "data:…"}}``
-      (or ``"image_url"`` as a bare data-URL string)
+      (or ``"image_url"`` as a bare data-URL string), and the Responses API
+      ``{"type": "input_image", "image_url": "data:…"}``
     - OpenAI audio-in: ``{"type": "input_audio", "input_audio":
       {"data": …, "format": "wav"|"mp3"|…}}``
 
@@ -157,7 +158,7 @@ def _extract_inline_media(part: dict[str, Any]) -> tuple[str, str, bytes] | None
                         return str(ptype), media_type, raw
         return None
 
-    if ptype == "image_url":
+    if ptype in ("image_url", "input_image"):  # input_image: Responses API
         image_url = part.get("image_url")
         url = image_url.get("url") if isinstance(image_url, dict) else image_url
         if isinstance(url, str):

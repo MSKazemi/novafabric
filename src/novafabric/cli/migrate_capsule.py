@@ -12,6 +12,7 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from novafabric.capsule_migration._converter import CapsuleMigrationError, CapsuleMigrator
 
@@ -47,7 +48,9 @@ def migrate_capsule_cmd(
 
     Copies SOURCE to --output, bumps every schema_version 0.1.0 field to
     1.0.0 and appends a migration_source lineage edge to the copy. The
-    original source directory is not modified. Only 0.1.0 (what every writer
+    original source directory is not modified, and --output must be outside it.
+    A sealed source's seal does not cover the copy: the command warns, and
+    `nova verify` fails on the copy. Only 0.1.0 (what every writer
     stamps today) is accepted; any other source version exits 1.
 
     A source holding a symbolic link is refused (exit 1, no output): a
@@ -67,7 +70,7 @@ def migrate_capsule_cmd(
             json.dump(exc.as_dict(), sys.stderr)
             sys.stderr.write("\n")
         else:
-            console.print(f"[red]Error:[/red] {exc}")
+            console.print(f"[red]Error:[/red] {escape(str(exc))}")
             if exc.field:
                 console.print(f"  [dim]Field:[/dim]        {exc.field}")
             if exc.rule:
@@ -76,9 +79,13 @@ def migrate_capsule_cmd(
                 console.print(f"  [dim]Spec section:[/dim] {exc.spec_section}")
         raise typer.Exit(code=1) from exc
 
-    console.print(f"[bold green]Migrated[/bold green] {source} → {output}")
+    console.print(
+        f"[bold green]Migrated[/bold green] {escape(str(source))} → {escape(str(output))}"
+    )
     console.print(
         f"  [dim]Files updated:[/dim]  "
-        f"{', '.join(result.files_updated) if result.files_updated else 'none'}"
+        f"{escape(', '.join(result.files_updated)) if result.files_updated else 'none'}"
     )
     console.print(f"  [dim]Lineage edge:[/dim]   {result.lineage_edge_id}")
+    if result.warning:
+        console.print(f"[yellow]Warning:[/yellow] {result.warning}", highlight=False)

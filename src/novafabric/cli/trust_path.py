@@ -45,7 +45,9 @@ import typer
 import yaml
 from rich.console import Console
 from rich.table import Table
+from rich.text import Text
 
+from novafabric._capsule_fs import CapsuleRequiredFileError, read_required_capsule_member
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 from novafabric.federation.facet import FederationError
 from novafabric.federation.trust_path import (
@@ -110,15 +112,24 @@ def _read_manifest(capsule: str) -> tuple[Path, dict[str, Any]]:
         capsule_dir = resolve_capsule_ref(capsule)
     except CapsuleRefError as exc:
         raise _InputError(str(exc)) from exc
-    manifest_path = capsule_dir / _MANIFEST_NAME
+    # Read through the capsule-file guard, never by plain path: a capsule.yaml
+    # that is a link must not pull in a file from outside the capsule as this
+    # capsule's record. The size cap is enforced on the bytes actually read,
+    # not on an earlier stat() of a file that may change before the read.
     try:
-        size = manifest_path.stat().st_size
-        if size > _MAX_MANIFEST_BYTES:
-            raise _InputError(
-                f"{_MANIFEST_NAME} is {size} bytes, over the {_MAX_MANIFEST_BYTES}-byte cap"
-            )
-        manifest = yaml.safe_load(manifest_path.read_text("utf-8"))
-    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        text = read_required_capsule_member(
+            capsule_dir / _MANIFEST_NAME,
+            operation="nova trust-path",
+            max_bytes=_MAX_MANIFEST_BYTES,
+            errors="strict",
+        )
+    except CapsuleRequiredFileError as exc:
+        raise _InputError(f"Could not read {_MANIFEST_NAME}: {exc}") from exc
+    if text is None:
+        raise _InputError(f"Could not read {_MANIFEST_NAME}: not found in {capsule_dir}")
+    try:
+        manifest = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
         raise _InputError(f"Could not read {_MANIFEST_NAME}: {exc}") from exc
     if not isinstance(manifest, dict):
         raise _InputError(f"{_MANIFEST_NAME} is not a mapping.")
@@ -150,13 +161,17 @@ def _hop_table(path: TrustPath) -> Table:
     for col in ("#", "from_org", "to_org", "statement_digest", "anchor_digest", "max_len"):
         table.add_column(col)
     for row in structural_summary(path):
+        # Text cells, never str: a plain str cell is parsed as Rich markup, and
+        # an org id is unverified capsule content that may contain "[" and "]".
+        # "[/x]" would crash the command (MarkupError); "[link=...]" or a style
+        # tag would change what the reader sees.
         table.add_row(
-            str(row["index"]),
-            row["from_org"],
-            row["to_org"],
-            row["statement_digest"],
-            row["anchor_digest"],
-            "-" if row["max_path_length"] is None else str(row["max_path_length"]),
+            Text(str(row["index"])),
+            Text(row["from_org"]),
+            Text(row["to_org"]),
+            Text(row["statement_digest"]),
+            Text(row["anchor_digest"]),
+            Text("-" if row["max_path_length"] is None else str(row["max_path_length"])),
         )
     return table
 

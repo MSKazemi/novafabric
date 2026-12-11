@@ -135,6 +135,17 @@ ingress:
           pathType: Prefix
   tls: []
 
+# Optional OpenShift Route (experimental; needs the route.openshift.io API).
+# TLS terminates at the router (edge). See OPENSHIFT.md.
+route:
+  enabled: false
+  # Empty = the cluster generates a host name.
+  host: ""
+  # "Redirect" (HTTP is redirected to HTTPS) or "None" (HTTP is not served).
+  # Plain-HTTP "Allow" is refused by the values schema.
+  insecureEdgeTerminationPolicy: Redirect
+  annotations: {}
+
 # Optional NetworkPolicy (ingress only). When enabled, the NovaFabric pod accepts
 # traffic only on its HTTP port, from `ingressFrom` peers (empty = any source);
 # with the bundled Postgres, a second policy admits only the NovaFabric pod to

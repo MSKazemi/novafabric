@@ -12,8 +12,8 @@ different questions with three different answers, and the record must not blur t
   provider server-side by default and the docs promise no field that discloses it, and the
   wire hook never reads the response, so both are ``None`` ("not observed"), never guessed.
 
-``gen_ai.response.model`` on every wire record mirrors the request (see
-``extract_request_attributes``); for Hugging Face records read this block instead.
+This block is request-only. ``gen_ai.response.model`` is separate: a generic-wire record takes
+it from a recorded reply of a known shape (``_wire_usage``), else it mirrors the request.
 """
 from __future__ import annotations
 

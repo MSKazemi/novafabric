@@ -37,8 +37,9 @@ fail-closed — on any rejection **nothing is written**):
    A capsule whose digests cannot be computed without following a link (or
    opening a file swapped for a FIFO) is refused with :class:`CapsuleUnusableError`.
 5. **Append-only** — a correction is a *new* record whose ``supersedes`` names a
-   ``score_id`` already present in the same log
-   (:class:`SupersedesNotFoundError` otherwise); no line is ever mutated.
+   ``score_id`` already present in the same log, with the same ``name`` and
+   ``subject`` as the correction (:class:`SupersedesNotFoundError` otherwise); no
+   line is ever mutated.
 6. **Idempotent** — re-submitting an existing ``score_id`` with an identical body
    (``created_at`` excluded — it defaults to submission time) is a no-op returning
    the stored record; a differing body is an idempotency-key collision
@@ -142,7 +143,8 @@ class SubjectNotFoundError(ScoreSubmissionError):
 
 
 class SupersedesNotFoundError(ScoreSubmissionError):
-    """``supersedes`` references a ``score_id`` absent from the target log (422)."""
+    """``supersedes`` references a ``score_id`` absent from the target log, or a
+    record of another ``name`` or ``subject`` than the correction (422)."""
 
 
 class IdempotencyConflictError(ScoreSubmissionError):
@@ -299,14 +301,24 @@ def submit_request(
                 "mint a new score_id for a genuinely different score"
             )
 
-    # Rule 5 — a correction must point at a record present in the same log.
-    if score.supersedes is not None and not any(
-        prior.score_id == score.supersedes for prior in existing
-    ):
-        raise SupersedesNotFoundError(
-            f"supersedes references score_id {score.supersedes!r}, "
-            f"which is not present in {scores_path}"
-        )
+    # Rule 5 — a correction must point at a record present in the same log, and
+    # correct that record: same metric name, same subject. Every reader drops the
+    # record a correction supersedes, so one under another name or subject would
+    # silently remove the original from every aggregate and gate.
+    if score.supersedes is not None:
+        target = next((p for p in existing if p.score_id == score.supersedes), None)
+        if target is None:
+            raise SupersedesNotFoundError(
+                f"supersedes references score_id {score.supersedes!r}, "
+                f"which is not present in {scores_path}"
+            )
+        if target.name != score.name or target.subject != score.subject:
+            raise SupersedesNotFoundError(
+                f"supersedes references score_id {score.supersedes!r}, which scores "
+                f"{target.name!r} on {target.subject}; a correction must keep the name "
+                f"and subject of the record it corrects (got {score.name!r} on "
+                f"{score.subject})"
+            )
 
     # Rule 4 — the subject must be anchored to captured evidence. A capsule
     # whose roots would have to follow a link is refused, never checked

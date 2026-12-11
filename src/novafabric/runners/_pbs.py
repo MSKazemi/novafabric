@@ -52,7 +52,6 @@ from novafabric.runners._types import RunnerJobResult, RunnerJobSpec
 
 # PBS qstat -f job_state values that are terminal.
 _PBS_TERMINAL_STATES = {"C", "F"}  # Completed / Finished (OpenPBS)
-_PBS_SUCCESS_STATES = {"C", "F"}   # Both map to success in PBS semantics.
 
 # qsub output: "12345.hostname" or plain "12345"
 _QSUB_JOBID_RE = re.compile(r"(\d+(?:\.\S+)?)")
@@ -153,8 +152,6 @@ class PBSRunner:
     def run(self, spec: RunnerJobSpec) -> RunnerJobResult:
         opts = spec.runner_options or {}
         queue: str = str(opts.get("queue", "default")) if opts.get("queue") else "default"
-        nodes: int = int(opts.get("nodes", 1)) if opts.get("nodes") else 1
-        ppn: int = int(opts.get("ppn", 1)) if opts.get("ppn") else 1
 
         # Walltime: explicit option wins; then derive from spec.timeout_s.
         walltime_opt = opts.get("walltime")
@@ -181,6 +178,8 @@ class PBSRunner:
         # Directive values cannot be shell-quoted; refuse one that the directive
         # line would cut or extend, before anything is created or submitted.
         try:
+            nodes = _count("nodes", opts.get("nodes"))
+            ppn = _count("ppn", opts.get("ppn"))
             for option, value in (
                 ("job_name", job_name), ("queue", queue), ("walltime", walltime),
                 ("output_dir", str(output_dir)),
@@ -343,19 +342,40 @@ class PBSRunner:
                 runner_metadata=runner_metadata,
             )
 
-        # Parse workload exit code.
-        workload_exit = 0
-        if exit_status_str:
-            try:
-                workload_exit = int(exit_status_str)
-            except ValueError:
-                workload_exit = 0 if last_state in _PBS_SUCCESS_STATES else 1
-        elif last_state not in _PBS_SUCCESS_STATES:
-            workload_exit = 1
+        # The exit status is the only evidence of how the job ended: "C" / "F" say
+        # that it left the queue, and a job deleted before it ran gets there too,
+        # with none recorded.
+        try:
+            workload_exit = int(exit_status_str)
+        except ValueError:
+            return RunnerJobResult(
+                exit_code=1,
+                runner_status="killed",
+                stdout=stdout_bytes,
+                stderr=stderr_bytes,
+                runner_error=(
+                    f"job {job_id} ended in state {last_state} without an exit status "
+                    "(for example deleted before it ran)"
+                ),
+                runner_metadata=runner_metadata,
+            )
+
+        # Outside 0-255 the status is PBS's own: negative means it could not run
+        # the job, 256+N that signal N killed it. Neither fits a process exit code.
+        runner_status, runner_error = "completed", None
+        if workload_exit < 0 or workload_exit >= 256:
+            cause = (
+                "PBS could not run the job" if workload_exit < 0
+                else f"killed by signal {workload_exit - 256}"
+            )
+            runner_status = "killed"
+            runner_error = f"job {job_id}: PBS exit status {workload_exit} ({cause})"
+            workload_exit = 1 if workload_exit < 0 else 128 + workload_exit - 256
 
         return RunnerJobResult(
             exit_code=workload_exit,
-            runner_status="completed",
+            runner_status=runner_status,
+            runner_error=runner_error,
             stdout=stdout_bytes,
             stderr=stderr_bytes,
             runner_metadata=runner_metadata,
@@ -447,6 +467,19 @@ def _shell_quote(arg: str) -> str:
     ``$``, backticks, ``;`` and ``&`` are neither expanded nor executed.
     """
     return shlex.quote(arg)
+
+
+def _count(name: str, raw: object) -> int:
+    """A ``nodes`` / ``ppn`` option as a count: 1 when unset, else an integer >= 1."""
+    if raw is None or raw == "":
+        return 1
+    try:
+        count = int(str(raw))
+    except ValueError:
+        count = 0
+    if count < 1:
+        raise ValueError(f"{name} must be an integer of at least 1, got {raw!r}")
+    return count
 
 
 def _seconds_to_hms(total_seconds: int) -> str:

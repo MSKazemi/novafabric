@@ -32,7 +32,12 @@ from typing import Any
 import yaml
 
 from novafabric._capsule_fs import read_capsule_member_or_none, read_required_capsule_member
+from novafabric.compliance.capture_coverage import (
+    TOOL_PERMISSION_EVENTS_FILE,
+    TOOL_PERMISSION_EVENTS_LEGACY_FILE,
+)
 
+from ._seal_guard import CapsuleSealInvalidError, seal_is_valid_or_refuse
 from .models import (
     COMPLETENESS_COMPLETE,
     COMPLETENESS_MISSING,
@@ -51,23 +56,46 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _read_tool_permission_events(capsule_dir: Path) -> list[dict[str, Any]]:
-    """Load tool_permission_event records from the capsule directory."""
-    events_path = capsule_dir / "tool-permission-events.jsonl"
-    if not events_path.exists():
-        return []
+def _read_tool_permission_events(
+    capsule_dir: Path,
+) -> tuple[list[dict[str, Any]], int, int]:
+    """Load tool_permission_event records from the capsule directory.
+
+    Reads :data:`TOOL_PERMISSION_EVENTS_FILE` and the older underscore spelling
+    :data:`TOOL_PERMISSION_EVENTS_LEGACY_FILE`, which other exporters already accept;
+    reading only the first silently dropped every denial an older capsule recorded.
+
+    Returns ``(events, unreadable, legacy)``: *unreadable* counts the non-blank lines
+    that are not a JSON object (skipped, but counted, so the report can say its
+    denied-action list may be incomplete); *legacy* counts the events read from the
+    legacy file, which the capsule reference does not digest.
+    """
     events: list[dict[str, Any]] = []
-    capsule_text = (
-        read_capsule_member_or_none(events_path, operation="compliance export") or ""
-    )
-    for line in capsule_text.splitlines():
-        line = line.strip()
-        if line:
+    unreadable = 0
+    legacy = 0
+    for name in (TOOL_PERMISSION_EVENTS_FILE, TOOL_PERMISSION_EVENTS_LEGACY_FILE):
+        events_path = capsule_dir / name
+        if not events_path.exists():
+            continue
+        capsule_text = (
+            read_capsule_member_or_none(events_path, operation="compliance export") or ""
+        )
+        for line in capsule_text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
             try:
-                events.append(json.loads(line))
+                record = json.loads(line)
             except json.JSONDecodeError:
-                pass
-    return events
+                unreadable += 1
+                continue
+            if isinstance(record, dict):
+                events.append(record)
+                if name == TOOL_PERMISSION_EVENTS_LEGACY_FILE:
+                    legacy += 1
+            else:  # a JSON list/string/number is no event (and crashed ``.get`` before)
+                unreadable += 1
+    return events, unreadable, legacy
 
 
 def _denied_actions(events: list[dict[str, Any]]) -> list[str]:
@@ -116,14 +144,54 @@ def _entry(
     )
 
 
+def _demote_on_broken_seal(
+    entries: list[CompletenessSummaryEntry], capsule_dir: Path
+) -> list[CompletenessSummaryEntry]:
+    """``capsule_verified`` only when the seal guard passes (owner decision A52).
+
+    A capsule whose ``.seal`` fails verification turns every ``capsule_verified``
+    entry into ``unverifiable`` (no ref) and names the seal reason: the value was
+    read from bytes the seal contradicts. A never-sealed capsule keeps its labels;
+    the report is still built, since a NIS2 deadline does not wait (ADR-0197 I-2).
+    """
+    try:
+        seal_is_valid_or_refuse(capsule_dir)
+    except CapsuleSealInvalidError as exc:
+        demoted: list[CompletenessSummaryEntry] = []
+        for entry in entries:
+            if entry.evidence_source is EvidenceSource.capsule_verified:
+                entry = entry.model_copy(
+                    update={
+                        "evidence_source": EvidenceSource.unverifiable,
+                        "evidence_ref": None,
+                        "reason": (
+                            f"{entry.reason}; the capsule's .seal failed verification "
+                            f"(reason: {exc.reason}), so this value is not capsule_verified"
+                        ),
+                    }
+                )
+            demoted.append(entry)
+        return demoted
+    return entries
+
+
 def _build_completeness(
     phase: int,
     report: dict[str, Any],
     cap006_available: bool,
     capsule_derived: set[str],
     capsule_ref: EvidenceSourceRef | None,
+    unreadable_events: int = 0,
+    legacy_events: int = 0,
 ) -> list[CompletenessSummaryEntry]:
-    """Build the provenance-marked completeness summary for the report."""
+    """Build the provenance-marked completeness summary for the report.
+
+    *unreadable_events* > 0 makes ``actions_taken`` ``partial`` / ``unverifiable``:
+    the capsule's event stream was read but not all of it could be, so a denied
+    action may be missing from the list (ADR-0197 I-2). *legacy_events* > 0 makes a
+    capsule-derived ``actions_taken`` ``unverifiable``: the legacy file is outside
+    the capsule reference's digest.
+    """
     entries: list[CompletenessSummaryEntry] = []
 
     # Phase 1 fields (always required)
@@ -160,6 +228,33 @@ def _build_completeness(
                     field_name=f,
                     status=COMPLETENESS_MISSING,
                     reason=_CAP006_REASON,
+                    capsule_derived=capsule_derived,
+                    capsule_ref=capsule_ref,
+                    unverifiable=True,
+                ))
+            elif f == "actions_taken" and unreadable_events:
+                entries.append(_entry(
+                    field_name=f,
+                    status=COMPLETENESS_PARTIAL,
+                    reason=(
+                        f"{unreadable_events} line(s) of the tool-permission event file(s) "
+                        "are not JSON objects; denied actions on them are not listed"
+                    ),
+                    capsule_derived=capsule_derived,
+                    capsule_ref=capsule_ref,
+                    unverifiable=True,
+                ))
+            elif f == "actions_taken" and legacy_events and f in capsule_derived:
+                # The capsule reference digests only the hyphenated stream, so a value
+                # read from the legacy file has no re-performable ref (I-3).
+                entries.append(_entry(
+                    field_name=f,
+                    status=COMPLETENESS_COMPLETE,
+                    reason=(
+                        f"{legacy_events} event(s) read from the legacy "
+                        f"{TOOL_PERMISSION_EVENTS_LEGACY_FILE}, which the capsule reference "
+                        "does not digest"
+                    ),
                     capsule_derived=capsule_derived,
                     capsule_ref=capsule_ref,
                     unverifiable=True,
@@ -254,7 +349,7 @@ class NIS2Exporter:
             raise ValueError(f"phase must be 1, 2, or 3 — got {phase}")
 
         manifest = self._load_manifest(capsule_dir)
-        events = _read_tool_permission_events(capsule_dir)
+        events, unreadable_events, legacy_events = _read_tool_permission_events(capsule_dir)
         op = operator_inputs or {}
 
         generated_at = _now()
@@ -322,7 +417,10 @@ class NIS2Exporter:
             self._cap006_available,
             capsule_derived,
             capsule_ref,
+            unreadable_events,
+            legacy_events,
         )
+        completeness = _demote_on_broken_seal(completeness, capsule_dir)
 
         return NIS2IncidentReport(
             incident_id=incident_id,

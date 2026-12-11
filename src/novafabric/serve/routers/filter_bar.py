@@ -21,6 +21,11 @@ Honest degradation (ADR-0234 D2): a truncated selection, a scope expansion that
 hit its bound, or a tree that is still filling is **reported**, never silently
 rendered as the complete answer.
 
+A capsule store the index cannot read is a 500 whose detail names the operation
+and a log reference only (:func:`novafabric.serve.safe_errors.client_error_text`):
+the index error's own text carries absolute capsule paths and ``OSError`` text,
+which go to the ``nova serve`` log, never into a response.
+
 Read-only end to end (no writes, no subprocess); guarded by the router-level
 auth dependency and classified ``read`` in :data:`novafabric.serve.authz.ROUTE_SCOPES`.
 """
@@ -50,6 +55,7 @@ from novafabric.query.executor import resolve_time_window
 from novafabric.query.indexer import CallRow, ScoreRow
 from novafabric.query.model import DIMENSIONS, Predicate, Scope
 from novafabric.serve.capsule_loader import run_summaries_for
+from novafabric.serve.safe_errors import client_error_text
 
 #: Hard cap on runs returned by one ``/api/filter/runs`` call (ADR-0199 bound).
 MAX_FILTER_RUNS = 200
@@ -206,7 +212,12 @@ def build_filter_bar_router(
         try:
             result = await asyncio.to_thread(_scan)
         except QueryIndexError as exc:
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            # The index error names absolute capsule paths and OSError text:
+            # logged under a reference, never returned.
+            raise HTTPException(
+                status_code=500,
+                detail=client_error_text(exc, where="indexing the capsule store"),
+            ) from exc
         return {**result, "since": since_iso, "until": until_iso}
 
     @router.get(
@@ -270,6 +281,9 @@ def build_filter_bar_router(
         except (QueryParseError, QueryExecutionError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except QueryIndexError as exc:
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=500,
+                detail=client_error_text(exc, where="indexing the capsule store"),
+            ) from exc
 
     return router

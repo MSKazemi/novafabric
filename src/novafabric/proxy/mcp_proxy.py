@@ -56,6 +56,10 @@ from novafabric.proxy.api_proxy import _filter_forwarded_headers, _filter_respon
 
 _log = logging.getLogger(__name__)
 
+#: How long the stdio proxy waits, after the upstream server has exited, for its last
+#: responses to be forwarded and recorded.
+_DRAIN_SECONDS = 10.0
+
 
 def _new_tracker() -> ExchangeTracker:
     return ExchangeTracker()
@@ -133,6 +137,8 @@ class MCPProxy:
         self._client_in = client_in
         self._client_out = client_out
         self._state = _ProxyState()
+        #: A line read from the server is not yet forwarded and recorded.
+        self._s2c_busy = False
 
     def run(self) -> int:
         """Spawn upstream, run pumps until either side closes, return exit code."""
@@ -168,19 +174,33 @@ class MCPProxy:
             except Exception:
                 pass
             c2s.join(timeout=1.0)
-            s2c.join(timeout=1.0)
+            s2c.join(timeout=_DRAIN_SECONDS)
+            if s2c.is_alive() and self._s2c_busy:
+                # A pending call's response may be the one in hand or still in the pipe,
+                # so none of them can be called unanswered.
+                note_capture_failure(
+                    "mcp-proxy",
+                    "tool-calls",
+                    TimeoutError("server responses were still being recorded at exit"),
+                )
+            else:
+                # Also when the pump is alive but idle: something else (a child of the
+                # server) holds the pipe open and no response is coming.
+                self._record_unanswered()
 
     # ------------------------------------------------------------------ pumps
 
     def _pump_client_to_server(self, server_stdin: IO[bytes]) -> None:
         try:
             for raw in self._client_in:
+                # Noted before it is sent: a fast server can answer before a later
+                # inspection ran, and the response then found no pending call.
+                self._inspect_fail_open(self._inspect_client_message, raw)
                 try:
                     server_stdin.write(raw)
                     server_stdin.flush()
                 except (BrokenPipeError, ValueError):
                     return
-                self._inspect_fail_open(self._inspect_client_message, raw)
         finally:
             try:
                 server_stdin.close()
@@ -189,19 +209,23 @@ class MCPProxy:
 
     def _pump_server_to_client(self, server_stdout: IO[bytes]) -> None:
         for raw in server_stdout:
+            self._s2c_busy = True
             try:
                 self._client_out.write(raw)
                 self._client_out.flush()
             except (BrokenPipeError, ValueError):
+                # The client is gone, but the server did answer: record it first.
+                self._inspect_fail_open(self._inspect_server_message, raw)
                 return
             self._inspect_fail_open(self._inspect_server_message, raw)
+            self._s2c_busy = False
 
     @staticmethod
     def _inspect_fail_open(inspect: Callable[[bytes], None], raw: bytes) -> None:
         """Run one inspection without letting it stop the pump (review capture-runners-12).
 
-        The message has already been forwarded; an inspector that raised — a capsule
-        write refused with ENOSPC, say — used to escape the pump thread, so every later
+        An inspector that raised — a capsule write refused with ENOSPC, say — used to
+        escape the pump thread, so every later
         message was silently dropped and the client hung on its next call. A recording
         failure costs that record, never the user's session.
         """
@@ -248,7 +272,9 @@ class MCPProxy:
         # a request, so it never matches the pending-response path below.
         self._capture_elicitation(msg, direction="server_to_client")
         rpc_id = msg.get("id")
-        if rpc_id is None:
+        # A request the server sends the client numbers its ids on its own, so it
+        # can carry a pending call's id: it is not that call's response.
+        if rpc_id is None or "method" in msg or not ("result" in msg or "error" in msg):
             return
         if "result" in msg and isinstance(msg.get("result"), dict):
             self._maybe_capture_initialize(msg["result"])
@@ -265,6 +291,31 @@ class MCPProxy:
             duration_ms=duration_ms,
         )
         self._writer.append_tool_call(record)
+
+    def _record_unanswered(self) -> None:
+        """Record every ``tools/call`` still without a response when the session ends:
+        the server exited or crashed, or never answered a cancelled call. The call
+        was sent and may have acted, so it must not vanish from the capsule."""
+        with self._state.lock:
+            unanswered = list(self._state.pending.values())
+            self._state.pending.clear()
+        for pending in unanswered:
+            try:
+                record = self._build_record(
+                    pending=pending,
+                    response_envelope={},
+                    finished_at=_now(),
+                    duration_ms=int((time.monotonic() - pending.t0) * 1000),
+                )
+                record["status"] = "error"
+                record["error"] = {
+                    "type": "NoResponse",
+                    "message": "the session ended without the response to this request",
+                    "traceback_ref": None,
+                }
+                self._writer.append_tool_call(record)
+            except Exception as exc:  # noqa: BLE001 - noted; the exit code still returns
+                note_capture_failure("mcp-proxy", "tool-calls", exc)
 
     def _capture_elicitation(self, msg: dict[str, Any], *, direction: str) -> None:
         """Record one SEP-2322 leg, if this message is one (NF-038 R3–R5).
@@ -848,6 +899,13 @@ class MCPHttpProxy:
             chunk_count = 0
             streamed = False
 
+        # An HTTP error body such as ``{"detail": "Unauthorized"}`` is not a
+        # JSON-RPC response, so the call did not succeed.
+        if "result" in response_msg or "error" in response_msg:
+            no_response = None
+        elif no_response is None:
+            no_response = ("error", "NoResponse", "the answer held no JSON-RPC response")
+
         self._record_tools_call(
             request_msg=request_msg,
             response_msg=response_msg,
@@ -855,7 +913,7 @@ class MCPHttpProxy:
             duration_ms=duration_ms,
             streamed=streamed,
             chunk_count=chunk_count,
-            no_response=no_response if not response_msg else None,
+            no_response=no_response,
         )
 
     def _record_tools_call(

@@ -23,10 +23,15 @@ from __future__ import annotations
 
 import logging
 import os
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
 
-from novafabric.evidence_fabric._event_fields import event_model, event_tokens_total
+from novafabric.evidence_fabric._event_fields import (
+    event_model,
+    event_time,
+    event_tokens_total,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +79,12 @@ CREATE TABLE IF NOT EXISTS {db}.capsule_events (
 ) ENGINE = MergeTree()
 ORDER BY (tenant, run_id, ts)
 """
+
+
+def _datetime64(value: object) -> datetime | None:
+    """:func:`event_time`, ``None`` also outside what ``DateTime64(3)`` holds."""
+    parsed = event_time(value)
+    return parsed if parsed is not None and 1900 <= parsed.year <= 2299 else None
 
 
 class ClickHouseAccumulator:
@@ -138,7 +149,8 @@ class ClickHouseAccumulator:
         """Bulk-insert lineage edges into ClickHouse.
 
         Each dict must contain ``from_ref``, ``to_ref``, ``edge_type``,
-        ``tenant``.  Optional: ``meta`` (str or dict, JSON-serialized if dict).
+        ``tenant``.  Optional: ``created_at`` (read as an event's ``ts`` is),
+        ``meta`` (str or dict, JSON-serialized if dict).
 
         Returns:
             Number of rows inserted.
@@ -151,8 +163,13 @@ class ClickHouseAccumulator:
         self._ensure_schema()
         client = self._get_client()
 
+        now = datetime.now(timezone.utc)
+        unreadable = 0
         rows = []
         for e in edges:
+            created_at = _datetime64(e.get("created_at"))
+            if created_at is None and e.get("created_at") is not None:
+                unreadable += 1
             meta = e.get("meta")
             if isinstance(meta, dict):
                 meta = _json.dumps(meta)
@@ -163,22 +180,31 @@ class ClickHouseAccumulator:
                     e["edge_type"],
                     e.get("tenant", "default"),
                     meta,
+                    created_at or now,
                 ]
             )
 
         client.insert(
             f"{self._db}.lineage_edges",
             rows,
-            column_names=["from_ref", "to_ref", "edge_type", "tenant", "meta"],
+            column_names=["from_ref", "to_ref", "edge_type", "tenant", "meta", "created_at"],
         )
         logger.debug("ClickHouseAccumulator: inserted %d lineage edges", len(edges))
+        if unreadable:
+            logger.warning(
+                "ClickHouseAccumulator: %d edge(s) with an unreadable created_at "
+                "got the ingest time",
+                unreadable,
+            )
         return len(edges)
 
     def ingest_events(self, events: list[dict[str, Any]]) -> int:
         """Bulk-insert capsule events into ClickHouse.
 
         Each dict must contain ``run_id``, ``event_type``, ``tenant``.
-        Optional: ``model_id`` or ``model`` (str), ``tool_name`` (str), and
+        Optional: ``model_id`` or ``model`` (str), ``tool_name`` (str), ``ts``
+        (datetime or ISO-8601 string; the ingest time when missing, unreadable or
+        outside 1900-2299), and
         ``tokens_total`` or ``tokens_in``/``tokens_out`` (int) — read like the DuckDB
         accumulator reads them (:mod:`novafabric.evidence_fabric._event_fields`).
 
@@ -191,8 +217,14 @@ class ClickHouseAccumulator:
         self._ensure_schema()
         client = self._get_client()
 
+        # Aware UTC: the driver reads a naive datetime as the host's local time.
+        now = datetime.now(timezone.utc)
+        unreadable_ts = 0
         rows = []
         for ev in events:
+            ts = _datetime64(ev.get("ts"))
+            if ts is None and ev.get("ts") is not None:
+                unreadable_ts += 1
             rows.append(
                 [
                     ev["run_id"],
@@ -201,6 +233,7 @@ class ClickHouseAccumulator:
                     ev.get("tool_name"),
                     ev.get("tenant", "default"),
                     event_tokens_total(ev),
+                    ts or now,
                 ]
             )
 
@@ -214,9 +247,16 @@ class ClickHouseAccumulator:
                 "tool_name",
                 "tenant",
                 "tokens_total",
+                "ts",
             ],
         )
         logger.debug("ClickHouseAccumulator: inserted %d capsule events", len(events))
+        if unreadable_ts:
+            logger.warning(
+                "ClickHouseAccumulator: %d event(s) with an unreadable ts got the "
+                "ingest time",
+                unreadable_ts,
+            )
         return len(events)
 
     # ------------------------------------------------------------------
@@ -247,18 +287,22 @@ class ClickHouseAccumulator:
         self._ensure_schema()
         client = self._get_client()
 
+        # since_iso is caller input: bind it as a server-side query parameter, never
+        # paste it into the SQL. It used to be interpolated inside a quoted literal, so
+        # a value holding a quote rewrote the query. Only the database name (operator
+        # configuration, NOVA_CLICKHOUSE_DB) is still formatted in, as in the DDL.
         query = f"""
             SELECT
                 model_id,
                 COUNT(*)              AS call_count,
                 SUM(tokens_total)     AS tokens
             FROM {self._db}.capsule_events
-            WHERE ts >= toDateTime('{since_iso}')
+            WHERE ts >= toDateTime({{since_iso:String}})
               AND model_id IS NOT NULL
             GROUP BY model_id
             ORDER BY call_count DESC
         """  # noqa: S608
-        result = client.query(query)
+        result = client.query(query, parameters={"since_iso": since_iso})
         rows = []
         for row in result.result_rows:
             rows.append(

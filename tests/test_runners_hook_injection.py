@@ -126,6 +126,23 @@ class TestDockerInjectsTheHookLoader:
         )
 
 
+    def test_an_extra_env_pythonpath_goes_behind_the_loader(
+        self, tmp_path: Path
+    ) -> None:
+        spec = _spec(
+            tmp_path,
+            runner_options={"image": "img", "extra_env": {"PYTHONPATH": "/app/src"}},
+        )
+        spec.env["PYTHONPATH"] = "/opt/workload-libs"
+        fail = subprocess.CompletedProcess([], 1, b"", b"stop\n")
+        with patch("shutil.which", return_value="/usr/bin/docker"), \
+             patch("subprocess.run", return_value=fail) as run:
+            DockerRunner().run(spec)
+        pp = docker_run_container_env(run)["PYTHONPATH"]
+        assert pp == "/novafabric/capsule:/app/src", (
+            f"extra_env PYTHONPATH must not remove the hook loader: {pp}"
+        )
+
     def test_the_container_does_not_write_bytecode_into_the_capsule_dir(
         self, tmp_path: Path
     ) -> None:

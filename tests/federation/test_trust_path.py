@@ -32,6 +32,7 @@ Acceptance criteria (spec §3.7, §6):
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 from typing import Any
 
@@ -788,3 +789,101 @@ def test_structural_summary_and_boundary_line() -> None:
     assert [r["to_org"] for r in rows] == ["orgB", "orgC"]
     assert "never a CA" in IN_MISSION_BOUNDARY
     assert "not that the foreign evidence is correct" in IN_MISSION_BOUNDARY
+
+
+# ── A key is one subject however its SPKI is encoded ──────────────────────
+# One P-256 key has more than one valid DER SubjectPublicKeyInfo: the point may
+# be uncompressed (what `key_digest` and `leaf_key_digest` hash) or compressed.
+# Revocation and the key-cycle check used to hash only the bytes a hop carried,
+# so a hop carrying the compressed form walked past both.
+
+#: SPKI header for a 33-byte compressed P-256 point: SEQUENCE(57) { SEQUENCE(19)
+#: { id-ecPublicKey, prime256v1 }, BIT STRING(34, 0 unused bits) }.
+_P256_COMPRESSED_SPKI_PREFIX = bytes.fromhex(
+    "3039" "3013" "06072a8648ce3d0201" "06082a8648ce3d030107" "032200"
+)
+
+
+def _compressed_spki_b64(key: ec.EllipticCurvePublicKey) -> str:
+    point = key.public_bytes(
+        serialization.Encoding.X962, serialization.PublicFormat.CompressedPoint
+    )
+    return base64.b64encode(_P256_COMPRESSED_SPKI_PREFIX + point).decode("ascii")
+
+
+def _hand_signed_hop(
+    signer: Ed25519PrivateKey, *, from_org: str, to_org: str, subject_b64: str
+) -> dict[str, Any]:
+    """A hop whose subject key bytes are exactly *subject_b64* (sign_hop re-encodes)."""
+    message = statement_bytes(
+        from_org=from_org,
+        to_org=to_org,
+        subject_public_key=subject_b64,
+        anchor_digest=ANCHOR_DIGEST,
+        max_path_length=None,
+    )
+    return {
+        "from_org": from_org,
+        "to_org": to_org,
+        "statement_digest": f"sha256:{hashlib.sha256(message).hexdigest()}",
+        "anchor_digest": ANCHOR_DIGEST,
+        "signature": base64.b64encode(signer.sign(message)).decode("ascii"),
+        "subject_public_key": subject_b64,
+    }
+
+
+def _path_to_compressed_leaf(leaf: ec.EllipticCurvePrivateKey) -> tuple[list[dict[str, Any]], str]:
+    """A -> B -> C where B vouches for C's P-256 key in compressed form."""
+    compressed = _compressed_spki_b64(leaf.public_key())
+    raw = [
+        valid_path()[0],
+        _hand_signed_hop(B, from_org="orgB", to_org="orgC", subject_b64=compressed),
+    ]
+    return raw, compressed
+
+
+def test_compressed_p256_subject_key_walks_and_reports_the_canonical_digest() -> None:
+    leaf = ec.generate_private_key(ec.SECP256R1())
+    raw, compressed = _path_to_compressed_leaf(leaf)
+    # The fixture really exercises a second encoding, not the canonical one.
+    assert key_digest(base64.b64decode(compressed)) != key_digest(leaf.public_key())
+    report = _verify(raw)
+    assert report.path_walk_ok, report
+    assert report.leaf_key_digest == key_digest(leaf.public_key())
+
+
+def test_revoking_a_key_matches_its_compressed_encoding() -> None:
+    leaf = ec.generate_private_key(ec.SECP256R1())
+    raw, _ = _path_to_compressed_leaf(leaf)
+    canonical = key_digest(leaf.public_key())
+    report = _verify(raw, revoked=[canonical])
+    assert not report.path_walk_ok
+    assert report.path_touches_revoked and report.reason == "path_touches_revoked"
+    assert report.revoked_hits == (canonical,)
+
+
+def test_revoking_the_carried_encoding_still_matches() -> None:
+    leaf = ec.generate_private_key(ec.SECP256R1())
+    raw, compressed = _path_to_compressed_leaf(leaf)
+    carried = key_digest(base64.b64decode(compressed))
+    report = _verify(raw, revoked=[carried])
+    assert report.path_touches_revoked and report.revoked_hits == (carried,)
+
+
+def test_key_cycle_through_a_re_encoded_key_fails() -> None:
+    """orgD is a new org id, so only the key check can see B's key coming back."""
+    p_b = ec.generate_private_key(ec.SECP256R1())
+    h0 = sign_hop(
+        A, from_org="orgA", to_org="orgB", subject_public_key=p_b.public_key(),
+        anchor_digest=ANCHOR_DIGEST,
+    )
+    h1 = sign_hop(
+        p_b, from_org="orgB", to_org="orgC", subject_public_key=C.public_key(),
+        anchor_digest=ANCHOR_DIGEST,
+    )
+    h2 = _hand_signed_hop(
+        C, from_org="orgC", to_org="orgD", subject_b64=_compressed_spki_b64(p_b.public_key())
+    )
+    report = _verify([hop_dict(h0), hop_dict(h1), h2])
+    assert not report.path_walk_ok
+    assert report.reason == "cycle" and report.broken_hop == 2

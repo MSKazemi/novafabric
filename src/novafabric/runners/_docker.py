@@ -28,6 +28,7 @@ import logging
 import os
 import shutil
 import subprocess
+import uuid
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -41,6 +42,7 @@ from novafabric.runners._image import (
     parse_docker_inspect,
     resolve_docker_image,
 )
+from novafabric.runners._local import _DRAIN_TIMEOUT_S, _collect, _Drain
 from novafabric.runners._options import coerce_str_dict, coerce_str_list
 from novafabric.runners._sitecustomize import HOOK_LOADER as _HOOK_LOADER
 from novafabric.runners._types import (
@@ -58,6 +60,32 @@ logger = logging.getLogger(__name__)
 # every structured option passed with --runner-option.
 _coerce_str_dict = coerce_str_dict
 _coerce_str_list = coerce_str_list
+
+
+def _run_bounded(
+    argv: list[str], *, timeout: float, env: dict[str, str]
+) -> tuple[subprocess.CompletedProcess[bytes], dict[str, Any]]:
+    """``subprocess.run(capture_output=True)`` with each stream capped in memory.
+
+    Keeps the same first bytes the local runner keeps and returns its truncation
+    counts, which are empty when everything was kept.
+    """
+    with subprocess.Popen(  # noqa: S603 — argv is built by the runner
+        argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env
+    ) as proc:
+        drains = (_Drain(proc.stdout, "stdout"), _Drain(proc.stderr, "stderr"))
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            stdout, stderr, _ = _collect(drains, _DRAIN_TIMEOUT_S)
+            raise subprocess.TimeoutExpired(argv, timeout, stdout, stderr) from None
+        except BaseException:
+            proc.kill()
+            raise
+        stdout, stderr, truncated = _collect(drains, _DRAIN_TIMEOUT_S)
+    return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr), truncated
 
 #: Variables the ``docker`` CLI itself -- or a credential helper / CLI plugin it
 #: spawns -- reads from its own environment: which daemon and context to use,
@@ -267,16 +295,6 @@ class DockerRunner:
         # capsule path so it's container-relative. Then layer extra_env.
         env = dict(spec.env)
         env["NOVAFABRIC_CAPSULE_DIR"] = in_container_capsule
-        # Prepend the in-container capsule dir to PYTHONPATH so the loader
-        # above auto-loads at interpreter startup. This is the half that makes
-        # wire-level capture actually fire; preserve any PYTHONPATH the
-        # orchestrator passed through.
-        _existing_pp = env.get("PYTHONPATH", "")
-        env["PYTHONPATH"] = (
-            f"{in_container_capsule}:{_existing_pp}"
-            if _existing_pp
-            else in_container_capsule
-        )
         # The capsule dir is bind-mounted read-write, so a container interpreter
         # would write a root-owned `__pycache__/sitecustomize.*.pyc` into it. Python
         # gives a .pyc the mode of its source, so under a restrictive umask (077)
@@ -285,6 +303,16 @@ class DockerRunner:
         # and keeps stray files out of the capsule. An operator's extra_env wins.
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         env.update(extra_env)
+        # Prepend the in-container capsule dir to PYTHONPATH so the loader
+        # above auto-loads at interpreter startup. This is the half that makes
+        # wire-level capture actually fire. Done after extra_env: an operator's
+        # PYTHONPATH is kept behind the loader, never in place of it.
+        _existing_pp = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = (
+            f"{in_container_capsule}:{_existing_pp}"
+            if _existing_pp
+            else in_container_capsule
+        )
 
         # docker run argv. Order matters: --rm, env, volumes, image-level
         # options, then image, then command.
@@ -314,8 +342,11 @@ class DockerRunner:
         )
         argv.extend(env_flags)
 
-        # Capsule volume — host:container, rw.
-        argv.extend(["-v", f"{spec.capsule_dir}:{in_container_capsule}"])
+        # Capsule volume — host:container, rw. The host side must be absolute:
+        # docker reads a bare name (`--output-dir .` leaves just the run id) as
+        # a named volume, so the capture would never reach the capsule on disk.
+        host_capsule = os.path.abspath(spec.capsule_dir)
+        argv.extend(["-v", f"{host_capsule}:{in_container_capsule}"])
 
         # Optional: extra volumes, network, workdir, user.
         for v in _coerce_str_list(opts.get("extra_volumes")):
@@ -345,9 +376,7 @@ class DockerRunner:
         before = self._inspect_image(image)
 
         try:
-            proc = subprocess.run(
-                argv, capture_output=True, timeout=timeout, env=client_env,
-            )
+            proc, truncated = _run_bounded(argv, timeout=timeout, env=client_env)
         except (KeyboardInterrupt, SystemExit) as exc:
             # Ctrl-C / a forwarded SIGTERM killed the client, not the container
             # (review capture-runners-03): remove it, then let the orchestrator
@@ -411,7 +440,7 @@ class DockerRunner:
             stdout=proc.stdout,
             stderr=proc.stderr,
             runner_error=runner_error,
-            runner_metadata=self._metadata(image, before, ran=True),
+            runner_metadata={**self._metadata(image, before, ran=True), **truncated},
         )
 
     # ── Eval container helper (ADR-0033 E-4) ──────────────────────────────────
@@ -477,9 +506,13 @@ class DockerRunner:
         # image_ref@digest pins the exact layer graph; Docker will pull if the
         # digest is not in local cache and refuse if the resolved digest differs.
         pinned = f"{image_ref}@{digest}"
-        mount = f"{capsule_path}:{self._EVAL_CAPSULE_MOUNTPOINT}:ro"
+        # Absolute for the same reason as in run(): a bare name is a named volume.
+        mount = f"{os.path.abspath(capsule_path)}:{self._EVAL_CAPSULE_MOUNTPOINT}:ro"
 
-        argv: list[str] = [self._docker, "run", "--rm", "-v", mount]
+        # Named, so a deadline or Ctrl-C can remove the container: killing the
+        # ``docker run`` client leaves it running.
+        container = f"novafabric-eval-{uuid.uuid4().hex[:12]}"
+        argv: list[str] = [self._docker, "run", "--rm", "--name", container, "-v", mount]
         env_flags, client_env = docker_env_args(env or {}, os.environ)
         argv.extend(env_flags)
         argv.append(pinned)
@@ -488,15 +521,23 @@ class DockerRunner:
         timeout = timeout_s if timeout_s is not None else 600.0
 
         try:
-            proc = subprocess.run(
-                argv, capture_output=True, timeout=timeout, env=client_env
-            )
+            proc, truncated = _run_bounded(argv, timeout=timeout, env=client_env)
+        except (KeyboardInterrupt, SystemExit):
+            self._remove_container(container, client_env)
+            raise
         except subprocess.TimeoutExpired as exc:
+            self._remove_container(container, client_env)
             raise ContainerEvalError(
                 f"eval container exceeded {timeout}s wall-clock deadline"
             ) from exc
         except (FileNotFoundError, OSError) as exc:
             raise ContainerEvalError(f"could not launch Docker: {exc}") from exc
+
+        if truncated:
+            # A result read from part of the output is not the container's result.
+            raise ContainerEvalError(
+                f"eval container output was cut off ({truncated}); no result was read"
+            )
 
         if proc.returncode == 125:
             stderr_text = (proc.stderr or b"").decode(errors="replace").strip()

@@ -10,13 +10,27 @@ block this backend from existing or being used at moderate scale.
 
 Threading: a single connection guarded by a lock. The at-scale production variant
 should swap in a connection pool; that is a promotion concern, not a correctness one.
+
+Query bound: every read — the recursive-CTE traversals and the
+node lookup they start from — runs in its own transaction under ``SET LOCAL
+statement_timeout`` (default 30 s, ``NOVAFABRIC_PG_STATEMENT_TIMEOUT_MS`` or the
+``statement_timeout_ms`` argument; ``0`` disables it). A cancelled query raises
+:class:`LineageQueryTimeoutError`, never the driver's error. Writes (``insert``) and
+the constructor's DDL are not bounded.
 """
 
 from __future__ import annotations
 
 import json
 import threading
+from typing import Any
 
+from novafabric._pg_statement_timeout import (
+    StatementTimeoutError,
+    apply_local_statement_timeout,
+    is_statement_timeout,
+    resolve_statement_timeout_ms,
+)
 from novafabric.lineage._types import (
     LineageEdge,
     node_from_edge_dict,
@@ -54,12 +68,44 @@ CREATE INDEX IF NOT EXISTS lineage_nodes_kind_ref ON lineage_nodes(kind, ref);
 _node_from_edge_dict = node_from_edge_dict
 
 
+class LineageQueryTimeoutError(StatementTimeoutError):
+    """A lineage read on a Postgres backend ran past its ``statement_timeout``."""
+
+
+def bounded_read(
+    conn: Any, timeout_ms: int, sql: str, params: tuple[Any, ...] | None
+) -> list[Any]:
+    """Run one read in its own transaction under ``SET LOCAL statement_timeout``.
+
+    Shared by the Postgres and AGE lineage backends. The caller holds its lock
+    and has done any session preparation. A cancellation (SQLSTATE 57014) is
+    re-raised as :class:`LineageQueryTimeoutError` without the SQL or the driver
+    error; every other error propagates unchanged.
+    """
+    try:
+        with conn.transaction():
+            apply_local_statement_timeout(conn, timeout_ms)
+            return list(conn.execute(sql, params).fetchall())
+    except Exception as exc:
+        if not is_statement_timeout(exc):
+            raise
+        raise LineageQueryTimeoutError("A lineage query", timeout_ms) from None
+
+
 class PostgresLineageStore(AbstractLineageStore):
     """psycopg3-backed lineage store with recursive-CTE traversal."""
 
-    def __init__(self, dsn: str, site_id: str = "local") -> None:
+    def __init__(
+        self,
+        dsn: str,
+        site_id: str = "local",
+        *,
+        statement_timeout_ms: int | None = None,
+    ) -> None:
         import psycopg  # local import: psycopg is an optional (server-extra) dependency
 
+        # Resolved before connecting, so a bad explicit value fails with no connection.
+        self.statement_timeout_ms = resolve_statement_timeout_ms(statement_timeout_ms)
         self._dsn = dsn
         self.site_id = site_id
         self._lock = threading.Lock()
@@ -132,8 +178,7 @@ class PostgresLineageStore(AbstractLineageStore):
             FROM chain c JOIN lineage_nodes n ON n.node_id = c.target_id
             ORDER BY c.step
         """
-        with self._lock:
-            rows = self._conn.execute(sql, (start,)).fetchall()
+        rows = self._read(sql, (start,))
         return [
             {"node_id": r[0], "kind": r[1], "ref": r[2], "payload": r[3], "step": r[4]}
             for r in rows
@@ -143,19 +188,20 @@ class PostgresLineageStore(AbstractLineageStore):
     # Internals
     # ------------------------------------------------------------------
 
-    def _node_id_for_ref(self, ref: str, kind: str | None) -> str | None:
+    def _read(self, sql: str, params: tuple[Any, ...]) -> list[Any]:
+        """One read under the connection lock and the statement timeout."""
         with self._lock:
-            if kind:
-                row = self._conn.execute(
-                    "SELECT node_id FROM lineage_nodes WHERE ref = %s AND kind = %s",
-                    (ref, kind),
-                ).fetchone()
-            else:
-                row = self._conn.execute(
-                    "SELECT node_id FROM lineage_nodes WHERE ref = %s",
-                    (ref,),
-                ).fetchone()
-        return row[0] if row else None
+            return bounded_read(self._conn, self.statement_timeout_ms, sql, params)
+
+    def _node_id_for_ref(self, ref: str, kind: str | None) -> str | None:
+        if kind:
+            rows = self._read(
+                "SELECT node_id FROM lineage_nodes WHERE ref = %s AND kind = %s",
+                (ref, kind),
+            )
+        else:
+            rows = self._read("SELECT node_id FROM lineage_nodes WHERE ref = %s", (ref,))
+        return rows[0][0] if rows else None
 
     def _traverse(self, run_id: str, depth: int, *, forward: bool) -> list[NodeRow]:
         """Recursive-CTE reachability with an array-based visited set (cycle-safe).
@@ -184,6 +230,5 @@ class PostgresLineageStore(AbstractLineageStore):
             FROM walk JOIN lineage_nodes n ON n.node_id = walk.node
             ORDER BY n.node_id
         """
-        with self._lock:
-            rows = self._conn.execute(sql, (start, depth)).fetchall()
+        rows = self._read(sql, (start, depth))
         return [{"node_id": r[0], "kind": r[1], "ref": r[2], "payload": r[3]} for r in rows]

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import tarfile
 import time
 from dataclasses import dataclass
@@ -52,6 +53,34 @@ def _sha256_file(path: Path) -> str:
 
 #: Key files are small; a member larger than this is not scanned for key material.
 _KEY_SCAN_LIMIT = 1 << 20
+
+#: Largest manifest or envelope read into memory during verification.
+_SMALL_MEMBER_LIMIT = 64 << 20
+
+
+def unsafe_name_reason(name: str) -> str | None:
+    """Why *name* may not be a bundle member path, or ``None`` if it may.
+
+    The same rule as ``scripts/verify_airgap_bundle.py``: the bundle is
+    extracted under a root, so a member path is relative, has no ``..``,
+    ``.`` or empty component, and holds no NUL or backslash.
+    """
+    if not name or "\x00" in name or "\\" in name:
+        return "empty, NUL or backslash in the name"
+    if name.startswith("/"):
+        return "absolute path"
+    if any(part in ("..", ".", "") for part in name.split("/")):
+        return "'..', '.' or empty path component"
+    return None
+
+
+def _read_small(tar: tarfile.TarFile, info: tarfile.TarInfo) -> bytes:
+    if info.size > _SMALL_MEMBER_LIMIT:
+        raise ValueError(f"{info.name!r} is {info.size} bytes, over the limit")
+    fobj = tar.extractfile(info)
+    if fobj is None:
+        raise ValueError(f"{info.name!r} is not a regular file")
+    return fobj.read()
 
 
 def _signing_key_material(signing_key: Path) -> tuple[bytes, bytes]:
@@ -123,8 +152,15 @@ def build_bundle(
     signer = LocalSigner(signing_key)
     seed, public_raw = _signing_key_material(signing_key)
     for arcname, src in members.items():
-        if not src.is_file():
-            raise AirgapBundleError(f"member {arcname!r}: source {src} is not a file")
+        # A link would be stored as a link entry naming a path on this host,
+        # which the offline verifier refuses: never sign a bundle it rejects.
+        if src.is_symlink() or not src.is_file():
+            raise AirgapBundleError(
+                f"member {arcname!r}: source {src} is not a regular file (links are refused)"
+            )
+        reason = unsafe_name_reason(arcname)
+        if reason:
+            raise AirgapBundleError(f"member name {arcname!r} is unsafe ({reason})")
         if arcname in (MANIFEST_NAME, ENVELOPE_NAME):
             raise AirgapBundleError(f"member name {arcname!r} is reserved")
         # The signing secret must never travel with the bundle it signs: not the
@@ -176,16 +212,45 @@ def verify_bundle(bundle_path: Path, *, public_key_pem: bytes) -> VerifyResult:
 
     errors: list[str] = []
     verified = 0
-    with tarfile.open(bundle_path, "r") as tar:
-        names = set(tar.getnames())
+    try:
+        tar = tarfile.open(bundle_path, "r")
+    except (OSError, tarfile.TarError) as exc:
+        return VerifyResult(False, 0, [f"bundle is not a readable tar: {exc}"])
+    with tar:
+        # The same structural rules as scripts/verify_airgap_bundle.py: a link
+        # entry is read through to whatever it names (or crashes the read), and
+        # a repeated name hides which bytes an extraction keeps.
+        by_name: dict[str, tarfile.TarInfo] = {}
+        for info in tar.getmembers():
+            if info.name in by_name:
+                errors.append(f"member {info.name!r} appears more than once in the tar")
+            by_name[info.name] = info
+            if not info.isfile():
+                errors.append(
+                    f"member {info.name!r} is not a regular file "
+                    "(links, devices and directories are refused)"
+                )
         for required in (MANIFEST_NAME, ENVELOPE_NAME):
-            if required not in names:
-                return VerifyResult(False, 0, [f"bundle is missing {required}"])
+            if required not in by_name:
+                errors.append(f"bundle is missing {required}")
+        if errors:
+            return VerifyResult(False, 0, errors)
 
-        manifest_bytes = tar.extractfile(MANIFEST_NAME).read()  # type: ignore[union-attr]
-        envelope = json.loads(
-            tar.extractfile(ENVELOPE_NAME).read()  # type: ignore[union-attr]
-        )
+        try:
+            manifest_bytes = _read_small(tar, by_name[MANIFEST_NAME])
+            envelope = json.loads(_read_small(tar, by_name[ENVELOPE_NAME]))
+            if not isinstance(envelope, dict):
+                raise ValueError("the envelope is not a JSON object")
+            signed_payload = base64.b64decode(envelope["payload"], validate=True)
+        except (ValueError, KeyError, TypeError) as exc:
+            return VerifyResult(False, 0, [f"signature envelope is malformed: {exc}"])
+        payload_type = envelope.get("payloadType")
+        if payload_type != PAYLOAD_TYPE:
+            return VerifyResult(
+                False,
+                0,
+                [f"envelope payloadType is {payload_type!r}, expected {PAYLOAD_TYPE!r}"],
+            )
 
         # 1. Signature over the manifest, offline (ed25519 PEM helper from
         # the evidence stack; byte-exact payload comparison, not dict-equal).
@@ -196,24 +261,37 @@ def verify_bundle(bundle_path: Path, *, public_key_pem: bytes) -> VerifyResult:
             )
         except Exception as exc:  # noqa: BLE001 — reported, not raised
             return VerifyResult(False, 0, [f"manifest signature invalid: {exc}"])
-        if base64.b64decode(envelope["payload"]) != manifest_bytes:
+        if signed_payload != manifest_bytes:
             return VerifyResult(
                 False, 0, ["manifest bytes do not match the signed payload"]
             )
 
-        manifest = json.loads(manifest_bytes)
+        try:
+            manifest = json.loads(manifest_bytes)
+        except ValueError as exc:
+            return VerifyResult(False, 0, [f"manifest is not valid JSON: {exc}"])
+        shape = _manifest_shape_errors(manifest)
+        if shape:
+            return VerifyResult(False, 0, shape)
 
         # 2. Every inventoried member present and hash-exact; every extra
         # member named (an unsigned stowaway is a finding, not a shrug).
         inventoried = {m["path"] for m in manifest["members"]}
-        extras = names - inventoried - {MANIFEST_NAME, ENVELOPE_NAME}
+        extras = set(by_name) - inventoried - {MANIFEST_NAME, ENVELOPE_NAME}
         for extra in sorted(extras):
             errors.append(f"member {extra!r} is present but not in the signed manifest")
         for member in manifest["members"]:
             path = member["path"]
-            fobj = tar.extractfile(path) if path in names else None
-            if fobj is None:
+            entry = by_name.get(path)
+            fobj = tar.extractfile(entry) if entry is not None else None
+            if entry is None or fobj is None:
                 errors.append(f"member {path!r} is in the manifest but missing")
+                continue
+            if entry.size != member["size"]:
+                errors.append(
+                    f"member {path!r} size mismatch: manifest {member['size']}, "
+                    f"actual {entry.size}"
+                )
                 continue
             h = hashlib.sha256()
             for chunk in iter(lambda: fobj.read(1 << 20), b""):  # an image member is ~1 GiB
@@ -228,3 +306,34 @@ def verify_bundle(bundle_path: Path, *, public_key_pem: bytes) -> VerifyResult:
             verified += 1
 
     return VerifyResult(not errors, verified, errors)
+
+
+def _manifest_shape_errors(manifest: Any) -> list[str]:
+    """Problems with a signed manifest's shape; ``[]`` when every member is usable."""
+    if not isinstance(manifest, dict):
+        return ["manifest is not a JSON object"]
+    members = manifest.get("members")
+    if not isinstance(members, list) or not members:
+        return ["manifest lists no members"]
+    errors: list[str] = []
+    seen: set[str] = set()
+    for index, member in enumerate(members):
+        if not isinstance(member, dict) or not isinstance(member.get("path"), str):
+            errors.append(f"manifest member #{index} has no path")
+            continue
+        path = member["path"]
+        reason = unsafe_name_reason(path)
+        if reason:
+            errors.append(f"manifest member {path!r} has an unsafe path ({reason})")
+        if path in (MANIFEST_NAME, ENVELOPE_NAME):
+            errors.append(f"manifest member {path!r} uses a reserved name")
+        if path in seen:
+            errors.append(f"manifest lists {path!r} twice")
+        seen.add(path)
+        digest = member.get("sha256")
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            errors.append(f"manifest member {path!r} has no valid sha256")
+        size = member.get("size")
+        if not isinstance(size, int) or isinstance(size, bool) or size < 0:
+            errors.append(f"manifest member {path!r} has no valid size")
+    return errors

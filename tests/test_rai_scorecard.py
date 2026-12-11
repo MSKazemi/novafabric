@@ -7,6 +7,8 @@ whether evidence for that dimension is present.
 """
 from __future__ import annotations
 
+import pytest
+
 from novafabric.compliance.rai.scorecard import (
     RAI_DIMENSIONS,
     CellCoverage,
@@ -67,3 +69,26 @@ def test_no_numeric_score_field_anywhere():
     for forbidden in ("score", "responsibility_score", "rating", "grade", "verdict"):
         assert forbidden not in RAIScorecard.model_fields
         assert forbidden not in ScorecardCell.model_fields
+
+
+@pytest.mark.parametrize("refs", ["none", "", {"status": "none"}, [""], [None], None])
+def test_dimension_refs_of_the_wrong_shape_are_refused(refs):
+    with pytest.raises(ValueError, match="fairness"):
+        build_rai_scorecard({"fairness": refs})
+
+
+@pytest.mark.parametrize("name", ["not_applicable", "partial"])
+def test_dimension_list_given_as_a_string_is_refused(name):
+    with pytest.raises(ValueError, match=name):
+        build_rai_scorecard({"fairness": ["a"]}, **{name: "fairness"})
+
+
+@pytest.mark.parametrize("name", ["not_applicable", "partial"])
+def test_unknown_dimension_in_a_list_is_refused_not_ignored(name):
+    with pytest.raises(ValueError, match=f"{name} has unknown name"):
+        build_rai_scorecard({"fairness": ["a"]}, **{name: ["fairnes"]})
+
+
+def test_unknown_evidence_dimension_is_refused_not_dropped():
+    with pytest.raises(ValueError, match="evidence has unknown name"):
+        build_rai_scorecard({"fairnes": ["a"]})

@@ -104,3 +104,73 @@ def test_a_missing_file_exits_two(tmp_path: Path) -> None:
     result = runner.invoke(app, ["a2a-objects", "map", "--objects",
                                  str(tmp_path / "nope.json")])
     assert result.exit_code == 2
+
+
+@pytest.mark.parametrize(
+    "document", [{"run_id": "r"}, {"run_id": "r", "facets": {"other": {}}}, {}]
+)
+def test_roundtrip_of_a_document_without_a_facet_is_bad_input(
+    tmp_path: Path, document: dict[str, object]
+) -> None:
+    """Nothing to check is not the same result as a digest that diverged."""
+    doc = tmp_path / "capsule.json"
+    doc.write_text(json.dumps(document))
+    result = runner.invoke(app, ["a2a-objects", "roundtrip", "--facet", str(doc)])
+    assert result.exit_code == 2, result.output
+    assert "no a2a_objects facet" in result.output.lower()
+    assert "recorded_digest" not in result.output
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b'{"tasks": "\xff"}',
+        b'{"tasks": ' + b"1" * 5000 + b"}",
+        b"[" * 200_000 + b"]" * 200_000,
+    ],
+    ids=["not-utf8", "huge-int", "deep-nesting"],
+)
+@pytest.mark.parametrize("command", [("map", "--objects"), ("roundtrip", "--facet")])
+def test_an_unreadable_input_file_exits_two(
+    tmp_path: Path, command: tuple[str, str], content: bytes
+) -> None:
+    doc = tmp_path / "input.json"
+    doc.write_bytes(content)
+    result = runner.invoke(app, ["a2a-objects", command[0], command[1], str(doc)])
+    assert result.exit_code == 2, result.output
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert "could not read" in result.output.lower()
+
+
+def test_roundtrip_prints_markup_like_input_literally(tmp_path: Path) -> None:
+    invalid = tmp_path / "invalid.json"
+    invalid.write_text(json.dumps({"roundtrip_digest": "x", "tasks": "[/x]"}))
+    result = runner.invoke(app, ["a2a-objects", "roundtrip", "--facet", str(invalid)])
+    assert result.exit_code == 2, result.output
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert "[/x]" in result.output
+
+    diverged = tmp_path / "diverged.json"
+    diverged.write_text(
+        json.dumps(
+            {
+                "roundtrip_digest": "x",
+                "tasks": [{"kind": "[/k]", "task_id": "[/x]", "lifecycle_state": "s"}],
+            }
+        )
+    )
+    result = runner.invoke(app, ["a2a-objects", "roundtrip", "--facet", str(diverged)])
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert "diverged: [/k] '[/x]'" in result.output
+
+
+def test_map_refuses_an_unknown_top_level_key(tmp_path: Path) -> None:
+    """A misspelled section must not be skipped while the rest is mapped."""
+    doc = tmp_path / "objects.json"
+    doc.write_text(json.dumps({"tasks": DOC["tasks"], "mesages": DOC["messages"]}))
+    out = tmp_path / "facet.json"
+    result = _map(doc, out)
+    assert result.exit_code == 2, result.output
+    assert "mesages" in result.output
+    assert not out.exists()

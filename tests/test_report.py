@@ -259,6 +259,78 @@ def test_pdf_report_hint_without_weasyprint(
         generate_report_pdf(db_path=tmp_db)
 
 
+def _weasyprint_import_raises(
+    monkeypatch: pytest.MonkeyPatch, error: BaseException
+) -> None:
+    import builtins
+
+    real_import = builtins.__import__
+
+    def _fake(name, *args, **kwargs):  # type: ignore[no-untyped-def]
+        if name == "weasyprint":
+            raise error
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _fake)
+
+
+def test_pdf_report_names_missing_system_libraries(
+    tmp_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """WeasyPrint installed without Pango raises OSError while it is imported (it dlopens
+    the libraries at module level); that escaped `except ImportError` as a traceback."""
+    from novafabric.report.generator import generate_report_pdf
+
+    _weasyprint_import_raises(
+        monkeypatch, OSError("cannot load library 'gobject-2.0-0': no such file")
+    )
+    with pytest.raises(RuntimeError) as info:
+        generate_report_pdf(db_path=tmp_db)
+    message = str(info.value)
+    assert "Pango" in message
+    assert "gobject-2.0-0" in message
+    assert "--format html" in message
+    assert isinstance(info.value.__cause__, OSError)
+
+
+def test_pdf_report_missing_module_still_gives_the_pip_hint(
+    tmp_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.report.generator import generate_report_pdf
+
+    # ModuleNotFoundError is both an ImportError and not an OSError: the pip hint applies.
+    _weasyprint_import_raises(monkeypatch, ModuleNotFoundError("No module named 'weasyprint'"))
+    with pytest.raises(RuntimeError, match=r"novafabric\[compliance\]"):
+        generate_report_pdf(db_path=tmp_db)
+
+
+def test_pdf_report_other_import_errors_are_not_swallowed(
+    tmp_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.report.generator import generate_report_pdf
+
+    _weasyprint_import_raises(monkeypatch, ValueError("unrelated bug"))
+    with pytest.raises(ValueError, match="unrelated bug"):
+        generate_report_pdf(db_path=tmp_db)
+
+
+def test_cli_pdf_with_missing_system_libraries_exits_1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    from novafabric.cli.main import app
+
+    monkeypatch.setenv("NOVAFABRIC_DB_PATH", str(tmp_path / "test.db"))
+    _weasyprint_import_raises(monkeypatch, OSError("cannot load library 'pango-1.0-0'"))
+    out = tmp_path / "inventory.pdf"
+    result = CliRunner().invoke(app, ["report", "--format", "pdf", "-o", str(out)])
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "Pango" in result.output
+    assert not out.exists()
+
+
 def test_pdf_report_bytes_when_weasyprint_present(
     tmp_db: Path, fixtures_dir: Path
 ) -> None:

@@ -17,8 +17,9 @@ Design constraints
 
 Exit-code conventions (used by the CLI layer)
 ---------------------------------------------
-0 — success (all row counts verified)
-1 — verification failure (row counts do not match)
+0 — success (all row counts verified, every source row found by primary key)
+1 — verification failure (row counts do not match, or a source row was skipped
+    on a unique-key collision and is not in Postgres)
 2 — connection / import error
 """
 
@@ -96,6 +97,19 @@ _ADDITIVE_NULLABLE_COLUMNS: dict[str, frozenset[str]] = {
     "asset_status_history": frozenset({"asset_id", "spec_sha256"}),
 }
 
+# Primary key of each migrated table: the key a source row must be found under in
+# Postgres after the write. ``ON CONFLICT DO NOTHING`` also skips a row that
+# collides on another unique key (``assets(name, version)``,
+# ``lineage_nodes(kind, ref)``); such a row is not in Postgres, yet the target's
+# own rows can keep its count at or above the source's.
+_TABLE_PRIMARY_KEY: dict[str, str] = {
+    "assets": "id",
+    "eval_results": "id",
+    "lineage_nodes": "node_id",
+    "lineage_edges": "edge_id",
+    "asset_status_history": "id",
+}
+
 # Rows are read in this order, so the target receives them in the source's order.
 _TABLE_ORDER_BY: dict[str, str] = {
     "asset_status_history": "id",
@@ -156,6 +170,10 @@ class MigrationSummary:
     verification_passed: bool | None = None  # None in dry-run mode
     # not_migrated[table] = rows in a source table this migration does not carry
     not_migrated: dict[str, int] = field(default_factory=dict)
+    # not_landed[table] = source rows the insert skipped whose primary key is still
+    # absent from Postgres (they collided on another unique key): lost rows that
+    # the count comparison alone cannot see.
+    not_landed: dict[str, int] = field(default_factory=dict)
 
     def exit_code(self) -> int:
         """Return the appropriate process exit code.
@@ -285,13 +303,18 @@ def _ensure_postgres_schema(pg_conn: Any, table: str) -> None:
     pg_conn.execute(ddl_map[table])
 
 
-def _write_table(pg_conn: Any, table: str, rows: list[tuple[Any, ...]]) -> int:
+def _write_table(
+    pg_conn: Any, table: str, rows: list[tuple[Any, ...]]
+) -> tuple[int, int]:
     """Insert *rows* into *table* using ON CONFLICT DO NOTHING.
 
-    Returns the number of rows actually inserted (i.e. not already present).
+    Returns ``(written, not_landed)``: the rows actually inserted, and the skipped
+    rows whose primary key is not in *table* afterwards. A row skipped because its
+    primary key is already there (a re-run) has landed; one skipped because it
+    collides on another unique key has not, and is counted.
     """
     if not rows:
-        return 0
+        return 0, 0
 
     cols = _TABLE_COLUMNS[table]
     placeholders = ", ".join("%s" for _ in cols)
@@ -300,11 +323,20 @@ def _write_table(pg_conn: Any, table: str, rows: list[tuple[Any, ...]]) -> int:
         f"INSERT INTO {table} ({col_list}) VALUES ({placeholders}) "  # noqa: S608
         "ON CONFLICT DO NOTHING"
     )
+    key = _TABLE_PRIMARY_KEY[table]
+    key_index = cols.index(key)
+    present_sql = f"SELECT COUNT(*) FROM {table} WHERE {key} = %s"  # noqa: S608
     written = 0
+    not_landed = 0
     for row in rows:
         cur = pg_conn.execute(sql, row)
-        written += cur.rowcount
-    return written
+        if cur.rowcount > 0:
+            written += cur.rowcount
+            continue
+        found = pg_conn.execute(present_sql, (row[key_index],)).fetchone()
+        if found is None or not found[0]:
+            not_landed += 1
+    return written, not_landed
 
 
 def _count_table(pg_conn: Any, table: str) -> int:
@@ -409,13 +441,20 @@ def _execute_migration(
             for table in _TABLE_ORDER:
                 count, rows = table_data[table]
                 _ensure_postgres_schema(pg_conn, table)
-                written = _write_table(pg_conn, table, rows)
+                written, not_landed = _write_table(pg_conn, table, rows)
                 result = TableMigrationResult(
                     table=table,
                     rows_read=count,
                     rows_written=written,
                     status="ok",
                 )
+                if not_landed:
+                    summary.not_landed[table] = not_landed
+                    result.status = "error"
+                    result.error = (
+                        f"{not_landed} source row(s) not in Postgres after the write: "
+                        "each collided with a different row on a unique key"
+                    )
                 summary.table_results.append(result)
 
             # Phase 3: verify row counts
@@ -424,14 +463,17 @@ def _execute_migration(
     finally:
         pg_conn.close()
 
-    # Verification: every Postgres count must be >= SQLite count.
-    # (Postgres may have *more* rows if rows were added by other means; the
-    # invariant is that nothing was lost.)
+    # Verification: every Postgres count must be >= SQLite count, and every source
+    # row must be in Postgres under its primary key. (Postgres may have *more*
+    # rows if rows were added by other means; the invariant is that nothing was
+    # lost — and with extra rows a count alone cannot show that.)
     all_ok = all(
         summary.postgres_counts.get(t, 0) >= summary.sqlite_counts.get(t, 0)
         for t in _TABLE_ORDER
     )
-    summary.verification_passed = all_ok and not summary.not_migrated
+    summary.verification_passed = (
+        all_ok and not summary.not_landed and not summary.not_migrated
+    )
 
     _write_log(summary, log_path)
     return summary

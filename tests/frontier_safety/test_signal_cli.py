@@ -256,6 +256,7 @@ def test_missing_capsule_exits_2(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "manifest",
     [
+        {"facets": {FACET_NAME: [{"autonomy_attempts": []}]}},
         {
             "facets": {
                 FACET_NAME: {

@@ -76,7 +76,13 @@ class ClockDomainConflictError(Exception):
 def _bounded_ms(value: Any, *, field: str, low: float, high: float) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise InvalidTimingValueError(f"{field} must be a number of milliseconds")
-    if not math.isfinite(value) or not low <= value <= high:
+    try:
+        finite = math.isfinite(value)
+    except OverflowError:
+        # An int past float range (10**400): math.isfinite converts it to float
+        # first and raises, which neither pydantic nor the CLI catches.
+        finite = False
+    if not finite or not low <= value <= high:
         raise InvalidTimingValueError(
             f"{field} must be finite and within [{low:.0f}, {high:.0f}] ms; a value "
             "outside that is a unit error, not a measurement"

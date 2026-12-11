@@ -9,7 +9,9 @@ from pathlib import Path
 import pytest
 
 from novafabric.compliance.export.models import (
+    COMPLETENESS_COMPLETE,
     COMPLETENESS_MISSING,
+    COMPLETENESS_PARTIAL,
     NIS2IncidentReport,
 )
 from novafabric.compliance.export.nis2 import NIS2Exporter
@@ -204,7 +206,7 @@ class TestNIS2Exporter:
         assert "rm" in report.actions_taken[0]
 
     def test_malformed_json_line_skipped(self, tmp_path: Path) -> None:
-        """Malformed JSON lines in tool-permission-events.jsonl should be silently skipped."""
+        """Malformed JSON lines in tool-permission-events.jsonl are skipped (counted from phase 2)."""
         import yaml as yaml_mod
 
         capsule_dir = tmp_path / "cap_malformed"
@@ -251,3 +253,199 @@ class TestNIS2Exporter:
         exporter = NIS2Exporter(cap006_available=False)
         report = exporter.build_nis2_report("INC-NOCAP", capsule_dir, phase=1)
         assert report.incident_id == "INC-NOCAP"
+
+
+class TestNIS2UnreadableEventLines:
+    """An event line that cannot be read must not leave actions_taken looking complete."""
+
+    _DENIED = (
+        '{"decision": "denied", "tool_name": "rm", "policy_id": "p/safety.rego",'
+        ' "capsule_timestamp_utc": "2024-01-01T00:00:01Z"}'
+    )
+
+    @staticmethod
+    def _capsule(tmp_path: Path, events: str) -> Path:
+        import yaml as yaml_mod
+
+        capsule_dir = tmp_path / "cap_unreadable"
+        capsule_dir.mkdir()
+        (capsule_dir / "capsule.yaml").write_text(
+            yaml_mod.dump({"run_id": "CAP-U", "created_at": "2024-01-01T00:00:00Z"})
+        )
+        (capsule_dir / "tool-permission-events.jsonl").write_text(events)
+        return capsule_dir
+
+    @staticmethod
+    def _actions_entry(report: NIS2IncidentReport):  # type: ignore[no-untyped-def]
+        (entry,) = [e for e in report.completeness_summary if e.field_name == "actions_taken"]
+        return entry
+
+    def test_a_corrupt_line_beside_a_denial_makes_actions_partial_and_unverifiable(
+        self, tmp_path: Path
+    ) -> None:
+        cap = self._capsule(tmp_path, self._DENIED + "\n{truncated\n")
+        report = NIS2Exporter().build_nis2_report("INC-U1", cap, phase=2)
+
+        assert report.actions_taken is not None and len(report.actions_taken) == 1
+        entry = self._actions_entry(report)
+        assert entry.status == COMPLETENESS_PARTIAL
+        assert entry.evidence_source is EvidenceSource.unverifiable
+        assert entry.evidence_ref is None
+        assert "1 line(s)" in entry.reason
+        validate_marked(report.completeness_summary)
+
+    @pytest.mark.parametrize("line", ["[1, 2]", '"denied"', "42", "null"])
+    def test_a_non_object_json_line_is_counted_not_a_crash(
+        self, tmp_path: Path, line: str
+    ) -> None:
+        cap = self._capsule(tmp_path, f"{self._DENIED}\n{line}\n")
+        report = NIS2Exporter().build_nis2_report("INC-U2", cap, phase=3)
+
+        assert report.actions_taken is not None and len(report.actions_taken) == 1
+        entry = self._actions_entry(report)
+        assert entry.status == COMPLETENESS_PARTIAL
+        assert entry.evidence_source is EvidenceSource.unverifiable
+
+    def test_only_unreadable_lines_still_reports_the_gap(self, tmp_path: Path) -> None:
+        cap = self._capsule(tmp_path, "nope\nalso nope\n")
+        report = NIS2Exporter().build_nis2_report("INC-U3", cap, phase=2)
+
+        assert report.actions_taken is None
+        entry = self._actions_entry(report)
+        assert entry.status == COMPLETENESS_PARTIAL
+        assert entry.evidence_source is EvidenceSource.unverifiable
+        assert "2 line(s)" in entry.reason
+
+    def test_clean_lines_and_blank_lines_stay_capsule_verified(self, tmp_path: Path) -> None:
+        # Edge: blank lines are not unreadable lines.
+        cap = self._capsule(tmp_path, f"\n{self._DENIED}\n   \n")
+        report = NIS2Exporter().build_nis2_report("INC-U4", cap, phase=2)
+
+        entry = self._actions_entry(report)
+        assert entry.status == COMPLETENESS_COMPLETE
+        assert entry.evidence_source is EvidenceSource.capsule_verified
+        assert entry.evidence_ref is not None
+
+
+class TestNIS2BrokenSeal:
+    """A52: capsule_verified only when the seal guard passes."""
+
+    _DENIED = TestNIS2UnreadableEventLines._DENIED
+
+    def _capsule(self, tmp_path: Path) -> Path:
+        return TestNIS2UnreadableEventLines._capsule(tmp_path, self._DENIED + "\n")
+
+    def test_a_broken_seal_turns_capsule_verified_into_unverifiable(
+        self, tmp_path: Path
+    ) -> None:
+        cap = self._capsule(tmp_path)
+        (cap / ".seal").write_text("not a seal directory")  # present, fails verification
+
+        report = NIS2Exporter().build_nis2_report("INC-S1", cap, phase=2)
+
+        by_field = {e.field_name: e for e in report.completeness_summary}
+        for name in ("first_detection_timestamp", "actions_taken"):
+            entry = by_field[name]
+            assert entry.evidence_source is EvidenceSource.unverifiable, name
+            assert entry.evidence_ref is None, name
+            assert "seal_not_a_directory" in entry.reason, name
+            assert entry.status == COMPLETENESS_COMPLETE, name  # the value is still there
+        assert not any(
+            e.evidence_source is EvidenceSource.capsule_verified
+            for e in report.completeness_summary
+        )
+        validate_marked(report.completeness_summary)
+
+    def test_operator_and_missing_entries_keep_their_labels_under_a_broken_seal(
+        self, tmp_path: Path
+    ) -> None:
+        cap = self._capsule(tmp_path)
+        (cap / ".seal").write_text("x")
+        report = NIS2Exporter().build_nis2_report(
+            "INC-S2", cap, phase=1,
+            operator_inputs={"preliminary_classification": "unauthorized_tool_use"},
+        )
+        by_field = {e.field_name: e for e in report.completeness_summary}
+        entry = by_field["preliminary_classification"]
+        assert entry.evidence_source is EvidenceSource.operator_asserted
+        assert "seal" not in entry.reason
+
+    def test_a_never_sealed_capsule_keeps_capsule_verified(self, tmp_path: Path) -> None:
+        cap = self._capsule(tmp_path)
+        report = NIS2Exporter().build_nis2_report("INC-S3", cap, phase=2)
+        by_field = {e.field_name: e for e in report.completeness_summary}
+        assert by_field["actions_taken"].evidence_source is EvidenceSource.capsule_verified
+        assert by_field["actions_taken"].evidence_ref is not None
+
+    def test_the_seal_reason_is_named(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from novafabric.compliance.export import nis2
+        from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
+
+        cap = self._capsule(tmp_path)
+
+        def _broken(capsule_dir: Path) -> bool:
+            raise CapsuleSealInvalidError(capsule_dir, "evidence_edited")
+
+        monkeypatch.setattr(nis2, "seal_is_valid_or_refuse", _broken)
+        report = NIS2Exporter().build_nis2_report("INC-S4", cap, phase=2)
+        by_field = {e.field_name: e for e in report.completeness_summary}
+        assert "reason: evidence_edited" in by_field["actions_taken"].reason
+
+
+class TestNIS2LegacyEventFile:
+    """Older capsules spell the stream tool_permission_events.jsonl; its denials count."""
+
+    _DENIED = TestNIS2UnreadableEventLines._DENIED
+    _DENIED_LEGACY = _DENIED.replace('"rm"', '"curl"')
+
+    @staticmethod
+    def _capsule(tmp_path: Path, *, hyphen: str | None, legacy: str | None) -> Path:
+        import yaml as yaml_mod
+
+        cap = tmp_path / "cap_legacy"
+        cap.mkdir()
+        (cap / "capsule.yaml").write_text(
+            yaml_mod.dump({"run_id": "CAP-L", "created_at": "2024-01-01T00:00:00Z"})
+        )
+        if hyphen is not None:
+            (cap / "tool-permission-events.jsonl").write_text(hyphen)
+        if legacy is not None:
+            (cap / "tool_permission_events.jsonl").write_text(legacy)
+        return cap
+
+    def test_a_denial_in_the_legacy_file_is_listed_and_unverifiable(
+        self, tmp_path: Path
+    ) -> None:
+        cap = self._capsule(tmp_path, hyphen=None, legacy=self._DENIED_LEGACY + "\n")
+        report = NIS2Exporter().build_nis2_report("INC-L1", cap, phase=2)
+
+        assert report.actions_taken is not None
+        assert any("curl" in a for a in report.actions_taken)
+        (entry,) = [e for e in report.completeness_summary if e.field_name == "actions_taken"]
+        assert entry.status == COMPLETENESS_COMPLETE
+        assert entry.evidence_source is EvidenceSource.unverifiable
+        assert entry.evidence_ref is None
+        assert "tool_permission_events.jsonl" in entry.reason
+
+    def test_both_files_are_read(self, tmp_path: Path) -> None:
+        cap = self._capsule(
+            tmp_path, hyphen=self._DENIED + "\n", legacy=self._DENIED_LEGACY + "\n"
+        )
+        report = NIS2Exporter().build_nis2_report("INC-L2", cap, phase=2)
+        assert report.actions_taken is not None
+        assert len(report.actions_taken) == 2
+
+    def test_an_unreadable_legacy_line_is_counted(self, tmp_path: Path) -> None:
+        cap = self._capsule(tmp_path, hyphen=self._DENIED + "\n", legacy="{broken\n")
+        report = NIS2Exporter().build_nis2_report("INC-L3", cap, phase=2)
+        (entry,) = [e for e in report.completeness_summary if e.field_name == "actions_taken"]
+        assert entry.status == COMPLETENESS_PARTIAL
+        assert "1 line(s)" in entry.reason
+
+    def test_hyphen_only_keeps_capsule_verified(self, tmp_path: Path) -> None:
+        cap = self._capsule(tmp_path, hyphen=self._DENIED + "\n", legacy=None)
+        report = NIS2Exporter().build_nis2_report("INC-L4", cap, phase=2)
+        (entry,) = [e for e in report.completeness_summary if e.field_name == "actions_taken"]
+        assert entry.evidence_source is EvidenceSource.capsule_verified

@@ -1,7 +1,12 @@
-# NovaFabric NATS Leaf Node Configuration
-# Generated per-job by Slurm Prolog via novafabric-hpc-hub.
+# NovaFabric NATS Leaf Node Configuration -- FUTURE DESIGN, reference only.
 #
-# Template variables (replaced at runtime):
+# Nothing renders this file today: the Slurm prolog does not read it, and the
+# collector's leaf (collector/internal/hpc/leaf.go) writes its own built-in
+# config, which has no JetStream size bounds (no max_mem_store / max_file_store)
+# and whose NewLeaf has no caller yet. The bounds below are what a leaf SHOULD
+# carry on shared storage, not what any running leaf has.
+#
+# Template variables (Go text/template, if a renderer is added):
 #   {{.ClusterID}}   — cluster identifier string
 #   {{.NodeID}}      — Slurm node hostname
 #   {{.JobID}}       — Slurm job ID

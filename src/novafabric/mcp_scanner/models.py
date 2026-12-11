@@ -61,6 +61,8 @@ class ScanReport(BaseModel):
     server_name: str
     tools: list[ToolRiskSummary] = []
     metadata: dict[str, Any] = {}
+    # Why part of the document or server listing was not examined; empty when all was.
+    incomplete: list[str] = []
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -70,13 +72,11 @@ class ScanReport(BaseModel):
     @computed_field  # type: ignore[prop-decorator]
     @property
     def overall_risk_level(self) -> str:
-        if not self.tools:
-            return "LOW"
-        order = ["CRITICAL", "HIGH", "MEDIUM", "LOW"]
-        for level in order:
+        for level in ["CRITICAL", "HIGH", "MEDIUM"]:
             if any(t.highest_severity == level for t in self.tools):
                 return level
-        return "LOW"
+        # "LOW" is a statement about everything, so a partial scan cannot make it.
+        return "UNKNOWN" if self.incomplete else "LOW"
 
     def model_dump_report(self) -> dict[str, Any]:
         return self.model_dump(mode="json")

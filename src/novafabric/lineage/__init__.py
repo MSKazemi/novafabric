@@ -6,6 +6,7 @@ from novafabric.lineage._writer import LineageWriter
 from novafabric.lineage.backends import (
     AGELineageStore,
     JanusGraphLineageStore,
+    LineageQueryTimeoutError,
     PostgresLineageStore,
     SqliteLineageStore,
 )
@@ -22,4 +23,5 @@ __all__ = [
     "PostgresLineageStore",
     "AGELineageStore",
     "JanusGraphLineageStore",
+    "LineageQueryTimeoutError",
 ]

@@ -120,9 +120,12 @@ for air-gapped clusters, SLURM batch jobs, and CI without an OIDC provider.
   verified locally** — no external endpoint is ever contacted.
 - Issue: `nova server issue-token --subject worker-01 --roles reader,writer
   --expires-in 30d` (prints the JWT).
-- Revoke: `nova server revoke-token <jti>`. Issue/revoke records live in a
-  `token_audit` SQLite DB stored **adjacent to the key**
-  (`<key-name>-tokens.db`); revoked tokens get 401 on the next call.
+- Revoke: `nova server revoke-token <jti> --server <url> --token <admin-token>`
+  records the revocation in that server's registry (experimental), and the
+  token gets 401 there on the next call, even on a server that holds only the
+  `.pub`. Without `--server` the record lands only in the `token_audit` SQLite
+  DB **adjacent to the key** (`<key-name>-tokens.db`), which a server reads only
+  if its own key path points at the same file.
 - Verification checks the ed25519 signature, the `exp` claim, and the
   revocation record — all local I/O.
 - Keep the private key mode 0600 (it is generated that way); the server does
@@ -394,6 +397,13 @@ The builder refuses to add the signing key as a member, whether as the key
 file itself or as the same key under another name or in another encoding
 (PEM, DER, OpenSSH or raw). A passphrase-encrypted copy cannot be recognised,
 so keep encrypted key backups off the transfer media yourself.
+
+The builder also refuses a `--member` whose source is a symbolic link, or whose
+in-bundle name is absolute or holds a `..`, `.` or empty component, a NUL or a
+backslash: the offline verifier refuses those, so the builder never signs a
+bundle it would reject. The Python `novafabric.export_blob.airgap.verify_bundle`
+applies the same rules as `verify_airgap_bundle.py` (one regular-file entry per
+name, the manifest's paths, sizes and payload type).
 
 ### 8.2 Verify and install (isolated host)
 

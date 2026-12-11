@@ -269,7 +269,7 @@ with `--capture-content`, through that path's own redaction first). Files that
 other commands add to a capsule after capture are not covered by its seal; see
 [docs/architecture/run-capsule.md](docs/architecture/run-capsule.md). It does **not**
 prove that a capsule holds no secret: formats with no rule (PEM private keys,
-JWTs, passwords, connection-string credentials, Slack/Stripe/Google/Azure keys,
+JWTs, passwords outside a `user:password@` URL, Slack/Stripe/Google/Azure keys,
 an AWS secret key with no key name next to it, personal data) pass through. The
 full list is in
 [docs/architecture/run-capsule.md](docs/architecture/run-capsule.md#what-the-scanner-detects-and-what-it-does-not).

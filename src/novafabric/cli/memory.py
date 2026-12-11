@@ -13,6 +13,7 @@ from rich.console import Console
 from rich.table import Table
 
 from novafabric.capture.events import MemoryOperationEvent
+from novafabric.cli._markup import safe
 from novafabric.cli._output import emit_json
 from novafabric.lineage.memory import edges_for_events, readers_of, writers_of
 
@@ -72,7 +73,7 @@ def _load_events(capsule: Path) -> list[MemoryOperationEvent]:
         # makes the payload unparseable for the caller piping it.
         err_console.print(
             f"[yellow]warning:[/yellow] skipped {skipped} unreadable line(s) in "
-            f"{MEMORY_EVENTS_FILE}",
+            f"{safe(MEMORY_EVENTS_FILE)}",
             style="dim",
         )
     return events
@@ -80,7 +81,7 @@ def _load_events(capsule: Path) -> list[MemoryOperationEvent]:
 
 def _require_capsule(capsule: Path) -> None:
     if not capsule.is_dir():
-        console.print(f"[red]error:[/red] not a capsule directory: {capsule}")
+        console.print(f"[red]error:[/red] not a capsule directory: {safe(capsule)}")
         raise typer.Exit(code=2)
 
 
@@ -142,17 +143,17 @@ def memory_lineage(
         )
         return
 
-    table = Table(title=f"Memory lineage — {capsule.name}")
+    table = Table(title=f"Memory lineage — {safe(capsule.name)}")
     table.add_column("edge_type")
     table.add_column("source")
     table.add_column("target")
     table.add_column("at")
     for edge in sorted(edges, key=lambda e: e.created_at):
         table.add_row(
-            edge.edge_type,
-            _describe(edge.source),
-            _describe(edge.target),
-            edge.created_at,
+            safe(edge.edge_type),
+            safe(_describe(edge.source)),
+            safe(_describe(edge.target)),
+            safe(edge.created_at),
         )
     console.print(table)
 
@@ -207,7 +208,7 @@ def memory_trace(
         return
 
     searched = coverage["capsules_searched"]
-    console.print(f"[bold]memory:{key}[/bold]")
+    console.print(f"[bold]memory:{safe(key)}[/bold]")
     if not writers and not readers:
         console.print(
             f"  no recorded operations on this key in the {searched} capsule(s) "
@@ -217,10 +218,10 @@ def memory_trace(
         return
     console.print(f"  written by ({len(writers)}), oldest first:")
     for run_id in writers or ["—"]:
-        console.print(f"    {run_id}")
+        console.print(f"    {safe(run_id)}")
     console.print(f"  read by ({len(readers)}), oldest first:")
     for run_id in readers or ["—"]:
-        console.print(f"    {run_id}")
+        console.print(f"    {safe(run_id)}")
     console.print(
         f"  searched {searched} capsule(s); "
         f"{coverage['capsules_with_memory_operations']} carried memory operations",

@@ -21,10 +21,30 @@ from novafabric.promote.exceptions import (
     BundleNotFoundError,
     BypassAuditError,
     BypassStoreError,
+    DamagedBundleError,
     UnsafeBundleIdError,
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _read_bundle_field(path: Path, field: str, what: str) -> str:
+    """The string *field* of the bundle file at *path*; *what* names it in the error.
+
+    Raises:
+        DamagedBundleError: the file cannot be read, is not a JSON object, or does
+            not hold *field* as a string.
+    """
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))[field]
+        if not isinstance(value, str):
+            raise TypeError(f"{field} is not a string")
+        value.encode("utf-8")
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
+        raise DamagedBundleError(
+            f"{what} is damaged: its {field!r} cannot be read ({type(exc).__name__})"
+        ) from exc
+    return value
 
 
 def _audit_bypass_created(
@@ -196,14 +216,15 @@ class PromoteBundleStore:
         return proposal_uuid
 
     def get_proposal(self, capsule_id: str, proposal_uuid: str) -> bytes:
-        """Read a proposal envelope; raises BundleNotFoundError."""
+        """Read a proposal envelope; raises BundleNotFoundError or DamagedBundleError."""
         path = self._proposal_path(capsule_id, proposal_uuid)
         if not _names_a_stored_bundle(capsule_id, proposal_uuid) or not path.exists():
             raise BundleNotFoundError(
                 f"Proposal bundle not found: capsule={capsule_id!r} uuid={proposal_uuid!r}"
             )
-        doc: dict[str, str] = json.loads(path.read_text(encoding="utf-8"))
-        return doc["envelope"].encode("utf-8")
+        return _read_bundle_field(
+            path, "envelope", f"Proposal bundle capsule={capsule_id!r} uuid={proposal_uuid!r}"
+        ).encode("utf-8")
 
     def list_proposals(self, capsule_id: str) -> list[str]:
         """Return sorted list of proposal UUIDs for *capsule_id*."""
@@ -243,14 +264,22 @@ class PromoteBundleStore:
         return approval_uuid
 
     def get_approval(self, capsule_id: str, proposal_uuid: str) -> bytes:
-        """Read approval envelope for *proposal_uuid*; raises BundleNotFoundError."""
+        """Read approval envelope for *proposal_uuid*.
+
+        Raises:
+            BundleNotFoundError: there is none.
+            DamagedBundleError: there is one and it cannot be read.
+        """
         path = self._approval_path(capsule_id, proposal_uuid)
         if not _names_a_stored_bundle(capsule_id, proposal_uuid) or not path.exists():
             raise BundleNotFoundError(
                 f"Approval bundle not found: capsule={capsule_id!r} proposal={proposal_uuid!r}"
             )
-        doc: dict[str, str] = json.loads(path.read_text(encoding="utf-8"))
-        return doc["envelope"].encode("utf-8")
+        return _read_bundle_field(
+            path,
+            "envelope",
+            f"Approval bundle capsule={capsule_id!r} proposal={proposal_uuid!r}",
+        ).encode("utf-8")
 
     # ------------------------------------------------------------------
     # Bypass
@@ -375,14 +404,15 @@ class PromoteBundleStore:
         return bypass_uuid
 
     def get_bypass(self, capsule_id: str, bypass_uuid: str) -> bytes:
-        """Read bypass envelope; raises BundleNotFoundError."""
+        """Read bypass envelope; raises BundleNotFoundError or DamagedBundleError."""
         path = self._bypass_dir(capsule_id) / f"{bypass_uuid}.json"
         if not _names_a_stored_bundle(capsule_id, bypass_uuid) or not path.exists():
             raise BundleNotFoundError(
                 f"Bypass not found: capsule={capsule_id!r} uuid={bypass_uuid!r}"
             )
-        doc: dict[str, str] = json.loads(path.read_text(encoding="utf-8"))
-        return doc["envelope"].encode("utf-8")
+        return _read_bundle_field(
+            path, "envelope", f"Bypass bundle capsule={capsule_id!r} uuid={bypass_uuid!r}"
+        ).encode("utf-8")
 
     def list_bypasses(self, capsule_id: str) -> list[str]:
         """Return sorted list of bypass UUIDs for *capsule_id*."""
@@ -394,11 +424,12 @@ class PromoteBundleStore:
         return sorted(p.stem for p in d.glob("*.json"))
 
     def get_bypass_valid_until(self, capsule_id: str, bypass_uuid: str) -> str:
-        """Return valid_until ISO string; raises BundleNotFoundError."""
+        """Return valid_until ISO string; raises BundleNotFoundError or DamagedBundleError."""
         path = self._bypass_dir(capsule_id) / f"{bypass_uuid}.json"
         if not _names_a_stored_bundle(capsule_id, bypass_uuid) or not path.exists():
             raise BundleNotFoundError(
                 f"Bypass not found: capsule={capsule_id!r} uuid={bypass_uuid!r}"
             )
-        doc: dict[str, str] = json.loads(path.read_text(encoding="utf-8"))
-        return doc["valid_until"]
+        return _read_bundle_field(
+            path, "valid_until", f"Bypass bundle capsule={capsule_id!r} uuid={bypass_uuid!r}"
+        )

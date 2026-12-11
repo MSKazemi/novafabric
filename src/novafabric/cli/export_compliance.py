@@ -90,6 +90,8 @@ def _emit(model: BaseModel, out: Optional[Path], *, label: str) -> None:
 def _load_json(path: Path) -> Any:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as exc:
+        raise typer.BadParameter(f"could not read JSON from {path}: not UTF-8 text") from exc
     except (OSError, json.JSONDecodeError) as exc:
         raise typer.BadParameter(f"could not read JSON from {path}: {exc}") from exc
 

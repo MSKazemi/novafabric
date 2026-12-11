@@ -64,6 +64,7 @@ extra (``pip install 'novafabric[otlp]'``, opentelemetry-proto, Apache-2.0).
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -94,6 +95,13 @@ CAPTURE_LEVEL = "ingested-otlp"
 #: the logs route applies (``logs_ingest.MAX_REQUEST_BYTES``, ADR-0293). Over it
 #: the route answers 413 before buffering the rest of the body.
 MAX_OTLP_TRACES_BYTES = 16 * 1024 * 1024
+
+#: Deepest attribute value accepted. Semantic conventions nest a few levels; the
+#: bound keeps a hostile value from exhausting the interpreter's stack.
+MAX_VALUE_DEPTH = 32
+
+#: Attributes that are measurements: recorded as usage only if they are counts.
+_USAGE_KEYS = ("gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens")
 
 
 class OTLPIngestError(ValueError):
@@ -185,36 +193,47 @@ _AGENT_OPERATIONS = frozenset({"invoke_agent", "create_agent"})
 # ── OTLP JSON decoding ────────────────────────────────────────────────────────
 
 
-def _decode_any_value(value: Any) -> Any:
-    """Decode one OTLP JSON ``AnyValue``; plain (non-wrapped) values pass through."""
+def _decode_any_value(value: Any, depth: int = 0) -> Any:
+    """Decode one OTLP JSON ``AnyValue``; plain (non-wrapped) values pass through.
+
+    A non-finite number becomes the string protobuf JSON uses for it (``"NaN"``,
+    ``"Infinity"``, ``"-Infinity"``): the bare literal is not JSON, and would be
+    written into the capsule's ``*.jsonl``. Raises :class:`OTLPIngestError` past
+    :data:`MAX_VALUE_DEPTH`.
+    """
+    if depth > MAX_VALUE_DEPTH:
+        raise OTLPIngestError(
+            f"attribute value is nested deeper than {MAX_VALUE_DEPTH} levels"
+        )
+    if isinstance(value, float) and not math.isfinite(value):
+        return "NaN" if math.isnan(value) else ("Infinity" if value > 0 else "-Infinity")
+    if isinstance(value, list):
+        return [_decode_any_value(v, depth + 1) for v in value]
     if not isinstance(value, dict):
         return value
-    if "stringValue" in value:
-        return value["stringValue"]
     if "intValue" in value:
         try:
             return int(value["intValue"])
-        except (TypeError, ValueError):
-            return value["intValue"]
-    if "doubleValue" in value:
-        return value["doubleValue"]
-    if "boolValue" in value:
-        return value["boolValue"]
-    if "arrayValue" in value:
-        inner = value["arrayValue"]
-        values = inner.get("values", []) if isinstance(inner, dict) else []
-        return [_decode_any_value(v) for v in values]
-    if "kvlistValue" in value:
-        inner = value["kvlistValue"]
-        values = inner.get("values", []) if isinstance(inner, dict) else []
+        except (TypeError, ValueError, OverflowError):
+            return _decode_any_value(value["intValue"], depth + 1)
+    for key in ("stringValue", "doubleValue", "boolValue", "bytesValue"):
+        if key in value:  # bytesValue is base64 text, passed through undecoded
+            return _decode_any_value(value[key], depth + 1)
+    for key in ("arrayValue", "kvlistValue"):
+        if key not in value:
+            continue
+        inner = value[key]
+        values = inner.get("values") if isinstance(inner, dict) else None
+        values = values if isinstance(values, list) else []
+        if key == "arrayValue":
+            return [_decode_any_value(v, depth + 1) for v in values]
         return {
-            str(kv.get("key", "")): _decode_any_value(kv.get("value"))
+            str(kv.get("key", "")): _decode_any_value(kv.get("value"), depth + 1)
             for kv in values
             if isinstance(kv, dict)
         }
-    if "bytesValue" in value:
-        return value["bytesValue"]  # base64 string, passed through undecoded
-    return value  # plain dict (e.g. emitted by genai_emitter) — keep as-is
+    # a plain dict (e.g. emitted by genai_emitter): keys kept, values still checked
+    return {k: _decode_any_value(v, depth + 1) for k, v in value.items()}
 
 
 def _decode_attributes(raw: Any) -> dict[str, Any]:
@@ -233,7 +252,7 @@ def _to_nanos(value: Any) -> int:
     """OTLP JSON encodes int64 nanos as strings; accept int or str, 0 on absence."""
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 
@@ -480,6 +499,8 @@ def _split_unknown(
 
 def _classify(attrs: dict[str, Any]) -> str:
     op = attrs.get("gen_ai.operation.name")
+    if not isinstance(op, str):
+        op = None  # a list or map is not an operation, and is not hashable
     if op == "execute_tool" or "gen_ai.tool.name" in attrs:
         return "tool"
     if op in _AGENT_OPERATIONS or attrs.keys() & _AGENT_KEYS:
@@ -489,6 +510,15 @@ def _classify(attrs: dict[str, Any]) -> str:
     ):
         return "model"
     return "unclassified"
+
+
+def _as_count(value: Any) -> int | None:
+    """A token count: a non-negative integer, or its digits. ``None`` otherwise."""
+    if isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= 18:
+        return int(value)
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
 
 
 def ingest_otlp_json(payload: Any) -> GenAIIngestResult:
@@ -547,6 +577,17 @@ def ingest_otlp_json(payload: Any) -> GenAIIngestResult:
             # Content keys land here only when the span carried them (ADR-0021).
             event[key] = attrs[key]
         unmapped = _split_unknown(attrs, result)
+        for key in _USAGE_KEYS:
+            if key not in event:
+                continue
+            count = _as_count(event[key])
+            if count is not None:
+                event[key] = count
+                continue
+            # kept for the reader, but never presented as measured usage
+            unmapped[key] = event.pop(key)
+            if key not in result.unmapped_keys:
+                result.unmapped_keys.append(key)
         if unmapped:
             event["otlp.unmapped"] = unmapped
 

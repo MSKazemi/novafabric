@@ -18,6 +18,7 @@ from collections.abc import Mapping
 
 from pydantic import BaseModel
 
+from .._refs import require_known_names
 from ..provenance import EvidenceSource, source_for_status
 
 #: Part 11 statuses that denote a checked gap (evidence expected, absent) → unverifiable.
@@ -78,8 +79,22 @@ def build_part11_record(
     Each element present in ``elements`` is ``complete`` (with its source ref); an element also
     named in ``partial`` (a name → reason map) is ``partial``; an element in neither is ``missing``
     with a reason. Nothing is fabricated and no conformity determination is made.
+
+    Raises:
+        ValueError: ``elements`` or ``partial`` is not a mapping or names something that is not
+            a Part 11 element, or an element's source ref is not a non-empty string.
     """
     partial_map = partial or {}
+    if not isinstance(elements, Mapping) or not isinstance(partial_map, Mapping):
+        raise ValueError("elements and partial must be mappings keyed by element name")
+    require_known_names("elements", elements, PART11_ELEMENTS)
+    require_known_names("partial", partial_map, PART11_ELEMENTS)
+    for name in PART11_ELEMENTS:
+        if name not in elements:
+            continue
+        ref = elements[name]
+        if not isinstance(ref, str) or not ref.strip():
+            raise ValueError(f"elements.{name} must be a non-empty source ref string")
     fields: list[Part11Field] = []
     for name in PART11_ELEMENTS:
         if name in partial_map:

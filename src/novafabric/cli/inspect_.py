@@ -6,6 +6,7 @@ import typer
 from rich.console import Console
 from rich.panel import Panel
 
+from novafabric.cli._markup import safe
 from novafabric.registry.service import AssetNotFoundError, get_asset
 
 console = Console()
@@ -34,7 +35,7 @@ def inspect_cmd(
     try:
         asset = get_asset(name, version)
     except AssetNotFoundError as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{safe(exc)}[/red]")
         raise typer.Exit(code=1)
 
     spec_data = json.loads(asset.get("spec_json", "{}"))
@@ -42,8 +43,10 @@ def inspect_cmd(
     for k, v in asset.items():
         if k == "spec_json":
             continue
-        lines.append(f"[bold]{k}:[/bold] {v}")
+        lines.append(f"[bold]{safe(k)}:[/bold] {safe(v)}")
     lines.append("[bold]spec:[/bold]")
-    lines.append(json.dumps(spec_data.get("spec", {}), indent=2))
+    lines.append(safe(json.dumps(spec_data.get("spec", {}), indent=2)))
 
-    console.print(Panel("\n".join(lines), title=f"{asset['name']}@{asset['version']}"))
+    console.print(
+        Panel("\n".join(lines), title=f"{safe(asset['name'])}@{safe(asset['version'])}")
+    )

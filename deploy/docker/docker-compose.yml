@@ -114,9 +114,12 @@ services:
   # ── Nova serve — dashboard + API (always active) ───────────────────────────
   #
   # In dev mode (no prod profile) ClickHouse and JanusGraph are not running.
-  # Nova detects unreachable backends and degrades gracefully:
-  #   - CostTab shows "backend: stub"
-  #   - Lineage-v2 falls back to the embedded KuzuDB graph
+  #   - NOVA_CLICKHOUSE_URL below is set in every profile, so without `prod` the
+  #     cost endpoints report the ClickHouse store as configured but not
+  #     answering (never as an empty, zero-cost result); per-run cost stays
+  #     readable from each capsule.
+  #   - nova does not use JanusGraph in any profile: this release reads no
+  #     setting that points it there (see the `janusgraph` service below).
 
   nova:
     build:
@@ -141,12 +144,11 @@ services:
       # Server-mode backend
       NOVAFABRIC_SERVER_BACKEND: postgres
       NOVAFABRIC_POSTGRES_DSN: postgresql://nova:${NOVA_POSTGRES_PASSWORD:?NOVA_POSTGRES_PASSWORD is not set - run python3 scripts/compose_bootstrap.py first (docs/installation.md)}@postgres:5432/nova
-      # ClickHouse cost attribution (cap-002 / ADR-0066)
-      # Absent in dev → CostTab degrades to stub; present in prod → live cost data
+      # ClickHouse cost attribution (cap-002 / ADR-0066). Set in every profile; only
+      # `prod` runs ClickHouse, so without it the cost store is reported unreachable.
       NOVA_CLICKHOUSE_URL: http://nova:${NOVA_CLICKHOUSE_PASSWORD:?NOVA_CLICKHOUSE_PASSWORD is not set - run python3 scripts/compose_bootstrap.py first (docs/installation.md)}@clickhouse:8123/nova
-      # JanusGraph lineage-v2 (ADR-0053 / Phase 6)
-      # Absent in dev → lineage falls back to KuzuDB; present in prod → JanusGraph active
-      NOVA_JANUSGRAPH_URL: ws://janusgraph:8182/gremlin
+      # No JanusGraph setting: NOVA_JANUSGRAPH_URL used to be set here, but no code
+      # reads it (docs/lineage/migration-guide.md), so it selected nothing.
       # pg_isready target (used by entrypoint)
       PGHOST: postgres
       PGPORT: "5432"
@@ -345,6 +347,8 @@ services:
 
   # ── JanusGraph — lineage-v2 graph store (prod profile) ─────────────────────
   #
+  # Runs and is health-checked, but the `nova` service does not connect to it:
+  # this release has no setting that selects JanusGraph for lineage.
   # Default backend: BerkeleyJE (embedded, single-node).
   # For cluster deployments replace with Cassandra + Elasticsearch via env config.
 

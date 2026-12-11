@@ -66,7 +66,10 @@ def _maybe_wrap_encryption(adapter: WormAdapter) -> WormAdapter:
     "yes"/"on") AND ``NOVA_OBJECT_STORE_KEK_PATH`` naming a local 256-bit KEK
     file (32 raw bytes or 64 hex chars).  A truthy flag without a KEK path is a
     misconfiguration and fails closed — silently writing plaintext when the
-    operator asked for encryption would violate ADR-0185.
+    operator asked for encryption would violate ADR-0185. The KEK file is
+    loaded here, so a missing, unreadable or malformed file raises
+    ``KekUnavailableError`` (a ``ValueError``) at construction rather than on
+    the first write.
 
     Returns *adapter* unchanged when the flag is absent/falsy (the default:
     zero behavior change).
@@ -84,11 +87,24 @@ def _maybe_wrap_encryption(adapter: WormAdapter) -> WormAdapter:
     from pathlib import Path
 
     from novafabric.object_capsule_store.encryption_wrapper import EncryptingAdapter
+    from novafabric.trust.envelope_encryption import KekUnavailableError
     from novafabric.trust.novaseal.signing_backend import LocalSigningBackend
 
     kek_path = Path(kek_value)
     # key_path/cert_path are unused by the wrap capability; only kek_path matters.
     backend = LocalSigningBackend(kek_path, kek_path, kek_path=kek_path)
+    # The backend reads the KEK file lazily, on every wrap. Load it once now so
+    # a missing, unreadable or malformed KEK refuses startup instead of
+    # failing the first capsule write. Type only in the message: a decode
+    # error's text quotes a byte of the KEK file.
+    try:
+        backend.kek_ref()
+    except Exception as exc:  # noqa: BLE001 — any load failure refuses startup
+        raise KekUnavailableError(
+            f"{ENV_KEK_PATH}={kek_path} cannot be loaded ({type(exc).__name__}): "
+            "envelope encryption (ADR-0185) requires a readable local 256-bit KEK "
+            "file (32 raw bytes or 64 hex chars). Refusing to start misconfigured."
+        ) from exc
 
     # ADR-0243 slice 1: optional per-tenant KEKs layered over the default.
     tenant_keys = None
@@ -185,7 +201,8 @@ def make_adapter(backend: str, **kwargs: Any) -> WormAdapter:
 
     Raises:
         ValueError: for unknown backend tags, or when encryption is enabled
-                    without a KEK path.
+                    without a KEK path or with a KEK file that cannot be
+                    loaded (``KekUnavailableError``).
     """
     adapter: WormAdapter
     if backend == "s3":

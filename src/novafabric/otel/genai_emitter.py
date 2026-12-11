@@ -85,16 +85,30 @@ def _unix_nano(ts: Any) -> int:
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
-    if not path.exists():
+    """The JSON-object records of capsule stream *path* (``<capsule>/<name>``).
+
+    Opened without following a link and refused if it is not a regular file, the same
+    as ``capsule.yaml`` above and :mod:`novafabric.capture.record_roles`: the emitter
+    runs after the post-workload sweep, so a link or FIFO planted at the name by a
+    process the workload left running would otherwise be read into the sealed span
+    file (or block the capture forever). A refused stream reads as no records and is
+    logged by :func:`read_capsule_member_or_none`. A line that is not a JSON object
+    is skipped like a malformed one: it is not a call record.
+    """
+    text = read_capsule_member_or_none(path, operation="GenAI emitter")
+    if text is None:
         return []
     out: list[dict[str, Any]] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in text.splitlines():
         line = line.strip()
-        if line:
-            try:
-                out.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict):
+            out.append(record)
     return out
 
 
@@ -163,7 +177,10 @@ def emit_spans(
             capsule_text = (
                 read_capsule_member_or_none(manifest_path, operation="GenAI emitter") or ""
             )
-            manifest = yaml.safe_load(capsule_text) or {}
+            loaded = yaml.safe_load(capsule_text) or {}
+            # A manifest that is not a mapping carries no run fields; reading one
+            # as a dict would raise below and lose every span, not just the root's.
+            manifest = loaded if isinstance(loaded, dict) else {}
         except Exception:  # noqa: BLE001 - fail-open
             manifest = {}
 

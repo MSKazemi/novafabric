@@ -8,26 +8,132 @@ deployments observe zero change (ADR-0243 D1), and old envelopes (no
 
 Slice 1 carries the local-file profile: ``<kek_dir>/<tenant>.kek`` (32 raw
 bytes or 64 hex chars, same format as ``NOVA_OBJECT_STORE_KEK_PATH``).
-Removing a tenant's KEK file makes that tenant's data cryptographically
-unreadable — reads fail closed with :class:`DekUnwrapError` naming the
-tenant, which is the revocation semantic, not an error to paper over.
 Cloud BYOK (a tenant KEK in the customer's KMS account) reuses the same
 registry surface in a later slice.
+
+Revocation is :func:`revoke_tenant_kek`: it first records the tenant in the
+tombstone file ``<kek_dir>/revoked-tenants.txt`` (one name per line), then
+deletes ``<tenant>.kek``. Reads of the tenant's objects then fail closed with
+:class:`DekUnwrapError` naming the tenant, and **every** process refuses new
+writes for it with :class:`TenantKeyRevokedError`, whether or not it had ever
+loaded the key. Deleting the key file by hand is **not** revocation: a process
+that never loaded that key cannot tell the tenant from one that never had a
+KEK, and would write its new objects under the default KEK.
 """
 
 from __future__ import annotations
 
+import os
 import re
 import threading
 from pathlib import Path
 
-from novafabric.trust.envelope_encryption import DekUnwrapError, EncryptedBlob
+from novafabric._safe_path import fsync_dir
+from novafabric.trust.envelope_encryption import (
+    DekUnwrapError,
+    EncryptedBlob,
+    EnvelopeEncryptionError,
+)
 from novafabric.trust.novaseal.signing_backend import (
     KeyWrappingBackend,
     LocalSigningBackend,
 )
 
 _TENANT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
+
+
+#: Tombstone file, next to the tenant KEKs: one revoked tenant name per line.
+REVOKED_TENANTS_FILE = "revoked-tenants.txt"
+#: Upper bound on the tombstone file; a larger file is refused as unreadable.
+_MAX_REVOKED_FILE_BYTES = 1 << 20
+
+
+class TenantKeyRevokedError(EnvelopeEncryptionError):
+    """A write for a revoked tenant: tombstoned, or its loaded KEK file was removed.
+
+    Wrapping it under the default KEK would put a revoked tenant's data back
+    under the shared key; the write is refused with the tenant named instead.
+    """
+
+
+class TenantRevocationListError(EnvelopeEncryptionError):
+    """The tombstone file exists but cannot be read; tenant writes are refused.
+
+    An unreadable revocation list is unknown, not empty (ADR-0243, A23).
+    """
+
+
+def revoked_tenants(kek_dir: Path) -> frozenset[str]:
+    """Tenant names in ``<kek_dir>/revoked-tenants.txt``; empty when the file is absent.
+
+    Blank lines and ``#`` comments are ignored.
+
+    Raises:
+        TenantRevocationListError: the file exists but is not a readable regular
+            UTF-8 file of at most 1 MiB.
+    """
+    path = kek_dir / REVOKED_TENANTS_FILE
+    try:
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise TenantRevocationListError(
+                f"{REVOKED_TENANTS_FILE} in the tenant KEK directory is not a regular file"
+            )
+        with open(path, "rb") as fh:
+            data = fh.read(_MAX_REVOKED_FILE_BYTES + 1)
+    except FileNotFoundError:
+        return frozenset()
+    except OSError as exc:
+        raise TenantRevocationListError(
+            f"{REVOKED_TENANTS_FILE} in the tenant KEK directory is unreadable: "
+            f"{type(exc).__name__}"
+        ) from exc
+    if len(data) > _MAX_REVOKED_FILE_BYTES:
+        raise TenantRevocationListError(f"{REVOKED_TENANTS_FILE} is larger than 1 MiB")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise TenantRevocationListError(f"{REVOKED_TENANTS_FILE} is not UTF-8") from exc
+    names = (line.strip() for line in text.splitlines())
+    return frozenset(n for n in names if n and not n.startswith("#"))
+
+
+def revoke_tenant_kek(kek_dir: Path, tenant: str) -> bool:
+    """Revoke *tenant*: tombstone it, then delete ``<kek_dir>/<tenant>.kek``.
+
+    The tombstone is written and fsynced **before** the key is deleted, so a
+    crash in between leaves the tenant refused for writes (and still readable),
+    never writable under the default KEK. Idempotent.
+
+    Returns:
+        True when a key file was deleted, False when there was none.
+
+    Raises:
+        ValueError: *tenant* is not a valid tenant name.
+        TenantRevocationListError: the existing tombstone file is unreadable.
+    """
+    if not _TENANT_NAME.match(tenant):
+        raise ValueError(f"invalid tenant name {tenant!r}")
+    if tenant not in revoked_tenants(kek_dir):
+        path = kek_dir / REVOKED_TENANTS_FILE
+        fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0),
+                     0o600)
+        try:
+            # A hand-edited file may lack a final newline: appending straight
+            # after it would fuse two names into one and un-revoke both.
+            size = os.fstat(fd).st_size
+            lead = b"\n" if size and os.pread(fd, 1, size - 1) != b"\n" else b""
+            os.write(fd, lead + f"{tenant}\n".encode())
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        fsync_dir(kek_dir)
+    key = kek_dir / f"{tenant}.kek"
+    try:
+        key.unlink()
+    except FileNotFoundError:
+        return False
+    fsync_dir(kek_dir)
+    return True
 
 
 def tenant_from_object_key(key: str) -> str | None:
@@ -88,8 +194,41 @@ class TenantKeyRegistry:
 
         ``(default, None)`` when the tenant has no configured key — flat-mode
         compatibility by construction.
+
+        The KEK file is checked before every wrap: if a tenant's key was loaded
+        (cached) and its file is now gone, the cache entry is dropped and
+        :class:`TenantKeyRevokedError` is raised (the wrap used to fail later with
+        a bare ``FileNotFoundError`` carrying the KEK path, since the local
+        backend reads the KEK file on each wrap). Reading existing data is
+        unchanged (see
+        :meth:`backend_for_read`).
+
+        A tenant listed in the tombstone file (:func:`revoke_tenant_kek`) is
+        refused whether or not this process ever loaded its key. A tenant with
+        neither a key nor a tombstone keeps the default backend.
+
+        Raises:
+            TenantKeyRevokedError: the tenant is tombstoned, or its KEK was
+                removed after this process loaded it.
+            TenantRevocationListError: the tombstone file is unreadable.
         """
         if tenant is not None:
+            path = self._tenant_kek_path(tenant)
+            if self._kek_dir is not None and tenant in revoked_tenants(self._kek_dir):
+                with self._lock:
+                    self._cache.pop(tenant, None)
+                raise TenantKeyRevokedError(
+                    f"tenant {tenant!r} is revoked ({REVOKED_TENANTS_FILE}); "
+                    "refusing to encrypt new data for it (ADR-0243)"
+                )
+            if path is not None:
+                with self._lock:
+                    if tenant in self._cache and not path.is_file():
+                        self._cache.pop(tenant, None)
+                        raise TenantKeyRevokedError(
+                            f"tenant KEK for {tenant!r} was removed (revoked or shredded); "
+                            "refusing to encrypt new data under it (ADR-0243)"
+                        )
             backend = self._tenant_backend(tenant)
             if backend is not None:
                 return backend, tenant

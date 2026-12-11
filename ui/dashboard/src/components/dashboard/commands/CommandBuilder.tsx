@@ -1,6 +1,6 @@
 import { useState, useCallback } from 'react';
 import { clsx } from 'clsx';
-import { buildCommandString, JOURNEY_LABELS, type CommandDef, type CommandField, type Journey } from './commandRegistry';
+import { buildCommandString, commandLineError, JOURNEY_LABELS, type CommandDef, type CommandField, type Journey } from './commandRegistry';
 import { publicSiteUrl } from '../../../lib/links';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 
@@ -24,6 +24,7 @@ export default function CommandBuilder({ cmd }: { cmd: CommandDef }) {
   const [copied, setCopied] = useState(false);
 
   const preview = buildCommandString(cmd, values);
+  const error = commandLineError(cmd, values);
 
   const handleCopy = useCallback(async () => {
     try {
@@ -63,9 +64,10 @@ export default function CommandBuilder({ cmd }: { cmd: CommandDef }) {
         </code>
         <button
           onClick={handleCopy}
+          disabled={error !== null}
           aria-label="Copy command to clipboard"
           className={clsx(
-            'shrink-0 text-xs px-3 py-1.5 rounded border transition-colors',
+            'shrink-0 text-xs px-3 py-1.5 rounded border transition-colors disabled:opacity-40 disabled:cursor-not-allowed',
             copied
               ? 'border-[color-mix(in_oklab,var(--color-status-success)_40%,transparent)] text-[var(--color-status-success)] bg-[color-mix(in_oklab,var(--color-status-success)_10%,transparent)]'
               : 'border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-accent)]',
@@ -74,6 +76,10 @@ export default function CommandBuilder({ cmd }: { cmd: CommandDef }) {
           {copied ? '✓ Copied' : '⎘ Copy'}
         </button>
       </div>
+
+      {error && (
+        <p role="alert" className="text-xs text-[var(--color-status-failure)] leading-relaxed">{error}</p>
+      )}
 
       {/* Fields */}
       <div className="space-y-4">

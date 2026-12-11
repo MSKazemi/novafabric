@@ -22,6 +22,7 @@ in CI.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
 import shlex
@@ -52,6 +53,12 @@ def _client_env() -> dict[str, str]:
 
 
 logger = logging.getLogger(__name__)
+
+
+def _cluster_args(cluster: str | None) -> list[str]:
+    """``-M <cluster>`` when sbatch named one: job ids are only unique per cluster."""
+    return ["-M", cluster] if cluster else []
+
 
 # sacct end states. JobState column values that mean "done, succeeded".
 # https://slurm.schedmd.com/sacct.html#lbAJ
@@ -104,6 +111,8 @@ def _build_batch_script(
     the workload does. (Surfaced by the v0.6.11 live e2e test on a
     real cluster.)
     """
+    # The workload may change directory, and its children read these two.
+    capsule_dir = capsule_dir.absolute()
     lines: list[str] = [_BATCH_SHEBANG, "set -e"]
     # Default-deny (ADR-0270). PATH is the one addition SLURM needs: the batch
     # script runs on a compute node that must find the same interpreter.
@@ -115,9 +124,9 @@ def _build_batch_script(
     # Make sure NOVAFABRIC_CAPSULE_DIR points at the (shared-FS) path.
     lines.append(f"export NOVAFABRIC_CAPSULE_DIR={_shell_quote(str(capsule_dir))}")
     # Prepend the capsule dir to PYTHONPATH so sitecustomize.py
-    # (materialized there by SlurmRunner.run()) auto-loads. Preserve
-    # any existing PYTHONPATH the orchestrator passed through.
-    existing_pythonpath = env.get("PYTHONPATH", "")
+    # (materialized there by SlurmRunner.run()) auto-loads. The operator's
+    # extra_env PYTHONPATH, else the orchestrator's, stays behind the loader.
+    existing_pythonpath = (extra_env or {}).get("PYTHONPATH", env.get("PYTHONPATH", ""))
     new_pythonpath = (
         f"{capsule_dir}:{existing_pythonpath}"
         if existing_pythonpath else str(capsule_dir)
@@ -185,10 +194,12 @@ class SlurmRunner:
 
         Raises :class:`subprocess.CalledProcessError` if scancel fails.
         """
-        argv = [self._scancel] + (["-M", cluster] if cluster else []) + [jobid]
+        argv = [self._scancel, *_cluster_args(cluster), jobid]
         subprocess.run(argv, capture_output=True, check=True, timeout=15, env=_client_env())
 
-    def _query_state(self, jobid: str) -> tuple[str | None, str]:
+    def _query_state(
+        self, jobid: str, *, cluster: str | None = None
+    ) -> tuple[str | None, str]:
         """Query the current state of ``jobid``.
 
         Tries ``scontrol show job`` first (fast, slurmdbd-independent),
@@ -199,7 +210,7 @@ class SlurmRunner:
         # Primary: scontrol (works without slurmdbd; fast)
         try:
             sc = subprocess.run(
-                [self._scontrol, "show", "job", jobid],
+                [self._scontrol, *_cluster_args(cluster), "show", "job", jobid],
                 capture_output=True, timeout=10,
                 env=_client_env(),
             )
@@ -215,7 +226,7 @@ class SlurmRunner:
         # Fallback: sacct (needs slurmdbd; durable)
         try:
             sacct = subprocess.run(
-                [self._sacct, "-j", jobid,
+                [self._sacct, *_cluster_args(cluster), "-j", jobid,
                  "--format=JobID,State,ExitCode",
                  "--noheader", "--parsable2"],
                 capture_output=True, timeout=10,
@@ -285,7 +296,7 @@ class SlurmRunner:
             return False, f"`{self._sbatch}` is not usable"
         return True, ""
 
-    def _energy_counter_available(self) -> bool:
+    def _energy_counter_available(self, cluster: str | None = None) -> bool:
         """Whether SLURM actually has an energy-gathering plugin loaded.
 
         ``AccountingStorageTRES`` routinely lists ``energy`` while
@@ -303,7 +314,7 @@ class SlurmRunner:
         available = False
         try:
             proc = subprocess.run(
-                [self._scontrol, "show", "config"],
+                [self._scontrol, *_cluster_args(cluster), "show", "config"],
                 capture_output=True, timeout=10,
                 env=_client_env(),
             )
@@ -321,7 +332,9 @@ class SlurmRunner:
         self._energy_counter = available
         return available
 
-    def _capture_energy(self, jobid: str, spec: RunnerJobSpec) -> bool:
+    def _capture_energy(
+        self, jobid: str, spec: RunnerJobSpec, *, cluster: str | None = None
+    ) -> bool:
         """Query ``sacct`` for the job's measured energy and record a receipt.
 
         Best-effort, fail-open (ADR-0093 §A2): a missing column, an unconfigured
@@ -338,8 +351,8 @@ class SlurmRunner:
 
         try:
             proc = subprocess.run(
-                [self._sacct, "-j", jobid, f"--format={SACCT_ENERGY_FORMAT}",
-                 "--parsable2"],
+                [self._sacct, *_cluster_args(cluster), "-j", jobid,
+                 f"--format={SACCT_ENERGY_FORMAT}", "--parsable2"],
                 capture_output=True, timeout=15,
                 env=_client_env(),
             )
@@ -358,7 +371,7 @@ class SlurmRunner:
                 sacct_output=proc.stdout.decode(errors="replace"),
                 run_id=run_id,
                 node_id=node_id,
-                energy_counter_available=self._energy_counter_available(),
+                energy_counter_available=self._energy_counter_available(cluster),
             )
         except (OSError, CapsuleEntryError) as exc:
             # CapsuleEntryError: a link/FIFO planted at the receipts path, or a
@@ -413,7 +426,10 @@ class SlurmRunner:
             "--parsable",  # print just the job id on stdout
             f"--output={output_dir}/slurm-%j.out",
             f"--error={output_dir}/slurm-%j.err",
-            f"--chdir={spec.capsule_dir.parent}",
+            # The job runs where ``nova capture`` was run, as the local, LSF and PBS
+            # jobs do: relative paths in the command, in ``output_dir`` and in the
+            # capsule path mean the same on both sides.
+            f"--chdir={Path.cwd()}",
         ]
         for opt_name, sbatch_flag in (
             ("account", "--account"),
@@ -432,7 +448,7 @@ class SlurmRunner:
         if isinstance(time_opt, str) and time_opt:
             argv.append(f"--time={time_opt}")
         elif spec.timeout_s is not None:
-            mins = max(1, int(spec.timeout_s // 60))
+            mins = max(1, math.ceil(spec.timeout_s / 60))
             argv.append(f"--time={mins}")
 
         try:
@@ -491,6 +507,8 @@ class SlurmRunner:
                 runner_error="could not parse job id from sbatch output",
             )
 
+        cluster = parsable_cluster or None
+
         # 2. Poll for terminal state.
         # Strategy (added v0.6.10 after live-cluster validation):
         #   - PRIMARY: `scontrol show job <jobid>` — reads directly from
@@ -509,7 +527,7 @@ class SlurmRunner:
         exit_code_str = ""
         try:
             while time.monotonic() < deadline:
-                state, exit_code_str_candidate = self._query_state(jobid)
+                state, exit_code_str_candidate = self._query_state(jobid, cluster=cluster)
                 if state is not None:
                     last_state = state
                     if exit_code_str_candidate:
@@ -520,8 +538,8 @@ class SlurmRunner:
         except (KeyboardInterrupt, SystemExit) as exc:
             cancel_on_interrupt(
                 exc, jobid,
-                cancel=lambda j: self.cancel(j, cluster=parsable_cluster or None),
-                query=lambda j: self._query_state(j)[0],
+                cancel=lambda j: self.cancel(j, cluster=cluster),
+                query=lambda j: self._query_state(j, cluster=cluster)[0],
                 terminal=_SACCT_TERMINAL_STATES,
                 poll_interval=poll_interval,
                 runner_metadata={
@@ -539,8 +557,8 @@ class SlurmRunner:
         if last_state not in _SACCT_TERMINAL_STATES:
             cancel_outcome = cancel_after_deadline(
                 jobid,
-                cancel=lambda j: self.cancel(j, cluster=parsable_cluster or None),
-                query=lambda j: self._query_state(j)[0],
+                cancel=lambda j: self.cancel(j, cluster=cluster),
+                query=lambda j: self._query_state(j, cluster=cluster)[0],
                 terminal=_SACCT_TERMINAL_STATES,
                 poll_interval=poll_interval,
             )
@@ -548,8 +566,7 @@ class SlurmRunner:
         # 3. Read stdout/stderr files.
         stdout_path = output_dir / f"slurm-{jobid}.out"
         stderr_path = output_dir / f"slurm-{jobid}.err"
-        stdout_bytes = stdout_path.read_bytes() if stdout_path.exists() else b""
-        stderr_bytes = stderr_path.read_bytes() if stderr_path.exists() else b""
+        stdout_bytes, stderr_bytes = read_log_pair(stdout_path, stderr_path)
 
         runner_metadata: dict[str, Any] = {
             "job_id": jobid,
@@ -577,7 +594,7 @@ class SlurmRunner:
         # measured per-job ConsumedEnergyRaw and record an sacct_energy receipt
         # into the capsule. Best-effort / fail-open — never breaks the run.
         try:
-            if self._capture_energy(jobid, spec):
+            if self._capture_energy(jobid, spec, cluster=cluster):
                 runner_metadata["energy_receipt"] = "sacct_energy"
         except Exception:  # noqa: BLE001 — energy capture must never fail the run
             logger.warning("energy capture raised for job %s", jobid, exc_info=True)
@@ -607,7 +624,9 @@ class SlurmRunner:
             # recorded one, so the capsule preserves *how* the job died.
             workload_exit = 128 + signal_num if signal_num else 1
 
-        killed = bool(signal_num) and not succeeded
+        # Only FAILED without a signal is a workload that ran to its own end; a time
+        # limit, a cancel, preemption or a node failure can all report "0:0".
+        killed = not succeeded and (bool(signal_num) or last_state != "FAILED")
         return RunnerJobResult(
             exit_code=workload_exit,
             runner_status="killed" if killed else "completed",

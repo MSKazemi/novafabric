@@ -33,6 +33,7 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
+from novafabric.cli._markup import safe
 from novafabric.spec.models import AssetStatus
 from novafabric.spec.prompt_asset import PromptTemplate, variable_mismatch_warnings
 
@@ -250,14 +251,14 @@ def prompt_register_cmd(
     if created:
         console.print(
             f"[green]✓[/green] Registered prompt "
-            f"{record['prompt_id']}@{record['version']} "
-            f"({_short_hash(record['content_hash'])}…)"
+            f"{safe(record['prompt_id'])}@{safe(record['version'])} "
+            f"({safe(_short_hash(record['content_hash']))}…)"
         )
     else:
         console.print(
             f"[yellow]=[/yellow] Unchanged content — existing version "
-            f"{record['prompt_id']}@{record['version']} returned "
-            f"({_short_hash(record['content_hash'])}…)"
+            f"{safe(record['prompt_id'])}@{safe(record['version'])} returned "
+            f"({safe(_short_hash(record['content_hash']))}…)"
         )
     # Machine-copyable ref must bypass Rich: console.print soft-wraps at
     # terminal width and can break the sha mid-line (same class of bug as the
@@ -265,9 +266,9 @@ def prompt_register_cmd(
     typer.echo(f"  ref: {ref}")
     for entry in record.get("composition", []):
         console.print(
-            f"  includes: {entry['ref']} → v{entry['resolved_version']} "
-            f"({_short_hash(entry['resolved_hash'])}…) "
-            f"\\[{entry.get('selector_kind', 'version')}]"
+            f"  includes: {safe(entry['ref'])} → v{safe(entry['resolved_version'])} "
+            f"({safe(_short_hash(entry['resolved_hash']))}…) "
+            f"\\[{safe(entry.get('selector_kind', 'version'))}]"
         )
 
 
@@ -329,7 +330,10 @@ def prompt_get_cmd(
         escape(template),
     ]
     console.print(
-        Panel("\n".join(lines), title=f"{record['prompt_id']}@{record['version']}")
+        Panel(
+            "\n".join(lines),
+            title=f"{safe(record['prompt_id'])}@{safe(record['version'])}",
+        )
     )
 
 
@@ -372,11 +376,11 @@ def prompt_list_cmd(
         table.add_column("Content hash")
         for s in summaries:
             table.add_row(
-                s["prompt_id"],
+                safe(s["prompt_id"]),
                 str(s["latest_version"]),
-                s["status"],
+                safe(s["status"]),
                 str(s["versions"]),
-                _short_hash(s["content_hash"]) + "…",
+                safe(_short_hash(s["content_hash"])) + "…",
             )
         console.print(table)
         return
@@ -387,7 +391,7 @@ def prompt_list_cmd(
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
 
-    table = Table(title=f"Versions of '{prompt_id}'")
+    table = Table(title=f"Versions of '{safe(prompt_id)}'")
     table.add_column("Version", justify="right")
     table.add_column("Status", style="yellow")
     table.add_column("Created at")
@@ -395,9 +399,9 @@ def prompt_list_cmd(
     for r in records:
         table.add_row(
             str(r["version"]),
-            r["status"],
-            str(r["created_at"])[:19],
-            _short_hash(r["content_hash"]) + "…",
+            safe(r["status"]),
+            safe(str(r["created_at"])[:19]),
+            safe(_short_hash(r["content_hash"])) + "…",
         )
     console.print(table)
 
@@ -429,7 +433,7 @@ def prompt_history_cmd(
         typer.echo(json.dumps(records, indent=2, ensure_ascii=False))
         return
 
-    table = Table(title=f"History of '{prompt_id}'")
+    table = Table(title=f"History of '{safe(prompt_id)}'")
     table.add_column("Version", justify="right")
     table.add_column("Created at")
     table.add_column("Status", style="yellow")
@@ -438,9 +442,9 @@ def prompt_history_cmd(
     for r in records:
         table.add_row(
             str(r["version"]),
-            str(r["created_at"])[:19],
-            r["status"],
-            _short_hash(r["content_hash"]) + "…",
+            safe(str(r["created_at"])[:19]),
+            safe(r["status"]),
+            safe(_short_hash(r["content_hash"])) + "…",
             escape(str(r["commit_message"])),
         )
     console.print(table)
@@ -527,17 +531,17 @@ def prompt_diff_cmd(
         console.print("[green]No differences found.[/green]")
         return
     for line in diff_lines:
-        stripped = escape(line.rstrip("\n"))  # prompt text, never markup
+        stripped = line.rstrip("\n")  # prompt text, never markup: escaped at print
         if stripped.startswith(("+++", "---")):
-            console.print(f"[bold]{stripped}[/bold]")
+            console.print(f"[bold]{safe(stripped)}[/bold]")
         elif stripped.startswith("+"):
-            console.print(f"[green]{stripped}[/green]")
+            console.print(f"[green]{safe(stripped)}[/green]")
         elif stripped.startswith("-"):
-            console.print(f"[red]{stripped}[/red]")
+            console.print(f"[red]{safe(stripped)}[/red]")
         elif stripped.startswith("@@"):
-            console.print(f"[cyan]{stripped}[/cyan]")
+            console.print(f"[cyan]{safe(stripped)}[/cyan]")
         else:
-            console.print(stripped)
+            console.print(safe(stripped))
     raise typer.Exit(code=1)
 
 
@@ -605,8 +609,8 @@ def prompt_compose_cmd(
 
     root = manifest["root"]
     table = Table(
-        title=f"Composition of {root['name']}@{root['version']} "
-        f"({_short_hash(root['hash'])}…)"
+        title=f"Composition of {safe(root['name'])}@{safe(root['version'])} "
+        f"({safe(_short_hash(root['hash']))}…)"
     )
     table.add_column("Depth", justify="right")
     table.add_column("Prompt", style="cyan")
@@ -615,17 +619,17 @@ def prompt_compose_cmd(
     for node in sorted(manifest["included"], key=lambda n: (n["depth"], n["name"])):
         table.add_row(
             str(node["depth"]),
-            node["name"],
-            node["version"],
-            _short_hash(node["hash"]) + "…",
+            safe(node["name"]),
+            safe(node["version"]),
+            safe(_short_hash(node["hash"])) + "…",
         )
     console.print(table)
     console.print(f"[bold]edges:[/bold] {len(manifest['edges'])}")
     console.print(f"[bold]max_depth:[/bold] {manifest['max_depth']}")
     console.print(
-        f"[bold]assembled_prompt_hash:[/bold] {manifest['assembled_prompt_hash']}"
+        f"[bold]assembled_prompt_hash:[/bold] {safe(manifest['assembled_prompt_hash'])}"
     )
-    console.print(f"[bold]resolved_at:[/bold] {manifest['resolved_at']}")
+    console.print(f"[bold]resolved_at:[/bold] {safe(manifest['resolved_at'])}")
 
 
 @prompt_app.command("tree")
@@ -672,7 +676,7 @@ def prompt_tree_cmd(
 
     root = manifest["root"]
     console.print(
-        f"{root['name']}@{root['version']}  {_short_hash(root['hash'])}…"
+        f"{safe(root['name'])}@{safe(root['version'])}  {safe(_short_hash(root['hash']))}…"
     )
 
     def _print_children(parent_hash: str, prefix: str) -> None:
@@ -689,9 +693,9 @@ def prompt_tree_cmd(
                 else ""
             )
             console.print(
-                f"{prefix}{connector}{name}  @{selector_str} → "
-                f"v{edge['resolved_version']}  "
-                f"{_short_hash(edge['resolved_hash'])}…{label_flag}"
+                f"{prefix}{connector}{safe(name)}  @{safe(selector_str)} → "
+                f"v{safe(edge['resolved_version'])}  "
+                f"{safe(_short_hash(edge['resolved_hash']))}…{label_flag}"
             )
             _print_children(
                 edge["resolved_hash"], prefix + ("    " if last else "│   ")

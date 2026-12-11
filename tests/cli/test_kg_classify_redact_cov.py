@@ -42,6 +42,14 @@ def _redact_app() -> typer.Typer:
     return app
 
 
+def _empty_index(path: Path) -> Path:
+    from novafabric.compliance.pii.index import RedactionSubjectIndex
+
+    with RedactionSubjectIndex(db_path=path):
+        pass
+    return path
+
+
 def _gen_ed25519_key(path: Path) -> None:
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -768,7 +776,7 @@ def test_redact_rescan_mark_missing_finding_exit_1(
             "redact",
             str(cap),
             "--strategy-override",
-            "any_rule:mask",
+            "openai-api-key:mask",
             "--mark-unsafe-skip",
             "definitely-not-a-real-finding",
             "--rationale",
@@ -839,20 +847,25 @@ def test_subject_proof_no_pepper_exit_1(monkeypatch: pytest.MonkeyPatch) -> None
     assert "NOVA_PII_PEPPER" in result.output
 
 
-def test_subject_proof_no_db_legal_hold(
+def test_subject_proof_missing_index_is_an_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """No index means nothing was looked up: no report, no signature, no seal."""
     monkeypatch.setenv("NOVA_PII_PEPPER", "unit-test-pepper")
+    key = tmp_path / "key.pem"
+    _gen_ed25519_key(key)
     db = tmp_path / "missing.db"
-    result = runner.invoke(
-        _redact_app(), ["subject-proof", "alice@example.com", "--db", str(db)]
-    )
-    assert result.exit_code == 0, result.output
-    # stdout is the JSON report alone; the missing-index warning goes to stderr.
-    report = json.loads(result.stdout)
-    assert "Redaction index not found" in result.stderr
-    assert report["legal_hold_mode"] is True
-    assert report["records"] == []
+    out = tmp_path / "proof.json"
+    for extra in ([], ["--output", str(out)]):
+        result = runner.invoke(
+            _redact_app(),
+            ["subject-proof", "alice@example.com", "--db", str(db), "--key", str(key), *extra],
+        )
+        assert result.exit_code == 1, result.output
+        assert result.stdout == ""
+        assert "Redaction index not found" in result.stderr
+    assert not out.exists()
+    assert not db.exists()
 
 
 def test_subject_proof_with_records_and_output_file(
@@ -897,10 +910,11 @@ def test_subject_proof_db_default_from_env(
     """Omitting --db derives db_path from NOVAFABRIC_HOME (lines 90-91)."""
     monkeypatch.setenv("NOVA_PII_PEPPER", "unit-test-pepper")
     monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
+    (tmp_path / "home" / "compliance").mkdir(parents=True)
+    _empty_index(tmp_path / "home" / "compliance" / "redaction_subject_idx.db")
     result = runner.invoke(_redact_app(), ["subject-proof", "carol@example.com"])
     assert result.exit_code == 0, result.output
     report = json.loads(result.stdout)
-    # No index file under the default home -> legal-hold, empty records.
     assert report["records"] == []
 
 
@@ -912,7 +926,7 @@ def test_subject_proof_signing_failure_is_an_error(
     monkeypatch.setenv("NOVA_PII_PEPPER", "unit-test-pepper")
     bad_key = tmp_path / "bad.pem"
     bad_key.write_text("-----BEGIN PRIVATE KEY-----\nnonsense\n-----END PRIVATE KEY-----\n")
-    db = tmp_path / "missing.db"
+    db = _empty_index(tmp_path / "empty.db")
     result = runner.invoke(
         _redact_app(),
         ["subject-proof", "dave@example.com", "--db", str(db), "--key", str(bad_key)],
@@ -932,7 +946,7 @@ def test_subject_proof_signing_failure_writes_no_output_file(
     out = tmp_path / "proof.json"
     result = runner.invoke(
         _redact_app(),
-        ["subject-proof", "dave@example.com", "--db", str(tmp_path / "m.db"),
+        ["subject-proof", "dave@example.com", "--db", str(_empty_index(tmp_path / "m.db")),
          "--key", str(bad_key), "-o", str(out)],
     )
     assert result.exit_code == 1, result.output
@@ -993,7 +1007,7 @@ def test_subject_proof_seals_report_when_novaseal_configured(
     monkeypatch.setenv("NOVAFABRIC_SEAL_CONFIG", str(config_path))
 
     out = tmp_path / "proof.json"
-    db = tmp_path / "missing.db"
+    db = _empty_index(tmp_path / "empty.db")
     result = runner.invoke(
         _redact_app(),
         ["subject-proof", "frank@example.com", "--db", str(db), "--output", str(out)],
@@ -1011,7 +1025,7 @@ def test_subject_proof_with_signing(
     monkeypatch.delenv("NOVAFABRIC_SEAL_CONFIG", raising=False)
     key = tmp_path / "signer.pem"
     _gen_ed25519_key(key)
-    db = tmp_path / "missing.db"  # no records, legal-hold path is fine
+    db = _empty_index(tmp_path / "empty.db")  # an index with no records
     out = tmp_path / "signed_proof.json"
     result = runner.invoke(
         _redact_app(),
@@ -1030,3 +1044,32 @@ def test_subject_proof_with_signing(
     report = json.loads(out.read_text())
     assert "signature" in report
     assert report["signature"]["sig"]
+
+
+@pytest.mark.parametrize(
+    "command", [["approve", "--canonical", "gpt-4o"], ["reject"]], ids=["approve", "reject"]
+)
+@pytest.mark.parametrize("case", ["unknown", "already_resolved"])
+def test_kg_queue_resolving_nothing_exits_1(
+    tmp_path: Path, command: list[str], case: str
+) -> None:
+    from novafabric.kg.review_queue import HumanReviewQueueWriter, ReviewItem
+
+    qdb = tmp_path / "q.db"
+    item = ReviewItem(alias="a", entity_type="model")
+    q = HumanReviewQueueWriter(db_path=qdb)
+    q.enqueue(item)
+    q.reject(item.item_id, resolved_by="first")
+    q.close()
+    item_id = item.item_id if case == "already_resolved" else "no-such-item"
+
+    result = runner.invoke(
+        kg_app,
+        ["entity-queue", command[0], item_id, *command[1:], "--queue-db", str(qdb)],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit)
+    assert "not found or already resolved" in result.output
+    assert "Approved" not in result.output
+    assert "Rejected" not in result.output

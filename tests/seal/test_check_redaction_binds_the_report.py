@@ -27,7 +27,7 @@ from novafabric.cli.main import app
 
 runner = CliRunner()
 
-REPORT = {"subject_id_hmac": "sha256:abc", "records": [], "legal_hold_mode": True}
+REPORT = {"subject_id_hmac": "sha256:abc", "records": []}
 
 
 def _self_signed(tmp_path: Path, name: str) -> tuple[Path, Path, Path]:
@@ -82,6 +82,7 @@ def test_a_seal_over_its_report_verifies_and_says_self_asserted(
     res = _verify("--check-redaction", str(seal), str(report))
     assert res.exit_code == 0, res.output
     assert "covers the report" in res.output
+    assert "intent: authored" in res.output
     assert "SELF-ASSERTED" in res.output
 
 
@@ -121,7 +122,7 @@ def test_a_seal_by_a_key_outside_the_ca_bundle_fails(
 def test_a_seal_of_another_intent_fails(
     sealed_report: tuple[Path, Path, Path], tmp_path: Path
 ) -> None:
-    """A proof report is sealed with intent ``verified``; any other intent is not one."""
+    """A proof report is sealed as ``authored``; an approval of it is not a proof seal."""
     from novafabric.trust.novaseal.config import load_signing_profile
     from novafabric.trust.novaseal.envelope import SigningIntent, bind_intent, create_envelope
 
@@ -129,11 +130,33 @@ def test_a_seal_of_another_intent_fails(
     profile = load_signing_profile()
     assert profile is not None
     payload = json.dumps(
-        bind_intent(json.loads(report.read_bytes()), SigningIntent.AUTHORED),
+        bind_intent(json.loads(report.read_bytes()), SigningIntent.APPROVED),
         sort_keys=True, separators=(",", ":"),
     ).encode()
     seal.write_bytes(create_envelope(
-        payload, profile.key_path, profile.cert_path, intent=SigningIntent.AUTHORED
+        payload, profile.key_path, profile.cert_path, intent=SigningIntent.APPROVED
     ))
     res = _verify("--check-redaction", str(seal), str(report))
     assert res.exit_code == 1, res.output
+
+
+def test_a_seal_written_by_an_earlier_release_still_verifies(
+    sealed_report: tuple[Path, Path, Path],
+) -> None:
+    """Earlier releases sealed proof reports as ``verified``; that evidence stays checkable."""
+    from novafabric.trust.novaseal.config import load_signing_profile
+    from novafabric.trust.novaseal.envelope import SigningIntent, bind_intent, create_envelope
+
+    report, seal, _ = sealed_report
+    profile = load_signing_profile()
+    assert profile is not None
+    payload = json.dumps(
+        bind_intent(json.loads(report.read_bytes()), SigningIntent.VERIFIED),
+        sort_keys=True, separators=(",", ":"),
+    ).encode()
+    seal.write_bytes(create_envelope(
+        payload, profile.key_path, profile.cert_path, intent=SigningIntent.VERIFIED
+    ))
+    res = _verify("--check-redaction", str(seal), str(report))
+    assert res.exit_code == 0, res.output
+    assert "intent: verified" in res.output

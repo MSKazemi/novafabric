@@ -296,3 +296,39 @@ def test_scope_results_are_consistent_with_and_without_the_cache(capsules: Path)
     cold = run_query(plan, capsules, use_cache=False)["rows"]
     warm = run_query(plan, capsules, use_cache=True, rebuild_cache=True)["rows"]
     assert cold == warm
+
+
+# ---------------------------------------------------------------------------
+# D4 — a parent that is not in the directory (still running, or not collected)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def parentless(tmp_path: Path) -> Path:
+    """Two siblings whose parent capsule has not been written."""
+    base = tmp_path / "capsules"
+    base.mkdir()
+    _write_capsule(base, "s1", "error", parent="absent-parent")
+    _write_capsule(base, "s2", "completed", parent="absent-parent")
+    return base
+
+
+def test_tree_keeps_the_siblings_of_a_match_when_the_parent_is_absent(
+    parentless: Path,
+) -> None:
+    result = _run(parentless, "tree")
+    assert result["rows"][0]["count()"] == 2
+    assert result["tree_scope"]["capsules_selected"] == 2
+
+
+@pytest.mark.parametrize("scope", ["root", "tree"])
+def test_an_absent_parent_is_reported_incomplete(parentless: Path, scope: str) -> None:
+    block = _run(parentless, scope)["tree_scope"]
+    assert block["complete"] is False
+    assert [r for r in block["incomplete_reasons"] if "absent-parent" in r]
+
+
+def test_root_scope_still_returns_the_topmost_capsule_present(parentless: Path) -> None:
+    result = _run(parentless, "root")
+    assert result["rows"][0]["count()"] == 1
+    assert result["tree_scope"]["capsules_selected"] == 1

@@ -15,9 +15,11 @@ What each test protects:
 from __future__ import annotations
 
 import json
+import logging
+import re
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 import yaml
@@ -26,9 +28,11 @@ pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from novafabric.query import QueryIndexError  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 from novafabric.serve.authz import ROUTE_SCOPES, Scope  # noqa: E402
 from novafabric.serve.introspect import iter_routes  # noqa: E402
+from novafabric.serve.routers import dashboards as dashboards_module  # noqa: E402
 from novafabric.serve.routers.dashboards import (  # noqa: E402
     DashboardDetailResponse,
     DashboardListResponse,
@@ -338,3 +342,33 @@ def test_widget_data_404_and_refusal(client: TestClient, root: Path) -> None:
     res = _get(client, "/api/dashboard-widgets/new/data")
     assert res.status_code == 422
     assert "Refusing rather than guessing" in res.json()["detail"]
+
+
+_SERVER_PATH = "/srv/nova-private/capsules/RUN-7/model-calls.jsonl"
+
+
+def _raise_index_error(*_args: object, **_kwargs: object) -> NoReturn:
+    raise QueryIndexError(f"{_SERVER_PATH}: not read: [Errno 13] Permission denied")
+
+
+def test_widget_data_index_failure_is_500_without_the_server_path(
+    client: TestClient,
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The index error's text (capsule paths, OS text) goes to the log, not the response."""
+    _write(root, "w.widget.json", _widget("w"))
+    monkeypatch.setattr(dashboards_module, "run_query", _raise_index_error)
+    with caplog.at_level(logging.ERROR, logger="novafabric.serve.safe_errors"):
+        res = _get(client, "/api/dashboard-widgets/w/data")
+    assert res.status_code == 500
+    detail = res.json()["detail"]
+    assert _SERVER_PATH not in res.text
+    assert "Permission denied" not in res.text
+    assert detail.startswith("indexing the capsule store failed")
+    match = re.search(r"error ref ([0-9a-f]{12})", detail)
+    assert match is not None, detail
+    logged = [r.getMessage() for r in caplog.records if match.group(1) in r.getMessage()]
+    assert len(logged) == 1
+    assert _SERVER_PATH in logged[0]

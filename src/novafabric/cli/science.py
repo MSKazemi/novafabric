@@ -166,6 +166,8 @@ def receipt_build(
     ``--write`` replaces capsule.yaml atomically. A NovaSeal-sealed capsule is
     refused (exit 2) unless ``--force-unseal`` is passed — the seal then no
     longer verifies and must be re-issued. A symlinked capsule.yaml is refused.
+    With no digest, seed or declared determinism class there is nothing to
+    record: capsule.yaml is left unchanged and the command says so (exit 0).
 
     \b
     Examples:
@@ -195,21 +197,31 @@ def receipt_build(
         err_console.print(f"[red]Invalid receipt input:[/red] {exc}")
         raise typer.Exit(2) from exc
 
-    if write:
+    # attach_receipt() leaves the manifest unchanged for a receipt with no material.
+    persist = write and receipt.has_material
+    if persist:
         _write_manifest(capsule_dir, attach_receipt(manifest, receipt), force_unseal=force_unseal)
+    nothing_recorded = (
+        f"Nothing to record: no digest, seed or determinism class was given. "
+        f"{_MANIFEST_NAME} was not written."
+    )
 
     body = receipt.model_dump(mode="json", exclude_none=True)
     if json_out:
+        if write and not persist:
+            err_console.print(nothing_recorded, soft_wrap=True)
         print(json.dumps(body, indent=2, sort_keys=True))
         raise typer.Exit(0)
     console.print(f"bound_root: {receipt.bound_root}")
     console.print(f"determinism_class: {receipt.determinism_class}")
     console.print(f"receipt_incomplete: {receipt.receipt_incomplete or '[]'}")
-    if write:
+    if persist:
         console.print(
             f"[green]Wrote[/green] facets.science_provenance.reproducibility_receipt "
             f"to {_MANIFEST_NAME}"
         )
+    elif write:
+        console.print(nothing_recorded, soft_wrap=True)
     else:
         console.print("[dim]Not written. Pass --write to persist.[/dim]")
     _boundary()
@@ -229,8 +241,10 @@ def receipt_verify(
     """Offline-verify a capsule's reproducibility receipt (NF-323).
 
     Recomputes ``bound_root`` from the recorded components and checks that
-    ``receipt_incomplete`` names exactly what is absent. Never re-executes and
-    never asserts the run *is* reproducible (``reproducible_in_fact: null``).
+    ``receipt_incomplete`` names exactly what is absent. When both the receipt
+    and the science facet record a capsule science root, they must be equal.
+    Never re-executes and never asserts the run *is* reproducible
+    (``reproducible_in_fact: null``).
 
     \b
     Examples:
@@ -240,7 +254,11 @@ def receipt_verify(
     from pydantic import ValidationError
 
     from novafabric.science.provenance import ScienceProvenanceError
-    from novafabric.science.reproducibility import receipt_from_capsule, verify_receipt
+    from novafabric.science.reproducibility import (
+        receipt_from_capsule,
+        science_root_from_capsule,
+        verify_receipt,
+    )
 
     capsule_dir = _capsule_dir(capsule)
     manifest = _read_manifest(capsule_dir)
@@ -258,7 +276,7 @@ def receipt_verify(
             _boundary()
         raise typer.Exit(1)
 
-    result = verify_receipt(receipt)
+    result = verify_receipt(receipt, science_root=science_root_from_capsule(manifest))
     failed = not result.ok or (strict and not result.complete)
     if json_out:
         print(json.dumps(result.model_dump(mode="json"), indent=2, sort_keys=True))
@@ -268,6 +286,8 @@ def receipt_verify(
     console.print(f"sealed_into_root: {mark}")
     console.print(f"  declared: {result.declared_root}")
     console.print(f"  expected: {result.expected_root}")
+    root_mark = {None: "not compared", True: "ok", False: "[red]MISMATCH[/red]"}
+    console.print(f"capsule_root_matches: {root_mark[result.capsule_root_matches]}")
     console.print(f"incomplete_declared_correctly: {result.incomplete_declared_correctly}")
     console.print(f"receipt_incomplete: {result.receipt_incomplete or '[]'}")
     console.print(f"determinism_class: {result.determinism_class}")
@@ -397,6 +417,8 @@ def lab_verify(
         return "[green]ok[/green]" if flag else "[red]FAIL[/red]"
 
     console.print(f"experiment_digest_ok: {_mark(result.experiment_digest_ok)}")
+    root_mark = {None: "not compared", True: "ok", False: "[red]MISMATCH[/red]"}
+    console.print(f"capsule_root_matches: {root_mark[result.capsule_root_matches]}")
     console.print(f"instrument_digests_ok: {_mark(result.instrument_digests_ok)}")
     for name in result.tampered_instruments:
         console.print(f"  tampered: {name}", markup=False)

@@ -38,8 +38,17 @@ from novafabric.retention.holds import (
     release_hold as _store_release_hold,
 )
 
-#: Actor recorded in the hash-chained audit log for holds placed/released here.
+#: Prefix of the actor recorded in the hash-chained audit log for holds placed or
+#: released here. The full actor is ``serve-api:<credential fingerprint>``: the
+#: fingerprint ``verify_token`` returns (a digest, never the token), so a release
+#: names the credential that made it. With issued tokens (ADR-0252) more than one
+#: credential can place and release holds; a bare ``serve-api`` named none of them.
 _API_ACTOR = "serve-api"
+
+
+def _actor(credential_fp: str) -> str:
+    """The audit actor for a hold change made with the credential *credential_fp*."""
+    return f"{_API_ACTOR}:{credential_fp}" if credential_fp else _API_ACTOR
 
 
 class PlaceHoldRequest(BaseModel):
@@ -122,7 +131,12 @@ def build_holds_router(
         responses={200: {"model": HoldCreatedResponse}},
         response_model=None,
     )
-    async def create_hold(body: PlaceHoldRequest = Body(...)) -> dict[str, Any]:
+    async def create_hold(
+        body: PlaceHoldRequest = Body(...),
+        # The router-level dependency already ran; FastAPI caches it per request,
+        # so this only reads the fingerprint it returned.
+        credential_fp: Any = Depends(verify_token),
+    ) -> dict[str, Any]:
         for param, val in (("registry", body.registry),):
             if "/" in val or ".." in val:
                 raise HTTPException(
@@ -135,7 +149,10 @@ def build_holds_router(
             raise HTTPException(status_code=422, detail="reason must not be empty")
         try:
             record = place_hold(
-                body.registry, body.reason, body.duration_days, actor=_API_ACTOR
+                body.registry,
+                body.reason,
+                body.duration_days,
+                actor=_actor(str(credential_fp or "")),
             )
         except InvalidRegistryNameError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
@@ -149,12 +166,17 @@ def build_holds_router(
         responses={200: {"model": HoldReleasedResponse}},
         response_model=None,
     )
-    async def release_hold(hold_id: str) -> dict[str, Any]:
+    async def release_hold(
+        hold_id: str,
+        credential_fp: Any = Depends(verify_token),
+    ) -> dict[str, Any]:
         if "/" in hold_id or ".." in hold_id:
             raise HTTPException(status_code=400, detail="invalid hold_id")
         try:
             registries = _store_release_hold(
-                hold_id, actor=_API_ACTOR, extra_roots=legacy_roots
+                hold_id,
+                actor=_actor(str(credential_fp or "")),
+                extra_roots=legacy_roots,
             )
         except InvalidRegistryNameError:
             raise HTTPException(status_code=400, detail="invalid hold_id") from None

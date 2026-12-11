@@ -15,8 +15,14 @@ from rich.console import Console
 from rich.markup import escape
 
 from novafabric import _paths as _nf_paths
-from novafabric._capsule_fs import read_required_capsule_member
+from novafabric._capsule_fs import (
+    read_capsule_text_or_none,
+    read_required_capsule_member,
+    replace_capsule_file,
+)
 from novafabric.capture.secrets import (
+    _RULES,
+    _VALID_STRATEGIES,
     SecretScannerV0,
     recompute_chain_hash,
 )
@@ -70,9 +76,10 @@ def subject_proof_cmd(
         help="Path to write the redaction_proof_report.json.  Defaults to stdout.",
     ),
 ) -> None:
-    """Look up PII redaction proof for a data subject (GDPR Art.17 erasure evidence).
+    """Report the redaction records indexed for a data subject (GDPR Art.17 evidence).
 
-    Returns cryptographic proof that a subject's PII was redacted.
+    Looks the subject up in the local redaction index; capsules are not re-checked.
+    Exits 1 and writes nothing when the index does not exist.
     Requires NOVA_PII_PEPPER env var (same value used during capture).
 
     Scope: single capsule.
@@ -94,38 +101,32 @@ def subject_proof_cmd(
         home = _nf_paths.nova_home()
         db_path = home / "compliance" / "redaction_subject_idx.db"
 
-    report: dict[str, Any]
+    # Without the index nothing was looked up, so there is nothing to report or
+    # sign: "no records" and "no index" are different answers.
     if not db_path.exists():
-        # stderr: without --output, stdout carries the JSON report and nothing else.
         err_console.print(
-            f"[yellow]⚠[/yellow] Redaction index not found at {db_path}. "
-            "No redaction records exist for this subject."
+            f"[red]✗[/red] Redaction index not found at {escape(str(db_path))} — "
+            "no proof written",
+            soft_wrap=True,
         )
-        report = {
-            "subject_id_hmac": subject_hmac,
-            "records": [],
-            "generated_at": datetime.now(timezone.utc).isoformat(),
-            "legal_hold_mode": True,
-        }
-    else:
-        idx = RedactionSubjectIndex(db_path=db_path)
-        with idx:
-            records = idx.lookup_subject(subject_hmac)
+        raise typer.Exit(code=1)
 
-        report = {
-            "subject_id_hmac": subject_hmac,
-            "records": [
-                {
-                    "capsule_id": r.capsule_id,
-                    "field_path": r.field_path,
-                    "legal_basis": r.legal_basis,
-                    "redacted_at_utc": r.redacted_at_utc,
-                }
-                for r in records
-            ],
-            "generated_at": datetime.now(timezone.utc).isoformat(),
-            "legal_hold_mode": True,
-        }
+    with RedactionSubjectIndex(db_path=db_path) as idx:
+        records = idx.lookup_subject(subject_hmac)
+
+    report: dict[str, Any] = {
+        "subject_id_hmac": subject_hmac,
+        "records": [
+            {
+                "capsule_id": r.capsule_id,
+                "field_path": r.field_path,
+                "legal_basis": r.legal_basis,
+                "redacted_at_utc": r.redacted_at_utc,
+            }
+            for r in records
+        ],
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }
 
     # Optionally sign the report.
     if key is not None:
@@ -194,8 +195,10 @@ def _try_seal_proof_report(report_path: Path, proof_bytes: bytes) -> None:
         )
 
         # ADR-0309: the intent is signed inside the payload, not only labelled.
+        # "authored": the signer produced this report from the index; no capsule
+        # was re-checked, so it is not a verification.
         payload = json.dumps(
-            bind_intent(json.loads(proof_bytes), SigningIntent.VERIFIED),
+            bind_intent(json.loads(proof_bytes), SigningIntent.AUTHORED),
             sort_keys=True,
             separators=(",", ":"),
         ).encode("utf-8")
@@ -203,7 +206,7 @@ def _try_seal_proof_report(report_path: Path, proof_bytes: bytes) -> None:
             payload,
             profile.key_path,
             profile.cert_path,
-            intent=SigningIntent.VERIFIED,
+            intent=SigningIntent.AUTHORED,
         )
         seal_path = report_path.with_suffix(".seal.json")
         seal_path.write_bytes(dsse_bytes)
@@ -215,11 +218,43 @@ def _try_seal_proof_report(report_path: Path, proof_bytes: bytes) -> None:
 
 
 def _read_proof(path: Path) -> dict[str, Any]:
-    return json.loads(path.read_text())  # type: ignore[no-any-return]
+    """Read a redaction proof, or exit 2 when it cannot be read or used."""
+    text = read_capsule_text_or_none(path.parent, path.name, operation="nova redact")
+    try:
+        proof = None if text is None else json.loads(text)
+    except (ValueError, RecursionError):
+        proof = None
+    if not isinstance(proof, dict) or not _is_usable_proof(proof):
+        console.print(
+            f"[red]✗[/red] {path.name} cannot be used: expected a regular file "
+            "holding a redaction proof with a findings list"
+        )
+        raise typer.Exit(code=2)
+    return proof
+
+
+def _is_usable_proof(proof: dict[str, Any]) -> bool:
+    findings = proof.get("findings")
+    return (
+        isinstance(findings, list)
+        and all(
+            isinstance(f, dict)
+            and isinstance(f.get("finding_id"), str)
+            and isinstance(f.get("rule_id"), str)
+            for f in findings
+        )
+        and isinstance(proof.get("unsafe_skips", []), list)
+    )
 
 
 def _write_proof(path: Path, proof: dict[str, Any]) -> None:
-    path.write_text(json.dumps(proof, indent=2))
+    # Atomic replace: whatever sits at *path* is replaced, never written through.
+    replace_capsule_file(
+        path.parent,
+        path.name,
+        json.dumps(proof, indent=2).encode("utf-8"),
+        operation="nova redact",
+    )
 
 
 def _parse_overrides(items: list[str]) -> dict[str, str]:
@@ -229,8 +264,19 @@ def _parse_overrides(items: list[str]) -> dict[str, str]:
             raise typer.BadParameter(
                 f"--strategy-override must be 'rule_id:strategy', got {raw!r}"
             )
-        rule_id, strategy = raw.split(":", 1)
-        parsed[rule_id.strip()] = strategy.strip()
+        rule_id, strategy = (part.strip() for part in raw.split(":", 1))
+        # An override for a rule that does not exist would be silently ignored.
+        known = sorted(str(r["id"]) for r in _RULES)
+        if rule_id not in known:
+            raise typer.BadParameter(
+                f"--strategy-override: unknown rule_id {rule_id!r}; known: {', '.join(known)}"
+            )
+        if strategy not in _VALID_STRATEGIES:
+            raise typer.BadParameter(
+                f"--strategy-override: unknown strategy {strategy!r}; "
+                f"expected one of {', '.join(sorted(_VALID_STRATEGIES))}"
+            )
+        parsed[rule_id] = strategy
     return parsed
 
 
@@ -288,16 +334,16 @@ def redact_cmd(
         help="Interactive triage of findings (requires a TTY). Stub in v0.4.",
     ),
 ) -> None:
-    """Re-scan a capsule and redact any detected PII.
+    """Re-scan a capsule and redact any detected secrets.
 
-    Updates redaction-proof.json with a new signed redaction record.
-    Set NOVA_PII_PEPPER to the same value used during the original capture.
+    Matches the built-in credential rules (API keys and tokens) and rewrites
+    redaction-proof.json, which carries a chain hash and no signature.
 
     Scope: single capsule.
 
     \b
     Examples:
-      NOVA_PII_PEPPER=secret nova redact path/to/my-capsule/
+      nova redact path/to/my-capsule/
     """
     proof_path = capsule_dir / "redaction-proof.json"
 
@@ -320,7 +366,7 @@ def redact_cmd(
     )
 
     if metadata_only:
-        if not proof_path.exists():
+        if not os.path.lexists(proof_path):
             console.print(
                 f"[red]✗[/red] missing redaction-proof.json in {capsule_dir}"
             )
@@ -359,7 +405,7 @@ def redact_cmd(
     # Re-scan path: run scanner with optional overrides; carry over unsafe_skips.
     run_id = _run_id_for_capsule(capsule_dir)
     prior_unsafe_skips: list[dict[str, Any]] = []
-    if proof_path.exists() and not clear_unsafe_skips:
+    if os.path.lexists(proof_path) and not clear_unsafe_skips:
         prior = _read_proof(proof_path)
         prior_unsafe_skips = list(prior.get("unsafe_skips", []))
 

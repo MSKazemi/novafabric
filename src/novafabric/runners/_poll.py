@@ -12,12 +12,14 @@ The randomness is for load-spreading only, not security.
 from __future__ import annotations
 
 import logging
+import os
 import random
 import time
 from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
 
+from novafabric.runners import _local
 from novafabric.runners._types import attach_interrupted_result, interrupted_job_result
 
 logger = logging.getLogger(__name__)
@@ -128,9 +130,26 @@ def cancel_on_interrupt(
     ))
 
 
+def _read_log(path: Path, stream: str) -> bytes:
+    """The first :data:`~novafabric.runners._local.OUTPUT_CAP_BYTES` of a job log.
+
+    A job writes as much as it likes to the shared filesystem; the same bound as
+    the local runner's applies to what is read into memory and the capsule.
+    """
+    if not path.exists():
+        return b""
+    cap = _local.OUTPUT_CAP_BYTES
+    with path.open("rb") as log:
+        data = log.read(cap)
+        dropped = os.fstat(log.fileno()).st_size - len(data)
+    if dropped > 0:
+        data += (
+            f"\n[novafabric] {dropped} byte(s) of {stream} not kept "
+            f"(capture keeps the first {cap})\n"
+        ).encode()
+    return data
+
+
 def read_log_pair(stdout_path: Path, stderr_path: Path) -> tuple[bytes, bytes]:
-    """The bytes of a job's stdout and stderr log files; empty for one that is absent."""
-    return (
-        stdout_path.read_bytes() if stdout_path.exists() else b"",
-        stderr_path.read_bytes() if stderr_path.exists() else b"",
-    )
+    """A job's stdout and stderr logs, capped; empty for one that is absent."""
+    return _read_log(stdout_path, "stdout"), _read_log(stderr_path, "stderr")

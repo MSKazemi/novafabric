@@ -1,0 +1,107 @@
+# One violation per Deployment.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pinned-uid
+spec:
+  template:
+    spec:
+      securityContext:
+        runAsUser: 1000
+      containers:
+        - name: app
+          image: example.invalid/app
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pinned-fsgroup
+spec:
+  template:
+    spec:
+      securityContext:
+        fsGroup: 1000
+      containers:
+        - name: app
+          image: example.invalid/app
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: privileged
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          image: example.invalid/app
+          securityContext:
+            privileged: true
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: escalation
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          image: example.invalid/app
+          securityContext:
+            allowPrivilegeEscalation: true
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: added-capability
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          image: example.invalid/app
+          securityContext:
+            capabilities:
+              add: [SYS_ADMIN]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: host-network
+spec:
+  template:
+    spec:
+      hostNetwork: true
+      containers:
+        - name: app
+          image: example.invalid/app
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: host-path
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          image: example.invalid/app
+      volumes:
+        - name: host
+          hostPath:
+            path: /var/log
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: host-port
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          image: example.invalid/app
+          ports:
+            - containerPort: 80
+              hostPort: 80

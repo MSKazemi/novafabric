@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 
 from novafabric.interop.passport import (
     PASSPORT_COMPONENTS,
     ComponentState,
+    PassportDocument,
     PassportStatus,
     build_passport,
 )
@@ -97,3 +99,67 @@ def test_a_present_component_with_an_empty_ref_is_refused(empty: str) -> None:
 def test_six_empty_refs_cannot_make_a_green_passport() -> None:
     with pytest.raises(ValueError, match="empty ref"):
         build_passport(agent_ref="agent@v1", present=dict.fromkeys(PASSPORT_COMPONENTS, ""))
+
+
+# A passport document read from a file is what `nova passport verify` re-derives the status
+# from. An entry build_passport could not have produced used to be skipped or last-wins (or
+# made build_passport raise a bare ValueError inside verify): it is now refused on load.
+
+
+def _doc(components: list[dict[str, object]], status: str = "amber") -> dict[str, object]:
+    return {"agent_ref": "agent@v1", "components": components, "status": status}
+
+
+def test_every_document_build_passport_writes_loads_back_unchanged() -> None:
+    for present, opaque in (
+        ({n: f"sha256:{n}" for n in PASSPORT_COMPONENTS}, ()),
+        ({"identity": "sha256:i"}, ("lineage",)),
+        ({}, ()),
+        ({"aibom": "sha256:a"}, ("identity",)),
+    ):
+        doc = build_passport(agent_ref="agent@v1", present=present, opaque=opaque)
+        assert PassportDocument.model_validate(doc.model_dump(mode="json")) == doc
+
+
+@pytest.mark.parametrize(
+    ("components", "match"),
+    [
+        ([{"name": "not_a_component", "state": "present", "ref": "x"}], "unknown"),
+        (
+            [
+                {"name": "identity", "state": "present", "ref": "sha256:i"},
+                {"name": "identity", "state": "absent"},
+            ],
+            "more than once",
+        ),
+        (
+            [
+                {"name": "identity", "state": "present", "ref": "sha256:i"},
+                {"name": "identity", "state": "opaque"},
+            ],
+            "more than once",
+        ),
+        ([{"name": "identity", "state": "present"}], "without a ref"),
+        ([{"name": "identity", "state": "present", "ref": "  "}], "without a ref"),
+        ([{"name": "identity", "state": "absent", "ref": "sha256:i"}], "carries a ref"),
+        ([{"name": "lineage", "state": "opaque", "ref": "sha256:l"}], "carries a ref"),
+    ],
+)
+def test_a_component_list_build_passport_could_not_write_is_refused(
+    components: list[dict[str, object]], match: str
+) -> None:
+    with pytest.raises(ValidationError, match=match):
+        PassportDocument.model_validate(_doc(components))
+
+
+def test_a_status_that_disagrees_with_the_components_still_loads() -> None:
+    # verify must be able to read it to report the mismatch (exit 3).
+    doc = PassportDocument.model_validate(
+        _doc([{"name": "identity", "state": "present", "ref": "sha256:i"}], status="green")
+    )
+    assert doc.status is PassportStatus.green
+
+
+def test_an_unlisted_component_reads_as_absent() -> None:
+    doc = PassportDocument.model_validate(_doc([], status="red"))
+    assert doc.components == []

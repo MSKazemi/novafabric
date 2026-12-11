@@ -211,16 +211,151 @@ def test_rollup_partial_energy_sums_only_measured_receipts(tmp_path: Path) -> No
     assert block["measured"]["energy"] is True
 
 
-def test_rollup_skips_malformed_and_blank_lines(tmp_path: Path) -> None:
-    """Unparseable lines carry no usable recorded evidence and are skipped."""
+def test_rollup_skips_blank_lines(tmp_path: Path) -> None:
+    """A blank line is not a record: it never changes the rollup."""
     (tmp_path / "model-calls.jsonl").write_text(
-        "not json\n\n"
+        "\n   \n"
         + json.dumps(_model_call(cost={"currency": "USD", "amount": 2.0}))
-        + "\n[1, 2]\n",
+        + "\n\n",
         encoding="utf-8",
     )
     block = budget_block_from_capsule(tmp_path)
     assert block["total_cost"] == {"currency": "USD", "amount": 2.0}
+    assert block["measured"]["cost"] is True
+
+
+@pytest.mark.parametrize("bad_line", ["not json", "[1, 2]", '{"truncated": ', "42"])
+def test_rollup_malformed_line_makes_model_call_dimensions_unmeasured(
+    tmp_path: Path, bad_line: str
+) -> None:
+    """A line that is not a JSON object may have held a cost: the sum is not a total.
+
+    Skipping it used to report the remaining 2.0 as the measured total, which a
+    ceiling of 5.0 certified as under budget even if the lost line cost 100.
+    """
+    (tmp_path / "model-calls.jsonl").write_text(
+        bad_line
+        + "\n"
+        + json.dumps(
+            _model_call(cost={"currency": "USD", "amount": 2.0}, input_tokens=3, output_tokens=4)
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    _write_jsonl(tmp_path / "energy-receipts.jsonl", [_energy_receipt(3600.0)])
+    block = budget_block_from_capsule(tmp_path)
+    assert block["total_cost"] is None
+    assert block["cost_per_run"] is None
+    assert block["tokens"] is None
+    assert block["measured"] == {"cost": False, "energy": True, "tokens": False}
+    # The energy stream is intact, so energy is still measured.
+    assert block["energy_kwh"] == pytest.approx(3600.0 / 3.6e6)
+
+
+def test_rollup_malformed_energy_line_makes_only_energy_unmeasured(tmp_path: Path) -> None:
+    _write_jsonl(
+        tmp_path / "model-calls.jsonl",
+        [_model_call(cost={"currency": "USD", "amount": 1.0}, input_tokens=1, output_tokens=1)],
+    )
+    (tmp_path / "energy-receipts.jsonl").write_text(
+        json.dumps(_energy_receipt(1800.0)) + "\n{oops\n", encoding="utf-8"
+    )
+    block = budget_block_from_capsule(tmp_path)
+    assert block["energy_kwh"] is None
+    assert block["measured"] == {"cost": True, "energy": False, "tokens": True}
+
+
+def test_rollup_non_utf8_stream_does_not_raise(tmp_path: Path) -> None:
+    """Undecodable bytes outside a string break the line: unmeasured, no traceback."""
+    (tmp_path / "model-calls.jsonl").write_bytes(
+        json.dumps(_model_call(cost={"currency": "USD", "amount": 1.0})).encode("utf-8")
+        + b"\n\xff\xfe{\n"
+    )
+    block = budget_block_from_capsule(tmp_path)
+    assert block["total_cost"] is None
+    assert block["measured"]["cost"] is False
+
+
+@pytest.mark.parametrize("literal", ["NaN", "Infinity", "-Infinity", "-1.5", "1e400"])
+def test_rollup_unusable_cost_amount_is_unmeasured(tmp_path: Path, literal: str) -> None:
+    """NaN/Infinity serialise as null in the policy input, and ``null > ceiling`` is
+    false in Rego, so they used to pass any ceiling. A negative amount lowered the sum."""
+    (tmp_path / "model-calls.jsonl").write_text(
+        json.dumps(_model_call(cost={"currency": "USD", "amount": 1.0}))
+        + "\n"
+        + '{"nova.cost": {"currency": "USD", "amount": '
+        + literal
+        + "}}\n",
+        encoding="utf-8",
+    )
+    block = budget_block_from_capsule(tmp_path)
+    assert block["total_cost"] is None
+    assert block["measured"]["cost"] is False
+
+
+def test_rollup_huge_integer_cost_amount_is_unmeasured_not_overflow(tmp_path: Path) -> None:
+    (tmp_path / "model-calls.jsonl").write_text(
+        '{"nova.cost": {"currency": "USD", "amount": 1' + "0" * 400 + "}}\n",
+        encoding="utf-8",
+    )
+    block = budget_block_from_capsule(tmp_path)
+    assert block["total_cost"] is None
+    assert block["measured"]["cost"] is False
+
+
+def test_rollup_sum_overflowing_to_infinity_is_unmeasured(tmp_path: Path) -> None:
+    _write_jsonl(
+        tmp_path / "model-calls.jsonl",
+        [
+            _model_call(cost={"currency": "USD", "amount": 1.5e308}),
+            _model_call(cost={"currency": "USD", "amount": 1.5e308}),
+        ],
+    )
+    block = budget_block_from_capsule(tmp_path)
+    assert block["total_cost"] is None
+    assert block["measured"]["cost"] is False
+
+
+@pytest.mark.parametrize("literal", ["NaN", "-3600.0"])
+def test_rollup_unusable_joules_is_unmeasured(tmp_path: Path, literal: str) -> None:
+    (tmp_path / "energy-receipts.jsonl").write_text(
+        json.dumps(_energy_receipt(7200.0))
+        + "\n"
+        + '{"receipt_id": "r2", "measured_joules": '
+        + literal
+        + "}\n",
+        encoding="utf-8",
+    )
+    block = budget_block_from_capsule(tmp_path)
+    assert block["energy_kwh"] is None
+    assert block["measured"]["energy"] is False
+
+
+def test_rollup_negative_token_count_is_unmeasured(tmp_path: Path) -> None:
+    _write_jsonl(
+        tmp_path / "model-calls.jsonl",
+        [
+            _model_call(cost={"currency": "USD", "amount": 1.0}, input_tokens=500, output_tokens=10),
+            _model_call(input_tokens=-400, output_tokens=0),
+        ],
+    )
+    block = budget_block_from_capsule(tmp_path)
+    assert block["tokens"] is None
+    assert block["measured"]["tokens"] is False
+    # Cost carries its own evidence and is unaffected.
+    assert block["total_cost"] == {"currency": "USD", "amount": 1.0}
+
+
+def test_rollup_does_not_follow_a_linked_stream(tmp_path: Path) -> None:
+    """A planted link reads as no records (unmeasured), like every capsule reader."""
+    elsewhere = tmp_path / "elsewhere.jsonl"
+    _write_jsonl(elsewhere, [_model_call(cost={"currency": "USD", "amount": 9.0})])
+    capsule = tmp_path / "capsule"
+    capsule.mkdir()
+    (capsule / "model-calls.jsonl").symlink_to(elsewhere)
+    block = budget_block_from_capsule(capsule)
+    assert block["total_cost"] is None
+    assert block["measured"]["cost"] is False
 
 
 def test_rollup_cost_per_run_is_independent_copy(tmp_path: Path) -> None:

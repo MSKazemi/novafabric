@@ -109,7 +109,7 @@ MEMBER_PURPOSES: dict[str, str] = {
     ),
     "config.redacted.yaml": (
         "The server config file, with every value under a secret-like key replaced by "
-        "[REDACTED]. Present only when a server config exists and parses."
+        "[REDACTED]. Present only when a server config can be read and parsed."
     ),
     "env.txt": (
         "The NAMES of the NOVAFABRIC_* and NOVA_* environment variables that are set. "
@@ -120,7 +120,8 @@ MEMBER_PURPOSES: dict[str, str] = {
         "registry size and the number of capsules. No capsule is opened."
     ),
     LOGS_README_MEMBER: (
-        "Present when no recent log file was found, saying where the collector looked."
+        "Present when no recent log file was found, or when one was left out (unreadable, "
+        "or over the size limit); says which."
     ),
     "manifest.json": (
         "SHA-256 and size of every other file plus the rule versions in force, so a "
@@ -135,7 +136,10 @@ _LOG_PURPOSE = (
 
 #: Why a static member can be missing, as printed in ``MANIFEST.txt``.
 _ABSENT_REASONS: dict[str, str] = {
-    "config.redacted.yaml": "no server config file was found, or it did not parse as YAML",
+    "config.redacted.yaml": (
+        "no server config file was found, or it could not be read or parsed, "
+        "or it is too large"
+    ),
     LOGS_README_MEMBER: "recent log files were found and are included under logs/",
 }
 

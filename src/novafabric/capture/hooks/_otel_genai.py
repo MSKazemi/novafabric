@@ -29,8 +29,10 @@ native Vertex, native watsonx) are queued as v0.6 sub-track C-3.3b.
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlsplit
 
 from novafabric.capture._jsonable import to_jsonable
+from novafabric.capture.events import url_without_userinfo
 
 # OTel-aligned mapping from request-body keys to semconv attribute names.
 # Both the OpenAI and Anthropic Messages API surface these keys with the
@@ -94,15 +96,54 @@ def _request_messages(value: Any) -> list[Any]:
     return [to_jsonable(m) for m in value]
 
 
+def _with_system(body: dict[str, Any], messages: list[Any]) -> list[Any]:
+    """Anthropic's top-level ``system`` (a string or content blocks) as the
+    leading system message. An unset SDK sentinel is neither, so adds nothing."""
+    system = body.get("system")
+    if "messages" in body and isinstance(system, (str, list, tuple)) and system:
+        return [{"role": "system", "content": to_jsonable(system)}, *messages]
+    return messages
+
+
+def _is_responses_url(url: str) -> bool:
+    try:
+        return urlsplit(url).path.rstrip("/").endswith("/responses")
+    except ValueError:
+        return False
+
+
+def _responses_messages(body: dict[str, Any]) -> list[Any]:
+    """A Responses API request as a message list.
+
+    ``instructions`` is the leading system message and a string ``input`` one
+    user message. A list ``input`` is kept item by item, so
+    ``function_call_output`` items stay readable by replay.
+    """
+    messages: list[Any] = []
+    instructions = body.get("instructions")
+    if isinstance(instructions, str) and instructions:
+        messages.append({"role": "system", "content": instructions})
+    value = body.get("input")
+    if isinstance(value, str):
+        messages.append({"role": "user", "content": value})
+    else:
+        messages.extend(_request_messages(value))
+    return messages
+
+
 def extract_request_attributes(
     body: dict[str, Any],
     *,
     url: str = "",
     gen_ai_system: str = "unknown",
     operation_name: str = "chat",
+    responses_api: bool = False,
 ) -> dict[str, Any]:
     """Extract all semconv-defined ``gen_ai.*`` attributes present in
     an OpenAI-shaped request body.
+
+    A Responses API request (*responses_api*, or a ``/responses`` URL) has no
+    ``messages``: they are built from ``instructions`` and ``input``.
 
     Returns a dict ready to merge into a ``model-calls.jsonl`` record.
     Fields absent from the body are also absent from the returned dict
@@ -112,8 +153,8 @@ def extract_request_attributes(
       - ``gen_ai.system``
       - ``gen_ai.operation.name``
       - ``gen_ai.request.model``
-      - ``gen_ai.response.model``  (mirrors request.model — wire-level
-        hooks cannot know what the response actually said until parsing)
+      - ``gen_ai.response.model``  (mirrors request.model until the recorded
+        reply, when there is one, names the model)
       - ``gen_ai.request.messages``  (defaults to ``[]``)
       - ``gen_ai.response.choices``  (defaults to ``[]``)
       - ``gen_ai.usage.input_tokens``  (defaults to 0)
@@ -130,16 +171,21 @@ def extract_request_attributes(
     body = adapt_body(body, url=url)
 
     model = str(body.get("model", "unknown"))
+    responses = "messages" not in body and (responses_api or _is_responses_url(url))
+    if responses:
+        messages = _responses_messages(body)
+    else:
+        messages = _with_system(body, _request_messages(body.get("messages")))
     attrs: dict[str, Any] = {
         "gen_ai.system": gen_ai_system,
         "gen_ai.operation.name": operation_name,
         "gen_ai.request.model": model,
         "gen_ai.response.model": model,
-        "gen_ai.request.messages": _request_messages(body.get("messages")),
+        "gen_ai.request.messages": messages,
         "gen_ai.response.choices": [],
         "gen_ai.usage.input_tokens": 0,
         "gen_ai.usage.output_tokens": 0,
-        "endpoint": url,
+        "endpoint": url_without_userinfo(url),
     }
 
     # Hugging Face only: say what the request does and does not establish about identity
@@ -156,6 +202,11 @@ def extract_request_attributes(
             value = body[body_key]
             if isinstance(value, expected_type):
                 attrs[attr_name] = value
+
+    # The Responses API names its output limit differently.
+    max_output = body.get("max_output_tokens")
+    if responses and isinstance(max_output, int) and not isinstance(max_output, bool):
+        attrs["gen_ai.request.max_tokens"] = max_output
 
     stops = _extract_stop_sequences(body)
     if stops is not None:

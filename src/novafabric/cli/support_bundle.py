@@ -9,6 +9,7 @@ from typing import Annotated, Optional
 import typer
 from rich.console import Console
 
+from novafabric.cli._markup import safe
 from novafabric.support_bundle import build_support_bundle
 
 console = Console()
@@ -73,14 +74,14 @@ def support_bundle_cmd(
     try:
         result = build_support_bundle(output, log_window_hours=log_window_hours)
     except Exception as exc:  # noqa: BLE001
-        console.print(f"[red]Error:[/red] {exc}")
+        console.print(f"[red]Error:[/red] {safe(exc)}")
         raise typer.Exit(1) from exc
 
-    console.print(f"[green]Support bundle written:[/green] {result.path}")
+    console.print(f"[green]Support bundle written:[/green] {safe(result.path)}")
     console.print("[bold]Members[/bold]")
     for name in result.members:
-        console.print(f"  - {name}")
-    console.print(f"[bold]Manifest SHA-256:[/bold] {result.manifest_sha256}")
+        console.print(f"  - {safe(name)}")
+    console.print(f"[bold]Manifest SHA-256:[/bold] {safe(result.manifest_sha256)}")
     console.print(
         "[yellow]Review before sharing:[/yellow] MANIFEST.txt inside the archive says "
         "what each file is. Redaction is pattern-based; read any logs/ files yourself. "

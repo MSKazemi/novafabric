@@ -8,10 +8,11 @@ import { render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const costReport = vi.fn();
+const costPricing = vi.fn();
 
 vi.mock('@/lib/api', () => ({
   api: {
-    costPricing: vi.fn(async () => ({ pricing: [], source: 's', note: '' })),
+    costPricing: (...a: unknown[]) => costPricing(...a),
     listRuns: vi.fn(async () => ({ runs: [] })),
     costReport: (...a: unknown[]) => costReport(...a),
   },
@@ -20,7 +21,30 @@ vi.mock('@/lib/api', () => ({
 import CostTab from '@/components/dashboard/tabs/CostTab';
 
 describe('CostTab', () => {
-  beforeEach(() => costReport.mockReset());
+  beforeEach(() => {
+    costReport.mockReset();
+    costPricing.mockReset();
+    costPricing.mockResolvedValue({ pricing: [], source: 's', note: '' });
+  });
+
+  it('shows the source the server reports and the cache-read price', async () => {
+    costReport.mockResolvedValue({
+      ok: true, backend: 'capsules', run_id: null, days: 7, note: '', totals: null, by_model: [],
+    });
+    costPricing.mockResolvedValue({
+      pricing: [
+        { model: 'm-cached', input_price_per_1k_usd: 0.003, output_price_per_1k_usd: 0.015, cached_price_per_1k_usd: 0.0003 },
+        { model: 'm-plain', input_price_per_1k_usd: 0.001, output_price_per_1k_usd: 0.002, cached_price_per_1k_usd: null },
+      ],
+      source: 'merged price catalog (test)', note: '',
+    });
+    render(<CostTab />);
+    await waitFor(() => expect(screen.getByText('merged price catalog (test)')).toBeTruthy());
+    expect(screen.getByText('cache read / 1k tokens')).toBeTruthy();
+    expect(screen.getByText('$0.00030')).toBeTruthy();
+    expect(screen.getByText('not set')).toBeTruthy();
+    expect(screen.queryByText(/CostInterceptor/)).toBeNull();
+  });
 
   it('renders a refused report as n/a instead of crashing', async () => {
     costReport.mockResolvedValue({

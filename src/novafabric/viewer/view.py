@@ -15,6 +15,7 @@ spec: ``the private design/spec/capsule-viewer-v0.md``.
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError
@@ -26,6 +27,7 @@ import yaml
 
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_text
 from novafabric.capture.record_roles import logical_model_calls
+from novafabric.lineage._types import node_ref_from_edge_dict
 
 _OPERATION = "nova export --html"
 
@@ -38,17 +40,23 @@ _VERIFY_NOTE = (
 )
 
 
+class CapsuleViewError(ValueError):
+    """``capsule.yaml`` is present but is not UTF-8 YAML."""
+
+
 @dataclass
 class CapsuleViewResult:
     """A built ``CapsuleView`` plus any per-section skip warnings.
 
     ``warnings`` lists sections that were unreadable and therefore skipped
     (the export is read-only and non-blocking per ADR-0140 D6 — a partially
-    readable capsule still produces a file).
+    readable capsule still produces a file). ``skipped`` names those section
+    files, so a renderer never shows one as "none recorded".
     """
 
     view: dict[str, Any]
     warnings: list[str] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
 
 
 def _generator_version() -> str:
@@ -65,7 +73,8 @@ def _int_or_none(value: Any) -> int | None:
     if isinstance(value, int):
         return value
     if isinstance(value, float):
-        return round(value)
+        # json.loads accepts NaN and Infinity; neither is a count.
+        return round(value) if math.isfinite(value) else None
     return None
 
 
@@ -124,16 +133,60 @@ def _score_row(record: dict[str, Any]) -> dict[str, Any]:
     value = record.get("value")
     numeric: float | None = None
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        numeric = float(value)
+        try:
+            number = float(value)
+        except OverflowError:  # an integer too large for a float
+            number = math.inf
+        # NaN/Infinity would make the embedded JSON block invalid.
+        numeric = number if math.isfinite(number) else None
     return {"suite": str(record.get("name", "unknown")), "value": numeric}
+
+
+def _effective_score_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*records* without every one a correction ``supersedes`` (ADR-0119).
+
+    The rule of :func:`novafabric.eval.scores.effective_scores`, applied to raw
+    records so a score row without a ``score_id`` is still shown.
+    """
+    superseded = {s for r in records if isinstance(s := r.get("supersedes"), str)}
+    return [
+        r
+        for r in records
+        if not (isinstance(score_id := r.get("score_id"), str) and score_id in superseded)
+    ]
+
+
+def _node_label(endpoint: Any) -> str:
+    """The reference shown for one lineage edge endpoint, never the endpoint itself.
+
+    Captured edges carry an object (``schemas/lineage-edge.schema.json``); its
+    reference is the one the lineage graph keys the node on. A string endpoint
+    is already a reference.
+    """
+    if isinstance(endpoint, str):
+        return endpoint
+    if not isinstance(endpoint, dict):
+        return "unknown"
+    kind = endpoint.get("kind")
+    ref: Any
+    if kind in ("run", "asset") or (
+        kind == "artifact" and isinstance(endpoint.get("artifact_ref"), dict)
+    ):
+        ref = node_ref_from_edge_dict(endpoint)
+    else:
+        # The graph's fallback for other kinds is the whole object.
+        ref = endpoint.get("ref")
+    if isinstance(ref, str) and ref:
+        return ref
+    return f"{kind}:unknown" if isinstance(kind, str) else "unknown"
 
 
 def _lineage_refs(records: list[dict[str, Any]]) -> dict[str, Any]:
     nodes: list[str] = []
     edges: list[dict[str, str]] = []
     for record in records:
-        source = str(record.get("source", "unknown"))
-        target = str(record.get("target", "unknown"))
+        source = _node_label(record.get("source"))
+        target = _node_label(record.get("target"))
         for node in (source, target):
             if node not in nodes:
                 nodes.append(node)
@@ -142,7 +195,8 @@ def _lineage_refs(records: list[dict[str, Any]]) -> dict[str, Any]:
     return {"nodes": nodes, "edges": edges}
 
 
-def _load_manifest(capsule_dir: Path) -> dict[str, Any]:
+def _load_manifest(capsule_dir: Path) -> dict[str, Any] | None:
+    """The manifest mapping, or ``None`` when ``capsule.yaml`` holds something else."""
     if not capsule_dir.exists():
         raise FileNotFoundError(f"capsule directory not found: {capsule_dir}")
     if not capsule_dir.is_dir():
@@ -151,20 +205,31 @@ def _load_manifest(capsule_dir: Path) -> dict[str, Any]:
         text = read_capsule_text(capsule_dir, "capsule.yaml", operation=_OPERATION)
     except FileNotFoundError:
         raise FileNotFoundError(f"capsule.yaml not found in {capsule_dir}") from None
-    loaded = yaml.safe_load(text)
-    return loaded if isinstance(loaded, dict) else {}
+    except UnicodeDecodeError as exc:
+        raise CapsuleViewError(f"capsule.yaml in {capsule_dir} is not UTF-8 text") from exc
+    try:
+        loaded = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise CapsuleViewError(f"capsule.yaml in {capsule_dir} is not valid YAML") from exc
+    return loaded if isinstance(loaded, dict) else None
 
 
 def build_capsule_view(capsule_dir: str | Path, *, title: str | None = None) -> CapsuleViewResult:
     """Project *capsule_dir* into a ``CapsuleView`` dict (plus skip warnings).
 
     Raises ``FileNotFoundError`` / ``NotADirectoryError`` when the capsule (or
-    its ``capsule.yaml``) is missing. Unreadable *section* files (bad JSONL)
-    are skipped with a warning instead — the view is still produced.
+    its ``capsule.yaml``) is missing, and :class:`CapsuleViewError` when
+    ``capsule.yaml`` is not UTF-8 YAML. Unreadable *section* files (bad JSONL),
+    and a ``capsule.yaml`` that is not a mapping, are skipped with a warning
+    instead — the view is still produced.
     """
     capsule_dir = Path(capsule_dir)
     manifest = _load_manifest(capsule_dir)
     warnings: list[str] = []
+    skipped: list[str] = []
+    if manifest is None:
+        warnings.append("capsule.yaml is not a mapping — capsule header not read")
+        manifest = {}
 
     header: dict[str, Any] = {
         "run_id": str(manifest.get("run_id", capsule_dir.name)),
@@ -188,9 +253,11 @@ def build_capsule_view(capsule_dir: str | Path, *, title: str | None = None) -> 
         except CapsuleEntryError as exc:
             # A link, FIFO or device is never followed: say so, keep the rest.
             warnings.append(f"{filename} not read — section skipped ({exc})")
+            skipped.append(filename)
             return []
         except (ValueError, OSError) as exc:
             warnings.append(f"{filename} unreadable — section skipped ({exc})")
+            skipped.append(filename)
             return []
 
     view: dict[str, Any] = {
@@ -203,7 +270,9 @@ def build_capsule_view(capsule_dir: str | Path, *, title: str | None = None) -> 
             _model_call_row(r) for r in logical_model_calls(_section("model-calls.jsonl"))
         ],
         "tool_calls": [_tool_call_row(r) for r in _section("tool-calls.jsonl")],
-        "scores": [_score_row(r) for r in _section("scores.jsonl")],
+        "scores": [
+            _score_row(r) for r in _effective_score_records(_section("scores.jsonl"))
+        ],
         "lineage_refs": _lineage_refs(_section("lineage.jsonl")),
     }
     if title is not None:
@@ -212,4 +281,4 @@ def build_capsule_view(capsule_dir: str | Path, *, title: str | None = None) -> 
     if warnings:
         notes += " Skipped sections: " + "; ".join(warnings)
     view["notes"] = notes
-    return CapsuleViewResult(view=view, warnings=warnings)
+    return CapsuleViewResult(view=view, warnings=warnings, skipped=skipped)

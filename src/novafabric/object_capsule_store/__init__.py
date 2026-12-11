@@ -28,6 +28,7 @@ from novafabric.object_capsule_store.exceptions import (
     ChainCommitConflict,
     CompressionDictNotFound,
     NovaSealUnavailable,
+    WalDrainerAlreadyRunning,
     WormPolicyViolation,
 )
 from novafabric.object_capsule_store.models import (
@@ -39,16 +40,23 @@ from novafabric.object_capsule_store.models import (
     ReceiptStatus,
     WalEntry,
 )
+from novafabric.object_capsule_store.wal_drainer import (
+    WalDrainer,
+    register_wal_signature_gauges,
+)
 from novafabric.object_capsule_store.zstd_dict import ZstdDictRegistry
 
 __all__ = [
     "ObjectCapsuleStore",
+    "WalDrainer",
+    "register_wal_signature_gauges",
     "ZstdDictRegistry",
     "CASMismatchError",
     "CapsuleHashMismatch",
     "ChainCommitConflict",
     "CompressionDictNotFound",
     "NovaSealUnavailable",
+    "WalDrainerAlreadyRunning",
     "WormPolicyViolation",
     "CapsuleReceipt",
     "IntegrityResult",

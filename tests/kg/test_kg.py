@@ -492,6 +492,58 @@ def test_pipeline_skips_model_call_with_empty_payload_and_no_top_level_model(
     assert pipeline.flush_to_store() == 0
 
 
+@pytest.mark.parametrize(
+    "payload",
+    ['{"model_id": "gpt-4o"}', ["gpt-4o"], 7, True],
+    ids=["json-encoded-string", "list", "int", "bool"],
+)
+@pytest.mark.parametrize("event_type", ["ModelCallCompleted", "ToolCallCompleted", "EndpointRouted"])
+def test_pipeline_skips_event_whose_payload_is_not_a_mapping(
+    pipeline: Any, event_type: str, payload: object
+) -> None:
+    """A payload that is not a mapping used to raise AttributeError (str has no
+    .get), aborting a whole capsule ingest; now the event is skipped."""
+    added = pipeline.ingest_event(
+        {"event_type": event_type, "agent_id": "agent-x", "capsule_id": "", "payload": payload}
+    )
+    assert added is False
+    assert pipeline.flush_to_store() == 0
+
+
+def test_pipeline_top_level_field_wins_over_a_non_mapping_payload(
+    pipeline: Any, kg_store: Any
+) -> None:
+    added = pipeline.ingest_event(
+        {
+            "event_type": "ModelCallCompleted",
+            "agent_id": "agent-top",
+            "model_id": "gpt-4o",
+            "capsule_id": "",
+            "payload": "not an object",
+        }
+    )
+    assert added is True
+    assert pipeline.flush_to_store() == 1
+    assert any(r["model_id"] == "gpt-4o" for r in kg_store.query_agent_models("agent-top"))
+
+
+def test_capsule_ingest_counts_a_non_mapping_payload_line_as_skipped(
+    pipeline: Any, kg_store: Any, tmp_path: Path
+) -> None:
+    from novafabric.kg.capsule_ingest import ingest_capsule_dir
+
+    capsule = tmp_path / "cap"
+    capsule.mkdir()
+    lines = [
+        {"event_type": "ModelCallCompleted", "agent_id": "a1", "payload": '{"model_id": "x"}'},
+        {"event_type": "ModelCallCompleted", "agent_id": "a1", "model_id": "gpt-4o"},
+    ]
+    (capsule / "events.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+    result = ingest_capsule_dir(pipeline, capsule)
+    assert (result.ingested, result.skipped, result.written) == (1, 1, 1)
+    assert any(r["model_id"] == "gpt-4o" for r in kg_store.query_agent_models("a1"))
+
+
 def test_real_producer_to_kg_pipeline_end_to_end(pipeline: Any, kg_store: Any, tmp_path: Path) -> None:
     """ADR-0220 follow-up, full chain: the real producer
     (spool_sink.emit_call_events_from_capsule, reading real model-calls.jsonl/
@@ -1145,3 +1197,55 @@ def test_kg_store_with_disabled_metrics(tmp_path: Path) -> None:
     store.merge_agent("a", "A")
     store.upsert_calls_edge("a", "m", 1, 0, 0.5, "c")
     assert store.get_node_counts()["Agent"] == 1
+
+
+def test_get_status_reports_a_store_without_schema_as_error(tmp_path: Path) -> None:
+    pytest.importorskip("kuzu")
+    from novafabric.kg.store import KGStore
+
+    status = KGStore(tmp_path / "typo.kuzu").get_status()
+
+    assert status["store_health"] == "error"
+    assert status["error"]
+    assert "edge_count" not in status
+    assert "node_counts" not in status
+
+
+def test_kg_status_cli_fails_on_a_store_without_schema(tmp_path: Path) -> None:
+    pytest.importorskip("kuzu")
+    from typer.testing import CliRunner
+
+    from novafabric.cli.kg import kg_app
+
+    result = CliRunner().invoke(kg_app, ["status", "--path", str(tmp_path / "typo.kuzu")])
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "error" in result.output
+    assert "edge_count" not in result.output
+
+
+def test_topology_of_a_store_without_schema_says_it_is_incomplete(tmp_path: Path) -> None:
+    pytest.importorskip("kuzu")
+    from novafabric.kg.store import KGStore
+
+    graph = KGStore(tmp_path / "typo.kuzu").get_topology_graph()
+
+    assert graph["truncated"] is True
+    assert any("query failed" in reason for reason in graph["truncated_reason"])
+
+
+@pytest.mark.parametrize(("label", "merge"), [("Agent", "merge_agent"), ("MCPServer", "merge_mcp_server")])
+def test_merge_without_a_name_keeps_the_existing_name(
+    kg_store: Any, label: str, merge: str
+) -> None:
+    def _name() -> str:
+        rows = kg_store._conn.execute(f"MATCH (n:{label}) RETURN n.name")
+        return str(rows.get_next()[0])
+
+    getattr(kg_store, merge)("node-1", name="Readable")
+    getattr(kg_store, merge)("node-1")
+    assert _name() == "Readable"
+
+    getattr(kg_store, merge)("node-1", name="Renamed")
+    assert _name() == "Renamed"

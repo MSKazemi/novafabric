@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
+import pytest
 from _help_assert import assert_flag_in_help
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -105,6 +107,30 @@ def test_verify_tampered_payload_fails(tmp_path: Path) -> None:
     pub = _public_pem(key, tmp_path / "pub.pem")
     result = runner.invoke(app, ["verify-envelope", str(env_path), "--key", str(pub)])
     assert result.exit_code == 1
+
+
+@pytest.mark.parametrize(
+    "envelope",
+    [
+        [],
+        "envelope",
+        {"payloadType": 5, "payload": "", "signatures": [{"sig": ""}]},
+        {"payloadType": "t", "payload": 5, "signatures": [{"sig": ""}]},
+        {"payloadType": "t", "payload": "", "signatures": ["abc"]},
+        {"payloadType": "t", "payload": "", "signatures": [{"sig": 5}]},
+        {"payloadType": "t", "payload": "", "signatures": []},
+        {"payloadType": "t", "payload": "", "signatures": {"sig": ""}},
+    ],
+)
+def test_malformed_envelope_fails_cleanly(tmp_path: Path, envelope: Any) -> None:
+    key = Ed25519PrivateKey.generate()
+    env_path = tmp_path / "e.json"
+    env_path.write_text(json.dumps(envelope))
+    pub = _public_pem(key, tmp_path / "pub.pem")
+    result = runner.invoke(app, ["verify-envelope", str(env_path), "--key", str(pub)])
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert "FAILED" in result.output and "not a DSSE envelope" in result.output
 
 
 def test_non_ed25519_key_rejected(tmp_path: Path) -> None:

@@ -31,9 +31,9 @@ _SUITES = [
 ]
 
 
-def _result_json() -> bytes:
+def _result_json(suite_id: str) -> bytes:
     return EvalResult(
-        suite_id="s",
+        suite_id=suite_id,
         suite_version="1",
         oci_digest="sha256:" + "d" * 64,
         run_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
@@ -56,7 +56,7 @@ def test_the_container_argv_names_the_mount_point_not_the_host_path(
     capsule = tmp_path / "host-capsule"
     capsule.mkdir()
     with patch.object(
-        DockerRunner, "run_eval_container", return_value=(0, _result_json(), b"")
+        DockerRunner, "run_eval_container", return_value=(0, _result_json(adapter_cls().suite_id()), b"")
     ) as run:
         adapter_cls().run(capsule, {})
     kwargs = run.call_args.kwargs

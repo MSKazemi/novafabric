@@ -52,10 +52,11 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from novafabric._capsule_fs import CapsuleEntryError, read_capsule_text
 from novafabric.query.cache import scan_capsule_dir_cached
 from novafabric.query.errors import QueryError
 from novafabric.query.executor import resolve_time_window
-from novafabric.query.indexer import CallRow, ScoreRow, find_capsule
+from novafabric.query.indexer import CallRow, IndexRows, ScoreRow, find_capsule
 
 SCHEMA_VERSION = "0.1.0"
 
@@ -133,6 +134,20 @@ def _iso(epoch: float) -> str:
 
 
 # ── Collecting run records ────────────────────────────────────────────────
+
+
+def _scan(capsule_dir: str | Path, *, use_cache: bool) -> IndexRows:
+    """The shared scanner's rows, with an unreadable capsule reported as a :class:`CollectError`.
+
+    The scanner raises ``QueryIndexError`` — a ``QueryError``, not a ``ValueError`` — for a
+    capsule whose manifest or records it cannot read (ADR-0129 D3). Every caller of this module
+    handles ``CollectError``, so letting that through ended ``nova drift collect`` in a
+    traceback on one bad capsule.
+    """
+    try:
+        return scan_capsule_dir_cached(capsule_dir, use_cache=use_cache)
+    except QueryError as exc:
+        raise CollectError(f"could not read the capsules under {capsule_dir}: {exc}") from exc
 
 
 def _sum_optional(values: Sequence[float | None]) -> tuple[float | None, int]:
@@ -220,7 +235,8 @@ def collect_runs(
     document-building step that refuses to turn zero samples into a drift record.
 
     Raises:
-        CollectError: if a run records costs in more than one currency.
+        CollectError: if a run records costs in more than one currency, or a capsule under
+            *capsule_dir* has a manifest or record the scanner cannot read.
     """
     now = now or datetime.now(timezone.utc)
     try:
@@ -233,7 +249,7 @@ def collect_runs(
             f"invalid window: {exc}. `since` accepts a duration (`7d`) or a timestamp; "
             "`until` accepts a timestamp only — the same rule `nova query` follows"
         ) from exc
-    rows = scan_capsule_dir_cached(capsule_dir, use_cache=use_cache)
+    rows = _scan(capsule_dir, use_cache=use_cache)
 
     def in_window(created_at: float) -> bool:
         return created_at < until_epoch and (since_epoch is None or created_at >= since_epoch)
@@ -317,7 +333,9 @@ def read_trajectory(capsule: Path) -> list[dict[str, Any]]:
     clear error, never a silent wrong answer.
 
     A capsule with no ``tool-calls.jsonl`` has an empty trajectory, which is not an error — an
-    agent that called no tools is a real observation.
+    agent that called no tools is a real observation. The file is read the way every capsule
+    reader reads (``novafabric._capsule_fs``): a link or a non-regular file is refused rather
+    than followed, so a trajectory is never read from outside the capsule.
 
     ``version`` carries the record's ``tool_version`` (required by
     ``schemas/tool-call.schema.json``, and *"Semver if known; 'unknown' otherwise"*);
@@ -329,16 +347,27 @@ def read_trajectory(capsule: Path) -> list[dict[str, Any]]:
     keep one.
     """
     path = capsule / TOOL_CALLS_FILENAME
-    if not path.is_file():
+    try:
+        text = read_capsule_text(capsule, TOOL_CALLS_FILENAME, operation="nova drift collect")
+    except FileNotFoundError:
         return []
+    except CapsuleEntryError as exc:
+        raise CollectError(
+            f"{path}: not read ({exc}); a link or special file is never followed out of the "
+            "capsule"
+        ) from exc
+    except UnicodeDecodeError as exc:
+        raise CollectError(f"{path}: not UTF-8 text ({exc})") from exc
+    except OSError as exc:
+        raise CollectError(f"{path}: unreadable ({type(exc).__name__}: {exc})") from exc
     calls: list[dict[str, Any]] = []
-    for line_no, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+    for line_no, raw in enumerate(text.splitlines(), start=1):
         line = raw.strip()
         if not line:
             continue
         try:
             record = json.loads(line)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             raise CollectError(
                 f"{path}:{line_no}: invalid tool-call record ({exc}). Skipping it would drop a "
                 "step from the trajectory, and a fingerprint missing a step still looks valid"
@@ -379,20 +408,29 @@ def fingerprint_document(
     the basis — and therefore the signature — without the caller asking.
 
     Raises:
-        CollectError: if a named run has no capsule, if a run has neither trajectory nor score
+        CollectError: if a named run has no capsule, if a capsule's manifest, scores or
+            ``tool-calls.jsonl`` cannot be read, if a run has neither trajectory nor score
             (there is nothing to fingerprint, and a signature over nothing compares equal to
             every other nothing), or if a named score is outside the ``[0, 1]`` the fingerprint
             requires. An out-of-range score is reported, never dropped to make the document valid.
     """
 
     def block(rid: str, what: str) -> dict[str, Any]:
-        capsule = find_capsule(capsule_dir, rid)
+        try:
+            capsule = find_capsule(capsule_dir, rid)
+        except QueryError as exc:
+            raise CollectError(f"could not look up {what} run {rid!r}: {exc}") from exc
         if capsule is None:
             raise CollectError(f"no capsule for {what} run {rid!r} under {capsule_dir}")
         calls = read_trajectory(capsule)
         out: dict[str, Any] = {"run_id": rid, "calls": calls}
         if quality_metric is not None:
-            _, scores = _rows_for(capsule)
+            try:
+                _, scores = _rows_for(capsule)
+            except QueryError as exc:
+                raise CollectError(
+                    f"could not read the scores of {what} run {rid!r}: {exc}"
+                ) from exc
             values = [s.value for s in scores if s.name == quality_metric]
             for value in values:
                 if not 0.0 <= value <= 1.0:

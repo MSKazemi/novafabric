@@ -221,6 +221,32 @@ def test_fingerprint_mismatch_is_not_ok() -> None:
     assert not check.ok
 
 
+#: Spellings of the ``fp:`` namespace that name the same party (upper, full-width).
+FP_SPELLINGS = ["FP", "Fp", "ｆｐ"]
+
+
+@pytest.mark.parametrize("tag", FP_SPELLINGS)
+def test_fingerprint_check_ignores_letter_case_on_mismatch(tag: str) -> None:
+    other = f"human:{tag}:" + "0" * 16
+    rec = _signed(signer=other, to_party=other)
+    check = check_handoff_signature(rec)
+    assert (check.signature, check.key_binding, check.ok) == (
+        "valid",
+        "fingerprint_mismatch",
+        False,
+    )
+    out = record_handoff(_load(P3), rec)
+    assert not out.recorded and out.reason == "handoff signature does not verify"
+
+
+@pytest.mark.parametrize("tag", FP_SPELLINGS)
+def test_fingerprint_check_ignores_letter_case_on_match(tag: str) -> None:
+    own = f"human:{tag}:{FP.upper()}"
+    rec = _signed(signer=own, to_party=own)
+    check = check_handoff_signature(rec)
+    assert (check.signature, check.key_binding, check.ok) == ("valid", "fingerprint_match", True)
+
+
 def test_garbage_signature_bytes_are_invalid() -> None:
     body = _signed().model_dump(exclude_none=True)
     body["sig"] = "ed25519:" + "A" * 86

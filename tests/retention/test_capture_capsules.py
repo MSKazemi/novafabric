@@ -426,3 +426,98 @@ def test_a_linked_redaction_manifest_names_no_subject(tmp_path: Path) -> None:
     (d / "redaction_manifest.json").symlink_to(planted)
     [item] = enumerate_capsules(tmp_path / "capsules")
     assert item.pii_subject_refs == []
+
+
+# ---------------------------------------------------------------------------
+# deletion_mode is re-read at apply time, like holds and WORM (ADR-0134 D4)
+# ---------------------------------------------------------------------------
+#
+# The bug: the apply-time re-check re-read holds and worm.db but not the policy
+# files, so `deletion_mode: prohibited` set while the confirmation prompt waited
+# (or during a long sweep) did not stop a purge the plan had found due.
+
+
+def _apply_after(ws: Path, monkeypatch: pytest.MonkeyPatch, at_prompt: object) -> dict:
+    def confirm(*_: object, **__: object) -> bool:
+        at_prompt()  # type: ignore[operator]
+        return True
+
+    monkeypatch.setattr("typer.confirm", confirm)
+    result = _invoke("apply", "--registry", REGISTRY, "--json")
+    assert result.exit_code == 0, result.output
+    return json.loads(result.stdout[result.stdout.index("{"):])
+
+
+def test_a_prohibition_set_at_the_prompt_still_wins(
+    ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _policy(ws / "cwd", opt_in=True)
+
+    def prohibit() -> None:
+        path.write_text(path.read_text().replace("deletion_mode: defensible", "deletion_mode: prohibited"))
+
+    payload = _apply_after(ws, monkeypatch, prohibit)
+    assert _cap(ws, "cap-yaml").is_dir() and _cap(ws, "cap-json").is_dir()
+    assert {(r["item_id"], r["outcome"], r["reason"]) for r in payload["held"]} == {
+        ("cap-json", "skipped", "deletion_prohibited"),
+        ("cap-yaml", "skipped", "deletion_prohibited"),
+    }
+
+
+def test_a_prohibiting_copy_that_appears_at_the_prompt_still_wins(
+    ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second copy (the swept capsule base's ../registries/<r>/) counts too."""
+    _policy(ws / "cwd", opt_in=True)
+
+    def add_copy() -> None:
+        copy = ws / "home" / "registries" / REGISTRY / "retention-policy.yaml"
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_text("registry: prod\nretention_days: 30\ndeletion_mode: prohibited\n")
+
+    payload = _apply_after(ws, monkeypatch, add_copy)
+    assert _cap(ws, "cap-yaml").is_dir() and _cap(ws, "cap-json").is_dir()
+    assert {r["reason"] for r in payload["held"]} == {"deletion_prohibited"}
+
+
+def test_a_policy_that_breaks_at_the_prompt_fails_closed(
+    ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _policy(ws / "cwd", opt_in=True)
+
+    payload = _apply_after(ws, monkeypatch, lambda: path.write_text("registry: [unclosed\n"))
+    assert _cap(ws, "cap-yaml").is_dir() and _cap(ws, "cap-json").is_dir()
+    reasons = {r["reason"] for r in payload["held"]}
+    assert len(reasons) == 1
+    assert next(iter(reasons)).startswith("retention_policy_unavailable: ")
+
+
+def test_an_unchanged_defensible_policy_still_purges(
+    ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The re-check is not a blanket refusal: nothing changed, so the purge runs."""
+    _policy(ws / "cwd", opt_in=True)
+    _apply_after(ws, monkeypatch, lambda: None)
+    assert not _cap(ws, "cap-yaml").exists() and not _cap(ws, "cap-json").exists()
+
+
+def test_a_deeply_nested_policy_at_the_prompt_fails_closed_with_its_code(
+    ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """yaml.safe_load raises RecursionError on deep nesting; it is a policy that
+    cannot be read, not a generic re-check failure."""
+    path = _policy(ws / "cwd", opt_in=True)
+
+    payload = _apply_after(ws, monkeypatch, lambda: path.write_text("[" * 5000))
+    assert _cap(ws, "cap-yaml").is_dir() and _cap(ws, "cap-json").is_dir()
+    reasons = {r["reason"] for r in payload["held"]}
+    assert reasons == {f"retention_policy_unavailable: {path}: RecursionError"}
+
+
+def test_a_deeply_nested_policy_refuses_the_plan_without_a_traceback(ws: Path) -> None:
+    path = _policy(ws / "cwd", opt_in=True)
+    path.write_text("[" * 5000)
+    result = _invoke("plan", "--registry", REGISTRY)
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit)
+    assert "retention_policy_unavailable" in result.output

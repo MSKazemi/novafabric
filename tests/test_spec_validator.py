@@ -1,8 +1,14 @@
+import io
 from pathlib import Path
 
 import pytest
+from rich.console import Console
 
-from novafabric.spec.validator import SpecValidationError, validate_spec
+from novafabric.spec.validator import (
+    SpecValidationError,
+    print_spec_error,
+    validate_spec,
+)
 
 
 def test_valid_model_spec(valid_model_yaml: Path) -> None:
@@ -241,3 +247,77 @@ def test_hint_for_enum_with_expected_ctx() -> None:
     result = _hint_for_error(error)
     assert result is not None
     assert "foo, bar, baz" in result
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'novafabric_spec_version: "1"\nasset_type: tool\nname: a\nname: b\nversion: 1.0.0\n',
+        'novafabric_spec_version: "1"\nasset_type: tool\nname: a\nversion: 1.0.0\n'
+        "tags:\n  team: x\n  team: y\n",
+    ],
+)
+def test_duplicate_yaml_key_is_refused(tmp_path: Path, text: str) -> None:
+    path = tmp_path / "spec.yaml"
+    path.write_text(text)
+    with pytest.raises(SpecValidationError, match="duplicate key"):
+        validate_spec(path)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"name: caf\xe9\n",
+        b"name: 2026-13-45\n",
+        b"name: " + b"1" * 5000 + b"\n",
+        b"name: " + b"[" * 5000 + b"]" * 5000 + b"\n",
+    ],
+    ids=["not-utf8", "impossible-date", "huge-int", "deep-nesting"],
+)
+def test_unparseable_file_is_a_named_error(tmp_path: Path, content: bytes) -> None:
+    path = tmp_path / "spec.yaml"
+    path.write_bytes(content)
+    with pytest.raises(SpecValidationError, match="YAML parse error"):
+        validate_spec(path)
+
+
+def test_a_directory_is_a_named_error(tmp_path: Path) -> None:
+    with pytest.raises(SpecValidationError, match="Cannot read"):
+        validate_spec(tmp_path)
+
+
+def test_a_utf8_bom_still_validates(tmp_path: Path) -> None:
+    path = tmp_path / "spec.yaml"
+    path.write_bytes(
+        b'\xef\xbb\xbfnovafabric_spec_version: "1"\r\nasset_type: tool\r\n'
+        b"name: caf\xc3\xa9\r\nversion: 1.0.0\r\n"
+    )
+    assert validate_spec(path).name == "café"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ['name: a\n"[/x]": 1\n', 'name: a\n"[/x]": 1\n"[/x]": 2\n'],
+    ids=["unknown-key", "duplicate-key"],
+)
+def test_markup_like_input_is_printed_literally(tmp_path: Path, text: str) -> None:
+    path = tmp_path / "spec.yaml"
+    path.write_text(
+        'novafabric_spec_version: "1"\nasset_type: tool\nversion: 1.0.0\n' + text
+    )
+    with pytest.raises(SpecValidationError) as exc_info:
+        validate_spec(path)
+    out = io.StringIO()
+    print_spec_error(Console(file=out, width=200), path, exc_info.value)
+    assert "[/x]" in out.getvalue()
+
+
+def test_yaml_merge_key_override_still_validates(tmp_path: Path) -> None:
+    path = tmp_path / "spec.yaml"
+    path.write_text(
+        'novafabric_spec_version: "1"\nasset_type: tool\nname: a\nversion: 1.0.0\n'
+        "extensions:\n"
+        "  base: &base {owner: x, tier: one}\n"
+        "  derived:\n    <<: *base\n    tier: two\n"
+    )
+    assert validate_spec(path).extensions["derived"] == {"owner": "x", "tier": "two"}

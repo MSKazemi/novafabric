@@ -18,9 +18,11 @@
 to two overlay profiles:
 
 * the **NIST GenAI Profile** (NIST AI 600-1) four focus areas — Governance, Content
-  Provenance, Pre-deployment Testing, Incident Disclosure — each backed by one of the
-  base report's RMF functions, so a focus area is *auto-evidenced* when the base report
-  carries a score for its RMF function; and
+  Provenance, Pre-deployment Testing, Incident Disclosure — each listed under one of the
+  base report's RMF functions; a focus area is *auto-evidenced* only when the base report
+  carries a positive, recorded metric that measures that area (Governance: GV-1.1;
+  Pre-deployment Testing: MS-2.5, MS-2.6; Content Provenance and Incident Disclosure have
+  none and need their evidence kind); and
 * the **CSA Agentic Profile** subcategory actions (agent identity, tool authorization,
   action governance, memory integrity, human oversight, incident response), mapped to the
   governance evidence present for the deployment.
@@ -42,8 +44,8 @@ from pydantic import BaseModel, Field
 from novafabric.compliance.export.nist_rmf import NISTRMFReport
 from novafabric.compliance.export.provenance import EvidenceSource
 
-#: NIST GenAI Profile focus areas, each anchored to a base RMF function whose presence in
-#: the shipped ``NISTRMFReport`` auto-evidences the area, plus a fallback evidence kind.
+#: NIST GenAI Profile focus areas, each listed under a base RMF function, plus a fallback
+#: evidence kind. Which base metrics auto-evidence an area is :data:`_AREA_METRICS`.
 NIST_GENAI_FOCUS_AREAS: tuple[dict[str, str], ...] = (
     {"id": "governance", "title": "Governance", "rmf_function": "GOVERN",
      "evidence_kind": "governance_policy"},
@@ -84,10 +86,26 @@ _EVIDENCING_METHODS = frozenset({
 })
 
 
-def _function_evidenced(report: NISTRMFReport, rmf_function: str) -> bool:
-    """True when *rmf_function* has a positive metric read from a recorded artifact."""
+#: The base-report metrics that bear on each focus area. A metric evidences only the
+#: area it measures, not every area that shares its RMF function: the MANAGE function's
+#: one recorded metric is MG-2.2 (a count of PII redaction records), which says nothing
+#: about content marking or incident disclosure, yet one redaction entry used to mark
+#: both evidenced. Those two areas have no base metric and are evidenced only by their
+#: evidence kind.
+_AREA_METRICS: dict[str, frozenset[str]] = {
+    "governance": frozenset({"GV-1.1"}),
+    "content_provenance": frozenset(),
+    "predeployment_testing": frozenset({"MS-2.5", "MS-2.6"}),
+    "incident_disclosure": frozenset(),
+}
+
+
+def _area_evidenced(report: NISTRMFReport, area_id: str) -> bool:
+    """True when a metric that measures *area_id* is positive and read from a recorded
+    artifact."""
+    metric_ids = _AREA_METRICS.get(area_id, frozenset())
     return any(
-        m.rmf_function == rmf_function
+        m.metric_id in metric_ids
         and m.measurement_method in _EVIDENCING_METHODS
         and m.value is not None
         and m.value > 0
@@ -160,9 +178,9 @@ def build_genai_csa_profile(
 ) -> GenAiCsaProfileReport:
     """Map a base NIST-RMF report to the GenAI + CSA Agentic profiles.
 
-    A GenAI focus area is ``evidenced`` when the base report carries a positive metric for
-    its RMF function read from a recorded artifact (extending the shipped evidence) **or**
-    its evidence kind is in
+    A GenAI focus area is ``evidenced`` when the base report carries a positive metric that
+    measures that area (:data:`_AREA_METRICS`), read from a recorded artifact (extending the
+    shipped evidence), **or** its evidence kind is in
     ``present_evidence``. A CSA subcategory is ``evidenced`` when its evidence kind is
     present. Anything in ``declared`` is ``declared`` (operator-asserted, unbacked); the
     rest is an honest ``not_evidenced`` gap.
@@ -177,8 +195,9 @@ def build_genai_csa_profile(
             area_id=area["id"],
             evidence_kind=area["evidence_kind"],
             # A score is never None for GOVERN/MANAGE: they always carry default
-            # metrics. Only a metric read from a recorded artifact evidences.
-            auto_evidenced=_function_evidenced(rmf_report, rmf_function),
+            # metrics. Only a metric that measures this area, read from a recorded
+            # artifact, evidences it.
+            auto_evidenced=_area_evidenced(rmf_report, area["id"]),
             present=present,
             declared=declared_set,
         )

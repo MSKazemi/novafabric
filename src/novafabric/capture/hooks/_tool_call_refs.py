@@ -26,6 +26,10 @@ logger = logging.getLogger(__name__)
 
 #: Reverse-DNS extension key: tool-call entries dropped because they had no name.
 TOOL_CALLS_DROPPED_EXT = "io.novafabric.tool_calls_dropped"
+#: ``{block type: count}`` of reply blocks the record does not keep.
+CONTENT_BLOCKS_NOT_RECORDED_EXT = "io.novafabric.content_blocks_not_recorded"
+_KEPT_BLOCK_TYPES = frozenset({"text", "tool_use"})
+_MAX_BLOCK_TYPES = 16
 
 
 def _get(obj: Any, key: str) -> Any:
@@ -115,3 +119,24 @@ def note_dropped_tool_calls(record: dict[str, Any], dropped: int) -> None:
         record.get("gen_ai.system", "model"),
         TOOL_CALLS_DROPPED_EXT,
     )
+
+
+def note_unrecorded_blocks(record: dict[str, Any], content: Any) -> None:
+    """Name, by type and count only, the reply blocks this record does not keep.
+
+    A record holds the text and tool calls of a reply. Anything else (thinking,
+    server tool blocks, ...) is absent from the capsule and from mocked replay;
+    without this marker the record reads as the whole reply.
+    """
+    if not isinstance(content, (list, tuple)):
+        return
+    counts: dict[str, int] = {}
+    for block in content:
+        kind = _get(block, "type")
+        if not isinstance(kind, str) or kind in _KEPT_BLOCK_TYPES:
+            continue
+        if kind not in counts and len(counts) >= _MAX_BLOCK_TYPES:
+            kind = "other"
+        counts[kind] = counts.get(kind, 0) + 1
+    if counts:
+        record.setdefault("extensions", {})[CONTENT_BLOCKS_NOT_RECORDED_EXT] = counts

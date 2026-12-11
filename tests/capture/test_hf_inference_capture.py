@@ -345,7 +345,7 @@ def test_hugging_face_records_are_no_more_and_no_less_permissive_than_openais(ca
     _post(client, url="https://api.openai.com/v1/chat/completions")
     hf, oa = _calls(capsule)
     assert hf["gen_ai.request.messages"] == oa["gen_ai.request.messages"]
-    assert hf["gen_ai.usage.input_tokens"] == oa["gen_ai.usage.input_tokens"] == 0
+    assert hf["gen_ai.usage.input_tokens"] == oa["gen_ai.usage.input_tokens"] == 3
 
 
 # ── replay: capture only, said in code and in the matrix ─────────────────────
@@ -359,8 +359,9 @@ def test_a_hugging_face_record_is_a_generic_wire_call_with_its_response(capsule:
     assert is_replayable_model_call(record) is True
     wire = record["extensions"]["io.novafabric.wire.response"]
     assert json.loads("".join(wire["chunks"]))["model"] == "acme/tiny-x"
-    # The parsed gen_ai fields still make no claim about the reported model (no decoder).
-    assert record["gen_ai.response.model"] == "acme/tiny"
+    # The OpenAI-shaped reply names its model; the HF identity block stays request-only.
+    assert record["gen_ai.response.model"] == "acme/tiny-x"
+    assert record["extensions"]["io.novafabric.model_identity"]["reported_model"] is None
 
 
 def test_the_replay_support_matrix_states_hugging_face_is_served_by_the_generic_engine() -> None:

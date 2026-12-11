@@ -298,3 +298,95 @@ def test_metric_added_by_the_candidate_is_ignored() -> None:
     candidate = _make_result(metrics=[_make_metric("accuracy", 0.90), _make_metric("f1", 0.7)])
     report = RegressionDetector().compare(baseline=baseline, candidate=candidate)
     assert report.comparable is True and report.missing_metrics == []
+
+
+# ── Missing evidence is never "no regression" ───────────────────────────────
+
+def test_zero_width_intervals_do_not_hide_a_drop() -> None:
+    """All passes against all failures: both intervals have no width."""
+    baseline = _make_result(
+        metrics=[_make_metric("accuracy", 1.0)],
+        statistical_context=StatisticalContext(sample_size=100, confidence_interval=[1.0, 1.0]),
+    )
+    candidate = _make_result(
+        metrics=[_make_metric("accuracy", 0.0)],
+        statistical_context=StatisticalContext(sample_size=100, confidence_interval=[0.0, 0.0]),
+    )
+    report = RegressionDetector().compare(baseline=baseline, candidate=candidate)
+    assert report.regression_detected is True
+    assert report.metrics[0].p_value is None
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf")])
+@pytest.mark.parametrize("side", ["baseline", "candidate"])
+def test_a_non_finite_value_cannot_be_compared(side: str, value: float) -> None:
+    results = {
+        "baseline": _make_result(),
+        "candidate": _make_result(),
+        side: _make_result(metrics=[_make_metric("accuracy", value)]),
+    }
+    report = RegressionDetector().compare(**results)
+    assert report.comparable is False
+    assert "accuracy" in report.summary and "Cannot compare" in report.summary
+
+
+@pytest.mark.parametrize("side", ["baseline", "candidate"])
+def test_a_nan_confidence_interval_cannot_be_compared(side: str) -> None:
+    """Finite values with a NaN interval give a NaN p-value, not a pass."""
+    nan = float("nan")
+    contexts = {
+        "baseline": StatisticalContext(sample_size=100, confidence_interval=[0.9, 1.0]),
+        "candidate": StatisticalContext(sample_size=100, confidence_interval=[0.0, 0.1]),
+        side: StatisticalContext(sample_size=100, confidence_interval=[nan, nan]),
+    }
+    report = RegressionDetector().compare(
+        baseline=_make_result(
+            metrics=[_make_metric("accuracy", 1.0)], statistical_context=contexts["baseline"]
+        ),
+        candidate=_make_result(
+            metrics=[_make_metric("accuracy", 0.0)], statistical_context=contexts["candidate"]
+        ),
+    )
+    assert report.comparable is False
+    assert "accuracy" in report.summary and "Cannot compare" in report.summary
+
+
+@pytest.mark.parametrize(
+    "interval",
+    [[0.0, float("inf")], [float("-inf"), float("inf")], [float("-inf"), 1.0]],
+)
+@pytest.mark.parametrize("side", ["baseline", "candidate"])
+def test_an_infinite_interval_bound_cannot_be_compared(
+    side: str, interval: list[float]
+) -> None:
+    """An unbounded interval gives p=0.5 for any drop, which is not a pass."""
+    contexts = {
+        "baseline": StatisticalContext(sample_size=100, confidence_interval=[0.9, 1.0]),
+        "candidate": StatisticalContext(sample_size=100, confidence_interval=[0.0, 0.1]),
+        side: StatisticalContext(sample_size=100, confidence_interval=interval),
+    }
+    report = RegressionDetector().compare(
+        baseline=_make_result(
+            metrics=[_make_metric("accuracy", 1.0)], statistical_context=contexts["baseline"]
+        ),
+        candidate=_make_result(
+            metrics=[_make_metric("accuracy", 0.0)], statistical_context=contexts["candidate"]
+        ),
+    )
+    assert report.comparable is False
+    assert "accuracy" in report.summary and "Cannot compare" in report.summary
+
+
+def test_an_unused_infinite_interval_does_not_block_the_comparison() -> None:
+    """Below ``min_samples`` the relative rule decides and never reads the interval."""
+    ctx = StatisticalContext(sample_size=2, confidence_interval=[0.0, float("inf")])
+    report = RegressionDetector(min_samples=5).compare(
+        baseline=_make_result(
+            metrics=[_make_metric("accuracy", 1.0)], statistical_context=ctx
+        ),
+        candidate=_make_result(
+            metrics=[_make_metric("accuracy", 0.0)], statistical_context=ctx
+        ),
+    )
+    assert report.comparable is True
+    assert report.regression_detected is True

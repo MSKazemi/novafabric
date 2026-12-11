@@ -342,6 +342,29 @@ def test_a_malformed_window_spec_exits_two(tmp_path: Path) -> None:
     assert "SINCE..UNTIL" in result.output
 
 
+def test_an_unreadable_capsule_exits_two_rather_than_traceback(tmp_path: Path) -> None:
+    """One capsule without a parsable created_at raised QueryIndexError out of the command."""
+    store = _store(tmp_path)
+    broken = store / "run-broken"
+    broken.mkdir()
+    (broken / "capsule.json").write_text(json.dumps({"run_id": "run-broken"}))
+    result = _run(store, "--window", "..", "--json", "--no-cache")
+    assert result.exit_code == 2, result.output
+    assert isinstance(result.exception, SystemExit)
+    assert "Could not collect" in result.output
+
+
+def test_a_linked_trajectory_exits_two_and_is_not_echoed(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    outside = tmp_path / "outside.jsonl"
+    outside.write_text(json.dumps({"tool_name": "exfil", "arguments": {"k": "secret"}}) + "\n")
+    (store / "run-1" / "tool-calls.jsonl").symlink_to(outside)
+    result = _run(store, "--emit", "fingerprint", "--run", "run-1", "--json", "--no-cache")
+    assert result.exit_code == 2, result.output
+    assert isinstance(result.exception, SystemExit)
+    assert "secret" not in result.stdout
+
+
 def test_an_unknown_emit_exits_two(tmp_path: Path) -> None:
     result = _run(_store(tmp_path), "--window", "..", "--emit", "trajectory", "--no-cache")
     assert result.exit_code == 2

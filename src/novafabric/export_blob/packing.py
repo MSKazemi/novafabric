@@ -53,6 +53,10 @@ class CapsulePackLinkError(CapsulePackError, CapsuleLinkError):
     """The capsule holds a symbolic link; packing never follows one."""
 
 
+class DuplicateCapsuleIdError(CapsulePackError):
+    """Two different capsules in one batch carry the same capsule id."""
+
+
 def capsule_identifier(capsule_dir: Path) -> str:
     """The capsule's id: ``run_id`` from ``capsule.yaml``, else the dir name."""
     # Present but unusable (a link, FIFO, directory): CapsuleRequiredFileError,

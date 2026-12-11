@@ -7,7 +7,8 @@
   report artifact with an inline-SVG chart where the registry declares one.
   HTML needs nothing; PDF lazily imports WeasyPrint (optional extra) and
   degrades to ``501`` with the install hint when absent, mirroring the
-  compliance renderer's pattern.
+  compliance renderer's pattern, and to ``501`` with a system-library hint
+  when WeasyPrint is installed but Pango/GObject cannot be loaded.
 - ``GET /api/reports/{alert-digest,api-key-inventory,dashboard-audit,
   compliance-posture}?format=json|csv`` — plain data routes for the R4
   registry-only reports, mirroring the legacy ``app.py`` report routes'
@@ -28,6 +29,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 
+from novafabric.report.generator import PDF_LIBS_HINT
 from novafabric.serve.http_cache import conditional_json
 from novafabric.serve.report_registry import REPORTS, ReportSpec
 from novafabric.serve.reports import rows_to_csv
@@ -163,6 +165,11 @@ def build_report_export_router(
             from weasyprint import HTML  # noqa: PLC0415
         except ImportError as exc:
             raise HTTPException(status_code=501, detail=_PDF_HINT) from exc
+        except OSError as exc:
+            # WeasyPrint dlopens Pango/GObject while it is imported and raises OSError
+            # when they are missing (pip cannot install them). The static hint carries
+            # no loader text, so no library path on the server reaches the client.
+            raise HTTPException(status_code=501, detail=PDF_LIBS_HINT) from exc
         pdf_bytes = HTML(string=html).write_pdf()
         return Response(
             content=pdf_bytes,

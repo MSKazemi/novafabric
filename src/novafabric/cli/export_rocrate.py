@@ -6,6 +6,8 @@ from typing import Annotated, Optional
 import typer
 from rich.console import Console
 
+from novafabric.cli._markup import safe
+
 console = Console()
 
 
@@ -48,7 +50,7 @@ def export_rocrate_cmd(
         written = export_ro_crate(capsule_dir, out_path)
     except (FileNotFoundError, NotADirectoryError, CapsuleEntryError) as exc:
         # CapsuleEntryError: the capsule holds a symlink, never followed.
-        console.print(f"[red]x[/red] {exc}")
+        console.print(f"[red]x[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
 
-    console.print(f"[green]✓[/green] RO-Crate v1.1 written to {written}")
+    console.print(f"[green]✓[/green] RO-Crate v1.1 written to {safe(written)}")

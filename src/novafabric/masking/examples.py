@@ -50,7 +50,10 @@ class EmailMasker:
         replacement = str(
             context.masker_config.get("replacement", _DEFAULT_REPLACEMENT)
         )
-        masked = _EMAIL_RE.sub(replacement, value)
+        # A callable, not the string: ``re.sub`` reads a string replacement as a
+        # template, so ``\g<0>`` would re-insert the address (recorded as masked)
+        # and a stray backslash would raise on every value.
+        masked = _EMAIL_RE.sub(lambda _m: replacement, value)
         if masked == value:
             return UNCHANGED
         return masked

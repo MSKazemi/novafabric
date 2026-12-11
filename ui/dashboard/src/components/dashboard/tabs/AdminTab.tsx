@@ -59,7 +59,11 @@ export default function AdminTab() {
   }, [load]);
 
   if (loading) return <Loading />;
-  if (error) return <ErrorBox message={error} onRetry={load} />;
+  // Only a failed FIRST load replaces the tab. A failed reload (the 30 s poll, or the
+  // reload after issuing or revoking a token) must not unmount the tab: that closed the
+  // issue dialog showing the one-time token value, so a token that WAS issued was lost
+  // and looked failed, inviting a second one.
+  if (error && !tokensData) return <ErrorBox message={error} onRetry={load} />;
 
   const sessionFp = tokensData?.session_token_fingerprint ?? '—';
   const tokens = tokensData?.tokens ?? [];
@@ -72,6 +76,18 @@ export default function AdminTab() {
           Token and role management for this NovaFabric server session.
         </p>
       </div>
+
+      {error && (
+        <div role="alert" className="flex items-center justify-between gap-3 rounded border border-[var(--color-status-failure)] bg-[var(--color-danger-tint)] px-3 py-2 text-xs font-mono text-[var(--color-status-failure)]">
+          <span>
+            Refresh failed ({error}). The tokens and roles below are from the last successful
+            load and may not be current.
+          </span>
+          <button type="button" onClick={() => void load()} className="underline shrink-0">
+            retry
+          </button>
+        </div>
+      )}
 
       {/* Session info */}
       <Panel>

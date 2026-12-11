@@ -60,6 +60,7 @@ from novafabric.replay._contract import (
     NestedCoverage,
     is_replayable_model_call,
     is_replayable_model_error,
+    refused_surface,
 )
 
 Servability = Literal["servable", "not_servable", "metadata", "transport"]
@@ -255,7 +256,10 @@ def served_surface_help_items() -> tuple[str, ...]:
 
 def is_servable(record: Any) -> bool:
     """Some row of :data:`SERVED_SURFACES` serves this (logical) record."""
-    return isinstance(record, dict) and any(s.serves(record) for s in SERVED_SURFACES)
+    return (
+        isinstance(record, dict) and refused_surface(record) is None
+        and any(s.serves(record) for s in SERVED_SURFACES)
+    )
 
 
 def is_metadata_call(record: Any) -> bool:
@@ -320,6 +324,23 @@ def covered_not_servable_records(
         if outer is not None:
             out.append((record, outer))
     return out
+
+
+def refused_surfaces(
+    records: Sequence[Any], coverage: NestedCoverage = NO_COVERAGE,
+) -> dict[str, int]:
+    """``{SDK method: count}`` of the unservable calls made through a method the
+    dispatcher refuses (:func:`~novafabric.replay._contract.refused_surface`)."""
+    out: dict[str, int] = {}
+    for record in not_servable_records(records, coverage):
+        surface = refused_surface(record)
+        if surface is not None:
+            out[surface] = out.get(surface, 0) + 1
+    return out
+
+
+def describe_refused(refused: Mapping[str, int]) -> str:
+    return f"made through {', '.join(refused)}, which mocked replay does not serve"
 
 
 def system_of(record: Any) -> str:

@@ -138,3 +138,9 @@ A 10-leaf + 1-hub + 1-mock-KMS + 1-Kafka reference deployment is available at
 cd deploy/hpc/test-cluster
 docker compose up -d
 ```
+
+The published ports (NATS `4222`, `7422`, `8222`; mock KMS `8443`; Kafka `9092`) are bound
+to `127.0.0.1`, because no service in this stack asks for credentials. Containers reach
+each other by service name over the Compose network. To reach a port from another machine,
+use an SSH tunnel (`ssh -L 4222:127.0.0.1:4222 <docker-host>`). Do not use this file as a
+model for a real cluster hub.

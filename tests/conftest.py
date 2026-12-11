@@ -1,9 +1,11 @@
 import contextlib
 import os
 import shutil
+import subprocess
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import _cli_command_cache
 import _live_audit_guard
@@ -206,6 +208,25 @@ def _fail_on_live_audit_log_access(_live_audit_log_guard: None) -> Iterator[None
     violations = _live_audit_guard.take_violations()
     if violations:
         pytest.fail("; ".join(violations), pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+def _docker_run_follows_a_faked_subprocess_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A test that fakes ``subprocess.run`` also answers the Docker runner's ``docker run``.
+
+    The runner starts that one client with ``Popen`` so it can cap the output. While
+    ``subprocess.run`` is not faked, the real function is used.
+    """
+    from novafabric.runners import _docker
+
+    real_run, real_bounded = subprocess.run, _docker._run_bounded
+
+    def route(argv: list[str], *, timeout: float, env: dict[str, str]) -> Any:
+        if subprocess.run is real_run:
+            return real_bounded(argv, timeout=timeout, env=env)
+        return subprocess.run(argv, capture_output=True, timeout=timeout, env=env), {}
+
+    monkeypatch.setattr(_docker, "_run_bounded", route)
 
 
 @pytest.fixture(autouse=True)

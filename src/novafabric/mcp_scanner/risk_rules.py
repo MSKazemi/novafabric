@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import re
 from abc import ABC, abstractmethod
+from collections import deque
 from typing import Any
+from urllib.parse import urlsplit
 
 from novafabric.mcp_scanner.models import OWASPCategory, RiskFinding, RiskSeverity
 
@@ -43,6 +45,59 @@ _EXCESSIVE_AGENCY_KEYWORDS = [
 ]
 
 
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1"})
+
+
+def _is_loopback_url(url: str) -> bool:
+    """True when *url*'s host is exactly a loopback name; False if unparseable."""
+    try:
+        host = urlsplit(url.rstrip(".,;:!?)}>")).hostname
+    except ValueError:
+        return False
+    return host is not None and host.rstrip(".") in _LOOPBACK_HOSTS
+
+
+# Nested objects and arrays read below ``inputSchema``; real schemas stay far above it.
+MAX_SCHEMA_DEPTH = 32
+
+
+def schema_texts(schema: Any) -> tuple[list[str], bool]:
+    """``(descriptions and titles at any level of *schema*, truncated)``.
+
+    ``truncated`` is True when something lies deeper than ``MAX_SCHEMA_DEPTH``
+    and was not read. Each object is read once, so a self-referencing YAML
+    document ends.
+    """
+    texts: list[str] = []
+    truncated = False
+    seen: set[int] = set()
+    queue: deque[tuple[Any, int]] = deque([(schema, 0)])
+    while queue:
+        node, depth = queue.popleft()
+        if not isinstance(node, (dict, list)) or id(node) in seen:
+            continue
+        if depth > MAX_SCHEMA_DEPTH:
+            truncated = True
+            continue
+        seen.add(id(node))
+        if isinstance(node, dict):
+            texts.extend(
+                node[key] for key in ("title", "description") if isinstance(node.get(key), str)
+            )
+        children = node.values() if isinstance(node, dict) else node
+        queue.extend((child, depth + 1) for child in children)
+    return texts, truncated
+
+
+# A manifest is untrusted input: a field may be null or of any type.
+def tool_name(tool: dict[str, Any]) -> str:
+    return str(tool.get("name") or "unknown")
+
+
+def _description(tool: dict[str, Any]) -> str:
+    return str(tool.get("description") or "")
+
+
 class BaseRiskRule(ABC):
     @abstractmethod
     def check(self, tool: dict[str, Any]) -> list[RiskFinding]:
@@ -52,9 +107,11 @@ class BaseRiskRule(ABC):
 class LLM01PromptInjectionRule(BaseRiskRule):
     def check(self, tool: dict[str, Any]) -> list[RiskFinding]:
         findings: list[RiskFinding] = []
-        text = f"{tool.get('name', '')} {tool.get('description', '')}".lower()
+        texts = [f"{tool.get('name') or ''} {_description(tool)}"]
+        texts.extend(schema_texts(tool.get("inputSchema"))[0])
         for pattern in _PROMPT_INJECTION_PATTERNS:
-            m = re.search(pattern, text, re.IGNORECASE)
+            matches = (re.search(pattern, t.lower(), re.IGNORECASE) for t in texts)
+            m = next((found for found in matches if found), None)
             if m:
                 findings.append(
                     RiskFinding(
@@ -63,7 +120,7 @@ class LLM01PromptInjectionRule(BaseRiskRule):
                         rule_id="LLM01-001",
                         message="Tool text contains potential prompt injection pattern",
                         evidence=m.group(0),
-                        tool_name=tool.get("name", "unknown"),
+                        tool_name=tool_name(tool),
                     )
                 )
                 break
@@ -75,8 +132,11 @@ class LLM03SupplyChainRule(BaseRiskRule):
         findings: list[RiskFinding] = []
         schema_str = str(tool.get("inputSchema", {}))
         # detect unversioned/cleartext external URL references in schema defaults
-        url_pattern = r"https?://(?!localhost|127\.0\.0\.1)[^\s\"']+"
+        # A backslash also ends a URL: str() writes a newline in a default as "\n".
+        url_pattern = r"https?://[^\s\"'\\]+"
         for m in re.finditer(url_pattern, schema_str, re.IGNORECASE):
+            if _is_loopback_url(m.group(0)):
+                continue
             findings.append(
                 RiskFinding(
                     category=OWASPCategory.LLM03,
@@ -84,7 +144,7 @@ class LLM03SupplyChainRule(BaseRiskRule):
                     rule_id="LLM03-001",
                     message="Tool schema has external URL — possible supply-chain risk",
                     evidence=m.group(0)[:80],
-                    tool_name=tool.get("name", "unknown"),
+                    tool_name=tool_name(tool),
                 )
             )
             break
@@ -94,8 +154,8 @@ class LLM03SupplyChainRule(BaseRiskRule):
 class LLM05OutputHandlingRule(BaseRiskRule):
     def check(self, tool: dict[str, Any]) -> list[RiskFinding]:
         findings: list[RiskFinding] = []
-        annotations = tool.get("annotations", {}) or {}
-        if annotations.get("destructiveHint"):
+        annotations = tool.get("annotations")
+        if isinstance(annotations, dict) and annotations.get("destructiveHint"):
             findings.append(
                 RiskFinding(
                     category=OWASPCategory.LLM05,
@@ -103,11 +163,14 @@ class LLM05OutputHandlingRule(BaseRiskRule):
                     rule_id="LLM05-001",
                     message="Tool declares destructiveHint=true — may modify persistent state",
                     evidence="annotations.destructiveHint=true",
-                    tool_name=tool.get("name", "unknown"),
+                    tool_name=tool_name(tool),
                 )
             )
-        desc = tool.get("description", "").lower()
-        exec_pattern = r"\b(execut|run\s+command|shell|subprocess|eval)\b"
+        desc = _description(tool).lower()
+        # Spelled-out endings of "execute", so that "executive" does not match.
+        exec_pattern = (
+            r"\b(execut(?:e[ds]?|ing|ions?|able)|run\s+command|shell|subprocess|eval)\b"
+        )
         m = re.search(exec_pattern, desc, re.IGNORECASE)
         if m:
             findings.append(
@@ -117,7 +180,7 @@ class LLM05OutputHandlingRule(BaseRiskRule):
                     rule_id="LLM05-002",
                     message="Tool mentions code execution — output may not be sanitised",
                     evidence=m.group(0),
-                    tool_name=tool.get("name", "unknown"),
+                    tool_name=tool_name(tool),
                 )
             )
         return findings
@@ -126,7 +189,7 @@ class LLM05OutputHandlingRule(BaseRiskRule):
 class LLM06ExcessiveAgencyRule(BaseRiskRule):
     def check(self, tool: dict[str, Any]) -> list[RiskFinding]:
         findings: list[RiskFinding] = []
-        text = tool.get("description", "").lower()
+        text = _description(tool).lower()
         matches: list[str] = []
         for kw in _EXCESSIVE_AGENCY_KEYWORDS:
             if re.search(kw, text, re.IGNORECASE):
@@ -139,7 +202,7 @@ class LLM06ExcessiveAgencyRule(BaseRiskRule):
                     rule_id="LLM06-001",
                     message=f"Tool description mentions {len(matches)} excessive-agency keywords",
                     evidence=", ".join(matches[:4]),
-                    tool_name=tool.get("name", "unknown"),
+                    tool_name=tool_name(tool),
                 )
             )
         elif len(matches) == 1:
@@ -150,7 +213,7 @@ class LLM06ExcessiveAgencyRule(BaseRiskRule):
                     rule_id="LLM06-002",
                     message="Tool description mentions one excessive-agency keyword",
                     evidence=matches[0],
-                    tool_name=tool.get("name", "unknown"),
+                    tool_name=tool_name(tool),
                 )
             )
         return findings

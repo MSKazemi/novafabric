@@ -135,6 +135,42 @@ def test_xray_without_a_masking_pipeline_is_empty_not_404(client: TestClient) ->
     assert r.json()["fields"] == []
 
 
+def test_xray_reports_masker_findings_and_errors(client: TestClient, tmp_path: Path) -> None:
+    _capsule(
+        tmp_path / "capsules",
+        "01HXAY7M5JZ8R7K4P9DPBYK2WM",
+        proof={
+            "findings": [],
+            "masker_findings": [{"target_ref": "env.ID", "redaction_strategy": "mask"}],
+            "masker_errors": [
+                {"target_ref": "env.NOTE", "reason": "timeout", "action_taken": "drop"}
+            ],
+        },
+    )
+    body = _get(client, "/api/runs/01HXAY7M5JZ8R7K4P9DPBYK2WM/redaction-xray").json()
+    assert {f["path"]: f["state"] for f in body["fields"]} == {
+        "env.ID": "redacted",
+        "env.NOTE": "unknown",
+    }
+    assert body["masking_failures"] == [
+        {"path": "env.NOTE", "reason": "timeout", "action_taken": "drop"}
+    ]
+
+
+@pytest.mark.parametrize("content", ["{not json", "[]", '{"findings": {"a": 1}}'])
+def test_xray_reports_an_unreadable_proof_as_a_failure(
+    client: TestClient, tmp_path: Path, content: str
+) -> None:
+    cap = _capsule(tmp_path / "capsules", "01HXAY7M5JZ8R7K4P9DPBYK2WN")
+    (cap / "redaction-proof.json").write_text(content)
+
+    r = _get(client, "/api/runs/01HXAY7M5JZ8R7K4P9DPBYK2WN/redaction-xray")
+
+    assert r.status_code == 200, r.text
+    assert r.json()["masking_failures"][0]["reason"] == "unreadable_proof"
+    assert r.json()["coverage"] == 0.0
+
+
 # ---------------------------------------------------------------------------
 # Auth + unknown capsules
 # ---------------------------------------------------------------------------

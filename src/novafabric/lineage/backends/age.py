@@ -12,6 +12,12 @@ This is an *optional alternative engine*: the at-scale tier is already satisfied
 (ADR-0053, benchmark cleared 2026-05-16) and the plain-Postgres backend. AGE is here for
 deployments that standardise on the AGE extension. Threading: one locked connection; a production
 variant should pool.
+
+Query bound: the read queries (``provenance``, ``blast_radius``, each
+``replay_chain`` step) run in their own transaction under ``SET LOCAL statement_timeout``, exactly
+as in the Postgres backend (default 30 s, ``NOVAFABRIC_PG_STATEMENT_TIMEOUT_MS`` or the
+``statement_timeout_ms`` argument; ``0`` disables it). A variable-length ``MATCH`` has no visited
+set, so this bound matters more here. A cancelled query raises ``LineageQueryTimeoutError``.
 """
 
 from __future__ import annotations
@@ -20,10 +26,12 @@ import json
 import threading
 from typing import Any
 
+from novafabric._pg_statement_timeout import resolve_statement_timeout_ms
 from novafabric.lineage._types import (
     LineageEdge,
     node_from_edge_dict,
 )
+from novafabric.lineage.backends.postgres import bounded_read
 from novafabric.lineage.store import AbstractLineageStore, NodeRow
 
 _GRAPH = "lineage"
@@ -56,9 +64,17 @@ def _to_node_row(agtype_value: Any) -> NodeRow:
 class AGELineageStore(AbstractLineageStore):
     """Apache AGE (Postgres graph extension) lineage backend."""
 
-    def __init__(self, dsn: str, site_id: str = "local") -> None:
+    def __init__(
+        self,
+        dsn: str,
+        site_id: str = "local",
+        *,
+        statement_timeout_ms: int | None = None,
+    ) -> None:
         import psycopg  # local import: psycopg + a live AGE-enabled Postgres are required
 
+        # Resolved before connecting, so a bad explicit value fails with no connection.
+        self.statement_timeout_ms = resolve_statement_timeout_ms(statement_timeout_ms)
         self._dsn = dsn
         self.site_id = site_id
         self._lock = threading.Lock()
@@ -85,7 +101,15 @@ class AGELineageStore(AbstractLineageStore):
     # Cypher helpers
     # ------------------------------------------------------------------
 
-    def _cypher(self, query: str, params: dict[str, Any], *, columns: int = 1) -> list[Any]:
+    def _cypher(
+        self,
+        query: str,
+        params: dict[str, Any],
+        *,
+        columns: int = 1,
+        bounded: bool = True,
+    ) -> list[Any]:
+        """Run one openCypher statement; a read (*bounded*) runs under the statement timeout."""
         # AGE requires the graph name as a *literal* (not a bound parameter), so it
         # is inlined from the module constant ``_GRAPH`` (never user input). Cypher
         # parameters are passed as a single agtype argument and referenced as $name.
@@ -98,6 +122,8 @@ class AGELineageStore(AbstractLineageStore):
             args = ()
         with self._lock:
             self._prepare_session(self._conn)
+            if bounded:
+                return bounded_read(self._conn, self.statement_timeout_ms, sql, args)
             rows = self._conn.execute(sql, args).fetchall()
         return rows
 
@@ -119,6 +145,7 @@ class AGELineageStore(AbstractLineageStore):
                     "ref": node.ref,
                     "payload": json.dumps(node.payload),
                 },
+                bounded=False,
             )
         self._cypher(
             "MATCH (a:LNode {node_id: $src}), (b:LNode {node_id: $tgt}) "
@@ -130,6 +157,7 @@ class AGELineageStore(AbstractLineageStore):
                 "edge_id": edge.edge_id,
                 "edge_type": edge.edge_type,
             },
+            bounded=False,
         )
 
     def provenance(self, run_id: str, depth: int) -> list[NodeRow]:

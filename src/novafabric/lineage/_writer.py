@@ -42,6 +42,21 @@ def _output_artifact_ref(entry: object, run_id: str) -> dict[str, Any] | None:
     return ref
 
 
+def _json_object(line: str) -> dict[str, Any] | None:
+    """The JSON object on *line*, or ``None`` for anything else.
+
+    A line that is valid JSON but not an object (``null``, a string, a list) is
+    skipped like a torn line. It used to raise ``AttributeError`` on ``.get``,
+    and capture's best-effort lineage step then wrote no ``lineage.jsonl`` at
+    all: every edge of the run, and its run node, were lost for one line.
+    """
+    try:
+        record = json.loads(line)
+    except (ValueError, RecursionError):  # torn, or nested past the parser's stack
+        return None
+    return record if isinstance(record, dict) else None
+
+
 class LineageWriter:
     """Infer a capsule's lineage edges and write them to ``lineage.jsonl``.
 
@@ -95,13 +110,17 @@ class LineageWriter:
             line = line.strip()
             if not line:
                 continue
-            try:
-                record: dict[str, Any] = json.loads(line)
-            except json.JSONDecodeError:
+            record = _json_object(line)
+            if record is None:
                 continue
             asset_ref = record.get("asset_ref", "")
             registry = record.get("registry", "local")
-            if not asset_ref:
+            # A non-string ref or registry would be stringified into the node
+            # ref (L14). Not defaulted to "local": that would merge the record
+            # into a real local asset's node.
+            if not isinstance(asset_ref, str) or not asset_ref:
+                continue
+            if not isinstance(registry, str) or not registry:
                 continue
             # C-1.1 — propagate status_at_consumption into edge facets when
             # the consumption record was written with that field present.
@@ -172,12 +191,11 @@ class LineageWriter:
             line = line.strip()
             if not line:
                 continue
-            try:
-                record: dict[str, Any] = json.loads(line)
-            except json.JSONDecodeError:
+            record = _json_object(line)
+            if record is None:
                 continue
             path = record.get("path", "")
-            if not path:
+            if not isinstance(path, str) or not path:
                 continue
             edges.append(
                 LineageEdge(
@@ -203,11 +221,13 @@ class LineageWriter:
         if capsule_text is None:
             return None
         try:
-            manifest: dict[str, Any] = yaml.safe_load(capsule_text) or {}
+            manifest: Any = yaml.safe_load(capsule_text) or {}
         except Exception:
             return None
-        original_run_id: str = manifest.get("replay_of_run_id", "") or ""
-        if not original_run_id:
+        if not isinstance(manifest, dict):
+            return None
+        original_run_id = manifest.get("replay_of_run_id", "") or ""
+        if not isinstance(original_run_id, str) or not original_run_id:
             return None
         return LineageEdge(
             edge_type="replayed_from",

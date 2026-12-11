@@ -21,6 +21,7 @@ import secrets
 from datetime import datetime, timezone
 from pathlib import Path
 
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
@@ -31,7 +32,11 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from pydantic import BaseModel
 
 from novafabric._paths import nova_home
-from novafabric._safe_path import write_private_file
+from novafabric._safe_path import (
+    UnsafePathSegmentError,
+    require_path_segment,
+    write_private_file,
+)
 
 _CHAIN_INFO = b"novaseal-ratchet-v1"
 _SIGNING_INFO = b"novaseal-ratchet-v1-signing"
@@ -73,7 +78,17 @@ def ratchet_dir() -> Path:
 
 
 def _state_path(state_dir: Path, node_id: str) -> Path:
-    return state_dir / f"{node_id}.json"
+    """``<state_dir>/<node_id>.json``; *node_id* must be one safe path segment.
+
+    ``nova serve`` already refuses an unsafe node id; the CLI and library callers
+    did not, so ``--node-id ../../x`` wrote a chain key outside the ratchet
+    directory.
+    """
+    try:
+        segment = require_path_segment(node_id, "node_id")
+    except UnsafePathSegmentError as exc:
+        raise RatchetError(str(exc)) from exc
+    return state_dir / f"{segment}.json"
 
 
 def _registry_path(state_dir: Path) -> Path:
@@ -147,12 +162,17 @@ def load_state(node_id: str, state_dir: Path | None = None) -> RatchetState:
             f"no ratchet state for node {node_id!r}; run `nova seal ratchet init`"
         )
     try:
-        return RatchetState.model_validate_json(path.read_text())
+        state = RatchetState.model_validate_json(path.read_text())
+        # A chain key that is not 32 hex-encoded bytes would only fail later,
+        # as a bare ValueError traceback from rotate() or RatchetSigner.
+        if len(bytes.fromhex(state.chain_key_hex)) != 32:
+            raise ValueError("chain key is not 32 bytes")
     except (OSError, ValueError) as exc:
         # The file name only: this message reaches `nova serve` callers.
         raise RatchetError(
             f"corrupt ratchet state for node {node_id!r} ({path.name})"
         ) from exc
+    return state
 
 
 def init_ratchet(
@@ -162,6 +182,14 @@ def init_ratchet(
     directory = state_dir if state_dir is not None else ratchet_dir()
     if _state_path(directory, node_id).exists():
         raise RatchetError(f"ratchet state already exists for node {node_id!r}")
+    # A lost state file must not restart the chain: a second epoch-0 key for the
+    # same node makes the registry name two keys for one (node, epoch), and the
+    # registry's latest epoch would then refuse every new seal as a rollback.
+    if EpochRegistry(directory).records(node_id):
+        raise RatchetError(
+            f"the epoch registry already has keys for node {node_id!r} but its "
+            "state file is missing; restore the state from backup or use a new node id"
+        )
     chain_key = seed if seed is not None else secrets.token_bytes(32)
     state = RatchetState(
         node_id=node_id,
@@ -237,28 +265,61 @@ class EpochRegistry:
         )
 
     def records(self, node_id: str | None = None) -> list[EpochRecord]:
+        """Registry rows, optionally for one node.
+
+        Raises:
+            RatchetError: the registry cannot be read or a line is not a valid
+                record. A damaged registry is never read as "fewer epochs": that
+                would weaken :meth:`check_monotonic`.
+        """
         if not self._path.exists():
             return []
+        try:
+            text = self._path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise RatchetError(
+                f"epoch registry unreadable ({self._path.name}): {type(exc).__name__}"
+            ) from exc
         records: list[EpochRecord] = []
-        for line in self._path.read_text().splitlines():
+        for lineno, line in enumerate(text.splitlines(), start=1):
             line = line.strip()
             if not line:
                 continue
-            record = EpochRecord.model_validate_json(line)
+            try:
+                record = EpochRecord.model_validate_json(line)
+            except ValueError as exc:
+                raise RatchetError(
+                    f"corrupt epoch registry ({self._path.name}, line {lineno})"
+                ) from exc
             if node_id is None or record.node_id == node_id:
                 records.append(record)
         return records
 
     def public_key(self, node_id: str, epoch: int) -> Ed25519PublicKey:
-        for record in self.records(node_id):
-            if record.epoch == epoch:
-                key = serialization.load_pem_public_key(
-                    record.public_key_pem.encode()
-                )
-                if not isinstance(key, Ed25519PublicKey):
-                    raise RatchetError("registry entry is not an Ed25519 key")
-                return key
-        raise RatchetError(f"no registry entry for {node_id!r} epoch {epoch}")
+        """The registered public key of *node_id* at *epoch*.
+
+        Raises:
+            RatchetError: no entry, more than one entry (the registry names two
+                keys for one epoch, so neither is the key), or an entry that is
+                not an Ed25519 PEM public key.
+        """
+        matches = [r for r in self.records(node_id) if r.epoch == epoch]
+        if not matches:
+            raise RatchetError(f"no registry entry for {node_id!r} epoch {epoch}")
+        if len({r.public_key_pem for r in matches}) > 1:
+            raise RatchetError(
+                f"epoch registry names {len(matches)} different keys for "
+                f"{node_id!r} epoch {epoch}"
+            )
+        try:
+            key = serialization.load_pem_public_key(matches[0].public_key_pem.encode())
+        except (ValueError, UnsupportedAlgorithm) as exc:
+            raise RatchetError(
+                f"registry entry for {node_id!r} epoch {epoch} is not a PEM public key"
+            ) from exc
+        if not isinstance(key, Ed25519PublicKey):
+            raise RatchetError("registry entry is not an Ed25519 key")
+        return key
 
     def latest_epoch(self, node_id: str) -> int | None:
         epochs = [r.epoch for r in self.records(node_id)]

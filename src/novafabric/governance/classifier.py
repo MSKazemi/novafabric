@@ -16,7 +16,7 @@
 Deterministic, rules-based classification against:
   - EU AI Act (Regulation EU 2024/1689) — prohibited / high-risk / limited / minimal
   - NIST AI RMF 600-1 — low / medium / high / critical impact
-  - OMB M-24-10 — rights-impacting, safety-impacting, high-impact-without-oversight,
+  - OMB M-24-10 — rights-impacting, safety-impacting, high-impact-oversight-unknown,
                    inventory-required flags
 """
 
@@ -67,8 +67,13 @@ def _keyword_match(text_corpus: str, keywords: list[str]) -> bool:
     return _keyword_hits(text_corpus, keywords) >= 1
 
 
+def _domain_key(domain: str) -> str:
+    """Case-folded domain with spaces and hyphens read as ``_`` (the vocabulary form)."""
+    return re.sub(r"[\s_-]+", "_", domain.strip().lower())
+
+
 def _domain_match(record_domain: str, domains: list[str]) -> bool:
-    return record_domain.lower() in [d.lower() for d in domains]
+    return _domain_key(record_domain) in [_domain_key(d) for d in domains]
 
 
 def _build_corpus(record: AISystemRecord) -> str:
@@ -350,6 +355,10 @@ class RiskTierClassifier:
             lines.append(f"OMB M-24-10 flags: {', '.join(omb_flags)}.")
         else:
             lines.append("No OMB M-24-10 flags triggered.")
+        for flag in omb_flags:
+            finding = self._omb_vocab["flags"][flag].get("finding")
+            if finding:
+                lines.append(f"Finding: {finding}")
 
         lines.append(f"Vocabularies used: {self._vocab_version}.")
         return "\n".join(lines)

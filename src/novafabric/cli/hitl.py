@@ -185,7 +185,7 @@ def _load_or_exit(ref: str) -> tuple[dict[str, Any], ConversationFacet | None]:
         capsule = _load_capsule(ref)
         return capsule, _load_facet(capsule)
     except CapsuleLoadError as exc:
-        err_console.print(f"[red]Error:[/red] {exc}", markup=True, highlight=False)
+        err_console.print(f"[red]Error:[/red] {escape(str(exc))}", markup=True, highlight=False)
         raise typer.Exit(EXIT_DEFECTIVE) from exc
 
 
@@ -248,14 +248,18 @@ def thread_show(
     else:
         console.print(f"Conversation: {len(turns)} turn(s)", highlight=False)
         for t in facet.turns:
-            parent = f" <- {t.parent_turn_id}" if t.parent_turn_id else ""
+            # Capsule values are escaped: turn ids and identity refs may hold
+            # "[...]", which Rich would otherwise read as markup (a "[/]" in a
+            # turn id made this command crash with MarkupError).
+            parent = f" <- {escape(t.parent_turn_id)}" if t.parent_turn_id else ""
             flag = " [red]BROKEN PARENT[/red]" if t.turn_id in broken else ""
             console.print(
-                f"  {t.turn_id}{parent}  {t.role}  {t.author}  {t.at}  {t.content_digest}{flag}",
+                f"  {escape(t.turn_id)}{parent}  {t.role}  {escape(t.author)}  "
+                f"{escape(t.at)}  {t.content_digest}{flag}",
                 highlight=False,
             )
         for d in dupes:
-            console.print(f"  [red]DUPLICATE turn_id[/red] {d}", highlight=False)
+            console.print(f"  [red]DUPLICATE turn_id[/red] {escape(d)}", highlight=False)
         _notice()
     raise typer.Exit(EXIT_DEFECTIVE if broken or dupes else EXIT_OK)
 
@@ -292,14 +296,16 @@ def context_show(
         _emit_json({"turn": turn, "turn_resolves": resolves, "receipts": entries, "ok": ok})
     else:
         if not resolves:
-            console.print(f"[red]Dangling turn_ref:[/red] {turn}", highlight=False)
+            console.print(f"[red]Dangling turn_ref:[/red] {escape(turn)}", highlight=False)
         if not entries:
-            console.print(f"No decision-context receipt for turn {turn}.", highlight=False)
+            console.print(
+                f"No decision-context receipt for turn {escape(turn)}.", highlight=False
+            )
         for i, rec in found:
             verdict = by_index[i]
             console.print(
-                f"Turn {rec.turn_ref}: decision={rec.decision} reason={rec.reason} "
-                f"decided_by={rec.decided_by}",
+                f"Turn {escape(rec.turn_ref)}: decision={rec.decision} reason={rec.reason} "
+                f"decided_by={escape(rec.decided_by)}",
                 highlight=False,
             )
             for pos, item in enumerate(rec.shown_context):
@@ -347,7 +353,7 @@ def context_verify(
         for v in result.verdicts:
             label = "[green]OK[/green]" if v.ok else "[red]DEFECTIVE[/red]"
             console.print(
-                f"  {label} [{v.index}] turn={v.turn_ref} resolves={v.turn_resolves} "
+                f"  {label} [{v.index}] turn={escape(v.turn_ref)} resolves={v.turn_resolves} "
                 f"root_matches={v.root_matches} duplicate={v.duplicate_for_turn}",
                 highlight=False,
             )
@@ -388,7 +394,8 @@ def override_list(
         for i, r in loaded.records:
             flag = " [red]DANGLING turn_ref[/red]" if r.turn_ref in dangling else ""
             console.print(
-                f"  [{i}] turn={r.turn_ref} overrider={r.overrider} reason={r.reason} "
+                f"  [{i}] turn={escape(r.turn_ref)} overrider={escape(r.overrider)} "
+                f"reason={r.reason} "
                 f"at={r.at}{flag}\n      {r.overridden_action_digest} -> "
                 f"{r.override_action_digest}",
                 highlight=False,
@@ -438,12 +445,13 @@ def rationale_show(
         )
     else:
         if not resolves:
-            console.print(f"[red]Dangling turn_ref:[/red] {turn}", highlight=False)
+            console.print(f"[red]Dangling turn_ref:[/red] {escape(turn)}", highlight=False)
         if not rows:
-            console.print(f"No rationale recorded for turn {turn}.", highlight=False)
+            console.print(f"No rationale recorded for turn {escape(turn)}.", highlight=False)
         for row in rows:
             console.print(
-                f"  [{row['index']}] model={row['model_ref']} surfaced_at={row['surfaced_at']} "
+                f"  [{row['index']}] model={escape(row['model_ref'])} "
+                f"surfaced_at={row['surfaced_at']} "
                 f"stated_reason_digest={row['stated_reason_digest']}",
                 highlight=False,
             )
@@ -563,7 +571,7 @@ def acted_as(
     try:
         doc = _load_delegation(delegation) if delegation else delegation_from_capsule(cap)
     except CapsuleLoadError as exc:
-        err_console.print(f"[red]Error:[/red] {exc}", markup=True, highlight=False)
+        err_console.print(f"[red]Error:[/red] {escape(str(exc))}", markup=True, highlight=False)
         raise typer.Exit(EXIT_DEFECTIVE) from exc
     resolves = facet is not None and resolve_turn(facet, turn) is not None
     views, loaded = bindings_for_turn(cap, turn, doc)
@@ -587,9 +595,11 @@ def acted_as(
         )
     else:
         if not resolves:
-            console.print(f"[red]Dangling turn_ref:[/red] {turn}", highlight=False)
+            console.print(f"[red]Dangling turn_ref:[/red] {escape(turn)}", highlight=False)
         if not views:
-            console.print(f"No acted-on-behalf binding for turn {turn}.", highlight=False)
+            console.print(
+                f"No acted-on-behalf binding for turn {escape(turn)}.", highlight=False
+            )
         for v in views:
             res = v.resolution
             color = "green" if res.established else "red"

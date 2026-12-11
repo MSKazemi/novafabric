@@ -15,6 +15,21 @@ _PDF_HINT = (
 _INVENTORY_COLS = ["name", "version", "asset_type", "status", "created_at"]
 
 
+#: Static reason PDF output is unavailable when WeasyPrint is installed but the native
+#: libraries it loads at import time are not. Carries no exception text, so a server can
+#: return it without leaking library paths; the CLI adds the loader's message.
+PDF_LIBS_HINT = (
+    "PDF output needs the system libraries WeasyPrint loads (Pango, GObject), and they "
+    "could not be loaded. Install them with the operating system's package manager, "
+    "or export as HTML instead."
+)
+
+
+def _pdf_libs_hint(exc: OSError) -> str:
+    """Why PDF output is unavailable when WeasyPrint imports but its native libraries do not."""
+    return f"{PDF_LIBS_HINT} Loader error: {exc}. Use --format html for the same report."
+
+
 def _render_inventory_html(assets: list[dict]) -> str:  # type: ignore[type-arg]
     """Asset inventory as a self-contained HTML page with a by-type bar chart."""
     from novafabric.viz.report_html import render_report_html
@@ -44,12 +59,17 @@ def generate_report_pdf(db_path: Path | None = None) -> bytes:
     """Asset inventory PDF (HTML through the optional WeasyPrint extra).
 
     Raises ``RuntimeError`` with an install hint when WeasyPrint is absent —
-    the same degradation pattern as the compliance renderer (ADR-0201).
+    the same degradation pattern as the compliance renderer (ADR-0201) — and
+    when it is installed but its system libraries (Pango, GObject) cannot be
+    loaded: WeasyPrint opens them while it is imported and raises ``OSError``,
+    which ``pip install`` cannot fix and which used to escape as a traceback.
     """
     try:
         from weasyprint import HTML  # noqa: PLC0415
     except ImportError as exc:
         raise RuntimeError(_PDF_HINT) from exc
+    except OSError as exc:
+        raise RuntimeError(_pdf_libs_hint(exc)) from exc
     html = generate_report("html", db_path=db_path)
     pdf: bytes = HTML(string=html).write_pdf()
     return pdf

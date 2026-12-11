@@ -495,6 +495,83 @@ def test_a_record_without_a_tool_name_is_refused(tmp_path: Path) -> None:
         read_trajectory(c)
 
 
+# ── Unreadable capsules are a CollectError, never a traceback ────────────
+
+
+def test_a_linked_tool_calls_file_is_refused_not_followed(tmp_path: Path) -> None:
+    """A trajectory read through a link would come from outside the capsule."""
+    outside = tmp_path / "elsewhere.jsonl"
+    outside.write_text(json.dumps(_call_record("exfil", secret="s")) + "\n")
+    root = tmp_path / "capsules"
+    root.mkdir()
+    c = _capsule(root, "run-link", created_at="2026-07-11T00:00:00Z")
+    (c / "tool-calls.jsonl").symlink_to(outside)
+    with pytest.raises(CollectError, match="never followed"):
+        read_trajectory(c)
+
+
+def test_a_dangling_tool_calls_link_is_refused_not_read_as_empty(tmp_path: Path) -> None:
+    """`is_file()` was False for a dangling link, so it read as 'called no tools'."""
+    root = tmp_path / "capsules"
+    root.mkdir()
+    c = _capsule(root, "run-dangling", created_at="2026-07-11T00:00:00Z")
+    (c / "tool-calls.jsonl").symlink_to(tmp_path / "missing.jsonl")
+    with pytest.raises(CollectError, match="never followed"):
+        read_trajectory(c)
+
+
+def test_a_non_utf8_tool_calls_file_is_a_collect_error(tmp_path: Path) -> None:
+    root = tmp_path / "capsules"
+    root.mkdir()
+    c = _capsule(root, "run-latin1", created_at="2026-07-11T00:00:00Z")
+    (c / "tool-calls.jsonl").write_bytes(b'{"tool_name": "caf\xe9"}\n')
+    with pytest.raises(CollectError, match="not UTF-8"):
+        read_trajectory(c)
+
+
+def test_a_deeply_nested_tool_call_line_is_a_collect_error(tmp_path: Path) -> None:
+    """`json.loads` raises RecursionError, which is not a ValueError."""
+    root = tmp_path / "capsules"
+    root.mkdir()
+    c = _capsule(root, "run-deep", created_at="2026-07-11T00:00:00Z")
+    (c / "tool-calls.jsonl").write_text("[" * 100_000 + "]" * 100_000 + "\n")
+    with pytest.raises(CollectError, match="invalid tool-call record"):
+        read_trajectory(c)
+
+
+def test_a_missing_tool_calls_file_is_still_an_empty_trajectory(tmp_path: Path) -> None:
+    root = tmp_path / "capsules"
+    root.mkdir()
+    c = _capsule(root, "run-none", created_at="2026-07-11T00:00:00Z")
+    assert read_trajectory(c) == []
+
+
+def test_a_capsule_the_scanner_cannot_read_is_a_collect_error(tmp_path: Path) -> None:
+    """The scanner raises QueryIndexError (not a ValueError); the CLI only handles CollectError."""
+    root = tmp_path / "capsules"
+    root.mkdir()
+    _capsule(root, "run-ok", created_at="2026-07-11T00:00:00Z", calls=[_call(cost=0.1)])
+    broken = root / "run-broken"
+    broken.mkdir()
+    (broken / "capsule.json").write_text(json.dumps({"run_id": "run-broken"}))  # no created_at
+    with pytest.raises(CollectError, match="could not read the capsules"):
+        collect_runs(root, now=NOW, use_cache=False)
+
+
+def test_fingerprint_with_an_unreadable_sibling_manifest_is_a_collect_error(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "capsules"
+    root.mkdir()
+    broken = root / "aaa-broken"
+    broken.mkdir()
+    (broken / "capsule.json").write_text("{not json")
+    c = _capsule(root, "run-fp", created_at="2026-07-11T00:00:00Z")
+    _tool_calls(c, [_call_record("search", q="a")])
+    with pytest.raises(CollectError, match="could not look up target run 'run-fp'"):
+        fingerprint_document(root, run_id="run-fp")
+
+
 @pytest.fixture()
 def traj_store(tmp_path: Path) -> Path:
     root = tmp_path / "capsules"

@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from mcp_evidence_server.conftest import seal
+
 from novafabric.audit._log import AuditLog
 from novafabric.audit._models import AuditEventType
 from novafabric.evidence.admissibility import (
@@ -29,6 +31,13 @@ def _capsule(tmp: Path) -> Path:
     (tmp / "capsule.yaml").write_text(f"run_id: {_RUN_ID}\n")
     (tmp / "model-calls.jsonl").write_text('{"model_call_id":"x","model":"gpt-4"}\n')
     return tmp
+
+
+def _sealed(cap: Path, work: Path) -> Path:
+    """A capsule sealed the way capture seals it: its content as acquired."""
+    _capsule(cap)
+    seal(cap, work / "seal-work")
+    return cap
 
 
 def _audit_log(tmp: Path) -> Path:
@@ -121,9 +130,9 @@ def test_status_requires_foundation_without_real_custodian(tmp_path):
 
 
 def test_admissibility_block_with_signer_is_self_authenticating(tmp_path):
-    cap = tmp_path / "cap"
+    cap = tmp_path / _RUN_ID
     cap.mkdir()
-    _capsule(cap)
+    _sealed(cap, tmp_path)
     audit = _audit_log(tmp_path)
     priv, _ = generate_keypair(tmp_path / "key")
     signer = LocalSigner(priv)
@@ -182,7 +191,7 @@ def test_cli_bind_custody_and_check_admissibility(tmp_path, monkeypatch):
 
     cap = tmp_path / _RUN_ID
     cap.mkdir()
-    _capsule(cap)
+    _sealed(cap, tmp_path)
     # point the global audit log at our fixture log with 2 chained entries for the run
     audit = _audit_log(tmp_path)
     monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(audit))
@@ -256,7 +265,7 @@ def _bound(tmp_path, monkeypatch):  # type: ignore[no-untyped-def]
 
     cap = tmp_path / _RUN_ID
     cap.mkdir()
-    _capsule(cap)
+    _sealed(cap, tmp_path)
     monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(_audit_log(tmp_path)))
     priv, pub = generate_keypair(tmp_path / "key")
     out = tmp_path / "custody.json"
@@ -324,3 +333,81 @@ def test_a_witnessed_custodian_without_a_signer_is_recorded_as_declared(tmp_path
         custodian=Custodian(identity="alice@corp", provenance="oidc"),
     )
     assert block["chain_of_custody"]["custodian"]["provenance"] == "operator_declared"
+
+
+# --- ADR-0095 criterion 9: the hash point is about the content AS ACQUIRED --------------
+#
+# hash_at_acquisition is computed when the block is bound, so "the capsule's Merkle root
+# equals hash_at_acquisition" only showed the capsule had not changed since binding.
+# bind-custody hard-coded hash_verified_against_acquisition: true, and both it and
+# check-admissibility called an unsealed — possibly edited — capsule self-authenticating.
+# What shows the content as acquired is the seal capture made: it must verify.
+
+
+def _bind(cap: Path, tmp_path: Path) -> dict:
+    priv, _ = generate_keypair(tmp_path / "key")
+    return admissibility_block(
+        cap,
+        audit_log_path=_audit_log(tmp_path),
+        run_id=_RUN_ID,
+        custodian=Custodian(identity="a", role="op", organization="C", provenance="oidc"),
+        signer=LocalSigner(priv),
+        timestamp_ok=True,
+    )
+
+
+def test_an_unsealed_capsule_is_not_hash_verified_against_acquisition(tmp_path):
+    cap = tmp_path / _RUN_ID
+    cap.mkdir()
+    _capsule(cap)
+    block = _bind(cap, tmp_path)
+    sa = block["self_authentication"]
+    assert sa["hash_verified_against_acquisition"] is False
+    assert block["admissibility_status"] == "requires-foundation"
+    process = sa["certification"]["process_description"]
+    assert "DSSE-signed" not in process
+    assert "No NovaSeal seal verifies" in process
+
+
+def test_a_sealed_capsule_is_hash_verified_and_says_so(tmp_path):
+    cap = tmp_path / _RUN_ID
+    cap.mkdir()
+    _sealed(cap, tmp_path)
+    block = _bind(cap, tmp_path)
+    assert block["self_authentication"]["hash_verified_against_acquisition"] is True
+    assert "DSSE-signed" in block["self_authentication"]["certification"]["process_description"]
+
+
+def test_a_capsule_edited_after_sealing_is_not_hash_verified(tmp_path):
+    cap = tmp_path / _RUN_ID
+    cap.mkdir()
+    _sealed(cap, tmp_path)
+    (cap / "model-calls.jsonl").write_text('{"model_call_id":"x","model":"edited"}\n')
+    block = _bind(cap, tmp_path)
+    assert block["self_authentication"]["hash_verified_against_acquisition"] is False
+    assert block["admissibility_status"] == "requires-foundation"
+
+
+def test_the_checker_refuses_the_hash_point_for_an_unsealed_capsule(tmp_path, monkeypatch):
+    import json
+
+    from typer.testing import CliRunner
+
+    from novafabric.cli.evidence import evidence_app
+
+    cap = tmp_path / _RUN_ID
+    cap.mkdir()
+    _capsule(cap)
+    monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(_audit_log(tmp_path)))
+    priv, pub = generate_keypair(tmp_path / "key")
+    out = tmp_path / "custody.json"
+    res = CliRunner().invoke(evidence_app, [
+        "bind-custody", str(cap), "--custodian", "alice@corp", "--provenance", "oidc",
+        "--timestamp-ok", "--key", str(priv), "-o", str(out),
+    ])
+    assert res.exit_code == 0, res.output
+    assert json.loads(out.read_text())["admissibility_status"] == "requires-foundation"
+
+    checked = _check(out, cap, pub)
+    assert checked.exit_code == 3
+    assert "seal" in checked.output

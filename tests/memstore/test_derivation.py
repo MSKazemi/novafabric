@@ -434,9 +434,10 @@ def test_provenance_ignores_malformed_source_ref_and_caps_runs(
 ) -> None:
     monkeypatch.setattr(deriv_mod, "MAX_FANOUT_RUNS", 2)
     record = _write([], "a", "r1", V1)[0]
-    record = MutationRecord.model_validate(
-        {**record.model_dump(exclude_none=True), "source_ref": ""}
-    )
+    # Validation now refuses a malformed source_ref outright (the ledger's extras
+    # guard); model_copy bypasses it, so the fan-out's own defence stays covered.
+    record = record.model_copy(update={"source_ref": ""})
+    assert record.model_extra == {"source_ref": ""}
     accesses = [_read("a", f"r{i}", value_digest=V1) for i in range(5)]
     chain = provenance_chain(
         store_id=STORE, entry_id="a", assembly=assemble_ledger([record]), accesses=accesses

@@ -88,11 +88,17 @@ def build_reperformance_attestation(
 
     Raises:
         NotAttestableError: for an ``exact``-mode result whose ``exact_eligible`` is
-            not ``True``. Exact mode re-executes nothing; it only checks the run's
+            not ``True``; and for a replay refused because the capsule's seal does not
+            verify (ADR-0332). Exact mode re-executes nothing; it only checks the run's
             preconditions, so an ineligible (or unassessed) result must not become a
             signed ``match: exact`` (ADR-0269 option B: refuse to attest what was
             not performed).
     """
+    if (result.capsule_seal or {}).get("state") == "invalid":
+        raise NotAttestableError(
+            f"replay of {result.replay_of_run_id} was refused: the capsule's seal does "
+            f"not verify (reason: {(result.capsule_seal or {}).get('reason')})"
+        )
     if result.mode == "exact" and result.exact_eligible is not True:
         reasons = "; ".join(result.exact_reasons or []) or "eligibility was not established"
         raise NotAttestableError(

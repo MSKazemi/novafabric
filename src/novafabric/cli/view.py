@@ -98,6 +98,30 @@ def _render_csv(columns: list[str], rows: list[dict[str, Any]]) -> str:
     return buffer.getvalue().rstrip("\n")
 
 
+def _partial_result_notes(result: dict[str, Any]) -> list[str]:
+    """Why a rendered table or CSV is not the whole answer.
+
+    The JSON result carries ``truncated`` and ``tree_scope`` itself; a table or
+    CSV drops them, so a cut-off result or a capsule tree still filling would
+    otherwise read as complete.
+    """
+    notes: list[str] = []
+    if result.get("truncated"):
+        notes.append(
+            f"result truncated to {result.get('row_count')} row(s); "
+            "rows past the view's limit are not shown"
+        )
+    tree = result.get("tree_scope")
+    if isinstance(tree, dict) and tree.get("complete") is False:
+        reasons = [str(reason) for reason in tree.get("incomplete_reasons") or []]
+        if tree.get("expansion_truncated"):
+            reasons.append("tree expansion hit its capsule cap")
+        notes.append(
+            "tree scope is incomplete: " + ("; ".join(reasons) or "no reason recorded")
+        )
+    return notes
+
+
 def _display_columns(view: SavedView, columns: list[str]) -> list[str]:
     """Advisory column selection (I3): keep display columns that really exist."""
     if view.display is None or not view.display.columns:
@@ -313,6 +337,10 @@ def run_cmd(
         typer.echo(json.dumps(result))
         return
 
+    # Table and CSV drop the JSON's completeness flags: say so on stderr, so
+    # CSV on stdout stays machine-readable.
+    for note in _partial_result_notes(result):
+        typer.echo(f"Warning: {note}", err=True)
     rendered_columns = _display_columns(view, result["columns"])
     rendered_rows = _display_sorted(view, result["rows"])
     if fmt == "csv":

@@ -1,0 +1,35 @@
+{{- /*
+Optional OpenShift Route (route.enabled, default false). Experimental.
+
+Edge termination only: the router terminates TLS and speaks plain HTTP to the
+Service, because neither `nova server start` nor `nova serve` is configured for
+TLS by this chart. There is no TLS-off option, and no certificate or key is taken
+from values (they would be stored in the Helm release record); the router's
+default certificate is used.
+*/ -}}
+{{- if .Values.route.enabled }}
+{{- $fullName := include "novafabric.fullname" . }}
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: {{ $fullName }}
+  labels:
+    {{- include "novafabric.labels" . | nindent 4 }}
+  {{- with .Values.route.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.route.host }}
+  host: {{ . | quote }}
+  {{- end }}
+  to:
+    kind: Service
+    name: {{ $fullName }}
+    weight: 100
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: {{ .Values.route.insecureEdgeTerminationPolicy | default "Redirect" }}
+{{- end }}

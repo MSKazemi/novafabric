@@ -232,6 +232,16 @@ def test_teleop_list_malformed_exits_one(tmp_path: Path, teleop: Any) -> None:
     assert _run("teleop", "list", "--capsule", str(capsule), "--json").exit_code == 1
 
 
+def test_teleop_list_int_past_float_range_exits_one_not_traceback(tmp_path: Path) -> None:
+    raw = _fixture("valid-p3-sim2real-teleop-timing-facet.json")
+    raw["teleop"][0]["latency_ms"] = 10**400
+    capsule = _capsule(tmp_path, {"teleop": raw["teleop"]})
+    result = _run("teleop", "list", "--capsule", str(capsule), "--json")
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit)
+    assert json.loads(result.output)["error"] == "InvalidLatencyError"
+
+
 def test_teleop_list_out_of_order_exits_one(tmp_path: Path) -> None:
     raw = _fixture("valid-p3-sim2real-teleop-timing-facet.json")
     capsule = _capsule(tmp_path, {"teleop": list(reversed(raw["teleop"]))})
@@ -284,6 +294,15 @@ def test_timing_show_duplicate_domain_exits_one(tmp_path: Path) -> None:
 def test_timing_show_malformed_exits_one(tmp_path: Path, timing: Any) -> None:
     capsule = _capsule(tmp_path, {"timing": timing})
     assert _run("timing", "show", "--capsule", str(capsule)).exit_code == 1
+
+
+def test_timing_show_int_past_float_range_exits_one_not_traceback(tmp_path: Path) -> None:
+    timing = [{"clock_domain": "ptp-0", "source": "ptp", "max_observed_latency_ms": 10**400}]
+    capsule = _capsule(tmp_path, {"timing": timing})
+    result = _run("timing", "show", "--capsule", str(capsule), "--json")
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit)
+    assert json.loads(result.output)["error"] == "InvalidTimingValueError"
 
 
 def test_timing_show_absent_is_reported(tmp_path: Path) -> None:

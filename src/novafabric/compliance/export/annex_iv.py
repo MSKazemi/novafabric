@@ -18,6 +18,7 @@ Regulation (EU) 2024/1689, Annex IV — 15 mandatory elements.
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,8 +26,9 @@ from typing import Any
 
 import yaml
 
-from novafabric._capsule_fs import read_capsule_text
+from novafabric._capsule_fs import is_capsule_regular_file, read_capsule_text
 
+from ._seal_guard import CapsuleSealInvalidError, seal_is_valid_or_refuse
 from .models import (
     COMPLETENESS_COMPLETE,
     COMPLETENESS_MISSING,
@@ -37,6 +39,8 @@ from .models import (
     AnnexIVElement,
 )
 from .provenance import EvidenceSource, EvidenceSourceRef, build_capsule_ref, mark
+
+logger = logging.getLogger(__name__)
 
 _MAPPING_PATH = Path(__file__).parent / "annex_iv_mapping.yaml"
 
@@ -62,8 +66,8 @@ def _mark_element(
       operator supplied the text; NovaFabric did not derive it;
     * ``capsule_derived`` and present, with a re-performable ref → the value was
       resolved and re-templated from the capsule manifest (``capsule_verified``,
-      I-3). Note: Annex IV re-derives from the manifest but does not itself verify
-      a NovaSeal envelope — the ref lets a third party re-perform the derivation;
+      I-3). The ref lets a third party re-perform the derivation; the caller
+      demotes this to ``unverifiable`` when a present ``.seal`` fails (A52);
     * ``capsule_derived`` but ``missing`` → ``unverifiable`` (I-2: the value was
       expected from the capsule and could not be resolved);
     * anything else (e.g. ``not_applicable``) → ``operator_asserted``.
@@ -75,6 +79,27 @@ def _mark_element(
             return mark(EvidenceSource.unverifiable)
         return mark(EvidenceSource.capsule_verified, ref=capsule_ref)
     return mark(EvidenceSource.operator_asserted)
+
+
+def _seal_failure(capsule_dir: Path) -> str | None:
+    """The seal-guard reason when a present ``.seal`` fails, else ``None`` (A52).
+
+    ``capsule_verified`` needs the seal guard to pass: a broken seal demotes those
+    elements to ``unverifiable`` with this reason. A never-sealed capsule returns
+    ``None`` and keeps its labels. The element schema has no reason field
+    (``additionalProperties: false``), so the reason is logged.
+    """
+    try:
+        seal_is_valid_or_refuse(capsule_dir)
+    except CapsuleSealInvalidError as exc:
+        logger.warning(
+            "annex_iv_seal_invalid capsule=%s reason=%s: capsule-derived elements "
+            "are marked unverifiable",
+            capsule_dir.name,
+            exc.reason,
+        )
+        return exc.reason
+    return None
 
 
 def _load_mapping() -> list[dict[str, Any]]:
@@ -108,13 +133,41 @@ def _populate_template(template: str, manifest: dict[str, Any]) -> str:
     return re.sub(r"\{([^}]+)\}", replacer, template)
 
 
+def _is_file_ref(path: str) -> bool:
+    """A manifest key such as ``environment_ref`` that names a capsule file."""
+    return path.rsplit(".", 1)[-1].endswith("_ref")
+
+
+def _present(manifest: dict[str, Any], path: str, capsule_dir: Path | None) -> bool:
+    """Whether *path* holds evidence, not merely a key.
+
+    An empty string, list or mapping holds nothing (a failed host probe writes
+    ``host: {}``). With *capsule_dir*, a ``*_ref`` path must also name a regular
+    file inside the capsule: capture writes ``environment_ref: env.lock`` and the
+    other refs whether or not the step that writes the file succeeded, so the key
+    alone does not show the evidence exists. ``0`` and ``False`` are values.
+    """
+    val = _resolve(manifest, path)
+    if val is None or (isinstance(val, (str, list, dict)) and not val):
+        return False
+    if capsule_dir is not None and _is_file_ref(path):
+        return isinstance(val, str) and is_capsule_regular_file(capsule_dir, val)
+    return True
+
+
 def _assess_completeness(
     manifest: dict[str, Any],
     required_paths: list[str],
     optional_paths: list[str],
     population_method: str,
+    *,
+    capsule_dir: Path | None = None,
 ) -> str:
-    """Determine completeness status for an element."""
+    """Determine completeness status for an element.
+
+    A path counts only when :func:`_present` finds evidence there; with
+    *capsule_dir*, a ``*_ref`` path counts only when its file is in the capsule.
+    """
     if population_method == POPULATION_OPERATOR:
         return COMPLETENESS_MISSING  # must be supplied by operator
 
@@ -122,16 +175,16 @@ def _assess_completeness(
         # No required fields — check optional
         if not optional_paths:
             return COMPLETENESS_COMPLETE
-        present = sum(1 for p in optional_paths if _resolve(manifest, p) is not None)
+        present = sum(1 for p in optional_paths if _present(manifest, p, capsule_dir))
         if present == 0:
             return COMPLETENESS_PARTIAL
         return COMPLETENESS_COMPLETE
 
-    missing_required = [p for p in required_paths if _resolve(manifest, p) is None]
+    missing_required = [p for p in required_paths if not _present(manifest, p, capsule_dir)]
     if not missing_required:
         return COMPLETENESS_COMPLETE
 
-    present_optional = sum(1 for p in optional_paths if _resolve(manifest, p) is not None)
+    present_optional = sum(1 for p in optional_paths if _present(manifest, p, capsule_dir))
     if present_optional > 0:
         return COMPLETENESS_PARTIAL
     return COMPLETENESS_MISSING
@@ -175,6 +228,7 @@ class AnnexIVExporter:
         elements: list[AnnexIVElement] = []
         generated_at = datetime.now(timezone.utc).isoformat()
         capsule_ref = _capsule_ref(capsule_dir, generated_at)
+        seal_failure = _seal_failure(capsule_dir)
 
         for spec in self._mapping:
             elem_id = spec["element_id"]
@@ -183,7 +237,9 @@ class AnnexIVExporter:
             optional = spec.get("optional_field_paths", [])
             template = spec.get("description_template", "")
 
-            completeness = _assess_completeness(manifest, required, optional, method)
+            completeness = _assess_completeness(
+                manifest, required, optional, method, capsule_dir=capsule_dir
+            )
             operator_overridden = elem_id in overrides
 
             if operator_overridden:
@@ -198,7 +254,7 @@ class AnnexIVExporter:
                 content = _populate_template(template, manifest) if template else ""
 
             # Gather evidence refs (capsule IDs, eval refs etc.)
-            evidence_refs = self._gather_evidence_refs(manifest, spec)
+            evidence_refs = self._gather_evidence_refs(manifest, spec, capsule_dir)
 
             source, ref = _mark_element(
                 method=method,
@@ -206,6 +262,8 @@ class AnnexIVExporter:
                 operator_overridden=operator_overridden,
                 capsule_ref=capsule_ref,
             )
+            if seal_failure is not None and source is EvidenceSource.capsule_verified:
+                source, ref = mark(EvidenceSource.unverifiable)
 
             elements.append(
                 AnnexIVElement(
@@ -248,9 +306,12 @@ class AnnexIVExporter:
         return data
 
     def _gather_evidence_refs(
-        self, manifest: dict[str, Any], spec: dict[str, Any]
+        self, manifest: dict[str, Any], spec: dict[str, Any], capsule_dir: Path
     ) -> list[str]:
-        """Collect references to evidence artefacts for the element."""
+        """Collect references to evidence artefacts for the element.
+
+        A ``file:`` ref is listed only when the file is in the capsule.
+        """
         refs: list[str] = []
         run_id = manifest.get("run_id")
         if run_id:
@@ -259,6 +320,11 @@ class AnnexIVExporter:
         all_paths = spec.get("required_field_paths", []) + spec.get("optional_field_paths", [])
         for path in all_paths:
             val = _resolve(manifest, path)
-            if val and isinstance(val, str) and ("ref" in path or "_ref" in path):
+            if (
+                val
+                and isinstance(val, str)
+                and ("ref" in path or "_ref" in path)
+                and is_capsule_regular_file(capsule_dir, val)
+            ):
                 refs.append(f"file:{val}")
         return refs

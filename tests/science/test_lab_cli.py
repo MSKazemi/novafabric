@@ -16,6 +16,7 @@ import yaml
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
+from novafabric.science.lab import attach_lab, build_lab_experiment
 
 runner = CliRunner()
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "science-provenance"
@@ -114,6 +115,38 @@ def test_lab_verify_ok(capsule_from: Callable[..., Path]) -> None:
     assert code == 0, out
     assert "verdict: null" in flat and BOUNDARY in flat
     assert "FAIL" not in flat
+
+
+@pytest.mark.parametrize(
+    ("recorded", "shown", "expected_code"),
+    [
+        ("sha256:" + "a" * 64, "ok", 0),
+        ("sha256:" + "b" * 64, "MISMATCH", 1),
+        (None, "not compared", 0),
+    ],
+)
+def test_lab_verify_text_says_whether_the_capsule_root_matched(
+    capsule_from: Callable[..., Path], recorded: str | None, shown: str, expected_code: int
+) -> None:
+    experiment = build_lab_experiment(
+        lab_kind="self_driving",
+        protocol_ref="sha256:" + "c" * 64,
+        run_id="sdl-job-1",
+        sim_to_real="real",
+        outcome_digest="sha256:" + "d" * 64,
+        instrument_refs=[],
+        started_at="2026-07-15T09:30:00Z",
+        capsule_root="sha256:" + "a" * 64,
+    )
+    base: dict[str, Any] = {"run_id": "r1", "created_at": "2026-07-15T10:00:00Z"}
+    data = attach_lab(base, experiment, [])
+    if recorded is not None:
+        data["facets"]["science_provenance"]["bound_root"] = recorded
+
+    code, out = _invoke("science", "lab", "verify", "--capsule", str(capsule_from(data)))
+
+    assert code == expected_code, out
+    assert f"capsule_root_matches: {shown}" in _flat(out)
 
 
 def test_lab_verify_json_ok(capsule_from: Callable[..., Path]) -> None:

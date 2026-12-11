@@ -249,7 +249,8 @@ class TestSseResponse:
 
         rec = _tool_calls(tmp_path)[0]
         assert rec["mcp"]["response_envelope"] == {}
-        assert rec["status"] == "success"  # no 'error' key in empty envelope
+        assert rec["status"] == "error"  # as the real listener records it
+        assert rec["error"]["type"] == "NoResponse"
 
 
 # ── Upstream connectivity errors ─────────────────────────────────────────────

@@ -37,6 +37,7 @@ from novafabric.capture.hooks._fail_open import (
     note_capture_failure,
 )
 from novafabric.capture.hooks._layering import take_claimed_request
+from novafabric.capture.hooks._ollama import RESPONSE_NOT_RECORDED_EXT
 from novafabric.capture.hooks._otel_genai import (
     build_record_envelope,
     extract_request_attributes,
@@ -46,7 +47,7 @@ from novafabric.capture.hooks._url_registry import (
     UrlRegistry,
     load_url_registry,
 )
-from novafabric.capture.record_roles import stamp_wire_record
+from novafabric.capture.record_roles import current_sdk_call_id, stamp_wire_record
 
 if TYPE_CHECKING:
     from novafabric.capture.capsule import CapsuleWriter
@@ -190,6 +191,11 @@ class AiohttpHook:
             record.update(extract_request_attributes(
                 body, url=url, gen_ai_system=self._registry.gen_ai_system(url),
             ))
+            # An SDK call over aiohttp has its response on the SDK's own record.
+            if current_sdk_call_id() is None:
+                record.setdefault("extensions", {})[RESPONSE_NOT_RECORDED_EXT] = (
+                    "aiohttp responses are not recorded"
+                )
             get_current_writer(self._writer).append_model_call(stamp_wire_record(record))
 
         # Record a NetworkEvent in the active capsule (fail-open) —

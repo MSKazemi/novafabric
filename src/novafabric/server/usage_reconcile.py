@@ -43,6 +43,10 @@ Contract (ADR-0208 "Reconciliation", spec ``usage-metering-v0.md``):
   would drive the default workspace's metered total below zero is refused
   (:class:`ReconciliationRefusedError`): the excess belongs to some other
   workspace and naming it would be a guess.
+- **No adjustment from a partial scan.** When the store walk stops at its
+  entry budget (``QuotaUsage.truncated``) the derived side is a lower bound,
+  so ``--apply`` is refused rather than booking the unscanned remainder as a
+  negative adjustment; a report-only run still reports, with a warning.
 
 "Signed", stated honestly: the adjustment ``amount`` is signed (±); the run
 itself is recorded in the **unkeyed** SHA-256 hash-chained audit log
@@ -101,6 +105,10 @@ class DriftReport(BaseModel):
     capsules/bytes the ledger never counted (pre-metering uploads, a crash
     between unpack and count); negative means the ledger counts more than the
     store holds (out-of-band deletion, delete→re-upload under-count).
+
+    ``truncated`` is True when the store scan stopped at its entry budget: the
+    ``derived_*`` figures are then a lower bound and ``drift_*`` is skewed
+    negative, so the report is not a measurement (``--apply`` is refused).
     """
 
     model_config = ConfigDict(frozen=True)
@@ -113,6 +121,7 @@ class DriftReport(BaseModel):
     metered_bytes: int
     drift_capsules: int
     drift_bytes: int
+    truncated: bool = False
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -175,6 +184,7 @@ def measure_drift(
         metered_bytes=metered_bytes,
         drift_capsules=store.capsules - metered_capsules,
         drift_bytes=store.total_bytes - metered_bytes,
+        truncated=store.truncated,
     )
 
 
@@ -253,7 +263,8 @@ def reconcile(
 
     Raises:
         ReconciliationRefusedError: *apply* would drive the default workspace
-            below zero (nothing is written).
+            below zero, or the capsule-store scan was truncated at its entry
+            budget so the drift is unmeasurable (nothing is written).
         ReconciliationAuditError: the adjustment committed (see ``ref``) but
             the audit entry failed — surfaced loudly, never swallowed.
 
@@ -266,13 +277,30 @@ def reconcile(
     workspace = DEFAULT_WORKSPACE_SLUG
 
     if not apply:
-        report = measure_drift(capsule_dir, db_path=db_path, now=now)
+        derived_ro = measure_capsule_store(capsule_dir)
+        if derived_ro.truncated:
+            logger.warning(
+                "usage reconcile: capsule-store scan of %s was truncated; derived "
+                "figures are a lower bound, so the reported drift is skewed negative",
+                capsule_dir,
+            )
+        report = measure_drift(capsule_dir, db_path=db_path, now=now, derived=derived_ro)
         return _audit_report_only(report, workspace, actor, audit_log_path)
 
     org = usage.org_for_workspace(workspace, db_path)
     # The store scan (os.walk) runs BEFORE the lock so a large store never
     # holds metering writers (uploads) behind it.
     derived = measure_capsule_store(capsule_dir)
+    if derived.truncated:
+        # A walk that hit its entry budget is a lower bound, not a measurement:
+        # booking "derived - metered" from it would append a spurious negative
+        # adjustment that shrinks the default workspace's metered (billed and
+        # quota-enforced) totals by everything the walk did not reach.
+        raise ReconciliationRefusedError(
+            f"refusing adjustment: the capsule-store scan of {capsule_dir} stopped "
+            "at its entry budget, so the derived usage is only a lower bound and "
+            "the drift cannot be measured. Nothing was written."
+        )
     conn = usage.open_usage_db(db_path)
     try:
         # Take the write lock BEFORE reading the ledger side: a concurrent

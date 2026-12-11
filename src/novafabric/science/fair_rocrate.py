@@ -658,10 +658,11 @@ def export_science_rocrate(
             "capsule carries no facets.science_provenance block; nothing to map into "
             "a science profile (use `nova export-rocrate` for the plain crate)"
         )
-    if receipt is not None and not verify_receipt(receipt).ok:
+    if receipt is not None and not verify_receipt(receipt, science_root=facet.bound_root).ok:
         raise TamperedReceiptError(
-            "reproducibility_receipt does not re-derive its bound_root (or misreports "
-            "receipt_incomplete); refusing to bind it into a FAIR crate"
+            "reproducibility_receipt does not re-derive its bound_root, misreports "
+            "receipt_incomplete, or names another science root than the capsule records; "
+            "refusing to bind it into a FAIR crate"
         )
     chosen = select_profile(receipt, profile)
     pids = pids or PersistentIdentifiers()

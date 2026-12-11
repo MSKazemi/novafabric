@@ -56,6 +56,16 @@ MODEL_PATTERN_MAP: list[tuple[re.Pattern[str], str]] = [
 ]
 
 
+_QUERY_OR_FRAGMENT = re.compile(r"[?#]")
+_USERINFO = re.compile(r"^([a-z][a-z0-9+.\-]*://)?[^/?#]*@", re.IGNORECASE)
+
+
+def _scrub_unparseable_url(text: str) -> str:
+    """Drop query, fragment and userinfo from a URL ``urlparse`` cannot parse."""
+    text = _QUERY_OR_FRAGMENT.split(text, maxsplit=1)[0]
+    return _USERINFO.sub(lambda m: m.group(1) or "", text, count=1)
+
+
 class EntityNormaliser:
     """Tier-1 entity normalisation: pure-Python, LRU-cached, synchronous."""
 
@@ -81,19 +91,25 @@ class EntityNormaliser:
 
         Rules:
         - Upgrade http → https (for public endpoints)
-        - Strip query string and fragment
+        - Strip userinfo (``user:password@``), query string and fragment
         - Strip trailing slash from path
         - Lowercase the result
+
+        The result becomes a graph node id that the KG API and dashboard show,
+        so credentials must never survive into it: a proxy URL like
+        ``https://user:sk-…@gw.example/v1`` used to keep its password. A URL
+        ``urlparse`` refuses (``http://[::1``) falls back to the same scrub.
         """
         try:
             parsed = urllib.parse.urlparse(raw.strip())
             scheme = "https" if parsed.scheme in ("http", "https") else parsed.scheme
+            host = parsed.netloc.rpartition("@")[2]
             normalised = urllib.parse.urlunparse(
-                (scheme, parsed.netloc, parsed.path.rstrip("/"), "", "", "")
+                (scheme, host, parsed.path.rstrip("/"), "", "", "")
             )
             return normalised.lower()
-        except Exception:
-            return raw.strip().lower()
+        except ValueError:
+            return _scrub_unparseable_url(raw.strip()).lower()
 
     @staticmethod
     def normalise_agent(raw: str) -> str:

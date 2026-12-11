@@ -34,6 +34,7 @@ from novafabric.cli._capsule_ref import (
     CapsuleRefError,
     resolve_capsule_ref,
 )
+from novafabric.cli._markup import safe
 from novafabric.spec.validator import (
     SpecValidationError,
     print_spec_error,
@@ -351,11 +352,11 @@ def _validate_capsule(capsule_dir: Path) -> None:
     _emit_capsule_validated(capsule_dir, errors)
 
     for stream_warning in stream_warnings:
-        console.print(f"[yellow]⚠[/yellow] {stream_warning}")
+        console.print(f"[yellow]⚠[/yellow] {safe(stream_warning)}")
 
     if errors:
         for err in errors:
-            console.print(f"[red]✗[/red] {err}")
+            console.print(f"[red]✗[/red] {safe(err)}")
         raise typer.Exit(code=1)
 
     manifest = yaml.safe_load(
@@ -371,11 +372,11 @@ def _validate_capsule(capsule_dir: Path) -> None:
 
         warning = unconventional_warning(deployment_environment)
         if warning is not None:
-            console.print(f"[yellow]⚠[/yellow] {warning}")
+            console.print(f"[yellow]⚠[/yellow] {safe(warning)}")
 
     console.print(
-        f"[green]✓[/green] Valid capsule: {manifest.get('run_id')}  "
-        f"status={manifest.get('status')}"
+        f"[green]✓[/green] Valid capsule: {safe(manifest.get('run_id'))}  "
+        f"status={safe(manifest.get('status'))}"
     )
 
 
@@ -386,7 +387,7 @@ def _validate_replay(replay_dir: Path) -> None:
 
     if errors:
         for err in errors:
-            console.print(f"[red]✗[/red] {err}")
+            console.print(f"[red]✗[/red] {safe(err)}")
         raise typer.Exit(code=1)
 
     result = yaml.safe_load(
@@ -396,8 +397,8 @@ def _validate_replay(replay_dir: Path) -> None:
         or ""
     )
     console.print(
-        f"[green]✓[/green] Valid replay result: {result.get('replay_id')}  "
-        f"mode={result.get('mode')}  status={result.get('status')}"
+        f"[green]✓[/green] Valid replay result: {safe(result.get('replay_id'))}  "
+        f"mode={safe(result.get('mode'))}  status={safe(result.get('status'))}"
     )
 
 
@@ -416,7 +417,9 @@ def _validate_tool_schemas(
         try:
             annotated = write_back_verdicts(capsule_dir)
         except SealedCapsuleError as exc:
-            console.print(f"[red]✗[/red] --write refused: {exc}", markup=True, highlight=False)
+            console.print(
+                f"[red]✗[/red] --write refused: {safe(exc)}", markup=True, highlight=False
+            )
             raise typer.Exit(code=1) from None
         console.print(
             f"[green]✓[/green] backfilled schema_validation verdicts "
@@ -443,12 +446,12 @@ def _validate_tool_schemas(
         )
     for violation in report.violations:
         console.print(
-            f"  [red]✗[/red] {violation['tool_name']} "
-            f"({violation['tool_call_id']}):"
+            f"  [red]✗[/red] {safe(violation['tool_name'])} "
+            f"({safe(violation['tool_call_id'])}):"
         )
         for err in violation["errors"]:
             console.print(
-                f"      {err['target']} {err['path']}: {err['message']}"
+                f"      {safe(err['target'])} {safe(err['path'])}: {safe(err['message'])}"
             )
     gate = "exit 1 on violation" if fail_on_violation else "report-only; exit 0"
     console.print(
@@ -561,7 +564,7 @@ def validate_cmd(
         spec = validate_spec(spec_file)
         console.print(
             f"[green]✓[/green] Valid {spec.asset_type.value} spec: "
-            f"{spec.name}@{spec.version}"
+            f"{safe(spec.name)}@{safe(spec.version)}"
         )
     except SpecValidationError as exc:
         print_spec_error(console, spec_file, exc)

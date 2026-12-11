@@ -67,6 +67,9 @@ class ReplayResult:
     # ADR-0322, additive and optional, `mocked --hermetic` only: how the replayed
     # process tree was isolated. Absent (never `enabled: false`) without the flag.
     hermetic: dict[str, Any] | None = None
+    # ADR-0332, additive and optional, `mocked` and `intervention`: the capsule's
+    # seal state before anything was served (`state`, `reason?`).
+    capsule_seal: dict[str, str] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -122,6 +125,8 @@ class ReplayResult:
             d["replay_capsule_ref"] = self.replay_capsule_ref
         if self.hermetic is not None:
             d["hermetic"] = self.hermetic
+        if self.capsule_seal is not None:
+            d["capsule_seal"] = self.capsule_seal
         return d
 
 

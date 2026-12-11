@@ -23,7 +23,13 @@ from novafabric.cli.main import app
 from novafabric.safety.attempts import build_injection, digest_payload
 
 PROOF = "redaction-proof.json"
-CLEAN_PROOF = json.dumps({"findings_count": {"total": 0, "by_severity": {}}})
+CLEAN_PROOF = json.dumps(
+    {
+        "capsule_run_id": "01LLM01",
+        "findings_count": {"total": 0, "by_severity": {}},
+        "targets": [{"ref": "trace.jsonl", "skipped": False}],
+    }
+)
 
 
 def _capsule(tmp_path: Path, *, proof: str | None = CLEAN_PROOF, **manifest: object) -> Path:

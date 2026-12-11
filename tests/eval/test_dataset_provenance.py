@@ -165,6 +165,36 @@ def test_cli_contamination_check_flagged_exit4(tmp_path: Path) -> None:
     assert "superseded" in result.output
 
 
+@pytest.mark.parametrize("name", ["bench[/]", "[/bold]x", "[green]ok[/green]"])
+def test_cli_markup_in_a_dataset_name_is_shown_as_text(tmp_path: Path, name: str) -> None:
+    """A facet name went into the table as Rich markup: "[/]" crashed the render."""
+    cap = _capsule(tmp_path)
+    write_facet(cap, _facet(name=name, version="v[/]1", status="superseded"))
+    result = runner.invoke(app, ["eval", "contamination-check", str(cap)])
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert result.exit_code == 4, result.output
+    assert name in result.output
+    assert "v[/]1" in result.output
+
+
+def test_cli_markup_in_an_invalid_facet_file_name_is_shown_as_text(tmp_path: Path) -> None:
+    cap = _capsule(tmp_path)
+    # No "/" in the markup: a file name cannot hold one.
+    _write_raw_facet(cap, "[red]x[bold].json", b"{not json")
+    result = runner.invoke(app, ["eval", "contamination-check", str(cap)])
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert result.exit_code == 4, result.output
+    assert "[red]x[bold]" in result.output
+
+
+def test_cli_plain_dataset_name_still_exits_0(tmp_path: Path) -> None:
+    cap = _capsule(tmp_path)
+    write_facet(cap, _facet(name="plain-bench", status="current"))
+    result = runner.invoke(app, ["eval", "contamination-check", str(cap)])
+    assert result.exit_code == 0, result.output
+    assert "plain-bench" in result.output
+
+
 def test_cli_contamination_check_json(tmp_path: Path) -> None:
     cap = _capsule(tmp_path)
     write_facet(cap, _facet(status="current"))

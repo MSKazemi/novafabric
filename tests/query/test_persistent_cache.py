@@ -387,3 +387,15 @@ class TestSeveralCapsuleDirectories:
         (capsules / "run-b").rmdir()
         scan_capsule_dir_cached(capsules)
         assert not any(k.endswith("/run-b") for k in self._keys(cache))
+
+
+def test_linked_capsule_directory_is_not_listed_twice(tmp_path: Path) -> None:
+    base = tmp_path / "runs"
+    _write_capsule(base, "run-1", calls=[{"gen_ai.request.model": "m", "duration_ms": 5}])
+    (base / "latest").symlink_to(base / "run-1", target_is_directory=True)
+
+    cached = scan_capsule_dir_cached(base)
+
+    assert cached == scan_capsule_dir(base)
+    assert cached.capsule_count == 1
+    assert len(cached.calls) == 1

@@ -78,6 +78,7 @@ class JobRunner:
         self._stop = threading.Event()
         self._inflight: set[str] = set()
         self._inflight_lock = threading.Lock()
+        self._job_done = threading.Condition(self._inflight_lock)
         self._pool: ThreadPoolExecutor | None = None
         self._loop_thread: threading.Thread | None = None
 
@@ -91,31 +92,58 @@ class JobRunner:
         self._pool = ThreadPoolExecutor(
             max_workers=self._workers, thread_name_prefix="nova-jobs"
         )
+        # A new event for each start: a poller that outlived stop()'s join
+        # timeout keeps its own, already set.
+        self._stop = threading.Event()
         self._loop_thread = threading.Thread(
-            target=self._loop, name="nova-jobs-poller", daemon=True
+            target=self._loop, args=(self._stop,), name="nova-jobs-poller", daemon=True
         )
         self._loop_thread.start()
 
     def stop(self, timeout: float = 10.0) -> None:
+        """Stop claiming, then wait for claimed jobs to finish.
+
+        *timeout* bounds the wait for the poller thread only. The drain itself
+        waits for every running handler and keeps its lease alive meanwhile, so
+        another runner on the same database does not run the job again.
+        """
         self._stop.set()
         if self._loop_thread is not None:
             self._loop_thread.join(timeout=timeout)
+        self._drain()
         if self._pool is not None:
-            self._pool.shutdown(wait=True, cancel_futures=True)
+            self._pool.shutdown(wait=True)
         self._loop_thread = None
         self._pool = None
 
     # ---------- internals ----------
 
-    def _loop(self) -> None:
-        while not self._stop.is_set():
+    def _loop(self, stop: threading.Event) -> None:
+        while not stop.is_set():
             try:
-                self._tick()
+                self._tick(stop)
             except Exception:  # noqa: BLE001 — the poller must survive anything
                 logger.exception("job runner tick failed")
-            self._stop.wait(self._poll_interval)
+            stop.wait(self._poll_interval)
 
-    def _tick(self) -> None:
+    def _heartbeat_inflight(self) -> None:
+        """Extend the lease on every claimed job. Caller holds ``_inflight_lock``."""
+        for job_id in list(self._inflight):
+            self._store.heartbeat(
+                job_id, self._worker_id, lease_seconds=self._lease_seconds
+            )
+
+    def _drain(self) -> None:
+        interval = min(self._poll_interval, self._lease_seconds / 3)
+        with self._job_done:
+            while self._inflight:
+                try:
+                    self._heartbeat_inflight()
+                except Exception:  # noqa: BLE001 — shutdown must still wait for the jobs
+                    logger.exception("job runner heartbeat failed during shutdown")
+                self._job_done.wait(interval)
+
+    def _tick(self, stop: threading.Event) -> None:
         recovered = self._store.expire_leases()
         for job in recovered:
             logger.warning(
@@ -124,14 +152,13 @@ class JobRunner:
             )
 
         with self._inflight_lock:
-            for job_id in list(self._inflight):
-                self._store.heartbeat(
-                    job_id, self._worker_id, lease_seconds=self._lease_seconds
-                )
+            self._heartbeat_inflight()
             free = self._workers - len(self._inflight)
 
         kinds = tuple(self._handlers)
         for _ in range(max(0, free)):
+            if stop.is_set():
+                break
             claimed = self._store.claim(
                 self._worker_id, kinds=kinds, lease_seconds=self._lease_seconds
             )
@@ -139,8 +166,25 @@ class JobRunner:
                 break
             with self._inflight_lock:
                 self._inflight.add(claimed.job_id)
-            assert self._pool is not None
-            self._pool.submit(self._run_one, claimed)
+            if not self._submit(claimed):
+                break
+
+    def _submit(self, job: Job) -> bool:
+        """Hand a claimed job to the pool; False if stop() already closed it."""
+        pool = self._pool
+        if pool is not None:
+            try:
+                pool.submit(self._run_one, job)
+                return True
+            except RuntimeError:  # shut down between the two lines above
+                pass
+        # Never heartbeat a job that will not run: its lease expires and the
+        # job is requeued, or failed if no attempt is left.
+        with self._job_done:
+            self._inflight.discard(job.job_id)
+            self._job_done.notify_all()
+        logger.warning("job %s: claimed while the runner stopped; not run", job.job_id)
+        return False
 
     def _run_one(self, job: Job) -> None:
         try:
@@ -176,3 +220,4 @@ class JobRunner:
         finally:
             with self._inflight_lock:
                 self._inflight.discard(job.job_id)
+                self._job_done.notify_all()

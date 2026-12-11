@@ -30,7 +30,6 @@ capsule, owned by the outermost call.
 """
 from __future__ import annotations
 
-import asyncio
 import contextvars
 from pathlib import Path
 from typing import Any
@@ -40,6 +39,7 @@ from novafabric.adapters._streaming import (
     ABANDONED,
     CANCELLED,
     GuardedAsyncContext,
+    record_outcome,
 )
 
 #: Set while a capture is already in flight on this task. A nested call records
@@ -101,8 +101,8 @@ def wrap_agent(
             token = _in_flight.set(True)
             try:
                 return original_run_sync(*args, **kwargs)
-            except Exception as exc:
-                cap.fail(exc)
+            except BaseException as exc:
+                record_outcome(cap, exc)
                 raise
             finally:
                 _in_flight.reset(token)
@@ -120,12 +120,9 @@ def wrap_agent(
             token = _in_flight.set(True)
             try:
                 return await original_run(*args, **kwargs)
-            except asyncio.CancelledError:
+            except BaseException as exc:
                 # e.g. ``run_stream_events`` abandoned mid-run: not a success.
-                cap.mark_partial(CANCELLED)
-                raise
-            except Exception as exc:
-                cap.fail(exc)
+                record_outcome(cap, exc)
                 raise
             finally:
                 _in_flight.reset(token)

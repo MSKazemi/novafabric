@@ -136,6 +136,50 @@ def test_pdf_degrades_501_without_weasyprint(
     assert "novafabric[compliance]" in r.json()["detail"]
 
 
+def test_pdf_degrades_501_when_weasyprint_system_libraries_are_missing(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """WeasyPrint without Pango raises OSError at import; that escaped as a 500."""
+    from novafabric.report.generator import PDF_LIBS_HINT
+
+    c = client
+    real_import = builtins.__import__
+    loader_text = "cannot load library '/opt/secret-prefix/lib/libgobject-2.0.so.0'"
+
+    def _no_pango(name: str, *args: object, **kwargs: object):  # type: ignore[no-untyped-def]
+        if name == "weasyprint":
+            raise OSError(loader_text)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _no_pango)
+    r = c.get("/api/reports/throughput/export?format=pdf", headers=AUTH_HEADERS)
+    assert r.status_code == 501
+    detail = r.json()["detail"]
+    assert detail == PDF_LIBS_HINT
+    assert "Pango" in detail
+    # No loader message, server path or stack trace reaches the client.
+    assert "/opt/secret-prefix" not in r.text
+    assert "Traceback" not in r.text
+
+
+def test_html_export_unaffected_when_weasyprint_system_libraries_are_missing(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c = client
+    real_import = builtins.__import__
+
+    def _no_pango(name: str, *args: object, **kwargs: object):  # type: ignore[no-untyped-def]
+        if name == "weasyprint":
+            raise OSError("cannot load library 'pango-1.0-0'")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _no_pango)
+    r = c.get("/api/reports/throughput/export?format=html", headers=AUTH_HEADERS)
+    assert r.status_code == 200
+    assert r.headers["content-disposition"].endswith('filename="throughput.html"')
+    assert "<svg" in r.text
+
+
 def test_pdf_happy_path_when_weasyprint_present(
     client: TestClient,
 ) -> None:

@@ -19,6 +19,8 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
+from novafabric.cli._markup import safe
+
 console = Console()
 err_console = Console(stderr=True)
 
@@ -45,12 +47,12 @@ def cost_attribute_cmd(
     from novafabric.cost.spend_attribution import attribute_spend
 
     if not document.exists():
-        err_console.print(f"[red]Document not found:[/red] {document}")
+        err_console.print(f"[red]Document not found:[/red] {safe(document)}")
         raise typer.Exit(2)
     try:
         doc = json.loads(document.read_text())
     except (json.JSONDecodeError, OSError) as exc:
-        err_console.print(f"[red]Could not read document:[/red] {exc}")
+        err_console.print(f"[red]Could not read document:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict):
         err_console.print("[red]Document must be a JSON object.[/red]")
@@ -71,7 +73,7 @@ def cost_attribute_cmd(
             productive_statuses=[str(s) for s in productive_statuses],
         )
     except (ValueError, TypeError) as exc:
-        err_console.print(f"[red]Invalid spend input:[/red] {exc}")
+        err_console.print(f"[red]Invalid spend input:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
 
     if json_out:
@@ -84,6 +86,6 @@ def cost_attribute_cmd(
         f"wasted={report.wasted_spend:.4f}  ({report.wasted_fraction * 100:.1f}% wasted)"
     )
     for status, spend in report.by_status.items():
-        console.print(f"    {status}: {spend:.4f}")
+        console.print(f"    {safe(status)}: {spend:.4f}")
 
     raise typer.Exit(0)

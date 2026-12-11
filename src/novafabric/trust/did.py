@@ -45,6 +45,8 @@ from pydantic import BaseModel, Field
 _ED25519_MULTICODEC = b"\xed\x01"
 _B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 _B58_INDEX = {c: i for i, c in enumerate(_B58_ALPHABET)}
+#: Upper bound on the base58 part of a did:key (an Ed25519 one is 47 after the ``z``).
+_MAX_DID_KEY_B58_CHARS = 128
 
 
 class CredentialError(Exception):
@@ -91,8 +93,16 @@ def did_key_from_public_key(public_key: bytes) -> str:
 def public_key_from_did_key(did: str) -> bytes:
     """Resolve a ``did:key`` identifier to its raw Ed25519 public key (no network)."""
     if not did.startswith("did:key:z"):
-        raise CredentialError(f"not an Ed25519 did:key: {did!r}")
-    decoded = _b58decode(did[len("did:key:z"):])
+        raise CredentialError(f"not an Ed25519 did:key: {did!r:.80}")
+    encoded = did[len("did:key:z"):]
+    # An Ed25519 did:key has 47 base58 characters after the 'z'; base58 decoding
+    # is quadratic in the input length, so an unbounded value from a credential
+    # could pin a CPU.
+    if len(encoded) > _MAX_DID_KEY_B58_CHARS:
+        raise CredentialError(
+            f"did:key is {len(encoded)} base58 characters; an Ed25519 did:key has 47"
+        )
+    decoded = _b58decode(encoded)
     if not decoded.startswith(_ED25519_MULTICODEC):
         raise CredentialError("did:key does not carry the Ed25519 multicodec prefix")
     key = decoded[len(_ED25519_MULTICODEC):]
@@ -192,9 +202,13 @@ def verify_credential(
     """Verify a credential's proof against its issuer DID and check its expiry.
 
     Never raises — a malformed DID, a bad signature, or an expired credential all
-    return ``valid=False`` with a reason.
+    return ``valid=False`` with a reason. A naive *now* is read as UTC (it used
+    to raise ``TypeError`` against an aware expiry).
     """
-    now = now or datetime.now(timezone.utc)
+    if now is None:
+        now = datetime.now(timezone.utc)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
     base = CredentialVerification(
         valid=False,
         issuer_did=vc.issuer_did,

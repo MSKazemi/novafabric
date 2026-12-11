@@ -63,7 +63,9 @@ from novafabric.evidence.bundle import (
     MEMBERS_SIGNATURE,
     MEMBERS_STATEMENT_FILES,
     PREDICATE_BUNDLE_MEMBERS,
+    PREDICATE_ENERGY,
     PREDICATE_LINEAGE,
+    PREDICATE_REDACTION,
     PREDICATE_RUN,
     _canonical_manifest_hash,
     manifest_core,
@@ -244,7 +246,7 @@ def verify_bundle_signatures(
             fingerprint = _public_key_fingerprint(cert)
         except (
             ValueError, KeyError, IndexError, TypeError, AttributeError,
-            binascii.Error, UnsupportedAlgorithm,
+            binascii.Error, UnsupportedAlgorithm, RecursionError,
         ) as exc:
             report.bad_signatures.append(f"{path} ({type(exc).__name__}: {exc})")
             continue
@@ -284,6 +286,10 @@ def verify_bundle_signatures(
             report.signed_members.update(_lineage_candidates(statement, names))
         elif predicate_type == PREDICATE_BUNDLE_MEMBERS and trusted:
             report.members_predicate = statement["predicate"]
+    if not signed_runs:
+        # Every bundle the builders write signs one run statement per capsule. Without
+        # one, the other statements vouch for no run, however good their signatures.
+        report.errors.append("no verified run attestation — the bundle binds no run")
     report.bad_subjects.extend(_unsigned_claims(manifest, signed_runs))
     uncovered = sorted(
         n
@@ -449,7 +455,9 @@ def _content_problem(
     A run statement's subject must be the capsule root of its ``run-capsule/`` copy
     (``run-capsule/<run_id>/`` in a capsule-set bundle); on success that copy's prefix
     is appended to *covered_copies*. A lineage statement's subject must be the
-    SHA-256 of its ``edges.jsonl``.
+    SHA-256 of its ``edges.jsonl``; a redaction statement's the ``chain_hash`` of the
+    copy's ``redaction-proof.json``; an energy statement's the SHA-256 of its
+    ``energy-receipts.jsonl``.
     """
     if not isinstance(statement, dict):
         return ""
@@ -480,9 +488,37 @@ def _content_problem(
                 return f"expected one lineage edges.jsonl for this run, found {len(present)}"
             if hashlib.sha256(read(present[0])).hexdigest() not in digests:
                 return f"{present[0]} does not hash to the signed subject"
+        elif predicate_type == PREDICATE_REDACTION:
+            proof = _copied_file(statement, "redaction-proof.json", names)
+            if proof is None:
+                return "the capsule copy has no redaction-proof.json"
+            recorded = json.loads(read(proof))
+            if not isinstance(recorded, dict) or _bare(recorded.get("chain_hash")) not in digests:
+                return f"the chain_hash in {proof} is not the signed subject"
+        elif predicate_type == PREDICATE_ENERGY:
+            receipts = _copied_file(statement, "energy-receipts.jsonl", names)
+            if receipts is None:
+                return "the capsule copy has no energy-receipts.jsonl"
+            if hashlib.sha256(read(receipts)).hexdigest() not in digests:
+                return f"{receipts} does not hash to the signed subject"
     except (KeyError, ValueError, OSError) as exc:
         return f"cannot read the signed content ({type(exc).__name__}: {exc})"
     return ""
+
+
+def _copied_file(statement: dict[str, Any], name: str, names: set[str]) -> str | None:
+    """The capsule-copy member a ``<run_id>/<name>`` statement subject refers to.
+
+    The run id comes from the signed subject name: ``run-capsule/<run_id>/<name>`` in a
+    capsule-set bundle, ``run-capsule/<name>`` in a single-capsule one.
+    """
+    candidates = [
+        f"{_CAPSULE_COPY}{str(entry.get('name', '')).split('/')[0]}/{name}"
+        for entry in _as_list(statement.get("subject"))
+        if isinstance(entry, dict)
+    ]
+    candidates.append(_CAPSULE_COPY + name)
+    return next((c for c in candidates if c in names), None)
 
 
 def _subject_problem(statement: object, att: dict[str, Any], capsule_hashes: set[str]) -> str:

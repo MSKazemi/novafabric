@@ -447,9 +447,10 @@ def extract_loss_features(capsule: Mapping[str, Any]) -> list[LossFeature]:
     Counts and digests only (I-2). Reads exclusively surfaces that
     unambiguously evidence a loss-relevant signal:
 
-    - ``facets.safety`` → a ``guardrail_trip`` count (blocked and rewritten
-      decisions), *only when that facet is present*. No safety facet means the
-      evidence was not there to count, not that nothing tripped.
+    - ``facets.safety.decisions`` → a ``guardrail_trip`` count (blocked and
+      rewritten decisions), *only when that key holds a list*. No decisions
+      recorded means the evidence was not there to count, not that nothing
+      tripped.
     - ``status`` / ``error`` → a ``failure_mode`` signature, as the digest of
       ``error.type`` (an exception class name). ``error.message`` is never
       read: it is sanitized for secrets but it is still the narrative, and
@@ -469,15 +470,16 @@ def extract_loss_features(capsule: Mapping[str, Any]) -> list[LossFeature]:
 
     facets = capsule.get("facets")
     safety = facets.get("safety") if isinstance(facets, Mapping) else None
-    if isinstance(safety, Mapping):
-        decisions = safety.get("decisions")
-        trips = 0
-        if isinstance(decisions, Iterable) and not isinstance(decisions, (str, bytes)):
-            trips = sum(
-                1
-                for d in decisions
-                if isinstance(d, Mapping) and d.get("disposition") in ("block", "rewrite")
-            )
+    # The writer drops empty lists, so a facet holding only attempts has no
+    # ``decisions`` key. A missing or non-list value is nothing to count, not a
+    # recorded zero.
+    decisions = safety.get("decisions") if isinstance(safety, Mapping) else None
+    if isinstance(decisions, list):
+        trips = sum(
+            1
+            for d in decisions
+            if isinstance(d, Mapping) and d.get("disposition") in ("block", "rewrite")
+        )
         features.append(
             LossFeature(feature="guardrail_trip", kind="guardrail_trip", count=trips)
         )

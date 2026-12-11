@@ -41,6 +41,7 @@ hand-written mapping table, so no dependency is added.
 from __future__ import annotations
 
 import json
+import math
 from typing import Any, Final
 
 #: Marker attribute every OpenInference instrumentation sets. Its presence is
@@ -126,6 +127,11 @@ def is_openinference_span(attrs: dict[str, Any]) -> bool:
     )
 
 
+def _finite_or_text(literal: str) -> float | str:
+    number = float(literal)  # "1e400" parses to infinity
+    return number if math.isfinite(number) else literal
+
+
 def _lift_invocation_parameters(
     attrs: dict[str, Any], out: dict[str, Any]
 ) -> None:
@@ -134,8 +140,9 @@ def _lift_invocation_parameters(
     if not isinstance(raw, str) or not raw.strip():
         return
     try:
-        params = json.loads(raw)
-    except (ValueError, TypeError):
+        # NaN/Infinity stay text: the bare literals are not JSON in a capsule.
+        params = json.loads(raw, parse_constant=str, parse_float=_finite_or_text)
+    except (ValueError, TypeError, RecursionError):
         return  # malformed → leave the original attribute alone, lose nothing
     if not isinstance(params, dict):
         return

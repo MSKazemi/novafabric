@@ -10,10 +10,26 @@ be extended without breaking existing capsules (ADR-0039 / additive schema rule)
 """
 from __future__ import annotations
 
+import re
 import uuid
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+#: ``scheme://`` followed by an authority that holds an ``@``: everything up to
+#: the last ``@`` before the path, query or fragment is userinfo.
+_USERINFO = re.compile(r"^([A-Za-z][A-Za-z0-9+.\-]*://)[^/?#]*@")
+
+
+def url_without_userinfo(url: str) -> str:
+    """*url* with any ``user:password@`` removed from its authority. Never raises.
+
+    A client given ``https://user:secret@host/v1`` (an LLM gateway behind basic
+    auth, a token passed as the user name) keeps the credential in the request
+    URL. No secret-scanner rule matches a low-entropy password there, so it is
+    removed before the URL is recorded. Everything else is kept byte for byte.
+    """
+    return _USERINFO.sub(r"\1", url, count=1) if "@" in url else url
 
 
 class FileEvent(BaseModel):
@@ -39,7 +55,7 @@ class NetworkEvent(BaseModel):
     capsule_id: str
     timestamp_utc: str
     method: str  # GET, POST, etc.
-    url: str  # redacted if NOVA_REDACT_URLS=true
+    url: str  # recorded without userinfo (user:password@); query kept, secret-scanned
     host: str
     port: int | None = None
     status_code: int | None = None
@@ -47,6 +63,11 @@ class NetworkEvent(BaseModel):
     duration_ms: float | None = None
     library: str  # "requests", "httpx", "httpx2", "aiohttp", "urllib3"
     is_ai_api: bool = False  # True if host matches known AI API endpoints
+
+    @field_validator("url")
+    @classmethod
+    def _drop_userinfo(cls, value: str) -> str:
+        return url_without_userinfo(value)
 
 
 class HumanApprovalEvent(BaseModel):

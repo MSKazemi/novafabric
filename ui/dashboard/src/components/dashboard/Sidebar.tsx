@@ -110,6 +110,8 @@ interface SidebarProps {
   onTabChange: (t: Tab) => void;
   counts: Partial<Record<Tab, number>>;
   serverInfo: { version: string; base: string } | null;
+  /** False once the server stops answering; the connection dot turns red. */
+  serverReachable?: boolean;
   onDisconnect: () => void;
   collapsed: boolean;
   onToggleCollapse: () => void;
@@ -119,7 +121,7 @@ interface SidebarProps {
 }
 
 export default function Sidebar({
-  tab, onTabChange, counts, serverInfo, onDisconnect,
+  tab, onTabChange, counts, serverInfo, serverReachable = true, onDisconnect,
   collapsed, onToggleCollapse, autoRefresh, onAutoRefreshChange, onHelpOpen,
 }: SidebarProps) {
   const [showAppearance, setShowAppearance] = useState(false);
@@ -356,9 +358,9 @@ export default function Sidebar({
           <div className="flex justify-center py-1">
             <span
               role="img"
-              className="w-2 h-2 rounded-full bg-[var(--color-status-success)] shrink-0"
-              aria-label="Connected"
-              title={`Connected · ${serverInfo.base}`}
+              className={`w-2 h-2 rounded-full shrink-0 ${serverReachable ? 'bg-[var(--color-status-success)]' : 'bg-[var(--color-status-failure)]'}`}
+              aria-label={serverReachable ? 'Connected' : 'Server unreachable'}
+              title={`${serverReachable ? 'Connected' : 'Server unreachable'} · ${serverInfo.base}`}
             />
           </div>
         )}
@@ -367,7 +369,7 @@ export default function Sidebar({
         {serverInfo && !collapsed && (
           <div className="px-1 py-1 space-y-0.5">
             <div className="flex items-center gap-1.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-status-success)] shrink-0" aria-hidden="true" />
+              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${serverReachable ? 'bg-[var(--color-status-success)]' : 'bg-[var(--color-status-failure)]'}`} aria-hidden="true" />
               <code className="text-2xs font-mono text-[var(--color-text-faint)] truncate">{serverInfo.base}</code>
             </div>
             {/* min-w-0 + shrink: the sidebar is 13rem, so a long version string

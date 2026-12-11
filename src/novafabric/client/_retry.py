@@ -34,11 +34,17 @@ class RetryConfig:
 
 
 def compute_backoff(config: RetryConfig, retry_index: int) -> float:
-    """Delay before retry *retry_index* (0-based): capped exponential + jitter."""
-    delay = min(
-        config.backoff_max,
-        config.backoff_base * config.backoff_factor**retry_index,
-    )
+    """Delay before retry *retry_index* (0-based): capped exponential + jitter.
+
+    The cap applies to the exponential itself: ``2.0 ** 1024`` overflows a
+    float, so a long ``max_attempts`` run used to end in a bare
+    ``OverflowError`` instead of waiting ``backoff_max``.
+    """
+    try:
+        raw = config.backoff_base * config.backoff_factor**retry_index
+    except OverflowError:
+        raw = config.backoff_max
+    delay = min(config.backoff_max, raw)
     if config.jitter == "full":
         return random.uniform(0.0, delay)
     return delay
@@ -48,6 +54,9 @@ def parse_retry_after(value: str | None) -> float | None:
     """Parse a ``Retry-After`` header (delta-seconds or HTTP-date).
 
     Returns seconds clamped to ``[0, 30]``, or ``None`` when absent/unparseable.
+    The header comes from the server, so no value of it raises: an HTTP-date
+    whose zone offset is out of range (``+99999999999999``) makes
+    ``timedelta`` raise ``OverflowError``, which is unparseable, not a crash.
     """
     if not value:
         return None
@@ -56,7 +65,7 @@ def parse_retry_after(value: str | None) -> float | None:
     except ValueError:
         try:
             when = parsedate_to_datetime(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None
         if when.tzinfo is None:
             when = when.replace(tzinfo=timezone.utc)

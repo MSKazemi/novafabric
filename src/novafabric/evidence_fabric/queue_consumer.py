@@ -14,6 +14,11 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
+from novafabric.evidence_fabric._event_fields import (
+    invalid_fields,
+    missing_required_fields,
+)
+
 if TYPE_CHECKING:  # pragma: no cover - typing-only, never executed at runtime
     # Annotation-only use (the module has `from __future__ import annotations`,
     # so this never needs to resolve at runtime). Kept out of the runtime import
@@ -147,13 +152,26 @@ class EventQueueConsumer:
             except asyncio.QueueEmpty:
                 break
             count += 1
+            # A required field that is absent, or a value the accumulator cannot
+            # coerce (tokens_in "abc"), fails the event's whole group otherwise.
+            missing = missing_required_fields(event) or invalid_fields(event)
+            if missing:
+                # The accumulator would raise on this one event and fail its whole
+                # group, dead-lettering every valid event batched with it. Set the
+                # malformed event aside alone; its group is still ingested.
+                logger.warning(
+                    "EventQueueConsumer: event field(s) %s missing or invalid; dead-lettered",
+                    ", ".join(missing),
+                )
+                self._add_to_dead_letter([event])
+                continue
             if event.get("event_type") == "lineage_edge":
                 edges.append(event)
             else:
                 capsule_events.append(event)
 
         if not edges and not capsule_events:
-            return 0
+            return count  # 0, or only malformed events (already dead-lettered)
 
         loop = asyncio.get_event_loop()
 

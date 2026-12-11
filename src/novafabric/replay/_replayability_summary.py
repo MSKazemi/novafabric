@@ -19,6 +19,9 @@ servability rule of its own:
   (ADR-0306 r3c): a call recorded inside a tool call certain to be served is
   never made, so it is counted ``covered`` and refuses nothing.
 
+One reason is not about a record: ``model_call_not_recorded`` counts the
+``model-calls.jsonl`` drops of ``capture-health.json``.
+
 A change to any of those rules changes the summary with it. Refusals are listed
 in the order the engine checks them, so :attr:`ReplayabilitySummary.refusal` is
 the error a strict mocked replay of the capsule reports.
@@ -56,6 +59,8 @@ TOOL_OVERRIDE_UNENFORCEABLE: Final[str] = "tool_override_unenforceable"
 TOOL_RESULT_NOT_SERVABLE: Final[str] = "tool_result_not_servable"
 TOOL_NOT_INTERCEPTED: Final[str] = "tool_not_intercepted"
 MODEL_METADATA_CALL_LIVE: Final[str] = "model_metadata_call_live"
+#: Capture saw or lost a model call that has no record (``capture-health.json``).
+MODEL_CALL_NOT_RECORDED: Final[str] = "model_call_not_recorded"
 
 #: ``cause`` of a :data:`TOOL_RESULT_NOT_SERVABLE` reason.
 CAUSE_PAYLOAD_NOT_RECORDED: Final[str] = "payload_not_recorded"
@@ -140,8 +145,12 @@ def describe(doc: Mapping[str, Any]) -> str:
     if doc.get("strict_mocked") == "refuse":
         return f"replay: strict mocked replay would refuse -- {parts}{hint}"
     if reasons:
+        codes = {r.get("code") for r in reasons}
+        which = "call" if MODEL_CALL_NOT_RECORDED in codes else "recorded call"
+        if codes == {MODEL_CALL_NOT_RECORDED}:
+            hint = ""  # nothing a dry run of the records could show
         return (
-            "replay: strict mocked replay would start, but not every recorded call "
+            f"replay: strict mocked replay would start, but not every {which} "
             f"is served -- {parts}{hint}"
         )
     models = int((doc.get("model_calls") or {}).get("recorded", 0))
@@ -215,7 +224,9 @@ def _model_part(
         TRANSPORT,
         classify,
         describe_by_system,
+        describe_refused,
         not_servable_by_system,
+        refused_surfaces,
     )
 
     # ADR-0306 r3c: a call made inside a tool call that will be served is never
@@ -235,11 +246,13 @@ def _model_part(
     refusal = None
     by_system = not_servable_by_system(records, coverage)
     if by_system:
-        error = ModelSurfaceNotServableError(by_system)
+        refused = refused_surfaces(records, coverage)
+        error = ModelSurfaceNotServableError(by_system, refused)
+        why = f"; {describe_refused(refused)}" if refused else ""
         reasons.append(Reason(
             MODEL_SURFACE_NOT_SERVABLE, error.count, True,
             f"{_plural(error.count, 'model call')} not servable "
-            f"({describe_by_system(by_system)})",
+            f"({describe_by_system(by_system)}){why}",
             str(error), {"by_system": by_system},
         ))
         refusal = error.as_error()
@@ -395,7 +408,8 @@ _REFUSAL_ORDER: tuple[str, ...] = (
     TOOL_OVERRIDE_UNENFORCEABLE,
 )
 _REASON_ORDER: tuple[str, ...] = (
-    *_REFUSAL_ORDER, TOOL_RESULT_NOT_SERVABLE, TOOL_NOT_INTERCEPTED, MODEL_METADATA_CALL_LIVE,
+    *_REFUSAL_ORDER, MODEL_CALL_NOT_RECORDED, TOOL_RESULT_NOT_SERVABLE,
+    TOOL_NOT_INTERCEPTED, MODEL_METADATA_CALL_LIVE,
 )
 
 
@@ -405,6 +419,7 @@ def assess(
     tool_calls: Sequence[Any],
     *,
     replay_policy: Mapping[str, Any] | None = None,
+    unrecorded_model_calls: int = 0,
 ) -> ReplayabilitySummary:
     """Classify a capsule's recorded calls as a strict mocked replay would.
 
@@ -431,6 +446,15 @@ def assess(
     tool_counts, tool_reasons, tool_refusals = _tool_part(tool_calls, replay_policy, coverage)
 
     reasons = [*([reexec_reason] if reexec_reason else []), *model_reasons, *tool_reasons]
+    if unrecorded_model_calls > 0:
+        n = unrecorded_model_calls
+        reasons.append(Reason(
+            MODEL_CALL_NOT_RECORDED, n, False,
+            f"{_plural(n, 'model call')} not recorded (see capture-health.json)",
+            f"capture could not record {_plural(n, 'model call')} (a client no hook "
+            "records, such as urllib.request, or a failed write): the capsule holds "
+            "nothing to serve for them",
+        ))
     reasons.sort(key=lambda r: _REASON_ORDER.index(r.code))
     refusals: dict[str, Any] = dict(tool_refusals)
     if reexec_refusal is not None:
@@ -496,6 +520,21 @@ def _read_jsonl(capsule_dir: Path, name: str, operation: str) -> list[Any]:
     return records
 
 
+def _unrecorded_model_calls(capsule_dir: Path, operation: str) -> int:
+    """The ``model-calls.jsonl`` drops of ``capture-health.json``; 0 when there is
+    no report or it is not well formed."""
+    from novafabric._capsule_fs import read_required_capsule_member
+
+    text = read_required_capsule_member(
+        capsule_dir / "capture-health.json", operation=operation
+    )
+    try:
+        count = json.loads(text or "{}")["dropped_events"]["model-calls.jsonl"]
+    except (json.JSONDecodeError, KeyError, TypeError):
+        return 0
+    return count if type(count) is int and count > 0 else 0
+
+
 def assess_capsule(
     capsule_dir: Path, manifest: Mapping[str, Any], *, operation: str = "replayability"
 ) -> ReplayabilitySummary:
@@ -511,6 +550,7 @@ def assess_capsule(
         _read_jsonl(capsule_dir, "model-calls.jsonl", operation),
         _read_jsonl(capsule_dir, "tool-calls.jsonl", operation),
         replay_policy=policy if isinstance(policy, dict) else None,
+        unrecorded_model_calls=_unrecorded_model_calls(capsule_dir, operation),
     )
 
 

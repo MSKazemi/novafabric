@@ -18,6 +18,8 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
+from novafabric.cli._markup import safe
+
 console = Console()
 err_console = Console(stderr=True)
 
@@ -42,12 +44,12 @@ def cost_fairness_cmd(
     from novafabric.cost.fairness import build_fairness_report
 
     if not totals.exists():
-        err_console.print(f"[red]Totals document not found:[/red] {totals}")
+        err_console.print(f"[red]Totals document not found:[/red] {safe(totals)}")
         raise typer.Exit(2)
     try:
         doc = json.loads(totals.read_text())
     except (json.JSONDecodeError, OSError) as exc:
-        err_console.print(f"[red]Could not read totals document:[/red] {exc}")
+        err_console.print(f"[red]Could not read totals document:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict) or "totals" not in doc or not isinstance(doc["totals"], dict):
         err_console.print("[red]Document must be a JSON object with a 'totals' map.[/red]")
@@ -56,7 +58,7 @@ def cost_fairness_cmd(
     try:
         report = build_fairness_report(doc["totals"])
     except (ValueError, TypeError) as exc:
-        err_console.print(f"[red]Invalid totals:[/red] {exc}")
+        err_console.print(f"[red]Invalid totals:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
 
     if json_out:
@@ -66,9 +68,9 @@ def cost_fairness_cmd(
     console.print("Fairness report (descriptive — not a quota):")
     for m in report.metrics:
         console.print(
-            f"  {m.dimension}: gini={m.gini:.3f}  max/mean={m.max_mean_ratio:.2f}"
+            f"  {safe(m.dimension)}: gini={m.gini:.3f}  max/mean={m.max_mean_ratio:.2f}"
         )
         for agent, share in m.shares.items():
-            console.print(f"    {agent}: {share * 100:.1f}%")
+            console.print(f"    {safe(agent)}: {share * 100:.1f}%")
 
     raise typer.Exit(0)

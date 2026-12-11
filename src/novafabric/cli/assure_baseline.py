@@ -24,6 +24,7 @@ from typing import Annotated, Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from novafabric.assure._honesty import HONESTY_LINE
 from novafabric.assure.baseline import (
@@ -76,19 +77,19 @@ def pin(
 ) -> None:
     """Designate a sealed capsule as a golden baseline."""
     if not capsule.is_dir():
-        err_console.print(f"[red]Capsule directory not found:[/red] {capsule}")
+        err_console.print(f"[red]Capsule directory not found:[/red] {escape(str(capsule))}")
         raise typer.Exit(2)
     try:
         run = baseline_run_from_capsule(run_id, capsule)
         record = pin_baseline(baseline_id, [run], criterion, pinned_at=pinned_at)
     except BaselineError as exc:
-        err_console.print(f"[red]Cannot pin baseline:[/red] {exc}")
+        err_console.print(f"[red]Cannot pin baseline:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
     payload = record.model_dump(exclude_none=True)
     if out is not None:
         out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        console.print(f"[green]Pinned[/green] {baseline_id} -> {out}")
+        console.print(f"[green]Pinned[/green] {escape(baseline_id)} -> {escape(str(out))}")
     else:
         emit_json(json.dumps(payload))
     err_console.print(f"[dim]{HONESTY_LINE}[/dim]")
@@ -109,16 +110,21 @@ def verify(
 ) -> None:
     """Recompute a pinned capsule's sealed root and report whether it still matches."""
     if not pin_file.is_file():
-        err_console.print(f"[red]Pin file not found:[/red] {pin_file}")
+        err_console.print(f"[red]Pin file not found:[/red] {escape(str(pin_file))}")
         raise typer.Exit(2)
     if not capsule.is_dir():
-        err_console.print(f"[red]Capsule directory not found:[/red] {capsule}")
+        err_console.print(f"[red]Capsule directory not found:[/red] {escape(str(capsule))}")
         raise typer.Exit(2)
 
     try:
         doc: Any = json.loads(pin_file.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as exc:
+        err_console.print(
+            f"[red]Could not read pin:[/red] {escape(str(pin_file))} is not UTF-8 text"
+        )
+        raise typer.Exit(2) from exc
     except (OSError, json.JSONDecodeError) as exc:
-        err_console.print(f"[red]Could not read pin:[/red] {exc}")
+        err_console.print(f"[red]Could not read pin:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict):
         err_console.print("[red]Pin document must be a JSON object.[/red]")
@@ -133,12 +139,12 @@ def verify(
             record = BaselinePin.model_validate(doc)
         results = verify_pin(record, {run_id: capsule})
     except (BaselineError, ValueError) as exc:
-        err_console.print(f"[red]Invalid baseline pin:[/red] {exc}")
+        err_console.print(f"[red]Invalid baseline pin:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
     if not results:
         err_console.print(
-            f"[yellow]Run {run_id!r} is not in this pin — nothing verified.[/yellow]"
+            f"[yellow]Run {escape(repr(run_id))} is not in this pin — nothing verified.[/yellow]"
         )
         raise typer.Exit(2)
 

@@ -64,7 +64,7 @@ folder that verifies with no server and no network.
 
 | Input | Default | Description |
 |---|---|---|
-| `run` | — | **Required.** The command to capture. |
+| `run` | — | **Required.** The command to capture. Bash runs it as script source, so do not build it from text others control, such as a pull-request title or a branch name. Every other input is passed to the action's scripts as data. |
 | `environment` | `test` | Recorded on the capsule. See the note below. |
 | `timeout` | — | Wall-clock deadline in seconds. |
 | `validate` | `true` | Run `nova validate`. An invalid capsule is still uploaded; the action then fails (exit 1, or the command's own exit code if it failed too). |

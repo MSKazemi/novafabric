@@ -21,7 +21,8 @@ only what a run's own sealed capsule already carries —
 - one ``tool-call`` event per ``tool-calls.jsonl`` record with a
   ``started_at`` timestamp.
 
-Records missing a usable timestamp are **gaps**, never fabricated events
+Records missing a usable timestamp (absent, naive, or not ISO-8601) are **gaps**, never
+fabricated events
 (fail-open, per the module's own contract). Lineage evidence has no
 collector at all yet, so a lineage gap is always reported — this endpoint
 never claims lineage coverage it does not have. Each source is capped at
@@ -59,32 +60,42 @@ def _lifecycle_events(
 ) -> tuple[list[TimelineEvent], list[str]]:
     events: list[TimelineEvent] = []
     gaps: list[str] = []
-    created_at = manifest.get("created_at")
-    if isinstance(created_at, str) and created_at:
-        events.append(
-            TimelineEvent(
-                ts=created_at,
-                source_capsule=run_id,
-                seq=0,
-                kind="run",
-                detail=f"run created (status={manifest.get('status')})",
-            )
-        )
+    created = _event(
+        manifest.get("created_at"),
+        run_id,
+        0,
+        "run",
+        f"run created (status={manifest.get('status')})",
+    )
+    if created is not None:
+        events.append(created)
     else:
         gaps.append(f"run:{run_id}: manifest has no parsable created_at")
 
     finished_at = manifest.get("finished_at")
-    if isinstance(finished_at, str) and finished_at:
-        events.append(
-            TimelineEvent(
-                ts=finished_at,
-                source_capsule=run_id,
-                seq=1,
-                kind="run",
-                detail=f"run finished (exit_code={manifest.get('exit_code')})",
-            )
-        )
+    finished = _event(
+        finished_at,
+        run_id,
+        1,
+        "run",
+        f"run finished (exit_code={manifest.get('exit_code')})",
+    )
+    if finished is not None:
+        events.append(finished)
+    elif finished_at:
+        # Present but naive or unparsable: an honest gap, not a crash or a guessed instant.
+        gaps.append(f"run:{run_id}: manifest has no parsable finished_at")
     return events, gaps
+
+
+def _event(ts: object, run_id: str, seq: int, kind: str, detail: str) -> TimelineEvent | None:
+    """Build an event, or return None when ``ts`` is not a timezone-aware ISO-8601 string."""
+    if not isinstance(ts, str) or not ts:
+        return None
+    try:
+        return TimelineEvent(ts=ts, source_capsule=run_id, seq=seq, kind=kind, detail=detail)
+    except ValueError:
+        return None
 
 
 def _call_events(
@@ -109,9 +120,12 @@ def _call_events(
         label = record.get(label_field) or kind
         call_id = record.get("call_id")
         detail = f"{label} ({call_id})" if call_id else str(label)
-        events.append(
-            TimelineEvent(ts=ts, source_capsule=run_id, seq=seq, kind=kind, detail=detail)
-        )
+        event = _event(ts, run_id, seq, kind, detail)
+        if event is None:
+            # A naive or unparsable started_at names no instant: count it, never guess one.
+            omitted_missing_ts += 1
+            continue
+        events.append(event)
         seq += 1
     if len(records) > MAX_EVENTS_PER_SOURCE:
         gaps.append(

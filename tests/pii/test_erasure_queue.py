@@ -282,6 +282,57 @@ def test_execute_unknown_subject_fails_closed(home: Path) -> None:
     assert SUBJECT not in json.dumps(final.receipt)
 
 
+#: Subjects whose quote or backslash ``repr`` escapes, with a tail that is never hex
+#: (so it cannot appear inside the ``sha256:<12 hex>`` marker by chance).
+_ESCAPED_SUBJECTS = [
+    ("o'brien@example.com", "brien@example.com"),
+    ("CORP\\alice", "alice"),
+    ('say"quoted"@example.com', "quoted"),
+    ("both'and\"quotes@example.com", "quotes@example.com"),
+]
+
+
+@pytest.mark.parametrize(("subject", "tail"), _ESCAPED_SUBJECTS)
+def test_sanitize_error_detail_replaces_repr_escaped_subject(subject: str, tail: str) -> None:
+    # Exactly what the DEK store raises: str(KeyError) is repr() of a message
+    # that itself embeds the subject with !r -- the subject is escaped twice.
+    detail = str(
+        KeyError(
+            f"No DEK found for subject_id={subject!r}. Either the subject was never "
+            "registered or the DEK has already been erased."
+        )
+    )
+    assert tail in detail  # precondition: the unsanitized detail does leak it
+    out = eq.sanitize_error_detail(detail, subject)
+    assert tail not in out
+    assert "sha256:" + eq.subject_sha256(subject)[:12] in out
+
+
+def test_sanitize_error_detail_leaves_unrelated_text_and_empty_subject() -> None:
+    detail = "database is locked"
+    assert eq.sanitize_error_detail(detail, "o'brien@example.com") == detail
+    assert eq.sanitize_error_detail("o'brien@example.com", "") == "o'brien@example.com"
+
+
+@pytest.mark.parametrize(("subject", "tail"), _ESCAPED_SUBJECTS)
+def test_execute_unknown_escaped_subject_never_leaks(
+    home: Path, subject: str, tail: str
+) -> None:
+    q = eq.open_erasure_queue(home)
+    try:
+        rec = q.create_request(subject_id=subject)
+        final = eq.execute_request(q, rec, home=home, retention_months=0)
+    finally:
+        q.close()
+
+    assert final.state == eq.STATE_FAILED
+    assert final.error_class == "subject_not_found"
+    assert "sha256:" + eq.subject_sha256(subject)[:12] in (final.error_detail or "")
+    assert tail not in (final.error_detail or "")
+    assert tail not in json.dumps(final.receipt)
+    assert tail not in json.dumps(final.api_view()["error_detail"])
+
+
 def test_execute_unknown_subject_after_completion_is_already_erased(home: Path) -> None:
     _seed_dek(home)
     q = eq.open_erasure_queue(home)

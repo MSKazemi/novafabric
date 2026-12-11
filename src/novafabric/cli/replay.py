@@ -276,13 +276,17 @@ def replay_cmd(
     stdout/stderr digests advisory), the files the recorded run wrote and
     the call sequence. The status (and the exit
     code) still says how the replayed process ended; --require-faithful gates
-    on the verdict instead. The replay directory holds a replay capsule:
+    on the verdict instead. Responses are served by position: changed prompts
+    do not change the verdict, they are reported as a warning. The replay
+    directory holds a replay capsule:
     `nova diff <capsule> <replay-dir>` compares the two runs.
 
     \b
     Exit codes:
       0  replay succeeded, or a --dry-run the real run would not refuse
-      1  replay failed or was aborted (incl. CapsuleNotReplayable,
+      1  replay failed or was aborted (incl. CapsuleSealInvalid -- mocked
+         and intervention check a sealed capsule's seal before anything is
+         served or run -- CapsuleNotReplayable,
          ModelSurfaceNotServable, ToolSurfaceNotServed, a
          divergence under the fail-closed default, a replayed command that
          could not be launched: error.type ReplayLaunchError)
@@ -401,6 +405,7 @@ def replay_cmd(
         dry_report_path = base / result.replay_id / "dry_run_report.txt"
         if dry_report_path.exists():
             console.print(dry_report_path.read_text(), end="")
+        _print_capsule_seal(result.capsule_seal)
         if result.error is not None:
             # The real run would refuse this capsule: fail the dry run too.
             raise typer.Exit(code=_refusal_exit_code(result.error))
@@ -412,6 +417,8 @@ def replay_cmd(
         f"{status_icon} Replay written: {result_path}  "
         f"(replay_id={result.replay_id}  mode={result.mode})"
     )
+
+    _print_capsule_seal(result.capsule_seal)
 
     if result.mode == "exact" and result.exact_eligible is not None:
         if result.exact_eligible:
@@ -683,6 +690,24 @@ def _print_hermetic(hermetic: dict[str, Any]) -> None:
     )
 
 
+def _print_capsule_seal(seal: dict[str, str] | None) -> None:
+    """ADR-0332: the seal state read before a serving replay; nothing otherwise."""
+    if seal is None:
+        return
+    state, reason = seal.get("state"), seal.get("reason")
+    if state == "unsealed":
+        line, colour = "unsealed — what was replayed is an unauthenticated record", "yellow"
+    elif state == "verified" and reason:
+        line = f"verified, but it does not cover every file replay reads ({reason})"
+        colour = "yellow"
+    elif state == "verified":
+        line, colour = "verified", "green"
+    else:
+        line, colour = f"invalid ({reason})", "red"
+    console.print(f"  capsule seal: {line}", style=colour, markup=False, highlight=False,
+                  soft_wrap=True)
+
+
 def _print_fidelity(fidelity: dict[str, Any]) -> None:
     """One line: the verdict, the checks that differ and those not compared."""
     verdict = str(fidelity.get("verdict"))
@@ -708,6 +733,13 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
         line += f" — {fidelity['reason']}"
     colour = "green" if verdict == FIDELITY_FAITHFUL else "yellow"
     console.print(line, style=colour, markup=False, highlight=False)
+    for check in checks:  # issue #59: "faithful" does not mean the same prompts
+        if check.get("name") == "model_request_content" and check.get("equal") is False:
+            console.print(
+                "    warning: model requests differ from the recording (the verdict does "
+                f"not cover prompts): {check.get('note')}",
+                style="yellow", markup=False, highlight=False,
+            )
     if "file_effects" in unchecked:
         console.print(
             "    file effects were not recorded for this capsule, so the verdict does not "

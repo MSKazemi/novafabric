@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -19,6 +20,8 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 from pydantic import BaseModel, Field
+
+from novafabric._safe_path import fsync_dir, fsync_file
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +44,14 @@ _ARROW_SCHEMA = pa.schema(
         pa.field("detected_at", pa.timestamp("us", tz="UTC")),
     ]
 )
+
+
+class PIITableUnreadableError(Exception):
+    """The existing PII table file is present but cannot be read.
+
+    Treating it as empty would rewrite it with only the new records, and report
+    no PII to a query or an export.
+    """
 
 
 class PIIEvent(BaseModel):
@@ -94,16 +105,19 @@ class LocalPIITable:
     # ------------------------------------------------------------------
 
     def _read_existing(self) -> pa.Table:
-        """Read the existing Parquet file or return an empty table."""
+        """Read the existing Parquet file, or return an empty table when there is none.
+
+        Raises:
+            PIITableUnreadableError: the file exists but cannot be read.
+        """
         if self._parquet_path.exists():
             try:
                 return pq.read_table(str(self._parquet_path), schema=_ARROW_SCHEMA)
             except Exception as exc:  # noqa: BLE001
-                logger.warning(
-                    "LocalPIITable: could not read existing file %s: %s",
-                    self._parquet_path,
-                    exc,
-                )
+                raise PIITableUnreadableError(
+                    f"cannot read the existing PII table {self._parquet_path}: {exc}. "
+                    "It is left unchanged; move it aside to start a new one."
+                ) from exc
         return pa.table(
             {field.name: pa.array([], type=field.type) for field in _ARROW_SCHEMA},
             schema=_ARROW_SCHEMA,
@@ -146,9 +160,24 @@ class LocalPIITable:
         with self._lock:
             existing = self._read_existing()
             combined = pa.concat_tables([existing, new_rows])
-            pq.write_table(combined, str(self._parquet_path), compression="snappy")
+            self._replace_parquet(combined)
             self._write_iceberg_sidecar(combined)
         logger.debug("LocalPIITable: appended %d PII events", len(events))
+
+    def _replace_parquet(self, table: pa.Table) -> None:
+        """Write *table* beside the data file and rename it into place.
+
+        The file holds every record so far, so a write that fails half way must
+        not touch it.
+        """
+        tmp = self._base_dir / f".{_PARQUET_FILENAME}.{uuid.uuid4().hex}.tmp"
+        try:
+            pq.write_table(table, str(tmp), compression="snappy")
+            fsync_file(tmp)
+            os.replace(tmp, self._parquet_path)
+            fsync_dir(self._base_dir)
+        finally:
+            tmp.unlink(missing_ok=True)
 
     def _write_iceberg_sidecar(self, table: pa.Table) -> None:
         """Write an Iceberg-compatible metadata sidecar JSON.

@@ -170,6 +170,10 @@ byte-identical**: each generation gets new run ids, timestamps and durations, so
 - `fixture`: seed, `plan_digest` and the full spec;
 - `harness`: the script's own sha256, git SHA, NovaFabric version, Python version, OS and
   architecture, and CPU count. It records no host name and no user paths;
+- `not_covered`: what this run did not exercise, as `{id, reason}` entries (`tenants`,
+  `server_mode`, `rejected_count`, `capacity` and the others under
+  [What it does not cover](#what-it-does-not-cover); `sealing` only on an unsealed run). A
+  `PASS` says nothing about them. The ids are also printed after the verdict line;
 - `command`, `limits`, `capture` (`level` and whether `sealed`), `public_surfaces` (`checked`
   and the `commands` run), `stopped_reason`, `oracle_stopped_reason` and `not_run`;
 - `bytes_written` and `timing`: the wall-clock seconds of each `@agent` call (capture plus

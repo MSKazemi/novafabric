@@ -65,9 +65,11 @@ pip install -U novafabric          # add extras you use: 'novafabric[serve]' etc
 # uv:  uv pip install -U novafabric
 
 # 4. Health check — reports schema version and migration state
-nova doctor
 nova doctor --check-storage
 ```
+
+A bare `nova doctor` (no `--check-*` flag) checks nothing: it prints a hint
+listing the flags and exits 0.
 
 SQLite schema migrations for the registry/metadata tables run on the SQLite
 Alembic track (§4). `nova doctor --check-storage` reports the backend name,
@@ -171,7 +173,10 @@ backends:
   override); its fix is `nova db upgrade --track registry --backend postgres`
   (a bare `nova db upgrade --backend postgres` migrates the MetadataStore track,
   not the database the guard checks). `nova db upgrade --revision <id>` stops at
-  a given revision when you must hold a gated migration back.
+  a given revision when you must hold a gated migration back. The same command
+  stamps a populated unstamped database on either backend: tables that already
+  exist (from `init_schema()`, `nova migrate-to-postgres` or the Postgres lineage
+  store) are kept with their rows.
 - **unknown** (head unresolvable / DB unreadable) → starts with a warning —
   never a fake `ok`, never a refusal based on ignorance.
 
@@ -335,9 +340,11 @@ database its `CREATE … IF NOT EXISTS` statements change nothing.
 
 ### 5.1 SQLite → Postgres (`nova migrate-to-postgres`)
 
-**Status: experimental.** One-time, **idempotent** (upsert semantics — safe
-to re-run after a partial failure); the source SQLite file is never modified
-or deleted.
+**Status: experimental.** One-time, **idempotent**: every row is written with
+`INSERT … ON CONFLICT DO NOTHING`, so a re-run after a partial failure adds only
+the missing rows. It is insert-only, not an upsert: a row already in Postgres
+is never updated, so a re-run does not carry over SQLite rows that changed
+after the first run. The source SQLite file is never modified or deleted.
 
 ```bash
 nova migrate-to-postgres --dry-run                       # preview first
@@ -348,7 +355,17 @@ nova migrate-to-postgres \
 nova doctor --check-storage --backend postgres           # verify row counts
 ```
 
-Exit codes: `0` success, `1` row-count mismatch, `2` connection error. Full
+It copies five registry tables: `assets`, `eval_results`, `lineage_nodes`,
+`lineage_edges` and `asset_status_history`. `runs_cache` (rebuilt from the
+capsules) and the schema bookkeeping tables are skipped on purpose. Any other
+source table that holds rows, such as label protections, approvals or
+comments, has no Postgres counterpart in this migration: the command lists it
+under `Tables not migrated` and exits `1`, on `--dry-run` too.
+
+Exit codes: `0` success; `1` a row-count mismatch after the write, or a
+source table with rows this migration does not carry (above); `2` a
+connection or driver error, a missing source database, or no target DSN
+(`--target` or `NOVAFABRIC_POSTGRES_DSN`) on a non-dry run. Full
 walkthrough: [Server Deployment Guide](server-deployment.md). (A separate
 `nova db migrate-to-postgres` subcommand covers the MetadataStore tables.)
 
@@ -367,6 +384,18 @@ nova migrate-schema --backup   --capsule-dir ~/.novafabric/capsules/  # keeps <f
 rollback of this step. Note the capsule format overall is **experimental**
 (not frozen until the v1.0 schema freeze) — newer minors read older capsules;
 `migrate-schema` exists for the v0-era layout specifically.
+
+### 5.3 Switching a Compose or Helm deployment from dashboard to server mode
+
+**Status: works today** (both modes are experimental). The two modes keep capsules in different
+directories of the same data volume: dashboard mode (`NOVA_MODE=dashboard`, Helm
+`mode: dashboard`) passes `--capsule-dir /data/capsules`, while server mode leaves
+`NOVAFABRIC_CAPSULE_DIR` unset and uses `$NOVAFABRIC_HOME/capsules` (`/data/nova/capsules`).
+When you switch to server mode, set `NOVAFABRIC_CAPSULE_DIR=/data/capsules` (Compose: the
+`nova` service's `environment:`; Helm: `extraEnv`) so the server keeps using the capsules
+recorded so far. Nothing moves or re-points them for you. If capsules sit in the store the
+server does not use, `nova server start` logs a warning naming both paths, and
+`nova doctor --check-server` reports it as the `capsule-store` check (WARN).
 
 ---
 

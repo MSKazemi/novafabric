@@ -10,15 +10,20 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from fastapi import APIRouter, FastAPI
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from novafabric.lineage.store import AbstractLineageStore
+
+#: Deepest traversal a federated query may ask for: the bound ``/api/lineage``
+#: already applies. The recursive traversals enumerate paths, so their cost
+#: grows with depth on a graph that branches, and the request is remote input.
+MAX_QUERY_DEPTH = 20
 
 
 class ShardLocalRequest(BaseModel):
     query_type: Literal["provenance", "blast_radius", "replay_chain"]
     root_run_id: str
-    max_depth: int = 5
+    max_depth: int = Field(default=5, ge=1, le=MAX_QUERY_DEPTH)
     site_id: str
 
 

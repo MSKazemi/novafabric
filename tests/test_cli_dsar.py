@@ -15,8 +15,10 @@ from novafabric.cli.main import app
 
 runner = CliRunner()
 
+_HMAC = "sha256:" + "ab" * 32
+
 _DOC = {
-    "subject_hmac": "hmac-abc",
+    "subject_hmac": _HMAC,
     "records": [
         {"capsule_id": "run-c", "categories": ["email"], "purpose": "support"},
         {"capsule_id": "run-a", "categories": ["name"], "purpose": "billing"},
@@ -36,14 +38,14 @@ def test_assemble_renders_ordered_capsules_and_gaps(tmp_path):
     assert result.exit_code == 0, result.output
     assert result.output.index("run-a") < result.output.index("run-c")  # ordered by id
     assert "run-missing" in result.output  # gap surfaced
-    assert "hmac-abc" in result.output
+    assert _HMAC[:20] in result.output
 
 
 def test_json_output_is_ordered(tmp_path):
     result = runner.invoke(app, ["dsar", "assemble", str(_write(tmp_path, _DOC)), "--json"])
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
-    assert payload["subject_hmac"] == "hmac-abc"
+    assert payload["subject_hmac"] == _HMAC
     assert [c["capsule_id"] for c in payload["capsules"]] == ["run-a", "run-c"]
     assert payload["gaps"] == ["run-missing"]
 

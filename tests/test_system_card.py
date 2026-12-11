@@ -187,3 +187,46 @@ def test_a_capsule_without_a_manifest_is_refused_not_signed_as_run_unknown(tmp_p
     cap.mkdir()
     with pytest.raises(SystemCardError, match="capsule.yaml"):
         SystemCardGenerator().build_card(cap)
+
+
+# ── a corrupt input is not an absent one ────────────────────────────────────
+
+
+def _cap_with(tmp_path: Path, *, manifest: str, eval_result: str | None = None) -> Path:
+    cap = tmp_path / "01HCAPSULE000000000000004"
+    cap.mkdir()
+    (cap / "capsule.yaml").write_text(manifest)
+    if eval_result is not None:
+        (cap / "eval_result.json").write_text(eval_result)
+    return cap
+
+
+@pytest.mark.parametrize("body", ["{not json", "", "[1, 2]", '"passed"', "null"])
+def test_a_corrupt_eval_result_is_refused_not_signed_as_no_evaluation(
+    tmp_path: Path, body: str
+) -> None:
+    from novafabric.compliance.system_card import SystemCardError
+
+    cap = _cap_with(tmp_path, manifest=yaml.safe_dump({"run_id": "r"}), eval_result=body)
+    with pytest.raises(SystemCardError, match="eval_result.json"):
+        SystemCardGenerator().build_card(cap)
+
+
+@pytest.mark.parametrize("body", ["", "- a\n- b\n", "just a string\n", "key: [unclosed\n"])
+def test_a_manifest_that_is_not_a_mapping_is_refused_not_signed_as_run_unknown(
+    tmp_path: Path, body: str
+) -> None:
+    from novafabric.compliance.system_card import SystemCardError
+
+    cap = _cap_with(tmp_path, manifest=body)
+    with pytest.raises(SystemCardError, match="capsule.yaml"):
+        SystemCardGenerator().build_card(cap)
+
+
+def test_an_empty_eval_object_is_still_read_as_present(tmp_path: Path) -> None:
+    # Edge: "{}" is a valid (if bare) eval result: present, with unknown fields, not None.
+    cap = _cap_with(tmp_path, manifest=yaml.safe_dump({"run_id": "r"}), eval_result="{}")
+    card = SystemCardGenerator().build_card(cap)
+    assert card["evaluation"] is not None
+    assert card["evaluation"]["passed"] is None
+    assert card["evaluation"]["metrics"] == []

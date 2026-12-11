@@ -385,6 +385,15 @@ class TestAccumulatorRequireGuard:
 # evidence_fabric.nats_consumer
 # ===========================================================================
 
+# A well-formed edge: the consumer dead-letters (and acks) an edge that lacks
+# from_ref, to_ref or edge_type instead of handing it to the accumulator.
+_EDGE: dict[str, Any] = {
+    "event_type": "lineage_edge",
+    "from_ref": "a",
+    "to_ref": "b",
+    "edge_type": "derived_from",
+}
+
 
 def _make_consumer(accumulator: Any) -> nc.NATSJetStreamConsumer:
     return nc.NATSJetStreamConsumer(
@@ -496,7 +505,7 @@ class TestNatsProcessing:
         acc = MagicMock()
         consumer = _make_consumer(acc)
 
-        edge = {"event_type": "lineage_edge", "from_ref": "a", "to_ref": "b"}
+        edge = _EDGE
         event = {"event_type": "model_call", "run_id": "r1"}
 
         async def scenario() -> None:
@@ -525,7 +534,7 @@ class TestNatsProcessing:
         acc = MagicMock()
         acc.ingest_edges.side_effect = RuntimeError("ch down")
         consumer = _make_consumer(acc)
-        edge = {"event_type": "lineage_edge", "from_ref": "a", "to_ref": "b"}
+        edge = _EDGE
 
         async def scenario() -> None:
             await consumer._process_raw([json.dumps(edge).encode()])
@@ -583,7 +592,7 @@ class TestNatsProcessing:
 
         async def scenario() -> None:
             await consumer.put(
-                json.dumps({"event_type": "lineage_edge", "from_ref": "a", "to_ref": "b"}).encode()
+                json.dumps(_EDGE).encode()
             )
             task = asyncio.create_task(consumer._drain_loop())
             await asyncio.sleep(0.08)
@@ -690,7 +699,7 @@ class TestNatsAckAfterIngest:
         monkeypatch.setattr(nc, "_REDELIVERY_BACKOFF_S", 0.0)
         acc = MagicMock()
         acc.ingest_edges.side_effect = RuntimeError("edges table down")
-        edge = self._msg(json.dumps({"event_type": "lineage_edge", "from_ref": "a"}).encode())
+        edge = self._msg(json.dumps(_EDGE).encode())
         event = self._msg(json.dumps({"event_type": "model_call", "run_id": "r"}).encode())
         self._drive(_make_consumer(acc), [edge, event])
         edge.nak.assert_awaited()
@@ -711,7 +720,7 @@ class TestNatsAckAfterIngest:
         acc = MagicMock()
         acc.ingest_capsule_events.side_effect = RuntimeError("down")
         consumer = _make_consumer(acc)
-        edge = json.dumps({"event_type": "lineage_edge", "from_ref": "a"}).encode()
+        edge = json.dumps(_EDGE).encode()
         event = json.dumps({"event_type": "model_call", "run_id": "r"}).encode()
         flags = _run(consumer._process_raw([edge, event, b"{bad"]))
         assert flags == [True, False, True]

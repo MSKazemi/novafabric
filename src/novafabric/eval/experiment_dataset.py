@@ -87,8 +87,8 @@ def load_dataset(
     *name* defaults to the file stem; *version* defaults to the first 12 hex
     chars of the dataset content hash (so an unlabeled dataset is still pinned
     to exact content, never to a mutable label). Raises :class:`DatasetError`
-    on a missing file, invalid JSON, an invalid item, a duplicate ``item_id``,
-    or an empty dataset.
+    on a missing file, bytes that are not UTF-8, invalid JSON, an invalid item,
+    a duplicate ``item_id``, or an empty dataset.
     """
     p = Path(path)
     try:
@@ -96,10 +96,16 @@ def load_dataset(
     except OSError as exc:
         raise DatasetError(f"cannot read dataset file {p}: {exc}") from exc
     dataset_hash = "sha256:" + hashlib.sha256(raw).hexdigest()
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        # Report the line: a Latin-1 or UTF-16 file otherwise escaped as a traceback.
+        line_no = raw.count(b"\n", 0, exc.start) + 1
+        raise DatasetError(f"{p}:{line_no}: not UTF-8 text: {exc.reason}") from exc
 
     items: list[DatasetItem] = []
     seen: set[str] = set()
-    for line_no, line in enumerate(raw.decode("utf-8").splitlines(), start=1):
+    for line_no, line in enumerate(text.splitlines(), start=1):
         stripped = line.strip()
         if not stripped:
             continue

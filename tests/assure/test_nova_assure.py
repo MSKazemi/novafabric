@@ -49,15 +49,17 @@ def _make_capsule_dir(tmp_path: Path, *, manifest: dict | None = None) -> Path:
     }
     (cap / "capsule.yaml").write_text(yaml.dump(m))
     (cap / "model-calls.jsonl").write_text(
-        json.dumps({"type": "model_call", "tokens": {"input": 100, "output": 50}}) + "\n"
+        json.dumps({"model_call_id": "m1", "gen_ai.usage.input_tokens": 100}) + "\n"
     )
     (cap / "tool-calls.jsonl").write_text(
-        json.dumps({"type": "tool_call", "tool": "search"}) + "\n"
+        json.dumps({"tool_call_id": "t1", "tool_name": "search"}) + "\n"
     )
     (cap / "redaction-proof.json").write_text(
         json.dumps(
             {
                 # The real proof shape (schema-required): misc-3-02.
+                "capsule_run_id": m["run_id"],
+                "targets": [{"ref": "trace.jsonl", "skipped": False}],
                 "findings_count": {
                     "total": 0,
                     "by_severity": {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0},

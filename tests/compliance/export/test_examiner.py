@@ -353,6 +353,135 @@ class TestPCCPExporter:
         assert any(m.get("suite") == "nova-smoke-v1" for m in metrics)
 
 
+def _manifest_only_capsule(data_dir: Path, run_id: str, **fields: str) -> None:
+    (data_dir / run_id).mkdir(parents=True)
+    (data_dir / run_id / "capsule.yaml").write_text(yaml.dump({"run_id": run_id, **fields}))
+
+
+@pytest.mark.parametrize("missing", ["baseline", "proposed"])
+def test_pccp_refuses_a_capsule_that_is_not_there(tmp_path: Path, missing: str) -> None:
+    data_dir = tmp_path / "caps"
+    _manifest_only_capsule(data_dir, "run-a", model_id="m1")
+    ids = {"baseline": "run-a", "proposed": "run-a", missing: "run-typo"}
+    out = tmp_path / "out" / "pccp.json"
+
+    with pytest.raises(FileNotFoundError, match="run-typo"):
+        PCCPExporter(ids["baseline"], ids["proposed"], data_dir).export(out)
+
+    assert not out.parent.exists()
+
+
+def test_pccp_cli_refuses_a_capsule_that_is_not_there(tmp_path: Path) -> None:
+    from novafabric.cli.main import app
+
+    data_dir = tmp_path / "caps"
+    data_dir.mkdir()
+    out = tmp_path / "pccp.json"
+    result = runner.invoke(
+        app,
+        [
+            "export-examiner",
+            "pccp",
+            "--baseline", "run-typo",
+            "--proposed", "run-typo-2",
+            "--output", str(out),
+            "--data-dir", str(data_dir),
+        ],
+    )
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    ("baseline", "proposed", "expected"),
+    [
+        ({}, {}, "baseline or proposed"),
+        ({}, {"model_id": "m2"}, "the baseline capsule"),
+        ({"model_id": "m1"}, {}, "the proposed capsule"),
+    ],
+)
+def test_pccp_states_no_model_change_it_cannot_see(
+    tmp_path: Path, baseline: dict[str, str], proposed: dict[str, str], expected: str
+) -> None:
+    data_dir = tmp_path / "caps"
+    _manifest_only_capsule(data_dir, "run-a", **baseline)
+    _manifest_only_capsule(data_dir, "run-b", **proposed)
+
+    out = PCCPExporter("run-a", "run-b", data_dir).export(tmp_path / "pccp.json")
+    data = json.loads(out.read_text())
+
+    summary = data["section_1_description_of_modifications"]["modification_summary"]
+    assert expected in summary
+    assert "does not state whether the model changed" in summary
+    assert "unknown" not in summary
+    assert "No diff report is attached" in data["section_3_impact_assessment"]["safety_impact"]
+
+
+def test_pccp_capsule_data_dir_stands_only_for_its_own_id(tmp_path: Path) -> None:
+    """A mistyped id read the data-dir capsule and compared it with itself."""
+    data_dir = tmp_path / "caps"
+    _manifest_only_capsule(data_dir, "run-a", model_id="m1")
+    out = tmp_path / "out" / "pccp.json"
+
+    with pytest.raises(FileNotFoundError, match="run-typo"):
+        PCCPExporter("run-a", "run-typo", data_dir / "run-a").export(out)
+
+    assert not out.parent.exists()
+
+
+def test_bagit_refuses_an_id_the_directory_does_not_hold(tmp_path: Path) -> None:
+    _manifest_only_capsule(tmp_path / "caps", "run-a")
+    out = tmp_path / "bags"
+
+    with pytest.raises(ValueError, match="holds run run-a"):
+        BagItExporter("run-typo", tmp_path / "caps" / "run-a").export(out)
+
+    assert not out.exists()
+
+
+def test_bagit_refuses_a_directory_without_a_manifest(tmp_path: Path) -> None:
+    """A capsules root used to be bagged whole under one run's id."""
+    _manifest_only_capsule(tmp_path / "caps", "run-a")
+    out = tmp_path / "bags"
+
+    with pytest.raises(ValueError, match="no capsule manifest"):
+        BagItExporter("run-a", tmp_path / "caps").export(out)
+
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    ("dir_name", "capsule_id"), [("renamed", "run-a"), ("run-a-copy", "run-a-copy")]
+)
+def test_bagit_accepts_the_run_id_or_the_directory_name(
+    tmp_path: Path, dir_name: str, capsule_id: str
+) -> None:
+    cap = tmp_path / dir_name
+    cap.mkdir()
+    (cap / "capsule.yaml").write_text("run_id: run-a\n")
+
+    assert BagItExporter(capsule_id, cap).export(tmp_path / "bags").exists()
+
+
+def test_pccp_checks_the_seal_when_data_dir_is_the_capsule(tmp_path: Path) -> None:
+    """The manifest came from data_dir but the seal was looked for in data_dir/<id>."""
+    from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
+
+    from .test_seal_invalid_is_refused import _damage, _sealed_capsule
+
+    cap = _sealed_capsule(tmp_path, "one")
+    exporter = PCCPExporter("r-one", "r-one", cap)
+    data = json.loads(exporter.export(tmp_path / "pccp.json").read_text())
+    assert data["section_3_impact_assessment"]["risk_controls"] == ["NovaSeal signing"]
+
+    _damage(cap, "edit-stream", tmp_path)
+    out = tmp_path / "out" / "pccp.json"
+    with pytest.raises(CapsuleSealInvalidError):
+        exporter.export(out)
+    assert not out.parent.exists()
+
+
 # ---------------------------------------------------------------------------
 # ISO42001Exporter tests
 # ---------------------------------------------------------------------------
@@ -469,6 +598,31 @@ class TestISO42001Exporter:
         assert "audit_period" in evidence
         assert "2026-01-01" in evidence["audit_period"]["start"]
         assert "2026-06-30" in evidence["audit_period"]["end"]
+
+    @pytest.mark.parametrize(
+        ("created_at", "included"),
+        [
+            ("2026-06-30T00:00:00Z", True),
+            ("2026-06-30T23:59:59Z", True),
+            ("2026-07-01T00:00:00Z", False),
+        ],
+    )
+    def test_the_end_date_is_inside_the_period(
+        self, tmp_path: Path, created_at: str, included: bool
+    ) -> None:
+        data_dir = tmp_path / "caps"
+        _manifest_only_capsule(data_dir, "run-end", created_at=created_at)
+        exporter = ISO42001Exporter(
+            data_dir=data_dir,
+            period_start=datetime(2026, 6, 30, tzinfo=timezone.utc),
+            period_end=datetime(2026, 6, 30, tzinfo=timezone.utc),
+        )
+        out = exporter.export(output_path=tmp_path / "iso.zip")
+
+        with zipfile.ZipFile(out) as zf:
+            index = json.loads(zf.read("capsule-index.json"))
+
+        assert [e["run_id"] for e in index] == (["run-end"] if included else [])
 
     def test_empty_data_dir_produces_empty_index(self, tmp_path: Path) -> None:
         empty_dir = tmp_path / "empty"

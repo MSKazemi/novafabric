@@ -159,6 +159,9 @@ def error_from_response(
     """
     status = response.status_code
     code, message, details = _decode_envelope(response)
+    location = response.headers.get("Location")
+    if 300 <= status < 400 and location:
+        message = f"{message} (redirect to {location} not followed; check base_url)"
     if status == 429:
         from novafabric.client._retry import parse_retry_after
 

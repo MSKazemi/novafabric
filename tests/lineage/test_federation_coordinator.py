@@ -331,3 +331,95 @@ def test_the_configured_site_list_is_bounded_and_validated() -> None:
         create_coordinator_app(site_id="c", sites=[f"http://s{i}:1" for i in range(65)])
     with pytest.raises(ValueError, match="http"):
         create_coordinator_app(site_id="c", sites=["file:///etc/passwd"])
+
+
+# ---------------------------------------------------------------------------
+# A site that did not answer makes the result partial, never "no rows"
+# ---------------------------------------------------------------------------
+
+_GOOD_ROW = {"node_id": "N1", "kind": "run", "ref": "r1"}
+
+
+def _two_site_query(site_b_response: httpx.Response) -> dict[str, Any]:
+    """Query site-a (a good answer) and site-b (*site_b_response*); return the body."""
+
+    async def _mock(self: Any, url: str, **kwargs: Any) -> httpx.Response:
+        if "site-b" in url:
+            return site_b_response
+        return httpx.Response(200, json={"site_id": "a", "rows": [_GOOD_ROW], "partial": False})
+
+    app = create_coordinator_app(
+        site_id="c", sites=["http://site-a:8000", "http://site-b:8000"]
+    )
+    with patch.object(httpx.AsyncClient, "post", new=_mock):
+        resp = _post(app)
+    assert resp.status_code == 200, resp.text
+    body: dict[str, Any] = resp.json()
+    return body
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 422, 302])
+def test_a_non_2xx_site_is_partial_even_with_a_json_body(status: int) -> None:
+    body = _two_site_query(httpx.Response(status, json={"detail": "nope"}))
+    assert body["partial"] is True
+    assert body["rows"] == [_GOOD_ROW]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"detail": "Not Found"},  # no rows at all
+        {"rows": None, "partial": False},
+        {"rows": "N1", "partial": False},
+        {"rows": ["N1"], "partial": False},  # a row that is not an object
+        {"rows": []},  # no partial flag: not a shard answer
+        {"rows": [], "partial": "false"},  # a string is not the flag
+        [_GOOD_ROW],  # not an object
+    ],
+)
+def test_a_malformed_2xx_body_is_partial(payload: Any) -> None:
+    body = _two_site_query(httpx.Response(200, json=payload))
+    assert body["partial"] is True
+    assert body["rows"] == [_GOOD_ROW]
+
+
+def test_a_body_that_is_not_json_is_partial() -> None:
+    body = _two_site_query(httpx.Response(200, content=b"<html>proxy login</html>"))
+    assert body["partial"] is True
+
+
+def test_a_well_formed_empty_answer_is_complete() -> None:
+    """The edge: a real shard answer with no rows is a complete "none", not partial."""
+    body = _two_site_query(httpx.Response(200, json={"site_id": "b", "rows": [], "partial": False}))
+    assert body["partial"] is False
+    assert body["rows"] == [_GOOD_ROW]
+
+
+def test_a_site_reporting_partial_keeps_its_rows_and_marks_the_result() -> None:
+    other = {"node_id": "N2", "kind": "run", "ref": "r2"}
+    body = _two_site_query(httpx.Response(200, json={"rows": [other], "partial": True}))
+    assert body["partial"] is True
+    assert {r["node_id"] for r in body["rows"]} == {"N1", "N2"}
+
+
+@pytest.mark.parametrize("depth", [0, -1, 21, 10**9])
+def test_the_request_depth_is_bounded(depth: int) -> None:
+    contacted: list[str] = []
+
+    async def _spy(self: Any, url: str, **kwargs: Any) -> httpx.Response:
+        contacted.append(url)
+        return httpx.Response(200, json={"rows": [], "partial": False})
+
+    app = create_coordinator_app(site_id="c", sites=["http://site-a:8000"])
+    with patch.object(httpx.AsyncClient, "post", new=_spy):
+        assert _post(app, max_depth=depth).status_code == 422
+    assert contacted == []
+
+
+def test_the_deepest_allowed_depth_is_accepted() -> None:
+    async def _ok(self: Any, url: str, **kwargs: Any) -> httpx.Response:
+        return httpx.Response(200, json={"rows": [], "partial": False})
+
+    app = create_coordinator_app(site_id="c", sites=["http://site-a:8000"])
+    with patch.object(httpx.AsyncClient, "post", new=_ok):
+        assert _post(app, max_depth=20).status_code == 200

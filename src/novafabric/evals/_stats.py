@@ -33,10 +33,11 @@ class MetricComparison(BaseModel):
 class RegressionReport(BaseModel):
     """The comparison of two runs of one suite.
 
-    ``comparable`` is False when the runs are of different suites or a baseline
-    metric is missing from the candidate (``missing_metrics``): such a result is
-    neither a pass nor a regression, it cannot be judged (``nova eval compare``
-    exits 2). A metric only the candidate has is ignored.
+    ``comparable`` is False when the runs are of different suites, a baseline
+    metric is missing from the candidate (``missing_metrics``), or a compared
+    value, or a confidence bound the z-test would read, is not a finite number:
+    such a result is neither a pass nor a regression, it cannot be judged
+    (``nova eval compare`` exits 2). A metric only the candidate has is ignored.
     """
 
     suite_id: str
@@ -138,7 +139,22 @@ class RegressionDetector:
             )
 
         regression_detected = any(mc.significant for mc in comparisons)
-        comparable = same_suite and not missing
+        # NaN compares false with everything, so it would read as "no regression".
+        # Bounds only matter when the z-test read them. A NaN bound gives a NaN
+        # p-value and an infinite one gives p=0.5: both would read as a pass.
+        unusable_interval = any(
+            not math.isfinite(bound)
+            for ctx in (baseline.statistical_context, candidate.statistical_context)
+            if ctx is not None and ctx.confidence_interval is not None
+            for bound in ctx.confidence_interval
+        )
+        non_finite = [
+            mc.name
+            for mc in comparisons
+            if not (math.isfinite(mc.baseline_value) and math.isfinite(mc.candidate_value))
+            or (mc.p_value is not None and unusable_interval)
+        ]
+        comparable = same_suite and not missing and not non_finite
 
         n_sig = sum(1 for mc in comparisons if mc.significant)
         n_total = len(comparisons)
@@ -152,6 +168,8 @@ class RegressionDetector:
                 f"Cannot compare: the candidate has no {', '.join(missing)} "
                 f"(baseline metric{'s' if len(missing) > 1 else ''})."
             )
+        elif non_finite:
+            summary = f"Cannot compare: {', '.join(non_finite)} has a non-finite value or interval."
         elif regression_detected:
             summary = (
                 f"Regression detected: {n_sig}/{n_total} metric(s) show statistically "
@@ -185,7 +203,8 @@ class RegressionDetector:
         """Return (p_value, stat_ctx_for_report, regressed, improved).
 
         Uses the one-sided z-test when both contexts have sufficient samples and
-        CIs; otherwise falls back to the relative-change threshold.
+        CIs; otherwise, or when the intervals give no variance to test against,
+        falls back to the relative-change threshold.
         """
         if (
             baseline_ctx is not None
@@ -205,11 +224,15 @@ class RegressionDetector:
             b_std = _std_from_ci(b_ci[0], b_ci[1], b_n)
             c_std = _std_from_ci(c_ci[0], c_ci[1], c_n)
 
-            z = _two_sample_z_stat(baseline_value, b_std, b_n, candidate_value, c_std, c_n)
-            p_value = _lower_tail_p_value(z)
-            regressed = p_value < self.alpha
-            improved = (1.0 - p_value) < self.alpha  # the upper tail
-            return p_value, candidate_ctx, regressed, improved
+            # Zero width on both sides (every sample passed, or every one
+            # failed) leaves no standard error: the z-test would answer p=0.5
+            # for any difference, 100% to 0% included.
+            if b_std or c_std or baseline_value == candidate_value:
+                z = _two_sample_z_stat(baseline_value, b_std, b_n, candidate_value, c_std, c_n)
+                p_value = _lower_tail_p_value(z)
+                regressed = p_value < self.alpha
+                improved = (1.0 - p_value) < self.alpha  # the upper tail
+                return p_value, candidate_ctx, regressed, improved
 
         # Relative-change fallback, signed: positive = the candidate is better.
         change = candidate_value - baseline_value

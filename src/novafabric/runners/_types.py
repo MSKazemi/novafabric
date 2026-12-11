@@ -92,6 +92,16 @@ def interrupted_result(exc: BaseException) -> RunnerJobResult | None:
     return result if isinstance(result, RunnerJobResult) else None
 
 
+def process_exit_status(exit_code: int) -> int:
+    """The status ``nova capture`` exits with for a workload's *exit_code*.
+
+    A local workload ended by a signal has the negative signal number, which is
+    what the capsule records. As a process exit status that would read as
+    ``256 - signal``; shells and schedulers expect ``128 + signal``.
+    """
+    return 128 - exit_code if exit_code < 0 else exit_code
+
+
 def interrupt_exit(exc: BaseException) -> tuple[int, str]:
     """``(exit code, cause)`` for an interruption: ``128 + signal`` for the
     ``SystemExit`` a forwarded signal raises, ``130`` (SIGINT) for Ctrl-C."""

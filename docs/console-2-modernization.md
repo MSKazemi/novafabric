@@ -114,7 +114,7 @@ No target dates or project-status percentages have been assigned.
 
 ### Quality gates
 
-In `ui/dashboard/`: `npm ci`; `npm run lint`; `npm run test:unit`; `npm run test:e2e`; `npm run test:live`; `npm run test:visual`; `npm run test:a11y`; `npm run check:licenses`; `npm run build:dashboard`. Some live tests depend on browser/server availability—record skipped tests, do not call them passed. Add dashboard-specific axe tests: the inspected `tests/e2e/a11y.spec.ts` currently enumerates legacy Astro showcase routes, not the actual `/dashboard/` shell.
+In `ui/dashboard/`: `npm ci`; `npm run lint`; `npm run test:unit`; `npm run test:e2e`; `npm run test:live`; `npm run test:a11y`; `npm run check:licenses`; `npm run build:dashboard`. Some live tests depend on browser/server availability—record skipped tests, do not call them passed. Add dashboard-specific axe tests: the inspected `tests/e2e/a11y.spec.ts` currently enumerates legacy Astro showcase routes, not the actual `/dashboard/` shell.
 
 For affected repository code: `make test-fast`, `make lint`, `make typecheck`, `make check-links`; for release/packaging, clean Python wheel install and server smoke test. Any performance improvements must be based on measured before/after representative data rather than a claimed percentage.
 

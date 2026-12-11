@@ -101,7 +101,10 @@ def api_proxy_cmd(
         float,
         typer.Option(
             "--upstream-timeout",
-            help="Timeout in seconds for each upstream connect/read (not the whole call).",
+            help=(
+                "Timeout in seconds for each upstream read (not the whole call). "
+                "Connecting gives up after at most 5s per address."
+            ),
         ),
     ] = 60.0,
 ) -> None:

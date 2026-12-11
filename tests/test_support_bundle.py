@@ -10,7 +10,9 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import tarfile
+import time
 from pathlib import Path
 
 import pytest
@@ -198,6 +200,43 @@ def test_logs_absent_dir_yields_honest_readme(tmp_path: Path) -> None:
     assert "logs/README.txt" in manifest["members"]
 
 
+def test_logs_past_the_byte_limit_are_named_in_the_readme(tmp_path: Path) -> None:
+    now = time.time()
+    for name, age in (("newer.log", 10), ("older.log", 100)):
+        path = tmp_path / name
+        path.write_text("INFO line\n" * 200)
+        os.utime(path, (now - age, now - age))
+    members = collect_recent_logs(24, max_bytes=1024, log_dir=tmp_path)
+    assert set(members) == {"logs/newer.log", "logs/README.txt"}
+    assert "older.log: the 1024-byte log limit" in members["logs/README.txt"]
+
+
+def test_an_unreadable_log_is_named_and_not_reported_as_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "locked.log").write_text("INFO hidden\n")
+
+    def _denied(path: Path, budget: int) -> tuple[str, int]:
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr("novafabric.support_bundle._collect._redacted_tail", _denied)
+    members = collect_recent_logs(24, log_dir=tmp_path)
+    assert set(members) == {"logs/README.txt"}
+    assert "locked.log: could not be read" in members["logs/README.txt"]
+    assert "no log files found" not in members["logs/README.txt"]
+
+
+def test_an_unlistable_log_directory_is_not_reported_as_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _denied(self: Path) -> None:
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "iterdir", _denied)
+    members = collect_recent_logs(24, log_dir=tmp_path)
+    assert "could not be listed" in members["logs/README.txt"]
+
+
 def test_collect_recent_logs_tail_truncates_to_max_bytes(tmp_path: Path) -> None:
     lines = [f"line {i:06d} padding-padding-padding" for i in range(500)]
     (tmp_path / "big.log").write_text("\n".join(lines) + "\n")
@@ -208,6 +247,22 @@ def test_collect_recent_logs_tail_truncates_to_max_bytes(tmp_path: Path) -> None
     assert "line 000000" not in body  # ... the head is dropped
     # Raw log content honored the byte budget (marker line excluded).
     assert len(body.encode()) <= 1024 + len(body.split("\n", 1)[0]) + 2
+
+
+@pytest.mark.parametrize("ending", ["", "\n"], ids=["unterminated", "terminated"])
+def test_a_tail_with_no_complete_line_shows_no_partial_line(
+    tmp_path: Path, ending: str
+) -> None:
+    (tmp_path / "one.log").write_text("head " + "z" * 4000 + ending)
+    body = collect_recent_logs(24, max_bytes=1024, log_dir=tmp_path)["logs/one.log"]
+    assert body.startswith("[truncated: no complete line within the last 1024 of ")
+    assert "zzzz" not in body
+
+
+def test_a_log_that_fits_the_budget_keeps_its_unterminated_line(tmp_path: Path) -> None:
+    (tmp_path / "one.log").write_text("INFO only line")
+    body = collect_recent_logs(24, max_bytes=1024, log_dir=tmp_path)["logs/one.log"]
+    assert body == "INFO only line\n"
 
 
 def test_collect_recent_logs_window_excludes_old_files(tmp_path: Path) -> None:
@@ -311,7 +366,7 @@ def test_value_redaction_covers_every_prefixed_capsule_secret_rule() -> None:
     must be either covered here or explicitly listed as entropy-only.
     """
     from novafabric.capture.secrets import _RULES
-    from novafabric.support_bundle._redact import _VALUE_SECRET_PATTERNS
+    from novafabric.support_bundle._redact import _VALUE_SECRET_PATTERNS, redact_line
 
     covered = {rule_id for rule_id, _pattern in _VALUE_SECRET_PATTERNS}
     # Excluded by design — see the _VALUE_SECRET_PATTERNS docstring. These
@@ -322,6 +377,9 @@ def test_value_redaction_covers_every_prefixed_capsule_secret_rule() -> None:
         "mistral-api-key",
         "pinecone-api-key",
     }
+    # Stripped by the bundle's own URL userinfo line rule (ruleset v4).
+    covered.add("url-password")
+    assert redact_line("postgres://u:hunter2pw@db/n") == "postgres://u:[REDACTED]@db/n"
     for rule in _RULES:
         rule_id = str(rule["id"])
         assert rule_id in covered or rule_id in entropy_only, (
@@ -346,3 +404,86 @@ def test_cli_default_output_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert result.exit_code == 0, result.output
     bundles = list(tmp_path.glob("nova-support-bundle-*.tar.gz"))
     assert len(bundles) == 1
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"host: \xff\xfe\n",  # not UTF-8
+        b"since: 2026-13-01\n",  # PyYAML raises a plain ValueError
+        b"host: [unclosed\n",
+        b"loop: &a [*a]\n",
+        None,  # the path is a directory
+    ],
+    ids=["not-utf8", "impossible-date", "bad-yaml", "recursive-anchor", "directory"],
+)
+def test_an_unreadable_config_is_left_out_and_the_bundle_is_still_written(
+    tmp_path: Path, content: bytes | None
+) -> None:
+    config = tmp_path / "server.yaml"
+    if content is None:
+        config.mkdir()
+    else:
+        config.write_bytes(content)
+    out = tmp_path / "bundle.tar.gz"
+    build_support_bundle(out, config_path=config)
+    contents = _read_members(out)
+    assert "config.redacted.yaml" not in contents
+    assert "doctor.json" in contents
+    assert b"it could not be read or parsed" in contents["MANIFEST.txt"]
+
+
+def test_a_config_without_read_permission_does_not_stop_the_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = tmp_path / "server.yaml"
+    config.write_text(f"api_token: {FAKE_TOKEN}\n")
+    real_open = Path.open
+
+    def _denied(self: Path, *args: object, **kwargs: object) -> object:
+        if self == config:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_open(self, *args, **kwargs)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(Path, "open", _denied)
+    out = tmp_path / "bundle.tar.gz"
+    build_support_bundle(out, config_path=config)
+    assert "config.redacted.yaml" not in _read_members(out)
+
+
+def _aliases(first: str, wrap: str, levels: int = 12) -> bytes:
+    """A document whose aliases multiply by ten at each level."""
+    lines = [f"l0: &l0 {first}"]
+    for i in range(1, levels):
+        refs = ", ".join([f"*l{i - 1}"] * 10)
+        lines.append(f"l{i}: &l{i} {wrap.format(refs=refs)}")
+    return ("\n".join(lines) + "\n").encode()
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"pad: " + b"x" * (1024 * 1024) + b"\n",
+        _aliases("[a, a, a, a, a, a, a, a, a, a]", "[{refs}]"),
+        _aliases("{a: 1}", "{{<<: [{refs}]}}"),
+        b"big: &b " + b"x" * 500_000 + b"\nmany: [" + b", ".join([b"*b"] * 1000) + b"]\n",
+    ],
+    ids=["too-large", "alias-expansion", "merge-key-expansion", "repeated-large-scalar"],
+)
+def test_a_config_too_large_to_redact_is_left_out(tmp_path: Path, content: bytes) -> None:
+    config = tmp_path / "server.yaml"
+    config.write_bytes(content)
+    out = tmp_path / "bundle.tar.gz"
+    build_support_bundle(out, config_path=config)
+    contents = _read_members(out)
+    assert "config.redacted.yaml" not in contents
+    assert "doctor.json" in contents
+    assert b"it is too large" in contents["MANIFEST.txt"]
+
+
+def test_a_config_with_ordinary_aliases_is_still_included(tmp_path: Path) -> None:
+    config = tmp_path / "server.yaml"
+    config.write_text("base: &base {host: db}\nprimary:\n  <<: *base\n  port: 1\n")
+    out = tmp_path / "bundle.tar.gz"
+    build_support_bundle(out, config_path=config)
+    assert b"port: 1" in _read_members(out)["config.redacted.yaml"]

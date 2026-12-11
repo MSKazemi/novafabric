@@ -79,8 +79,13 @@ _M = TypeVar("_M", bound=BaseModel)
 
 
 def _existing_facet(capsule: Mapping[str, Any]) -> FrontierSafetyFacet:
-    """Return the capsule's facet, or an empty one when it has none."""
-    return facet_from_capsule(dict(capsule)) or FrontierSafetyFacet()
+    """Return the capsule's facet, or an empty one when it has none.
+
+    ``stored=False``: this facet is re-emitted into the capsule, which is a
+    write, so payload-shaped material is refused (and the append dropped,
+    fail-open) rather than withheld into a rewritten facet.
+    """
+    return facet_from_capsule(dict(capsule), stored=False) or FrontierSafetyFacet()
 
 
 def _log_dropped(kind: str, exc: BaseException) -> None:

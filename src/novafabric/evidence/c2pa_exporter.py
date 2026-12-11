@@ -32,7 +32,7 @@ import json
 import os
 import stat
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -62,10 +62,39 @@ def _load_capsule_manifest(capsule_dir: Path) -> dict[str, Any]:
         raise FileNotFoundError(
             f"capsule.yaml not found in {capsule_dir}. Is this a valid capsule directory?"
         )
-    data = yaml.safe_load(text)
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        # yaml.YAMLError is not a ValueError: it escaped the documented contract
+        # (and `nova export-c2pa`'s handler) as a traceback.
+        problem = getattr(exc, "problem", None) or type(exc).__name__
+        raise ValueError(f"capsule.yaml in {capsule_dir} is not valid YAML: {problem}") from exc
     if not isinstance(data, dict):
         raise ValueError(f"capsule.yaml in {capsule_dir} did not parse as a dict")
     return data
+
+
+def _json_value(value: Any) -> Any:
+    """*value* as a JSON value: YAML timestamps become ISO 8601 strings.
+
+    ``yaml.safe_load`` turns an unquoted ``created_at: 2024-01-01T00:00:00Z`` into a
+    ``datetime``, which ``json.dumps`` cannot write; anything else that is not a
+    JSON scalar is written as its string form.
+    """
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    return str(value)
+
+
+def _first_text(call: dict[str, Any], *keys: str) -> str | None:
+    """The first of *keys* in *call* whose value is a non-empty string."""
+    for key in keys:
+        value = call.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
 
 
 def _extract_model_identity(capsule_dir: Path) -> tuple[str, str]:
@@ -94,17 +123,13 @@ def _extract_model_identity(capsule_dir: Path) -> tuple[str, str]:
             call = json.loads(raw)
         except json.JSONDecodeError:
             continue
+        if not isinstance(call, dict):
+            continue  # a JSON array or scalar is not a model-call record
         model_name = (
-            call.get("gen_ai.request.model")
-            or call.get("gen_ai.response.model")
-            or call.get("model")
+            _first_text(call, "gen_ai.request.model", "gen_ai.response.model", "model")
             or model_name
         )
-        provider = (
-            call.get("gen_ai.system")
-            or call.get("provider")
-            or provider
-        )
+        provider = _first_text(call, "gen_ai.system", "provider") or provider
         break
     return model_name, provider
 
@@ -147,8 +172,15 @@ class C2PAManifestExporter:
 
         meta = _load_capsule_manifest(capsule_dir)
 
-        run_id: str = meta.get("run_id", capsule_dir.name)
-        title: str = meta.get("command", [run_id])[0] if meta.get("command") else run_id
+        run_id = _json_value(meta.get("run_id", capsule_dir.name))
+        # ``command`` is an argv array (run-capsule schema); anything else is not
+        # indexed (a string gave its first character, a mapping a KeyError).
+        command = meta.get("command")
+        title = (
+            _json_value(command[0])
+            if isinstance(command, list) and command
+            else run_id
+        )
 
         # Model identity from the recorded model calls (OTel semconv keys, with
         # legacy fallback). This is the "synthetic content" producer.
@@ -177,9 +209,11 @@ class C2PAManifestExporter:
                     "run_id": run_id,
                     "model": model_name,
                     "provider": model_provider,
-                    "created_at": meta.get("created_at", now_iso),
-                    "status": meta.get("status", "unknown"),
-                    "novafabric_version": meta.get("novafabric_version", "unknown"),
+                    "created_at": _json_value(meta.get("created_at", now_iso)),
+                    "status": _json_value(meta.get("status", "unknown")),
+                    "novafabric_version": _json_value(
+                        meta.get("novafabric_version", "unknown")
+                    ),
                 },
             },
         ]

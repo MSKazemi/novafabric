@@ -25,6 +25,7 @@ internet, no model call.
 from __future__ import annotations
 
 import json
+import sqlite3
 import sys
 from pathlib import Path
 from typing import Annotated
@@ -143,6 +144,14 @@ def score_submit(
         print(json.dumps({"error": code, "message": str(exc)}), file=sys.stderr)
         # A capsule holding a link exits 2, like every other unusable capsule.
         raise typer.Exit(code=2 if isinstance(exc, CapsuleUnusableError) else 1) from exc
+    except (OSError, sqlite3.Error) as exc:
+        # The capsule (capsule.yaml, scores.jsonl) or the score-config registry
+        # could not be read or written: an unreadable file, a full disk, a
+        # locked or corrupt registry DB. Still the documented structured error
+        # line, never a traceback. A failed append leaves no partial line
+        # (append_line), so nothing was written.
+        print(json.dumps({"error": "io_error", "message": str(exc)}), file=sys.stderr)
+        raise typer.Exit(code=2) from exc
     if as_json:
         payload = result.model_dump(mode="json", exclude_none=True)
         payload["score"] = json.loads(result.score.model_dump_json(exclude_none=True))

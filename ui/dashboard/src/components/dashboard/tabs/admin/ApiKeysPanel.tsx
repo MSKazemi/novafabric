@@ -1,8 +1,17 @@
 // API keys read-only view (ADR-0193). Extracted verbatim from AdminTab.tsx
 // (dashboard-modernization split).
 import { useCallback, useEffect, useState } from 'react';
-import { api, type ApiKeyRow } from '../../../../lib/api';
+import { api, type AdminApiKeysResult, type ApiKeyRow } from '../../../../lib/api';
 import { Panel, SectionHeading } from './helpers';
+
+// Decision A36: an unreadable key store answers 200 with `keys: null`,
+// `total: null` and an `error` naming it. Widened here, where it is rendered,
+// so a null list can never be shown as "No API keys".
+type ApiKeysResponse = Omit<AdminApiKeysResult, 'keys' | 'total'> & {
+  keys: ApiKeyRow[] | null;
+  total: number | null;
+  error?: string | null;
+};
 
 function ApiKeyStatusBadge({ status }: { status: ApiKeyRow['status'] }) {
   const cls =
@@ -21,7 +30,13 @@ export default function ApiKeysPanel() {
   const load = useCallback(async () => {
     setErr(null);
     try {
-      const r = await api.adminApiKeys();
+      const r: ApiKeysResponse = await api.adminApiKeys();
+      if (r.keys === null || r.keys === undefined) {
+        // Unread is not empty: show the server's reason, never "No API keys".
+        setKeys(null);
+        setErr(r.error || 'key store unreadable');
+        return;
+      }
       setKeys(r.keys);
     } catch (e) {
       setErr((e as Error).message);

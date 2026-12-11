@@ -186,11 +186,33 @@ def _shutdown(sock: socket.socket) -> None:
         pass  # already closed or never connected
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse every redirect, so a 3xx reaches the caller as an ``HTTPError``.
+
+    ``urllib`` follows a 301/302/303 answer to a POST by sending a **GET without
+    the body** to the new location. Followed, a webhook URL that redirects (an
+    ``http://`` URL moved to ``https://``, a renamed path) received no event, yet
+    the delivery was audited as ``delivered``.
+    """
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: object,
+        code: int,
+        msg: str,
+        headers: object,
+        newurl: str,
+    ) -> None:
+        return None
+
+
 def _deadline_opener(sockets: _DeadlineSockets) -> urllib.request.OpenerDirector:
     """An opener whose HTTP(S) connections register their socket with *sockets*.
 
-    Built on the stock handlers, so proxies (``HTTP(S)_PROXY``) and redirects
-    behave exactly as they do under ``urllib.request.urlopen``.
+    Built on the stock handlers, so proxies (``HTTP(S)_PROXY``) behave exactly as
+    they do under ``urllib.request.urlopen``. Redirects are not followed
+    (:class:`_NoRedirectHandler`): a 3xx answer is a failed delivery.
     """
 
     class _HTTPConnection(http.client.HTTPConnection):
@@ -212,7 +234,7 @@ def _deadline_opener(sockets: _DeadlineSockets) -> urllib.request.OpenerDirector
             context = getattr(self, "_context", None)
             return self.do_open(_HTTPSConnection, req, context=context)
 
-    return urllib.request.build_opener(_HTTPHandler(), _HTTPSHandler())
+    return urllib.request.build_opener(_HTTPHandler(), _HTTPSHandler(), _NoRedirectHandler())
 
 
 #: Upper bound on how much of a webhook's reply body is read.
@@ -225,7 +247,8 @@ class WebhookBypassNotifier:
     ``timeout_s`` is a **total wall-clock deadline** for one delivery (connect,
     send, and reading the reply), not a per-read socket timeout. Raises
     :class:`BypassNotifyError` when the POST fails, the endpoint answers with an
-    error status, or the deadline passes. :func:`dispatch_bypass_event` contains
+    error status or a redirect (never followed: it would drop the body), or the
+    deadline passes. :func:`dispatch_bypass_event` contains
     it, so a failure never blocks a bypass, but it is no longer swallowed where
     nobody sees it.
     """
@@ -260,7 +283,11 @@ class WebhookBypassNotifier:
             with _deadline_opener(sockets).open(req, timeout=self._timeout) as resp:
                 resp.read(_MAX_RESPONSE_BYTES)
         except urllib.error.HTTPError as exc:
-            raise BypassNotifyError(channel, [f"webhook {origin}: HTTP {exc.code}"]) from None
+            reason = f"webhook {origin}: HTTP {exc.code}"
+            if 300 <= exc.code < 400:
+                # The Location is not named: like the URL's own path, it may carry a token.
+                reason += " redirect, not followed (configure the final URL)"
+            raise BypassNotifyError(channel, [reason]) from None
         except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
             if sockets.expired:
                 raise BypassNotifyError(channel, [deadline_exceeded]) from None

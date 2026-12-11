@@ -232,7 +232,7 @@ def test_the_relayed_record_equals_the_buffered_record_for_the_same_stream(
     )
     mock = MagicMock(status_code=200, content=STREAM_BODY,
                      headers={"content-type": "text/event-stream"})
-    with patch("httpx.post", return_value=mock):
+    with patch("httpx.Client.post", return_value=mock):
         seam.serve_one_request_for_test(
             method="POST", path="/v1/chat/completions", headers={}, body=STREAM_REQUEST,
         )
@@ -487,7 +487,7 @@ def _seam(tmp_path: Path) -> ApiProxy:
 
 def test_a_non_httpx_error_mid_stream_is_recorded_and_cuts_the_stream(tmp_path: Path) -> None:
     sink = _Sink()
-    with patch("httpx.stream", return_value=_FakeStream([EVENTS[0]], RuntimeError("boom"))):
+    with patch("httpx.Client.stream", return_value=_FakeStream([EVENTS[0]], RuntimeError("boom"))):
         _seam(tmp_path)._relay_stream("/v1/chat/completions", {}, STREAM_REQUEST, sink)
     assert sink.body == EVENTS[0] and sink.ended is False
     (record,) = _records(tmp_path)
@@ -498,7 +498,7 @@ def test_a_non_httpx_error_mid_stream_is_recorded_and_cuts_the_stream(tmp_path: 
 
 def test_a_non_httpx_error_before_the_answer_gives_a_502_and_one_record(tmp_path: Path) -> None:
     sink = _Sink()
-    with patch("httpx.stream", side_effect=UnicodeEncodeError("ascii", "é", 0, 1, "no")):
+    with patch("httpx.Client.stream", side_effect=UnicodeEncodeError("ascii", "é", 0, 1, "no")):
         _seam(tmp_path)._relay_stream("/v1/chat/completions", {}, STREAM_REQUEST, sink)
     assert sink.started is not None and sink.started[0] == 502
     assert json.loads(sink.body)["error"]["message"].startswith("upstream request failed: ")
@@ -509,7 +509,7 @@ def test_a_non_httpx_error_before_the_answer_gives_a_502_and_one_record(tmp_path
 def test_a_failure_with_an_empty_message_is_still_an_error_record(tmp_path: Path) -> None:
     import httpx
 
-    with patch("httpx.stream", return_value=_FakeStream([EVENTS[0]], httpx.ReadError(""))):
+    with patch("httpx.Client.stream", return_value=_FakeStream([EVENTS[0]], httpx.ReadError(""))):
         _seam(tmp_path)._relay_stream("/v1/chat/completions", {}, STREAM_REQUEST, _Sink())
     (record,) = _records(tmp_path)
     assert record["status"] == "error"
@@ -519,7 +519,7 @@ def test_a_failure_with_an_empty_message_is_still_an_error_record(tmp_path: Path
 def test_a_failure_to_record_never_cuts_a_finished_stream(tmp_path: Path) -> None:
     sink = _Sink()
     proxy = _seam(tmp_path)
-    with patch("httpx.stream", return_value=_FakeStream(EVENTS, None)), \
+    with patch("httpx.Client.stream", return_value=_FakeStream(EVENTS, None)), \
             patch.object(proxy, "_record_call", side_effect=ValueError("bad record")):
         proxy._relay_stream("/v1/chat/completions", {}, STREAM_REQUEST, sink)
     assert sink.body == STREAM_BODY and sink.ended is True
@@ -532,7 +532,7 @@ def test_the_record_holds_only_what_reached_the_client(tmp_path: Path) -> None:
                 raise BrokenPipeError
             self.body += data
 
-    with patch("httpx.stream", return_value=_FakeStream(EVENTS, None)):
+    with patch("httpx.Client.stream", return_value=_FakeStream(EVENTS, None)):
         _seam(tmp_path)._relay_stream("/v1/chat/completions", {}, STREAM_REQUEST, _Gone())
     (record,) = _records(tmp_path)
     assert record["extensions"]["io.novafabric.streaming"]["chunk_count"] == 1

@@ -34,6 +34,7 @@ from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 
+from novafabric._safe_path import safe_child
 from novafabric.audit import AuditEventType, AuditLog
 from novafabric.pii.dek import (
     DEKStore,
@@ -49,13 +50,34 @@ from novafabric.retention.models import (
     SweepItem,
     SweepOutcome,
 )
-from novafabric.retention.sweep import EXPIRED_MARKER
+from novafabric.retention.sweep import (
+    EXPIRED_MARKER,
+    SEALED_SKIPPED,
+    is_sealed,
+    read_seal_root_digest,
+)
 
 log = logging.getLogger(__name__)
 
 #: Re-check run immediately before each destructive action: returns why the item
 #: is held *now* (``"legal_hold_active: <ids>"``, ``"worm_hold"``), or ``None``.
 HoldCheck = Callable[[PlannedDecision], "str | None"]
+
+#: How many capsules an ``inventory_incomplete`` reason names; the rest are counted.
+#: The reason is written to the audit log once per refused item, so it stays bounded.
+INVENTORY_INCOMPLETE_SHOWN = 20
+
+
+def bounded_names(names: list[str]) -> str:
+    """``a, b, …`` naming at most the first 20, then `` … and N more``."""
+    shown = ", ".join(names[:INVENTORY_INCOMPLETE_SHOWN])
+    more = len(names) - INVENTORY_INCOMPLETE_SHOWN
+    return shown + (f" … and {more} more" if more > 0 else "")
+
+
+def inventory_incomplete_reason(unknown: list[str]) -> str:
+    """``inventory_incomplete: <first 20 capsules> … and N more`` (bounded)."""
+    return "inventory_incomplete: " + bounded_names(unknown)
 
 
 class SweepExecutor:
@@ -74,6 +96,13 @@ class SweepExecutor:
     the hold as the reason. A failing check fails closed (``skipped``,
     ``hold_check_failed``). A crypto-shred the DEK store refuses under a hold is
     recorded ``skipped``, never ``applied``.
+
+    An item whose manifest ``run_id`` is not its directory name is never acted on
+    (``identity_mismatch``). A purge re-checks for a NovaSeal ``.seal/`` directory
+    at apply time and skips a sealed capsule (``sealed_capsule``) unless
+    *include_sealed*; a sealed capsule purged on that opt-in records the sealed
+    manifest's digest (``seal_root_digest``), and one whose digest cannot be read
+    is skipped (``seal_root_digest_unavailable``), never deleted without it.
     """
 
     def __init__(
@@ -88,6 +117,7 @@ class SweepExecutor:
         hold_check: HoldCheck | None = None,
         hold_roots: Iterable[Path] = (),
         pepper: bytes | None = None,
+        include_sealed: bool = False,
     ) -> None:
         self._registry = registry
         self._principal = principal
@@ -98,7 +128,9 @@ class SweepExecutor:
         self._hold_roots = tuple(hold_roots)
         self._hold_check: HoldCheck = hold_check or self._registry_hold_check
         self._pepper = pepper
+        self._include_sealed = include_sealed
         self._shred_siblings: list[SweepItem] = []
+        self._shred_unreadable: list[str] = []
         self._shred_due: set[str] = set()
         self._shredded_this_pass: dict[str, str] = {}
 
@@ -120,6 +152,7 @@ class SweepExecutor:
         dry_run: bool,
         limit: int | None = None,
         inventory: Iterable[SweepItem] | None = None,
+        unreadable: Iterable[str] = (),
     ) -> list[RetentionActionRecord]:
         """Execute (or preview) *plan*; return one record per decision.
 
@@ -131,10 +164,16 @@ class SweepExecutor:
         it is applied only when every inventory item carrying that subject is
         itself due for crypto-shred in *plan*; a held, not-yet-due or unbound
         sibling keeps the key. Without it, only the plan's own items are known.
+
+        *unreadable* names the capsules the inventory found but could not read
+        (:attr:`~novafabric.retention.sweep.CapsuleInventory.unreadable`). Their
+        subjects are unknown, so while any is present no crypto-shred destroys a
+        key (``skipped``, ``inventory_incomplete``).
         """
         self._shred_siblings = list(inventory) if inventory is not None else [
             d.item for d in plan
         ]
+        self._shred_unreadable = sorted(set(unreadable))
         self._shred_due = {
             d.item.item_id
             for d in plan
@@ -168,6 +207,7 @@ class SweepExecutor:
         outcome: SweepOutcome,
         reason: str | None = None,
         erasure_receipt_ref: str | None = None,
+        seal_root_digest: str | None = None,
     ) -> RetentionActionRecord:
         # ADR-0137 lifecycle event. Only the APPLIED outcome counts as
         # "retention applied": emitting for SKIPPED/HELD/DRY_RUN/ERROR would
@@ -200,6 +240,7 @@ class SweepExecutor:
             worm_locked_until=decision.worm_locked_until,
             erasure_receipt_ref=erasure_receipt_ref,
             description=decision.description,
+            seal_root_digest=seal_root_digest,
         )
 
     def _dispatch(
@@ -209,7 +250,21 @@ class SweepExecutor:
             return self._record(decision, SweepOutcome.SKIPPED)
         if decision.decision is Decision.ERROR:
             return self._record(decision, SweepOutcome.ERROR)
+        if decision.item.identity_error is not None:
+            # A plan built elsewhere may mark it due: the lock lookup and the purge
+            # would still disagree about which capsule this is.
+            return self._record(
+                decision, SweepOutcome.SKIPPED, reason=decision.item.identity_error
+            )
         if dry_run:
+            # Preview the inventory refusals apply would make (same check, same reason).
+            refusal = (
+                self._shred_refusal(decision.item)
+                if decision.action is RetentionAction.CRYPTO_SHRED
+                else None
+            )
+            if refusal is not None:
+                return self._record(decision, SweepOutcome.SKIPPED, reason=refusal)
             return self._record(decision, SweepOutcome.DRY_RUN)
 
         # D4 at apply time: the plan's hold snapshot may be stale.
@@ -273,8 +328,19 @@ class SweepExecutor:
         path = decision.item.path
         if path is None or not path.is_dir():
             return self._record(decision, SweepOutcome.APPLIED, reason="already_absent")
+        seal_digest: str | None = None
+        # Re-checked here, not trusted from the plan: a seal may have been added since.
+        if is_sealed(path):
+            if not self._include_sealed:
+                return self._record(decision, SweepOutcome.SKIPPED, reason=SEALED_SKIPPED)
+            seal_digest = read_seal_root_digest(path)
+            if seal_digest is None:
+                # The record must keep the integrity evidence of what was destroyed.
+                return self._record(
+                    decision, SweepOutcome.SKIPPED, reason="seal_root_digest_unavailable"
+                )
         shutil.rmtree(path)
-        return self._record(decision, SweepOutcome.APPLIED)
+        return self._record(decision, SweepOutcome.APPLIED, seal_root_digest=seal_digest)
 
     def _apply_crypto_shred(self, decision: PlannedDecision) -> RetentionActionRecord:
         """Destroy the DEK of the capsule's data subject (ADR-0069/ADR-0314, experimental).
@@ -286,8 +352,26 @@ class SweepExecutor:
         that subject's PII unreadable in every capsule captured with the same
         ``--pii-subject``. A capsule that names no subject records ``no_dek``;
         one whose subject cannot be resolved is ``skipped``, never ``applied``.
+
+        Fails closed on unknown subjects: a capsule whose ``redaction_manifest.json``
+        is present but unusable is ``skipped`` (``redaction_manifest_unreadable``),
+        and no key is destroyed while the inventory holds a capsule whose subjects
+        could not be read (``inventory_incomplete: <capsules>``).
         """
         item = decision.item
+        # Before any key is touched: an id whose receipt would leave the receipt
+        # directory raises here (recorded ``error``), not after the erasure.
+        self._receipt_path(item.item_id)
+        refusal = self._shred_refusal(item)  # the same check the dry-run preview makes
+        if item.redaction_manifest_error is not None:
+            # "Cannot read which subjects" is not "no subject": claiming no_dek here
+            # would record an erasure while the subject's key is still live.
+            log.warning(
+                "retention: crypto-shred of %s refused, unreadable redaction manifest: %s",
+                item.item_id,
+                item.redaction_manifest_error,
+            )
+            return self._record(decision, SweepOutcome.SKIPPED, reason=refusal)
         store = self._dek_store
         if store is None or (item.pii_subject_id is None and not item.pii_subject_refs):
             # No PII subject / no DEK store: no-op erasure (spec edge case).
@@ -327,6 +411,10 @@ class SweepExecutor:
                 return self._record(
                     decision, SweepOutcome.SKIPPED, reason="pii_subject_unresolved"
                 )
+        if refusal is not None:
+            # inventory_incomplete: an unknown capsule may carry the same subject, so
+            # the key cannot be shown to be needed by no retained capsule; it is kept.
+            return self._record(decision, SweepOutcome.SKIPPED, reason=refusal)
         retained = self._retained_siblings(item, subject_ids)
         if retained:
             # The key is per subject: destroying it would erase this subject's PII
@@ -344,6 +432,39 @@ class SweepExecutor:
                 if record.outcome is outcome:
                     return record
         return records[0]
+
+    def _shred_refusal(self, item: SweepItem) -> str | None:
+        """Why no crypto-shred of *item* may destroy a key, judged from the inventory.
+
+        One check for both apply and the dry-run preview (``plan``,
+        ``apply --dry-run``, ``status``), so a preview never shows an action
+        apply then refuses: ``redaction_manifest_unreadable`` when the item's own
+        bookkeeping is unusable, ``inventory_incomplete: <capsules>`` when it
+        names a subject and a capsule whose subjects are unknown is present.
+        ``None`` for an item with no subject (no key to destroy, ``no_dek``).
+        """
+        if item.redaction_manifest_error is not None:
+            return "redaction_manifest_unreadable"
+        if item.pii_subject_id is None and not item.pii_subject_refs:
+            return None
+        unknown = self._unknown_siblings(item)
+        return inventory_incomplete_reason(unknown) if unknown else None
+
+    def _unknown_siblings(self, item: SweepItem) -> list[str]:
+        """Capsules whose subjects are unknown and that a shred of *item* could harm.
+
+        Every capsule whose manifest could not be read, plus every other readable
+        item whose ``redaction_manifest.json`` is unusable and that is not itself
+        due for crypto-shred in this plan.
+        """
+        torn = {
+            other.item_id
+            for other in self._shred_siblings
+            if other.item_id != item.item_id
+            and other.redaction_manifest_error is not None
+            and other.item_id not in self._shred_due
+        }
+        return sorted(torn.union(self._shred_unreadable))
 
     def _retained_siblings(self, item: SweepItem, subject_ids: list[str]) -> set[str]:
         """Other inventory items carrying one of *subject_ids* that are not due to shred."""
@@ -413,8 +534,18 @@ class SweepExecutor:
         )
 
     def _receipt_path(self, item_id: str, suffix: str = "receipt.json") -> Path:
+        """``<receipt_dir>/<item_id>.<suffix>``, refused unless it stays a direct child.
+
+        *item_id* is the capsule's directory name, but a receipt path is never
+        built from an id holding a separator or ``..``: it could write outside the
+        receipt directory, or match another capsule's receipt (``already_shredded``).
+
+        Raises:
+            ValueError: the id is not one path segment, the receipt is a link, or
+                it does not resolve directly inside the receipt directory.
+        """
         base = self._receipt_dir if self._receipt_dir is not None else Path(".")
-        return base / f"{item_id}.{suffix}"
+        return safe_child(base, item_id, field="item_id", suffix=f".{suffix}")
 
     def _write_receipt(
         self,

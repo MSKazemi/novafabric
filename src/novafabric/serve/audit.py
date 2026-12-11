@@ -14,6 +14,7 @@ import os
 import threading
 import uuid
 from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Final
@@ -28,6 +29,21 @@ AUDIT_ENV: Final[str] = "NOVAFABRIC_DASHBOARD_AUDIT_FILE"
 TAIL_BLOCK_SIZE: Final[int] = 64 * 1024
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class TailBudget:
+    """A byte budget for :func:`tail_lines`, and whether it cut the read short.
+
+    ``max_bytes`` bounds how far back from the starting position the read may
+    go. ``cut`` is set when the iteration ran to the end of that window while
+    older bytes were left unread — so a caller that found fewer matches than
+    it wanted can say its answer covers only the newest ``max_bytes``. It
+    stays ``False`` when the caller stops early or the whole file fit.
+    """
+
+    max_bytes: int
+    cut: bool = False
 
 _lock = threading.Lock()
 
@@ -203,6 +219,7 @@ def tail_lines(
     *,
     before_offset: int | None = None,
     block_size: int = TAIL_BLOCK_SIZE,
+    budget: TailBudget | None = None,
 ) -> Iterator[tuple[int, bytes]]:
     """Yield ``(byte_offset, line)`` newest-first from an append-only JSONL file.
 
@@ -212,15 +229,23 @@ def tail_lines(
     stable resume cursor: pass it back as ``before_offset`` to continue with
     strictly older lines. Empty lines are skipped; a missing file yields
     nothing.
+
+    With a *budget*, the read never goes more than ``budget.max_bytes`` back
+    from where it started, whatever the caller asks for, and memory stays
+    within that window even for one enormous line. The line straddling the
+    window's start is not yielded (it is not wholly inside). When the
+    iteration exhausts a window that did not reach the start of the file,
+    ``budget.cut`` is set to ``True``.
     """
     if not path.exists():
         return
     with path.open("rb") as f:
         size = f.seek(0, os.SEEK_END)
         pos = size if before_offset is None else max(0, min(before_offset, size))
+        floor = 0 if budget is None else max(0, pos - max(0, budget.max_bytes))
         buf = b""
-        while pos > 0:
-            read_size = min(block_size, pos)
+        while pos > floor:
+            read_size = min(block_size, pos - floor)
             pos -= read_size
             f.seek(pos)
             buf = f.read(read_size) + buf
@@ -243,6 +268,10 @@ def tail_lines(
             for line_off, line in zip(reversed(offsets), reversed(complete)):
                 if line.strip():
                     yield line_off, line
+        if budget is not None and floor > 0:
+            # Reached only when the caller consumed the whole window: older
+            # bytes exist that this read did not look at.
+            budget.cut = True
 
 
 def read_recent_tail(

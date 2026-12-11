@@ -456,18 +456,26 @@ class EvidenceBundleBuilder:
         for rel, data in files.items():
             (staging / rel).write_bytes(data)
 
-    def _run_policy_gate(self) -> None:
+    def _run_policy_gate(self, capsule_dirs: Sequence[Path] = ()) -> None:
         """Evaluate the ADR-0019 export policy and record the decision.
 
         Extracted from :meth:`build` so a capsule-set export runs the *same*
         gate rather than a second copy of it. One export is one decision: the
-        gate is evaluated once for the whole bundle, keyed to the primary
+        decision is recorded once for the whole bundle, keyed to the primary
         capsule, because the artifact a policy would refuse is the bundle.
+        Every distinct deployment environment among *capsule_dirs* is put to
+        the engine; the first refusal is the bundle's decision.
         """
         # Checked after structural validation so that the resource_id we pass
         # is always a meaningful capsule identifier.
         capsule_ref = self._capsule_dir.name
         engine = get_policy_engine()
+        environments = list(
+            dict.fromkeys(
+                deployment_environment_from_capsule(d)
+                for d in (capsule_dirs or (self._capsule_dir,))
+            )
+        )
         inp = PolicyInput(
             action="evidence_export",
             subject=PolicySubject(user=self._actor),
@@ -477,16 +485,21 @@ class EvidenceBundleBuilder:
                 redaction_proof_present=(
                     self._capsule_dir / "redaction-proof.json"
                 ).exists(),
-                # _validate_capsule already raised unless the count is zero or
-                # the operator explicitly waived it (--allow-unsafe-skips); a
-                # waived export reports 0 so the default gate honors the waiver.
-                unsafe_skips=0 if self._allow_unsafe_skips else self._unsafe_skip_count,
+                # The real count, plus whether --allow-unsafe-skips waived it.
+                # The built-in gate honours the waiver; a custom one need not.
+                unsafe_skips=self._unsafe_skip_count,
+                unsafe_skips_waived=self._allow_unsafe_skips,
                 # ADR-0126 P3: lets a gate condition on the recorded environment
                 # (e.g. production-only requirements); None when not recorded.
-                deployment_environment=deployment_environment_from_capsule(self._capsule_dir),
+                deployment_environment=environments[0],
             ),
         )
         decision = engine.evaluate(inp)
+        for environment in environments[1:]:
+            if not decision.allow:
+                break
+            resource = inp.resource.model_copy(update={"deployment_environment": environment})
+            decision = engine.evaluate(inp.model_copy(update={"resource": resource}))
         # The caller's audit log (resolved at construction when none was given).
         # This used to call resolve_audit_log_path() again, so a caller that passed
         # its own path had the bundle's audit section read one log while the policy
@@ -943,7 +956,7 @@ class CapsuleSetBundleBuilder(EvidenceBundleBuilder):
             self._validate_capsule(capsule_dir)
         run_ids = _set_member_run_ids(self._capsule_dirs)
 
-        self._run_policy_gate()
+        self._run_policy_gate(self._capsule_dirs)
 
         with tempfile.TemporaryDirectory() as raw_tmp:
             staging = Path(raw_tmp) / "bundle"

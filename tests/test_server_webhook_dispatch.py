@@ -484,6 +484,62 @@ class TestPingAndRedeliver:
         with pytest.raises(store.UnknownWebhookError):
             dispatcher.ping("nosuchid", requested_by="admin@x")
 
+    def test_ping_is_audited_under_the_requester(
+        self,
+        db: Path,
+        dispatcher: WebhookDispatcher,
+        receiver: _Receiver,
+        tmp_path: Path,
+    ) -> None:
+        # Spec "Audit": every ping appends to the hash-chained log. Before the
+        # fix only the per-attempt webhook.delivery entry existed, whose actor
+        # is "webhook-dispatcher" -- the requesting admin was nowhere.
+        _, record = store.create_webhook(receiver.url, actor="test", db_path=db)
+        delivery_id = dispatcher.ping(record["hook_id"], requested_by="admin@x")
+        assert _wait_for(
+            lambda: store.get_delivery(delivery_id, db_path=db)["status"]
+            == "delivered"
+        )
+        log = AuditLog(tmp_path / "audit.jsonl")
+        entries = log.query(resource_id=delivery_id)
+        pings = [e for e in entries if e.event_type.value == "webhook.ping"]
+        assert len(pings) == 1
+        assert pings[0].actor == "admin@x"
+        assert pings[0].details["hook_id"] == record["hook_id"]
+        assert pings[0].details["event_id"] == store.get_delivery(
+            delivery_id, db_path=db
+        )["event_id"]
+        assert set(pings[0].details) == {"hook_id", "event_id"}  # never the secret
+        assert log.verify() == []
+
+    def test_unknown_hook_ping_writes_no_ping_audit(
+        self, db: Path, dispatcher: WebhookDispatcher, tmp_path: Path
+    ) -> None:
+        with pytest.raises(store.UnknownWebhookError):
+            dispatcher.ping("nosuchid", requested_by="admin@x")
+        log = AuditLog(tmp_path / "audit.jsonl")
+        assert [e for e in log.query() if e.event_type.value == "webhook.ping"] == []
+
+    def test_ping_still_delivers_when_the_audit_append_fails(
+        self,
+        db: Path,
+        dispatcher: WebhookDispatcher,
+        receiver: _Receiver,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # D4: auditing must never break dispatch -- a failing append is logged.
+        _, record = store.create_webhook(receiver.url, actor="test", db_path=db)
+
+        def boom(*_a: object, **_k: object) -> None:
+            raise OSError("audit disk full")
+
+        monkeypatch.setattr(AuditLog, "append", boom)
+        delivery_id = dispatcher.ping(record["hook_id"], requested_by="admin@x")
+        assert _wait_for(
+            lambda: store.get_delivery(delivery_id, db_path=db)["status"]
+            == "delivered"
+        )
+
     def test_redeliver_reposts_stored_payload_on_same_row(
         self, db: Path, receiver: _Receiver, tmp_path: Path
     ) -> None:

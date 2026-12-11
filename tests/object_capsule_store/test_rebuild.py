@@ -15,8 +15,13 @@
 
 from __future__ import annotations
 
+import hashlib
+
+import pytest
+
 from novafabric.object_capsule_store.backend_router import InMemoryWormAdapter
 from novafabric.object_capsule_store.manifest_chain import ManifestChainWriter
+from novafabric.object_capsule_store.models import ManifestCommit
 from novafabric.object_capsule_store.rebuild import rebuild_metadata_db
 
 
@@ -99,3 +104,182 @@ def test_rebuild_prefix_isolation():
 
     report = rebuild_metadata_db(adapter, prefix="tenant_a", target_db=":memory:")
     assert report.capsules_found == 6  # only tenant_a
+
+
+def _tenants_in(db_path: str) -> set[str]:
+    import sqlite3
+
+    conn = sqlite3.connect(db_path)
+    try:
+        return {row[0] for row in conn.execute("SELECT DISTINCT tenant FROM capsules")}
+    finally:
+        conn.close()
+
+
+def test_rebuild_tenant_prefix_does_not_include_a_tenant_whose_name_extends_it(tmp_path):
+    """`--prefix acme` must not rebuild tenant `acme-eu` into acme's database.
+
+    The chain-log listing is a string prefix, so `_capsule_log/acme` also lists
+    `_capsule_log/acme-eu/...`. Before the fix both tenants landed in the DB.
+    """
+    adapter = InMemoryWormAdapter()
+    _populate_chain(adapter, "acme", n_runs=1, capsules_per_run=2)
+    _populate_chain(adapter, "acme-eu", n_runs=1, capsules_per_run=3)
+    target = str(tmp_path / "acme.db")
+
+    report = rebuild_metadata_db(adapter, prefix="acme", target_db=target)
+
+    assert report.capsules_found == 2
+    assert _tenants_in(target) == {"acme"}
+
+
+def test_rebuild_tenant_prefix_with_trailing_slash_still_selects_the_tenant(tmp_path):
+    adapter = InMemoryWormAdapter()
+    _populate_chain(adapter, "acme", n_runs=1, capsules_per_run=2)
+    _populate_chain(adapter, "acme-eu", n_runs=1, capsules_per_run=3)
+    target = str(tmp_path / "acme.db")
+
+    report = rebuild_metadata_db(adapter, prefix="acme/", target_db=target)
+
+    assert report.capsules_found == 2
+    assert _tenants_in(target) == {"acme"}
+
+
+def test_rebuild_run_prefix_does_not_include_a_run_whose_id_extends_it():
+    """`acme/run-0001` must not also rebuild `acme/run-00010`."""
+    adapter = InMemoryWormAdapter()
+    writer = ManifestChainWriter(adapter)
+    for run_id, count in (("run-0001", 2), ("run-00010", 4)):
+        for j in range(count):
+            sha = hashlib.sha256(f"{run_id}/{j}".encode()).hexdigest()
+            writer.append(
+                tenant="acme",
+                run_id=run_id,
+                capsule_uri=f"capsules/acme/{sha[:4]}/{sha}/data.zst",
+                capsule_sha256=sha,
+            )
+
+    report = rebuild_metadata_db(adapter, prefix="acme/run-0001", target_db=":memory:")
+
+    assert report.capsules_found == 2
+    assert report.integrity_warnings == []
+
+
+def _write_raw_chain(
+    adapter: InMemoryWormAdapter, key_dir: str, tenant: str, run_id: str, count: int
+) -> None:
+    """Write a genesis-linked chain under ``_capsule_log/<key_dir>/`` whose records
+    name (*tenant*, *run_id*), bypassing the writer's key-segment validation.
+
+    Models a chain written before tenant and run_id had to be single key
+    segments, or commit files copied under another tenant's path.
+    """
+    prev: str | None = None
+    for version in range(1, count + 1):
+        sha = hashlib.sha256(f"{tenant}|{run_id}|{version}".encode()).hexdigest()
+        commit = ManifestCommit(
+            version=version,
+            timestamp_ms=1_700_000_000_000 + version,
+            operation="put",
+            capsule_uri=f"capsules/{tenant}/{sha[:4]}/{sha}/data.zst",
+            capsule_sha256=sha,
+            run_id=run_id,
+            tenant=tenant,
+            prev_commit_hash=prev,
+        )
+        raw = commit.model_dump_json().encode()
+        adapter.put_log_object(f"_capsule_log/{key_dir}/{version:010d}.json", raw)
+        prev = hashlib.sha256(raw).hexdigest()
+
+
+def _rows(db_path: str) -> set[tuple[str, str]]:
+    import sqlite3
+
+    conn = sqlite3.connect(db_path)
+    try:
+        return {(r[0], r[1]) for r in conn.execute("SELECT tenant, run_id FROM capsules")}
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize(
+    ("tenant", "run_id"),
+    [("acme/x", "r"), ("acme", "x/r")],
+    ids=["slash-in-tenant", "slash-in-run-id"],
+)
+def test_rebuild_skips_a_nested_legacy_chain_instead_of_guessing_from_the_key(
+    tmp_path, tenant: str, run_id: str
+):
+    """A chain whose tenant or run_id holds "/" is listed as acme's run "x".
+
+    Before the fix, a one-tenant rebuild of "acme" took it in, and the replay
+    and its messages named it by the key-path guess. Now its commit files are
+    skipped and the skip is counted in one warning for the key-path pair.
+    """
+    adapter = InMemoryWormAdapter()
+    _populate_chain(adapter, "acme", n_runs=1, capsules_per_run=2)
+    _write_raw_chain(adapter, f"{tenant}/{run_id}", tenant, run_id, count=3)
+    target = str(tmp_path / "acme.db")
+
+    report = rebuild_metadata_db(adapter, prefix="acme", target_db=target)
+
+    assert report.capsules_found == 2
+    assert _rows(target) == {("acme", "run-0000")}
+    skipped = [w for w in report.integrity_warnings if "skipped" in w]
+    assert len(skipped) == 1, report.integrity_warnings
+    assert "skipped 3 commit file(s) nested" in skipped[0]
+    assert skipped[0].startswith("acme/x:")
+    assert not any(w.startswith("Replay error") for w in report.integrity_warnings)
+
+
+def test_rebuild_of_every_tenant_still_skips_a_nested_legacy_chain(tmp_path):
+    adapter = InMemoryWormAdapter()
+    _populate_chain(adapter, "acme", n_runs=1, capsules_per_run=2)
+    _write_raw_chain(adapter, "acme/x/r", "acme/x", "r", count=2)
+    target = str(tmp_path / "all.db")
+
+    report = rebuild_metadata_db(adapter, prefix="", target_db=target)
+
+    assert report.capsules_found == 2
+    assert ("acme/x", "r") not in _rows(target)
+    assert ("acme", "x") not in _rows(target)
+    assert any("skipped 2 commit file(s) nested" in w for w in report.integrity_warnings)
+
+
+def test_rebuild_skips_commit_files_whose_record_names_another_tenant(tmp_path):
+    """Commit files under evil/r that say they belong to acme/r are not rebuilt as either.
+
+    read_chain refuses a commit whose record names another chain
+    (ChainIntegrityError), so the rebuild reports a replay error for the
+    key-path pair and rebuilds nothing from it.
+    """
+    adapter = InMemoryWormAdapter()
+    _write_raw_chain(adapter, "evil/r", "acme", "r", count=2)
+    target = str(tmp_path / "all.db")
+
+    report = rebuild_metadata_db(adapter, prefix="", target_db=target)
+
+    assert report.capsules_found == 0
+    assert _rows(target) == set()
+    assert any(
+        "evil/r" in w and "tenant='acme'" in w for w in report.integrity_warnings
+    ), report.integrity_warnings
+
+
+def test_rebuild_of_well_formed_chains_reports_no_skip():
+    adapter = InMemoryWormAdapter()
+    _populate_chain(adapter, "acme", n_runs=2, capsules_per_run=2)
+
+    report = rebuild_metadata_db(adapter, prefix="", target_db=":memory:")
+
+    assert report.capsules_found == 4
+    assert report.integrity_warnings == []
+
+
+def test_rebuild_unknown_tenant_finds_nothing():
+    adapter = InMemoryWormAdapter()
+    _populate_chain(adapter, "acme", n_runs=1, capsules_per_run=2)
+
+    report = rebuild_metadata_db(adapter, prefix="ac", target_db=":memory:")
+
+    assert report.capsules_found == 0

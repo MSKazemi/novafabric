@@ -520,7 +520,7 @@ configure, read when the bypass is created:
 | Variable | Channel |
 |---|---|
 | `NOVA_BYPASS_NOTIFY_FILE` | appends one JSON line (`event_type: bypass_created`, `capsule_id`, `bypass_uuid`, `valid_until`, `requester_keyid`, `recipients`, `timestamp`) |
-| `NOVA_BYPASS_NOTIFY_WEBHOOK` | POSTs the same JSON object (`Content-Type: application/json`, no retry). The 5 s limit is a **total** deadline for the whole delivery, not a per-read timeout |
+| `NOVA_BYPASS_NOTIFY_WEBHOOK` | POSTs the same JSON object (`Content-Type: application/json`, no retry). The 5 s limit is a **total** deadline for the whole delivery, not a per-read timeout. Redirects are not followed (a redirected POST would arrive as a GET without the event): a 3xx answer is audited as `failed`, so configure the final URL |
 
 Set both to use both.
 
@@ -579,6 +579,7 @@ records what was configured when it was signed:
 
 | Field | Value |
 |---|---|
+| `issued_at` | when the bypass starts; with `valid_until` it is the window the policy limits (see [`nova seal verify`](cli-reference.md)). Absent on bypasses signed before 0.111.0 |
 | `notification_sent_to` | the configured channels (`file`, `webhook:scheme://host:port`), then each `--notify` address as `mailto:<addr>` |
 | `notification_status` | `pending` when at least one channel is configured, `not_configured` otherwise. Never `sent` |
 

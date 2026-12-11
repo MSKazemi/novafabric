@@ -113,3 +113,128 @@ def test_load_all_three_adapters() -> None:
     ab = load_eval_suite("agentbench-v1")
     assert isinstance(ab, AgentBenchAdapter)
     assert ab.suite_id() == "agentbench-v1"
+
+
+# ── A broken or foreign plugin must not block the other suites ───────────────
+
+
+def _broken_ep(name: str, exc: BaseException) -> Any:
+    ep = MagicMock()
+    ep.name = name
+    ep.load.side_effect = exc
+    return ep
+
+
+def _ep_for(name: str, loaded: Any) -> Any:
+    ep = MagicMock()
+    ep.name = name
+    ep.load.return_value = loaded
+    return ep
+
+
+def test_a_plugin_that_fails_to_import_is_skipped() -> None:
+    """An ImportError in an unrelated plugin used to escape as a traceback."""
+    good = _ep_for("wanted-v1", _make_mock_adapter("wanted-v1"))
+    broken = _broken_ep("broken-v1", ModuleNotFoundError("No module named 'torch'"))
+
+    with patch("novafabric.evals._loader.entry_points", return_value=[broken, good]):
+        adapter = load_eval_suite("wanted-v1")
+
+    assert adapter.suite_id() == "wanted-v1"
+
+
+def test_a_foreign_non_conforming_entry_does_not_block_a_match() -> None:
+    class _NotAnAdapter:
+        pass
+
+    foreign = _ep_for("foreign", _NotAnAdapter())
+    good = _ep_for("wanted-v1", _make_mock_adapter("wanted-v1"))
+
+    with patch("novafabric.evals._loader.entry_points", return_value=[foreign, good]):
+        adapter = load_eval_suite("wanted-v1")
+
+    assert adapter.suite_id() == "wanted-v1"
+
+
+def test_an_adapter_whose_constructor_or_suite_id_raises_is_skipped() -> None:
+    def _raising_ctor() -> Any:
+        raise RuntimeError("needs a GPU")
+
+    class _RaisingId(_make_mock_adapter("x")):  # type: ignore[misc]
+        def suite_id(self) -> str:
+            raise ValueError("bad config")
+
+    eps = [
+        _ep_for("ctor-raises", _raising_ctor),
+        _ep_for("id-raises", _RaisingId),
+        _ep_for("wanted-v1", _make_mock_adapter("wanted-v1")),
+    ]
+    with patch("novafabric.evals._loader.entry_points", return_value=eps):
+        adapter = load_eval_suite("wanted-v1")
+
+    assert adapter.suite_id() == "wanted-v1"
+
+
+def test_no_match_names_every_skipped_entry_point() -> None:
+    """The requested suite may be the broken one: the error says why it is absent."""
+    eps = [
+        _broken_ep("wanted-v1", ModuleNotFoundError("No module named 'torch'")),
+        _ep_for("other-v1", _make_mock_adapter("other-v1")),
+    ]
+    with patch("novafabric.evals._loader.entry_points", return_value=eps):
+        with pytest.raises(EvalSuiteError) as info:
+            load_eval_suite("wanted-v1")
+
+    message = str(info.value)
+    assert "no eval suite adapter registered for suite_id='wanted-v1'" in message
+    assert "'wanted-v1' could not be loaded" in message
+    assert "ModuleNotFoundError: No module named 'torch'" in message
+    assert "other-v1" not in message  # a loadable, non-matching adapter is not an error
+
+
+def test_a_keyboard_interrupt_is_not_swallowed() -> None:
+    eps = [_broken_ep("interrupted", KeyboardInterrupt())]
+    with patch("novafabric.evals._loader.entry_points", return_value=eps):
+        with pytest.raises(KeyboardInterrupt):
+            load_eval_suite("wanted-v1")
+
+
+def test_eval_run_with_a_broken_plugin_installed_still_runs_the_smoke_suite(
+    tmp_path: Path,
+) -> None:
+    """CLI: a broken third-party plugin first in line used to crash `nova eval run`."""
+    from importlib.metadata import entry_points as real_entry_points
+
+    from typer.testing import CliRunner
+
+    from novafabric.cli.main import app
+
+    capsule = tmp_path / "capsule"
+    capsule.mkdir()
+    (capsule / "capsule.yaml").write_text('schema_version: "0.1.0"\nrun_id: r1\n')
+    (capsule / "replay.yaml").write_text("mode: mocked\n")
+
+    eps = [_broken_ep("zz-broken", ModuleNotFoundError("No module named 'torch'"))]
+    eps += list(real_entry_points(group="novafabric.eval_suites"))
+    with patch("novafabric.evals._loader.entry_points", return_value=eps):
+        result = CliRunner().invoke(
+            app, ["eval", "run", "--suite", "novafabric-smoke-v1", str(capsule)]
+        )
+
+    assert result.exit_code == 0, result.output  # ran, and the smoke suite passed
+
+
+def test_eval_run_for_a_broken_plugin_suite_exits_1_without_a_traceback(
+    tmp_path: Path,
+) -> None:
+    from typer.testing import CliRunner
+
+    from novafabric.cli.main import app
+
+    eps = [_broken_ep("wanted-v1", ModuleNotFoundError("No module named 'torch'"))]
+    with patch("novafabric.evals._loader.entry_points", return_value=eps):
+        result = CliRunner().invoke(app, ["eval", "run", "--suite", "wanted-v1", str(tmp_path)])
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)  # a clean exit, not a traceback
+    assert "could not be loaded" in " ".join(result.output.split())

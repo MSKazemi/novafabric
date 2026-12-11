@@ -24,6 +24,7 @@ Anti-patterns explicitly forbidden by this runner (per ADR-0025
 from __future__ import annotations
 
 import json
+import logging
 import shutil
 import subprocess
 import time
@@ -37,6 +38,7 @@ from novafabric.runners._image import (
 )
 from novafabric.runners._options import coerce_str_dict
 from novafabric.runners._poll import jittered_sleep
+from novafabric.runners._secret_env import SecretKeyRef, parse_secret_env
 from novafabric.runners._types import (
     RunnerJobResult,
     RunnerJobSpec,
@@ -45,6 +47,24 @@ from novafabric.runners._types import (
 )
 
 _DEFAULT_IN_POD_CAPSULE = "/novafabric/capsule"
+
+_log = logging.getLogger(__name__)
+
+#: Waiting reasons that do not clear by themselves: a missing Secret or key
+#: (``secret_env``), a ConfigMap, or an unparseable image reference. Held for
+#: :data:`_POD_SETUP_GRACE_S` they end the run as a setup failure (owner decision
+#: A37), instead of a timeout that names the wrong cause.
+_STUCK_WAITING_REASONS = frozenset({"CreateContainerConfigError", "InvalidImageName"})
+#: Often transient (a registry blip, a rate limit): never an early exit, only named
+#: in the timeout error when one was the last reason seen.
+_PULL_WAITING_REASONS = frozenset({"ImagePullBackOff", "ErrImagePull"})
+#: How long a stuck reason must hold, without a gap in observation, before the run
+#: fails. Measured with the wait loop's own clock (``time.monotonic``).
+_POD_SETUP_GRACE_S = 30.0
+
+
+class _PodLookupError(Exception):
+    """``kubectl get pods`` inside the wait loop did not give a usable answer."""
 
 # The pod name and, tab-separated, the workload container's resolved image
 # (ADR-0307). kubectl's jsonpath prints an empty string for a missing key.
@@ -59,6 +79,15 @@ _POD_JSONPATH = (
 _coerce_str_dict = coerce_str_dict
 
 
+def _literal(value: str) -> str:
+    """*value* as a manifest ``command`` item or env ``value`` that reaches the pod unchanged.
+
+    The kubelet expands ``$(VAR)`` in both and turns ``$$`` into ``$``; doubling
+    every ``$`` is its documented escape.
+    """
+    return value.replace("$", "$$")
+
+
 def _build_job_manifest(
     *,
     job_name: str,
@@ -70,6 +99,7 @@ def _build_job_manifest(
     service_account: str | None,
     node_selector: dict[str, str] | None,
     resources: dict[str, Any] | None,
+    secret_env: dict[str, SecretKeyRef] | None = None,
 ) -> dict[str, Any]:
     """Build a minimal Job manifest. The pod runs the workload, mounts
     an ``emptyDir`` for the capsule (so the in-pod capsule path is
@@ -78,8 +108,8 @@ def _build_job_manifest(
     container: dict[str, Any] = {
         "name": "workload",
         "image": image,
-        "command": command,
-        "env": [{"name": k, "value": v} for k, v in env.items()],
+        "command": [_literal(a) for a in command],
+        "env": [{"name": k, "value": _literal(v)} for k, v in env.items()],
         "volumeMounts": [{"name": "capsule", "mountPath": in_pod_capsule_dir}],
         "imagePullPolicy": "IfNotPresent",
         # Anti-pattern enforcement: explicit non-privileged security
@@ -93,6 +123,10 @@ def _build_job_manifest(
     }
     if resources:
         container["resources"] = resources
+    if secret_env:
+        # valueFrom.secretKeyRef: the kubelet reads the value at pod start, so it
+        # never enters this manifest (ADR-0270 follow-up, experimental).
+        container["env"].extend(ref.env_entry(name) for name, ref in secret_env.items())
 
     pod_spec: dict[str, Any] = {
         "restartPolicy": "Never",
@@ -143,8 +177,14 @@ class KubernetesRunner:
 
       These land in the Job object as literal ``value:`` entries, readable by
       anyone with ``get job`` in the namespace. Never put a credential here —
-      use a Kubernetes Secret and a ``serviceAccount``, or mount it into the
-      image, so the value never enters the manifest.
+      use ``secret_env``, or mount it into the image, so the value never enters
+      the manifest.
+    - ``secret_env`` (``NAME=SECRET:KEY,...``, a JSON object or a mapping;
+      experimental) — variables the kubelet fills from a key of a ``Secret`` in
+      the namespace (``valueFrom.secretKeyRef``). The value never enters the Job
+      object and the runner never reads the Secret. A malformed item, or a name
+      also in ``extra_env``, fails setup before anything is submitted. See
+      :mod:`novafabric.runners._secret_env`.
     """
 
     name: str = "kubernetes"
@@ -219,6 +259,61 @@ class KubernetesRunner:
             return {"cancelled": False, "cancel_error": tail or f"exit {done.returncode}"}
         return {"cancelled": True}
 
+    def _pod_waiting(self, job_name: str, namespace: str) -> tuple[str, str] | None:
+        """The Job pod's notable waiting ``(reason, message)``, or ``None``.
+
+        A stuck reason (:data:`_STUCK_WAITING_REASONS`) wins over a pull reason
+        (:data:`_PULL_WAITING_REASONS`); any other state, or no pod yet, is ``None``.
+        Uses the same label selector as the post-loop pod lookup.
+
+        Raises:
+            _PodLookupError: kubectl failed, timed out, or did not return a JSON object.
+        """
+        try:
+            done = subprocess.run(
+                [self._kubectl, "get", "pods",
+                 "-n", namespace,
+                 "-l", f"job-name={job_name}",
+                 "-o", "json"],
+                capture_output=True, timeout=10,
+            )
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            raise _PodLookupError(f"{type(exc).__name__}: {exc}"[:300]) from None
+        if done.returncode != 0:
+            tail = (done.stderr or b"").decode(errors="replace").strip()[-300:]
+            raise _PodLookupError(tail or f"kubectl get pods exited {done.returncode}")
+        try:
+            doc = json.loads(done.stdout.decode(errors="replace"))
+        except json.JSONDecodeError:
+            raise _PodLookupError("kubectl get pods returned non-JSON output") from None
+        if not isinstance(doc, dict):
+            raise _PodLookupError("kubectl get pods returned JSON that is not an object")
+
+        pull: tuple[str, str] | None = None
+        items = doc.get("items")
+        for pod in items if isinstance(items, list) else []:
+            status = pod.get("status") if isinstance(pod, dict) else None
+            if not isinstance(status, dict):
+                continue
+            for field in ("initContainerStatuses", "containerStatuses"):
+                containers = status.get(field)
+                for cs in containers if isinstance(containers, list) else []:
+                    state = cs.get("state") if isinstance(cs, dict) else None
+                    waiting = state.get("waiting") if isinstance(state, dict) else None
+                    if not isinstance(waiting, dict):
+                        continue
+                    reason = waiting.get("reason")
+                    message = waiting.get("message")
+                    found = (
+                        str(reason),
+                        str(message)[:300] if isinstance(message, str) else "",
+                    )
+                    if reason in _STUCK_WAITING_REASONS:
+                        return found
+                    if reason in _PULL_WAITING_REASONS and pull is None:
+                        pull = found
+        return pull
+
     def run(self, spec: RunnerJobSpec) -> RunnerJobResult:
         opts = spec.runner_options or {}
         image = opts.get("image") if isinstance(opts.get("image"), str) else None
@@ -251,13 +346,29 @@ class KubernetesRunner:
             node_selector = (
                 _coerce_str_dict(opts.get("node_selector"), name="node_selector") or None
             )
+            secret_env = parse_secret_env(
+                opts.get("secret_env"), reserved=("NOVAFABRIC_CAPSULE_DIR",)
+            )
         except ValueError as exc:
             return RunnerJobResult(
                 exit_code=127, runner_status="failed_setup", runner_error=str(exc)
             )
+        both = sorted(set(secret_env) & set(extra_env))
+        if both:
+            return RunnerJobResult(
+                exit_code=127, runner_status="failed_setup",
+                runner_error=(
+                    f"secret_env and extra_env both set {both}; a variable comes "
+                    "from a Secret or from a literal value, not both"
+                ),
+            )
         env = forwardable_env(spec.env, also_allow=extra_env)
         env.update(extra_env)
         env["NOVAFABRIC_CAPSULE_DIR"] = in_pod_capsule
+        # A forwarded NOVAFABRIC_* of the same name would sit beside the reference
+        # as a literal value: the Secret replaces it, the literal never ships.
+        for name in secret_env:
+            env.pop(name, None)
 
         # Job name is derived from run_id (kubernetes name rules: lowercase,
         # alphanumerics + hyphens, max 63 chars).
@@ -278,6 +389,7 @@ class KubernetesRunner:
             service_account=service_account,
             node_selector=node_selector,
             resources=resources,
+            secret_env=secret_env,
         )
 
         timeout = spec.timeout_s if spec.timeout_s is not None else 600.0
@@ -324,6 +436,12 @@ class KubernetesRunner:
         # leaving the loop deleted a running Job and reported a timeout.
         poll_errors = 0
         last_poll_error = ""
+        # A37: the pod's waiting reason, so a container that can never start ends
+        # the run as failed_setup instead of a timeout. `stuck_since` is when the
+        # current stuck reason was first seen; any other observation, or a failed
+        # lookup (state unknown), resets it, so it must hold without a gap.
+        last_waiting: tuple[str, str] | None = None
+        stuck_since: float | None = None
         try:
             while time.monotonic() < deadline:
                 doc = self._poll_job(job_name, namespace)
@@ -341,6 +459,38 @@ class KubernetesRunner:
                 if jstatus.get("failed", 0) >= 1:
                     failed = True
                     break
+                try:
+                    waiting = self._pod_waiting(job_name, namespace)
+                except _PodLookupError as exc:
+                    _log.warning(
+                        "kubernetes runner: pod lookup for job %s failed, still "
+                        "polling the job: %s", job_name, exc,
+                    )
+                    stuck_since = None
+                else:
+                    if waiting is None or waiting[0] not in _STUCK_WAITING_REASONS:
+                        stuck_since = None
+                    elif (
+                        stuck_since is None
+                        or last_waiting is None
+                        or last_waiting[0] != waiting[0]
+                    ):
+                        stuck_since = time.monotonic()
+                    elif time.monotonic() - stuck_since >= _POD_SETUP_GRACE_S:
+                        deleted = self._delete_job(job_name, namespace)
+                        return RunnerJobResult(
+                            exit_code=127, runner_status="failed_setup",
+                            runner_error=(
+                                f"the workload container cannot start: {waiting[0]} "
+                                f"for at least {_POD_SETUP_GRACE_S:.0f}s"
+                                + (f" ({waiting[1]})" if waiting[1] else "")
+                            ),
+                            runner_metadata={
+                                "image": image, "namespace": namespace,
+                                "job_name": job_name, **deleted,
+                            },
+                        )
+                    last_waiting = waiting
                 jittered_sleep(poll_interval)
         except (KeyboardInterrupt, SystemExit) as exc:
             # Review capture-runners-03: the Job would otherwise run on. Its pod
@@ -381,6 +531,8 @@ class KubernetesRunner:
         # 4. Pull stdout/stderr via kubectl logs.
         stdout_bytes = b""
         stderr_bytes = b""
+        # Why the in-pod capsule was not copied back; None once it was.
+        sync_error: str | None = "the workload pod was not found"
         if pod_name:
             try:
                 logs = subprocess.run(
@@ -392,16 +544,32 @@ class KubernetesRunner:
             except (subprocess.TimeoutExpired, OSError):
                 pass
 
-            # 5. Sync the in-pod capsule dir back to local FS.
+            # 5. Sync the in-pod capsule dir back to local FS. `kubectl cp` runs
+            # tar inside the container, which kubectl refuses once the pod has
+            # completed, so its exit status is what says whether anything came back.
             try:
-                subprocess.run(
+                copied = subprocess.run(
                     [self._kubectl, "cp",
                      f"{namespace}/{pod_name}:{in_pod_capsule}/.",
                      str(spec.capsule_dir)],
                     capture_output=True, timeout=120,
                 )
             except (subprocess.TimeoutExpired, OSError) as exc:
-                stderr_bytes += f"[novafabric] kubectl cp failed: {exc}".encode()
+                sync_error = f"{type(exc).__name__}: {exc}"[:300]
+            else:
+                tail = (copied.stderr or b"").decode(errors="replace").strip()[-300:]
+                sync_error = (
+                    None if copied.returncode == 0
+                    else tail or f"kubectl cp exit {copied.returncode}"
+                )
+
+        if sync_error:
+            if stderr_bytes and not stderr_bytes.endswith(b"\n"):
+                stderr_bytes += b"\n"
+            stderr_bytes += (
+                "[novafabric] WARNING: the in-pod capsule was not copied back: "
+                f"{sync_error}\n"
+            ).encode()
 
         # 6. Best-effort cleanup of the Job (and its Pod).
         self._delete_job(job_name, namespace)
@@ -415,6 +583,9 @@ class KubernetesRunner:
             runner_metadata["last_poll_error"] = last_poll_error
         if pod_name:
             runner_metadata["pod_name"] = pod_name
+        if sync_error:
+            runner_metadata["capsule_sync"] = "failed"
+            runner_metadata["capsule_sync_error"] = sync_error
 
         # B3 / ADR-0272 option E, until the loader can actually reach the pod.
         # This runner injects neither `sitecustomize.py` nor `PYTHONPATH`, so the
@@ -443,6 +614,11 @@ class KubernetesRunner:
                 runner_error=f"workload did not complete within {timeout}s" + (
                     f" ({poll_errors} status poll(s) failed; last: {last_poll_error})"
                     if poll_errors else ""
+                ) + (
+                    f"; the pod was last waiting on {last_waiting[0]}"
+                    + (f" ({last_waiting[1]})" if last_waiting[1] else "")
+                    if last_waiting and last_waiting[0] in _PULL_WAITING_REASONS
+                    else ""
                 ),
                 runner_metadata=runner_metadata,
             )

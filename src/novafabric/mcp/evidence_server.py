@@ -48,6 +48,15 @@ JSON-RPC batches are refused, as MCP 2025-06-18 removed them. Messages larger th
 failure is logged by exception type and code location only, never by its
 message, which could quote capsule content (:func:`_log_failure`).
 
+Requests are handled one at a time, in the order received. A reader thread reads
+ahead (at most :data:`REQUEST_QUEUE_SIZE` requests) so that
+``notifications/cancelled`` is seen while its request is still pending: a queued
+request is then dropped without running, and a running one is never answered.
+Nothing else is ever sent for a cancelled request, and ``initialize`` cannot be
+cancelled. A running tool is not interrupted (Python cannot stop a thread): it
+runs to its end or its time limit, and the requests behind it wait as they would
+have.
+
 Every ``tools/call`` runs under a wall-clock limit (``--call-timeout``,
 :data:`DEFAULT_CALL_TIMEOUT_SECONDS` by default). The tool runs on a daemon
 worker thread while the session waits for it; a call still running at the limit
@@ -71,6 +80,7 @@ import json
 import logging
 import math
 import os
+import queue
 import sys
 import threading
 import traceback
@@ -92,6 +102,7 @@ __all__ = [
     "MAX_MESSAGE_BYTES",
     "MAX_RESPONSE_BYTES",
     "MODERN_PROTOCOL_VERSIONS",
+    "REQUEST_QUEUE_SIZE",
     "SERVER_BUSY",
     "SERVER_NAME",
     "SUPPORTED_PROTOCOL_VERSIONS",
@@ -131,6 +142,9 @@ _MAX_ECHOED_VERSION: Final[int] = 64
 
 #: Largest accepted inbound message (one line), in bytes.
 MAX_MESSAGE_BYTES: Final[int] = 1024 * 1024
+#: Requests read ahead of the one being handled. Past this the server stops
+#: reading, and a cancellation further down the pipe is seen only when there is room.
+REQUEST_QUEUE_SIZE: Final[int] = 32
 #: Largest tool result returned, in bytes of its JSON text.
 MAX_RESPONSE_BYTES: Final[int] = 512 * 1024
 
@@ -159,6 +173,8 @@ DEFAULT_CALL_TIMEOUT_SECONDS: Final[float] = 60.0
 MAX_CALL_TIMEOUT_SECONDS: Final[float] = 3600.0
 #: Name of the worker thread a tool call runs on.
 WORKER_THREAD_NAME: Final[str] = "mcp-evidence-tool"
+_READER_THREAD_NAME: Final[str] = "mcp-evidence-reader"
+_CANCELLED_METHOD: Final[str] = "notifications/cancelled"
 
 _READ_ONLY: Final[dict[str, bool]] = {
     "readOnlyHint": True,
@@ -428,13 +444,8 @@ class EvidenceServer:
 
     def handle_line(self, raw: bytes) -> dict[str, Any] | None:
         """Handle one inbound line; the response to write, or None for none."""
-        try:
-            message = json.loads(raw)
-        except (ValueError, UnicodeError):
-            return _error(None, PARSE_ERROR, "parse error: not a JSON value")
-        except RecursionError:
-            return _error(None, PARSE_ERROR, "parse error: JSON nested too deeply")
-        return self.handle_message(message)
+        message, refusal = _parse(raw)
+        return refusal if refusal is not None else self.handle_message(message)
 
     def handle_message(self, message: object) -> dict[str, Any] | None:
         """Handle one parsed JSON-RPC message."""
@@ -677,6 +688,109 @@ def _drain_line(stream: BinaryIO) -> None:
             return
 
 
+def _parse(raw: bytes) -> tuple[object, dict[str, Any] | None]:
+    """One line as a JSON value, or the error response that refuses it."""
+    try:
+        return json.loads(raw), None
+    except (ValueError, UnicodeError):
+        return None, _error(None, PARSE_ERROR, "parse error: not a JSON value")
+    except RecursionError:
+        return None, _error(None, PARSE_ERROR, "parse error: JSON nested too deeply")
+
+
+#: A request id with its type, so the string "1" does not name the integer 1.
+_RequestKey = tuple[type, object]
+
+
+def _request_key(value: object) -> _RequestKey | None:
+    return (type(value), value) if _valid_id(value) else None
+
+
+@dataclass(eq=False)
+class _Inbound:
+    """One line read from the client, waiting to be handled."""
+
+    message: object = None
+    #: The answer already decided for a line that could not be read.
+    refusal: dict[str, Any] | None = None
+    #: The id a cancellation would name; None for what cannot be cancelled.
+    key: _RequestKey | None = None
+    cancelled: bool = False
+
+
+class _Inbox:
+    """The bounded queue between the thread reading stdin and the one answering.
+
+    ``_pending`` holds every cancellable request read and not yet answered; it
+    and ``_Inbound.cancelled`` change under ``_lock`` only.
+    """
+
+    def __init__(self) -> None:
+        self._queue: queue.Queue[_Inbound | None] = queue.Queue(maxsize=REQUEST_QUEUE_SIZE)
+        self._lock = threading.Lock()
+        self._pending: list[_Inbound] = []
+        self._failure: BaseException | None = None
+
+    def read(self, stdin: BinaryIO) -> None:
+        """Reader thread: queue every line until EOF, applying cancellations at once."""
+        try:
+            while line := stdin.readline(MAX_MESSAGE_BYTES + 1):
+                if len(line) > MAX_MESSAGE_BYTES and not line.endswith(b"\n"):
+                    _drain_line(stdin)
+                    too_large = f"message larger than {MAX_MESSAGE_BYTES} bytes"
+                    self._queue.put(_Inbound(refusal=_error(None, INVALID_REQUEST, too_large)))
+                elif line.strip():
+                    self._accept(line)
+        except BaseException as exc:  # handed to the session thread, which raises it
+            self._failure = exc
+        finally:
+            self._queue.put(None)
+
+    def _accept(self, line: bytes) -> None:
+        try:
+            message, refusal = _parse(line)
+        except Exception as exc:  # no input line can end the session
+            _log.error("mcp_evidence_line_failed", extra={"error": type(exc).__name__})
+            message = None
+            refusal = _error(None, INTERNAL_ERROR, f"internal error ({type(exc).__name__})")
+        item = _Inbound(message=message, refusal=refusal)
+        if isinstance(message, dict) and message.get("jsonrpc") == "2.0":
+            method = message.get("method")
+            if method == _CANCELLED_METHOD and "id" not in message:
+                self._cancel(message.get("params"))
+                return
+            if isinstance(method, str) and method != "initialize":
+                item.key = _request_key(message.get("id"))
+        if item.key is not None:
+            with self._lock:
+                self._pending.append(item)
+        self._queue.put(item)
+
+    def _cancel(self, params: object) -> None:
+        """Mark what *params* names; an unknown or malformed reference is ignored."""
+        key = _request_key(params.get("requestId")) if isinstance(params, dict) else None
+        if key is None:
+            return
+        with self._lock:
+            for item in self._pending:
+                if item.key == key:
+                    item.cancelled = True
+
+    def next(self) -> _Inbound | None:
+        """The next line in the order received, or None at the end of input."""
+        item = self._queue.get()
+        if item is None and self._failure is not None:
+            raise self._failure
+        return item
+
+    def settle(self, item: _Inbound) -> bool:
+        """Close *item* to cancellation; False if it was cancelled first."""
+        with self._lock:
+            if item.key is not None:
+                self._pending.remove(item)
+            return not item.cancelled
+
+
 def serve(
     scope: EvidenceScope,
     stdin: BinaryIO,
@@ -686,28 +800,25 @@ def serve(
 ) -> int:
     """Answer newline-delimited JSON-RPC from *stdin* on *stdout* until EOF. Returns 0."""
     server = EvidenceServer(scope, call_timeout=call_timeout)
-    while True:
-        line = stdin.readline(MAX_MESSAGE_BYTES + 1)
-        if not line:
-            return 0
-        if len(line) > MAX_MESSAGE_BYTES and not line.endswith(b"\n"):
-            _drain_line(stdin)
-            response: dict[str, Any] | None = _error(
-                None, INVALID_REQUEST, f"message larger than {MAX_MESSAGE_BYTES} bytes"
-            )
-        elif not line.strip():
-            continue
-        else:
-            response = _handle_safely(server, line)
-        if response is not None:
+    inbox = _Inbox()
+    threading.Thread(
+        target=inbox.read, args=(stdin,), name=_READER_THREAD_NAME, daemon=True
+    ).start()
+    while (item := inbox.next()) is not None:
+        response = item.refusal
+        # A request cancelled while it was queued is never run.
+        if response is None and not item.cancelled:
+            response = _handle_safely(server, item.message)
+        if inbox.settle(item) and response is not None:
             stdout.write(_encode(response))
             stdout.flush()
+    return 0
 
 
-def _handle_safely(server: EvidenceServer, line: bytes) -> dict[str, Any] | None:
-    """``server.handle_line``, but no input line can end the session."""
+def _handle_safely(server: EvidenceServer, message: object) -> dict[str, Any] | None:
+    """``server.handle_message``, but no input can end the session."""
     try:
-        return server.handle_line(line)
+        return server.handle_message(message)
     except Exception as exc:  # last resort; handle_message already catches per request
         _log.error("mcp_evidence_line_failed", extra={"error": type(exc).__name__})
         return _error(None, INTERNAL_ERROR, f"internal error ({type(exc).__name__})")
@@ -776,6 +887,19 @@ def _call_timeout_arg(text: str) -> float:
         ) from exc
 
 
+def _own_stdin() -> BinaryIO:
+    """A stream over the process's stdin that is not ``sys.stdin``.
+
+    The session can end (the client closed stdout) while the reader thread is
+    still blocked on input; blocked on ``sys.stdin``, that thread holds a lock
+    interpreter shutdown needs, and Python aborts.
+    """
+    try:
+        return open(sys.stdin.fileno(), "rb", closefd=False)
+    except (OSError, ValueError):  # stdin replaced by an object with no descriptor
+        return sys.stdin.buffer
+
+
 def main(argv: list[str] | None = None, *, prog: str = _DEFAULT_PROG) -> int:
     """Entry point for ``python -m novafabric.mcp.evidence_server`` and ``nova mcp serve``.
 
@@ -790,7 +914,7 @@ def main(argv: list[str] | None = None, *, prog: str = _DEFAULT_PROG) -> int:
         sys.stderr.write(f"error: {exc}\n")
         return 2
     try:
-        return serve(scope, sys.stdin.buffer, sys.stdout.buffer, call_timeout=args.call_timeout)
+        return serve(scope, _own_stdin(), sys.stdout.buffer, call_timeout=args.call_timeout)
     except (BrokenPipeError, KeyboardInterrupt):
         return 0
 

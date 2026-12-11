@@ -54,6 +54,10 @@ _ID_KEYS = ("model_call_id", "tool_call_id", "call_id", "event_id", "id", "span_
 RECEIPTS_FILE = "energy-receipts.jsonl"
 
 
+class EnergySamplesError(ValueError):
+    """A sample in ``energy-samples.jsonl`` holds a counter value that is not a number."""
+
+
 def _iter_jsonl(path: Path) -> Iterator[dict[str, object]]:
     # Absent: no records. Present but unusable (a link, FIFO, directory):
     # CapsuleRequiredFileError -- energy is never apportioned over a stand-in.
@@ -145,6 +149,10 @@ def _integrate_node_joules(capsule_dir: Path) -> tuple[float, CounterName] | Non
     "no node total" signal that triggers the unavailable fallback — never a guess
     (an earlier version added 2**63 µJ, ~9.2 TJ, per wrap; review misc-3-01).
     Returns ``(joules, counter)`` or ``None`` when no usable pair exists.
+
+    Raises:
+        EnergySamplesError: a counter or range value is not a number. Leaving
+            that sample out could hide a wrap, so no total is built.
     """
     readings: list[tuple[dict[str, int], dict[str, int]]] = []
     for record in _iter_jsonl(capsule_dir / SAMPLES_FILE):
@@ -153,12 +161,20 @@ def _integrate_node_joules(capsule_dir: Path) -> tuple[float, CounterName] | Non
         domains = record.get("domains_uj")
         if isinstance(domains, dict) and domains:
             raw_ranges = record.get("max_range_uj")
-            ranges = (
-                {str(k): int(v) for k, v in raw_ranges.items()}
-                if isinstance(raw_ranges, dict)
-                else {}
-            )
-            readings.append(({str(k): int(v) for k, v in domains.items()}, ranges))
+            try:
+                ranges = (
+                    {str(k): int(v) for k, v in raw_ranges.items()}
+                    if isinstance(raw_ranges, dict)
+                    else {}
+                )
+                counters = {str(k): int(v) for k, v in domains.items()}
+            except (TypeError, ValueError, OverflowError) as exc:
+                # OverflowError: json accepts Infinity.
+                raise EnergySamplesError(
+                    f"{SAMPLES_FILE}: sample ts={record.get('ts')!r} holds a counter "
+                    f"value that is not a number ({exc})"
+                ) from exc
+            readings.append((counters, ranges))
     if len(readings) < 2:
         return None
     total_uj = 0
@@ -357,6 +373,44 @@ def load_receipts(capsule_dir: Path) -> list[EnergyReceipt]:
     return [EnergyReceipt.model_validate(record) for record in _iter_jsonl(path)]
 
 
+def load_receipts_strict(capsule_dir: Path) -> list[EnergyReceipt]:
+    """Every receipt in the file, or an error: no line is ever left out.
+
+    :func:`load_receipts` skips a line that is not a JSON object, which a check,
+    a listing or a rewrite of the file must not do. Such a line raises
+    ``ValueError`` naming its number; bytes that are not UTF-8 raise
+    :class:`~novafabric._capsule_fs.CapsuleRequiredFileError`.
+    """
+    text = read_required_capsule_member(
+        capsule_dir / RECEIPTS_FILE, operation="energy attribution", errors="strict"
+    )
+    receipts: list[EnergyReceipt] = []
+    for number, line in enumerate((text or "").splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            receipts.append(EnergyReceipt.model_validate(json.loads(line)))
+        except ValueError as exc:
+            raise ValueError(f"line {number}: {exc}") from exc
+    return receipts
+
+
+def job_receipts(capsule_dir: Path) -> list[EnergyReceipt]:
+    """The job-level receipts already in the capsule, which attest cannot rebuild.
+
+    :func:`attest_capsule` produces per-action receipts only, so a caller that
+    rewrites the receipts file carries these over (the SLURM runner's measured
+    ``sacct`` total is one).
+
+    Read with :func:`load_receipts_strict`: the file is about to be rewritten.
+    """
+    return [
+        r
+        for r in load_receipts_strict(capsule_dir)
+        if r.action_ref.kind in (ActionKind.JOB_STEP, ActionKind.RUN)
+    ]
+
+
 # ── Per-agent joule split (ADR-0146 D1/P1, NF-141 energy side) ────────────
 #
 # Additive extension: everything above attributes energy to an *action*; this
@@ -381,12 +435,17 @@ class AgentEnergySplit:
     by_agent: dict[str, int]
     #: Millijoules from receipts that named no agent, in the same total.
     unattributed_millijoules: int
-    #: Sum over every receipt carrying a figure, i.e. the whole to conserve.
+    #: Sum over every measured or apportioned receipt, i.e. the whole to
+    #: conserve.
     total_millijoules: int
     #: ``measured`` only when every contributing receipt was itself measured;
     #: one apportioned receipt in the sum makes the whole agent figure an
     #: estimate, and grading it ``measured`` would launder that (I-4).
     basis: str
+    #: Millijoules from receipts that rest on no measurement (``declared``
+    #: table or TDP estimates). In none of the figures above: ``basis`` has no
+    #: value for them, since both of its values start from a measurement.
+    estimated_millijoules: int = 0
 
 
 def joules_to_millijoules(joules: float) -> int:
@@ -422,15 +481,23 @@ def split_receipts_by_agent(
     Receipts with no figure at all (``measured_joules is None``: the honest
     ``unavailable`` case) contribute to nothing, not to zero — an agent whose
     node had no counter must not read as an agent that burned no energy.
+
+    Only ``measured`` and ``apportioned`` figures are attributed. Any other
+    figure (a ``declared`` estimate) is added to ``estimated_millijoules``
+    instead, so no estimate reads as derived from a measurement.
     """
     by_agent: dict[str, int] = {}
     unattributed = 0
     total = 0
+    estimated = 0
     all_measured = True
     for receipt in receipts:
         if receipt.measured_joules is None:
             continue
         milli = joules_to_millijoules(receipt.measured_joules)
+        if receipt.confidence not in (Confidence.MEASURED, Confidence.APPORTIONED):
+            estimated += milli
+            continue
         total += milli
         if receipt.confidence is not Confidence.MEASURED:
             all_measured = False
@@ -446,16 +513,20 @@ def split_receipts_by_agent(
         # An empty split has measured nothing; calling that "measured" would
         # assert a measurement that never happened.
         basis="measured" if all_measured and by_agent else "apportioned",
+        estimated_millijoules=estimated,
     )
 
 
 __all__ = [
     "RECEIPTS_FILE",
     "AgentEnergySplit",
+    "EnergySamplesError",
     "attest_capsule",
     "attest_capsule_with_samples",
+    "job_receipts",
     "joules_to_millijoules",
     "load_receipts",
+    "load_receipts_strict",
     "split_receipts_by_agent",
     "write_receipts",
 ]

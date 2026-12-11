@@ -9,8 +9,10 @@ cap-002 / ADR-0066 (Evidence Fabric v1.0)
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -18,7 +20,16 @@ from typing import Any
 import duckdb
 import pyarrow as pa
 
-from novafabric.evidence_fabric._event_fields import event_model, event_tokens_in_out
+from novafabric.cost.pricing_catalog import (
+    load_merged_catalog,
+    recorded_cost,
+    usd_cost_for_model_call_record,
+)
+from novafabric.evidence_fabric._event_fields import (
+    event_model,
+    event_time,
+    event_tokens_in_out,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +61,15 @@ CREATE TABLE IF NOT EXISTS capsule_events (
 );
 """
 
+# Pricing inputs, added after the table shipped: appended to older files by
+# ``_ensure_schema``, so rows written before read as NULL.
+_PRICING_COLUMNS = (
+    ("cached_tokens", "BIGINT"),  # nova.usage.cached_tokens
+    ("usage_reported", "BOOLEAN"),  # NULL (older row) counts as reported
+    ("cost_recorded", "BOOLEAN"),  # the event carried a nova.cost amount
+    ("recorded_cost_usd", "DOUBLE"),  # NULL when that amount is not usable USD
+)
+
 # PyArrow schemas aligned to the DDL above (minus server-side DEFAULT columns
 # which we supply explicitly in writes).
 _ARROW_SCHEMA_LINEAGE = pa.schema(
@@ -73,8 +93,40 @@ _ARROW_SCHEMA_CAPSULE = pa.schema(
         pa.field("ts", pa.timestamp("us")),
         pa.field("tokens_in", pa.int32()),
         pa.field("tokens_out", pa.int32()),
+        pa.field("cached_tokens", pa.int64()),
+        pa.field("usage_reported", pa.bool_()),
+        pa.field("cost_recorded", pa.bool_()),
+        pa.field("recorded_cost_usd", pa.float64()),
     ]
 )
+
+
+def _cached_tokens(event: Mapping[str, Any]) -> int | None:
+    """``nova.usage.cached_tokens`` when it is a count the column can hold."""
+    usage = event.get("nova.usage")
+    value = usage.get("cached_tokens") if isinstance(usage, Mapping) else None
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if 0 <= value < 2**63 else None
+
+
+def _utc_naive(value: object) -> datetime | None:
+    """:func:`event_time` as naive UTC, as the timestamp columns hold it."""
+    parsed = event_time(value)
+    return None if parsed is None else parsed.replace(tzinfo=None)
+
+
+def _json_text(meta: object) -> str | None:
+    """*meta* as text for a JSON column, which rejects the whole batch otherwise."""
+    if isinstance(meta, str) and meta:
+        try:
+            json.loads(meta)
+            return meta
+        except ValueError:
+            pass
+    elif not meta and not isinstance(meta, dict):
+        return None  # NULL: absent or empty
+    return json.dumps(meta)
 
 
 class DuckDBAccumulator:
@@ -101,6 +153,10 @@ class DuckDBAccumulator:
         with self._lock:
             self._conn.execute(_DDL_LINEAGE_EDGES)
             self._conn.execute(_DDL_CAPSULE_EVENTS)
+            for name, sql_type in _PRICING_COLUMNS:
+                self._conn.execute(
+                    f"ALTER TABLE capsule_events ADD COLUMN IF NOT EXISTS {name} {sql_type}"
+                )
             self._ensure_indexes()
 
     def _ensure_indexes(self) -> None:
@@ -134,15 +190,15 @@ class DuckDBAccumulator:
         """Bulk-ingest lineage edges.
 
         Each dict must contain ``from_ref``, ``to_ref``, ``edge_type``,
-        ``tenant``.  Optional: ``created_at`` (datetime), ``meta`` (str/dict).
+        ``tenant``.  Optional: ``created_at`` (datetime or ISO-8601 string, read as
+        an event's ``ts`` is), ``meta`` (any JSON value; a string holding a JSON
+        document is stored as that document).
 
         Returns:
             Number of rows written.
         """
         if not edges:
             return 0
-
-        import json as _json
 
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         rows: dict[str, list[Any]] = {
@@ -153,20 +209,17 @@ class DuckDBAccumulator:
             "created_at": [],
             "meta": [],
         }
+        unreadable = 0
         for e in edges:
             rows["from_ref"].append(e["from_ref"])
             rows["to_ref"].append(e["to_ref"])
             rows["edge_type"].append(e["edge_type"])
             rows["tenant"].append(e.get("tenant", "default"))
-            ts = e.get("created_at", now)
-            rows["created_at"].append(ts if isinstance(ts, datetime) else now)
-            meta = e.get("meta")
-            if isinstance(meta, dict):
-                rows["meta"].append(_json.dumps(meta))
-            elif meta:
-                rows["meta"].append(str(meta))
-            else:
-                rows["meta"].append(None)  # NULL — DuckDB JSON rejects empty string
+            ts = _utc_naive(e.get("created_at"))
+            if ts is None and e.get("created_at") is not None:
+                unreadable += 1
+            rows["created_at"].append(ts or now)
+            rows["meta"].append(_json_text(e.get("meta")))
 
         arrow_table = pa.table(rows, schema=_ARROW_SCHEMA_LINEAGE)
         with self._lock:
@@ -176,16 +229,24 @@ class DuckDBAccumulator:
             )
             self._conn.unregister("_edges_batch")
         logger.debug("duckdb_accumulator: inserted %d lineage edges", len(edges))
+        if unreadable:
+            logger.warning(
+                "duckdb_accumulator: %d edge(s) with an unreadable created_at "
+                "got the ingest time",
+                unreadable,
+            )
         return len(edges)
 
     def ingest_capsule_events(self, events: list[dict[str, Any]]) -> int:
         """Bulk-ingest capsule events (tool calls, model calls).
 
         Each dict must contain ``run_id``, ``event_type``, ``tenant``.
-        Optional: ``model`` or ``model_id`` (str), ``tool_name`` (str), ``ts`` (datetime),
+        Optional: ``model`` or ``model_id`` (str), ``tool_name`` (str), ``ts`` (datetime or
+        ISO-8601 string, stored as UTC; the ingest time when missing or unreadable),
         ``tokens_in`` (int), ``tokens_out`` (int) — read like the ClickHouse accumulator
         reads them (:mod:`novafabric.evidence_fabric._event_fields`). A bare
         ``tokens_total`` is not split into input and output: this table has no total column.
+        ``nova.usage.cached_tokens`` and a recorded ``nova.cost`` are kept for pricing.
 
         Returns:
             Number of rows written.
@@ -203,18 +264,40 @@ class DuckDBAccumulator:
             "ts": [],
             "tokens_in": [],
             "tokens_out": [],
+            "cached_tokens": [],
+            "usage_reported": [],
+            "cost_recorded": [],
+            "recorded_cost_usd": [],
         }
+        catalog = None  # loaded only when an event carries a recorded cost
+        unreadable_ts = 0
         for ev in events:
             rows["run_id"].append(ev["run_id"])
             rows["event_type"].append(ev["event_type"])
             rows["model"].append(event_model(ev) or "")
             rows["tool_name"].append(ev.get("tool_name") or "")
             rows["tenant"].append(ev.get("tenant", "default"))
-            ts = ev.get("ts", now)
-            rows["ts"].append(ts if isinstance(ts, datetime) else now)
+            ts = _utc_naive(ev.get("ts"))
+            if ts is None and ev.get("ts") is not None:
+                unreadable_ts += 1
+            rows["ts"].append(ts or now)
             tokens_in, tokens_out = event_tokens_in_out(ev)
             rows["tokens_in"].append(tokens_in)
             rows["tokens_out"].append(tokens_out)
+            cached = _cached_tokens(ev)
+            rows["cached_tokens"].append(cached)
+            rows["usage_reported"].append(
+                cached is not None
+                or ev.get("tokens_in") is not None
+                or ev.get("tokens_out") is not None
+            )
+            recorded = recorded_cost(ev) is not None
+            rows["cost_recorded"].append(recorded)
+            usd = None
+            if recorded:
+                catalog = catalog or load_merged_catalog()
+                usd = usd_cost_for_model_call_record(ev, catalog)
+            rows["recorded_cost_usd"].append(usd)
 
         arrow_table = pa.table(rows, schema=_ARROW_SCHEMA_CAPSULE)
         with self._lock:
@@ -224,6 +307,11 @@ class DuckDBAccumulator:
             )
             self._conn.unregister("_events_batch")
         logger.debug("duckdb_accumulator: inserted %d capsule events", len(events))
+        if unreadable_ts:
+            logger.warning(
+                "duckdb_accumulator: %d event(s) with an unreadable ts got the ingest time",
+                unreadable_ts,
+            )
         return len(events)
 
     # ------------------------------------------------------------------
@@ -235,60 +323,88 @@ class DuckDBAccumulator:
         tenant: str,
         start: datetime,
         end: datetime,
+        run_id: str | None = None,
     ) -> dict[str, Any]:
-        """Return per-model cost aggregation for a tenant within a time window.
+        """Return per-model cost aggregation for a tenant within a time window,
+        for one run when *run_id* is given.
 
-        Queries ``capsule_events`` for rows with ``event_type='model_call'``
-        and sums token counts.  Estimated cost is computed from the
-        ``CostInterceptor.PRICE_TABLE`` if available, otherwise 0.0.
+        Queries ``capsule_events`` for rows with ``event_type='model_call'``.
+        Each call is priced by
+        :func:`~novafabric.cost.pricing_catalog.usd_cost_for_model_call_record`:
+        a recorded ``nova.cost`` wins, else its input, output and cache-read
+        tokens are priced from the merged price catalog.  A call that cannot be
+        priced adds 0.0 and is counted in ``unpriced_calls``.
 
         Returns:
-            ``{model: {"calls": N, "estimated_tokens": N, "cost_usd": float}}``
+            ``{model: {"calls", "estimated_tokens", "tokens_in", "tokens_out",
+            "cost_usd", "unpriced_calls", "priced"}}``
         """
+        # A price is linear in the token counts, so the calls that need an
+        # estimate are priced from their per-model sums.
         sql = """
             SELECT
                 model,
                 COUNT(*)               AS calls,
                 SUM(tokens_in)         AS total_tokens_in,
-                SUM(tokens_out)        AS total_tokens_out
+                SUM(tokens_out)        AS total_tokens_out,
+                COUNT(*) FILTER (WHERE cost_recorded AND recorded_cost_usd IS NULL)
+                    AS unusable_recorded,
+                SUM(recorded_cost_usd) AS recorded_usd,
+                COUNT(*) FILTER (
+                    WHERE cost_recorded IS NOT TRUE AND usage_reported IS FALSE
+                ) AS without_usage,
+                COUNT(*) FILTER (
+                    WHERE cost_recorded IS NOT TRUE AND usage_reported IS NOT FALSE
+                ) AS to_estimate,
+                SUM(tokens_in) FILTER (WHERE cost_recorded IS NOT TRUE) AS est_in,
+                SUM(tokens_out) FILTER (WHERE cost_recorded IS NOT TRUE) AS est_out,
+                SUM(cached_tokens) FILTER (WHERE cost_recorded IS NOT TRUE) AS est_cached
             FROM capsule_events
             WHERE tenant = ?
               AND event_type = 'model_call'
               AND ts >= ?
               AND ts <= ?
+              AND (? IS NULL OR run_id = ?)
               AND model IS NOT NULL
               AND model != ''
             GROUP BY model
             ORDER BY calls DESC
         """
         with self._lock:
-            result = self._conn.execute(sql, [tenant, start, end]).fetchall()
+            result = self._conn.execute(sql, [tenant, start, end, run_id, run_id]).fetchall()
 
-        # Attempt to compute cost estimates via CostInterceptor if available.
-        try:
-            from novafabric.cost.interceptor import CostInterceptor  # noqa: PLC0415
-
-            price_table = CostInterceptor.PRICE_TABLE
-        except ImportError:
-            price_table = {}
-
+        catalog = load_merged_catalog()
         report: dict[str, Any] = {}
-        for model, calls, tok_in, tok_out in result:
-            estimated_tokens = int(tok_in or 0) + int(tok_out or 0)
-            prices = price_table.get(model)
-            if prices:
-                inp, outp = prices
-                cost = (int(tok_in or 0) / 1000.0) * inp + (
-                    int(tok_out or 0) / 1000.0
-                ) * outp
-            else:
-                cost = 0.0
+        for (
+            model, calls, tok_in, tok_out, unusable, recorded_usd,
+            without_usage, to_estimate, est_in, est_out, est_cached,
+        ) in result:
+            cost = float(recorded_usd or 0.0)
+            unpriced = int(unusable) + int(without_usage)
+            if to_estimate:
+                estimate = usd_cost_for_model_call_record(
+                    {
+                        "gen_ai.response.model": model,
+                        "nova.usage": {
+                            "input_tokens": int(est_in or 0),
+                            "output_tokens": int(est_out or 0),
+                            "cached_tokens": int(est_cached or 0),
+                        },
+                    },
+                    catalog,
+                )
+                if estimate is None:
+                    unpriced += int(to_estimate)
+                else:
+                    cost += estimate
             report[model] = {
                 "calls": int(calls),
-                "estimated_tokens": estimated_tokens,
+                "estimated_tokens": int(tok_in or 0) + int(tok_out or 0),
                 "tokens_in": int(tok_in or 0),
                 "tokens_out": int(tok_out or 0),
                 "cost_usd": round(cost, 6),
+                "unpriced_calls": unpriced,
+                "priced": not unpriced,
             }
         return report
 

@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import codecs
+import functools
 import hashlib
+import hmac
 import json
 import logging
 import os
 import re
 import stat
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -28,8 +30,29 @@ PACK_NAME = "gitleaks-core-v0"
 #        `aws-secret-access-key` (only when anchored by its key name; the value
 #        alone is an unprefixed 40-char run), `github-token` (ghp_/gho_/ghu_/
 #        ghs_/ghr_) and `github-fine-grained-pat` (github_pat_).
-PACK_VERSION = "0.7.0"
+# 0.7.1: no new rule; matching in serialized streams and in structures.
+# 0.8.0: `url-password`, the password of a ``scheme://user:password@host`` URL.
+PACK_VERSION = "0.8.0"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
+
+# A rule that must not start inside a longer token is bounded on the left. In a
+# serialized stream the character before a key may be the letter or hex digit of an
+# escape sequence (`...:\nghp_...`), which is not part of any token.
+# Nor is the end of a terminal colour code (`ESC[32m`), raw or JSON-escaped; a
+# look-behind has a fixed width, hence one per parameter length.
+_AFTER_ESCAPE = "|".join(
+    [r"(?<=(?<!\\)\\[bfnrt])", r"(?<=(?<!\\)\\\\\\[bfnrt])", r"(?<=\\u[0-9a-fA-F]{4})"]
+    + [
+        rf"(?<={esc}\[[0-9;]{{{width}}}m)"
+        for esc in (r"\x1b", r"\\u001[bB]")
+        for width in range(12)
+    ]
+)
+
+
+def _not_inside(token_class: str) -> str:
+    return f"(?:(?<!{token_class})|{_AFTER_ESCAPE})"
+
 
 # 18 key patterns — ordered from most to least specific to avoid false positives.
 # A rule may set ``secret_group``: only that capture group is the secret -- it is
@@ -69,7 +92,8 @@ _RULES: list[dict[str, Any]] = [
     # account and is half of the credential pair.
     {"id": "aws-access-key-id", "severity": "high",
      "pattern": re.compile(
-         r"(?<![A-Za-z0-9])(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16}(?![A-Za-z0-9])"
+         _not_inside("[A-Za-z0-9]")
+         + r"(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16}(?![A-Za-z0-9])"
      )},
     # The secret access key has no prefix: alone it is any 40-char base64 run, so a
     # bare-value rule would redact digests and ids (the ADR-0261 failure class). It
@@ -80,16 +104,18 @@ _RULES: list[dict[str, Any]] = [
      "secret_group": 1,
      "pattern": re.compile(
          r"(?i:(?:aws[_-]?)?secret[_-]?access[_-]?key|aws[_-]?secret[_-]?key)"
-         r"(?:[\s\\\"']*[:=]+[\s\\\"']*|\s+)"
+         # `name=value`, `name value`, and the two serialized argv forms:
+         # `"name", "value"` (JSON) and `- name` / `- value` (YAML).
+         r"(?:[\s\\\"']*[:=]+[\s\\\"']*|\\?[\"']\s*,\s*\\?[\"']|\s*\n\s*-\s+|\s+)"
          r"([A-Za-z0-9/+]{40})(?![A-Za-z0-9/+=])"
      )},
     # Pack 0.7.0 (gitleaks `github-pat`, `github-oauth`, `github-app-token`,
     # `github-refresh-token`, `github-fine-grained-pat`). No upper length bound,
     # for the reason given above the Anthropic rule.
     {"id": "github-token", "severity": "critical",
-     "pattern": re.compile(r"(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9]{36,}")},
+     "pattern": re.compile(_not_inside("[A-Za-z0-9_]") + r"gh[pousr]_[A-Za-z0-9]{36,}")},
     {"id": "github-fine-grained-pat", "severity": "critical",
-     "pattern": re.compile(r"(?<![A-Za-z0-9_])github_pat_[A-Za-z0-9_]{22,}")},
+     "pattern": re.compile(_not_inside("[A-Za-z0-9_]") + r"github_pat_[A-Za-z0-9_]{22,}")},
     # False-positive guard (pack 0.5.0, ADR-0261): a bare 40-character token that
     # is entirely lowercase hex is a SHA-1 -- a git commit id, a blob digest --
     # not a Cohere key. `git rev-parse HEAD` is an ordinary coding-agent tool
@@ -99,7 +125,8 @@ _RULES: list[dict[str, Any]] = [
     # recall cost is not measurable. Same reasoning as ADR-0125 below.
     {"id": "cohere-api-key", "severity": "high",
      "pattern": re.compile(
-         r"(?<![A-Za-z0-9])(?![0-9a-f]{40}(?![A-Za-z0-9]))[A-Za-z0-9]{40}(?![A-Za-z0-9])"
+         _not_inside("[A-Za-z0-9]")
+         + r"(?![0-9a-f]{40}(?![A-Za-z0-9]))[A-Za-z0-9]{40}(?![A-Za-z0-9])"
      )},
     # False-positive guard (pack 0.2.1, ADR-0125): a bare 64-hex string that is
     # a capsule content address — prefixed "sha256:" (Artifact/MediaPart
@@ -107,14 +134,16 @@ _RULES: list[dict[str, Any]] = [
     # Together API key. Real keys never carry those prefixes.
     {"id": "together-api-key", "severity": "high",
      "pattern": re.compile(
-         r"(?<![0-9a-f])(?<!sha256:)(?<!outputs/)[0-9a-f]{64}(?![0-9a-f])"
+         _not_inside("[0-9a-f]")
+         + r"(?<!sha256:)(?<!outputs/)[0-9a-f]{64}(?![0-9a-f])"
      )},
     # False-positive guard (pack 0.5.0, ADR-0261): a bare 32-character token that
     # is entirely lowercase hex is an MD5 digest, not a Mistral key. Recall cost
     # is (16/62)^32 ~ 4e-19.
     {"id": "mistral-api-key", "severity": "high",
      "pattern": re.compile(
-         r"(?<![A-Za-z0-9])(?![0-9a-f]{32}(?![A-Za-z0-9]))[A-Za-z0-9]{32}(?![A-Za-z0-9])"
+         _not_inside("[A-Za-z0-9]")
+         + r"(?![0-9a-f]{32}(?![A-Za-z0-9]))[A-Za-z0-9]{32}(?![A-Za-z0-9])"
      )},
     # ADR-0261. This rule previously matched a bare UUID. A Pinecone legacy key
     # IS a UUID and a NovaFabric run id IS a UUID: they are structurally
@@ -128,6 +157,23 @@ _RULES: list[dict[str, Any]] = [
     # issue them.
     {"id": "pinecone-api-key", "severity": "medium",
      "pattern": re.compile(r"pc(?:key|sk)_[A-Za-z0-9\-_]{16,120}")},
+    # Pack 0.8.0: the password of a URL's userinfo (database DSNs, brokers, gateways
+    # behind basic auth). Only the password is replaced. Last in the list, so a token
+    # used as a password keeps its own rule's name. A password cannot contain `/ ? #`,
+    # whitespace or a quote that ends the string around it, which also keeps a match
+    # inside one URL and the scan linear: it starts at `://` and cannot run past the
+    # next one. The greedy run ends at the last `@`. `\uXXXX` is a non-ASCII character
+    # in a serialized stream. A value that is already masked is not a password.
+    {"id": "url-password", "severity": "high",
+     "secret_group": 1,
+     "pattern": re.compile(
+         r"://(?<=[A-Za-z0-9+.\-]://)"
+         r"[^\s:/?#\"<>\\]*:"
+         r"(?!(?:\[REDACTED(?::[A-Za-z0-9:\-]+)?\]|\*+)@)"
+         r"((?:[^\s/?#\"<>\\]|\\u[0-9a-fA-F]{4})"
+         r"[^\s/?#\"<>\\]*(?:\\u[0-9a-fA-F]{4}[^\s/?#\"<>\\]*)*)"
+         r"(?=@)"
+     )},
 ]
 
 _PACK_RULES_HASH = "sha256:" + hashlib.sha256(
@@ -226,6 +272,25 @@ def _sha256(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
+#: Rules whose match a person chose, so it can be guessed: a plain digest of it,
+#: kept in the proof or in a ``hash`` replacement, would let a reader try candidates.
+_GUESSABLE_RULES = frozenset({"url-password"})
+
+
+@functools.cache
+def _digest_key() -> bytes:
+    """A key that lives only in this process and is never written."""
+    return os.urandom(32)
+
+
+def _match_digest(rule_id: str, matched: str) -> str:
+    """Hex digest that stands for *matched* in the proof and in ``hash`` replacements."""
+    data = matched.encode()
+    if rule_id in _GUESSABLE_RULES:
+        return hmac.new(_digest_key(), data, hashlib.sha256).hexdigest()
+    return hashlib.sha256(data).hexdigest()
+
+
 def _count_by_severity(findings: list[dict[str, Any]]) -> dict[str, int]:
     by_severity: dict[str, int] = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
     for f in findings:
@@ -273,13 +338,17 @@ def _fold_target(
 _PATH_FIELDS: frozenset[str] = frozenset({"ref", "target_ref"})
 
 
-def _redact_strings(value: Any, *, anchored_only: bool = False) -> tuple[Any, int]:
+def _redact_strings(
+    value: Any, *, anchored_only: bool = False, name: str | None = None
+) -> tuple[Any, int]:
     """Mask every rule match in every string (keys included) of a JSON-like value.
 
-    Returns ``(new_value, number_of_strings_changed)``; the input is not mutated.
+    *name* is what precedes *value* in the structure: its mapping key, or the list
+    item before it. Returns ``(new_value, number_of_strings_changed)``; the input is
+    not mutated.
     """
     if isinstance(value, str):
-        new = value
+        new = value if name is None else _redact_named(name, value, lambda _id: "mask")
         for rule in _DROP_RULES if anchored_only else _RULES:
             new = _sub_rule(rule, new, "mask")
         return new, int(new != value)
@@ -289,7 +358,9 @@ def _redact_strings(value: Any, *, anchored_only: bool = False) -> tuple[Any, in
         for k, v in value.items():
             new_k, ck = _redact_strings(k)
             new_v, cv = _redact_strings(
-                v, anchored_only=anchored_only or k in _PATH_FIELDS
+                v,
+                anchored_only=anchored_only or k in _PATH_FIELDS,
+                name=k if isinstance(k, str) else None,
             )
             out[new_k] = new_v
             changed += ck + cv
@@ -297,8 +368,14 @@ def _redact_strings(value: Any, *, anchored_only: bool = False) -> tuple[Any, in
     if isinstance(value, list):
         items: list[Any] = []
         changed = 0
+        previous: Any = None
         for v in value:
-            new_v, cv = _redact_strings(v, anchored_only=anchored_only)
+            new_v, cv = _redact_strings(
+                v,
+                anchored_only=anchored_only,
+                name=previous if isinstance(previous, str) else None,
+            )
+            previous = v
             items.append(new_v)
             changed += cv
         return items, changed
@@ -339,17 +416,41 @@ def _replacement(rule_id: str, strategy: str, matched: str) -> str:
     if strategy == "mask":
         return f"[REDACTED:{rule_id}]"
     if strategy == "hash":
-        first8 = hashlib.sha256(matched.encode()).hexdigest()[:8]
+        first8 = _match_digest(rule_id, matched)[:8]
         return f"[REDACTED:{rule_id}:sha256:{first8}]"
     if strategy == "drop":
         return ""
     raise ValueError(f"unknown strategy: {strategy!r}")
 
 
+_ESCAPE_RE = re.compile(r"\\(?:u[0-9a-fA-F]{4}|[bfnrt])")
+_LONGEST_ESCAPE = len("\\u0000")
+
+
+def _after_escape(text: str, start: int) -> int:
+    """The end of the escape sequence that covers ``text[start]``, else ``start``.
+
+    A token rule can match from the ``n`` of a ``\\n``; replacing from there would
+    leave a lone backslash and an unparseable line.
+    """
+    for i in range(start - 1, max(-1, start - _LONGEST_ESCAPE), -1):
+        if text[i] != "\\":
+            continue
+        run_start = i
+        while run_start > 0 and text[run_start - 1] == "\\":
+            run_start -= 1
+        if (i - run_start) % 2:
+            return start  # an escaped backslash, not the start of an escape
+        escape = _ESCAPE_RE.match(text, i)
+        return escape.end() if escape and escape.end() > start else start
+    return start
+
+
 def _secret_span(rule: dict[str, Any], m: re.Match[str]) -> tuple[int, str]:
     """``(offset, secret)`` of a match: the rule's ``secret_group``, else the whole match."""
     group = int(rule.get("secret_group", 0))
-    return m.start(group), m.group(group)
+    start = _after_escape(m.string, m.start(group))
+    return start, m.string[start : m.end(group)]
 
 
 def _sub_rule(rule: dict[str, Any], text: str, strategy: str) -> str:
@@ -359,14 +460,40 @@ def _sub_rule(rule: dict[str, Any], text: str, strategy: str) -> str:
 
     def _repl(m: re.Match[str]) -> str:
         whole, base = m.group(), m.start()
-        start, end = m.span(group)
+        start, secret = _secret_span(rule, m)
         return (
             whole[: start - base]
-            + _replacement(rule_id, strategy, m.group(group))
-            + whole[end - base :]
+            + _replacement(rule_id, strategy, secret)
+            + whole[m.end(group) - base :]
         )
 
     return str(rule["pattern"].sub(_repl, text))
+
+
+def _redact_named(name: str, value: str, strategy_for: Callable[[str], str]) -> str:
+    """Mask a secret in *value* that only *name* -- outside the string -- anchors.
+
+    A structure is redacted one string at a time, so a rule that needs its key name
+    never sees it in ``{"SecretAccessKey": value}`` or ``[flag, value]``.
+    """
+    offset = len(name) + 1
+    for rule in _RULES:
+        if "secret_group" not in rule:
+            continue
+        rule_id = str(rule["id"])
+        # Rebuilt per rule: an earlier rule's replacement changes the length of
+        # *value*, and stale offsets would splice the next mask off target.
+        joined = f"{name} {value}"
+        for m in reversed(list(rule["pattern"].finditer(joined))):
+            start, secret = _secret_span(rule, m)
+            if start >= offset:
+                at = start - offset
+                value = (
+                    value[:at]
+                    + _replacement(rule_id, strategy_for(rule_id), secret)
+                    + value[at + len(secret) :]
+                )
+    return value
 
 
 def redact_secrets_in_text(text: str) -> str:
@@ -593,7 +720,7 @@ class SecretScannerV0:
             "target_ref": ref,
             "byte_offset": offset,
             "byte_length": len(matched.encode()),
-            "match_hash": _sha256(matched.encode()),
+            "match_hash": "sha256:" + _match_digest(rule_id, matched),
             "redaction_strategy": strategy,
             "replacement": _replacement(rule_id, strategy, matched),
         }
@@ -1010,13 +1137,15 @@ class SecretScannerV0:
         before = yaml.dump(manifest, allow_unicode=True)
         findings = self._text_findings(before, "capsule-yaml", "capsule.yaml")
 
-        def _walk(value: Any) -> Any:
+        def _walk(value: Any, name: Any = None) -> Any:
             if isinstance(value, str):
+                if isinstance(name, str):
+                    value = _redact_named(name, value, self._strategy_for)
                 return self._redact_text(value)
             if isinstance(value, dict):
-                return {_walk(k): _walk(v) for k, v in value.items()}
+                return {_walk(k): _walk(v, k) for k, v in value.items()}
             if isinstance(value, list):
-                return [_walk(v) for v in value]
+                return [_walk(v, value[i - 1] if i else None) for i, v in enumerate(value)]
             return value
 
         redacted = _walk(manifest)

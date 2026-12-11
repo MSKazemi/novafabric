@@ -410,7 +410,18 @@ In the `prod` profile, PgBouncer now asks for the `nova` password
 (`AUTH_TYPE: scram-sha-256`; it accepted any client with `trust` before) and
 listens on 6432, the port it publishes and its healthcheck uses. It listened
 on the image default 5432 before, so it never became healthy and its port
-reached nothing.
+reached nothing. `deploy/docker/pgbouncer.ini` and `pgbouncer-userlist.txt`,
+reference files for a standalone PgBouncer that this service does not read,
+still described it as `trust` until 2026-12-10; they now say `scram-sha-256`, and
+`tests/deploy/test_compose_hardening.py` refuses the old wording.
+
+The opt-in integration rig `tests/integration/docker-compose.eval.yaml` is a
+disposable test fixture, not a deployment path, and does carry a throwaway
+password. Since 2026-12-10 it publishes PostgreSQL (15432) and PgBouncer (16432)
+on `127.0.0.1` only, as the stacks above do; before, they listened on every
+interface. `tests/docs/test_compose_no_literal_secrets.py` checks this statically.
+`deploy/hpc/test-cluster/docker-compose.yml` (a NATS leaf-node test rig with no
+credentials) still publishes on every interface.
 
 ### Reach the dashboard over TLS (reference, not tested in CI)
 

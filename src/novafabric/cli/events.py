@@ -56,9 +56,36 @@ def _parse_since(value: str) -> datetime:
 def _occurred_at(record: dict[str, Any]) -> datetime | None:
     raw = str(record.get("occurred_at", ""))
     try:
-        return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
     except ValueError:
         return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _parse_line(raw: bytes) -> tuple[dict[str, Any], str] | None:
+    """Return the record and its text, or None when the line is not a JSON object."""
+    try:
+        line = raw.decode("utf-8")
+        record = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    return (record, line) if isinstance(record, dict) else None
+
+
+def _summary(record: dict[str, Any]) -> str:
+    """Format one record for the table, whatever types its fields hold."""
+    subject = record.get("subject")
+    if not isinstance(subject, dict):
+        subject = {}
+    text = (
+        f"{str(record.get('occurred_at', '?')):32}  "
+        f"{str(record.get('type', '?')):28}  "
+        f"{subject.get('kind', '?')}:{subject.get('ref', '?')}"
+    )
+    # A JSON string may hold a lone surrogate, which cannot be encoded.
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 @events_app.command("tail")
@@ -95,15 +122,20 @@ def events_tail_cmd(
 
     since_ts = _parse_since(since) if since else None
     records: list[tuple[dict[str, Any], str]] = []
-    for i, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        line = line.strip()
-        if not line:
+    try:
+        content = path.read_bytes()
+    except OSError as exc:
+        typer.echo(f"Error: could not read events log: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    for i, raw in enumerate(content.splitlines(), 1):
+        raw = raw.strip()
+        if not raw:
             continue
-        try:
-            record = json.loads(line)
-        except json.JSONDecodeError:
+        parsed = _parse_line(raw)
+        if parsed is None:
             typer.echo(f"Warning: skipping malformed line {i}", err=True)
             continue
+        record, line = parsed
         if type_ and record.get("type") != type_:
             continue
         if since_ts is not None:
@@ -119,12 +151,7 @@ def events_tail_cmd(
         if json_:
             typer.echo(line)
         else:
-            subject = record.get("subject") or {}
-            typer.echo(
-                f"{record.get('occurred_at', '?'):32}  "
-                f"{record.get('type', '?'):28}  "
-                f"{subject.get('kind', '?')}:{subject.get('ref', '?')}"
-            )
+            typer.echo(_summary(record))
     if not records:
         typer.echo("No matching events.")
 
@@ -154,9 +181,11 @@ def events_emit_cmd(
     """Manually emit one lifecycle event through the configured sinks.
 
     Use this to test a wired CI hook end-to-end. Requires at least one sink
-    (NOVA_EVENTS_LOG or NOVA_EVENTS_WEBHOOK); delivery is best-effort.
+    (NOVA_EVENTS_LOG, NOVA_EVENTS_WEBHOOK or NOVA_EVENTS_COMMAND); delivery
+    is best-effort.
 
-    Scope: one event; writes the local log and/or POSTs configured webhooks.
+    Scope: one event; writes the local log, POSTs configured webhooks and/or
+    pipes it to the configured local command (experimental).
 
     \b
     Examples:
@@ -196,9 +225,9 @@ def events_emit_cmd(
     emitter = build_emitter_from_env()
     if not emitter.enabled:
         typer.echo(
-            "Error: no sink configured — set NOVA_EVENTS_LOG and/or "
-            "NOVA_EVENTS_WEBHOOK (webhooks are opt-in; there is no default "
-            "destination).",
+            "Error: no sink configured — set NOVA_EVENTS_LOG, "
+            "NOVA_EVENTS_WEBHOOK and/or NOVA_EVENTS_COMMAND (webhooks and the "
+            "command are opt-in; there is no default destination).",
             err=True,
         )
         raise typer.Exit(1)

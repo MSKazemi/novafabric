@@ -309,13 +309,13 @@ def test_postgres_backend_query_exception(
 
     monkeypatch.setitem(sys.modules, "psycopg", fake_psycopg)
 
-    from novafabric.storage._postgres import PostgresBackend
+    from novafabric.storage._postgres import PostgresBackend, PostgresUnavailableError
 
     backend = PostgresBackend("postgresql://localhost/test")
-    info = backend.info()
-
-    assert info.schema_version is None
-    assert info.row_counts == {}
+    # A read that fails for any reason other than a missing table is an error, not
+    # an empty database ("not initialised", no tables).
+    with pytest.raises(PostgresUnavailableError, match="could not be read.*connection reset"):
+        backend.info()
 
 
 def test_get_backend_postgres_with_dsn(monkeypatch: pytest.MonkeyPatch) -> None:

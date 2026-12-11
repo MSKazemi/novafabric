@@ -259,7 +259,11 @@ Alert-specific guarantees on top of the ADR-0137 fail-safe rules:
   endpoint never fails or slows the operation that raised the alert;
 - **Auditable** — every delivery attempt appends one entry (endpoint id,
   event id, outcome, attempt count) to the hash-chained audit log
-  (`NOVA_ALERTS_AUDIT_LOG`, default the house audit log).
+  (`NOVA_ALERTS_AUDIT_LOG`, default the house audit log). An endpoint that
+  cannot render or send one event gets an `error` entry with `attempts: 0` and
+  never stops delivery to the other endpoints. Line breaks in an email header
+  (from a subject such as a drift metric name) are replaced by spaces, and
+  `NOVA_ALERTS_DEDUP_MAX_ENTRIES` below 1 counts as 1.
 
 ### Notification adapters (Slack / PagerDuty / email)
 
@@ -308,9 +312,14 @@ GET /api/alerts/recent?limit=50        # limit 1..200, default 50
 It returns the delivery audit trail (`alert.delivery` entries — endpoint,
 outcome, attempts) **merged** with recent `ops.*` events from the durable
 `events.jsonl` (emitted-but-maybe-undelivered ⇒ outcome `emitted`), newest
-first and capped at `limit`. It is a bounded read (no capsule scans) and
-fail-safe — a missing audit log or events file yields an empty list, never a
-500:
+first and capped at `limit`. It is a bounded read (no capsule scans). A missing
+audit log or events file yields an empty list, never a 500. A log that exists
+but cannot be read (a directory, no read permission, an I/O error) answers 503
+with `detail` `reading the alert audit log failed (details in the server log,
+error ref …)` or `reading the events log failed (…)`, and no rows: an empty
+list would say "no alerts" about a log nobody read. The dashboard's Alerts tab
+shows that as a failed refresh. A malformed line inside a readable log is still
+skipped on its own:
 
 ```json
 {
@@ -324,11 +333,17 @@ fail-safe — a missing audit log or events file yields an empty list, never a
     }
   ],
   "total": 1,
-  "alerting_configured": true
+  "alerting_configured": true,
+  "truncated": false
 }
 ```
 
 `alerting_configured` reflects whether a `NOVA_ALERTS_*` endpoint is configured.
+
+Each request reads at most the last 8 MiB of each log (`MAX_ALERT_SCAN_BYTES`), as well as at
+most `2 × limit` rows, so a poll never reads a whole large audit log. `truncated` is `true`
+when a log's 8 MiB window ran out before that row cap was met: older alerts may exist that
+this response did not read. For full history, export the audit log (`nova audit-log export`).
 
 Three additive, nullable row fields feed the dashboard's triage panel (**experimental**, issue
 #276); none is ever derived from `subject`. Today only `ops.seal.verify_failed` records them:
@@ -354,6 +369,63 @@ none of them.
 Decision record: [ADR-0192 — Alerting & notification bus](../decisions.md). The
 full variable reference and normative semantics live in a spec in the maintainers'
 private `design/` tree, which is not published.
+
+---
+
+## 8. Object store: capsules waiting for a signature (experimental)
+
+**Status: experimental, opt-in, library only.** When NovaSeal cannot sign during
+`ObjectCapsuleStore.put_capsule()`, the capsule is uploaded, parked in the local
+SQLite WAL and returned as `PENDING_SIGNATURE`. It stays out of `list_capsules()`
+and `get_capsule()` until a drain signs it and appends its chain commit. No
+NovaFabric command or service constructs an `ObjectCapsuleStore` today, so
+nothing drains the WAL for you: the code that builds the store starts the
+drainer.
+
+```python
+store = ObjectCapsuleStore(adapter, novaseal_client, wal)
+store.start_wal_drainer(interval_s=30.0, max_per_tick=100, max_backoff_s=600.0)
+...
+store.stop_wal_drainer(timeout=5.0)   # True once the thread has exited
+```
+
+The drainer is one daemon thread. Its first tick runs at once, so rows left by an
+earlier process get one attempt without the constructor waiting on NovaSeal. Each
+tick tries at most `max_per_tick` rows, oldest first, and stops at the first
+"NovaSeal unavailable". After a tick that tried rows and drained none, the wait
+grows exponentially, with random jitter, from `interval_s` up to `max_backoff_s`;
+a tick that drains a row resets it. A second `start_wal_drainer()` while one runs
+raises `WalDrainerAlreadyRunning`. `drain_wal(limit=N)` still drains by hand, and
+two drains on one store never overlap.
+
+`store.pending_signature_count()` and `store.oldest_pending_age_s()` read the
+backlog from the WAL. To scrape them, register two gauges on a Prometheus registry
+your process owns (needs `prometheus-client`, in the `[server]` extra):
+
+```python
+from prometheus_client import CollectorRegistry
+from novafabric.object_capsule_store import register_wal_signature_gauges
+
+registry = CollectorRegistry()
+register_wal_signature_gauges(store, registry)
+```
+
+| Metric | Type | Notes |
+|---|---|---|
+| `nova_object_store_pending_signatures` | gauge | capsules waiting in the WAL; read at scrape time; NaN if the WAL cannot be read |
+| `nova_object_store_oldest_pending_signature_seconds` | gauge | age of the oldest waiting capsule; 0 when none; NaN if the WAL cannot be read |
+
+These gauges are not on the `nova server` or `nova serve` `/metrics` endpoint,
+because neither process hosts the store. NovaFabric ships no alert rules; a
+sample:
+
+```yaml
+- alert: NovaObjectStoreSignaturesPending
+  expr: nova_object_store_pending_signatures > 0
+  for: 5m
+  annotations:
+    summary: "Capsules have waited more than 5 minutes for a NovaSeal signature"
+```
 
 ---
 

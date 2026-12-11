@@ -129,10 +129,22 @@ def load_masking_config(path: Path) -> MaskingConfig:
         raw = path.read_text(encoding="utf-8")
     except OSError as exc:
         raise MaskingConfigError(f"cannot read masking config {path}: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        # Not an OSError: without this a non-UTF-8 file escaped `nova capture`
+        # as a traceback instead of the fail-closed configuration error.
+        raise MaskingConfigError(
+            f"masking config {path} is not valid UTF-8 (byte offset {exc.start})"
+        ) from exc
     try:
         data = yaml.safe_load(raw)
     except yaml.YAMLError as exc:
         raise MaskingConfigError(f"invalid YAML in masking config {path}: {exc}") from exc
+    except RecursionError as exc:
+        # PyYAML composes nested nodes recursively; a deeply nested file
+        # exhausts the stack.
+        raise MaskingConfigError(
+            f"masking config {path} is nested too deeply to parse"
+        ) from exc
     if not isinstance(data, dict):
         raise MaskingConfigError(
             f"masking config {path} must be a mapping with a 'masking' block"

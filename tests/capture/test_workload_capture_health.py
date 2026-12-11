@@ -27,6 +27,14 @@ from novafabric.capture.workload_health import (
     merge_workload_drops,
 )
 
+_DROPPING_CHILD_WITH_FOREIGN_LOSS = """\
+from novafabric.capture.hooks._fail_open import note_capture_failure
+note_capture_failure("test-hook", "model-calls.jsonl", RuntimeError("x"))
+# What an @agent whose capsule store is unwritable notes on the process recorder.
+note_capture_failure("sdk-agent", "capsule", RuntimeError("x"))
+print("workload ran")
+"""
+
 _DROPPING_CHILD = """\
 from novafabric.capture.hooks._fail_open import note_capture_failure
 note_capture_failure("test-hook", "model-calls.jsonl", RuntimeError("x"))
@@ -67,6 +75,14 @@ def test_child_process_drops_reach_capture_health(tmp_path: Path) -> None:
     assert "capture-health.json" in json.dumps(manifest["evidence_digests"])
 
 
+def test_a_foreign_loss_in_the_child_keeps_its_stream_drops(tmp_path: Path) -> None:
+    capsule = _capture(tmp_path, _DROPPING_CHILD_WITH_FOREIGN_LOSS)
+
+    health = json.loads((capsule / "capture-health.json").read_text())
+    assert health["sources"]["workload"] == {"model-calls.jsonl": 1}
+    assert _leftovers(capsule) == []
+
+
 def test_clean_child_writes_no_health_file(tmp_path: Path) -> None:
     capsule = _capture(tmp_path, "print('clean')\n")
     assert not (capsule / "capture-health.json").exists()
@@ -93,6 +109,48 @@ def test_flush_writes_one_file_per_process(tmp_path: Path) -> None:
     assert written is not None
     assert written.name == f"{WORKLOAD_HEALTH_PREFIX}{os.getpid()}.json"
     assert json.loads(written.read_text())["dropped_events"] == {"network_events.jsonl": 1}
+
+
+def test_flush_leaves_out_losses_that_are_not_capsule_streams(tmp_path: Path) -> None:
+    """An ``@agent`` or adapter run in the workload notes ``capsule`` / ``hooks`` /
+    ``process-invocation`` on the process recorder. Writing those made the
+    orchestrator refuse the whole hand-off, real stream drops included."""
+    rec = _recorder(tmp_path)
+    rec.note_drop("model-calls.jsonl")
+    rec.note_drop("model-calls.jsonl")
+    rec.note_drop("capsule")
+    rec.note_drop("process-invocation")
+    rec.note_drop("hooks")
+
+    written = flush_workload_drops(tmp_path, rec)
+
+    assert written is not None
+    assert json.loads(written.read_text())["dropped_events"] == {"model-calls.jsonl": 2}
+    orchestrator = _recorder(tmp_path)
+    assert merge_workload_drops(tmp_path, orchestrator) == {"model-calls.jsonl": 2}
+    assert orchestrator.drop_counts == {"model-calls.jsonl": 2}
+    assert _leftovers(tmp_path) == []
+
+
+def test_flush_writes_nothing_when_only_foreign_losses_were_counted(tmp_path: Path) -> None:
+    rec = _recorder(tmp_path)
+    rec.note_drop("capsule")
+    rec.note_drop("process-invocation")
+    assert flush_workload_drops(tmp_path, rec) is None
+    assert _leftovers(tmp_path) == []
+
+
+def test_flush_caps_a_count_at_the_merge_bound(tmp_path: Path) -> None:
+    from novafabric.capture.workload_health import MAX_COUNT
+
+    class _Huge:
+        drop_counts = {"tool-calls.jsonl": MAX_COUNT + 5}
+
+    written = flush_workload_drops(tmp_path, _Huge())  # type: ignore[arg-type]
+    assert written is not None
+    assert json.loads(written.read_text())["dropped_events"] == {"tool-calls.jsonl": MAX_COUNT}
+    orchestrator = _recorder(tmp_path)
+    assert merge_workload_drops(tmp_path, orchestrator) == {"tool-calls.jsonl": MAX_COUNT}
 
 
 def test_flush_never_writes_through_a_planted_link(tmp_path: Path) -> None:

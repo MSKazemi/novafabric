@@ -11,7 +11,7 @@ import json
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import yaml
 
@@ -24,6 +24,7 @@ from novafabric._capsule_fs import (
 from novafabric._capsule_incomplete import STRICT_STREAM_FILES, strict_append_refused
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
 from novafabric._hashutil import sha256_file_prefixed
+from novafabric.capsule._manifest_write import is_sealed
 from novafabric.capture._line_append import append_line
 from novafabric.capture._ulid import new_ulid
 from novafabric.lineage._types import LineageEdge
@@ -46,6 +47,15 @@ class MigrationResult:
     output: Path
     files_updated: list[str]
     lineage_edge_id: str
+    #: Set when the migrated copy carries a seal that cannot verify it.
+    warning: str | None = None
+
+
+_SEALED_WARNING = (
+    "the source capsule is sealed, and its seal does not cover the migrated copy: "
+    "`nova verify` on the copy will report modified evidence. Keep the source as the "
+    "sealed record."
+)
 
 
 class CapsuleMigrationError(Exception):
@@ -97,6 +107,28 @@ class CapsuleMigrationLinkError(CapsuleMigrationError, CapsuleLinkError):
         self.links = links
 
 
+def _read_mapping(path: Path, loader: Callable[[str], Any]) -> dict[str, Any]:
+    """Parse a capsule YAML or JSON file that must hold a mapping."""
+    try:
+        data = loader(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError, yaml.YAMLError) as exc:
+        # ValueError covers bad JSON, non-UTF-8 bytes and over-long numbers.
+        raise CapsuleMigrationError(
+            f"{path.name} cannot be read: {exc}",
+            field=path.name,
+            rule="capsule files must be readable and well formed",
+            spec_section="ADR-0034 §6",
+        ) from exc
+    if not isinstance(data, dict):
+        raise CapsuleMigrationError(
+            f"{path.name} does not hold a mapping",
+            field=path.name,
+            rule="capsule files must hold a mapping",
+            spec_section="ADR-0034 §6",
+        )
+    return data
+
+
 class CapsuleMigrator:
     """Converts a v0.1.x capsule directory to v1.0.0.
 
@@ -113,6 +145,14 @@ class CapsuleMigrator:
             raise CapsuleMigrationError(
                 f"Output path already exists: {output}",
                 rule="output must not exist before migration",
+                spec_section="ADR-0034 §6",
+            )
+
+        # The source is never modified, so the copy cannot be made inside it.
+        if output.resolve().is_relative_to(source.resolve()):
+            raise CapsuleMigrationError(
+                f"Output path is inside the source capsule: {output}",
+                rule="output must be outside the source capsule",
                 spec_section="ADR-0034 §6",
             )
 
@@ -136,6 +176,7 @@ class CapsuleMigrator:
             output=output,
             files_updated=files_updated,
             lineage_edge_id=edge_id,
+            warning=_SEALED_WARNING if is_sealed(source) else None,
         )
 
     def _bump_versions(self, output: Path) -> list[str]:
@@ -181,9 +222,8 @@ class CapsuleMigrator:
                 rule="capsule directory must contain capsule.yaml",
                 spec_section="Run Capsule v1 spec §Structure",
             )
-        with open(capsule_yaml) as f:
-            data = yaml.safe_load(f)
-        version = (data or {}).get("schema_version", "")
+        data = _read_mapping(capsule_yaml, yaml.safe_load)
+        version = data.get("schema_version", "")
         if version == TARGET_VERSION:
             raise CapsuleMigrationError(
                 f"Capsule is already at schema_version {TARGET_VERSION}",
@@ -219,10 +259,7 @@ class CapsuleMigrator:
     # ── Per-format bumpers ────────────────────────────────────────────────────
 
     def _bump_yaml_version(self, path: Path) -> bool:
-        with open(path) as f:
-            data = yaml.safe_load(f)
-        if not isinstance(data, dict):
-            return False
+        data = _read_mapping(path, yaml.safe_load)
         if data.get("schema_version") != SOURCE_VERSION:
             return False
         data["schema_version"] = TARGET_VERSION
@@ -231,10 +268,7 @@ class CapsuleMigrator:
         return True
 
     def _bump_json_version(self, path: Path) -> bool:
-        with open(path) as f:
-            data = json.load(f)
-        if not isinstance(data, dict):
-            return False
+        data = _read_mapping(path, json.loads)
         if data.get("schema_version") != SOURCE_VERSION:
             return False
         data["schema_version"] = TARGET_VERSION
@@ -262,7 +296,7 @@ class CapsuleMigrator:
                 continue
             try:
                 record = json.loads(stripped)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 new_lines.append(line)
                 continue
             if isinstance(record, dict) and record.get("schema_version") == SOURCE_VERSION:

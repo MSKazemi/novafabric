@@ -116,7 +116,7 @@ weight is, not a quality signal.
 | `object_capsule_store/` | S3-compatible object storage for capsules at scale. |
 | `collector_app/`, `collector/` (repo root, Go), `collector_cffi/` | `collector_app/` is the Python collector (`POST /capsule` into an in-memory DuckDB accumulator, or ClickHouse when `NOVA_CLICKHOUSE_URL` is set). `collector/` is the Go module for the node spool, the spool forwarder, the collector and the verifier (`collector/cmd/`). `collector_cffi/` is the Python binding to the Go spool (with a pure-Python fallback) that `nova capture --emit-spool` writes through (`capture/spool_sink.py`; off by default). |
 | `envelope/` | EventEnvelope v1, the per-event wire format (with CloudEvents interop) that the spool carries. |
-| `events/` | The opt-in lifecycle event emitter: a local `events.jsonl` and optional webhooks. Nothing is emitted until a sink is configured (`NOVA_EVENTS_LOG` / `NOVA_EVENTS_WEBHOOK`); the default is a no-op sink. |
+| `events/` | The opt-in lifecycle event emitter: a local `events.jsonl`, optional webhooks, and an optional local command that gets each event on stdin (experimental). Nothing is emitted until a sink is configured (`NOVA_EVENTS_LOG` / `NOVA_EVENTS_WEBHOOK` / `NOVA_EVENTS_COMMAND`); the default is a no-op sink. |
 
 ### Compliance and reporting
 
@@ -155,7 +155,7 @@ package's docstring, its `nova --help` line or the page that documents it;
 | Module | What it does | Maturity |
 |---|---|---|
 | `agent_graph/` | `nova graph agent`: a read-only DAG of one run's control flow, rebuilt from `model-calls.jsonl`, `tool-calls.jsonl` and `trace.jsonl`. | experimental |
-| `forensics/` | `nova forensics timeline`: a deterministically ordered incident timeline over sealed evidence. Evidence it cannot rebuild is recorded as gaps. | experimental |
+| `forensics/` | `nova forensics timeline`: a deterministically ordered incident timeline over the event records of an evidence document. Evidence it cannot rebuild is recorded as gaps; `--capsule-root` verifies the seal of each cited capsule (`source_check.py`). | experimental |
 | `views/` | `nova view`: saved queries stored as plain files under `.novafabric/views/`. | experimental |
 | `trend/` | `nova trend`: an offline cost, score or latency trend report over local capsules, as JSON and optional static HTML. | experimental |
 | `dashboards/` | `nova dashboard`: dashboards and widgets stored as portable, versioned JSON files rather than database rows. | experimental |

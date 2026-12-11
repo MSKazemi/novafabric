@@ -369,6 +369,54 @@ class TestValidationPolicy:
             _validate(_assertion(destination="https://evil.example/acs"), saml_config)
         assert exc.value.reason == "recipient_mismatch"
 
+    def test_v7_missing_recipient_rejected(self, saml_config: SamlConfig) -> None:
+        # Spec V7: Recipient MUST equal acs_url — an absent one cannot.
+        with pytest.raises(SamlValidationError) as exc:
+            _validate(_assertion(recipient=None), saml_config)
+        assert exc.value.reason == "recipient_missing"
+
+    def test_v7_absent_destination_still_accepted(self, saml_config: SamlConfig) -> None:
+        # Destination is checked only "if present" (spec V7).
+        _validate(_assertion(destination=None), saml_config)
+
+    def test_v6_no_upper_time_bound_rejected(self, saml_config: SamlConfig) -> None:
+        # Neither Conditions nor SubjectConfirmationData bounds the assertion:
+        # it would pass the time rules forever.
+        with pytest.raises(SamlValidationError) as exc:
+            _validate(_assertion(not_on_or_after=None), saml_config)
+        assert exc.value.reason == "not_on_or_after_missing"
+
+    def test_v6_subject_bound_alone_suffices(self, saml_config: SamlConfig) -> None:
+        now = datetime.now(timezone.utc)
+        ok = _assertion(
+            not_on_or_after=None, subject_not_on_or_after=now + timedelta(minutes=5)
+        )
+        _validate(ok, saml_config, now=now)
+
+    def test_v6_expired_subject_confirmation_rejected(self, saml_config: SamlConfig) -> None:
+        # Conditions still valid, SubjectConfirmationData expired: reject.
+        now = datetime.now(timezone.utc)
+        bad = _assertion(
+            not_on_or_after=now + timedelta(hours=1),
+            subject_not_on_or_after=now - timedelta(minutes=10),
+        )
+        with pytest.raises(SamlValidationError) as exc:
+            _validate(bad, saml_config, now=now)
+        assert exc.value.reason == "expired"
+
+    def test_v5_future_subject_confirmation_not_before_rejected(
+        self, saml_config: SamlConfig
+    ) -> None:
+        now = datetime.now(timezone.utc)
+        bad = _assertion(subject_not_before=now + timedelta(minutes=10))
+        with pytest.raises(SamlValidationError) as exc:
+            _validate(bad, saml_config, now=now)
+        assert exc.value.reason == "not_yet_valid"
+
+    def test_v5_subject_not_before_within_skew_accepted(self, saml_config: SamlConfig) -> None:
+        now = datetime.now(timezone.utc)
+        _validate(_assertion(subject_not_before=now + timedelta(seconds=60)), saml_config, now=now)
+
     def test_v9_in_response_to_mismatch_rejected(self, saml_config: SamlConfig) -> None:
         with pytest.raises(SamlValidationError) as exc:
             _validate(_assertion(in_response_to="_unknown"), saml_config)

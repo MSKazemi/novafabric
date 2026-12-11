@@ -18,7 +18,7 @@ reasonable to need both.
 | Deployment | Self-hosted CLI, server optional, **no account** | Self-hosted server; self-hosted Langfuse v3 needs Postgres, ClickHouse, Redis/Valkey and S3-compatible storage [1]. Langfuse also runs a managed cloud [1]; Phoenix runs locally with `phoenix serve` [2] | Managed cloud by default. LangSmith self-hosting is an Enterprise-plan add-on [3]; Helicone can be self-hosted [4]; W&B lists a Dedicated Cloud option [5] | not verified |
 | Primary artifact | Portable evidence **capsule** — a folder | not verified | not verified | not verified |
 | Where your data lives | **Your machine** | Your server (or Langfuse Cloud) [1] | Vendor cloud unless self-hosted [3][4] | not verified |
-| Replay a past run | **✓** recorded model replies (tools run live) + 3 inspection modes | not verified | LangSmith opens a traced LLM run in its Playground [6]; replay against recorded replies not verified | not verified |
+| Replay a past run | **✓** recorded model replies on supported surfaces, recorded results for some tool seams (other tools run live) + 3 inspection modes | not verified | LangSmith opens a traced LLM run in its Playground [6]; replay against recorded replies not verified | not verified |
 | Run-to-run structural diff | **✓** | not verified | not verified | not verified |
 | Cryptographic signing / provenance | **✓** opt-in: DSSE seal, Sigstore, optional RFC 3161 | not verified | not verified | not verified |
 | Capture with no code changes | **✓** hooks, wire-level, proxy | not verified | not verified | not verified |
@@ -73,12 +73,13 @@ Use something else if:
   replay refuses, before anything runs, a capsule holding a recorded model call it cannot
   serve; under `--permissive` such a call runs live and is counted in `model_calls_live`
   when it goes through `httpx`, `requests` or `urllib3`. A call the capture never recorded
-  (a raw socket, gRPC) in the replayed Python process or a Python child is seen only as a
-  network connection: past loopback it fails a strict replay (`unserved_network`), to
-  loopback it is only counted. A non-Python child process is not observed: the replay
+  (a raw socket, gRPC, or a model server on a host the URL registry does not list) in the
+  replayed Python process or a Python child is seen only as a network connection: past
+  loopback it fails a strict replay (`unserved_network`), to loopback it is only counted. A non-Python child process is not observed: the replay
   reports it in `child_processes_unobserved`, and `--hermetic` contains it. MCP tool results, `record.tool` functions and the experimental Google
   ADK, OpenAI Agents SDK and LangChain / LangGraph tool seams are served too; every other
-  tool runs live.
+  tool runs live. No independent party has evaluated replay fidelity; check it for your own
+  workload (`nova replay --require-faithful`, experimental).
 - **Structural diff between two runs** — not "metric A went up", but *what changed
   in the execution*.
 - **Air-gapped and regulated environments.** No telemetry, no update checks, no
@@ -126,8 +127,8 @@ metrics, artifacts, model versions.
 NovaFabric captures *executions*: the full call graph of an agent or job, the
 environment lock, the secret-scan proof, and, when you seal the capsule, a signature
 over all of it. If you want to compare learning curves, use MLflow. If you want to keep
-a recorded run you can replay (tools still run live) and later verify has not been
-altered since it was sealed, use NovaFabric. Many teams will reasonably run both.
+a recorded run you can replay (tools outside the served seams still run live) and later
+verify has not been altered since it was sealed, use NovaFabric. Many teams will reasonably run both.
 
 ### NovaFabric vs OpenTelemetry alone
 

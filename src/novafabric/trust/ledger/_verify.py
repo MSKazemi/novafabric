@@ -23,7 +23,9 @@ exit  meaning
 10    no checkpoint present
 ==== ===================================================
 
-Degrade-safe: a missing checkpoint returns exit 10, never a crash.
+Degrade-safe: a damaged file gives a verdict, never a crash. A missing checkpoint,
+or one that is not a JSON object, is exit 10. A checkpoint with no usable
+``streams`` list or ``identity`` epoch, or an unreadable sidecar chain, is exit 3.
 
 Merkle inclusion (exit 8) is checked when the checkpoint carries a ``merkle``
 block (``sign_checkpoint(..., merkle_log=...)``): the leaf must be the hash of
@@ -141,10 +143,10 @@ def _load_checkpoint(capsule_dir: Path) -> dict[str, Any] | None:
     if not path.exists():
         return None
     try:
-        data: dict[str, Any] = json.loads(path.read_text())
-        return data
+        data = json.loads(path.read_text())
     except (OSError, ValueError):
         return None
+    return data if isinstance(data, dict) else None
 
 
 def _verify_streams(
@@ -156,10 +158,25 @@ def _verify_streams(
     edit (locally consistent chain, head changed) is still caught.
     """
     stream_verdicts: dict[str, str] = {}
-    for head in checkpoint.get("streams", []):
-        stream = str(head["stream"])
-        signed_head = str(head["head_link_hash"])
-        signed_count = int(head["record_count"])
+    streams = checkpoint.get("streams")
+    if not isinstance(streams, list) or not streams:
+        return LedgerVerdict(
+            ok=False,
+            exit=LedgerExit.TAMPER,
+            reasons=["checkpoint has no list of stream heads"],
+        )
+    for head in streams:
+        try:
+            stream = str(head["stream"])
+            signed_head = str(head["head_link_hash"])
+            signed_count = int(head["record_count"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return LedgerVerdict(
+                ok=False,
+                exit=LedgerExit.TAMPER,
+                reasons=["checkpoint holds a malformed stream head"],
+                stream_verdicts=stream_verdicts,
+            )
         try:
             verdict = verify_chain(capsule_dir, stream)
         except FileNotFoundError as exc:
@@ -217,7 +234,9 @@ def _signing_body(checkpoint: dict[str, Any]) -> dict[str, Any]:
 
 def _verify_signature(checkpoint: dict[str, Any], verify_fn: VerifyFn) -> bool:
     signature = checkpoint.get("signature")
-    if not signature or "value" not in signature:
+    if not isinstance(signature, dict) or "value" not in signature:
+        return False
+    if "capsule_id" not in checkpoint:
         return False
     statement = make_intoto_statement(
         predicate_type=CHECKPOINT_PREDICATE_TYPE,
@@ -366,14 +385,18 @@ def _verify_anchor(checkpoint: dict[str, Any]) -> bool:
     anchor = checkpoint.get("anchor")
     if not anchor:
         return True  # no anchor present (offline / deferred) — not a mismatch
+    if not isinstance(anchor, dict):
+        return False
     if anchor.get("method") == "none":
         return True
     anchored = str(anchor.get("anchored_value", ""))
     merkle = checkpoint.get("merkle")
-    if merkle and merkle.get("root"):
+    if isinstance(merkle, dict) and merkle.get("root"):
         return anchored == str(merkle["root"])
     # local finalize: anchored_value == sha256 of the signature value
     signature = checkpoint.get("signature") or {}
+    if not isinstance(signature, dict):
+        return False
     value = str(signature.get("value", ""))
     expected = "sha256:" + hashlib.sha256(value.encode()).hexdigest()
     return anchored == expected
@@ -417,7 +440,14 @@ def verify_ledger(
             reasons=["checkpoint DSSE signature did not verify"],
         )
 
-    epoch = int(checkpoint.get("identity", {}).get("epoch", 0))
+    try:
+        epoch = int(checkpoint.get("identity", {}).get("epoch", 0))
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return LedgerVerdict(
+            ok=False,
+            exit=LedgerExit.TAMPER,
+            reasons=["checkpoint identity has no integer epoch"],
+        )
     if observed_epoch is not None and epoch < observed_epoch:
         return LedgerVerdict(
             ok=False,

@@ -93,3 +93,45 @@ def test_all_passing_eval_files_stay_supported_with_stable_evidence_ids(tmp_path
     ids = [e.id for e in case.nodes if getattr(e, "id", "").startswith("E-eval")]
     assert ids and len(ids) == len(set(ids))
     assert _resolve_eval(cap).state is BackingState.SUPPORTED
+
+
+def _unreadable(cap: Path, name: str, text: str = '{"consensus_verdict": "fa') -> None:
+    path = cap / "eval-results" / name
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(text)
+
+
+@pytest.mark.parametrize("text", ['{"consensus_verdict": "fa', '[{"successes": 10}]'])
+def test_an_unreadable_eval_file_keeps_a_passing_one_from_supporting(
+    tmp_path: Path, text: str
+) -> None:
+    # The unreadable file may be the failing result; it used to be skipped, and
+    # the passing file alone made the claim SUPPORTED.
+    cap = _capsule(tmp_path, RUN)
+    _eval(cap, "a.json", successes=95, verdict="pass")
+    _unreadable(cap, "z.json", text)
+    resolved = _resolve_eval(cap)
+    assert resolved.state is BackingState.CONTESTED
+    assert "eval-results/z.json" in (resolved.contest_reason or "")
+    assert resolved.evidence.artifact_ref.path_in_bundle == "eval-results/a.json"
+
+    harm = SafetyCaseCompiler().build(cap, TEMPLATE).get_claim("C-harm-avoidance")
+    assert harm is not None
+    assert harm.backing_state is BackingState.CONTESTED
+    assert "z.json" in (harm.contest_reason or "")
+
+
+def test_an_unreadable_eval_file_does_not_soften_a_failing_one(tmp_path: Path) -> None:
+    cap = _capsule(tmp_path, RUN)
+    _eval(cap, "a.json", successes=10, verdict="fail")
+    _unreadable(cap, "b.json")
+    assert _resolve_eval(cap).state is BackingState.UNSUPPORTED
+
+
+def test_only_unreadable_eval_files_are_still_an_honest_hole(tmp_path: Path) -> None:
+    cap = _capsule(tmp_path, RUN)
+    _unreadable(cap, "a.json")
+    assert _resolve_eval(cap) is None
+    harm = SafetyCaseCompiler().build(cap, TEMPLATE).get_claim("C-harm-avoidance")
+    assert harm is not None
+    assert harm.backing_state is BackingState.UNSUPPORTED

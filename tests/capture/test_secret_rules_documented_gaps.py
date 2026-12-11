@@ -41,10 +41,11 @@ UNDETECTED: dict[str, tuple[str, str]] = {
     ),
     "bearer-header": ("Authorization: Bearer " + "abcDEF123456ghiJKL789012mnoPQR", "Bearer"),
     "password-assignment": ("password=" + "hunter2Correct!", "password=…"),
-    "db-url-credentials": (
-        "postgres://admin:" + "S3cretPassw0rd" + "@db.example.com:5432/x",
-        "connection string",
+    "keyword-connection-string": (
+        "host=db.example.com user=admin password=" + "S3cretPassw0rd",
+        "host=… password=…",
     ),
+    "url-user-only": ("https://" + "S3cretPassw0rd" + "@git.example.com/r.git", "https://token@host"),
     "slack-bot-token": ("xox" + "b-123456789012-1234567890123-" + "AbCdEfGhIjKlMnOpQrStUvWx", "Slack"),
     "stripe-live-key": ("sk_" + "live_" + "4eC39HqLyjWDarjtT1zdp7dc", "Stripe"),
     "google-api-key": ("AIza" + "SyD-9tSrke72PouQMnMX-a7eZSW0jkFMBWY", "Google"),

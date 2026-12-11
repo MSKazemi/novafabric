@@ -9,6 +9,9 @@ the public response vocabulary unchanged.
 
 from __future__ import annotations
 
+import queue
+import sqlite3
+import threading
 import time
 from pathlib import Path
 from typing import Iterator
@@ -22,6 +25,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from novafabric.jobs import JobState, JobStore  # noqa: E402
 from novafabric.server.app import create_app  # noqa: E402
 from novafabric.server.config import ServerConfig  # noqa: E402
+from novafabric.server.routes import replays  # noqa: E402
 
 
 @pytest.fixture()
@@ -109,3 +113,170 @@ def test_cancel_semantics_unchanged(client: TestClient, tmp_path: Path) -> None:
 def test_unknown_replay_404(client: TestClient) -> None:
     assert client.get("/v0/replays/nope").status_code == 404
     assert client.delete("/v0/replays/nope").status_code == 404
+
+
+def _expire_lease(db: Path, replay_id: str) -> None:
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE jobs SET lease_expires_at=0 WHERE job_id=?", (replay_id,))
+
+
+def test_lease_lapsing_after_restart_reads_failed(
+    tmp_path: Path, client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The restarted server first reads the job while the dead worker's lease is
+    still current; the lapse after that must be noticed too."""
+    monkeypatch.setattr(replays, "_run_replay_job", lambda *_a: None)  # the worker dies
+    _make_capsule(tmp_path / "capsules", "run-1")
+    resp = client.post("/v0/replays", json={"run_id": "run-1", "mode": "dry_run"})
+    replay_id = resp.json()["replay_id"]
+    replays._stores.clear()  # restart
+    assert client.get(f"/v0/replays/{replay_id}").json()["status"] == "running"
+
+    _expire_lease(tmp_path / "jobs.db", replay_id)
+
+    body = client.get(f"/v0/replays/{replay_id}").json()
+    assert body["status"] == "failed"
+    assert "process restarted" in body["error"]
+
+
+def test_running_replay_keeps_its_lease(
+    tmp_path: Path, client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A replay that outlasts its lease is renewed, not declared interrupted."""
+    from novafabric.replay._engine import ReplayEngine
+
+    release = threading.Event()
+    real_run = ReplayEngine.run
+
+    def slow_run(self: ReplayEngine) -> object:
+        release.wait(30)
+        return real_run(self)
+
+    monkeypatch.setattr(ReplayEngine, "run", slow_run)
+    monkeypatch.setattr(replays, "_LEASE_SECONDS", 0.5, raising=False)
+    monkeypatch.setattr(replays, "_HEARTBEAT_SECONDS", 0.05, raising=False)
+    _make_capsule(tmp_path / "capsules", "run-1")
+    resp = client.post("/v0/replays", json={"run_id": "run-1", "mode": "dry_run"})
+    replay_id = resp.json()["replay_id"]
+
+    time.sleep(1.5)  # three lease periods
+    during = client.get(f"/v0/replays/{replay_id}").json()["status"]
+    store = JobStore(tmp_path / "jobs.db")
+    lease = store.get(replay_id).lease_expires_at
+    release.set()
+    deadline = time.monotonic() + 30
+    while store.get(replay_id).state is JobState.RUNNING and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+    assert during == "running"
+    assert lease is not None and time.time() < lease < time.time() + 60
+    assert store.get(replay_id).state is JobState.SUCCEEDED
+
+
+# ---------- in-process progress events stay bounded ----------
+
+
+def _forget_events() -> None:
+    replays._EVENTS.clear()
+    replays._FINISHED.clear()
+
+
+def _schedule_and_wait(client: TestClient, finished: queue.Queue[str]) -> str:
+    resp = client.post("/v0/replays", json={"run_id": "run-1", "mode": "dry_run"})
+    assert resp.status_code == 202, resp.text
+    replay_id: str = resp.json()["replay_id"]
+    assert finished.get(timeout=30) == replay_id
+    return replay_id
+
+
+def _track_finished(monkeypatch: pytest.MonkeyPatch) -> queue.Queue[str]:
+    finished: queue.Queue[str] = queue.Queue()
+    real_run = replays._run_replay_job
+
+    def tracked(replay_id: str, worker_id: str, capsule_path: Path, mode: str) -> None:
+        try:
+            real_run(replay_id, worker_id, capsule_path, mode)
+        finally:
+            finished.put(replay_id)
+
+    monkeypatch.setattr(replays, "_run_replay_job", tracked)
+    return finished
+
+
+def test_finished_event_logs_are_bounded(
+    tmp_path: Path, client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the most recently finished replays keep their progress history; an
+    older one still reads its outcome from the durable store."""
+    monkeypatch.setattr(replays, "_MAX_FINISHED_EVENT_LOGS", 2, raising=False)
+    _forget_events()
+    finished = _track_finished(monkeypatch)
+    _make_capsule(tmp_path / "capsules", "run-1")
+
+    ids = [_schedule_and_wait(client, finished) for _ in range(4)]
+
+    assert set(replays._EVENTS) == set(ids[-2:])
+    recent = client.get(f"/v0/replays/{ids[-1]}/events").text
+    assert "Replay complete." in recent
+    old = client.get(f"/v0/replays/{ids[0]}/events", params={"Last-Event-ID": "1"}).text
+    assert old == f'data: {{"event": "completed", "replay_id": "{ids[0]}"}}\n\n'
+    assert client.get(f"/v0/replays/{ids[0]}").json()["status"] == "completed"
+
+
+def test_running_replay_keeps_its_events_while_others_finish(
+    tmp_path: Path, client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.replay._engine import ReplayEngine
+
+    release = threading.Event()
+    real_engine_run = ReplayEngine.run
+    held: list[bool] = []
+
+    def hold_first(self: ReplayEngine) -> object:
+        if not held:
+            held.append(True)
+            release.wait(30)
+        return real_engine_run(self)
+
+    monkeypatch.setattr(ReplayEngine, "run", hold_first)
+    monkeypatch.setattr(replays, "_MAX_FINISHED_EVENT_LOGS", 1, raising=False)
+    _forget_events()
+    finished = _track_finished(monkeypatch)
+    _make_capsule(tmp_path / "capsules", "run-1")
+
+    slow = client.post("/v0/replays", json={"run_id": "run-1", "mode": "dry_run"}).json()
+    deadline = time.monotonic() + 30
+    while not held and time.monotonic() < deadline:
+        time.sleep(0.01)
+    others = [_schedule_and_wait(client, finished) for _ in range(3)]
+
+    assert set(replays._EVENTS) == {slow["replay_id"], others[-1]}
+    release.set()
+    assert finished.get(timeout=30) == slow["replay_id"]
+    assert set(replays._EVENTS) == {slow["replay_id"]}
+
+
+# ---------- request body types ----------
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"run_id": 5, "mode": "dry_run"},
+        {"run_id": True, "mode": "dry_run"},
+        {"run_id": ["run-1"], "mode": "dry_run"},
+        {"run_id": {"id": "run-1"}, "mode": "dry_run"},
+        {"run_id": "run-1", "mode": 3},
+        {"run_id": "run-1", "mode": ["dry_run"]},
+        {"run_id": "run-1", "mode": {"name": "dry_run"}},
+    ],
+)
+def test_a_non_string_field_is_a_client_error(
+    tmp_path: Path, client: TestClient, body: dict[str, object]
+) -> None:
+    _make_capsule(tmp_path / "capsules", "run-1")
+
+    resp = client.post("/v0/replays", json=body)
+
+    assert resp.status_code == 400, resp.text
+    assert JobStore(tmp_path / "jobs.db").list_jobs() == []

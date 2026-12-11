@@ -40,11 +40,16 @@ import typer
 import yaml
 from pydantic import ValidationError
 from rich.console import Console
+from rich.markup import escape
 
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 
 console = Console(soft_wrap=True)
 err_console = Console(stderr=True, soft_wrap=True)
+# Every dynamic part of a printed line (paths, stored record fields, exception
+# text that repeats them) goes through rich.markup.escape: a value like "[/x]"
+# is otherwise parsed as markup and raises MarkupError, and "[bold]x" or
+# "[link=…]x" silently changes what the line says.
 
 #: Spec §3 req. 4: every ``nova settlement`` output carries this line.
 BOUNDARY_LINE = (
@@ -100,15 +105,32 @@ def _read_bounded(path: Path, what: str) -> str:
         raise _InputError(f"cannot read {what} {path}: {exc}") from exc
 
 
+def _parse_failure(exc: Exception) -> str:
+    """Describe why a document could not be parsed, for the exit-2 message.
+
+    A parser can fail outside its own error class: an integer literal longer
+    than Python's int-conversion limit (4300 digits by default) raises a bare
+    ``ValueError``, and deeply nested arrays or mappings raise
+    ``RecursionError``. Both are unparseable input, the same as a syntax error.
+    """
+    if isinstance(exc, RecursionError):
+        return "it is nested too deeply to parse"
+    return str(exc)
+
+
 def _load_block(capsule: str | None, facet_path: Path | None) -> dict[str, Any]:
     """Return the raw ``facets.settlement`` block from exactly one source."""
     if (capsule is None) == (facet_path is None):
         raise _InputError("pass exactly one of --capsule or --facet")
     if facet_path is not None:
+        text = _read_bounded(facet_path, "facet file")
         try:
-            block = json.loads(_read_bounded(facet_path, "facet file"))
-        except json.JSONDecodeError as exc:
-            raise _InputError(f"cannot parse facet file {facet_path}: {exc}") from exc
+            block = json.loads(text)
+        # ValueError covers json.JSONDecodeError and the int-digit limit.
+        except (ValueError, RecursionError) as exc:
+            raise _InputError(
+                f"cannot parse facet file {facet_path}: {_parse_failure(exc)}"
+            ) from exc
         if not isinstance(block, dict):
             raise _InputError(f"facet file {facet_path} is not a JSON object")
         return block
@@ -116,10 +138,15 @@ def _load_block(capsule: str | None, facet_path: Path | None) -> dict[str, Any]:
         capsule_dir = resolve_capsule_ref(str(capsule))
     except CapsuleRefError as exc:
         raise _InputError(str(exc)) from exc
+    manifest_text = _read_bounded(capsule_dir / "capsule.yaml", "capsule manifest")
     try:
-        manifest = yaml.safe_load(_read_bounded(capsule_dir / "capsule.yaml", "capsule manifest"))
-    except yaml.YAMLError as exc:
-        raise _InputError(f"cannot parse capsule.yaml in {capsule_dir}: {exc}") from exc
+        manifest = yaml.safe_load(manifest_text)
+    # PyYAML's int constructor hits the same digit limit (ValueError), and its
+    # composer recurses per nesting level (RecursionError).
+    except (yaml.YAMLError, ValueError, RecursionError) as exc:
+        raise _InputError(
+            f"cannot parse capsule.yaml in {capsule_dir}: {_parse_failure(exc)}"
+        ) from exc
     facets = manifest.get("facets") if isinstance(manifest, dict) else None
     block = facets.get("settlement") if isinstance(facets, dict) else None
     if block is None:
@@ -242,10 +269,10 @@ def chain_cmd(
             _print_walk(verification, shown)
         code = EXIT_OK if verification.ok else EXIT_BROKEN
     except _BrokenEvidence as exc:
-        err_console.print(f"[red]Broken:[/red] {exc}", highlight=False)
+        err_console.print(f"[red]Broken:[/red] {escape(str(exc))}", highlight=False)
         code = EXIT_BROKEN
     except _InputError as exc:
-        err_console.print(f"[red]Error:[/red] {exc}", highlight=False)
+        err_console.print(f"[red]Error:[/red] {escape(str(exc))}", highlight=False)
         code = EXIT_USAGE
     err_console.print(f"[dim]{BOUNDARY_LINE}[/dim]", highlight=False)
     raise typer.Exit(code)
@@ -266,10 +293,13 @@ def _print_walk(verification: Any, shown: list[Any]) -> None:
         console.print(f"  {name}: {str(getattr(verification, name)).lower()}")
     console.print("  moved_value: false")
     for finding in verification.findings:
-        console.print(f"  finding[{finding.position}] {finding.code}: {finding.message}")
+        console.print(
+            f"  finding[{escape(str(finding.position))}] {escape(str(finding.code))}: "
+            f"{escape(str(finding.message))}"
+        )
     console.print(f"walk (newest first, {len(shown)} shown):")
     for hop in shown:
-        view = _hop_view(hop)
+        view = {key: escape(str(value)) for key, value in _hop_view(hop).items()}
         console.print(
             f"  #{view['hop_index']} {view['payer_agent_ref']} -> {view['payee_agent_ref']} "
             f"{view['amount_minor']} {view['currency']} (minor units) "

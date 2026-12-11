@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 from helpers import make_parent_manifest, write_capsule
@@ -250,3 +251,106 @@ def test_validate_distributed_running_is_not_failed(tmp_path: Path) -> None:
     assert result.exit_code == 3
     assert result.message.startswith("RUNNING: 1/4")
     assert "FAILED" not in result.message
+
+
+# ── COMPLETE must agree with the child counts ─────────────────────────────
+
+
+def _validate(tmp_path: Path, **manifest_kwargs: Any) -> tuple[int, str, str]:
+    spool = tmp_path / "spool"
+    rid = new_ulid()
+    manifest = make_parent_manifest(rid, new_ulid(), **manifest_kwargs)
+    write_capsule(spool, rid, manifest)
+    result = DistributedCapsuleValidator(spool / rid).validate_distributed(rid)
+    return result.exit_code, result.status, result.message
+
+
+def test_complete_with_no_children_arrived_is_not_complete(tmp_path: Path) -> None:
+    """A parent committed as COMPLETE before any child arrived exited 0."""
+    exit_code, status, message = _validate(
+        tmp_path, children_expected=4, children_arrived=0, status="COMPLETE"
+    )
+    assert exit_code == 1
+    assert status == "FAILED"
+    assert message == "FAILED: capsule.json says COMPLETE, but 0/4 children arrived"
+
+
+def test_complete_with_some_children_missing_is_not_complete(tmp_path: Path) -> None:
+    exit_code, status, _ = _validate(
+        tmp_path, children_expected=4, children_arrived=3, status="COMPLETE"
+    )
+    assert (exit_code, status) == (1, "FAILED")
+
+
+def test_complete_with_more_children_than_expected_is_not_complete(tmp_path: Path) -> None:
+    """finalize() never writes COMPLETE for 5/4 either."""
+    exit_code, _, _ = _validate(
+        tmp_path, children_expected=4, children_arrived=5, status="COMPLETE"
+    )
+    assert exit_code == 1
+
+
+@pytest.mark.parametrize("arrived", ["4", 4.0, True, -1, None])
+def test_complete_with_a_non_integer_count_is_not_complete(
+    tmp_path: Path, arrived: object
+) -> None:
+    exit_code, _, _ = _validate(
+        tmp_path, children_expected=4, children_arrived=arrived, status="COMPLETE"
+    )
+    assert exit_code == 1
+
+
+def test_complete_in_a_dynamic_world_needs_one_child(tmp_path: Path) -> None:
+    """children_expected unset: the finalize() rule is "at least one arrived"."""
+    none_arrived = _validate(
+        tmp_path / "a", children_expected=None, children_arrived=0, status="COMPLETE"
+    )
+    one_arrived = _validate(
+        tmp_path / "b", children_expected=None, children_arrived=1, status="COMPLETE"
+    )
+    assert none_arrived[0] == 1
+    assert one_arrived[:2] == (0, "COMPLETE")
+
+
+def test_complete_with_matching_counts_still_exits_0(tmp_path: Path) -> None:
+    exit_code, status, message = _validate(
+        tmp_path, children_expected=4, children_arrived=4, status="COMPLETE"
+    )
+    assert (exit_code, status) == (0, "COMPLETE")
+    assert message == "COMPLETE: 4/4 children arrived"
+
+
+def test_other_statuses_are_unchanged_by_the_count_check(tmp_path: Path) -> None:
+    """Only COMPLETE is cross-checked; PARTIALLY_COMPLETE 0/4 keeps exit 2."""
+    exit_code, status, _ = _validate(
+        tmp_path, children_expected=4, children_arrived=0, status="PARTIALLY_COMPLETE"
+    )
+    assert (exit_code, status) == (2, "PARTIALLY_COMPLETE")
+
+
+def test_writer_default_parent_commit_does_not_validate_as_complete(tmp_path: Path) -> None:
+    """End to end: CapsuleWriter.commit() defaults to status COMPLETE, and a
+    PARENT gets children_arrived=0, so the fresh parent read as a finished run."""
+    from novafabric.capsule.env_contract import CapsuleEnvConfig
+    from novafabric.capsule.schema import CapsuleRole
+    from novafabric.capsule.writer import CapsuleWriter
+
+    config = CapsuleEnvConfig(
+        global_run_id=new_ulid(),
+        parent_run_id=None,
+        capsule_dir=str(tmp_path / "spool"),
+        rank=None,
+        world_size=4,
+        distribution_role=None,
+        capsule_role=CapsuleRole.PARENT,
+        fail_mode=FailMode.fail_open,
+        pending_parent_timeout_s=86400.0,
+        warnings=[],
+    )
+    writer = CapsuleWriter(config)
+    writer.start()
+    capsule_dir = writer.commit()
+
+    result = DistributedCapsuleValidator(capsule_dir).validate_distributed(writer.run_id)
+    assert result.exit_code != 0
+    assert result.status == "FAILED"

@@ -21,6 +21,7 @@ from novafabric._capsule_fs import (
     with_capsule_root_pins,
 )
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
+from novafabric._paths import abbreviate_home
 from novafabric.capture._ulid import new_span_id, new_ulid
 from novafabric.capture.capsule import CapsuleWriter
 from novafabric.capture.deployment_env import (
@@ -456,6 +457,9 @@ class CaptureOrchestrator:
             cli_session_id=session_id, cli_sequence=session_sequence
         )
 
+        # Read before the workload runs: it may remove or rename this directory.
+        cwd = Path.cwd()
+
         run_id = new_ulid()
         root_span_id = new_span_id()
         created_at = _now()
@@ -505,8 +509,22 @@ class CaptureOrchestrator:
                     global_run_id=os.environ.get("NOVAFABRIC_GLOBAL_RUN_ID") or run_id,
                     parent_run_id=os.environ.get("NOVAFABRIC_PARENT_RUN_ID") or None,
                 )
-            except Exception:
-                _spool_sink = None  # fail-open: never block the run
+            except Exception as exc:  # noqa: BLE001 -- fail-open: never block the run
+                _spool_sink = None
+                # The type only: the message may quote configuration or payload.
+                error_type = type(exc).__name__
+                logger.warning(
+                    "capture fail-open: spool emission could not start (%s) and is "
+                    "disabled for this run; the workload continues — see "
+                    "capture-health.json",
+                    error_type,
+                    extra={
+                        "nova_event": "capture.emitter_disabled",
+                        "stream": "spool",
+                        "error_type": error_type,
+                    },
+                )
+                _event_recorder.note_disabled_emitter("spool", error_type)
 
         # Hot-path optimization (v0.6.8 / benchmark finding): skip
         # OpenLineage event construction entirely when no transport is
@@ -621,7 +639,7 @@ class CaptureOrchestrator:
             writer.write_bytes("outputs/stdout.txt", stdout_bytes)
         if stderr_bytes:
             writer.write_bytes("outputs/stderr.txt", stderr_bytes)
-        _write_file_effects(writer, capsule_dir, getattr(self._runner, "name", None))
+        _write_file_effects(writer, capsule_dir, getattr(self._runner, "name", None), cwd)
 
         writer.append_trace_span({
             "span_id": root_span_id,
@@ -666,7 +684,7 @@ class CaptureOrchestrator:
 
         writer.write_text("replay.yaml", yaml.dump(minimal_replay_policy(), allow_unicode=True))
 
-        working_dir = str(Path.cwd()).replace(str(Path.home()), "~")
+        working_dir = abbreviate_home(str(cwd), str(Path.home()))
         model_call_count = count_logical_model_calls_in_file(
             capsule_dir / "model-calls.jsonl"
         )
@@ -977,7 +995,9 @@ class CaptureOrchestrator:
         )
 
 
-def _write_file_effects(writer: CapsuleWriter, capsule_dir: Path, runner_name: Any) -> None:
+def _write_file_effects(
+    writer: CapsuleWriter, capsule_dir: Path, runner_name: Any, cwd: Path
+) -> None:
     """Fold the workload's file-write hand-offs into ``file-effects.json``.
 
     ADR-0321 amendment: replay compares these end-of-run digests with its own, so
@@ -999,7 +1019,7 @@ def _write_file_effects(writer: CapsuleWriter, capsule_dir: Path, runner_name: A
         local = runner_name == LocalRunner.name
         record = collect_file_effects(
             capsule_dir,
-            cwd=Path.cwd(),
+            cwd=cwd,
             home=Path.home(),
             exclude=[nova_home(), resolve_audit_log_path()],
             # Another runner's paths name another filesystem: no record.

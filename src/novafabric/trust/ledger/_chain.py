@@ -25,6 +25,9 @@ classifies any divergence:
   different order);
 - ``TRUNCATION`` — records were removed or appended (count differs from sealed);
 - ``NONE`` — clean.
+
+A sidecar chain that cannot be read or parsed (damaged, half-written) is
+reported as ``TAMPER``.
 """
 
 from __future__ import annotations
@@ -35,6 +38,8 @@ from collections import Counter
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+
+from novafabric._safe_path import atomic_write_bytes
 
 LEDGER_DIRNAME = ".ledger"
 
@@ -68,7 +73,8 @@ class ChainLink:
     @classmethod
     def from_dict(cls, data: dict[str, object]) -> ChainLink:
         seq = data["seq"]
-        assert isinstance(seq, int)
+        if not isinstance(seq, int):
+            raise ValueError("chain entry seq is not an integer")
         return cls(
             seq=seq,
             prev_hash=str(data["prev_hash"]),
@@ -157,15 +163,20 @@ def write_chain(capsule_dir: Path, stream_name: str) -> Path:
     links = build_chain(capsule_dir, stream_name)
     chain_path = chain_path_for(capsule_dir, stream_name)
     chain_path.parent.mkdir(parents=True, exist_ok=True)
-    chain_path.write_text(
-        json.dumps([link.to_dict() for link in links], indent=2) + "\n"
-    )
+    body = json.dumps([link.to_dict() for link in links], indent=2) + "\n"
+    atomic_write_bytes(chain_path, body.encode(), mode=None)
     return chain_path
 
 
 def _load_chain(chain_path: Path) -> list[ChainLink]:
+    """Parse a sidecar chain; :class:`ValueError` when it is not one."""
     data = json.loads(chain_path.read_text())
-    return [ChainLink.from_dict(entry) for entry in data]
+    if not isinstance(data, list) or not all(isinstance(e, dict) for e in data):
+        raise ValueError("not a list of chain entries")
+    try:
+        return [ChainLink.from_dict(entry) for entry in data]
+    except KeyError as exc:
+        raise ValueError(f"chain entry lacks {exc}") from exc
 
 
 def verify_chain(capsule_dir: Path, stream_name: str) -> ChainVerdict:
@@ -182,8 +193,19 @@ def verify_chain(capsule_dir: Path, stream_name: str) -> ChainVerdict:
     if not chain_path.exists():
         raise FileNotFoundError(f"no sidecar chain: {chain_path}")
 
-    recorded = _load_chain(chain_path)
     current = build_chain(capsule_dir, stream_name)
+    try:
+        recorded = _load_chain(chain_path)
+    except (OSError, ValueError) as exc:
+        return ChainVerdict(
+            stream=stream_name,
+            ok=False,
+            tamper_class=ChainTamperClass.TAMPER,
+            seq_high=len(current) - 1,
+            record_count=len(current),
+            head_link_hash=current[-1].link_hash if current else "",
+            reasons=[f"sidecar chain {chain_path.name} is unreadable: {exc}"],
+        )
 
     recorded_count = len(recorded)
     current_count = len(current)

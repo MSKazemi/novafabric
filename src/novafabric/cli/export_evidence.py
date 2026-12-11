@@ -23,6 +23,7 @@ from novafabric.evidence.bundle import (
     reseal_bundle_members,
 )
 from novafabric.evidence.signing import LocalSigner
+from novafabric.policy import PolicyDeniedError
 from novafabric.trust._rfc3161 import DEFAULT_TSA_URL, TimestampError, add_rfc3161_timestamp
 
 console = Console()
@@ -32,6 +33,9 @@ logger = logging.getLogger(__name__)
 _ENV_TSA_URL = "NOVAFABRIC_TSA_URL"
 # Config file location
 _CONFIG_FILE = _nf_paths.nova_home() / "config.yaml"
+#: Values ``--custodian-provenance`` accepts: the ``Custodian.provenance`` literal
+#: in :mod:`novafabric.evidence.admissibility` (a test pins the two together).
+CUSTODIAN_PROVENANCES = ("novaseal-identity", "oidc", "operator_declared")
 
 TIMESTAMP_VERIFIER_SECTION = """\
 ## Timestamp (RFC 3161)
@@ -61,20 +65,53 @@ SEC 17a-4(f) "reliable timestamp" requirements.
 """
 
 
+class TsaConfigError(ValueError):
+    """``config.yaml`` exists but its ``evidence.tsa_url`` cannot be read."""
+
+
+def _config_tsa_url() -> str | None:
+    """``evidence.tsa_url`` from ``$NOVAFABRIC_HOME/config.yaml``; None when not set.
+
+    A file that is present but unreadable, not YAML, or the wrong shape raises
+    :class:`TsaConfigError`. It used to be skipped without a word, so a typo in
+    the file sent the timestamp request to the env var's TSA or the public
+    default instead of the TSA the operator configured.
+    """
+    if not _CONFIG_FILE.exists():
+        return None
+    try:
+        config = yaml.safe_load(_CONFIG_FILE.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise TsaConfigError(f"cannot read {_CONFIG_FILE}: {exc}") from exc
+    if config is None:
+        return None
+    if not isinstance(config, dict):
+        raise TsaConfigError(f"{_CONFIG_FILE} is not a YAML mapping")
+    evidence = config.get("evidence")
+    if evidence is None:
+        return None
+    if not isinstance(evidence, dict):
+        raise TsaConfigError(f"'evidence' in {_CONFIG_FILE} is not a mapping")
+    tsa_url = evidence.get("tsa_url")
+    if tsa_url is None:
+        return None
+    if not isinstance(tsa_url, str) or not tsa_url.strip():
+        raise TsaConfigError(f"'evidence.tsa_url' in {_CONFIG_FILE} is not a non-empty string")
+    return tsa_url
+
+
 def _resolve_tsa_url(cli_url: Optional[str]) -> str:  # noqa: UP007
-    """Resolve TSA URL using precedence: CLI arg > config file > env var > default."""
+    """Resolve TSA URL using precedence: CLI arg > config file > env var > default.
+
+    Raises:
+        TsaConfigError: no CLI URL was given and the config file is present but
+            cannot be read (see :func:`_config_tsa_url`).
+    """
     if cli_url:
         return cli_url
-    # Config file
-    if _CONFIG_FILE.exists():
-        try:
-            config = yaml.safe_load(_CONFIG_FILE.read_text()) or {}
-            # Support nested key: evidence.tsa_url
-            tsa_url = config.get("evidence", {}).get("tsa_url")
-            if tsa_url:
-                return str(tsa_url)
-        except Exception:
-            pass
+    tsa_url = _config_tsa_url()
+    if tsa_url is not None:
+        return tsa_url
     # Environment variable
     env_url = os.environ.get(_ENV_TSA_URL)
     if env_url:
@@ -358,6 +395,13 @@ def export_evidence_cmd(
       nova export-evidence path/to/my-capsule/ --key ~/.novafabric/keys/signing_key.pem \\
           --output bundle.zip
     """
+    # Checked first: an unknown value used to reach the Custodian model and end
+    # in a pydantic traceback after the signing key was loaded.
+    if custodian_provenance not in CUSTODIAN_PROVENANCES:
+        raise typer.BadParameter(
+            f"{custodian_provenance!r} is not one of: {', '.join(CUSTODIAN_PROVENANCES)}",
+            param_hint="'--custodian-provenance'",
+        )
     if key is None:
         # L5: `nova init` is the command that writes the evidence-signing key.
         default_key = _nf_paths.local_key_path()
@@ -376,6 +420,21 @@ def export_evidence_cmd(
     except Exception as exc:
         console.print(f"[red]✗[/red] failed to load signing key: {exc}")
         raise typer.Exit(code=1) from exc
+
+    # Resolved before anything is written: a config.yaml that cannot be read stops
+    # the export instead of timestamping with a TSA the operator did not choose.
+    tsa_url: str | None = None
+    if timestamp:
+        try:
+            tsa_url = _resolve_tsa_url(timestamp_url)
+        except TsaConfigError as exc:
+            console.print(
+                f"[red]✗[/red] {escape(str(exc))} — no bundle written. Fix the file, or "
+                "name the TSA with --timestamp-url.",
+                soft_wrap=True,
+                highlight=False,
+            )
+            raise typer.Exit(code=1) from exc
 
     custody_arg = None
     if with_custody and custodian:
@@ -398,12 +457,14 @@ def export_evidence_cmd(
     except UnsafeSkipsError as exc:
         console.print(f"[red]✗[/red] {exc}")
         raise typer.Exit(code=2) from exc
+    except PolicyDeniedError as exc:
+        console.print(f"[red]✗[/red] {escape(str(exc))}", soft_wrap=True)
+        raise typer.Exit(code=1) from exc
     except (CapsuleValidationError, PolicyAuditUnavailableError) as exc:
         console.print(f"[red]✗[/red] {exc}")
         raise typer.Exit(code=1) from exc
 
-    if timestamp:
-        tsa_url = _resolve_tsa_url(timestamp_url)
+    if tsa_url is not None:
         console.print(f"[dim]Requesting RFC 3161 timestamp from {tsa_url} …[/dim]")
         try:
             _add_timestamp_to_bundle(out_path, tsa_url, timestamp_optional, signer=signer)

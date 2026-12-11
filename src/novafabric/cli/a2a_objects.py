@@ -18,6 +18,7 @@ from typing import Annotated, Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from novafabric.a2a.objects import (
     A2AObjectsError,
@@ -40,12 +41,13 @@ err_console = Console(stderr=True)
 
 def _load(path: Path, what: str) -> dict[str, Any]:
     if not path.is_file():
-        err_console.print(f"[red]{what} not found:[/red] {path}")
+        err_console.print(f"[red]{what} not found:[/red] {escape(str(path))}")
         raise typer.Exit(2)
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        err_console.print(f"[red]Could not read {what.lower()}:[/red] {exc}")
+    # ValueError covers bad JSON, bad UTF-8 and an oversized integer.
+    except (OSError, ValueError, RecursionError) as exc:
+        err_console.print(f"[red]Could not read {what.lower()}:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict):
         err_console.print(f"[red]{what} must be a JSON object.[/red]")
@@ -68,6 +70,16 @@ def map_cmd(
 ) -> None:
     """Map A2A objects onto capsule entities."""
     doc = _load(objects, "Objects document")
+    # `unmapped[]` only covers fields inside an object; a misspelled section would
+    # otherwise be skipped whole, with exit 0.
+    unknown = sorted(set(doc) - {"tasks", "messages", "artifacts"})
+    if unknown:
+        err_console.print(
+            f"Unknown key(s) in objects document: {', '.join(unknown)}. "
+            "Expected only tasks, messages, artifacts.",
+            markup=False,
+        )
+        raise typer.Exit(2)
     try:
         facet = map_objects(
             tasks=doc.get("tasks", []),
@@ -75,7 +87,7 @@ def map_cmd(
             artifacts=doc.get("artifacts", []),
         )
     except A2AObjectsError as exc:
-        err_console.print(f"[red]Cannot map objects:[/red] {exc}")
+        err_console.print(f"[red]Cannot map objects:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
     if facet is None:
@@ -85,7 +97,7 @@ def map_cmd(
     payload = facet.model_dump(exclude_none=True)
     if out is not None:
         out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        console.print(f"[green]Mapped[/green] -> {out}")
+        console.print(f"[green]Mapped[/green] -> {escape(str(out))}")
     else:
         emit_json(json.dumps(payload))
 
@@ -108,17 +120,22 @@ def roundtrip_cmd(
     try:
         facet = facet_from_capsule(doc)
         if facet is None:
+            # Every facet field has a default, so any object would validate as an
+            # empty facet and then read as a divergence.
+            if "roundtrip_digest" not in doc:
+                err_console.print("No a2a_objects facet in the input.", markup=False)
+                raise typer.Exit(2)
             facet = A2AObjectsFacet.model_validate(doc)
         result = roundtrip(facet)
     except (A2AObjectsError, ValueError) as exc:
-        err_console.print(f"[red]Invalid a2a_objects facet:[/red] {exc}")
+        err_console.print(f"[red]Invalid a2a_objects facet:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
     emit_json(json.dumps(result.model_dump()))
     if not result.matches:
         for d in result.diverging:
             err_console.print(
-                f"[red]diverged:[/red] {d['kind']} {d['identity']!r} "
+                f"[red]diverged:[/red] {escape(d['kind'])} {escape(repr(d['identity']))} "
                 f"(fields: {', '.join(d['fields'])})"
             )
         raise typer.Exit(1)

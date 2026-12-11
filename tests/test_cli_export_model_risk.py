@@ -58,3 +58,23 @@ def test_malformed_exits_two(tmp_path):
     p.write_text("{nope")
     result = runner.invoke(app, ["export-model-risk", str(p)])
     assert result.exit_code == 2
+
+
+def test_string_instead_of_a_list_exits_two(tmp_path):
+    doc = {"model_id": "m", "independent_validation": "not performed"}
+    result = runner.invoke(app, ["export-model-risk", str(_write(tmp_path, doc))])
+    assert result.exit_code == 2, result.output
+
+
+def test_misspelt_partial_key_exits_two(tmp_path):
+    doc = {**_DOC, "partail": ["development"]}
+    result = runner.invoke(app, ["export-model-risk", str(_write(tmp_path, doc))])
+    assert result.exit_code == 2, result.output
+    assert "partail" in result.output
+
+
+def test_unknown_key_that_looks_like_markup_exits_two(tmp_path):
+    doc = {**_DOC, "[/red]": []}
+    result = runner.invoke(app, ["export-model-risk", str(_write(tmp_path, doc))])
+    assert result.exit_code == 2, result.output
+    assert isinstance(result.exception, SystemExit)

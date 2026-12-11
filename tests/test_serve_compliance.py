@@ -426,7 +426,7 @@ def test_aibom_status_counts_aibom_files(
 ) -> None:
     run_id = "01COMPLIANCE000000000001"
     aibom_file = capsule_dir / run_id / "aibom.json"
-    aibom_file.write_text('{"bomFormat": "CycloneDX"}')
+    aibom_file.write_text(_VALID_BOM)
     r = client.get(
         "/api/aibom/status",
         headers=AUTH_HEADERS,
@@ -435,3 +435,53 @@ def test_aibom_status_counts_aibom_files(
     body = r.json()
     assert body["capsules_with_aibom"] >= 1
     assert body["coverage_status"] in {"partial", "complete"}
+
+
+_VALID_BOM = (
+    '{"bomFormat": "CycloneDX", "specVersion": "1.7",'
+    ' "serialNumber": "urn:uuid:00000000-0000-0000-0000-000000000000",'
+    ' "components": [{"bom-ref": "m1", "type": "machine-learning-model", "name": "m"}]}'
+)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "",
+        "{not json",
+        "[]",
+        '{"bomFormat": "CycloneDX"}',
+        '{"metadata": []}',
+        _VALID_BOM[:-1] + ', "metadata": "x"}',
+    ],
+    ids=["empty", "corrupt", "not-an-object", "header-only", "bad-metadata", "bad-shape"],
+)
+def test_aibom_status_does_not_cover_an_invalid_bom(
+    client: TestClient, capsule_dir: Path, content: str
+) -> None:
+    (capsule_dir / "01COMPLIANCE000000000001" / "aibom.json").write_text(content)
+    body = client.get("/api/aibom/status", headers=AUTH_HEADERS).json()
+    assert body["capsules_with_aibom"] == 0
+    assert body["capsules_invalid_aibom"] == 1
+    assert body["capsules_missing_aibom"] == body["total_capsules"] - 1
+    assert body["coverage_status"] != "complete"
+
+
+def test_aibom_status_does_not_follow_a_linked_bom(
+    client: TestClient, capsule_dir: Path, tmp_path: Path
+) -> None:
+    target = tmp_path / "elsewhere.json"
+    target.write_text(_VALID_BOM)
+    (capsule_dir / "01COMPLIANCE000000000001" / "aibom.json").symlink_to(target)
+    body = client.get("/api/aibom/status", headers=AUTH_HEADERS).json()
+    assert body["capsules_with_aibom"] == 0
+    assert body["capsules_invalid_aibom"] == 1
+
+
+def test_aibom_status_covers_a_generated_bom(client: TestClient) -> None:
+    r = client.post("/api/aibom/generate", json={"all": True}, headers=AUTH_HEADERS)
+    assert r.status_code == 200, r.text
+    body = client.get("/api/aibom/status", headers=AUTH_HEADERS).json()
+    assert body["capsules_with_aibom"] == body["total_capsules"] > 0
+    assert body["capsules_invalid_aibom"] == 0
+    assert body["coverage_status"] == "complete"

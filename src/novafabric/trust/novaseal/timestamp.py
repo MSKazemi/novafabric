@@ -118,9 +118,11 @@ def request_timestamp(
 
     Cert-chain validation (ADR-0070):
         When ``verify_chain=True`` (default), ``verify_tsa_cert_chain()``
-        is called on the returned TSR.  If the chain depth exceeds
-        ``tsa_cert_max_depth`` a ``TimestampError`` is raised.  Parsing
-        failures degrade gracefully (chain check is skipped with a warning).
+        is called on the returned TSR.  If a certificate's signature does not
+        verify under its issuer, or the chain depth exceeds
+        ``tsa_cert_max_depth``, a ``TimestampError`` is raised.  An incomplete
+        chain (issuer not embedded) or a parse failure degrades gracefully
+        (logged at debug level, the response is kept).
 
     Multi-TSA fallback (REG-ADR-007):
         When ``tsa_urls`` has more than one entry, each is tried in order
@@ -145,8 +147,10 @@ def request_timestamp(
 
     Raises:
         TSAUnavailableError: if TSA is unreachable.
-        TimestampError:      if TSA returns an error status or cert chain
-                             depth exceeds ``tsa_cert_max_depth``.
+        TimestampError:      if TSA returns an error status, a certificate in
+                             the embedded chain has a signature that does not
+                             verify, or the chain depth exceeds
+                             ``tsa_cert_max_depth``.
     """
     from novafabric.trust.novaseal.nonce_store import NonceStore
 
@@ -195,14 +199,19 @@ def request_timestamp(
 
 
 def _check_cert_chain(tsr_bytes: bytes, max_depth: int) -> None:
-    """Run cert-chain depth check; raise TimestampError if chain is invalid.
+    """Check the TSA certificate chain of a fresh response; raise TimestampError if it is bad.
 
-    Degrades gracefully when chain extraction fails (no TimeStampToken).
+    Hard failures: a certificate whose signature does not verify under its
+    issuer (a forged or corrupted chain), a depth violation, or a cycle.
+    Degrades (debug log, response kept) when the chain is only *incomplete* or
+    unparseable: an issuer the TSA did not embed, a signer that cannot be
+    identified, or no TimeStampToken — a TSA may legitimately return only its
+    own certificate.
     """
     result = verify_tsa_cert_chain(tsr_bytes, max_depth=max_depth)
     if not result.valid and result.error:
-        # Only hard-fail on errors that indicate a chain-depth violation;
-        # other parse failures (no token, etc.) degrade gracefully.
+        if result.signature_failure:
+            raise TimestampError(f"TSA cert chain validation failed: {result.error}")
         if "exceeds max_depth" in result.error or "cycle detected" in result.error:
             raise TimestampError(
                 f"TSA cert chain validation failed: {result.error}"

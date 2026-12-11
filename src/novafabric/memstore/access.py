@@ -111,6 +111,11 @@ MAX_EXTRA_KEYS = 32
 #: Cap on the canonical-JSON size of *all* extras of one record, in bytes. The
 #: per-key and per-string caps bound each piece; this bounds their sum.
 MAX_EXTRA_BYTES = 8 * 1024
+#: Cap on the values one record's extras walk may visit. Every value costs at
+#: least one byte of canonical JSON, so extras under :data:`MAX_EXTRA_BYTES`
+#: never reach it; it stops the walk before the byte check when a YAML alias
+#: repeats one list inside another (64 x 64 x ... values from a few lines).
+_MAX_EXTRA_NODES = MAX_EXTRA_BYTES
 #: A value under an ``…id`` / ``…ref`` key must look like one identifier.
 MAX_REFERENCE_LENGTH = 128
 
@@ -273,8 +278,30 @@ def _check_key(key: object, *, path: str) -> str:
     return key
 
 
+class _WalkBudget:
+    """Values left for one record's extras walk (shared across its recursion)."""
+
+    __slots__ = ("left",)
+
+    def __init__(self) -> None:
+        self.left = _MAX_EXTRA_NODES
+
+    def take(self, where: str) -> None:
+        self.left -= 1
+        if self.left < 0:
+            raise ContentCaptureError(
+                f"{where} is past the {_MAX_EXTRA_NODES}-value limit of one record's "
+                "extra fields; the access ledger is references, not content (I-2)"
+            )
+
+
 def guard_payload(
-    payload: Mapping[str, Any], *, known: frozenset[str], path: str = "", depth: int = 0
+    payload: Mapping[str, Any],
+    *,
+    known: frozenset[str],
+    path: str = "",
+    depth: int = 0,
+    _budget: _WalkBudget | None = None,
 ) -> None:
     """Raise :class:`ContentCaptureError` if *payload* smuggles store content.
 
@@ -288,10 +315,13 @@ def guard_payload(
       ``…ref`` / ``…digest`` / ``…count``), and then only if its *value* has
       the shape the suffix promises;
     - every string is length-capped and run through the ADR-0009 secret pack;
-    - numeric sequences (embedding vectors) are refused and nesting is bounded.
+    - numeric sequences (embedding vectors) are refused, nesting of mappings and
+      lists alike is bounded, and one record's walk visits at most
+      :data:`_MAX_EXTRA_NODES` values.
     """
     if depth > _MAX_EXTRA_DEPTH:
         raise ContentCaptureError(f"{path or 'record'} nests deeper than {_MAX_EXTRA_DEPTH}")
+    budget = _budget if _budget is not None else _WalkBudget()
     extras = [k for k in payload if not (depth == 0 and k in known)]
     if len(extras) > MAX_EXTRA_KEYS:
         raise ContentCaptureError(
@@ -317,7 +347,7 @@ def guard_payload(
                 "references, digests, keys and counts only — never entry content, "
                 "embeddings, or PII (ADR-0171 I-2)"
             )
-        _guard_value(value, where=where, depth=depth)
+        _guard_value(value, where=where, depth=depth, budget=budget)
     if depth == 0 and extras:
         _check_extras_size({k: payload[k] for k in extras})
 
@@ -333,10 +363,15 @@ def _check_extras_size(extras: Mapping[str, Any]) -> None:
         )
 
 
-def _guard_value(value: object, *, where: str, depth: int) -> None:
+def _guard_value(value: object, *, where: str, depth: int, budget: _WalkBudget) -> None:
+    budget.take(where)
     if isinstance(value, Mapping):
-        guard_payload(value, known=frozenset(), path=where, depth=depth + 1)
+        guard_payload(value, known=frozenset(), path=where, depth=depth + 1, _budget=budget)
     elif isinstance(value, (list, tuple)):
+        # The same cap a mapping gets from guard_payload: before, a list of
+        # lists recursed with no depth check at all.
+        if depth + 1 > _MAX_EXTRA_DEPTH:
+            raise ContentCaptureError(f"{where} nests deeper than {_MAX_EXTRA_DEPTH}")
         if len(value) > _MAX_EXTRA_LIST:
             raise ContentCaptureError(f"{where} lists over {_MAX_EXTRA_LIST} items")
         if value and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value):
@@ -345,7 +380,7 @@ def _guard_value(value: object, *, where: str, depth: int) -> None:
                 "the ledger (ADR-0171 I-2)"
             )
         for index, item in enumerate(value):
-            _guard_value(item, where=f"{where}[{index}]", depth=depth + 1)
+            _guard_value(item, where=f"{where}[{index}]", depth=depth + 1, budget=budget)
     else:
         _guard_scalar(value, path=where)
 

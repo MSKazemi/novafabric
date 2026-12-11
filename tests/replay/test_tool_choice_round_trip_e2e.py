@@ -110,6 +110,11 @@ def test_openai_tool_calls_round_trip_through_capture_and_mocked_replay(
     assert replay["model_calls_mocked"] == replay["model_calls_available"] == 2
     assert replay["tool_calls_mocked"] == replay["tool_calls_available"] == 2
     assert replay["queues_fully_consumed"] is True
+    # Issue #59: the agent passes served messages back; that is not a changed prompt.
+    (requests,) = [
+        c for c in replay["fidelity"]["checks"] if c["name"] == "model_request_content"
+    ]
+    assert requests["equal"] is True, requests
     assert "divergence_reason" not in replay
     # ADR-0321: the model and MCP tool sequences match the recording. The
     # capture's stderr holds the log lines of the httpx transport and the MCP
@@ -171,3 +176,8 @@ def test_anthropic_tool_use_round_trips_through_capture_and_mocked_replay(
     assert replay["model_calls_mocked"] == 2
     assert replay["tool_calls_mocked"] == 2
     assert replay["queues_fully_consumed"] is True
+    # Issue #59: the agent passes served messages back; that is not a changed prompt.
+    (requests,) = [
+        c for c in replay["fidelity"]["checks"] if c["name"] == "model_request_content"
+    ]
+    assert requests["equal"] is True, requests

@@ -134,6 +134,92 @@ def test_a_copy_of_a_capsule_under_another_path_is_the_same_capsule(
     assert _counts(store) == (1, 2)
 
 
+# ── a refused delta keeps its own capsule's key ───────────────────────────────
+
+RUN_A = "01RUNAAAAAAAAAAAAAAAAAAAAA"
+RUN_B = "01RUNBBBBBBBBBBBBBBBBBBBBB"
+
+
+class _RecordingStore:
+    """Fails the first *fail* CALLS upserts, then records (call_count, key)."""
+
+    def __init__(self, fail: int) -> None:
+        self.fail = fail
+        self.calls: list[tuple[int, str | None]] = []
+
+    def upsert_calls_edge(
+        self, *, call_count: int, contribution_key: str | None = None, **_: object
+    ) -> None:
+        if self.fail > 0:
+            self.fail -= 1
+            raise RuntimeError("store unavailable")
+        self.calls.append((call_count, contribution_key))
+
+
+def test_a_failed_pre_flush_does_not_fold_the_first_capsule_into_the_second(
+    tmp_path: Path,
+) -> None:
+    # A's keyed flush fails, then B's pre-flush fails too. Before the fix the
+    # re-queued delta sat in the accumulator, B's calls merged into it, and B's
+    # flush recorded A's two calls as B's contribution (one write: 5 under B).
+    store = _RecordingStore(fail=2)
+    pipeline = KGIngestionPipeline(store)  # type: ignore[arg-type]
+    runs = tmp_path / "runs"
+    first = ingest_capsule_dir(pipeline, _capsule(runs, RUN_A, models=2, tools=0))
+    assert first.written == 0
+    assert pipeline.pending_count == 2  # held, not lost
+    second = ingest_capsule_dir(pipeline, _capsule(runs, RUN_B, models=3, tools=0))
+    assert store.calls == [(2, RUN_A), (3, RUN_B)]
+    assert second.written == 2  # the retried A delta and B's own
+    assert pipeline.pending_count == 0
+
+
+def test_a_held_delta_is_retried_under_its_key_by_the_pre_flush(tmp_path: Path) -> None:
+    store = _RecordingStore(fail=1)
+    pipeline = KGIngestionPipeline(store)  # type: ignore[arg-type]
+    runs = tmp_path / "runs"
+    ingest_capsule_dir(pipeline, _capsule(runs, RUN_A, models=2, tools=0))
+    ingest_capsule_dir(pipeline, _capsule(runs, RUN_B, models=3, tools=0))
+    assert store.calls == [(2, RUN_A), (3, RUN_B)]
+
+
+def test_an_unkeyed_refused_delta_is_still_re_queued_additively() -> None:
+    store = _RecordingStore(fail=1)
+    pipeline = KGIngestionPipeline(store)  # type: ignore[arg-type]
+    event = {"event_type": "ModelCallCompleted", "agent_id": "a", "model_id": "m"}
+    pipeline.ingest_event(event)
+    assert pipeline.flush_to_store() == 0
+    pipeline.ingest_event(event)
+    assert pipeline.flush_to_store() == 1
+    assert store.calls == [(2, None)]
+
+
+def test_a_refused_capsule_is_counted_once_after_a_re_ingest(
+    store: KGStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # End to end on a real store: A's contribution must be recorded under A's
+    # key, so ingesting A again replaces it. Folded into B's key, the re-ingest
+    # would add A's calls a second time (7 instead of 5).
+    real = store.upsert_calls_edge
+    failures = {"left": 2}
+
+    def flaky(*args: Any, **kwargs: Any) -> None:
+        if failures["left"] > 0:
+            failures["left"] -= 1
+            raise RuntimeError("store unavailable")
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(store, "upsert_calls_edge", flaky)
+    runs = tmp_path / "runs"
+    a = _capsule(runs, RUN_A, models=2, tools=0)
+    pipeline = KGIngestionPipeline(store)
+    ingest_capsule_dir(pipeline, a)
+    ingest_capsule_dir(pipeline, _capsule(runs, RUN_B, models=3, tools=0))
+    ingest_capsule_dir(KGIngestionPipeline(store), a)
+    (model,) = store.query_agent_models("span-agent")
+    assert int(model["call_count"]) == 5
+
+
 def test_an_unreadable_event_file_is_reported_not_read(store: KGStore, tmp_path: Path) -> None:
     cdir = _capsule(tmp_path / "runs", "01RUNAAAAAAAAAAAAAAAAAAAAA")
     elsewhere = tmp_path / "elsewhere.jsonl"

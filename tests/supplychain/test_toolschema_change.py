@@ -11,6 +11,7 @@ from __future__ import annotations
 import pytest
 
 from novafabric.supplychain.toolschema.change import (
+    ANNOTATION_KEYWORDS,
     FACET_NAME,
     MAX_DIFF_ENTRIES,
     UNTRAVERSED_KEYWORDS,
@@ -208,6 +209,105 @@ def test_unknown_still_reports_the_differences_it_did_find() -> None:
     change = _classify(to_schema)
     assert change.change_class == "unknown"
     assert [d.op for d in change.diff] == ["removed"]
+
+
+@pytest.mark.parametrize(
+    ("keyword", "was", "now"),
+    [
+        ("enum", [1, 5, 10], [1]),
+        ("maximum", 100, 10),
+        ("minimum", None, 1),
+        ("pattern", None, "^[a-z]+$"),
+        ("format", None, "email"),
+    ],
+)
+def test_a_changed_constraint_keyword_is_unknown_not_additive(keyword, was, now) -> None:
+    """Narrowing `enum` or a bound breaks recorded payloads, yet the property walk saw no diff."""
+    before_top_k: dict = {"type": "integer"}
+    if was is not None:
+        before_top_k[keyword] = was
+    to_schema = {**BASE, "properties": {**BASE["properties"],
+                                        "top_k": {"type": "integer", keyword: now}}}
+    from_schema = {**BASE, "properties": {**BASE["properties"], "top_k": before_top_k}}
+    change = _classify(to_schema, from_schema=from_schema)
+    assert change.change_class == "unknown"
+    assert change.reason is not None and keyword in change.reason
+    assert "$.properties.top_k" in change.reason
+
+
+def test_a_changed_array_items_schema_is_unknown() -> None:
+    """`items` is not walked, so a string -> integer element change is not an empty diff."""
+    from_schema = {"type": "object",
+                   "properties": {"tags": {"type": "array", "items": {"type": "string"}}}}
+    to_schema = {"type": "object",
+                 "properties": {"tags": {"type": "array", "items": {"type": "integer"}}}}
+    change = classify_schema_change(tool_id="t", from_schema=from_schema, to_schema=to_schema)
+    assert change.change_class == "unknown"
+    assert change.reason is not None and "'items'" in change.reason
+
+
+def test_closing_additional_properties_at_the_root_is_unknown() -> None:
+    to_schema = {**BASE, "additionalProperties": False}
+    change = _classify(to_schema)
+    assert change.change_class == "unknown"
+    assert change.reason is not None and "additionalProperties" in change.reason
+
+
+def test_a_changed_boolean_property_schema_is_unknown() -> None:
+    from_schema = {"type": "object", "properties": {"extra": True}}
+    to_schema = {"type": "object", "properties": {"extra": False}}
+    change = classify_schema_change(tool_id="t", from_schema=from_schema, to_schema=to_schema)
+    assert change.change_class == "unknown"
+
+
+def test_an_unchanged_constraint_keyword_is_still_classified() -> None:
+    """Only a *change* is unanalysed: an enum both versions share does not block a verdict."""
+    with_enum = {**BASE, "properties": {**BASE["properties"],
+                                        "top_k": {"type": "integer", "enum": [1, 5]}}}
+    to_schema = {**with_enum, "properties": {**with_enum["properties"],
+                                             "lang": {"type": "string"}}}
+    change = _classify(to_schema, from_schema=with_enum)
+    assert change.change_class == "additive"
+    assert [(d.op, d.path) for d in change.diff] == [("added", "$.properties.lang")]
+
+
+@pytest.mark.parametrize("keyword", sorted(ANNOTATION_KEYWORDS))
+def test_an_annotation_only_change_stays_additive(keyword: str) -> None:
+    """A reworded description changes no payload's validity."""
+    value: object = ["example"] if keyword == "examples" else "reworded"
+    to_schema = {**BASE, "properties": {**BASE["properties"],
+                                        "query": {"type": "string", keyword: value}}}
+    change = _classify(to_schema)
+    assert change.change_class == "additive"
+    assert change.diff == []
+
+
+def test_a_root_type_change_is_breaking() -> None:
+    """The root has no parent to compare its type, so it was never compared."""
+    to_schema = {**BASE, "type": "array"}
+    change = _classify(to_schema)
+    assert change.change_class == "breaking"
+    assert [(d.op, d.path, d.was, d.now) for d in change.diff] == [
+        ("tightened", "$", "object", "array")
+    ]
+
+
+def test_a_newly_required_name_without_a_property_schema_is_breaking() -> None:
+    """`required` alone makes a key mandatory in every payload, schema or not."""
+    to_schema = {**BASE, "required": ["query", "tenant"]}
+    change = _classify(to_schema)
+    assert change.change_class == "breaking"
+    assert [(d.op, d.path, d.now) for d in change.diff] == [
+        ("tightened", "$.properties.tenant", "required")
+    ]
+
+
+def test_a_malformed_required_does_not_crash() -> None:
+    """A `required` holding objects is unhashable; it is reported, not a traceback."""
+    to_schema = {**BASE, "required": [{"name": "query"}]}
+    change = _classify(to_schema)
+    assert change.change_class == "unknown"
+    assert change.reason is not None and "required" in change.reason
 
 
 def test_a_non_object_schema_is_refused() -> None:

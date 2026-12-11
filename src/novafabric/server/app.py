@@ -186,6 +186,11 @@ def create_app(config: ServerConfig) -> FastAPI:
                 logger.info("reclaimed %d orphaned ingest temporaries", _reaped)
         except Exception:  # noqa: BLE001 — reclamation must never break startup
             logger.warning("ingest spool reclamation failed", exc_info=True)
+        # Capsules left in the other mode's store (the dashboard's /data/capsules
+        # beside NOVAFABRIC_HOME) are not served here: say so, move nothing.
+        from novafabric._capsule_dir_mismatch import warn_on_capsule_dir_mismatch
+
+        warn_on_capsule_dir_mismatch(logger)
         # ADR-0178 (experimental): idempotent default org/workspace bootstrap —
         # existing single-team deployments land in a default hierarchy with no
         # operator action. Registry-tier scoping only; no tenant_id/RLS change.

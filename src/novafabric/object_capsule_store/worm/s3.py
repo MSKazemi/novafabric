@@ -114,6 +114,17 @@ class S3WormAdapter(WormAdapter):
         resp = self._client.get_object(Bucket=self._bucket, Key=key)
         return resp["Body"].read()  # type: ignore[no-any-return]
 
+    def iter_object_chunks(self, key: str, chunk_size: int = 1 << 20) -> Iterator[bytes]:
+        """Stream *key* from S3 so peak memory stays near *chunk_size*."""
+        resp = self._client.get_object(Bucket=self._bucket, Key=key)
+        body = resp["Body"]
+        try:
+            for chunk in body.iter_chunks(chunk_size):
+                if chunk:
+                    yield chunk
+        finally:
+            body.close()
+
     def put_log_object(self, key: str, data: bytes) -> str:
         resp = self._client.put_object(
             Bucket=self._bucket,
@@ -124,6 +135,17 @@ class S3WormAdapter(WormAdapter):
         return str(resp.get("ETag", ""))
 
     def put_log_object_if_absent(self, key: str, data: bytes) -> str:
+        """Conditional PUT (``If-None-Match: *``).
+
+        Only a backend answer that the key already exists becomes
+        :class:`ConditionalPutConflict`; that is read from the error's code and
+        HTTP status (:func:`_is_precondition_failed`). Matching on the message
+        text read a timeout or connection error as a conflict whenever the
+        request URL held ``412``, and chain keys are zero-padded versions under
+        UUID path segments (``.../0000000412.json``), so a failed write was
+        retried as "another writer won" and finally reported as
+        ``ChainCommitConflict`` with the real error lost.
+        """
         try:
             resp = self._client.put_object(
                 Bucket=self._bucket,
@@ -134,12 +156,7 @@ class S3WormAdapter(WormAdapter):
             )
             return str(resp.get("ETag", ""))
         except Exception as exc:
-            exc_str = str(exc)
-            if (
-                "PreconditionFailed" in exc_str
-                or "412" in exc_str
-                or "ConditionalRequestFailed" in exc_str
-            ):
+            if _is_precondition_failed(exc):
                 raise ConditionalPutConflict(key) from exc
             raise
 
@@ -185,3 +202,21 @@ def _is_not_found(exc: Exception) -> bool:
         return False
     code = str(response.get("Error", {}).get("Code", ""))
     return code in ("404", "NoSuchKey", "NotFound")
+
+
+def _is_precondition_failed(exc: Exception) -> bool:
+    """True for a boto3 ``ClientError`` saying a conditional write found the key present.
+
+    Decided from the structured response only (error code, or HTTP status 412),
+    never from ``str(exc)``: botocore's connection and timeout errors carry the
+    request URL, object key included, in their message.
+    """
+    response = getattr(exc, "response", None)
+    if not isinstance(response, dict):
+        return False
+    error = response.get("Error")
+    code = str(error.get("Code", "")) if isinstance(error, dict) else ""
+    if code in ("PreconditionFailed", "ConditionalRequestFailed", "412"):
+        return True
+    metadata = response.get("ResponseMetadata")
+    return isinstance(metadata, dict) and metadata.get("HTTPStatusCode") == 412

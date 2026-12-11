@@ -37,6 +37,7 @@ from rich.console import Console
 from rich.markup import escape
 
 from novafabric.capsule._manifest_write import FORCE_UNSEAL_FLAG, FORCE_UNSEAL_HELP
+from novafabric.cli._markup import safe
 from novafabric.trust.provenance._honesty import HONESTY_LINE
 
 app = typer.Typer(
@@ -58,22 +59,22 @@ def _capsule_dir(capsule: Path) -> Path:
     """Resolve a capsule argument to its directory, erroring out if it is not one."""
     if capsule.is_dir():
         return capsule
-    err_console.print(f"[red]Capsule directory not found:[/red] {capsule}")
+    err_console.print(f"[red]Capsule directory not found:[/red] {safe(capsule)}")
     raise typer.Exit(2)
 
 
 def _read_manifest(capsule_dir: Path) -> dict[str, Any]:
     path = capsule_dir / _MANIFEST_NAME
     if not path.exists():
-        err_console.print(f"[red]{_MANIFEST_NAME} not found in[/red] {capsule_dir}")
+        err_console.print(f"[red]{safe(_MANIFEST_NAME)} not found in[/red] {safe(capsule_dir)}")
         raise typer.Exit(2)
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as exc:
-        err_console.print(f"[red]Could not read {_MANIFEST_NAME}:[/red] {exc}")
+        err_console.print(f"[red]Could not read {safe(_MANIFEST_NAME)}:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
     if not isinstance(data, dict):
-        err_console.print(f"[red]{_MANIFEST_NAME} is not a mapping.[/red]")
+        err_console.print(f"[red]{safe(_MANIFEST_NAME)} is not a mapping.[/red]")
         raise typer.Exit(2)
     return data
 
@@ -120,23 +121,24 @@ def _load_manifest_documents(paths: list[Path] | None) -> dict[str, Any] | None:
     loaded: dict[str, Any] = {}
     for path in paths:
         if not path.exists():
-            err_console.print(f"[red]Manifest not found:[/red] {path}")
+            err_console.print(f"[red]Manifest not found:[/red] {safe(path)}")
             raise typer.Exit(2)
         if not path.name.endswith(SIDECAR_SUFFIX):
             err_console.print(
-                f"[red]Manifest must be named <sha256-hex>{SIDECAR_SUFFIX}:[/red] {path.name}"
+                f"[red]Manifest must be named <sha256-hex>{safe(SIDECAR_SUFFIX)}:[/red] "
+                f"{safe(path.name)}"
             )
             raise typer.Exit(2)
         content_hash = normalise_content_hash(path.name[: -len(SIDECAR_SUFFIX)])
         if content_hash is None:
             err_console.print(
-                f"[red]Manifest filename is not a sha256 hex digest:[/red] {path.name}"
+                f"[red]Manifest filename is not a sha256 hex digest:[/red] {safe(path.name)}"
             )
             raise typer.Exit(2)
         try:
             loaded[content_hash] = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
-            err_console.print(f"[red]Could not read manifest {path}:[/red] {exc}")
+            err_console.print(f"[red]Could not read manifest {safe(path)}:[/red] {safe(exc)}")
             raise typer.Exit(2) from exc
     return loaded
 
@@ -237,7 +239,7 @@ def bind(
                 "No provenance manifest bound. Nothing was found to bind — this is not "
                 "a finding that the media carries no provenance."
             )
-            console.print(f"[dim]{HONESTY_LINE}[/dim]")
+            console.print(f"[dim]{safe(HONESTY_LINE)}[/dim]")
         raise typer.Exit(0)
 
     if write:
@@ -257,15 +259,15 @@ def bind(
     )
     for entry in facet.entries:
         console.print(
-            f"  {entry.direction:6} {entry.bound_content_hash[:19]}… "
-            f"kind={entry.manifest_kind} bound_against={entry.bound_against} "
+            f"  {safe(entry.direction):6} {safe(entry.bound_content_hash[:19])}… "
+            f"kind={safe(entry.manifest_kind)} bound_against={safe(entry.bound_against)} "
             f"hard_binding_ok={entry.verified.hard_binding_ok}"
         )
     if write:
-        console.print(f"[green]Wrote[/green] facets.media_provenance to {_MANIFEST_NAME}")
+        console.print(f"[green]Wrote[/green] facets.media_provenance to {safe(_MANIFEST_NAME)}")
     else:
         console.print("[dim]Not written. Pass --write to persist.[/dim]")
-    console.print(f"[dim]{HONESTY_LINE}[/dim]")
+    console.print(f"[dim]{safe(HONESTY_LINE)}[/dim]")
 
 
 @app.command("show")
@@ -292,7 +294,7 @@ def show(
             print(json.dumps({"media_provenance": None}, indent=2))
         else:
             console.print("No media_provenance facet in this capsule.")
-            console.print(f"[dim]{HONESTY_LINE}[/dim]")
+            console.print(f"[dim]{safe(HONESTY_LINE)}[/dim]")
         raise typer.Exit(0)
 
     if json_out:
@@ -300,17 +302,17 @@ def show(
         raise typer.Exit(0)
 
     console.print(
-        f"media_provenance v{facet.schema_version} — {len(facet.entries)} entry(ies), "
+        f"media_provenance v{safe(facet.schema_version)} — {len(facet.entries)} entry(ies), "
         f"{facet.media_parts_scanned} media part(s) scanned"
     )
     for entry in facet.entries:
         signer = entry.signer.subject if entry.signer else "—"
         console.print(
-            f"  {entry.direction:6} {entry.bound_content_hash[:19]}… "
-            f"kind={entry.manifest_kind} signer={signer} "
-            f"manifest={entry.manifest_digest[:19]}…"
+            f"  {safe(entry.direction):6} {safe(entry.bound_content_hash[:19])}… "
+            f"kind={safe(entry.manifest_kind)} signer={safe(signer)} "
+            f"manifest={safe(entry.manifest_digest[:19])}…"
         )
-    console.print(f"[dim]{HONESTY_LINE}[/dim]")
+    console.print(f"[dim]{safe(HONESTY_LINE)}[/dim]")
 
 
 @app.command("verify")
@@ -352,7 +354,7 @@ def verify(
             print(json.dumps({"media_provenance": None, "verified": []}, indent=2))
         else:
             console.print("No media_provenance facet to verify.")
-            console.print(f"[dim]{HONESTY_LINE}[/dim]")
+            console.print(f"[dim]{safe(HONESTY_LINE)}[/dim]")
         raise typer.Exit(0)
 
     unestablished = unverified_bindings(facet)
@@ -386,15 +388,15 @@ def verify(
             else ("[red]FAILED[/red]" if hard is False else "[yellow]not claimed[/yellow]")
         )
         console.print(
-            f"  {entry.direction:6} {entry.bound_content_hash[:19]}… "
+            f"  {safe(entry.direction):6} {safe(entry.bound_content_hash[:19])}… "
             f"active_manifest_ok={entry.verified.active_manifest_ok} "
-            f"hard_binding={label} (against {entry.bound_against}) "
-            f"cert_chain=unknown ({entry.verified.cert_chain_reason})"
+            f"hard_binding={label} (against {safe(entry.bound_against)}) "
+            f"cert_chain=unknown ({safe(entry.verified.cert_chain_reason)})"
         )
     console.print(
         f"{len(facet.entries)} entry(ies), {len(unestablished)} with no established binding."
     )
-    console.print(f"[dim]{HONESTY_LINE}[/dim]")
+    console.print(f"[dim]{safe(HONESTY_LINE)}[/dim]")
     raise typer.Exit(1 if (strict and unestablished) else 0)
 
 
@@ -460,7 +462,7 @@ def watermark_show(
             console.print(
                 "No watermark-presence claim recorded. No claim is not a claim of absence."
             )
-            console.print(f"[dim]{HONESTY_LINE}[/dim]")
+            console.print(f"[dim]{safe(HONESTY_LINE)}[/dim]")
         raise typer.Exit(0)
 
     if json_out:
@@ -468,16 +470,16 @@ def watermark_show(
         raise typer.Exit(0)
 
     console.print(
-        f"watermark_presence v{facet.schema_version} — {len(facet.entries)} claim(s), "
+        f"watermark_presence v{safe(facet.schema_version)} — {len(facet.entries)} claim(s), "
         f"{facet.media_parts_scanned} media part(s) scanned"
     )
     for entry in facet.entries:
         present = "unknown" if entry.present is None else str(entry.present).lower()
         console.print(
-            f"  {entry.bound_content_hash[:19]}… method={entry.method} "
-            f"present={present} source={entry.source_of_claim}"
+            f"  {safe(entry.bound_content_hash[:19])}… method={safe(entry.method)} "
+            f"present={safe(present)} source={safe(entry.source_of_claim)}"
         )
-    console.print(f"[dim]{HONESTY_LINE}[/dim]")
+    console.print(f"[dim]{safe(HONESTY_LINE)}[/dim]")
 
 
 @app.command("output")
@@ -516,7 +518,7 @@ def output(
 
     if not entries:
         console.print("No output-media provenance receipts in this capsule.")
-        console.print(f"[dim]{HONESTY_LINE}[/dim]")
+        console.print(f"[dim]{safe(HONESTY_LINE)}[/dim]")
         raise typer.Exit(0)
 
     for entry in entries:
@@ -526,9 +528,10 @@ def output(
             else str(entry.art50_marking_claimed).lower()
         )
         console.print(
-            f"  {entry.bound_content_hash[:19]}… "
-            f"model={entry.producing_model or '—'} run={entry.producing_run_id or '—'} "
-            f"art50_marking_claimed={claimed} "
-            f"nf094_receipt={(entry.nf094_receipt_digest or '—')[:19]}…"
+            f"  {safe(entry.bound_content_hash[:19])}… "
+            f"model={safe(entry.producing_model or '—')} "
+            f"run={safe(entry.producing_run_id or '—')} "
+            f"art50_marking_claimed={safe(claimed)} "
+            f"nf094_receipt={safe((entry.nf094_receipt_digest or '—')[:19])}…"
         )
-    console.print(f"[dim]{HONESTY_LINE}[/dim]")
+    console.print(f"[dim]{safe(HONESTY_LINE)}[/dim]")

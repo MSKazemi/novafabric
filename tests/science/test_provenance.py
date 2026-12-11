@@ -268,6 +268,66 @@ def test_a_cycle_elsewhere_does_not_hide_behind_a_clean_chain() -> None:
         build_dag([*clean, cyc_a, cyc_b])
 
 
+# Fixed digests so the lexicographic tie-break in the cycle walk is known:
+# the acyclic root sorts *before* both cycle members.
+_ROOT_D = "sha256:" + "1" * 64
+_CYC_X_D = "sha256:" + "2" * 64
+_CYC_Y_D = "sha256:" + "3" * 64
+_DOWNSTREAM_D = "sha256:" + "0" * 64
+
+
+def _cycle_with_an_acyclic_parent() -> list[ScienceNode]:
+    """X <-> Y is a cycle, and X also descends from an ordinary root R."""
+    root = ScienceNode(kind="hypothesis", node_id="R", node_digest=_ROOT_D)
+    x = ScienceNode(
+        kind="experiment_run", node_id="X", node_digest=_CYC_X_D, parent=[_ROOT_D, _CYC_Y_D]
+    )
+    y = ScienceNode(kind="observation", node_id="Y", node_digest=_CYC_Y_D, parent=_CYC_X_D)
+    return [root, x, y]
+
+
+def test_reported_cycle_does_not_walk_out_to_an_acyclic_parent() -> None:
+    """The reported path must be the cycle, never a walk to a root.
+
+    X's parents are R (emitted by Kahn's algorithm) and Y (on the cycle). R
+    sorts first, so a walk that followed every resolved parent reported
+    ``X -> R`` — a path that is not a cycle and does not name Y.
+    """
+    with pytest.raises(CyclicLineageError) as excinfo:
+        build_dag(_cycle_with_an_acyclic_parent())
+    cycle = excinfo.value.cycle
+    assert cycle[0] == cycle[-1], cycle
+    assert set(cycle) == {_CYC_X_D, _CYC_Y_D}
+    assert _ROOT_D not in cycle
+    assert _ROOT_D not in str(excinfo.value)
+
+
+def test_cycle_reached_from_a_downstream_node_trims_the_lead_in() -> None:
+    """A node hanging off the cycle is rejected too, but is not on the cycle."""
+    nodes = _cycle_with_an_acyclic_parent()
+    # Sorts first among the rejected nodes, so the walk starts here.
+    downstream = ScienceNode(
+        kind="claim", node_id="Z", node_digest=_DOWNSTREAM_D, parent=_CYC_Y_D
+    )
+    with pytest.raises(CyclicLineageError) as excinfo:
+        build_dag([*nodes, downstream])
+    cycle = excinfo.value.cycle
+    assert cycle[0] == cycle[-1], cycle
+    assert set(cycle) == {_CYC_X_D, _CYC_Y_D}
+    assert _DOWNSTREAM_D not in cycle
+
+
+def test_acyclic_multi_parent_lineage_still_builds() -> None:
+    """The fix narrows only the error path: R -> X, R -> Y -> X is not a cycle."""
+    root = ScienceNode(kind="hypothesis", node_id="R", node_digest=_ROOT_D)
+    y = ScienceNode(kind="observation", node_id="Y", node_digest=_CYC_Y_D, parent=_ROOT_D)
+    x = ScienceNode(
+        kind="result", node_id="X", node_digest=_CYC_X_D, parent=[_ROOT_D, _CYC_Y_D]
+    )
+    assert [n.node_id for n in build_dag([x, y, root])] == ["R", "Y", "X"]
+    assert verify_dag([x, y, root]).acyclic is True
+
+
 def test_unresolved_parent_is_surfaced_not_dropped() -> None:
     """Dropping a dangling edge would make an incomplete DAG look complete.
 

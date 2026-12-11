@@ -124,6 +124,15 @@ _MAX_CHECKPOINT_BYTES = 64 * 1024
 _NEVER_ACKED = 2**63
 
 
+#: Largest event the Go reader accepts (``spool.MaxEventBytes``). It skips a longer
+#: line and acknowledges past it.
+MAX_EVENT_BYTES = 1 << 20
+
+
+class EventTooLargeError(OSError):
+    """The event is over :data:`MAX_EVENT_BYTES` and is not written."""
+
+
 class SpoolFullError(OSError):
     """The spool holds ``max_files`` segments and none is acknowledged yet.
 
@@ -259,20 +268,28 @@ class _PurePythonSpool:
                 f.flush()
                 os.fsync(f.fileno())
             for _ in range(_MAX_COMMIT_ATTEMPTS):
+                dst = self._dir / f"{seq:020d}.jsonl"
                 try:
-                    os.link(tmp_path, self._dir / f"{seq:020d}.jsonl")
+                    os.link(tmp_path, dst)
                 except FileExistsError:
-                    # Another process committed this sequence first; the header
-                    # records the sequence, so rewrite it before the next try.
-                    seq += 1
-                    with open(tmp_path, "r+b") as f:
-                        f.seek(4)
-                        f.write(struct.pack("<Q", seq))
-                        f.flush()
-                        os.fsync(f.fileno())
-                    continue
-                fsync_dir(self._dir)
-                return seq
+                    seq += 1  # another process committed this sequence first
+                else:
+                    # Another writer may have committed this sequence and the
+                    # forwarder drained it since it was chosen; at or below the
+                    # checkpoint it is never read. A forwarder that read this very
+                    # segment also lands here: it is then sent twice (at-least-once).
+                    acked = self._acked_seq()
+                    if acked is None or acked < seq:
+                        fsync_dir(self._dir)
+                        return seq
+                    dst.unlink(missing_ok=True)
+                    seq = acked + 1
+                # The header records the sequence, so rewrite it before the next try.
+                with open(tmp_path, "r+b") as f:
+                    f.seek(4)
+                    f.write(struct.pack("<Q", seq))
+                    f.flush()
+                    os.fsync(f.fileno())
             raise OSError(f"spool {self._dir}: no free sequence after {_MAX_COMMIT_ATTEMPTS} tries")
         finally:
             try:
@@ -397,10 +414,17 @@ class NovaPySpool:
             OSError: If the cffi backend returns an error.
             SpoolFullError: pure-Python backend, ``max_files`` unforwarded
                 segments are present (an :class:`OSError`).
+            EventTooLargeError: the event is over :data:`MAX_EVENT_BYTES`
+                (an :class:`OSError`).
             ValueError: If ``event_json`` is empty.
         """
         if not event_json:
             raise ValueError("event_json must be non-empty")
+        data = event_json.encode("utf-8") if isinstance(event_json, str) else event_json
+        if len(data.removesuffix(b"\n")) > MAX_EVENT_BYTES:
+            raise EventTooLargeError(
+                f"event is over {MAX_EVENT_BYTES} bytes; the forwarder could not read it"
+            )
         self._backend.write(event_json)
 
     def drain(self) -> None:

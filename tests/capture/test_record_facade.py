@@ -317,7 +317,58 @@ class TestWrapRetriever:
         assert started["event_type"] == "VectorRetrievalStarted"
         assert failed["event_type"] == "VectorRetrievalFailed"
         assert failed["status"] == "error"
-        assert "unreachable" in failed["error"]
+        # Below forensic: the type is recorded, the message (it may quote the
+        # query) is not -- the rule record.tool follows.
+        assert failed["error"] == "ConnectionError"
+        assert "unreachable" not in json.dumps(failed)
+
+    def test_failed_message_is_kept_at_forensic_level(
+        self, live_recorder: EventRecorder, capsule_dir: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "forensic")
+
+        def boom(q: str) -> list[str]:
+            raise ConnectionError("vector store unreachable")
+
+        wrapped = record.wrap_retriever(boom, vector_store="qdrant")
+        with pytest.raises(ConnectionError, match="unreachable"):
+            wrapped("query")
+        _, failed = _read_stream(capsule_dir, "vector_retrievals.jsonl")
+        assert failed["status"] == "error"
+        assert failed["error"] == "ConnectionError: vector store unreachable"
+
+    def test_failed_with_an_empty_message_records_the_type(
+        self, live_recorder: EventRecorder, capsule_dir: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "forensic")
+
+        def boom(q: str) -> list[str]:
+            raise TimeoutError()
+
+        with pytest.raises(TimeoutError):
+            record.wrap_retriever(boom, vector_store="qdrant")("query")
+        _, failed = _read_stream(capsule_dir, "vector_retrievals.jsonl")
+        assert failed["error"] == "TimeoutError"
+
+    def test_a_message_that_cannot_be_read_still_records_the_failure(
+        self, live_recorder: EventRecorder, capsule_dir: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "forensic")
+
+        class HostileError(Exception):
+            def __str__(self) -> str:
+                raise RuntimeError("no message for you")
+
+        def boom(q: str) -> list[str]:
+            raise HostileError()
+
+        with pytest.raises(HostileError):  # the workload's own exception, unchanged
+            record.wrap_retriever(boom, vector_store="qdrant")("query")
+        _, failed = _read_stream(capsule_dir, "vector_retrievals.jsonl")
+        assert failed["error"] == "HostileError"
 
     def test_forensic_level_never_consumes_a_generator_result(
         self, live_recorder: EventRecorder, capsule_dir: Path,

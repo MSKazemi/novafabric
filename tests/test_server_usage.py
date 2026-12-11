@@ -665,6 +665,41 @@ class TestUsageEndpoint:
         assert body["drift"]["capsules"] == 0
         assert body["drift"]["bytes"] == 0
 
+    def test_drift_block_is_not_truncated_on_a_full_scan(
+        self, db_path: Path, capsule_dir: Path
+    ) -> None:
+        client = _client(_config(db_path))
+        assert _upload(client, "r-u1", payload_bytes=5).status_code == 201
+        drift = client.get("/v0/usage").json()["drift"]
+        assert drift["truncated"] is False
+        # Existing keys are unchanged (additive field only).
+        assert {"capsules", "bytes", "note"} <= drift.keys()
+
+    def test_drift_block_flags_a_truncated_store_scan(
+        self, db_path: Path, capsule_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from novafabric.server import quotas
+
+        for run_id in ("p1", "p2", "p3"):
+            dest = capsule_dir / run_id
+            dest.mkdir()
+            (dest / "capsule.yaml").write_text(f"run_id: {run_id}\n")
+            (dest / "blob.bin").write_bytes(b"x" * 16)
+        real = quotas.measure_capsule_store
+
+        def budgeted(cdir: Path) -> quotas.QuotaUsage:
+            return real(cdir, max_entries=2)
+
+        monkeypatch.setattr(
+            "novafabric.server.routes.usage.measure_capsule_store", budgeted
+        )
+        client = _client(_config(db_path))
+        body = client.get("/v0/usage").json()
+        assert body["drift"]["truncated"] is True
+        # Only the byte walk is budgeted, so the lower bound shows in the
+        # bytes: less than the three 16-byte blobs alone.
+        assert body["global"]["total_bytes"] < 3 * 16
+
     def test_member_sees_only_membership_workspaces_no_global(
         self, db_path: Path, capsule_dir: Path
     ) -> None:

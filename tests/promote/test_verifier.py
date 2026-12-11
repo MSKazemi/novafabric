@@ -354,6 +354,58 @@ def test_verify_check5_timestamp_ordering(
     assert result.exit_code == 7
 
 
+@pytest.mark.parametrize(
+    ("proposed_at", "approved_at"),
+    [
+        ("", "2030-01-01T00:00:00+00:00"),
+        (5, "2030-01-01T00:00:00+00:00"),
+        ("2030-01-01T00:00:00+00:00", "soon"),
+        # Later as text, an hour earlier as a time.
+        ("2030-01-01T10:00:00+00:00", "2030-01-01T11:00:00+02:00"),
+    ],
+)
+def test_verify_check5_compares_times_not_text(
+    tmp_path: Path,
+    proposer_key_path: Path,
+    proposer_cert_path: Path,
+    approver_key_path: Path,
+    approver_cert_path: Path,
+    proposed_at: object,
+    approved_at: object,
+) -> None:
+    policy_store = PolicyStore(tmp_path / "merkle.db")
+    bundle_store = PromoteBundleStore(tmp_path)
+    version = policy_store.put(_policy_json(["proposer"], ["approver"]))
+
+    proposal_pred = build_proposal_predicate(
+        capsule_id=CAPSULE_ID,
+        capsule_digest_hex="a" * 64,
+        target_env="staging",
+        justification="This is a valid justification with sufficient length.",
+        proposer_subject="proposer",
+        policy_version=str(version),
+    )
+    proposal_env = sign_promote_envelope(
+        json.dumps({**proposal_pred, "timestamp": proposed_at}).encode(),
+        PROPOSAL_PAYLOAD_TYPE,
+        proposer_key_path,
+        proposer_cert_path,
+    )
+    proposal_uuid = bundle_store.put_proposal(CAPSULE_ID, proposal_env)
+
+    approval_pred = build_approval_predicate(proposal_env, "approved", "approver")
+    approval_env = sign_promote_envelope(
+        json.dumps({**approval_pred, "timestamp": approved_at}).encode(),
+        APPROVAL_PAYLOAD_TYPE,
+        approver_key_path,
+        approver_cert_path,
+    )
+    bundle_store.put_approval(CAPSULE_ID, approval_env, proposal_uuid)
+
+    result = verify_sod(CAPSULE_ID, policy_store, bundle_store)
+    assert (result.passed, result.exit_code) == (False, 7)
+
+
 # ---------------------------------------------------------------------------
 # Missing approval → exit 8
 # ---------------------------------------------------------------------------

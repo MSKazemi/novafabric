@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -16,12 +18,14 @@ from novafabric.diff._wire import is_generic_wire, wire_request_view, wire_respo
 
 
 class CapsuleFileError(ValueError):
-    """A capsule's ``capsule.yaml`` or ``env.lock`` exists but cannot be read as one.
+    """A capsule entry exists but cannot be read.
 
-    Not readable, not UTF-8, not YAML, or YAML whose top level is not a mapping
-    (or, for ``env.lock``, whose compared ``python``/``host`` section is not a
-    mapping). The two capsules then cannot be compared: ``nova diff`` exits 2
-    in every output format, gate flag or not, and ``GET /api/diff`` answers 422
+    A record stream or an ``outputs/`` entry that cannot be listed or read, or a
+    ``capsule.yaml`` / ``env.lock`` that is not readable, not UTF-8, not YAML, or
+    YAML whose top level is not a mapping (or, for ``env.lock``, whose compared
+    ``python``/``host`` section is not a mapping). The two capsules then cannot
+    be compared: ``nova diff`` exits 2 in every output format, gate flag or not,
+    and ``GET /api/diff`` answers 422
     (ADR-0303 Amendment 2). Before, the parse error escaped as a traceback,
     which Python exits with 1 — the code reserved for "found a difference".
     A *missing* or empty file is not this error: older capsules lack fields,
@@ -75,6 +79,8 @@ def _read_jsonl(path: Path) -> tuple[list[dict[str, Any]], int]:
         raise CapsuleFileError(
             path, f"cannot be read ({exc}); a link is never followed"
         ) from exc
+    except OSError as exc:
+        raise _unreadable(path, exc) from exc
     for raw in data.splitlines():
         if not raw.strip():
             continue
@@ -90,17 +96,28 @@ def _read_jsonl(path: Path) -> tuple[list[dict[str, Any]], int]:
     return records, skipped
 
 
-def _file_hash(path: Path) -> str:
-    if not path.exists():
+def _unreadable(path: Path, exc: OSError) -> CapsuleFileError:
+    return CapsuleFileError(path, f"cannot be read ({exc.strerror or exc})")
+
+
+def _file_hash(capsule: Path, rel: str) -> str:
+    """Digest of capsule file *rel*; ``""`` when it is gone."""
+    # O_NOFOLLOW + O_NONBLOCK + a regular-file check on every component below the
+    # capsule (novafabric._capsule_fs): a file or directory swapped for a symlink
+    # or a FIFO after the walk is refused, not followed out of the capsule or
+    # blocked on. Streamed: an output can be large.
+    try:
+        with open_capsule_file(capsule, rel, operation="nova diff") as fh:
+            digest = hashlib.sha256()
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                digest.update(chunk)
+            return "sha256:" + digest.hexdigest()
+    except FileNotFoundError:
         return ""
-    # O_NOFOLLOW + O_NONBLOCK + a regular-file check (novafabric._capsule_fs): a
-    # file swapped for a symlink or a FIFO after the walk is refused, not
-    # followed out of the capsule or blocked on. Streamed: an output can be large.
-    with open_capsule_file(path.parent, path.name, operation="nova diff") as fh:
-        digest = hashlib.sha256()
-        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
-            digest.update(chunk)
-        return "sha256:" + digest.hexdigest()
+    except CapsuleEntryError as exc:
+        raise CapsuleFileError(capsule / rel, f"cannot be read ({exc})") from exc
+    except OSError as exc:
+        raise _unreadable(capsule / rel, exc) from exc
 
 
 def _output_files(capsule: Path) -> dict[str, Path]:
@@ -117,13 +134,26 @@ def _output_files(capsule: Path) -> dict[str, Path]:
     the walked set against ``_evidence_digests`` so the two cannot drift.
     """
     root = capsule / "outputs"
-    if root.is_symlink() or not root.is_dir():
-        return {}
-    return {
-        path.relative_to(capsule).as_posix(): path
-        for path in root.rglob("*")
-        if path.is_file() and not path.is_symlink()
-    }
+    found: dict[str, Path] = {}
+
+    def refuse(exc: OSError) -> None:
+        raise exc
+
+    # Not ``Path.rglob``: it skips a directory it cannot list, so the files in it
+    # would read as absent, and two runs could compare as unchanged.
+    try:
+        if not stat.S_ISDIR(os.lstat(root).st_mode):
+            return {}
+        for directory, _, names in os.walk(root, onerror=refuse):
+            for name in names:
+                path = Path(directory) / name
+                if stat.S_ISREG(os.lstat(path).st_mode):
+                    found[path.relative_to(capsule).as_posix()] = path
+    except FileNotFoundError:
+        return found
+    except OSError as exc:
+        raise _unreadable(Path(exc.filename or root), exc) from exc
+    return found
 
 
 def _load_yaml(path: Path) -> dict[str, Any]:
@@ -133,10 +163,10 @@ def _load_yaml(path: Path) -> dict[str, Any]:
         CapsuleFileError: the file exists but cannot be read, is not UTF-8, is
             not YAML, or its top level is not a mapping.
     """
-    if not path.exists() and not path.is_symlink():
-        return {}
     try:
         text = read_capsule_file(path.parent, path.name, operation="nova diff").decode("utf-8")
+    except FileNotFoundError:
+        return {}
     except CapsuleEntryError as exc:
         raise CapsuleFileError(path, f"cannot be read ({exc}); a link is never followed") from exc
     except OSError as exc:
@@ -228,8 +258,10 @@ class DiffEngine:
         """Structural diff of two capsules.
 
         Raises:
-            CapsuleFileError: a ``capsule.yaml`` or ``env.lock`` exists but is
-                unreadable or malformed, so the capsules cannot be compared.
+            CapsuleFileError: a record stream, an ``outputs/`` entry,
+                ``capsule.yaml`` or ``env.lock`` exists but cannot be read, or
+                one of the last two is malformed, so the capsules cannot be
+                compared.
         """
         manifest_a = _load_yaml(capsule_a / "capsule.yaml")
         manifest_b = _load_yaml(capsule_b / "capsule.yaml")
@@ -325,7 +357,13 @@ class DiffEngine:
                     resp_b = [resp_b, wire_response_view(b)]
                 req_changed = req_a != req_b or provider_changed or bool(changed_params)
                 resp_changed = resp_a != resp_b
-                changed = req_changed or resp_changed
+                # A call that started failing can keep the same request and choices
+                # (an embeddings call has none; a broken stream keeps its partial
+                # reply), so the recorded failure is compared too, as for tools.
+                status_changed = (a.get("status") == "error") != (
+                    b.get("status") == "error"
+                ) or _error_type(a) != _error_type(b)
+                changed = req_changed or resp_changed or status_changed
                 report.model_call_pairs.append({
                     "changed": changed,
                     "span_id": a.get("parent_span_id"),
@@ -336,6 +374,9 @@ class DiffEngine:
                     "provider_changed": provider_changed,
                     "params_changed": bool(changed_params),
                     "changed_params": changed_params,
+                    "status_changed": status_changed,
+                    "status_a": a.get("status"),
+                    "status_b": b.get("status"),
                     **_placeholders(a, b),
                 })
         return StreamComparison(
@@ -404,8 +445,8 @@ class DiffEngine:
         files_a = _output_files(capsule_a)
         files_b = _output_files(capsule_b)
         for rel in sorted(files_a.keys() | files_b.keys()):
-            h_a = _file_hash(files_a[rel]) if rel in files_a else ""
-            h_b = _file_hash(files_b[rel]) if rel in files_b else ""
+            h_a = _file_hash(capsule_a, rel) if rel in files_a else ""
+            h_b = _file_hash(capsule_b, rel) if rel in files_b else ""
             if h_a != h_b:
                 report.output_changes.append({
                     "path": rel,

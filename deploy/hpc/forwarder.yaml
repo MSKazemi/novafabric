@@ -1,9 +1,14 @@
 # NovaFabric HPC Hub → Kafka Forwarder Configuration
 #
-# The forwarder consumes from the NATS cluster hub aggregate stream,
-# signs batches via NovaSeal, and publishes signed envelopes to Kafka.
+# FUTURE DESIGN: no shipped component reads this file yet. There is no
+# `novafabric-forwarder` binary (collector/cmd/ has none), so nothing consumes
+# the hub aggregate stream, signs batches here, or publishes to Kafka. The
+# collector's `novaseal_batch_signer` processor is a different component: it is
+# configured in the OpenTelemetry Collector pipeline, not from this file.
 #
-# Environment variable substitution is supported for all ${...} values.
+# Intended design: consume from the NATS cluster hub aggregate stream, sign
+# batches via NovaSeal, and publish signed envelopes to Kafka, with environment
+# variable substitution for all ${...} values.
 
 cluster_id: "${NOVAFABRIC_CLUSTER_ID}"
 hub_address: "${NOVAFABRIC_HUB_ADDRESS}"

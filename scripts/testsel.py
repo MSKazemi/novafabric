@@ -164,13 +164,26 @@ def _gitdir() -> str:
     return "--git-dir=.git-private" if Path(REPO / ".git-private").exists() else "--git-dir=.git"
 
 
+class ChangedFilesError(RuntimeError):
+    """git could not list the changed paths, so no selection can be trusted."""
+
+
 def changed_files(base: str | None = None) -> list[str]:
-    """Changed paths: the working tree by default, or a diff against *base*."""
+    """Changed paths: the working tree by default, or a diff against *base*.
+
+    Raises :class:`ChangedFilesError` when git fails: its empty output would
+    otherwise read as "no changed files" and select nothing.
+    """
     if base:
         cmd = ["git", _gitdir(), "diff", "--name-only", base]
     else:
         cmd = ["git", _gitdir(), "status", "--porcelain"]
-    out = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, check=False).stdout
+    run = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, check=False)
+    if run.returncode != 0:
+        raise ChangedFilesError(
+            f"`{' '.join(cmd)}` exited {run.returncode}: {run.stderr.strip() or 'no message'}"
+        )
+    out = run.stdout
     if base:
         return [line.strip() for line in out.splitlines() if line.strip()]
     paths = []
@@ -584,7 +597,11 @@ def main() -> int:
         print(f"indexed {len(index)} test files", file=sys.stderr)
         return 0
 
-    paths = changed_files(base)
+    try:
+        paths = changed_files(base)
+    except ChangedFilesError as exc:
+        print(f"cannot list the changed files: {exc}", file=sys.stderr)
+        return 2
     mode = args[args.index("--mode") + 1] if "--mode" in args else "impact"
 
     if mode == "direct":

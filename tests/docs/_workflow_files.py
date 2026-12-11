@@ -50,10 +50,24 @@ def _ignored(repo: Path, rel_paths: list[str]) -> frozenset[str]:
     return frozenset(name for name in proc.stdout.split("\0") if name)
 
 
-def public_workflow_paths(repo: Path, pattern: str = "*.y*ml") -> list[Path]:
-    """Sorted workflow files under ``repo/.github/workflows`` that the git does not ignore."""
-    workflows = repo / ".github" / "workflows"
-    paths = sorted(workflows.glob(pattern))
+def _not_ignored(repo: Path, paths: list[Path]) -> list[Path]:
     rel = [path.relative_to(repo).as_posix() for path in paths]
     ignored = _ignored(repo, rel)
     return [path for path, name in zip(paths, rel, strict=True) if name not in ignored]
+
+
+def public_workflow_paths(repo: Path, pattern: str = "*.y*ml") -> list[Path]:
+    """Sorted workflow files under ``repo/.github/workflows`` that the git does not ignore."""
+    workflows = repo / ".github" / "workflows"
+    return _not_ignored(repo, sorted(workflows.glob(pattern)))
+
+
+def public_action_paths(repo: Path) -> list[Path]:
+    """Sorted action metadata files under ``repo/.github/actions`` that the git does not ignore.
+
+    GitHub reads a local action's metadata from ``action.yml`` or ``action.yaml`` in the
+    action's directory, at any depth under ``.github/actions/``.
+    """
+    actions = repo / ".github" / "actions"
+    found = {*actions.glob("**/action.yml"), *actions.glob("**/action.yaml")}
+    return _not_ignored(repo, sorted(found))

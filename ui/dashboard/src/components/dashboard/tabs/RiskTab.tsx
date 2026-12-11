@@ -24,10 +24,14 @@ function StatusChip({ status }: { status: string }) {
   return <span className="font-mono text-[10px] uppercase" style={{ color: tone }}>{status}</span>;
 }
 
-function ResultCard({ title, children }: { title: string; children: React.ReactNode }) {
+type Check = 'assure' | 'scan' | 'diagnose' | 'classify';
+
+function ResultCard({ title, runId, children }: { title: string; runId: string; children: React.ReactNode }) {
   return (
     <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] p-3 text-xs space-y-1">
-      <div className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)]">{title}</div>
+      <div className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)]">
+        {title} <span className="normal-case font-mono">· run {runId}</span>
+      </div>
       {children}
     </div>
   );
@@ -36,9 +40,19 @@ function ResultCard({ title, children }: { title: string; children: React.ReactN
 export default function RiskTab({ onNavigate }: { onNavigate?: (t: Tab) => void }) {
   const [runId, setRunId] = useUrlState('run_id', '');
   const [vocabularies, setVocabularies] = useState<Array<{ framework: string; version: string; reference: string }>>([]);
+  // A failed read is not "no vocabularies": say it failed.
+  const [vocabError, setVocabError] = useState<string | null>(null);
 
   useEffect(() => {
-    api.governanceVocabularies().then((r) => setVocabularies(r.vocabularies ?? [])).catch(() => {});
+    api.governanceVocabularies()
+      .then((r) => {
+        if (r.ok === false) {
+          setVocabError('the server reported a failure (ok: false)');
+          return;
+        }
+        setVocabularies(r.vocabularies ?? []);
+      })
+      .catch((e: unknown) => setVocabError(e instanceof Error ? e.message : String(e)));
   }, []);
 
   const assure = useMutation((rid: string) => api.assureRun(rid), { silentSuccess: true });
@@ -48,6 +62,16 @@ export default function RiskTab({ onNavigate }: { onNavigate?: (t: Tab) => void 
 
   const rid = runId.trim();
   const disabled = !rid;
+
+  // The run each check was last started for. A result is shown only while the Run ID
+  // field still names that run, and its card names it: after the field changes, a
+  // result for the previous run must not sit unlabelled beside one for the new run.
+  const [ranFor, setRanFor] = useState<Record<Check, string>>({ assure: '', scan: '', diagnose: '', classify: '' });
+  const start = (check: Check, run: () => unknown) => {
+    setRanFor((prev) => ({ ...prev, [check]: rid }));
+    run();
+  };
+  const shows = (check: Check) => ranFor[check] !== '' && ranFor[check] === rid;
 
   return (
     <TabShell
@@ -66,10 +90,10 @@ export default function RiskTab({ onNavigate }: { onNavigate?: (t: Tab) => void 
             className={`${FIELD_EDGE} w-64 px-2 py-1 text-xs font-mono rounded bg-[var(--color-bg)] text-[var(--color-text)]`}
           />
         </label>
-        <ActionButton onClick={() => assure.run(rid)} pending={assure.pending} disabled={disabled} variant="primary">Assure</ActionButton>
-        <ActionButton onClick={() => scan.run(rid)} pending={scan.pending} disabled={disabled}>Scan secrets</ActionButton>
-        <ActionButton onClick={() => diagnose.run(rid)} pending={diagnose.pending} disabled={disabled}>Diagnose</ActionButton>
-        <ActionButton onClick={() => classify.run(rid)} pending={classify.pending} disabled={disabled}>Classify</ActionButton>
+        <ActionButton onClick={() => start('assure', () => assure.run(rid))} pending={assure.pending} disabled={disabled} variant="primary">Assure</ActionButton>
+        <ActionButton onClick={() => start('scan', () => scan.run(rid))} pending={scan.pending} disabled={disabled}>Scan secrets</ActionButton>
+        <ActionButton onClick={() => start('diagnose', () => diagnose.run(rid))} pending={diagnose.pending} disabled={disabled}>Diagnose</ActionButton>
+        <ActionButton onClick={() => start('classify', () => classify.run(rid))} pending={classify.pending} disabled={disabled}>Classify</ActionButton>
         {onNavigate && (
           <ActionButton onClick={() => onNavigate('runs')} variant="ghost" size="sm">Browse runs →</ActionButton>
         )}
@@ -77,8 +101,8 @@ export default function RiskTab({ onNavigate }: { onNavigate?: (t: Tab) => void 
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
         {/* Assurance */}
-        {assure.result && (
-          <ResultCard title="OWASP LLM Assurance">
+        {assure.result && shows('assure') && (
+          <ResultCard title="OWASP LLM Assurance" runId={ranFor.assure}>
             <div className="flex items-center gap-3 mb-1">
               <StatusChip status={assure.result.overall_status ?? (assure.result.ok ? 'ok' : 'stub')} />
               <span className="text-[10px] text-[var(--color-text-faint)]">
@@ -96,8 +120,8 @@ export default function RiskTab({ onNavigate }: { onNavigate?: (t: Tab) => void 
         )}
 
         {/* Scan secrets */}
-        {scan.result && (
-          <ResultCard title="Secret / PII scan">
+        {scan.result && shows('scan') && (
+          <ResultCard title="Secret / PII scan" runId={ranFor.scan}>
             <div className="flex items-center gap-3 mb-1">
               <span className={scan.result.triggered ? 'text-[var(--color-status-failure)]' : 'text-[var(--color-status-success)]'}>
                 {scan.result.findings_count?.total ?? 0} findings
@@ -114,8 +138,8 @@ export default function RiskTab({ onNavigate }: { onNavigate?: (t: Tab) => void 
         )}
 
         {/* Diagnose */}
-        {diagnose.result && (
-          <ResultCard title="Failure attribution">
+        {diagnose.result && shows('diagnose') && (
+          <ResultCard title="Failure attribution" runId={ranFor.diagnose}>
             {diagnose.result.ok
               ? <pre className="whitespace-pre-wrap font-mono text-[10px] text-[var(--color-text-muted)] max-h-60 overflow-auto">{JSON.stringify(diagnose.result.attribution, null, 2)}</pre>
               : <p className="text-[var(--color-status-failure)]">{diagnose.result.error}</p>}
@@ -123,8 +147,8 @@ export default function RiskTab({ onNavigate }: { onNavigate?: (t: Tab) => void 
         )}
 
         {/* Classify */}
-        {classify.result && (
-          <ResultCard title="Risk-tier classification">
+        {classify.result && shows('classify') && (
+          <ResultCard title="Risk-tier classification" runId={ranFor.classify}>
             <pre className="whitespace-pre-wrap font-mono text-[10px] text-[var(--color-text-muted)] max-h-60 overflow-auto">{JSON.stringify(classify.result.result, null, 2)}</pre>
           </ResultCard>
         )}
@@ -133,7 +157,11 @@ export default function RiskTab({ onNavigate }: { onNavigate?: (t: Tab) => void 
       {/* Vocabularies reference */}
       <section className="rounded border border-[var(--color-border)] p-4 space-y-2">
         <h3 className="text-xs font-semibold text-[var(--color-text-muted)] uppercase tracking-wider">Classification vocabularies</h3>
-        {vocabularies.length === 0 ? (
+        {vocabError ? (
+          <p role="alert" className="text-xs text-[var(--color-status-failure)]">
+            Could not load the vocabularies ({vocabError}).
+          </p>
+        ) : vocabularies.length === 0 ? (
           <p className="text-xs text-[var(--color-text-faint)]">No vocabularies loaded.</p>
         ) : (
           <div className="flex flex-wrap gap-2">

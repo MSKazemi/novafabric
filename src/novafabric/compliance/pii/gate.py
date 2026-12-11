@@ -75,6 +75,40 @@ def _hmac_subject(pepper: bytes, subject_id: str) -> str:
     return "sha256:" + mac.hexdigest()
 
 
+def _merge_regions(text: str, spans: list[PIISpan]) -> list[tuple[int, int, str]]:
+    """Union overlapping *spans* into disjoint ``(start, end, entity)`` regions.
+
+    Detectors report overlapping matches: the default regex patterns match a
+    10-digit run inside an e-mail local part as a PHONE, and Presidio reports a
+    URL inside an e-mail address. Replacing such spans one by one, each with
+    indices into the *original* text, cut the second replacement at the wrong
+    place in the already-rewritten string, so part of the wider match (the
+    e-mail's ``@domain``) stayed in the output in plaintext. Each region keeps
+    every entity type it covers, joined with ``+`` in detection order.
+
+    Raises:
+        ValueError: a span lies outside *text* or is empty or inverted — a
+            broken detector, which the gate reports as a scan failure rather
+            than redacting the wrong characters.
+    """
+    for span in spans:
+        if span.start < 0 or span.end > len(text) or span.end <= span.start:
+            raise ValueError(
+                f"detector returned an invalid span [{span.start}, {span.end}) "
+                f"for a {len(text)}-character value"
+            )
+    regions: list[tuple[int, int, list[str]]] = []
+    for span in sorted(spans, key=lambda s: (s.start, -s.end)):
+        if regions and span.start < regions[-1][1]:
+            start, end, entities = regions[-1]
+            if span.entity_type not in entities:
+                entities.append(span.entity_type)
+            regions[-1] = (start, max(end, span.end), entities)
+        else:
+            regions.append((span.start, span.end, [span.entity_type]))
+    return [(start, end, "+".join(entities)) for start, end, entities in regions]
+
+
 def _redact_text(
     text: str,
     spans: list[PIISpan],
@@ -83,18 +117,28 @@ def _redact_text(
 ) -> tuple[str, list[tuple[PIISpan, str]]]:
     """Replace PII spans in *text* with ``[REDACTED:<hmac>:<type>]`` tokens.
 
-    Returns the redacted text and a list of ``(span, replacement)`` pairs.
-    Spans are applied right-to-left to preserve indices.
+    Overlapping spans are first merged into one region (see
+    :func:`_merge_regions`), so every character any span covers is replaced.
+    Returns the redacted text and one ``(span, replacement)`` pair per detected
+    span; spans merged into one region share that region's token.
     """
     subject_hmac = _hmac_subject(pepper, subject_id)
+    regions = _merge_regions(text, spans)
+    pieces: list[str] = []
+    cursor = 0
+    tokens: list[tuple[int, int, str]] = []
+    for start, end, entity in regions:
+        token = f"[REDACTED:{subject_hmac}:{entity}]"
+        pieces.append(text[cursor:start])
+        pieces.append(token)
+        cursor = end
+        tokens.append((start, end, token))
+    pieces.append(text[cursor:])
     replacements: list[tuple[PIISpan, str]] = []
-    result = text
-    # Sort spans right-to-left so earlier replacements don't shift later indices.
-    for span in sorted(spans, key=lambda s: s.start, reverse=True):
-        token = f"[REDACTED:{subject_hmac}:{span.entity_type}]"
-        result = result[: span.start] + token + result[span.end :]
+    for span in sorted(spans, key=lambda s: (s.start, -s.end)):
+        token = next(t for start, end, t in tokens if start <= span.start < end)
         replacements.append((span, token))
-    return result, replacements
+    return "".join(pieces), replacements
 
 
 def _walk_and_redact(
@@ -181,8 +225,10 @@ class PIIDetectionGate:
             detector: :class:`PIIDetector` to use.
             pepper: HMAC pepper bytes.  If ``None``, read from ``NOVA_PII_PEPPER``
                     env var.  **Never pass the pepper through config files or capsules.**
-            field_paths: Dot-notation field paths to scan.  If ``None``, scan all
-                         string leaves in the payload.
+            field_paths: Reserved; **not applied yet**.  The gate always scans
+                         every string leaf in the payload, whatever is passed
+                         here (scanning less than asked would leave PII
+                         unredacted).  Passing a value logs one warning.
             legal_basis: Legal basis string recorded in the manifest.
             legal_hold_dir: Directory for legal-hold staging files.
                             Defaults to ``$NOVAFABRIC_HOME/legal_hold/`` or
@@ -197,6 +243,15 @@ class PIIDetectionGate:
                     "The pepper must not appear in config files or capsules."
                 )
             pepper = raw.encode("utf-8")
+
+        if field_paths is not None:
+            logger.warning(
+                "pii_gate_field_paths_not_applied",
+                extra={
+                    "event": "pii_gate_field_paths_not_applied",
+                    "field_path_count": len(field_paths),
+                },
+            )
 
         self._detector = detector
         self._pepper = pepper

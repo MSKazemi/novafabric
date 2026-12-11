@@ -19,6 +19,7 @@ from typing import Annotated, Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from novafabric.a2a.card import (
     A2ACardError,
@@ -41,12 +42,17 @@ err_console = Console(stderr=True)
 
 def _load(path: Path, what: str) -> dict[str, Any]:
     if not path.is_file():
-        err_console.print(f"[red]{what} not found:[/red] {path}")
+        err_console.print(f"[red]{what} not found:[/red] {escape(str(path))}")
         raise typer.Exit(2)
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        err_console.print(f"[red]Could not read {what.lower()}:[/red] {exc}")
+        # The facet is written back indented, which recurses in Python and fails
+        # at far shallower nesting than parsing does. The extra levels cover the
+        # ones the facet adds around the card.
+        json.dumps([[[[doc]]]], indent=2)
+    # ValueError covers bad JSON, bad UTF-8 and an oversized integer.
+    except (OSError, ValueError, RecursionError) as exc:
+        err_console.print(f"[red]Could not read {what.lower()}:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict):
         err_console.print(f"[red]{what} must be a JSON object.[/red]")
@@ -78,20 +84,24 @@ def capture(
     doc = _load(card, "Card")
     try:
         facet = build_facet(doc, well_known_url=well_known_url, a2a_version=a2a_version)
-    except A2ACardError as exc:
-        err_console.print(f"[red]Cannot build the card facet:[/red] {exc}")
+    # ValueError: A2ACardError, or a string that cannot be encoded (lone surrogate).
+    except ValueError as exc:
+        err_console.print(f"[red]Cannot build the card facet:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
     if outputs is not None:
         written = write_portable_export(facet, outputs)
+        # ``Path(".").name`` is empty: record the bare name, not "/<name>".
         facet = facet.model_copy(
-            update={"portable_export": f"{outputs.name}/{written.name}"}
+            update={"portable_export": (Path(outputs.name) / written.name).as_posix()}
         )
 
     payload = facet.model_dump(exclude_none=True)
     if out is not None:
         out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        console.print(f"[green]Captured[/green] {facet.card_fingerprint} -> {out}")
+        console.print(
+            f"[green]Captured[/green] {facet.card_fingerprint} -> {escape(str(out))}"
+        )
     else:
         emit_json(json.dumps(payload))
 
@@ -120,7 +130,7 @@ def verify(
             facet = A2ACardFacet.model_validate(doc)
         result = verify_facet(facet)
     except (A2ACardError, ValueError) as exc:
-        err_console.print(f"[red]Invalid a2a_card facet:[/red] {exc}")
+        err_console.print(f"[red]Invalid a2a_card facet:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
     emit_json(json.dumps(result.model_dump()))

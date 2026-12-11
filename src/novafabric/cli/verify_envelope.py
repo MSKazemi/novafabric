@@ -56,6 +56,28 @@ def _load_public_key(key_path: Path) -> Ed25519PublicKey:
     return loaded
 
 
+def _shape_error(env: object) -> str | None:
+    """Why ``env`` is not a DSSE envelope :func:`dsse_verify` can read, or ``None``.
+
+    ``dsse_verify`` indexes the parsed JSON directly, so a list, a non-string
+    ``payloadType``/``payload`` or a non-object signature raised ``TypeError``
+    or ``AttributeError`` — a traceback rather than a failed verification.
+    """
+    if not isinstance(env, dict):
+        return "not a DSSE envelope: the JSON is not an object"
+    if not isinstance(env.get("payloadType"), str) or not isinstance(env.get("payload"), str):
+        return "not a DSSE envelope: payloadType and payload must be strings"
+    signatures = env.get("signatures")
+    if (
+        not isinstance(signatures, list)
+        or not signatures
+        or not isinstance(signatures[0], dict)
+        or not isinstance(signatures[0].get("sig"), str)
+    ):
+        return "not a DSSE envelope: signatures[0] must be an object with a 'sig' string"
+    return None
+
+
 def verify_envelope_cmd(
     envelope: Annotated[Path, typer.Argument(help="Path to a DSSE envelope JSON file.")],
     key: Annotated[
@@ -78,6 +100,10 @@ def verify_envelope_cmd(
         except Exception:
             return False
 
+    shape_error = _shape_error(env)
+    if shape_error is not None:
+        console.print(f"[red]✗ envelope verification FAILED[/red]: {shape_error}")
+        raise typer.Exit(code=1)
     try:
         dsse_verify(env, _verify)
     except (ValueError, KeyError, IndexError) as exc:

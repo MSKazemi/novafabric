@@ -946,7 +946,7 @@ STORY = Flow(
              ("sitecustomize hooks", "sync · async · stream", "Responses API",
               "1 logical record/call"), "cap"),
         Node("scan", 406, 84, 170, 116, "Secret scan",
-             ("SecretScannerV0", "redact in place", "rule pack 0.7.0",
+             ("SecretScannerV0", "redact in place", "rule pack 0.8.0",
               "+ maskers (opt-in)"), "warn"),
         Node("capsule", 598, 84, 170, 264, "Run Capsule",
              ("capsule.yaml", "model-calls.jsonl", "tool-calls.jsonl", "trace.jsonl",

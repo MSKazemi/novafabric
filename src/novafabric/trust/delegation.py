@@ -131,6 +131,7 @@ def issue_grant(
     """
     if granter_key.public_key().public_bytes_raw() != granter.public_key:
         raise DelegationError("granter_key does not match granter.public_key")
+    _parse_expiry(not_after)  # never sign a grant no verifier can read
     scope_list = sorted(set(scope))
     payload = _signing_payload(
         granter_id=granter.id,
@@ -153,9 +154,22 @@ def issue_grant(
     )
 
 
-def _parse_expiry(value: str) -> datetime:
-    dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+def _as_utc(dt: datetime) -> datetime:
+    """*dt* as an aware datetime; a naive one is read as UTC, like a naive ``not_after``."""
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _parse_expiry(value: str) -> datetime:
+    """Parse an ISO-8601 ``not_after``; an unparseable value is a :class:`DelegationError`.
+
+    It used to escape as a bare ``ValueError``, which a caller catching the
+    documented ``DelegationError`` did not handle.
+    """
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (ValueError, AttributeError) as exc:
+        raise DelegationError(f"not_after {value!r} is not an ISO-8601 time") from exc
+    return _as_utc(dt)
 
 
 def verify_delegation_chain(
@@ -169,9 +183,12 @@ def verify_delegation_chain(
     Raises:
         DelegationError: on an empty chain, an untrusted root, a bad signature,
             broken key/identity linkage, scope escalation, or an expired /
-            parent-outliving grant.
+            parent-outliving grant, or an unparseable ``not_after``.
+
+    A naive *now* is read as UTC (comparing it with an aware expiry used to
+    raise ``TypeError``).
     """
-    now = now or datetime.now(timezone.utc)
+    now = _as_utc(now) if now is not None else datetime.now(timezone.utc)
     grants = chain.grants
     if not grants:
         raise DelegationError("empty delegation chain: nothing to verify")

@@ -1,9 +1,23 @@
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from .worm import IntegrityResult, WormEntry, WormReceipt
+from .worm import (
+    HASH_CHUNK_BYTES,
+    SHA256_METADATA_KEY,
+    IntegrityResult,
+    WormEntry,
+    WormReceipt,
+    compare_digest_result,
+    sha256_of_chunks,
+    unverified_result,
+)
+
+
+class WormListingIncompleteError(Exception):
+    """An S3 listing could not be followed to its last page."""
 
 
 class S3WormAdapter:
@@ -30,6 +44,8 @@ class S3WormAdapter:
             Body=data,
             ObjectLockMode="COMPLIANCE",
             ObjectLockRetainUntilDate=locked_until,
+            # verify_integrity compares the content against this digest.
+            Metadata={SHA256_METADATA_KEY: hashlib.sha256(data).hexdigest()},
         )
         return WormReceipt(
             capsule_id=capsule_id,
@@ -51,27 +67,65 @@ class S3WormAdapter:
         )
 
     def list(self, prefix: str | None = None) -> list[WormEntry]:
+        """Every object under *prefix*, across all ``ListObjectsV2`` pages.
+
+        One call returns at most 1,000 keys; the rest were silently dropped before.
+
+        Raises:
+            WormListingIncompleteError: a page says it is truncated but gives no
+                continuation token, or repeats one already followed.
+        """
         kwargs: dict[str, Any] = {"Bucket": self._bucket}
         if prefix:
             kwargs["Prefix"] = prefix
-        resp = self._client.list_objects_v2(**kwargs)
         entries = []
-        for obj in resp.get("Contents", []):
-            lock_resp = self._client.get_object_retention(
-                Bucket=self._bucket, Key=obj["Key"]
-            )
-            entries.append(
-                WormEntry(
-                    capsule_id=obj["Key"],
-                    locked_until=lock_resp["Retention"]["RetainUntilDate"],
-                    size_bytes=obj["Size"],
+        seen_tokens: set[str] = set()
+        while True:
+            resp = self._client.list_objects_v2(**kwargs)
+            for obj in resp.get("Contents", []):
+                lock_resp = self._client.get_object_retention(
+                    Bucket=self._bucket, Key=obj["Key"]
                 )
-            )
-        return entries
+                entries.append(
+                    WormEntry(
+                        capsule_id=obj["Key"],
+                        locked_until=lock_resp["Retention"]["RetainUntilDate"],
+                        size_bytes=obj["Size"],
+                    )
+                )
+            if not resp.get("IsTruncated"):
+                return entries
+            token = resp.get("NextContinuationToken")
+            if not token or token in seen_tokens:
+                raise WormListingIncompleteError(
+                    f"bucket {self._bucket!r}: a truncated listing page "
+                    f"{'repeated its' if token else 'gave no'} continuation token "
+                    f"after {len(entries)} object(s)"
+                )
+            seen_tokens.add(token)
+            kwargs["ContinuationToken"] = token
 
     def verify_integrity(self, capsule_id: str) -> IntegrityResult:
+        """Stream-hash the object and compare it with the sha256 ``put`` stored.
+
+        ``ok`` only on a match. An object stored without that metadata is
+        ``unverified`` (its content was not checked), a different digest is a
+        ``mismatch``, and a failed request is an ``error``: none of them is ok.
+        """
         try:
-            self._client.head_object(Bucket=self._bucket, Key=capsule_id)
-            return IntegrityResult(capsule_id=capsule_id, ok=True)
+            head = self._client.head_object(Bucket=self._bucket, Key=capsule_id)
+            stored = (head.get("Metadata") or {}).get(SHA256_METADATA_KEY)
+            if not stored:
+                return unverified_result(capsule_id)
+            body = self._client.get_object(Bucket=self._bucket, Key=capsule_id)["Body"]
+            try:
+                actual = sha256_of_chunks(iter(lambda: body.read(HASH_CHUNK_BYTES), b""))
+            finally:
+                close = getattr(body, "close", None)
+                if callable(close):
+                    close()
         except Exception as exc:
-            return IntegrityResult(capsule_id=capsule_id, ok=False, error=str(exc))
+            return IntegrityResult(
+                capsule_id=capsule_id, ok=False, status="error", error=str(exc)
+            )
+        return compare_digest_result(capsule_id, str(stored), actual)

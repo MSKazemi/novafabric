@@ -135,8 +135,8 @@ def test_cli_unknown_evidence_type_exits_2(tmp_path: Path) -> None:
 
 
 def test_a_control_with_no_evidence_requirements_is_refused(tmp_path: Path) -> None:
-    # The engine scores a control with nothing to check as covered; a catalog
-    # must not be able to claim coverage that way.
+    # No capsule evidence can bear on a control with nothing to check, so the
+    # catalog is refused rather than scored.
     text = _GOOD.replace(
         "    evidence_requirements:\n      - evidence_type: model_calls\n"
         "        description: model-calls.jsonl present\n",

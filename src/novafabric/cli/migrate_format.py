@@ -41,6 +41,7 @@ import typer
 import yaml
 from pydantic import ValidationError
 from rich.console import Console
+from rich.markup import escape
 
 from novafabric._capsule_fs import CapsuleRequiredFileError, read_required_capsule_member
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
@@ -56,6 +57,10 @@ from novafabric.preservation.format_migration import (
 
 # soft_wrap: never hard-wrap paths or digests mid-token in error output.
 err_console = Console(stderr=True, soft_wrap=True)
+# Every dynamic part of a printed line (input values, stored record fields,
+# exception text that repeats them) goes through rich.markup.escape: a value
+# like "[/x]" is otherwise parsed as markup and raises MarkupError, and
+# "[bold]x" or "[link=…]x" silently changes what the line says.
 
 #: Spec §3 req. 5: every ``migrate-format`` output carries this line.
 BOUNDARY_LINE = (
@@ -135,8 +140,10 @@ def _load_from_capsule(ref: str) -> tuple[PreservationFacet, str | None]:
 def _load_from_file(path: Path) -> PreservationFacet:
     """Read a standalone preservation facet JSON document."""
     try:
-        data = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError) as exc:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        # UnicodeDecodeError is neither OSError nor JSONDecodeError: without it
+        # a non-UTF-8 file escaped as a traceback instead of exit 2.
         raise _InputError(f"cannot read facet file {path}: {exc}") from exc
     if not isinstance(data, dict):
         raise _InputError(f"facet file {path} must hold a JSON object")
@@ -153,7 +160,8 @@ def _validate_facet(data: dict[str, Any]) -> PreservationFacet:
 def _render_findings(verification: FormatMigrationVerification) -> None:
     for finding in verification.findings:
         err_console.print(
-            f"  [red]hop {finding.hop_index}[/red] {finding.code}: {finding.message}",
+            f"  [red]hop {finding.hop_index}[/red] {escape(str(finding.code))}: "
+            f"{escape(finding.message)}",
             highlight=False,
         )
 
@@ -173,7 +181,9 @@ def _check(facet: PreservationFacet, json_out: bool) -> int:
         reason = f"stored chain is malformed: {exc}"
         if json_out:
             typer.echo(json.dumps({"malformed_record": reason, "ok": False}, sort_keys=True))
-        err_console.print(f"[red]Format-migration chain BROKEN:[/red] {reason}", highlight=False)
+        err_console.print(
+            f"[red]Format-migration chain BROKEN:[/red] {escape(reason)}", highlight=False
+        )
         return EXIT_BROKEN
     verification = verify_format_migration_chain(hops, facet.original_root)
     if json_out:
@@ -200,7 +210,9 @@ def _write_output(facet: PreservationFacet, output: Path | None) -> None:
         raise _InputError(f"--output {output} already exists; refusing to overwrite") from exc
     except OSError as exc:
         raise _InputError(f"cannot write --output {output}: {exc}") from exc
-    err_console.print(f"Wrote updated preservation facet to {output}", highlight=False)
+    err_console.print(
+        f"Wrote updated preservation facet to {escape(str(output))}", highlight=False
+    )
 
 
 def _resolve_post_digest(post_digest: str | None, migrated_artifact: Path | None) -> str:
@@ -209,7 +221,14 @@ def _resolve_post_digest(post_digest: str | None, migrated_artifact: Path | None
     if migrated_artifact is not None:
         if not migrated_artifact.is_file():
             raise _InputError(f"--migrated-artifact {migrated_artifact} is not a file")
-        return _digest_file(migrated_artifact)
+        try:
+            return _digest_file(migrated_artifact)
+        except OSError as exc:
+            # A regular file can still be unreadable (permissions, I/O error);
+            # that is bad input (exit 2), not a traceback.
+            raise _InputError(
+                f"cannot read --migrated-artifact {migrated_artifact}: {exc}"
+            ) from exc
     assert post_digest is not None  # narrowed by the exactly-one check above
     return post_digest
 
@@ -246,7 +265,8 @@ def _run(
             existing = chain_from_facet(facet)
         except PreservationError as exc:
             err_console.print(
-                f"[red]Refused:[/red] stored chain is malformed: {exc}", highlight=False
+                f"[red]Refused:[/red] stored chain is malformed: {escape(str(exc))}",
+                highlight=False,
             )
             return EXIT_BROKEN
         hop = plan_next_hop(
@@ -259,7 +279,7 @@ def _run(
         )
         updated = append_format_migration(facet, hop)
     except BrokenMigrationChainError as exc:
-        err_console.print(f"[red]Refused:[/red] {exc}", highlight=False)
+        err_console.print(f"[red]Refused:[/red] {escape(str(exc))}", highlight=False)
         _render_findings(exc.verification)
         return EXIT_BROKEN
     except (ValueError, PreservationError) as exc:
@@ -267,8 +287,8 @@ def _run(
 
     _write_output(updated, output)
     err_console.print(
-        f"Recorded hop {len(existing)}: {hop.from_version} → {hop.to_version} "
-        f"(post_digest {hop.post_digest})",
+        f"Recorded hop {len(existing)}: {escape(hop.from_version)} → "
+        f"{escape(hop.to_version)} (post_digest {escape(hop.post_digest)})",
         highlight=False,
     )
     return EXIT_OK
@@ -397,7 +417,7 @@ def migrate_format_cmd(
             json_out=json_out,
         )
     except _InputError as exc:
-        err_console.print(f"[red]Error:[/red] {exc}", highlight=False)
+        err_console.print(f"[red]Error:[/red] {escape(str(exc))}", highlight=False)
         code = EXIT_USAGE
     err_console.print(f"[dim]{BOUNDARY_LINE}[/dim]", highlight=False)
     raise typer.Exit(code)

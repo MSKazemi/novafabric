@@ -5,10 +5,30 @@ from typing import Annotated, Optional
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from novafabric.report.generator import generate_report, generate_report_pdf
 
 console = Console()
+
+
+def _write_report(output: str, data: str | bytes) -> None:
+    """Write the rendered report to *output*, or exit 1 with a one-line reason.
+
+    A directory, a missing parent or an unwritable path used to end in a Python
+    traceback (``IsADirectoryError``, ``FileNotFoundError``, ``PermissionError``). Text
+    is written as UTF-8 whatever the locale: the HTML page declares ``charset=utf-8``.
+    The path is printed escaped, because Rich reads ``[...]`` in it as markup.
+    """
+    payload = data.encode("utf-8") if isinstance(data, str) else data
+    try:
+        with open(output, "wb") as fh:
+            fh.write(payload)
+    except OSError as exc:
+        reason = exc.strerror or exc.__class__.__name__
+        console.print(f"[red]Cannot write the report to {escape(output)}: {escape(reason)}[/red]")
+        raise typer.Exit(code=1) from exc
+    console.print(f"[green]Report written to {escape(output)}[/green]")
 
 
 class ReportFormat(str, Enum):
@@ -50,18 +70,16 @@ def report_cmd(
         try:
             pdf = generate_report_pdf()
         except RuntimeError as exc:
-            console.print(f"[red]{exc}[/red]")
+            # Escaped: the install hint names the compliance extra in square
+            # brackets, which Rich read as a style tag and dropped from the command.
+            console.print(f"[red]{escape(str(exc))}[/red]")
             raise typer.Exit(code=1) from exc
-        with open(output, "wb") as fb:
-            fb.write(pdf)
-        console.print(f"[green]Report written to {output}[/green]")
+        _write_report(output, pdf)
         return
 
     content = generate_report(format_.value)
     if output:
-        with open(output, "w") as f:
-            f.write(content)
-        console.print(f"[green]Report written to {output}[/green]")
+        _write_report(output, content)
     else:
         # Plain stdout, never the Rich console: it wraps at the terminal width and
         # reads `[...]` as markup, so piped HTML/JSON would differ from -o (cli-b-17).

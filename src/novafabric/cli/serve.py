@@ -21,6 +21,7 @@ from rich.panel import Panel
 
 from novafabric._paths import default_capsule_dir
 from novafabric.cli._extras import rich_install_command
+from novafabric.cli._markup import safe
 
 console = Console()
 
@@ -213,7 +214,7 @@ def serve_cmd(
     # reachable even when the [serve] extra is not installed.
     if non_loopback_bind_refused(host, insecure=insecure):
         console.print(Panel(
-            f"[bold red]Refusing to bind to {host} without --insecure.[/bold red]\n\n"
+            f"[bold red]Refusing to bind to {safe(host)} without --insecure.[/bold red]\n\n"
             "The dashboard authenticates with a token but is designed for "
             "single-machine use. If you really need a non-localhost bind, pass "
             "[bold]--insecure[/bold] and put it behind your own TLS terminator.",
@@ -243,7 +244,7 @@ def serve_cmd(
         # Not fatal — user might want to browse the registry alone.
         console.print(
             f"[yellow]warning:[/yellow] capsule directory does not exist: "
-            f"{resolved_capsule_dir} — `/api/runs` will return an empty list."
+            f"{safe(resolved_capsule_dir)} — `/api/runs` will return an empty list."
         )
 
     # ADR-0229 D2: refuse multi-tenant mode while any read-path store cannot
@@ -260,7 +261,7 @@ def serve_cmd(
         assert_multi_tenant_ready()
     except MultiTenancyUnavailableError as exc:
         console.print(Panel(
-            str(exc),
+            safe(exc),
             title="multi-tenant mode is not available",
             border_style="red",
         ))
@@ -276,7 +277,7 @@ def serve_cmd(
     try:
         check_tls_config(tls)
     except TlsConfigError as exc:
-        console.print(f"[bold red]TLS configuration error:[/bold red] {exc}")
+        console.print(f"[bold red]TLS configuration error:[/bold red] {safe(exc)}")
         raise typer.Exit(code=2) from None
     # The scheme the listener speaks, and an IPv6 literal in brackets.
     base_url = f"{'https' if tls.enabled else 'http'}://{_url_host(host)}:{port}"
@@ -304,7 +305,7 @@ def serve_cmd(
         try:
             tv5_router, tv5_layout_pipe = _build_tv5_router(token)
         except Exception as _e:  # noqa: BLE001
-            console.print(f"[yellow]warning:[/yellow] TV-5 router failed to mount: {_e}")
+            console.print(f"[yellow]warning:[/yellow] TV-5 router failed to mount: {safe(_e)}")
 
     # Build the app WITHOUT the static mount (mounted last, below).
     from novafabric.serve.capsule_watcher import WatcherConfigError  # noqa: PLC0415
@@ -327,7 +328,7 @@ def serve_cmd(
     except WatcherConfigError as exc:
         # A typo in NOVA_WATCHER_BACKEND/_INTERVAL used to become `auto`
         # silently (audit L27); refuse before binding the port instead.
-        console.print(f"[red]error:[/red] {exc}")
+        console.print(f"[red]error:[/red] {safe(exc)}")
         raise typer.Exit(code=2) from None
     if tv5_layout_pipe is not None:
         app.state.tv5_layout_pipe = tv5_layout_pipe  # exposed to seed endpoint
@@ -358,27 +359,27 @@ def serve_cmd(
     api_docs = f"{base_url}/api/docs"
     topo_url = f"{base_url}/topology/{query}"
 
-    topo_line = f"[bold]Topology:[/bold]  {topo_url}\n" if topology else ""
+    topo_line = f"[bold]Topology:[/bold]  {safe(topo_url)}\n" if topology else ""
     tv5_url = f"{base_url}/topology/{query}#tv5"
-    tv5_line = f"[bold]TV-5 3D:[/bold]   {tv5_url}\n" if tv5 else ""
+    tv5_line = f"[bold]TV-5 3D:[/bold]   {safe(tv5_url)}\n" if tv5 else ""
     if shown is not None:
-        token_note = f"\n[dim]Token also written to {token_path} (mode 0600).[/dim]\n"
+        token_note = f"\n[dim]Token also written to {safe(token_path)} (mode 0600).[/dim]\n"
     else:
         from novafabric.serve.auth import token_fingerprint
 
         token_note = (
             f"\n[bold]Token:[/bold]     fingerprint {token_fingerprint(token)}, not shown "
             "because stdout is not a terminal.\n"
-            f"[dim]Read it from {token_path} (mode 0600) and open "
+            f"[dim]Read it from {safe(token_path)} (mode 0600) and open "
             f"{escape(base_url)}/dashboard?token=<token>.[/dim]\n"
         )
     console.print(Panel(
         _EXPERIMENTAL_BANNER + "\n"
         f"[bold]Listening:[/bold] {escape(base_url)}\n"
-        f"[bold]Capsules:[/bold]  {resolved_capsule_dir}\n"
-        f"[bold]Registry:[/bold]  {db_path or _registry_db_path()}\n\n"
-        + f"[bold]Dashboard:[/bold] {printed_url}\n"
-        f"[bold]API docs:[/bold]  {api_docs}\n"
+        f"[bold]Capsules:[/bold]  {safe(resolved_capsule_dir)}\n"
+        f"[bold]Registry:[/bold]  {safe(db_path or _registry_db_path())}\n\n"
+        + f"[bold]Dashboard:[/bold] {safe(printed_url)}\n"
+        f"[bold]API docs:[/bold]  {safe(api_docs)}\n"
         + topo_line
         + tv5_line
         + token_note

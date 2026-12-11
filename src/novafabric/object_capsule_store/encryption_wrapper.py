@@ -61,6 +61,8 @@ import logging
 from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
+from pydantic import ValidationError
+
 from novafabric.object_capsule_store.cas import compute_sha256
 from novafabric.object_capsule_store.exceptions import CASMismatchError
 from novafabric.object_capsule_store.worm.base import WormAdapter, WormPutResult
@@ -255,6 +257,15 @@ class EncryptingAdapter(WormAdapter):
         Detection is by schema marker: a JSON object carrying all envelope
         fields with the expected AEAD algorithm tag.  Raw objects stored
         before encryption was enabled do not match and pass through.
+
+        A document that carries the markers but fails the envelope schema (a
+        missing ``wrapped_dek_b64``, an unknown ``envelope_version``, a field
+        of the wrong type) is not an envelope either, so it gets ``None`` too
+        and the caller's plaintext policy decides: refused by default with
+        :class:`PlaintextObjectRefusedError`. It used to escape as a bare
+        pydantic ``ValidationError`` that no documented ``Raises`` entry
+        names, and it aborted :func:`build_legacy_inventory` for the whole
+        store.
         """
         if not raw.lstrip()[:1] == b"{":
             return None
@@ -268,7 +279,10 @@ class EncryptingAdapter(WormAdapter):
             return None
         if parsed.get("algo") != _ENVELOPE_ALGO:
             return None
-        return EncryptedBlob.model_validate(parsed)
+        try:
+            return EncryptedBlob.model_validate(parsed)
+        except ValidationError:
+            return None
 
     def get_object(self, key: str) -> bytes:
         """Fetch *key* and decrypt its envelope.

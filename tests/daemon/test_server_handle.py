@@ -1,5 +1,9 @@
 import os
 import socket
+import struct
+import threading
+
+import pytest
 
 from novafabric.daemon import server as server_mod
 from novafabric.daemon.protocol import read_frame, write_frame
@@ -92,3 +96,49 @@ def test_reap_discards_exited_child(tmp_path):
             break
         time.sleep(0.02)
     assert pid not in d._active
+
+
+@pytest.mark.parametrize(
+    "body",
+    [b"not json", b"\xff\xfe", b"[1]", b"[" * 100_000],
+    ids=["not-json", "not-utf8", "not-an-object", "too-deeply-nested"],
+)
+def test_handle_survives_a_malformed_frame(tmp_path, monkeypatch, body):
+    monkeypatch.setattr(server_mod, "peer_uid_ok", lambda *_a, **_k: True)
+    d = _daemon(tmp_path)
+    a, b = socket.socketpair()
+    b.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1 << 20)
+    b.sendall(struct.pack(">I", len(body)) + body)
+    d._handle(a)  # an exception here would end serve_forever
+    assert a.fileno() == -1
+    b.close()
+
+
+def test_handle_drops_a_client_that_sends_no_request(tmp_path, monkeypatch):
+    monkeypatch.setattr(server_mod, "peer_uid_ok", lambda *_a, **_k: True)
+    monkeypatch.setattr(server_mod, "REQUEST_TIMEOUT_S", 0.1, raising=False)
+    d = _daemon(tmp_path)
+    a, b = socket.socketpair()
+    handler = threading.Thread(target=d._handle, args=(a,), daemon=True)
+    handler.start()
+    handler.join(timeout=5.0)
+    stalled = handler.is_alive()
+    b.close()
+    assert not stalled, "one silent client blocks the accept loop for everyone"
+
+
+def test_handle_hands_the_worker_a_blocking_socket(tmp_path, monkeypatch):
+    monkeypatch.setattr(server_mod, "peer_uid_ok", lambda *_a, **_k: True)
+    d = _daemon(tmp_path)
+    a, b = socket.socketpair()
+    seen = {}
+
+    def _fork():
+        seen["timeout"] = a.gettimeout()
+        return 4242
+
+    monkeypatch.setattr(server_mod.os, "fork", _fork)
+    write_frame(b, {"op": "capture", "argv": ["echo"]})
+    d._handle(a)
+    assert seen["timeout"] is None
+    b.close()

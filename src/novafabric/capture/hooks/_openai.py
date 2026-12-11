@@ -355,11 +355,10 @@ class OpenAIHook:
             status="error" if failed else "success",
         )
         record.update(
-            extract_request_attributes(kwargs, url=endpoint, gen_ai_system="openai")
+            extract_request_attributes(
+                kwargs, url=endpoint, gen_ai_system="openai", responses_api=True
+            )
         )
-        max_output = kwargs.get("max_output_tokens")
-        if isinstance(max_output, int) and not isinstance(max_output, bool):
-            record["gen_ai.request.max_tokens"] = max_output
         record["gen_ai.response.model"] = (
             _get(response, "model") or record["gen_ai.request.model"]
         )
@@ -509,7 +508,10 @@ class OpenAIHook:
             status="error",
         )
         record.update(
-            extract_request_attributes(kwargs, url=endpoint, gen_ai_system="openai")
+            extract_request_attributes(
+                kwargs, url=endpoint, gen_ai_system="openai",
+                responses_api=surface == "responses",
+            )
         )
         record["error"] = {
             "type": type(exc).__name__, "message": str(exc), "traceback_ref": None,

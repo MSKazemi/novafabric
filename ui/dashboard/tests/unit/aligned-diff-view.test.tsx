@@ -176,6 +176,28 @@ describe('buildAlignedComparison', () => {
   });
 });
 
+describe('model call status change', () => {
+  const statusOnly = (extra: Record<string, unknown>) => apiResponse({}, {
+    model_call_pairs: [{ changed: true, model_call_id_a: 'MC-1', model_call_id_b: 'MC-1', request_changed: false, response_changed: false, provider_changed: false, params_changed: false, changed_params: [], status_changed: true, ...extra }],
+    tool_call_pairs: [],
+    first_divergence: null,
+  });
+
+  it('names the status as what differs, also from the slim copy', () => {
+    const resp = statusOnly({ status_a: 'ok', status_b: 'error' });
+    for (const input of [resp, slimDiffResponse(resp)]) {
+      const row = buildAlignedComparison(input).rows.model_calls[0];
+      expect(row.aspects).toEqual(['status']);
+      expect(describeRow(row)).toBe('status ok → error');
+    }
+  });
+
+  it('says the error type changed when the status itself is the same', () => {
+    const row = buildAlignedComparison(statusOnly({ status_a: 'error', status_b: 'error' })).rows.model_calls[0];
+    expect(describeRow(row)).toBe('status error (error type changed)');
+  });
+});
+
 describe('slimDiffResponse', () => {
   it('keeps what the view reads: the same comparison from the slim copy', () => {
     for (const resp of [apiResponse(), IDENTICAL, apiResponse({ has_changes: true }, {

@@ -27,6 +27,9 @@ What it does not do
   the tools that generated code calls are not individually visible.
 * Managed (sub-)agents are recorded as spans inside the parent's capsule, not as capsules of
   their own, whichever thread runs them.
+* Another wrapped agent run from inside a captured run in the same thread (a tool that calls
+  ``other_agent.run(...)``) records its steps and tool calls into the open capsule, its spans
+  marked ``nested_run``; a nested ``stream=True`` run records its model calls only.
 
 smolagents is an **optional** dependency: this module imports without it and
 :func:`wrap_agent` raises :class:`ImportError` at call time.
@@ -72,6 +75,14 @@ TRACE_STREAM = "trace.jsonl"
 _in_flight: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "novafabric_smolagents_in_flight", default=False
 )
+#: The capsule that open ``run`` writes into, set wherever ``_in_flight`` is. A ``run`` of a
+#: *different* wrapped agent nested in it (a tool that runs another agent) records its steps and
+#: tool calls here; without it they were dropped, because that agent's own state has no capsule.
+_open_capture: contextvars.ContextVar[AdapterCapture | None] = contextvars.ContextVar(
+    "novafabric_smolagents_open_capture", default=None
+)
+#: Agent attribute listing every :class:`_RunState` whose step callbacks the agent carries.
+_STATES = "_novafabric_smolagents_states"
 
 
 def _iso(epoch: float | None) -> str:
@@ -95,12 +106,15 @@ class _RunState:
     def __init__(self) -> None:
         self.cap: AdapterCapture | None = None
         self.steps = 0
+        #: True while this agent's steps go to another agent's open capsule (a nested run).
+        self.nested_run = False
         self.lock = threading.Lock()
 
-    def reset(self, cap: Any) -> None:
+    def reset(self, cap: Any, *, nested_run: bool = False) -> None:
         with self.lock:
             self.cap = cap if isinstance(cap, AdapterCapture) else None
             self.steps = 0
+            self.nested_run = nested_run
 
     def release(self, cap: Any) -> bool:
         """Clear the state only if *cap* is still the active run: a late close of an earlier
@@ -108,7 +122,7 @@ class _RunState:
         with self.lock:
             if self.cap is not cap:
                 return False
-            self.cap, self.steps = None, 0
+            self.cap, self.steps, self.nested_run = None, 0, False
             return True
 
 
@@ -248,6 +262,17 @@ def _instrument_steps(
 
     for step_type in step_types:
         register(step_type, on_step)
+    try:  # which states already record this agent's steps (see _records_into)
+        setattr(agent, _STATES, (*getattr(agent, _STATES, ()), state))
+    except Exception:  # noqa: BLE001 - an agent refusing attributes only loses the dedup
+        pass
+
+
+def _records_into(agent: Any, cap: AdapterCapture, *, other_than: _RunState) -> bool:
+    """Whether another wrapped tree already writes *agent*'s steps into *cap* (it is also one of
+    that tree's managed agents), so a nested run must not record them a second time."""
+    states = getattr(agent, _STATES, ())
+    return any(s is not other_than and s.cap is cap for s in states if isinstance(s, _RunState))
 
 
 def _record_step(
@@ -260,6 +285,8 @@ def _record_step(
     end = getattr(timing, "end_time", None) or time.time()
     error = getattr(step, "error", None)
     attrs: dict[str, Any] = {"agent": agent_label, "step_type": kind, "managed_agent": managed}
+    if state.nested_run:
+        attrs["nested_run"] = True
     number = getattr(step, "step_number", None)
     if isinstance(number, int):
         attrs["step_number"] = number
@@ -454,7 +481,7 @@ def _wrap_root_run(
     @functools.wraps(original)
     def run(*args: Any, **kwargs: Any) -> Any:
         if _in_flight.get():
-            return original(*args, **kwargs)
+            return _run_nested(original, args, kwargs, agent, state)
         cap = begin_capture(framework=FRAMEWORK, run_name=name, data_dir=data_dir)
         cap.tags["entry_point"] = "run"
         cap.tags["stream"] = str(_wants_stream(args, kwargs)).lower()
@@ -462,7 +489,9 @@ def _wrap_root_run(
         state.reset(cap)
         handle = _Handle(cap, agent, state, managed)
         streaming = _wants_stream(args, kwargs)
+        opened = cap if isinstance(cap, AdapterCapture) else None
         token = _in_flight.set(True)
+        open_token = _open_capture.set(opened)
         try:
             result = original(*args, **kwargs)
         except BaseException as exc:
@@ -470,16 +499,63 @@ def _wrap_root_run(
             handle.finish()
             raise
         finally:
+            _open_capture.reset(open_token)
             _in_flight.reset(token)
         if streaming and inspect.isgenerator(result):
             closer = Closer(handle)
-            guarded: Iterator[Any] = guard_iterator(result, closer, _in_flight)
+            guarded: Iterator[Any] = guard_iterator(_exposing(result, opened), closer, _in_flight)
             close_when_collected(guarded, closer)
             return guarded
         handle.finish()
         return result
 
     agent.run = run
+
+
+def _run_nested(
+    original: Any, args: tuple[Any, ...], kwargs: dict[str, Any], agent: Any, state: _RunState
+) -> Any:
+    """A ``run`` started while a captured run is executing in this context: no second capsule.
+
+    A *different* wrapped agent (a tool that runs another agent) records its steps and tool
+    calls into the open capsule, its spans marked ``nested_run``. Its model calls already land
+    there through the wire hooks; before, its steps were dropped, because its own state had no
+    capsule. The same agent re-entered, an agent another tree records as a managed agent, and a
+    ``stream=True`` nested run (its generator can outlive the open capsule) keep recording as
+    they did: the first two already reach the open capsule, the last records model calls only.
+    """
+    outer = _open_capture.get()
+    if (
+        outer is None
+        or state.cap is not None
+        or _wants_stream(args, kwargs)
+        or _records_into(agent, outer, other_than=state)
+    ):
+        return original(*args, **kwargs)
+    state.reset(outer, nested_run=True)
+    try:
+        return original(*args, **kwargs)
+    finally:
+        state.release(outer)
+
+
+def _exposing(inner: Iterator[Any], cap: AdapterCapture | None) -> Iterator[Any]:
+    """Yield *inner*'s steps with *cap* exposed as the open capture while each is produced, as
+    ``guard_iterator`` sets ``_in_flight``; close *inner* however this ends."""
+    try:
+        while True:
+            token = _open_capture.set(cap)
+            try:
+                item = next(inner)
+            except StopIteration:
+                return
+            finally:
+                _open_capture.reset(token)
+            yield item
+    finally:
+        close = getattr(inner, "close", None)
+        if callable(close):
+            close()
 
 
 def _record_outcome(handle: _Handle, exc: BaseException) -> None:

@@ -778,6 +778,8 @@ def test_serve_governance_classify_never_answers_from_an_empty_manifest(
 
     runs = tmp_path / "runs"
     cap = _write_capsule(runs / RUN)
+    with (cap / "capsule.yaml").open("a") as manifest:  # the route needs a declared system
+        manifest.write("asset:\n  domain: general\n  description: a chat helper\n")
     client = TestClient(create_app(token="t", capsule_dir=runs, db_path=tmp_path / "r.db"))
     params = {"run_id": RUN}
     host = {"host": "127.0.0.1:4321", "Authorization": "Bearer t"}

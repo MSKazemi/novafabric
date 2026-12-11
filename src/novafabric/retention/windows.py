@@ -18,6 +18,11 @@ item's ``created_at``, or an absolute RFC 3339 date (``2031-01-01``).
 Calendar components are approximated deterministically: 1 year = 365 days,
 1 month = 30 days (documented in ``the private design/spec/retention-scheduler-v0.md``).
 All computation is UTC.
+
+A duration too large for :class:`~datetime.timedelta` is a :class:`WindowParseError`.
+A due date past the last representable instant (``created_at`` plus a long window
+such as ``P10000Y``) is :data:`NEVER_DUE`: the item is never due, so nothing is
+ever acted on because of an overflow.
 """
 
 from __future__ import annotations
@@ -32,6 +37,9 @@ _DURATION_RE = re.compile(
 )
 _DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
 
+#: Due date of a window that ends after ``datetime.max``: never reached, never due.
+NEVER_DUE = datetime.max.replace(tzinfo=timezone.utc)
+
 
 class WindowParseError(ValueError):
     """Raised when a retention window or duration string is malformed."""
@@ -43,23 +51,36 @@ def parse_iso_duration(value: str) -> timedelta:
     Years are approximated as 365 days and months as 30 days.
 
     Raises:
-        WindowParseError: if *value* is not a valid non-empty ISO-8601 duration.
+        WindowParseError: if *value* is not a valid non-empty ISO-8601 duration,
+            or is too large for a :class:`~datetime.timedelta` (more than
+            999,999,999 days, or a number Python will not convert).
     """
     m = _DURATION_RE.match(value)
     if m is None:
         raise WindowParseError(f"invalid ISO-8601 duration: {value!r}")
-    parts = {k: int(v) for k, v in m.groupdict().items() if v is not None}
-    if not parts:
-        raise WindowParseError(f"empty ISO-8601 duration: {value!r}")
-    return timedelta(
-        days=parts.get("years", 0) * 365
-        + parts.get("months", 0) * 30
-        + parts.get("weeks", 0) * 7
-        + parts.get("days", 0),
-        hours=parts.get("hours", 0),
-        minutes=parts.get("minutes", 0),
-        seconds=parts.get("seconds", 0),
-    )
+    try:
+        parts = {k: int(v) for k, v in m.groupdict().items() if v is not None}
+        if not parts:
+            raise WindowParseError(f"empty ISO-8601 duration: {value!r}")
+        return timedelta(
+            days=parts.get("years", 0) * 365
+            + parts.get("months", 0) * 30
+            + parts.get("weeks", 0) * 7
+            + parts.get("days", 0),
+            hours=parts.get("hours", 0),
+            minutes=parts.get("minutes", 0),
+            seconds=parts.get("seconds", 0),
+        )
+    except WindowParseError:
+        raise
+    except (OverflowError, ValueError) as exc:
+        # OverflowError: timedelta's 999,999,999-day limit. ValueError: int()'s
+        # digit limit. Both used to escape the RetentionBinding validator as a
+        # traceback instead of a malformed-binding error.
+        raise WindowParseError(
+            f"ISO-8601 duration out of range: {value[:64]!r}"
+            + ("..." if len(value) > 64 else "")
+        ) from exc
 
 
 def parse_window(value: str) -> timedelta | date:
@@ -86,11 +107,17 @@ def compute_due_at(window: str, created_at: datetime) -> datetime:
     """Return the UTC datetime at which an item created at *created_at* becomes due.
 
     Duration windows are measured from ``created_at``; absolute dates are due
-    at 00:00:00 UTC on that date.
+    at 00:00:00 UTC on that date. A due date beyond ``datetime.max`` (a long
+    window such as ``P10000Y``, or a far-future ``created_at`` in a manifest) is
+    :data:`NEVER_DUE` rather than an ``OverflowError``: one such item used to
+    abort the whole ``nova retention`` plan with a traceback.
     """
     parsed = parse_window(window)
     if isinstance(parsed, timedelta):
-        return _as_utc(created_at) + parsed
+        try:
+            return _as_utc(created_at) + parsed
+        except OverflowError:
+            return NEVER_DUE
     return datetime(parsed.year, parsed.month, parsed.day, tzinfo=timezone.utc)
 
 

@@ -12,6 +12,7 @@ export default function ApprovalsDialog({
   approvals,
   required,
   loading,
+  error = null,
   role,
   setRole,
   note,
@@ -24,6 +25,8 @@ export default function ApprovalsDialog({
   approvals: ApprovalRecord[];
   required: number;
   loading: boolean;
+  /** A failed approvals read: shown instead of a count, which is then unknown. */
+  error?: string | null;
   role: string;
   setRole: (v: string) => void;
   note: string;
@@ -51,16 +54,22 @@ export default function ApprovalsDialog({
           >×</button>
         </div>
 
-        {/* Approval count */}
-        <div className="text-xs text-[var(--color-text-muted)]">
-          {loading
-            ? 'Loading approvals…'
-            : `${approvals.length} approval${approvals.length === 1 ? '' : 's'} recorded / ${required} required`
-          }
-        </div>
+        {/* Approval count — or why it is unknown */}
+        {!loading && error ? (
+          <div role="alert" data-testid="approvals-load-error" className="text-xs text-[var(--color-status-failure)]">
+            {error}
+          </div>
+        ) : (
+          <div className="text-xs text-[var(--color-text-muted)]">
+            {loading
+              ? 'Loading approvals…'
+              : `${approvals.length} approval${approvals.length === 1 ? '' : 's'} recorded / ${required} required`
+            }
+          </div>
+        )}
 
         {/* Existing approvals list */}
-        {!loading && approvals.length > 0 && (
+        {!loading && !error && approvals.length > 0 && (
           <div className="rounded border border-[var(--color-border)] overflow-hidden">
             <table className="w-full text-[10px] font-mono">
               <thead className="bg-[var(--color-bg-sunken)] border-b border-[var(--color-border)]">

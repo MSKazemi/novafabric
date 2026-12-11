@@ -12,6 +12,7 @@ from typing import Any
 
 from novafabric import __version__
 from novafabric._hashutil import sha256_file_prefixed
+from novafabric._paths import abbreviate_home
 
 _DEFAULT_DENY_PATTERNS = [
     r"(?i).*api[_-]?key.*",
@@ -381,10 +382,12 @@ def _inference_facet() -> dict[str, Any]:
     return facet
 
 
-def capture_environment(created_at: str, run_id: str) -> dict[str, Any]:
+def capture_environment(
+    created_at: str, run_id: str, cwd: Path | None = None
+) -> dict[str, Any]:
     import socket
 
-    cwd = Path.cwd()
+    cwd = cwd or Path.cwd()
     pkg_manager, lock_kind = _detect_package_manager(cwd)
 
     best_effort_reasons: list[dict[str, str]] = []
@@ -430,7 +433,7 @@ def capture_environment(created_at: str, run_id: str) -> dict[str, Any]:
         cpu_count = 1
 
     py_ver = platform.python_version()
-    exe_path = sys.executable.replace(str(Path.home()), "~")
+    exe_path = abbreviate_home(sys.executable, str(Path.home()))
     impl = platform.python_implementation().lower()
     interpreter = "cpython" if impl == "cpython" else "pypy3"
 

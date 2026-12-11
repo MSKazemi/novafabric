@@ -78,6 +78,21 @@ class NovaSealUnavailable(ObjectCapsuleStoreError):
         self.cause = cause
 
 
+class WalDrainerAlreadyRunning(ObjectCapsuleStoreError):
+    """Raised by ``ObjectCapsuleStore.start_wal_drainer()`` while a drainer still runs.
+
+    A second drainer on the same store would only contend for the same WAL rows,
+    and its settings could silently differ from the first one's. Stop the
+    running drainer (``stop_wal_drainer()``) before starting another.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "a WAL drainer is already running on this store; "
+            "call stop_wal_drainer() before starting another"
+        )
+
+
 class CapsuleIntegrityError(ObjectCapsuleStoreError):
     """Raised when SHA-256 of fetched bytes does not match the chain-stored pin.
 
@@ -103,10 +118,12 @@ class WormPolicyViolation(ObjectCapsuleStoreError):
 class ChainIntegrityError(ObjectCapsuleStoreError):
     """Raised when manifest chain integrity verification fails on read (OQ-027).
 
-    Covers two failure modes:
+    Covers three failure modes:
     - Version gap or duplicate: the sequence {v1, v2, ...} is not contiguous.
     - Hash-chain break: ``prev_commit_hash`` of commit N+1 does not match
       SHA-256(serialised commit N).
+    - Foreign commit: a commit under this chain's prefix names another
+      tenant or run_id.
     """
 
     def __init__(self, tenant: str, run_id: str, reason: str) -> None:

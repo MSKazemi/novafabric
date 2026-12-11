@@ -317,6 +317,98 @@ class TestBounding:
         search = search_root_cause(cap, max_interventions=10_000)
         assert search.candidates_considered == 3
         assert search.bounded is False  # exhausted the (small) candidate set
+        assert "the search was exhaustive over this ranking" in search.note
+
+
+class TestUntestedCandidatesAreNotExhaustive:
+    """An INCONCLUSIVE attempt was never measured, so it cannot count as searched."""
+
+    def _patch_by_step(
+        self, monkeypatch: pytest.MonkeyPatch, verdicts: dict[str, Verdict]
+    ) -> None:
+        from novafabric.diagnose import verify as verify_mod
+
+        def _fake(capsule_dir, step, model_calls, original_outcome, base_dir):  # noqa: ANN001
+            return HypothesisVerification(
+                verdict=verdicts[step.step_id],
+                reason="patched for the exhaustiveness note",
+                hypothesis=step.as_dict(),
+                intervention=None,
+                original_outcome=original_outcome,
+                counterfactual_outcome=None,
+                intervened_capsule=None,
+                taxonomy=step.taxonomy,
+            )
+
+        monkeypatch.setattr(verify_mod, "_verify_step", _fake)
+
+    def test_all_inconclusive_is_not_called_exhaustive(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        cap = TestBounding()._three_root_capsule(tmp_path)
+        self._patch_by_step(
+            monkeypatch,
+            {"b": Verdict.INCONCLUSIVE, "c": Verdict.INCONCLUSIVE, "d": Verdict.INCONCLUSIVE},
+        )
+        search = search_root_cause(cap)
+        assert search.confirmed is None
+        assert search.bounded is False
+        assert search.candidates_considered == 3
+        assert "exhaustive over this ranking" not in search.note
+        assert "not exhaustive" in search.note
+        assert "3 of 3 causal-root candidate(s) could not be tested" in search.note
+        assert "only 0 were refuted by replay" in search.note
+
+    def test_mixed_refuted_and_inconclusive_counts_each(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        cap = TestBounding()._three_root_capsule(tmp_path)
+        self._patch_by_step(
+            monkeypatch,
+            {"b": Verdict.REFUTED, "c": Verdict.INCONCLUSIVE, "d": Verdict.REFUTED},
+        )
+        search = search_root_cause(cap)
+        assert search.confirmed is None
+        assert "1 of 3 causal-root candidate(s) could not be tested" in search.note
+        assert "only 2 were refuted by replay" in search.note
+        assert "not exhaustive" in search.note
+
+    def test_bounded_search_reports_its_untested_attempts(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        cap = TestBounding()._three_root_capsule(tmp_path)
+        self._patch_by_step(
+            monkeypatch,
+            {"b": Verdict.INCONCLUSIVE, "c": Verdict.REFUTED, "d": Verdict.REFUTED},
+        )
+        search = search_root_cause(cap, max_interventions=2)
+        assert search.bounded is True
+        assert "bounded, not exhaustive" in search.note
+        assert "1 of the 2 searched candidate(s) could not be tested" in search.note
+
+    def test_unmappable_tool_failure_through_the_real_engine(self, tmp_path: Path) -> None:
+        # A tool-call root cause is not auto-intervenable: no replay runs, the
+        # attempt is INCONCLUSIVE, and the note must not claim an exhaustive search.
+        cap = _write_capsule(
+            tmp_path,
+            "run-tool-only",
+            command=_script(tmp_path, _ALWAYS_FAIL_SCRIPT),
+            tool_calls=[
+                {
+                    "span_id": "t1",
+                    "tool_name": "http_post",
+                    "status": "error",
+                    "error": "request failed",
+                    "started_at": "2026-07-01T00:00:00Z",
+                }
+            ],
+        )
+        search = search_root_cause(cap, replays_base_dir=tmp_path / "replays")
+        assert [a.verdict for a in search.attempts] == [Verdict.INCONCLUSIVE]
+        assert search.confirmed is None
+        assert "exhaustive over this ranking" not in search.note
+        assert "1 of 1 causal-root candidate(s) could not be tested" in search.note
+        assert not (tmp_path / "replays").exists()
 
 
 class TestCli:

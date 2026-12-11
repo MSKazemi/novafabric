@@ -40,6 +40,14 @@ _ENV_NAME_PREFIXES = ("NOVAFABRIC_", "NOVA_")
 _EXTRA_MARKER_RE = re.compile(r"""extra\s*==\s*['"]([^'"]+)['"]""")
 _DIST_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*")
 
+#: Largest server config that is read into the bundle.
+MAX_CONFIG_BYTES = 1024 * 1024
+
+#: Largest size of the config with every alias written out, counted as one per
+#: node plus the length of each scalar. A file without aliases stays under twice
+#: its own size, so this only stops aliases that multiply what they repeat.
+_MAX_CONFIG_EXPANDED = 4 * MAX_CONFIG_BYTES
+
 #: Total byte budget for log content in the bundle (ADR-0187 bounded-log slice).
 MAX_LOG_BYTES = 5 * 1024 * 1024
 
@@ -165,6 +173,9 @@ def collect_recent_logs(
     Returns a mapping of bundle member name (``logs/<file>.log``) to text.
     When no eligible log files exist, the single member
     ``logs/README.txt`` records "no log files found" (honest empty state).
+    When an eligible file could not be read, or the byte budget was used up
+    before reaching it, or the directory could not be listed,
+    ``logs/README.txt`` says so instead of leaving it out silently.
     """
     if log_dir is None:
         env_dir = os.environ.get("NOVAFABRIC_LOG_DIR")
@@ -177,33 +188,54 @@ def collect_recent_logs(
 
     cutoff = time.time() - window_hours * 3600
     candidates: list[tuple[float, Path]] = []
+    left_out: list[str] = []
     try:
         if log_dir.is_dir():
-            for entry in log_dir.glob("*.log"):
+            # iterdir, not glob: glob reports an unlistable directory as empty.
+            for entry in log_dir.iterdir():
+                if not entry.name.endswith(".log"):
+                    continue
                 try:
                     info = entry.lstat()
                 except OSError:
+                    left_out.append(f"{entry.name}: could not be read")
                     continue
                 # lstat, not stat: a symlink (to a key, to /dev/zero) is skipped.
                 if stat_module.S_ISREG(info.st_mode) and info.st_mtime >= cutoff:
                     candidates.append((info.st_mtime, entry))
     except OSError:
         candidates = []
+        left_out = [f"{log_dir}: the log directory could not be listed"]
 
     members: dict[str, str] = {}
     budget = max_bytes
     for _mtime, entry in sorted(candidates, key=lambda item: item[0], reverse=True):
         if budget <= 0:
-            break
+            left_out.append(f"{entry.name}: the {max_bytes}-byte log limit was already used")
+            continue
         try:
             body, used = _redacted_tail(entry, budget)
         except OSError:
+            left_out.append(f"{entry.name}: could not be read")
             continue
         members[f"logs/{entry.name}"] = body
         budget -= used
-    if not members:
+    if left_out:
+        members[LOGS_README_MEMBER] = _left_out_readme(left_out)
+    elif not members:
         return {LOGS_README_MEMBER: _no_logs_readme(log_dir, window_hours)}
     return members
+
+
+#: How many left-out log files ``logs/README.txt`` names before it only counts them.
+_MAX_LEFT_OUT_LISTED = 100
+
+
+def _left_out_readme(left_out: list[str]) -> str:
+    listed = left_out[:_MAX_LEFT_OUT_LISTED]
+    if len(left_out) > len(listed):
+        listed = [*listed, f"and {len(left_out) - len(listed)} more"]
+    return "some recent logs are not in this bundle\n\n" + "\n".join(listed) + "\n"
 
 
 def _no_logs_readme(log_dir: Path, window_hours: int) -> str:
@@ -237,39 +269,83 @@ def _redacted_tail(path: Path, budget: int) -> tuple[str, int]:
             handle.seek(size - budget)
         data = handle.read(budget)
     text = data.decode("utf-8", errors="replace")
-    if truncated and "\n" in text:
-        # Drop the (possibly partial) first line after seeking mid-file.
-        text = text.split("\n", 1)[1]
+    if truncated:
+        # The first line after seeking mid-file is partial, and the line rules
+        # need its start (the key name): drop it, even when it is all there is.
+        text = text.partition("\n")[2]
     # A key body is only recognisable across lines, so this pass sees the whole tail.
     text = redact_private_key_blocks(text)
     lines = [redact_line(line) for line in text.splitlines()]
     body = "\n".join(lines) + ("\n" if lines else "")
     if truncated:
-        body = f"[truncated: showing the last {len(data)} of {size} bytes]\n" + body
+        shown = (
+            f"showing the last {len(data)}"
+            if body
+            else f"no complete line within the last {len(data)}"
+        )
+        body = f"[truncated: {shown} of {size} bytes]\n" + body
     return body, len(data)
+
+
+def _expands_beyond(root: yaml.Node, limit: int) -> bool:
+    """Whether *root*, with every alias followed, is larger than *limit*.
+
+    An alias is the same node object again, so walking the tree counts each
+    use. The walk stops at the limit, which also ends a self-referencing anchor.
+    """
+    pending: list[yaml.Node] = [root]
+    size = 0
+    while pending:
+        node = pending.pop()
+        size += 1
+        if isinstance(node, yaml.ScalarNode):
+            size += len(node.value)
+        elif isinstance(node, yaml.SequenceNode):
+            pending.extend(node.value)
+        elif isinstance(node, yaml.MappingNode):
+            for key, value in node.value:
+                pending.append(key)
+                pending.append(value)
+        if size > limit:
+            return True
+    return False
 
 
 def collect_redacted_config(
     config_path: Path | None = None,
     identity: LocalIdentity | None = None,
 ) -> str | None:
-    """Redacted server config YAML, or ``None`` if no config exists.
+    """Redacted server config YAML, or ``None`` if there is none to include.
 
     Every value whose key matches the deny patterns is replaced by
-    ``[REDACTED]``. An unparseable config is omitted entirely rather than
-    included raw (deny-by-default, ADR-0187 D3). Home paths, user names in
+    ``[REDACTED]``. A config that cannot be read, parsed or redacted is omitted
+    entirely rather than included raw (deny-by-default, ADR-0187 D3), and never
+    stops the bundle. The error text is dropped too: it can quote the file.
+    Home paths, user names in
     paths and this host's name are then scrubbed (:mod:`._scrub`) — on the
     parsed values, before dumping, because the YAML dumper may fold a long path
     across lines where a text-level rewrite would miss it.
     """
     path = config_path or DEFAULT_SERVER_CONFIG_PATH
-    if not path.exists():
-        return None
     try:
-        raw = yaml.safe_load(path.read_text())
-    except yaml.YAMLError:
+        if not stat_module.S_ISREG(path.stat().st_mode):
+            return None
+        with path.open("rb") as handle:
+            data = handle.read(MAX_CONFIG_BYTES + 1)
+        if len(data) > MAX_CONFIG_BYTES:
+            return None
+        text = data.decode("utf-8")
+        # Measured on the node graph, before values are built: a merge key
+        # (``<<: *a``) already multiplies while PyYAML constructs the mapping.
+        node = yaml.compose(text, Loader=yaml.SafeLoader)
+        if node is None or _expands_beyond(node, _MAX_CONFIG_EXPANDED):
+            return None
+        raw = yaml.safe_load(text)
+        if not isinstance(raw, dict):
+            return None
+        scrubbed = scrub_value(redact_value(raw), identity or LocalIdentity.current())
+        return yaml.safe_dump(scrubbed, sort_keys=True)
+    # ValueError: bad encoding, or a YAML value PyYAML cannot build (2026-13-01).
+    # RecursionError: a very deeply nested document.
+    except (OSError, ValueError, RecursionError, yaml.YAMLError):
         return None
-    if not isinstance(raw, dict):
-        return None
-    scrubbed = scrub_value(redact_value(raw), identity or LocalIdentity.current())
-    return yaml.safe_dump(scrubbed, sort_keys=True)

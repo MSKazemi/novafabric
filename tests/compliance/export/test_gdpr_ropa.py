@@ -79,12 +79,35 @@ class TestGDPRRoPAExporter:
         entry = GDPRRoPAExporter().build_ropa_entry(capsule_dir)
         assert "dsse_envelope_signing" not in entry.security_measures
 
-    def test_evidence_bundle_adds_integrity_measure(self, capsule_dir: Path) -> None:
+    def test_a_file_named_evidence_bundle_is_no_integrity_measure(
+        self, capsule_dir: Path
+    ) -> None:
+        """An empty ``{}`` named evidence_bundle.json listed an Art.30(1)(g) integrity
+        measure: nothing writes that file into a capsule, and nothing checked it."""
         from novafabric.compliance.export.gdpr_ropa import GDPRRoPAExporter
 
         (capsule_dir / "evidence_bundle.json").write_text("{}")
         entry = GDPRRoPAExporter().build_ropa_entry(capsule_dir)
-        assert "evidence_bundle_integrity" in entry.security_measures
+        assert entry.security_measures == []
+
+    def test_a_directory_named_evidence_bundle_is_no_integrity_measure(
+        self, capsule_dir: Path
+    ) -> None:
+        from novafabric.compliance.export.gdpr_ropa import GDPRRoPAExporter
+
+        (capsule_dir / "evidence_bundle.json").mkdir()
+        entry = GDPRRoPAExporter().build_ropa_entry(capsule_dir)
+        assert "evidence_bundle_integrity" not in entry.security_measures
+
+    def test_a_verifying_seal_is_the_only_listed_measure(
+        self, capsule_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from novafabric.compliance.export import gdpr_ropa
+
+        (capsule_dir / "evidence_bundle.json").write_text("{}")
+        monkeypatch.setattr(gdpr_ropa, "seal_is_valid_or_refuse", lambda _d: True)
+        entry = gdpr_ropa.GDPRRoPAExporter().build_ropa_entry(capsule_dir)
+        assert entry.security_measures == ["dsse_envelope_signing"]
 
     def test_personal_data_categories_from_redaction(
         self, capsule_dir_with_redaction: Path

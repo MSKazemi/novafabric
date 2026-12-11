@@ -11,7 +11,34 @@ import httpx
 
 from .models import JudgeResult
 
-_VERDICT_RE = re.compile(r'\b(PASS|FAIL|UNCERTAIN)\b', re.IGNORECASE)
+#: A reply that is one Markdown code fence, as local models often wrap their JSON.
+_FENCE_RE = re.compile(r"\A\s*```(?:json)?[ \t]*\n(.*?)\n[ \t]*```\s*\Z", re.DOTALL | re.IGNORECASE)
+#: Every verdict word in free text, inflections included; the group names the verdict.
+_VERDICT_WORD_RE = re.compile(
+    r"\b(?:(pass)(?:es|ed|ing)?|(fail)(?:s|ed|ing|ure)?|(uncertain))\b", re.IGNORECASE
+)
+#: A verdict stated on its own: starting a line or following a colon, and ending there.
+_STATED_RE = re.compile(
+    r"(?:^|:)[ \t*]*(pass|fail)[ \t*]*(?:[.!]|$)", re.IGNORECASE | re.MULTILINE
+)
+_NEGATION_RE = re.compile(r"\b(?:not|never|cannot)\b|n['’]t\b", re.IGNORECASE)
+
+
+def _verdict_from_text(text: str) -> str:
+    """The verdict of a reply that is not JSON; ``"uncertain"`` whenever in doubt.
+
+    The reply must use words of one verdict only. ``"pass"`` must also be stated on
+    its own with no negation in the reply; ``"fail"`` needs one of the two.
+    """
+    words = {m.group(m.lastindex or 0).lower() for m in _VERDICT_WORD_RE.finditer(text)}
+    stated = {m.group(1).lower() for m in _STATED_RE.finditer(text)}
+    negated = _NEGATION_RE.search(text) is not None
+    if words == {"pass"} and "pass" in stated and not negated:
+        return "pass"
+    if words == {"fail"} and ("fail" in stated or not negated):
+        return "fail"
+    return "uncertain"
+
 
 _SYSTEM_PROMPT = """\
 You are a strict evaluator. Your task is to judge whether an AI output meets the given criteria.
@@ -61,6 +88,8 @@ class LLMJudge:
         pass_threshold: float = 0.6,
         timeout: float = 30.0,
     ) -> None:
+        if k_samples < 1:
+            raise ValueError(f"k_samples must be at least 1, got {k_samples}")
         self.criteria = criteria
         self.model = model
         self._api_base = api_base
@@ -88,6 +117,9 @@ class LLMJudge:
         Makes K API calls to the configured model.
         Verdict is majority vote of K samples.
         Score = fraction of K samples voting "pass".
+
+        Raises :class:`LLMJudgeAPIError` when no sample call succeeds: nothing
+        was judged, so there is no verdict or score to return.
         """
         api_base = self.api_base
         api_key = os.environ.get(self.api_key_env, "")
@@ -100,17 +132,24 @@ class LLMJudge:
         t0 = time.monotonic()
         sample_verdicts: list[str] = []
         sample_rationales: list[str] = []
+        failed_calls: list[Exception] = []
 
         for _ in range(self.k_samples):
             try:
                 verdict, rationale = self._call_once(actual, expected, api_key, api_base)
             except Exception as exc:
                 # Single sample failure: record uncertain and continue
+                failed_calls.append(exc)
                 sample_verdicts.append("uncertain")
                 sample_rationales.append(f"API call failed: {exc}")
                 continue
             sample_verdicts.append(verdict)
             sample_rationales.append(rationale)
+
+        if len(failed_calls) == self.k_samples:
+            raise LLMJudgeAPIError(
+                f"all {self.k_samples} judge calls failed: {failed_calls[-1]}"
+            ) from failed_calls[-1]
 
         pass_count = sample_verdicts.count("pass")
         fail_count = sample_verdicts.count("fail")
@@ -189,15 +228,19 @@ class LLMJudge:
         content: str = data["choices"][0]["message"]["content"]
 
         # Try to parse JSON response
+        fenced = _FENCE_RE.match(content)
         try:
-            parsed = json.loads(content)
-            raw_verdict = str(parsed.get("verdict", "uncertain")).lower()
-            rationale = str(parsed.get("rationale", content))
-        except (json.JSONDecodeError, KeyError):
-            # Fallback: regex extraction
-            m = _VERDICT_RE.search(content)
-            raw_verdict = m.group(1).lower() if m else "uncertain"
+            parsed = json.loads(fenced.group(1) if fenced else content)
+        except json.JSONDecodeError:
+            raw_verdict = _verdict_from_text(content)
             rationale = content[:500]
+        else:
+            if isinstance(parsed, dict):
+                raw_verdict = str(parsed.get("verdict", "uncertain")).lower()
+                rationale = str(parsed.get("rationale", content))
+            else:
+                raw_verdict = "uncertain"
+                rationale = content[:500]
 
         # Normalise to allowed values
         if raw_verdict not in ("pass", "fail", "uncertain"):

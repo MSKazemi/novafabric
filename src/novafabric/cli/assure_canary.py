@@ -20,6 +20,7 @@ from typing import Annotated, Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from novafabric.assure._honesty import HONESTY_LINE
 from novafabric.assure.canary import CanaryError, record_canary_run
@@ -51,12 +52,17 @@ def record(
 ) -> None:
     """Record one canary replay of a pinned baseline."""
     if not run_doc.is_file():
-        err_console.print(f"[red]Run document not found:[/red] {run_doc}")
+        err_console.print(f"[red]Run document not found:[/red] {escape(str(run_doc))}")
         raise typer.Exit(2)
     try:
         doc: Any = json.loads(run_doc.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as exc:
+        err_console.print(
+            f"[red]Could not read the run document:[/red] {escape(str(run_doc))} is not UTF-8 text"
+        )
+        raise typer.Exit(2) from exc
     except (OSError, json.JSONDecodeError) as exc:
-        err_console.print(f"[red]Could not read the run document:[/red] {exc}")
+        err_console.print(f"[red]Could not read the run document:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict):
         err_console.print("[red]Run document must be a JSON object.[/red]")
@@ -86,13 +92,15 @@ def record(
             baseline_stack=baseline_stack,
         )
     except CanaryError as exc:
-        err_console.print(f"[red]Cannot record the canary run:[/red] {exc}")
+        err_console.print(f"[red]Cannot record the canary run:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
     payload = run.model_dump(exclude_none=True)
     if out is not None:
         out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        console.print(f"[green]Recorded[/green] {run.baseline_id} -> {out}")
+        console.print(
+            f"[green]Recorded[/green] {escape(run.baseline_id)} -> {escape(str(out))}"
+        )
     else:
         emit_json(json.dumps(payload))
 
@@ -110,6 +118,6 @@ def record(
 
     if run.alarm:
         err_console.print(
-            f"[red]ALARM:[/red] canary for {run.baseline_id} was not equivalent"
+            f"[red]ALARM:[/red] canary for {escape(run.baseline_id)} was not equivalent"
         )
         raise typer.Exit(1)

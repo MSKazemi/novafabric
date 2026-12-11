@@ -202,3 +202,95 @@ def test_the_runner_never_claims_a_kind_it_has_no_handler_for(store: JobStore) -
     finally:
         runner.stop()
     assert store.get(other.job_id).state is JobState.QUEUED
+
+
+def test_stop_keeps_the_lease_alive_while_jobs_drain(store: JobStore) -> None:
+    """A draining runner still holds its jobs: another runner sharing the
+    database must not see their leases expire and run them a second time."""
+    started = threading.Event()
+    release = threading.Event()
+
+    def handler(job: Job) -> dict:
+        started.set()
+        assert release.wait(timeout=30.0)
+        return {"ok": True}
+
+    runner = JobRunner(
+        store,
+        [JobHandler(kind="slow", fn=handler, idempotent=True)],
+        workers=1,
+        poll_interval=0.05,
+        lease_seconds=0.5,
+    )
+    job = store.enqueue("slow")
+    runner.start()
+    assert started.wait(timeout=30.0)
+    stopper = threading.Thread(target=runner.stop)
+    stopper.start()
+    try:
+        time.sleep(1.5)  # three lease lengths into the drain
+        assert store.expire_leases() == []
+    finally:
+        release.set()
+        stopper.join(timeout=30.0)
+    got = store.get(job.job_id)
+    assert got.state is JobState.SUCCEEDED
+    assert got.attempt == 1
+
+
+def test_restarted_runner_claims_and_runs(store: JobStore) -> None:
+    runner = JobRunner(
+        store,
+        [JobHandler(kind="k", fn=lambda job: {"ok": True}, idempotent=True)],
+        poll_interval=0.05,
+    )
+    runner.start()
+    runner.stop()
+    runner.start()
+    try:
+        job = store.enqueue("k")
+        _wait_for(
+            lambda: store.get(job.job_id).state is JobState.SUCCEEDED, timeout=10.0
+        )
+    finally:
+        runner.stop()
+
+
+def test_claim_outliving_stop_is_not_held_by_a_restarted_runner(
+    store: JobStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A poller stuck in ``claim`` past the join timeout comes back to a runner
+    with no pool; the job it claimed must not be heartbeated forever."""
+    claiming = threading.Event()
+    resume = threading.Event()
+    real_claim = store.claim
+
+    def slow_claim(*args: object, **kwargs: object) -> Job | None:
+        claiming.set()
+        assert resume.wait(timeout=30.0)
+        return real_claim(*args, **kwargs)  # type: ignore[arg-type]
+
+    runner = JobRunner(
+        store,
+        [JobHandler(kind="k", fn=lambda job: None, idempotent=True)],
+        workers=1,
+        poll_interval=0.05,
+        lease_seconds=0.5,
+    )
+    job = store.enqueue("k", max_attempts=2)
+    monkeypatch.setattr(store, "claim", slow_claim)
+    runner.start()
+    poller = runner._loop_thread
+    assert poller is not None and claiming.wait(timeout=30.0)
+    runner.stop(timeout=0.05)
+    resume.set()
+    poller.join(timeout=30.0)
+    monkeypatch.setattr(store, "claim", real_claim)
+    runner.start()
+    try:
+        # The abandoned lease expires and the job runs on its second attempt.
+        _wait_for(
+            lambda: store.get(job.job_id).state is JobState.SUCCEEDED, timeout=10.0
+        )
+    finally:
+        runner.stop()

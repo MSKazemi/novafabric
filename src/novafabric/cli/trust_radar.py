@@ -29,17 +29,25 @@ _VERDICT_STYLE = {"attested": "green", "partial": "yellow",
                   "critical": "red", "unsealed": "dim"}
 
 
-def _render(radar: object, json_out: bool) -> None:
+def _render(radar: object, json_out: bool, flags_source: str) -> None:
     """Render a radar and exit. Shared by the document and --capsule paths so
-    the two can never disagree about presentation or exit code."""
+    the two can never disagree about presentation or exit code.
+
+    *flags_source* is ``capsule`` (derived from the capsule here) or ``supplied``
+    (the caller's file, taken as given): the output says which.
+    """
     is_critical = radar.verdict.value == "critical"  # type: ignore[attr-defined]
 
     if json_out:
-        print(json.dumps(radar.model_dump(mode="json"), indent=2))  # type: ignore[attr-defined]
+        payload = radar.model_dump(mode="json")  # type: ignore[attr-defined]
+        payload["flags_source"] = flags_source
+        print(json.dumps(payload, indent=2))
         raise typer.Exit(1 if is_critical else 0)
 
     style = _VERDICT_STYLE.get(radar.verdict.value, "white")  # type: ignore[attr-defined]
     header = f"Trust radar: [{style}]{radar.verdict.value.upper()}[/{style}]"  # type: ignore[attr-defined]
+    if flags_source == "supplied":
+        header += " (from supplied flags, not checked; --capsule derives them)"
     if radar.capsule_id:  # type: ignore[attr-defined]
         header += f"   capsule: {radar.capsule_id}"  # type: ignore[attr-defined]
     console.print(header)
@@ -108,7 +116,7 @@ def trust_radar_cmd(
         flags = flags_from_capsule(capsule)
         capsule_id = capsule_id or capsule.name
         radar = build_trust_radar(flags, capsule_id=capsule_id)
-        _render(radar, json_out)
+        _render(radar, json_out, "capsule")
         return
     if verification is None:
         err_console.print(
@@ -129,4 +137,4 @@ def trust_radar_cmd(
         raise typer.Exit(2)
 
     radar = build_trust_radar(flags, capsule_id=capsule_id)
-    _render(radar, json_out)
+    _render(radar, json_out, "supplied")

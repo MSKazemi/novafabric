@@ -74,6 +74,8 @@ _LSF_SUCCESS_STATES = {"DONE"}
 _BSUB_JOBID_RE = re.compile(r"Job\s+<(\d+)>")
 
 #: LSF job script template. All placeholders filled by LSFRunner.run().
+#: The operator's ``extra_env`` comes first, so an ``extra_env`` PYTHONPATH ends up
+#: behind the hook loader instead of replacing it.
 _LSF_SCRIPT_TEMPLATE = """\
 #!/bin/bash
 #BSUB -J {job_name}
@@ -83,11 +85,10 @@ _LSF_SCRIPT_TEMPLATE = """\
 #BSUB -o {log_dir}/stdout.%J.log
 #BSUB -e {log_dir}/stderr.%J.log
 {resource_line}
-# NovaFabric sitecustomize injection — enables wire-level capture on compute node
+{extra_exports}# NovaFabric sitecustomize injection — enables wire-level capture on compute node
 export PYTHONPATH={sitecustomize_dir}:"$PYTHONPATH"
 export NOVAFABRIC_CAPSULE_DIR={capsule_dir}
 export NOVAFABRIC_SPAN_ID={span_id}
-{extra_exports}
 {command}
 """
 
@@ -163,7 +164,6 @@ class LSFRunner:
     def run(self, spec: RunnerJobSpec) -> RunnerJobResult:
         opts = spec.runner_options or {}
         queue: str = str(opts.get("queue", "normal")) if opts.get("queue") else "normal"
-        n_cores: int = int(opts.get("n_cores", 1)) if opts.get("n_cores") else 1
 
         # Walltime: explicit option wins; then derive from spec.timeout_s.
         walltime_opt = opts.get("walltime")
@@ -197,6 +197,7 @@ class LSFRunner:
         # Directive values cannot be shell-quoted; refuse one that the directive
         # line would cut or extend, before anything is created or submitted.
         try:
+            n_cores = _core_count(opts.get("n_cores"))
             for option, value in (
                 ("job_name", job_name), ("queue", queue), ("walltime", walltime),
                 ("output_dir", str(output_dir)),
@@ -463,6 +464,19 @@ def _shell_quote(arg: str) -> str:
     the job verbatim instead of being expanded or executed by its shell.
     """
     return shlex.quote(arg)
+
+
+def _core_count(raw: object) -> int:
+    """The ``n_cores`` option as a slot count: 1 when unset, else an integer >= 1."""
+    if raw is None or raw == "":
+        return 1
+    try:
+        count = int(str(raw))
+    except ValueError:
+        count = 0
+    if count < 1:
+        raise ValueError(f"n_cores must be an integer of at least 1, got {raw!r}")
+    return count
 
 
 def _seconds_to_lsf_walltime(total_seconds: int) -> str:

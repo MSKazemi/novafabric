@@ -27,16 +27,22 @@ async def get_registration_suggestions(
 ) -> dict[str, Any]:
     """Aggregate asset registration suggestions across the most recent capsules.
 
-    Skips assets already present in the registry.
+    Skips assets already present in the registry — the configured one, or the
+    default registry when ``server.db_path`` is unset (``db_path`` is then
+    ``None``, which the engine reads as "do not filter"). ``total_capsules_analyzed``
+    is the number of capsules read, at most ``capsule_limit``.
     """
+    from novafabric._capsule_fs import iter_capsule_dirs
+    from novafabric._paths import registry_db_path
     from novafabric.registry.suggestion_engine import SuggestionEngine
 
     engine = SuggestionEngine()
     suggestions = engine.analyze_recent(
-        capsule_dir, db_path=db_path, limit=capsule_limit
+        capsule_dir, db_path=db_path or registry_db_path(), limit=capsule_limit
     )
+    analyzed = min(capsule_limit, len(iter_capsule_dirs(capsule_dir)))
     return {
-        "total_capsules_analyzed": capsule_limit,
+        "total_capsules_analyzed": analyzed,
         "suggestions": [
             {
                 "asset_type": s.asset_type,

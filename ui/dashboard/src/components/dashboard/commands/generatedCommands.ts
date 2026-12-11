@@ -377,7 +377,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "round-robin (next pending) | manual (reviewer names the item).",
         "flag": "--policy",
-        "defaultValue": "AssignmentPolicy.ROUND_ROBIN"
+        "defaultValue": "round-robin"
       },
       {
         "key": "select",
@@ -617,7 +617,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "upstream-timeout",
         "label": "--upstream-timeout",
         "type": "number",
-        "hint": "Timeout in seconds for each upstream connect/read (not the whole call).",
+        "hint": "Timeout in seconds for each upstream read (not the whole call). Connecting gives up after at most 5s per address.",
         "flag": "--upstream-timeout",
         "defaultValue": "60.0"
       }
@@ -720,7 +720,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output format.",
         "flag": "--format",
-        "defaultValue": "AssureOutputFormat.rich"
+        "defaultValue": "rich"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -1521,6 +1521,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Positional argument <command>.",
         "positional": true,
+        "argv": true,
         "required": true
       },
       {
@@ -1536,7 +1537,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Runner backend for executing the captured command.",
         "flag": "--runner",
-        "defaultValue": "RunnerName.local"
+        "defaultValue": "local"
       },
       {
         "key": "runner-option",
@@ -1696,7 +1697,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "pii-subject",
         "label": "--pii-subject",
         "type": "text",
-        "hint": "EXPERIMENTAL (ADR-0314): the data subject this run's PII belongs to. Detected PII (and every literal occurrence of the id) is encrypted with the subject's AES-256-GCM DEK from $NOVAFABRIC_HOME/dek.db, so `nova pii erase <id>` makes it unreadable. Requires NOVA_PII_PEPPER. If the DEK is unavailable the PII is masked instead, never stored in plaintext. Without --pii-subject PII is not encrypted.",
+        "hint": "EXPERIMENTAL (ADR-0314): the data subject this run's PII belongs to. Detected PII (and literal, case-sensitive occurrences of an id of 4+ characters) is encrypted with the subject's AES-256-GCM DEK from $NOVAFABRIC_HOME/dek.db, so `nova pii erase <id>` makes it unreadable. Requires NOVA_PII_PEPPER. If the DEK is unavailable the PII is masked instead, never stored in plaintext. Without --pii-subject PII is not encrypted.",
         "flag": "--pii-subject"
       },
       {
@@ -2894,7 +2895,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output format.",
         "flag": "--output",
-        "defaultValue": "DiagnoseOutputFormat.text"
+        "defaultValue": "text"
       },
       {
         "key": "intervene",
@@ -2955,7 +2956,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output format: text, json or github-annotation. Applies to capsule and name@version asset diffs alike; --media and --significance take text or json.",
         "flag": "--output-format",
-        "defaultValue": "DiffOutputFormat.text"
+        "defaultValue": "text"
       },
       {
         "key": "assert-no-regressions",
@@ -3110,7 +3111,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "check-tokens",
         "label": "--check-tokens",
         "type": "toggle",
-        "hint": "Audit serve tokens whose secret is still stored in cleartext (pre-ADR-0252 records). Exits non-zero if any are found.",
+        "hint": "Audit serve tokens whose secret is still stored in cleartext (pre-ADR-0252 records). Exits non-zero if any are found, or if the token store cannot be read.",
         "flag": "--check-tokens"
       },
       {
@@ -3138,7 +3139,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "advisory-snapshot",
         "label": "--advisory-snapshot",
         "type": "text",
-        "hint": "Advisory snapshot for --check-cves: an air-gap bundle's advisories/osv-snapshot.json, or one written by scripts/build_advisory_snapshot.py.",
+        "hint": "Advisory snapshot for --check-cves, written on a connected machine by scripts/build_advisory_snapshot.py.",
         "flag": "--advisory-snapshot"
       },
       {
@@ -4185,6 +4186,38 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
     "generated": true
   },
   {
+    "id": "nova-eval-inter-rater",
+    "name": "nova eval inter-rater",
+    "journey": "govern",
+    "description": "Report how far the human raters of each score criterion agree.",
+    "fields": [
+      {
+        "key": "capsule",
+        "label": "--capsule",
+        "type": "text",
+        "hint": "Run capsule directory whose scores.jsonl holds the human scores.",
+        "flag": "--capsule",
+        "required": true
+      },
+      {
+        "key": "name",
+        "label": "--name",
+        "type": "text",
+        "hint": "Report only this score criterion (Score.name).",
+        "flag": "--name"
+      },
+      {
+        "key": "json",
+        "label": "--json",
+        "type": "toggle",
+        "hint": "Emit the report as JSON.",
+        "flag": "--json"
+      }
+    ],
+    "docsPath": "/docs/cli-reference/",
+    "generated": true
+  },
+  {
     "id": "nova-eval-list",
     "name": "nova eval list",
     "journey": "govern",
@@ -4360,7 +4393,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "boolean|categorical|numeric.",
         "flag": "--value-type",
-        "defaultValue": "ScoreValueType.NUMERIC"
+        "defaultValue": "numeric"
       },
       {
         "key": "source",
@@ -4368,7 +4401,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "human|heuristic|code|judge.",
         "flag": "--source",
-        "defaultValue": "ScoreSource.JUDGE"
+        "defaultValue": "judge"
       },
       {
         "key": "name",
@@ -4693,7 +4726,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Replay mode for re-performance",
         "flag": "--mode",
-        "defaultValue": "AttestReplayMode.mocked"
+        "defaultValue": "mocked"
       },
       {
         "key": "output",
@@ -5029,6 +5062,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Positional argument <command>.",
         "positional": true,
+        "argv": true,
         "required": true
       },
       {
@@ -5053,7 +5087,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Target kind.",
         "flag": "--target-kind",
-        "defaultValue": "TargetKind.AGENT"
+        "defaultValue": "agent"
       },
       {
         "key": "target-label",
@@ -5405,7 +5439,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "worm",
         "label": "--worm",
         "type": "toggle",
-        "hint": "Write members and manifest under WORM retention at the destination (S3 Object Lock COMPLIANCE via the existing adapter; local dirs get best-effort read-only files). Records the intent in the manifest.",
+        "hint": "Write members and manifest under WORM retention at the destination (S3 Object Lock COMPLIANCE via the existing adapter; local dirs get best-effort read-only files). Blobs already present are checked and locked too; if one cannot be, it is listed and the exit code is 1. Records the intent in the manifest.",
         "flag": "--worm"
       },
       {
@@ -6333,7 +6367,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Regime tag rendered on the attestation.",
         "flag": "--regime",
-        "defaultValue": "RegimeOption.sec_17a_4"
+        "defaultValue": "17a-4"
       },
       {
         "key": "registry",
@@ -6595,7 +6629,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
     "id": "nova-forensics-timeline",
     "name": "nova forensics timeline",
     "journey": "infra",
-    "description": "Render an incident's forensic timeline: a deterministic view over sealed evidence.",
+    "description": "Render an incident's forensic timeline: a deterministic view over its event records.",
     "fields": [
       {
         "key": "evidence",
@@ -6611,6 +6645,20 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "toggle",
         "hint": "Emit the timeline as JSON.",
         "flag": "--json"
+      },
+      {
+        "key": "capsule-root",
+        "label": "--capsule-root",
+        "type": "text",
+        "hint": "Verify the seal of every capsule the events cite, looked up by name in this directory (offline, from the capsule alone). Without it no capsule is checked.",
+        "flag": "--capsule-root"
+      },
+      {
+        "key": "require-verified",
+        "label": "--require-verified",
+        "type": "toggle",
+        "hint": "Exit 1 unless every cited capsule verifies. Needs --capsule-root.",
+        "flag": "--require-verified"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -7018,7 +7066,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Report target: aim|nis2|dora",
         "flag": "--format",
-        "defaultValue": "ExportFormat.AIM"
+        "defaultValue": "aim"
       },
       {
         "key": "output",
@@ -7217,7 +7265,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output format.",
         "flag": "--output",
-        "defaultValue": "InsightsOutputFormat.table"
+        "defaultValue": "table"
       },
       {
         "key": "out",
@@ -7306,6 +7354,46 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "toggle",
         "hint": "Rewrite capsule.yaml even though the capsule is NovaSeal-sealed. The existing seal will no longer verify (nova verify reports a binding failure) and must be re-issued.",
         "flag": "--force-unseal"
+      },
+      {
+        "key": "json",
+        "label": "--json",
+        "type": "toggle",
+        "hint": "Emit JSON.",
+        "flag": "--json"
+      }
+    ],
+    "docsPath": "/docs/cli-reference/",
+    "generated": true
+  },
+  {
+    "id": "nova-insurance-insurability",
+    "name": "nova insurance insurability",
+    "journey": "infra",
+    "description": "Classify recorded risk signals against a declared coverage map (NF-390) — decides nothing.",
+    "fields": [
+      {
+        "key": "capsule",
+        "label": "--capsule",
+        "type": "text",
+        "hint": "Capsule directory or run id.",
+        "flag": "--capsule",
+        "required": true
+      },
+      {
+        "key": "map",
+        "label": "--map",
+        "type": "text",
+        "hint": "Declared coverage map JSON: {label?, entries: [{signal, class (affirmative|silent|excluded), clause_ref?}]}. Its sha256 becomes coverage_map_ref.",
+        "flag": "--map",
+        "required": true
+      },
+      {
+        "key": "signals",
+        "label": "--signals",
+        "type": "text",
+        "hint": "Recorded risk signals JSON: {signals: [{signal, evidence_refs?}]} (or a list). Default: the capsule's facets.risk_transfer.actuarial loss features that record an occurrence.",
+        "flag": "--signals"
       },
       {
         "key": "json",
@@ -8516,7 +8604,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output format.",
         "flag": "--output",
-        "defaultValue": "LineageOutputFormat.text"
+        "defaultValue": "text"
       },
       {
         "key": "edge-type",
@@ -8651,7 +8739,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Export format: graphml (Gephi/yEd), gexf (Gephi), or cypher (Neo4j MERGE statements).",
         "flag": "--format",
-        "defaultValue": "GraphExportFormat.graphml"
+        "defaultValue": "graphml"
       },
       {
         "key": "out",
@@ -8757,7 +8845,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output format.",
         "flag": "--output",
-        "defaultValue": "MetricsOutputFormat.text"
+        "defaultValue": "text"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -8798,7 +8886,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output format.",
         "flag": "--output",
-        "defaultValue": "LineageOutputFormat.text"
+        "defaultValue": "text"
       },
       {
         "key": "edge-type",
@@ -8838,7 +8926,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output format.",
         "flag": "--output",
-        "defaultValue": "LineageOutputFormat.text"
+        "defaultValue": "text"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -8879,7 +8967,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output format.",
         "flag": "--output",
-        "defaultValue": "RootCauseOutputFormat.text"
+        "defaultValue": "text"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -8920,7 +9008,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output format.",
         "flag": "--output",
-        "defaultValue": "LineageOutputFormat.text"
+        "defaultValue": "text"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -9222,7 +9310,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Minimum severity to fail on.",
         "flag": "--threshold",
-        "defaultValue": "ScanThreshold.HIGH"
+        "defaultValue": "HIGH"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -9263,7 +9351,8 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "label": "command",
         "type": "text",
         "hint": "Positional argument <command>.",
-        "positional": true
+        "positional": true,
+        "argv": true
       },
       {
         "key": "capsule-dir",
@@ -9342,7 +9431,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output format.",
         "flag": "--output",
-        "defaultValue": "MemoryOutputFormat.text"
+        "defaultValue": "text"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -9376,7 +9465,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output format.",
         "flag": "--output",
-        "defaultValue": "MemoryOutputFormat.text"
+        "defaultValue": "text"
       },
       {
         "key": "also-capsule",
@@ -9878,6 +9967,45 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Path to write the ErasureReceipt or ErasureDeferredReceipt JSON. Defaults to stdout.",
         "flag": "--output"
+      }
+    ],
+    "docsPath": "/docs/cli-reference/",
+    "generated": true
+  },
+  {
+    "id": "nova-pii-erasure-queue-list",
+    "name": "nova pii erasure-queue list",
+    "journey": "audit",
+    "description": "List persisted GDPR erasure requests, newest first (read-only, ADR-0210).",
+    "fields": [
+      {
+        "key": "subject",
+        "label": "--subject",
+        "type": "text",
+        "hint": "Only requests for this exact subject id. Matched in the database and never printed: rows show the subject's SHA-256 prefix.",
+        "flag": "--subject"
+      },
+      {
+        "key": "state",
+        "label": "--state",
+        "type": "text",
+        "hint": "Only requests in this state.",
+        "flag": "--state"
+      },
+      {
+        "key": "limit",
+        "label": "--limit",
+        "type": "number",
+        "hint": "Newest requests to show. A list cut short says so.",
+        "flag": "--limit",
+        "defaultValue": "200"
+      },
+      {
+        "key": "json",
+        "label": "--json",
+        "type": "toggle",
+        "hint": "Emit JSON instead of a table.",
+        "flag": "--json"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -11210,7 +11338,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
     "id": "nova-redact",
     "name": "nova redact",
     "journey": "audit",
-    "description": "Re-scan a capsule and redact any detected PII.",
+    "description": "Re-scan a capsule and redact any detected secrets.",
     "fields": [
       {
         "key": "capsule-dir",
@@ -11335,7 +11463,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Replay mode.",
         "flag": "--mode",
-        "defaultValue": "ReplayMode.mocked"
+        "defaultValue": "mocked"
       },
       {
         "key": "dry-run",
@@ -11518,7 +11646,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output format.",
         "flag": "--format",
-        "defaultValue": "ReportFormat.markdown"
+        "defaultValue": "markdown"
       },
       {
         "key": "output",
@@ -12119,7 +12247,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output format",
         "flag": "--format",
-        "defaultValue": "ExportFormat.markdown"
+        "defaultValue": "markdown"
       },
       {
         "key": "output",
@@ -12448,7 +12576,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "boolean|categorical|numeric.",
         "flag": "--value-type",
-        "defaultValue": "ScoreValueType.NUMERIC"
+        "defaultValue": "numeric"
       },
       {
         "key": "source",
@@ -12456,7 +12584,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "human|heuristic|code|judge.",
         "flag": "--source",
-        "defaultValue": "ScoreSource.CODE"
+        "defaultValue": "code"
       },
       {
         "key": "subject-kind",
@@ -13894,7 +14022,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Session kind: conversation | workflow | custom.",
         "flag": "--kind",
-        "defaultValue": "SessionKindOpt.conversation"
+        "defaultValue": "conversation"
       },
       {
         "key": "user",
@@ -13958,7 +14086,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Per-turn replay mode (the four single-capsule modes of ADR-0005), applied to every member. Default: mocked.",
         "flag": "--mode",
-        "defaultValue": "SessionReplayModeOpt.mocked"
+        "defaultValue": "mocked"
       },
       {
         "key": "on-divergence",
@@ -13966,7 +14094,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "stop (default): halt at the first diverged turn; continue: record the drift and keep replaying later turns.",
         "flag": "--on-divergence",
-        "defaultValue": "OnDivergenceOpt.stop"
+        "defaultValue": "stop"
       },
       {
         "key": "continue-past-refusal",
@@ -14191,7 +14319,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
     "id": "nova-subject-proof",
     "name": "nova subject-proof",
     "journey": "audit",
-    "description": "Look up PII redaction proof for a data subject (GDPR Art.17 erasure evidence).",
+    "description": "Report the redaction records indexed for a data subject (GDPR Art.17 evidence).",
     "fields": [
       {
         "key": "subject-id",
@@ -14315,7 +14443,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
     "id": "nova-toolschema-conformance",
     "name": "nova toolschema conformance",
     "journey": "infra",
-    "description": "Seal a capsule's recorded ADR-0128 conformance verdicts, or verify a seal.",
+    "description": "Seal a capsule's recorded ADR-0128 conformance verdicts, or compare their digest.",
     "fields": [
       {
         "key": "capsule",
@@ -14336,7 +14464,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "verify",
         "label": "--verify",
         "type": "text",
-        "hint": "Check the recorded verdicts against a sealed digest.",
+        "hint": "Compare the digest of the recorded verdicts with DIGEST. No signature or attestation is checked.",
         "flag": "--verify"
       },
       {

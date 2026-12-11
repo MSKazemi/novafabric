@@ -30,6 +30,7 @@ from typing import Annotated, Optional
 import typer
 from rich.console import Console
 
+from novafabric.cli._markup import safe
 from novafabric.cli._output import emit_json
 
 console = Console()
@@ -93,14 +94,15 @@ def import_inspect_cmd(
     prov = result.provenance
     console.print(
         f"Imported [bold]{len(result.scores)}[/bold] score(s) from Inspect log "
-        f"[bold]{prov.task or log.name}[/bold] (model: {prov.model or '-'}) "
-        f"into {capsule / SCORES_FILENAME}"
+        f"[bold]{safe(prov.task or log.name)}[/bold] (model: {safe(prov.model or '-')}) "
+        f"into {safe(capsule / SCORES_FILENAME)}"
     )
     console.print(
-        f"Conformance: mapping v{prov.mapping_version}, log version {prov.log_version}; "
+        f"Conformance: mapping v{safe(prov.mapping_version)}, "
+        f"log version {safe(prov.log_version)}; "
         f"{len(result.unmapped)} unmapped field(s) preserved, "
         f"{len(result.omitted)} content field(s) omitted (not copied) — "
-        f"see {record_path}"
+        f"see {safe(record_path)}"
     )
 
 
@@ -133,6 +135,6 @@ def export_inspect_cmd(
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(payload + "\n", encoding="utf-8")
-        console.print(f"Wrote Inspect log ({len(log['samples'])} sample(s)) to {output}")
+        console.print(f"Wrote Inspect log ({len(log['samples'])} sample(s)) to {safe(output)}")
     else:
         emit_json(payload)

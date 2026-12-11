@@ -126,14 +126,31 @@ password
   value: "postgres"
 - name: NOVAFABRIC_SERVER_BACKEND
   value: "postgres"
+{{- /*
+No password in the DSNs: libpq (psycopg, pg_dump) reads PGPASSWORD, and a
+password holding @ / : # would change what the URL says.
+*/}}
 - name: NOVAFABRIC_METADATA_DSN
-  value: "postgresql://$(PGUSER):$(PGPASSWORD)@$(PGHOST):$(PGPORT)/$(PGDATABASE)"
+  value: "postgresql://$(PGUSER)@$(PGHOST):$(PGPORT)/$(PGDATABASE)"
 - name: NOVAFABRIC_POSTGRES_DSN
-  value: "postgresql://$(PGUSER):$(PGPASSWORD)@$(PGHOST):$(PGPORT)/$(PGDATABASE)"
+  value: "postgresql://$(PGUSER)@$(PGHOST):$(PGPORT)/$(PGDATABASE)"
 - name: NOVAFABRIC_HOME
   value: "/data/nova"
 - name: NOVAFABRIC_EVIDENCE_DIR
   value: "/data/capsules/evidence"
+{{- /*
+State that otherwise defaults to the container's own filesystem ($HOME, the
+working directory) and is lost with the pod. An extraEnv entry of the same name
+replaces the path here, so no name is ever rendered twice.
+*/}}
+{{- $given := list }}
+{{- range .Values.extraEnv }}{{- $given = append $given .name }}{{- end }}
+{{- range $name, $path := dict "NOVAFABRIC_AUDIT_LOG_PATH" "/data/audit/audit.jsonl" "NOVAFABRIC_KEYRING_DIR" "/data/keyring" "NOVAFABRIC_VIEWS_DIR" "/data/nova/views" }}
+{{- if not (has $name $given) }}
+- name: {{ $name }}
+  value: {{ $path | quote }}
+{{- end }}
+{{- end }}
 {{- with .Values.extraEnv }}
 {{- toYaml . | nindent 0 }}
 {{- end }}

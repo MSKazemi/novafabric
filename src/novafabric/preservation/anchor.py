@@ -608,6 +608,23 @@ def verify_append_only(before: PreservationFacet, after: PreservationFacet) -> N
             )
 
 
+def _check_found_rot(facet: PreservationFacet, check: FixityCheck) -> bool:
+    """True when ``check`` records corruption, by its verdict *or* by its digest.
+
+    ``matches_original`` is the recorded verdict, but the recorded digest is
+    the evidence it was drawn from. A check under the baseline's own algorithm
+    whose digest differs from the baseline observed different bytes, whatever
+    its flag says: a ``matches_original: true`` beside a non-matching digest is
+    a self-contradicting record, and reading only the flag would report it as
+    intact. A check under another algorithm cannot be compared with the
+    baseline, so only its verdict counts. A ``false`` verdict always counts,
+    even beside a matching digest: the flag is never overruled towards "intact".
+    """
+    if not check.matches_original:
+        return True
+    return check.alg == facet.fixity.alg and check.digest != facet.fixity.digest
+
+
 def fixity_status(facet: PreservationFacet) -> FixityStatus:
     """Summarise the fixity log — ``not_checked`` when nobody has looked.
 
@@ -617,10 +634,14 @@ def fixity_status(facet: PreservationFacet) -> FixityStatus:
     materially different from one that never lost any, and a status that let a
     later PASS erase the FAIL would destroy the only record of the difference.
     Callers wanting "is it intact *right now*" should read the last entry.
+
+    A check whose same-algorithm digest differs from the baseline also counts
+    as corruption, even if it claims ``matches_original: true`` (see
+    :func:`_check_found_rot`).
     """
     if not facet.fixity_log:
         return "not_checked"
-    if any(not check.matches_original for check in facet.fixity_log):
+    if any(_check_found_rot(facet, check) for check in facet.fixity_log):
         return "bit_rot_detected"
     return "intact"
 
@@ -628,10 +649,13 @@ def fixity_status(facet: PreservationFacet) -> FixityStatus:
 def detected_bit_rot(facet: PreservationFacet) -> list[FixityCheck]:
     """Return every check that found corruption, in the order recorded.
 
+    Includes a check that claims a match while recording a same-algorithm
+    digest that differs from the baseline (see :func:`_check_found_rot`).
+
     Surfaced for the caller to act on — a CLI would exit non-zero here (NF-335).
     This module neither exits nor repairs (I-4).
     """
-    return [check for check in facet.fixity_log if not check.matches_original]
+    return [check for check in facet.fixity_log if _check_found_rot(facet, check)]
 
 
 def verify_anchor_binding(facet: PreservationFacet, artifact: str | bytes) -> bool:

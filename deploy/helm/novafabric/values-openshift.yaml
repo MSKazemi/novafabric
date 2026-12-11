@@ -1,0 +1,67 @@
+# OpenShift overlay for the novafabric chart (experimental, NOT VALIDATED on a real
+# OpenShift cluster). See OPENSHIFT.md in this directory.
+#
+# Layer it LAST, over the stock values or over values-production.yaml:
+#
+#   helm install nova deploy/helm/novafabric \
+#     -f deploy/helm/novafabric/values-production.yaml \
+#     -f deploy/helm/novafabric/values-openshift.yaml \
+#     --set externalDatabase.host=my-pg.example.com \
+#     --set externalDatabase.existingSecret=nova-db \
+#     --set route.enabled=true
+#
+# It targets the default `restricted-v2` SCC. It asks for no other SCC, creates no
+# Role, ClusterRole or SecurityContextConstraints, and needs no cluster-admin.
+
+# The SCC assigns the UID and fsGroup from the namespace's own range, and rejects a
+# pod that pins one outside it. `null` removes the chart's pinned value.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: null
+  runAsGroup: null
+  fsGroup: null
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  runAsNonRoot: true
+  privileged: false
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+  seccompProfile:
+    type: RuntimeDefault
+
+tmpVolume:
+  sizeLimit: 1Gi
+
+# The bundled evaluation Postgres pins uid/gid/fsGroup 70 by default; remove those
+# too. This does not enable or disable it. Running the Postgres image under an
+# assigned UID has not been tested; prefer an external database.
+postgres:
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: null
+    runAsGroup: null
+    fsGroup: null
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+
+# This list REPLACES extraEnv from earlier values files (Helm does not merge
+# lists). Add your own entries to a copy of this list.
+extraEnv:
+  # An assigned UID has no passwd entry in the image, so HOME is not predictable.
+  # Pin it to the image user's path, where server.yaml (OIDC) is mounted.
+  - name: HOME
+    value: /home/nova
+  # State that would otherwise default to a path under HOME.
+  - name: NOVAFABRIC_AUDIT_LOG_PATH
+    value: /data/audit/audit.jsonl
+  - name: NOVAFABRIC_KEYRING_DIR
+    value: /data/keyring
+  - name: NOVAFABRIC_VIEWS_DIR
+    value: /data/nova/views

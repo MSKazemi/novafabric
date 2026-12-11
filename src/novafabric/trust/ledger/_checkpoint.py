@@ -21,12 +21,14 @@ The full record is persisted to ``capsule_dir/.ledger/checkpoint.json``.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, Field, PrivateAttr
 
+from novafabric._safe_path import atomic_write_bytes
 from novafabric.capsule.ulid_util import new_ulid
 from novafabric.evidence.intoto import dsse_sign, make_intoto_statement
 from novafabric.trust.ledger._chain import (
@@ -187,6 +189,12 @@ def checkpoint_path(capsule_dir: Path) -> Path:
     return capsule_dir / LEDGER_DIRNAME / CHECKPOINT_FILENAME
 
 
+def write_checkpoint(path: Path, record: CheckpointRecord) -> None:
+    """Persist *record* at *path*; an interrupted write leaves the old file whole."""
+    body = json.dumps(record.to_record(), indent=2) + "\n"
+    atomic_write_bytes(path, body.encode(), mode=None)
+
+
 def sign_checkpoint(
     record: CheckpointRecord,
     signer: _Signer,
@@ -249,8 +257,6 @@ def sign_checkpoint(
     if persist and target_dir is not None:
         path = checkpoint_path(target_dir)
         path.parent.mkdir(parents=True, exist_ok=True)
-        import json
-
-        path.write_text(json.dumps(record.to_record(), indent=2) + "\n")
+        write_checkpoint(path, record)
 
     return envelope

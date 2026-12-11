@@ -5,7 +5,8 @@ engine writes (see :func:`install_from_env`):
 
 * :class:`MockModelDispatcher` serves recorded model responses on the supported
   surfaces (``SERVED_MODEL_SURFACES``: OpenAI Chat Completions and Responses
-  API, Anthropic Messages -- sync and async, with and without ``stream=True``)
+  API, Anthropic Messages -- sync and async, with and without ``stream=True``,
+  and the ``messages.stream()`` helper, ``SERVED_STREAM_HELPERS``)
   and guards the unsupported ones (``UNSUPPORTED_MODEL_SURFACES``) so they
   cannot silently go live. A recorded call that FAILED is served by raising the
   same SDK exception class at its position (``_model_errors``, issue #16) --
@@ -39,6 +40,7 @@ import functools
 import importlib
 import inspect
 import json
+import logging
 import os
 import sys
 import types
@@ -50,10 +52,13 @@ from novafabric.capture import _tool_codec
 from novafabric.capture.file_effects import install_replay_write_observer
 from novafabric.capture.hooks._mcp import MCP_TOOL_ERROR
 from novafabric.capture.hooks._sdk_streams import (
+    ANTHROPIC_STREAM_HELPER,
     RESPONSE_STATUS_EXT,
+    SDK_HELPER_EXT,
     STREAM_ERROR_EVENT_EXT,
     is_raw_response_call,
 )
+from novafabric.capture.hooks._tool_call_refs import CONTENT_BLOCKS_NOT_RECORDED_EXT
 from novafabric.replay._bedrock_serve import (
     BEDROCK_QUEUES,
     SERVED_URLLIB3_SURFACE,
@@ -141,6 +146,7 @@ from novafabric.replay._policy import (
     gating_mutation_class,
 )
 from novafabric.replay._process_observer import ProcessObserver
+from novafabric.replay._request_compare import compare_request
 from novafabric.replay._servability import UNKNOWN_SYSTEM, is_metadata_call, not_servable_by_system
 from novafabric.replay._tool_call_outcomes import AFTER_DIVERGENCE
 from novafabric.replay._wire_serve import (
@@ -152,6 +158,8 @@ from novafabric.replay._wire_serve import (
 from novafabric.replay._wire_serve import httpx_response as _wire_transport_response
 from novafabric.replay._wire_serve import served_response as wire_served_response
 from novafabric.replay._wire_serve import unservable_reason as wire_unservable_reason
+
+logger = logging.getLogger(__name__)
 
 #: Exit status of a strict replay whose dispatcher could not be installed: the
 #: process is stopped before the workload runs, because running it would send
@@ -173,6 +181,17 @@ SERVED_MODEL_SURFACES: tuple[tuple[str, str, str, str, bool], ...] = (
     ("anthropic", "anthropic.resources.messages", "AsyncMessages", "create", True),
 )
 
+#: The Anthropic ``messages.stream()`` helper, served as the SDK's own stream
+#: manager over the recorded events (queue ``anthropic``, as ``create``). Only a
+#: capsule that recorded a helper call is served; any other is refused as an
+#: unsupported surface. Each is (module, class, attribute, async, surface).
+SERVED_STREAM_HELPERS: tuple[tuple[str, str, str, bool, str], ...] = (
+    ("anthropic.resources.messages", "Messages", "stream", False,
+     "anthropic.messages.stream"),
+    ("anthropic.resources.messages", "AsyncMessages", "stream", True,
+     "anthropic.messages.stream (async)"),
+)
+
 #: Model API surfaces mocked replay does NOT serve. Strict replay refuses them;
 #: permissive replay lets them run live and counts them. Each entry is
 #: (provider, module, class, attribute, human-readable surface).
@@ -189,10 +208,6 @@ UNSUPPORTED_MODEL_SURFACES: tuple[tuple[str, str, str, str, str], ...] = (
      "openai.completions.create (legacy text completions)"),
     ("openai", "openai.resources.completions", "AsyncCompletions", "create",
      "openai.completions.create (legacy text completions, async)"),
-    ("anthropic", "anthropic.resources.messages", "Messages", "stream",
-     "anthropic.messages.stream"),
-    ("anthropic", "anthropic.resources.messages", "AsyncMessages", "stream",
-     "anthropic.messages.stream (async)"),
     ("anthropic", "anthropic.resources.beta.messages", "Messages", "create",
      "anthropic.beta.messages.create"),
     ("anthropic", "anthropic.resources.beta.messages", "AsyncMessages", "create",
@@ -644,6 +659,14 @@ def _anthropic_payload(stored: dict[str, Any]) -> dict[str, Any]:
 def _mock_anthropic_response(stored: dict[str, Any]) -> Any:
     # The SDK's own Message (isinstance checks, model_dump()); attribute objects
     # without the SDK.
+    extensions = stored.get("extensions")
+    missing = extensions.get(CONTENT_BLOCKS_NOT_RECORDED_EXT) if extensions else None
+    if missing:
+        logger.warning(
+            "novafabric replay: the served reply is incomplete: the capsule did not "
+            "record these blocks of it: %s",
+            ", ".join(f"{kind} x{count}" for kind, count in sorted(missing.items())),
+        )
     payload = _anthropic_payload(stored)
     built = _construct("anthropic", "anthropic.types", "Message", payload)
     if isinstance(built, types.SimpleNamespace):
@@ -997,6 +1020,11 @@ class MockModelDispatcher:
         #: streamed calls; serving one from the queue would hand it another
         #: call's record, so those calls stay refused (pre-0304 behaviour).
         self._legacy_capture = not records_async_and_streamed_calls(model_calls)
+        self._stream_helper_recorded = any(
+            isinstance(r, dict) and isinstance(ext := r.get("extensions"), dict)
+            and ext.get(SDK_HELPER_EXT) == ANTHROPIC_STREAM_HELPER
+            for r in model_calls
+        )
         self._index: dict[str, int] = dict.fromkeys(self._queues, 0)
         self._global_index = 0
         #: Global recorded position of each queue record (queue -> [position]).
@@ -1061,6 +1089,12 @@ class MockModelDispatcher:
             ):
                 label = f"{MODEL_SURFACES[queue]}{' (async)' if is_async else ''}"
                 self.installed_surfaces.append(label)
+        for module_name, class_name, attr, is_async, surface in SERVED_STREAM_HELPERS:
+            if self._patcher.patch(
+                module_name, class_name, attr,
+                functools.partial(self._make_stream_helper, surface, is_async),
+            ) and self._stream_helper_recorded:
+                self.installed_surfaces.append(surface)
         for provider, module_name, class_name, attr, surface in UNSUPPORTED_MODEL_SURFACES:
             self._patcher.patch(
                 module_name, class_name, attr,
@@ -1424,6 +1458,40 @@ class MockModelDispatcher:
 
         return mock_create
 
+    def _make_stream_helper(self, surface: str, is_async: bool, original: Any) -> Any:
+        """``messages.stream()`` served as the SDK's own manager; the recorded
+        answer is taken when the manager is entered, where the request was made."""
+        guard = self._make_guard("anthropic", surface, original)
+        name = "AsyncMessageStreamManager" if is_async else "MessageStreamManager"
+        try:
+            streaming = importlib.import_module("anthropic.lib.streaming")
+            manager = getattr(streaming, name)
+        except (ImportError, AttributeError):
+            return guard
+        if not self._stream_helper_recorded:
+            return guard
+        dispatcher = self
+
+        @functools.wraps(original)
+        def mock_stream(inner_self: Any, *args: Any, **kwargs: Any) -> Any:
+            if args:  # keyword-only: the SDK's to reject
+                return guard(inner_self, *args, **kwargs)
+
+            def serve() -> Any:
+                return dispatcher._serve(
+                    "anthropic", {**kwargs, "stream": True}, asynchronous=is_async
+                )
+
+            async def serve_async() -> Any:
+                return serve()
+
+            output_format = kwargs.get(
+                "output_format", getattr(importlib.import_module("anthropic"), "NOT_GIVEN", None)
+            )
+            return manager(serve_async() if is_async else serve, output_format=output_format)
+
+        return mock_stream
+
     def _make_guard(self, provider: str, surface: str, original: Any) -> Any:
         dispatcher = self
         if inspect.iscoroutinefunction(original):
@@ -1564,6 +1632,23 @@ class MockModelDispatcher:
         except Exception:  # noqa: BLE001 -- a report-only check never breaks a replay
             pass
 
+    def _check_request(
+        self, queue: str, idx: int, record: dict[str, Any], request: dict[str, Any]
+    ) -> None:
+        """Issue #59: report whether this request is the recorded one. Never
+        raises and never changes what is served; no value reaches the log."""
+        try:
+            # A generic-wire request is only served after it matched (ADR-0324).
+            fields = [] if queue == GENERIC_WIRE_QUEUE else compare_request(record, request)
+        except Exception:  # noqa: BLE001 -- a report-only check never breaks a replay
+            fields = None
+        outcome = "not_checked" if fields is None else "mismatched" if fields else "matched"
+        self._events.emit(
+            "model_request", outcome=outcome, surface=MODEL_SURFACES[queue],
+            call_index=idx, model_call_id=record.get("model_call_id"),
+            **({"fields": fields} if fields else {}),
+        )
+
     def _serve(self, queue: str, kwargs: dict[str, Any], *, asynchronous: bool) -> Any:
         stream = bool(kwargs.get("stream"))
         record, error = self._take(
@@ -1655,6 +1740,7 @@ class MockModelDispatcher:
         record = records[idx]
         if request is not None:
             self._check_echo(queue, idx, record, request)
+            self._check_request(queue, idx, record, request)
         if is_recorded_model_error(record) and not is_returned_failed_response(record):
             exc = self._recorded_exception(
                 queue, idx, record, stream=stream, asynchronous=asynchronous

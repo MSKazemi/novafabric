@@ -879,3 +879,205 @@ def test_execute_delete_refuses_a_run_id_that_is_not_one_segment(
     assert info.value.details == {"stage": "validate"}
     assert (capsule_dir / "keep-me" / "capsule.yaml").is_file()
     assert not (capsule_dir.parent / capsule_delete.TOMBSTONE_DIRNAME).exists()
+
+
+# ------------------------------------------------- retention policy: deletion_mode
+#
+# The bug: the delete core never read retention-policy.yaml, so
+# ``deletion_mode: prohibited`` -- enforced by ``nova capsule delete`` and the
+# retention sweep -- did not stop DELETE /v0/capsules/{id}, bulk delete or serve's
+# DELETE /api/runs/{id}, which the API reference describes as "subject to legal
+# holds and retention policy". The routes have no registry for a capsule, so the
+# check is registry-global, like holds, and fails closed on an unreadable policy.
+
+_PROHIBITED = "registry: r\nretention_days: 1\ndeletion_mode: prohibited\n"
+_DEFENSIBLE = "registry: r\nretention_days: 1\ndeletion_mode: defensible\n"
+
+
+def _policy(root: Path, registry: str, body: str) -> Path:
+    d = root / registry
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / "retention-policy.yaml"
+    path.write_text(body)
+    return path
+
+
+def test_core_no_policy_and_defensible_policy_allow_delete(capsule_dir: Path) -> None:
+    _write_capsule(capsule_dir, "r1")
+    capsule_delete.check_deletable(capsule_dir, "r1")  # no policy anywhere
+    _policy(capsule_dir.parent / "registries", "r", _DEFENSIBLE)
+    capsule_delete.check_deletable(capsule_dir, "r1")
+    assert capsule_delete.prohibiting_policies(capsule_dir) == []
+
+
+def test_core_prohibited_in_capsule_base_registry_refuses(capsule_dir: Path) -> None:
+    _write_capsule(capsule_dir, "r1")
+    path = _policy(capsule_dir.parent / "registries", "other", _PROHIBITED)
+    with pytest.raises(capsule_delete.DeleteBlockedError) as err:
+        capsule_delete.check_deletable(capsule_dir, "r1")
+    assert err.value.code == "deletion_prohibited"
+    assert err.value.details == {"policies": [str(path)], "count": 1}
+
+
+def test_core_prohibited_in_canonical_home_registry_refuses(capsule_dir: Path) -> None:
+    from novafabric.retention.holds import canonical_holds_root
+
+    _write_capsule(capsule_dir, "r1")
+    _policy(canonical_holds_root(), "r", _PROHIBITED)
+    with pytest.raises(capsule_delete.DeleteBlockedError) as err:
+        capsule_delete.check_deletable(capsule_dir, "r1")
+    assert err.value.code == "deletion_prohibited"
+
+
+@pytest.mark.parametrize(
+    "make_entry",
+    [
+        pytest.param(lambda p: p.write_text("registry: [unclosed\n"), id="malformed-yaml"),
+        pytest.param(lambda p: p.write_text("retention_days: 1\n"), id="missing-registry"),
+        pytest.param(lambda p: p.write_text(""), id="empty"),
+        pytest.param(lambda p: p.mkdir(), id="a-directory"),
+        pytest.param(lambda p: p.symlink_to(p.parent / "gone.yaml"), id="dangling-link"),
+        pytest.param(lambda p: p.write_text("[" * 5000), id="deeply-nested"),
+    ],
+)
+def test_core_unreadable_policy_fails_closed(capsule_dir: Path, make_entry: Any) -> None:
+    _write_capsule(capsule_dir, "r1")
+    reg = capsule_dir.parent / "registries" / "r"
+    reg.mkdir(parents=True)
+    make_entry(reg / "retention-policy.yaml")
+    with pytest.raises(capsule_delete.DeleteBlockedError) as err:
+        capsule_delete.check_deletable(capsule_dir, "r1")
+    assert err.value.code == "retention_policy_unavailable"
+    assert err.value.details["policy"] == str(reg / "retention-policy.yaml")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_core_unlistable_registry_root_fails_closed(capsule_dir: Path) -> None:
+    _write_capsule(capsule_dir, "r1")
+    root = capsule_dir.parent / "registries"
+    root.mkdir()
+    root.chmod(0)
+    try:
+        with pytest.raises(capsule_delete.DeleteBlockedError) as err:
+            capsule_delete.prohibiting_policies(capsule_dir)
+    finally:
+        root.chmod(0o755)
+    assert err.value.code == "retention_policy_unavailable"
+
+
+def test_core_a_file_among_registries_is_not_a_registry(capsule_dir: Path) -> None:
+    root = capsule_dir.parent / "registries"
+    root.mkdir()
+    (root / "README").write_text("not a registry")
+    assert capsule_delete.prohibiting_policies(capsule_dir) == []
+
+
+def test_core_retention_policies_false_skips_the_check(capsule_dir: Path) -> None:
+    _write_capsule(capsule_dir, "r1")
+    _policy(capsule_dir.parent / "registries", "r", _PROHIBITED)
+    capsule_delete.check_deletable(capsule_dir, "r1", retention_policies=False)
+
+
+def test_core_hold_is_reported_before_prohibition(capsule_dir: Path) -> None:
+    _write_capsule(capsule_dir, "r1")
+    _policy(capsule_dir.parent / "registries", "r", _PROHIBITED)
+    _add_hold(capsule_dir)
+    with pytest.raises(capsule_delete.DeleteBlockedError) as err:
+        capsule_delete.check_deletable(capsule_dir, "r1")
+    assert err.value.code == "legal_hold_active"
+
+
+def test_core_allow_sealed_never_overrides_prohibition(capsule_dir: Path) -> None:
+    _write_capsule(capsule_dir, "r1")
+    (capsule_dir / "r1" / ".seal").mkdir()
+    _policy(capsule_dir.parent / "registries", "r", _PROHIBITED)
+    with pytest.raises(capsule_delete.DeleteBlockedError) as err:
+        capsule_delete.check_deletable(capsule_dir, "r1", allow_sealed=True)
+    assert err.value.code == "deletion_prohibited"
+
+
+def test_v0_delete_refused_by_prohibiting_policy(
+    client: TestClient, store: SQLiteMetadataStore, capsule_dir: Path, db_path: Path, chain: Path
+) -> None:
+    rid = _seed(client, store, capsule_dir)
+    _policy(capsule_dir.parent / "registries", "r", _PROHIBITED)
+
+    resp = client.delete(f"/v0/capsules/{rid}")
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["error"]["code"] == "deletion_prohibited"
+    assert (capsule_dir / rid / "capsule.yaml").exists()
+    assert _cache_count(db_path, rid) == 1 and _store_rows(store) == 1
+    assert _event_types(chain) == ["run.index_delete_refused"]
+
+
+def test_v0_delete_refused_by_unreadable_policy(
+    client: TestClient, store: SQLiteMetadataStore, capsule_dir: Path
+) -> None:
+    rid = _seed(client, store, capsule_dir)
+    _policy(capsule_dir.parent / "registries", "r", "registry: [unclosed\n")
+
+    resp = client.delete(f"/v0/capsules/{rid}")
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["error"]["code"] == "retention_policy_unavailable"
+    assert (capsule_dir / rid / "capsule.yaml").exists()
+
+
+def test_bulk_delete_prohibiting_policy_holds_every_item(
+    client: TestClient, store: SQLiteMetadataStore, capsule_dir: Path
+) -> None:
+    ids = [_seed(client, store, capsule_dir) for _ in range(2)]
+    _policy(capsule_dir.parent / "registries", "r", _PROHIBITED)
+
+    resp = client.post("/v0/capsules/bulk-delete", json={"run_ids": ids})
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["summary"]["held"] == 2 and body["summary"]["deleted"] == 0
+    assert {r["code"] for r in body["results"]} == {"deletion_prohibited"}
+    assert all((capsule_dir / i / "capsule.yaml").exists() for i in ids)
+
+
+def test_serve_delete_refused_by_prohibiting_policy_even_with_force(
+    tmp_path: Path, capsule_dir: Path, chain: Path
+) -> None:
+    _write_capsule(capsule_dir, "srv-p")
+    _policy(capsule_dir.parent / "registries", "r", _PROHIBITED)
+    with _serve_client(tmp_path, capsule_dir) as tc:
+        r = tc.delete("/api/runs/srv-p", params={"force": "true"}, headers=AUTH_HEADERS)
+    assert r.status_code == 409, r.text
+    assert "deletion_prohibited" in r.text
+    assert (capsule_dir / "srv-p").is_dir()
+    assert _event_types(chain) == ["run.index_delete_refused"]
+
+
+def test_cli_delete_cannot_sidestep_a_prohibition_by_naming_another_registry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`--registry` is a free string and a capsule has no registry, so a prohibition in
+    registry b also refuses `nova capsule delete --registry a` (registry-global, like holds)."""
+    from typer.testing import CliRunner
+
+    from novafabric.cli.main import app as cli_app
+
+    home = tmp_path / "home"
+    capsules = home / "capsules"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(home))
+    monkeypatch.delenv("NOVAFABRIC_CAPSULE_DIR", raising=False)
+    monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
+    _policy(home / "registries", "b", _PROHIBITED.replace("registry: r", "registry: b"))
+    runner = CliRunner()
+
+    _write_capsule(capsules, "cli-1")
+    res = runner.invoke(cli_app, ["capsule", "delete", "cli-1", "--registry", "a"])
+    assert res.exit_code == 1, res.output
+    assert "deletion_prohibited" in res.output
+    assert (capsules / "cli-1").is_dir()
+
+    _write_capsule(capsules, "cli-2")
+    res = runner.invoke(cli_app, ["capsule", "delete", "cli-2", "--registry", "b"])
+    assert res.exit_code == 1, res.output
+    assert "prohibited" in res.output
+    assert (capsules / "cli-2").is_dir()

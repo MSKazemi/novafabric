@@ -33,7 +33,8 @@
 ``pg-dump`` sets are restored automatically since ADR-0217: pre-flight refuses
 a non-empty target DB without ``--force`` (and takes a safety dump with it),
 ``pg_restore --clean --if-exists --single-transaction --no-owner
---no-privileges`` makes failure atomic, then ``alembic upgrade head``,
+--no-privileges`` makes failure atomic, then ``alembic upgrade head`` on both
+the MetadataStore and the registry track (ADR-0211 D4),
 manifest-anchored row-count verification, and RLS re-application + proof run
 as recorded steps. The DSN is never logged, never stored, and scrubbed from
 every surfaced error.
@@ -89,6 +90,9 @@ _PRE_RESTORE_PREFIX = ".pre-restore-"
 
 #: Retention decision-log event type carrying RetentionActionRecord payloads.
 _RETENTION_EVENT = "retention.action"
+#: ``nova pii erase``, ``POST /api/compliance/pii/erase`` and the erasure queue.
+_ERASURE_EVENT = "erasure.request"
+_FINGERPRINT_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 
 #: The directories every capsule must have, even when empty: ``nova validate``
 #: requires them, and the capture tamper sweep recreates the same set. A backup
@@ -142,6 +146,7 @@ def restore_backup(
     backend: Optional[str] = None,
     sample: int = 0,
     capsule_dir: Optional[Path] = None,
+    signer_key: Optional[str] = None,
 ) -> RestoreResult:
     """Restore the local-profile backup set at *set_path* into *home*.
 
@@ -167,6 +172,9 @@ def restore_backup(
         capsule_dir: Destination of ``capsule-dir`` members (a capsule store that
             lived outside the home when the set was taken). Default: the capture
             rule on the target, ``NOVAFABRIC_CAPSULE_DIR`` else ``<home>/capsules``.
+        signer_key: ADR-0331 pinned signer fingerprint (``sha256:<hex>``, see
+            :func:`novafabric.backup.verify.resolve_signer_key`). When given, a
+            set not signed with that key fails step 1 and nothing is written.
 
     Returns:
         A :class:`RestoreResult`; ``ok`` is True only when every step —
@@ -182,7 +190,7 @@ def restore_backup(
     steps: list[RestoreStepResult] = []
 
     # --- 1. verify the set first (abort before touching the home) -----------
-    verdict = _verify_set(set_path)
+    verdict = _verify_set(set_path, signer_key=signer_key)
     steps.append(
         RestoreStepResult(
             name="verify-set",
@@ -190,6 +198,7 @@ def restore_backup(
             detail=(
                 f"{len(verdict.ok_members)}/{len(verdict.checks)} members ok; "
                 f"signing: {verdict.signing_status}"
+                + ("; signer key matches the pinned key" if verdict.signer_pinned else "")
             ),
         )
     )
@@ -364,9 +373,9 @@ def restore_backup(
 # Steps
 # ---------------------------------------------------------------------------
 
-def _verify_set(set_path: Path) -> VerifyResult:
+def _verify_set(set_path: Path, *, signer_key: Optional[str] = None) -> VerifyResult:
     try:
-        verdict = verify_backup(set_path)
+        verdict = verify_backup(set_path, signer_key=signer_key)
     except BackupVerifyError as exc:
         raise RestoreError(f"Backup set cannot be read: {exc}") from exc
     if not verdict.ok:
@@ -696,6 +705,14 @@ def _replay_crypto_shreds(
       link) named ``<item_id>.receipt.json`` — the name every receipt writer uses
       (the retention executor and the erasure queue) — so a record cannot borrow
       another erasure's receipt. Otherwise the record is unresolvable.
+    * **Erasures outside the sweep** (``nova pii erase``, the REST routes, the
+      erasure queue) are logged as ``erasure.request``; a ``COMPLETED`` one carries
+      ``dek_fingerprint``, a fingerprint of the destroyed key that never names the
+      subject. Any restored DEK row whose key has a logged fingerprint is destroyed
+      again, under the same chain and hold rules. A completed entry without a
+      fingerprint (logged before fingerprints were recorded, or a repeat of an
+      earlier erasure) cannot be matched to a key: it is counted in the detail and
+      does not fail the step.
     * **Legal holds win** (ADR-0031, ADR-0134 D4, as in ``DEKStore.erase_subject``).
       With any active hold — in the deployment's hold store or in the restored
       home's ``registries/`` — no resurrected DEK is destroyed, and the step
@@ -711,19 +728,25 @@ def _replay_crypto_shreds(
         else [decision_log_paths]
     )
     records: Optional[list[dict[str, object]]] = None
+    fingerprints: set[str] = set()
+    unfingerprinted: set[str] = set()
     unverified: list[str] = []
     for log_path in paths:
         found = _read_shred_records(log_path)
         if found is None:
             continue
-        if found:
+        erasures = _read_erasure_fingerprints(log_path)
+        if found or erasures[0] or erasures[1]:
             chain_errors = _audit_chain_errors(log_path)
             if chain_errors:
                 unverified.append(
                     f"{log_path} ({len(chain_errors)} chain error(s), first: {chain_errors[0]})"
                 )
                 found = []
+                erasures = (set(), set())
         records = found if records is None else records + found
+        fingerprints |= erasures[0]
+        unfingerprinted |= erasures[1]
     if unverified:
         return RestoreStepResult(
             name=name,
@@ -744,9 +767,20 @@ def _replay_crypto_shreds(
                 f"{', '.join(str(p) for p in paths)} — nothing to replay"
             ),
         )
-    if not records:
+    erasure_note = ""
+    if fingerprints or unfingerprinted:
+        erasure_note = f"; {len(fingerprints)} erasure fingerprint(s)"
+        if unfingerprinted:
+            erasure_note += (
+                f"; {len(unfingerprinted)} completed erasure(s) carry no key fingerprint "
+                "(logged before fingerprints were recorded, or a repeat of an earlier "
+                "erasure) and cannot be matched to a key"
+            )
+    if not records and not fingerprints:
         return RestoreStepResult(
-            name=name, ok=True, detail="decision log has no applied crypto-shred records"
+            name=name,
+            ok=True,
+            detail="decision log has no applied crypto-shred records" + erasure_note,
         )
 
     dek_db = home / "dek.db"
@@ -756,7 +790,7 @@ def _replay_crypto_shreds(
             ok=True,
             detail=(
                 f"{len(records)} applied crypto-shred record(s); "
-                "DEK store checked: none — nothing to re-shred"
+                "DEK store checked: none — nothing to re-shred" + erasure_note
             ),
         )
 
@@ -765,6 +799,7 @@ def _replay_crypto_shreds(
     noop = 0
     unresolved: list[str] = []
     held: list[str] = []
+    destroy_errors: list[str] = []
     hold_ids: Optional[list[str]] = None
     for record in records:
         if record.get("reason") == "no_dek":
@@ -774,21 +809,70 @@ def _replay_crypto_shreds(
         if subject_id is None:
             unresolved.append(str(record.get("record_id") or record.get("item_id")))
             continue
-        if _dek_exists(dek_db, subject_id):
+        exists = _dek_exists(dek_db, subject_id)
+        if exists is None:
+            destroy_errors.append(f"{record.get('item_id')}: DEK store unreadable")
+            continue
+        if exists:
             if hold_ids is None:
                 hold_ids = _active_hold_ids(home)
             if hold_ids:
                 held.append(str(record.get("item_id")))
                 continue
-            _force_shred_dek(dek_db, subject_id)
+            error = _try_force_shred(dek_db, subject_id)
+            if error is not None:
+                destroy_errors.append(f"{record.get('item_id')}: {error}")
+                continue
             re_shredded += 1
         else:
             absent += 1
+
+    erased_again = 0
+    if fingerprints:
+        matched = _subjects_with_fingerprints(dek_db, fingerprints)
+        if matched is None:
+            return RestoreStepResult(
+                name=name,
+                ok=False,
+                detail=(
+                    f"DEK store {dek_db} cannot be read to match "
+                    f"{len(fingerprints)} erasure fingerprint(s) — erasure preservation "
+                    "cannot be proven, restore failed"
+                ),
+            )
+        for subject_id, fingerprint in matched:
+            if hold_ids is None:
+                hold_ids = _active_hold_ids(home)
+            if hold_ids:
+                held.append(f"erasure {fingerprint[:19]}")
+                continue
+            error = _try_force_shred(dek_db, subject_id)
+            if error is not None:
+                destroy_errors.append(f"erasure {fingerprint[:19]}: {error}")
+                continue
+            erased_again += 1
 
     detail = (
         f"{len(records)} applied crypto-shred record(s): {absent} already absent, "
         f"{re_shredded} resurrected DEK(s) re-destroyed, {noop} no-DEK no-op(s)"
     )
+    if fingerprints or unfingerprinted:
+        detail += erasure_note.replace(
+            " erasure fingerprint(s)",
+            f" erasure fingerprint(s): {erased_again} erased DEK(s) re-destroyed by "
+            "fingerprint",
+            1,
+        )
+    if destroy_errors:
+        return RestoreStepResult(
+            name=name,
+            ok=False,
+            detail=(
+                f"{detail}; {len(destroy_errors)} key(s) the log records as destroyed "
+                f"could not be checked or destroyed ({'; '.join(destroy_errors[:5])}) — "
+                "they may exist again, restore failed"
+            ),
+        )
     if held:
         return RestoreStepResult(
             name=name,
@@ -1053,11 +1137,56 @@ def _version_skew_hint(
 
 
 def _run_pg_migrations(dsn: str) -> RestoreStepResult:
-    """``alembic upgrade head`` to bring an older dump to schema head."""
+    """``alembic upgrade head`` on BOTH Postgres tracks (ADR-0211 D4).
+
+    A restored database holds the MetadataStore tables and the registry tables,
+    and each set has its own Alembic track and version table. Upgrading only
+    the MetadataStore track left an older dump's registry tables behind head
+    while the step still said "upgrade head complete". Both tracks run, each
+    one is named in the detail, and the step fails when either one fails.
+    """
     from novafabric.metadata_store.cli import run_alembic_upgrade
 
-    ok, detail = run_alembic_upgrade("postgres", dsn=dsn)
-    return RestoreStepResult(name="pg-migrations", ok=ok, detail=detail)
+    meta_ok, meta_detail = run_alembic_upgrade("postgres", dsn=dsn)
+    reg_ok, reg_detail = _run_pg_registry_track(dsn)
+    return RestoreStepResult(
+        name="pg-migrations",
+        ok=meta_ok and reg_ok,
+        detail=f"metadata track: {meta_detail}; registry track: {reg_detail}",
+    )
+
+
+def _run_pg_registry_track(dsn: str) -> tuple[bool, str]:
+    """Upgrade the registry track (``alembic/postgres``) of the restored DB to head.
+
+    A dump of a database whose registry tables were created without an Alembic
+    stamp (``nova migrate-to-postgres``, the Postgres lineage store) is
+    upgraded cleanly only because p0001/p0002 create every table and index
+    ``IF NOT EXISTS`` (``task/registry-pg-idempotent``); without that change
+    such a restore fails this step with ``DuplicateTable`` and reports it.
+
+    The DSN is never echoed: database errors are reported by exception type
+    only, as ``nova db upgrade --track registry`` does.
+    """
+    try:
+        from novafabric.migrations.registry_track import (  # noqa: PLC0415
+            RegistryMigrationsUnavailableError,
+            upgrade_registry_to_head,
+        )
+    except ImportError as exc:
+        return False, f"registry migrations unavailable ({type(exc).__name__})"
+    try:
+        head = upgrade_registry_to_head("postgres", dsn)
+    except RegistryMigrationsUnavailableError as exc:
+        # Raised before any connection is made; the message names no URL.
+        return False, f"registry migrations unavailable: {exc}"
+    except Exception as exc:  # noqa: BLE001 — alembic/db failure; never echo the DSN
+        return False, (
+            f"alembic upgrade head failed ({type(exc).__name__}) — run "
+            "`nova db upgrade --track registry --backend postgres` against the "
+            "restored database"
+        )
+    return True, f"alembic upgrade head complete (head={head or 'unknown'})"
 
 
 def _verify_pg_counts(dsn: str, manifest: BackupManifest) -> RestoreStepResult:
@@ -1408,6 +1537,70 @@ def _read_shred_records(decision_log_path: Path) -> Optional[list[dict[str, obje
     return records
 
 
+def _read_erasure_fingerprints(log_path: Path) -> tuple[set[str], set[str]]:
+    """Key fingerprints of COMPLETED ``erasure.request`` entries, and the entries without one.
+
+    Returns ``(fingerprints, unfingerprinted)``; the second set holds one identity per
+    completed entry whose ``dek_fingerprint`` is absent or malformed, so the same
+    entry seen in two logs (restored + moved-aside) is counted once. Only COMPLETED
+    entries count: DEFERRED, HELD and FAILED erasures destroyed nothing.
+    """
+    fingerprints: set[str] = set()
+    unfingerprinted: set[str] = set()
+    with log_path.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue  # chain integrity is the audit verifier's job
+            if not isinstance(entry, dict) or entry.get("event_type") != _ERASURE_EVENT:
+                continue
+            details = entry.get("details")
+            if not isinstance(details, dict) or details.get("state") != "COMPLETED":
+                continue
+            fingerprint = details.get("dek_fingerprint")
+            if isinstance(fingerprint, str) and _FINGERPRINT_RE.match(fingerprint):
+                fingerprints.add(fingerprint)
+            else:
+                unfingerprinted.add(
+                    json.dumps([entry.get("timestamp"), details], sort_keys=True, default=str)
+                )
+    return fingerprints, unfingerprinted
+
+
+def _subjects_with_fingerprints(
+    dek_db: Path, fingerprints: set[str]
+) -> Optional[list[tuple[str, str]]]:
+    """``(subject_id, fingerprint)`` of every DEK row whose key has a logged fingerprint.
+
+    None when the store cannot be read: the caller fails closed.
+    """
+    from novafabric.pii.dek.store import dek_fingerprint  # noqa: PLC0415
+
+    try:
+        conn = sqlite3.connect(dek_db)
+        try:
+            rows = conn.execute("SELECT subject_id, dek_hex FROM data_subject_deks").fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+    matched: list[tuple[str, str]] = []
+    for subject_id, dek_hex in rows:
+        if not isinstance(dek_hex, str):
+            continue
+        try:
+            fingerprint = dek_fingerprint(dek_hex)
+        except UnicodeEncodeError:
+            continue  # not a hex key; it cannot be one that was fingerprinted
+        if fingerprint in fingerprints:
+            matched.append((str(subject_id), fingerprint))
+    return matched
+
+
 def _audit_chain_errors(log_path: Path) -> list[str]:
     """Hash-chain errors of an audit-log file (empty = the chain verifies)."""
     from novafabric.audit import AuditLog  # noqa: PLC0415
@@ -1463,17 +1656,31 @@ def _resolve_subject(record: dict[str, object]) -> Optional[str]:
     return subject if isinstance(subject, str) and subject else None
 
 
-def _dek_exists(dek_db: Path, subject_id: str) -> bool:
-    conn = sqlite3.connect(dek_db)
+def _dek_exists(dek_db: Path, subject_id: str) -> Optional[bool]:
+    """Whether *subject_id* has a DEK row; None when the store cannot be read.
+
+    None, not False: an unreadable store must not count as "already absent".
+    """
     try:
-        row = conn.execute(
-            "SELECT 1 FROM data_subject_deks WHERE subject_id = ?", (subject_id,)
-        ).fetchone()
-        return row is not None
+        conn = sqlite3.connect(dek_db)
+        try:
+            row = conn.execute(
+                "SELECT 1 FROM data_subject_deks WHERE subject_id = ?", (subject_id,)
+            ).fetchone()
+        finally:
+            conn.close()
     except sqlite3.Error:
-        return False
-    finally:
-        conn.close()
+        return None
+    return row is not None
+
+
+def _try_force_shred(dek_db: Path, subject_id: str) -> Optional[str]:
+    """:func:`_force_shred_dek`, returning why it failed instead of raising."""
+    try:
+        _force_shred_dek(dek_db, subject_id)
+    except sqlite3.Error as exc:
+        return f"could not destroy ({type(exc).__name__})"
+    return None
 
 
 def _force_shred_dek(dek_db: Path, subject_id: str) -> None:

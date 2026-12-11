@@ -213,7 +213,7 @@ def _capsule_diff(
     try:
         report = DiffEngine().compare(capsule_a, capsule_b)
     except CapsuleFileError as exc:
-        # ADR-0303 Am. 2: a capsule whose manifest or env.lock cannot be read is
+        # ADR-0303 Am. 2: a capsule with an entry that cannot be read is
         # "cannot compare" (2) in every format, gate or not — the same as a ref
         # that does not resolve. stderr, so stdout carries no partial report.
         typer.echo(

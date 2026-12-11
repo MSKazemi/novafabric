@@ -567,7 +567,9 @@ def _verify_envelope(
 
     try:
         env = json.loads(envelope_bytes)
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
+        # ValueError: JSONDecodeError, non-UTF-8 bytes, or an integer longer than
+        # Python converts; RecursionError: nested deeper than the decoder allows.
         raise EnvelopeError(f"Envelope is not valid JSON: {exc}") from exc
 
     # A malformed envelope is a failed verification, never a crash of every
@@ -664,6 +666,6 @@ def extract_payload(envelope_bytes: bytes) -> bytes:
     """Return the raw payload bytes from a DSSE envelope."""
     try:
         env = json.loads(envelope_bytes)
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise EnvelopeError(f"Envelope is not valid JSON: {exc}") from exc
     return _b64_decode(env.get("payload", ""))

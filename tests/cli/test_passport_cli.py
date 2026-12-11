@@ -53,7 +53,7 @@ def test_issue_then_verify_roundtrip(tmp_path: Path) -> None:
     passport = _write(tmp_path, "passport.json", json.loads(issued.stdout))
     verified = runner.invoke(app, ["passport", "verify", str(passport)])
     assert verified.exit_code == 0
-    assert "verified" in verified.stdout
+    assert "consistent" in verified.stdout
 
 
 def test_verify_detects_tampered_status_exits_3(tmp_path: Path) -> None:
@@ -66,3 +66,19 @@ def test_verify_detects_tampered_status_exits_3(tmp_path: Path) -> None:
     passport = _write(tmp_path, "tampered.json", doc)
     result = runner.invoke(app, ["passport", "verify", str(passport)])
     assert result.exit_code == 3
+
+
+def test_verify_says_the_document_is_unsigned_and_refs_unresolved(tmp_path: Path) -> None:
+    """A passport is unsigned and verify only re-derives its status from its own
+    component list: "verified" overstated that (no signature, no ref resolved)."""
+    refs = _write(tmp_path, "refs.json", {
+        "agent_ref": "agent@v1", "present": {"identity": "sha256:aa"}, "opaque": [],
+    })
+    issued = runner.invoke(app, ["passport", "issue", str(refs), "--json"])
+    assert issued.exit_code == 0, issued.output
+    passport = _write(tmp_path, "passport.json", json.loads(issued.stdout))
+    result = runner.invoke(app, ["passport", "verify", str(passport)])
+    assert result.exit_code == 0, result.output
+    text = " ".join(result.stdout.split())
+    assert "verified" not in text.lower()
+    assert "unsigned" in text and "not resolved" in text

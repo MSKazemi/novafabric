@@ -13,6 +13,7 @@ import httpx
 from fastapi import APIRouter, FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
+from novafabric.lineage.federation.shard_query import MAX_QUERY_DEPTH
 from novafabric.lineage.federation.summary import (
     SiteSummaryEntry,
     SummaryCache,
@@ -30,7 +31,9 @@ MAX_SITES = 64
 class FederationRequest(BaseModel):
     query_type: Literal["provenance", "blast_radius", "replay_chain"]
     root_run_id: str
-    max_depth: int = 5
+    #: Same bound as the shard and ``/api/lineage``: a traversal walks paths, not
+    #: nodes, so an unbounded depth is an unbounded query on every site.
+    max_depth: int = Field(default=5, ge=1, le=MAX_QUERY_DEPTH)
     #: Optional subset of the CONFIGURED sites to query (default: all of them). A URL
     #: the operator did not configure is refused: the request never names a host the
     #: coordinator will POST to (review replay-lineage-registry-19).
@@ -142,13 +145,12 @@ async def _fan_out(
             async with httpx.AsyncClient(timeout=_SHARD_TIMEOUT) as client:
                 _trace_site(site_url)
                 resp = await client.post(url, json=shard_payload)
-                if resp.status_code >= 500:
+                if not resp.is_success:
+                    # A 4xx (auth, missing route, refused body) or an unfollowed
+                    # redirect is a site that did not answer, not one with no rows.
                     log.warning("Site %s returned %d", site_url, resp.status_code)
                     return [], True
-                data: dict[str, Any] = resp.json()
-                rows: list[dict[str, Any]] = data.get("rows", [])
-                site_partial: bool = data.get("partial", False)
-                return rows, site_partial
+                return _shard_answer(site_url, resp.json())
         except Exception as exc:  # noqa: BLE001
             log.warning("Site %s unreachable or returned error: %s", site_url, exc)
             return [], True
@@ -163,6 +165,28 @@ async def _fan_out(
             partial = True
 
     return all_rows, partial
+
+
+def _shard_answer(site_url: str, data: Any) -> tuple[list[dict[str, Any]], bool]:
+    """``(rows, partial)`` from a shard's 2xx body; anything malformed is partial.
+
+    A body with no ``rows`` list, a row that is not an object, or no boolean
+    ``partial`` is not a shard answer, so the site's rows are unknown. Reading it
+    as an empty answer would report "no impact" for a site never heard from.
+    """
+    if not isinstance(data, dict):
+        log.warning("Site %s answered with a non-object body", site_url)
+        return [], True
+    rows = data.get("rows")
+    site_partial = data.get("partial")
+    if (
+        not isinstance(rows, list)
+        or not all(isinstance(row, dict) for row in rows)
+        or not isinstance(site_partial, bool)
+    ):
+        log.warning("Site %s answered without a well-formed rows/partial body", site_url)
+        return [], True
+    return rows, site_partial
 
 
 def _dedup_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:

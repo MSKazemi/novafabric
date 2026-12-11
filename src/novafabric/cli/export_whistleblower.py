@@ -2,8 +2,10 @@
 
 Read-only. Loads a bundle's ``content_digest`` and ``authenticity_attestation`` (a reference to the
 bundle's existing Evidence-Bundle Ed25519 signature — this slice never signs) plus an optional
-``anonymity_set_ref``, and renders a tamper-evident, source-protecting statement: authenticity is
-provable **without revealing the source**.
+``anonymity_set_ref``, and renders a source-protecting statement. Both values are copied **as
+given**: no bundle is opened and no signature is checked (``nova verify <bundle>.zip`` does), so
+the statement is operator-asserted (ADR-0197). Authenticity can be proven from the referenced
+signature **without revealing the source**.
 
 Source protection is a **hard invariant** (I-5): if the input carries any field matching a
 source-identity / contact / routing shape (a ``submitter_email``, an ``ip_address``, …) the export
@@ -45,6 +47,7 @@ def export_whistleblower_cmd(
       nova export-whistleblower wb.json --json
     """
     from novafabric.compliance.export.public._whistleblower import (
+        attestation_document,
         build_whistleblower_attestation,
     )
 
@@ -52,7 +55,10 @@ def export_whistleblower_cmd(
         err_console.print(f"[red]Document not found:[/red] {document}")
         raise typer.Exit(2)
     try:
-        doc = json.loads(document.read_text())
+        doc = json.loads(document.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as exc:
+        err_console.print(f"[red]Could not read document:[/red] {document} is not UTF-8 text")
+        raise typer.Exit(2) from exc
     except (json.JSONDecodeError, OSError) as exc:
         err_console.print(f"[red]Could not read document:[/red] {exc}")
         raise typer.Exit(2) from exc
@@ -68,10 +74,14 @@ def export_whistleblower_cmd(
         raise typer.Exit(2) from exc
 
     if json_out:
-        print(json.dumps(attestation.model_dump(mode="json"), indent=2))
+        print(json.dumps(attestation_document(attestation), indent=2))
         raise typer.Exit(0)
 
-    console.print("Whistleblower attestation (tamper-evident, source-protecting)")
+    console.print(
+        "Whistleblower attestation (source-protecting; operator-asserted — the digest and "
+        "signature reference are copied as given, not verified)",
+        soft_wrap=True,
+    )
     console.print(f"  content_digest:           {attestation.content_digest}")
     console.print(f"  authenticity_attestation: {attestation.authenticity_attestation}")
     console.print(f"  anonymity_set_ref:        {attestation.anonymity_set_ref}")

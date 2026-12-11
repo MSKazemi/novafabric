@@ -309,9 +309,9 @@ def _skipped_source_lines(capsule: Path) -> dict[str, int]:
     """Lines of each graph source file the builder skips, by its own parse rule.
 
     Reads with the builder's rule (:func:`parse_jsonl_text`), so the count is
-    what reconstruction actually dropped. Unlike the builder, which reads an
-    unreadable file as empty, this raises — the side is then unavailable rather
-    than a graph silently missing that file's records.
+    what reconstruction actually dropped. Like the builder, it raises on a file
+    that is present but unusable — the side is then unavailable rather than a
+    graph silently missing that file's records.
     """
     counts: dict[str, int] = {}
     for key, name in SOURCE_FILE_KEYS.items():

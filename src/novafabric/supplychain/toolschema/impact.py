@@ -56,8 +56,17 @@ def compute_schema_impact(
     Only records that carry the ``target`` key (``arguments`` by default) are checked. A record
     whose payload violates the new schema is listed in ``broken_run_ids`` with its failing paths;
     one the schema could not check is listed in ``unresolved_run_ids`` and not counted as checked.
-    Raises ``ValueError`` if the new schema file is missing, unreadable or not a JSON Schema.
+    Raises ``ValueError`` if the new schema file is missing, unreadable or not a JSON Schema, or
+    if a record is not a JSON object: a string record would otherwise be searched for the
+    substring ``arguments`` and then crash, or be skipped as if it carried no payload.
     """
+    for index, record in enumerate(tool_calls):
+        if not isinstance(record, Mapping):
+            raise ValueError(
+                f"tool_calls[{index}] is {type(record).__name__}, not an object with "
+                f"run_id and {target}; it cannot be checked, and skipping it would "
+                "under-count the runs the new schema breaks"
+            )
     if not new_schema_path.is_file():
         raise ValueError(f"new schema file not found: {new_schema_path}")
     digest = _schema_digest(new_schema_path)

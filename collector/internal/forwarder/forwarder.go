@@ -18,9 +18,15 @@ package forwarder
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 )
+
+// ErrInvalidOptions reports a drain option that can never work: a non-positive
+// interval or a non-positive event count per pass. It is returned before
+// anything is read from the spool.
+var ErrInvalidOptions = errors.New("forwarder: invalid options")
 
 // Publisher sends a single event payload to the collector tier under subject.
 type Publisher interface {
@@ -48,7 +54,13 @@ func New(drainer Drainer, pub Publisher, prefix string) *Forwarder {
 
 // DrainBatch drains up to maxEvents and publishes each one. The underlying
 // Drainer commits the batch iff every publish succeeds.
+//
+// maxEvents must be positive: the spool reads nothing for zero or less, so such
+// a pass would "succeed" while forwarding nothing, forever.
 func (f *Forwarder) DrainBatch(maxEvents int) error {
+	if maxEvents <= 0 {
+		return fmt.Errorf("%w: max events per pass must be positive, got %d", ErrInvalidOptions, maxEvents)
+	}
 	return f.drainer.Drain(maxEvents, func(ev []byte) error {
 		if err := f.pub.Publish(f.subjectFor(ev), ev); err != nil {
 			return fmt.Errorf("forwarder: publish: %w", err)
@@ -62,7 +74,18 @@ func (f *Forwarder) DrainBatch(maxEvents int) error {
 // returned immediately: the spool's in-memory cursor has advanced past the
 // uncommitted batch, so only a fresh process (restart) re-reads it. The caller
 // (the binary) is expected to exit non-zero and be restarted by its supervisor.
+//
+// A non-positive interval or maxEvents is refused with [ErrInvalidOptions]
+// before the first pass: time.NewTicker panics on a non-positive interval (after
+// a pass had already run), and a non-positive maxEvents forwarded nothing while
+// looking healthy.
 func (f *Forwarder) Run(ctx context.Context, interval time.Duration, maxEvents int) error {
+	if interval <= 0 {
+		return fmt.Errorf("%w: drain interval must be positive, got %s", ErrInvalidOptions, interval)
+	}
+	if maxEvents <= 0 {
+		return fmt.Errorf("%w: max events per pass must be positive, got %d", ErrInvalidOptions, maxEvents)
+	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -79,12 +102,34 @@ func (f *Forwarder) Run(ctx context.Context, interval time.Duration, maxEvents i
 
 // subjectFor derives the publish subject from the envelope's run_id. Events
 // without a parseable run_id go to "<prefix>.unknown" rather than being dropped.
+//
+// So do events whose run_id is not a single NATS subject token. A run_id with
+// whitespace made every publish fail (nats.go refuses the subject), and since a
+// publish failure is fatal and the restarted process re-reads the same event,
+// one such event stopped the spool from ever forwarding again. A '.', '*' or
+// '>' would split the run across subjects or turn it into a wildcard.
 func (f *Forwarder) subjectFor(eventJSON []byte) string {
 	var env struct {
 		RunID string `json:"run_id"`
 	}
-	if err := json.Unmarshal(eventJSON, &env); err != nil || env.RunID == "" {
+	if err := json.Unmarshal(eventJSON, &env); err != nil || !isSubjectToken(env.RunID) {
 		return f.prefix + ".unknown"
 	}
 	return f.prefix + "." + env.RunID
+}
+
+// isSubjectToken reports whether s can stand as one token of a NATS subject:
+// non-empty, with no token separator ('.'), no wildcard ('*', '>'), and no
+// space or control character.
+func isSubjectToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c <= ' ' || c == 0x7f || c == '.' || c == '*' || c == '>' {
+			return false
+		}
+	}
+	return true
 }

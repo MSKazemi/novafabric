@@ -15,6 +15,7 @@ import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -133,6 +134,68 @@ def test_empty_none_db_returns_empty(tmp_path: Path) -> None:
     r = client.get("/api/admin/api-keys", headers=AUTH_HEADERS)
     assert r.status_code == 200
     assert r.json() == {"keys": [], "total": 0, "truncated": False}
+
+
+# Decision A36: an unreadable store is a 200 that says so, never "0 keys".
+
+
+def _assert_unreadable(r: Any, db: Path) -> None:
+    assert r.status_code == 200
+    body = r.json()
+    assert body["keys"] is None, "an unread store is not an empty list"
+    assert body["total"] is None, "an unread store has no count, not 0"
+    assert body["truncated"] is False
+    assert body["error"].startswith("key store unreadable")
+    assert "error ref" in body["error"]
+    assert str(db) not in r.text
+
+
+def test_corrupt_store_reports_unreadable_not_empty(tmp_path: Path) -> None:
+    db = tmp_path / "registry.db"
+    db.write_bytes(b"this is not an sqlite database, just bytes " * 64)
+    r = _client(tmp_path, db).get("/api/admin/api-keys", headers=AUTH_HEADERS)
+    _assert_unreadable(r, db)
+
+
+def test_store_path_that_is_a_directory_reports_unreadable(tmp_path: Path) -> None:
+    db = tmp_path / "registry.db"
+    db.mkdir()
+    r = _client(tmp_path, db).get("/api/admin/api-keys", headers=AUTH_HEADERS)
+    _assert_unreadable(r, db)
+
+
+def test_count_failure_alone_also_reports_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rows that read but a count that did not is still an unknown total, never 0."""
+    import novafabric.server.api_keys as api_keys_mod
+
+    db = tmp_path / "registry.db"
+    create_key("alice@x", ["reader"], actor="seed", db_path=db)
+
+    def _boom(**_kwargs: Any) -> int:
+        raise RuntimeError(f"database disk image is malformed: {db}")
+
+    monkeypatch.setattr(api_keys_mod, "count_keys", _boom)
+    r = _client(tmp_path, db).get("/api/admin/api-keys", headers=AUTH_HEADERS)
+    _assert_unreadable(r, db)
+
+
+def test_read_helper_raises_and_legacy_helper_stays_empty(tmp_path: Path) -> None:
+    from novafabric.serve.routers.admin_keys import (
+        KeyStoreUnreadableError,
+        api_key_rows,
+        read_api_key_rows,
+    )
+
+    db = tmp_path / "registry.db"
+    db.write_bytes(b"not a database" * 100)
+    with pytest.raises(KeyStoreUnreadableError):
+        read_api_key_rows(db)
+    # The report helper keeps its documented contract until it can say "unreadable".
+    assert api_key_rows(db) == []
+    # Missing is still simply empty for both.
+    assert read_api_key_rows(tmp_path / "absent.db") == []
 
 
 

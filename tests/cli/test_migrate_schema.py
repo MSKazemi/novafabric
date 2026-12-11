@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
@@ -313,3 +314,130 @@ def test_a_failed_capsule_is_not_counted_as_migrated(tmp_path: Path) -> None:
     result = runner.invoke(app, ["migrate-schema", "--capsule-dir", str(tmp_path)])
     assert result.exit_code == 1, result.output
     assert "Migrated: 0" in result.output and "Failed: 1" in result.output
+
+
+@pytest.mark.parametrize("broken", ["not-utf8", "directory"])
+def test_unreadable_manifest_fails_one_capsule_not_the_batch(tmp_path: Path, broken: str) -> None:
+    bad = tmp_path / "a-bad"
+    bad.mkdir()
+    if broken == "not-utf8":
+        (bad / "manifest.json").write_bytes(b"\xff")
+    else:
+        (bad / "manifest.json").mkdir()
+    good = _make_capsule(tmp_path, "b-good")
+
+    report = migrate_capsule_dir(tmp_path, dry_run=False, backup=False)
+
+    assert [r.failed for r in report.results] == [True, False]
+    assert json.loads((good / "manifest.json").read_text())["schema_version"] == "1.0.0"
+
+
+@pytest.mark.parametrize("backup", [False, True])
+@pytest.mark.parametrize(
+    "failing",
+    ["pathlib.Path.rename", "novafabric.cli.migrate_schema.fsync_dir",
+     "novafabric.cli.migrate_schema.atomic_write_bytes"],
+)
+def test_a_rerun_finishes_a_migration_that_failed_part_way(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str, backup: bool
+) -> None:
+    cap = _make_capsule(tmp_path, "cap", with_event_log=True)
+
+    def disk_error(*_args: object, **_kwargs: object) -> None:
+        raise OSError("disk error")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(failing, disk_error)
+        assert migrate_capsule(cap, dry_run=False, backup=backup).failed
+
+    assert not migrate_capsule(cap, dry_run=False, backup=backup).failed
+    assert (cap / "model-calls.jsonl").read_text() == "{}\n"
+    assert not (cap / "event_log.jsonl").exists()
+    assert json.loads((cap / "manifest.json").read_text())["schema_version"] == "1.0.0"
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_capsule_stranded_at_v1_gets_its_legacy_log_renamed(
+    tmp_path: Path, dry_run: bool
+) -> None:
+    cap = _make_capsule(tmp_path, "cap", schema_version="1.0.0", with_event_log=True)
+    manifest = (cap / "manifest.json").read_bytes()
+
+    result = migrate_capsule(cap, dry_run=dry_run, backup=False)
+
+    assert not result.failed
+    assert result.action != "skip"
+    assert (cap / "model-calls.jsonl").exists() is not dry_run
+    assert (cap / "event_log.jsonl").exists() is dry_run
+    assert (cap / "manifest.json").read_bytes() == manifest
+
+
+@pytest.mark.parametrize("keep", ["model-calls.jsonl", ".seal"])
+def test_a_v1_capsule_with_a_target_or_a_seal_is_left_alone(tmp_path: Path, keep: str) -> None:
+    cap = _make_capsule(tmp_path, "cap", schema_version="1.0.0", with_event_log=True)
+    if keep == ".seal":
+        (cap / keep).mkdir()
+    else:
+        (cap / keep).write_text('{"kept": 1}\n')
+
+    assert migrate_capsule(cap, dry_run=False, backup=False).action == "skip"
+
+    assert (cap / "event_log.jsonl").read_text() == "{}\n"
+    if keep != ".seal":
+        assert (cap / keep).read_text() == '{"kept": 1}\n'
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("with_capsule_yaml", [False, True])
+def test_a_sealed_v0_capsule_is_reported_failed_and_left_unchanged(
+    tmp_path: Path, with_capsule_yaml: bool
+) -> None:
+    cap = _make_capsule(tmp_path, "cap", with_event_log=True)
+    (cap / ".seal").mkdir()
+    if with_capsule_yaml:
+        (cap / "capsule.yaml").write_text("schema_version: 0.1.0\n")
+    before = _tree(cap)
+
+    result = migrate_capsule(cap, dry_run=False, backup=True)
+
+    assert result.failed
+    assert "sealed" in result.result
+    # `nova migrate` only reads a capsule.yaml capsule, so it is only suggested for one.
+    assert ("nova migrate " in result.result) is with_capsule_yaml
+    assert _tree(cap) == before
+
+
+def test_dry_run_does_not_promise_to_migrate_a_sealed_capsule(tmp_path: Path) -> None:
+    cap = _make_capsule(tmp_path, "cap", with_event_log=True)
+    (cap / ".seal").mkdir()
+    before = _tree(cap)
+
+    result = runner.invoke(app, ["migrate-schema", "--capsule-dir", str(tmp_path), "--dry-run"])
+
+    assert result.exit_code == 0, result.output
+    assert "0 capsule(s) would be migrated" in " ".join(result.output.split())
+    assert _tree(cap) == before
+
+
+@pytest.mark.parametrize("version", ["0.[/]", "0.[red]", 1], ids=["close-tag", "open-tag", "int"])
+def test_report_prints_names_and_versions_as_written(tmp_path: Path, version: object) -> None:
+    root = tmp_path / "[bold]root"
+    cap = root / "[red]cap"
+    cap.mkdir(parents=True)
+    (cap / "manifest.json").write_text(json.dumps({"schema_version": version}))
+
+    result = runner.invoke(
+        app,
+        ["migrate-schema", "--capsule-dir", str(root), "--dry-run"],
+        env={"COLUMNS": "300"},
+    )
+
+    assert result.exit_code == 0, repr(result.exception)
+    assert "[bold]root" in result.output.replace("\n", "")
+    assert "[red]cap" in result.output
+    assert str(version) in result.output
+    if version != 1:
+        assert "[dry-run]" in result.output

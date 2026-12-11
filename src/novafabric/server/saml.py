@@ -226,6 +226,10 @@ class ParsedAssertion:
     in_response_to: str | None
     status_code: str
     attributes: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    #: ``SubjectConfirmationData@NotBefore`` / ``@NotOnOrAfter`` (rules V5/V6).
+    #: Optional and defaulted so a view built without them keeps its meaning.
+    subject_not_before: datetime | None = None
+    subject_not_on_or_after: datetime | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -360,19 +364,31 @@ def validate_assertion_policy(
             "audience_mismatch", "AudienceRestriction does not name this SP"
         )
 
-    # V5 — NotBefore ≤ now + skew
-    if parsed.not_before is not None:
-        limit = parsed.not_before.timestamp() - skew
-        if now.timestamp() < limit:
+    # V5 — every NotBefore present (Conditions, SubjectConfirmationData) ≤ now + skew
+    for not_before in (parsed.not_before, parsed.subject_not_before):
+        if not_before is not None and now.timestamp() < not_before.timestamp() - skew:
             raise SamlValidationError("not_yet_valid", "assertion NotBefore is in the future")
 
-    # V6 — NotOnOrAfter > now − skew
-    if parsed.not_on_or_after is not None:
-        limit = parsed.not_on_or_after.timestamp() + skew
-        if now.timestamp() >= limit:
+    # V6 — every NotOnOrAfter present > now − skew, and at least one must be
+    # present: an assertion with no upper bound would pass the time rules
+    # forever and, once its ID left the replay store, be replayable.
+    upper_bounds = [
+        b for b in (parsed.not_on_or_after, parsed.subject_not_on_or_after) if b is not None
+    ]
+    if not upper_bounds:
+        raise SamlValidationError(
+            "not_on_or_after_missing",
+            "assertion carries no NotOnOrAfter (Conditions or SubjectConfirmationData)",
+        )
+    for not_on_or_after in upper_bounds:
+        if now.timestamp() >= not_on_or_after.timestamp() + skew:
             raise SamlValidationError("expired", "assertion NotOnOrAfter has passed")
 
-    # V7 — Recipient / Destination must match the ACS URL
+    # V7 — Recipient MUST equal the ACS URL; Destination must too when present.
+    if parsed.recipient is None:
+        raise SamlValidationError(
+            "recipient_missing", "SubjectConfirmationData carries no Recipient"
+        )
     for label, value in (("Recipient", parsed.recipient), ("Destination", parsed.destination)):
         if value is not None and value != config.acs_url:
             raise SamlValidationError(
@@ -395,12 +411,9 @@ def validate_assertion_policy(
             )
 
     # V8 — assertion-ID replay (checked last so rejected assertions
-    # do not consume replay-store slots)
-    valid_for = (
-        parsed.not_on_or_after.timestamp() + skew - now.timestamp()
-        if parsed.not_on_or_after is not None
-        else None
-    )
+    # do not consume replay-store slots). Keep the ID while ANY bound still
+    # admits the assertion, i.e. until the latest NotOnOrAfter plus skew.
+    valid_for = max(b.timestamp() for b in upper_bounds) + skew - now.timestamp()
     if not replay_store.check_and_record(parsed.assertion_id, valid_for_seconds=valid_for):
         raise SamlValidationError("replayed", "assertion ID was already consumed")
 

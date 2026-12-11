@@ -13,3 +13,21 @@ test_deny_missing_proof if {
         "resource": {"redaction_proof_present": false, "unsafe_skips": 0},
     }
 }
+
+test_allow_waived_skips if {
+    evidence_export.allow with input as {
+        "resource": {"redaction_proof_present": true, "unsafe_skips": 2, "unsafe_skips_waived": true},
+    }
+}
+
+test_deny_unwaived_skips if {
+    not evidence_export.allow with input as {
+        "resource": {"redaction_proof_present": true, "unsafe_skips": 2, "unsafe_skips_waived": false},
+    }
+}
+
+test_deny_waived_without_proof if {
+    not evidence_export.allow with input as {
+        "resource": {"redaction_proof_present": false, "unsafe_skips": 2, "unsafe_skips_waived": true},
+    }
+}

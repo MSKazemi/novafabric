@@ -25,6 +25,7 @@ from typing import Annotated, Optional
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from novafabric.cli._output import emit_json
@@ -118,7 +119,7 @@ def new_cmd(
     path = save_session(manifest, root=session_dir)
     # session_id on stdout (script-friendly: SID=$(nova session new)); hint on stderr.
     typer.echo(manifest.session_id)
-    Console(stderr=True).print(f"[dim]Session manifest written: {path}[/dim]")
+    Console(stderr=True).print(f"[dim]Session manifest written: {escape(str(path))}[/dim]")
 
 
 @session_app.command("add")
@@ -162,7 +163,8 @@ def add_cmd(
             capsule_dir = candidate
         else:
             console.print(
-                f"[red]Capsule not found:[/red] {capsule} (not a directory, and no {candidate})"
+                f"[red]Capsule not found:[/red] {escape(capsule)} "
+                f"(not a directory, and no {escape(str(candidate))})"
             )
             raise typer.Exit(code=1)
     try:
@@ -170,10 +172,10 @@ def add_cmd(
         member = add_member(manifest, capsule_dir, root=session_dir, role=role, reopen=reopen)
         save_session(manifest, root=session_dir)
     except SessionError as exc:
-        console.print(f"[red]Session error:[/red] {exc}")
+        console.print(f"[red]Session error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
     console.print(
-        f"[green]✓[/green] Added run {member.run_id} to session {session_id} "
+        f"[green]✓[/green] Added run {escape(member.run_id)} to session {escape(session_id)} "
         f"as turn {member.sequence}"
     )
 
@@ -208,11 +210,11 @@ def list_cmd(
         try:
             rebuild_index(root=session_dir)
         except SessionError as exc:
-            err.print(f"[yellow]Session index not rebuilt:[/yellow] {exc}")
+            err.print(f"[yellow]Session index not rebuilt:[/yellow] {escape(str(exc))}")
     listing = list_sessions_fast(root=session_dir)
     if listing.index_status in ("stale", "corrupt", "version_mismatch"):
         err.print(
-            f"[dim]Session index {listing.index_status} ({listing.detail}); "
+            f"[dim]Session index {listing.index_status} ({escape(str(listing.detail))}); "
             "listed by directory scan. Run `nova session reindex` to rebuild.[/dim]"
         )
     manifests = listing.manifests
@@ -230,11 +232,11 @@ def list_cmd(
     table.add_column("finalized")
     for m in manifests:
         table.add_row(
-            m.session_id,
-            m.session_kind,
+            escape(m.session_id),
+            escape(m.session_kind),
             str(len(m.member_runs)),
-            m.created_at,
-            m.finalized_at or "-",
+            escape(m.created_at),
+            escape(m.finalized_at or "-"),
         )
     console.print(table)
 
@@ -257,7 +259,7 @@ def reindex_cmd(
     try:
         report = rebuild_index(root=session_dir)
     except SessionError as exc:
-        console.print(f"[red]Session index error:[/red] {exc}")
+        console.print(f"[red]Session index error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
     if json_output:
         emit_json(report.model_dump_json())
@@ -265,7 +267,7 @@ def reindex_cmd(
     console.print(
         f"[green]✓[/green] Indexed {report.indexed} session(s)"
         + (f", {report.unreadable} unreadable (skipped)" if report.unreadable else "")
-        + f" → {report.index_path}"
+        + f" → {escape(str(report.index_path))}"
     )
 
 
@@ -310,16 +312,16 @@ def export_cmd(
             session_id, output, root=session_dir, capsule_base=capsule_dir
         )
     except SessionError as exc:
-        console.print(f"[red]Session bundle error:[/red] {exc}")
+        console.print(f"[red]Session bundle error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
     if json_output:
         emit_json(report.model_dump_json())
         return
     console.print(
-        f"[green]✓[/green] Bundled session {session_id}: {report.members} member(s), "
-        f"{report.files} file(s) → {report.path}"
+        f"[green]✓[/green] Bundled session {escape(session_id)}: {report.members} member(s), "
+        f"{report.files} file(s) → {escape(str(report.path))}"
     )
-    console.print(f"[dim]archive {report.archive_sha256}[/dim]")
+    console.print(f"[dim]archive {escape(report.archive_sha256)}[/dim]")
 
 
 @session_app.command("verify-bundle")
@@ -339,15 +341,25 @@ def verify_bundle_cmd(
     if json_output:
         emit_json(report.model_dump_json())
     else:
-        console.print(f"Session bundle verification: {bundle.name}")
+        # Every problem string, and the session_id, come from the bundle itself
+        # (zip member names, index fields): escape them so a name such as
+        # "x[/x].json" prints literally instead of crashing Rich's markup parser.
+        console.print(f"Session bundle verification: {escape(bundle.name)}")
         console.print(
-            f"  session: {report.session_id or '-'}  members: {report.members}  "
+            f"  session: {escape(report.session_id or '-')}  members: {report.members}  "
             f"files checked: {report.files_checked}"
         )
         for problem in report.problems:
-            console.print(f"    [red]✗[/red] {problem}")
+            console.print(f"    [red]✗[/red] {escape(problem)}")
         if report.ok:
             console.print("[green]Session bundle verification PASSED[/green]")
+            # The bundle carries no signature: its digests are checked against its own
+            # manifest, which anyone who edits the bundle can rewrite.
+            console.print(
+                "[dim]The bundle is unsigned: this shows it is self-consistent, not who made "
+                "it. For signed evidence run nova export-evidence on each member.[/dim]",
+                soft_wrap=True,
+            )
         else:
             console.print("[red]Session bundle verification FAILED[/red]")
     if not report.ok:
@@ -370,11 +382,11 @@ def import_cmd(
     try:
         result = import_session_bundle(bundle, root=session_dir)
     except SessionError as exc:
-        console.print(f"[red]Session import error:[/red] {exc}")
+        console.print(f"[red]Session import error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
     console.print(
-        f"[green]✓[/green] Imported session {result.session_id} "
-        f"({result.members} member(s)) → {result.session_dir}"
+        f"[green]✓[/green] Imported session {escape(result.session_id)} "
+        f"({result.members} member(s)) → {escape(str(result.session_dir))}"
     )
 
 
@@ -408,7 +420,7 @@ def show_cmd(
     try:
         manifest = load_session(session_id, root=session_dir)
     except SessionError as exc:
-        console.print(f"[red]Session error:[/red] {exc}")
+        console.print(f"[red]Session error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
 
     if capsule_dir is None:
@@ -427,14 +439,16 @@ def show_cmd(
         emit_json(json.dumps(payload))
         return
 
+    # Manifest fields (user_ref, role, run status, ...) are free text a session
+    # file or an imported bundle can carry: escape every one before Rich parses it.
     console.print(
-        f"[bold]Session {manifest.session_id}[/bold] "
-        f"({manifest.session_kind}, created {manifest.created_at}"
-        + (f", finalized {manifest.finalized_at}" if manifest.finalized_at else "")
+        f"[bold]Session {escape(manifest.session_id)}[/bold] "
+        f"({escape(manifest.session_kind)}, created {escape(manifest.created_at)}"
+        + (f", finalized {escape(manifest.finalized_at)}" if manifest.finalized_at else "")
         + ")"
     )
     if manifest.user_ref:
-        console.print(f"[dim]user_ref: {manifest.user_ref}[/dim]")
+        console.print(f"[dim]user_ref: {escape(manifest.user_ref)}[/dim]")
 
     table = Table(title=f"Turns ({stats.turns})")
     table.add_column("seq", justify="right")
@@ -448,12 +462,12 @@ def show_cmd(
     for r in resolved:
         table.add_row(
             str(r.member.sequence),
-            r.member.run_id,
-            r.member.started_at,
+            escape(r.member.run_id),
+            escape(r.member.started_at),
             f"[{style_for[r.status]}]{r.status}[/{style_for[r.status]}]",
-            r.run_status or "-",
+            escape(r.run_status or "-"),
             _fmt_duration(r.duration_ms),
-            r.member.role or "-",
+            escape(r.member.role or "-"),
         )
     console.print(table)
     console.print(
@@ -498,7 +512,7 @@ def _print_plan(plan: SessionReplayPlan, json_output: bool) -> None:
         if plan.range
         else f"all {plan.total_turns} turn(s)"
     )
-    table = Table(title=f"Session replay plan (dry run): {plan.session_id} — {scope}")
+    table = Table(title=f"Session replay plan (dry run): {escape(plan.session_id)} — {scope}")
     table.add_column("seq", justify="right")
     table.add_column("source run", style="cyan", no_wrap=True)
     table.add_column("mode")
@@ -510,12 +524,12 @@ def _print_plan(plan: SessionReplayPlan, json_output: bool) -> None:
         exposure = turn.tool_exposure
         table.add_row(
             str(turn.sequence),
-            turn.source_capsule_id,
+            escape(turn.source_capsule_id),
             turn.effective_mode + (" (pinned)" if turn.mode_pinned else ""),
             turn.integrity + (" → refuse" if turn.would_refuse else ""),
             str(exposure.tool_calls) if exposure else "-",
             str(exposure.mutating) if exposure else "-",
-            (", ".join(f"{k}={v}" for k, v in sorted(exposure.decisions.items())) or "-")
+            escape(", ".join(f"{k}={v}" for k, v in sorted(exposure.decisions.items())) or "-")
             if exposure
             else "-",
         )
@@ -678,7 +692,7 @@ def replay_cmd(
             turn_modes=pins,
         )
     except SessionError as exc:
-        console.print(f"[red]Session replay error:[/red] {exc}")
+        console.print(f"[red]Session replay error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
 
     result_path = write_session_replay_result(result, base / f"session-replay-{new_ulid()}")
@@ -686,7 +700,7 @@ def replay_cmd(
     if json_output:
         emit_json(json.dumps(result.to_json_dict()))
     else:
-        table = Table(title=f"Session replay: {session_id} (mode: {result.mode})")
+        table = Table(title=f"Session replay: {escape(session_id)} (mode: {result.mode})")
         table.add_column("seq", justify="right")
         table.add_column("source run", style="cyan", no_wrap=True)
         table.add_column("mode")
@@ -702,11 +716,11 @@ def replay_cmd(
         for turn in result.turns:
             table.add_row(
                 str(turn.sequence),
-                turn.source_capsule_id,
+                escape(turn.source_capsule_id),
                 turn.effective_mode,
                 f"[{turn_style[turn.status]}]{turn.status}[/{turn_style[turn.status]}]",
-                turn.replay_capsule_id or "-",
-                (turn.divergence or {}).get("detail", "-"),
+                escape(turn.replay_capsule_id or "-"),
+                escape(str((turn.divergence or {}).get("detail", "-"))),
             )
         console.print(table)
         replayed = len(result.turns)
@@ -737,7 +751,7 @@ def replay_cmd(
             f"whole_session_verdict: "
             f"[{verdict_style}]{result.whole_session_verdict}[/{verdict_style}]"
         )
-        console.print(f"[dim]Session replay result written: {result_path}[/dim]")
+        console.print(f"[dim]Session replay result written: {escape(str(result_path))}[/dim]")
 
     if result.whole_session_verdict != "reproduced":
         raise typer.Exit(code=1)

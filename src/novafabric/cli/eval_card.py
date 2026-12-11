@@ -21,6 +21,7 @@ Experimental. Surfaces the evidence-grade evaluation substrate:
     nova eval card register card.json                 # → into the eval-card registry (signed-gated)
     nova eval card show  <card_id>@<version>          # → card JSON + digest
     nova eval card verify <card_id>@<version>         # → signature_ok / calibration → exit code
+    nova eval card verify <ref> --trusted-key signer.pub --require-signature   # pinned key
 
     nova eval score add  --card <card_id>@<v> --subject <sha256:…> --value 0.82 \
                          --value-type numeric --source judge --name faithfulness \
@@ -38,7 +39,10 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from novafabric.cli._output import emit_json
@@ -70,7 +74,7 @@ from novafabric.eval.scores import (
     append_score,
     read_scores,
 )
-from novafabric.trust.keyring import ensure_keypair
+from novafabric.trust.keyring import KeyNotFoundError, ensure_keypair, fingerprint_of
 
 console = Console()
 err_console = Console(stderr=True)
@@ -234,19 +238,120 @@ def card_show(
     err_console.print(f"digest={card_digest(card)}")
 
 
+def _load_pinned_key(path: Path) -> Ed25519PublicKey:
+    """Load the one Ed25519 public key in *path* for ``card verify --trusted-key``.
+
+    Reuses the evidence trust-list loader (regular file only, bounded read, every
+    block an Ed25519 ``PUBLIC KEY``). A file holding more than one key is refused:
+    the flag pins exactly one key. Any failure exits 2 — an unusable pin is never
+    downgraded to the local keyring.
+    """
+    # Lazy, as in `nova verify`: keeps the evidence verifier off the CLI import path.
+    from novafabric.evidence.bundle_verify import TrustedKeysError, load_trusted_public_keys
+
+    try:
+        blocks = load_trusted_public_keys(path)
+    except TrustedKeysError as exc:
+        console.print(
+            f"[red]Error:[/red] cannot use --trusted-key: {escape(str(exc))}; nothing was created.",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=2) from None
+    if len(blocks) != 1:
+        console.print(
+            f"[red]Error:[/red] cannot use --trusted-key: {escape(str(path))} holds "
+            f"{len(blocks)} public keys; pass a file with exactly one.",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=2)
+    key = serialization.load_pem_public_key(blocks[0])
+    if not isinstance(key, Ed25519PublicKey):  # the loader already refuses this
+        console.print(f"[red]Error:[/red] {escape(str(path))} is not an Ed25519 public key.")
+        raise typer.Exit(code=2)
+    return key
+
+
 @card_app.command("verify")
 def card_verify(
     ref: Annotated[str, typer.Argument(help="card_id@version")],
-    identity: Annotated[str | None, typer.Option(help="Keyring identity to verify with.")] = None,
+    identity: Annotated[
+        str | None,
+        typer.Option(help="Keyring identity to verify with (unpinned; not with --trusted-key)."),
+    ] = None,
+    trusted_key: Annotated[
+        Path | None,
+        typer.Option(
+            "--trusted-key",
+            help="PEM file holding the one Ed25519 public key the card must be signed by. "
+            "Verifies against exactly that key; the local keyring is not read.",
+        ),
+    ] = None,
+    require_signature: Annotated[
+        bool,
+        typer.Option(
+            "--require-signature",
+            help="Refuse (exit 2) unless --trusted-key pins the signer's key.",
+        ),
+    ] = False,
 ) -> None:
     """Verify a registered card's signature and calibration (non-zero on failure)."""
+    # Flag checks come first, before the registry is opened: a refused call reads
+    # and writes nothing.
+    if trusted_key is not None and identity is not None:
+        console.print(
+            "[red]Error:[/red] --trusted-key and --identity are exclusive: "
+            "--trusted-key verifies against the pinned key only.",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=2)
+    if require_signature and trusted_key is None:
+        console.print(
+            "[red]Error:[/red] --require-signature needs --trusted-key PATH: a signature "
+            "checked against the local keyring only shows that a key on this machine signed "
+            "it. Nothing was created.",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=2)
+    pinned = _load_pinned_key(trusted_key) if trusted_key is not None else None
     card_id, version = _parse_ref(ref)
     try:
         card = get_card(card_id, version)
     except EvalCardNotFoundError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1) from exc
-    private_key, fingerprint = ensure_keypair(identity)
+    if pinned is not None:
+        pinned_fp = fingerprint_of(pinned)
+        pinned_result = verify_card(card, pinned)
+        console.print(
+            f"signature_ok={pinned_result.signature_ok}  "
+            f"calibration_present={pinned_result.calibration_present}  "
+            f"digest={pinned_result.digest}"
+        )
+        if pinned_result.signature_ok:
+            console.print(f"valid under pinned key {pinned_fp}")
+        elif card.signature is None:
+            console.print("card is unsigned")
+        else:
+            console.print(
+                f"signature does not verify under pinned key {pinned_fp} "
+                f"(card names key_id {escape(card.signature.key_id)})",
+                soft_wrap=True,
+            )
+        if not pinned_result.ok:
+            raise typer.Exit(code=1)
+        return
+    # create=False: verifying must never mint a signing key. With the default, a
+    # mistyped --identity (or a machine with no keyring yet) wrote a fresh private
+    # key into the keyring, which a later `card sign --identity` then used silently.
+    try:
+        private_key, fingerprint = ensure_keypair(identity, create=False)
+    except KeyNotFoundError as exc:
+        console.print(
+            f"[yellow]No local key[/yellow]: {escape(str(exc))} — cannot verify locally; "
+            "nothing was created.",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=2) from exc
     if card.signature is not None and card.signature.key_id != fingerprint:
         console.print(
             f"[yellow]key_id mismatch[/yellow]: card signed by {card.signature.key_id}, "
@@ -258,6 +363,13 @@ def card_verify(
         f"signature_ok={result.signature_ok}  calibration_present={result.calibration_present}  "
         f"digest={result.digest}"
     )
+    if result.signature_ok:
+        # A keyring key is not a trust anchor: say so rather than imply "verified".
+        console.print(
+            f"valid under local key {fingerprint}, not pinned "
+            "(pass --trusted-key to verify against a pinned key)",
+            soft_wrap=True,
+        )
     if not result.ok:
         raise typer.Exit(code=1)
 

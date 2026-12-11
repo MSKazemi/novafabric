@@ -54,13 +54,18 @@ from novafabric.export_blob.models import (
     MANIFEST_FILENAME,
     MANIFEST_PAYLOAD_TYPE,
     SCHEMA_VERSION,
+    WORM_UNLOCKED_EXTENSION,
     DsseEnvelope,
     ExportManifest,
     ExportMember,
     Producer,
     WormIntent,
 )
-from novafabric.export_blob.packing import capsule_identifier, pack_capsule
+from novafabric.export_blob.packing import (
+    DuplicateCapsuleIdError,
+    capsule_identifier,
+    pack_capsule,
+)
 from novafabric.object_capsule_store.cas import compute_sha256
 
 log = logging.getLogger(__name__)
@@ -297,6 +302,8 @@ class ExportResult:
     manifest: ExportManifest
     written: int
     skipped: int
+    #: ``--worm`` only: content hash -> why that already-present blob is not protected.
+    unlocked: dict[str, str] = field(default_factory=dict)
 
 
 class UnsafeSkipsExportError(RuntimeError):
@@ -358,6 +365,10 @@ def export_batch(
     exists at *dest* are skipped, and the manifest — the completion marker — is
     the final object written. Source capsules are never mutated.
 
+    Under *worm*, a skipped blob is checked and locked in place. If any cannot
+    be, they are returned in ``unlocked``, listed under the manifest's
+    ``extensions``, and the manifest records no ``worm`` intent.
+
     Mirrors the ``nova export-evidence`` redaction gate (THREAT_MODEL I-11): a
     member whose ``redaction-proof.json`` records ``unsafe_skips`` — or that has
     no usable proof at all — refuses the whole batch unless *allow_unsafe_skips*
@@ -365,6 +376,7 @@ def export_batch(
     capsule must not leave quietly.
     """
     members: list[ExportMember] = []
+    seen: dict[str, tuple[str, Path]] = {}  # capsule_id -> first (content_hash, dir)
     payloads: dict[str, bytes] = {}
     for capsule_dir in selection.capsule_dirs:
         try:
@@ -382,20 +394,29 @@ def export_batch(
             )
         data = pack_capsule(capsule_dir)
         content_hash = "sha256:" + compute_sha256(data)
-        members.append(
-            ExportMember(
-                capsule_id=capsule_identifier(capsule_dir),
-                content_hash=content_hash,
-                size=len(data),
+        capsule_id = capsule_identifier(capsule_dir)
+        first_hash, first_dir = seen.setdefault(capsule_id, (content_hash, capsule_dir))
+        if first_hash != content_hash:
+            raise DuplicateCapsuleIdError(
+                f"{first_dir} and {capsule_dir} are different capsules with the "
+                f"same id {capsule_id!r}; an import can keep only one of them. "
+                "Export them in separate batches or remove the copy."
             )
+        members.append(
+            ExportMember(capsule_id=capsule_id, content_hash=content_hash, size=len(data))
         )
         payloads[content_hash] = data
     members = sort_members(members)
 
     written = skipped = 0
+    unlocked: dict[str, str] = {}
     for content_hash, data in sorted(payloads.items()):
         if dest.blob_exists(content_hash):
             skipped += 1
+            if worm is not None:
+                reason = dest.lock_blob(content_hash)
+                if reason is not None:
+                    unlocked[content_hash] = reason
             continue
         dest.put_blob(content_hash, data, worm=worm is not None)
         written += 1
@@ -423,15 +444,27 @@ def export_batch(
         signature=DsseEnvelope.model_validate(envelope),
         query=selection.query,
         query_resolved_at=selection.query_resolved_at,
-        worm=worm,
+        worm=None if unlocked else worm,
         producer=Producer(version=_pkg_version()),
+        extensions=(
+            {
+                WORM_UNLOCKED_EXTENSION: [
+                    {"content_hash": content_hash, "reason": reason}
+                    for content_hash, reason in unlocked.items()
+                ]
+            }
+            if unlocked
+            else None
+        ),
     )
     manifest_bytes = (
         json.dumps(manifest.to_json_dict(), indent=2, sort_keys=False) + "\n"
     ).encode("utf-8")
     # Written LAST — the manifest's presence means "this batch is complete".
     dest.put_manifest(MANIFEST_FILENAME, manifest_bytes, worm=worm is not None)
-    return ExportResult(manifest=manifest, written=written, skipped=skipped)
+    return ExportResult(
+        manifest=manifest, written=written, skipped=skipped, unlocked=unlocked
+    )
 
 
 def _pkg_version() -> str:
@@ -475,7 +508,7 @@ def verify_export_manifest(
     try:
         raw = json.loads(manifest_path.read_text())
         manifest = ExportManifest.model_validate(raw)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         return VerifyReport(VerifyStatus.INVALID, [f"manifest unreadable/invalid: {exc}"])
 
     problems: list[str] = []

@@ -45,11 +45,14 @@ from datetime import datetime
 from pathlib import Path
 
 from novafabric.retention.holds import (
+    UNRESOLVED_LINK_REASON,
     WORM_DB_FILENAME,
     RegistryStateUnreadableError,
     entry_present,
     hold_roots,
+    link_does_not_resolve,
     registry_file_entries,
+    unresolved_link_on_path,
 )
 from novafabric.storage._local_worm import WormDatabaseUnreadableError, read_worm_entries
 
@@ -90,6 +93,9 @@ def worm_db_paths(
             return registry_file_entries(registry, WORM_DB_FILENAME, extra_roots=extra_roots)
         found: list[Path] = []
         for root in hold_roots(extra_roots):
+            broken = unresolved_link_on_path(root)
+            if broken is not None:
+                raise RegistryStateUnreadableError(broken, UNRESOLVED_LINK_REASON)
             try:
                 names = sorted(os.listdir(root))
             except (FileNotFoundError, NotADirectoryError):
@@ -97,11 +103,11 @@ def worm_db_paths(
             except OSError as exc:
                 raise RegistryStateUnreadableError(root, f"cannot be listed: {exc}") from exc
             # A non-directory entry yields NotADirectoryError, i.e. "absent".
-            found.extend(
-                candidate
-                for name in names
-                if entry_present(candidate := root / name / WORM_DB_FILENAME)
-            )
+            for name in names:
+                if link_does_not_resolve(root / name):
+                    raise RegistryStateUnreadableError(root / name, UNRESOLVED_LINK_REASON)
+                if entry_present(candidate := root / name / WORM_DB_FILENAME):
+                    found.append(candidate)
         return found
     except RegistryStateUnreadableError as exc:
         raise WormStateUnavailableError(exc.path, exc.reason) from exc
@@ -134,7 +140,14 @@ def read_worm_locks(
             )
             raise WormStateUnavailableError(path, exc.reason) from exc
         for entry in entries:
+            until = entry.locked_until
+            if until is None:
+                # A local row always carries a date. One that does not cannot be
+                # shown to have passed: refuse, never read it as "unlocked".
+                raise WormStateUnavailableError(
+                    path, f"lock on {entry.capsule_id!r} has no retention date"
+                )
             current = locks.get(entry.capsule_id)
-            if current is None or entry.locked_until > current:
-                locks[entry.capsule_id] = entry.locked_until
+            if current is None or until > current:
+                locks[entry.capsule_id] = until
     return locks

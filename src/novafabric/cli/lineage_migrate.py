@@ -8,6 +8,8 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
+from novafabric.cli._markup import safe
+
 console = Console()
 
 lineage_store_app = typer.Typer(
@@ -31,7 +33,10 @@ def migrate_cmd(
     parquet: Annotated[
         Path | None,
         typer.Argument(
-            help="Source Parquet file containing lineage edges (deprecated; use --from-ocs)"
+            help=(
+                "Source Parquet file containing lineage edges (deprecated, but the only "
+                "source this command reads: --from-ocs is not implemented)"
+            )
         ),
     ] = None,
     db: Annotated[
@@ -57,16 +62,19 @@ def migrate_cmd(
         ),
     ] = False,
     ocs_tenant: Annotated[
-        str,
-        typer.Option("--ocs-tenant", help="OCS tenant identifier (used with --from-ocs)"),
-    ] = "",
+        str | None,
+        typer.Option(
+            "--ocs-tenant",
+            help="Not implemented yet: passing it exits 2 and migrates nothing; omit it.",
+        ),
+    ] = None,
     ocs_run_ids: Annotated[
-        str,
+        str | None,
         typer.Option(
             "--ocs-run-ids",
-            help="Comma-separated list of run_ids to migrate (used with --from-ocs)",
+            help="Not implemented yet: passing it exits 2 and migrates nothing; omit it.",
         ),
-    ] = "",
+    ] = None,
     ocs_data_dir: Annotated[
         Path,
         typer.Option(
@@ -82,7 +90,8 @@ def migrate_cmd(
 
     --from-ocs is not implemented: NovaFabric has no reader for an on-disk
     ObjectCapsuleStore here, so it refuses (exit 1) and writes nothing rather
-    than report an empty migration as a success.
+    than report an empty migration as a success. --ocs-tenant and --ocs-run-ids
+    are not implemented either: passing one exits 2 before any work.
 
     Scope: lineage store (SQLite target).
 
@@ -101,12 +110,20 @@ def migrate_cmd(
         # and test-only), so refuse before creating the target store.
         console.print(
             "[red]x[/red] not implemented: `--from-ocs` cannot read an "
-            f"ObjectCapsuleStore. --ocs-data-dir ({ocs_data_dir}) was not read and "
+            f"ObjectCapsuleStore. --ocs-data-dir ({safe(ocs_data_dir)}) was not read and "
             "nothing was migrated; no target store was created. NovaFabric has no "
             "on-disk ObjectCapsuleStore backend for this command (planned, ADR-0022). "
             "Re-index local capsules with `nova lineage import <capsule-dir>` instead."
         )
         raise typer.Exit(code=1)
+
+    # A23: these options exist only for compatibility and nothing reads them, so a
+    # caller who passes one must not believe it narrowed the migration. Refuse
+    # before reading the source or creating the target store.
+    for flag, value in (("--ocs-tenant", ocs_tenant), ("--ocs-run-ids", ocs_run_ids)):
+        if value is not None:
+            console.print(f"[red]x[/red] {safe(flag)} is not implemented yet; omit it.")
+            raise typer.Exit(code=2)
 
     # Legacy Parquet-backed path (deprecated).
     from novafabric.lineage.backends.sqlite import SqliteLineageStore
@@ -117,14 +134,14 @@ def migrate_cmd(
         raise typer.Exit(code=1)
 
     if not parquet.exists():
-        console.print(f"[red]x[/red] Parquet file not found: {parquet}")
+        console.print(f"[red]x[/red] Parquet file not found: {safe(parquet)}")
         raise typer.Exit(code=1)
 
     target = SqliteLineageStore(db_path=db)
 
     console.print("[bold]Migration plan (Parquet — deprecated)[/bold]")
-    console.print(f"  Source: {parquet}")
-    console.print(f"  Target: {db}")
+    console.print(f"  Source: {safe(parquet)}")
+    console.print(f"  Target: {safe(db)}")
     console.print(f"  Mode:   {'commit' if commit else 'dry-run'}")
     console.print(f"  Validate: {not no_validate}")
 
@@ -136,7 +153,7 @@ def migrate_cmd(
             commit=commit,
         )
     except MigrationDivergenceError as exc:
-        console.print(f"[red]x[/red] Divergence detected: {exc}")
+        console.print(f"[red]x[/red] Divergence detected: {safe(exc)}")
         raise typer.Exit(code=2) from exc
 
     committed = result["committed"]
@@ -213,7 +230,7 @@ def profile_cmd(
         )
     else:
         console.print(
-            f"[red]x[/red] Unknown target '{target}'. "
+            f"[red]x[/red] Unknown target '{safe(target)}'. "
             "Choose: kuzudb-vertical | janusgraph-minimal"
         )
         raise typer.Exit(code=1)

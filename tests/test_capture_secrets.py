@@ -85,7 +85,8 @@ def test_proof_pack_has_correct_name(tmp_path: Path) -> None:
     assert proof["packs"][0]["name"] == PACK_NAME
     assert proof["packs"][0]["version"] == PACK_VERSION
     # 14 (+novafabric-webhook-secret, ADR-0205) + 4 AWS/GitHub rules (pack 0.7.0)
-    assert proof["packs"][0]["rules_count"] == 18
+    # + url-password (pack 0.8.0)
+    assert proof["packs"][0]["rules_count"] == 19
 
 
 def test_findings_dont_store_secret(tmp_path: Path) -> None:

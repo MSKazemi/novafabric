@@ -88,10 +88,11 @@ stages in order:
    workload's exit code is unchanged.
 9. **Seal**, if configured. See step 2 below.
 
-Steps 5–8 work today. Detection is rule-based (`gitleaks-core-v0`, pack 0.7.0),
+Steps 5–8 work today. Detection is rule-based (`gitleaks-core-v0`, pack 0.8.0),
 so a secret in a format no rule matches is not found. For example, a bare AWS
 secret access key is matched only when its key name is next to it, and PEM
-private keys, JWTs and passwords are not matched at all. The full list:
+private keys, JWTs and passwords outside a `user:password@` URL are not matched at all.
+The full list:
 [what the scanner does not detect](run-capsule.md#what-the-scanner-detects-and-what-it-does-not).
 
 A failed workload still produces a complete capsule with `status: failure`. A

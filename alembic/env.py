@@ -43,7 +43,9 @@ if not _db_url:
         )
         _db_url = f"sqlite:///{_sqlite_path}"
 
-config.set_main_option("sqlalchemy.url", _db_url)
+# Alembic's options are ConfigParser values, where a lone "%" is interpolation
+# syntax; a percent-encoded URL has to be escaped. Reading the option undoes it.
+config.set_main_option("sqlalchemy.url", _db_url.replace("%", "%%"))
 
 
 def run_migrations_offline() -> None:

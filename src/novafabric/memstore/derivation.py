@@ -351,11 +351,34 @@ def collect_store_evidence(manifests: Sequence[Mapping[str, Any]], store_id: str
     for position, manifest in enumerate(manifests):
         label = _capsule_label(manifest, position)
         run_id = manifest.get("run_id") if isinstance(manifest.get("run_id"), str) else None
+        shape = _facet_shape_defect(manifest)
+        if shape is not None:
+            evidence.defective = True
+            evidence.findings.append(f"{label}: {shape}")
+            continue
         _collect_mutations(manifest, store_id, label, evidence)
         _collect_accesses(manifest, store_id, label, run_id, evidence)
         if len(evidence.accesses) > MAX_TOTAL_ACCESSES:
             raise DerivationBoundError(f"over {MAX_TOTAL_ACCESSES} access rows")
     return evidence
+
+
+def _facet_shape_defect(manifest: Mapping[str, Any]) -> str | None:
+    """Describe a ``memstore_mutation`` facet that is present but not a mapping.
+
+    ``facet_from_capsule`` and ``access_block_from_capsule`` both read a
+    non-mapping facet as *no facet*, so a facet replaced by a string, list or
+    number would make a capsule's mutations and access rows vanish without a
+    finding. Present-but-unreadable evidence is defective, never absent (I-3
+    covers an absent facet only). ``null`` stays absent.
+    """
+    facets = manifest.get("facets")
+    if not isinstance(facets, Mapping):
+        return None
+    facet = facets.get(FACET_NAME)
+    if facet is None or isinstance(facet, Mapping):
+        return None
+    return f"malformed {FACET_NAME} facet (a {type(facet).__name__}, not a mapping)"
 
 
 def _collect_mutations(

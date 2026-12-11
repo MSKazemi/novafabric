@@ -44,8 +44,9 @@ Three rules shape everything here:
   telemetry / raw-data / secret payload (keys are normalised first, so
   ``Raw-Data``, ``raw_data`` and ``RAWDATA`` are one key).
 - **Fail closed on verify.** An unresolved instrument, a calibration after the
-  experiment, an unknown experiment time, or a digest that does not re-derive
-  each fail verification — an unperformed check is never reported as passed.
+  experiment, an unknown experiment time, a digest that does not re-derive, or a
+  ``capsule_root`` other than the science root the facet records each fail
+  verification — an unperformed check is never reported as passed.
 """
 
 from __future__ import annotations
@@ -573,6 +574,9 @@ class LabVerification(BaseModel):
     sim_to_real_consistent: bool
     #: ``None`` when the experiment names no lineage node (nothing to check).
     lineage_node_resolves: bool | None
+    #: Whether the ``capsule_root`` the experiment names is the science root the
+    #: capsule's facet records. ``None`` = not compared: one of the two is absent.
+    capsule_root_matches: bool | None = None
     controls_lab: Literal[False] = False
     reads_telemetry: Literal[False] = False
     verdict: None = None
@@ -588,6 +592,7 @@ class LabVerification(BaseModel):
             and self.calibration_not_after_experiment
             and self.sim_to_real_consistent
             and self.lineage_node_resolves is not False
+            and self.capsule_root_matches is not False
         )
 
 
@@ -780,6 +785,25 @@ def _lineage_node_resolves(
     return False
 
 
+def _capsule_root_matches(
+    experiment: LabExperiment, capsule: Mapping[str, Any] | None
+) -> bool | None:
+    """Compare the experiment's ``capsule_root`` with the facet's ``bound_root``.
+
+    The experiment digest hashes ``capsule_root`` in, so a block copied from a
+    capsule with another science root still re-derives its own digest; only this
+    comparison sees it. ``None`` when either root is not recorded.
+    """
+    if experiment.capsule_root is None:
+        return None
+    facets = capsule.get("facets") if capsule is not None else None
+    science = facets.get(FACET_NAME) if isinstance(facets, Mapping) else None
+    recorded: object = science.get("bound_root") if isinstance(science, Mapping) else None
+    if recorded is None:
+        return None
+    return bool(recorded == experiment.capsule_root)
+
+
 def verify_lab(lab: LabProvenance, *, capsule: Mapping[str, Any] | None = None) -> LabVerification:
     """Offline-verify declared lab / instrument provenance without raising.
 
@@ -787,8 +811,10 @@ def verify_lab(lab: LabProvenance, *, capsule: Mapping[str, Any] | None = None) 
     instrument digest re-derive; every ``instrument_ref`` resolves to an
     instrument record; no calibration is after the experiment (experiment time
     is ``started_at`` or else the capsule's ``created_at`` — unknown fails);
-    ``lab_kind: simulation`` is not declared ``sim_to_real: real``; and an
-    optional ``node_ref`` resolves to an experiment node of the P1 lineage.
+    ``lab_kind: simulation`` is not declared ``sim_to_real: real``; an
+    optional ``node_ref`` resolves to an experiment node of the P1 lineage; and
+    an optional ``capsule_root`` equals the science root the capsule's facet
+    records (``capsule_root_matches``; ``None`` when either is absent).
     Pure comparison: no network, no instrument, no lab.
     """
     by_digest = {r.record_digest: r for r in lab.instruments}
@@ -842,4 +868,5 @@ def verify_lab(lab: LabProvenance, *, capsule: Mapping[str, Any] | None = None) 
         calibrated_after_experiment=late,
         sim_to_real_consistent=not (exp.lab_kind == "simulation" and exp.sim_to_real == "real"),
         lineage_node_resolves=_lineage_node_resolves(exp, capsule),
+        capsule_root_matches=_capsule_root_matches(exp, capsule),
     )

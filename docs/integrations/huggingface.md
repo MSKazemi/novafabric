@@ -75,6 +75,12 @@ Managed (sub-)agents in `agent.managed_agents` are wrapped recursively and appea
 `smolagents.managed_agent.run` spans **inside the parent's capsule**, not as capsules of their own,
 including when `smolagents` runs them from a worker thread.
 
+Another agent you wrapped yourself and run from inside a captured run, in the same thread (a tool
+that calls `other_agent.run(...)`), opens no second capsule: its steps and tool calls are recorded in
+the open one, their spans marked `nested_run: true`, and its model calls arrive there through the
+wire hooks. A nested `stream=True` run records only its model calls. Run from a worker thread, the
+other agent writes a capsule of its own.
+
 ### What this adapter cannot see
 
 - **Tools called from generated code.** A `CodeAgent` step is recorded as one `python_interpreter`
@@ -169,19 +175,19 @@ entry stays a substring match.
 
 The identity fields are parsed from the **request only**. Since ADR-0324 the wire hook also stores the
 response body (`io.novafabric.wire.response`, copied as your code reads it, never read ahead), but no
-Hugging Face decoder parses it. A Hugging Face model-call record therefore carries an
+Hugging Face decoder parses its identity fields. A Hugging Face model-call record therefore carries an
 `io.novafabric.model_identity` block that says exactly what is and is not known:
 
 | Field | Value | Meaning |
 |---|---|---|
 | `requested_model` | the `model` you sent, minus a routing selector (router only) | observed |
 | `requested_selector` / `selector_kind` | `fastest`, `cheapest`, `preferred` (a policy) or a known provider name (an explicit provider); any other `:tag` such as `:latest` stays part of the model; none for a dedicated endpoint | what you *asked for* — not what happened |
-| `reported_model` | `null` | **not parsed** — the raw response body is stored, but not decoded |
-| `served_provider` | `null` | **not parsed** — the router selects a provider server-side, and nothing decodes the response |
+| `reported_model` | `null` | **not parsed** into this block — see `gen_ai.response.model` below |
+| `served_provider` | `null` | **not parsed** — the router selects a provider server-side, and nothing decodes it from the response |
 | `identity_source` | `request_only` | |
 
-`gen_ai.response.model` on every wire record mirrors the request; for Hugging Face records read this
-block instead. Token counts are not recorded either. A Hub commit is a repository revision, not proof of
+The block is built from the request only. Outside it, `gen_ai.response.model`, token counts and the finish reason are read from the recorded response when it has the
+OpenAI Chat Completions shape (**experimental**); otherwise `gen_ai.response.model` mirrors the request, and counts stay 0 / absent. A Hub commit is a repository revision, not proof of
 which weights a provider served.
 
 Limits: every classified route, including embeddings, is labelled `operation: chat`; the
@@ -234,7 +240,10 @@ Each receipt carries one of three strengths, with the claim it is allowed to mak
 | `local_bytes_verified` | Files you hold hash to the SHA-256 the Hub published (Git LFS) for that revision; covers only those files (`verify_local_file`). A digest you supply yourself is recorded as `declared` and can never raise the strength. |
 
 `check_revision_drift(previous, current)` answers `same`, `moved` or `unknown` for two resolutions of
-the same reference. Offline `nova verify` never needs the Hub, and a capsule without the extension is
+the same reference. The Hub-reported fields (`resolved_sha`, `resolved_at`, `canonical_repo_id`,
+`hub_last_modified`) appear only on a `resolved` receipt: a receipt read back from a manifest that is
+`declared_only`, `unavailable` or `error` yet carries one is refused, so it cannot read as `same` in a
+drift check or as a resolved revision in an evaluation receipt. Offline `nova verify` never needs the Hub, and a capsule without the extension is
 valid and unchanged.
 
 ## Evaluation receipts and `.eval_results`

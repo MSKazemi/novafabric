@@ -19,8 +19,10 @@ import typer
 from rich.console import Console
 from rich.markup import escape
 
+from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._paths import default_capsule_dir, default_replays_dir
 from novafabric.audit import resolve_audit_log_path
+from novafabric.cli._markup import safe
 from novafabric.evidence.admissibility import (
     Custodian,
     admissibility_block,
@@ -88,7 +90,7 @@ def _resolve_capsule(ref: str) -> Path:
     by_id = default_capsule_dir() / ref
     if by_id.is_dir() and (by_id / "capsule.yaml").exists():
         return by_id
-    console.print(f"[red]Not a valid capsule (path or run_id): {ref}[/red]")
+    console.print(f"[red]Not a valid capsule (path or run_id): {safe(ref)}[/red]")
     raise typer.Exit(code=1)
 
 
@@ -96,7 +98,7 @@ def _load_signer(key: Path) -> LocalSigner:
     try:
         return LocalSigner(key)
     except (OSError, ValueError) as exc:
-        console.print(f"[red]Failed to load signing key:[/red] {exc}")
+        console.print(f"[red]Failed to load signing key:[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
 
 
@@ -125,14 +127,14 @@ def evidence_completeness_cmd(
         payload = assertion.model_dump_json(indent=2)
         if output:
             _write_output(output, payload + "\n")
-            console.print(f"Wrote unsigned assertion to {output}")
+            console.print(f"Wrote unsigned assertion to {safe(output)}")
         else:
             typer.echo(payload)
         return
     envelope = attest_completeness(capsule_dir, assertion, _load_signer(key))
     path = output or Path("completeness.intoto.json")
     _write_output(path, json.dumps(envelope, indent=2) + "\n")
-    console.print(f"[green]✓[/green] Signed completeness attestation: {path}")
+    console.print(f"[green]✓[/green] Signed completeness attestation: {safe(path)}")
 
 
 @evidence_app.command("bind")
@@ -163,8 +165,13 @@ def evidence_bind_cmd(
     capsule_dir = _resolve_capsule(capsule)
     try:
         bindings = build_bindings(capsule_dir, profile)
+    except CapsuleEntryError as exc:
+        # A link, FIFO, device or unreadable file where an evidence stream belongs
+        # (CapsuleRequiredFileError is a subclass): never followed, never hashed.
+        console.print(f"[red]Capsule file refused:[/red] {safe(exc)}")
+        raise typer.Exit(code=1) from exc
     except (ValueError, FileNotFoundError) as exc:
-        console.print(f"[red]Unknown audit profile:[/red] {exc}")
+        console.print(f"[red]Unknown audit profile:[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
     codes = {f.code for b in bindings for f in b.findings}
     if "seal_invalid" in codes:
@@ -186,16 +193,20 @@ def evidence_bind_cmd(
         path = output or Path("criterion-bindings.json")
         _write_output(path, json.dumps(doc, indent=2) + "\n")
         console.print(
-            f"Wrote {len(bindings)} binding(s) to {path} "
+            f"Wrote {len(bindings)} binding(s) to {safe(path)} "
             f"({sum(1 for b in bindings if b.binding_status == 'satisfied')} satisfied)"
         )
         return
-    envelope = attest_bindings(
-        capsule_dir, capsule_dir.name, bindings, _load_signer(key)
-    )
+    signer = _load_signer(key)
+    try:
+        envelope = attest_bindings(capsule_dir, capsule_dir.name, bindings, signer)
+    except (CapsuleEntryError, FileNotFoundError) as exc:
+        # capsule.yaml is the signed subject: a linked or vanished one signs nothing.
+        console.print(f"[red]✗[/red] {safe(exc)} — nothing was signed.")
+        raise typer.Exit(code=1) from exc
     path = output or Path("criterion-bindings.intoto.json")
     _write_output(path, json.dumps(envelope, indent=2) + "\n")
-    console.print(f"[green]✓[/green] Signed criterion bindings: {path}")
+    console.print(f"[green]✓[/green] Signed criterion bindings: {safe(path)}")
 
 
 @evidence_app.command("attest-replay")
@@ -270,14 +281,14 @@ def evidence_attest_replay_cmd(
     try:
         attestation = build_reperformance_attestation(capsule_dir, result)
     except NotAttestableError as exc:
-        console.print(f"[red]✗[/red] {exc} — nothing was signed.")
+        console.print(f"[red]✗[/red] {safe(exc)} — nothing was signed.")
         raise typer.Exit(code=1) from exc
     envelope = sign_reperformance(attestation, signer)
     path = output or Path(f"reperformance-{capsule_dir.name}.intoto.json")
     _write_output(path, json.dumps(envelope, indent=2) + "\n")
     console.print(
-        f"[green]✓[/green] Re-performance attestation: {path} "
-        f"(mode={attestation.replay_mode}, match={attestation.match})"
+        f"[green]✓[/green] Re-performance attestation: {safe(path)} "
+        f"(mode={safe(attestation.replay_mode)}, match={safe(attestation.match)})"
     )
     checkpoint = _anchor_attestation(capsule_dir, path, signer) if anchor else None
     if certify:
@@ -327,7 +338,7 @@ def _anchor_attestation(
     checkpoint = anchor_capsule(capsule_dir, signer)
     console.print(
         f"[green]✓[/green] Anchored attestation digest into ledger "
-        f"(checkpoint {checkpoint.checkpoint_id})"
+        f"(checkpoint {safe(checkpoint.checkpoint_id)})"
     )
     return checkpoint
 
@@ -380,8 +391,8 @@ def _certify_attestation(
     )
     _write_output(cert_path, json.dumps(cert_envelope, indent=2) + "\n")
     console.print(
-        f"[green]✓[/green] Determinism certificate: {cert_path} "
-        f"(class={determinism_class})"
+        f"[green]✓[/green] Determinism certificate: {safe(cert_path)} "
+        f"(class={safe(determinism_class)})"
     )
 
 
@@ -476,7 +487,7 @@ def evidence_bind_custody_cmd(
         _write_output(output, payload + "\n")
         console.print(
             f"[green]✓[/green] custody block "
-            f"({block['admissibility_status']}) → {output}"
+            f"({safe(block['admissibility_status'])}) → {safe(output)}"
         )
     else:
         typer.echo(payload)
@@ -536,7 +547,7 @@ def evidence_check_admissibility_cmd(
     try:
         data = json.loads(block_file.read_text())
     except (OSError, json.JSONDecodeError) as exc:
-        console.print(f"[red]Cannot read custody block:[/red] {exc}")
+        console.print(f"[red]Cannot read custody block:[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
     if not isinstance(data, dict):
         console.print("[red]Cannot read custody block:[/red] not a JSON object")
@@ -552,9 +563,9 @@ def evidence_check_admissibility_cmd(
     )
     for point, ok in result.points.items():
         mark = "[green]✓[/green]" if ok else "[red]✗[/red]"
-        console.print(f"  {mark} {point}")
+        console.print(f"  {mark} {safe(point)}")
     for reason in result.reasons:
         console.print(f"    - {escape(reason)}")
-    console.print(f"admissibility_status: [bold]{result.status}[/bold]")
+    console.print(f"admissibility_status: [bold]{safe(result.status)}[/bold]")
     if result.status != "self-authenticating":
         raise typer.Exit(code=3)

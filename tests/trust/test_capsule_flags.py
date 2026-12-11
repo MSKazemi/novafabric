@@ -162,3 +162,13 @@ def test_an_unchecked_log_entry_warns_instead_of_failing() -> None:
         {"signature_ok": True, "timestamp_ok": True, "log_integrity_ok": _log_axis("not-checked")}
     )
     assert radar.verdict.value == "partial"
+
+
+def test_skipped_target_is_not_a_clean_scan(tmp_path: Path) -> None:
+    """A file the scanner did not read cannot be reported clean."""
+    cap = _capsule(
+        tmp_path,
+        proof={"findings": [], "targets": [{"ref": "outputs/x", "skipped": True}]},
+    )
+    assert _axis(cap, "secret_scan").state.value == "warn"
+    assert _axis(cap, "redaction_coverage").state.value == "na"

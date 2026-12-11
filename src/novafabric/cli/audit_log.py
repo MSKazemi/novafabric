@@ -247,6 +247,9 @@ def tail_cmd(
     NovaFabric-managed daemon. There is no network sink and no default
     endpoint: pipe stdout into your own shipper.
 
+    Starting at the end of the log, the chain check anchors on the last entry
+    already there, so the first new entry is verified against it.
+
     Rotation and in-place truncation of the log are detected and followed.
     Continuity *across* a rotation cannot be verified (the predecessor's
     hash is gone with the old file), so a restart is reported rather than

@@ -108,3 +108,49 @@ def compute_usage_breakdown(usage_totals: Mapping[str, object]) -> UsageBreakdow
         is_multimodal=is_multimodal,
         extra_total=extra_total,
     )
+
+
+#: OpenAI reports these inside ``input_tokens`` / ``output_tokens``.
+_INSIDE_INPUT = ("cached_tokens", "audio_input_tokens", "image_input_tokens")
+_INSIDE_OUTPUT = ("reasoning_tokens", "audio_output_tokens", "image_output_tokens")
+
+
+def distinct_token_count(record: Mapping[str, object]) -> tuple[int | None, str | None]:
+    """Tokens one model call used, each counted once: ``(count, None)``.
+
+    ``(None, reason)`` when the record does not establish it. The overlap between
+    categories depends on the provider, so this works on one record with its
+    ``gen_ai.system``, never on a ``usage_totals`` aggregate.
+    """
+    system = record.get("gen_ai.system")
+    if system not in ("openai", "anthropic"):
+        return None, "unknown provider semantics"
+    block = record.get("nova.usage")
+    usage: Mapping[str, object] = block if isinstance(block, Mapping) else {}
+    if system == "anthropic" and not usage:
+        return None, "cache counters not captured"
+
+    legacy = [_as_int(record.get(f"gen_ai.usage.{f}")) for f in ("input_tokens", "output_tokens")]
+    if not usage and not any(legacy):
+        # The capture hook writes 0/0 when the provider sent no usage.
+        return None, "token counts not captured"
+    input_tokens = _as_int(usage.get("input_tokens", legacy[0]))
+    output_tokens = _as_int(usage.get("output_tokens", legacy[1]))
+    if input_tokens is None or output_tokens is None:
+        return None, "token counts not captured"
+
+    def part(field: str) -> int:
+        return _as_int(usage.get(field)) or 0
+
+    if any(part(f) > output_tokens for f in _INSIDE_OUTPUT):
+        return None, "contradictory token counts"
+    if system == "anthropic":
+        if usage.get("extra"):
+            return None, "unrecognised usage types"
+        outside = part("cached_tokens") + part("cache_write_tokens")
+        return input_tokens + outside + output_tokens, None
+    distinct = input_tokens + output_tokens
+    total = _as_int(usage.get("total_tokens"))
+    if any(part(f) > input_tokens for f in _INSIDE_INPUT) or total not in (None, distinct):
+        return None, "contradictory token counts"
+    return distinct, None

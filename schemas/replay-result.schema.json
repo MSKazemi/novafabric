@@ -239,7 +239,7 @@
             "type": "object",
             "required": ["name", "equal"],
             "properties": {
-              "name": {"type": "string", "description": "exit_code, stdout_normalized_sha256, stdout_sha256, stderr_sha256, file_effects, file_writes_not_recorded, model_call_sequence, tool_call_sequence, divergence, live_calls, tool_result_echo; more may be added."},
+              "name": {"type": "string", "description": "exit_code, stdout_normalized_sha256, stdout_sha256, stderr_sha256, file_effects, file_writes_not_recorded, model_call_sequence, tool_call_sequence, divergence, live_calls, tool_result_echo, model_request_content; more may be added."},
               "equal": {"type": ["boolean", "null"], "description": "null when the check could not be computed."},
               "recorded": {"description": "The recorded value (an exit code, a sha256:<hex> digest, a call sequence, a count; for file_effects the number of recorded written files)."},
               "replayed": {"description": "The replayed value, in the same form (for file_effects the number of those files the replay wrote again, and so compared)."},
@@ -247,10 +247,19 @@
               "normalizer": {"type": "string", "description": "The rule set this check's values went through (stdout_normalized_sha256 only)."},
               "differences": {"type": "array", "description": "file_effects: the recorded written files the replay wrote again whose state after the replay differs; file_writes_not_recorded: files only the replay wrote (recorded: not written). First 50. A state is a sha256:<hex> digest or absent, not_regular, too_large(<n> bytes), unreadable.", "items": {"type": "object", "required": ["path", "recorded", "replayed"], "properties": {"path": {"type": "string", "description": "Relative to the working directory, ~/... under the home directory, else absolute."}, "recorded": {"type": "string"}, "replayed": {"type": "string"}}}},
               "comparison": {"type": "string", "enum": ["per-model-turn-multiset", "strict-order"], "description": "tool_call_sequence only, additive: per-model-turn-multiset -- the tool calls between two consecutive model calls (one model turn; recorded turns from started_at) are compared as a multiset, the turns in order, so parallel calls served in another order are equal; strict-order -- the recording gives no usable turn boundaries (a missing or unreadable started_at, model calls not started in recorded order) and the whole sequence is compared in order."},
-              "advisory": {"type": "boolean", "description": "true: reported but never decides the verdict (stdout_sha256 and stderr_sha256, the raw byte comparisons, and file_writes_not_recorded, ADR-0321)."}
+              "advisory": {"type": "boolean", "description": "true: reported but never decides the verdict (stdout_sha256 and stderr_sha256, the raw byte comparisons, file_writes_not_recorded and model_request_content, ADR-0321)."}
             }
           }
         }
+      }
+    },
+    "capsule_seal": {
+      "type": "object",
+      "required": ["state"],
+      "description": "mocked and intervention modes (ADR-0332): the capsule's NovaSeal seal as read before anything was served; the signer is self-asserted, as in `nova verify` without a trust anchor. Additive and optional.",
+      "properties": {
+        "state": {"type": "string", "enum": ["verified", "unsealed", "invalid"], "description": "verified: the seal verifies; unsealed: the capsule has none; invalid: it has one that does not verify, and the replay was refused (error.type CapsuleSealInvalid)."},
+        "reason": {"type": "string", "description": "A seal reason code: why the state is invalid, or what a verified seal does not cover (unbound_files, no_evidence_digests)."}
       }
     },
     "replay_capsule_ref": {

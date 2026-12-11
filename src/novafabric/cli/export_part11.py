@@ -19,6 +19,7 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 console = Console()
 err_console = Console(stderr=True)
@@ -47,13 +48,19 @@ def export_part11_cmd(
       nova export-part11 part11.json
       nova export-part11 part11.json --json
     """
+    from novafabric.compliance.export._refs import require_known_names
     from novafabric.compliance.export.healthcare.part11 import build_part11_record
 
     if not document.exists():
         err_console.print(f"[red]Document not found:[/red] {document}")
         raise typer.Exit(2)
     try:
-        doc = json.loads(document.read_text())
+        doc = json.loads(document.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as exc:
+        err_console.print(
+            f"[red]Could not read document:[/red] {escape(str(document))} is not UTF-8 text"
+        )
+        raise typer.Exit(2) from exc
     except (json.JSONDecodeError, OSError) as exc:
         err_console.print(f"[red]Could not read document:[/red] {exc}")
         raise typer.Exit(2) from exc
@@ -66,13 +73,14 @@ def export_part11_cmd(
         raise typer.Exit(2)
 
     try:
+        require_known_names("document", doc, ("capsule_root", "elements", "partial"), noun="key")
         record = build_part11_record(
             capsule_root=capsule_root,
             elements=doc.get("elements", {}),
             partial=doc.get("partial"),
         )
     except (ValueError, TypeError) as exc:
-        err_console.print(f"[red]Invalid Part 11 input:[/red] {exc}")
+        err_console.print(f"[red]Invalid Part 11 input:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
     if json_out:

@@ -44,6 +44,7 @@ class SurfaceRow:
 
 _E2E = "tests/replay/test_model_surface_coverage_e2e.py"
 _CONTRACT = "tests/replay/test_mocked_replay_contract.py"
+_HELPER = "tests/capture/test_anthropic_stream_helper.py"
 _ROUND_TRIP = "tests/replay/test_tool_choice_round_trip_e2e.py"
 _CAPTURE = "tests/capture/test_sdk_stream_capture.py"
 _ERRORS = "tests/replay/test_recorded_model_errors_replay.py"
@@ -181,7 +182,10 @@ ROWS: tuple[SurfaceRow, ...] = (
     ),
     SurfaceRow(
         surface="`with_raw_response` / `with_streaming_response` (any served surface)",
-        capture="recorded without a response",
+        capture=(
+            "recorded without a response; Anthropic `messages.create` through "
+            "`with_raw_response`, not streamed, records the reply (experimental)"
+        ),
         replay="refused",
         replay_note="the caller expects an HTTP response wrapper, which replay cannot build",
         streaming="refused",
@@ -190,6 +194,8 @@ ROWS: tuple[SurfaceRow, ...] = (
         evidence=(
             f"{_CONTRACT}::test_s17_unsupported_model_surfaces_are_refused",
             f"{_CAPTURE}::test_raw_response_calls_are_recorded_without_choices",
+            "tests/capture/test_anthropic_raw_response.py::"
+            "test_a_raw_response_record_is_never_served",
         ),
     ),
     SurfaceRow(
@@ -222,14 +228,45 @@ ROWS: tuple[SurfaceRow, ...] = (
         ),
     ),
     SurfaceRow(
+        surface=(
+            "Anthropic replies with blocks other than `text` / `tool_use` "
+            "(for example `thinking`)"
+        ),
+        capture=(
+            "the block is not kept; its type and count are, in "
+            '`extensions["io.novafabric.content_blocks_not_recorded"]` (experimental)'
+        ),
+        replay="served",
+        replay_note="without those blocks, with a warning that the reply is incomplete",
+        streaming="served",
+        asynchronous="served",
+        status="partial",
+        evidence=(
+            "tests/capture/test_content_blocks_not_recorded.py::"
+            "test_replay_says_that_the_served_reply_is_missing_blocks",
+        ),
+    ),
+    SurfaceRow(
         surface="Anthropic `messages.stream()` helper",
-        capture="not recorded with a response (it bypasses `create`)",
-        replay="refused",
-        replay_note="",
-        streaming="refused",
-        asynchronous="refused",
-        status="unsupported",
-        evidence=(f"{_CONTRACT}::test_s17_unsupported_model_surfaces_are_refused",),
+        capture=(
+            "SDK hook: the final message (text, `tool_use`, usage, stop reason), "
+            "folded from the events the workload consumed "
+            "(`io.novafabric.sdk_helper`)"
+        ),
+        replay="served",
+        replay_note=(
+            "as the SDK's own stream manager over the recorded events; a capsule "
+            "with no recorded helper call (captured before this) is refused"
+        ),
+        streaming="served",
+        asynchronous="served",
+        status="experimental",
+        evidence=(
+            f"{_HELPER}::test_a_consumed_stream_records_the_final_message",
+            f"{_HELPER}::test_mocked_replay_serves_a_recorded_stream_helper_call",
+            f"{_HELPER}::test_mocked_replay_serves_the_async_helper",
+            f"{_HELPER}::test_a_capsule_without_recorded_stream_calls_still_refuses_the_helper",
+        ),
         patches=(
             ("anthropic.resources.messages", "Messages", "stream"),
             ("anthropic.resources.messages", "AsyncMessages", "stream"),
@@ -237,9 +274,15 @@ ROWS: tuple[SurfaceRow, ...] = (
     ),
     SurfaceRow(
         surface="Anthropic `beta.messages`",
-        capture="wire hook: request only",
+        capture=(
+            "wire hook: the request and the response bytes, with model, usage and "
+            "finish reason (as generic wire below, experimental)"
+        ),
         replay="refused",
-        replay_note="",
+        replay_note=(
+            "preflight reports the call as not servable and names the method "
+            "(`io.novafabric.unserved_sdk_surface`)"
+        ),
         streaming="refused",
         asynchronous="refused",
         status="unsupported",
@@ -327,8 +370,8 @@ ROWS: tuple[SurfaceRow, ...] = (
     SurfaceRow(
         surface="Non-Python clients via `nova api-proxy`",
         capture=(
-            "streaming: merged response, canonical `tool_calls`; non-streaming: "
-            "request + id/model only"
+            "request and reply, streamed (merged) or not: text, canonical "
+            "`tool_calls`, finish reason, token usage with cache counts"
         ),
         replay="capture only",
         replay_note="replay patches Python SDKs",
@@ -342,8 +385,9 @@ ROWS: tuple[SurfaceRow, ...] = (
         capture=(
             "wire hook, the router and Endpoints hosts (any provider route): request, requested "
             "model and selector, status, timing; since ADR-0324 the response too, as generic "
-            "wire bytes copied as the workload reads them (never read ahead); reported model, "
-            "served provider and token counts are not parsed (no decoder)"
+            "wire bytes copied as the workload reads them (never read ahead); reported model and "
+            "served provider are not parsed (no identity decoder); token counts are read from an "
+            "OpenAI-shaped response"
         ),
         replay="served",
         replay_note=(
@@ -548,8 +592,9 @@ ROWS: tuple[SurfaceRow, ...] = (
             "error (e.g. a 429 the client retried) is served back as recorded"
         ),
         streaming=(
-            "served as the recorded chunks (SSE, NDJSON or any text framing); a streamed "
-            "body with a `content-encoding` or a binary body is not recorded (refused)"
+            "served as the recorded chunks (SSE, NDJSON or any text framing); `gzip`/`deflate` "
+            "streams are served decompressed; a `br`/`zstd` stream over `httpx` or a binary "
+            "body is not recorded (refused)"
         ),
         asynchronous="served (httpx `AsyncClient`); `aiohttp`: not served (planned)",
         status="experimental",
@@ -589,7 +634,7 @@ ROWS: tuple[SurfaceRow, ...] = (
         surface=(
             "Registry model calls over `aiohttp` or `urllib3` directly (e.g. Bedrock "
             "`InvokeModel`), other providers' gRPC SDKs, a generic-wire body not recorded "
-            "(recording off, streamed with a `content-encoding`, binary, over the cap, the "
+            "(recording off, a `br`/`zstd` stream over `httpx`, binary, over the cap, the "
             "request raised), or a served surface whose response was not recorded"
         ),
         capture="wire hook: request only (and why the response was not recorded)",
@@ -599,7 +644,8 @@ ROWS: tuple[SurfaceRow, ...] = (
             "(`ModelSurfaceNotServable`, exit 1, also under `--dry-run`, which lists "
             "each as `[LIVE] model call (<system>, <host>)`); `--permissive` runs it "
             "**live** and reports `model_calls_not_servable` per `gen_ai.system` "
-            "(ADR-0319); gRPC is not recorded at all"
+            "(ADR-0319); gRPC is not recorded at all, and a `urllib.request` call is only "
+            "counted (`model_call_not_recorded`)"
         ),
         streaming="—",
         asynchronous="—",
@@ -966,8 +1012,9 @@ ROWS: tuple[SurfaceRow, ...] = (
             "runs **live**; the result it sends back is compared with the recorded one "
             "(redacted digests, by `tool_call_id`): a difference is reported in "
             "`replay_contract.tool_result_echo` and never fails the replay "
-            "(report-only, experimental, ADR-0306 D10); not checked for the Responses "
-            "API, whose request input is not recorded"
+            "(report-only, experimental, ADR-0306 D10); a capsule that kept no request "
+            "messages (for the Responses API, one captured before `input` was "
+            "recorded) reports `not_checked`"
         ),
         streaming="—",
         asynchronous="—",

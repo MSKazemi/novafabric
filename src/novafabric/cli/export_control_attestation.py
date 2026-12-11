@@ -18,6 +18,7 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 console = Console()
 err_console = Console(stderr=True)
@@ -55,9 +56,20 @@ def export_control_attestation_cmd(
         err_console.print(f"[red]Document not found:[/red] {document}")
         raise typer.Exit(2)
     try:
-        doc = json.loads(document.read_text())
+        doc = json.loads(document.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as exc:
+        err_console.print(f"[red]Could not read document:[/red] {document} is not UTF-8 text")
+        raise typer.Exit(2) from exc
     except (json.JSONDecodeError, OSError) as exc:
         err_console.print(f"[red]Could not read document:[/red] {exc}")
+        raise typer.Exit(2) from exc
+    except (ValueError, RecursionError) as exc:
+        # json.loads raises a plain ValueError for an integer longer than Python's
+        # int-string digit limit, and RecursionError for arrays/objects nested too deep.
+        err_console.print(
+            f"[red]Could not read document:[/red] {escape(str(document))} holds a number "
+            "too long or nesting too deep to parse"
+        )
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict) or not doc.get("capsule_root"):
         err_console.print("[red]Document must be a JSON object with 'capsule_root'.[/red]")

@@ -154,6 +154,17 @@ they answer **400** and change nothing:
 against an accidental click, not an authorization step: the scope check
 runs first.
 
+`POST /api/runs/{run_id}/redact` answers **409** and writes nothing when the capsule already holds a
+`redaction-proof.json` that is not a regular file holding a redaction proof with a findings list.
+
+### Request body size (works today)
+
+`nova serve` answers **413** `request body exceeds N bytes` for a request body over
+`NOVA_SERVE_MAX_BODY_BYTES` (default 16 MiB). A declared `Content-Length` over the cap is refused
+before the body is read; a chunked body is read no further than the cap. The OTLP routes
+(`/api/otlp/v1/traces`, `/api/otlp/v1/logs`) keep their own 16 MiB cap, and
+`/api/dashboards/validate` and `/api/dashboards/apply` their lower 256 KiB one.
+
 ### Error text in responses (works today)
 
 Many routes answer a failure with `ok: false` and the reason in a field such as `error`, `note`,
@@ -234,17 +245,17 @@ route table in `src/novafabric/serve/authz.py`.* User-facing behaviour is in
 |---|---|---|---|
 | `GET` | `/api/filter/parse` | `read` | Parse a filter-bar string with the `nova query` DSL parser (ADR-0232). |
 | `GET` | `/api/filter/runs` | `read` | Runs matching a filter, with `scope` node, root or tree (ADR-0233); reports "N of M" and truncation. |
-| `GET` | `/api/filter/suggest` | `read` | Observed values for one filterable dimension. |
+| `GET` | `/api/filter/suggest` | `read` | Observed values for one filterable dimension. On `runs` and `suggest`, a capsule store the index cannot read is a 500 whose `detail` is `indexing the capsule store failed (details in the server log, error ref …)`; the capsule paths go to the server log only. |
 | `GET` | `/api/views` | `read` | List `nova view` files, each with its Runs-view form or the reason it has none (ADR-0232 D4). |
 | `POST` | `/api/views` | `operate` | Save the Runs view state as a `nova view` file; audited. |
 | `DELETE` | `/api/views/{view_id}` | `operate` | Remove one saved view; audited. |
 | `GET` | `/api/dashboards` | `read` | List dashboards and widgets under `$NOVAFABRIC_HOME/dashboards`; refused files are listed with the reason (ADR-0235). |
 | `GET` | `/api/dashboards/{dashboard_id}` | `read` | One dashboard (422 with the reason if the stored file is refused). |
 | `GET` | `/api/dashboards/{dashboard_id}/export` | `read` | The stored JSON, byte for byte. |
-| `GET` | `/api/dashboard-widgets/{widget_id}/data` | `read` | Run only the query stored in the widget file; the request carries no query text (ADR-0236 `ratio()` included). |
+| `GET` | `/api/dashboard-widgets/{widget_id}/data` | `read` | Run only the query stored in the widget file; the request carries no query text (ADR-0236 `ratio()` included). A capsule store the index cannot read is a 500 whose `detail` is `indexing the capsule store failed (details in the server log, error ref …)`. |
 | `GET` | `/api/dashboard-widgets/{widget_id}/export` | `read` | The stored widget JSON, byte for byte. |
-| `POST` | `/api/dashboards/validate` | `read` | Dry run: the verdict and diff inputs; writes nothing. Body over 256 KiB is a 413. |
-| `POST` | `/api/dashboards/apply` | `operate` | Validate then store atomically; 409 if the file changed since the preview digest; refuses `builtin`, symlinked targets and bad ids; audited as `dashboard_apply`. |
+| `POST` | `/api/dashboards/validate` | `read` | Dry run: the verdict and diff inputs; writes nothing. Body over 256 KiB is a 413; a body or document that does not decode (including an integer over 4,300 digits or a nesting too deep to decode) is `ok: false` with the reason. |
+| `POST` | `/api/dashboards/apply` | `operate` | Validate then store atomically; 409 if the file changed since the preview digest; refuses `builtin`, symlinked targets, bad ids and undecodable JSON (422); audited as `dashboard_apply` whatever the outcome, an unexpected 500 included. |
 | `POST` | `/api/evidence/cart/export` | `admin` | Resolve a cart once and write one signed Evidence Bundle (ADR-0239); one export at a time (429). |
 | `GET` | `/api/runs/{run_id}/replayability` | `read` | What a strict `mocked` replay of the run would do — `current`, classified now with the same rules as `nova replay` (servable / not-servable model and tool calls, the refusal, the reasons), and `recorded`, the capsule's own `replayability.json` (`present` / `absent` / `invalid`) — plus `dashboard_modes`, the replay modes the dashboard may start (`mocked` and `intervention` are always `false`: they re-run the workload), and `mode_access`, per startable mode the scope its `POST` route requires and whether the calling credential holds it (a hint; the route still enforces it). Executes and writes nothing; each member read is bounded at 16 MiB, and a call stream above that is not classified (`current: null`, `current_over_limit` names the member, its size and the bound); a classification error is returned in `current_error`, not as a 500. Also `recorded_replays` (additive, optional): replay results already written for the run — `replay_result.yaml` files whose `replay_of_run_id` is the run, in the top-level directories of `$NOVAFABRIC_HOME/replays` and of the capsule's parent — newest first, up to 10 (`recorded_replays_not_listed` counts the rest; a listing failure is `recorded_replays_error`); only a result in a directory named after its `replay_id` is listed, at most the 2,000 newest directory names per root are examined, and `recorded_replays_dirs_not_scanned` counts the rest (non-zero: an older replay may exist and not be listed). A result over 16 KiB is first read from its end: one whose `replay_of_run_id` names another run is not read further. Each has `replay_id`, `replay_dir`, `mode`, `status`, times, `exit_code`, the recorded `fidelity` block verbatim (`null` when the result has none), `counts` (the recorded not-served / not-observed counters) and, for a mocked replay, `calls`: one row per call of the replay capsule with `provenance` `served` / `live` / `refused` / `unmatched` (`unknown` for a placeholder value this server does not know) and only its id, name, provider, surface and mutation class — never a request, response or argument. `calls_state` is `present`, `absent` (no mocked replay capsule), `invalid` or `over_limit` (a stream over 4 MiB: no row is listed); up to 200 rows, the rest counted in `calls_not_listed`. |
 
@@ -298,9 +309,9 @@ cannot set headers on a WebSocket connect. A WebSocket to any other path is clos
 | `GET` | `/api/runs` | list runs |
 | `GET` | `/api/runs/cost-summary` | Return per-run token and cost totals from ClickHouse. |
 | `GET` | `/api/runs/search` | Cursor-based run listing. True keyset paging: the cursor seeks the index directly — O(page), no cursor-to-offset conversion (ADR-0199 B2). |
-| `GET` | `/api/runs/stream` | Server-Sent Events stream of new run summaries. |
+| `GET` | `/api/runs/stream` | Server-Sent Events stream of new run summaries. A client more than 64 runs behind gets `event: resync` and the stream ends: reconnect and reload the run list. |
 | `GET` | `/api/runs/suggest-register` | Return asset registration suggestions derived from recent capsules. |
-| `DELETE` | `/api/runs/{run_id}` | Delete a capsule directory, subject to legal holds and retention policy. |
+| `DELETE` | `/api/runs/{run_id}` | Delete a capsule directory, subject to legal holds, WORM locks, seals and `deletion_mode: prohibited` in any registry's retention policy (409; the retention window is not applied here). |
 | `GET` | `/api/runs/{run_id}` | get run |
 | `GET` | `/api/runs/{run_id}/children` | Return parent capsule metadata + list of child capsule summaries. A sealed capsule's `status` and `exit_code` come from its signed payload (`.seal/manifest.dsse`), never from an unsealed `capsule.yaml`/`capsule.json` beside it. |
 | `GET` | `/api/runs/{run_id}/diagnose` | Attribute a failed run to its most likely responsible step. |
@@ -324,7 +335,7 @@ cannot set headers on a WebSocket connect. A WebSocket to any other path is clos
 | `GET` | `/api/runs/{run_id}/tree` | Show the parent/child capsule tree — nova run show --with-children. |
 | `GET` | `/api/runs/{run_id}/trust-radar` | Trust guarantees for one capsule (ADR-0173). |
 | `POST` | `/api/runs/{run_id}/validate` | Validate a capsule's schema and required files. |
-| `POST` | `/api/runs/{run_id}/validate-distributed` | Validate a distributed parent capsule + its workers (nova run validate-distributed). |
+| `POST` | `/api/runs/{run_id}/validate-distributed` | Check a distributed parent capsule's own child counts; worker capsules are not opened (nova run validate-distributed). |
 | `POST` | `/api/runs/{run_id}/verify` | Verify DSSE signature + RFC 3161 timestamp + Merkle log inclusion + the ADR-0251 capsule binding with the same function as `nova verify <capsule-dir>`. Without a `novaseal.yaml` on the host it verifies from the capsule alone, as `nova verify` does, and returns every check with `configured: false` (up to v0.106.0 it returned only `configured: false` and verified nothing). An unusable `novaseal.yaml` is `valid: false`. Opens configured logs read-only; creates nothing. Additive per-check fields (#271), named as in `nova verify --json` where it has them: `capsule_id_ok`, `manifest_file`, `manifest_present`, `manifest_ok`, `unsealed_manifests`, `unsealed_refs`, `evidence_digests_present`, `evidence_digests_ok`, `binding_errors`, `ca_chain_checked`, `ca_chain_ok`, `ca_chain_reason`, `ca_chain_validated_at` (ADR-0327: the trusted timestamp the chain was validated at, `null` = now), `tsa_chain_checked`, `tsa_chain_ok`, `tsa_chain_reason`, `identity_statement`, `pae_encoding`, `signing_intent`, `signing_intent_status`, `timestamp_present`, `timestamp_strict`, `log_notes`, `capture_tampered`, `special_entries`. `*_present: false` means that half of the binding did not run (not a pass); `*_chain_ok` is `null` when no anchor was configured. Omitted for an unsealed capsule, for an unusable `novaseal.yaml`, and when `verify_capsule` raises (the route then returns `valid: false`, and `errors` names the failure and a server-log reference, see [Error text in responses](#error-text-in-responses-works-today)). |
 
 ### Runs whose capture stopped part way (works today)
@@ -422,10 +433,10 @@ always reported as a gap, never fabricated. Each source is capped
 | `GET` | `/api/audit` | list audit |
 | `GET` | `/api/evidence` | List Evidence Bundles (`*.zip` in the evidence directory), newest first. Only regular files are listed: a symlink or other special file named `*.zip` is skipped and not counted in `total`. `verified` is the verdict of the same verifier as `POST …/verify` under the operator trust list, cached per archive SHA-256 (a file-identity key reused a stale verdict on filesystems with 1 s timestamps; review r8); `run_ids` are the runs its verified run statements sign, `run_id` the signed run when exactly one verifies (else the bundle id), `signer_trust` as in `…/verify`, `members_signed` as in `…/verify`. `timestamp` comes from the bytes that were verified. `manifest.json` is read with a 64 MiB bound. Before 2026-10-23 `verified` compared a bare hash with the prefixed `manifest_hash` and was always false, and `run_id` was the unsigned manifest label. |
 | `GET` | `/api/evidence/completeness/{run_id}` | Compute the completeness assertion for a capsule. |
-| `GET` | `/api/evidence/{bundle_id}` | Bundle detail: manifest, decoded run statement, member list — the bundle's own content, shown as data — plus `verified`, `run_ids`, `run_id`, `signer_trust`, `members_signed` and `unsigned_members` from the shared verifier (as in the list). The archive is copied once into a private snapshot and the verdict and everything shown come from that copy, so a bundle rewritten in place during the request never shows forged content beside `verified: true` (review r8). `signing_key_fingerprint` is the `sha256:` fingerprint (SHA-256 of the SubjectPublicKeyInfo DER, as in `…/verify`'s `signer_fingerprints`) of the key whose signatures verified, `null` when none did or several keys signed; `signer_fingerprints` lists them. Before review r8 it hashed a `signatures/run.intoto.json.cert` member no bundle has, so it was always `null`. `run_id` is never the manifest's unsigned label. The ZIP is opened without following a link; a symlink, FIFO or other non-regular file returns 422, a missing bundle 404, a `manifest.json` over 64 MiB (or a run envelope over 16 MiB, or an archive over 1 GiB) 413. |
+| `GET` | `/api/evidence/{bundle_id}` | Bundle detail: manifest, decoded run statement, member list — the bundle's own content, shown as data — plus `verified`, `run_ids`, `run_id`, `signer_trust`, `members_signed` and `unsigned_members` from the shared verifier (as in the list). The archive is copied once into a private snapshot and the verdict and everything shown come from that copy, so a bundle rewritten in place during the request never shows forged content beside `verified: true` (review r8). `signing_key_fingerprint` is the `sha256:` fingerprint (SHA-256 of the SubjectPublicKeyInfo DER, as in `…/verify`'s `signer_fingerprints`) of the key whose signatures verified, `null` when none did or several keys signed; `signer_fingerprints` lists them. Before review r8 it hashed a `signatures/run.intoto.json.cert` member no bundle has, so it was always `null`. `run_id` is never the manifest's unsigned label. The ZIP is opened without following a link; a symlink, FIFO or other non-regular file returns 422, a missing bundle 404, a `manifest.json` over 64 MiB (or a run envelope over 16 MiB, or an archive over 1 GiB) 413. A run envelope that is not a JSON object gives `verified: false` with an empty `dsse_envelope`; a damaged archive member returns 422. |
 | `GET` | `/api/evidence/{bundle_id}/download` | Stream the bundle ZIP (`Content-Length` set, `Cache-Control: private, no-store`). Authenticated by the token (`Authorization: Bearer`; `?token=` is refused since v0.111.0) **or** by `?ticket=` from `POST …/download-ticket`: a used, expired or evicted ticket returns 401, as does one whose minting issued token was revoked; a ticket minted for another bundle returns 403 (and is spent). Read from a descriptor opened without following a link; a symlink, FIFO or other non-regular file returns 422 and no bytes, a missing bundle 404. |
 | `POST` | `/api/evidence/{bundle_id}/download-ticket` | Mint a single-use download ticket (`read` scope; send the token as `Authorization: Bearer`). Returns `ticket`, `bundle_id`, `expires_in` (60) and `download_url` (server-relative, ticket included). The ticket is random (`secrets.token_urlsafe(32)`), bound to this bundle, accepted once within 60 s, stored and looked up only by its SHA-256 digest in memory, and lost on restart. Each minting credential holds at most 16 tickets (a 17th drops that credential's own oldest ticket), with a global cap of 256 as the backstop. Revoking the issued token that minted a ticket voids it; the server token has no record and cannot be revoked. A missing bundle returns 404 and an unsafe id 400, as on the download route; the response is `Cache-Control: private, no-store`. A `ticket=` value is redacted from `nova serve`'s logs and from support bundles like a `token=` value. |
-| `POST` | `/api/evidence/{bundle_id}/verify` | Verify an evidence bundle with the same verifier as `nova verify <bundle>.zip`: every artifact digest, no missing, extra or duplicate member, `manifest_hash`, every attestation's DSSE signature, and each signed subject recomputed from the bundle's own content, plus the RFC 3161 token and the local NovaSeal log. The verifying key ships inside the bundle, so `valid: true` proves consistency, not origin. `signer_trust` is `anchored` only when every signer is in the operator's trust list (`NOVAFABRIC_EVIDENCE_TRUSTED_KEYS`, default `$NOVAFABRIC_HOME/evidence-trusted-keys.pem`); `unanchored` means no trust list is configured; `untrusted` (with `valid: false`) means a signer is not in it. A key in the request is never used. `run_ids` lists every run a verified run statement signs and `run_id` is that run when exactly one verified, else `null`; a manifest `subject`, label or top-level `run_id` that no verified statement signs fails the bundle. `members_signed` is true when the bundle's members statement (`attestations/bundle.intoto.json`) covers every member and the manifest's fields; then a rewritten, added or removed member fails `valid`. A bundle exported before that statement existed can be `valid` with `members_signed: false`, and `unsigned_members` names what no signature covers (always `README.md`, `schemas/` and `manifest.json`) — signed content only, never fully verified ([details](architecture/sealing-and-verification.md#every-member-is-signed-works-today-review-r8)). The local NovaSeal log is checked only for signed runs. An unusable configured trust list returns 500, a link or non-ZIP 422, a bundle over 1 GiB uncompressed (or a `manifest.json` over 64 MiB) 413. |
+| `POST` | `/api/evidence/{bundle_id}/verify` | Verify an evidence bundle with the same verifier as `nova verify <bundle>.zip`: every artifact digest, no missing, extra or duplicate member, `manifest_hash`, every attestation's DSSE signature, and each signed subject recomputed from the bundle's own content, plus the RFC 3161 token and the local NovaSeal log. The verifying key ships inside the bundle, so `valid: true` proves consistency, not origin. `signer_trust` is `anchored` only when every signer is in the operator's trust list (`NOVAFABRIC_EVIDENCE_TRUSTED_KEYS`, default `$NOVAFABRIC_HOME/evidence-trusted-keys.pem`); `unanchored` means no trust list is configured; `untrusted` (with `valid: false`) means a signer is not in it. A key in the request is never used. `run_ids` lists every run a verified run statement signs and `run_id` is that run when exactly one verified, else `null`; a manifest `subject`, label or top-level `run_id` that no verified statement signs fails the bundle. `members_signed` is true when the bundle's members statement (`attestations/bundle.intoto.json`) covers every member and the manifest's fields; then a rewritten, added or removed member fails `valid`. A bundle exported before that statement existed can be `valid` with `members_signed: false`, and `unsigned_members` names what no signature covers (always `README.md`, `schemas/` and `manifest.json`) — signed content only, never fully verified ([details](architecture/sealing-and-verification.md#every-member-is-signed-works-today-review-r8)). The local NovaSeal log is checked only for signed runs; if `novaseal.yaml` cannot be loaded, or a signed run's local capsule is refused (403) or its check raises, then `log_integrity_ok` and `valid` are `false` and `errors` names the exception type. With no NovaSeal configuration, or no local sealed capsule, `log_integrity_ok` stays `null`. An unusable configured trust list returns 500, a link or non-ZIP 422, a bundle over 1 GiB uncompressed (or a `manifest.json` over 64 MiB) 413. |
 | `POST` | `/api/evidence/{run_id}` | export evidence endpoint |
 | `POST` | `/api/evidence/{run_id}/bind` | Build criterion-evidence bindings for a capsule against a profile. |
 
@@ -440,7 +451,7 @@ always reported as a gap, never fabricated. Each source is capped
 | `GET` | `/api/compliance/audit/coverage` | Per-control coverage analysis for the local capsule store (nova audit coverage). |
 | `GET` | `/api/compliance/audit/map` | List evidence checkers for a compliance profile. |
 | `POST` | `/api/compliance/audit/report` | Run compliance audit against a capsule and return a coverage report. |
-| `POST` | `/api/compliance/audit/verify` | Validate the structure of an audit report JSON-LD (nova audit verify). |
+| `POST` | `/api/compliance/audit/verify` | Validate the structure of an audit report JSON-LD (nova audit verify). Schema check only (`checked: "schema"`): `valid` means well-formed; the report is not signed, and `overall_score` and `claimed_evidence_seal_verified` are the report's own claims (`note`). |
 | `POST` | `/api/compliance/erasure/request` | **Experimental — works today (ADR-0210).** (Makes PII unreadable only in capsules captured with `--pii-subject`, ADR-0314.) Execute a GDPR Art.17 erasure request through the real DEK destruction machinery (`DEKStore.erase_subject`, same code path as `nova pii erase`). Safe-mutations gated: body must carry `confirmed: true` (400 otherwise, nothing mutated). Persists the request PENDING in `$NOVAFABRIC_HOME/erasure.db`, executes synchronously, returns the terminal state (`COMPLETED`/`DEFERRED`/`FAILED`/`HELD`) with a receipt + `receipt_sha256`. **Legal holds win (GDPR Art.17(3)(e)):** while any legal hold is active the DEK is kept and the request ends `HELD` → 409 `{error: "legal_hold_active", erased: false}` with an `ErasureHeldReceipt` naming the holds and held capsules. Gated on crypto-shredding's own prerequisite: when the DEK store cannot be loaded → 409 `{error: "crypto_shred_unavailable", reason}`. `NOVA_CAP003_ENABLED` (cap-003, the dual-object split) does **not** gate it; `cap003_enabled` is reported for information only. |
 | `GET` | `/api/compliance/erasure/status` | **Experimental — works today (ADR-0210).** List persisted GDPR erasure requests from `erasure.db`, newest first (`?subject_id=` exact filter, `?limit=`, default 200). Rows are hash-only at top level (`subject_sha256`); receipts appear verbatim. Empty queue returns `requests: []` honestly. |
 | `POST` | `/api/compliance/euaiact/export` | Export EU AI Act Art.12 structured log records (ADR-0076). |
@@ -457,7 +468,7 @@ always reported as a gap, never fabricated. Each source is capped
 | `GET` | `/api/compliance/nis2` | Build and return a NIS2 incident report as JSON. |
 | `POST` | `/api/compliance/pii/erase` | Destroy a data subject's DEK — nova pii erase (**experimental**: makes PII unreadable only in capsules captured with `--pii-subject`, ADR-0314). While any legal hold is active the DEK is kept: 409 `{error: "legal_hold_active", erased: false, receipt}` (GDPR Art.17(3)(e)). Optional `retention_months` must be an integer in `0..1200` (default 6; `0` = no Art.17(3)(b) window, as `nova pii erase --retention-months 0`); a negative, non-integer, boolean or string value is **422** and no key is touched. |
 | `GET` | `/api/compliance/subject-proof` | Return GDPR Art. 17 redaction proof for a data subject. |
-| `GET` | `/api/governance/classify` | Classify an AI system risk tier inferred from a Run Capsule. |
+| `GET` | `/api/governance/classify` | Classify the AI system declared in a Run Capsule's `asset` block, as `nova classify from-capsule` does. Without `asset.domain` and `asset.description` the answer is a **422** that names them, never a tier; `nova capture` does not write that block. All three bundled vocabularies (EU AI Act, NIST AI RMF, OMB M-24-10) are applied on every call, whichever `vocabulary` is named. A `capsule.yaml` that is not a YAML mapping is a **400**. |
 | `POST` | `/api/governance/classify-manual` | Classify a manually described AI system — nova classify run. |
 | `GET` | `/api/governance/vocabularies` | List vocabulary versions — nova classify list-vocabularies. |
 
@@ -501,7 +512,9 @@ the generic `{kind}` route is registered last so it never shadows them
 | `GET` | `/api/seal/{capsule_id}/proposals` | List all proposals for a capsule with their approval status. |
 | `POST` | `/api/seal/{capsule_id}/verify` | Run the five-check SoD verifier for a capsule's promote bundles. |
 
-Both routes bind to the served capsule's content (review cli-b-01): a bypass signs the SHA-256 of its `capsule.yaml` (an unknown capsule answers **404**, nothing is signed), and verify recomputes it — a proposal or bypass signed for other content, or a capsule that no longer exists, fails with `exit_code: 10`; the response carries `content_checked: true`.
+Both routes bind to the served capsule's content (review cli-b-01): a bypass signs the SHA-256 of its `capsule.yaml` (an unknown capsule answers **404**, nothing is signed), and verify recomputes it — a proposal or bypass signed for other content, or a capsule that no longer exists, fails with `exit_code: 10`; the response carries `content_checked: true`. Under an active bypass the five checks do not run, so `check_results` is empty, `message` starts `bypass active until` and `bypass_used` is `true` (otherwise `false`). `passed` is `true` then, so a caller must read `bypass_used`; the dashboard shows a bypass, not a pass.
+
+`POST /api/seal/{capsule_id}/bypass` takes `duration_hours` from 1 to 168 (default 24). One longer than the latest promotion policy's `bypass_valid_duration_hours` is a **422** that names the limit, and nothing is stored; the policy is read from the store the verify route uses, and when none can be read the bypass is stored and verification decides.
 
 `POST /api/seal/{capsule_id}/bypass` fails closed: the bypass is stored only after its `seal.bypass.create` entry (actor `serve:<token fingerprint>`) is in the hash-chained audit log. If that entry cannot be written, the route answers **503** and stores nothing. If the entry was written but the bypass file then cannot be stored (disk full, I/O error), a compensating `seal.bypass.abort` entry for the same `bypass_uuid` withdraws it and the route answers **503** (review r8; it was a raw 500 with no dashboard record). Every attempt that reaches the store also writes a `seal_bypass` record to the dashboard audit log. A stored bypass counts in verification only while the audit log holds its `seal.bypass.create` entry and no `seal.bypass.abort` ([NovaSeal configuration §4.1](novaseal-configuration.md#41-maker-checker-bypass-notifications)). The response adds `notification_status` (`pending` or `not_configured`) and `notification_sent_to`, the channel configuration the signed predicate records; the delivery outcome is the `seal.bypass.notify` audit entry ([NovaSeal configuration §4.1](novaseal-configuration.md#41-maker-checker-bypass-notifications)).
 
@@ -517,8 +530,8 @@ Both routes bind to the served capsule's content (review cli-b-01): a bypass sig
 | `POST` | `/api/kg/detect` | Unsupervised SPKG anomaly scan of a capsule — mirrors `nova kg detect` (ADR-0111). |
 | `GET` | `/api/kg/entity-queue` | Return pending ReviewItems from the Tier-3 human review queue (bounded: `limit` default 200, max 1000; adds true `total` + `truncated`). |
 | `GET` | `/api/kg/entity-queue/stats` | Return pending/approved/rejected counts for the entity review queue. |
-| `POST` | `/api/kg/entity-queue/{item_id}/approve` | Approve a review item.  Body: {canonical: str, resolved_by: str}. |
-| `POST` | `/api/kg/entity-queue/{item_id}/reject` | Reject a review item.  Body: {resolved_by: str}. |
+| `POST` | `/api/kg/entity-queue/{item_id}/approve` | Approve a review item.  Body: {canonical: str}. `resolved_by` is recorded as `serve:<token fingerprint>`; a value in the body is ignored. Answers **404** when no pending item has this id (unknown, or already resolved). |
+| `POST` | `/api/kg/entity-queue/{item_id}/reject` | Reject a review item.  No body is needed. `resolved_by` is recorded as `serve:<token fingerprint>`; a value in the body is ignored. Answers **404** when no pending item has this id (unknown, or already resolved). |
 | `POST` | `/api/kg/ingest` | Ingest a capsule directory into the KG — mirrors `nova kg ingest`. |
 | `POST` | `/api/kg/ingest-all` | Bulk-ingest all capsule directories into the KG. |
 | `POST` | `/api/kg/init` | Initialise the KG schema (idempotent) — mirrors `nova kg init`. |
@@ -540,7 +553,7 @@ Both routes bind to the served capsule's content (review cli-b-01): a bypass sig
 
 | Method | Path | Summary |
 |---|---|---|
-| `POST` | `/api/db/upgrade` | Run alembic upgrade to the specified revision (default: head). |
+| `POST` | `/api/db/upgrade` | Always **501**: migrations are not run over this API. Use `nova db upgrade` on the server host. |
 | `GET` | `/api/infra/backups` | List backup archives in `NOVA_BACKUP_DIR` (manifest-claimed, not hash-verified — that's `nova backup verify`); `{detected: false}` when unconfigured (ADR-0201 P7). |
 | `GET` | `/api/infra/collector` | Return collector health. Returns {detected: false} if not running. |
 | `GET` | `/api/storage/inspect/{run_id}` | Show dual-object split for a run (DB-STG-1, cap-003). |
@@ -554,7 +567,7 @@ Both routes bind to the served capsule's content (review cli-b-01): a bypass sig
 |---|---|---|
 | `POST` | `/api/cost/attribute` | Compute productive-vs-wasted spend attribution over a request document — same core as `nova cost attribute` (ADR-0146 D3). |
 | `POST` | `/api/cost/fairness` | Compute per-agent spend share + Gini fairness report — same core as `nova cost fairness` (ADR-0146 D5). |
-| `GET` | `/api/cost/pricing` | Return the per-1k-token price table from CostInterceptor (DB-COST-1). |
+| `GET` | `/api/cost/pricing` | Return the per-1k-token prices the cost reports charge (DB-COST-1). |
 | `GET` | `/api/cost/report` | Return aggregated LLM cost (DB-COST-1 / cap-002). |
 | `POST` | `/api/cost/usage-breakdown` | Compute token usage-type composition — same core as `nova cost usage-breakdown` (ADR-0132). `counted_tokens` sums reported categories that can overlap; it is [not a distinct or billable token count](cli-reference.md#nova-cost-usage-breakdown-experimental-adr-0132). |
 | `GET` | `/metrics` | metrics endpoint |
@@ -570,7 +583,7 @@ caller-supplied numbers isn't a mutating or boundary-crossing action).
 | Method | Path | Summary |
 |---|---|---|
 | `GET` | `/api/report` | Generate an asset inventory report — mirrors `nova report`. |
-| `GET` | `/api/reports/alert-digest` | Registry-driven data route (R4) — `{columns, rows, count}` JSON or CSV. |
+| `GET` | `/api/reports/alert-digest` | Registry-driven data route (R4) — `{columns, rows, count}` JSON or CSV. A missing alert log is empty; one that exists but cannot be read is a 503 (`alert audit log unreadable: …` / `events log unreadable: …`, with an error ref), on this route and on its export. |
 | `GET` | `/api/reports/api-key-inventory` | Registry-driven data route (R4) — `{columns, rows, count}` JSON or CSV. |
 | `GET` | `/api/reports/capsule-compare` | report capsule compare |
 | `GET` | `/api/reports/catalog` | Return the report registry (identity, filters, chart specs) — the single source of truth the dashboard ReportsTab reads for preview charts (ADR-0200/0201). |
@@ -585,15 +598,15 @@ caller-supplied numbers isn't a mutating or boundary-crossing action).
 | `GET` | `/api/reports/run-history` | report run history |
 | `GET` | `/api/reports/seal-verification` | report seal verification |
 | `GET` | `/api/reports/throughput` | report throughput |
-| `GET` | `/api/reports/{report_id}/export?format=html\|pdf` | Export a self-contained report artifact with an inline-SVG chart where the registry declares one (ADR-0201: server-side chart rendering). HTML needs nothing; PDF lazily imports the optional WeasyPrint extra and degrades to `501` + install hint when absent (`pip install 'novafabric[compliance]'`). Scope is the exported report's own (`audit` for `dashboard-audit`/`policy-audit`, `admin` for `api-key-inventory` and unknown ids, otherwise `read`). |
+| `GET` | `/api/reports/{report_id}/export?format=html\|pdf` | Export a self-contained report artifact with an inline-SVG chart where the registry declares one (ADR-0201: server-side chart rendering). HTML needs nothing; PDF lazily imports the optional WeasyPrint extra and degrades to `501` + install hint when absent (`pip install 'novafabric[compliance]'`), and to `501` + a system-library hint (no loader text) when WeasyPrint is installed but Pango/GObject cannot be loaded. Scope is the exported report's own (`audit` for `dashboard-audit`/`policy-audit`, `admin` for `api-key-inventory` and unknown ids, otherwise `read`). |
 
 ## Legal holds  (3)
 
 | Method | Path | Summary |
 |---|---|---|
 | `GET` | `/api/holds` | list holds |
-| `POST` | `/api/holds` | create hold |
-| `POST` | `/api/holds/{hold_id}/release` | release hold |
+| `POST` | `/api/holds` | create hold; audited as `hold.create` with actor `serve-api:<credential fingerprint>` |
+| `POST` | `/api/holds/{hold_id}/release` | release hold; audited as `hold.release` with actor `serve-api:<credential fingerprint>` |
 
 ## Schema  (1)
 
@@ -617,7 +630,7 @@ Mounted only when `nova serve` is started with `--topology`.
 
 | Method | Path | Summary |
 |---|---|---|
-| `GET` | `/api/admin/api-keys` | Read-only, secret-free API-key projection (ADR-0193). Bounded: `limit` (default 500, max 2000) pushed into SQL; `total` is a true `COUNT(*)`; adds `truncated` (ADR-0199 B2). Works on a `novafabric[serve]` install without the `server` extra (the read path needs no PyJWT): it lists the keys the registry holds. |
+| `GET` | `/api/admin/api-keys` | Read-only, secret-free API-key projection (ADR-0193). Bounded: `limit` (default 500, max 2000) pushed into SQL; `total` is a true `COUNT(*)`; adds `truncated` (ADR-0199 B2). Works on a `novafabric[serve]` install without the `server` extra (the read path needs no PyJWT): it lists the keys the registry holds. A missing store is `{"keys": [], "total": 0}`; a store that exists but cannot be read is still a 200 but answers `keys: null`, `total: null` and `error: "key store unreadable: … error ref …"`, never an empty list, and the Admin tab shows that error. |
 | `POST` | `/api/admin/flush-jwks-cache` | Flush the JWKS cache, forcing a re-fetch from the OIDC provider. |
 | `GET` | `/api/admin/new-run-id` | Generate a fresh ULID for use as NOVAFABRIC_GLOBAL_RUN_ID (cap-007 FR-27). |
 | `POST` | `/api/admin/rebuild-metadata-db` | Disaster-recovery rebuild of the metadata DB from the chain log. |
@@ -626,14 +639,14 @@ Mounted only when `nova serve` is started with `--topology`.
 | `POST` | `/api/admin/roles` | Assign a role to a subject (idempotent). Local-mode admin shortcut. |
 | `DELETE` | `/api/admin/roles/{subject}/{role}` | Revoke a role from a subject. 404 if not found, 409 if lockout would occur. |
 | `GET` | `/api/admin/tokens` | List issued local tokens (stored in ~/.novafabric/tokens.jsonl), newest-first. Each row reports the scope it is enforced with: a record written before ADR-0228 has none and is enforced as `admin`; a record whose `scope` is not recognised is reported as `none` and holds no scope. Bounded: `limit` (default 200, max 2000) + byte-offset `cursor`; adds `next_cursor`/`truncated` (ADR-0199 B2). Requires `admin` scope. |
-| `POST` | `/api/admin/tokens` | Issue a new local session token. The token is returned **once** and stored only as a `sha256:` digest (`0600`); it cannot be recovered from the file. It authenticates by `Authorization: Bearer` or `?token=`. Optional `scope` — `read`, `operate`, `admin` (default) or `audit` (ADR-0228) — bounds what it may reach; the response echoes the scope it minted. Omitting it reproduces the pre-ADR-0228 behaviour, **the same full access as the dashboard token**. Requires `admin` scope. |
+| `POST` | `/api/admin/tokens` | Issue a new local session token. The token is returned **once** and stored only as a `sha256:` digest (`0600`); it cannot be recovered from the file. It authenticates by `Authorization: Bearer`; `?token=` is accepted only on the two SSE stream routes (`/api/runs/stream`, `/metrics/stream`) and refused with 401 everywhere else ([since v0.111.0](#token-is-refused-on-plain-http-routes)), and it cannot open a WebSocket, which accepts only the server token. Optional `scope` — `read`, `operate`, `admin` (default) or `audit` (ADR-0228) — bounds what it may reach; the response echoes the scope it minted. Omitting it reproduces the pre-ADR-0228 behaviour, **the same full access as the dashboard token**. Requires `admin` scope. |
 | `DELETE` | `/api/admin/tokens/{fingerprint}` | Revoke a token by fingerprint. Revocation takes effect immediately: the next request with that token gets 401. |
 
 ## alerts  (1)
 
 | Method | Path | Summary |
 |---|---|---|
-| `GET` | `/api/alerts/recent` | recent alerts |
+| `GET` | `/api/alerts/recent` | recent alerts. A missing audit or events log is empty; one that exists but cannot be read is a 503 (`reading the alert audit log failed …` / `reading the events log failed …`, with an error ref), never an empty list. Reads at most the last 8 MiB of each log; `truncated: true` when that window ran out before the row cap, so older alerts may be unread. |
 
 ## analytics  (1)
 
@@ -681,7 +694,7 @@ The route indexes without opening a file watcher. Before 2026-10-23 each request
 
 | Method | Path | Summary |
 |---|---|---|
-| `POST` | `/api/query` | Execute a Capsule Query DSL document (`{q, engine?}`) — the same JSON/YAML query object `nova query --query-file` accepts, not a free-text/SQL string (ADR-0129, no new grammar). Read-only, capped at 5000 rows regardless of the plan's own `limit`; a 422 on any parse/allow-list failure, a 500 only on a malformed on-disk capsule index. |
+| `POST` | `/api/query` | Execute a Capsule Query DSL document (`{q, engine?}`) — the same JSON/YAML query object `nova query --query-file` accepts, not a free-text/SQL string (ADR-0129, no new grammar). Read-only, capped at 5000 rows regardless of the plan's own `limit`; a 422 on any parse/allow-list failure, a 500 only on a malformed on-disk capsule index, whose `detail` is `indexing the capsule store failed (details in the server log, error ref …)`. |
 
 ## readyz  (1)
 

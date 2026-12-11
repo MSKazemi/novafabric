@@ -8,6 +8,7 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 console = Console()
@@ -17,6 +18,11 @@ err_console = Console(stderr=True)
 class AssureOutputFormat(str, Enum):
     rich = "rich"
     json = "json"
+
+
+def _printable(text: str) -> str:
+    """Capsule text made safe for Rich: no markup, no unencodable characters."""
+    return escape(text.encode("utf-8", "replace").decode("utf-8"))
 
 
 def assure_cmd(
@@ -33,10 +39,12 @@ def assure_cmd(
 
     One check per OWASP LLM Top 10 (2025) category, each reading only what the
     capsule records. SKIP means not assessed: LLM01 (prompt injection) is
-    always SKIP. Exits 0 if no check fails (PASS, WARN or SKIP), so exit 0 does
-    not mean every category was assessed; exits 1 if any check fails; exits 2
-    (no report) if an evidence file a check reads is present but unusable (a
-    link, FIFO or directory), so no check passes on evidence nobody read.
+    always SKIP. No check passes on a missing or invalid value, and LLM02 fails
+    on a redaction proof that is unusable or belongs to another run. Exits 0 if
+    no check fails (PASS, WARN or SKIP), so exit 0 does not mean every category
+    was assessed; exits 1 if any check fails; exits 2 (no report) if an evidence
+    file a check reads is present but unusable (a link, FIFO, directory, or
+    content that does not parse). The seal is not verified here: use nova verify.
 
     Scope: single capsule.
 
@@ -49,7 +57,7 @@ def assure_cmd(
     from novafabric.assure.models import CheckStatus
 
     if not capsule_path.exists():
-        err_console.print(f"[red]Capsule directory not found:[/red] {capsule_path}")
+        err_console.print(f"[red]Capsule directory not found:[/red] {escape(str(capsule_path))}")
         raise typer.Exit(2)
 
     checker = AssuranceChecker()
@@ -68,7 +76,7 @@ def assure_cmd(
         "SKIP": "[dim]SKIP[/dim]",
     }
     table = Table(
-        title=f"OWASP LLM Assurance Report — {report.run_id}",
+        title=f"OWASP LLM Assurance Report — {_printable(report.run_id)}",
         show_header=True,
     )
     table.add_column("Check")
@@ -77,11 +85,13 @@ def assure_cmd(
     table.add_column("Message")
 
     for r in report.results:
+        # Every cell is markup to Rich; ids and categories come from check classes,
+        # which a caller of AssuranceChecker can supply, so they are escaped too.
         table.add_row(
-            r.check_id,
-            r.category,
+            _printable(r.check_id),
+            _printable(r.category),
             status_colors.get(r.status.value, r.status.value),
-            r.message,
+            _printable(r.message),  # may quote capsule values
         )
 
     console.print(table)
@@ -91,6 +101,12 @@ def assure_cmd(
     )
     console.print(
         f"\nOverall: [bold]{report.overall_status.value}[/bold]  {summary}"
+    )
+
+    if report.not_assessed:
+        console.print(f"Not assessed: {_printable(', '.join(report.not_assessed))}")
+    console.print(
+        "nova assure does not verify the seal; run nova verify for integrity.", highlight=False
     )
 
     if report.overall_status == CheckStatus.FAIL:

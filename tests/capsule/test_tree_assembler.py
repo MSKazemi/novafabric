@@ -177,3 +177,82 @@ def test_deep_acyclic_tree_raises_depth_exceeded(tmp_path: Path) -> None:
     import pytest
     with pytest.raises(TreeDepthExceededError, match=str(MAX_TREE_DEPTH)):
         assembler.assemble_tree(ids[0])
+
+
+# ── The spool scan follows no link and opens no FIFO ──────────────────────
+
+
+def _spool_with_parent_and_child(tmp_path: Path) -> tuple[Path, str, str]:
+    spool = tmp_path / "spool"
+    parent_id, global_id, child_id = new_ulid(), new_ulid(), new_ulid()
+    write_capsule(
+        spool, parent_id, make_parent_manifest(parent_id, global_id, children_expected=1)
+    )
+    write_capsule(
+        spool, child_id, make_child_manifest(child_id, global_id, parent_id, rank=0, world_size=1)
+    )
+    return spool, parent_id, child_id
+
+
+def test_scan_skips_a_fifo_capsule_json_instead_of_blocking(tmp_path: Path) -> None:
+    """A FIFO named capsule.json blocked read_text() forever (no writer)."""
+    import os
+
+    import pytest
+
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("no FIFOs on this platform")
+    spool, parent_id, child_id = _spool_with_parent_and_child(tmp_path)
+    fifo_dir = spool / new_ulid()
+    fifo_dir.mkdir()
+    os.mkfifo(fifo_dir / "capsule.json")
+
+    tree = CapsuleTreeAssembler(spool).assemble_tree(parent_id)
+    assert [c.run_id for c in tree.root.children] == [child_id]
+    assert tree.total_nodes == 2
+
+
+def test_scan_does_not_follow_a_symlinked_capsule_json(tmp_path: Path) -> None:
+    """A capsule.json that is a link to a manifest outside the spool is skipped."""
+    import json
+
+    spool, parent_id, child_id = _spool_with_parent_and_child(tmp_path)
+    outside_id = new_ulid()
+    outside = tmp_path / "outside.json"
+    outside.write_text(
+        json.dumps(make_child_manifest(outside_id, new_ulid(), parent_id, rank=1, world_size=2)),
+        encoding="utf-8",
+    )
+    link_dir = spool / outside_id
+    link_dir.mkdir()
+    (link_dir / "capsule.json").symlink_to(outside)
+
+    manifests = CapsuleTreeAssembler(spool)._scan_capsules()
+    assert outside_id not in manifests
+    assert set(manifests) == {parent_id, child_id}
+
+
+def test_scan_skips_non_object_and_non_string_run_id_manifests(tmp_path: Path) -> None:
+    """Valid JSON that is not a manifest object is skipped, not indexed or raised."""
+    spool, parent_id, child_id = _spool_with_parent_and_child(tmp_path)
+    for body in ("[1, 2, 3]", '"text"', '{"run_id": 7}', '{"run_id": ["a"]}', "{not json"):
+        bad = spool / new_ulid()
+        bad.mkdir()
+        (bad / "capsule.json").write_text(body, encoding="utf-8")
+
+    manifests = CapsuleTreeAssembler(spool)._scan_capsules()
+    assert set(manifests) == {parent_id, child_id}
+
+
+def test_scan_skips_an_oversized_capsule_json(tmp_path: Path, monkeypatch: object) -> None:
+    """A manifest above the byte cap is refused, not read into memory."""
+    import pytest
+
+    from novafabric.capsule import tree_assembler
+
+    assert isinstance(monkeypatch, pytest.MonkeyPatch)
+    spool, parent_id, child_id = _spool_with_parent_and_child(tmp_path)
+    monkeypatch.setattr(tree_assembler, "_MAX_MANIFEST_BYTES", 64)
+
+    manifests = CapsuleTreeAssembler(spool)._scan_capsules()
+    assert manifests == {}

@@ -10,8 +10,13 @@ capsule it was built from:
 2. **case_hash.** Recompute the canonical digest and compare it to the stored
    ``case_hash`` — a mutated body is detected.
 3. **Invariant I1 — no naked claims.** A claim that is ``SUPPORTED``/``CONTESTED``/
-   ``UNKNOWN`` must reference at least one child or evidence node. A claim with no
-   support and no ``UNSUPPORTED`` flag is a naked claim and fails. Every reference
+   ``UNKNOWN`` must reference at least one child claim or evidence node (an argument
+   strategy is not support by itself). A case lists a claim's argument strategy, not
+   the claims argued under it, so those come from the template named by
+   ``template_id``; an unknown template fails. A claim with no support and no
+   ``UNSUPPORTED`` flag is a naked claim and fails, as do a claim stated stronger
+   than its weakest child claim, and a claim argued through its strategy with one of
+   those child claims missing from the case. Every reference
    must resolve: ``evidence_ids`` to Evidence nodes, ``children`` to claims or
    argument strategies, ``top_claim_id`` to a claim (review misc-1-03).
 4. **Subject.** The case must describe *this* capsule: ``subject.capsule_hash`` is
@@ -35,12 +40,19 @@ from pathlib import Path
 
 from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file, read_capsule_file
 from novafabric.capsule.ulid_util import is_valid_ulid
+from novafabric.safetycase.compiler import _STATE_STRENGTH
 from novafabric.safetycase.models import (
     ArgumentStrategy,
     BackingState,
     Claim,
     Evidence,
     SafetyCase,
+)
+from novafabric.safetycase.templates import (
+    ClaimSpec,
+    TemplateError,
+    iter_claims,
+    load_template,
 )
 
 _OPERATION = "nova safety-case verify"
@@ -118,8 +130,21 @@ def verify_safety_case(case: SafetyCase, capsule_dir: Path) -> Verdict:
     # 3. invariant I1 — no naked claims, and every reference resolves
     evidence_ids = {n.id for n in case.nodes if isinstance(n, Evidence)}
     structural_ids = {n.id for n in case.nodes if isinstance(n, (Claim, ArgumentStrategy))}
-    claim_ids = {n.id for n in case.nodes if isinstance(n, Claim)}
-    if case.top_claim_id not in claim_ids:
+    # strongest first, so a repeated claim id counts at its weakest state
+    claim_states = {
+        n.id: n.backing_state
+        for n in sorted(
+            (n for n in case.nodes if isinstance(n, Claim)),
+            key=lambda n: _STATE_STRENGTH[n.backing_state],
+            reverse=True,
+        )
+    }
+    specs: dict[str, ClaimSpec] = {}
+    try:
+        specs = {c.id: c for c in iter_claims(load_template(case.template_id))}
+    except TemplateError as exc:
+        verdict.i1_failures.append(f"claim tree cannot be checked: {exc}")
+    if case.top_claim_id not in claim_states:
         verdict.i1_failures.append(f"top_claim_id {case.top_claim_id!r} names no claim")
     for node in case.nodes:
         if not isinstance(node, Claim):
@@ -135,13 +160,37 @@ def verify_safety_case(case: SafetyCase, capsule_dir: Path) -> Verdict:
             BackingState.CONTESTED,
             BackingState.UNKNOWN,
         }
-        if node.backing_state in supported_states and not (
-            node.children or node.evidence_ids
-        ):
+        listed = [c for c in node.children if c in claim_states]
+        # An argument strategy supports a claim only through the claims the
+        # template argues under it.
+        spec = specs.get(node.id)
+        expected = [c.id for c in spec.children] if spec else []
+        argued = (
+            spec is not None
+            and spec.strategy is not None
+            and spec.strategy.id in node.children
+        )
+        present = [c for c in expected if c in claim_states]
+        support = listed or (argued and present)
+        if argued or present:
+            verdict.i1_failures.extend(
+                f"{node.id}: child claim {c!r} of the template is not in the case"
+                for c in expected
+                if c not in claim_states
+            )
+        child_states = [claim_states[c] for c in {*listed, *expected} if c in claim_states]
+        if node.backing_state in supported_states and not (support or node.evidence_ids):
             verdict.i1_failures.append(
-                f"{node.id}: {node.backing_state.value} claim with no children "
+                f"{node.id}: {node.backing_state.value} claim with no child claim "
                 "and no evidence (naked claim)"
             )
+        if child_states:
+            weakest = min(child_states, key=lambda s: _STATE_STRENGTH[s])
+            if _STATE_STRENGTH[node.backing_state] > _STATE_STRENGTH[weakest]:
+                verdict.i1_failures.append(
+                    f"{node.id}: {node.backing_state.value} is stronger than its "
+                    f"weakest child claim ({weakest.value})"
+                )
     verdict.i1_ok = not verdict.i1_failures
 
     # 4. the case describes this capsule

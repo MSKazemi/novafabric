@@ -69,6 +69,26 @@ does not require re-encrypting the payload.
 | 6 | The KEK unwraps the DEK. Any backend failure, local or cloud KMS, is mapped to one error without leaking SDK internals. | `DekUnwrapError` | `decrypt_blob` |
 | 7 | AES-GCM opens the ciphertext with the AAD of the key **being read**. An envelope copied to another key fails here. | `BlobAuthenticationError` | `decrypt_blob` |
 
+**Revoking a tenant.** Call
+`novafabric.trust.tenant_keys.revoke_tenant_kek(kek_dir, tenant)` (Python API; no CLI
+yet). It appends the tenant to the tombstone file `<kek_dir>/revoked-tenants.txt` and
+fsyncs it, then deletes `<tenant>.kek`. **Deleting the key file by hand is not
+revocation:** a process that never loaded that key cannot tell the tenant from one that
+never had a KEK, and writes its new objects under the default KEK (flat mode).
+
+On the write path (`TenantKeyRegistry.backend_for_write`), before every wrap:
+
+- a tenant listed in `revoked-tenants.txt` is refused with `TenantKeyRevokedError`,
+  whether or not this process ever loaded its key;
+- a tenant whose key this process had loaded, and whose `<tenant>.kek` is now gone, is
+  refused the same way and its cached key dropped;
+- a tombstone file that exists but cannot be read (not a regular file, not UTF-8, over
+  1 MiB) refuses every tenant write with `TenantRevocationListError`: an unreadable
+  revocation list is unknown, not empty;
+- a tenant with neither a key nor a tombstone keeps the default KEK, as before.
+
+Reads of a revoked tenant's objects fail closed as in check 3a.
+
 A v1 envelope that passes is decrypted and logs a warning, because it is not
 bound and could have been moved. Rewriting `envelope_version` from 2 to 1 does not
 help an attacker: the ciphertext was sealed with the AAD and fails without it.

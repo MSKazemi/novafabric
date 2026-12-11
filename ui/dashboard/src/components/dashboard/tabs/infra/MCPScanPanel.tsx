@@ -32,6 +32,7 @@ export default function MCPScanPanel() {
       case 'HIGH':
         return 'text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_10%,transparent)]';
       case 'MEDIUM':
+      case 'UNKNOWN':
         return 'text-[var(--color-status-warning)] bg-[color-mix(in_oklab,var(--color-status-warning)_10%,transparent)]';
       default:
         return 'text-[var(--color-status-success)] bg-[color-mix(in_oklab,var(--color-status-success)_10%,transparent)]';
@@ -78,7 +79,10 @@ export default function MCPScanPanel() {
               {result.total_findings} finding{result.total_findings !== 1 ? 's' : ''} in {result.tools.length} tool{result.tools.length !== 1 ? 's' : ''}
             </span>
           </div>
-          {result.total_findings === 0 ? (
+          {result.incomplete?.map((reason, i) => (
+            <p key={i} className="text-[10px] text-[var(--color-status-warning)]">Scan incomplete: {reason}</p>
+          ))}
+          {result.total_findings === 0 && !result.incomplete?.length ? (
             <p className="text-[10px] text-[var(--color-status-success)]">✓ No risks detected</p>
           ) : (
             <div className="space-y-1.5 max-h-52 overflow-y-auto">

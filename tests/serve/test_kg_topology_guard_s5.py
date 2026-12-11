@@ -101,3 +101,26 @@ class TestStoreDanglingEdgeGuard:
         graph = store.get_topology_graph()
         assert graph["truncated"] is False
         assert graph["truncated_reason"] == []
+
+    def test_more_than_2000_edges_of_one_type_are_returned(self, tmp_path: Path) -> None:
+        pytest.importorskip("kuzu")
+        from novafabric.kg.pipeline import KGIngestionPipeline
+        from novafabric.kg.store import KGStore
+
+        store = KGStore(tmp_path / "big.kuzu")
+        store.init_schema()
+        pipe = KGIngestionPipeline(store)
+        # 50 agents x 41 models = 2050 CALLS edges, well under max_edges=8000.
+        for a in range(50):
+            for m in range(41):
+                pipe.ingest_event({
+                    "event_type": "ModelCallCompleted",
+                    "agent_id": f"agent-{a}",
+                    "model_id": f"model-{m}",
+                    "capsule_id": "c1",
+                })
+        pipe.flush_to_store()
+
+        graph = store.get_topology_graph()
+        assert graph["edge_counts"]["CALLS"] == 2050
+        assert graph["truncated"] is False

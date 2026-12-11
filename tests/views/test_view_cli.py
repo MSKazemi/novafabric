@@ -339,6 +339,18 @@ def test_rm_unknown_exits_one(views_dir: Path) -> None:
     assert result.exit_code == 1
 
 
+def test_rm_refuses_a_path_outside_the_views_dir(views_dir: Path, tmp_path: Path) -> None:
+    assert _save(views_dir).exit_code == 0
+    outside = tmp_path / "compose.yaml"
+    outside.write_text("services: {}\n")
+    result = runner.invoke(
+        app, ["view", "rm", str(tmp_path / "compose"), "--views-dir", str(views_dir)]
+    )
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert outside.is_file()
+
+
 def test_saved_definition_hash_stable_across_saves(views_dir: Path, tmp_path: Path) -> None:
     """Same definition saved twice (different times/dirs) hashes identically."""
     first = _save(views_dir)

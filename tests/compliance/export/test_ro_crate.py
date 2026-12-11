@@ -124,6 +124,53 @@ class TestExportRoCrateLibrary:
         assert out.exists()
 
 
+class TestRoCrateReservedMetadataName:
+    """A capsule file must never shadow the crate's own ro-crate-metadata.json."""
+
+    _FORGED = json.dumps({"@context": "x", "@graph": [{"@id": "./", "identifier": "forged"}]})
+
+    def test_a_capsule_metadata_file_is_refused_and_nothing_written(
+        self, minimal_capsule_dir: Path, tmp_path: Path
+    ) -> None:
+        from novafabric._capsule_fs import CapsuleEntryError
+        from novafabric.compliance.export.ro_crate import RoCrateReservedNameError
+
+        (minimal_capsule_dir / "ro-crate-metadata.json").write_text(self._FORGED)
+        out = tmp_path / "out.zip"
+
+        with pytest.raises(RoCrateReservedNameError, match="ro-crate-metadata.json") as info:
+            export_ro_crate(minimal_capsule_dir, out)
+
+        assert isinstance(info.value, CapsuleEntryError)  # CLI exit 1, API 422
+        assert not out.exists()
+
+    def test_the_name_inside_the_seal_dir_is_not_a_collision(
+        self, minimal_capsule_dir: Path, tmp_path: Path
+    ) -> None:
+        # Edge: only the archive root holds the crate metadata.
+        (minimal_capsule_dir / ".seal").mkdir()
+        (minimal_capsule_dir / ".seal" / "ro-crate-metadata.json").write_text("{}")
+        out = tmp_path / "out.zip"
+
+        export_ro_crate(minimal_capsule_dir, out)
+
+        with zipfile.ZipFile(out) as zf:
+            names = zf.namelist()
+            meta = json.loads(zf.read("ro-crate-metadata.json"))
+        assert names.count("ro-crate-metadata.json") == 1
+        assert ".seal/ro-crate-metadata.json" in names
+        root = next(n for n in meta["@graph"] if n.get("@id") == "./")
+        assert root["identifier"] != "forged"
+
+    def test_a_clean_capsule_has_exactly_one_metadata_member(
+        self, minimal_capsule_dir: Path, tmp_path: Path
+    ) -> None:
+        out = tmp_path / "out.zip"
+        export_ro_crate(minimal_capsule_dir, out)
+        with zipfile.ZipFile(out) as zf:
+            assert zf.namelist().count("ro-crate-metadata.json") == 1
+
+
 class TestExportRoCrateCli:
     def test_default_output_path(self, minimal_capsule_dir: Path) -> None:
         runner = CliRunner()
@@ -146,3 +193,15 @@ class TestExportRoCrateCli:
         runner = CliRunner()
         result = runner.invoke(app, ["export-rocrate", str(tmp_path / "ghost")])
         assert result.exit_code == 1
+
+    def test_a_capsule_metadata_file_exits_1_without_a_traceback(
+        self, minimal_capsule_dir: Path, tmp_path: Path
+    ) -> None:
+        (minimal_capsule_dir / "ro-crate-metadata.json").write_text("{}")
+        out = tmp_path / "my.zip"
+        result = CliRunner().invoke(
+            app, ["export-rocrate", str(minimal_capsule_dir), "--output", str(out)]
+        )
+        assert result.exit_code == 1, result.output
+        assert isinstance(result.exception, SystemExit)
+        assert not out.exists()

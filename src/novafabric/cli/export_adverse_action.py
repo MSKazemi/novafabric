@@ -108,7 +108,7 @@ def export_adverse_action_cmd(
     )
     for row in pack.rows:
         why = f"  ({escape('; '.join(row.reasons))})" if row.reasons else ""
-        console.print(f"  {_MARK[row.status]} {row.key:<20} {row.status}{why}")
+        console.print(f"  {_MARK[row.status]} {escape(row.key):<20} {escape(row.status)}{why}")
     for call in pack.model_calls:
         console.print(
             f"    model call L{call.line} {escape(call.model_call_id or '-')}  "

@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 import json
+import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -203,6 +205,41 @@ def test_unknown_capsule_is_usage_error(tmp_path: Path) -> None:
     assert result.exit_code == 2
 
 
+_MARKUP_VALUES = ["[/x]", "[bold]x", "[link=http://e]x"]
+
+
+@pytest.mark.parametrize("value", _MARKUP_VALUES)
+def test_capsule_ref_that_looks_like_markup_prints_literally(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    """``--capsule '[/x]'`` raised Rich's MarkupError; the others silently lost text."""
+    # A bare id is looked up in the capsule stores: keep that lookup inside tmp_path.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("NOVAFABRIC_CAPSULE_DIR", str(tmp_path / "capsules"))
+    monkeypatch.chdir(tmp_path)
+    result = _invoke("--capsule", value)
+    assert result.exit_code == 2, result.output
+    assert isinstance(result.exception, SystemExit)  # not a MarkupError traceback
+    assert value in strip_ansi(result.stderr)
+    assert _has_boundary(result)
+
+
+def test_facet_path_that_looks_like_markup_prints_literally(tmp_path: Path) -> None:
+    # "[/x]" as a path: a directory named "[" holding a file named "x]".
+    (tmp_path / "[").mkdir()
+    closing = tmp_path / "[" / "x]"
+    closing.write_text("{not json", encoding="utf-8")
+    styled = tmp_path / "[bold]x.json"  # absent: the read error names it
+    for path, needle in ((closing, "[/x]"), (styled, "[bold]x.json")):
+        result = _invoke("--facet", str(path))
+        assert result.exit_code == 2, result.output
+        assert isinstance(result.exception, SystemExit)
+        assert needle in strip_ansi(result.stderr)
+        assert str(path) in strip_ansi(result.stderr)
+        assert _has_boundary(result)
+
+
 def test_unparseable_inputs_are_usage_errors(tmp_path: Path) -> None:
     bad_json = tmp_path / "bad.json"
     bad_json.write_text("{not json")
@@ -214,6 +251,67 @@ def test_unparseable_inputs_are_usage_errors(tmp_path: Path) -> None:
     capsule = _capsule(tmp_path, None)
     (capsule / "capsule.yaml").write_text("a: [unclosed", encoding="utf-8")
     assert _invoke("--capsule", str(capsule)).exit_code == 2
+
+
+@pytest.fixture
+def _int_digit_limit() -> Iterator[None]:
+    """Pin CPython's default int-conversion limit, whatever the environment set."""
+    previous = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(4300)
+    try:
+        yield
+    finally:
+        sys.set_int_max_str_digits(previous)
+
+
+_HUGE_INT = "9" * 5000  # over the 4300-digit limit
+_DEPTH = 200_000  # far past both the interpreter and the C recursion limits
+
+
+def _assert_clean_usage_error(result: Any, needle: str) -> None:
+    assert result.exit_code == 2, result.output
+    assert isinstance(result.exception, SystemExit)  # not a traceback
+    assert needle in _squash(result.stderr)
+    assert result.stdout == ""
+    assert _has_boundary(result)
+
+
+@pytest.mark.usefixtures("_int_digit_limit")
+def test_facet_with_an_over_long_integer_is_a_usage_error(tmp_path: Path) -> None:
+    """json.loads raises a bare ValueError, not JSONDecodeError, for this."""
+    f = tmp_path / "huge-int.json"
+    f.write_text('{"a2a_payment_chain": ' + _HUGE_INT + "}", encoding="utf-8")
+    _assert_clean_usage_error(_invoke("--facet", str(f)), "cannot parse facet file")
+
+
+def test_deeply_nested_facet_is_a_usage_error(tmp_path: Path) -> None:
+    """json.loads raises RecursionError, not JSONDecodeError, for this."""
+    f = tmp_path / "deep.json"
+    f.write_text('{"a": ' + "[" * _DEPTH + "]" * _DEPTH + "}", encoding="utf-8")
+    result = _invoke("--facet", str(f))
+    _assert_clean_usage_error(result, "cannot parse facet file")
+    assert "nested too deeply" in _squash(result.stderr)
+
+
+@pytest.mark.usefixtures("_int_digit_limit")
+def test_capsule_manifest_with_an_over_long_integer_is_a_usage_error(tmp_path: Path) -> None:
+    capsule = _capsule(tmp_path, None)
+    (capsule / "capsule.yaml").write_text(f"run_id: {_HUGE_INT}\n", encoding="utf-8")
+    _assert_clean_usage_error(_invoke("--capsule", str(capsule)), "cannot parse capsule.yaml")
+
+
+def test_deeply_nested_capsule_manifest_is_a_usage_error(tmp_path: Path) -> None:
+    capsule = _capsule(tmp_path, None)
+    (capsule / "capsule.yaml").write_text(
+        "facets: " + "[" * _DEPTH + "]" * _DEPTH + "\n", encoding="utf-8"
+    )
+    _assert_clean_usage_error(_invoke("--capsule", str(capsule)), "cannot parse capsule.yaml")
+
+
+def test_ordinary_malformed_json_is_still_a_usage_error(tmp_path: Path) -> None:
+    f = tmp_path / "bad.json"
+    f.write_text("{not json", encoding="utf-8")
+    _assert_clean_usage_error(_invoke("--facet", str(f)), "cannot parse facet file")
 
 
 def test_oversized_input_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

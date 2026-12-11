@@ -64,6 +64,7 @@ from novafabric.capture.log_level import (
     severity_rank,
 )
 from novafabric.otel.genai_ingest import (
+    OTLPIngestError,
     _b64_to_hex,
     _decode_any_value,
     _decode_attributes,
@@ -518,14 +519,17 @@ def ingest_otlp_logs_body(
             f"request body exceeds {MAX_REQUEST_BYTES} bytes (ADR-0293 bound)"
         )
     media = content_type.split(";", 1)[0].strip().lower()
-    if media == "application/x-protobuf":
-        records = parse_otlp_logs_protobuf(body)
-    else:
-        try:
-            payload = json.loads(body)
-        except (ValueError, UnicodeDecodeError) as exc:
-            raise OTLPLogsIngestError(f"invalid JSON body: {exc}") from exc
-        records = parse_otlp_logs_json(payload)
+    try:
+        if media == "application/x-protobuf":
+            records = parse_otlp_logs_protobuf(body)
+        else:
+            try:
+                payload = json.loads(body)
+            except (ValueError, UnicodeDecodeError, RecursionError) as exc:
+                raise OTLPLogsIngestError(f"invalid JSON body: {exc}") from exc
+            records = parse_otlp_logs_json(payload)
+    except OTLPIngestError as exc:  # the value decoder shared with traces
+        raise OTLPLogsIngestError(str(exc)) from exc
     result = ingest_otlp_logs(
         records,
         store_dir if store_dir is not None else default_log_store_dir(),

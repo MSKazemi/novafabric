@@ -1,0 +1,54 @@
+# Offline browser verifier for Evidence Bundles (experimental)
+
+[`bundle-verifier.html`](bundle-verifier.html) is one static page that checks an Evidence
+Bundle without installing NovaFabric. Download the file, open it from disk, choose the bundle
+`.zip`, and give the signer's public key if you have one. It loads and sends nothing: its
+Content-Security-Policy is `default-src 'none'`.
+
+It needs a browser with Ed25519 in WebCrypto and `DecompressionStream("deflate-raw")`
+(recent releases of Chrome, Edge, Firefox and Safari have both). Without them it answers
+**NOT VERIFIED**. The automated tests run the page's script under Node 22+, not in a browser.
+
+## What the answers mean
+
+| Page | `nova verify <bundle>.zip` | Meaning |
+|---|---|---|
+| PASSED | PASSED | Every file is covered by a signature and matches |
+| PASSED: signed content only | same | An older bundle: some files are signed by nothing, and are listed |
+| FAILED | FAILED, or an error | At least one check did not hold |
+| NOT VERIFIED | no equivalent | The page could not run a check. This is not a pass |
+
+Without a trusted key the page says **Signer NOT checked**: the signatures verify under the key
+shipped inside the bundle, which shows internal consistency and not who made it. Get the
+signer's public key from the signer through a channel separate from the bundle.
+
+## What it checks
+
+The same recipe as `nova verify <bundle>.zip` without `--tsa-ca-bundle`: artifact digests,
+missing, unlisted and duplicate members, `manifest_hash`, DSSE Ed25519 signatures, run and
+lineage subjects recomputed from the bundle's own files, the manifest's run claims, and the
+signed members statement.
+
+It does **not** check RFC 3161 timestamps, Sigstore or Rekor entries, certificate chains or
+revocation, NovaSeal seals inside the capsule copy, custody or admissibility blocks, JSON
+Schema conformance, or whether the captured content is true. Use `nova verify` for timestamps.
+
+It refuses, as NOT VERIFIED, what `nova verify` may accept: bundles over 256 MiB, ZIP64
+archives, compression other than store or deflate, non-integer numbers in hashed JSON, and
+unfamiliar ZIP name encodings.
+
+## Threat model
+
+- **Whoever sends the bundle must not send the verifier.** A modified page can print any
+  verdict. Take the page from a release or repository you trust and compare its SHA-256. The
+  copy is not signed or published as a release asset today.
+- **The bundle is hostile input.** The page parses it in memory with size bounds, writes
+  untrusted strings as text only, and has no network access to leak the bundle through.
+- **Trust comes only from the key you supply.** A key that cannot be read stops verification;
+  it is never dropped in favour of the bundle's own key. No time is trusted and revocation is
+  not checked, so a stolen signing key still produces PASSED.
+- **A second implementation can drift.** `tests/evidence/test_browser_verifier.py` compares the
+  two on the same bundles, which covers those cases and no others. If they disagree, treat
+  `nova verify` as the reference and report it. Ed25519 libraries may differ on malformed
+  signatures that only the key holder can construct.
+- **The browser is part of the trusted base,** including its extensions.

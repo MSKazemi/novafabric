@@ -203,6 +203,18 @@ class HubReference(BaseModel):
             self.requested_revision and _COMMIT_RE.match(self.requested_revision)
         ):
             raise InvalidHubReferenceError("pinned must mirror a full-commit requested_revision")
+        # The Hub-reported fields exist only after a completed resolution (``_fail`` clears
+        # them). Consumers read ``resolved_sha`` as "the Hub confirmed this commit": drift
+        # compares it, an eval receipt drops its "not resolved" limitation and exports it as
+        # the revision, and ``canonical_repo_id`` renames the export. An unavailable or
+        # declared receipt carrying them claims a resolution nobody made.
+        if not resolved and (
+            self.resolved_sha is not None
+            or self.resolved_at is not None
+            or self.canonical_repo_id is not None
+            or self.hub_last_modified is not None
+        ):
+            raise InvalidHubReferenceError("Hub-reported fields need a completed resolution")
         if self.evidence_strength != "declared_only" and (
             not resolved or self.resolved_sha is None or self.resolved_at is None
         ):

@@ -81,6 +81,16 @@ func NewKeystore(cfg KeystoreConfig, tlsCert tls.Certificate) (*Keystore, error)
 	if cfg.Endpoint == "" {
 		return nil, fmt.Errorf("novaseal: KeystoreConfig.Endpoint must not be empty")
 	}
+	// withDefaults replaces only zero. A negative RotationInterval reached
+	// time.NewTicker in the rotation goroutine, which panics on a non-positive
+	// duration and took the whole process down after the initial fetch had
+	// already succeeded; a negative CacheTTL made every call a KMS round trip.
+	if cfg.CacheTTL < 0 {
+		return nil, fmt.Errorf("novaseal: KeystoreConfig.CacheTTL must not be negative, got %s", cfg.CacheTTL)
+	}
+	if cfg.RotationInterval < 0 {
+		return nil, fmt.Errorf("novaseal: KeystoreConfig.RotationInterval must not be negative, got %s", cfg.RotationInterval)
+	}
 
 	transport := &http.Transport{
 		TLSClientConfig: &tls.Config{
@@ -228,10 +238,13 @@ func (ks *Keystore) rotate(ctx context.Context) error {
 	if oldActive != nil {
 		ks.previous = oldActive
 	}
-	ks.rotatedAt = time.Now()
+	rotatedAt := time.Now()
+	ks.rotatedAt = rotatedAt
 	ks.mu.Unlock()
 
-	slog.Info("novaseal: key rotation complete", "rotated_at", ks.rotatedAt)
+	// Log the local copy: reading ks.rotatedAt after Unlock raced with a
+	// concurrent RotateKey or the background rotation writing it.
+	slog.Info("novaseal: key rotation complete", "rotated_at", rotatedAt)
 	return nil
 }
 

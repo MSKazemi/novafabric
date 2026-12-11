@@ -482,3 +482,71 @@ def test_a_by_source_that_disagrees_with_the_entries_does_not_verify():
     )
     forged.receipt_digest = receipt_digest(forged)
     assert verify_receipt_digest(forged) is False
+
+
+# ── I-2 on the open part of the shape: ``extra`` fields hold no content ──────
+
+
+def test_a_chunk_ref_built_from_a_dumped_document_refuses_its_content() -> None:
+    """``ChunkRef.model_validate(doc.model_dump())`` used to keep the chunk body."""
+    body = "the confidential chunk body"
+    document = RetrievedDocument(
+        document_id="doc-17", score=0.91, content=body, content_hash=digest_content(body)
+    )
+    with pytest.raises(ContentCaptureError) as excinfo:
+        ChunkRef.model_validate(document.model_dump())
+    assert "chunk.content" in str(excinfo.value)
+    assert body not in str(excinfo.value)
+
+
+@pytest.mark.parametrize("field", ["content", "text", "page_content", "messageText", "embedding"])
+def test_a_context_entry_refuses_a_content_named_extra_field(field: str) -> None:
+    with pytest.raises(ContentCaptureError):
+        ContextEntry.model_validate(
+            {
+                "source": "user",
+                "digest": digest_content("hi"),
+                "token_count": 1,
+                "position": 0,
+                field: "hi",
+            }
+        )
+
+
+def test_a_long_string_or_raw_bytes_under_a_bland_extra_name_is_refused() -> None:
+    with pytest.raises(ContentCaptureError):
+        ChunkRef(document_id="doc-1", note="A" * 600)  # type: ignore[call-arg]
+    with pytest.raises(ContentCaptureError):
+        ChunkRef(document_id="doc-1", blob=b"chunk")  # type: ignore[call-arg]
+
+
+def test_content_nested_inside_an_extra_block_is_refused_with_its_path() -> None:
+    with pytest.raises(ContentCaptureError) as excinfo:
+        GroundingMap.model_validate({"spans": [], "producer": {"meta": {"chunk_text": "x"}}})
+    assert "grounding.producer.meta.chunk_text" in str(excinfo.value)
+
+
+def test_a_receipt_level_prompt_extra_is_refused() -> None:
+    with pytest.raises(ContentCaptureError):
+        ContextReceipt.model_validate(
+            {"entries": [], "token_budget": {"used": 0}, "prompt": "system: you are"}
+        )
+    with pytest.raises(ContentCaptureError):
+        ContextReceipt.model_validate({"entries": [], "token_budget": {"used": 0, "body": "x"}})
+
+
+def test_reference_shaped_extra_fields_are_still_allowed() -> None:
+    """``extra="allow"`` stays for forward compatibility; only content is refused."""
+    chunk = ChunkRef(  # type: ignore[call-arg]
+        document_id="doc-1",
+        vector_store="qdrant",
+        contentHash=digest_content("x"),
+        tags=["faq", "v2"],
+    )
+    assert chunk.model_extra == {
+        "vector_store": "qdrant",
+        "contentHash": digest_content("x"),
+        "tags": ["faq", "v2"],
+    }
+    span = ground_span("s1", support="uncited")
+    assert build_grounding([span], corpus_pin_ref=None).spans == [span]

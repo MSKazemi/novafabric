@@ -112,6 +112,14 @@ class ErasureReceipt(BaseModel):
         default="GDPR Art.17",
         description="Legal basis for erasure",
     )
+    dek_fingerprint: str | None = Field(
+        default=None,
+        description=(
+            "dek_fingerprint() of the destroyed key: lets a restore find and destroy the "
+            "key again if a backup brings it back (ADR-0181 D4). Identifies a key, never "
+            "the subject; None on receipts written before it existed."
+        ),
+    )
 
     model_config = {"frozen": True}
 
@@ -222,6 +230,22 @@ CREATE TABLE IF NOT EXISTS data_subject_deks (
     created_at  TEXT NOT NULL
 );
 """
+
+
+#: Domain tag of :func:`dek_fingerprint`; a new derivation gets a new tag.
+_DEK_FINGERPRINT_DOMAIN = b"novafabric/dek-fingerprint/v1\x00"
+
+
+def dek_fingerprint(dek_hex: str) -> str:
+    """``sha256:<hex>`` fingerprint of a stored DEK (the ``dek_hex`` column value).
+
+    Recorded when an erasure destroys the key, so a restore can recognise the same
+    key if a backup brings it back, without the log ever naming the subject. The
+    input is 256 random bits, so the fingerprint cannot be reversed or guessed;
+    the domain tag keeps it distinct from any other hash of the same bytes.
+    """
+    digest = hashlib.sha256(_DEK_FINGERPRINT_DOMAIN + dek_hex.encode("ascii"))
+    return f"sha256:{digest.hexdigest()}"
 
 
 class DEKStore:
@@ -484,6 +508,8 @@ class DEKStore:
                     retention_months=retention_months,
                 )
 
+            # Fingerprint the key before it is destroyed (ADR-0181 D4 replay).
+            fingerprint = dek_fingerprint(row[2])
             # Overwrite the DEK bytes before deleting (belt-and-suspenders).
             overwrite_hex = os.urandom(32).hex()
             self._conn.execute(
@@ -530,6 +556,7 @@ class DEKStore:
             capsule_ids_affected=list(capsule_ids),
             method="aes-256-gcm-dek-destruction",
             legal_basis="GDPR Art.17",
+            dek_fingerprint=fingerprint,
         )
 
     def close(self) -> None:

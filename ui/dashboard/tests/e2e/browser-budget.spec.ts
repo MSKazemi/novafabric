@@ -70,6 +70,8 @@ async function loadPages(page: Page, times: number): Promise<number> {
 
 for (const viewport of [
   { width: 1440, height: 900 },
+  { width: 1024, height: 900 },
+  { width: 768, height: 900 },
   { width: 390, height: 844 },
 ]) {
   test(`Runs list at ${fixture.serverRunTotal.toLocaleString('en-US')} runs stays a window of rows (${viewport.width}x${viewport.height})`, async ({ page }, testInfo) => {

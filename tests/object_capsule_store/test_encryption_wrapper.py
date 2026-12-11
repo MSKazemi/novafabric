@@ -45,7 +45,9 @@ from novafabric.object_capsule_store.exceptions import CASMismatchError
 from novafabric.object_capsule_store.worm.base import ConditionalPutConflict, WormAdapter
 from novafabric.trust.envelope_encryption import (
     DekUnwrapError,
+    DekWrapError,
     EncryptedBlob,
+    KekUnavailableError,
     ShreddedBlobError,
     shred,
     verify_ciphertext_hash,
@@ -347,3 +349,54 @@ class TestOptInConfig:
         monkeypatch.delenv(ENV_KEK_PATH, raising=False)
         with pytest.raises(ValueError, match="NOVA_OBJECT_STORE_KEK_PATH"):
             make_adapter("local")
+
+    def test_missing_kek_file_refuses_construction(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """The KEK is loaded at construction, not on the first write."""
+        monkeypatch.setenv(ENV_ENCRYPTION, "1")
+        monkeypatch.setenv(ENV_KEK_PATH, str(tmp_path / "absent.kek"))
+        with pytest.raises(KekUnavailableError, match="FileNotFoundError") as excinfo:
+            make_adapter("local")
+        assert isinstance(excinfo.value, ValueError)  # callers' existing contract
+
+    def test_malformed_kek_file_refuses_construction(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        bad = tmp_path / "short.kek"
+        bad.write_bytes(b"\x42" * 16)
+        monkeypatch.setenv(ENV_ENCRYPTION, "1")
+        monkeypatch.setenv(ENV_KEK_PATH, str(bad))
+        with pytest.raises(KekUnavailableError, match="NOVA_OBJECT_STORE_KEK_PATH"):
+            make_adapter("local")
+
+    def test_non_ascii_kek_refusal_quotes_no_key_byte(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        bad = tmp_path / "binary.kek"
+        bad.write_bytes(b"\xfe" * 40)
+        monkeypatch.setenv(ENV_ENCRYPTION, "1")
+        monkeypatch.setenv(ENV_KEK_PATH, str(bad))
+        with pytest.raises(KekUnavailableError, match="UnicodeDecodeError") as excinfo:
+            make_adapter("local")
+        assert "0xfe" not in str(excinfo.value)
+
+    def test_hex_kek_file_is_accepted(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        hex_kek = tmp_path / "hex.kek"
+        hex_kek.write_text("42" * 32 + "\n")
+        monkeypatch.setenv(ENV_ENCRYPTION, "1")
+        monkeypatch.setenv(ENV_KEK_PATH, str(hex_kek))
+        assert isinstance(make_adapter("local"), EncryptingAdapter)
+
+    def test_kek_removed_after_startup_fails_write_with_named_error(
+        self, monkeypatch: pytest.MonkeyPatch, kek_file: Path
+    ) -> None:
+        monkeypatch.setenv(ENV_ENCRYPTION, "1")
+        monkeypatch.setenv(ENV_KEK_PATH, str(kek_file))
+        adapter = make_adapter("local")
+        kek_file.unlink()
+        with pytest.raises(DekWrapError, match="FileNotFoundError"):
+            adapter.put_object("k", PLAINTEXT, compute_sha256(PLAINTEXT), retention_days=1)
+        assert adapter._inner.list_objects("") == []  # noqa: SLF001 — nothing written

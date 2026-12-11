@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -471,16 +472,34 @@ class SafetyCaseCompiler:
         # its id and the counter advances once.
         start = self._evidence_counter
         resolutions: list[_Resolved] = []
+        unreadable: list[str] = []
         for path in sorted(eval_dir.glob("*.json")):
             data = _load_json(path)
             if data is None:
+                unreadable.append(str(path.relative_to(capsule_dir)))
                 continue
             self._evidence_counter = start
             resolutions.append(self._eval_resolution(capsule_dir, path, data))
         self._evidence_counter = start + 1 if resolutions else start
         if not resolutions:
             return None
-        return min(resolutions, key=lambda r: _STATE_STRENGTH[r.state])
+        weakest = min(resolutions, key=lambda r: _STATE_STRENGTH[r.state])
+        # An eval file that cannot be read may hold the failing result, so the
+        # files that can be read cannot support the claim on their own.
+        if unreadable and _STATE_STRENGTH[weakest.state] > _STATE_STRENGTH[
+            BackingState.CONTESTED
+        ]:
+            return _Resolved(
+                weakest.evidence,
+                BackingState.CONTESTED,
+                contest_reason=(
+                    f"{len(unreadable)} eval file(s) could not be read as a JSON object "
+                    f"({', '.join(unreadable[:3])}); their results are not weighed."
+                ),
+                confidence=weakest.confidence,
+                inference_override=weakest.inference_override,
+            )
+        return weakest
 
     def _eval_resolution(
         self, capsule_dir: Path, path: Path, data: dict[str, Any]
@@ -488,6 +507,11 @@ class SafetyCaseCompiler:
         judges = [str(j) for j in data.get("judges", [])]
         kappa = data.get("inter_judge_agreement")
         kappa_f = float(kappa) if isinstance(kappa, (int, float)) else None
+        # NaN < threshold is False, so a NaN (or infinite) kappa skipped Rule 1.
+        # It is not recorded (no NaN in the case JSON) and forces CONTESTED below.
+        kappa_non_finite = kappa_f is not None and not math.isfinite(kappa_f)
+        if kappa_non_finite:
+            kappa_f = None
         sample_size = data.get("sample_size")
         successes = data.get("successes")
         process_ref = str(data.get("process_evidence_ref") or "")
@@ -522,7 +546,18 @@ class SafetyCaseCompiler:
             interval=interval, method=ConfidenceMethod.WILSON if interval else ConfidenceMethod.NONE
         )
 
-        # Rule 1: low inter-judge agreement forces CONTESTED.
+        # Rule 1: low inter-judge agreement forces CONTESTED; so does a kappa that
+        # is not a finite number, which says nothing about agreement (A42).
+        if kappa_non_finite:
+            return _Resolved(
+                ev,
+                BackingState.CONTESTED,
+                contest_reason=(
+                    "Inter-judge agreement κ is not a finite number; consensus "
+                    "verdict not trustworthy."
+                ),
+                confidence=confidence,
+            )
         if kappa_f is not None and kappa_f < KAPPA_CONTESTED_THRESHOLD:
             return _Resolved(
                 ev,
@@ -571,7 +606,12 @@ class SafetyCaseCompiler:
             and len(stored) == 2
             and all(isinstance(x, (int, float)) for x in stored)
         ):
-            return (float(stored[0]), float(stored[1]))
+            lo, hi = float(stored[0]), float(stored[1])
+            # A stored interval counts only if it is one: both ends finite and
+            # 0 <= lo <= hi <= 1. [0.9, NaN], [0.9, 0.2] or [inf, inf] cleared the
+            # pass threshold and made the claim SUPPORTED (decision A42).
+            if math.isfinite(lo) and math.isfinite(hi) and 0.0 <= lo <= hi <= 1.0:
+                return (lo, hi)
         return None
 
     def _resolve_completeness(self, capsule_dir: Path) -> _Resolved | None:

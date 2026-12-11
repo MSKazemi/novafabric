@@ -20,6 +20,7 @@ from novafabric._paths import default_capsule_dir
 from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.daemon.protocol import read_frame, recv_fds, write_frame
 from novafabric.runners._local import INTERRUPT_GRACE_S
+from novafabric.runners._types import process_exit_status
 
 #: How long a cancelled worker gets before its whole group is SIGKILLed. The
 #: SIGTERM reaches the orchestrator, whose local runner forwards it to the
@@ -110,9 +111,9 @@ def run_worker(conn: socket.socket, request: dict[str, Any]) -> int:  # pragma: 
         conn,
         {
             "event": "exit",
-            "code": int(result.exit_code),
+            "code": process_exit_status(int(result.exit_code)),
             "run_id": result.run_id,
             "capsule_dir": str(result.capsule_dir),
         },
     )
-    return int(result.exit_code)
+    return process_exit_status(int(result.exit_code))

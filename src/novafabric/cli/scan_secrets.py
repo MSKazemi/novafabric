@@ -3,15 +3,17 @@ from __future__ import annotations
 import json
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from novafabric._capsule_fs import read_required_capsule_member
 
 console = Console()
+err_console = Console(stderr=True)
 
 _SEVERITY_ORDER = ["critical", "high", "medium", "low", "info"]
 
@@ -42,7 +44,7 @@ def scan_secrets_cmd(
         "--fail-on",
         help=(
             "Exit 2 if any finding at or above this severity is found "
-            "(exit 1 means the redaction proof is missing or unreadable)."
+            "(exit 1 means the redaction proof is missing or malformed)."
         ),
     ),
     json_output: bool = typer.Option(
@@ -75,13 +77,22 @@ def scan_secrets_cmd(
     capsule_text = (
         read_required_capsule_member(proof_path, operation="nova scan-secrets") or ""
     )
-    proof = json.loads(capsule_text)
+    try:
+        proof = json.loads(capsule_text)
+    except (json.JSONDecodeError, RecursionError) as exc:
+        reason = exc.msg if isinstance(exc, json.JSONDecodeError) else "nested too deeply"
+        _fail_malformed(capsule_dir, f"not valid JSON ({reason})")
+    problem = _proof_problem(
+        proof, reads_findings=fail_on is not None or not json_output, human=not json_output
+    )
+    if problem is not None:
+        _fail_malformed(capsule_dir, problem)
 
     if json_output:
         typer.echo(json.dumps(proof, indent=2))
         # When --json is set, --fail-on still gates exit code.
     else:
-        _render_human(proof)
+        _render_human(proof, capsule_dir)
 
     if fail_on is not None:
         threshold = fail_on.lower()
@@ -104,10 +115,53 @@ def scan_secrets_cmd(
             raise typer.Exit(code=2)
 
 
-def _render_human(proof: dict[str, Any]) -> None:
-    total = proof["findings_count"]["total"]
-    by_sev = proof["findings_count"]["by_severity"]
-    run_id = proof["capsule_run_id"]
+#: Finding fields the human table reads.
+_TABLE_FIELDS = ("rule_id", "target_ref", "redaction_strategy")
+
+
+def _fail_malformed(capsule_dir: Path, problem: str) -> NoReturn:
+    """Exit 1 (invalid input) on a proof this command cannot read, never a traceback."""
+    # stderr: under --json, stdout carries only the proof.
+    err_console.print(
+        f"[red]✗[/red] malformed redaction-proof.json in {escape(str(capsule_dir))}: "
+        f"{escape(problem)}",
+        soft_wrap=True,
+    )
+    raise typer.Exit(code=1)
+
+
+def _proof_problem(proof: Any, *, reads_findings: bool, human: bool) -> str | None:
+    """Why *proof* cannot be read by this command, or ``None`` when it can.
+
+    The proof must be a JSON object. When the findings are read (the human
+    view, or ``--fail-on``), each must be an object with a known severity: an
+    unknown one can neither be ranked nor gated, so the proof is refused, never
+    read as below the threshold. The human table also needs its text fields.
+    """
+    if not isinstance(proof, dict):
+        return "not a JSON object"
+    if not reads_findings:
+        return None
+    findings = proof.get("findings")
+    if not isinstance(findings, list):
+        return "'findings' is not a list"
+    for index, finding in enumerate(findings):
+        if not isinstance(finding, dict):
+            return f"findings[{index}] is not an object"
+        if finding.get("severity") not in _SEVERITY_ORDER:
+            return f"findings[{index}] has no known severity (expected one of {_SEVERITY_ORDER})"
+        if human and not all(isinstance(finding.get(f), str) for f in _TABLE_FIELDS):
+            return f"findings[{index}] lacks one of {list(_TABLE_FIELDS)}"
+    return None
+
+
+def _render_human(proof: dict[str, Any], capsule_dir: Path) -> None:
+    # Counted from findings[], the list --fail-on gates on, so the summary
+    # can never say "no findings" over a list that holds some.
+    findings: list[dict[str, Any]] = proof["findings"]
+    total = len(findings)
+    by_sev = {s: sum(1 for f in findings if f["severity"] == s) for s in _SEVERITY_ORDER}
+    run_id = escape(str(proof.get("capsule_run_id") or capsule_dir.name))
 
     if total == 0:
         console.print(f"[green]✓[/green] {run_id}: no findings")

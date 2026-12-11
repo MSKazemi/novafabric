@@ -122,3 +122,12 @@ def test_time_travel_requires_token(client: TestClient) -> None:
         headers=LOCALHOST_HEADERS,
     )
     assert resp.status_code == 401
+
+
+def test_time_travel_rejects_a_bad_timestamp(client: TestClient) -> None:
+    resp = client.get(
+        "/api/lineage/time-travel/my-ref",
+        params={"at": "yesterday"},
+        headers=AUTH_HEADERS,
+    )
+    assert resp.status_code == 400

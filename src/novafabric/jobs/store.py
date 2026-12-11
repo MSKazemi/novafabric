@@ -183,6 +183,14 @@ class JobStore:
         return cur.rowcount == 1
 
     def finish(self, job_id: str, worker_id: str, result: dict[str, Any] | None = None) -> Job:
+        # A non-mapping result was stored as SUCCEEDED, after which get() and every
+        # list_jobs() that included the row raised ValidationError. Refuse it before
+        # the write; the runner turns the TypeError into a failed attempt.
+        if result is not None and not isinstance(result, dict):
+            raise TypeError(
+                f"job {job_id}: result must be a mapping or None, "
+                f"got {type(result).__name__}"
+            )
         return self._terminal(job_id, worker_id, JobState.SUCCEEDED, result=result)
 
     def fail(self, job_id: str, worker_id: str, error: str) -> Job:
@@ -256,7 +264,12 @@ class JobStore:
     def expire_leases(self) -> list[Job]:
         """Recover jobs whose worker died: expired ``running`` leases return to
         ``queued`` while attempts remain, else become ``failed`` — visibly,
-        never silently. Returns the affected jobs."""
+        never silently. Returns the affected jobs.
+
+        The ``error`` of a job failed here always names the lease expiry. A
+        running job can only carry an ``error`` from an *earlier* attempt (a
+        handler failure that was requeued), so that text is kept after it
+        rather than reported as the cause of the last attempt."""
         now_epoch = time.time()
         now = _now_iso()
         with closing(self._connect()) as conn, conn:
@@ -270,8 +283,10 @@ class JobStore:
             exhausted = conn.execute(
                 "UPDATE jobs SET state='failed', worker_id=NULL,"
                 " lease_expires_at=NULL, finished_at=?, updated_at=?,"
-                " error=COALESCE(error, 'lease expired after ' || attempt ||"
-                " ' attempt(s) — worker died or process restarted')"
+                " error='lease expired after ' || attempt ||"
+                " ' attempt(s) — worker died or process restarted' ||"
+                " CASE WHEN error IS NULL THEN ''"
+                " ELSE '; an earlier attempt failed: ' || error END"
                 " WHERE state='running' AND lease_expires_at < ?"
                 " AND attempt >= max_attempts RETURNING *",
                 (now, now, now_epoch),

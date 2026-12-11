@@ -34,6 +34,7 @@ from novafabric.retrieval.fetch_provenance import (
     FetchProvenance,
     ForbiddenFetchFieldError,
     InvalidRedirectChainError,
+    PayloadMaterialError,
     SecretMaterialError,
     attach_facet,
     build_facet,
@@ -77,6 +78,56 @@ def test_binding_fails_when_the_body_changed() -> None:
 def test_unbound_fetch_does_not_verify() -> None:
     # Absent is not false — but it is certainly not a pass either.
     assert verify_body_binding(_fetch(), BODY) is False
+
+
+def test_a_well_formed_body_digest_is_accepted_by_record_fetch() -> None:
+    record = record_fetch(
+        final_url="https://news.example/2026/07/report",
+        http_status=200,
+        fetched_at="2026-07-20T09:00:00Z",
+        body_content_hash=digest_body(BODY),
+    )
+    assert record.body_content_hash == digest_body(BODY)
+
+
+def test_the_body_itself_offered_as_its_digest_is_refused() -> None:
+    # The caller passed ``response.text`` where ``digest_body(response.text)``
+    # belongs: before the guard the whole body was stored in the capsule.
+    with pytest.raises(PayloadMaterialError) as info:
+        _fetch(body_content_hash=BODY)
+    assert BODY not in str(info.value)
+
+
+def test_the_body_is_refused_through_record_fetch_too() -> None:
+    with pytest.raises(PayloadMaterialError):
+        record_fetch(
+            final_url="https://news.example/2026/07/report",
+            http_status=200,
+            fetched_at="2026-07-20T09:00:00Z",
+            body_content_hash=BODY,
+        )
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        hashlib.sha256(BODY.encode()).hexdigest(),  # bare hex, no algorithm
+        "sha256:" + hashlib.sha256(BODY.encode()).hexdigest()[:63],  # truncated
+        "sha256:" + hashlib.sha256(BODY.encode()).hexdigest().upper(),
+        "sha512:" + hashlib.sha512(BODY.encode()).hexdigest(),
+        digest_body(BODY) + "\n",
+    ],
+)
+def test_a_body_digest_not_of_the_documented_shape_is_refused(value: str) -> None:
+    with pytest.raises(PayloadMaterialError):
+        _fetch(body_content_hash=value)
+
+
+def test_a_payload_error_is_not_buried_in_a_validation_error() -> None:
+    # Like the other guards, the named error must not subclass ValueError, or
+    # pydantic would wrap it into a ValidationError.
+    assert not issubclass(PayloadMaterialError, ValueError)
 
 
 # ── Redirect chain ────────────────────────────────────────────────────────

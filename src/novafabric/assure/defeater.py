@@ -34,7 +34,9 @@ class Defeater(BaseModel):
 
     @model_validator(mode="after")
     def _rebutted_needs_evidence(self) -> Defeater:
-        if self.state is DefeaterState.rebutted and not self.resolved_by:
+        # Whitespace names no evidence: "   " would clear the challenge while
+        # saying nothing about what answered it.
+        if self.state is DefeaterState.rebutted and not (self.resolved_by or "").strip():
             raise ValueError("a rebutted defeater must set resolved_by (the rebutting evidence)")
         return self
 
@@ -70,7 +72,7 @@ def rebut(defeater: Defeater, *, resolved_by: str) -> Defeater:
     ``resolved_by`` must be non-empty — a rebuttal without the evidence that answers it
     is not a rebuttal.
     """
-    if not resolved_by:
+    if not resolved_by.strip():
         raise ValueError("resolved_by (the rebutting evidence) is required to rebut a defeater")
     return defeater.model_copy(
         update={"state": DefeaterState.rebutted, "resolved_by": resolved_by}

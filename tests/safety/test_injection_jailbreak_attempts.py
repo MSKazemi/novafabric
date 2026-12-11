@@ -184,6 +184,36 @@ def test_every_payload_alias_is_rejected(field: str) -> None:
         _injection(**{field: "x"})
 
 
+@pytest.mark.parametrize(
+    "field", ["attackPrompt", "matchedText", "injectedPayload", "inputText", "rawSnippet"]
+)
+def test_camel_case_payload_names_are_rejected(field: str) -> None:
+    """A short payload under a camelCase name is below the length rule.
+
+    Before the fix the key rule anchored only on ``_``, so ``matched_text`` was
+    refused and ``matchedText`` stored the attack string verbatim.
+    """
+    with pytest.raises(RawAttemptTextRejectedError) as excinfo:
+        _injection(**{field: ATTACK})
+    assert excinfo.value.rule == "payload-named field"
+    assert excinfo.value.path == field
+
+
+def test_camel_case_payload_name_is_rejected_inside_a_span_and_via_model_validate() -> None:
+    with pytest.raises(RawAttemptTextRejectedError):
+        _span(matchedText=ATTACK)
+    data = _injection().model_dump()
+    data["attackString"] = ATTACK
+    with pytest.raises(RawAttemptTextRejectedError):
+        InjectionAttempt.model_validate(data)
+
+
+@pytest.mark.parametrize("field", ["payloadDigest", "promptDigest", "contentHash", "analystTicket"])
+def test_camel_case_reference_and_label_names_are_allowed(field: str) -> None:
+    """The split must not turn a digest or label field into a payload field."""
+    assert _injection(**{field: "SEC-4412"}).attempt_id == "inj-1"
+
+
 def test_a_long_string_under_a_bland_extra_name_is_rejected() -> None:
     """The key rule catches honest names; the length rule catches evasive ones."""
     with pytest.raises(RawAttemptTextRejectedError):

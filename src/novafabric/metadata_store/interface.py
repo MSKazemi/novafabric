@@ -14,9 +14,19 @@ from contextlib import AbstractContextManager
 from typing import Any
 from uuid import UUID
 
+from novafabric._pg_statement_timeout import StatementTimeoutError
+
 
 class RLSContextMissing(Exception):
     """Raised when begin_tenant_context() is called outside a transaction or on autocommit."""
+
+
+class MetadataQueryTimeoutError(StatementTimeoutError):
+    """A tenant-context query on the Postgres store ran past its ``statement_timeout``.
+
+    Raised by ``PostgresMetadataStore.begin_tenant_context()`` in place of the
+    driver's ``QueryCanceled``. The SQLite store never raises it.
+    """
 
 
 class BackendModeError(Exception):

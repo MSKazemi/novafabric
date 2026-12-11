@@ -1,0 +1,198 @@
+"""Tests for integrations/airflow, against a stand-in for the Airflow Task SDK."""
+
+from __future__ import annotations
+
+import importlib
+import shutil
+import sys
+from collections.abc import Iterator
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from typing import Any
+
+import pytest
+
+SRC = Path(__file__).resolve().parent.parent / "integrations" / "airflow" / "src"
+sys.path.insert(0, str(SRC))
+
+import novafabric_airflow  # noqa: E402
+from novafabric_airflow import evidence  # noqa: E402
+
+OPERATORS = "novafabric_airflow.operators"
+IDENTITY: dict[str, Any] = {
+    "dag_id": "d", "dag_run_id": "r", "task_id": "run", "map_index": -1,
+}
+
+
+class _BaseOperator:
+    def __init__(self, **kwargs: Any) -> None:
+        self.task_id = kwargs.get("task_id")
+
+
+class _TaskInstance(SimpleNamespace):
+    def __init__(self, task_id: str, store: dict[str, Any]) -> None:
+        super().__init__(
+            dag_id="d", run_id="r", task_id=task_id, map_index=-1, try_number=1
+        )
+        self.store = store
+
+    def xcom_push(self, key: str, value: Any) -> None:
+        self.store[key] = value
+
+    def xcom_pull(self, task_ids: str, key: str, map_indexes: int) -> Any:
+        return self.store.get(key)
+
+
+def _forget_operators() -> None:
+    sys.modules.pop(OPERATORS, None)
+    vars(novafabric_airflow).pop("operators", None)
+
+
+@pytest.fixture
+def operators(monkeypatch: pytest.MonkeyPatch) -> Iterator[ModuleType]:
+    sdk = ModuleType("airflow.sdk")
+    sdk.BaseOperator = _BaseOperator  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "airflow", ModuleType("airflow"))
+    monkeypatch.setitem(sys.modules, "airflow.sdk", sdk)
+    _forget_operators()
+    yield importlib.import_module(OPERATORS)
+    _forget_operators()
+
+
+def _nova() -> str:
+    found = shutil.which("nova")
+    if found is None:
+        pytest.skip("the nova command is not on PATH")
+    return found
+
+
+def test_without_airflow_the_package_imports_and_operators_explain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(sys.modules, "airflow.sdk", None)
+    _forget_operators()
+    assert novafabric_airflow.get_provider_info()["package-name"] == "novafabric-airflow"
+    with pytest.raises(ImportError, match="needs Airflow 3"):
+        novafabric_airflow.NovaCaptureOperator  # noqa: B018
+
+
+def test_command_must_be_a_list_and_is_not_templated(operators: ModuleType) -> None:
+    with pytest.raises(TypeError):
+        operators.NovaCaptureOperator(task_id="run", command="a b", capsule_root="/x")
+    with pytest.raises(ValueError):
+        operators.NovaCaptureOperator(task_id="run", command=[], capsule_root="/x")
+    assert tuple(operators.NovaCaptureOperator.template_fields) == ("arguments",)
+
+
+@pytest.mark.parametrize("arguments", ["--a; rm x", [1], None])
+def test_bad_rendered_arguments_are_refused(operators: ModuleType, arguments: Any) -> None:
+    op = operators.NovaCaptureOperator(
+        task_id="run", command=["true"], arguments=arguments, capsule_root="/x"
+    )
+    with pytest.raises(TypeError):
+        op.execute({"ti": _TaskInstance("run", {})})
+
+
+def test_failed_command_raises_after_pushing_the_reference(
+    operators: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        evidence, "capture",
+        lambda *a, **k: evidence.Outcome(7, evidence.CAPTURED, "/c", ""),
+    )
+    store: dict[str, Any] = {}
+    op = operators.NovaCaptureOperator(task_id="run", command=["x"], capsule_root="/x")
+    with pytest.raises(operators.WorkloadFailedError, match="status 7"):
+        op.execute({"ti": _TaskInstance("run", store)})
+    assert store[operators.XCOM_KEY]["capsule_dir"] == "/c"
+
+
+def test_capture_then_verify(operators: ModuleType, tmp_path: Path) -> None:
+    nova = _nova()
+    store: dict[str, Any] = {}
+    capture = operators.NovaCaptureOperator(
+        task_id="run", command=[sys.executable, "-c", "print('ok')"],
+        capsule_root=str(tmp_path), nova_executable=nova,
+    )
+    capture.execute({"ti": _TaskInstance("run", store)})
+    verify = operators.NovaVerifyOperator(
+        task_id="check", capture_task_id="run",
+        capsule_root=str(tmp_path), nova_executable=nova,
+    )
+    result = verify.execute({"ti": _TaskInstance("check", store)})
+    assert result["state"] == evidence.VALID and result["seal_checked"] is False
+
+    Path(result["capsule_dir"], "capsule.yaml").write_text("{not yaml", encoding="utf-8")
+    with pytest.raises(operators.EvidenceGateError, match=evidence.INVALID):
+        verify.execute({"ti": _TaskInstance("check", store)})
+
+
+def test_verify_without_a_reference_fails_closed(
+    operators: ModuleType, tmp_path: Path
+) -> None:
+    verify = operators.NovaVerifyOperator(
+        task_id="check", capture_task_id="run", capsule_root=str(tmp_path)
+    )
+    with pytest.raises(operators.EvidenceGateError, match=evidence.MISSING):
+        verify.execute({"ti": _TaskInstance("check", {})})
+
+
+def test_ca_bundle_without_require_seal_is_refused(operators: ModuleType) -> None:
+    with pytest.raises(ValueError):
+        operators.NovaVerifyOperator(
+            task_id="c", capture_task_id="run", capsule_root="/x", ca_bundle="/ca.pem"
+        )
+
+
+@pytest.mark.parametrize(
+    "key, value",
+    [("dag_id", "other"), ("dag_run_id", "old"), ("task_id", "x"), ("map_index", 2)],
+)
+def test_reference_from_elsewhere_is_a_mismatch(
+    tmp_path: Path, key: str, value: Any
+) -> None:
+    reference = {**IDENTITY, "capsule_dir": str(tmp_path), key: value}
+    assert evidence.check(reference, str(tmp_path), **IDENTITY) == evidence.MISMATCH
+
+
+def test_reference_outside_the_root_is_invalid(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    reference = {**IDENTITY, "capsule_dir": f"{root}/../elsewhere"}
+    assert evidence.check(reference, str(root), **IDENTITY) == evidence.INVALID
+
+
+def test_missing_nova_runs_the_command_uncaptured(tmp_path: Path) -> None:
+    outcome = evidence.capture(
+        [sys.executable, "-c", "raise SystemExit(4)"],
+        str(tmp_path),
+        evidence.Attempt("d", "r", "run", -1, 1),
+        nova=str(tmp_path / "no-nova"),
+    )
+    assert (outcome.exit_code, outcome.evidence) == (4, evidence.UNAVAILABLE)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_unusable_root_is_not_created(tmp_path: Path) -> None:
+    root = tmp_path / "gone"
+    outcome = evidence.capture(
+        [sys.executable, "-c", "pass"], str(root),
+        evidence.Attempt("d", "r", "run", -1, 1), nova=sys.executable,
+    )
+    assert outcome.evidence == evidence.UNAVAILABLE and not root.exists()
+
+
+def test_require_seal_rejects_an_unsealed_capsule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    nova = _nova()
+    monkeypatch.delenv("NOVAFABRIC_SEAL_CONFIG", raising=False)
+    attempt = evidence.Attempt("d", "r", "run", -1, 1)
+    outcome = evidence.capture(
+        [sys.executable, "-c", "pass"], str(tmp_path), attempt, nova=nova
+    )
+    state = evidence.check(
+        outcome.reference(attempt), str(tmp_path), **IDENTITY,
+        nova=nova, require_seal=True,
+    )
+    assert state == evidence.INVALID

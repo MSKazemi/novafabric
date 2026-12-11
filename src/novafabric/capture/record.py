@@ -323,6 +323,23 @@ def _documents_from(result: Any) -> list[dict[str, Any]]:
     return docs
 
 
+def _retrieval_error(exc: BaseException) -> str:
+    """The ``error`` of a ``VectorRetrievalFailed`` event. Never raises.
+
+    The exception type always; its message only when payloads are enabled
+    (``forensic``/``air_gapped``), as :func:`tool` does: a retriever's message
+    may quote the query. Below that level the type alone is recorded.
+    """
+    kind = type(exc).__name__
+    if not _payloads_enabled():
+        return kind
+    try:
+        message = str(exc)
+    except Exception:  # noqa: BLE001 -- a hostile __str__ must not reach the workload
+        return kind
+    return f"{kind}: {message}" if message else kind
+
+
 def wrap_retriever(
     fn: Callable[..., _R],
     *,
@@ -334,9 +351,11 @@ def wrap_retriever(
 
     Emits ``VectorRetrievalStarted`` before the call, ``…Completed`` (with
     ``returned_count`` and ``duration_ms``) on return, and ``…Failed`` (with
-    ``error``) on exception — then re-raises. By default only counts and
-    timings are recorded; retrieved document payloads are included only at
-    ``forensic``/``air_gapped`` capture level (ADR-0209 D5.2).
+    ``error``: the exception type, plus its message at ``forensic``/
+    ``air_gapped`` only) on exception — then re-raises. By default only counts,
+    timings and the exception type are recorded; retrieved document payloads
+    and exception messages are included only at ``forensic``/``air_gapped``
+    capture level (ADR-0209 D5.2).
 
     Sync callables only in v0; an async variant is future design. Outside a
     capture run the wrapper adds one no-op call per phase and nothing else.
@@ -362,7 +381,7 @@ def wrap_retriever(
                 vector_store, phase="failed", operation=operation,
                 collection=collection,
                 duration_ms=(time.monotonic() - t0) * 1000.0,
-                error=str(exc),
+                error=_retrieval_error(exc),
             )
             raise
         duration_ms = (time.monotonic() - t0) * 1000.0

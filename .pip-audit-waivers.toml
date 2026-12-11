@@ -22,3 +22,23 @@
 # id = "GHSA-xxxx-xxxx-xxxx"
 # justification = "Vulnerable code path unreachable: we never call X. Upstream fix tracked at <link>; remove when 1.2.3 releases."
 # expires = "2026-09-30"
+
+[[waiver]]
+id = "PYSEC-2026-4403"
+justification = "orjson 3.13.0 is test-only: pulled by langsmith via the dev group (langchain-core/langgraph e2e tests), not in any user extra, never imported by novafabric; no fixed release exists. Remove when orjson ships a fix."
+expires = "2027-01-10"
+
+[[waiver]]
+id = "PYSEC-2026-4404"
+justification = "orjson 3.13.0 is test-only: pulled by langsmith via the dev group (langchain-core/langgraph e2e tests), not in any user extra, never imported by novafabric; no fixed release exists. Remove when orjson ships a fix."
+expires = "2027-01-10"
+
+[[waiver]]
+id = "PYSEC-2026-4405"
+justification = "orjson 3.13.0 is test-only: pulled by langsmith via the dev group (langchain-core/langgraph e2e tests), not in any user extra, never imported by novafabric; no fixed release exists. Remove when orjson ships a fix."
+expires = "2027-01-10"
+
+[[waiver]]
+id = "PYSEC-2026-4406"
+justification = "orjson 3.13.0 is test-only: pulled by langsmith via the dev group (langchain-core/langgraph e2e tests), not in any user extra, never imported by novafabric; no fixed release exists. Remove when orjson ships a fix."
+expires = "2027-01-10"

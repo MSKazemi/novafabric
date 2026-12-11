@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Callable
+from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -27,7 +29,7 @@ from novafabric.envelopes.dsse import (
     verify_bundle_envelope,
     wrap_bundle,
 )
-from novafabric.evidence.intoto import dsse_pae
+from novafabric.evidence.intoto import DSSE_PAYLOAD_TYPE, dsse_pae, dsse_sign
 
 _BUNDLE = b'{"bundle_id":"01HXAY7M5JZ8R7K4P9DPBYK2WX","artifacts":[],"schema_version":"0.1.0"}'
 
@@ -99,3 +101,61 @@ def test_pae_matches_dsse_spec() -> None:
     expected_pae = dsse_pae(BUNDLE_PAYLOAD_TYPE, _BUNDLE)
     sig = base64.b64decode(env["signatures"][0]["sig"])
     key.public_key().verify(sig, expected_pae)  # raises if PAE differs
+
+
+def test_validly_signed_intoto_envelope_is_not_accepted_as_a_bundle() -> None:
+    # Same key, valid signature, but over an in-toto Statement: the signature
+    # verifies for its own payloadType, so only the type check can refuse it.
+    key = Ed25519PrivateKey.generate()
+    statement = {"_type": "https://in-toto.io/Statement/v1", "subject": []}
+    env = dsse_sign(statement, _Signer(key, "k"))
+    assert env["payloadType"] == DSSE_PAYLOAD_TYPE
+    with pytest.raises(ValueError, match="payloadType"):
+        verify_bundle_envelope(env, _verify_fn(key))
+
+
+def test_bundle_bytes_signed_under_another_type_are_refused() -> None:
+    key = Ed25519PrivateKey.generate()
+    env = wrap_bundle(_BUNDLE, _Signer(key, "k"), payload_type="application/octet-stream")
+    with pytest.raises(ValueError, match="payloadType"):
+        verify_bundle_envelope(env, _verify_fn(key))
+
+
+def test_explicit_payload_type_round_trips() -> None:
+    key = Ed25519PrivateKey.generate()
+    custom = "application/vnd.example.bundle+json"
+    env = wrap_bundle(_BUNDLE, _Signer(key, "k"), payload_type=custom)
+    assert verify_bundle_envelope(env, _verify_fn(key), payload_type=custom) == _BUNDLE
+
+
+def test_payload_type_case_variant_is_refused() -> None:
+    key = Ed25519PrivateKey.generate()
+    env = wrap_bundle(_BUNDLE, _Signer(key, "k"), payload_type=BUNDLE_PAYLOAD_TYPE.upper())
+    with pytest.raises(ValueError, match="payloadType"):
+        verify_bundle_envelope(env, _verify_fn(key))
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda env: env.pop("payload"),
+        lambda env: env.pop("signatures"),
+        lambda env: env.__setitem__("signatures", []),
+        lambda env: env.__setitem__("signatures", ["sig"]),
+        lambda env: env.__setitem__("signatures", [{"keyid": "k"}]),
+        lambda env: env.__setitem__("payload", 7),
+    ],
+)
+def test_malformed_envelope_raises_value_error(mutate: Callable[[dict[str, Any]], Any]) -> None:
+    key = Ed25519PrivateKey.generate()
+    env = wrap_bundle(_BUNDLE, _Signer(key, "k"))
+    mutate(env)
+    with pytest.raises(ValueError, match="malformed DSSE envelope"):
+        verify_bundle_envelope(env, _verify_fn(key))
+
+
+@pytest.mark.parametrize("envelope", [[], "envelope", None])
+def test_non_object_envelope_raises_value_error(envelope: Any) -> None:
+    key = Ed25519PrivateKey.generate()
+    with pytest.raises(ValueError, match="JSON object"):
+        verify_bundle_envelope(envelope, _verify_fn(key))

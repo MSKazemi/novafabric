@@ -257,15 +257,24 @@ class AuditLog:
         """Re-verify the entire chain.
 
         Returns a list of error strings.  An empty list means the log is intact.
+        A line that is not UTF-8, not JSON or not an object is reported as an
+        error on that line, never raised, and the walk goes on.
         """
         errors: list[str] = []
         if not self._path.exists():
             return errors
 
         prev_entry_hash: str | None = None
-        with self._locked_for_read(), self._path.open("r", encoding="utf-8") as fh:
-            for lineno, raw_line in enumerate(fh, start=1):
-                raw_line = raw_line.rstrip("\n")
+        # Binary, decoded per line: one byte that is not UTF-8 (disk damage, a
+        # hand edit) is a chain error on its own line. Reading in text mode
+        # raised UnicodeDecodeError and verified nothing at all.
+        with self._locked_for_read(), self._path.open("rb") as fh:
+            for lineno, raw_bytes in enumerate(fh, start=1):
+                try:
+                    raw_line = raw_bytes.decode("utf-8").rstrip("\r\n")
+                except UnicodeDecodeError as exc:
+                    errors.append(f"line {lineno}: not valid UTF-8 — {exc}")
+                    continue
                 if not raw_line:
                     continue
 
@@ -319,9 +328,14 @@ class AuditLog:
         found: list[dict[str, Any]] = []
         if not self._path.exists():
             return found
-        with self._locked_for_read(), self._path.open("r", encoding="utf-8") as fh:
-            for raw_line in fh:
-                raw_line = raw_line.strip()
+        # Binary, decoded per line, so a line that is not UTF-8 is skipped like any
+        # other corrupt line instead of raising out of the whole scan.
+        with self._locked_for_read(), self._path.open("rb") as fh:
+            for raw_bytes in fh:
+                try:
+                    raw_line = raw_bytes.decode("utf-8").strip()
+                except UnicodeDecodeError:
+                    continue
                 if not raw_line:
                     continue
                 try:

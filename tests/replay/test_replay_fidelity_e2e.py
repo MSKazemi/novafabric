@@ -45,9 +45,18 @@ client = openai.OpenAI(
     api_key="test-key", http_client=httpx.Client(transport=httpx.MockTransport(handler))
 )
 resp = client.chat.completions.create(
-    model="gpt-4o", messages=[{"role": "user", "content": "hi"}]
+    model="gpt-4o",
+    messages=[{"role": "user", "content": os.environ.get("FID_PROMPT", "hi")}],
 )
 print("answer:", resp.choices[0].message.content)
+if os.environ.get("FID_FOLLOWUP"):
+    # The next turn passes the SDK's own message object back, as tool loops do.
+    message = resp.choices[0].message
+    history = [{"role": "user", "content": "hi"}, message] + [
+        {"role": "tool", "tool_call_id": call.id, "content": "22 C"}
+        for call in message.tool_calls or []
+    ]
+    client.chat.completions.create(model="gpt-4o", messages=history)
 extra = os.environ.get("FID_EXTRA")
 if extra:
     print(extra)
@@ -77,7 +86,8 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
     agent = tmp_path / "agent.py"
     agent.write_text(AGENT)
     for var in ("FORCE_COLOR", "COLORTERM", "FID_CANNED", "FID_EXTRA", "FID_COUNTER", "FID_EXIT",
-                "FID_UUID", "FID_OUTPUT", "FID_OUTPUT_EXTRA"):
+                "FID_UUID", "FID_OUTPUT", "FID_OUTPUT_EXTRA", "FID_PROMPT",
+                "FID_FOLLOWUP"):
         monkeypatch.delenv(var, raising=False)
     return {"agent": agent, "runs": tmp_path / "runs", "replays": tmp_path / "replays"}
 
@@ -153,6 +163,49 @@ def test_a_faithful_replay_is_faithful_and_its_capsule_diffs_clean(
         app, ["replay", str(capsule), "-o", str(env["replays"]), "--require-faithful"]
     )
     assert gate.exit_code == 0, gate.output
+
+
+def test_a_changed_prompt_is_reported_beside_an_unchanged_verdict(
+    env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #59: responses are served by position, so a replay that sends another
+    prompt reproduces every output. The verdict keeps its ADR-0321 meaning; the
+    advisory ``model_request_content`` check and a warning say what differed."""
+    capsule = _capture(env, monkeypatch)
+    monkeypatch.setenv("FID_PROMPT", "a different question")
+    result, replay, _dir = _replay(env, capsule)
+
+    assert result.exit_code == 0, (result.output, replay)
+    assert replay["fidelity"]["verdict"] == "faithful"
+    check = _check(replay, "model_request_content")
+    assert check["equal"] is False
+    assert check["advisory"] is True
+    assert (check["recorded"], check["replayed"]) == (1, 0)
+    assert "messages" in check["note"]
+    assert "a different question" not in json.dumps(check)
+    output = " ".join(result.output.split())
+    assert "model requests differ from the recording" in output
+    assert "a different question" not in output
+
+
+def test_a_served_message_passed_back_is_not_a_changed_request(
+    env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    body = openai_body(tool_calls=[("call_A", "get_weather", {"city": "Paris"})], rid="r1")
+    # Fields a provider sends as null/empty, which a served message does not set.
+    body["choices"][0]["message"].update(refusal=None, annotations=[], audio=None)
+    monkeypatch.setenv("FID_FOLLOWUP", "1")
+    monkeypatch.setenv("FID_CANNED", json.dumps(body))
+    result = runner.invoke(
+        app, ["capture", "--output-dir", str(env["runs"]), sys.executable, str(env["agent"])]
+    )
+    monkeypatch.delenv("FID_CANNED")
+    (capsule,) = [p for p in env["runs"].iterdir() if (p / "capsule.yaml").exists()]
+    _result, replay, _dir = _replay(env, capsule)
+
+    check = _check(replay, "model_request_content")
+    assert check["equal"] is True, (check, result.output)
+    assert (check["recorded"], check["replayed"]) == (2, 2)
 
 
 def test_changed_stdout_is_diverged_and_names_the_stdout_check(

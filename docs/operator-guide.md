@@ -301,7 +301,7 @@ nova capture \
 | `workdir` | no | Container working directory |
 | `user` | no | `--user` value (e.g. `1000:1000`); recommended to avoid root-owned capsule files |
 | `extra_volumes` | no | List of `host:container[:opts]` mount strings |
-| `extra_env` | no | Dict of additional env vars for the container. Passed as `docker run -e NAME`, never `-e NAME=VALUE` — see below |
+| `extra_env` | no | Dict of additional env vars for the container. Passed as `docker run -e NAME`, never `-e NAME=VALUE` — see below. A `PYTHONPATH` given here is kept behind the capture hook loader, so it does not turn capture off |
 
 **Project-level defaults** in `.novafabric/runners.yaml`:
 
@@ -380,14 +380,17 @@ guarantee about which node a job runs on.
 Acceptable shared filesystems: NFS, Lustre, GPFS, BeeGFS, any POSIX-compatible
 network filesystem that is mounted at the same path on all nodes.
 
-Set the shared base path via the environment variable:
+Put the capsule directory there with `--output-dir` (or `NOVAFABRIC_CAPSULE_DIR`).
+The runner does not read `NOVAFABRIC_SLURM_SHARED_DIR`; below it is only a shell
+variable holding the shared path:
 
 ```bash
 export NOVAFABRIC_SLURM_SHARED_DIR=/lustre/scratch/myproject
+nova capture --runner slurm --output-dir "$NOVAFABRIC_SLURM_SHARED_DIR/runs" python my_agent.py
 ```
 
-When this variable is set, the live integration tests also use it. When unset,
-tests fall back to node-local `/tmp`, which only works on a single-node cluster.
+The live integration tests read it. When it is unset, they fall back to
+node-local `/tmp`, which only works on a single-node cluster.
 
 #### Python environment on compute nodes
 
@@ -400,19 +403,26 @@ python3 -m venv /lustre/scratch/myproject/nova-venv
 /lustre/scratch/myproject/nova-venv/bin/pip install novafabric
 ```
 
-Then tell the runner which Python interpreter to use:
+Then run the workload with that interpreter. The runner has no interpreter
+setting of its own: the batch script forwards your `PATH` and runs your command
+as given, so name the venv's Python in the command (or put the venv's `bin/`
+first on `PATH` before `nova capture`):
 
 ```bash
-export NOVAFABRIC_SLURM_VENV_PYTHON=/lustre/scratch/myproject/nova-venv/bin/python3
+nova capture --runner slurm /lustre/scratch/myproject/nova-venv/bin/python3 my_agent.py
 ```
 
 If the venv's site-packages are not self-contained (e.g. you have editable
-installs or a non-standard layout), you can also specify the site-packages path
-to prepend to `PYTHONPATH` on the compute node:
+installs or a non-standard layout), export `PYTHONPATH` before you capture. The
+batch script keeps it, after the capsule directory that holds the capture hook
+loader:
 
 ```bash
-export NOVAFABRIC_SLURM_VENV_SITE=/lustre/scratch/myproject/nova-venv/lib/python3.12/site-packages
+export PYTHONPATH=/lustre/scratch/myproject/nova-venv/lib/python3.12/site-packages
 ```
+
+`NOVAFABRIC_SLURM_VENV_PYTHON` and `NOVAFABRIC_SLURM_VENV_SITE` (table below)
+are read only by the live SLURM test, not by the runner.
 
 Alternatively, install NovaFabric at the same absolute path on every compute
 node and ensure that path is on the default `PYTHONPATH`. Shared-FS venv is
@@ -442,9 +452,9 @@ the job. It does not silently submit a job that will produce empty capsules.
 
 | Variable | Required | Description |
 |----------|----------|-------------|
-| `NOVAFABRIC_SLURM_SHARED_DIR` | strongly recommended | Base path on shared filesystem for capsule directories and live test isolation |
+| `NOVAFABRIC_SLURM_SHARED_DIR` | for live tests | Shared-filesystem base path the live tests write under. The runner does not read it: set the capsule location with `--output-dir` |
 | `NOVAFABRIC_SLURM_VENV_PYTHON` | for live tests | Path to Python interpreter in the compute-node-accessible venv; used by the `test_sitecustomize_fires_on_compute` integration test |
-| `NOVAFABRIC_SLURM_VENV_SITE` | optional | Site-packages path to prepend to compute-node `PYTHONPATH` |
+| `NOVAFABRIC_SLURM_VENV_SITE` | optional, live tests | Site-packages path the wire-capture live test adds to the compute-node `PYTHONPATH`. The runner does not read it: export `PYTHONPATH` instead |
 | `NOVAFABRIC_SLURM_PARTITION` | per-site | Default partition for the site env template |
 | `NOVAFABRIC_URL_REGISTRY` | optional | Path to a site-local URL registry file (see section 4) |
 
@@ -574,8 +584,9 @@ See [v0.6.12 release notes](releases/v0.6.12.md) for the full validation summary
 
 **Works today.** The workload runs as a Kubernetes `Job`. The runner submits the
 manifest via `kubectl apply`, polls for Job completion, retrieves logs via
-`kubectl logs`, copies capsule artifacts back to the submit node via `kubectl cp`,
-and then deletes the Job.
+`kubectl logs`, tries to copy the in-pod capsule back with `kubectl cp` (see
+**Capsule artifact sync** below: this fails once the pod has completed), and then
+deletes the Job.
 
 **Requirements:**
 
@@ -607,6 +618,7 @@ nova capture \
 | `resources` | no | Container resources block (requests and limits) |
 | `poll_interval_s` | no | Job status poll interval in seconds. Default 2.0 |
 | `extra_env` | no | Dict of env vars to place in the pod. **The submitting shell's environment is not inherited** — see below |
+| `secret_env` | no | **Experimental.** Variables filled from a Kubernetes `Secret`: `NAME=SECRET:KEY[,NAME2=SECRET2:KEY2]`, a JSON object of strings, or a mapping in a config file. The Job carries `valueFrom.secretKeyRef`, never the value — see below |
 
 **Example resources block:**
 
@@ -661,10 +673,51 @@ nova capture --runner kubernetes \
 ```
 
 > **Do not put credentials in `extra_env`.** Its values become literal `value:`
-> entries in the Job object, which is exactly the exposure ADR-0270 closed. Give
-> the pod a `service_account` bound to a Kubernetes `Secret`, or bake the
-> credential into the image's own secret mount, so the value never enters the
-> manifest.
+> entries in the Job object, which is exactly the exposure ADR-0270 closed. Use
+> `secret_env` (below), or bake the credential into the image's own secret mount,
+> so the value never enters the manifest.
+
+**Credentials from a Secret — `secret_env` (experimental, unreleased).** Name the
+variable and a key of a `Secret` that already exists in the Job's namespace:
+
+```bash
+kubectl -n novafabric-runs create secret generic llm-creds --from-file=api-key=./api-key.txt
+nova capture --runner kubernetes \
+  --runner-option image=myorg/agent-runtime:abc1234 \
+  --runner-option namespace=novafabric-runs \
+  --runner-option secret_env=OPENAI_API_KEY=llm-creds:api-key \
+  python my_agent.py
+```
+
+The runner writes `{"name": "OPENAI_API_KEY", "valueFrom": {"secretKeyRef":
+{"name": "llm-creds", "key": "api-key"}}}` into the pod spec and the kubelet fills
+in the value when the pod starts. The value is never in `nova capture`'s argv or in
+the Job object, and the runner never reads the Secret, so it
+needs no RBAC verb on `secrets`. What it checks, before anything is submitted
+(`failed_setup`, exit `127`):
+
+- every item is `NAME=SECRET:KEY` — a shell-identifier name, a Secret name that is a
+  DNS-1123 subdomain (lowercase letters, digits, `-`, `.`; at most 253 characters)
+  and a key of letters, digits, `-`, `_` and `.`. An item it cannot read is refused,
+  never skipped, and the error names the variable, never what you typed as its value;
+- a name appears once, not also in `extra_env`, and is not `NOVAFABRIC_CAPSULE_DIR`
+  (the runner sets it);
+- a forwarded `NOVAFABRIC_*` variable of the same name is replaced by the reference,
+  so its literal value does not ship beside it.
+
+A missing Secret or key is caught while the Job runs, not before it is submitted:
+Kubernetes cannot start the container and reports it Waiting with
+`CreateContainerConfigError`. While it waits for the Job, the runner also reads the
+pod. If a container's waiting reason is `CreateContainerConfigError` or
+`InvalidImageName` and stays so for 30 seconds without a gap, the runner deletes the
+Job and the run fails at setup (`failed_setup`, exit `127`), naming the reason and
+Kubernetes' message (for example `secret "llm-creds" not found`, which names the
+Secret, never a value). `ImagePullBackOff` and `ErrImagePull` are often transient,
+so they never end the run early; if one was the last reason seen, the timeout
+error names it. A pod lookup that fails is logged and the runner keeps polling the
+Job. A
+`SECRET:KEY` is a reference, not a value: anything typed there is written into the
+Job object as a Secret name and key.
 
 **Security posture:** The KubernetesRunner sets `allowPrivilegeEscalation: false`,
 `privileged: false`, `hostNetwork: false`, `hostPID: false`, `hostIPC: false`
@@ -673,10 +726,13 @@ cannot be overridden via `runner_options`.
 
 **Capsule artifact sync:** After the workload exits, the runner runs `kubectl cp`
 to copy the in-pod capsule directory (`/novafabric/capsule`) back to the
-submit node. If `kubectl cp` fails (e.g. the pod exited before the copy ran),
-the runner records a warning in `stderr` but still returns the workload's
-exit code. Inspect the capsule directory to determine whether artifacts were
-recovered.
+submit node. **Do not expect files from it:** `kubectl cp` runs `tar` inside the
+container, and `kubectl` refuses that for a completed pod (`cannot exec into a
+container in a completed pod`), which is the pod's state when the copy runs. The
+runner then writes `[novafabric] WARNING: the in-pod capsule was not copied back`
+with `kubectl`'s message to the capture's stderr and returns the workload's own
+result. Files the workload writes under `/novafabric/capsule` are lost with the
+Job.
 
 **Known limitation (v0.6):** The KubernetesRunner does not surface the workload's
 exact exit code when the Job fails. It reports `0` on `succeeded` and `1` on
@@ -696,7 +752,9 @@ Both follow the SLURM model: build a job script, submit it, poll for completion,
 and read stdout/stderr back. Wire-level capture works — each uses a fixed
 job-script template that puts the hook loader on `PYTHONPATH`. `lsf` pipes its
 script to `bsub` on stdin and never writes it to disk, because it carries the
-`extra_env` values (as for `slurm`, above); `pbs` takes no `extra_env` and writes
+`extra_env` values (as for `slurm`, above). With `lsf`, a `PYTHONPATH` in `extra_env`
+is kept behind the hook loader, and the runner's `NOVAFABRIC_CAPSULE_DIR` and
+`NOVAFABRIC_SPAN_ID` take precedence over `extra_env`. `pbs` takes no `extra_env` and writes
 its script, which holds no values from your environment, to
 `nova-<run>.pbs` in the capsule directory for `qsub`. Arguments are single-quoted in
 both scripts, so the job sees them verbatim.
@@ -935,9 +993,9 @@ Look for `[novafabric] hook install failed:` in stderr output.
 
 **Cause:** The capsule directory is on node-local storage.
 
-**Fix:** Set `NOVAFABRIC_SLURM_SHARED_DIR` to a path on shared filesystem
-before running `nova capture`. The orchestrator will create capsule directories
-under that base path.
+**Fix:** Pass `--output-dir` (or set `NOVAFABRIC_CAPSULE_DIR`) to a path on the
+shared filesystem when you run `nova capture`; the orchestrator creates capsule
+directories under that base path. It does not read `NOVAFABRIC_SLURM_SHARED_DIR`.
 
 ### sbatch submission fails
 
@@ -986,23 +1044,11 @@ you cannot configure pull credentials at the daemon level.
 
 ### Kubernetes kubectl cp fails
 
-The `kubectl cp` step runs after the workload exits. If the pod's container
-has already terminated and been garbage-collected before `kubectl cp` starts,
-the copy will fail. This is more likely when:
-
-- `--timeout` is very short relative to copy time.
-- The cluster's pod garbage collection (`completedJobsHistoryLimit`) runs
-  aggressively.
-
-The capsule does not record the pod name. `host.runner.image` in `capsule.yaml`
-tells you whether the pod was found: an `unresolved_reason` of `the workload pod
-was not found` means it was not. The Job is named `nf-<run-id, lower-cased>`, so
-while the pod still exists you can find it and re-run the copy by hand:
-
-```bash
-kubectl get pods -n <namespace> -l job-name=nf-<run-id-lowercase>
-kubectl cp <namespace>/<pod>:/novafabric/capsule/. ~/.novafabric/capsules/<run-id>/
-```
+`[novafabric] WARNING: the in-pod capsule was not copied back` in the capture's
+stderr is expected with `--runner kubernetes`: the copy runs after the workload
+exits, and `kubectl cp` cannot read from a completed pod. Re-running the copy by
+hand does not work either, and the runner has already deleted the Job. stdout,
+the exit status and the environment lock are recorded without the copy.
 
 ### Wire calls to an unlisted endpoint are not recorded
 
@@ -1069,6 +1115,19 @@ Disabled by default. This is the only path that leaves the trust boundary.
 | `NOVAFABRIC_SERVER_STEP_UP_ENABLED` | `false` | Require re-auth for privileged actions |
 | `NOVAFABRIC_SERVER_STEP_UP_MAX_AGE_SECONDS` | `300` | How long a step-up stays valid |
 
+Step-up (ADR-0246, experimental) gates role grant/revoke and capsule delete/bulk-delete. Which
+credentials it checks:
+
+- **OIDC tokens**: freshness is `auth_time`, else `iat`.
+- **Offline tokens** (`nova server issue-token`): freshness is the token's `iat`, its issue
+  time. This covers a token minted with `--roles` and a role-less token for a person, which
+  takes that person's roles. Such a token goes stale `max_age_seconds` after it is minted
+  (5 minutes by default), so with step-up on, mint a fresh token for these actions. A token with
+  no usable `iat` is never fresh.
+- **Exempt** — no freshness signal: API keys, the local token, and role-less service-account
+  tokens (subject `svc:<name>`, roles from bindings), so automation keeps working. A
+  service-account token minted with roles is not exempt.
+
 ### Storage and identity
 
 | Variable | Default | Effect |
@@ -1129,8 +1188,9 @@ a field of the wrong type, a token count out of range) refuses the whole batch w
 |---|---|---|
 | `NOVAFABRIC_SERVER_BULK_MAX_ITEMS` | `100` | Cap on items per bulk request |
 | `NOVAFABRIC_SERVER_PAGINATION_LEGACY_OFFSET_CURSORS` | `true` | Keep accepting legacy offset cursors alongside the current form |
-| `NOVAFABRIC_ALLOW_SEALED_DELETE` | off | Experimental (ADR-0206 P2): exactly `1` lets `DELETE /v0/capsules/{id}`, bulk delete and `nova serve`'s `DELETE /api/runs/{id}` remove a NovaSeal-sealed capsule instead of refusing with 409 `sealed_capsule`; never overrides a legal hold or WORM lock. Refusals and removals are audited (`run.index_delete_refused`, `run.index_delete`) |
+| `NOVAFABRIC_ALLOW_SEALED_DELETE` | off | Experimental (ADR-0206 P2): exactly `1` lets `DELETE /v0/capsules/{id}`, bulk delete and `nova serve`'s `DELETE /api/runs/{id}` remove a NovaSeal-sealed capsule (any `.seal` entry, a file or broken symlink included) instead of refusing with 409 `sealed_capsule`; never overrides a legal hold or WORM lock. Refusals and removals are audited (`run.index_delete_refused`, `run.index_delete`) |
 | `NOVA_SERVE_MAX_FILE_BYTES` | `5000000` | `nova serve` per-file read cap |
+| `NOVA_SERVE_MAX_BODY_BYTES` | `16777216` (16 MiB) | `nova serve` request-body cap: a larger body is a 413. The OTLP routes (`/api/otlp/v1/traces`, `/api/otlp/v1/logs`) keep their own 16 MiB cap |
 
 ### Object store and paths
 
@@ -1313,7 +1373,26 @@ goes to **stdout**, so `TOK=$(nova server issue-token …)` captures only the to
 > it — but shipping the signing key to every server defeats the point of offline
 > signing. Issue tokens on one trusted machine; distribute only the public half.
 
-Revoke by token id with `nova server revoke-token`.
+Revoke by token id on each server that accepts the token (experimental):
+
+```bash
+nova server revoke-token <jti> --server https://nova.example.com --token "$ADMIN_TOKEN"
+```
+
+This calls `POST /v0/admin/offline-tokens/{jti}/revoke` (admin role), which
+records the `jti` in that server's registry; every offline-token request checks
+it, so the token returns 401 on the next call even on a server that holds only
+the `.pub`. The registry is per server — run the command against each one.
+
+⚠ Without `--server`, `nova server revoke-token` marks the token only in
+`<key-stem>-tokens.db` beside the key on the host where you run it, and a server
+consults only the `<key-stem>-tokens.db` beside its own
+`NOVAFABRIC_OFFLINE_KEY_PATH`. A server on another host that holds only the
+`.pub` never sees that local revocation. Keep offline tokens short-lived
+(`--expires-in`) either way; a service account's token also stops working at
+once when the account is disabled (`POST /v0/service-accounts/{id}/disable`),
+which also records the token minted at creation in that server's revocation
+registry.
 
 ### Precedence
 
@@ -1394,6 +1473,15 @@ a readable PEM certificate, the metadata embeds it as the SP signing key.
 | `GET /v0/auth/saml/login`, `POST /v0/auth/saml/acs` — assertion verification | **experimental, opt-in.** Refuses with HTTP 501 (`saml_not_available`) unless `saml.experimental_acs_enabled: true` **and** the `novafabric[saml]` extra is installed. Opted in, the ACS verifies the assertion (401 on any failed rule) |
 | SAML login session | **planned** — no credential exists yet: a verified assertion is answered HTTP 501 `saml_session_unavailable` (`details.assertion_verified: true`), not a token. Until then authenticate with OIDC, an API key or an offline token |
 | Single Logout (SLO) | future design (ADR-0138 P4) |
+
+**What an assertion must carry.** The ACS rejects an assertion (HTTP 401) that has no
+`SubjectConfirmationData@Recipient` (`recipient_missing`), no upper time bound at all —
+neither `Conditions@NotOnOrAfter` nor `SubjectConfirmationData@NotOnOrAfter`
+(`not_on_or_after_missing`) — or a time attribute that is not an ISO-8601 instant
+(`time_malformed`). Every `NotBefore` / `NotOnOrAfter` present, on `Conditions` and on
+`SubjectConfirmationData`, is checked against `clock_skew_seconds`. The SAML 2.0 Web
+Browser SSO profile already requires a bearer `SubjectConfirmationData` to carry
+`Recipient` and `NotOnOrAfter` (SAML Profiles §4.1.4.2), so a conforming IdP sends them.
 
 **Why it is off by default:** XML-DSIG signature verification (spec rules V1/V2)
 and the XXE-hardened parser (V10) require a SAML library, and ADR-0138 §D5 held

@@ -15,24 +15,40 @@ def load_eval_suite(suite_id: str) -> EvalSuiteAdapter:
     point is loaded and instantiated (if it is a class); the first whose
     :meth:`~EvalSuiteAdapter.suite_id` matches ``suite_id`` is returned.
 
+    An entry point that cannot be loaded (an import error in a third-party
+    package, a constructor that raises, a ``suite_id()`` that raises) or that
+    does not conform to :class:`EvalSuiteAdapter` is skipped, as
+    ``nova eval list`` skips it: one broken plugin must not make every other
+    suite unusable. If no adapter matches, the error names each skipped entry
+    point, since the requested suite may be the broken one.
+
     Raises
     ------
     EvalSuiteError
-        If no adapter is registered for the given ``suite_id``, or if the
-        loaded object does not conform to :class:`EvalSuiteAdapter`.
+        If no loadable, conforming adapter is registered for the given
+        ``suite_id``. Never any other exception from a plugin.
     """
-    eps = entry_points(group=_ENTRY_POINT_GROUP)
-    for ep in eps:
-        raw = ep.load()
-        # Support both class-based and instance-based adapters.
-        instance = raw() if callable(raw) else raw
-        if not isinstance(instance, EvalSuiteAdapter):
-            raise EvalSuiteError(
-                f"entry point {ep.name!r} loaded object {raw!r} does not "
-                "conform to EvalSuiteAdapter"
+    skipped: list[str] = []
+    for ep in entry_points(group=_ENTRY_POINT_GROUP):
+        try:
+            raw = ep.load()
+            # Support both class-based and instance-based adapters.
+            instance = raw() if callable(raw) else raw
+            if not isinstance(instance, EvalSuiteAdapter):
+                skipped.append(
+                    f"entry point {ep.name!r} loaded object {raw!r} does not "
+                    "conform to EvalSuiteAdapter"
+                )
+                continue
+            matches = instance.suite_id() == suite_id
+        except Exception as exc:  # noqa: BLE001 - a plugin may raise anything
+            skipped.append(
+                f"entry point {ep.name!r} could not be loaded: {type(exc).__name__}: {exc}"
             )
-        if instance.suite_id() == suite_id:
+            continue
+        if matches:
             return instance
-    raise EvalSuiteError(
-        f"no eval suite adapter registered for suite_id={suite_id!r}"
-    )
+    message = f"no eval suite adapter registered for suite_id={suite_id!r}"
+    if skipped:
+        message += "; skipped: " + "; ".join(skipped)
+    raise EvalSuiteError(message)

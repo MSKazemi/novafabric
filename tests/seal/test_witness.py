@@ -120,6 +120,29 @@ class TestQuorum:
         assert verify_quorum(note, {"A": ka.public_key()}, k=2) is False
         assert verify_quorum(note, {"A": ka.public_key()}, k=1) is True
 
+    @pytest.mark.parametrize("k", [0, -1, -100])
+    def test_quorum_below_one_is_refused_not_met(self, k: int) -> None:
+        """k=0 used to return True for a note no witness signed (nothing verified)."""
+        cp = Checkpoint(origin=ORIGIN, tree_size=7, root_hash="77" * 32)
+        unsigned = cp.note_body()
+        with pytest.raises(ValueError, match="at least 1"):
+            verify_quorum(unsigned, {}, k=k)
+        with pytest.raises(ValueError, match="at least 1"):
+            verify_quorum(sign_checkpoint(cp, "A", _key()), {}, k=k)
+
+    def test_boolean_quorum_is_refused(self) -> None:
+        """``True`` is an int equal to 1; a flag passed as k is a caller error."""
+        cp = Checkpoint(origin=ORIGIN, tree_size=7, root_hash="77" * 32)
+        ka = _key()
+        note = sign_checkpoint(cp, "A", ka)
+        with pytest.raises(ValueError):
+            verify_quorum(note, {"A": ka.public_key()}, k=True)
+
+    def test_unsigned_note_never_meets_a_quorum_of_one(self) -> None:
+        cp = Checkpoint(origin=ORIGIN, tree_size=7, root_hash="77" * 32)
+        ka = _key()
+        assert verify_quorum(cp.note_body(), {"A": ka.public_key()}, k=1) is False
+
 
 def _append_cosig(note: str, cp: Checkpoint, name: str, key: Ed25519PrivateKey) -> str:
     from novafabric.trust.novaseal.witness import add_cosignature

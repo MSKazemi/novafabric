@@ -263,8 +263,10 @@ def verify_promote_envelope(
     """
     try:
         env = json.loads(envelope_bytes)
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise EnvelopeError(f"Envelope is not valid JSON: {exc}") from exc
+    if not isinstance(env, dict):
+        raise EnvelopeError("Envelope is not a JSON object")
 
     payload_b64 = env.get("payload", "")
     payload_type = env.get("payloadType", "")
@@ -272,6 +274,8 @@ def verify_promote_envelope(
 
     if not sigs:
         raise EnvelopeError("Envelope has no signatures")
+    if not isinstance(sigs, list) or not isinstance(sigs[0], dict):
+        raise EnvelopeError("Envelope signatures are malformed")
     if trust is None:
         trust = PromoteTrust.resolve()
 
@@ -280,10 +284,13 @@ def verify_promote_envelope(
             f"Unexpected payloadType {payload_type!r}; expected {expected_payload_type!r}"
         )
 
-    payload = _b64_decode(payload_b64)
     sig_entry = sigs[0]
-    sig_bytes = _b64_decode(sig_entry.get("sig", ""))
-    cert_der = _b64_decode(sig_entry.get("cert", ""))
+    try:
+        payload = _b64_decode(payload_b64)
+        sig_bytes = _b64_decode(sig_entry.get("sig", ""))
+        cert_der = _b64_decode(sig_entry.get("cert", ""))
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise EnvelopeError(f"Envelope fields are not base64 text: {exc}") from exc
 
     try:
         cert = load_pem_x509_certificate(_der_to_pem_cert(cert_der))
@@ -393,8 +400,13 @@ def build_bypass_predicate(
     valid_until: str,
     notification_sent_to: list[str],
     notification_status: str = "not_configured",
+    issued_at: str | None = None,
 ) -> dict[str, Any]:
-    """Build the bypass predicate dict (validate against promote_bypass_v1.json)."""
+    """Build the bypass predicate dict (validate against promote_bypass_v1.json).
+
+    *issued_at* is when the bypass starts (ISO 8601, default: now). It is signed
+    with ``valid_until``, so the verifier can hold the window to the policy.
+    """
     return {
         "bypass_reason": bypass_reason,
         "capsule_id": capsule_id,
@@ -402,6 +414,7 @@ def build_bypass_predicate(
         "target_environment": target_environment,
         "bypass_authorized_by": bypass_authorized_by,
         "valid_until": valid_until,
+        "issued_at": issued_at or datetime.now(UTC).isoformat(),
         "notification_sent_to": notification_sent_to,
         "notification_status": notification_status,
     }
@@ -420,6 +433,27 @@ def build_policy_predicate(
         "approval_threshold": 1,
         "bypass_valid_duration_hours": bypass_valid_duration_hours,
     }
+
+
+def stored_bypass_limit_hours(policy_json: str) -> float | None:
+    """``bypass_valid_duration_hours`` of a stored policy, or None when none can be read.
+
+    No signature is checked, so the value may only be used to refuse something.
+    That never refuses a bypass ``verify_sod`` would honour: it reads the same
+    latest policy, and honours no bypass at all when that policy does not verify.
+    """
+    try:
+        policy = json.loads(policy_json)
+        if "payloadType" in policy and "payload" in policy:
+            if policy["payloadType"] != POLICY_PAYLOAD_TYPE:
+                return None
+            policy = json.loads(_b64_decode(policy["payload"]))
+        hours = policy["bypass_valid_duration_hours"]
+    except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
+        return None
+    if isinstance(hours, bool) or not isinstance(hours, int | float):
+        return None
+    return hours
 
 
 # ---------------------------------------------------------------------------

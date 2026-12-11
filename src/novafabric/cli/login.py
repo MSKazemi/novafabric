@@ -55,13 +55,27 @@ _REAL_AUTH_HINT = (
 # ---------------------------------------------------------------------------
 
 
+class CredentialsUnreadableError(Exception):
+    """The credentials file exists but cannot be read as a JSON object."""
+
+
 def _load_credentials() -> dict[str, object]:
+    """Return the stored credentials; ``{}`` only when no file exists.
+
+    Raises:
+        CredentialsUnreadableError: the file exists but is unreadable, not
+            UTF-8, not JSON, or not a JSON object. It is never read as "no
+            credentials": the file may still hold tokens.
+    """
     if not _CRED_FILE.exists():
         return {}
     try:
-        return json.loads(_CRED_FILE.read_text())  # type: ignore[no-any-return]
-    except (json.JSONDecodeError, OSError):
-        return {}
+        data = json.loads(_CRED_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:  # ValueError: JSONDecodeError, UnicodeDecodeError
+        raise CredentialsUnreadableError(f"{_CRED_FILE}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise CredentialsUnreadableError(f"{_CRED_FILE}: not a JSON object")
+    return data
 
 
 def _save_credentials(creds: dict[str, object]) -> None:
@@ -74,8 +88,12 @@ def get_token(server_url: str) -> str | None:
     """Return a valid access token for *server_url*, or None if not logged in.
 
     Auto-refreshes if the token has expired and a refresh token is available.
+    An unreadable credentials file counts as not logged in (no token is sent).
     """
-    creds = _load_credentials()
+    try:
+        creds = _load_credentials()
+    except CredentialsUnreadableError:
+        return None
     entry = creds.get(server_url)
     if not entry or not isinstance(entry, dict):
         return None
@@ -126,7 +144,10 @@ def _try_refresh(server_url: str, entry: dict[str, object]) -> str | None:
         return None
 
     if "access_token" in data:
-        creds = _load_credentials()
+        try:
+            creds = _load_credentials()
+        except CredentialsUnreadableError:
+            return None  # never replace a file we could not read
         creds[server_url] = _build_entry(server_url, data)
         _save_credentials(creds)
         return str(data["access_token"])
@@ -178,6 +199,18 @@ def login_cmd(
     import httpx
 
     server_url = server.rstrip("/")
+
+    # Check the store before the device flow: replacing a file we cannot read
+    # would silently drop every other server's credentials in it.
+    try:
+        _load_credentials()
+    except CredentialsUnreadableError as exc:
+        typer.echo(
+            f"Cannot read the credentials file ({exc}); nothing was changed. "
+            "Fix or remove it, or run `nova logout` to clear all stored credentials.",
+            err=True,
+        )
+        raise typer.Exit(code=1) from None
 
     typer.echo(f"Logging in to {server_url} …")
 
@@ -280,13 +313,30 @@ def logout_cmd(
 ) -> None:
     """Remove stored credentials for a NovaFabric server.
 
+    An unreadable credentials file is never reported as "no credentials": with
+    --server it exits 1 and leaves the file alone; without --server the file is
+    replaced by an empty store, which removes everything in it.
+
     Scope: single server.
 
     \b
     Examples:
       nova logout --server https://nova.example.com
     """
-    creds = _load_credentials()
+    try:
+        creds = _load_credentials()
+    except CredentialsUnreadableError as exc:
+        if server:
+            typer.echo(
+                f"Cannot read the credentials file ({exc}); nothing was removed. "
+                "Run `nova logout` without --server to clear all stored credentials.",
+                err=True,
+            )
+            raise typer.Exit(code=1) from None
+        _save_credentials({})
+        typer.echo(f"Cleared an unreadable credentials file: {_CRED_FILE}")
+        typer.echo("Logged out of all servers.")
+        return
     if not creds:
         typer.echo("No credentials stored.")
         return

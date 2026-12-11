@@ -228,6 +228,11 @@ class VerificationResult:
     tsa_subject: str | None = None
     # What the verifier's Merkle log(s) said — one of the ``SEALER_LOG_*`` values.
     sealer_log: str = SEALER_LOG_NO_LOG
+    # False when a verifying signature entry carries a certificate whose public key is
+    # not the key the signature verified under ("certificate not bound to signing
+    # key"): identity verification fails, no subject is reported, ``valid`` is False
+    # and no CA bundle can raise ``identity_trust`` (additive).
+    certificate_bound: bool = True
 
     def __str__(self) -> str:
         parts = [
@@ -450,6 +455,10 @@ class NovaSeal:
 _SEAL_ENVELOPE_MAX_BYTES = 16 * 1024 * 1024
 _SEAL_LOG_ENTRY_MAX_BYTES = 4 * 1024 * 1024
 _SEAL_READ_OPERATION = "NovaSeal verification"
+#: Largest tree size a log can hold: SQLite INTEGER and Postgres BIGINT are signed
+#: 64-bit. A larger ``tree_size`` or ``leaf_index`` in ``log-entry.json`` names no
+#: position in any log; passed on to one, it raised instead of failing the check.
+_MAX_LOG_TREE_SIZE = 2**63 - 1
 
 
 @dataclass(frozen=True)
@@ -613,12 +622,22 @@ def verify_seal_dir(
 
     # --- Signer identity (ADR-0301) — what the capsule alone can establish ---
     from novafabric.trust.novaseal.identity_trust import (  # noqa: PLC0415
+        CERT_NOT_BOUND_REASON,
+        IDENTITY_NONE,
         signer_certificate_info,
         unanchored_identity_trust,
+        unbound_certificate_entries,
         verifying_signer_fingerprints,
     )
 
-    signer = signer_certificate_info(dsse_bytes) if signature_ok else None
+    # An entry whose certificate is not the key its signature verified under fails
+    # identity verification: no subject is reported and the seal does not verify.
+    unbound = unbound_certificate_entries(dsse_bytes) if signature_ok else ()
+    errors.extend(f"signatures[{index}]: {CERT_NOT_BOUND_REASON}" for index in unbound)
+    certificate_bound = not unbound
+    signer = (
+        signer_certificate_info(dsse_bytes) if signature_ok and certificate_bound else None
+    )
 
     # --- Merkle log inclusion ---
     payload_capsule_id = _payload_capsule_id(dsse_bytes) if signature_ok else None
@@ -650,6 +669,7 @@ def verify_seal_dir(
         and not ts.anchor_failed
         and inclusion.status != LOG_INCLUSION_FAILED
         and signing_intent_status != "mismatch"
+        and certificate_bound
     )
     return VerificationResult(
         valid=valid,
@@ -670,9 +690,12 @@ def verify_seal_dir(
         log_inclusion=inclusion.status,
         log_notes=log_notes,
         sealer_log=inclusion.sealer_log,
-        identity_trust=unanchored_identity_trust(signature_ok),
+        identity_trust=(
+            unanchored_identity_trust(signature_ok) if certificate_bound else IDENTITY_NONE
+        ),
         signer_subject=signer.subject if signer else None,
         local_seal_identity=bool(signer and signer.local_seal_identity),
+        certificate_bound=certificate_bound,
     )
 
 
@@ -968,7 +991,10 @@ def _parse_log_record(
         return _failed(f"Missing {log_file.path}")
     try:
         record = json.loads(log_file.data)
-    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
+        # ValueError covers JSONDecodeError, UnicodeDecodeError and an integer
+        # longer than Python converts; RecursionError, nesting deeper than the
+        # decoder allows. Each is a malformed record, never an escaping exception.
         return _failed(f"Merkle verification error: {exc}")
     if not isinstance(record, dict):
         return _failed("log-entry.json is not a JSON object")
@@ -977,11 +1003,19 @@ def _parse_log_record(
     if leaf_index is None:
         return _failed("log-entry.json missing leaf_index")
     entry = record.get("entry")
-    if not _is_int(leaf_index) or leaf_index < 0 or not isinstance(entry, dict):
+    if (
+        not _is_int(leaf_index)
+        or not 0 <= leaf_index < _MAX_LOG_TREE_SIZE
+        or not isinstance(entry, dict)
+    ):
         return _failed("log-entry.json has a malformed leaf_index or entry")
 
     # The leaf must be *this* entry, and the entry must name *this* capsule.
-    leaf_hash = _leaf_hash(json.dumps(entry, sort_keys=True, separators=(",", ":")).encode())
+    try:
+        canonical_entry = json.dumps(entry, sort_keys=True, separators=(",", ":"))
+    except RecursionError:
+        return _failed("log-entry.json entry is nested too deeply to hash")
+    leaf_hash = _leaf_hash(canonical_entry.encode())
     recorded_leaf = record.get("leaf_hash")
     if recorded_leaf is not None and recorded_leaf != leaf_hash:
         return _failed("log-entry.json entry does not hash to its recorded leaf_hash")
@@ -1003,7 +1037,9 @@ def _parse_log_record(
             "log-entry.json records a root_hash without its tree_size; a Merkle root "
             "is verified only together with its tree size (ADR-0313)"
         )
-    if tree_size is not None and (not _is_int(tree_size) or tree_size <= leaf_index):
+    if tree_size is not None and (
+        not _is_int(tree_size) or not leaf_index < tree_size <= _MAX_LOG_TREE_SIZE
+    ):
         return _failed("log-entry.json has a malformed tree_size")
     parsed = _LogRecord(
         leaf_index=leaf_index,

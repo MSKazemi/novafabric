@@ -1,0 +1,132 @@
+"""Model, token usage and finish reason of a recorded wire reply (ADR-0324 L3, experimental).
+
+Two response shapes are read, by their own markers and never by host: Anthropic Messages
+(``type: "message"`` / ``message_start``) and OpenAI Chat Completions
+(``object: "chat.completion"`` / ``"chat.completion.chunk"``), each buffered or as SSE.
+
+Only the text capture already recorded is parsed: no stream is read here, and the
+recorded bytes -- what mocked replay serves -- are not touched. Every value is the
+provider's own; an unknown shape or a count it did not send leaves the record as it was.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from typing import Any
+
+from novafabric.capture.hooks._finish_reason import (
+    CANONICAL_FINISH_REASONS,
+    attach_provider_finish_reasons,
+    canonical_finish_reason,
+)
+from novafabric.cost.usage_types import usage_from_anthropic, usage_from_openai
+
+#: ``(provider, model, usage payload, raw finish reasons)``.
+_Decoded = tuple[str, Any, dict[str, Any], list[str]]
+
+
+def _dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _all_delivered(reasons: list[Any]) -> list[str]:
+    """One finish reason per choice, or none: a partial list would shift choices."""
+    out = [r for r in reasons if isinstance(r, str) and r]
+    return out if len(out) == len(reasons) else []
+
+
+def _sse_objects(text: str) -> Iterator[dict[str, Any]]:
+    """The JSON objects of the ``data:`` fields of an SSE body, in order. An event that
+    is not a JSON object (``[DONE]``, a line cut off by an abandoned read) is skipped."""
+    data: list[str] = []
+    for line in [*text.splitlines(), ""]:
+        if line.startswith("data:"):
+            data.append(line[5:].removeprefix(" "))
+        elif not line and data:
+            try:
+                event = json.loads("\n".join(data))
+            except ValueError:
+                event = None
+            data = []
+            if isinstance(event, dict):
+                yield event
+
+
+def _decode_message(body: dict[str, Any]) -> _Decoded | None:
+    """A buffered reply."""
+    if body.get("type") == "message":
+        reason = body.get("stop_reason")
+        return "anthropic", body.get("model"), _dict(body.get("usage")), [reason] if reason else []
+    if body.get("object") == "chat.completion":
+        choices = body.get("choices")
+        reasons = [_dict(c).get("finish_reason") for c in choices or []]
+        return "openai", body.get("model"), _dict(body.get("usage")), _all_delivered(reasons)
+    return None
+
+
+def _decode_stream(text: str) -> _Decoded | None:
+    provider = ""
+    model: Any = None
+    usage: dict[str, Any] = {}
+    stop_reason: str | None = None
+    choices: dict[int, str | None] = {}  # OpenAI: choice index -> finish reason
+    for event in _sse_objects(text):
+        kind = event.get("type")
+        if kind == "message_start":
+            provider = "anthropic"
+            model = _dict(event.get("message")).get("model")
+            usage = dict(_dict(_dict(event.get("message")).get("usage")))
+            # A placeholder until ``message_delta``: not the call's output count.
+            usage.pop("output_tokens", None)
+        elif kind == "message_delta" and provider == "anthropic":
+            usage.update(
+                {k: v for k, v in _dict(event.get("usage")).items() if v is not None})
+            stop_reason = _dict(event.get("delta")).get("stop_reason") or stop_reason
+        elif event.get("object") == "chat.completion.chunk":
+            provider = "openai"
+            model = model or event.get("model")  # Azure's first chunk says ""
+            usage = _dict(event.get("usage")) or usage
+            for choice in event.get("choices") or []:
+                index = _dict(choice).get("index", 0)
+                choices[index] = _dict(choice).get("finish_reason") or choices.get(index)
+    if provider == "anthropic":
+        return provider, model, usage, [stop_reason] if stop_reason else []
+    if provider == "openai":
+        reasons = _all_delivered([choices[i] for i in sorted(choices)])
+        return provider, model, usage, reasons
+    return None
+
+
+def _decode(text: str) -> _Decoded | None:
+    try:
+        body = json.loads(text)
+    except ValueError:
+        return _decode_stream(text)
+    return _decode_message(body) if isinstance(body, dict) else None
+
+
+def apply_usage(record: dict[str, Any], chunks: list[str]) -> None:
+    """Fill ``gen_ai.response.model``, ``gen_ai.usage.*``, ``nova.usage`` and the finish
+    reasons of *record* from the recorded response text. Never raises."""
+    try:
+        decoded = _decode("".join(chunks))
+        if decoded is None:
+            return
+        provider, model, usage, raw = decoded
+        if isinstance(model, str) and model:
+            record["gen_ai.response.model"] = model
+        read = usage_from_anthropic if provider == "anthropic" else usage_from_openai
+        block = read(usage)
+        reasons = [canonical_finish_reason(provider, r) for r in raw if isinstance(r, str)]
+        finish = [r for r in reasons if r in CANONICAL_FINISH_REASONS]
+        if block is not None:
+            record["nova.usage"] = block
+            for field in ("input_tokens", "output_tokens"):
+                if field in block:
+                    record[f"gen_ai.usage.{field}"] = block[field]
+        if finish and len(finish) == len(raw):
+            record["gen_ai.response.finish_reasons"] = finish
+            attach_provider_finish_reasons(record, raw, finish)
+    except Exception:  # noqa: BLE001 -- capture must never fail the workload
+        pass

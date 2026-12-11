@@ -153,8 +153,30 @@ def sessions_root(root: Path | None = None) -> Path:
     return Path(env) if env else nova_home() / "sessions"
 
 
+def _check_session_id(session_id: str) -> None:
+    """Refuse a session id that is not a ULID — it becomes a directory name.
+
+    The schema pins ``session_id`` to a ULID; without this check an id such as
+    ``../elsewhere`` (a CLI argument, or the ``session_id`` inside a hand-edited
+    manifest) would place the read or write outside the sessions root.
+
+    Raises:
+        SessionIntegrityError: *session_id* is not a 26-character ULID.
+    """
+    if not _ULID_PATTERN.match(session_id):
+        raise SessionIntegrityError(
+            f"invalid session id {session_id!r}: must be a 26-character Crockford "
+            "base32 ULID (create one with `nova session new`)"
+        )
+
+
 def session_manifest_path(session_id: str, root: Path | None = None) -> Path:
-    """``<sessions-root>/<session_id>/session.json``."""
+    """``<sessions-root>/<session_id>/session.json``.
+
+    Raises:
+        SessionIntegrityError: *session_id* is not a ULID.
+    """
+    _check_session_id(session_id)
     return sessions_root(root) / session_id / SESSION_MANIFEST_FILENAME
 
 
@@ -185,6 +207,10 @@ def save_session(manifest: SessionManifest, root: Path | None = None) -> Path:
 
     Returns:
         The path of the written ``session.json``.
+
+    Raises:
+        SessionIntegrityError: Broken ordering, or a ``session_id`` that is not
+            a ULID (it names the directory written to).
     """
     validate_ordering(manifest)
     path = session_manifest_path(manifest.session_id, root)
@@ -206,7 +232,9 @@ def load_session(session_id: str, root: Path | None = None) -> SessionManifest:
 
     Raises:
         SessionNotFoundError: No manifest exists for *session_id*.
-        SessionIntegrityError: The manifest is malformed or breaks ordering.
+        SessionIntegrityError: *session_id* is not a ULID, the manifest is
+            malformed or breaks ordering, or it declares a different
+            ``session_id`` than the directory it was read from.
     """
     path = session_manifest_path(session_id, root)
     if not path.is_file():
@@ -214,7 +242,15 @@ def load_session(session_id: str, root: Path | None = None) -> SessionManifest:
             f"unknown session {session_id!r}: no {SESSION_MANIFEST_FILENAME} "
             f"under {path.parent.parent}"
         )
-    return load_manifest_file(path)
+    manifest = load_manifest_file(path)
+    if manifest.session_id != session_id:
+        # save_session writes to the directory named by manifest.session_id, so
+        # a copied or edited manifest would otherwise overwrite another session.
+        raise SessionIntegrityError(
+            f"{path} declares session_id {manifest.session_id!r}, not {session_id!r}; "
+            "a session directory must be named after the session it holds"
+        )
+    return manifest
 
 
 def load_manifest_file(path: Path) -> SessionManifest:

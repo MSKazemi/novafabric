@@ -20,7 +20,7 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
-from novafabric.adapters._capsule import AdapterCapture, begin_capture
+from novafabric.adapters._capsule import AdapterCapture, ReplayedRun, begin_capture
 from novafabric.adapters._streaming import (
     Closer,
     close_when_collected,
@@ -28,6 +28,7 @@ from novafabric.adapters._streaming import (
     record_outcome,
 )
 from novafabric.capture._jsonable import json_default
+from novafabric.capture.hooks._fail_open import note_capture_failure
 from novafabric.capture.record import _payloads_enabled
 
 _FRAMEWORK = "bedrock-agentcore"
@@ -92,12 +93,23 @@ def trace_records(event: Any, *, payloads: bool) -> list[dict[str, Any]]:
 
 
 def _recorded(stream: Iterator[Any], cap: AdapterCapture) -> Iterator[Any]:
-    """Yield *stream* unchanged; append its trace parts to the capsule."""
+    """Yield *stream* unchanged; append its trace parts to the capsule.
+
+    A trace that cannot be written never reaches the caller as an error: it is
+    logged, counted, and said in the capsule (``metadata.dropped_traces``, the
+    number of events whose trace was not recorded).
+    """
     payloads = _payloads_enabled()
+    dropped = 0
     for event in stream:
-        for record in trace_records(event, payloads=payloads):
-            cap.writer.append_jsonl(_TRACES_FILE, record)
-            cap.extensions.setdefault("com.amazonaws.bedrock", {"traces_ref": _TRACES_FILE})
+        try:
+            for record in trace_records(event, payloads=payloads):
+                cap.writer.append_jsonl(_TRACES_FILE, record)
+                cap.extensions.setdefault("com.amazonaws.bedrock", {"traces_ref": _TRACES_FILE})
+        except Exception as exc:  # noqa: BLE001 -- capture must never block the workload
+            note_capture_failure(_FRAMEWORK, _TRACES_FILE, exc)
+            dropped += 1
+            cap.tags["dropped_traces"] = str(dropped)
         yield event
 
 
@@ -121,7 +133,9 @@ class _WrappedBedrockClient:
             return nested
         agent_id = str(kwargs.get("agentId", "agent"))
         cap = begin_capture(framework=_FRAMEWORK, run_name=agent_id, data_dir=self._data_dir)
-        if not isinstance(cap, AdapterCapture):  # an unusable capsule store: run uncaptured
+        # An unusable capsule store runs uncaptured. A mocked replay writes no capsule
+        # either, but its run still has to be reported when the call ends.
+        if not isinstance(cap, AdapterCapture | ReplayedRun):
             uncaptured: dict[str, Any] = self._inner.invoke_agent(**kwargs)
             return uncaptured
         cap.tags["agent_id"] = str(kwargs.get("agentId", ""))
@@ -134,9 +148,10 @@ class _WrappedBedrockClient:
             raise
         closer = Closer(cap)
         stream = response.get("completion")
-        guarded = guard_iterator(
-            _recorded(iter(stream if stream is not None else ()), cap), closer, _in_flight
-        )
+        events: Iterator[Any] = iter(stream if stream is not None else ())
+        if isinstance(cap, AdapterCapture):
+            events = _recorded(events, cap)
+        guarded = guard_iterator(events, closer, _in_flight)
         close_when_collected(guarded, closer)
         return {**response, "completion": guarded}
 

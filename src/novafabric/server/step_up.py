@@ -10,8 +10,13 @@ Slice-1 honesty about scope:
 - **Off by default** (`step_up.enabled: false`); flipping the server-mode
   default on is deferred until ADR-0228's authorization model lands.
 - Freshness is only meaningful for credentials that carry a timestamp
-  (OIDC/JWT `auth_time` or `iat`). API keys and the local token carry none
-  and are **exempt in this slice** — recorded in the ADR, not hidden.
+  (OIDC/JWT `auth_time` or `iat`). An offline token is gated on its `iat`:
+  it is a bearer credential, so its issue time is its authentication time
+  (ADR-0246 amendment candidate, owner decision A12). That includes a
+  role-less token for a person, which inherits the person's roles. API keys,
+  the local token and role-less service-account tokens (subject `svc:<name>`,
+  ADR-0178) carry no freshness signal and are **exempt** — recorded in the
+  ADR, not hidden.
 - The registry is data, not scattered decorators: what counts as
   destructive lives in one frozenset that the ADR-0228 matrix will
   reference.
@@ -59,8 +64,9 @@ def require_step_up(
         if step_up is None or not step_up.enabled:
             return
         if auth.auth_time is None:
-            # No freshness signal on this credential class (API key / local
-            # token) — exempt in slice 1, per the module docstring.
+            # No freshness signal on this credential class (API key, local
+            # token, role-less service-account token) — exempt, per the module
+            # docstring.
             return
         age = time.time() - auth.auth_time
         if age > step_up.max_age_seconds:

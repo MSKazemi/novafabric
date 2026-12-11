@@ -13,6 +13,8 @@ interface PricingRow {
   model: string;
   input_price_per_1k_usd: number;
   output_price_per_1k_usd: number;
+  /** Cache-read price; null when the catalog entry sets none. */
+  cached_price_per_1k_usd: number | null;
 }
 
 interface CostReport {
@@ -55,6 +57,7 @@ function PricingPanel({ rows }: { rows: PricingRow[] }) {
             <th className="text-left px-3 py-1.5">model</th>
             <th className="text-right px-3 py-1.5">input / 1k tokens</th>
             <th className="text-right px-3 py-1.5">output / 1k tokens</th>
+            <th className="text-right px-3 py-1.5">cache read / 1k tokens</th>
           </tr>
         </thead>
         <tbody>
@@ -63,6 +66,7 @@ function PricingPanel({ rows }: { rows: PricingRow[] }) {
               <td className="px-3 py-1.5 text-[var(--color-text)]">{r.model}</td>
               <td className="px-3 py-1.5 text-right text-[var(--color-text-muted)]">${r.input_price_per_1k_usd.toFixed(5)}</td>
               <td className="px-3 py-1.5 text-right text-[var(--color-text-muted)]">${r.output_price_per_1k_usd.toFixed(5)}</td>
+              <td className="px-3 py-1.5 text-right text-[var(--color-text-muted)]">{r.cached_price_per_1k_usd == null ? 'not set' : `$${r.cached_price_per_1k_usd.toFixed(5)}`}</td>
             </tr>
           ))}
         </tbody>
@@ -124,10 +128,8 @@ function ReportPanel({ report }: { report: CostReport }) {
           <span className="ml-2 text-[var(--color-text-muted)]">
             {report.unpriced_models.join(', ')} — token counts above are exact; some or
             all calls of {report.unpriced_models.length === 1 ? 'this model' : 'these models'}{' '}
-            are not in the cost total. That does not mean they were free. In the
-            ClickHouse store these calls have no established USD cost; the local capsule
-            report prices only from the built-in price table and ignores user price
-            catalogs and recorded costs.
+            are not in the cost total. That does not mean they were free: no
+            established USD cost is available for them.
           </span>
         </div>
       )}
@@ -164,6 +166,7 @@ function ReportPanel({ report }: { report: CostReport }) {
 
 export default function CostTab() {
   const [pricing, setPricing] = useState<PricingRow[]>([]);
+  const [pricingSource, setPricingSource] = useState('');
   const [pricingErr, setPricingErr] = useState<string | null>(null);
   const [runIds, setRunIds] = useState<string[]>([]);
 
@@ -175,7 +178,10 @@ export default function CostTab() {
 
   useEffect(() => {
     api.costPricing()
-      .then((r) => setPricing(r.pricing))
+      .then((r) => {
+        setPricing(r.pricing);
+        setPricingSource(r.source);
+      })
       .catch((e) => setPricingErr((e as Error).message));
     api.listRuns({ limit: 200 })
       .then((r) => setRunIds(r.runs.map((run) => run.run_id)))
@@ -273,7 +279,7 @@ export default function CostTab() {
       <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-3">
         <h3 className="text-xs font-semibold text-[var(--color-text)]">Price Table</h3>
         <p className="text-[10px] text-[var(--color-text-faint)]">
-          Source: <code className="font-mono">novafabric.cost.interceptor.CostInterceptor.PRICE_TABLE</code> · estimates only
+          {pricingSource && <>Source: <span className="font-mono">{pricingSource}</span> · </>}estimates only
         </p>
         {pricingErr && (
           <p className="text-[11px] font-mono text-[var(--color-status-failure)]">{pricingErr}</p>

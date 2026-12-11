@@ -40,6 +40,7 @@ Design invariants (ADR-0121 D1–D4):
 
 from __future__ import annotations
 
+import io
 import logging
 import re
 from datetime import datetime, timezone
@@ -49,7 +50,11 @@ from typing import Iterator
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from novafabric._capsule_fs import open_capsule_member_for_write
+from novafabric._capsule_fs import (
+    CapsuleEntryError,
+    open_capsule_file,
+    open_capsule_member_for_write,
+)
 from novafabric._capsule_incomplete import is_partial_record
 from novafabric.capture._line_append import append_line
 from novafabric.capture._ulid import new_ulid
@@ -158,11 +163,22 @@ def read_comments(path: str | Path) -> list[Comment]:
 
 
 def iter_comments(path: str | Path) -> Iterator[Comment]:
-    """Stream ``Comment`` records from a ``comments.jsonl`` file (memory-bounded)."""
+    """Stream ``Comment`` records from a ``comments.jsonl`` file (memory-bounded).
+
+    The log is opened like every other capsule member: ``O_NOFOLLOW`` and
+    regular files only. A symlink there (say to ``/dev/zero``, which never
+    yields a newline and grew one line until memory ran out) or a FIFO (which
+    blocked forever) raises :class:`ValueError` naming the file, the same
+    error an invalid record gives. The capsule directory itself may be a link.
+    """
     p = Path(path)
-    if not p.exists():
+    try:
+        raw_fh = open_capsule_file(p.parent, p.name, operation="read_comments")
+    except FileNotFoundError:
         return
-    with p.open("r", encoding="utf-8", errors="surrogateescape") as fh:
+    except CapsuleEntryError as exc:
+        raise ValueError(f"{p}: comment log refused: {exc}") from exc
+    with io.TextIOWrapper(raw_fh, encoding="utf-8", errors="surrogateescape") as fh:
         for line_no, raw in enumerate(fh, start=1):
             line = raw.strip()
             if not line:
@@ -296,15 +312,9 @@ def gate_comment_body(body: str, *, redact: bool = False) -> tuple[str, bool]:
             + ", ".join(sorted(set(findings)))
             + " (re-run with redaction enabled to mask, or remove the secret)"
         )
-    from novafabric.capture.secrets import _RULES, _replacement
+    from novafabric.capture.secrets import redact_secrets_in_text
 
-    redacted_body = body
-    for rule in _RULES:
-        rule_id = str(rule["id"])
-        redacted_body = rule["pattern"].sub(
-            lambda m, rid=rule_id: _replacement(rid, "mask", m.group()),
-            redacted_body,
-        )
+    redacted_body = redact_secrets_in_text(body)
     if not redacted_body.strip():
         raise CommentSecretError("comment body refused: empty after secret redaction")
     return redacted_body, True

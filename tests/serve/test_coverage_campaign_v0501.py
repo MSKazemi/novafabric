@@ -12,7 +12,9 @@ from pathlib import Path
 import pytest
 import yaml
 from fastapi.testclient import TestClient
+from typer.main import get_command
 
+from novafabric.cli.classify import app as classify_app
 from novafabric.serve.app import create_app
 
 TOKEN = "testtoken"
@@ -217,6 +219,8 @@ class TestGovernanceClassify:
     def test_classify_real_capsule(self, stack: tuple[TestClient, Path]) -> None:
         client, capsule_dir = stack
         c = _mk_capsule(capsule_dir)
+        with (c / "capsule.yaml").open("a") as manifest:
+            manifest.write("asset:\n  domain: general\n  description: a chat helper\n")
         resp = client.get(
             "/api/governance/classify",
             params={"run_id": c.name},
@@ -224,6 +228,24 @@ class TestGovernanceClassify:
         )
         assert resp.status_code == 200
         assert "tier" in json.dumps(resp.json()).lower() or resp.json()
+
+    def test_classify_note_names_only_real_cli_options(
+        self, stack: tuple[TestClient, Path]
+    ) -> None:
+        client, capsule_dir = stack
+        c = _mk_capsule(capsule_dir)
+        with (c / "capsule.yaml").open("a") as manifest:
+            manifest.write("asset:\n  domain: general\n  description: a chat helper\n")
+        note = client.get(
+            "/api/governance/classify",
+            params={"run_id": c.name},
+            headers=AUTH_HEADERS,
+        ).json()["note"]
+        words = note.split("`")[1].split()
+        assert words[:2] == ["nova", "classify"]
+        command = get_command(classify_app).commands[words[2]]  # type: ignore[attr-defined]
+        known = {opt for param in command.params for opt in param.opts}
+        assert {w for w in words if w.startswith("--")} <= known
 
     def test_classify_missing_capsule_404(
         self, stack: tuple[TestClient, Path]

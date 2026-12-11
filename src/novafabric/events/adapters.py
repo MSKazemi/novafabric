@@ -116,10 +116,25 @@ def render_pagerduty(record: dict[str, Any], *, routing_key: str) -> dict[str, A
     }
 
 
+def _header_value(value: str) -> str:
+    """*value* on one line: every line boundary :meth:`str.splitlines` knows becomes a space.
+
+    :class:`EmailMessage` raises ``ValueError`` for a header value holding a line
+    break (``\\n``, ``\\r``, ``\\v``, ``\\x85``, ``\\u2028`` …). A subject ref is not
+    ours to choose — a drift metric name or a backup target path can hold one — and
+    the alert must still go out.
+    """
+    return " ".join(value.splitlines())
+
+
 def build_email_message(
     record: dict[str, Any], *, mail_from: str, mail_to: str
 ) -> EmailMessage:
-    """Render the event as a plain-text RFC 5322 :class:`EmailMessage`."""
+    """Render the event as a plain-text RFC 5322 :class:`EmailMessage`.
+
+    Header values are folded onto one line (:func:`_header_value`); the body
+    keeps the original text.
+    """
     event_type, subject_ref, severity = _fields(record)
     event_id = str(record.get("event_id", ""))
     occurred_at = str(record.get("occurred_at", ""))
@@ -129,11 +144,11 @@ def build_email_message(
     msg = EmailMessage()
     msg["From"] = mail_from
     msg["To"] = mail_to
-    msg["Subject"] = f"[NovaFabric {severity}] {event_type} — {subject_ref}"
-    msg["X-NovaFabric-Event-Id"] = event_id
-    msg["X-NovaFabric-Event-Type"] = event_type
+    msg["Subject"] = _header_value(f"[NovaFabric {severity}] {event_type} — {subject_ref}")
+    msg["X-NovaFabric-Event-Id"] = _header_value(event_id)
+    msg["X-NovaFabric-Event-Type"] = _header_value(event_type)
     if record.get("severity"):
-        msg["X-NovaFabric-Severity"] = severity
+        msg["X-NovaFabric-Severity"] = _header_value(severity)
 
     body = "\n".join([
         "NovaFabric operational alert",

@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import getpass
 import json
+import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -135,6 +136,38 @@ def _asset_version_row(
     return row
 
 
+#: The SemVer shape ``spec.models`` accepts for a registered asset version, with
+#: groups for the parts that order it. ASCII digits only (``[0-9]``, not ``\d``):
+#: the key below calls ``int()`` on them.
+_SEMVER_PARTS_RE = re.compile(
+    r"^v?([0-9]+)\.([0-9]+)(?:\.([0-9]+))?"
+    r"(?:-([0-9A-Za-z.]+))?(?:\+[0-9A-Za-z.]+)?\Z"
+)
+
+
+def _semver_key(version: str) -> tuple[Any, ...] | None:
+    """SemVer 2.0.0 precedence key for *version*, or ``None`` if it is not SemVer.
+
+    Major, minor and patch compare numerically (a missing patch is 0, so ``1.2``
+    equals ``1.2.0``). A pre-release sorts below its release; its dot-separated
+    identifiers compare numerically when all-digit, lexically otherwise, a numeric
+    identifier below an alphanumeric one, and a shorter list below a longer one
+    it prefixes. Build metadata (``+…``) and a ``v`` prefix do not affect order.
+    """
+    match = _SEMVER_PARTS_RE.match(version)
+    if match is None:
+        return None
+    major, minor, patch, pre = match.groups()
+    core = (int(major), int(minor), int(patch or 0))
+    if pre is None:
+        return (*core, 1, ())
+    identifiers = tuple(
+        (0, int(part), "") if part.isdigit() else (1, 0, part)
+        for part in pre.split(".")
+    )
+    return (*core, 0, identifiers)
+
+
 def _latest_version_row(
     conn: sqlite3.Connection,
     asset_name: str,
@@ -142,8 +175,12 @@ def _latest_version_row(
 ) -> sqlite3.Row | None:
     """The highest registered version of an asset (the ``latest`` target).
 
-    Managed integer versions (ADR-0112 prompts) order numerically; assets
-    without any integer version fall back to the newest ``created_at`` row.
+    Managed integer versions (ADR-0112 prompts) order numerically. Otherwise
+    SemVer versions (every ``nova register`` asset) order by SemVer precedence,
+    so a ``1.4.1`` hotfix registered after ``2.0.0`` does not become ``latest``.
+    Versions of equal precedence (``1.2`` and ``1.2.0``, or two build-metadata
+    variants) go to the newest ``created_at``. An asset with neither kind of
+    version falls back to the newest ``created_at`` row.
     """
     query = "SELECT * FROM assets WHERE name = ?"
     params: list[str] = [asset_name]
@@ -161,6 +198,13 @@ def _latest_version_row(
             continue
     if integer_rows:
         return max(integer_rows, key=lambda pair: pair[0])[1]
+    semver_rows: list[tuple[tuple[Any, ...], str, sqlite3.Row]] = []
+    for row in rows:
+        key = _semver_key(str(row["version"]))
+        if key is not None:
+            semver_rows.append((key, str(row["created_at"]), row))
+    if semver_rows:
+        return max(semver_rows, key=lambda triple: (triple[0], triple[1]))[2]
     return max(rows, key=lambda r: str(r["created_at"]))
 
 
@@ -310,6 +354,28 @@ def set_label(
         conn.close()
 
 
+def _pointer_matches_type(
+    conn: sqlite3.Connection, row: sqlite3.Row, asset_type: str | None
+) -> bool:
+    """Whether a label pointer targets a version of *asset_type* (``None``: any type).
+
+    Labels are keyed by asset name, but a name is not unique across types
+    (``UNIQUE(name, version)`` only), so ``production`` on ``triage`` may point at
+    a ``prompt`` version while ``dataset:triage@production`` is what was asked
+    for. The type recorded on the move decides; a row without one is checked
+    against the registry, and a target that no longer exists there does not match.
+    """
+    if not asset_type:
+        return True
+    recorded = row["asset_type"]
+    if recorded:
+        return bool(recorded == asset_type)
+    return (
+        _asset_version_row(conn, row["asset_name"], row["target_version"], asset_type)
+        is not None
+    )
+
+
 def get_label(
     asset_name: str,
     label: str,
@@ -317,7 +383,13 @@ def get_label(
     asset_type: str | None = None,
     db_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Resolve ``label`` to its current target version + content hash."""
+    """Resolve ``label`` to its current target version + content hash.
+
+    With *asset_type*, a label whose current target is a version of another type
+    does not resolve (:class:`LabelNotFoundError`): the type in
+    ``<type>:<name>@<label>`` is checked on the label path exactly as it is for an
+    explicit version, instead of being ignored.
+    """
     validate_label_name(label)
     conn = _open(db_path)
     try:
@@ -334,6 +406,13 @@ def get_label(
             raise LabelNotFoundError(
                 f"Label '{label}' has never been set on asset '{asset_name}'."
             )
+        if not _pointer_matches_type(conn, current, asset_type):
+            raise LabelNotFoundError(
+                f"Label '{label}' on '{asset_name}' points at version "
+                f"'{current['target_version']}', which is a "
+                f"{current['asset_type'] or 'different'} asset, not a "
+                f"{asset_type} asset."
+            )
         return _row_to_record(current)
     finally:
         conn.close()
@@ -345,7 +424,11 @@ def list_labels(
     asset_type: str | None = None,
     db_path: Path | None = None,
 ) -> list[dict[str, Any]]:
-    """All labels on an asset: auto ``latest`` first, then explicit labels."""
+    """All labels on an asset: auto ``latest`` first, then explicit labels.
+
+    With *asset_type*, explicit labels whose current target is a version of
+    another type are left out, as ``latest`` already only counts that type.
+    """
     conn = _open(db_path)
     try:
         records: list[dict[str, Any]] = []
@@ -363,7 +446,8 @@ def list_labels(
         for name in names:
             row = _current_pointer_row(conn, asset_name, name)
             assert row is not None  # DISTINCT guarantees at least one row
-            records.append(_row_to_record(row))
+            if _pointer_matches_type(conn, row, asset_type):
+                records.append(_row_to_record(row))
         return records
     finally:
         conn.close()

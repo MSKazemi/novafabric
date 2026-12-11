@@ -123,6 +123,45 @@ def test_a_none_result_is_not_a_violation() -> None:
     assert (seal.conforming, seal.violating) == (1, 0)
 
 
+_UNRESOLVED = {
+    "target": "arguments",
+    "path": "$",
+    "message": "schema file not found: schemas/args.json",
+    "keyword": "schema-unresolved",
+}
+
+
+def test_an_unresolved_schema_verdict_is_unchecked_not_conforming() -> None:
+    """ADR-0128 records `null` when the declared schema could not be resolved: nothing ran."""
+    unresolved = _verdict(arguments_valid=None, result_valid=None, errors=[_UNRESOLVED])
+    seal = seal_conformance([unresolved, unresolved])
+    assert (seal.conforming, seal.violating, seal.unchecked) == (0, 0, 2)
+
+
+def test_a_capsule_whose_schemas_never_resolved_claims_no_conformance() -> None:
+    """The counts still add up to `calls`, and a real pass beside them is still counted."""
+    unresolved = _verdict(arguments_valid=None, result_valid=None, errors=[_UNRESOLVED])
+    seal = seal_conformance([unresolved, _verdict(), _verdict(arguments_valid=False), None])
+    assert (seal.calls, seal.conforming, seal.violating, seal.unchecked) == (4, 1, 1, 2)
+    assert seal.conforming + seal.violating + seal.unchecked == seal.calls
+
+
+def test_a_result_only_verdict_skipped_on_error_is_unchecked() -> None:
+    """Only a result schema was declared and the tool errored: both targets are `null`."""
+    skipped = {**_verdict(arguments_valid=None, result_valid=None),
+               "arguments_schema_ref": None, "result_schema_ref": "schemas/out.json"}
+    seal = seal_conformance([skipped])
+    assert (seal.conforming, seal.violating, seal.unchecked) == (0, 0, 1)
+
+
+def test_the_unchecked_count_does_not_change_the_digest() -> None:
+    """Counting is separate from sealing: a seal made before this rule still verifies."""
+    unresolved = _verdict(arguments_valid=None, result_valid=None, errors=[_UNRESOLVED])
+    seal = seal_conformance([unresolved])
+    assert seal.sealed_digest == digest_of([unresolved])
+    assert verify_seal(seal.verdicts, seal.sealed_digest) is True
+
+
 # ── Refusals ─────────────────────────────────────────────────────────────
 
 

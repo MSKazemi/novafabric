@@ -239,6 +239,18 @@ export default function HoldsTab({
         </button>
       </div>
 
+      {error && (
+        // A failed reload keeps the last list on screen; say so, or a hold placed or
+        // released a moment ago looks missing or still active and invites a repeat.
+        <p
+          role="alert"
+          className="rounded border border-[var(--color-status-failure)] bg-[var(--color-danger-tint)] px-3 py-2 text-xs font-mono text-[var(--color-status-failure)]"
+        >
+          Refresh failed ({error}). The holds below are from the last successful load and may
+          not be current.
+        </p>
+      )}
+
       <PlaceHoldForm
         onCreated={refresh}
         registryNames={[

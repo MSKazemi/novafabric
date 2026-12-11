@@ -8,10 +8,16 @@ the incident/session/lineage collector that feeds it is a documented follow-on.
 """
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from pydantic import ValidationError
+
 from novafabric.forensics.timeline import (
     ForensicsTimeline,
     TimelineEvent,
     merge_timeline,
+    parse_instant,
 )
 
 _RECORDS = [
@@ -62,5 +68,70 @@ def test_incident_id_is_carried():
 
 def test_detail_is_optional_reference_only():
     # detail is a reference/summary; a record without it is fine (never fabricated)
-    tl = merge_timeline("INC-1", [{"ts": "t", "source_capsule": "c", "seq": 0, "kind": "run"}])
+    tl = merge_timeline(
+        "INC-1",
+        [{"ts": "2026-07-16T10:00:00Z", "source_capsule": "c", "seq": 0, "kind": "run"}],
+    )
     assert tl.events[0].detail is None
+
+
+def _ev(ts: str, capsule: str = "c", seq: int = 0) -> dict:
+    return {"ts": ts, "source_capsule": capsule, "seq": seq, "kind": "run"}
+
+
+def test_fractional_seconds_sort_after_the_whole_second():
+    # As strings ".5Z" < "Z", so the later event sorted first; the instant order is the truth.
+    tl = merge_timeline(
+        "INC-1", [_ev("2026-07-16T10:00:00.5Z", "a"), _ev("2026-07-16T10:00:00Z", "b")]
+    )
+    assert [e.ts for e in tl.events] == ["2026-07-16T10:00:00Z", "2026-07-16T10:00:00.5Z"]
+
+
+def test_mixed_offsets_sort_by_utc_instant():
+    # 11:30+02:00 is 09:30Z (earliest); 10:00Z next; 06:00-05:00 is 11:00Z (latest). As strings
+    # the -05:00 event would come first and the +02:00 one last.
+    records = [
+        _ev("2026-07-16T10:00:00Z", "utc"),
+        _ev("2026-07-16T11:30:00+02:00", "cest"),
+        _ev("2026-07-16T06:00:00-05:00", "est"),
+    ]
+    tl = merge_timeline("INC-1", records)
+    assert [e.source_capsule for e in tl.events] == ["cest", "utc", "est"]
+    # The ts is kept verbatim, never rewritten to UTC.
+    assert tl.events[0].ts == "2026-07-16T11:30:00+02:00"
+
+
+def test_z_and_plus_zero_are_the_same_instant_and_order_is_still_total():
+    a = _ev("2026-07-16T10:00:00+00:00", "x")
+    b = _ev("2026-07-16T10:00:00Z", "a")
+    later = _ev("2026-07-16T10:00:01+00:00", "a")
+    tl1 = merge_timeline("INC-1", [later, b, a])
+    tl2 = merge_timeline("INC-1", [a, later, b])
+    # Equal instants stay together, ahead of the later one, whatever their spelling.
+    assert [e.ts for e in tl1.events][-1] == "2026-07-16T10:00:01+00:00"
+    assert {e.ts for e in tl1.events[:2]} == {"2026-07-16T10:00:00+00:00", "2026-07-16T10:00:00Z"}
+    # The verbatim ts breaks the tie deterministically, so re-runs are byte-identical.
+    assert tl1.model_dump_json() == tl2.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    "bad_ts",
+    [
+        "2026-07-16T10:00:00",  # naive: names no instant
+        "2026-07-16",  # date only: naive
+        "t",  # garbage
+        "",  # empty
+        "16/07/2026 10:00",  # not ISO-8601
+    ],
+)
+def test_naive_or_garbage_ts_is_refused(bad_ts):
+    with pytest.raises(ValidationError, match="ts"):
+        TimelineEvent(ts=bad_ts, source_capsule="c", seq=0, kind="run")
+    with pytest.raises(ValueError):
+        merge_timeline("INC-1", [_ev(bad_ts)])
+
+
+def test_parse_instant_normalises_to_utc():
+    instant = parse_instant("2026-07-16T12:00:00+02:00")
+    assert instant == datetime(2026, 7, 16, 10, 0, tzinfo=timezone.utc)
+    assert instant.utcoffset() == timedelta(0)

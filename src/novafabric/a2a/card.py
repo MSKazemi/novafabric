@@ -238,11 +238,13 @@ class CardVerification(BaseModel):
     #: What the facet claims was concluded at capture time (not re-checked here).
     recorded_signature_ok: bool | None = None
     recorded_signature_status: str = ""
-    #: Whether the stored card's signature block is the one captured: ``None`` for a
-    #: facet without a recorded ``signature_digest``.
+    #: Whether the stored card's signature block is the one captured. ``False`` when
+    #: the card's block disagrees with ``signed`` or with ``signature_digest``;
+    #: otherwise ``None`` for a facet without a recorded ``signature_digest``.
     signature_block_matches: bool | None = None
 
 
+BLOCK_DIFFERS = "not verified: the card's signature block differs from the one captured"
 NOT_REVERIFIED = (
     "not re-verified offline: no JWS verifier supplied (the recorded verdict is a claim)"
 )
@@ -262,11 +264,23 @@ def verify_facet(facet: A2ACardFacet, verifier: CardVerifier | None = None) -> C
     The signature is not verified unless a *verifier* is supplied: a stored
     ``signature_ok`` is data anyone can edit, so it is reported as
     ``recorded_signature_ok`` and ``signature_ok`` stays ``None`` (review
-    misc-3-06). The signature block itself is bound by ``signature_digest``.
+    misc-3-06). The signature block itself is bound by ``signature_digest``, and
+    its presence by ``signed``. A block that differs from the captured one is not
+    passed to the verifier.
     """
     observed = card_fingerprint(facet.card)
+    block_matches: bool | None
+    if is_signed(facet.card) != facet.signed:
+        block_matches = False
+    elif facet.signature_digest is None:
+        # No recorded digest: the block's content is unchecked.
+        block_matches = None
+    else:
+        block_matches = signature_block_digest(facet.card) == facet.signature_digest
     signature_ok: bool | None = None
-    if not facet.signed:
+    if block_matches is False:
+        status = BLOCK_DIFFERS
+    elif not facet.signed:
         status = UNSIGNED
     elif verifier is None:
         status = NOT_REVERIFIED
@@ -277,11 +291,6 @@ def verify_facet(facet: A2ACardFacet, verifier: CardVerifier | None = None) -> C
         except Exception as exc:  # noqa: BLE001 - recorded, never raised
             signature_ok = False
             status = f"signature verification error: {exc}"
-    block_matches = (
-        None
-        if facet.signature_digest is None
-        else signature_block_digest(facet.card) == facet.signature_digest
-    )
     return CardVerification(
         recorded_fingerprint=facet.card_fingerprint,
         observed_fingerprint=observed,

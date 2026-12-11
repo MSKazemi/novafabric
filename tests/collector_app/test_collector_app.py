@@ -216,22 +216,67 @@ def test_default_accumulator_uses_duckdb_when_no_clickhouse_url(
     assert hasattr(acc, "ingest_capsule_events")
 
 
-def test_default_accumulator_falls_back_when_clickhouse_not_installed(
+def test_default_accumulator_refuses_when_clickhouse_not_installed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("NOVA_CLICKHOUSE_URL", "clickhouse://localhost:9000")
-    import sys
-    # Simulate clickhouse_connect not installed by temporarily hiding the module
-    real_module = sys.modules.pop(
-        "novafabric.evidence_fabric.clickhouse_accumulator", None
-    )
-    try:
-        # Force re-import path by clearing cached factory module state
-        from novafabric.collector_app.app import _default_accumulator
+    """Owner decision A24: a configured ClickHouse sink that cannot be used is an error.
 
-        acc = _default_accumulator()
-        # Should fall back to DuckDB
-        assert hasattr(acc, "ingest_capsule_events")
-    finally:
-        if real_module is not None:
-            sys.modules["novafabric.evidence_fabric.clickhouse_accumulator"] = real_module
+    The factory used to fall back to an in-memory DuckDB and answer 200, so every
+    event meant for ClickHouse was lost on restart.
+    """
+    from novafabric.collector_app.app import (
+        ClickHouseNotInstalledError,
+        _default_accumulator,
+    )
+    from novafabric.evidence_fabric import clickhouse_accumulator
+
+    monkeypatch.setenv("NOVA_CLICKHOUSE_URL", "clickhouse://localhost:9000")
+    # Simulate clickhouse-connect not installed (the accumulator's own import gate).
+    monkeypatch.setattr(clickhouse_accumulator, "_CH_AVAILABLE", False)
+
+    with pytest.raises(ClickHouseNotInstalledError, match=r"novafabric\[clickhouse\]") as info:
+        _default_accumulator()
+    assert "NOVA_CLICKHOUSE_URL" in str(info.value)
+    assert isinstance(info.value.__cause__, ImportError)
+
+
+def test_create_collector_app_refuses_to_start_without_clickhouse_connect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from novafabric.collector_app.app import ClickHouseNotInstalledError
+    from novafabric.evidence_fabric import clickhouse_accumulator
+
+    monkeypatch.setenv("NOVA_CLICKHOUSE_URL", "http://clickhouse:8123")
+    monkeypatch.setattr(clickhouse_accumulator, "_CH_AVAILABLE", False)
+
+    with pytest.raises(ClickHouseNotInstalledError):
+        create_collector_app()
+
+
+def test_an_injected_accumulator_needs_no_clickhouse_connect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The refusal is about the env-selected sink only; a caller-supplied one is used as is."""
+    from novafabric.evidence_fabric import clickhouse_accumulator
+
+    monkeypatch.setenv("NOVA_CLICKHOUSE_URL", "http://clickhouse:8123")
+    monkeypatch.setattr(clickhouse_accumulator, "_CH_AVAILABLE", False)
+    acc = _mock_accumulator()
+
+    app = create_collector_app(accumulator=acc)
+
+    assert app is not None
+
+
+def test_empty_clickhouse_url_keeps_the_in_memory_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An empty value is "not configured", as before: no refusal, DuckDB in memory."""
+    from novafabric.collector_app.app import _default_accumulator
+    from novafabric.evidence_fabric import clickhouse_accumulator
+    from novafabric.evidence_fabric.duckdb_accumulator import DuckDBAccumulator
+
+    monkeypatch.setenv("NOVA_CLICKHOUSE_URL", "")
+    monkeypatch.setattr(clickhouse_accumulator, "_CH_AVAILABLE", False)
+
+    assert isinstance(_default_accumulator(), DuckDBAccumulator)

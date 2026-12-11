@@ -40,7 +40,8 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime, timedelta, timezone
+import re
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -89,6 +90,27 @@ class EuAiActConfig:
         )
 
 
+#: Words that, next to ``human`` in a tool name, name a human-oversight step.
+_OVERSIGHT_WORDS = frozenset({
+    "approval", "approve", "ask", "confirm", "confirmation", "escalate", "escalation",
+    "feedback", "handoff", "help", "input", "intervention", "loop", "oversight", "review",
+    "reviewer", "transfer", "verification", "verify",
+})
+
+
+def _names_human_oversight(tool_name: object) -> bool:
+    """Whether *tool_name* names a human-oversight step.
+
+    Whole words only (``snake_case``, ``kebab-case`` or ``camelCase``): the tool is
+    called ``human``, or has the word ``human`` and an oversight word. A substring
+    test counted ``humanize_text`` as a human review of the run.
+    """
+    if not isinstance(tool_name, str):
+        return False
+    words = [w.lower() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+", tool_name)]
+    return words == ["human"] or ("human" in words and not _OVERSIGHT_WORDS.isdisjoint(words))
+
+
 def infer_logging_event_types(meta: dict[str, Any], capsule_dir: Path) -> list[str]:
     """Map capsule content to Art.12 logging event type taxonomy.
 
@@ -97,12 +119,12 @@ def infer_logging_event_types(meta: dict[str, Any], capsule_dir: Path) -> list[s
         capsule_dir: Path to the capsule directory (for presence checks).
 
     Returns:
-        Non-empty list of logging event type strings.
+        List of logging event type strings, empty when the capsule records none of them.
     """
     types: list[str] = []
 
     # Every capsule with a timestamp represents an interaction
-    if meta.get("created_at"):
+    if _parse_capsule_created_at(meta) is not None:
         types.append("interaction_timestamp")
 
     # model-calls.jsonl present → output_record. A stream that is present but
@@ -116,7 +138,7 @@ def infer_logging_event_types(meta: dict[str, Any], capsule_dir: Path) -> list[s
     ):
         types.append("output_record")
 
-    # tool-calls.jsonl with human_approval tool present → human_review_event
+    # tool-calls.jsonl with a human-oversight tool present → human_review_event
     tool_calls_text = read_required_capsule_member(
         capsule_dir / "tool-calls.jsonl", operation="compliance export"
     )
@@ -126,12 +148,11 @@ def infer_logging_event_types(meta: dict[str, Any], capsule_dir: Path) -> list[s
             continue
         try:
             call = json.loads(raw)
-            if "human" in call.get("tool_name", "").lower() or \
-               call.get("tool_name") == "human_approval":
-                types.append("human_review_event")
-                break
         except json.JSONDecodeError:
-            pass
+            continue
+        if isinstance(call, dict) and _names_human_oversight(call.get("tool_name")):
+            types.append("human_review_event")
+            break
 
     # evidence.json with input classification present → input_classification
     evidence_path = capsule_dir / "evidence.json"
@@ -146,7 +167,7 @@ def infer_logging_event_types(meta: dict[str, Any], capsule_dir: Path) -> list[s
         except (OSError, json.JSONDecodeError):
             pass
 
-    return types or ["interaction_timestamp"]
+    return types
 
 
 def _parse_capsule_created_at(meta: dict[str, Any]) -> datetime | None:
@@ -160,6 +181,31 @@ def _parse_capsule_created_at(meta: dict[str, Any]) -> datetime | None:
         return dt
     except ValueError:
         return None
+
+
+def parse_range_bound(value: str, *, end: bool = False) -> datetime:
+    """Parse an ISO 8601 ``--from`` / ``--to`` value into a UTC instant.
+
+    A time without an offset is UTC; an explicit offset is converted. A date without a time
+    means the whole day, so with ``end=True`` it is that day's last microsecond.
+
+    Raises:
+        ValueError: *value* is not an ISO 8601 date or datetime, or its offset puts it
+            outside the years a datetime can hold.
+    """
+    text = value.rstrip("Z")
+    try:
+        day = date.fromisoformat(text)
+    except ValueError:
+        parsed = datetime.fromisoformat(text)
+    else:
+        parsed = datetime.combine(day, time.max if end else time.min)
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    try:
+        return parsed.astimezone(timezone.utc)
+    except OverflowError as exc:
+        raise ValueError(f"date is out of range once converted to UTC: {value!r}") from exc
 
 
 class EuAiActExporter:

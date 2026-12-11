@@ -36,16 +36,19 @@ MAX_CONTENT_CHARS = 4000
 
 
 def redact_text(text: str, *, strategy: str = "mask") -> str:
-    """Apply the ADR-0009 secret-redaction rules to *text* (reuses `capture.secrets`)."""
-    from novafabric.capture.secrets import _RULES, _replacement
+    """Apply the ADR-0009 secret-redaction rules to *text* (reuses `capture.secrets`).
+
+    Each rule is applied exactly as the capsule sealer applies it: a rule with a
+    ``secret_group`` replaces only that group, so the anchoring context (a key name
+    such as ``AWS_SECRET_ACCESS_KEY=``) stays, and the ``hash`` strategy hashes the
+    secret alone. Replacing the whole match dropped that context and made the hash
+    disagree with the capsule's redaction proof.
+    """
+    from novafabric.capture.secrets import _RULES, _sub_rule
 
     redacted = text
     for rule in _RULES:
-        rule_id = rule["id"]
-        redacted = rule["pattern"].sub(
-            lambda m, rid=rule_id: _replacement(rid, strategy, m.group()),
-            redacted,
-        )
+        redacted = _sub_rule(rule, redacted, strategy)
     return redacted
 
 

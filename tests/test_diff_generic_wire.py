@@ -133,6 +133,47 @@ def test_a_non_json_reply_is_compared_as_text(tmp_path: Path) -> None:
     assert pair["response_changed"] is True
 
 
+def _deep_sse(leaf: str, depth: int = 5000) -> str:
+    # Deeper than the Python recursion limit: json.loads or _strip raises RecursionError,
+    # which the SSE path did not catch, so `nova diff` crashed with a traceback.
+    return f"data: {'[' * depth}{json.dumps(leaf)}{']' * depth}\n\ndata: [DONE]\n\n"
+
+
+def test_a_deeply_nested_stream_event_is_compared_as_text(tmp_path: Path) -> None:
+    same = _pair(
+        tmp_path,
+        _wire(_deep_sse("x"), content_type="text/event-stream"),
+        _wire(_deep_sse("x"), content_type="text/event-stream"),
+    )
+    assert same["changed"] is False, same
+    other = DiffEngine().compare(
+        _capsule(tmp_path, "d-a", _wire(_deep_sse("x"), content_type="text/event-stream")),
+        _capsule(tmp_path, "d-b", _wire(_deep_sse("y"), content_type="text/event-stream")),
+    ).model_call_pairs[0]
+    assert other["response_changed"] is True
+
+
+def test_a_shallow_stream_event_is_still_stripped(tmp_path: Path) -> None:
+    # Edge: the fallback is for unparseable depth only; a normal event still drops its id.
+    def sse(rid: str) -> str:
+        return f"data: {json.dumps({'id': rid, 'v': [[['ok']]]})}\n\n"
+
+    pair = _pair(
+        tmp_path,
+        _wire(sse("a"), content_type="text/event-stream"),
+        _wire(sse("b"), content_type="text/event-stream"),
+    )
+    assert pair["changed"] is False, pair
+
+
+def test_assert_no_regressions_on_a_deep_stream_exits_cleanly(tmp_path: Path) -> None:
+    a = _capsule(tmp_path, "dc-a", _wire(_deep_sse("x"), content_type="text/event-stream"))
+    b = _capsule(tmp_path, "dc-b", _wire(_deep_sse("y"), content_type="text/event-stream"))
+    result = runner.invoke(app, ["diff", str(a), str(b), "--assert-no-regressions"])
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit)
+
+
 def test_a_different_request_body_is_a_changed_request(tmp_path: Path) -> None:
     a = _wire(_chat("x"), request_body='{"model":"fake","messages":[{"role":"user","content":"q"}]}')
     b = _wire(_chat("x"), request_body='{"model":"fake","messages":[{"role":"user","content":"r"}]}')

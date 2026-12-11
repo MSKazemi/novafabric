@@ -103,9 +103,9 @@ def build_analytics_router(
     # Watermark cache (ADR-0199 rule 3): the aggregate pass reads every row's
     # (bucket, duration) pair — ~O(rows) per request. The dashboard polls the
     # same window every 30s against data that rarely changed, so key the
-    # computed payload by a cheap (COUNT(*), MAX(created_at)) watermark and
-    # skip the heavy pass when it matches. Bounded size; per-app closure.
-    _cache: dict[tuple[str | None, str | None], tuple[tuple[int, str | None], dict[str, Any]]] = {}
+    # computed payload by a one-row watermark over the window and skip the
+    # heavy pass when it matches. Bounded size; per-app closure.
+    _cache: dict[tuple[str | None, str | None], tuple[tuple[Any, ...], dict[str, Any]]] = {}
     _CACHE_MAX = 32
 
     def _on_disk() -> int | None:
@@ -193,6 +193,9 @@ def build_analytics_router(
             )
 
         from novafabric.registry.runs_cache import (  # noqa: PLC0415
+            _window_where as window_where,
+        )
+        from novafabric.registry.runs_cache import (  # noqa: PLC0415
             aggregate_runs_daily,
             durations_by_bucket,
         )
@@ -205,21 +208,24 @@ def build_analytics_router(
                 ensure_runs_cache(conn)
                 indexed_total = int(conn.execute("SELECT COUNT(*) FROM runs_cache").fetchone()[0])
 
-                # Cheap indexed watermark; on a hit, skip the O(rows) pass.
-                where = []
-                params: list[str] = []
-                if since:
-                    where.append("created_at >= ?")
-                    params.append(since)
-                if until:
-                    where.append("created_at <= ?")
-                    params.append(until)
-                where_sql = f"WHERE {' AND '.join(where)}" if where else ""
-                count, max_created = conn.execute(
-                    f"SELECT COUNT(*), MAX(created_at) FROM runs_cache {where_sql}",
-                    params,
-                ).fetchone()
-                watermark = (int(count), max_created)
+                # One-row watermark; on a hit, skip the O(rows) pass. It uses
+                # the aggregation's own window (a bare ``until`` covers its
+                # day), and sums what the payload reports, so a row rewritten
+                # in place (reindex, re-ingest) is a miss too.
+                where_sql, params = window_where(since, until)
+                watermark = tuple(
+                    conn.execute(
+                        f"""
+                        SELECT COUNT(*), MAX(created_at),
+                               SUM(CASE WHEN {_FAILED_STATUSES_SQL} THEN 1 ELSE 0 END),
+                               SUM(model_call_count), SUM(tool_call_count),
+                               SUM(duration_ms), SUM(duration_ms * duration_ms),
+                               MAX(duration_ms)
+                        FROM runs_cache WHERE {where_sql}
+                        """,
+                        params,
+                    ).fetchone()
+                )
                 cached = _cache.get((since, until))
                 if cached is not None and cached[0] == watermark:
                     return cached[1], indexed_total

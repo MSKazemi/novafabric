@@ -131,6 +131,31 @@ Two non-obvious limits at the top end:
 | Migration | — | `nova migrate-to-postgres` (idempotent; the SQLite file is never modified) |
 | Query latency | — | **Not measured.** `docs/releases/v0.24.0.md` names a `query_runs` p99 ≤ 200 ms test, but `tests/metadata_store/test_scale_migration.py` today gates only a 100 K-row SQLite insert at < 30 s; no test gates `query_runs` latency |
 
+### Query timeout (experimental)
+
+**Status: experimental** (unreleased). Queries that take user input on Postgres
+run under a `statement_timeout`, so one slow request cannot hold a primary
+connection indefinitely:
+
+| Path | What is bounded |
+|---|---|
+| `PostgresMetadataStore` (server mode, `NOVAFABRIC_METADATA_BACKEND=postgres`) | every statement inside a tenant context, pooled or not; `bootstrap()` is not |
+| `PostgresLineageStore`, `AGELineageStore` (Python API) | every read (`provenance`, `blast_radius`, `replay_chain` and the start-node lookup); `insert` and the constructor's DDL are not |
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `NOVAFABRIC_PG_STATEMENT_TIMEOUT_MS` | `30000` | Milliseconds. `0` turns the bound off. A value that is not a non-negative integer logs a warning and uses the default |
+| `statement_timeout_ms=` (constructor argument on the three classes) | `None`, which means the variable above | Overrides the variable for that instance; a negative value raises `ValueError` |
+
+The bound is set with `SET LOCAL statement_timeout` inside each transaction, so it
+never outlives a request on a pooled or PgBouncer (transaction mode) connection. It
+never loosens a tighter value: when the role or database already has a smaller
+non-zero `statement_timeout`, that value stays in force. A cancelled query raises
+`MetadataQueryTimeoutError` or `LineageQueryTimeoutError` (both subclasses of
+`StatementTimeoutError`), and the message carries neither the SQL nor the driver
+error. The server does not yet map `MetadataQueryTimeoutError` to its own HTTP
+status, so a timed-out API request answers like any other server error.
+
 Postgres capacity itself (connections, WAL, vacuum) is standard Postgres
 operations — NovaFabric adds no special requirements
 ([Backup & Restore Runbook](backup-restore.md) §1.2).

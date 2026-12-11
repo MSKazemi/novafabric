@@ -1,0 +1,3 @@
+# For an isolated demo environment only. NovaFabric itself does not depend on Airflow.
+# Install with Airflow's constraints file; see README.md.
+apache-airflow==3.4.0

@@ -124,7 +124,11 @@ $ nova drift detect drift.json
 - **A malformed line in `tool-calls.jsonl` is refused, not skipped.** The conformance reader
   next door skips one, and is right to — a single bad line should not fail a summary. Here it
   would silently drop a step from the trajectory, and a fingerprint missing a step still looks
-  like a perfectly good fingerprint.
+  like a perfectly good fingerprint. A `tool-calls.jsonl` that is a symlink, a special file or
+  not UTF-8 is refused the same way, and a link is never followed out of the capsule.
+- **An unreadable capsule is a clean error.** A manifest the scanner cannot read (no parsable
+  `created_at`, invalid JSON/YAML) exits `2` with `Could not collect: …` naming the capsule,
+  rather than a traceback.
 - The `kind` is **derived** from the dimension: `score:<name>` is NF-151 output-drift, while
   cost, tokens, latency and `model-calls` are NF-152 behavioral-drift. Letting a caller label a
   cost distribution as output-drift would file the evidence under a claim it does not support.
@@ -152,8 +156,10 @@ Two record kinds:
   `{metric, statistic: psi|ks, baseline: [...], window: [...], threshold,
   window_meta: {from, to, run_ids}, baseline_id?}`;
 - `kind: "behavioral"` — behavioral drift (cost/tokens per run, tool-call
-  mix): `{dimension, distance, baseline, window, threshold}` — mappings use
-  Jensen–Shannon, numeric sequences use `psi`/`ks`.
+  mix): `{dimension, distance?, baseline, window, threshold}` — mappings use
+  Jensen–Shannon, numeric sequences use `psi`/`ks` (default `psi`). The record
+  names the statistic actually computed; a `distance` other than
+  `jensen-shannon` for mappings is refused (exit `2`).
 
 ```bash
 $ cat drift.json
@@ -208,7 +214,8 @@ flagged.
 Given a drift, diffs the lineage-provenance ancestors of a **baseline** run
 against a **drifted** run — which `model`, `prompt`, `tool`, or `dataset`
 ref changed between the two (the compared kinds are configurable via
-`kinds`).
+`kinds`). An empty `kinds` list is refused (exit `2`): with nothing compared,
+the answer would always be `no_change`.
 
 Input: `{"baseline": [{kind, ref}], "drifted": [{kind, ref}], "kinds"?}`.
 

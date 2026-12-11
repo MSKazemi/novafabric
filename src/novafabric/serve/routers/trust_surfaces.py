@@ -22,6 +22,7 @@ hold no state of their own.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -65,33 +66,29 @@ def build_trust_surfaces_router(
         """Field-protection overlay for one capsule (ADR-0174).
 
         Paths and states only — a field **value** is never returned
-        (ADR-0009). A capsule captured without the masking pipeline yields an
-        empty report rather than a 404: "nothing was scanned" is a real
-        answer, not a missing resource.
+        (ADR-0009). A capsule with no redaction proof yields an empty report
+        rather than a 404: "nothing was scanned" is a real answer, not a missing
+        resource. A proof that is present and unreadable, and every recorded
+        masker error, is reported in ``masking_failures``.
         """
         from novafabric.masking.xray import (
             build_field_xray,
-            field_states_from_findings,
+            build_proof_xray,
+            unreadable_proof_xray,
         )
 
         cdir = resolve_capsule(run_id, capsule_dir)
-        proof_path = cdir / "redaction-proof.json"
-        findings: list[Any] = []
-        if proof_path.is_file():
-            try:
-                proof = json.loads(
-                    read_capsule_text(cdir, "redaction-proof.json", operation="nova serve")
-                )
-                if isinstance(proof, dict):
-                    findings = proof.get("findings") or []
-            except (OSError, ValueError, CapsuleEntryError):
-                # An unreadable proof is reported as "nothing scanned" rather
-                # than a 500: a malformed sidecar must not take the capsule
-                # detail view down.
-                findings = []
-        report = build_field_xray(
-            field_states_from_findings(findings), capsule_id=run_id
-        )
+        if not os.path.lexists(cdir / "redaction-proof.json"):
+            return build_field_xray([], capsule_id=run_id).model_dump(mode="json")
+        try:
+            proof = json.loads(
+                read_capsule_text(cdir, "redaction-proof.json", operation="nova serve")
+            )
+            report = build_proof_xray(proof, capsule_id=run_id)
+        except (OSError, ValueError, RecursionError, CapsuleEntryError):
+            # Not a 500: a bad sidecar must not take the capsule detail view
+            # down. Not an empty report either: that reads as nothing to hide.
+            report = unreadable_proof_xray(run_id)
         return report.model_dump(mode="json")
 
     return router

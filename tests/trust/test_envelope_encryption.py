@@ -35,6 +35,7 @@ from novafabric.trust.envelope_encryption import (
     BlobAuthenticationError,
     CiphertextIntegrityError,
     DekUnwrapError,
+    DekWrapError,
     EncryptedBlob,
     ShreddedBlobError,
     decrypt_blob,
@@ -87,6 +88,57 @@ def test_cloud_backend_unwrap_failure_becomes_dek_unwrap_error() -> None:
     blob = encrypt_blob(PLAINTEXT, backend=_FlakyCloudBackend())
     with pytest.raises(DekUnwrapError):
         decrypt_blob(blob, backend=_FlakyCloudBackend())
+
+
+class _WrapFailsCloudBackend(_FlakyCloudBackend):
+    def wrap_key(self, plaintext_key: bytes) -> bytes:
+        raise _CloudKmsError("KMS Encrypt failed: AccessDeniedException")
+
+
+class TestWrapFailureIsNamed:
+    """A KEK that cannot be used on the write path raises DekWrapError, not a raw error."""
+
+    def _local(self, tmp_path: Path, kek: bytes | None) -> LocalSigningBackend:
+        kek_path = tmp_path / "kek.bin"
+        if kek is not None:
+            kek_path.write_bytes(kek)
+        return LocalSigningBackend(tmp_path / "k.pem", tmp_path / "c.pem", kek_path=kek_path)
+
+    def test_missing_kek_file_is_dek_wrap_error(self, tmp_path: Path) -> None:
+        with pytest.raises(DekWrapError, match="FileNotFoundError") as excinfo:
+            encrypt_blob(PLAINTEXT, backend=self._local(tmp_path, None))
+        assert isinstance(excinfo.value.__cause__, FileNotFoundError)
+
+    def test_wrong_length_kek_file_is_dek_wrap_error(self, tmp_path: Path) -> None:
+        with pytest.raises(DekWrapError, match="ValueError"):
+            encrypt_blob(PLAINTEXT, backend=self._local(tmp_path, b"\x42" * 16))
+
+    def test_non_hex_64_char_kek_names_type_but_not_bytes(self, tmp_path: Path) -> None:
+        # 64 ASCII chars that are not hex: bytes.fromhex raises ValueError.
+        with pytest.raises(DekWrapError) as excinfo:
+            encrypt_blob(PLAINTEXT, backend=self._local(tmp_path, b"z" * 64))
+        assert "zzzz" not in str(excinfo.value)
+
+    def test_non_ascii_kek_message_quotes_no_key_byte(self, tmp_path: Path) -> None:
+        # 40 bytes of 0xfe: not 32 raw bytes, and the ASCII decode fails.
+        with pytest.raises(DekWrapError, match="UnicodeDecodeError") as excinfo:
+            encrypt_blob(PLAINTEXT, backend=self._local(tmp_path, b"\xfe" * 40))
+        assert "0xfe" not in str(excinfo.value)
+
+    def test_cloud_wrap_failure_is_dek_wrap_error(self) -> None:
+        with pytest.raises(DekWrapError, match="_CloudKmsError") as excinfo:
+            encrypt_blob(PLAINTEXT, backend=_WrapFailsCloudBackend())
+        assert "AccessDenied" not in str(excinfo.value)
+
+    def test_good_kek_still_round_trips(self, tmp_path: Path) -> None:
+        backend = self._local(tmp_path, b"\x42" * 32)
+        blob = encrypt_blob(PLAINTEXT, backend=backend, object_id="o")
+        assert decrypt_blob(blob, backend=backend, object_id="o") == PLAINTEXT
+
+    def test_backend_without_kek_path_still_not_implemented(self, tmp_path: Path) -> None:
+        backend = LocalSigningBackend(tmp_path / "k.pem", tmp_path / "c.pem")
+        with pytest.raises(NotImplementedError, match="kek_path"):
+            encrypt_blob(PLAINTEXT, backend=backend)
 
 
 # ---------------------------------------------------------------------------

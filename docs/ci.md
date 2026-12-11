@@ -88,7 +88,7 @@ listed are the values after this change.
 The `ci-green` jobs in the four release workflows are reusable-workflow calls. GitHub does not allow
 `timeout-minutes` on such a call; the 110-minute cap lives in the called job.
 
-**Toolchain versions.** Go is pinned exactly (`GO_VERSION: "1.26.11"` in `collector-ci.yml`) and so
+**Toolchain versions.** Go is pinned exactly (`GO_VERSION: "1.26.12"` in `collector-ci.yml`) and so
 is Helm (`v3.22.1`, the same in every workflow that installs it; a test keeps them equal). Python is pinned to a minor version (`"3.12"`): the patch level floats with the
 runner's tool cache (3.12.16 on 2026-11-27). Node is `"22"` with `check-latest: true`, so it floats
 on purpose, to pick up security releases. `uv` is pinned exactly: every `setup-uv` step sets

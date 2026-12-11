@@ -26,12 +26,15 @@ from typing import Any, Optional
 
 import typer
 import yaml
+from pydantic import ValidationError
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from novafabric import _paths as _nf_paths
 from novafabric._capsule_fs import read_required_capsule_member
 from novafabric.governance import AISystemRecord, ClassificationResult, RiskTierClassifier
+from novafabric.governance.capsule_record import CapsuleSystemError, record_from_manifest
 from novafabric.governance.classifier import _DEFAULT_VOCAB_DIR
 
 app = typer.Typer(
@@ -57,12 +60,35 @@ _IMPACT_COLOUR: dict[str, str] = {
 }
 
 
+def _refuse(message: str) -> typer.Exit:
+    """Report unusable input. Exit 2: exit 1 is the "prohibited tier" verdict."""
+    console.print(f"x {message}", markup=False, highlight=False)
+    return typer.Exit(code=2)
+
+
+def _load_yaml(text: str | bytes, source: str) -> Any:
+    try:
+        return yaml.safe_load(text)
+    except (yaml.YAMLError, ValueError) as exc:  # ValueError: bad UTF-8, bad date
+        mark = getattr(exc, "problem_mark", None)
+        where = f" (line {mark.line + 1})" if mark is not None else ""
+        raise _refuse(f"{source} is not valid YAML{where}.") from exc
+
+
+def _build_record(data: dict[str, Any]) -> AISystemRecord:
+    try:
+        return AISystemRecord.model_validate(data)
+    except ValidationError as exc:
+        fields = ", ".join(sorted({str(e["loc"][0]) for e in exc.errors() if e["loc"]}))
+        raise _refuse(f"Invalid input field(s): {fields}") from exc
+
+
 def _render_result(result: ClassificationResult, name: str) -> None:
     """Render a :class:`ClassificationResult` as a rich table."""
     tier_colour = _TIER_COLOUR.get(result.eu_ai_act_tier, "white")
     impact_colour = _IMPACT_COLOUR.get(result.nist_rmf_impact, "white")
 
-    table = Table(title=f"Risk Classification — {name}", show_header=True)
+    table = Table(title=f"Risk Classification — {escape(name)}", show_header=True)
     table.add_column("Framework", style="bold")
     table.add_column("Result")
 
@@ -74,7 +100,7 @@ def _render_result(result: ClassificationResult, name: str) -> None:
 
     if result.eu_ai_act_annex_iii_items:
         items_text = "\n".join(
-            f"  [{i.item_id}] {i.description}" for i in result.eu_ai_act_annex_iii_items
+            escape(f"  [{i.item_id}] {i.description}") for i in result.eu_ai_act_annex_iii_items
         )
         table.add_row("EU AI Act — Matched Items", items_text)
 
@@ -92,7 +118,7 @@ def _render_result(result: ClassificationResult, name: str) -> None:
     console.print(table)
     console.print()
     console.print("[bold]Rationale[/bold]")
-    console.print(result.rationale)
+    console.print(result.rationale, markup=False)
 
 
 @app.command("run")
@@ -162,10 +188,13 @@ def classify_run(
     """
     if input is not None:
         if not input.exists():
-            console.print(f"[red]x[/red] File not found: {input}")
+            console.print(f"[red]x[/red] File not found: {escape(str(input))}")
             raise typer.Exit(code=2)
-        with open(input) as fh:
-            data = yaml.safe_load(fh)
+        try:
+            raw = input.read_bytes()
+        except OSError as exc:
+            raise _refuse(f"Cannot read {input}: {exc.strerror}") from exc
+        data = _load_yaml(raw, str(input))
         if not isinstance(data, dict):
             console.print("[red]x[/red] Input YAML did not parse as a mapping.")
             raise typer.Exit(code=2)
@@ -178,7 +207,18 @@ def classify_run(
             data["deployment_context"] = context
         if description is not None:
             data["description"] = description
-        record = AISystemRecord.model_validate(data)
+        # A key the record does not have is a description we would silently
+        # drop (``uses_biometric``), and the result would read as a clean tier.
+        unknown = sorted(str(k) for k in data if k not in AISystemRecord.model_fields)
+        if unknown:
+            console.print(
+                f"x Unknown field(s) in {input}: {', '.join(unknown)}. "
+                f"Known fields: {', '.join(AISystemRecord.model_fields)}",
+                markup=False,
+                highlight=False,
+            )
+            raise typer.Exit(code=2)
+        record = _build_record(data)
     else:
         # Build from flags — all three required
         missing = []
@@ -195,16 +235,18 @@ def classify_run(
             )
             raise typer.Exit(code=2)
 
-        record = AISystemRecord(
-            name=name,  # type: ignore[arg-type]
-            description=description or f"{name} operating in {domain}",
-            use_case_domain=domain,  # type: ignore[arg-type]
-            deployment_context=context,  # type: ignore[arg-type]
-            uses_biometrics=uses_biometrics,
-            affects_fundamental_rights=affects_rights,
-            is_general_purpose=is_general_purpose,
-            operator_role=role,  # type: ignore[arg-type]
-            subject_count_estimate=subject_count,
+        record = _build_record(
+            {
+                "name": name,
+                "description": description or f"{name} operating in {domain}",
+                "use_case_domain": domain,
+                "deployment_context": context,
+                "uses_biometrics": uses_biometrics,
+                "affects_fundamental_rights": affects_rights,
+                "is_general_purpose": is_general_purpose,
+                "operator_role": role,
+                "subject_count_estimate": subject_count,
+            }
         )
 
     classifier = RiskTierClassifier()
@@ -290,8 +332,9 @@ def from_capsule(
 ) -> None:
     """Classify an AI system from captured capsule metadata.
 
-    Extracts system description fields from a capsule and runs them through
-    the risk-tier classifier.
+    Reads the ``asset`` block of the capsule's ``capsule.yaml``. ``asset.domain``
+    and ``asset.description`` are required: without them the command exits 2 and
+    classifies nothing. ``nova capture`` does not write this block.
 
     Scope: single capsule.
 
@@ -302,7 +345,7 @@ def from_capsule(
     """
     capsule_dir = _resolve_capsule(capsule_id, data_dir)
     if not capsule_dir.exists():
-        console.print(f"[red]x[/red] Capsule directory not found: {capsule_dir}")
+        console.print(f"[red]x[/red] Capsule directory not found: {escape(str(capsule_dir))}")
         raise typer.Exit(code=2)
 
     # Present but unusable (a link, FIFO, directory): CapsuleRequiredFileError
@@ -311,29 +354,19 @@ def from_capsule(
         capsule_dir / "capsule.yaml", operation="nova classify"
     )
     if manifest_text is None:
-        console.print(f"[red]x[/red] capsule.yaml not found in: {capsule_dir}")
+        console.print(f"[red]x[/red] capsule.yaml not found in: {escape(str(capsule_dir))}")
         raise typer.Exit(code=2)
 
-    manifest = yaml.safe_load(manifest_text)
+    manifest = _load_yaml(manifest_text, "capsule.yaml")
 
     if not isinstance(manifest, dict):
         console.print("[red]x[/red] capsule.yaml did not parse as a mapping.")
         raise typer.Exit(code=2)
 
-    # Extract what we can from the capsule manifest
-    asset_meta: dict[str, Any] = manifest.get("asset", {}) or {}
-    run_id: str = str(manifest.get("run_id", capsule_dir.name))
-    sys_name: str = str(asset_meta.get("name", run_id))
-    sys_desc: str = str(asset_meta.get("description", f"AI system from capsule {run_id}"))
-    domain: str = str(asset_meta.get("domain", "general"))
-    context: str = str(asset_meta.get("deployment_context", asset_meta.get("use_case", domain)))
-
-    record = AISystemRecord(
-        name=sys_name,
-        description=sys_desc,
-        use_case_domain=domain,
-        deployment_context=context,
-    )
+    try:
+        record = record_from_manifest(manifest, str(manifest.get("run_id", capsule_dir.name)))
+    except CapsuleSystemError as exc:
+        raise _refuse(str(exc)) from exc
 
     classifier = RiskTierClassifier()
     result = classifier.classify(record)
@@ -342,7 +375,7 @@ def from_capsule(
     if output_json:
         typer.echo(result.model_dump_json(indent=2))
     else:
-        _render_result(result, sys_name)
+        _render_result(result, record.name)
 
     if result.eu_ai_act_tier == "prohibited":
         raise typer.Exit(code=1)

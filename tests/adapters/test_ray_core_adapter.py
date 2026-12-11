@@ -1,0 +1,308 @@
+"""``novafabric.adapters.ray_core`` (experimental). The live cases need Ray; the rest do not."""
+from __future__ import annotations
+
+import asyncio
+import inspect
+import json
+import os
+import subprocess
+import sys
+from collections.abc import Iterator
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import jsonschema
+import pytest
+import yaml
+
+from novafabric.adapters import ray_core
+from novafabric.adapters.ray_core import (
+    EXTENSION_KEY,
+    RayInvocation,
+    capture_task,
+    child_invocation,
+    new_invocation,
+)
+
+_SCHEMA = (
+    Path(__file__).resolve().parents[2]
+    / "src" / "novafabric" / "schemas" / "run-capsule.schema.json"
+)
+
+
+def _capsules(store: Path) -> dict[str, dict[str, Any]]:
+    """Manifests by ``metadata.run_name``, each checked against the capsule schema."""
+    schema = json.loads(_SCHEMA.read_text())
+    found: dict[str, dict[str, Any]] = {}
+    for path in sorted(store.glob("*/capsule.yaml")):
+        manifest = yaml.safe_load(path.read_text())
+        jsonschema.validate(manifest, schema)
+        found[manifest["metadata"]["run_name"]] = manifest
+    return found
+
+
+def test_a_call_writes_one_capsule_and_returns_the_result(tmp_path: Path) -> None:
+    @capture_task("double", data_dir=tmp_path)
+    def double(x: int) -> int:
+        return x * 2
+
+    context = new_invocation()
+    assert double(21, nova_context=context) == 42
+    manifest = _capsules(tmp_path)["double"]
+    assert manifest["status"] == "success"
+    assert manifest["metadata"]["framework"] == "ray"
+    facet = manifest["extensions"][EXTENSION_KEY]
+    assert facet["logical_id"] == context.logical_id
+    assert facet["logical_id_source"] == "caller"
+    assert "parent_run_id" not in facet
+    assert "process_invocation" not in manifest.get("facets", {})
+
+
+def test_two_attempts_share_the_logical_id_and_not_the_run_id(tmp_path: Path) -> None:
+    @capture_task("flaky", data_dir=tmp_path)
+    def flaky() -> None:
+        raise RuntimeError("boom")
+
+    context = new_invocation()
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="boom"):
+            flaky(nova_context=context)
+    manifests = [yaml.safe_load(p.read_text()) for p in tmp_path.glob("*/capsule.yaml")]
+    assert len({m["run_id"] for m in manifests}) == 2
+    assert {m["status"] for m in manifests} == {"failure"}
+    assert {m["extensions"][EXTENSION_KEY]["logical_id"] for m in manifests} == {
+        context.logical_id
+    }
+
+
+def test_without_a_context_the_logical_id_is_marked_as_generated(tmp_path: Path) -> None:
+    @capture_task("lonely", data_dir=tmp_path)
+    def lonely() -> int:
+        return 1
+
+    lonely()
+    lonely(nova_context="not a context")  # type: ignore[call-arg]
+    facets = [
+        yaml.safe_load(p.read_text())["extensions"][EXTENSION_KEY]
+        for p in tmp_path.glob("*/capsule.yaml")
+    ]
+    assert [f["logical_id_source"] for f in facets] == ["generated_in_worker"] * 2
+
+
+def test_nested_calls_link_to_the_parent_and_leave_no_context_behind(tmp_path: Path) -> None:
+    @capture_task("child", data_dir=tmp_path)
+    def child() -> int:
+        return 1
+
+    @capture_task("parent", data_dir=tmp_path)
+    def parent() -> int:
+        return child(nova_context=child_invocation())
+
+    parent()
+    manifests = _capsules(tmp_path)
+    facet = manifests["child"]["extensions"][EXTENSION_KEY]
+    assert facet["parent_run_id"] == manifests["parent"]["run_id"]
+    assert facet["parent_resolution"] == "found_locally"
+    assert child_invocation().parent_run_id is None
+
+
+def test_a_parent_that_is_not_here_is_unresolved(tmp_path: Path) -> None:
+    @capture_task("orphan", data_dir=tmp_path)
+    def orphan() -> None:
+        return None
+
+    orphan(nova_context=new_invocation(parent_run_id="0" * 26))
+    facet = _capsules(tmp_path)["orphan"]["extensions"][EXTENSION_KEY]
+    assert facet["parent_resolution"] == "unresolved"
+
+
+def test_async_success_and_cancellation(tmp_path: Path) -> None:
+    @capture_task("quick", data_dir=tmp_path)
+    async def quick() -> int:
+        return 3
+
+    @capture_task("stuck", data_dir=tmp_path)
+    async def stuck() -> None:
+        await asyncio.sleep(30)
+
+    async def drive() -> None:
+        assert await quick() == 3
+        task = asyncio.ensure_future(stuck())
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(drive())
+    manifests = _capsules(tmp_path)
+    assert manifests["quick"]["status"] == "success"
+    assert manifests["stuck"]["status"] == "partial"
+
+
+def test_an_unusable_store_does_not_block_the_task(tmp_path: Path) -> None:
+    blocker = tmp_path / "file"
+    blocker.write_text("not a directory")
+
+    @capture_task("anyway", data_dir=blocker / "store")
+    def anyway() -> str:
+        return "ran"
+
+    assert anyway(nova_context=new_invocation()) == "ran"
+
+
+@pytest.mark.parametrize("bad", ["", "abc", "0" * 27, "../" + "0" * 23])
+def test_context_identifiers_are_bounded(bad: str) -> None:
+    with pytest.raises(ValueError):
+        RayInvocation(logical_id=bad)
+    with pytest.raises(ValueError):
+        new_invocation(parent_run_id=bad)
+
+
+def test_the_signature_ray_checks_accepts_the_context_argument() -> None:
+    def actor_method(self: object, x: int, **extra: int) -> None:
+        return None
+
+    wrapped = capture_task()(actor_method)
+    assert list(inspect.signature(wrapped).parameters) == [
+        "self", "x", "nova_context", "extra",
+    ]
+
+
+def test_generators_and_a_clashing_parameter_are_refused() -> None:
+    def gen() -> Iterator[int]:
+        yield 1
+
+    def clash(nova_context: int) -> None:
+        return None
+
+    with pytest.raises(TypeError):
+        capture_task()(gen)
+    with pytest.raises(ValueError):
+        capture_task()(clash)
+
+
+def test_runtime_facts_keep_only_what_ray_reports(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unavailable() -> str:
+        raise RuntimeError("no")
+
+    context = SimpleNamespace(
+        get_job_id=lambda: "01000000",
+        get_node_id=unavailable,
+        get_worker_id=lambda: "ab" * 28,
+        get_task_id=lambda: None,
+        get_actor_id=lambda: "cd" * 16,
+    )
+    fake = SimpleNamespace(is_initialized=lambda: True, get_runtime_context=lambda: context)
+    monkeypatch.setitem(sys.modules, "ray", fake)
+    assert ray_core._ray_facts() == {
+        "job_id": "01000000", "worker_id": "ab" * 28, "actor_id": "cd" * 16,
+    }
+
+
+def test_importing_the_adapter_does_not_import_ray(tmp_path: Path) -> None:
+    code = (
+        "import sys, novafabric.adapters.ray_core; "
+        "sys.exit(1 if 'ray' in sys.modules else 0)"
+    )
+    env = {**os.environ, "NOVAFABRIC_HOME": str(tmp_path)}
+    done = subprocess.run([sys.executable, "-c", code], env=env, timeout=60)
+    assert done.returncode == 0
+
+
+# ── live Ray ─────────────────────────────────────────────────────────────
+
+
+@pytest.fixture(scope="module")
+def ray_cluster() -> Iterator[Any]:
+    os.environ.setdefault("RAY_USAGE_STATS_ENABLED", "0")
+    ray = pytest.importorskip("ray")
+    ray.init(num_cpus=2, include_dashboard=False)
+    try:
+        yield ray
+    finally:
+        ray.shutdown()
+
+
+def test_live_task_nested_task_and_actors(ray_cluster: Any, tmp_path: Path) -> None:
+    ray = ray_cluster
+
+    @ray.remote
+    @capture_task("leaf", data_dir=tmp_path)
+    def leaf() -> int:
+        return 1
+
+    @ray.remote
+    @capture_task("root", data_dir=tmp_path)
+    def root() -> int:
+        return ray.get(leaf.remote(nova_context=child_invocation()))
+
+    @ray.remote
+    class Counter:
+        def __init__(self) -> None:
+            self.n = 0
+
+        @capture_task("incr", data_dir=tmp_path)
+        def incr(self) -> int:
+            self.n += 1
+            return self.n
+
+    @ray.remote
+    class Asyncer:
+        @capture_task("aincr", data_dir=tmp_path)
+        async def run(self) -> int:
+            return 5
+
+    assert ray.get(root.remote(nova_context=new_invocation())) == 1
+    counter = Counter.remote()
+    first, second = new_invocation(), new_invocation()
+    assert ray.get(counter.incr.remote(nova_context=first)) == 1
+    assert ray.get(counter.incr.remote(nova_context=second)) == 2
+    assert ray.get(Asyncer.remote().run.remote()) == 5
+
+    manifests = [yaml.safe_load(p.read_text()) for p in tmp_path.glob("*/capsule.yaml")]
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    for manifest in manifests:
+        by_name.setdefault(manifest["metadata"]["run_name"], []).append(manifest)
+    (leaf_facet,) = [m["extensions"][EXTENSION_KEY] for m in by_name["leaf"]]
+    assert leaf_facet["parent_run_id"] == by_name["root"][0]["run_id"]
+    assert leaf_facet["ray"]["task_id"]
+    incrs = [m["extensions"][EXTENSION_KEY] for m in by_name["incr"]]
+    assert {f["logical_id"] for f in incrs} == {first.logical_id, second.logical_id}
+    assert len({f["ray"]["actor_id"] for f in incrs}) == 1
+    assert len(by_name["aincr"]) == 1
+
+
+def test_live_retry_keeps_the_logical_id(ray_cluster: Any, tmp_path: Path) -> None:
+    ray = ray_cluster
+    marker = tmp_path / "attempted"
+    store = tmp_path / "store"
+
+    @ray.remote(max_retries=1, retry_exceptions=True)
+    @capture_task("once", data_dir=store)
+    def once() -> str:
+        if not marker.exists():
+            marker.write_text("x")
+            raise RuntimeError("first attempt")
+        return "ok"
+
+    context = new_invocation()
+    assert ray.get(once.remote(nova_context=context)) == "ok"
+    manifests = [yaml.safe_load(p.read_text()) for p in store.glob("*/capsule.yaml")]
+    assert sorted(m["status"] for m in manifests) == ["failure", "success"]
+    assert {m["extensions"][EXTENSION_KEY]["logical_id"] for m in manifests} == {
+        context.logical_id
+    }
+
+
+def test_live_worker_crash_leaves_no_finished_capsule(ray_cluster: Any, tmp_path: Path) -> None:
+    ray = ray_cluster
+
+    @ray.remote(max_retries=0)
+    @capture_task("crash", data_dir=tmp_path)
+    def crash() -> None:
+        os._exit(1)
+
+    with pytest.raises(ray.exceptions.WorkerCrashedError):
+        ray.get(crash.remote())
+    assert list(tmp_path.glob("*/capsule.yaml")) == []

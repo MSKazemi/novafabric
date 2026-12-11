@@ -3,7 +3,6 @@ capture, and the serve-time checks that treat a capsule as untrusted data."""
 
 from __future__ import annotations
 
-import gzip
 import json
 from pathlib import Path
 from typing import Any
@@ -98,7 +97,7 @@ def test_a_character_split_across_network_chunks_is_kept_whole() -> None:
 
 
 @pytest.mark.parametrize(("encoding", "chunks", "why"), [
-    ("gzip", [gzip.compress(b"{}")], "content-encoding"),
+    ("br", [b"\x0b\x01\x80"], "content-encoding"),
     ("", [b"\xff\xfe\x00"], "not UTF-8"),
     ("", [b"x" * (MAX_WIRE_BODY_CHARS + 1)], "character cap"),
     ("", [b"x"] * (MAX_WIRE_CHUNKS + 1), "chunk cap"),

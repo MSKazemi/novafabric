@@ -25,12 +25,28 @@ class CostInterceptor:
 
     PRICE_TABLE: dict[str, tuple[float, float]] = {
         # (input_price_per_1k_tokens, output_price_per_1k_tokens)
-        # Anthropic Claude 4.x (2025+)
-        "claude-opus-4-7": (0.015, 0.075),
+        # Anthropic, from the published price list read 2026-12-10:
+        # https://platform.claude.com/docs/en/about-claude/pricing
+        # Claude Haiku 5.5 is left out on purpose: its price depends on the prompt
+        # length (5x above 100k tokens), which this table cannot express, so it
+        # stays unpriced instead of being under-reported.
+        "claude-fable-5-2": (0.008, 0.04),
+        "claude-fable-5-1": (0.01, 0.05),
+        "claude-fable-5": (0.01, 0.05),
+        "claude-opus-5-5": (0.004, 0.02),
+        "claude-opus-5": (0.005, 0.025),
+        "claude-opus-4-8": (0.005, 0.025),
+        "claude-opus-4-7": (0.005, 0.025),
+        "claude-opus-4-6": (0.005, 0.025),
+        "claude-opus-4-5": (0.005, 0.025),
+        "claude-opus-4-5-20251101": (0.005, 0.025),
         "claude-opus-4": (0.015, 0.075),
+        "claude-sonnet-5-5": (0.002, 0.01),
+        "claude-sonnet-5": (0.002, 0.01),
         "claude-sonnet-4-6": (0.003, 0.015),
         "claude-sonnet-4-5": (0.003, 0.015),
-        "claude-haiku-4-5": (0.0008, 0.004),
+        "claude-haiku-4-5": (0.001, 0.005),
+        "claude-haiku-4-5-20251001": (0.001, 0.005),
         "claude-haiku-4": (0.0008, 0.004),
         # Anthropic Claude 3.x (versioned API IDs)
         "claude-3-7-sonnet-20250219": (0.003, 0.015),
@@ -53,6 +69,28 @@ class CostInterceptor:
         "o1-2024-12-17": (0.015, 0.06),
         "o1-mini": (0.0011, 0.0044),
         "o3-mini": (0.0011, 0.0044),
+    }
+
+    #: Cache-read price per 1k tokens. Only models whose provider reports cache
+    #: reads **outside** ``input_tokens`` belong here (Anthropic does; OpenAI
+    #: counts them inside, so a second price would bill them twice).
+    CACHE_READ_PRICE_TABLE: dict[str, float] = {
+        "claude-fable-5-2": 0.0002,
+        "claude-fable-5-1": 0.00025,
+        "claude-fable-5": 0.001,
+        "claude-opus-5-5": 0.0002,
+        "claude-opus-5": 0.0005,
+        "claude-opus-4-8": 0.0005,
+        "claude-opus-4-7": 0.0005,
+        "claude-opus-4-6": 0.0005,
+        "claude-opus-4-5": 0.0005,
+        "claude-opus-4-5-20251101": 0.0005,
+        "claude-sonnet-5-5": 0.0001,
+        "claude-sonnet-5": 0.0002,
+        "claude-sonnet-4-6": 0.0003,
+        "claude-sonnet-4-5": 0.0003,
+        "claude-haiku-4-5": 0.0001,
+        "claude-haiku-4-5-20251001": 0.0001,
     }
 
     @classmethod
@@ -107,6 +145,7 @@ class CostInterceptor:
         return (
             (input_tokens / 1000.0) * input_price
             + (completion_tokens / 1000.0) * output_price
+            + (cached_tokens / 1000.0) * cls.CACHE_READ_PRICE_TABLE.get(model, 0.0)
         )
 
     @classmethod

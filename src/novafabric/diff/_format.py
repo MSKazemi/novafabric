@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from novafabric._oneline import DEFAULT_LIMIT, PATH_LIMIT, one_line
 from novafabric.diff._first_divergence import format_first_divergence
 from novafabric.diff._report import DiffReport
 
@@ -18,7 +19,7 @@ NO_DIFF_INCOMPLETE = (
 
 def malformed_line_messages(report: DiffReport) -> list[str]:
     """One sentence per record file with skipped malformed lines, A side first."""
-    run_ids = {"a": report.run_a_id, "b": report.run_b_id}
+    run_ids = {"a": _shown(report.run_a_id, PATH_LIMIT), "b": _shown(report.run_b_id, PATH_LIMIT)}
     messages: list[str] = []
     for side in ("a", "b"):
         for key, count in report.skipped_malformed_lines.get(side, {}).items():
@@ -31,18 +32,35 @@ def malformed_line_messages(report: DiffReport) -> list[str]:
     return messages
 
 
+def _shown(value: Any, limit: int = DEFAULT_LIMIT) -> str:
+    """A capsule-recorded value as it may appear in one line of the text report.
+
+    Run ids, span ids, tool names, output paths, placeholder kinds and
+    environment values come from capsule files, which the recorded run (or
+    whoever edited the capsule) controls. Printed raw, a newline in one forged a
+    report line (a fake ``No differences found.``) and an ESC started a terminal
+    control sequence; :func:`novafabric._oneline.one_line` replaces both with
+    ``?`` and caps the length, as the ``First divergence`` line already did. The
+    ``json`` report carries the raw values.
+    """
+    return one_line(value, limit)
+
 
 def _placeholder_note(pair: dict[str, Any]) -> str:
     """`` (replay placeholder: live, not recorded)`` for a pair holding a replay
     capsule placeholder: the replay never recorded that call's content."""
-    kinds = [pair[k] for k in ("replay_placeholder_a", "replay_placeholder_b") if k in pair]
+    kinds = [
+        _shown(pair[k]) for k in ("replay_placeholder_a", "replay_placeholder_b") if k in pair
+    ]
     return f" (replay placeholder: {', '.join(kinds)}, not recorded)" if kinds else ""
 
 
 def format_text(report: DiffReport) -> str:
     """Render *report* as the human-readable text ``nova diff`` prints."""
     lines: list[str] = []
-    lines.append(f"Diff: {report.run_a_id} → {report.run_b_id}")
+    lines.append(
+        f"Diff: {_shown(report.run_a_id, PATH_LIMIT)} → {_shown(report.run_b_id, PATH_LIMIT)}"
+    )
     lines.append(
         f"  changed={report.changed_count}"
         f"  added={report.added_count}"
@@ -55,7 +73,10 @@ def format_text(report: DiffReport) -> str:
     if report.env_changes:
         lines.append("Environment:")
         for ch in report.env_changes:
-            lines.append(f"  ~ {ch.get('field')}: {ch.get('before')!r} → {ch.get('after')!r}")
+            lines.append(
+                f"  ~ {_shown(ch.get('field'))}: {_shown(repr(ch.get('before')), PATH_LIMIT)}"
+                f" → {_shown(repr(ch.get('after')), PATH_LIMIT)}"
+            )
 
     changed_models = [p for p in report.model_call_pairs if p.get("changed")]
     added_models = [p for p in report.model_call_pairs if p.get("added")]
@@ -63,14 +84,15 @@ def format_text(report: DiffReport) -> str:
     if changed_models or added_models or removed_models:
         lines.append("Model calls:")
         for p in changed_models:
-            lines.append(f"  ~ call at span {p.get('span_id', '?')}{_placeholder_note(p)}")
+            lines.append(f"  ~ call at span {_shown(p.get('span_id', '?'))}{_placeholder_note(p)}")
         for p in added_models:
             lines.append(
-                f"  + call at span {p.get('span_id', '?')} (added){_placeholder_note(p)}"
+                f"  + call at span {_shown(p.get('span_id', '?'))} (added){_placeholder_note(p)}"
             )
         for p in removed_models:
             lines.append(
-                f"  - call at span {p.get('span_id', '?')} (removed){_placeholder_note(p)}"
+                f"  - call at span {_shown(p.get('span_id', '?'))} (removed)"
+                f"{_placeholder_note(p)}"
             )
 
     changed_tools = [p for p in report.tool_call_pairs if p.get("changed")]
@@ -79,16 +101,18 @@ def format_text(report: DiffReport) -> str:
     if changed_tools or added_tools or removed_tools:
         lines.append("Tool calls:")
         for p in changed_tools:
-            lines.append(f"  ~ {p.get('tool_name', '?')}{_placeholder_note(p)}")
+            lines.append(f"  ~ {_shown(p.get('tool_name', '?'))}{_placeholder_note(p)}")
         for p in added_tools:
-            lines.append(f"  + {p.get('tool_name', '?')} (added){_placeholder_note(p)}")
+            lines.append(f"  + {_shown(p.get('tool_name', '?'))} (added){_placeholder_note(p)}")
         for p in removed_tools:
-            lines.append(f"  - {p.get('tool_name', '?')} (removed){_placeholder_note(p)}")
+            lines.append(
+                f"  - {_shown(p.get('tool_name', '?'))} (removed){_placeholder_note(p)}"
+            )
 
     if report.output_changes:
         lines.append("Outputs:")
         for ch in report.output_changes:
-            lines.append(f"  ~ {ch.get('path')}")
+            lines.append(f"  ~ {_shown(ch.get('path'), PATH_LIMIT)}")
 
     # DiffReport.has_changes is the one definition of "any difference" — the
     # --assert-no-regressions gate reads it too, so the two cannot disagree.

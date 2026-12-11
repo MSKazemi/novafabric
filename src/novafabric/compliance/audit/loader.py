@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any
 
@@ -100,6 +101,10 @@ def _parse_profile_yaml(path: Path) -> ControlProfile:
             data = yaml.safe_load(f)
     except yaml.YAMLError as exc:
         raise ProfileValidationError(path, f"not valid YAML ({exc})") from exc
+    except RecursionError as exc:
+        # PyYAML composes nested nodes recursively: a document nested a few hundred
+        # levels deep exhausts the stack. Name the file instead of a traceback.
+        raise ProfileValidationError(path, "not valid YAML (nested too deeply)") from exc
     except (OSError, UnicodeDecodeError) as exc:
         raise ProfileValidationError(path, f"cannot be read ({exc})") from exc
     try:
@@ -161,20 +166,32 @@ def _build_profile(raw: object) -> ControlProfile:
             )
         if not requirements:
             raise _ProfileShapeError(
-                f"{where} ({ctrl_data.get('id')!r}) has no evidence_requirements: a control "
-                "with nothing to check would be scored covered. Leave it out of the profile, "
-                "or map it to evidence that bears on it"
+                f"{where} ({ctrl_data.get('id')!r}) has no evidence_requirements: no capsule "
+                "evidence can bear on it. Leave it out of the profile, or map it to evidence "
+                "that bears on it"
             )
-        controls.append(
-            Control(
-                id=_required(ctrl_data, "id", where),
-                title=_required(ctrl_data, "title", where),
-                description=_required(ctrl_data, "description", where),
-                framework=framework,
-                evidence_requirements=requirements,
-                weight=ctrl_data.get("weight", 1.0),
+        if not any(req.required for req in requirements):
+            # A control is scored on its required evidence; with none, no finding can
+            # establish it, so the profile is refused rather than scored.
+            raise _ProfileShapeError(
+                f"{where} ({ctrl_data.get('id')!r}) has no required evidence: every "
+                "requirement is 'required: false'. Mark at least one requirement required"
             )
+        control = Control(
+            id=_required(ctrl_data, "id", where),
+            title=_required(ctrl_data, "title", where),
+            description=_required(ctrl_data, "description", where),
+            framework=framework,
+            evidence_requirements=requirements,
+            weight=ctrl_data.get("weight", 1.0),
         )
+        if not (math.isfinite(control.weight) and control.weight > 0):
+            # A zero weight hides a control from the overall score; a negative one
+            # pushes the score past 1.0 or below 0; NaN makes it NaN.
+            raise _ProfileShapeError(
+                f"{where}.weight must be a finite number greater than 0, got {control.weight!r}"
+            )
+        controls.append(control)
 
     return ControlProfile(
         id=_required(data, "id", "the profile"),

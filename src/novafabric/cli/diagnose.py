@@ -8,6 +8,7 @@ from typing import Annotated, Optional
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from novafabric._paths import default_capsule_dir
@@ -16,6 +17,17 @@ from novafabric.diagnose import CapsuleNotFoundError, attribute_failure
 from novafabric.diagnose.verify import HypothesisVerification, RootCauseSearch
 
 console = Console()
+
+
+def _e(value: object) -> str:
+    """*value* as literal text for Rich: never parsed as markup.
+
+    Run ids, step names, statuses, notes and replay reasons come from the
+    capsule (or the command line). Printed raw, a name holding ``[/red]``
+    stopped the command with a MarkupError traceback and one holding
+    ``[link=…]`` or ``[green]CONFIRMED`` rendered as styling.
+    """
+    return escape(str(value))
 
 _VERDICT_STYLES = {
     "CONFIRMED": "green",
@@ -154,7 +166,7 @@ def diagnose_cmd(
         result = attribute_failure(cap, lineage_store=lineage_store)
     except CapsuleNotFoundError:
         console.print(
-            f"[red]No capsule found for run id '{run_id}' under {base}[/red]"
+            f"[red]No capsule found for run id '{_e(run_id)}' under {_e(base)}[/red]"
         )
         raise typer.Exit(code=1)
 
@@ -181,12 +193,12 @@ def diagnose_cmd(
         emit_json(json.dumps(payload))
         return
 
-    head = f"[bold]Failure attribution for[/bold] {result.run_id} " \
-        f"([yellow]{result.status}[/yellow])"
+    head = f"[bold]Failure attribution for[/bold] {_e(result.run_id)} " \
+        f"([yellow]{_e(result.status)}[/yellow])"
     console.print(head)
     if result.responsible is None:
         console.print(
-            f"[yellow]Taxonomy:[/yellow] {result.taxonomy.value} — {result.note}"
+            f"[yellow]Taxonomy:[/yellow] {result.taxonomy.value} — {_e(result.note)}"
         )
         if verification is not None:
             _print_verification(verification)
@@ -196,8 +208,8 @@ def diagnose_cmd(
 
     console.print(
         f"[bold]Most likely responsible:[/bold] "
-        f"[red]{result.responsible.step_id}[/red] "
-        f"({result.responsible.name}) — "
+        f"[red]{_e(result.responsible.step_id)}[/red] "
+        f"({_e(result.responsible.name)}) — "
         f"[magenta]{result.taxonomy.value}[/magenta]"
     )
 
@@ -211,14 +223,14 @@ def diagnose_cmd(
     for i, step in enumerate(result.ranked):
         table.add_row(
             str(i),
-            step.step_id,
-            step.name,
-            step.kind,
+            _e(step.step_id),
+            _e(step.name),
+            _e(step.kind),
             f"{step.score:.2f}",
             step.taxonomy.value,
         )
     console.print(table)
-    console.print(f"[dim]{result.note}[/dim]")
+    console.print(f"[dim]{_e(result.note)}[/dim]")
     if verification is not None:
         _print_verification(verification)
     if root_cause is not None:
@@ -236,36 +248,36 @@ def _print_verification(v: HypothesisVerification) -> None:
     console.print(f"  Verdict: [{style}]{v.verdict.value}[/{style}]")
     if v.hypothesis is not None:
         console.print(
-            f"  Hypothesis: {v.hypothesis['step_id']} "
-            f"({v.hypothesis['name']}) — {v.hypothesis['taxonomy']}"
+            f"  Hypothesis: {_e(v.hypothesis['step_id'])} "
+            f"({_e(v.hypothesis['name'])}) — {_e(v.hypothesis['taxonomy'])}"
         )
     if v.intervention is not None:
         selector = v.intervention.get("selector", {})
         where = selector.get("event_index", selector.get("span_id"))
         console.print(
-            f"  Intervention: {v.intervention['substitution']} "
-            f"on {v.intervention['stream']}[{where}]"
+            f"  Intervention: {_e(v.intervention['substitution'])} "
+            f"on {_e(v.intervention['stream'])}{_e(f'[{where}]')}"
         )
     else:
         console.print("  Intervention: none applied")
-    original = v.original_outcome.get("status")
+    original = _e(v.original_outcome.get("status"))
     if v.counterfactual_outcome is not None:
         cf = v.counterfactual_outcome
         exit_part = (
-            f" (exit code {cf['exit_code']})"
+            f" (exit code {_e(cf['exit_code'])})"
             if cf.get("exit_code") is not None
             else ""
         )
         console.print(
             f"  Outcome: original={original} -> "
-            f"counterfactual={cf['status']}{exit_part}"
+            f"counterfactual={_e(cf['status'])}{exit_part}"
         )
     else:
         console.print(f"  Outcome: original={original} -> counterfactual=not run")
     if v.intervened_capsule is not None:
-        console.print(f"  Intervened capsule: {v.intervened_capsule}")
-    console.print(f"  {v.reason}")
-    console.print(f"  [dim]{v.note}[/dim]")
+        console.print(f"  Intervened capsule: {_e(v.intervened_capsule)}")
+    console.print(f"  {_e(v.reason)}")
+    console.print(f"  [dim]{_e(v.note)}[/dim]")
 
 
 def _print_root_cause_search(search: RootCauseSearch) -> None:
@@ -284,9 +296,9 @@ def _print_root_cause_search(search: RootCauseSearch) -> None:
     for attempt in search.attempts:
         style = _VERDICT_STYLES.get(attempt.verdict.value, "yellow")
         table.add_row(
-            attempt.step_id,
-            attempt.name,
-            attempt.kind,
+            _e(attempt.step_id),
+            _e(attempt.name),
+            _e(attempt.kind),
             attempt.taxonomy.value,
             f"[{style}]{attempt.verdict.value}[/{style}]",
         )
@@ -294,9 +306,9 @@ def _print_root_cause_search(search: RootCauseSearch) -> None:
     if search.confirmed is not None:
         console.print(
             "[green]Decisive root cause confirmed:[/green] "
-            f"{search.confirmed.hypothesis['step_id']} "  # type: ignore[index]
-            f"({search.confirmed.hypothesis['name']})"  # type: ignore[index]
+            f"{_e(search.confirmed.hypothesis['step_id'])} "  # type: ignore[index]
+            f"({_e(search.confirmed.hypothesis['name'])})"  # type: ignore[index]
         )
     else:
         console.print("[yellow]No candidate confirmed a decisive root cause.[/yellow]")
-    console.print(f"  [dim]{search.note}[/dim]")
+    console.print(f"  [dim]{_e(search.note)}[/dim]")

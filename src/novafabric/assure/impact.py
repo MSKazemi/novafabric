@@ -68,12 +68,17 @@ class RunOutcome(BaseModel):
 
     baseline_id: str
     equivalent: bool | None = None
-    #: C3 distance; 0.0 identical, 1.0 maximally different.
-    distance: float | None = None
+    #: C3 distance; 0.0 identical, 1.0 maximally different. Bounded and finite
+    #: because it orders ``worst_regressions``: a NaN compares false with every
+    #: number, so one would scramble that order silently. ``RunOutcome`` is input
+    #: only — the stored report's :class:`Regression` keeps no such check, so an
+    #: existing facet stays readable (owner decision A26).
+    distance: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
     cost_before: Money | None = None
     cost_after: Money | None = None
-    tokens_before: int | None = None
-    tokens_after: int | None = None
+    #: Token counts cannot be negative; one would shift ``token_delta`` silently.
+    tokens_before: int | None = Field(default=None, ge=0)
+    tokens_after: int | None = Field(default=None, ge=0)
 
     @property
     def inconclusive(self) -> bool:

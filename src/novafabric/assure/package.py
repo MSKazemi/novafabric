@@ -50,7 +50,9 @@ class RenewalDelta(BaseModel):
     evidence_refreshed: list[str] = []  # node ids whose evidence digests changed
     defeaters_opened: list[str] = []
     defeaters_closed: list[str] = []
-    clauses_revised: list[str] = []  # "<node_id>@<clause_id>" whose claim digest changed
+    # "<node_id>@<clause_id>" whose claim digest changed, under any of the standards that
+    # map it (a standard dropped or added under a surviving key also counts as a revision).
+    clauses_revised: list[str] = []
     # Removal is the change an assessor most needs to see (review misc-3-07).
     nodes_removed: list[str] = []
     clauses_added: list[str] = []
@@ -108,8 +110,19 @@ def _evidence_digests(case: AssuranceCase) -> dict[str, frozenset[str]]:
     return {n.id: frozenset(e.digest for e in n.evidence_refs) for n in case.nodes}
 
 
-def _clause_digests(cmap: ConformanceMap) -> dict[str, str]:
-    return {f"{e.node_id}@{e.clause_id}": e.claim_digest for e in cmap.entries}
+def _clause_digests(cmap: ConformanceMap) -> dict[str, frozenset[tuple[str, str]]]:
+    """Map ``"<node_id>@<clause_id>"`` to every ``(standard, claim_digest)`` bound under it.
+
+    A set, not one digest: clause ids repeat across standards (ISO/IEC 42001 and 42005 both
+    have a clause 4.1), so one node can map the same id under two standards. Keeping only the
+    last entry hid a revision or removal of the other one from the renewal delta.
+    """
+    out: dict[str, set[tuple[str, str]]] = {}
+    for e in cmap.entries:
+        out.setdefault(f"{e.node_id}@{e.clause_id}", set()).add(
+            (e.standard.value, e.claim_digest)
+        )
+    return {key: frozenset(pairs) for key, pairs in out.items()}
 
 
 def compute_renewal_delta(prior: AssessorPackage, current: AssessorPackage) -> RenewalDelta:

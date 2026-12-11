@@ -30,6 +30,7 @@ HTTP example::
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Annotated
@@ -64,6 +65,49 @@ def _parse_listen(spec: str) -> tuple[str, int]:
             param_hint="'--listen'",
         )
     return host, port
+
+
+_SPAN_ID_RE = re.compile(r"[0-9a-f]{16}")
+
+
+def _parse_span_id(span_id: str | None) -> str:
+    """The parent span id: ``--span-id``, else ``$NOVAFABRIC_SPAN_ID``, else zeros.
+
+    Every record carries it as ``parent_span_id``, which the tool-call schema
+    requires to be 16 lowercase hex characters; any other value made every record
+    of the session fail validation. Upper-case hex is lowered; anything else is
+    refused before a capsule is created.
+    """
+    from_option = span_id is not None
+    value = span_id if from_option else os.environ.get("NOVAFABRIC_SPAN_ID")
+    if not value:
+        return "0" * 16
+    lowered = value.strip().lower()
+    if not _SPAN_ID_RE.fullmatch(lowered):
+        source = "--span-id" if from_option else "$NOVAFABRIC_SPAN_ID"
+        raise typer.BadParameter(
+            f"{source} must be 16 hex characters (an OTel span id), got {value!r}",
+            param_hint="'--span-id'",
+        )
+    return lowered
+
+
+def _open_writer(cap_dir: Path) -> CapsuleWriter:
+    """Open the capsule at *cap_dir*; a path that cannot be one is a usage error."""
+    try:
+        writer = CapsuleWriter(run_id=cap_dir.name, base_dir=cap_dir.parent)
+    except ValueError as exc:
+        raise typer.BadParameter(
+            f"{str(cap_dir)!r} does not name a capsule directory "
+            "(give a path whose last component is the capsule, e.g. .novafabric/runs/01HX...)",
+            param_hint="'--capsule-dir'",
+        ) from exc
+    try:
+        writer.open()  # idempotent mkdir + touch
+    except OSError as exc:
+        typer.echo(f"Error: cannot open capsule {cap_dir}: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    return writer
 
 
 def mcp_proxy_cmd(
@@ -141,18 +185,21 @@ def mcp_proxy_cmd(
     # NOVAFABRIC_CAPSULE_DIR names, else under $PWD/.novafabric/runs/.
     from novafabric.cli._proxy_capsule import resolve_proxy_capsule
 
-    cap_dir, _ = resolve_proxy_capsule(capsule_dir)
-
-    resolved_span = span_id or os.environ.get("NOVAFABRIC_SPAN_ID") or ("0" * 16)
-
-    writer = CapsuleWriter(run_id=cap_dir.name, base_dir=cap_dir.parent)
-    writer.open()  # idempotent mkdir + touch
+    # Every argument is checked before the capsule is created: a refused invocation
+    # used to leave an empty capsule behind (in the store root, when
+    # NOVAFABRIC_CAPSULE_DIR names one).
+    resolved_span = _parse_span_id(span_id)
 
     # HTTP mode dispatch.
     if listen is not None:
         if not upstream_url:
             raise typer.BadParameter(
                 "--upstream-url is required when --listen is set.",
+                param_hint="'--upstream-url'",
+            )
+        if not upstream_url.startswith(("http://", "https://")):
+            raise typer.BadParameter(
+                f"--upstream-url must start with http:// or https://, got {upstream_url!r}",
                 param_hint="'--upstream-url'",
             )
         if command or ctx.args:
@@ -162,14 +209,21 @@ def mcp_proxy_cmd(
                 param_hint="'COMMAND'",
             )
         host, port = _parse_listen(listen)
+        cap_dir, _ = resolve_proxy_capsule(capsule_dir)
         http_proxy = MCPHttpProxy(
             listen_host=host,
             listen_port=port,
             upstream_url=upstream_url,
-            writer=writer,
+            writer=_open_writer(cap_dir),
             parent_span_id=resolved_span,
         )
-        raise typer.Exit(code=http_proxy.run())
+        try:
+            code = http_proxy.run()
+        except OSError as exc:
+            # The port is taken, needs privileges, or the host does not resolve.
+            typer.echo(f"Error: cannot listen on {host}:{port}: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
+        raise typer.Exit(code=code)
 
     # Stdio mode (default — preserves v0.5.x behavior).
     upstream_cmd = list(command or []) + list(ctx.args)
@@ -180,11 +234,20 @@ def mcp_proxy_cmd(
             param_hint="'COMMAND'",
         )
 
+    cap_dir, _ = resolve_proxy_capsule(capsule_dir)
     proxy = MCPProxy(
         upstream_cmd=upstream_cmd,
-        writer=writer,
+        writer=_open_writer(cap_dir),
         parent_span_id=resolved_span,
         client_in=sys.stdin.buffer,
         client_out=sys.stdout.buffer,
     )
-    raise typer.Exit(code=proxy.run())
+    try:
+        code = proxy.run()
+    except (FileNotFoundError, PermissionError) as exc:
+        # Raised by spawning the upstream, before any message crossed the proxy.
+        # Exit codes as a shell gives them: 127 not found, 126 not executable.
+        typer.echo(f"Error: cannot start the upstream MCP server {upstream_cmd[0]!r}: {exc}",
+                   err=True)
+        raise typer.Exit(code=127 if isinstance(exc, FileNotFoundError) else 126) from exc
+    raise typer.Exit(code=code)

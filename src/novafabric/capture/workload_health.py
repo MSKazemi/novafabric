@@ -14,7 +14,8 @@ The hand-off is two halves, both fail-open (ADR-0021):
   registers an ``atexit`` handler; at interpreter exit :func:`flush_workload_drops`
   writes the process recorder's drop counts to
   ``<capsule>/.capture-health.workload.<pid>.json``, only when something was
-  dropped. One file per process, so a workload that starts more Python
+  dropped from a capsule stream (a loss under any other name is left out, so it
+  cannot get the whole file refused). One file per process, so a workload that starts more Python
   processes (each loads ``sitecustomize``) never has two writers on one file.
   The file is created ``O_CREAT | O_EXCL | O_NOFOLLOW``: a planted link or a
   stale file is never written through.
@@ -100,9 +101,23 @@ def flush_workload_drops(capsule_dir: Path, recorder: EventRecorder | None) -> P
     Returns the file written, or ``None`` when there was nothing to write or the
     write failed. Never raises: it runs at interpreter exit in the user's
     workload.
+
+    Only the capsule's own streams (:data:`CAPSULE_STREAMS`) are written, each
+    count capped at :data:`MAX_COUNT` -- exactly what :func:`merge_workload_drops`
+    accepts. The process recorder also counts losses that are not a capsule
+    stream (an ``@agent`` or framework adapter run inside the captured workload
+    notes ``capsule``, ``hooks`` or ``process-invocation`` on it); the
+    orchestrator refuses a whole hand-off that names one, so writing them threw
+    away the process's real stream drops too. Those other losses were already
+    logged where they happened.
     """
     try:
-        drops = recorder.drop_counts if recorder is not None else {}
+        counts = recorder.drop_counts if recorder is not None else {}
+        drops = {
+            stream: min(n, MAX_COUNT)
+            for stream, n in counts.items()
+            if stream in CAPSULE_STREAMS and type(n) is int and n > 0
+        }
         if not drops:
             return None
         name = _handoff_name(os.getpid())

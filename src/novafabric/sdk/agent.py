@@ -17,6 +17,7 @@ from opentelemetry import trace
 
 from novafabric._capsule_fs import read_capsule_member_or_none
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
+from novafabric._paths import abbreviate_home
 from novafabric.capture.hooks._fail_open import note_capture_failure
 from novafabric.capture.process_invocation import attach_facet, begin_adapter_run
 from novafabric.capture.record_roles import count_logical_model_calls_in_file
@@ -88,6 +89,61 @@ def agent(
 
             return async_wrapper  # type: ignore[return-value]
 
+        # Calling a generator function runs none of its body, so the capture has
+        # to stay open across the iteration. An early close() is not a failure.
+        if inspect.isasyncgenfunction(fn):
+
+            @functools.wraps(fn)
+            async def async_gen_wrapper(*args: Any, **kwargs: Any) -> Any:
+                with _agent_span(name, version):
+                    capture = _SdkCapture.start(name, version, store, tags)
+                    agen = fn(*args, **kwargs)
+                    failure: BaseException | None = None
+                    try:
+                        value = await agen.__anext__()
+                        while True:
+                            try:
+                                sent = yield value
+                            except GeneratorExit:
+                                await agen.aclose()
+                                raise
+                            except BaseException as exc:
+                                value = await agen.athrow(exc)
+                            else:
+                                value = await agen.asend(sent)
+                    except StopAsyncIteration:
+                        return
+                    except GeneratorExit:
+                        raise
+                    except BaseException as exc:
+                        failure = exc
+                        raise
+                    finally:
+                        if capture is not None:
+                            capture.finish(failure)
+
+            return async_gen_wrapper  # type: ignore[return-value]
+
+        if inspect.isgeneratorfunction(fn):
+
+            @functools.wraps(fn)
+            def gen_wrapper(*args: Any, **kwargs: Any) -> Any:
+                with _agent_span(name, version):
+                    capture = _SdkCapture.start(name, version, store, tags)
+                    failure: BaseException | None = None
+                    try:
+                        return (yield from fn(*args, **kwargs))
+                    except GeneratorExit:
+                        raise
+                    except BaseException as exc:
+                        failure = exc
+                        raise
+                    finally:
+                        if capture is not None:
+                            capture.finish(failure)
+
+            return gen_wrapper  # type: ignore[return-value]
+
         @functools.wraps(fn)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             with _agent_span(name, version):
@@ -158,8 +214,8 @@ class _SdkCapture:
     replaces the workload's own outcome. An unwritable store means the call runs
     uncaptured; a teardown step that fails is logged, counted, and recorded in
     the capsule, which is then left unsealed. Only an invalid *explicit* tagging
-    argument raises — before the workload runs, as documented — because that is
-    the caller's error, not capture's.
+    argument raises (the caller's error, not capture's), or a strict-mode
+    ConcurrentCaptureRefused — both before the workload runs.
     """
 
     agent_name: str
@@ -171,6 +227,8 @@ class _SdkCapture:
     created_at: str
     t0: float
     manifest_tags: dict[str, Any]
+    #: Read before the workload runs, which may remove it. ``None`` = already gone.
+    cwd: Path | None = None
     #: ADR-0306 Q7: how this process was started, so replay can re-run it.
     invocation: dict[str, Any] | None = None
 
@@ -182,7 +240,7 @@ class _SdkCapture:
             return None
         from novafabric.capture._ulid import new_span_id, new_ulid
         from novafabric.capture.capsule import CapsuleWriter
-        from novafabric.capture.hooks import install_all
+        from novafabric.capture.hooks import install_all_or_discard
 
         # Pre-flight: an invalid explicit argument raises here, before the
         # workload runs; an invalid ambient env var warns and is ignored.
@@ -217,17 +275,22 @@ class _SdkCapture:
             },
         )
         root_span_id = new_span_id()
+        try:
+            cwd: Path | None = Path.cwd()
+        except OSError:
+            cwd = None
         return cls(
             agent_name=agent_name,
             agent_version=agent_version,
             writer=writer,
-            hook_token=install_all(writer=writer, parent_span_id=root_span_id),
+            hook_token=install_all_or_discard(writer=writer, parent_span_id=root_span_id),
             run_id=run_id,
             root_span_id=root_span_id,
             created_at=_now(),
             t0=time.monotonic(),
             manifest_tags=manifest_tags,
             invocation=adapter_run.facet,
+            cwd=cwd,
         )
 
     def finish(self, exc: BaseException | None) -> None:
@@ -268,7 +331,10 @@ class _SdkCapture:
             "command": [f"@agent:{self.agent_name}@{self.agent_version}"],
             "capture_mode": "sdk-decorator",
             "novafabric_version": novafabric_version(),
-            "working_directory": str(Path.cwd()).replace(str(Path.home()), "~"),
+            "working_directory": (
+                "unknown" if self.cwd is None
+                else abbreviate_home(str(self.cwd), str(Path.home()))
+            ),
             "host": steps.run("host", _host_info, _NO_HOST),
             "environment_ref": "env.lock",
             "replay_policy_ref": "replay.yaml",
@@ -314,7 +380,9 @@ class _SdkCapture:
     def _write_env_lock(self) -> None:
         from novafabric.capture import env
 
-        env_lock = env.capture_environment(created_at=self.created_at, run_id=self.run_id)
+        env_lock = env.capture_environment(
+            created_at=self.created_at, run_id=self.run_id, cwd=self.cwd
+        )
         self.writer.write_text("env.lock", yaml.dump(env_lock, allow_unicode=True))
 
 

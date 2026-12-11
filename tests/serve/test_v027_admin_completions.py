@@ -143,26 +143,13 @@ class TestFlushJwksCacheEndpoint:
 
 
 class TestDbUpgradeEndpoint:
-    def test_db_upgrade_head_200(self, client: TestClient) -> None:
-        """DB upgrade with head revision should return 200 (ImportError path is ok)."""
-        r = client.post("/api/db/upgrade", headers=AUTH_HEADERS, json={})
-        assert r.status_code == 200
-        data = r.json()
-        assert "ok" in data
-        assert "note" in data
-        # revision defaults to 'head'
-        assert data.get("revision") == "head"
-
-    def test_db_upgrade_custom_revision(self, client: TestClient) -> None:
-        """DB upgrade with a custom revision returns that revision in response."""
-        r = client.post(
-            "/api/db/upgrade",
-            headers=AUTH_HEADERS,
-            json={"revision": "abc123"},
-        )
-        assert r.status_code == 200
-        data = r.json()
-        assert data.get("revision") == "abc123"
+    @pytest.mark.parametrize("body", [{}, {"revision": "abc123"}])
+    def test_db_upgrade_is_not_available_and_names_the_command(
+        self, client: TestClient, body: dict[str, str]
+    ) -> None:
+        r = client.post("/api/db/upgrade", headers=AUTH_HEADERS, json=body)
+        assert r.status_code == 501, r.text
+        assert "nova db upgrade" in r.json()["detail"]
 
     def test_db_upgrade_requires_auth(self, client: TestClient) -> None:
         """Missing token should return 401."""

@@ -175,7 +175,8 @@ hooks plug in through the `novafabric.hooks` entry-point group.
 
 **Redaction is a precondition.** Before a capsule is finalized, NovaFabric
 secret-scans the event streams, the manifest, `env.lock` and every file under `inputs/`
-and `outputs/` (18 API-key and token rules; PII masking is a separate opt-in). Detected
+and `outputs/` (19 API-key and token rules, one of them for the password in a
+`user:password@` URL; PII masking is a separate opt-in). Detected
 values are redacted in place, and a hash-chained `redaction-proof.json` records what was
 checked. The scanner matches **known key formats**: a capsule is *secret-scanned*, not
 guaranteed secret-free. See [what the scan does not catch](docs/faq.md#what-does-the-secret-scan-not-catch).
@@ -339,6 +340,11 @@ If NovaFabric is useful to you, a ⭐ helps others find it.
 If you use NovaFabric in research or tooling, please cite the paper,
 [arXiv:2609.12582](https://arxiv.org/abs/2609.12582). Citation metadata is in
 [`CITATION.cff`](CITATION.cff).
+
+There is also a companion technical report with no new experiments,
+[*NovaFabric: A Black-Box Recorder for AI Agents with Sealed, Replayable, Diffable and Auditable Runs*](https://arxiv.org/abs/2610.34594)
+(arXiv:2610.34594, 2026). It describes the architecture of NovaFabric v0.107.0; for
+measured results, cite the paper above.
 
 ```bibtex
 @misc{seyedkazemi2026novafabric,

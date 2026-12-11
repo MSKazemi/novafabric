@@ -356,3 +356,24 @@ def test_audit_report_text_lists_the_notice_as_a_notice(tmp_path: Path) -> None:
     flat = " ".join(res.output.split())
     assert "NOTICE seal_unbound" in flat and "c1" in flat
     assert "FINDING seal_unbound" not in flat
+
+
+def test_only_a_bound_seal_counts_toward_sealed_capsule_count(tmp_path: Path) -> None:
+    """The summary's "N of M capsules carry a seal that verifies and covers their
+    evidence": an unbound seal, a broken seal and no seal are none of them."""
+    data = _data(
+        tmp_path,
+        c1=_bound,
+        c2=UNBOUND_SHAPES["legacy_seal"],
+        c3=UNBOUND_SHAPES["stream_added_after_sealing"],
+        c4=_broken,
+        c5=_unsealed_capsule,
+    )
+    report = _scan(data)
+    assert report.capsule_count == 5
+    assert report.sealed_capsule_count == 1
+
+
+def test_no_bound_seal_counts_zero(tmp_path: Path) -> None:
+    data = _data(tmp_path, c1=UNBOUND_SHAPES["legacy_seal"], c2=_broken)
+    assert _scan(data).sealed_capsule_count == 0

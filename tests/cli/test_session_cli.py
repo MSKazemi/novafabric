@@ -120,6 +120,41 @@ def test_session_show_unknown_session_fails(session_root: Path) -> None:
     assert "unknown session" in result.output
 
 
+def test_session_show_refuses_a_path_as_session_id(session_root: Path) -> None:
+    """A session id names a directory; `../x` must not reach outside the root."""
+    outside = session_root.parent / "outside"
+    outside.mkdir(parents=True)
+    (outside / "session.json").write_text("{}")
+    result = runner.invoke(
+        app, ["session", "show", "../outside", "--session-dir", str(session_root)]
+    )
+    assert result.exit_code == 1
+    assert "invalid session id" in " ".join(result.output.split())  # rich wraps
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+
+
+def test_session_add_to_a_copied_session_does_not_overwrite_the_original(
+    session_root: Path, tmp_path: Path
+) -> None:
+    """A copied session dir still declares the original id; adding to it must refuse.
+
+    save_session writes to the directory named by the manifest's own
+    session_id, so before the check this rewrote the ORIGINAL session.
+    """
+    original = _new_session(session_root)
+    copy_id = "01HZ8S9K3M4YZ2K7N9DPBYK2W9"
+    shutil.copytree(session_root / original, session_root / copy_id)
+    before = (session_root / original / "session.json").read_bytes()
+    capsule = make_capsule(tmp_path / "caps", RUN_1)
+    result = runner.invoke(
+        app,
+        ["session", "add", copy_id, str(capsule), "--session-dir", str(session_root)],
+    )
+    assert result.exit_code == 1
+    assert "declares session_id" in " ".join(result.output.split())  # rich wraps
+    assert (session_root / original / "session.json").read_bytes() == before
+
+
 def test_session_show_reports_missing_member_without_failing(
     session_root: Path, tmp_path: Path
 ) -> None:

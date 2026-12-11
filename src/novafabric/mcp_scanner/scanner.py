@@ -7,7 +7,13 @@ from typing import Any
 import yaml
 
 from novafabric.mcp_scanner.models import RiskFinding, ScanReport, ToolRiskSummary
-from novafabric.mcp_scanner.risk_rules import ALL_RULES, BaseRiskRule
+from novafabric.mcp_scanner.risk_rules import (
+    ALL_RULES,
+    MAX_SCHEMA_DEPTH,
+    BaseRiskRule,
+    schema_texts,
+    tool_name,
+)
 
 
 class ManifestError(ValueError):
@@ -42,6 +48,17 @@ def extract_tools(manifest: Any) -> tuple[str, str, list[dict[str, Any]]]:
     return str(manifest.get("name", "unknown")), str(manifest.get("version", "unknown")), tools
 
 
+def _has_more_pages(manifest: dict[str, Any]) -> bool:
+    """True for a ``tools/list`` page that is not the last one.
+
+    Any ``nextCursor`` counts, the empty string included: a cursor is opaque.
+    """
+    return any(
+        isinstance(holder, dict) and holder.get("nextCursor") is not None
+        for holder in (manifest, manifest.get("result"))
+    )
+
+
 class RiskScanner:
     def __init__(self, rules: list[BaseRiskRule] | None = None) -> None:
         self._rules = rules if rules is not None else ALL_RULES
@@ -50,19 +67,31 @@ class RiskScanner:
         """Scan *manifest*; raises :class:`ManifestError` when it has no tools list."""
         server_name, version, raw_tools = extract_tools(manifest)
         tool_summaries: list[ToolRiskSummary] = []
+        incomplete: list[str] = []
+        if _has_more_pages(manifest):
+            incomplete.append(
+                "the tools/list response has a nextCursor: the tools on later pages "
+                "are not in this document and were not scanned"
+            )
         for tool in raw_tools:
+            if schema_texts(tool.get("inputSchema"))[1]:
+                incomplete.append(
+                    f"tool {tool_name(tool)!r}: inputSchema nests deeper than "
+                    f"{MAX_SCHEMA_DEPTH} levels; the text below that was not examined"
+                )
             findings: list[RiskFinding] = []
             for rule in self._rules:
                 findings.extend(rule.check(tool))
             tool_summaries.append(
                 ToolRiskSummary(
-                    tool_name=tool.get("name", "unknown"),
+                    tool_name=tool_name(tool),
                     findings=findings,
                 )
             )
         return ScanReport(
             server_name=server_name,
             tools=tool_summaries,
+            incomplete=incomplete,
             metadata={
                 "manifest_version": version,
                 "tool_count": len(raw_tools),
@@ -71,8 +100,16 @@ class RiskScanner:
         )
 
     def scan_file(self, path: Path) -> ScanReport:
-        """Scan a JSON/YAML manifest file; an unparseable one is a :class:`ManifestError`."""
-        text = path.read_text()
+        """Scan a JSON/YAML manifest file.
+
+        One that cannot be read or parsed is a :class:`ManifestError`.
+        """
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            raise ManifestError(f"{path.name} is not UTF-8 text") from None
+        except OSError as exc:
+            raise ManifestError(f"{path.name} cannot be read: {exc.strerror}") from None
         try:
             if path.suffix in {".yaml", ".yml"}:
                 manifest = yaml.safe_load(text)

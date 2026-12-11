@@ -2,7 +2,7 @@
 
 Verifies:
 - subject_proof_cmd produces both .json and .seal.json when NovaSeal is configured.
-- The .seal.json is a valid DSSE envelope with intent=verified.
+- The .seal.json is a valid DSSE envelope with intent=authored.
 - When NovaSeal is NOT configured, only the .json is written (no error).
 - nova verify --check-redaction passes on a valid seal, fails on a tampered one.
 """
@@ -109,8 +109,8 @@ class TestTrySealProofReport:
         # Must verify as a valid DSSE envelope
         assert verify_envelope(seal_bytes) is True
 
-    def test_seal_file_has_verified_intent(self, novaseal_config, tmp_path, monkeypatch):
-        """The .seal.json has signing_intent=VERIFIED (FR-03)."""
+    def test_seal_file_has_authored_intent(self, novaseal_config, tmp_path, monkeypatch):
+        """A seal over an index lookup says its signer authored the report, no more."""
         from novafabric.cli.redact import _try_seal_proof_report
 
         report_path = tmp_path / "redaction_proof_report.json"
@@ -123,7 +123,7 @@ class TestTrySealProofReport:
         seal_path = tmp_path / "redaction_proof_report.seal.json"
         seal_bytes = seal_path.read_bytes()
         intent = extract_intent(seal_bytes)
-        assert intent is SigningIntent.VERIFIED
+        assert intent is SigningIntent.AUTHORED
 
     def test_no_seal_when_novaseal_not_configured(self, tmp_path, monkeypatch):
         """Without NovaSeal config, no .seal.json is written and no error is raised."""

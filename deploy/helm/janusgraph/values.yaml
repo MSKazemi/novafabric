@@ -29,9 +29,14 @@ persistence:
   accessMode: ReadWriteOnce
   size: 10Gi
 
-# JanusGraph configuration overrides written into the ConfigMap.
-# Keys map to janusgraph.properties entries.
+# JanusGraph configuration. The image reads JANUS_PROPS_TEMPLATE, the NAME of a
+# bundled template (berkeleyje-lucene, cql, cql-es, inmemory, ...), copies it
+# over /etc/opt/janusgraph/janusgraph.properties on every start, then applies
+# each `janusgraph.<key>` environment variable as a per-key override. The keys
+# below are passed that way (a mounted properties file would be overwritten by
+# the copy). propsTemplate must match storageBackend + indexSearchBackend.
 config:
+  propsTemplate: berkeleyje-lucene
   # Storage backend: berkeleyje (embedded, single-node) or cassandra/hbase for cluster.
   storageBackend: berkeleyje
   storageDirectory: /var/lib/janusgraph/data
@@ -39,19 +44,39 @@ config:
   indexSearchBackend: lucene
   indexSearchDirectory: /var/lib/janusgraph/index
 
+# Both probes open a TCP connection to the gremlin port (gremlinPort); only the
+# timings below are configurable.
 livenessProbe:
   initialDelaySeconds: 30
   periodSeconds: 30
   failureThreshold: 5
-  tcpSocket:
-    port: 8182
 
 readinessProbe:
   initialDelaySeconds: 15
   periodSeconds: 10
   failureThreshold: 3
-  tcpSocket:
-    port: 8182
+
+# The janusgraph/janusgraph image runs as uid/gid 999 (deploy/docker/docker-compose.yml
+# gives its writable tmpfs mounts the same owner). fsGroup makes a freshly
+# provisioned, root-owned volume writable for that user: without it BerkeleyJE and
+# Lucene cannot create their directories under /var/lib/janusgraph.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 999
+  runAsGroup: 999
+  fsGroup: 999
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+# The image's entrypoint writes its rendered config under /etc/opt/janusgraph, so
+# the root filesystem stays writable here.
+securityContext:
+  privileged: false
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
 
 # Extra environment variables injected into the container.
 extraEnv: []

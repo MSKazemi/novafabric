@@ -197,6 +197,16 @@ class VerifyResult(BaseModel):
     checks: list[MemberCheck]
     signing_status: Literal["signed", "unsigned"]
     signature_verified: Optional[bool] = None  # None when the set is unsigned
+    #: ``sha256:`` over the DER SubjectPublicKeyInfo of each key the envelope carries
+    #: and was verified under. The check uses the set's own key; compare these with
+    #: the deployment's signing key to know who signed it.
+    signer_fingerprints: list[str] = []
+    #: ADR-0331: True when a verified signature was made with the pinned signer key,
+    #: False when a key was pinned and no verified signature matches it (the set then
+    #: fails), None when no key was pinned.
+    signer_pinned: Optional[bool] = None
+    #: The pinned ``sha256:`` SPKI fingerprint, when one was given.
+    pinned_signer_fingerprint: Optional[str] = None
     errors: list[str] = []
     #: Mirrors the manifest (ADR-0216 D4) so the CLI can warn on key material.
     includes_keys: bool = False

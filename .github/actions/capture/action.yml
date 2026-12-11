@@ -102,14 +102,20 @@ runs:
 
     - name: Install NovaFabric
       shell: bash
+      # Inputs reach the script as environment variables, never pasted into its
+      # source: an `inputs.*` expression in `run:` is substituted before bash parses
+      # the script, so a value holding `$(…)` or a quote would run as code.
+      env:
+        NOVA_ACTION_EXTRAS: ${{ inputs.extras }}
+        NOVA_ACTION_VERSION: ${{ inputs.novafabric-version }}
       run: |
         set -euo pipefail
         spec="novafabric"
-        if [ -n "${{ inputs.extras }}" ]; then
-          spec="novafabric[${{ inputs.extras }}]"
+        if [ -n "${NOVA_ACTION_EXTRAS}" ]; then
+          spec="novafabric[${NOVA_ACTION_EXTRAS}]"
         fi
-        if [ -n "${{ inputs.novafabric-version }}" ]; then
-          spec="${spec}==${{ inputs.novafabric-version }}"
+        if [ -n "${NOVA_ACTION_VERSION}" ]; then
+          spec="${spec}==${NOVA_ACTION_VERSION}"
         fi
         # Into the interpreter set up above — the same environment pip used, so
         # `nova` and `import novafabric` resolve exactly as before — via uv.
@@ -119,6 +125,11 @@ runs:
     - name: Capture
       id: capture
       shell: bash
+      # As in the install step: inputs are environment variables, not script
+      # source. `inputs.run` is the one exception — it IS the command to run.
+      env:
+        NOVA_ACTION_ENVIRONMENT: ${{ inputs.environment }}
+        NOVA_ACTION_TIMEOUT: ${{ inputs.timeout }}
       run: |
         # `set +e` is load-bearing and must come first. GitHub runs composite
         # `shell: bash` steps as `bash --noprofile --norc -eo pipefail {0}` — so
@@ -129,12 +140,21 @@ runs:
         # the first two versions of this action failed.
         set +e
         set -uo pipefail
-        out_dir="${RUNNER_TEMP}/novafabric-capsules"
+        # A fresh directory for every use of the action. Two uses in one job share
+        # RUNNER_TEMP, and with one fixed directory the second use found the first
+        # use's capsule: when its own `nova capture` wrote none (a rejected
+        # --environment or --timeout, a start-up failure), the `find` below
+        # reported, validated and uploaded the earlier run's capsule as this one.
+        out_dir="$(mktemp -d "${RUNNER_TEMP}/novafabric-capsules.XXXXXX")" || out_dir=""
+        if [ -z "${out_dir}" ]; then
+          echo "::error title=No capsule directory::could not create a directory under RUNNER_TEMP."
+          exit 1
+        fi
         mkdir -p "${out_dir}"
 
-        args=(--environment "${{ inputs.environment }}" --output-dir "${out_dir}")
-        if [ -n "${{ inputs.timeout }}" ]; then
-          args+=(--timeout "${{ inputs.timeout }}")
+        args=(--environment "${NOVA_ACTION_ENVIRONMENT}" --output-dir "${out_dir}")
+        if [ -n "${NOVA_ACTION_TIMEOUT}" ]; then
+          args+=(--timeout "${NOVA_ACTION_TIMEOUT}")
         fi
 
         # `--` separates NovaFabric's own flags from the captured command's.
@@ -178,7 +198,7 @@ runs:
           echo "|---|---|"
           echo "| Run ID | \`${run_id}\` |"
           echo "| Status | \`${status}\` |"
-          echo "| Environment | \`${{ inputs.environment }}\` |"
+          echo "| Environment | \`${NOVA_ACTION_ENVIRONMENT}\` |"
         } >> "${GITHUB_STEP_SUMMARY}"
 
         # Deliberately exits 0 even when the captured command failed. A composite
@@ -225,6 +245,8 @@ runs:
       # The calling workflow still sees the command's own exit code; when the
       # command succeeded but the capsule is invalid, the job fails with exit 1.
       shell: bash
+      env:
+        NOVA_ACTION_ARTIFACT_NAME: ${{ inputs.artifact-name }}
       run: |
         rc="${{ steps.capture.outputs.exit-code }}"
         valid="${{ steps.validate.outputs.valid }}"
@@ -239,6 +261,6 @@ runs:
           exit "${rc}"
         fi
         if [ "${valid}" = "false" ]; then
-          echo "::error title=Invalid capsule::nova validate rejected capsule ${run_id} (exit ${validate_rc}); it was still uploaded as artifact ${{ inputs.artifact-name }}"
+          echo "::error title=Invalid capsule::nova validate rejected capsule ${run_id} (exit ${validate_rc}); it was still uploaded as artifact ${NOVA_ACTION_ARTIFACT_NAME}"
           exit 1
         fi

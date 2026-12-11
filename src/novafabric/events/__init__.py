@@ -2,10 +2,12 @@
 
 Opt-in, outbound, fail-safe surface: on defined lifecycle transitions
 NovaFabric emits one structured, non-sensitive ``LifecycleEvent`` to a local
-append-only ``events.jsonl`` and, optionally, to user-configured webhook URLs.
+append-only ``events.jsonl`` and, optionally, to user-configured webhook URLs
+and a user-configured local command.
 
 Nothing is emitted until the user configures a sink (``NOVA_EVENTS_LOG`` /
-``NOVA_EVENTS_WEBHOOK``) — the default is a no-op ``NullSink``. Emission is
+``NOVA_EVENTS_WEBHOOK`` / ``NOVA_EVENTS_COMMAND``) — the default is a no-op
+``NullSink``. Emission is
 emit-and-forget: a sink failure is logged and swallowed, never raised into the
 capture/validate/promote workload path.
 """
@@ -26,6 +28,7 @@ from novafabric.events.alerts import (
     emit_ops_alert,
     load_alerts_config_from_env,
 )
+from novafabric.events.command_sink import CommandSink
 from novafabric.events.emitter import (
     EventsConfig,
     LifecycleEventEmitter,
@@ -59,6 +62,7 @@ __all__ = [
     "AlertEndpoint",
     "AlertRouter",
     "AlertsConfig",
+    "CommandSink",
     "EventSeverity",
     "EventSink",
     "EventType",

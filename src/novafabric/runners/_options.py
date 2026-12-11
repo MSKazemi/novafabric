@@ -96,15 +96,35 @@ def _parse_json_object(text: str, name: str) -> dict[str, str]:
     return out
 
 
+#: Docker ``-v`` mount options. They form the third field of a volume spec as a
+#: comma-separated list (``/src:/dst:ro,z``), so a bare one of these after a spec
+#: that has an options field continues that spec rather than starting a new one.
+_VOLUME_OPTIONS = frozenset(
+    {"ro", "rw", "z", "Z", "shared", "rshared", "slave", "rslave", "private",
+     "rprivate", "nocopy", "consistent", "cached", "delegated"}
+)
+
+
 def coerce_str_list(value: Any) -> list[str]:
     """A list of strings from either a real list or a comma-separated string.
 
-    ``-v`` volume specs (``host:container[:opts]``) never contain a comma, so
-    splitting on it is unambiguous for the options this serves. Empty items are
-    dropped, so a trailing comma is not an error.
+    It serves ``-v`` volume specs (``host:container[:opts]``). Their options field
+    is itself comma-separated (``/data:/data:ro,z``), so an item that is a Docker
+    mount option and follows a spec with an options field is joined back onto
+    that spec: splitting it off passed ``-v z`` to ``docker run`` and dropped the
+    option from the mount. Empty items are dropped, so a trailing comma is not an
+    error.
     """
     if isinstance(value, str):
-        return [item.strip() for item in value.split(",") if item.strip()]
+        out: list[str] = []
+        for item in (part.strip() for part in value.split(",")):
+            if not item:
+                continue
+            if item in _VOLUME_OPTIONS and out and out[-1].count(":") >= 2:
+                out[-1] = f"{out[-1]},{item}"
+            else:
+                out.append(item)
+        return out
     if not isinstance(value, list):
         return []
     return [str(v) for v in value]
@@ -114,8 +134,11 @@ def coerce_str_dict(value: Any, *, name: str = "runner option") -> dict[str, str
     """A dict of strings from a real mapping, ``"k=v,k2=v2"`` or ``'{"k":"v"}'``.
 
     Only the **first** ``=`` separates key from value, so a value may itself
-    contain ``=`` (base64 padding, query strings). An item with no ``=`` is
-    skipped rather than guessed at.
+    contain ``=`` (base64 padding, query strings). A string with no ``k=v`` item
+    at all is not this form and yields empty. But an item with no ``=`` *after*
+    a ``k=v`` item is the rest of a value that contained a comma
+    (``NO_PROXY=localhost,127.0.0.1``): it used to be skipped, silently cutting
+    the value at the comma, and is now refused.
 
     A string whose first non-blank character is ``{`` is a JSON object of string
     to string (commas and ``=`` inside its values are then literal). ``name`` is
@@ -123,20 +146,31 @@ def coerce_str_dict(value: Any, *, name: str = "runner option") -> dict[str, str
 
     Raises:
         RunnerOptionError: the JSON form is malformed — invalid JSON, a duplicated
-            or empty name, or a value that is not a string.
+            or empty name, or a value that is not a string — or a ``k=v`` value
+            contains a comma. The message names the key, never the value.
     """
     if isinstance(value, str):
         if value.lstrip().startswith("{"):
             return _parse_json_object(value, name)
         out: dict[str, str] = {}
+        last_key: str | None = None
         for item in value.split(","):
             item = item.strip()
-            if not item or "=" not in item:
+            if not item:
+                continue
+            if "=" not in item:
+                if last_key is not None:
+                    raise RunnerOptionError(
+                        f"{name}: the value of {last_key!r} contains a comma, which the "
+                        f"k=v form splits on; pass {name} as a JSON object instead, "
+                        f"e.g. {name}='{{\"{last_key}\":\"...\"}}'"
+                    )
                 continue
             key, _, val = item.partition("=")
             key = key.strip()
             if key:
                 out[key] = val.strip()
+                last_key = key
         return out
     if not isinstance(value, dict):
         return {}

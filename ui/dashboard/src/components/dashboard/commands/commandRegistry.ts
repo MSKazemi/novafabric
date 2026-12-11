@@ -1,3 +1,4 @@
+import { splitCommandLine } from '../onboarding/captureCommand';
 import { GENERATED_COMMANDS } from './generatedCommands';
 
 export type FieldType = 'text' | 'number' | 'select' | 'toggle';
@@ -8,8 +9,8 @@ export type Journey = 'debug' | 'govern' | 'audit' | 'infra';
 // Generated defs always set `flag` so the exact CLI option name is preserved
 // even when it differs from the field key (e.g. key `output-dir` → `--output-dir`).
 export type CommandField =
-  | { key: string; label: string; type: 'text' | 'number' | 'toggle'; required?: boolean; positional?: boolean; defaultValue?: string; suggestions?: string[]; hint: string; runnerOption?: boolean; flag?: string; visibleWhen?: { field: string; value: string }; sectionBefore?: string }
-  | { key: string; label: string; type: 'select'; required?: boolean; positional?: boolean; defaultValue?: string; options: string[]; hint: string; runnerOption?: boolean; flag?: string; visibleWhen?: { field: string; value: string }; sectionBefore?: string };
+  | { key: string; label: string; type: 'text' | 'number' | 'toggle'; required?: boolean; positional?: boolean; argv?: boolean; defaultValue?: string; suggestions?: string[]; hint: string; runnerOption?: boolean; flag?: string; visibleWhen?: { field: string; value: string }; sectionBefore?: string }
+  | { key: string; label: string; type: 'select'; required?: boolean; positional?: boolean; argv?: boolean; defaultValue?: string; options: string[]; hint: string; runnerOption?: boolean; flag?: string; visibleWhen?: { field: string; value: string }; sectionBefore?: string };
 
 export interface CommandDef {
   id: string;
@@ -34,6 +35,8 @@ export function buildCommandString(
   values: Record<string, string>,
 ): string {
   const parts: string[] = [cmd.name];
+  // A command line the user typed: it goes last, after `--`, one word per argument.
+  const workload: string[] = [];
 
   for (const field of cmd.fields) {
     // Skip fields whose visibility condition is not met
@@ -47,6 +50,9 @@ export function buildCommandString(
     const flag = field.flag ?? `--${field.key}`;
     if (field.type === 'toggle') {
       if (val === 'true') parts.push(flag);
+    } else if (field.argv) {
+      const split = splitCommandLine(val);
+      if (split.ok) workload.push(...split.argv.map(shellQuote));
     } else if (field.positional) {
       parts.push(shellQuote(val));
     } else if (field.runnerOption) {
@@ -56,7 +62,19 @@ export function buildCommandString(
     }
   }
 
+  if (workload.length) parts.push('--', ...workload);
   return parts.join(' ');
+}
+
+/** Why a typed command line cannot be written literally, or null when it can. */
+export function commandLineError(cmd: CommandDef, values: Record<string, string>): string | null {
+  for (const field of cmd.fields) {
+    const val = field.argv ? (values[field.key] ?? '') : '';
+    if (!val.trim()) continue;
+    const split = splitCommandLine(val);
+    if (!split.ok) return split.error;
+  }
+  return null;
 }
 
 const CURATED_COMMANDS: readonly CommandDef[] = [
@@ -236,8 +254,8 @@ const CURATED_COMMANDS: readonly CommandDef[] = [
     nativeTabNote: 'Eval suites can also be run from the Registry tab → asset detail → "Run eval", or from the Governance tab.',
   },
   {
-    id: 'nova-promote',
-    name: 'nova promote',
+    id: 'nova-promote-direct',
+    name: 'nova promote direct',
     journey: 'govern',
     description: 'Promote an asset to a new lifecycle status (staging → production). Eval-gated: Rego policy must pass before promotion is recorded.',
     fields: [
@@ -347,11 +365,9 @@ const CURATED_COMMANDS: readonly CommandDef[] = [
     id: 'nova-classify-run',
     name: 'nova classify run',
     journey: 'govern',
-    description: 'Classify an AI system risk tier against EU AI Act, NIST AI RMF, or OMB M-24-10 using a YAML system description.',
+    description: 'Classify an AI system risk tier against EU AI Act, NIST AI RMF and OMB M-24-10, from a YAML system description or from flags.',
     fields: [
-      { key: 'system', label: '--system', type: 'text', required: true, hint: 'Path to the AI system YAML description file.' },
-      { key: 'vocabulary', label: '--vocabulary', type: 'select', options: ['eu-ai-act/2024.1.0', 'nist-ai-rmf/1.0.0', 'omb-m-24-10/1.0.0'], defaultValue: 'eu-ai-act/2024.1.0', hint: 'Regulatory vocabulary to classify against.' },
-      { key: 'format', label: '--format', type: 'select', options: ['text', 'json'], defaultValue: 'text', hint: 'Output format.' },
+      { key: 'input', label: '--input', type: 'text', hint: 'Path to the AI system YAML description file. Without it, --name, --domain and --context are required.' },
     ],
     docsPath: '/docs/cli-reference/',
     nativeTabNote: 'Risk classification is also available from the Governance tab.',
@@ -363,8 +379,6 @@ const CURATED_COMMANDS: readonly CommandDef[] = [
     description: 'Infer AI system record from a captured Run Capsule and classify its risk tier.',
     fields: [
       { key: 'capsule-path', label: 'capsule-path', type: 'text', required: true, positional: true, hint: 'Path to the capsule directory to classify from.' },
-      { key: 'vocabulary', label: '--vocabulary', type: 'select', options: ['eu-ai-act/2024.1.0', 'nist-ai-rmf/1.0.0', 'omb-m-24-10/1.0.0'], defaultValue: 'eu-ai-act/2024.1.0', hint: 'Regulatory vocabulary to classify against.' },
-      { key: 'format', label: '--format', type: 'select', options: ['text', 'json'], defaultValue: 'text', hint: 'Output format.' },
     ],
     docsPath: '/docs/cli-reference/',
     nativeTabNote: 'Classification from capsule is also available from the Governance tab.',
@@ -1001,9 +1015,14 @@ export function reconcileWithGenerated(curated: CommandDef, generated: CommandDe
   const hasRunnerOption = real.has('--runner-option');
   const used = new Set<string>();
   const fields: CommandField[] = [];
+  // Positionals are the CLI's: a curated one only relabels the argument at the same
+  // position. One the CLI lacks would be an "unexpected extra argument".
+  const positionals = generated.fields.filter((f) => f.positional);
+  let nth = 0;
   for (const cf of curated.fields) {
     if (cf.positional) {
-      fields.push(cf);
+      const arg = positionals[nth++];
+      if (arg) fields.push({ ...cf, argv: arg.argv } as CommandField);
     } else if (cf.runnerOption) {
       if (hasRunnerOption) fields.push(cf);
     } else if (real.has(_flagOf(cf))) {
@@ -1011,9 +1030,9 @@ export function reconcileWithGenerated(curated: CommandDef, generated: CommandDe
       fields.push({ ...real.get(_flagOf(cf))!, ...cf, flag: _flagOf(cf) } as CommandField);
     }
   }
-  const curatedPositional = curated.fields.some((f) => f.positional);
+  const relabelled = new Set(positionals.slice(0, nth));
   for (const gf of generated.fields) {
-    if (gf.positional ? curatedPositional : used.has(_flagOf(gf)) || (hasRunnerOption && _flagOf(gf) === '--runner-option')) continue;
+    if (gf.positional ? relabelled.has(gf) : used.has(_flagOf(gf)) || (hasRunnerOption && _flagOf(gf) === '--runner-option')) continue;
     fields.push(gf);
   }
   return { ...curated, fields };

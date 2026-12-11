@@ -111,6 +111,20 @@ _DECLARED_SOURCES = {
     MeasurementSource.DECLARED_TDP,
 }
 
+#: confidences whose figure comes from a physical counter: ``measured`` reads it
+#: at action scope, ``apportioned`` shares a counter's coarser total down
+_COUNTER_BACKED = {Confidence.MEASURED, Confidence.APPORTIONED}
+
+#: the counter each physical measurement source reads
+_SOURCE_COUNTER = {
+    MeasurementSource.NVML: CounterName.NVML,
+    MeasurementSource.RAPL_PKG: CounterName.RAPL_PKG,
+    MeasurementSource.RAPL_DRAM: CounterName.RAPL_DRAM,
+    MeasurementSource.IPMI_BMC: CounterName.IPMI_BMC,
+    MeasurementSource.SACCT_ENERGY: CounterName.SACCT_ENERGY,
+    MeasurementSource.CGROUP_V2: CounterName.CGROUP_V2,
+}
+
 
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", use_enum_values=False)
@@ -235,13 +249,28 @@ class EnergyReceipt(_Model):
         conf = self.confidence
         counters = self.hardware.counters_available
 
-        if conf is Confidence.MEASURED and not counters:
+        # An apportioned figure is a counter's total shared down, so it needs the
+        # counter as much as a measured one does; and the counter must be the one
+        # the source names, or an NVML figure is "backed" by a RAPL counter.
+        if conf in _COUNTER_BACKED and not counters:
             errors.append(
-                "confidence='measured' but no counter is available on the node"
+                f"confidence='{conf.value}' but no counter is available on the node"
             )
+        elif conf in _COUNTER_BACKED and src in _SOURCE_COUNTER:
+            if _SOURCE_COUNTER[src] not in counters:
+                errors.append(
+                    f"confidence='{conf.value}' from source {src.value}, but the node's "
+                    f"counters_available does not include {_SOURCE_COUNTER[src].value}"
+                )
         if src in _DECLARED_SOURCES and conf is not Confidence.DECLARED:
             errors.append(
                 f"declared source {src.value} must set confidence='declared'"
+            )
+        # The converse: an estimate filed under a physical counter's name reads as
+        # that counter's reading in every report.
+        if conf is Confidence.DECLARED and src not in _DECLARED_SOURCES:
+            errors.append(
+                f"confidence='declared' must name a declared source, got {src.value}"
             )
         if src is MeasurementSource.UNAVAILABLE:
             if self.measured_joules is not None:

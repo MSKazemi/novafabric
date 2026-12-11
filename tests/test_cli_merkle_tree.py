@@ -49,7 +49,7 @@ def test_unsealed_exits_zero(tmp_path):
     doc = {"leaf_hashes": _leaves(2)}
     result = runner.invoke(app, ["merkle-tree", str(_write(tmp_path, doc))])
     assert result.exit_code == 0, result.output
-    assert "unsealed" in result.output.lower()
+    assert "no sealed_root supplied" in result.output.lower()
 
 
 def test_full_leaf_hash_is_not_printed(tmp_path):
@@ -82,3 +82,16 @@ def test_malformed_exits_two(tmp_path):
     p.write_text("{nope")
     result = runner.invoke(app, ["merkle-tree", str(p)])
     assert result.exit_code == 2
+
+
+def test_a_matching_root_is_not_called_sealed(tmp_path):
+    """Leaf hashes and sealed_root both come from the caller's file: a matching root
+    shows the file is self-consistent, not that any capsule's seal was checked."""
+    leaves = _leaves(4)
+    doc = {"leaf_hashes": leaves, "sealed_root": _compute_root(leaves)}
+    result = runner.invoke(app, ["merkle-tree", str(_write(tmp_path, doc))])
+    assert result.exit_code == 0, result.output
+    text = " ".join(result.output.split())
+    assert "Merkle proof tree: sealed" not in text
+    assert "matches the supplied sealed_root" in text
+    assert "no capsule or seal was read" in text

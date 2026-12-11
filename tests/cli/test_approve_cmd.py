@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
@@ -49,6 +50,37 @@ def test_approve_success() -> None:
         result = runner.invoke(app, ["approve", "model-x@1.0.0", "--approver", "alice"])
     assert result.exit_code == 0
     assert "alice" in result.output
+
+
+def test_approve_help_says_approval_is_not_a_promotion_gate() -> None:
+    result = runner.invoke(app, ["approve", "--help"], env={"COLUMNS": "200"})
+    text = " ".join(result.output.split())
+    assert "does not require it" in text
+    assert "must be approved before" not in text
+
+
+def test_pending_approval_asset_promotes_without_an_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pins the documented behaviour (docs/concepts.md): approval is not a gate."""
+    from novafabric.registry.service import promote_asset, register_asset
+    from novafabric.spec.models import AssetStatus
+    from novafabric.spec.validator import validate_spec
+
+    monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.log"))
+    spec_path = tmp_path / "tool.yaml"
+    spec_path.write_text(
+        'novafabric_spec_version: "1"\nasset_type: tool\nname: gate-tool\nversion: 1.0.0\n'
+        "status: development\ndescription: approval is not a gate\nspec:\n  entrypoint: /run\n"
+    )
+    db = tmp_path / "registry.db"
+    register_asset(validate_spec(spec_path), spec_path, db_path=db)
+    for step in (AssetStatus.validated, AssetStatus.pending_approval):
+        promote_asset("gate-tool", "1.0.0", step, actor="a", db_path=db)
+
+    result = promote_asset("gate-tool", "1.0.0", AssetStatus.staging, actor="a", db_path=db)
+
+    assert result["status"] == "staging"
 
 
 def test_approve_help() -> None:

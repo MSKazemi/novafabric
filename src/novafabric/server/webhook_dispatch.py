@@ -188,7 +188,9 @@ class WebhookDispatcher:
         """Send a synthetic ``webhook.ping`` through the full delivery path.
 
         Targets exactly one subscription (bypassing the event-type filter so a
-        filtered hook is still testable); returns the delivery row id.
+        filtered hook is still testable); returns the delivery row id. Appends
+        one ``webhook.ping`` audit entry (actor = *requested_by*, resource =
+        the delivery id) before the attempt is scheduled.
         """
         from novafabric.events.model import EventType, Subject, SubjectKind
 
@@ -210,6 +212,17 @@ class WebhookDispatcher:
             retention_days=self._config.retention_days,
             retention_rows=self._config.retention_rows,
             db_path=self._db_path,
+        )
+        # Spec "Audit": every ping appends to the hash-chained log under the
+        # requesting principal. The per-attempt ``webhook.delivery`` entries
+        # name only the dispatcher, so without this the log could not say who
+        # made the server POST to the endpoint. Before scheduling, like
+        # redeliver: evidence first, then the outbound request.
+        self._audit(
+            "webhook.ping",
+            actor=requested_by,
+            resource_id=delivery_id,
+            details={"hook_id": hook_id, "event_id": event.event_id},
         )
         self._schedule_chain(
             delivery_id=delivery_id,

@@ -35,8 +35,21 @@ function PanelHost({ def, runIds }: { def: CompliancePanelDef; runIds: string[] 
 
 export default function ComplianceTab({ runIds: initialRunIds }: { runIds?: string[] }) {
   const [fetchedRunIds, setFetchedRunIds] = useState<string[]>([]);
+  // A failed run-list read is not "no runs", and a first page is not every run:
+  // the run pickers below would otherwise look complete when they are not.
+  const [runListError, setRunListError] = useState<string | null>(null);
+  const [runTotal, setRunTotal] = useState<number | null>(null);
   useEffect(() => {
-    api.listRuns().then(r => setFetchedRunIds(r.runs.map(run => run.run_id))).catch(() => {});
+    api.listRuns()
+      .then((r) => {
+        if ((r as unknown as { ok?: unknown }).ok === false || !Array.isArray(r.runs)) {
+          setRunListError('the server reported a failure');
+          return;
+        }
+        setFetchedRunIds(r.runs.map((run) => run.run_id));
+        setRunTotal(r.has_more && typeof r.total === 'number' ? r.total : null);
+      })
+      .catch((e: unknown) => setRunListError(e instanceof Error ? e.message : String(e)));
   }, []);
   const ids = [...new Set([...(initialRunIds ?? []), ...fetchedRunIds])];
 
@@ -72,6 +85,16 @@ export default function ComplianceTab({ runIds: initialRunIds }: { runIds?: stri
       }
     >
       <div className="space-y-4">
+        {runListError !== null && (
+          <p role="alert" className="text-xs text-[var(--color-status-failure)]">
+            Could not load the run list ({runListError}); run pickers list only the runs already known to this page.
+          </p>
+        )}
+        {runListError === null && runTotal !== null && (
+          <p className="text-xs text-[var(--color-text-faint)]">
+            Run pickers list the first {fetchedRunIds.length} of {runTotal} runs.
+          </p>
+        )}
         {activePanels.map((def) => (
           <PanelHost key={def.id} def={def} runIds={ids} />
         ))}

@@ -516,25 +516,94 @@ def issue_token_cmd(
 # ---------------------------------------------------------------------------
 
 
+#: Mirrors the admin route's path pattern (server/routes/admin.py), so a token id
+#: the server would answer 422 is a usage error here (exit 2), not "server refused".
+_REVOKE_TOKEN_ID_RE = r"^[A-Za-z0-9._:-]{1,128}$"
+
+
 @server_app.command("revoke-token")
 def revoke_token_cmd(
     token_id: Annotated[str, typer.Argument(help="Token ID (jti) to revoke.")],
     key_path: Annotated[
         Optional[Path],  # noqa: UP007
-        typer.Option("--key-path", help="Path to ed25519 private key PEM.", exists=False),
+        typer.Option(
+            "--key-path",
+            help="Either file of the ed25519 keypair (local mode only).",
+            exists=False,
+        ),
+    ] = None,
+    server: Annotated[
+        Optional[str],  # noqa: UP007
+        typer.Option(
+            "--server",
+            help=(
+                "Server URL. Records the revocation in that server's registry "
+                "(POST /v0/admin/offline-tokens/{jti}/revoke) instead of the "
+                "local token store. Needs an admin bearer token."
+            ),
+        ),
+    ] = None,
+    token: Annotated[
+        Optional[str],  # noqa: UP007
+        typer.Option(
+            "--token",
+            help=(
+                "Admin bearer token for --server (default: NOVA_ADMIN_TOKEN, "
+                "then the stored `nova login` credentials)."
+            ),
+        ),
+    ] = None,
+    reason: Annotated[
+        Optional[str],  # noqa: UP007
+        typer.Option("--reason", help="Reason recorded with the revocation (--server only)."),
     ] = None,
 ) -> None:
     """Revoke an offline token by its token ID.
 
-    Marks the token as revoked in the server's audit table. The token ID
-    (jti) is embedded in the JWT payload.
+    With --server URL, records the revocation in that server's registry
+    through POST /v0/admin/offline-tokens/{jti}/revoke (admin role). Every
+    offline-token request to that server checks the registry, so the token
+    stops working there on the next call, even when the server holds only the
+    .pub. Revoking an already-revoked token succeeds. Run it once per server
+    that accepts the token.
 
-    Scope: single server.
+    Without --server, marks the token as revoked in the local token store
+    that issue-token wrote: <key-stem>-tokens.db, next to the key that
+    --key-path (or NOVAFABRIC_OFFLINE_KEY_PATH) names. A server refuses the
+    token only if it reads that same file: its NOVAFABRIC_OFFLINE_KEY_PATH
+    must sit in the same directory, with the same stem, on the same
+    filesystem. A server on another host that holds only the .pub never sees
+    this revocation and keeps accepting the token until it expires; use
+    --server for that server.
+
+    The token ID (jti) is in the JWT payload.
+
+    Exit codes: 0 revoked (or already revoked); 1 the server or store refused
+    or could not be reached; 2 usage error.
+
+    Scope: one server's registry (--server), else the issuing host's token
+    store.
 
     \b
     Examples:
       nova server revoke-token <token-jti>
+      nova server revoke-token <token-jti> --server https://nova.example.com --token $ADMIN_TOKEN
     """
+    if server is None:
+        if token is not None or reason is not None:
+            typer.echo("Error: --token and --reason need --server.", err=True)
+            raise typer.Exit(code=2)
+    else:
+        if key_path is not None:
+            typer.echo(
+                "Error: --key-path selects the local token store; it cannot be "
+                "combined with --server.",
+                err=True,
+            )
+            raise typer.Exit(code=2)
+        _revoke_token_on_server(token_id, server=server, token=token, reason=reason)
+        return
+
     resolved_key = _resolve_key_path(key_path)
 
     try:
@@ -551,6 +620,89 @@ def revoke_token_cmd(
         raise typer.Exit(code=1)
 
     typer.echo(f"Token '{token_id}' revoked.")
+
+
+def _revoke_token_on_server(
+    token_id: str, *, server: str, token: str | None, reason: str | None
+) -> None:
+    """POST the revocation to *server*'s admin route; exit 0, 1 or 2.
+
+    Fails closed: only a 200 whose JSON says ``"revoked": true`` counts as
+    revoked. Anything else (an HTTP error, a non-JSON body, a proxy's 200 page)
+    exits 1, so a script never reads an unconfirmed revocation as done.
+    """
+    import os
+    import re
+    from urllib.parse import quote
+
+    import httpx
+
+    if not re.fullmatch(_REVOKE_TOKEN_ID_RE, token_id):
+        typer.echo(
+            "Error: a token ID is 1-128 characters from A-Z a-z 0-9 . _ : - "
+            "(the jti claim of the JWT).",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if reason is not None and len(reason) > 1024:
+        typer.echo("Error: --reason is limited to 1024 characters.", err=True)
+        raise typer.Exit(code=2)
+    server_url = server.rstrip("/")
+    if not server_url.startswith(("http://", "https://")):
+        typer.echo("Error: --server must be an http:// or https:// URL.", err=True)
+        raise typer.Exit(code=2)
+
+    bearer: str | None = token or os.environ.get("NOVA_ADMIN_TOKEN")
+    if not bearer:
+        try:
+            from novafabric.cli.login import get_token
+
+            bearer = get_token(server_url)
+        except Exception:  # noqa: BLE001
+            bearer = None
+    headers: dict[str, str] = {}
+    if bearer:
+        headers["Authorization"] = f"Bearer {bearer}"
+
+    url = f"{server_url}/v0/admin/offline-tokens/{quote(token_id, safe='')}/revoke"
+    try:
+        resp = httpx.post(url, headers=headers, json={"reason": reason}, timeout=15)
+    except httpx.HTTPError as exc:
+        typer.echo(f"Could not reach {server_url}: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if resp.status_code != 200:
+        hint = ""
+        if resp.status_code in (401, 403):
+            hint = (
+                " The route needs an admin bearer token "
+                "(--token, NOVA_ADMIN_TOKEN, or nova login)."
+            )
+        elif resp.status_code == 404:
+            hint = " This server may predate offline-token revocation."
+        typer.echo(
+            f"Server refused the revocation: HTTP {resp.status_code}: {resp.text[:500]}{hint}",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+
+    try:
+        data = resp.json()
+    except ValueError:
+        data = None
+    if not isinstance(data, dict) or data.get("revoked") is not True:
+        typer.echo(
+            f"Server answered HTTP 200 without confirming the revocation: {resp.text[:500]}",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+
+    if data.get("already_revoked") is True:
+        since = data.get("revoked_at")
+        suffix = f" (since {since})" if isinstance(since, str) and since else ""
+        typer.echo(f"Token '{token_id}' was already revoked on {server_url}{suffix}.")
+    else:
+        typer.echo(f"Token '{token_id}' revoked on {server_url}.")
 
 
 # ---------------------------------------------------------------------------

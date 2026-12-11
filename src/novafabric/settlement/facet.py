@@ -124,6 +124,20 @@ _SECRET_KEY_RE = re.compile(
     re.IGNORECASE,
 )
 
+#: Word boundaries inside a camelCase / PascalCase key (``cardCvv``,
+#: ``PANHash``). :data:`_SECRET_KEY_RE` delimits its tokens with
+#: non-alphanumerics, so without this split ``cardCvv``, ``creditCardNumber`` or
+#: ``walletPrivateKey`` — the casing most payment-protocol JSON uses — would
+#: slip past the only rule that can see a CVV, a seed phrase or a hex private
+#: key at all.
+_CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+
+
+def _is_secret_key(name: str) -> bool:
+    """True when ``name``, in snake_case or camelCase, names a payment secret."""
+    return bool(_SECRET_KEY_RE.search(_CAMEL_BOUNDARY_RE.sub("_", name)))
+
+
 #: A 13–19 digit group, optionally separated by spaces or dashes.
 #:
 #: The lookarounds require the group to be delimited by non-alphanumerics.
@@ -264,7 +278,7 @@ def reject_payment_secrets(value: Any, *, path: str = "") -> None:
         for key, child in value.items():
             name = str(key)
             child_path = f"{path}.{name}" if path else name
-            if _SECRET_KEY_RE.search(name):
+            if _is_secret_key(name):
                 raise PaymentSecretRejectedError(child_path, "payment secret field")
             reject_payment_secrets(child, path=child_path)
         return
@@ -754,35 +768,86 @@ class NonRepudiationBinding(BaseModel):
         return self
 
 
+#: Why :func:`verify_non_repudiation` did not answer True, one value per
+#: cause, checked in this order. ``recorded_broken``: the binding records
+#: itself broken. ``incomplete_anchor``: a reference is missing (possible only
+#: for a record built without validation, e.g. ``model_construct``).
+#: ``artifact_not_supplied`` / ``root_not_supplied``: the input needed to
+#: re-derive that half of the anchor was not given, so it was not checked.
+#: ``digest_mismatch`` / ``root_mismatch``: it was checked and does not hold.
+NonRepudiationFailure = Literal[
+    "recorded_broken",
+    "incomplete_anchor",
+    "artifact_not_supplied",
+    "root_not_supplied",
+    "digest_mismatch",
+    "root_mismatch",
+]
+
+
+def non_repudiation_failure(
+    binding: NonRepudiationBinding,
+    *,
+    artifact: str | bytes | None = None,
+    capsule_root: str | None = None,
+) -> NonRepudiationFailure | None:
+    """Return why the anchor cannot be verified, or None when it verifies.
+
+    The anchor has two halves and both must be re-derived from the inputs:
+    ``signed_digest`` recomputed from ``artifact`` (reusing P1's
+    :func:`verify_ref_binding`), and ``bound_root`` compared with
+    ``capsule_root``. A half whose input was not supplied is reported as not
+    supplied — it is never read as holding. The binding's own
+    ``non_repudiation_broken`` flag can only make the answer worse: a binding
+    parsed from an untrusted record can assert ``false``, so the flag is never
+    taken as evidence of an intact anchor (review misc-2-07).
+    """
+    if binding.non_repudiation_broken:
+        return "recorded_broken"
+    if (
+        binding.signed_digest is None
+        or binding.signer_ref is None
+        or not binding.signer_ref.strip()
+        or binding.bound_root is None
+    ):
+        return "incomplete_anchor"
+    if artifact is None:
+        return "artifact_not_supplied"
+    if capsule_root is None:
+        return "root_not_supplied"
+    if not verify_ref_binding(binding.signed_digest, artifact):
+        return "digest_mismatch"
+    if binding.bound_root != capsule_root:
+        return "root_mismatch"
+    return None
+
+
 def verify_non_repudiation(
     binding: NonRepudiationBinding,
     *,
     artifact: str | bytes | None = None,
     capsule_root: str | None = None,
 ) -> bool:
-    """Re-verify an anchor offline; True only if it still holds.
+    """Re-verify an anchor offline; True only if every part of it was checked.
 
-    Checks what is supplied: the digest against ``artifact`` (reusing P1's
-    :func:`verify_ref_binding`), and ``bound_root`` against ``capsule_root``.
-    An already-broken binding stays broken without further checking — there is
-    nothing to re-verify once a reference is missing.
+    True requires **both** inputs: the digest is re-derived from ``artifact``
+    and must equal ``signed_digest``, **and** ``bound_root`` must equal
+    ``capsule_root``. With either input missing the answer is False, because
+    the half that was not checked has not been verified — answering True would
+    turn "not checked" into "checked and intact" (review misc-2-07). A binding
+    already recorded broken, or missing a reference, is False without further
+    checking.
 
-    Supplying neither ``artifact`` nor ``capsule_root`` returns **False**: a
-    verifier given nothing to check against has learned nothing, and a binding
-    parsed from an untrusted record can assert ``non_repudiation_broken: false``;
-    returning True would turn "not checked" into "checked and intact" (review
-    misc-2-07). :func:`recorded_non_repudiation_intact` answers the weaker
-    question "what does the binding itself claim?".
+    Verifying the signature itself against the signer's key is out of scope
+    here (see :class:`NonRepudiationBinding`, "Scope of verified"). Call
+    :func:`non_repudiation_failure` with the same arguments to learn *why* the
+    answer is False; :func:`recorded_non_repudiation_intact` answers the
+    weaker question "what does the binding itself claim?".
     """
-    if binding.non_repudiation_broken:
-        return False
-    if artifact is None and capsule_root is None:
-        return False
-    if artifact is not None and not verify_ref_binding(binding.signed_digest, artifact):
-        return False
-    if capsule_root is not None and binding.bound_root != capsule_root:
-        return False
-    return True
+    return (
+        non_repudiation_failure(binding, artifact=artifact, capsule_root=capsule_root)
+        is None
+    )
 
 
 def recorded_non_repudiation_intact(binding: NonRepudiationBinding) -> bool:

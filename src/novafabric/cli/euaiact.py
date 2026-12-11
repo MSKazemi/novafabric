@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Optional
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from novafabric._paths import default_capsule_dir
@@ -71,7 +72,10 @@ def euaiact_export_cmd(
         bool,
         typer.Option(
             "--pretty/--no-pretty",
-            help="Pretty-print Rich table to terminal instead of JSON.",
+            help=(
+                "Pretty-print Rich table to terminal instead of JSON on stdout. "
+                "--output still writes the JSON file."
+            ),
         ),
     ] = False,
 ) -> None:
@@ -81,14 +85,18 @@ def euaiact_export_cmd(
     the competent authority access to the automatically generated logs under their
     control.
 
-    Scope: single capsule.
+    Scope: every capsule in the capsules directory that falls in the date range.
 
     \b
     Examples:
-      nova euaiact export path/to/my-capsule/
-      nova euaiact export path/to/my-capsule/ --output euaiact-export.json
+      nova euaiact export --from 2026-01-01 --output euaiact-export.json
+      nova euaiact export --capsules-dir ./capsules --pretty
     """
-    from novafabric.compliance.euaiact import EuAiActConfig, EuAiActExporter
+    from novafabric.compliance.euaiact import (
+        EuAiActConfig,
+        EuAiActExporter,
+        parse_range_bound,
+    )
 
     cfg = EuAiActConfig()
     if not cfg.high_risk:
@@ -102,25 +110,42 @@ def euaiact_export_cmd(
 
     if from_date:
         try:
-            from_dt = datetime.fromisoformat(from_date.rstrip("Z")).replace(tzinfo=timezone.utc)
+            from_dt = parse_range_bound(from_date)
         except ValueError:
             console.print(f"[red]x[/red] Invalid --from date: {from_date!r}")
             raise typer.Exit(code=1)
 
     if to_date:
         try:
-            to_dt = datetime.fromisoformat(to_date.rstrip("Z")).replace(tzinfo=timezone.utc)
+            to_dt = parse_range_bound(to_date, end=True)
         except ValueError:
             console.print(f"[red]x[/red] Invalid --to date: {to_date!r}")
             raise typer.Exit(code=1)
 
     resolved_dir = (capsules_dir or default_capsule_dir()).resolve()
+    # A mistyped path must not read as "no runs in this range". The default directory
+    # may legitimately be absent (nothing captured yet).
+    if capsules_dir is not None and not resolved_dir.is_dir():
+        console.print(
+            f"[red]x[/red] --capsules-dir is not a directory: {escape(str(capsules_dir))}"
+        )
+        raise typer.Exit(code=1)
     exporter = EuAiActExporter(resolved_dir)
     records = exporter.export(from_dt=from_dt, to_dt=to_dt)
 
     if not records:
         console.print("[yellow]![/yellow] No capsules found in the specified date range.")
+        if output:
+            # An empty list, so an earlier export left at this path is not taken
+            # for the answer to this one.
+            Path(output).parent.mkdir(parents=True, exist_ok=True)
+            Path(output).write_text("[]", encoding="utf-8")
         raise typer.Exit(code=0)
+
+    payload = json.dumps(records, indent=2, default=str)
+    if output:
+        Path(output).parent.mkdir(parents=True, exist_ok=True)
+        Path(output).write_text(payload, encoding="utf-8")
 
     if pretty:
         table = Table(title=f"Art.12 Log Export — {len(records)} capsule(s)", show_lines=False)
@@ -137,16 +162,13 @@ def euaiact_export_cmd(
             )
         console.print(table)
         console.print(f"[dim]{_retention_line(cfg)}[/dim]")
-    else:
-        payload = json.dumps(records, indent=2, default=str)
-        if output:
-            Path(output).parent.mkdir(parents=True, exist_ok=True)
-            Path(output).write_text(payload, encoding="utf-8")
-            console.print(
-                f"[green]✓[/green] Art.12 export written to {output} ({len(records)} records)"
-            )
-        else:
-            typer.echo(payload)
+    elif not output:
+        typer.echo(payload)
+
+    if output:
+        console.print(
+            f"[green]✓[/green] Art.12 export written to {escape(output)} ({len(records)} records)"
+        )
 
 
 @euaiact_app.command("status")

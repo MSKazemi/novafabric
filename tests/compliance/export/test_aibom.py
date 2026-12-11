@@ -450,16 +450,55 @@ class TestAibomStatusCli:
         assert "0/" in result.output or "1/" in result.output or "no capsules" in result.output
 
     def test_status_full_coverage_shown(self, tmp_path: Path) -> None:
+        # This test used to write '{"bomFormat":"CycloneDX"}' (no specVersion, no
+        # serialNumber) and expect "complete": an invalid BOM counted as CRA coverage
+        # because the file existed. Coverage now needs a BOM that passes
+        # `nova aibom validate`, so the test generates a real one (owner decision A22).
+        from novafabric.compliance.export.aibom import AIBOMExporter
+
         capsules_root = tmp_path / "capsules"
         capsules_root.mkdir()
         cap = capsules_root / "run-001"
         cap.mkdir()
-        (cap / "capsule.yaml").write_text("run_id: run-001\n")
-        (cap / "aibom.json").write_text('{"bomFormat":"CycloneDX"}')
+        (cap / "capsule.yaml").write_text(
+            yaml.dump({"schema_version": "1.0.0", "run_id": "run-001", "model": "gpt-4o",
+                       "provider": "openai"})
+        )
+        exporter = AIBOMExporter()
+        exporter.export_json(exporter.build_aibom(cap), cap / "aibom.json")
         runner = CliRunner()
         result = runner.invoke(app, ["aibom", "status", "--capsules-dir", str(capsules_root)])
         assert result.exit_code == 0, result.output
         assert "complete" in result.output
+
+    @pytest.mark.parametrize(
+        "content",
+        ["", "not json", "[]", '{"bomFormat":"CycloneDX"}', '{"metadata": []}'],
+    )
+    def test_status_counts_an_invalid_bom_as_not_covered(
+        self, tmp_path: Path, content: str
+    ) -> None:
+        capsules_root = tmp_path / "capsules"
+        cap = capsules_root / "run-001"
+        cap.mkdir(parents=True)
+        (cap / "capsule.yaml").write_text("run_id: run-001\n")
+        (cap / "aibom.json").write_text(content)
+        runner = CliRunner()
+        result = runner.invoke(app, ["aibom", "status", "--capsules-dir", str(capsules_root)])
+        assert result.exit_code == 0, result.output
+        assert result.exception is None, result.exception  # no traceback on a bad BOM
+        assert "complete" not in result.output
+        assert "0/1" in result.output
+        assert "invalid" in result.output
+
+    def test_status_with_a_missing_capsules_dir_exits_1(self, tmp_path: Path) -> None:
+        runner = CliRunner()
+        result = runner.invoke(
+            app, ["aibom", "status", "--capsules-dir", str(tmp_path / "no-such-dir")]
+        )
+        assert result.exit_code == 1, result.output
+        assert isinstance(result.exception, SystemExit), result.exception
+        assert "not found" in result.output
 
     def test_status_partial_coverage_shown(self, tmp_path: Path) -> None:
         capsules_root = tmp_path / "capsules"

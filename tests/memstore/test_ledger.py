@@ -405,6 +405,63 @@ def test_scan_for_content_surfaces_a_payload_before_construction() -> None:
         scan_for_content([STORE, CONTENT_V1.encode()])
 
 
+def _record_payload(**extra: Any) -> dict[str, Any]:
+    """A well-formed record as a dict (the sidecar / capsule-facet shape), plus *extra*."""
+    return {
+        "store_id": STORE,
+        "namespace": "playbooks",
+        "entry_id": "pb-1",
+        "op": "create",
+        "value_digest": digest_value(CONTENT_V1),
+        "by": {"agent": "triage-agent", "run": "run_8f3bd21e"},
+        "at": "2026-07-13T09:00:00Z",
+        **extra,
+    }
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"value": CONTENT_V1},
+        {"entry_text": CONTENT_V1},
+        {"embedding": [0.12, 0.98, 0.4]},
+        {"notes": [0.12, 0.98, 0.4]},  # a vector under an innocuous name
+        {"comment": "sk-" + "A" * 40},  # a credential under an innocuous name
+    ],
+)
+def test_content_in_an_undeclared_record_field_is_rejected(extra: dict[str, Any]) -> None:
+    """I-2 holds for ``extra="allow"`` keys too, not only the declared fields.
+
+    Before the guard, these were accepted, hashed into the chain, and written
+    into the capsule facet by attach_facet.
+    """
+    with pytest.raises(ContentCaptureError):
+        MutationRecord.model_validate(_record_payload(**extra))
+
+
+def test_content_in_an_undeclared_actor_field_is_rejected() -> None:
+    payload = _record_payload()
+    payload["by"] = {"agent": "triage-agent", "prompt": CONTENT_V1}
+    with pytest.raises(ContentCaptureError):
+        MutationRecord.model_validate(payload)
+    with pytest.raises(ContentCaptureError):
+        MutationActor.model_validate({"agent": "triage-agent", "message": CONTENT_V1})
+
+
+def test_a_reference_shaped_extra_is_kept_and_still_chains() -> None:
+    """``source_ref`` is the extension the NF-396 fan-out reads; it must still pass."""
+    source = digest_value("upstream document")
+    record = MutationRecord.model_validate(_record_payload(source_ref=source))
+    assert record.model_extra == {"source_ref": source}
+    assert json.loads(record_preimage(record))["source_ref"] == source
+    assert verify_chain([record]).ok
+
+
+def test_a_malformed_reference_extra_is_rejected() -> None:
+    with pytest.raises(ContentCaptureError, match="reference"):
+        MutationRecord.model_validate(_record_payload(source_ref="reset the session first"))
+
+
 def test_a_mutation_with_no_time_is_rejected() -> None:
     with pytest.raises(ValueError):
         MutationRecord(

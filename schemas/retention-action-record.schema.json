@@ -104,6 +104,14 @@
         "string",
         "null"
       ]
+    },
+    "seal_root_digest": {
+      "description": "sha256 of the sealed manifest (DSSE payload of .seal/manifest.dsse) of a NovaSeal-sealed capsule purged with --include-sealed.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^sha256:[0-9a-f]{64}$"
     }
   }
 }

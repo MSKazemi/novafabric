@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from novafabric.capture.record_roles import is_transport_record
@@ -196,6 +197,13 @@ class KGIngestionPipeline:
         self._review_queue: _ReviewQueueProtocol | None = review_queue
         # (entity_type, alias) already pending review: queued once, not per event.
         self._queued_for_review: set[tuple[str, str]] = set()
+        # Keyed deltas the store refused, held under the contribution key they
+        # belong to — (key, src, dst, edge_type) → delta — and retried with that
+        # key. Kept out of the accumulator: re-queued there, a later capsule's
+        # events would merge into them and its keyed flush would record them as
+        # that capsule's contribution. In memory only; the capsule on disk is
+        # their durable source (re-ingesting it recomputes its contribution).
+        self._held: dict[tuple[str, str, str, str], dict[str, Any]] = {}
 
     # ------------------------------------------------------------------
     # Tier 2+3 resolution helper
@@ -317,8 +325,13 @@ class KGIngestionPipeline:
         # the top level the rest of this method reads from — fall back into
         # it for the two fields this pipeline needs that the envelope schema
         # has no dedicated slot for. A no-op for local-dir events, which are
-        # already flat and never carry a "payload" sub-dict.
-        payload = event.get("payload") or {}
+        # already flat and never carry a "payload" sub-dict. A payload that is not
+        # a mapping (a producer that JSON-encoded it twice, say) has nothing to
+        # fall back into: read it as empty, so the event is skipped like any
+        # other event missing its field instead of raising AttributeError, which
+        # aborted a whole capsule ingest and stopped the NATS loop on redelivery.
+        raw_payload = event.get("payload")
+        payload: Mapping[str, Any] = raw_payload if isinstance(raw_payload, Mapping) else {}
 
         capsule_id = str(event.get("capsule_id", ""))
         raw_agent = str(event.get("agent_id", ""))
@@ -417,80 +430,39 @@ class KGIngestionPipeline:
         capsule's whole contribution: it **replaces** what the same key added to
         each edge before, so re-ingesting a capsule leaves the counts unchanged.
         Without it (a stream that spans capsules, e.g. NATS) deltas are added.
+
+        A keyed delta the store refuses is held under its own key and retried
+        with that key by the next flush, before anything newer — never folded
+        into a later capsule's contribution. An unkeyed one is re-queued in the
+        accumulator (and its WAL) as before.
         """
         t0 = time.monotonic()
+        written = 0
+        # Held keyed deltas first, so a newer contribution of the same key to the
+        # same edge (a re-ingest) is the one that is left standing.
+        for held_key, delta in list(self._held.items()):
+            outcome = self._write_delta(delta, contribution_key=held_key[0])
+            if outcome is not None:
+                del self._held[held_key]
+                written += int(outcome)
+
         # Confirmed only after the writes (eval-adapters-query-15): a crash in
         # between replays the WAL, and a delta the store refused is re-queued.
         deltas = self._accumulator.pending()
         if not deltas:
-            return 0
+            return written
 
-        written = 0
         failed: list[dict[str, Any]] = []
         for delta in deltas:
-            try:
-                edge_type = str(delta["edge_type"])
-                src = str(delta["src"])
-                dst = str(delta["dst"])
-                cc = int(delta["call_count"])
-                vc = int(delta["verified_count"])
-                conf = float(delta["confidence"])
-                cid = str(delta["representative_capsule_id"])
-
-                if edge_type == "CALLS":
-                    self._store.upsert_calls_edge(
-                        agent_id=src,
-                        model_id=dst,
-                        call_count=cc,
-                        verified_count=vc,
-                        confidence=conf,
-                        capsule_id=cid,
-                        contribution_key=contribution_key,
-                    )
-                elif edge_type == "USES_TOOL":
-                    self._store.upsert_uses_tool_edge(
-                        agent_id=src,
-                        tool_id=dst,
-                        call_count=cc,
-                        verified_count=vc,
-                        confidence=conf,
-                        capsule_id=cid,
-                        contribution_key=contribution_key,
-                    )
-                elif edge_type == "ROUTES_TO":
-                    self._store.upsert_routes_to_edge(
-                        agent_id=src,
-                        endpoint_id=dst,
-                        call_count=cc,
-                        verified_count=vc,
-                        confidence=conf,
-                        capsule_id=cid,
-                        contribution_key=contribution_key,
-                    )
-                elif edge_type == "SERVED_BY":
-                    self._store.upsert_served_by_edge(
-                        tool_id=src,
-                        server_id=dst,
-                        call_count=cc,
-                        verified_count=vc,
-                        confidence=conf,
-                        capsule_id=cid,
-                        contribution_key=contribution_key,
-                    )
+            outcome = self._write_delta(delta, contribution_key=contribution_key)
+            if outcome is None:
+                if contribution_key is None:
+                    failed.append(delta)
                 else:
-                    logger.warning("Unknown edge_type %r — skipping delta", edge_type)
-                    continue
-
-                written += 1
-            except Exception as exc:
-                _incr_merge_errors()
-                failed.append(delta)
-                logger.warning(
-                    "Failed to write KG edge %r → %r (re-queued): %s",
-                    delta.get("src"),
-                    delta.get("dst"),
-                    exc,
-                )
+                    edge = (str(delta["src"]), str(delta["dst"]), str(delta["edge_type"]))
+                    self._held[(contribution_key, *edge)] = delta
+            else:
+                written += int(outcome)
         self._accumulator.confirm(requeue=failed)
 
         elapsed = time.monotonic() - t0
@@ -499,11 +471,79 @@ class KGIngestionPipeline:
 
         return written
 
+    def _write_delta(
+        self, delta: dict[str, Any], *, contribution_key: str | None
+    ) -> bool | None:
+        """Write one delta: True written, False skipped (unknown type), None refused."""
+        try:
+            edge_type = str(delta["edge_type"])
+            src = str(delta["src"])
+            dst = str(delta["dst"])
+            cc = int(delta["call_count"])
+            vc = int(delta["verified_count"])
+            conf = float(delta["confidence"])
+            cid = str(delta["representative_capsule_id"])
+
+            if edge_type == "CALLS":
+                self._store.upsert_calls_edge(
+                    agent_id=src,
+                    model_id=dst,
+                    call_count=cc,
+                    verified_count=vc,
+                    confidence=conf,
+                    capsule_id=cid,
+                    contribution_key=contribution_key,
+                )
+            elif edge_type == "USES_TOOL":
+                self._store.upsert_uses_tool_edge(
+                    agent_id=src,
+                    tool_id=dst,
+                    call_count=cc,
+                    verified_count=vc,
+                    confidence=conf,
+                    capsule_id=cid,
+                    contribution_key=contribution_key,
+                )
+            elif edge_type == "ROUTES_TO":
+                self._store.upsert_routes_to_edge(
+                    agent_id=src,
+                    endpoint_id=dst,
+                    call_count=cc,
+                    verified_count=vc,
+                    confidence=conf,
+                    capsule_id=cid,
+                    contribution_key=contribution_key,
+                )
+            elif edge_type == "SERVED_BY":
+                self._store.upsert_served_by_edge(
+                    tool_id=src,
+                    server_id=dst,
+                    call_count=cc,
+                    verified_count=vc,
+                    confidence=conf,
+                    capsule_id=cid,
+                    contribution_key=contribution_key,
+                )
+            else:
+                logger.warning("Unknown edge_type %r — skipping delta", edge_type)
+                return False
+            return True
+        except Exception as exc:
+            _incr_merge_errors()
+            logger.warning(
+                "Failed to write KG edge %r → %r (kept for retry): %s",
+                delta.get("src"),
+                delta.get("dst"),
+                exc,
+            )
+            return None
+
     # ------------------------------------------------------------------
     # Convenience property
     # ------------------------------------------------------------------
 
     @property
     def pending_count(self) -> int:
-        """Number of pending (not yet flushed) observations."""
-        return len(self._accumulator)
+        """Number of pending (not yet flushed) observations, held keyed deltas included."""
+        held = sum(int(d["call_count"]) for d in self._held.values())
+        return len(self._accumulator) + held

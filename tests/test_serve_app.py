@@ -578,8 +578,6 @@ def test_resolve_capsule_rejects_dotdot_in_run_id(client: TestClient) -> None:
 def test_diff_returns_200_with_model_dump(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import sys
-
     # Ensure the engine module is importable so we reach line 311.
     from novafabric.diff import _engine as diff_engine_mod
 
@@ -593,15 +591,13 @@ def test_diff_returns_200_with_model_dump(
 
     monkeypatch.setattr(diff_engine_mod, "DiffEngine", _FakeEngine)
 
-    # Remove the blocking None sentinel if it was set by a prior test in this session.
-    sys.modules.pop("novafabric.diff._engine", None)
-
+    # Do not drop the module from sys.modules: a re-import would leave every later
+    # test with a second CapsuleFileError class.
     res = client.get(
         "/api/diff?run_a=01TEST00000000000000000001&run_b=01TEST00000000000000000001",
         headers=AUTH_HEADERS,
     )
-    # 200 with model_dump serialisation, or 501 if already blocked. Both are safe.
-    assert res.status_code in (200, 501)
+    assert res.status_code == 200
 
 
 # ---------- Token format ----------
@@ -1202,8 +1198,6 @@ def test_diff_endpoint_exposes_summary_and_has_changes(
     raw `report` could not tell it apart from "no difference" — the same bug class
     the CLI gate had before has_changes.
     """
-    import sys
-
     from novafabric.diff import _engine as diff_engine_mod
     from novafabric.diff._report import DiffReport
 
@@ -1216,8 +1210,6 @@ def test_diff_endpoint_exposes_summary_and_has_changes(
             )
 
     monkeypatch.setattr(diff_engine_mod, "DiffEngine", _FakeEngine)
-    sys.modules.pop("novafabric.diff._engine", None)
-    sys.modules["novafabric.diff._engine"] = diff_engine_mod
 
     res = client.get(
         f"/api/diff?run_a={_FIXTURE_RUN_ID}&run_b={_FIXTURE_RUN_ID}",
@@ -1239,8 +1231,6 @@ def test_diff_endpoint_surfaces_skipped_malformed_lines(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A malformed record line skipped by the engine is reported, not silent."""
-    import sys
-
     from novafabric.diff import _engine as diff_engine_mod
     from novafabric.diff._report import DiffReport
 
@@ -1251,8 +1241,6 @@ def test_diff_endpoint_surfaces_skipped_malformed_lines(
             return report
 
     monkeypatch.setattr(diff_engine_mod, "DiffEngine", _FakeEngine)
-    sys.modules.pop("novafabric.diff._engine", None)
-    sys.modules["novafabric.diff._engine"] = diff_engine_mod
 
     res = client.get(
         f"/api/diff?run_a={_FIXTURE_RUN_ID}&run_b={_FIXTURE_RUN_ID}",

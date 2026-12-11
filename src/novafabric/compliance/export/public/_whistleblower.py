@@ -1,4 +1,4 @@
-"""Journalism/whistleblower tamper-evident, source-protecting attestation (ADR-0169 D1 / NF-375).
+"""Journalism/whistleblower source-protecting attestation (ADR-0169 D1 / NF-375).
 
 A pure exporter that assembles a **source-protecting** statement over an already-sealed bundle so a
 journalist or recipient can prove the material is authentic **without** learning who supplied it:
@@ -9,6 +9,11 @@ journalist or recipient can prove the material is authentic **without** learning
   the already-produced signature by reference,
 * ``anonymity_set_ref`` — an optional reference to an anonymity set / group so authenticity is
   provable without singling out an individual source.
+
+Nothing here is verified: the digest and the signature reference are copied as supplied, no bundle
+is opened and no signature is checked, so the attestation is ``operator_asserted`` (ADR-0197) and
+not tamper-evident by itself. Tamper evidence comes from verifying the referenced bundle
+(``nova verify <bundle>.zip``).
 
 The hard invariant (I-5, and ADR-0009 / ADR-0021 §4): this attestation **MUST NOT** capture or embed
 source identity, contact, or routing metadata. The exporter therefore **rejects** any supplied field
@@ -112,3 +117,14 @@ def build_whistleblower_attestation(
         authenticity_attestation=str(document["authenticity_attestation"]),
         anonymity_set_ref=str(anon) if anon is not None else None,
     )
+
+
+def attestation_document(attestation: WhistleblowerAttestation) -> dict[str, object]:
+    """The JSON document ``nova export-whistleblower --json`` and the API both emit.
+
+    Adds ``evidence_basis`` (ADR-0197): the digest and signature reference are copied
+    as given and never verified. The key holds no source-identifying substring (I-5).
+    """
+    document: dict[str, object] = attestation.model_dump(mode="json")
+    document["evidence_basis"] = WHISTLEBLOWER_EVIDENCE_SOURCE.value
+    return document

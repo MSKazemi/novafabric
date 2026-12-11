@@ -22,6 +22,7 @@ from pathlib import Path
 
 import typer
 
+from novafabric._capsule_fs import CapsuleEntryError
 from novafabric.capsule.comments import (
     COMMENTS_FILENAME,
     Comment,
@@ -82,7 +83,13 @@ def _resolve_subject(subject: str, capsule: Path | None) -> tuple[str, Path | No
             err=True,
         )
         raise typer.Exit(code=2)
-    return capsule_subject_digest(path), path
+    try:
+        return capsule_subject_digest(path), path
+    except CapsuleEntryError as exc:
+        # The subject digest is a Merkle root: a capsule holding a symlink has
+        # none (the root is never computed over a followed link).
+        typer.echo(f"Error: cannot address capsule {subject!r}: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
 
 
 def _load_comments(digest: str, capsule_dir: Path | None) -> list[Comment]:
@@ -204,7 +211,13 @@ def comment_add_cmd(
             conn.close()
         target_desc = f"registry ({_asset_comments.TABLE})"
     else:
-        append_comment(capsule_dir / COMMENTS_FILENAME, comment)
+        try:
+            append_comment(capsule_dir / COMMENTS_FILENAME, comment)
+        except CapsuleEntryError as exc:
+            # A link, FIFO or partial-record tail at comments.jsonl, or a busy lock:
+            # refused, nothing appended.
+            typer.echo(f"Error: comment not appended: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
         target_desc = str(capsule_dir / COMMENTS_FILENAME)
 
     if json_output:

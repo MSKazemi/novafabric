@@ -35,8 +35,26 @@ PY=".venv/bin/python"
 PYTEST=".venv/bin/pytest"
 [ -x "$PYTEST" ] || PYTEST="uv run pytest"
 
-SEL=$($PY scripts/testsel.py --mode "$MODE" 2>/tmp/testsel.err)
-REASON=$(cat /tmp/testsel.err)
+# A private temp file per run: concurrent sessions share /tmp, and a fixed name
+# let one run print another run's reason. A selector that fails selected
+# nothing because it saw nothing, so this run fails too: reporting "nothing to
+# run" (exit 0) would read as green for a change no test was chosen for.
+SEL_ERR=$(mktemp "${TMPDIR:-/tmp}/testsel.XXXXXXXX") || {
+  echo "scoped tests: could not create a temp file — no tests were run" >&2
+  exit 1
+}
+if SEL=$($PY scripts/testsel.py --mode "$MODE" 2>"$SEL_ERR"); then
+  SEL_STATUS=0
+else
+  SEL_STATUS=$?
+fi
+REASON=$(cat "$SEL_ERR")
+rm -f "$SEL_ERR"
+
+if [ "$SEL_STATUS" -ne 0 ]; then
+  echo "scoped tests: the selector failed (exit $SEL_STATUS) — no tests were run: $REASON"
+  exit 1
+fi
 
 if [ -z "$SEL" ]; then
   echo "scoped tests: nothing to run — $REASON"

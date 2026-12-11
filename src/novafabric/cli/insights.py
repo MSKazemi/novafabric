@@ -10,6 +10,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric.cli._markup import safe
 from novafabric.lineage._store import LineageGraphTooLargeError, LineageStore
 from novafabric.lineage.analytics.insights import (
     InsightsReport,
@@ -75,7 +76,7 @@ def insights_cmd(
             LineageStore(), top_n=top, cost_db=cost_db
         )
     except LineageGraphTooLargeError as exc:
-        console.print(f"[red]x[/red] {exc}")
+        console.print(f"[red]x[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
 
     if out_file is not None:
@@ -86,7 +87,7 @@ def insights_cmd(
         )
         out_file.parent.mkdir(parents=True, exist_ok=True)
         out_file.write_text(rendered, encoding="utf-8")
-        console.print(f"[green]✓[/green] insights written to {out_file}")
+        console.print(f"[green]✓[/green] insights written to {safe(out_file)}")
         return
 
     if output == InsightsOutputFormat.json:
@@ -117,7 +118,7 @@ def _render_table(report: InsightsReport) -> None:
     table.add_column("SPOF", justify="center")
     for m in report.top_hubs:
         table.add_row(
-            m.kind, m.ref, str(m.degree_in), str(m.degree_out),
+            safe(m.kind), safe(m.ref), str(m.degree_in), str(m.degree_out),
             "!" if m.is_articulation_point else "",
         )
     console.print(table)
@@ -127,7 +128,7 @@ def _render_table(report: InsightsReport) -> None:
         )
         for i, members in enumerate(report.communities):
             preview = ", ".join(members[:4]) + (" …" if len(members) > 4 else "")
-            console.print(f"  [cyan]{i}[/cyan] ({len(members)}): {preview}")
+            console.print(f"  [cyan]{i}[/cyan] ({len(members)}): {safe(preview)}")
     if report.cost_hotspots:
         console.print("[bold]Cost hotspots:[/bold]")
         for h in report.cost_hotspots:
@@ -137,7 +138,7 @@ def _render_table(report: InsightsReport) -> None:
                 f"{cost:.4f} USD" if isinstance(cost, float)
                 else f"{h.get('estimated_tokens', '?')} tokens"
             )
-            console.print(f"  {label}: {detail}")
+            console.print(f"  {safe(label)}: {safe(detail)}")
     else:
-        console.print(f"[dim]Cost: {report.cost_note}[/dim]")
-    console.print(f"[dim]{report.note}[/dim]")
+        console.print(f"[dim]Cost: {safe(report.cost_note)}[/dim]")
+    console.print(f"[dim]{safe(report.note)}[/dim]")

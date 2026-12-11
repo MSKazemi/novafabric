@@ -20,6 +20,7 @@ masking.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 from importlib import import_module, metadata
 from typing import Any
@@ -75,8 +76,21 @@ def _load_import_path(path: str) -> Any | None:
         return None
     try:
         module = import_module(module_name)
-    except ImportError:
-        return None
+    except ModuleNotFoundError as exc:
+        missing = exc.name or ""
+        if missing and (module_name == missing or module_name.startswith(missing + ".")):
+            return None  # the configured module itself does not exist
+        # The module exists but one of ITS imports is missing: name that, not
+        # "not found", or the operator chases the wrong cause.
+        raise MaskerRegistrationError(
+            f"masker module {module_name!r} failed to import: {exc}"
+        ) from exc
+    except Exception as exc:
+        # ImportError from inside the module, SyntaxError, or any error its
+        # top-level code raises: a registration error (exit 2), not a traceback.
+        raise MaskerRegistrationError(
+            f"masker module {module_name!r} failed to import: {exc}"
+        ) from exc
     try:
         return getattr(module, attr)
     except AttributeError:
@@ -94,7 +108,14 @@ def _validate_masker(obj: Any, spec: MaskerSpec) -> MaskerProtocol:
         problems.append("missing non-empty str attribute 'masker_id'")
     if not isinstance(masker_version, str) or not masker_version:
         problems.append("missing non-empty str attribute 'masker_version'")
-    if not pattern_ids or not all(isinstance(p, str) for p in pattern_ids):
+    # A bare str is a Sequence of 1-char strings ("email" -> pattern "e"); a
+    # generator passes all() once and then has no [0] for the finding.
+    if (
+        not isinstance(pattern_ids, Sequence)
+        or isinstance(pattern_ids, str)
+        or not pattern_ids
+        or not all(isinstance(p, str) and p for p in pattern_ids)
+    ):
         problems.append("missing non-empty 'pattern_ids' sequence of str")
     if not callable(mask):
         problems.append("missing callable 'mask(field, value, context)'")

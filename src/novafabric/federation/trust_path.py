@@ -561,6 +561,14 @@ def _first_signed_violation(path: TrustPath, signed_flags: tuple[int, ...]) -> i
 
 
 def _revoked_hits(path: TrustPath, revoked: frozenset[str]) -> tuple[str, ...]:
+    """Revoked subjects the path transits: org ids and every vouched key's digest.
+
+    A key is matched under **both** the digest of the bytes the hop carries and the
+    digest of its canonical SPKI re-encoding. One P-256 key has several valid DER
+    encodings (uncompressed, compressed, hybrid point), and ``leaf_key_digest`` and
+    :func:`key_digest` report the canonical one: hashing only the carried bytes let a
+    hop that encoded a revoked key compressed walk past a revocation of that key.
+    """
     if not revoked:
         return ()
     subjects: list[str] = [path.hops[0].from_org, path.hops[0].anchor_digest]
@@ -573,6 +581,11 @@ def _revoked_hits(path: TrustPath, revoked: frozenset[str]) -> tuple[str, ...]:
         except TrustPathError:  # pragma: no cover - validated at parse
             continue
         subjects.append(key_digest(der))
+        try:
+            subjects.append(key_digest(_load_spki(der)))
+        except TrustPathError:
+            # Not a loadable key: the walk itself fails this hop (bad_subject_key).
+            continue
     return tuple(sorted({s for s in subjects if s in revoked}))
 
 
@@ -592,7 +605,10 @@ def verify_trust_path(
         max_depth: Optional verifier policy on total hops; exceeding it is
             flagged, not fatal.
         revoked: Verifier-supplied revoked subjects (org ids or key digests).
-            Any hit sets ``path_touches_revoked`` and fails the walk.
+            Any hit sets ``path_touches_revoked`` and fails the walk. A key
+            digest matches a vouched key whether it was taken over the bytes
+            the hop carries or over the key's canonical SPKI encoding (the
+            form :func:`key_digest` and ``leaf_key_digest`` report).
         strict_depth: When true, overrunning a hop's *signed*
             ``max_path_length`` fails an otherwise-valid walk
             (``signed_depth_exceeded``) — OpenID Federation semantics. Default
@@ -660,7 +676,9 @@ def verify_trust_path(
         )
 
     signer: _PublicKey = _load_spki(anchor_keys[root.anchor_digest])
-    seen_keys = {root.anchor_digest}
+    # Keys are compared by their canonical SPKI digest, so re-encoding a key already on
+    # the path (e.g. a compressed P-256 point) cannot hide a key cycle.
+    seen_keys = {root.anchor_digest, key_digest(signer)}
     prev_to: str | None = None
     for i, hop in enumerate(hops):
         if hop.anchor_digest != root.anchor_digest:
@@ -701,7 +719,7 @@ def verify_trust_path(
             subject = _load_spki(subject_der)
         except TrustPathError as exc:
             return fail(i, "bad_subject_key", f"hop {i}: {exc}", terminates=True)
-        subject_digest = key_digest(subject_der)
+        subject_digest = key_digest(subject)
         if subject_digest in seen_keys:
             return TrustPathReport(
                 **{

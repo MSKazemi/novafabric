@@ -50,6 +50,21 @@ def _format_table(columns: list[str], rows: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def _incomplete_tree_note(result: dict[str, Any]) -> str | None:
+    """Why a ``--scope root|tree`` result is not the whole tree, or ``None``.
+
+    The JSON result carries the ADR-0233 ``tree_scope`` block itself; the table
+    drops it, so a capsule tree still filling would otherwise read as whole.
+    """
+    tree = result.get("tree_scope")
+    if not isinstance(tree, dict) or tree.get("complete") is not False:
+        return None
+    reasons = [str(reason) for reason in tree.get("incomplete_reasons") or []]
+    if tree.get("expansion_truncated"):
+        reasons.append("tree expansion hit its capsule cap")
+    return "tree scope is incomplete: " + ("; ".join(reasons) or "no reason recorded")
+
+
 def query_cmd(
     select: Annotated[
         Optional[str],
@@ -208,3 +223,7 @@ def query_cmd(
         f"{result['time_window']['since']} → {result['time_window']['until']}"
     )
     typer.echo(summary)
+    # On stderr, so the table on stdout is unchanged.
+    note = _incomplete_tree_note(result)
+    if note is not None:
+        typer.echo(f"Warning: {note}", err=True)

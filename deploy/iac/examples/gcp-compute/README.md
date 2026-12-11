@@ -57,6 +57,15 @@ With `backend = "postgres"`, write the DSN from the secret you named in
 the service, as the
 [operator guide](../../../../docs/ops/infrastructure-as-code.md) describes.
 
+## Run the pinned Compose bundle (not tested)
+
+To run the digest-pinned Compose release bundle on this VM instead of the
+host-installed server, follow the manual
+[Compose bundle steps](../../../../docs/ops/infrastructure-as-code.md#compose-release-bundle-on-the-compute-engine-vm-experimental-not-tested).
+A run on a real project needs the
+[real-provider test gate](../../../../docs/ops/infrastructure-as-code.md#real-provider-test-gate)
+first.
+
 ## Change the configuration
 
 The capsules live on the data disk, never on the boot disk, and a

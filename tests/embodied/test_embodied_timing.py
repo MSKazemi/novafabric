@@ -97,6 +97,27 @@ def test_non_finite_or_out_of_range_values_are_refused(field: str, value: Any) -
         _clock(**{field: value})
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("offset_ms", 10**400),
+        ("offset_ms", -(10**400)),
+        ("max_observed_latency_ms", 10**400),
+    ],
+)
+def test_int_past_float_range_is_a_named_refusal_not_an_overflow(field: str, value: int) -> None:
+    # math.isfinite(10**400) raises OverflowError; it must surface as the
+    # named error the CLI maps to exit 1, never as a traceback.
+    with pytest.raises(InvalidTimingValueError):
+        _clock(**{field: value})
+
+
+def test_in_range_int_bounds_are_still_accepted() -> None:
+    entry = _clock(offset_ms=-86_400_000, max_observed_latency_ms=86_400_000)
+    assert entry.offset_ms == -86_400_000.0
+    assert entry.max_observed_latency_ms == 86_400_000.0
+
+
 def test_build_timing_orders_by_domain() -> None:
     ordered = build_timing([_clock(clock_domain="ptp-0"), _clock(clock_domain="gps-0")])
     assert [e.clock_domain for e in ordered] == ["gps-0", "ptp-0"]

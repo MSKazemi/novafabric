@@ -17,6 +17,11 @@ READ_BUSY_TIMEOUT_S = 2.0
 
 _TABLE = "worm_capsules"
 
+#: ``locked_until`` that :func:`read_worm_entries` reports for a row holding a legal
+#: hold (:meth:`LocalWormAdapter.lock`): a hold has no expiry, so the row stays locked
+#: after its retention date passes.
+HELD_INDEFINITELY = datetime.max.replace(tzinfo=timezone.utc)
+
 
 class WormDatabaseUnreadableError(Exception):
     """A local WORM database exists but cannot be read as one."""
@@ -35,6 +40,12 @@ def read_worm_entries(db_path: Path) -> list[WormEntry]:
     WORM database and its locks are lost. Deletion checks read through this function
     instead: the file is opened read-only, the ``worm_capsules`` table must already
     exist and every row must parse.
+
+    ``locked_until`` is the row's effective lock: a row with a legal hold
+    (non-empty ``hold_ids``, set by :meth:`LocalWormAdapter.lock`) reads as
+    :data:`HELD_INDEFINITELY`, because a hold does not end with the retention period.
+    Only the stored retention date was read before, so a held capsule became
+    deletable once that date passed.
 
     Raises:
         WormDatabaseUnreadableError: the path is missing, not a regular file, empty,
@@ -61,19 +72,26 @@ def read_worm_entries(db_path: Path) -> list[WormEntry]:
             ).fetchone()
             if has_table is None:
                 raise WormDatabaseUnreadableError(db_path, f"no {_TABLE} table")
+            columns = {c[1] for c in conn.execute(f"PRAGMA table_info({_TABLE})")}
+            # Every table this adapter creates has hold_ids; one without it holds no hold.
+            holds = "hold_ids" if "hold_ids" in columns else "''"
             rows = conn.execute(
-                f"SELECT capsule_id, locked_until, length(data) FROM {_TABLE}"  # noqa: S608
+                f"SELECT capsule_id, locked_until, length(data), {holds} FROM {_TABLE}"  # noqa: S608
             ).fetchall()
         finally:
             conn.close()
-        return [
-            WormEntry(
-                capsule_id=r[0],
-                locked_until=datetime.fromisoformat(r[1]),
-                size_bytes=r[2] or 0,
+        entries = []
+        for r in rows:
+            # Parsed even when held, so a damaged timestamp still fails closed.
+            retained_until = datetime.fromisoformat(r[1])
+            entries.append(
+                WormEntry(
+                    capsule_id=r[0],
+                    locked_until=HELD_INDEFINITELY if r[3] else retained_until,
+                    size_bytes=r[2] or 0,
+                )
             )
-            for r in rows
-        ]
+        return entries
     except WormDatabaseUnreadableError:
         raise
     except (sqlite3.Error, OSError, ValueError, TypeError, ValidationError) as exc:

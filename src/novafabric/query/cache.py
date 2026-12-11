@@ -92,7 +92,10 @@ CACHE_SCHEMA_VERSION = 1
 #: ``4`` (ADR-0119 corrections): a score whose ``score_id`` a later record
 #: ``supersedes`` is no longer indexed. Load-bearing: a version-3 cache would keep
 #: averaging the original with its correction.
-INDEXER_SCHEMA_VERSION = 4
+#:
+#: ``5``: a number that is not finite (``.nan``, ``.inf``) or does not fit a float is
+#: indexed as missing. A version-4 cache would keep serving it.
+INDEXER_SCHEMA_VERSION = 5
 
 #: Files whose content the indexer reads. Any change to one of these changes the
 #: rows a capsule contributes, so each is part of the signature.
@@ -298,8 +301,8 @@ def scan_capsule_dir_cached(
     resolved_base = str(base.resolve())
     discovered: list[tuple[str, Path, str]] = []
     for child in sorted(base.iterdir()):
-        if not child.is_dir():
-            continue
+        if child.is_symlink() or not child.is_dir():
+            continue  # the same rule as scan_capsule_dir: a linked entry is never listed
         discovered.append(
             (f"{resolved_base}/{child.name}", child, capsule_signature(child))
         )

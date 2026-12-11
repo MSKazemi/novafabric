@@ -17,7 +17,8 @@
 ADR-0164 NF-324 (experimental). Composes over the NF-040 ``nova export-rocrate``
 carrier; exit ``1`` when the capsule cannot be exported honestly (no science
 facet, tampered receipt, a profile needing an undeclared workflow, a malformed
-DAG), ``2`` for usage errors (no such capsule, malformed DOI/ORCID/ROR).
+DAG, a capsule entry the carrier refuses such as a symlink), ``2`` for usage
+errors (no such capsule, malformed DOI/ORCID/ROR).
 """
 
 from __future__ import annotations
@@ -28,6 +29,8 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
+
+from novafabric.cli._markup import safe
 
 console = Console()
 err_console = Console(stderr=True)
@@ -80,6 +83,7 @@ def export_rocrate_science_cmd(
     """
     from pydantic import ValidationError
 
+    from novafabric._capsule_fs import CapsuleEntryError
     from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
     from novafabric.science.fair_rocrate import (
         InvalidPersistentIdentifierError,
@@ -95,12 +99,12 @@ def export_rocrate_science_cmd(
     try:
         capsule_dir = resolve_capsule_ref(capsule)
     except CapsuleRefError as exc:
-        err_console.print(f"[red]{exc}[/red]")
+        err_console.print(f"[red]{safe(exc)}[/red]")
         raise typer.Exit(2) from exc
     try:
         pids = PersistentIdentifiers(doi=doi, orcid_refs=orcid or [], ror_refs=ror or [])
     except InvalidPersistentIdentifierError as exc:
-        err_console.print(f"[red]{exc}[/red]")
+        err_console.print(f"[red]{safe(exc)}[/red]")
         raise typer.Exit(2) from exc
 
     out_dir = out if out is not None else capsule_dir.parent
@@ -111,8 +115,10 @@ def export_rocrate_science_cmd(
             profile=profile,  # type: ignore[arg-type]
             pids=pids,
         )
-    except (ScienceProvenanceError, ValidationError) as exc:
-        err_console.print(f"[red]x[/red] {exc}")
+    except (ScienceProvenanceError, ValidationError, CapsuleEntryError) as exc:
+        # CapsuleEntryError: the carrier refused the capsule (a symlink, a special
+        # file, a reserved name); it used to escape as a traceback.
+        err_console.print(f"[red]x[/red] {safe(exc)}")
         console.print(f"[dim]{IN_MISSION_BOUNDARY}[/dim]", soft_wrap=True)
         raise typer.Exit(1) from exc
 
@@ -120,12 +126,14 @@ def export_rocrate_science_cmd(
         print(json.dumps(result.binding.model_dump(mode="json"), indent=2, sort_keys=True))
         raise typer.Exit(0)
     binding = result.binding
-    console.print(f"[green]✓[/green] Science RO-Crate written to {result.crate_path}")
-    console.print(f"  profile: {binding.rocrate_profile} ({', '.join(binding.profile_uris)})")
-    console.print(f"  rocrate_digest: {binding.rocrate_digest}")
-    console.print(f"  sealed_root: {binding.sealed_root or 'unbound'}")
-    console.print(f"  fair_binding: {result.binding_path}")
+    console.print(f"[green]✓[/green] Science RO-Crate written to {safe(result.crate_path)}")
+    console.print(
+        f"  profile: {safe(binding.rocrate_profile)} ({safe(', '.join(binding.profile_uris))})"
+    )
+    console.print(f"  rocrate_digest: {safe(binding.rocrate_digest)}")
+    console.print(f"  sealed_root: {safe(binding.sealed_root or 'unbound')}")
+    console.print(f"  fair_binding: {safe(result.binding_path)}")
     if binding.unbound:
-        console.print(f"  unbound: {', '.join(binding.unbound)}")
+        console.print(f"  unbound: {safe(', '.join(binding.unbound))}")
     console.print("  prov_alignment: w3c-prov   verdict: null")
     console.print(f"[dim]{IN_MISSION_BOUNDARY}[/dim]", soft_wrap=True)

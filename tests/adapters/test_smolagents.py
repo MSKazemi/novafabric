@@ -470,6 +470,153 @@ def test_a_sub_agent_called_outside_any_captured_run_is_not_captured(sm: Any, tm
     assert _capsules(tmp_path) == []
 
 
+# ── another wrapped agent run inside a captured run ─────────────────────────
+
+
+def test_another_wrapped_agent_run_inside_a_run_records_its_steps_in_the_open_capsule(
+    sm: Any, tmp_path: Path
+) -> None:
+    """A tool (here: the start of a step) that runs a *separately wrapped* agent.
+
+    Its model calls reach the open capsule through the wire hooks; its steps and tool calls
+    used to be dropped, because that agent's own state had no capsule to write into.
+    """
+    helper = _wrap(
+        sm.agent([("call", "lookup", {"sku": "H-1"}), ("final", "helper says 3")],
+                 tools=LOOKUP, name="helper"),
+        tmp_path,
+    )
+    answers: list[Any] = []
+
+    def ask_helper(_agent: Any) -> None:
+        answers.append(helper.run("count the stock"))
+
+    boss = _wrap(
+        sm.agent([("hook", ask_helper, ("lookup", {"sku": "B-1"})), ("final", "done")],
+                 tools=LOOKUP, name="boss"),
+        tmp_path,
+    )
+    assert boss.run("q") == "done"
+    assert answers == ["helper says 3"]  # the nested run's own result is unchanged
+    manifest, trace, tools = _sole(tmp_path)  # still exactly one capsule
+    helper_steps = [s for s in _steps(trace) if s["attributes"]["agent"] == "helper"]
+    assert [s["attributes"].get("step_number") for s in helper_steps] == [1, 2]
+    assert all(s["attributes"]["nested_run"] is True for s in helper_steps)
+    assert all(s["parent_span_id"] == manifest["trace_root_span_id"] for s in helper_steps)
+    boss_steps = [s for s in _steps(trace) if s["attributes"]["agent"] == "boss"]
+    assert boss_steps and not any("nested_run" in s["attributes"] for s in boss_steps)
+    # The helper's tool calls are in the capsule too, under the helper's step spans.
+    helper_span_ids = {s["span_id"] for s in helper_steps}
+    helper_tools = [t["tool_name"] for t in tools if t["parent_span_id"] in helper_span_ids]
+    assert helper_tools == ["lookup", "final_answer"]
+    # step_count still counts the run's own agent.
+    assert manifest["metadata"]["step_count"] == str(len(boss_steps))
+
+
+def test_the_nested_agent_is_left_clean_for_its_own_next_run(sm: Any, tmp_path: Path) -> None:
+    if sm.name == "real":
+        pytest.skip("a scripted real model is exhausted after one run")
+    helper = _wrap(sm.agent([("final", "inner")], name="helper"), tmp_path / "helper")
+    boss = _wrap(
+        sm.agent([("hook", lambda _a: helper.run("nested"), ("lookup", {"sku": "S"})),
+                  ("final", "outer")], tools=LOOKUP, name="boss"),
+        tmp_path / "boss",
+    )
+    boss.run("q")
+    helper.script = [{"final": "alone"}]
+    assert helper.run("standalone") == "alone"
+    # Its standalone run is a capsule of its own, with no nested_run marker on its steps.
+    (alone,) = _capsules(tmp_path / "helper")
+    steps = _steps(_jsonl(alone / "trace.jsonl"))
+    assert steps and not any("nested_run" in s["attributes"] for s in steps)
+    assert len(_capsules(tmp_path / "boss")) == 1
+
+
+def test_a_nested_run_that_raises_still_releases_the_open_capsule(
+    sm: Any, tmp_path: Path
+) -> None:
+    if sm.name == "real":
+        pytest.skip("the scripted raise is a fake-agent feature")
+    helper = _wrap(sm.agent([("raise", RuntimeError("helper broke"))], name="helper"), tmp_path)
+    seen: list[str] = []
+
+    def ask_helper(_agent: Any) -> None:
+        try:
+            helper.run("nested")
+        except RuntimeError as exc:
+            seen.append(str(exc))
+
+    boss = _wrap(
+        sm.agent([("hook", ask_helper, ("lookup", {"sku": "S"})), ("final", "outer")],
+                 tools=LOOKUP, name="boss"),
+        tmp_path,
+    )
+    assert boss.run("q") == "outer"
+    assert seen == ["helper broke"]  # the exception reached the caller unchanged
+    from novafabric.adapters import smolagents as adapter
+
+    states = getattr(helper, adapter._STATES)
+    assert all(s.cap is None and s.nested_run is False for s in states)
+    manifest, _, _ = _sole(tmp_path)
+    assert manifest["status"] == "success"
+
+
+def test_an_agent_also_managed_by_the_running_tree_is_not_recorded_twice(
+    sm: Any, tmp_path: Path
+) -> None:
+    """Wrapped on its own *and* managed by the wrapped parent: the parent's managed-agent
+    instrumentation already records its steps, so the nested-run path must step aside."""
+    sub = _wrap(_team(sm, False), tmp_path)
+    parent = _wrap(
+        sm.agent([("call", "researcher", {"task": "check stock"}), ("final", "answer")],
+                 managed=[sub], name="boss"),
+        tmp_path,
+    )
+    assert parent.run("q") == "answer"
+    _, trace, tools = _sole(tmp_path)
+    sub_steps = [s for s in _steps(trace) if s["attributes"]["agent"] == "researcher"]
+    assert [s["attributes"].get("step_number") for s in sub_steps] == [1, 2]
+    assert not any("nested_run" in s["attributes"] for s in sub_steps)
+    assert [t["tool_name"] for t in tools].count("lookup") == 1
+
+
+def test_a_nested_stream_run_keeps_its_old_behaviour(sm: Any, tmp_path: Path) -> None:
+    """Its generator can outlive the open capsule, so its steps are not adopted (model calls
+    still reach the capsule through the wire hooks)."""
+    if sm.name == "real":
+        pytest.skip("a scripted real model is exhausted after one run")
+    helper = _wrap(sm.agent([("final", "inner")], name="helper"), tmp_path)
+
+    def stream_helper(_agent: Any) -> None:
+        list(helper.run("nested", stream=True))
+
+    boss = _wrap(
+        sm.agent([("hook", stream_helper, ("lookup", {"sku": "S"})), ("final", "outer")],
+                 tools=LOOKUP, name="boss"),
+        tmp_path,
+    )
+    boss.run("q")
+    _, trace, _ = _sole(tmp_path)
+    assert {s["attributes"]["agent"] for s in _steps(trace)} == {"boss"}
+
+
+def test_a_nested_run_inside_a_streamed_run_records_into_the_open_capsule(
+    sm: Any, tmp_path: Path
+) -> None:
+    if sm.name == "real":
+        pytest.skip("covered for the real agent by the non-streamed case")
+    helper = _wrap(sm.agent([("final", "inner")], name="helper"), tmp_path)
+    boss = _wrap(
+        sm.agent([("hook", lambda _a: helper.run("nested"), ("lookup", {"sku": "S"})),
+                  ("final", "outer")], tools=LOOKUP, name="boss"),
+        tmp_path,
+    )
+    list(boss.run("q", stream=True))
+    _, trace, _ = _sole(tmp_path)
+    nested = [s for s in _steps(trace) if s["attributes"]["agent"] == "helper"]
+    assert len(nested) == 1 and nested[0]["attributes"]["nested_run"] is True
+
+
 # ── isolation, concurrency, fail-open ────────────────────────────────────────
 
 

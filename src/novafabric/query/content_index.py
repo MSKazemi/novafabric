@@ -700,7 +700,7 @@ def search_content(
         where.append("d.stream = ?")
         params.append(stream)
 
-    sql = (
+    select = (
         "SELECT d.run_id, d.stream, d.ref, d.line_no,"
         f" snippet(capsule_fts, 0, '{SNIPPET_MARKERS[0]}', '{SNIPPET_MARKERS[1]}',"
         f" '{SNIPPET_ELLIPSIS}', {SNIPPET_TOKENS}) AS snip,"
@@ -708,30 +708,41 @@ def search_content(
         " FROM capsule_fts"
         " JOIN capsule_docs d ON d.doc_id = capsule_fts.rowid"
         " LEFT JOIN runs_cache r ON r.run_id = d.run_id"
-        f" WHERE {' AND '.join(where)}"
-        " ORDER BY bm25(capsule_fts)"
-        f" LIMIT {_SCAN_ROW_CAP}"
     )
-    try:
-        cursor = conn.execute(sql, params)
-    except sqlite3.OperationalError as exc:  # defense in depth — quoted input
-        raise ContentSearchError(f"content query failed: {exc}") from exc
 
     hits: dict[str, RunContentHits] = {}
-    for run_id, doc_stream, ref, line_no, snip, created_at, run_status in cursor:
-        entry = hits.get(run_id)
-        if entry is None:
-            if len(hits) >= limit:
-                continue  # run cap reached; keep scanning to fill/truncate
-            entry = RunContentHits(
-                run_id=run_id, created_at=created_at, status=run_status,
-                matches=[],
-            )
-            hits[run_id] = entry
-        if len(entry.matches) >= max_matches_per_run:
-            entry.matches_truncated = True
-            continue
-        entry.matches.append(
-            ContentMatch(stream=doc_stream, ref=ref, line_no=line_no, snippet=snip)
+    while len(hits) < limit:
+        # Each pass reads at most _SCAN_ROW_CAP rows. A pass that fills the cap
+        # may have stopped before other matching runs, so search again without
+        # the runs already found. Every pass adds a run, or is the last one.
+        clauses = list(where)
+        if hits:
+            clauses.append(f"d.run_id NOT IN ({', '.join('?' for _ in hits)})")
+        sql = (
+            f"{select} WHERE {' AND '.join(clauses)}"
+            f" ORDER BY bm25(capsule_fts) LIMIT {_SCAN_ROW_CAP}"
         )
+        try:
+            rows = conn.execute(sql, [*params, *hits]).fetchall()
+        except sqlite3.OperationalError as exc:  # defense in depth — quoted input
+            raise ContentSearchError(f"content query failed: {exc}") from exc
+
+        for run_id, doc_stream, ref, line_no, snip, created_at, run_status in rows:
+            entry = hits.get(run_id)
+            if entry is None:
+                if len(hits) >= limit:
+                    continue  # run cap reached; keep scanning to fill/truncate
+                entry = RunContentHits(
+                    run_id=run_id, created_at=created_at, status=run_status,
+                    matches=[],
+                )
+                hits[run_id] = entry
+            if len(entry.matches) >= max_matches_per_run:
+                entry.matches_truncated = True
+                continue
+            entry.matches.append(
+                ContentMatch(stream=doc_stream, ref=ref, line_no=line_no, snippet=snip)
+            )
+        if len(rows) < _SCAN_ROW_CAP:
+            break
     return list(hits.values())

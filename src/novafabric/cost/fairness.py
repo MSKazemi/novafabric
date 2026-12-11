@@ -11,6 +11,7 @@ attribution — "no new capture primitive is introduced", ADR-0146 D1) is a docu
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 
 from pydantic import BaseModel
@@ -36,16 +37,43 @@ def _gini(values: list[float], total: float) -> float:
     return abs_diff_sum / (2 * n * total)
 
 
+def _checked_total(dimension: str, agent: object, value: object) -> float:
+    """One agent's total as a finite, non-negative float, or a named error.
+
+    A negative total makes another agent's share exceed 100% and the Gini meaningless; NaN or
+    infinity (``json.loads`` reads ``1e999`` as ``inf``) poisons every figure. Neither is a
+    resource total, so both are refused rather than reported.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(
+            f"{dimension}: total for agent {agent!r} must be a number, got {type(value).__name__}"
+        )
+    total = float(value)
+    if not math.isfinite(total):
+        raise ValueError(f"{dimension}: total for agent {agent!r} is not finite ({total})")
+    if total < 0:
+        raise ValueError(f"{dimension}: total for agent {agent!r} is negative ({total})")
+    return total
+
+
 def compute_fairness(totals: Mapping[str, float], *, dimension: str) -> FairnessMetric:
     """Compute the fairness statistic for one resource ``dimension`` over per-agent ``totals``.
 
     ``totals`` maps each agent to its non-negative resource total. Shares are normalized and the
     keys are sorted for deterministic, byte-identical output. An empty or all-zero input yields a
     safe zero metric.
+
+    Raises:
+        TypeError: ``totals`` is not a mapping, or a total is not a number.
+        ValueError: a total is negative, NaN or infinite.
     """
+    if not isinstance(totals, Mapping):
+        raise TypeError(
+            f"{dimension}: totals must map agent to total, got {type(totals).__name__}"
+        )
     items = sorted(totals.items())  # deterministic order
     keys = [k for k, _ in items]
-    values = [float(v) for _, v in items]
+    values = [_checked_total(dimension, k, v) for k, v in items]
     total = sum(values)
     n = len(values)
 

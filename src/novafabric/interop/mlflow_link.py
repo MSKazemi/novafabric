@@ -1,0 +1,305 @@
+# Copyright 2024 NovaFabric Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Opt-in back-link from an MLflow run to a local Run Capsule (experimental).
+
+:func:`link_run` builds a local :class:`MlflowLinkReceipt` that names one capsule
+digest and one MLflow run id. Without a client or a ``tracking_uri`` it does that
+offline. With one it reads the run, and only with ``dry_run=False`` writes the two
+allowlisted tags (the capsule digest and capsule run id) and reads them back.
+
+Nothing else is ever sent: no capsule files, prompts, outputs, paths or seal
+material. The capsule is only read. ``MLFLOW_TRACKING_URI`` is not consulted, so
+a link goes remote only when the caller names the destination.
+
+An MLflow tag is a mutable claim anyone with write access can change. The local
+receipt is the record; :func:`check_link` compares a tag against it and never
+updates the receipt from a tag. The receipt is unsigned, so it is as trustworthy
+as the place it is kept.
+
+``mlflow`` is an optional import, made only when a ``tracking_uri`` is given
+without a client.
+"""
+
+from __future__ import annotations
+
+import importlib
+import logging
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Literal, Protocol
+from urllib.parse import urlsplit
+
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+from novafabric._capsule_fs import CapsuleEntryError
+from novafabric._capsule_manifest import CapsuleManifestError, read_capsule_manifest
+from novafabric.events.hygiene import redact_url
+from novafabric.evidence.merkle import capsule_root
+
+_log = logging.getLogger(__name__)
+
+SCHEMA_VERSION: Literal["0.1.0"] = "0.1.0"
+TAG_CAPSULE_DIGEST = "novafabric.capsule.digest"
+TAG_CAPSULE_RUN_ID = "novafabric.capsule.run_id"
+#: The only tag keys this module writes.
+TAG_ALLOWLIST: tuple[str, ...] = (TAG_CAPSULE_DIGEST, TAG_CAPSULE_RUN_ID)
+
+#: Annotation streams appended after sealing; they must not change the digest.
+_ANNOTATION_FILES = frozenset({"scores.jsonl", "comments.jsonl"})
+_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
+_MAX_RECEIPT_BYTES = 64 * 1024
+
+LinkStatus = Literal[
+    "local_only",
+    "dry_run",
+    "published",
+    "already_linked",
+    "conflict",
+    "run_unavailable",
+    "run_deleted",
+    "write_failed",
+    "readback_failed",
+    "readback_mismatch",
+]
+TagState = Literal["matches", "differs", "missing", "unavailable", "not_checked"]
+
+
+class MlflowLinkError(Exception):
+    """A link cannot be built, saved or read."""
+
+
+class TrackingClient(Protocol):
+    """The two ``mlflow.tracking.MlflowClient`` methods used here."""
+
+    def get_run(self, run_id: str) -> Any: ...
+
+    def set_tag(self, run_id: str, key: str, value: Any) -> Any: ...
+
+
+class MlflowLinkReceipt(BaseModel):
+    """The local record of one link attempt."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["0.1.0"] = SCHEMA_VERSION
+    status: LinkStatus
+    mlflow_run_id: str
+    mlflow_source: str | None = None
+    mlflow_run_status: str | None = None
+    capsule_run_id: str
+    capsule_digest: str
+    seal_status: Literal["absent", "valid"]
+    tags_written: tuple[str, ...] = ()
+    created_at: str
+
+
+class LinkCheck(BaseModel):
+    """Result of comparing a receipt with the capsule and, optionally, the tags."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    capsule_matches: bool
+    tag_state: TagState
+
+
+def _capsule_identity(capsule_dir: Path) -> tuple[str, str, Literal["absent", "valid"]]:
+    """``(capsule run id, digest, seal status)``; refuses a broken or unreadable capsule."""
+    from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+        capsule_seal_status,
+    )
+
+    try:
+        manifest = read_capsule_manifest(capsule_dir, operation="mlflow-link")
+        if manifest is None:
+            raise MlflowLinkError(f"{capsule_dir} is not a capsule: no manifest")
+        seal = capsule_seal_status(capsule_dir)
+        if seal == "invalid":
+            raise MlflowLinkError("the capsule seal does not verify; not linking it")
+        digest = capsule_root(capsule_dir, exclude=lambda p: p.name in _ANNOTATION_FILES)
+    except (OSError, CapsuleEntryError, CapsuleManifestError) as exc:
+        raise MlflowLinkError(f"cannot read capsule {capsule_dir}: {exc}") from exc
+    run_id = manifest.data.get("run_id")
+    if not isinstance(run_id, str) or not _ID_RE.fullmatch(run_id):
+        raise MlflowLinkError("the capsule run_id is missing or not a safe tag value")
+    return run_id, digest, seal
+
+
+def _describe_source(tracking_uri: str | None) -> str | None:
+    """The tracking destination without credentials, query or local paths."""
+    if tracking_uri is None:
+        return None
+    scheme = urlsplit(tracking_uri).scheme
+    if scheme in ("http", "https"):
+        return redact_url(tracking_uri)
+    if tracking_uri.startswith("databricks"):
+        return "databricks"
+    return f"{scheme}:" if scheme else "local"
+
+
+def _default_client(tracking_uri: str) -> TrackingClient:
+    try:
+        tracking = importlib.import_module("mlflow.tracking")
+    except ImportError as exc:
+        raise MlflowLinkError(
+            "publishing needs the mlflow package: pip install mlflow"
+        ) from exc
+    client: TrackingClient = tracking.MlflowClient(tracking_uri=tracking_uri)
+    return client
+
+
+def _read_run(client: TrackingClient, run_id: str) -> tuple[dict[str, str], str, str] | None:
+    """``(tags, status, lifecycle stage)`` or None when the run cannot be read."""
+    try:
+        run = client.get_run(run_id)
+        return dict(run.data.tags), str(run.info.status), str(run.info.lifecycle_stage)
+    except Exception as exc:  # noqa: BLE001 — third-party client; any failure is "unavailable"
+        # The exception text can hold the tracking URI with its credentials.
+        _log.warning("mlflow_get_run_failed", extra={"error_type": type(exc).__name__})
+        return None
+
+
+def link_run(
+    capsule_dir: str | Path,
+    mlflow_run_id: str,
+    *,
+    tracking_uri: str | None = None,
+    client: TrackingClient | None = None,
+    dry_run: bool = True,
+) -> MlflowLinkReceipt:
+    """Link *mlflow_run_id* to the capsule at *capsule_dir*; see the module docstring.
+
+    An existing allowlisted tag with a different value is a ``conflict`` and
+    nothing is written. A finished run can still be tagged; a deleted run is not.
+    A remote failure is reported in ``status``, not raised.
+
+    Raises:
+        MlflowLinkError: bad run id, unusable capsule or invalid seal, ``mlflow``
+            not installed, or ``dry_run=False`` with no destination.
+    """
+    if not _ID_RE.fullmatch(mlflow_run_id):
+        raise MlflowLinkError(f"not an MLflow run id: {mlflow_run_id[:64]!r}")
+    capsule_run_id, digest, seal = _capsule_identity(Path(capsule_dir))
+    if client is None and tracking_uri is not None:
+        client = _default_client(tracking_uri)
+    if client is None and not dry_run:
+        raise MlflowLinkError("dry_run=False needs a client or a tracking_uri")
+
+    def receipt(
+        status: LinkStatus, run_status: str | None = None, written: tuple[str, ...] = ()
+    ) -> MlflowLinkReceipt:
+        return MlflowLinkReceipt(
+            status=status,
+            mlflow_run_id=mlflow_run_id,
+            mlflow_source=_describe_source(tracking_uri),
+            mlflow_run_status=run_status,
+            capsule_run_id=capsule_run_id,
+            capsule_digest=digest,
+            seal_status=seal,
+            tags_written=written,
+            created_at=datetime.now(timezone.utc).isoformat(),
+        )
+
+    if client is None:
+        return receipt("local_only")
+    run = _read_run(client, mlflow_run_id)
+    if run is None:
+        return receipt("run_unavailable")
+    tags, run_status, stage = run
+    if stage == "deleted":
+        return receipt("run_deleted", run_status)
+    wanted = {TAG_CAPSULE_DIGEST: digest, TAG_CAPSULE_RUN_ID: capsule_run_id}
+    if any(key in tags and tags[key] != value for key, value in wanted.items()):
+        return receipt("conflict", run_status)
+    missing = [key for key in TAG_ALLOWLIST if key not in tags]
+    if not missing:
+        return receipt("already_linked", run_status)
+    if dry_run:
+        return receipt("dry_run", run_status)
+
+    written: list[str] = []
+    for key in missing:
+        try:
+            client.set_tag(mlflow_run_id, key, wanted[key])
+        except Exception as exc:  # noqa: BLE001 — third-party client, e.g. write denied
+            _log.warning("mlflow_set_tag_failed", extra={"error_type": type(exc).__name__})
+            return receipt("write_failed", run_status, tuple(written))
+        written.append(key)
+    after = _read_run(client, mlflow_run_id)
+    if after is None:
+        return receipt("readback_failed", run_status, tuple(written))
+    if any(after[0].get(key) != value for key, value in wanted.items()):
+        return receipt("readback_mismatch", after[1], tuple(written))
+    return receipt("published", after[1], tuple(written))
+
+
+def write_receipt(
+    receipt: MlflowLinkReceipt, path: str | Path, *, capsule_dir: str | Path
+) -> Path:
+    """Save *receipt* to a new file outside the capsule; never overwrites one."""
+    target = Path(path)
+    if target.resolve().is_relative_to(Path(capsule_dir).resolve()):
+        raise MlflowLinkError("a receipt is not written inside the capsule it names")
+    try:
+        with target.open("x", encoding="utf-8") as handle:
+            handle.write(receipt.model_dump_json(indent=2) + "\n")
+    except OSError as exc:
+        raise MlflowLinkError(f"cannot write receipt {target}: {exc}") from exc
+    return target
+
+
+def read_receipt(path: str | Path) -> MlflowLinkReceipt:
+    """Load a receipt written by :func:`write_receipt`."""
+    try:
+        with Path(path).open("rb") as handle:
+            raw = handle.read(_MAX_RECEIPT_BYTES + 1)
+        if len(raw) > _MAX_RECEIPT_BYTES:
+            raise MlflowLinkError(f"{path} is too large to be a link receipt")
+        return MlflowLinkReceipt.model_validate_json(raw)
+    except (OSError, ValidationError) as exc:
+        raise MlflowLinkError(f"cannot read receipt {path}: {exc}") from exc
+
+
+def check_link(
+    receipt: MlflowLinkReceipt,
+    capsule_dir: str | Path,
+    *,
+    client: TrackingClient | None = None,
+) -> LinkCheck:
+    """Compare the capsule, and the run's tags when *client* is given, with *receipt*.
+
+    Read-only. Raises :class:`MlflowLinkError` for an unusable capsule or a seal
+    that no longer verifies.
+    """
+    capsule_run_id, digest, _ = _capsule_identity(Path(capsule_dir))
+    matches = capsule_run_id == receipt.capsule_run_id and digest == receipt.capsule_digest
+    state: TagState = "not_checked"
+    if client is not None:
+        run = _read_run(client, receipt.mlflow_run_id)
+        if run is None:
+            state = "unavailable"
+        else:
+            expected = {
+                TAG_CAPSULE_DIGEST: receipt.capsule_digest,
+                TAG_CAPSULE_RUN_ID: receipt.capsule_run_id,
+            }
+            found = {key: run[0].get(key) for key in TAG_ALLOWLIST}
+            if any(value is not None and value != expected[key] for key, value in found.items()):
+                state = "differs"
+            elif any(value is None for value in found.values()):
+                state = "missing"
+            else:
+                state = "matches"
+    return LinkCheck(capsule_matches=matches, tag_state=state)

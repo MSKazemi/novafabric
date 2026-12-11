@@ -167,6 +167,134 @@ def test_mask_mapping_masks_values_and_never_mutates_input() -> None:
     assert errors == [] and findings[0]["target_ref"] == "capsule.yaml command[1]"
 
 
+class _WholeValueEmailMasker:
+    """Masks only a value that is exactly the email, like a field-specific masker."""
+
+    masker_id = "whole-value-email"
+    masker_version = "1"
+    pattern_ids = ("email-address",)
+
+    def mask(self, field: MaskField, value: str, context: MaskContext) -> Any:
+        return "[MASKED:email]" if value == EMAIL else UNCHANGED
+
+
+def test_mask_mapping_masks_strings_utf8_cannot_encode() -> None:
+    # A non-UTF-8 argv byte arrives as a lone surrogate (surrogateescape).
+    manifest = {"command": ["notify", EMAIL, f"--to={EMAIL}\udcff"], "run_id": RUN_ID}
+    new, findings, errors = _email_pipeline().mask_mapping(
+        manifest, "capsule.yaml", "capsule-yaml", RUN_ID
+    )
+    assert new["command"] == ["notify", "[MASKED:email]", "--to=[MASKED:email]\udcff"]
+    assert new["run_id"] == RUN_ID
+    assert errors == [] and len(findings) == 2
+
+
+def test_jsonl_with_a_lone_surrogate_is_still_masked_field_by_field(tmp_path: Path) -> None:
+    trace = tmp_path / "trace.jsonl"
+    trace.write_text(json.dumps({"attributes": {"command": [EMAIL, "\udcff"]}}) + "\n")
+    pipeline = MaskingPipeline(
+        [LoadedMasker(masker=_WholeValueEmailMasker(), spec=MaskerSpec(id="whole"))]
+    )
+
+    _findings, errors = pipeline.run(tmp_path, run_id=RUN_ID, targets=[("trace.jsonl", "trace")])
+
+    assert errors == []
+    record = json.loads(trace.read_text())
+    assert record["attributes"]["command"] == ["[MASKED:email]", "\udcff"]
+
+
+def test_mask_mapping_replaces_a_string_it_failed_on(monkeypatch: Any) -> None:
+    pipeline = _email_pipeline()
+    apply_chain = pipeline._apply_chain
+
+    def failing(field: MaskField, value: str, *args: Any) -> str:
+        if value == "boom":
+            raise RuntimeError("pipeline bug")
+        return apply_chain(field, value, *args)
+
+    monkeypatch.setattr(pipeline, "_apply_chain", failing)
+    new, _findings, errors = pipeline.mask_mapping(
+        {"command": ["boom", EMAIL]}, "capsule.yaml", "capsule-yaml", RUN_ID
+    )
+
+    assert new["command"] == ["[MASKED:novafabric.masking.pipeline]", "[MASKED:email]"]
+    (error,) = errors
+    assert error["target_ref"] == "capsule.yaml command[0]"
+    assert error["action_taken"] == "redact"
+
+
+def test_mask_mapping_withholds_an_entry_it_cannot_walk() -> None:
+    nested: dict[str, Any] = {"mail": EMAIL}
+    for _ in range(sys.getrecursionlimit()):
+        nested = {"n": nested}
+    new, _findings, errors = _email_pipeline().mask_mapping(
+        {"metadata": nested, "command": [EMAIL]}, "capsule.yaml", "capsule-yaml", RUN_ID
+    )
+
+    assert new == {"metadata": {}, "command": ["[MASKED:email]"]}
+    (error,) = errors
+    assert error["target_ref"] == "capsule.yaml metadata"
+    assert error["action_taken"] == "drop"
+
+
+def test_a_masked_json_file_is_still_json(tmp_path: Path) -> None:
+    target = tmp_path / "file-effects.json"
+    target.write_text(
+        json.dumps({"complete": True, "files": [{"path": "/data/jane@example.com/out.csv"}]})
+    )
+    pipeline = MaskingPipeline(
+        [
+            LoadedMasker(
+                masker=EmailMasker(),
+                spec=MaskerSpec(id="novafabric-email", timeout_ms=30_000),
+            )
+        ]
+    )
+    findings, errors = pipeline.run(
+        tmp_path, run_id="r1", targets=[("file-effects.json", "capsule-file")]
+    )
+    doc = json.loads(target.read_text())
+    assert errors == []
+    assert len(findings) == 1
+    assert "jane@example.com" not in doc["files"][0]["path"]
+    # Replay must not resolve a masked path: the record says it cannot be used.
+    assert doc["complete"] is False
+    assert "redacted" in doc["reason"]
+
+
+def test_a_json_file_that_does_not_parse_is_still_masked_as_text(tmp_path: Path) -> None:
+    target = tmp_path / "file-effects.json"
+    target.write_text("not json: jane@example.com\n")
+    pipeline = MaskingPipeline(
+        [
+            LoadedMasker(
+                masker=EmailMasker(),
+                spec=MaskerSpec(id="novafabric-email", timeout_ms=30_000),
+            )
+        ]
+    )
+    _findings, errors = pipeline.run(
+        tmp_path, run_id="r1", targets=[("file-effects.json", "capsule-file")]
+    )
+    assert "jane@example.com" not in target.read_text()
+    assert [e["target_ref"] for e in errors] == ["file-effects.json"]
+
+
+def test_a_json_file_with_nothing_to_mask_keeps_its_bytes(tmp_path: Path) -> None:
+    target = tmp_path / "file-effects.json"
+    target.write_text('{"complete": true, "files": []}')
+    pipeline = MaskingPipeline(
+        [
+            LoadedMasker(
+                masker=EmailMasker(),
+                spec=MaskerSpec(id="novafabric-email", timeout_ms=30_000),
+            )
+        ]
+    )
+    pipeline.run(tmp_path, run_id="r1", targets=[("file-effects.json", "capsule-file")])
+    assert target.read_text() == '{"complete": true, "files": []}'
+
+
 def test_absent_pipeline_writes_no_masker_arrays(tmp_path: Path) -> None:
     result = CaptureOrchestrator(base_dir=tmp_path / "runs").run(
         command=[sys.executable, "-c", "print('ok')"]

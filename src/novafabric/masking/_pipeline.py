@@ -37,6 +37,7 @@ import yaml
 from novafabric._capsule_fs import open_capsule_file, read_capsule_text, replace_capsule_file
 from novafabric.capture import secrets as _secrets
 from novafabric.capture._ulid import new_ulid
+from novafabric.capture.file_effects import FILE_EFFECTS_REF
 from novafabric.capture.secrets import (
     ARTIFACT_SCAN_DIRS,
     ARTIFACT_SCAN_TARGETS,
@@ -50,6 +51,16 @@ logger = logging.getLogger(__name__)
 
 _PIPELINE_ID = "novafabric.masking.pipeline"
 _PIPELINE_VERSION = "0.1.0"
+_PIPELINE_MARKER = f"[MASKED:{_PIPELINE_ID}]"
+
+
+def _utf8(value: str) -> bytes:
+    """UTF-8 bytes of *value*, lone surrogates included.
+
+    An argv or environment byte that is not UTF-8 reaches Python as a lone
+    surrogate (``surrogateescape``), which a strict encode rejects.
+    """
+    return value.encode("utf-8", "surrogatepass")
 
 
 def _sha256(data: bytes) -> str:
@@ -245,7 +256,12 @@ class MaskingPipeline:
         findings: list[dict[str, Any]],
         errors: list[dict[str, Any]],
     ) -> None:
-        obj = yaml.safe_load(read_capsule_text(root, filename, operation=_FILE_OPERATION))
+        # A ``.json`` file (file-effects.json) is read and written as JSON: a
+        # YAML rewrite left it unreadable to everything that parses it as JSON.
+        # Text that is not valid JSON raises, and the caller masks it as text.
+        as_json = filename.endswith(".json")
+        raw = read_capsule_text(root, filename, operation=_FILE_OPERATION)
+        obj = json.loads(raw) if as_json else yaml.safe_load(raw)
         if not isinstance(obj, (dict, list)):
             return
 
@@ -256,7 +272,18 @@ class MaskingPipeline:
 
         new_obj, changed = _walk(obj, "", apply)
         if changed:
-            _rewrite(root, filename, yaml.dump(new_obj, allow_unicode=True))
+            if filename == FILE_EFFECTS_REF and isinstance(new_obj, dict):
+                # Replay resolves the recorded paths. A masked path names no file,
+                # so it would be counted as one the run never touched: the record
+                # has to say itself that it cannot be used.
+                new_obj["complete"] = False
+                new_obj["reason"] = "operator maskers redacted this record at capture"
+            text = (
+                json.dumps(new_obj, indent=2, sort_keys=True) + "\n"
+                if as_json
+                else yaml.dump(new_obj, allow_unicode=True)
+            )
+            _rewrite(root, filename, text)
 
     def _mask_text(
         self,
@@ -309,31 +336,48 @@ class MaskingPipeline:
         so maskers see it here -- before it is written or signed -- exactly as the
         built-in scanner's :meth:`SecretScannerV0.redact_manifest` does. Returns
         ``(new_obj, findings, errors)``; the input is not mutated. Never raises.
+
+        A failure never returns a value unmasked: a string that cannot be masked
+        becomes a marker, and a top-level entry that cannot be walked is
+        withheld. Both are recorded in ``errors``.
         """
         findings: list[dict[str, Any]] = []
         errors: list[dict[str, Any]] = []
         if not self._maskers:
             return obj, findings, errors
 
-        def apply(path: str, value: str) -> str:
-            field = MaskField(
-                target_kind=kind, target_ref=ref + (f" {path}" if path else ""), byte_offset=0
-            )
-            return self._apply_chain(field, value, run_id, findings, errors)
-
-        try:
-            new_obj, _changed = _walk(obj, "", apply)
-        except Exception:  # noqa: BLE001 — must not crash capture
-            logger.exception("novafabric.masking: pipeline failed on %s; continuing", ref)
+        def failed(target_ref: str, action: str) -> None:
+            # No traceback: an exception message can quote the value.
+            logger.warning("novafabric.masking: pipeline failed on %s; value withheld", target_ref)
             errors.append({
                 "masker_id": _PIPELINE_ID,
                 "masker_version": _PIPELINE_VERSION,
-                "target_ref": ref,
+                "target_ref": target_ref,
                 "reason": "raised",
-                "action_taken": "redact",
+                "action_taken": action,
                 "detail_hash": None,
             })
-            return obj, findings, errors
+
+        def apply(path: str, value: str) -> str:
+            target_ref = ref + (f" {path}" if path else "")
+            field = MaskField(target_kind=kind, target_ref=target_ref, byte_offset=0)
+            try:
+                return self._apply_chain(field, value, run_id, findings, errors)
+            except Exception:  # noqa: BLE001 — must not crash capture
+                failed(target_ref, "redact")
+                return _PIPELINE_MARKER
+
+        new_obj: dict[str, Any] = {}
+        try:
+            for key, value in obj.items():
+                try:
+                    new_obj[key], _changed = _walk(value, str(key), apply)
+                except Exception:  # noqa: BLE001 — e.g. nested past the recursion limit
+                    # Withhold the entry; an empty container keeps its type.
+                    failed(f"{ref} {key}", "drop")
+                    new_obj[key] = (
+                        type(value)() if isinstance(value, (dict, list)) else _PIPELINE_MARKER
+                    )
         finally:
             self._close()
         return new_obj, findings, errors
@@ -353,7 +397,7 @@ class MaskingPipeline:
         applied = 0
         for loaded in self._maskers:
             spec = loaded.spec
-            if len(current.encode("utf-8")) > spec.max_input_bytes:
+            if len(_utf8(current)) > spec.max_input_bytes:
                 current = self._fail_closed(loaded, field, "oversize", None, errors)
                 continue
             context = MaskContext(
@@ -383,7 +427,7 @@ class MaskingPipeline:
                 "target_kind": field.target_kind,
                 "target_ref": field.target_ref,
                 "byte_offset": field.byte_offset,
-                "byte_length": len(current.encode("utf-8")),
+                "byte_length": len(_utf8(current)),
                 "match_hash": self._match_hash(current),
                 "redaction_strategy": "mask",
                 "replacement": result,
@@ -401,7 +445,7 @@ class MaskingPipeline:
         survives ``nova pii erase``. Within one capture equal values still share
         a hash, which is all attribution needs.
         """
-        digest = hmac.new(self._match_key, value.encode("utf-8"), hashlib.sha256)
+        digest = hmac.new(self._match_key, _utf8(value), hashlib.sha256)
         return "sha256:" + digest.hexdigest()
 
     def _fail_closed(

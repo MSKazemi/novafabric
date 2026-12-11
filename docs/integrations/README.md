@@ -7,6 +7,10 @@ integration's own source of truth and says plainly what it does **not** cover.
 |---|---|---|
 | [GitHub Actions](github-actions.md) | **works today** | Capture a CI step as a capsule and upload it as a build artifact. |
 | [Hugging Face](huggingface.md) | **experimental** (new in v0.109.0) | Capture `smolagents` agent runs and Inference Providers calls; opt-in Hub revision receipts and evaluation receipts. Mocked replay serves recorded Inference Providers calls from their recorded bytes; `smolagents` tools always run live. |
+| [promptfoo and garak test runs](test-run-reports.md) | **experimental** | Turn a result file those tools already wrote into a run capsule with per-case verdicts. Python API; does not run the tools. |
+| [MLflow run back-link](mlflow.md) | **experimental** | Record which local capsule belongs to an MLflow run, offline or as two opt-in tags. Python API only. |
+| [Failing runs to regression datasets](regression-datasets.md) | **experimental** | Promote a reviewed failing run into a local, versioned experiment dataset. Python API only. |
+| [Ray Core](ray-core.md) | **experimental** | Opt-in decorator that writes one capsule per observed execution of a Ray task or actor method. |
 | [Writing a hook plugin](writing-a-hook-plugin.md) | **experimental** | The wire-level capture plugin contract, for instrumenting an SDK NovaFabric does not know about. |
 | [MCP evidence server (stdio)](mcp-evidence-server.md) | **experimental** (new in v0.110.0) | Let an MCP client list, summarize and verify local capsules offline, read-only, within directories you name. No prompt or response content is returned. |
 | [MCP client setup](mcp-client-setup.md) | **experimental** (new in v0.110.0) | Configure Claude Code (connection verified), Claude Desktop, Cursor, VS Code (not verified) or any stdio client for the evidence server; what it exposes; an offline sealed-versus-tampered check; troubleshooting. |
@@ -20,7 +24,10 @@ These are honest gaps rather than an oversight — nothing packaged ships for th
 - **GitLab CI, Jenkins, CircleCI, Buildkite.** The pattern generalises (wrap the
   command in `nova capture`, archive the output directory), but there is no
   packaged integration to point you at.
-- **Airflow, Prefect, Dagster.** Same shape, same absence.
+- **Airflow.** No packaged integration. There is an
+  [experimental synthetic DAG example](https://github.com/MSKazemi/novafabric/tree/main/examples/airflow-dag),
+  not yet run on a real Airflow installation.
+- **Prefect, Dagster.** Same shape, same absence.
 - **Slurm and Kubernetes** are *runners*, not integrations — see
   [`examples/hpc-slurm-job/`](https://github.com/MSKazemi/novafabric/tree/main/examples/hpc-slurm-job)
   and [`examples/docker-run/`](https://github.com/MSKazemi/novafabric/tree/main/examples/docker-run).

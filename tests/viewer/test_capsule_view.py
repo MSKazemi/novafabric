@@ -97,6 +97,89 @@ def test_lineage_refs_projection(golden_capsule_dir: Path) -> None:
     }
 
 
+def _write_records(path: Path, records: list[dict]) -> None:
+    path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+
+
+def test_lineage_object_endpoints_become_node_references(golden_capsule_dir: Path) -> None:
+    """The endpoint shape capture writes: an object, shown as its reference only."""
+    run = {"kind": "run", "run_id": RUN_ID}
+    _write_records(
+        golden_capsule_dir / "lineage.jsonl",
+        [
+            {
+                "edge_type": "consumed",
+                "source": run,
+                "target": {"kind": "asset", "asset_ref": "prompt/p@1", "registry": "local"},
+            },
+            {
+                "edge_type": "produced_by",
+                "source": {
+                    "kind": "artifact",
+                    "artifact_ref": {
+                        "capsule_run_id": RUN_ID,
+                        "path": "outputs/a.txt",
+                        "content_hash": "sha256:feed",
+                    },
+                },
+                "target": run,
+            },
+        ],
+    )
+    view = build_capsule_view(golden_capsule_dir).view
+    assert view["lineage_refs"]["nodes"] == [
+        RUN_ID,
+        "local:prompt/p@1",
+        f"artifact:{RUN_ID}:outputs/a.txt",
+    ]
+    assert view["lineage_refs"]["edges"][0] == {
+        "from": RUN_ID,
+        "to": "local:prompt/p@1",
+        "type": "consumed",
+    }
+    assert "sha256:feed" not in json.dumps(view["lineage_refs"])
+    _validate(view)
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "label"),
+    [
+        ({"kind": "external", "ref": "s3://bucket/key"}, "s3://bucket/key"),
+        ({"kind": "external", "detail": "not-shown"}, "external:unknown"),
+        ({"kind": "artifact", "artifact_ref": "not-an-object"}, "artifact:unknown"),
+        ({"kind": "run"}, "run:unknown"),
+        ({"detail": "not-shown"}, "unknown"),
+        (None, "unknown"),
+    ],
+)
+def test_lineage_endpoint_without_a_reference(
+    golden_capsule_dir: Path, endpoint: object, label: str
+) -> None:
+    _write_records(
+        golden_capsule_dir / "lineage.jsonl",
+        [{"edge_type": "consumed", "source": endpoint, "target": "t"}],
+    )
+    refs = build_capsule_view(golden_capsule_dir).view["lineage_refs"]
+    assert refs["nodes"] == [label, "t"]
+
+
+def test_superseded_scores_are_omitted(golden_capsule_dir: Path) -> None:
+    """A chain A <- B <- C shows only C; records without a score_id stay."""
+    _write_records(
+        golden_capsule_dir / "scores.jsonl",
+        [
+            {"score_id": "A", "name": "gaia", "value": 0.9},
+            {"score_id": "B", "name": "gaia", "value": 0.5, "supersedes": "A"},
+            {"score_id": "C", "name": "gaia", "value": 0.2, "supersedes": "B"},
+            {"name": "legacy", "value": 1},
+        ],
+    )
+    assert build_capsule_view(golden_capsule_dir).view["scores"] == [
+        {"suite": "gaia", "value": 0.2},
+        {"suite": "legacy", "value": 1.0},
+    ]
+
+
 def test_title_only_when_given(golden_capsule_dir: Path) -> None:
     assert "title" not in build_capsule_view(golden_capsule_dir).view
     view = build_capsule_view(golden_capsule_dir, title="Nightly run").view

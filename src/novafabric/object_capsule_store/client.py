@@ -33,6 +33,9 @@ If Step 3 raises ``NovaSealUnavailable``:
 Idempotency (FR-08):
     If the data object already exists (same sha256 key), steps 2 and 4 are
     skipped (the object is already uploaded).  Only one chain commit is written.
+    The existing object is reused only after its bytes are streamed through
+    SHA-256 and match; otherwise ``CapsuleIntegrityError`` is raised, no chain
+    commit is written and no receipt is returned.
 
 OTel trace propagation:
     Propagates OpenTelemetry trace context from the upstream Event Envelope v1
@@ -42,14 +45,20 @@ OTel trace propagation:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
-from typing import Any
+import random
+import threading
+from collections.abc import Callable
+from typing import Any, Literal
 
 from novafabric.object_capsule_store.cas import (
+    canonical_header,
     compute_sha256,
     derive_key,
     derive_novaseal_key,
+    validate_key_component,
     validate_sha256,
 )
 from novafabric.object_capsule_store.checkpoint import CheckpointCompactor
@@ -57,11 +66,21 @@ from novafabric.object_capsule_store.exceptions import (
     CapsuleIntegrityError,
     CompressionDictNotFound,
     NovaSealUnavailable,
+    WalDrainerAlreadyRunning,
 )
 from novafabric.object_capsule_store.local_wal import DEFAULT_MAX_WAL_ATTEMPTS, LocalWal
 from novafabric.object_capsule_store.manifest_chain import ManifestChainWriter
-from novafabric.object_capsule_store.models import CapsuleReceipt, ReceiptStatus
+from novafabric.object_capsule_store.models import CapsuleReceipt, ReceiptStatus, WalEntry
 from novafabric.object_capsule_store.novaseal_client import NovaSealClient
+from novafabric.object_capsule_store.wal_drainer import (
+    DEFAULT_INTERVAL_S,
+    DEFAULT_MAX_BACKOFF_S,
+    DEFAULT_MAX_PER_TICK,
+    DEFAULT_STOP_TIMEOUT_S,
+    DrainResult,
+    WalDrainer,
+    age_seconds,
+)
 from novafabric.object_capsule_store.worm.base import WormAdapter
 from novafabric.object_capsule_store.zstd_dict import ZstdDictRegistry
 
@@ -69,6 +88,8 @@ log = logging.getLogger(__name__)
 
 _DEFAULT_RETENTION_DAYS = 1825  # 5 years (MiFID II / SEC 17a-4)
 _DEFAULT_CHECKPOINT_EVERY = 1_000
+
+_DrainOutcome = Literal["drained", "unavailable", "failed"]
 
 
 class ObjectCapsuleStore:
@@ -104,6 +125,11 @@ class ObjectCapsuleStore:
         self._chain = ManifestChainWriter(adapter)
         self._compactor = CheckpointCompactor(adapter, checkpoint_every=checkpoint_every)
         self._zstd = zstd_registry
+        # Serialises drains: a manual drain_wal() racing the background drainer
+        # would sign the same row twice and append two chain commits for it.
+        self._drain_lock = threading.Lock()
+        self._drainer_guard = threading.Lock()
+        self._drainer: WalDrainer | None = None
 
     # -----------------------------------------------------------------------
     # put_capsule() — 5-step protocol
@@ -150,6 +176,9 @@ class ObjectCapsuleStore:
             CompressionDictNotFound: if *compression_dict_id* is set but not
                                      present in the registry, or no registry was
                                      provided.
+            ValueError: if *tenant* or *run_id* is empty, ``.``/``..``, or
+                        contains ``/``, ``\\`` or a control character (each is
+                        one object-key segment), raised before any upload.
         """
         span = _otel_start_span("put_capsule", otel_context)
         try:
@@ -168,6 +197,12 @@ class ObjectCapsuleStore:
         stats: dict[str, Any] | None,
         compression_dict_id: str | None = None,
     ) -> CapsuleReceipt:
+        # Both identifiers become object-key segments (data key, chain log).
+        # Refuse a bad one before any upload: checked only at step 5, a bad
+        # run_id would leave an uploaded, signed capsule with no chain commit.
+        validate_key_component("tenant", tenant)
+        validate_key_component("run_id", run_id)
+
         # ----
         # Step 0 (compression): If a compression_dict_id is provided, validate
         # the asserted SHA-256 against the *uncompressed* bytes, then compress
@@ -211,7 +246,12 @@ class ObjectCapsuleStore:
             )
             log.debug("Step 2 complete: data uploaded key=%s", data_key)
         else:
-            log.debug("Step 2 skipped (idempotent): key=%s", data_key)
+            # Reuse an existing object only if it holds these exact bytes. The
+            # key is derived from the digest, but nothing guarantees what sits
+            # at it; skipping unchecked committed a pin no read could satisfy
+            # and returned an OK receipt for a capsule that was never stored.
+            self._check_existing_object(data_key, sha256, len(content_bytes))
+            log.debug("Step 2 skipped (idempotent, digest verified): key=%s", data_key)
 
         # ----
         # Step 3: NovaSeal.sign(sha256) — synchronous.
@@ -254,7 +294,9 @@ class ObjectCapsuleStore:
         if not self._adapter.object_exists(novaseal_key):
             # Use apply_identical to enforce identical WORM policy (FR-07).
             # Data may already exist (uploaded in step 2 of a prior run);
-            # in that case upload only the sibling.
+            # in that case upload only the sibling. An existing data object was
+            # digest-checked in step 2 of this call (or uploaded by it), so it
+            # is not hashed a second time here.
             if not self._adapter.object_exists(data_key):
                 self._adapter.apply_identical(
                     key_a=data_key,
@@ -307,6 +349,34 @@ class ObjectCapsuleStore:
             wal_row_id=None,
         )
 
+    def _check_existing_object(self, key: str, expected_sha256: str, expected_size: int) -> None:
+        """Raise ``CapsuleIntegrityError`` unless *key* holds exactly the expected bytes.
+
+        Streams the object through SHA-256 (``WormAdapter.iter_object_chunks``),
+        so memory stays bounded where the adapter streams. The size is checked
+        as the chunks arrive: the hash stops as soon as the object is longer
+        than the bytes being stored, and a shorter object fails without a
+        digest comparison.
+
+        *expected_sha256* is a canonical digest (:func:`compute_sha256`, which
+        hashes a length header before the payload), so the stream is hashed the
+        same way: header for *expected_size* first, then the object's bytes. An
+        object of any other length fails the size check, so the header cannot
+        make a wrong-length object match.
+        """
+        digest = hashlib.sha256(canonical_header(expected_size))
+        size = 0
+        for chunk in self._adapter.iter_object_chunks(key):
+            size += len(chunk)
+            if size > expected_size:
+                raise CapsuleIntegrityError(
+                    key, expected_sha256, f"<object larger than {expected_size} bytes>"
+                )
+            digest.update(chunk)
+        observed = digest.hexdigest()
+        if size != expected_size or observed != expected_sha256:
+            raise CapsuleIntegrityError(key, expected_sha256, observed)
+
     # -----------------------------------------------------------------------
     # get_capsule() — read path with SHA-256 pin verification
     # -----------------------------------------------------------------------
@@ -325,8 +395,10 @@ class ObjectCapsuleStore:
             capsule_uri with a trusted capsule_sha256 pin written at seal time.
           - SHA-256(fetched bytes) == chain pin.
           - By default (``verify_chain=True``): the full ``prev_commit_hash``
-            chain is walked and every link is verified (OQ-027).  A corrupted or
-            truncated chain will raise ``ChainIntegrityError``.  This makes the
+            chain is walked and every link is verified (OQ-027).  A corrupted
+            chain, or one missing a commit before its newest, raises
+            ``ChainIntegrityError``.  Removing the newest commit(s) is NOT
+            detected: nothing in the chain records its head.  This makes the
             read O(N) in the number of commits.
 
         What is NOT verified here:
@@ -427,67 +499,192 @@ class ObjectCapsuleStore:
     # drain_wal() — idempotent WAL drainer
     # -----------------------------------------------------------------------
 
-    def drain_wal(self) -> int:
-        """Attempt to drain all pending WAL entries.
+    def drain_wal(self, limit: int | None = None) -> int:
+        """Attempt to drain pending WAL entries, oldest first.
 
         For each undrained entry, re-attempts NovaSeal signing and chain commit.
-        Entries that fail are left undrained for the next drain cycle.
+        Entries that fail are left undrained for the next drain cycle. Drains
+        on one store never overlap: a second caller waits for the first.
+
+        Args:
+            limit: Try at most this many entries (``None``: all pending).
 
         Returns:
             Number of entries successfully drained.
+
+        Raises:
+            ValueError: if *limit* is not ``None`` and below 1.
         """
+        return self._drain_wal_batch(limit).drained
+
+    def _drain_wal_batch(
+        self,
+        limit: int | None,
+        *,
+        stop_on_unavailable: bool = False,
+        should_stop: Callable[[], bool] | None = None,
+    ) -> DrainResult:
+        """Drain up to *limit* rows; report how many were tried and drained.
+
+        *stop_on_unavailable* ends the pass at the first ``NovaSealUnavailable``
+        (the background drainer's choice: the remaining rows would fail the same
+        way). *should_stop* is checked before each row so a stop is prompt.
+        """
+        if limit is not None and limit < 1:
+            raise ValueError(f"limit must be >= 1 or None, got {limit!r}")
+        attempted = 0
         drained = 0
-        for row_id, entry in self._wal.pending_entries():
-            try:
-                leaf = self._novaseal.sign(entry.capsule_sha256)
-                novaseal_payload = json.dumps({
-                    "capsule_sha256": entry.capsule_sha256,
-                    "leaf_hash": leaf.leaf_hash,
-                    "signed_at": leaf.signed_at,
-                    "dsse_envelope": leaf.dsse_envelope_bytes.decode("utf-8"),
-                }, separators=(",", ":")).encode("utf-8")
-                novaseal_sha256 = compute_sha256(novaseal_payload)
-                novaseal_key = derive_novaseal_key(entry.tenant, entry.capsule_sha256)
-                if not self._adapter.object_exists(novaseal_key):
-                    self._adapter.put_object(
-                        key=novaseal_key,
-                        data=novaseal_payload,
-                        sha256_hex=novaseal_sha256,
-                        retention_days=self._retention_days,
-                        content_type="application/json",
-                    )
-                self._chain.append(
-                    tenant=entry.tenant,
-                    run_id=entry.run_id,
-                    capsule_uri=entry.capsule_uri,
-                    capsule_sha256=entry.capsule_sha256,
-                    novaseal_leaf_hash=leaf.leaf_hash,
-                    signed_at=leaf.signed_at,
-                    stats=entry.stats,
-                    compression_dict_id=entry.compression_dict_id,
+        with self._drain_lock:
+            for row_id, entry in self._wal.pending_entries(limit=limit):
+                if should_stop is not None and should_stop():
+                    break
+                attempted += 1
+                outcome = self._drain_one(row_id, entry)
+                if outcome == "drained":
+                    drained += 1
+                elif outcome == "unavailable" and stop_on_unavailable:
+                    break
+        return DrainResult(attempted=attempted, drained=drained)
+
+    def _drain_one(self, row_id: int, entry: WalEntry) -> _DrainOutcome:
+        """Sign and commit one WAL row.
+
+        Returns ``"drained"``; ``"unavailable"`` when NovaSeal is still down (the
+        row stays pending, its attempt counter untouched); or ``"failed"`` on any
+        other error (counted, and the row is dead-lettered once it reaches
+        ``max_wal_attempts``).
+        """
+        try:
+            leaf = self._novaseal.sign(entry.capsule_sha256)
+            novaseal_payload = json.dumps({
+                "capsule_sha256": entry.capsule_sha256,
+                "leaf_hash": leaf.leaf_hash,
+                "signed_at": leaf.signed_at,
+                "dsse_envelope": leaf.dsse_envelope_bytes.decode("utf-8"),
+            }, separators=(",", ":")).encode("utf-8")
+            novaseal_sha256 = compute_sha256(novaseal_payload)
+            novaseal_key = derive_novaseal_key(entry.tenant, entry.capsule_sha256)
+            if not self._adapter.object_exists(novaseal_key):
+                self._adapter.put_object(
+                    key=novaseal_key,
+                    data=novaseal_payload,
+                    sha256_hex=novaseal_sha256,
+                    retention_days=self._retention_days,
+                    content_type="application/json",
                 )
-                self._wal.mark_drained(row_id)
-                drained += 1
-            except NovaSealUnavailable:
-                # Transient: leave the row pending, retry on the next drain.
-                log.debug("WAL drain: NovaSeal still unavailable for row_id=%d", row_id)
-            except Exception as exc:
-                # Non-transient failure. Count the attempt and dead-letter the row
-                # once it exceeds the bound, so a poison entry can't be retried
-                # forever on every drain cycle. (Enterprise-hardening 3.4.)
-                attempts = self._wal.record_failure(row_id)
-                if attempts >= self._max_wal_attempts:
-                    self._wal.mark_poisoned(row_id)
-                    log.error(
-                        "WAL drain: row_id=%d dead-lettered after %d attempts: %s",
-                        row_id, attempts, exc,
-                    )
-                else:
-                    log.error(
-                        "WAL drain: error for row_id=%d (attempt %d/%d): %s",
-                        row_id, attempts, self._max_wal_attempts, exc,
-                    )
-        return drained
+            self._chain.append(
+                tenant=entry.tenant,
+                run_id=entry.run_id,
+                capsule_uri=entry.capsule_uri,
+                capsule_sha256=entry.capsule_sha256,
+                novaseal_leaf_hash=leaf.leaf_hash,
+                signed_at=leaf.signed_at,
+                stats=entry.stats,
+                compression_dict_id=entry.compression_dict_id,
+            )
+            self._wal.mark_drained(row_id)
+        except NovaSealUnavailable:
+            # Transient: leave the row pending, retry on the next drain.
+            log.debug("WAL drain: NovaSeal still unavailable for row_id=%d", row_id)
+            return "unavailable"
+        except Exception as exc:
+            # Non-transient failure. Count the attempt and dead-letter the row
+            # once it exceeds the bound, so a poison entry can't be retried
+            # forever on every drain cycle. (Enterprise-hardening 3.4.)
+            attempts = self._wal.record_failure(row_id)
+            if attempts >= self._max_wal_attempts:
+                self._wal.mark_poisoned(row_id)
+                log.error(
+                    "WAL drain: row_id=%d dead-lettered after %d attempts: %s",
+                    row_id, attempts, exc,
+                )
+            else:
+                log.error(
+                    "WAL drain: error for row_id=%d (attempt %d/%d): %s",
+                    row_id, attempts, self._max_wal_attempts, exc,
+                )
+            return "failed"
+        return "drained"
+
+    # -----------------------------------------------------------------------
+    # Opt-in background drainer and WAL backlog (experimental)
+    # -----------------------------------------------------------------------
+
+    def start_wal_drainer(
+        self,
+        interval_s: float = DEFAULT_INTERVAL_S,
+        max_per_tick: int = DEFAULT_MAX_PER_TICK,
+        max_backoff_s: float = DEFAULT_MAX_BACKOFF_S,
+        *,
+        rng: random.Random | None = None,
+    ) -> WalDrainer:
+        """Start draining the WAL periodically on a daemon thread (experimental).
+
+        Never called automatically: whoever constructs the store decides to run
+        it. The first tick runs at once, so rows left pending by an earlier
+        process get one bounded attempt without the constructor waiting on
+        NovaSeal. Each tick tries at most *max_per_tick* rows and stops at the
+        first ``NovaSealUnavailable``; after a tick that drained nothing it had
+        tried, the wait grows exponentially with jitter up to *max_backoff_s*,
+        and a tick that drains a row resets it to *interval_s*.
+
+        Returns:
+            The running :class:`WalDrainer` (its ``stop(timeout)`` works too).
+
+        Raises:
+            WalDrainerAlreadyRunning: if a drainer started here is still running.
+                Stop it with :meth:`stop_wal_drainer` first.
+            ValueError: on an out-of-range argument.
+        """
+        with self._drainer_guard:
+            if self._drainer is not None and self._drainer.running:
+                raise WalDrainerAlreadyRunning()
+            drainer = WalDrainer(
+                self._drainer_tick,
+                interval_s=interval_s,
+                max_per_tick=max_per_tick,
+                max_backoff_s=max_backoff_s,
+                rng=rng,
+            )
+            drainer.start()
+            self._drainer = drainer
+            return drainer
+
+    def stop_wal_drainer(self, timeout: float = DEFAULT_STOP_TIMEOUT_S) -> bool:
+        """Stop the drainer started by :meth:`start_wal_drainer`, if any.
+
+        Wakes it at once; a tick in progress finishes the row it is on first.
+
+        Returns:
+            True when no drainer is running any more (including when none was
+            started); False if the tick in progress outlived *timeout*. A later
+            call can wait again.
+        """
+        with self._drainer_guard:
+            drainer = self._drainer
+            if drainer is None:
+                return True
+            stopped = drainer.stop(timeout)
+            if stopped:
+                self._drainer = None
+            return stopped
+
+    def _drainer_tick(self, limit: int, should_stop: Callable[[], bool]) -> DrainResult:
+        return self._drain_wal_batch(
+            limit, stop_on_unavailable=True, should_stop=should_stop
+        )
+
+    def pending_signature_count(self) -> int:
+        """Capsules uploaded but still waiting in the WAL for a NovaSeal signature.
+
+        One indexed ``COUNT(*)`` on the WAL. Dead-lettered rows are not counted.
+        """
+        return self._wal.pending_count()
+
+    def oldest_pending_age_s(self) -> float | None:
+        """Age in seconds of the oldest capsule waiting for a signature, or None."""
+        uploaded_at = self._wal.oldest_pending_uploaded_at()
+        return None if uploaded_at is None else age_seconds(uploaded_at)
 
 
 # ---------------------------------------------------------------------------

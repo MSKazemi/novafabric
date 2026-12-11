@@ -62,6 +62,8 @@ from novafabric.dashboards._store import (
     DashboardStore,
     apply_path,
     default_store,
+    load_document,
+    source_files,
 )
 
 __all__ = [
@@ -73,5 +75,7 @@ __all__ = [
     "apply_path",
     "default_store",
     "load_dashboard",
+    "load_document",
     "load_widget",
+    "source_files",
 ]

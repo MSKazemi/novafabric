@@ -126,6 +126,44 @@ class TestHappyPath:
         assert not any(e["kind"] == "model-call" for e in body["events"])
         assert any("started_at" in g for g in body["gaps"])
 
+    def test_naive_or_garbage_started_at_is_a_gap_not_a_500(
+        self, client: TestClient, capsule_dir: Path
+    ) -> None:
+        cdir = capsule_dir / RUN_ID
+        (cdir / "model-calls.jsonl").write_text(
+            "\n".join(
+                json.dumps(c)
+                for c in [
+                    {"call_id": "naive", "started_at": "2026-07-24T10:00:01", "model": "m"},
+                    {"call_id": "junk", "started_at": "yesterday", "model": "m"},
+                    {"call_id": "ok", "started_at": "2026-07-24T10:00:02Z", "model": "m"},
+                ]
+            )
+            + "\n"
+        )
+        res = client.get(f"/api/runs/{RUN_ID}/forensics-timeline", headers=AUTH_HEADERS)
+        assert res.status_code == 200
+        body = res.json()
+        model_events = [e for e in body["events"] if e["kind"] == "model-call"]
+        assert [e["detail"] for e in model_events] == ["m (ok)"]
+        assert any("model-call: 2 record(s)" in g and "started_at" in g for g in body["gaps"])
+
+    def test_naive_created_at_is_a_gap_not_a_500(
+        self, client: TestClient, capsule_dir: Path
+    ) -> None:
+        cdir = capsule_dir / RUN_ID
+        (cdir / "capsule.yaml").write_text(
+            yaml.safe_dump(
+                _manifest(created_at="2026-07-24T10:00:00", finished_at="not-a-time")
+            )
+        )
+        res = client.get(f"/api/runs/{RUN_ID}/forensics-timeline", headers=AUTH_HEADERS)
+        assert res.status_code == 200
+        body = res.json()
+        assert not any(e["kind"] == "run" for e in body["events"])
+        assert any("created_at" in g for g in body["gaps"])
+        assert any("finished_at" in g for g in body["gaps"])
+
     def test_capsule_without_finished_at(self, client: TestClient, capsule_dir: Path) -> None:
         cdir = capsule_dir / RUN_ID
         (cdir / "capsule.yaml").write_text(

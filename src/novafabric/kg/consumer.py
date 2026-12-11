@@ -14,7 +14,7 @@ import logging
 import os
 import zipfile
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Callable
 
 from novafabric._capsule_fs import (
     CapsuleEntryError,
@@ -30,6 +30,18 @@ from novafabric.kg.capsule_ingest import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: How long JetStream waits before it redelivers a batch that was not stored.
+NAK_DELAY_S = 30.0
+
+
+def _stored(flush: Callable[[], bool]) -> bool:
+    """Run the caller's *flush*; an exception means the batch was not stored."""
+    try:
+        return flush()
+    except Exception as exc:  # noqa: BLE001
+        logger.error("CapsuleEventConsumer: storing a NATS batch failed: %s", exc)
+        return False
 
 # Files within a capsule that carry KG-relevant events
 
@@ -175,17 +187,29 @@ class CapsuleEventConsumer:
         *,
         batch_size: int = 100,
         timeout: float = 5.0,
+        flush: Callable[[], bool] | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Pull events from a NATS JetStream subject.
 
         Gracefully degrades when nats-py is not installed: logs a warning and
         returns immediately without yielding any events.
 
+        A message whose payload is not UTF-8 JSON is terminated (``term()``), not
+        nak'd: it can never parse, and a nak asks JetStream to redeliver it at
+        once, so the drain loop would fetch the same message forever and never
+        reach the empty fetch that ends it.
+
         Args:
             nats_url:   NATS server URL (e.g. ``nats://localhost:4222``).
             subject:    JetStream subject to subscribe to.
             batch_size: Number of messages to fetch per pull request.
             timeout:    Fetch timeout in seconds.
+            flush:      Called after the events of each fetched batch have been
+                yielded; the batch is acked only when it returns True. When it
+                returns False or raises, the batch is nak'd with a delay of
+                :data:`NAK_DELAY_S` and the drain stops. Without *flush* each
+                message is acked as soon as the caller asks for the next one,
+                so a caller that buffers events loses them if its store fails.
         """
         try:
             import nats  # noqa: PLC0415
@@ -208,17 +232,33 @@ class CapsuleEventConsumer:
                 except Exception:
                     # No messages available — end of stream for now
                     break
+                unacked = []
                 for msg in msgs:
                     try:
                         event = json.loads(msg.data.decode("utf-8"))
                         if isinstance(event, dict):
                             yield event
-                        await msg.ack()
+                        if flush is None:
+                            await msg.ack()
+                        else:
+                            unacked.append(msg)
                     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-                        logger.debug(
-                            "CapsuleEventConsumer: bad NATS message: %s", exc
+                        # Not nak(): an undecodable payload never decodes, and a
+                        # nak'd message is redelivered at once — a drain that
+                        # never ends. term() drops it from the consumer for good.
+                        logger.warning(
+                            "CapsuleEventConsumer: dropping undecodable NATS message: %s",
+                            type(exc).__name__,
                         )
-                        await msg.nak()
+                        await msg.term()
+                if flush is None:
+                    continue
+                if not _stored(flush):
+                    for msg in unacked:
+                        await msg.nak(delay=NAK_DELAY_S)
+                    break  # leave the rest of the stream unconsumed
+                for msg in unacked:
+                    await msg.ack()
         except Exception as exc:
             logger.error("CapsuleEventConsumer.iter_from_nats: connection error: %s", exc)
         finally:

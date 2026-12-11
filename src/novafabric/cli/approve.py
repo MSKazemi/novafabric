@@ -24,8 +24,10 @@ def approve_cmd(
 ) -> None:
     """Record a sign-off approval for an asset awaiting promotion.
 
-    Assets in 'pending_approval' status must be approved before they
-    can move to 'staging' or 'production'.
+    An approval is recorded only for an asset in 'pending_approval' status.
+    It is not itself a promotion gate: 'nova promote' does not require it.
+    To enforce a sign-off, use a policy or 'nova promote propose' and
+    'nova promote approve'.
 
     Scope: single asset.
 

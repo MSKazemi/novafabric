@@ -283,6 +283,14 @@ def _expand_scope(scope: Scope, all_rows: Iterable[Any], matched: set[str]) -> S
 
     parent_of, children_of, completeness = _tree_maps(all_rows)
     roots = {_root_of(run_id, parent_of) for run_id in matched}
+    # A top capsule can still name a parent that has no capsule here: the parent
+    # is still running, or was not collected. That tree is not complete, and the
+    # other children of that parent belong to it.
+    absent = {
+        parent
+        for parent in (parent_of.get(root) for root in roots)
+        if parent and parent not in parent_of
+    }
 
     if scope is Scope.ROOT:
         selected = set(roots)
@@ -292,6 +300,8 @@ def _expand_scope(scope: Scope, all_rows: Iterable[Any], matched: set[str]) -> S
         # root visits each capsule once.
         selected = set()
         queue = list(roots)
+        for parent in sorted(absent):
+            queue.extend(children_of[parent])
         while queue and len(selected) < MAX_SCOPE_EXPANSION:
             current = queue.pop()
             if current in selected:
@@ -303,7 +313,11 @@ def _expand_scope(scope: Scope, all_rows: Iterable[Any], matched: set[str]) -> S
     if truncated:
         selected = set(sorted(selected)[:MAX_SCOPE_EXPANSION])
 
-    reasons: list[str] = []
+    reasons: list[str] = [
+        f"{parent}: parent capsule is not in the capsule directory, so this tree "
+        "may be missing capsules"
+        for parent in sorted(absent)
+    ]
     for run_id in sorted(selected):
         expected, arrived, orphan_reason = completeness.get(run_id, (None, None, None))
         if orphan_reason:

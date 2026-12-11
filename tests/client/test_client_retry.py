@@ -151,6 +151,25 @@ class TestBackoffMath:
                 delay = compute_backoff(config, retry_index)
                 assert 0.0 <= delay <= ceiling
 
+    def test_exponent_past_float_range_waits_backoff_max(self) -> None:
+        # 2.0 ** 1024 overflows a float; the cap must still apply.
+        config = RetryConfig(jitter="none")
+        assert compute_backoff(config, 1024) == 8.0
+        assert compute_backoff(config, 100_000) == 8.0
+
+    def test_integer_factor_past_float_range_waits_backoff_max(self) -> None:
+        # int ** int never overflows, but times a float base it does.
+        config = RetryConfig(jitter="none", backoff_factor=2)
+        assert compute_backoff(config, 5000) == 8.0
+
+    def test_jittered_delay_past_float_range_stays_within_cap(self) -> None:
+        delay = compute_backoff(RetryConfig(), 2048)
+        assert 0.0 <= delay <= 8.0
+
+    def test_last_representable_exponent_still_capped(self) -> None:
+        # 2.0 ** 1023 is a finite float: the ordinary min() path, unchanged.
+        assert compute_backoff(RetryConfig(jitter="none"), 1023) == 8.0
+
 
 class TestParseRetryAfter:
     def test_seconds(self) -> None:
@@ -176,3 +195,44 @@ class TestParseRetryAfter:
         assert parse_retry_after(None) is None
         assert parse_retry_after("") is None
         assert parse_retry_after("soon") is None
+
+    def test_http_date_with_overflowing_zone_offset_is_none(self) -> None:
+        # The offset becomes timedelta(seconds=~3.6e15): OverflowError in the
+        # stdlib, which must read as "unparseable", never escape.
+        assert parse_retry_after("Mon, 01 Jan 2024 00:00:00 +99999999999999") is None
+
+    def test_http_date_with_out_of_range_but_finite_offset_is_none(self) -> None:
+        # +999999 is a ValueError (offset >= 24h), the path that always worked.
+        assert parse_retry_after("Mon, 01 Jan 2024 00:00:00 +999999") is None
+
+
+class TestServerHeadersNeverCrashTheClient:
+    """A Retry-After the stdlib cannot represent must not escape the taxonomy."""
+
+    _HOSTILE = "Mon, 01 Jan 2024 00:00:00 +99999999999999"
+
+    def test_retryable_429_with_hostile_header_falls_back_to_backoff(
+        self, no_sleep: list[float]
+    ) -> None:
+        transport = ScriptedTransport(
+            httpx.Response(
+                429, json=_envelope("rate_limited"), headers={"Retry-After": self._HOSTILE}
+            ),
+            _ok(),
+        )
+        client = _client(transport, jitter="none")
+        assert client.list_capsules().meta.status == 200
+        assert no_sleep == [0.5]  # computed backoff, not the header
+
+    def test_final_429_with_hostile_header_raises_rate_limited(
+        self, no_sleep: list[float]
+    ) -> None:
+        transport = ScriptedTransport(
+            httpx.Response(
+                429, json=_envelope("rate_limited"), headers={"Retry-After": self._HOSTILE}
+            )
+        )
+        client = _client(transport, max_attempts=1)
+        with pytest.raises(RateLimitedError) as exc_info:
+            client.list_capsules()
+        assert exc_info.value.retry_after is None

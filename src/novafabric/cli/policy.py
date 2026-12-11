@@ -6,6 +6,7 @@ from typing import Optional
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from novafabric.cli._output import emit_json
@@ -27,7 +28,7 @@ def _resolve_policy_db(db: Optional[Path]) -> Path:
     try:
         return default_policy_db()
     except PolicyDbLocationError as exc:
-        err_console.print(f"[red]Error:[/red] {exc}")
+        err_console.print(f"[red]Error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=2) from None
 app = typer.Typer(
     help="Manage and test OPA Rego promotion policies.",
@@ -78,7 +79,7 @@ def policy_test(
         )
         raise typer.Exit(code=1)
     except OpaSandboxError as exc:
-        console.print(f"[red]opa sandbox unavailable, refusing to run: {exc}[/red]")
+        console.print(f"[red]opa sandbox unavailable, refusing to run: {escape(str(exc))}[/red]")
         raise typer.Exit(code=1)
     raise typer.Exit(code=result.returncode)
 
@@ -100,6 +101,10 @@ def policy_explain(
 ) -> None:
     """Show the full decision record for a past policy evaluation.
 
+    Exits 1 when the decision id is not in the log, and also when the audit
+    log is missing, is not a file, or holds a line that is not an audit entry:
+    a log that cannot be read is never reported as "not found".
+
     Scope: audit log (read-only).
 
     \b
@@ -112,15 +117,41 @@ def policy_explain(
     path = (
         Path(audit_log_path).expanduser() if audit_log_path else resolve_audit_log_path()
     )
-    log = AuditLog(path)
-    entries = log.query()
+    # Checked before AuditLog(), whose constructor creates the parent directory:
+    # a read-only lookup must not create directories at a mistyped --audit-log.
+    if not path.is_file():
+        state = "is not a file" if path.exists() else "not found"
+        err_console.print(
+            f"[red]Audit log {state}:[/red] {escape(str(path))}", soft_wrap=True
+        )
+        raise typer.Exit(code=1)
+    try:
+        entries = AuditLog(path).query()
+    except OSError as exc:
+        err_console.print(
+            f"[red]Cannot read audit log {escape(str(path))}:[/red] "
+            f"{escape(exc.strerror or type(exc).__name__)}",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=1) from None
+    except ValueError:
+        # A pydantic ValidationError or UnicodeDecodeError. The exception text is
+        # not echoed: it quotes the offending line, and audit details can be private.
+        err_console.print(
+            f"[red]Cannot read audit log {escape(str(path))}:[/red] it holds a "
+            "line that is not a valid audit entry",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=1) from None
     match = [
         e
         for e in entries
         if e.entry_id == decision_id or e.details.get("decision_id") == decision_id
     ]
     if not match:
-        console.print(f"[red]Decision ID not found: {decision_id}[/red]")
+        # decision_id is whatever the caller typed: escape it, or an id such as
+        # "abc[/x]" ends in a MarkupError traceback instead of this message.
+        console.print(f"[red]Decision ID not found: {escape(decision_id)}[/red]")
         raise typer.Exit(code=1)
     for e in match:
         emit_json(e.model_dump_json(indent=2))
@@ -196,14 +227,14 @@ def policy_sign(
     try:
         validate_predicate("promote_policy_v1.json", predicate)
     except PredicateValidationError as exc:  # pragma: no cover
-        err_console.print(f"[red]Schema validation error:[/red] {exc}")
+        err_console.print(f"[red]Schema validation error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1)
 
     payload = json.dumps(predicate).encode()
     try:
         envelope = sign_promote_envelope(payload, POLICY_PAYLOAD_TYPE, key, cert)
     except Exception as exc:  # pragma: no cover
-        err_console.print(f"[red]Signing error:[/red] {exc}")
+        err_console.print(f"[red]Signing error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1)
 
     store_path = _resolve_policy_db(db_path)
@@ -211,9 +242,9 @@ def policy_sign(
     version = policy_store.put(envelope.decode("utf-8"))
 
     console.print(f"[green]Policy signed and stored:[/green] version {version}")
-    console.print(f"  store: {store_path}")
-    console.print(f"  proposers: {proposers}")
-    console.print(f"  approvers: {approvers}")
+    console.print(f"  store: {escape(str(store_path))}")
+    console.print(f"  proposers: {escape(str(proposers))}")
+    console.print(f"  approvers: {escape(str(approvers))}")
     console.print(f"  bypass_valid_hours: {bypass_valid_hours}")
 
 
@@ -258,7 +289,7 @@ def policy_list(
 
     if rego_files:
         tbl = Table(
-            title=f"Rego Bundle  ({bundle_path})",
+            title=f"Rego Bundle  ({escape(str(bundle_path))})",
             show_header=True,
             header_style="bold cyan",
         )
@@ -267,10 +298,12 @@ def policy_list(
         for f in rego_files:
             size = f.stat().st_size
             size_str = f"{size / 1024:.1f} KB" if size >= 1024 else f"{size} B"
-            tbl.add_row(str(f.relative_to(bundle_path)), size_str)
+            tbl.add_row(escape(str(f.relative_to(bundle_path))), size_str)
         console.print(tbl)
     else:
-        console.print(f"[yellow]No Rego files found in bundle:[/yellow] {bundle_path}")
+        console.print(
+            f"[yellow]No Rego files found in bundle:[/yellow] {escape(str(bundle_path))}"
+        )
 
     # ── Section 2: signed promotion policies ─────────────────────────────────
     # Resolve DB path: explicit flag, else the resolved NovaSeal log — the
@@ -280,13 +313,14 @@ def policy_list(
     if not db_path.exists():
         console.print(
             f"\n[dim]No signed promotion policies found "
-            f"(DB not yet created: {db_path})[/dim]"
+            f"(DB not yet created: {escape(str(db_path))})[/dim]"
         )
         legacy = legacy_policy_db() if db is None else None
         if legacy is not None:
+            legacy_text = escape(str(legacy))
             console.print(
-                f"[yellow]Note:[/yellow] a policy store exists at the old default {legacy}; "
-                f"list it with [bold]--db {legacy}[/bold]."
+                f"[yellow]Note:[/yellow] a policy store exists at the old default "
+                f"{legacy_text}; list it with [bold]--db {legacy_text}[/bold]."
             )
         return
 
@@ -295,16 +329,20 @@ def policy_list(
         rows = store.list_all(namespace=namespace)
         store.close()
     except Exception as exc:  # noqa: BLE001
-        err_console.print(f"[red]Error reading PolicyStore ({db_path}):[/red] {exc}")
+        err_console.print(
+            f"[red]Error reading PolicyStore ({escape(str(db_path))}):[/red] {escape(str(exc))}"
+        )
         raise typer.Exit(code=1)
 
     if not rows:
         ns_hint = f" (namespace={namespace!r})" if namespace else ""
-        console.print(f"\n[yellow]No signed promotion policies found{ns_hint}.[/yellow]")
+        console.print(
+            f"\n[yellow]No signed promotion policies found{escape(ns_hint)}.[/yellow]"
+        )
         return
 
     ptbl = Table(
-        title=f"Signed Promotion Policies  ({db_path})",
+        title=f"Signed Promotion Policies  ({escape(str(db_path))})",
         show_header=True,
         header_style="bold magenta",
     )
@@ -312,5 +350,9 @@ def policy_list(
     ptbl.add_column("Namespace")
     ptbl.add_column("Created At")
     for row in rows:
-        ptbl.add_row(str(row["version"]), str(row["namespace"]), str(row["created_at"]))
+        ptbl.add_row(
+            str(row["version"]),
+            escape(str(row["namespace"])),
+            escape(str(row["created_at"])),
+        )
     console.print(ptbl)

@@ -27,7 +27,7 @@ Environment variables (following the ``NOVA_EVENTS_*`` conventions)
     window). Default 300.
 ``NOVA_ALERTS_DEDUP_MAX_ENTRIES``
     Bound on the in-process dedup map (oldest-entry eviction above it — the
-    ADR-0179 bucket-map discipline). Default 10000.
+    ADR-0179 bucket-map discipline). Default 10000; a value below 1 counts as 1.
 ``NOVA_ALERTS_MAX_RETRIES`` / ``NOVA_ALERTS_TIMEOUT_S``
     Bounded webhook retry count (default 2) and per-request timeout
     (default 5.0), exactly as for ``NOVA_EVENTS_*``.
@@ -360,7 +360,20 @@ class AlertRouter:
                 record, self._config.sign_secret, self._config.sign_keyid
             )
         for endpoint in matching:
-            result = self._deliver(endpoint, record)
+            try:
+                result = self._deliver(endpoint, record)
+            except Exception as exc:  # noqa: BLE001 — one endpoint never costs the others
+                # An endpoint that cannot render or send this event (e.g. a
+                # record that cannot be encoded) used to abort the loop: every
+                # later endpoint lost the alert and none got an audit entry.
+                logger.warning(
+                    "ops alert to endpoint %s not sent: %s",
+                    endpoint.endpoint_id,
+                    type(exc).__name__,
+                )
+                result = DeliveryResult(
+                    ok=False, attempts=0, error=f"not sent: {type(exc).__name__}"
+                )
             self._audit_attempt(endpoint, event, result)
 
     def _deliver(
@@ -404,7 +417,11 @@ class AlertRouter:
                 return True
             self._dedup[key] = now
             self._dedup.move_to_end(key)
-            while len(self._dedup) > self._config.dedup_max_entries:
+            # At least one entry: a bound below 1 (NOVA_ALERTS_DEDUP_MAX_ENTRIES=-1)
+            # emptied the map and then popped from it, so every alert raised
+            # KeyError and was dropped without a delivery or an audit entry.
+            bound = max(1, self._config.dedup_max_entries)
+            while len(self._dedup) > bound:
                 self._dedup.popitem(last=False)  # evict oldest
             return False
 

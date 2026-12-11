@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,6 +13,7 @@ pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
 from fastapi.testclient import TestClient  # noqa: E402
+from httpx import Response  # noqa: E402
 
 from novafabric.serve.app import create_app  # noqa: E402
 
@@ -245,7 +247,27 @@ class TestServeVerifySeal:
         assert r.status_code == 200
         body = r.json()
         assert body["passed"] is True
+        assert body["bypass_used"] is False
         assert len(body["check_results"]) == 5
+
+    def test_verify_under_a_bypass_lists_no_check_results(
+        self, serve_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from novafabric.promote.verifier import VerifyResult
+
+        monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", str(tmp_path / "m.db"))
+        monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path))
+
+        mock_result = VerifyResult(
+            passed=True, exit_code=0, message="bypass active until later", bypass_used=True
+        )
+        with patch("novafabric.promote.verifier.verify_sod", return_value=mock_result):
+            body = serve_client.post("/api/seal/cap-by/verify", headers=_AUTH).json()
+
+        assert body["check_results"] == []
+        assert body["passed"] is True
+        assert body["bypass_used"] is True
+        assert body["message"] == "bypass active until later"
 
     def test_verify_fail_self_approval(
         self, serve_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -288,3 +310,74 @@ class TestServeVerifySeal:
         body = r.json()
         assert body["passed"] is False
         assert body["check_results"] == []
+
+
+# ---------------------------------------------------------------------------
+# POST /api/seal/{capsule_id}/bypass — duration
+# ---------------------------------------------------------------------------
+
+
+class TestServeBypassDuration:
+    @pytest.fixture()
+    def post_bypass(
+        self, serve_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> Callable[[object], Response]:
+        from _promote_capsule import make_capsule
+
+        monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", str(tmp_path / "policy.db"))
+        monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
+        make_capsule("cap-dur", tmp_path / "runs")
+
+        def post(duration_hours: object) -> Response:
+            return serve_client.post(
+                "/api/seal/cap-dur/bypass",
+                headers=_AUTH,
+                json={
+                    "reason": "Incident drill: the approver is unreachable and the fix cannot wait.",
+                    "duration_hours": duration_hours,
+                    "key_pem": (FIXTURE_KEYS / "proposer.pem").read_text(),
+                    "cert_pem": (FIXTURE_KEYS / "proposer_cert.pem").read_text(),
+                },
+            )
+
+        return post
+
+    @staticmethod
+    def _store_policy(tmp_path: Path, hours: int) -> None:
+        from novafabric.promote.policy_store import PolicyStore
+
+        store = PolicyStore(tmp_path / "policy.db")
+        store.put(json.dumps({"bypass_valid_duration_hours": hours}))
+        store.close()
+
+    def test_longer_than_the_policy_allows_is_422_and_stores_nothing(
+        self, post_bypass: Callable[[object], Response], tmp_path: Path
+    ) -> None:
+        from novafabric.promote.bundle_store import PromoteBundleStore
+
+        self._store_policy(tmp_path, 4)
+        r = post_bypass(5)
+
+        assert r.status_code == 422, r.text
+        assert "at most 4h" in r.json()["detail"]
+        assert PromoteBundleStore(tmp_path / "home").list_bypasses("cap-dur") == []
+
+    def test_the_policy_limit_itself_is_accepted(
+        self, post_bypass: Callable[[object], Response], tmp_path: Path
+    ) -> None:
+        self._store_policy(tmp_path, 4)
+        r = post_bypass(4)
+        assert r.status_code == 200, r.text
+
+    def test_without_a_policy_the_store_is_not_created(
+        self, post_bypass: Callable[[object], Response], tmp_path: Path
+    ) -> None:
+        r = post_bypass(100)
+        assert r.status_code == 200, r.text
+        assert not (tmp_path / "policy.db").exists()
+
+    def test_non_numeric_duration_is_422(
+        self, post_bypass: Callable[[object], Response]
+    ) -> None:
+        r = post_bypass("a day")
+        assert r.status_code == 422, r.text

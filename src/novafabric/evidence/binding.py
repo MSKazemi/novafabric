@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field, model_serializer
 
 from novafabric._capsule_fs import (
     CapsuleRequiredFileError,
-    read_capsule_file,
+    read_required_capsule_file,
     sha256_required_capsule_file,
 )
 from novafabric.compliance.audit.engine import SEAL_UNBOUND_MESSAGE, seal_verdict_of_evidence
@@ -198,12 +198,21 @@ def build_bindings(
     return bindings
 
 
+class BindingSubjectMissingError(FileNotFoundError):
+    """The capsule has no ``capsule.yaml``, so a binding statement has no subject to sign."""
+
+
 def verify_binding(capsule_dir: Path, binding: CriterionBinding) -> bool:
     """Re-check a binding: every evidence ref's digest must still match.
 
     A ref naming anything but a regular file inside the capsule (an absolute
-    or ``..`` path, a link, a FIFO) does not match.
+    or ``..`` path, a link, a FIFO) does not match. A ``satisfied`` or
+    ``partial`` binding with no evidence refs claims evidence it does not name,
+    so there is nothing to re-check and it does not verify (A23); an
+    ``unsatisfied`` binding with no refs claims only the absence and verifies.
     """
+    if not binding.evidence_refs and binding.binding_status != "unsatisfied":
+        return False
     for ref in binding.evidence_refs:
         try:
             digest = sha256_required_capsule_file(
@@ -222,13 +231,23 @@ def attest_bindings(
     bindings: list[CriterionBinding],
     signer: Any,
 ) -> dict[str, Any]:
-    """Wrap bindings in an in-toto statement and DSSE-sign them."""
-    manifest_path = capsule_dir / "capsule.yaml"
-    digest = hashlib.sha256(
-        read_capsule_file(capsule_dir, "capsule.yaml", operation="evidence binding")
-        if manifest_path.exists()
-        else b""
-    ).hexdigest()
+    """Wrap bindings in an in-toto statement and DSSE-sign them.
+
+    The statement's subject is the digest of the capsule's ``capsule.yaml``.
+
+    Raises:
+        BindingSubjectMissingError: the capsule has no ``capsule.yaml``. A
+            signed subject digest of empty bytes would attest to a file that
+            was never read (A23), so nothing is signed.
+        CapsuleRequiredFileError: ``capsule.yaml`` is present but unusable (a
+            link, FIFO, directory or unreadable file); never followed.
+    """
+    manifest = read_required_capsule_file(capsule_dir, "capsule.yaml", operation=_OPERATION)
+    if manifest is None:
+        raise BindingSubjectMissingError(
+            f"capsule.yaml missing: nothing to bind ({capsule_dir})"
+        )
+    digest = hashlib.sha256(manifest).hexdigest()
     statement = make_intoto_statement(
         predicate_type=BINDING_PREDICATE_TYPE,
         subject_name=f"run-capsule/{run_id}",

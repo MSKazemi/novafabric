@@ -143,6 +143,28 @@ def test_one_apportioned_receipt_downgrades_the_whole_basis() -> None:
     assert split_receipts_by_agent(receipts, agent_of=_lookup).basis == "apportioned"
 
 
+def test_a_declared_estimate_is_reported_apart_from_the_attributed_figures() -> None:
+    receipts = [
+        _receipt("call-1", 1.0),
+        _receipt("call-3", 2.0, confidence=Confidence.DECLARED),
+        _receipt("call-4", 4.0, confidence=Confidence.DECLARED),
+    ]
+    split = split_receipts_by_agent(receipts, agent_of=_lookup)
+    assert split.by_agent == {"planner": 1000}
+    assert split.total_millijoules == 1000
+    assert split.unattributed_millijoules == 0
+    assert split.estimated_millijoules == 6000
+    assert split.basis == "measured"  # it grades only the figures it covers
+
+
+def test_a_split_of_estimates_only_attributes_nothing() -> None:
+    receipts = [_receipt("call-1", 1.0, confidence=Confidence.DECLARED)]
+    split = split_receipts_by_agent(receipts, agent_of=_lookup)
+    assert split.by_agent == {}
+    assert split.total_millijoules == 0
+    assert split.estimated_millijoules == 1000
+
+
 def test_empty_split_is_not_graded_measured() -> None:
     split = split_receipts_by_agent([], agent_of=_lookup)
     assert split.by_agent == {}

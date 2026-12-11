@@ -64,6 +64,14 @@ checked against a seeded plan), see [Synthetic workload and verification oracle]
   CI checks those guards by count, not by timing: a bundle-size budget,
   bounded-DOM tests, and real-browser DOM, heap and listener budgets in Chromium
   against mocked responses (see [Performance budgets](../dashboard.md#performance-budgets-experimental--issue-261)).
+- **Stale status in the browser** *(experimental)* — `tests/e2e/live-status.spec.ts`,
+  in the same Chromium gate, checks that a run stream that cannot reconnect does not
+  read as live, that a reconnect reloads runs created during the gap, and that a late
+  answer for an older search does not replace the newer rows or total. The Runs list
+  budgets run at widths 1440, 1024, 768 and 390; the budget numbers were measured at
+  1440 and 390 only.
+- **Interaction timing** *(NOT_RUN, not gated)* — INP, long tasks, frame rate, network
+  bytes and graph rendering at 1,000 or more nodes are not measured.
 - **Postgres tier** — the `/v0` API's keyset path is exercised by the existing
   `postgres-scale` nightly job; this gate is deliberately SQLite-only to prove
   the *local-first* tier holds at 100K rows.

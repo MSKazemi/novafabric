@@ -114,7 +114,14 @@ def contamination_check_cmd(
             table.add_column("Reason", overflow="fold")
         for r in results:
             style = _STATUS_STYLE.get(r.status, "")
-            row = [r.name, r.version or "-", f"[{style}]{r.status}[/{style}]"]
+            # name and version come from the capsule's facet (or, for an invalid
+            # one, its file name): print them as text. A "[/]" in a name raised
+            # MarkupError before the exit code was set; "[green]" restyled it.
+            row = [
+                escape(r.name),
+                escape(r.version or "-"),
+                f"[{style}]{r.status}[/{style}]",
+            ]
             if show_reason:
                 row.append(escape(r.reason or ""))
             table.add_row(*row)

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type AnalyticsBucket, type AnalyticsSummary, type QueryPanelResult } from '../../../lib/api';
 import AggregateRefusal from '../AggregateRefusal';
 import TabShell from './TabShell';
@@ -388,16 +388,21 @@ function CustomQueryPanel() {
 
 export default function AnalyticsTab() {
   const [days, setDays] = useState<RangeDays>(30);
-  const [data, setData] = useState<AnalyticsSummary | null>(null);
+  // The range travels with its numbers: after a failed switch they keep their own label.
+  const [loaded, setLoaded] = useState<{ days: RangeDays; data: AnalyticsSummary } | null>(null);
+  const latestLoad = useRef(0);
+  const data = loaded?.data ?? null;
   const [error, setError] = useState<string | null>(null);
   const [showTable, setShowTable] = useState(false);
 
   const load = useCallback(async () => {
+    const ticket = ++latestLoad.current;
     try {
       setError(null);
-      setData(await api.analyticsSummary({ since: isoDaysAgo(days) }));
+      const summary = await api.analyticsSummary({ since: isoDaysAgo(days) });
+      if (ticket === latestLoad.current) setLoaded({ days, data: summary });
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (ticket === latestLoad.current) setError(e instanceof Error ? e.message : String(e));
     }
   }, [days]);
 
@@ -459,7 +464,7 @@ export default function AnalyticsTab() {
       {data && data.totals && data.buckets.length > 0 && (
         <div className="space-y-4">
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-            <StatTile label="runs" value={String(data.totals.run_count)} sub={`last ${days} days`} />
+            <StatTile label="runs" value={String(data.totals.run_count)} sub={`last ${loaded?.days} days`} />
             <StatTile label="failure rate" value={overall?.failRate ?? '—'} sub={`${data.totals.failed_count} failed`} />
             <StatTile label="model calls" value={String(data.totals.model_call_count)} sub={`${data.totals.tool_call_count} tool calls`} />
             <StatTile label="worst daily p95" value={overall?.worstP95 ?? '—'} sub="run duration" />

@@ -2,6 +2,8 @@
 #
 # Purpose: Integration testing for the collector tier.
 # NOT for production use.
+# No service here asks for credentials, so ports are published on loopback only;
+# the containers reach each other over the Compose network.
 #
 # Topology:
 #   nats-hub         — cluster hub with JetStream (aggregate stream)
@@ -33,9 +35,9 @@ services:
       - "--leafnodes_listen"
       - "0.0.0.0:7422"
     ports:
-      - "4222:4222"
-      - "7422:7422"
-      - "8222:8222"
+      - "127.0.0.1:4222:4222"
+      - "127.0.0.1:7422:7422"
+      - "127.0.0.1:8222:8222"
     volumes:
       - nats-hub-data:/data/nats
     healthcheck:
@@ -210,7 +212,7 @@ services:
             'echo -e "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"key_id\":\"test-key-1\",\"public_key\":\"mock\",\"status\":\"ok\"}"'
         done
     ports:
-      - "8443:8443"
+      - "127.0.0.1:8443:8443"
 
   kafka:
     # Single-node Kafka in KRaft mode (no ZooKeeper)
@@ -234,7 +236,7 @@ services:
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
       KAFKA_LOG_DIRS: /var/lib/kafka/data
     ports:
-      - "9092:9092"
+      - "127.0.0.1:9092:9092"
     volumes:
       - kafka-data:/var/lib/kafka/data
     healthcheck:

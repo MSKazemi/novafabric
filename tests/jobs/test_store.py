@@ -85,6 +85,20 @@ def test_finish_requires_the_claiming_worker(store: JobStore) -> None:
     assert done.finished_at is not None
 
 
+@pytest.mark.parametrize("bad", [["a"], "done", 3, True])
+def test_finish_refuses_a_non_mapping_result_and_keeps_listing_readable(
+    store: JobStore, bad: object
+) -> None:
+    job = store.enqueue("demo")
+    assert store.claim("w1") is not None
+    with pytest.raises(TypeError, match="must be a mapping"):
+        store.finish(job.job_id, "w1", bad)  # type: ignore[arg-type]
+    # Nothing was written: the job is still running and every read still works.
+    assert store.get(job.job_id).state is JobState.RUNNING
+    assert [j.job_id for j in store.list_jobs()] == [job.job_id]
+    assert store.finish(job.job_id, "w1", None).state is JobState.SUCCEEDED
+
+
 def test_cancel_running_drops_late_result(store: JobStore) -> None:
     job = store.enqueue("demo")
     store.claim("w1")
@@ -108,6 +122,54 @@ def test_lease_expiry_requeues_then_fails(store: JobStore) -> None:
     got = store.get(job.job_id)
     assert got.state is JobState.FAILED
     assert got.error is not None and "lease expired" in got.error
+
+
+def test_lease_expiry_error_is_exact_when_no_attempt_failed_before(store: JobStore) -> None:
+    job = store.enqueue("demo", max_attempts=1)
+    store.claim("w1", lease_seconds=-1.0)
+    store.expire_leases()
+    got = store.get(job.job_id)
+    assert got.state is JobState.FAILED
+    assert got.error == (
+        "lease expired after 1 attempt(s) — worker died or process restarted"
+    )
+
+
+def test_lease_expiry_on_the_last_attempt_is_not_masked_by_an_earlier_error(
+    store: JobStore,
+) -> None:
+    # Attempt 1: the handler raised; the error is recorded and the job requeued
+    # (what JobRunner does). Attempt 2 (the last): the worker died. The job's
+    # error used to stay "boom on attempt 1" (COALESCE kept it), so the final
+    # failure was blamed on the handler and the lease expiry never showed.
+    job = store.enqueue("demo", max_attempts=2)
+    store.claim("w1")
+    store.fail(job.job_id, "w1", "boom on attempt 1")
+    assert store.requeue_failed(job.job_id).state is JobState.QUEUED
+    store.claim("w2", lease_seconds=-1.0)
+
+    recovered = store.expire_leases()
+
+    assert [j.job_id for j in recovered] == [job.job_id]
+    got = store.get(job.job_id)
+    assert got.state is JobState.FAILED
+    assert got.attempt == 2
+    assert got.error is not None
+    assert got.error.startswith("lease expired after 2 attempt(s)"), got.error
+    assert got.error.endswith("; an earlier attempt failed: boom on attempt 1"), got.error
+
+
+def test_requeued_lease_expiry_keeps_the_earlier_error_untouched(store: JobStore) -> None:
+    # A lease expiry with attempts left requeues and does not rewrite the error.
+    job = store.enqueue("demo", max_attempts=3)
+    store.claim("w1")
+    store.fail(job.job_id, "w1", "boom on attempt 1")
+    store.requeue_failed(job.job_id)
+    store.claim("w2", lease_seconds=-1.0)  # attempt 2 of 3
+    store.expire_leases()
+    got = store.get(job.job_id)
+    assert got.state is JobState.QUEUED
+    assert got.error == "boom on attempt 1"
 
 
 def test_heartbeat_extends_only_for_holder(store: JobStore) -> None:

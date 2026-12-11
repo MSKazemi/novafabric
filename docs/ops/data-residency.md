@@ -56,7 +56,11 @@ Three rules, enforced not documented:
 - **Fail closed at write time.** A tenant mapped to a jurisdiction with no
   registered backend gets a refused write with a typed error, not a fallback to
   another backend. The router cannot tell whether the backend you registered as
-  `EU` is really in the EU.
+  `EU` is really in the EU. A tenant name in the map must be one the router can
+  read back from an object key: a letter or digit, then up to 127 letters,
+  digits, `.`, `_` or `-` (no spaces, no `/`). Any other name raises
+  `ValueError` when the router is built, because no key would ever match it and
+  its writes would go to the default backend.
 - **Unmapped tenants keep today's behavior** (the default pool). Existing
   single-store deployments observe zero change. A router built without a
   `default` backend refuses those writes too (`JurisdictionRoutingError`),

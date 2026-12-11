@@ -14,9 +14,12 @@ against A2A SDK 1.0.x.
 """
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import json
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -24,6 +27,7 @@ from typing import Any
 import yaml
 
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
+from novafabric._paths import current_dir, recorded_working_directory
 from novafabric.capture.env import capture_environment, host_info
 from novafabric.capture.finalize import finalize_in_process_capsule
 from novafabric.capture.process_invocation import attach_facet, begin_adapter_run
@@ -33,6 +37,16 @@ from novafabric.capture.teardown import TeardownSteps, novafabric_version, open_
 _CAPTURE_METHODS = frozenset({"send_message", "send_message_streaming"})
 #: The capsule-root stream the A2A task envelopes are appended to.
 _TASKS_FILE = "a2a-tasks.jsonl"
+
+#: ``TaskState`` names that end a ``send_message_streaming`` call: the terminal
+#: states and the two in which the agent stops and waits for the caller.
+_FINAL_STATES = frozenset({
+    "TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED",
+    "TASK_STATE_REJECTED", "TASK_STATE_INPUT_REQUIRED", "TASK_STATE_AUTH_REQUIRED",
+})
+_FAILED_STATES = frozenset({"TASK_STATE_FAILED", "TASK_STATE_REJECTED"})
+#: ``partial_reason`` of a call whose task ended without a final response.
+_NO_FINAL_RESPONSE = "no_final_response"
 
 #: Correlates :meth:`NovaA2AInterceptor.before` with its matching ``after``.
 #:
@@ -81,6 +95,58 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+def _task_state(result: Any) -> str | None:
+    """The ``TaskState`` name a response carries, or ``None`` when it has none."""
+    for field in ("status_update", "task"):
+        try:
+            if result.HasField(field):
+                status = getattr(result, field).status
+                enum = status.DESCRIPTOR.fields_by_name["state"].enum_type
+                return str(enum.values_by_number[status.state].name)
+        except (AttributeError, KeyError, ValueError):  # not that message type
+            continue
+    return None
+
+
+def _is_final(method: str, result: Any) -> bool:
+    """Whether *result* is the last response of the call.
+
+    ``BaseClient`` calls ``after`` once for every streamed event, so only a
+    message or a final task state ends a streaming call. A result that is not a
+    protobuf message cannot be told apart and is treated as final.
+    """
+    if method != "send_message_streaming" or not hasattr(result, "HasField"):
+        return True
+    try:
+        if result.HasField("message"):
+            return True
+    except ValueError:
+        return True
+    return _task_state(result) in _FINAL_STATES
+
+
+@dataclass
+class _Call:
+    """One in-flight A2A call and the capsule it is being written into."""
+
+    writer: Any
+    run_id: str
+    span_id: str
+    created_at: str
+    t0: float
+    method: str
+    agent_card: Any
+    agent_name: str
+    hook_token: str
+    invocation: dict[str, Any] | None
+    steps: TeardownSteps
+    previous_key: str | None
+    #: Read at ``before()``: the call may remove its working directory.
+    cwd: Path | None
+    task: asyncio.Task[Any] | None = None
+    on_task_done: Callable[[asyncio.Task[Any]], None] | None = None
+
+
 def _count_jsonl(path: Path) -> int:
     if not path.exists():
         return 0
@@ -96,13 +162,8 @@ class NovaA2AInterceptor:
 
     def __init__(self, data_dir: Path) -> None:
         self._data_dir = data_dir
-        # method_key -> (writer, run_id, span_id, created_at, t0, agent_name,
-        #                hook_token)
-        self._pending: dict[
-            str, tuple[Any, str, str, str, float, str, str]
-        ] = {}
-        # method_key -> the process_invocation facet (ADR-0306 Q7)
-        self._invocations: dict[str, dict[str, Any] | None] = {}
+        # method_key -> the call still awaiting its final response
+        self._pending: dict[str, _Call] = {}
 
     async def before(self, args: Any) -> None:
         """A2A ``before`` hook. Never raises: capture must not break the user's call.
@@ -178,36 +239,108 @@ class NovaA2AInterceptor:
             note_capture_failure("a2a", "a2a-tasks", exc)
             return
 
-        self._pending[key] = (
-            writer, run_id, span_id, created_at, t0, agent_name, hook_token,
+        call = _Call(
+            writer=writer, run_id=run_id, span_id=span_id, created_at=created_at,
+            t0=t0, method=args.method, agent_card=args.agent_card,
+            agent_name=agent_name, hook_token=hook_token,
+            invocation=adapter_run.facet, steps=TeardownSteps("adapter-a2a"),
+            previous_key=_CALL_KEY.get(), cwd=current_dir(),
         )
-        self._invocations[key] = adapter_run.facet
+        self._pending[key] = call
+        # The SDK calls no hook when the transport raises or the caller stops
+        # reading a stream, so the end of the calling task closes what is left.
+        # A task that only advances the stream by one event is not that end.
+        task = asyncio.current_task()
+        if task is not None and type(task.get_coro()).__name__ != "async_generator_asend":
+            call.task = task
+            call.on_task_done = lambda task: self._close_unfinished(key, task)
+            call.task.add_done_callback(call.on_task_done)
         # after() receives a *different* args object, so the key travels in the
         # task-local ContextVar, not on args. Also stamped on args for the
         # benefit of callers that do reuse one object across both hooks.
         _CALL_KEY.set(key)
         args._nova_key = key
 
-    async def _after(self, args: Any) -> None:
-        if args.method not in _CAPTURE_METHODS:
-            return
+    def _find(self, args: Any) -> str | None:
+        """The key of the pending call *args* answers."""
         key = getattr(args, "_nova_key", None) or _CALL_KEY.get()
+        same_method = [k for k, c in self._pending.items() if c.method == args.method]
         # Last resort: an interceptor invoked without a matching before() in
         # this task. Pairing is then a guess, so only take it when exactly one
         # capture for this method is outstanding — guessing between several
         # would silently attach a response to the wrong capsule.
         if key is None:
-            outstanding = [k for k in self._pending if k.startswith(f"{args.method}:")]
-            if len(outstanding) != 1:
-                return
-            key = outstanding[0]
+            return same_method[0] if len(same_method) == 1 else None
+        # Two streams read in turn by one task share the ContextVar; the agent
+        # card then tells them apart.
+        call = self._pending.get(key)
+        if call is not None and call.agent_card is not args.agent_card:
+            same_card = [
+                k for k in same_method if self._pending[k].agent_card is args.agent_card
+            ]
+            if len(same_card) == 1:
+                return same_card[0]
+        return str(key)
 
-        entry = self._pending.pop(key, None)
-        invocation = self._invocations.pop(key, None)
-        if entry is None:
+    async def _after(self, args: Any) -> None:
+        if args.method not in _CAPTURE_METHODS:
             return
-        _CALL_KEY.set(None)
-        writer, run_id, span_id, created_at, t0, agent_name, hook_token = entry
+        key = self._find(args)
+        call = None if key is None else self._pending.get(key)
+        if key is None or call is None:
+            return
+
+        # Write A2A task output
+        def _append_task_response() -> None:
+            call.writer.append_jsonl(_TASKS_FILE, {
+                "direction": "response", "method": args.method,
+                "agent": call.agent_name, "result": _jsonable(args.result),
+            })
+
+        call.steps.do("a2a-tasks", _append_task_response)
+        if not _is_final(args.method, args.result):
+            return
+        state = _task_state(args.result)
+        self._close(
+            key,
+            failed_state=state if state in _FAILED_STATES else None,
+            partial_reason="cancelled" if state == "TASK_STATE_CANCELED" else None,
+        )
+
+    def _close_unfinished(self, key: str, task: asyncio.Task[Any]) -> None:
+        """Done-callback of the calling task: no final response ever arrived."""
+        try:
+            self._close(
+                key,
+                partial_reason="cancelled" if task.cancelled() else _NO_FINAL_RESPONSE,
+            )
+        except Exception as exc:  # noqa: BLE001 — fail-open (I-3)
+            from novafabric.capture.hooks._fail_open import note_capture_failure
+
+            note_capture_failure("a2a", "capsule", exc)
+
+    def _close(
+        self,
+        key: str,
+        *,
+        failed_state: str | None = None,
+        partial_reason: str | None = None,
+    ) -> None:
+        """Release the hooks and write the capsule of call *key*, once."""
+        call = self._pending.pop(key, None)
+        if call is None:
+            return
+        if call.task is not None and call.on_task_done is not None:
+            call.task.remove_done_callback(call.on_task_done)
+        if _CALL_KEY.get() == key:
+            # A call made while reading another's stream: hand the slot back.
+            _CALL_KEY.set(call.previous_key)
+        writer, run_id, span_id = call.writer, call.run_id, call.span_id
+        created_at, t0, agent_name = call.created_at, call.t0, call.agent_name
+        cwd = call.cwd
+        hook_token, steps = call.hook_token, call.steps
+        failed = failed_state is not None
+        status = "failure" if failed else "partial" if partial_reason else "success"
 
         # Only the capture that installed the global hooks may remove them;
         # otherwise the first call to finish would end wire capture for every
@@ -217,20 +350,10 @@ class NovaA2AInterceptor:
         from novafabric.capture.replay import minimal_replay_policy
         # Read before teardown: uninstall_all forgets the contention record.
         # eval-adapters-query-04: teardown never replaces the call's outcome.
-        steps = TeardownSteps("adapter-a2a")
         _wire_state = steps.run(
             "wire-state", lambda: wire_capture_state(hook_token), "unknown"
         )
         steps.do("hooks", lambda: uninstall_all(hook_token))
-
-        # Write A2A task output
-        def _append_task_response() -> None:
-            writer.append_jsonl(_TASKS_FILE, {
-                "direction": "response", "method": args.method,
-                "agent": agent_name, "result": _jsonable(args.result),
-            })
-
-        steps.do("a2a-tasks", _append_task_response)
 
         finished_at = _now()
         duration_ms = int((time.monotonic() - t0) * 1000)
@@ -243,12 +366,13 @@ class NovaA2AInterceptor:
             "started_at": created_at,
             "finished_at": finished_at,
             "duration_ms": duration_ms,
-            "status": "ok",
-            "attributes": {"framework": "a2a", "agent": agent_name, "method": args.method},
+            "status": "error" if failed else "ok",
+            "attributes": {"framework": "a2a", "agent": agent_name, "method": call.method},
         }))
 
         steps.do("env.lock", lambda: writer.write_text("env.lock", yaml.dump(
-            capture_environment(created_at=created_at, run_id=run_id), allow_unicode=True
+            capture_environment(created_at=created_at, run_id=run_id, cwd=cwd),
+            allow_unicode=True
         )))
         steps.do("replay.yaml", lambda: writer.write_text(
             "replay.yaml", yaml.dump(minimal_replay_policy(), allow_unicode=True)
@@ -269,11 +393,11 @@ class NovaA2AInterceptor:
             "created_at": created_at,
             "finished_at": finished_at,
             "duration_ms": duration_ms,
-            "status": "success",
+            "status": status,
             "command": [f"@a2a:{agent_name}"],
             "capture_mode": "sdk-decorator",
             "novafabric_version": novafabric_version(),
-            "working_directory": str(Path.cwd()).replace(str(Path.home()), "~"),
+            "working_directory": recorded_working_directory(cwd),
             "host": host,
             "environment_ref": "env.lock",
             "replay_policy_ref": "replay.yaml",
@@ -294,7 +418,7 @@ class NovaA2AInterceptor:
             "model_call_count": model_call_count,
             "tool_call_count": tool_call_count,
             "mutating_tool_count": 0,
-            "exit_code": 0,
+            "exit_code": 1 if failed else 0,
             "metadata": {
                 "framework": "a2a",
                 "agent": agent_name,
@@ -304,7 +428,15 @@ class NovaA2AInterceptor:
                 "wire_capture": _wire_state,
             },
         }
-        attach_facet(manifest, invocation)
+        if partial_reason:
+            manifest["metadata"]["partial_reason"] = partial_reason
+        if failed_state:
+            manifest["error"] = {
+                "type": "A2ATaskError",
+                "message": f"the remote task ended in {failed_state}",
+                "traceback_ref": None,
+            }
+        attach_facet(manifest, call.invocation)
         # Main scan (after replay.yaml), manifest redaction, lineage, residual
         # pass, evidence_digests, gate and opt-in seal: the path `nova capture`
         # uses. Never raises; a failure — or a failed step above — leaves the capsule

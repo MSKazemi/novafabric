@@ -17,6 +17,7 @@ ADR-0129 offline path) is a documented follow-on — no capsule mutation, no cap
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 
 from pydantic import BaseModel
@@ -56,7 +57,13 @@ def detect_silent_failures(
     ``threshold``. Quality equal to the threshold is not "below". A run whose status is not a
     reported-success state is never flagged — its failure was not silent. Surfaces observations
     for review; it does not determine that any run failed.
+
+    A NaN or infinite ``threshold`` or ``quality_signal`` is refused with ``ValueError``:
+    every comparison with NaN is false, so a NaN score on a successful run would otherwise
+    be reported as *not* a silent failure — no evidence serialised as a clean run.
     """
+    if not math.isfinite(threshold):
+        raise ValueError(f"threshold must be a finite number, got {threshold!r}")
     success_set = set(success_statuses)
     records: list[SilentFailureRecord] = []
     total_success = 0
@@ -70,6 +77,11 @@ def detect_silent_failures(
         if not isinstance(raw_q, (int, float)) or isinstance(raw_q, bool):
             raise ValueError(f"run {run_id!r} is missing a numeric quality_signal")
         quality = float(raw_q)
+        if not math.isfinite(quality):
+            raise ValueError(
+                f"run {run_id!r} has a non-finite quality_signal {raw_q!r}; it cannot be "
+                "compared with the threshold"
+            )
 
         reported_success = status in success_set
         if reported_success:

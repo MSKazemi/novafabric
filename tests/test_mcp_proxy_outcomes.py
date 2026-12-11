@@ -1,0 +1,232 @@
+"""``nova mcp-proxy`` records the real outcome of each ``tools/call``.
+
+Three ways it did not: a server request reusing the call's id was taken for its
+response (stdio), a call the server never answered left no record (stdio), and an
+HTTP error whose JSON body is not JSON-RPC was recorded as a success.
+"""
+from __future__ import annotations
+
+import io
+import json
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import httpx
+import jsonschema
+import pytest
+
+from novafabric.capture.capsule import CapsuleWriter
+from novafabric.proxy.mcp_proxy import MCPHttpProxy, MCPProxy
+
+RUN_ID = "01HXTEST000000000000000000"
+SCHEMA = json.loads(
+    (Path(__file__).parents[1] / "src/novafabric/schemas/tool-call.schema.json").read_text()
+)
+CALL: dict[str, Any] = {
+    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+    "params": {"name": "echo", "arguments": {}},
+}
+
+
+def _writer(tmp_path: Path) -> CapsuleWriter:
+    writer = CapsuleWriter(run_id=RUN_ID, base_dir=tmp_path)
+    writer.open()
+    return writer
+
+
+def _records(tmp_path: Path) -> list[dict[str, Any]]:
+    text = (tmp_path / RUN_ID / "tool-calls.jsonl").read_text()
+    return [json.loads(line) for line in text.splitlines() if line]
+
+
+def _run_stdio(tmp_path: Path, script: str, client_in: Any) -> list[dict[str, Any]]:
+    MCPProxy(
+        upstream_cmd=[sys.executable, "-c", script],
+        writer=_writer(tmp_path),
+        parent_span_id="0" * 16,
+        client_in=client_in,
+        client_out=io.BytesIO(),
+    ).run()
+    return _records(tmp_path)
+
+
+def _line(msg: dict[str, Any]) -> bytes:
+    return (json.dumps(msg) + "\n").encode()
+
+
+def test_a_server_request_with_the_same_id_is_not_the_response(tmp_path: Path) -> None:
+    script = r"""
+import json, sys
+call = json.loads(sys.stdin.readline())
+for msg in (
+    {"jsonrpc": "2.0", "id": call["id"], "method": "sampling/createMessage", "params": {}},
+    {"jsonrpc": "2.0", "id": call["id"], "error": {"code": -32000, "message": "boom"}},
+):
+    print(json.dumps(msg), flush=True)
+"""
+    [record] = _run_stdio(tmp_path, script, io.BytesIO(_line(CALL)))
+    assert record["status"] == "error"
+    assert record["error"]["message"] == "boom"
+
+
+def test_a_call_the_server_never_answered_is_recorded(tmp_path: Path) -> None:
+    script = "import sys; sys.stdin.readline()"
+    [record] = _run_stdio(tmp_path, script, io.BytesIO(_line(CALL)))
+    assert record["tool_name"] == "echo"
+    assert record["status"] == "error"
+    assert record["error"]["type"] == "NoResponse"
+    assert record["mcp"]["response_envelope"] == {}
+    jsonschema.validate(record, SCHEMA)
+
+
+def test_a_call_is_pending_before_the_server_can_answer_it(tmp_path: Path) -> None:
+    """A server that answers during the proxy's own write must still be paired."""
+    proxy = MCPProxy(
+        upstream_cmd=["unused"], writer=_writer(tmp_path), parent_span_id="0" * 16,
+        client_in=io.BytesIO(_line(CALL)), client_out=io.BytesIO(),
+    )
+
+    class _InstantServer(io.BytesIO):
+        def flush(self) -> None:
+            proxy._inspect_server_message(_line({"jsonrpc": "2.0", "id": 1, "result": {}}))
+
+    proxy._pump_client_to_server(_InstantServer())
+    [record] = _records(tmp_path)
+    assert record["status"] == "success"
+
+
+_ANSWER_ONCE = r"""
+import json, sys
+call = json.loads(sys.stdin.readline())
+print(json.dumps({"jsonrpc": "2.0", "id": call["id"], "result": {}}), flush=True)
+"""
+
+
+def test_a_slow_record_write_is_waited_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under load the last write can outlast the server by seconds."""
+    append = CapsuleWriter.append_tool_call
+
+    def slow(self: CapsuleWriter, record: Any) -> None:
+        time.sleep(2.0)
+        append(self, record)
+
+    monkeypatch.setattr(CapsuleWriter, "append_tool_call", slow)
+    [record] = _run_stdio(tmp_path, _ANSWER_ONCE, io.BytesIO(_line(CALL)))
+    assert record["status"] == "success"
+
+
+def test_an_answer_still_being_forwarded_is_not_marked_unanswered(tmp_path: Path) -> None:
+    class _SlowClient(io.BytesIO):
+        def write(self, data: Any) -> int:
+            time.sleep(2.0)
+            return super().write(data)
+
+    MCPProxy(
+        upstream_cmd=[sys.executable, "-c", _ANSWER_ONCE], writer=_writer(tmp_path),
+        parent_span_id="0" * 16, client_in=io.BytesIO(_line(CALL)), client_out=_SlowClient(),
+    ).run()
+    [record] = _records(tmp_path)
+    assert record["status"] == "success"
+
+
+def test_an_answer_the_client_could_not_take_is_still_recorded(tmp_path: Path) -> None:
+    class _GoneClient(io.BytesIO):
+        def write(self, data: Any) -> int:
+            raise BrokenPipeError
+
+    MCPProxy(
+        upstream_cmd=[sys.executable, "-c", _ANSWER_ONCE], writer=_writer(tmp_path),
+        parent_span_id="0" * 16, client_in=io.BytesIO(_line(CALL)), client_out=_GoneClient(),
+    ).run()
+    [record] = _records(tmp_path)
+    assert record["status"] == "success"
+
+
+def test_a_pump_still_busy_after_the_wait_is_noted_and_marks_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release, finished = threading.Event(), threading.Event()
+    noted: list[BaseException] = []
+    monkeypatch.setattr("novafabric.proxy.mcp_proxy._DRAIN_SECONDS", 0.5, raising=False)
+    monkeypatch.setattr(
+        "novafabric.proxy.mcp_proxy.note_capture_failure",
+        lambda hook, stream, exc: noted.append(exc),
+    )
+
+    class _StuckClient(io.BytesIO):
+        def write(self, data: Any) -> int:
+            release.wait(30)
+            try:
+                return super().write(data)
+            finally:
+                finished.set()
+
+    MCPProxy(
+        upstream_cmd=[sys.executable, "-c", _ANSWER_ONCE], writer=_writer(tmp_path),
+        parent_span_id="0" * 16, client_in=io.BytesIO(_line(CALL)), client_out=_StuckClient(),
+    ).run()
+    try:
+        written = (tmp_path / RUN_ID / "tool-calls.jsonl").read_text()
+        assert written == ""
+        assert [type(exc) for exc in noted] == [TimeoutError]
+    finally:
+        release.set()
+        finished.wait(30)
+
+
+def test_a_pipe_left_open_by_a_child_still_records_the_unanswered_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The server exits unanswered while its child keeps stdout open: the pump is
+    idle, not behind, so the call is still unanswered."""
+    monkeypatch.setattr("novafabric.proxy.mcp_proxy._DRAIN_SECONDS", 0.5, raising=False)
+    script = r"""
+import subprocess, sys
+sys.stdin.readline()
+subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"])
+"""
+    [record] = _run_stdio(tmp_path, script, io.BytesIO(_line(CALL)))
+    assert record["error"]["type"] == "NoResponse"
+
+
+class _Sink:
+    def start(self, *args: Any) -> None: ...
+    def write(self, data: bytes) -> None: ...
+    def end(self) -> None: ...
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "error_type"),
+    [
+        (401, b'{"detail": "Unauthorized"}', "HttpError"),
+        (500, b'{"message": "internal error"}', "HttpError"),
+        (200, b"<html>login</html>", "NoResponse"),
+    ],
+)
+def test_an_http_answer_without_a_response_is_not_a_success(
+    tmp_path: Path, status: int, body: bytes, error_type: str
+) -> None:
+    proxy = MCPHttpProxy(
+        listen_host="127.0.0.1", listen_port=0, upstream_url="http://upstream.invalid/mcp",
+        writer=_writer(tmp_path), parent_span_id="0" * 16,
+    )
+    response = httpx.Response(status, content=body, headers={"content-type": "application/json"})
+
+    class _Stream:
+        def __enter__(self) -> httpx.Response:
+            return response
+
+        def __exit__(self, *exc: object) -> None: ...
+
+    with patch("httpx.stream", return_value=_Stream()):
+        proxy._relay(json.dumps(CALL).encode(), {}, _Sink())
+    [record] = _records(tmp_path)
+    assert record["status"] == "error"
+    assert record["error"]["type"] == error_type
+    jsonschema.validate(record, SCHEMA)

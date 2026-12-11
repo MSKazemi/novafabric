@@ -15,6 +15,15 @@ class BundleNotFoundError(Exception):
     """Raised when a proposal or approval bundle file is not found."""
 
 
+class DamagedBundleError(BundleNotFoundError):
+    """A stored bundle file exists but holds no readable bundle.
+
+    A subclass of :class:`BundleNotFoundError` so that a caller which only asks
+    whether there is a bundle never counts a damaged one. A caller that reports the
+    outcome catches this first and says the file is damaged.
+    """
+
+
 class UnsafeBundleIdError(ValueError):
     """A capsule id or bundle UUID given to the bundle store is not one safe path segment.
 

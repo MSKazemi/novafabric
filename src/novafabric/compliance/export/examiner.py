@@ -30,7 +30,7 @@ import json
 import shutil
 import stat
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -77,6 +77,14 @@ def _load_manifest(capsule_dir: Path) -> dict[str, Any]:
     text = read_required_capsule_member(capsule_dir / "capsule.yaml", operation="compliance export")
     data = yaml.safe_load(text) if text is not None else None
     return data if isinstance(data, dict) else {}
+
+
+def _is_capsule(capsule_dir: Path, capsule_id: str) -> bool:
+    """Whether *capsule_dir* is the capsule *capsule_id*: by directory name or ``run_id``."""
+    if capsule_dir.resolve().name == capsule_id:
+        return True
+    run_id = _load_manifest(capsule_dir).get("run_id")
+    return run_id is not None and str(run_id) == capsule_id
 
 
 # ---------------------------------------------------------------------------
@@ -138,6 +146,32 @@ class BagItExporter:
         self.capsule_id = capsule_id
         self.data_dir = data_dir
 
+    def _refuse_another_directory(
+        self, manifest: bytes | None, bag_manifest: bytes | None
+    ) -> None:
+        """Refuse to name a bag after a capsule that ``data_dir`` does not hold.
+
+        Raises:
+            ValueError: ``data_dir`` has no capsule manifest, or its ``capsule.yaml``
+                records another ``run_id`` and the directory is not named *capsule_id*.
+        """
+        if manifest is None and bag_manifest is None:
+            raise ValueError(
+                f"{self.data_dir}: no capsule manifest (capsule.yaml) here; "
+                "the data directory must be the capsule directory itself"
+            )
+        if manifest is None or self.data_dir.resolve().name == self.capsule_id:
+            return
+        try:
+            data = yaml.safe_load(manifest)
+        except yaml.YAMLError:
+            return  # a damaged manifest names no other run; it is bagged as it is
+        run_id = data.get("run_id") if isinstance(data, dict) else None
+        if run_id is not None and str(run_id) != self.capsule_id:
+            raise ValueError(
+                f"{self.data_dir} holds run {run_id!s}, not {self.capsule_id!r}"
+            )
+
     def export(
         self,
         output_dir: Path,
@@ -159,6 +193,8 @@ class BagItExporter:
             CapsuleLinkError: the capsule holds a symbolic link. Nothing is written.
             CapsuleSealInvalidError: the capsule carries a ``.seal`` that fails
                 verification. Nothing is written.
+            ValueError: ``data_dir`` is not the capsule *capsule_id*. Nothing is
+                written.
         """
         output_path = output_dir / f"{self.capsule_id}-bag.zip"
 
@@ -169,8 +205,11 @@ class BagItExporter:
 
         # A manifest that is present but unusable (a FIFO, a directory) refuses the
         # export: never a bag that silently lacks it.
-        for candidate in ["capsule.yaml", "capsule-manifest.json"]:
+        manifest, bag_manifest = (
             read_required_capsule_file(self.data_dir, candidate, operation=_OPERATION)
+            for candidate in ["capsule.yaml", "capsule-manifest.json"]
+        )
+        self._refuse_another_directory(manifest, bag_manifest)
 
         # A capsule whose .seal exists but fails verification was edited after sealing
         # (or its seal was damaged or swapped): bagging it would hand an archive whose
@@ -311,7 +350,14 @@ class PCCPExporter:
             self._dirs[proposed_capsule_id] = proposed_dir
 
     def _capsule_dir(self, capsule_id: str) -> Path:
-        return self._dirs.get(capsule_id, self.data_dir / capsule_id)
+        """The directory both the manifest and the seal of *capsule_id* are read from."""
+        capsule_dir = self._dirs.get(capsule_id, self.data_dir / capsule_id)
+        # data_dir may be the capsule directory itself rather than its parent, but it
+        # stands only for its own id: any other id used to read it too, so a typo
+        # compared the capsule with itself.
+        if not capsule_dir.exists() and _is_capsule(self.data_dir, capsule_id):
+            return self.data_dir
+        return capsule_dir
 
     def _verified_risk_controls(self) -> list[str]:
         """Controls the two capsules themselves show: NovaSeal signing when both seals verify.
@@ -338,10 +384,11 @@ class PCCPExporter:
         Raises:
             CapsuleSealInvalidError: the baseline or the proposed capsule carries a
                 ``.seal`` that fails verification; nothing is written.
+            FileNotFoundError: no capsule manifest is found for the baseline or the
+                proposed capsule; nothing is written.
         """
         # Decided before anything is created, so a refusal leaves no output behind.
         risk_controls = self._verified_risk_controls()
-        output_path.parent.mkdir(parents=True, exist_ok=True)
 
         pccp: dict[str, Any] = {
             "@context": "https://novafabric.dev/schemas/pccp/v1",
@@ -358,7 +405,10 @@ class PCCPExporter:
                 "acceptance_criteria": "No regression in eval suite scores",
             },
             "section_3_impact_assessment": {
-                "safety_impact": "See attached diff report",
+                "safety_impact": (
+                    "No diff report is attached. Compare the two capsules with "
+                    "nova diff and record the safety impact."
+                ),
                 "benefit_risk_analysis": self._extract_benefit_risk(),
                 # Review compliance-privacy-12: controls this export can check are
                 # listed only when they hold; the rest are for the operator to
@@ -371,6 +421,7 @@ class PCCPExporter:
             },
         }
 
+        output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(json.dumps(pccp, indent=2), encoding="utf-8")
         return output_path
 
@@ -379,19 +430,30 @@ class PCCPExporter:
     # ------------------------------------------------------------------
 
     def _load_capsule_manifest(self, capsule_id: str) -> dict[str, Any]:
-        capsule_dir = self._capsule_dir(capsule_id)
-        if not capsule_dir.exists():
-            # Try treating data_dir as the capsule dir directly for the given ID
-            return _load_manifest(self.data_dir)
-        return _load_manifest(capsule_dir)
+        manifest = _load_manifest(self._capsule_dir(capsule_id))
+        if not manifest:
+            raise FileNotFoundError(
+                f"no capsule manifest (capsule.yaml) found for capsule {capsule_id!r}"
+            )
+        return manifest
 
     def _compute_modification_summary(self) -> str:
         baseline = self._load_capsule_manifest(self.baseline_capsule_id)
         proposed = self._load_capsule_manifest(self.proposed_capsule_id)
 
-        baseline_model = baseline.get("model_id") or baseline.get("asset_name", "unknown")
-        proposed_model = proposed.get("model_id") or proposed.get("asset_name", "unknown")
+        baseline_model = baseline.get("model_id") or baseline.get("asset_name")
+        proposed_model = proposed.get("model_id") or proposed.get("asset_name")
 
+        unrecorded = [
+            side
+            for side, model in (("baseline", baseline_model), ("proposed", proposed_model))
+            if not model
+        ]
+        if unrecorded:
+            return (
+                f"No model identity is recorded in the {' or '.join(unrecorded)} capsule "
+                "manifest, so this export does not state whether the model changed."
+            )
         if baseline_model == proposed_model:
             return (
                 f"Model configuration update: {baseline_model}. "
@@ -655,7 +717,11 @@ class ISO42001Exporter:
     # ------------------------------------------------------------------
 
     def _period_capsules(self) -> list[tuple[Path, dict[str, Any], datetime]]:
-        """Capsules whose ``created_at`` falls inside the audit period, in name order."""
+        """Capsules whose ``created_at`` falls inside the audit period, in name order.
+
+        A ``period_end`` at exactly midnight is a date-only bound: that whole day is
+        inside the period.
+        """
         found: list[tuple[Path, dict[str, Any], datetime]] = []
         if not self.data_dir.exists():
             return found
@@ -681,7 +747,9 @@ class ISO42001Exporter:
                 ))
             except ValueError:
                 continue
-            if self.period_start <= created_at <= self.period_end:
+            end = self.period_end
+            on_end_date = end.time() == time.min and created_at - end < timedelta(days=1)
+            if self.period_start <= created_at and (created_at <= end or on_end_date):
                 found.append((child, data, created_at))
         return found
 

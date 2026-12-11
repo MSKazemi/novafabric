@@ -61,7 +61,7 @@ These files appear only in some runs:
 | Path | When |
 |---|---|
 | `network_events.jsonl`, `file_events.jsonl`, `human_approvals.jsonl` | When the event stream has at least one record (`capture/event_recorder.py`). The manifest then carries the matching optional `network_events_ref`, `file_events_ref` or `human_approvals_ref` (each a fixed file name; `capture/orchestrator.py:_event_stream_refs`). Before this release those three keys were missing from the closed capsule schema, so `nova validate` rejected any capsule that had one — for example a run with a single instrumented HTTP call to a model endpoint |
-| `capture-health.json` | When the recorder had to drop events. Its absence means nothing was dropped up to the residual pass. Written before that pass (since v0.105.0; v0.104.0 wrote it after sealing, unbound), so it is scanned and listed in `evidence_digests`; an event dropped after the digest map was computed cannot be added without breaking the seal, so capture logs a warning for it instead. `dropped_events` covers both processes of a `nova capture` run: the hooks run in the workload's own Python process, which writes its counts to a hidden `.capture-health.workload.<pid>.json` at exit; `nova capture` merges and deletes those files just before writing `capture-health.json`. When the workload dropped anything, the additive optional `sources` object splits the total into `orchestrator` and `workload`, and `sources_note` says the `workload` counts are self-reported and unverified. A hand-off is written by the recorded process, so it is untrusted: only the capsule's own stream names (`capture/streams.py:CAPSULE_STREAMS`) and counts up to 10⁹ are accepted (any other hand-off file is ignored and logged), each merged total is capped at 10⁹, and a hand-off can only add to the orchestrator's counts, never lower them. A workload process that ends with `os._exit` or is killed hands off nothing. |
+| `capture-health.json` | When the recorder had to drop events. Its absence means nothing was dropped up to the residual pass. Written before that pass (since v0.105.0; v0.104.0 wrote it after sealing, unbound), so it is scanned and listed in `evidence_digests`; an event dropped after the digest map was computed cannot be added without breaking the seal, so capture logs a warning for it instead. `dropped_events` covers both processes of a `nova capture` run: the hooks run in the workload's own Python process, which writes its counts to a hidden `.capture-health.workload.<pid>.json` at exit (capsule stream names only: a loss an `@agent` or adapter inside the workload counts under another name, such as `capsule`, is logged but not handed off); `nova capture` merges and deletes those files just before writing `capture-health.json`. When the workload dropped anything, the additive optional `sources` object splits the total into `orchestrator` and `workload`, and `sources_note` says the `workload` counts are self-reported and unverified. A hand-off is written by the recorded process, so it is untrusted: only the capsule's own stream names (`capture/streams.py:CAPSULE_STREAMS`) and counts up to 10⁹ are accepted (any other hand-off file is ignored and logged), each merged total is capped at 10⁹, and a hand-off can only add to the orchestrator's counts, never lower them. A workload process that ends with `os._exit` or is killed hands off nothing. When an opt-in emitter could not be set up at all (`--emit-spool` with an unusable spool directory), the additive optional `disabled_emitters` object maps its stream to the exception's type name, and `dropped_events` counts the one event already lost; nothing more was attempted. |
 | `file-effects.json` | `nova capture` of a Python workload (ADR-0321 amendment, works today): the paths the workload's Python processes opened for writing (a CPython audit hook on `open`) and each file's state after the run (`sha256:` digest, or `absent`, `not_regular`, `too_large`, `unreadable`) — never contents. `complete: false` with a `reason` when a process ended without handing off its writes, or a cap was hit (1,024 paths per process, 4,096 per run). A container or batch runner writes none (its paths name another filesystem). Each observed process writes hidden `.file-effects.workload.<pid>.started` / `.json` hand-off files, which `nova capture` merges and deletes; they are self-reported by the recorded process. Scanned and listed in `evidence_digests` like every other file. Mocked replay compares it ([Fidelity verdict](replay-modes.md#fidelity-verdict-adr-0321-experimental)) |
 | `replayability.json` | Every capsule finalized by `nova capture`, a framework adapter, the `@agent` decorator or OpenTelemetry import (experimental): what a strict mocked replay would do with the capsule — `replayable` (`full` · `partial` · `none`), `strict_mocked` (`start` · `refuse`), the refusal it would record, and per-surface counts and reason codes. Classified from the redacted streams by the replay's own predicates, before the residual pass, so it is scanned and listed in `evidence_digests`. Absent on older capsules (unknown); replay never reads it. See [Replayability at capture time](replay-modes.md#replayability-at-capture-time-experimental) |
 | `c2pa-manifest.json` | `nova capture --mark-provenance` |
@@ -424,7 +424,7 @@ The proof records what was scanned and what was redacted. It is **not** proof th
 a capsule contains no secret: detection is by pattern, so a secret in a format no
 rule knows passes through unchanged and the proof shows zero findings for it.
 
-**Detected** by `gitleaks-core-v0` 0.7.0 (18 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.8.0 (19 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); Cohere,
 Together and Mistral keys by shape alone (a bare 40-character alphanumeric, 64-hex
@@ -432,9 +432,11 @@ or 32-character alphanumeric token), which is also why those three rules never
 cause a binary file to be dropped; AWS access key IDs (`AKIA`, `ASIA`, `ABIA`, `ACCA`, `A3T…`); an AWS secret access
 key *when its key name is next to it* (`AWS_SECRET_ACCESS_KEY=…`,
 `"SecretAccessKey": "…"`); GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`,
-`github_pat_`); NovaFabric's own API keys and webhook secrets.
+`github_pat_`); NovaFabric's own API keys and webhook secrets; the password in a
+`scheme://user:password@host` URL (only the password is replaced, and the proof's
+`match_hash` for it is keyed, so it is not a plain SHA-256 of the password).
 
-**Not detected** by the default pack (checked against pack 0.7.0):
+**Not detected** by the default pack (checked against pack 0.8.0):
 
 - a bare 40-character AWS secret access key with no key name next to it (one
   made only of letters and digits may still be caught, by accident, by the
@@ -442,8 +444,11 @@ key *when its key name is next to it* (`AWS_SECRET_ACCESS_KEY=…`,
 - a legacy Pinecone key that is a bare UUID (indistinguishable from a run ID);
 - private keys in PEM form (`-----BEGIN … PRIVATE KEY-----`);
 - JWTs and generic `Authorization: Bearer …` tokens;
-- passwords, including `password=…` assignments and credentials inside a
-  connection string such as `postgres://user:pass@host/db`;
+- passwords outside a URL, such as `password=…` assignments, keyword connection
+  strings (`host=… password=…`) and a user name given as the only credential
+  (`https://token@host`);
+- a URL password that contains an unencoded `/`, `?`, `#`, space, quote `"`,
+  backslash, `<` or `>`;
 - Slack, Stripe, Google Cloud / Google API, and Azure keys, and any other
   provider whose prefix is not in the list above;
 - generic high-entropy strings (there is no entropy rule);

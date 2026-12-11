@@ -17,6 +17,7 @@ from typing import Annotated, Optional
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from novafabric.compliance.export.safety_case import render_safety_case
 from novafabric.safetycase.compiler import NotACapsuleError, SafetyCaseCompiler
@@ -57,11 +58,35 @@ def _resolve_capsule(ref: str) -> Path:
 
 
 def _load_case(case_file: Path) -> SafetyCase:
+    """Read and validate a case file; exit 1 on any file it cannot use, never a traceback.
+
+    A directory, FIFO or device is refused before it is opened (a FIFO would block
+    the read forever); an unreadable or non-UTF-8 file is a named error.
+    """
     if not case_file.exists():
-        console.print(f"[red]Safety-case file not found: {case_file}[/red]")
+        console.print(
+            f"[red]Safety-case file not found: {escape(str(case_file))}[/red]", soft_wrap=True
+        )
+        raise typer.Exit(code=1)
+    if not case_file.is_file():
+        console.print(
+            f"[red]Safety-case path is not a regular file: {escape(str(case_file))}[/red]",
+            soft_wrap=True,
+        )
         raise typer.Exit(code=1)
     try:
-        data = json.loads(case_file.read_text())
+        data = json.loads(case_file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError) as exc:
+        reason = exc.strerror if isinstance(exc, OSError) else "not UTF-8 text"
+        console.print(
+            f"[red]Cannot read safety-case file {escape(str(case_file))}:[/red] "
+            f"{escape(reason or type(exc).__name__)}",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=1) from exc
+    except RecursionError as exc:
+        console.print("[red]Malformed safety-case JSON:[/red] nested too deeply")
+        raise typer.Exit(code=1) from exc
     except json.JSONDecodeError as exc:
         console.print(f"[red]Malformed safety-case JSON:[/red] {exc}")
         raise typer.Exit(code=1) from exc
@@ -138,7 +163,11 @@ def build_cmd(
 
 @safety_case_app.command("verify")
 def verify_cmd(
-    case_file: Annotated[Path, typer.Argument(help="Safety-case JSON file")],
+    # readable=False: Typer's Path default makes Click refuse an unreadable
+    # file with exit 2 before _load_case can report it as the documented exit 1.
+    case_file: Annotated[
+        Path, typer.Argument(help="Safety-case JSON file", readable=False)
+    ],
     capsule: Annotated[
         str, typer.Option("--capsule", help="Capsule directory the case was built from")
     ],
@@ -149,7 +178,8 @@ def verify_cmd(
     a path outside it is refused); every reference must resolve; and the case's
     subject must be this capsule (its capsule.yaml hash, and the run id).
 
-    Exit codes: 0 OK; 3 case_hash mismatch; 4 artifact failure; 5 I1 violation;
+    Exit codes: 0 OK; 1 the capsule or case file is missing, unreadable or not a
+    safety case; 3 case_hash mismatch; 4 artifact failure; 5 I1 violation;
     6 the case describes another capsule (or the capsule changed since).
 
     \b
@@ -168,7 +198,11 @@ def verify_cmd(
 
 @safety_case_app.command("export")
 def export_cmd(
-    case_file: Annotated[Path, typer.Argument(help="Safety-case JSON file")],
+    # readable=False: Typer's Path default makes Click refuse an unreadable
+    # file with exit 2 before _load_case can report it as the documented exit 1.
+    case_file: Annotated[
+        Path, typer.Argument(help="Safety-case JSON file", readable=False)
+    ],
     fmt: Annotated[
         ExportFormat, typer.Option("--format", help="Output format")
     ] = ExportFormat.markdown,

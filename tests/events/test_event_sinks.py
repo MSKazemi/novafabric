@@ -40,6 +40,53 @@ class TestNullAndFileSinks:
         assert len(lines) == 2
         assert json.loads(lines[0]) == RECORD
 
+    def test_file_sink_starts_a_new_line_after_a_record_cut_short(
+        self, tmp_path: Path
+    ) -> None:
+        # A writer killed mid-record leaves bytes with no newline. The next
+        # event must not be glued onto them: readers skip the merged line,
+        # which lost the new event as well as the cut one.
+        log = tmp_path / "events.jsonl"
+        whole = json.dumps(RECORD) + "\n"
+        log.write_text(whole + '{"schema_version": "0.1.0", "event_id": "01J8', encoding="utf-8")
+
+        FileSink(log).send(RECORD)
+
+        lines = log.read_text(encoding="utf-8").split("\n")
+        assert lines[0] == whole.rstrip("\n")
+        assert lines[1] == '{"schema_version": "0.1.0", "event_id": "01J8'
+        assert json.loads(lines[2]) == RECORD
+        assert lines[3] == ""  # the new record is newline-terminated
+        assert len(lines) == 4
+
+    def test_file_sink_adds_no_blank_line_after_a_whole_record(self, tmp_path: Path) -> None:
+        log = tmp_path / "events.jsonl"
+        log.write_text(json.dumps(RECORD) + "\n", encoding="utf-8")
+
+        FileSink(log).send(RECORD)
+
+        raw = log.read_text(encoding="utf-8")
+        assert "\n\n" not in raw
+        assert [json.loads(line) for line in raw.splitlines()] == [RECORD, RECORD]
+
+    def test_file_sink_keeps_non_ascii_text_as_utf8(self, tmp_path: Path) -> None:
+        log = tmp_path / "events.jsonl"
+        record = {**RECORD, "payload": {"label": "café ✓"}}
+
+        FileSink(log).send(record)
+
+        raw = log.read_bytes()
+        assert "café ✓".encode() in raw  # ensure_ascii=False, written as UTF-8
+        assert json.loads(raw.decode("utf-8")) == record
+
+    def test_file_sink_failure_still_raises_to_the_emitter(self, tmp_path: Path) -> None:
+        # The emitter (and MultiSink) swallow a sink failure; FileSink itself
+        # must still report it rather than claim the record was written.
+        blocker = tmp_path / "not-a-dir"
+        blocker.write_text("x", encoding="utf-8")
+        with pytest.raises(OSError):
+            FileSink(blocker / "events.jsonl").send(RECORD)
+
 
 class TestWebhookSink:
     def test_webhook_fires(self, webhook_server: Any) -> None:

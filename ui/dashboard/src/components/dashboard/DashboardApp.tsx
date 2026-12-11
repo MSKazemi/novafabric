@@ -19,6 +19,7 @@ import {
 } from '../../lib/investigationContext';
 import { Loading } from './helpers';
 import { usePolling } from '../../lib/usePolling';
+import { useServerReachable } from '../../lib/useServerReachable';
 import { ToastProvider, useToast } from '../../lib/ToastContext';
 import { ignoreSingleKeyShortcut, isTypingTarget, keyboardHelpOpen, singleKeyShortcutsEnabled } from '../../lib/shortcuts';
 
@@ -110,6 +111,8 @@ function DashboardInner() {
   const [connected, setConnected] = useState(false);
   const [bootError, setBootError] = useState<ConnectFailure | null>(null);
   const [serverInfo, setServerInfo] = useState<{ version: string; base: string } | null>(null);
+
+  const serverReachable = useServerReachable(serverInfo?.base ?? null);
 
   // Layout
   const [tab, setTab] = useState<Tab>(() => {
@@ -462,6 +465,7 @@ function DashboardInner() {
         onTabChange={handleTabChange}
         counts={counts}
         serverInfo={serverInfo}
+        serverReachable={serverReachable}
         onDisconnect={handleDisconnect}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed(c => {
@@ -485,9 +489,9 @@ function DashboardInner() {
           </div>
           <div className="flex items-center gap-3 shrink-0">
             {serverInfo && (
-              <span className="flex items-center gap-1 text-2xs font-mono text-[var(--color-text-faint)]">
-                <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-status-success)] shrink-0" aria-hidden="true" />
-                connected
+              <span role="status" className="flex items-center gap-1 text-2xs font-mono text-[var(--color-text-faint)]">
+                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${serverReachable ? 'bg-[var(--color-status-success)]' : 'bg-[var(--color-status-failure)]'}`} aria-hidden="true" />
+                {serverReachable ? 'connected' : 'server unreachable'}
               </span>
             )}
             <TopologyLauncher />

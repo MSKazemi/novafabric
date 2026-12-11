@@ -15,7 +15,7 @@
 
 Extends the *shipped* NIST-RMF evidence (``NISTRMFReport``) to the NIST GenAI Profile's
 four focus areas and the CSA Agentic Profile subcategory actions. A focus area is
-auto-evidenced from the base report's RMF-function score; anything else is mapped
+auto-evidenced from a recorded base metric that measures it; anything else is mapped
 against the governance evidence present, and marked evidenced / not_evidenced / declared
 — never fabricated.
 """
@@ -62,6 +62,51 @@ class TestGenAiFocusAreas:
         report = build_genai_csa_profile(_report(), present_evidence={"content_marking"})
         cp = next(m for m in report.mappings if m.area == "content_provenance")
         assert cp.status is ProfileMappingStatus.evidenced
+
+    def test_redaction_records_evidence_no_provenance_or_disclosure(self) -> None:
+        """MG-2.2 is the MANAGE function's one recorded metric, a count of PII
+        redaction records. It used to mark content provenance and incident disclosure
+        evidenced, because both areas sit under MANAGE."""
+        base = _report(manage_score=1.0)
+        base.metrics.append(RMFMetric(
+            metric_id="MG-2.2", name="PII Redaction Records", rmf_function="MANAGE",
+            risk_category="privacy", value=1.0, measurement_method="redaction_manifest_json",
+            data_source="redaction-manifest.json",
+        ))
+        report = build_genai_csa_profile(base, present_evidence=set())
+        statuses = {m.area: m.status for m in report.mappings if m.profile == "nist_genai"}
+        assert statuses["content_provenance"] is ProfileMappingStatus.not_evidenced
+        assert statuses["incident_disclosure"] is ProfileMappingStatus.not_evidenced
+        assert report.evidenced_count == 0
+
+    def test_incident_disclosure_evidenced_from_present_evidence(self) -> None:
+        report = build_genai_csa_profile(_report(), present_evidence={"incident_record"})
+        inc = next(m for m in report.mappings if m.area == "incident_disclosure")
+        assert inc.status is ProfileMappingStatus.evidenced
+
+    def test_eval_metric_evidences_testing_and_nothing_else(self) -> None:
+        base = _report(measure_score=0.9)
+        base.metrics.append(RMFMetric(
+            metric_id="MS-2.5", name="Eval Performance Score", rmf_function="MEASURE",
+            risk_category="robustness", value=0.9, measurement_method="eval_result_json",
+            data_source="eval_result.json",
+        ))
+        report = build_genai_csa_profile(base, present_evidence=set())
+        evidenced = {
+            m.area for m in report.mappings if m.status is ProfileMappingStatus.evidenced
+        }
+        assert evidenced == {"predeployment_testing"}
+
+    def test_a_zero_metric_evidences_nothing(self) -> None:
+        base = _report(govern_score=0.0)
+        base.metrics.append(RMFMetric(
+            metric_id="GV-1.1", name="Policy Coverage", rmf_function="GOVERN",
+            risk_category="transparency", value=0.0, measurement_method="audit_coverage_json",
+            data_source="audit_coverage.json",
+        ))
+        report = build_genai_csa_profile(base, present_evidence=set())
+        gov = next(m for m in report.mappings if m.area == "governance")
+        assert gov.status is ProfileMappingStatus.not_evidenced
 
     def test_all_four_focus_areas_present(self) -> None:
         report = build_genai_csa_profile(_report(), present_evidence=set())
@@ -115,6 +160,29 @@ def test_a_bare_capsule_evidences_no_genai_area(tmp_path: Path) -> None:
     (cap / "capsule.yaml").write_text("run_id: r1\n")
     base = NISTAIRMFReporter().build_report(cap)
     assert base.govern_score is not None  # the default metrics are still reported...
+    report = build_genai_csa_profile(base, present_evidence=set())
+    statuses = {m.area: m.status for m in report.mappings if m.profile == "nist_genai"}
+    assert set(statuses.values()) == {ProfileMappingStatus.not_evidenced}, statuses
+
+
+def test_a_capsule_with_only_a_redaction_record_evidences_no_genai_area(
+    tmp_path: Path,
+) -> None:
+    """One PII redaction entry is not evidence of content provenance or incident
+    disclosure."""
+    import json
+
+    from novafabric.compliance.export.nist_rmf import NISTAIRMFReporter
+
+    cap = tmp_path / "cap"
+    cap.mkdir()
+    (cap / "capsule.yaml").write_text("run_id: r1\n")
+    (cap / "redaction-manifest.json").write_text(json.dumps({"entries": [
+        {"field_path": "model_calls[0]", "detection_rule_id": "EMAIL"},
+    ]}))
+    base = NISTAIRMFReporter().build_report(cap)
+    mg22 = next(m for m in base.metrics if m.metric_id == "MG-2.2")
+    assert mg22.value == 1.0  # the record is read...
     report = build_genai_csa_profile(base, present_evidence=set())
     statuses = {m.area: m.status for m in report.mappings if m.profile == "nist_genai"}
     assert set(statuses.values()) == {ProfileMappingStatus.not_evidenced}, statuses

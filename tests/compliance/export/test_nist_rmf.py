@@ -78,13 +78,41 @@ class TestNISTAIRMFReporter:
         policy_metric = next(m for m in govern_metrics if m.metric_id == "GV-1.1")
         assert policy_metric.value == pytest.approx(0.85)
 
-    def test_evidence_bundle_affects_govern_gv12(self, capsule_dir_full: Path) -> None:
+    def test_a_file_named_evidence_bundle_is_not_signing(self, capsule_dir_full: Path) -> None:
+        """GV-1.2 read 1.0, compliant, from an empty ``{}`` named evidence_bundle.json:
+        nothing writes that file into a capsule, and no signature was checked."""
         from novafabric.compliance.export.nist_rmf import NISTAIRMFReporter
 
+        assert (capsule_dir_full / "evidence_bundle.json").read_text() == "{}"
         report = NISTAIRMFReporter().build_report(capsule_dir_full)
+        gv12 = next(m for m in report.metrics if m.metric_id == "GV-1.2")
+        assert gv12.value == 0.0
+        assert gv12.compliant is False
+        assert gv12.measurement_method == "seal_verified"
+        assert ".seal" in report.missing_evidence
+
+    def test_a_verifying_seal_scores_gv12(
+        self, capsule_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from novafabric.compliance.export import nist_rmf
+
+        monkeypatch.setattr(nist_rmf, "seal_is_valid_or_refuse", lambda _d: True)
+        report = nist_rmf.NISTAIRMFReporter().build_report(capsule_dir)
         gv12 = next(m for m in report.metrics if m.metric_id == "GV-1.2")
         assert gv12.value == 1.0
         assert gv12.compliant is True
+        assert gv12.data_source == ".seal"
+        assert ".seal" not in report.missing_evidence
+
+    def test_a_broken_seal_is_refused(self, capsule_dir: Path) -> None:
+        """A ``.seal`` that fails verification (here: a file, not a directory) means the
+        capsule changed after sealing; no report is built from it."""
+        from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
+        from novafabric.compliance.export.nist_rmf import NISTAIRMFReporter
+
+        (capsule_dir / ".seal").write_text("not a seal directory")
+        with pytest.raises(CapsuleSealInvalidError):
+            NISTAIRMFReporter().build_report(capsule_dir)
 
     def test_pii_redaction_rate_manage(self, capsule_dir_full: Path) -> None:
         from novafabric.compliance.export.nist_rmf import NISTAIRMFReporter
@@ -161,3 +189,37 @@ class TestNISTAIRMFReporter:
             mp22 = next(m for m in report.metrics if m.metric_id == "MP-2.2")
             assert mp22.value is not None
             assert mp22.value >= expected_min, f"level={level} score={mp22.value}"
+
+
+class TestRegressionReportGaps:
+    """MS-2.6: an unreadable regression report was dropped without a trace, so the
+    report could still read ``completeness: complete``."""
+
+    @pytest.mark.parametrize("body", ["not json {", "[]", '"a string"'])
+    def test_an_unreadable_report_is_a_listed_gap(self, capsule_dir: Path, body: str) -> None:
+        from novafabric.compliance.export.nist_rmf import NISTAIRMFReporter
+
+        (capsule_dir / "regression_report.json").write_text(body)
+        report = NISTAIRMFReporter().build_report(capsule_dir)
+        assert "regression_report.json:parse_error" in report.missing_evidence
+        assert report.completeness == "partial"
+        assert not any(m.metric_id == "MS-2.6" for m in report.metrics)
+
+    def test_a_readable_report_is_scored_and_not_a_gap(self, capsule_dir: Path) -> None:
+        from novafabric.compliance.export.nist_rmf import NISTAIRMFReporter
+
+        (capsule_dir / "regression_report.json").write_text(
+            json.dumps({"regression_detected": False})
+        )
+        report = NISTAIRMFReporter().build_report(capsule_dir)
+        ms26 = next(m for m in report.metrics if m.metric_id == "MS-2.6")
+        assert ms26.value == 1.0
+        assert ms26.compliant is True
+        assert not any(e.startswith("regression_report.json") for e in report.missing_evidence)
+
+    def test_an_absent_report_stays_optional(self, capsule_dir: Path) -> None:
+        from novafabric.compliance.export.nist_rmf import NISTAIRMFReporter
+
+        report = NISTAIRMFReporter().build_report(capsule_dir)
+        assert not any(e.startswith("regression_report.json") for e in report.missing_evidence)
+        assert not any(m.metric_id == "MS-2.6" for m in report.metrics)

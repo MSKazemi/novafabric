@@ -212,8 +212,8 @@ class TripwireTrigger(_ExternalVerdict):
 def guardrail_decision_digest(decision: BaseModel | Mapping[str, Any]) -> str:
     """Return the ``sha256:`` reference for a C4 guardrail-decision object.
 
-    Canonical JSON (sorted keys, compact separators, ``None`` fields dropped)
-    so the same decision always digests the same way regardless of field
+    Canonical JSON (sorted keys, compact separators, ``None`` fields dropped at
+    every depth) so the same decision always digests the same way regardless of field
     order or which optional fields a producer happened to serialise as null.
     Accepts the Pydantic ``GuardrailDecision`` from ``novafabric.safety`` or its
     serialised mapping, without importing the C4 package — the boundary is a
@@ -222,9 +222,27 @@ def guardrail_decision_digest(decision: BaseModel | Mapping[str, Any]) -> str:
     if isinstance(decision, BaseModel):
         data: Any = decision.model_dump(mode="json", exclude_none=True)
     else:
-        data = {k: v for k, v in decision.items() if v is not None}
+        # Nulls are dropped at every depth, as ``exclude_none`` does for the
+        # model: ``model_dump()`` keeps ``detector: {"version": None, ...}``, and
+        # dropping only top-level nulls gave that mapping a different digest
+        # from the decision it was dumped from.
+        data = _drop_none(decision)
     canonical = json.dumps(data, sort_keys=True, separators=(",", ":"), default=str)
     return digest_ref(canonical)
+
+
+def _drop_none(value: Any) -> Any:
+    """``value`` with ``None``-valued mapping entries removed at every depth.
+
+    List items are kept as they are (``exclude_none`` does not drop them either);
+    mappings inside lists are cleaned. It walks no deeper than the
+    ``json.dumps`` call that follows it.
+    """
+    if isinstance(value, Mapping):
+        return {k: _drop_none(v) for k, v in value.items() if v is not None}
+    if isinstance(value, (list, tuple)):
+        return [_drop_none(v) for v in value]
+    return value
 
 
 def verify_guardrail_link(

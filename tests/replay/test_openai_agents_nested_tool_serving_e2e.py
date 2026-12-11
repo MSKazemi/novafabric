@@ -258,19 +258,44 @@ def test_strict_replay_serves_the_agent_tool_and_covers_the_sub_run(
     assert "[COVERED by ask_helper] lookup" in report
 
 
+def test_a_default_level_capsule_recovers_the_outer_result_from_the_echo(env: Env) -> None:
+    """Below forensic only digests are kept, but the next request's
+    ``function_call_output`` item carries the outer result. It is served only
+    because it has the recorded ``result_digest``, so the replay matches the
+    forensic one: same output, same coverage, ``faithful``."""
+    capsule, captured = env.capture(level=None)
+    assert _by_name(env.read(capsule / "tool-calls.jsonl"))["ask_helper"]["result"] is None
+    result, observed, cli = env.replay(capsule)
+    assert cli.exit_code == 0, cli.output
+    assert observed == captured
+    contract = result["replay_contract"]
+    assert contract["divergences"] == []
+    assert contract["tool_calls_covered"] == 1
+    assert contract["tool_calls_unconsumed"] == 0
+    assert contract["model_calls_covered"] == 2
+    assert contract["model_calls_unconsumed"] == 0
+    echo = contract["tool_result_echo"]
+    assert (echo["matched"], echo["mismatched"], echo["not_checked"]) == (1, 0, 0), echo
+    assert result["fidelity"]["verdict"] == "faithful", result["fidelity"]
+    assert env.side_effects == []
+
+
 def test_a_default_level_capsule_whose_outer_result_is_lost_covers_nothing(env: Env) -> None:
-    """Below forensic only digests are kept, and the Responses API request input is
-    not recorded at that level, so the echo cannot recover the outer result. The
-    outer call is not served, so nothing it wrote is covered: a strict replay
-    refuses up front and names both calls (fail closed)."""
+    """Without recorded request messages (a Responses capsule from before ``input``
+    was recorded) the echo cannot recover the outer result. The outer call is not
+    served, so nothing it wrote is covered: a strict replay refuses up front and
+    names both calls (fail closed)."""
     capsule, _ = env.capture(level=None)
     outer = _by_name(env.read(capsule / "tool-calls.jsonl"))["ask_helper"]
     assert outer["result"] is None
+    path = capsule / "model-calls.jsonl"
+    env.write(path, [{**r, "gen_ai.request.messages": []} for r in env.read(path)])
     result, _, cli = env.replay(capsule)
     assert cli.exit_code == 1, cli.output
     assert result["error"]["type"] == "ToolSurfaceNotServed"
     listed = result["error"]["tool_calls_not_served_by_surface"][OAI]["tools"]
     assert listed == ["ask_helper", "lookup"]
+    assert "no recorded model call holds request messages" in result["error"]["message"]
     assert env.side_effects == []
 
 

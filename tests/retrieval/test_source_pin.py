@@ -92,6 +92,57 @@ def test_empty_pin_string_is_treated_as_absent() -> None:
     assert pin_status(_doc(content_hash=""), BODY) == "unpinned"
 
 
+# ── Unreadable is not changed ─────────────────────────────────────────────
+
+
+def test_upper_case_pin_of_the_same_bytes_matches() -> None:
+    # PowerShell's Get-FileHash prints upper-case hex; case carries no meaning.
+    upper = "sha256:" + hashlib.sha256(BODY.encode()).hexdigest().upper()
+    doc = _doc(content_hash=upper)
+    assert pin_status(doc, BODY) == "match"
+    assert verify_document_pin(doc, BODY) is True
+
+
+def test_upper_case_prefix_and_whitespace_still_compare() -> None:
+    pin = "  SHA256:" + hashlib.sha256(BODY.encode()).hexdigest() + "\n"
+    assert pin_status(_doc(content_hash=pin), BODY) == "match"
+
+
+def test_upper_case_pin_still_detects_a_changed_source() -> None:
+    upper = "sha256:" + hashlib.sha256(BODY.encode()).hexdigest().upper()
+    doc = _doc(content_hash=upper)
+    assert pin_status(doc, POISONED) == "mismatch"
+    assert verify_document_pin(doc, POISONED) is False
+
+
+def test_pin_in_another_algorithm_is_unverifiable_not_a_mismatch() -> None:
+    # Before: any unrecognised pin was reported as "mismatch" — tamper
+    # evidence against a source that was never checked.
+    md5_pin = "md5:" + hashlib.md5(BODY.encode()).hexdigest()
+    doc = _doc(content_hash=md5_pin)
+    assert pin_status(doc, BODY) == "unverifiable"
+    assert verify_document_pin(doc, BODY) is False
+
+
+def test_bare_hex_pin_is_unverifiable_because_its_algorithm_is_unknown() -> None:
+    # 64 hex characters could be SHA3-256 or BLAKE2s as easily as SHA-256.
+    doc = _doc(content_hash=hashlib.sha256(BODY.encode()).hexdigest())
+    assert pin_status(doc, BODY) == "unverifiable"
+    assert verify_document_pin(doc, BODY) is False
+
+
+def test_truncated_pin_is_unverifiable() -> None:
+    doc = _doc(content_hash=digest_document(BODY)[:20])
+    assert pin_status(doc, BODY) == "unverifiable"
+    assert pin_status(doc, POISONED) == "unverifiable"
+
+
+def test_whitespace_only_pin_is_unverifiable_and_never_matches() -> None:
+    doc = _doc(content_hash="   ")
+    assert pin_status(doc, BODY) == "unverifiable"
+    assert verify_document_pin(doc, BODY) is False
+
+
 def test_pin_coverage_is_reportable_rather_than_assumed() -> None:
     docs = [_doc(content_hash=digest_document(BODY)), _doc(document_id="doc-41")]
     assert [d.document_id for d in pinned_documents(docs)] == ["doc-17"]

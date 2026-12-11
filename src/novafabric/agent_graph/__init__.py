@@ -12,7 +12,11 @@ Spec: ``the private design/spec/agent-execution-graph-v0.md``. Status: **experim
 """
 
 from novafabric.agent_graph.builder import build_agent_graph
-from novafabric.agent_graph.errors import AgentGraphError, CapsuleNotFoundError
+from novafabric.agent_graph.errors import (
+    AgentGraphError,
+    CapsuleNotFoundError,
+    GraphSourceUnreadableError,
+)
 from novafabric.agent_graph.export import to_dot, to_mermaid
 from novafabric.agent_graph.model import (
     GRAPH_SCHEMA_VERSION,
@@ -34,6 +38,7 @@ __all__ = [
     "CapsuleNotFoundError",
     "GraphEdge",
     "GraphNode",
+    "GraphSourceUnreadableError",
     "GraphStats",
     "ReconstructionNote",
     "build_agent_graph",

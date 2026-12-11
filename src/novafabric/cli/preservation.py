@@ -44,7 +44,9 @@ import typer
 import yaml
 from pydantic import BaseModel, ValidationError
 from rich.console import Console
+from rich.markup import escape
 
+from novafabric._capsule_fs import CapsuleRequiredFileError, read_required_capsule_member
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 from novafabric.preservation.anchor import PreservationError, PreservationFacet
 from novafabric.preservation.reseal import (
@@ -62,6 +64,10 @@ from novafabric.preservation.reseal import (
 )
 
 err_console = Console(stderr=True, soft_wrap=True)
+# Every dynamic part of a printed line (input values, stored record fields,
+# exception text that repeats them) goes through rich.markup.escape: a value
+# like "[/x]" is otherwise parsed as markup and raises MarkupError, and
+# "[bold]x" or "[link=…]x" silently changes what the line says.
 
 T = TypeVar("T")
 
@@ -190,8 +196,22 @@ def _load_facet(capsule: str | None, facet_path: Path | None) -> PreservationFac
         capsule_dir = resolve_capsule_ref(capsule)
     except CapsuleRefError as exc:
         raise _InputError(str(exc)) from exc
+    # The capsule's own manifest is read through the capsule-file guard, never
+    # by plain path: a symlinked capsule.yaml must not pull in a file from
+    # outside the capsule as if it were that capsule's record.
     try:
-        manifest = yaml.safe_load(_read_bounded(capsule_dir / "capsule.yaml", "capsule manifest"))
+        text = read_required_capsule_member(
+            capsule_dir / "capsule.yaml",
+            operation="nova preservation",
+            max_bytes=MAX_INPUT_BYTES,
+            errors="strict",
+        )
+    except CapsuleRequiredFileError as exc:
+        raise _InputError(f"cannot read capsule manifest in {capsule_dir}: {exc}") from exc
+    if text is None:
+        raise _InputError(f"capsule {capsule_dir.name} has no capsule.yaml")
+    try:
+        manifest = yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise _InputError(f"cannot parse capsule.yaml in {capsule_dir}: {exc}") from exc
     facets = manifest.get("facets") if isinstance(manifest, dict) else None
@@ -217,7 +237,9 @@ def _write_output(facet: PreservationFacet, output: Path | None) -> None:
         raise _InputError(f"--output {output} already exists; refusing to overwrite") from exc
     except OSError as exc:
         raise _InputError(f"cannot write --output {output}: {exc}") from exc
-    err_console.print(f"Wrote updated preservation facet to {output}", highlight=False)
+    err_console.print(
+        f"Wrote updated preservation facet to {escape(str(output))}", highlight=False
+    )
 
 
 def _stored_record(
@@ -251,7 +273,11 @@ def _emit_verification(
     err_console.print(f"{title} {status}", highlight=False)
     for f in findings:
         index = getattr(f, "index", getattr(f, "renewal_index", "?"))
-        err_console.print(f"  [red]#{index}[/red] {f.code}: {f.message}", highlight=False)
+        err_console.print(
+            f"  [red]#{escape(str(index))}[/red] {escape(str(f.code))}: "
+            f"{escape(str(f.message))}",
+            highlight=False,
+        )
     return EXIT_OK if ok else EXIT_BROKEN
 
 
@@ -264,26 +290,28 @@ def _guarded(body: Callable[[], int], *, json_out: bool = False) -> None:
     try:
         code = body()
     except _Refused as exc:
-        err_console.print(f"[red]Refused:[/red] {exc}", highlight=False)
+        err_console.print(f"[red]Refused:[/red] {escape(str(exc))}", highlight=False)
         code = EXIT_BROKEN
     except OriginalSignatureDroppedError as exc:
-        err_console.print(f"[red]Refused:[/red] {exc}", highlight=False)
+        err_console.print(f"[red]Refused:[/red] {escape(str(exc))}", highlight=False)
         code = EXIT_BROKEN
     except _MalformedStoredRecord as exc:
         if json_out:
             typer.echo(json.dumps({"ok": False, "malformed_record": str(exc)}, sort_keys=True))
-        err_console.print(f"[red]BROKEN:[/red] {exc}", highlight=False)
+        err_console.print(f"[red]BROKEN:[/red] {escape(str(exc))}", highlight=False)
         code = EXIT_BROKEN
     except (BrokenResealRecordError, BrokenLtvChainError) as exc:
-        err_console.print(f"[red]Refused:[/red] {exc}", highlight=False)
+        err_console.print(f"[red]Refused:[/red] {escape(str(exc))}", highlight=False)
         for f in exc.verification.findings:
-            err_console.print(f"  {f.code}: {f.message}", highlight=False)
+            err_console.print(
+                f"  {escape(str(f.code))}: {escape(str(f.message))}", highlight=False
+            )
         code = EXIT_BROKEN
     except (ValueError, PreservationError) as exc:
-        err_console.print(f"[red]Error:[/red] {_describe(exc)}", highlight=False)
+        err_console.print(f"[red]Error:[/red] {escape(_describe(exc))}", highlight=False)
         code = EXIT_USAGE
     except _InputError as exc:
-        err_console.print(f"[red]Error:[/red] {exc}", highlight=False)
+        err_console.print(f"[red]Error:[/red] {escape(str(exc))}", highlight=False)
         code = EXIT_USAGE
     err_console.print(f"[dim]{BOUNDARY_LINE}[/dim]", highlight=False)
     raise typer.Exit(code)
@@ -390,7 +418,8 @@ def reseal_record_cmd(
         updated = append_crypto_migration(current, event, agent_ref=agent)
         _write_output(updated, output)
         err_console.print(
-            f"Recorded re-seal {event.from_alg} → {event.to_alg} at {event.resealed_at}",
+            f"Recorded re-seal {escape(str(event.from_alg))} → {escape(str(event.to_alg))} "
+            f"at {escape(str(event.resealed_at))}",
             highlight=False,
         )
         return EXIT_OK
@@ -516,8 +545,8 @@ def ltv_append_cmd(
         updated = append_ltv_renewal(current, renewal)
         _write_output(updated, output)
         err_console.print(
-            f"Recorded {renewal.renewal_type} under {renewal.new_hash_alg} "
-            f"(before {renewal.renewed_before})",
+            f"Recorded {escape(str(renewal.renewal_type))} under "
+            f"{escape(str(renewal.new_hash_alg))} (before {escape(str(renewal.renewed_before))})",
             highlight=False,
         )
         return EXIT_OK

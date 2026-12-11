@@ -73,3 +73,18 @@ def test_malformed_exits_two(tmp_path):
     p.write_text("{nope")
     result = runner.invoke(app, ["export-whistleblower", str(p)])
     assert result.exit_code == 2
+
+
+def test_non_utf8_document_exits_two_without_traceback(tmp_path):
+    """A Latin-1 document raised UnicodeDecodeError past the handler: a traceback, exit 1."""
+    p = tmp_path / "wb.json"
+    p.write_bytes(
+        b"\xff\xfe"
+        + '{"content_digest": "caf\xe9", "authenticity_attestation": "a"}'.encode("latin-1")
+    )
+    result = runner.invoke(app, ["export-whistleblower", str(p)])
+    assert result.exit_code == 2, result.output
+    # exit 1 alone can hide a traceback; a clean exit is a SystemExit, never UnicodeDecodeError.
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    # Collapse Rich's line wrapping so a message split across lines still matches.
+    assert "not UTF-8 text" in " ".join(result.output.split()), result.output

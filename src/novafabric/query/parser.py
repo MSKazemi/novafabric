@@ -86,6 +86,12 @@ _CMP_PRED_RE = re.compile(
 #: ``AND`` between predicates. The look-behind starts a match only at the first
 #: whitespace character of a run, so a long run without ``AND`` is scanned once.
 _AND_SPLIT_RE = re.compile(r"(?<!\s)\s+AND\s+")
+#: A second predicate left inside a value: joined by ``and``, ``or``, ``&&`` or
+#: ``||``. The same look-behind as above keeps the search linear.
+_JOINED_PRED_RE = re.compile(
+    r"(?<!\s)\s+(?:and|or|&&|\|\|)\s+[A-Za-z_][A-Za-z0-9_]*(?:\s*(?:!=|<=|>=|=|<|>)|\s+IN\s*\()",
+    re.IGNORECASE,
+)
 _DURATION_RE = re.compile(r"^(?P<n>[0-9]+)(?P<unit>[dhms])\Z")
 _ISO_DURATION_RE = re.compile(
     r"^P(?:(?P<weeks>[0-9]+)W)?(?:(?P<days>[0-9]+)D)?"
@@ -239,6 +245,23 @@ def _normalize_log_level(value: str) -> str:
     return level
 
 
+def _reject_joined_predicate(raw_value: str, text: str) -> None:
+    """Refuse a value that holds a second predicate; it would match nothing."""
+    value = raw_value.strip()
+    quoted = (
+        len(value) >= 2
+        and value[0] == value[-1]
+        and value[0] in ("'", '"')
+        and value[0] not in value[1:-1]
+    )
+    if not quoted and _JOINED_PRED_RE.search(value):
+        raise QueryParseError(
+            f"unsupported connector in {text.strip()!r}: join predicates with "
+            "uppercase AND only (there is no OR); quote the value if the words "
+            "are part of it"
+        )
+
+
 def parse_predicate(text: str) -> Predicate:
     """Parse one ``where`` predicate — ``FIELD OP VALUE`` or ``FIELD IN (...)``."""
     in_match = _IN_PRED_RE.match(text)
@@ -248,7 +271,10 @@ def parse_predicate(text: str) -> Predicate:
             raise QueryParseError(
                 f"unknown filter field {dimension!r}; allowed: {', '.join(DIMENSIONS)}"
             )
-        values = tuple(_unquote(v) for v in in_match.group("vals").split(",") if v.strip())
+        items = [v for v in in_match.group("vals").split(",") if v.strip()]
+        for item in items:
+            _reject_joined_predicate(item, text)
+        values = tuple(_unquote(v) for v in items)
         if not values:
             raise QueryParseError(f"IN (...) requires at least one value: {text.strip()!r}")
         if dimension == "log_level":
@@ -268,6 +294,7 @@ def parse_predicate(text: str) -> Predicate:
             f"unknown filter field {dimension!r}; allowed: {', '.join(DIMENSIONS)}"
         )
     op = cmp_match.group("op")
+    _reject_joined_predicate(raw_value, text)
     value = _unquote(raw_value)
     if not value:
         raise QueryParseError(f"empty filter value in {text.strip()!r}")

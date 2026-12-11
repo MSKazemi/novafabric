@@ -56,7 +56,7 @@ def impact(
         raise typer.Exit(2)
     try:
         doc = json.loads(document.read_text())
-    except (json.JSONDecodeError, OSError) as exc:
+    except (ValueError, OSError, RecursionError) as exc:
         err_console.print(f"[red]Could not read document:[/red] {exc}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict) or not isinstance(doc.get("tool_calls"), list):
@@ -69,7 +69,7 @@ def impact(
             new_schema_path=new_schema,
             tool_calls=doc["tool_calls"],
         )
-    except (ValueError, TypeError) as exc:
+    except (ValueError, TypeError, RecursionError) as exc:
         err_console.print(f"[red]Invalid impact input:[/red] {exc}")
         raise typer.Exit(2) from exc
 
@@ -150,7 +150,7 @@ def track(
             raise typer.Exit(2)
         try:
             loaded[label] = json.loads(path.read_text())
-        except (json.JSONDecodeError, OSError) as exc:
+        except (ValueError, OSError, RecursionError) as exc:
             err_console.print(f"[red]Could not read {label}:[/red] {exc}")
             raise typer.Exit(2) from exc
 
@@ -293,25 +293,35 @@ def conformance(
     ] = False,
     verify: Annotated[
         str | None,
-        typer.Option("--verify", help="Check the recorded verdicts against a sealed digest."),
+        typer.Option(
+            "--verify",
+            metavar="DIGEST",
+            help=(
+                "Compare the digest of the recorded verdicts with DIGEST. "
+                "No signature or attestation is checked."
+            ),
+        ),
     ] = None,
     json_out: Annotated[
         bool,
         typer.Option("--json", help="Emit as JSON."),
     ] = False,
 ) -> None:
-    """Seal a capsule's recorded ADR-0128 conformance verdicts, or verify a seal.
+    """Seal a capsule's recorded ADR-0128 conformance verdicts, or compare their digest.
 
     Reuses the recorded ``schema_validation`` verdicts verbatim — nothing is re-validated here.
     The verdicts belong in the capsule facet and the **digest alone** in the signed attestation
     (``--predicate``), which is what leaves ``--verify`` two independent sources to compare: a
     check that recomputed from the object carrying the digest could never fail.
 
+    ``--verify`` compares digests only. It does not read or check an attestation or a
+    signature, so the result is as trustworthy as the place the supplied value came from.
+
     A call that declared no schema is counted as ``unchecked``, never as conforming — otherwise a
     capsule where nothing declared a schema would report perfect conformance.
 
     Sealing exits ``0`` whatever the counts (it records, it does not gate); ``--verify`` exits
-    ``1`` on a mismatch, because a broken seal is a finding. ``2`` is bad input.
+    ``1`` on a mismatch, because a changed record is a finding. ``2`` is bad input.
 
     \b
     Examples:
@@ -340,12 +350,15 @@ def conformance(
     if verify is not None:
         ok = verify_seal(seal.verdicts, verify)
         if json_out:
-            print(json.dumps({"verified": ok, "recomputed": seal.sealed_digest}, indent=2))
+            body = {"verified": ok, "checked": "digest", "recomputed": seal.sealed_digest}
+            print(json.dumps(body, indent=2))
         elif ok:
-            console.print(f"[green]Seal verified[/green] — {seal.sealed_digest}")
+            console.print(
+                f"[green]Digest matches the supplied value[/green] — {seal.sealed_digest}"
+            )
         else:
             console.print(
-                f"[red]Seal MISMATCH[/red]\n  sealed:     {verify}\n"
+                f"[red]Digest MISMATCH[/red]\n  supplied:   {verify}\n"
                 f"  recomputed: {seal.sealed_digest}"
             )
         raise typer.Exit(0 if ok else 1)

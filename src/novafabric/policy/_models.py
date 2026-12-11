@@ -27,7 +27,10 @@ class PolicyResource(BaseModel):
     asset_type: str | None = None  # "agent" | "tool" | "dataset" | "prompt" (kind == "asset")
     eval_score: float | None = None
     redaction_proof_present: bool = False
-    unsafe_skips: int = 0
+    unsafe_skips: int | None = 0  # None (Rego ``null``): could not be determined
+    # True when the operator passed --allow-unsafe-skips to the export; the count
+    # above stays the real one, so a policy can still refuse it.
+    unsafe_skips_waived: bool = False
     dataset_ref: str | None = None
     dataset_expires_at: datetime | None = None
     lineage: dict[str, Any] = {}

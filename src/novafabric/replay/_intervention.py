@@ -147,6 +147,10 @@ def load_intervention_spec(path: Path | None) -> InterventionSpec:
         raw = yaml.safe_load(path.read_text())
     except OSError as exc:
         raise InterventionSpecError(f"cannot read spec file: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        # A ValueError, not an OSError: a spec saved as UTF-16 (or a binary file
+        # passed by mistake) used to escape the CLI as a traceback.
+        raise InterventionSpecError(f"spec file is not readable text: {exc}") from exc
     except yaml.YAMLError as exc:
         raise InterventionSpecError(f"spec file is not valid YAML: {exc}") from exc
     if not isinstance(raw, dict):

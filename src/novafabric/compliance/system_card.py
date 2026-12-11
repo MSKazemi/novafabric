@@ -62,7 +62,11 @@ class SystemCardGenerator:
         ``lineage.jsonl`` (optional). Missing optional inputs degrade cleanly.
         Any of them that is present but unusable (a link, FIFO, directory)
         raises :class:`~novafabric._capsule_fs.CapsuleRequiredFileError`: a
-        signed card never states facts read from an empty stand-in.
+        signed card never states facts read from an empty stand-in. A
+        ``capsule.yaml`` that is not a YAML mapping, or an ``eval_result.json``
+        that is not a JSON object, raises :class:`SystemCardError`: a corrupt
+        input is not an absent one, so it is never signed as "run unknown" or
+        "no evaluation".
         """
         manifest = self._load_manifest(capsule_dir)
         models, providers = self._models_from_calls(capsule_dir)
@@ -123,8 +127,19 @@ class SystemCardGenerator:
             raise SystemCardError(
                 f"{capsule_dir} has no capsule.yaml; refusing to sign a card for an unknown run"
             )
-        data = yaml.safe_load(text) or {}
-        return data if isinstance(data, dict) else {}
+        try:
+            data = yaml.safe_load(text)
+        except yaml.YAMLError as exc:
+            raise SystemCardError(
+                f"{capsule_dir}/capsule.yaml is not valid YAML; refusing to sign a card from it"
+            ) from exc
+        if not isinstance(data, dict):
+            # An empty or non-mapping manifest used to become "run unknown" and was signed.
+            raise SystemCardError(
+                f"{capsule_dir}/capsule.yaml is not a YAML mapping; "
+                "refusing to sign a card for an unknown run"
+            )
+        return data
 
     def _models_from_calls(self, capsule_dir: Path) -> tuple[list[str], list[str]]:
         """Distinct models and providers named by ``model-calls.jsonl``, in first-seen order."""
@@ -156,10 +171,20 @@ class SystemCardGenerator:
         )
         if capsule_text is None:
             return None
+        # Present but corrupt is not absent: returning None here signed "no evaluation"
+        # for a run whose eval result could not be read (and a JSON list crashed on .get).
         try:
             data = json.loads(capsule_text)
-        except Exception:
-            return None
+        except ValueError as exc:
+            raise SystemCardError(
+                f"{capsule_dir}/eval_result.json is not valid JSON; "
+                "refusing to sign a card that omits its evaluation"
+            ) from exc
+        if not isinstance(data, dict):
+            raise SystemCardError(
+                f"{capsule_dir}/eval_result.json is not a JSON object; "
+                "refusing to sign a card that omits its evaluation"
+            )
         return {
             "suite_id": data.get("suite_id"),
             "passed": data.get("passed"),

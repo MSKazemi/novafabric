@@ -21,12 +21,13 @@ fabricated. The 24-hour-from-awareness bound is the outer bound this projection 
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 from pydantic import BaseModel
 
 from novafabric.compliance.export.models import CompletenessSummaryEntry
 from novafabric.compliance.export.provenance import EvidenceSource
+from novafabric.compliance.incident.clock import aware_utc
 from novafabric.compliance.incident.models import Incident
 
 _MISSING_REASON = "not_recorded_in_incident_store"
@@ -71,8 +72,12 @@ def build_dora_report(incident: Incident, *, now: datetime) -> DoraIncidentRepor
     :class:`DeadlineClock`. The anchor is the incident's ``aware_at`` (else ``occurred_at``); the
     three stage deadlines chain 24h → +72h → +1 month from it. ``overdue`` is ``now`` past the
     stage deadline. The report transmits nothing and judges nothing.
+
+    Raises:
+        ValueError: *now* is naive. ``astimezone`` would read it as the host's
+            local time and shift every ``overdue`` flag by the UTC offset.
     """
-    stamp = now.astimezone(timezone.utc)
+    stamp = aware_utc(now)
     anchor = incident.aware_at if incident.aware_at is not None else incident.occurred_at
 
     initial = anchor + timedelta(hours=_INITIAL_HOURS)

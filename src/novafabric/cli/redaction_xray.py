@@ -6,7 +6,10 @@ CLI/JSON half of feature F-06; the `ui/dashboard/` heat-overlay tree is future d
 
 Input is a JSON object with EITHER:
   {"fields":   [{"path": ..., "state": "clear|redacted|secret_scrubbed|never_captured|unknown"}]}
-  {"findings": [ raw MaskingPipeline finding records ]}   # adapted via field_states_from_findings
+  {"findings": [ raw MaskingPipeline finding records ]}   # or a redaction-proof.json
+
+A findings document may also carry ``masker_findings`` and ``masker_errors`` (ADR-0135);
+a field named by an error is ``unknown`` and listed as a masking failure.
 
 **No field value is ever printed** — the command surfaces field paths and states only
 (ADR-0174 §1). Any value handed in alongside a record is dropped by the projection.
@@ -21,6 +24,7 @@ from typing import Annotated, Optional
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from novafabric._capsule_fs import CapsuleRequiredFileError, read_required_capsule_member
 
@@ -75,7 +79,7 @@ def redaction_xray_cmd(
       nova redaction-xray xray.json
       nova redaction-xray xray.json --json --capsule-id run-42
     """
-    from novafabric.masking.xray import build_field_xray, field_states_from_findings
+    from novafabric.masking.xray import build_field_xray, build_proof_xray
 
     if capsule is not None:
         if document is not None:
@@ -107,7 +111,7 @@ def redaction_xray_cmd(
         capsule_id = capsule_id or str(doc.get("capsule_run_id") or capsule.name)
         # A capsule with zero findings is a real, meaningful result (nothing
         # sensitive was found) — not an error and not an empty document.
-        doc = {"findings": doc.get("findings", [])}
+        doc.setdefault("findings", [])
         document = None
     elif document is None:
         err_console.print(
@@ -130,10 +134,9 @@ def redaction_xray_cmd(
 
     try:
         if "findings" in doc:
-            records = field_states_from_findings(doc["findings"])
+            report = build_proof_xray(doc, capsule_id=capsule_id)
         else:
-            records = doc["fields"]
-        report = build_field_xray(records, capsule_id=capsule_id)
+            report = build_field_xray(doc["fields"], capsule_id=capsule_id)
     except (KeyError, ValueError, TypeError) as exc:
         err_console.print(f"[red]Invalid field/finding record:[/red] {exc}")
         raise typer.Exit(2) from exc
@@ -151,7 +154,19 @@ def redaction_xray_cmd(
     console.print(
         "  counts: " + "  ".join(f"{k}={v}" for k, v in report.counts.items())
     )
+    if report.masking_failures:
+        console.print(
+            f"  [red]masking FAILED on {len(report.masking_failures)} field(s) — "
+            "not verified as clean:[/red]"
+        )
+        for failure in report.masking_failures:
+            console.print(
+                f"  [red]x[/red] {escape(failure.path)}  "
+                f"(reason: {failure.reason}; action: {failure.action_taken})"
+            )
     for field in report.fields:
-        console.print(f"  {_MARK.get(field.state.value, '?')} {field.path}  ({field.state.value})")
+        console.print(
+            f"  {_MARK.get(field.state.value, '?')} {escape(field.path)}  ({field.state.value})"
+        )
 
     raise typer.Exit(0)

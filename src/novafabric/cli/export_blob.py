@@ -19,6 +19,7 @@ from typing import Annotated, Optional
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 console = Console()
 err_console = Console(stderr=True)
@@ -101,7 +102,9 @@ def export_blob_cmd(
             help=(
                 "Write members and manifest under WORM retention at the destination "
                 "(S3 Object Lock COMPLIANCE via the existing adapter; local dirs get "
-                "best-effort read-only files). Records the intent in the manifest."
+                "best-effort read-only files). Blobs already present are checked and "
+                "locked too; if one cannot be, it is listed and the exit code is 1. "
+                "Records the intent in the manifest."
             ),
         ),
     ] = False,
@@ -175,7 +178,11 @@ def export_blob_cmd(
         worm_retain_until,
     )
     from novafabric.export_blob.models import MANIFEST_FILENAME, WormIntent
-    from novafabric.export_blob.packing import CapsulePackError, CapsulePackLinkError
+    from novafabric.export_blob.packing import (
+        CapsulePackError,
+        CapsulePackLinkError,
+        DuplicateCapsuleIdError,
+    )
     from novafabric.export_blob.service import (
         ExportSelectionError,
         KeyringSigner,
@@ -222,7 +229,7 @@ def export_blob_cmd(
             worm=worm_intent,
             allow_unsafe_skips=allow_unsafe_skips,
         )
-    except (UnsafeSkipsExportError, CapsulePackLinkError) as exc:
+    except (UnsafeSkipsExportError, CapsulePackLinkError, DuplicateCapsuleIdError) as exc:
         # A capsule holding a symlink is refused like an unsafe-skips one:
         # nothing is written, and re-running will not change the answer.
         err_console.print(f"[red]Export refused:[/red] {exc}")
@@ -250,8 +257,16 @@ def export_blob_cmd(
     console.print(f"  export_id:    {manifest.export_id}")
     console.print(f"  batch_digest: {manifest.batch_digest}")
     console.print(f"  manifest:     {dest.rstrip('/')}/{MANIFEST_FILENAME}")
-    if worm_intent is not None:
-        console.print(f"  worm:         compliance until {worm_intent.retain_until}")
+    if manifest.worm is not None:
+        console.print(f"  worm:         compliance until {manifest.worm.retain_until}")
     console.print(
         "  verify with:  nova verify <export-manifest.json> --public-key <pem>"
     )
+    if result.unlocked:
+        err_console.print(
+            f"[red]Error:[/red] --worm was NOT applied to {len(result.unlocked)} of "
+            f"{result.written + result.skipped} member blob(s):"
+        )
+        for content_hash, reason in result.unlocked.items():
+            err_console.print(f"  {content_hash}: {escape(reason)}", soft_wrap=True)
+        raise typer.Exit(code=1)

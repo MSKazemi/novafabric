@@ -11,6 +11,7 @@ receipt builder, validated against captured output.
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timezone
 
 from novafabric.energy._receipt import (
@@ -26,12 +27,37 @@ from novafabric.energy._receipt import (
     MeasurementSource,
 )
 
+#: Slurm's ``NO_VAL64`` (``0xfffffffffffffffe``) and ``INFINITE64``
+#: (``0xffffffffffffffff``) from ``slurm.h``: sentinel values, not counter
+#: readings. A value at or above ``NO_VAL64`` is ~1.8e19 J (about 5 TWh) for one
+#: job, which no counter produced.
+_SLURM_NO_VAL64 = 0xFFFF_FFFF_FFFF_FFFE
+
+
+def _energy_value(text: str) -> float | None:
+    """One ``ConsumedEnergyRaw`` cell as joules, or ``None`` when it is not a reading.
+
+    ``float()`` accepts ``nan``, ``inf`` and negative numbers. None of them is
+    a measurement, and a receipt built from one is labelled ``measured`` /
+    ``direct_counter`` yet fails ``nova energy verify``'s own finite,
+    non-negative rule.
+    """
+    try:
+        value = float(text)
+    except ValueError:
+        return None
+    if not math.isfinite(value) or value < 0 or value >= _SLURM_NO_VAL64:
+        return None
+    return value
+
 
 def parse_sacct_energy(output: str) -> float | None:
     """Parse joules from ``sacct -P --format=ConsumedEnergyRaw,...`` output.
 
-    Returns the first non-empty ``ConsumedEnergyRaw`` value (joules), or ``None``
-    when the column is absent/empty (energy accounting not configured).
+    Returns the first ``ConsumedEnergyRaw`` value that is a reading (joules), or
+    ``None`` when the column is absent/empty (energy accounting not configured).
+    A cell that is not a finite, non-negative number below Slurm's ``NO_VAL64``
+    sentinel is skipped like a non-numeric one.
     """
     lines = [ln for ln in output.splitlines() if ln.strip()]
     if len(lines) < 2:
@@ -44,10 +70,9 @@ def parse_sacct_energy(output: str) -> float | None:
     for row in lines[1:]:
         fields = row.split("|")
         if col < len(fields) and fields[col].strip():
-            try:
-                return float(fields[col].strip())
-            except ValueError:
-                continue
+            value = _energy_value(fields[col].strip())
+            if value is not None:
+                return value
     return None
 
 

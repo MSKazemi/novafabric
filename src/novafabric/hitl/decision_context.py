@@ -59,7 +59,14 @@ from novafabric.hitl._records import (
     load_records,
     record_fail_open,
 )
-from novafabric.hitl.conversation import digest_turn, facet_from_capsule, resolve_turn
+from novafabric.hitl.conversation import (
+    Turn,
+    _parse_at,
+    digest_turn,
+    facet_from_capsule,
+    resolve_turn,
+)
+from novafabric.hitl.handoff import same_party
 
 RECORD_KEY = "decision_context"
 
@@ -198,6 +205,33 @@ class DecisionContextReceipt(BaseModel):
         """Recompute the Merkle root over ``shown_context`` in stored order."""
         return compute_context_root(self.shown_context)
 
+    def rendered_after_decision(self) -> list[int]:
+        """Indices of shown items whose ``rendered_at`` is later than ``decided_at``.
+
+        An item rendered after the decision was not on the surface the human
+        decided on, so a receipt listing one contradicts itself. Empty when
+        ``decided_at`` is absent: the receipt then claims no decision time, and
+        there is nothing to compare against (it is not a pass either — see
+        :attr:`ReceiptVerdict.shown_before_decision`). Equal instants are not
+        a contradiction.
+        """
+        if self.decided_at is None:
+            return []
+        decided = _parse_at(self.decided_at, field="decided_at")
+        return [
+            index
+            for index, item in enumerate(self.shown_context)
+            if _parse_at(item.rendered_at, field="rendered_at") > decided
+        ]
+
+
+class RenderedAfterDecisionError(AccountabilityRecordError):
+    """Raised when a shown item's ``rendered_at`` is later than ``decided_at``.
+
+    The receipt records what the human saw *when deciding*; an item that was
+    rendered only after the decision cannot have been part of that surface.
+    """
+
 
 # ── Construction ──────────────────────────────────────────────────────────
 
@@ -257,9 +291,13 @@ def build_decision_context(
     Raises the named validation errors for malformed input — this is the
     strict builder. Use :func:`record_decision_context` at a capture site that
     must never raise into the workload.
+
+    Raises:
+        RenderedAfterDecisionError: a shown item's ``rendered_at`` is later
+            than ``decided_at`` (it was not on the surface the human decided on).
     """
     items = list(shown_context)
-    return DecisionContextReceipt(
+    receipt = DecisionContextReceipt(
         turn_ref=turn_ref,
         shown_context=items,
         decision=decision,
@@ -269,6 +307,32 @@ def build_decision_context(
         decided_at=decided_at,
         nf086_approval_ref=nf086_approval_ref,
     )
+    late = receipt.rendered_after_decision()
+    if late:
+        raise RenderedAfterDecisionError(
+            f"shown_context item(s) {late} were rendered after decided_at; a receipt "
+            "records what the human saw when deciding"
+        )
+    return receipt
+
+
+def decider_matches_turn(receipt: DecisionContextReceipt, anchored: Turn | None) -> bool | None:
+    """Whether ``decided_by`` authored the human turn the receipt anchors to.
+
+    A receipt records the decision a human made *at* ``turn_ref``. When that
+    turn is a human turn, its author is the person who spoke there; a receipt
+    naming a different human as ``decided_by`` attributes the decision to
+    someone the thread says did not make it. Compared with
+    :func:`~novafabric.hitl.handoff.same_party` (NFKC + case-fold; fingerprint
+    refs by prefix).
+
+    Returns ``None`` — not checked, never a pass — when the turn does not
+    resolve or is an agent/system turn: such a turn names no human, so it
+    neither confirms nor contradicts ``decided_by``.
+    """
+    if anchored is None or anchored.role != "human":
+        return None
+    return same_party(anchored.author, receipt.decided_by)
 
 
 def record_decision_context(
@@ -280,9 +344,10 @@ def record_decision_context(
     Not recorded (capsule returned untouched) when the receipt is malformed,
     there is no conversation facet, its ``turn_ref`` does not resolve, a
     receipt already exists for that turn (one decision surface per turn keeps
-    ``nova hitl context show --turn`` unambiguous), or its stored root does not
-    match the shown items (a receipt that would fail its own verification is
-    not evidence).
+    ``nova hitl context show --turn`` unambiguous), its stored root does not
+    match the shown items, a shown item was rendered after ``decided_at``, or
+    ``turn_ref`` is a human turn authored by someone other than ``decided_by``
+    (a receipt that would fail its own verification is not evidence).
     """
     try:
         validated = (
@@ -292,6 +357,14 @@ def record_decision_context(
         )
         if validated.context_root != validated.recompute_root():
             return RecordOutcome(capsule, False, "context_root does not match shown_context")
+        if validated.rendered_after_decision():
+            return RecordOutcome(capsule, False, "shown_context item rendered after decided_at")
+        facet = facet_from_capsule(capsule)
+        anchored = resolve_turn(facet, validated.turn_ref) if facet is not None else None
+        if decider_matches_turn(validated, anchored) is False:
+            return RecordOutcome(
+                capsule, False, "decided_by is not the author of the human turn at turn_ref"
+            )
     except Exception as exc:  # noqa: BLE001 — fail-open is the contract (D7)
         return RecordOutcome(capsule, False, type(exc).__name__)
     return record_fail_open(
@@ -312,6 +385,12 @@ class ReceiptVerdict:
     stored_root: str
     recomputed_root: str
     duplicate_for_turn: bool = False
+    #: Indices of shown items rendered after ``decided_at``.
+    rendered_after_decision: tuple[int, ...] = ()
+    #: Whether ``decided_at`` was recorded, so the ordering could be checked.
+    decided_at_recorded: bool = False
+    #: ``decided_by`` vs the anchored turn's author (see :func:`decider_matches_turn`).
+    decider_is_turn_author: bool | None = None
 
     @property
     def root_matches(self) -> bool:
@@ -319,9 +398,26 @@ class ReceiptVerdict:
         return self.stored_root == self.recomputed_root
 
     @property
+    def shown_before_decision(self) -> bool | None:
+        """True when every item was rendered at or before ``decided_at``.
+
+        ``None`` when the receipt records no ``decided_at``: the ordering was
+        not checked, so it is reported as unknown, never as a pass.
+        """
+        if not self.decided_at_recorded:
+            return None
+        return not self.rendered_after_decision
+
+    @property
     def ok(self) -> bool:
-        """True only when every check passed."""
-        return self.turn_resolves and self.root_matches and not self.duplicate_for_turn
+        """True only when every check passed (an unchecked check is not a failure)."""
+        return (
+            self.turn_resolves
+            and self.root_matches
+            and not self.duplicate_for_turn
+            and self.shown_before_decision is not False
+            and self.decider_is_turn_author is not False
+        )
 
     def to_dict(self) -> dict[str, Any]:
         """Deterministic JSON-ready form."""
@@ -331,6 +427,9 @@ class ReceiptVerdict:
             "turn_resolves": self.turn_resolves,
             "root_matches": self.root_matches,
             "duplicate_for_turn": self.duplicate_for_turn,
+            "shown_before_decision": self.shown_before_decision,
+            "rendered_after_decision": list(self.rendered_after_decision),
+            "decider_is_turn_author": self.decider_is_turn_author,
             "stored_root": self.stored_root,
             "recomputed_root": self.recomputed_root,
             "ok": self.ok,
@@ -360,7 +459,9 @@ def verify_decision_contexts(capsule: Mapping[str, Any]) -> ContextVerification:
 
     Checks, per receipt: the ``turn_ref`` resolves to exactly one turn in the
     thread, the stored ``context_root`` equals the root recomputed from the
-    stored ``shown_context``, and no other receipt claims the same turn.
+    stored ``shown_context``, no other receipt claims the same turn, when
+    ``decided_at`` is recorded no shown item was rendered after it, and when
+    the anchored turn is a human turn its author is ``decided_by``.
     Malformed entries and a malformed conversation facet are defects.
     """
     loaded = load_records(capsule, RECORD_KEY, DecisionContextReceipt)
@@ -374,19 +475,26 @@ def verify_decision_contexts(capsule: Mapping[str, Any]) -> ContextVerification:
     counts: dict[str, int] = {}
     for _, rec in loaded.records:
         counts[rec.turn_ref] = counts.get(rec.turn_ref, 0) + 1
-    verdicts = [
-        ReceiptVerdict(
-            index=index,
-            turn_ref=rec.turn_ref,
-            turn_resolves=facet is not None
-            and resolve_turn(facet, rec.turn_ref) is not None
-            and rec.turn_ref not in dupes,
-            stored_root=rec.context_root,
-            recomputed_root=rec.recompute_root(),
-            duplicate_for_turn=counts[rec.turn_ref] > 1,
+    verdicts = []
+    for index, rec in loaded.records:
+        anchored = (
+            resolve_turn(facet, rec.turn_ref)
+            if facet is not None and rec.turn_ref not in dupes
+            else None
         )
-        for index, rec in loaded.records
-    ]
+        verdicts.append(
+            ReceiptVerdict(
+                index=index,
+                turn_ref=rec.turn_ref,
+                turn_resolves=anchored is not None,
+                stored_root=rec.context_root,
+                recomputed_root=rec.recompute_root(),
+                duplicate_for_turn=counts[rec.turn_ref] > 1,
+                rendered_after_decision=tuple(rec.rendered_after_decision()),
+                decided_at_recorded=rec.decided_at is not None,
+                decider_is_turn_author=decider_matches_turn(rec, anchored),
+            )
+        )
     return ContextVerification(
         verdicts=verdicts,
         defects=defects,

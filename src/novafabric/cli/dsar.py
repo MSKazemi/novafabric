@@ -12,16 +12,33 @@ as a JSON document; missing capsules are shown as ``gaps``, never raised (fail-o
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 dsar_app = typer.Typer(help="Read-only subject-rights (DSAR) assembly over sealed evidence.")
 console = Console()
 err_console = Console(stderr=True)
+
+#: The pseudonym ``nova subject-proof`` prints.
+_SUBJECT_HMAC = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+def _require_pseudonym(value: object) -> str:
+    """Return ``value`` if it has the pseudonym format, else exit 2 without echoing it."""
+    if not isinstance(value, str) or not _SUBJECT_HMAC.fullmatch(value):
+        err_console.print(
+            "subject_hmac must be 'sha256:' followed by 64 lowercase hex digits, "
+            "as printed by 'nova subject-proof'.",
+            style="red",
+        )
+        raise typer.Exit(2)
+    return value
 
 
 @dsar_app.command("assemble")
@@ -45,23 +62,22 @@ def assemble_cmd(
     from novafabric.compliance.governance.dsar import assemble_dsar
 
     if not document.exists():
-        err_console.print(f"[red]DSAR document not found:[/red] {document}")
+        err_console.print(f"[red]DSAR document not found:[/red] {escape(str(document))}")
         raise typer.Exit(2)
     try:
         doc = json.loads(document.read_text())
-    except (json.JSONDecodeError, OSError) as exc:
-        err_console.print(f"[red]Could not read DSAR document:[/red] {exc}")
+    except (ValueError, OSError, RecursionError) as exc:
+        err_console.print(f"[red]Could not read DSAR document:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict) or "subject_hmac" not in doc:
         err_console.print("[red]Document must be a JSON object with 'subject_hmac'.[/red]")
         raise typer.Exit(2)
+    subject_hmac = _require_pseudonym(doc["subject_hmac"])
 
     try:
-        pkg = assemble_dsar(
-            str(doc["subject_hmac"]), doc.get("records", []), gaps=doc.get("gaps", [])
-        )
+        pkg = assemble_dsar(subject_hmac, doc.get("records", []), gaps=doc.get("gaps", []))
     except (KeyError, ValueError, TypeError) as exc:
-        err_console.print(f"[red]Invalid DSAR record:[/red] {exc}")
+        err_console.print(f"[red]Invalid DSAR record:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
     if json_out:
@@ -76,9 +92,9 @@ def assemble_cmd(
         cats = ", ".join(cap.categories) if cap.categories else "-"
         purpose = f"  purpose={cap.purpose}" if cap.purpose else ""
         # categories rendered without "[...]", which rich would parse as markup.
-        console.print(f"  {cap.capsule_id}  categories: {cats}{purpose}")
+        console.print(escape(f"  {cap.capsule_id}  categories: {cats}{purpose}"))
     for gap in pkg.gaps:
-        console.print(f"  [yellow]gap:[/yellow] {gap} (capsule not reconstructable)")
+        console.print(f"  [yellow]gap:[/yellow] {escape(gap)} (capsule not reconstructable)")
 
     raise typer.Exit(0)
 
@@ -110,18 +126,21 @@ def sla_cmd(
     from novafabric.compliance.governance.dsar_sla import compute_dsar_sla
 
     if not document.exists():
-        err_console.print(f"[red]SLA document not found:[/red] {document}")
+        err_console.print(f"[red]SLA document not found:[/red] {escape(str(document))}")
         raise typer.Exit(2)
     try:
         doc = json.loads(document.read_text())
-    except (json.JSONDecodeError, OSError) as exc:
-        err_console.print(f"[red]Could not read SLA document:[/red] {exc}")
+    except (ValueError, OSError, RecursionError) as exc:
+        err_console.print(f"[red]Could not read SLA document:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict) or "request_open" not in doc or "fulfilled_at" not in doc:
         err_console.print(
             "[red]Document needs 'request_open' and 'fulfilled_at' (ISO 8601 UTC).[/red]"
         )
         raise typer.Exit(2)
+    subject_hmac = doc.get("subject_hmac")
+    if subject_hmac is not None:
+        subject_hmac = _require_pseudonym(subject_hmac)
 
     try:
         deadline_raw = doc.get("deadline")
@@ -129,10 +148,10 @@ def sla_cmd(
             request_open=datetime.fromisoformat(str(doc["request_open"])),
             fulfilled_at=datetime.fromisoformat(str(doc["fulfilled_at"])),
             deadline=(datetime.fromisoformat(str(deadline_raw)) if deadline_raw else None),
-            subject_hmac=doc.get("subject_hmac"),
+            subject_hmac=subject_hmac,
         )
     except (ValueError, TypeError) as exc:
-        err_console.print(f"[red]Invalid SLA input:[/red] {exc}")
+        err_console.print(f"[red]Invalid SLA input:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
     if json_out:

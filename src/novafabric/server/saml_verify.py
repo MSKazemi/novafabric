@@ -90,15 +90,23 @@ def _text(el: Any, path: str) -> str:
 
 
 def _parse_dt(value: str | None) -> datetime | None:
-    if not value:
+    """Parse a SAML time attribute; None only when the attribute is absent.
+
+    A value that is present but does not parse is rejected, never read as
+    absent: absent bounds skip the matching V5/V6 check, so treating a
+    malformed one as absent would disable the time rule it carries.
+    """
+    if value is None:
         return None
     from datetime import timezone
 
-    v = value.replace("Z", "+00:00")
+    v = value.strip().replace("Z", "+00:00")
     try:
         dt = datetime.fromisoformat(v)
-    except ValueError:
-        return None
+    except ValueError as exc:
+        raise SamlValidationError(
+            "time_malformed", "an assertion time attribute is not an ISO-8601 instant"
+        ) from exc
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
@@ -122,6 +130,8 @@ def _extract(assertion: Any, response_root: Any) -> ParsedAssertion:
     )
     recipient = scd.get("Recipient") if scd is not None else None
     in_response_to = scd.get("InResponseTo") if scd is not None else None
+    scd_not_before = _parse_dt(scd.get("NotBefore")) if scd is not None else None
+    scd_not_after = _parse_dt(scd.get("NotOnOrAfter")) if scd is not None else None
 
     attributes: dict[str, tuple[str, ...]] = {}
     for attr in assertion.findall("saml:AttributeStatement/saml:Attribute", _NSMAP):
@@ -154,6 +164,8 @@ def _extract(assertion: Any, response_root: Any) -> ParsedAssertion:
         in_response_to=in_response_to,
         status_code=status_code,
         attributes=attributes,
+        subject_not_before=scd_not_before,
+        subject_not_on_or_after=scd_not_after,
     )
 
 

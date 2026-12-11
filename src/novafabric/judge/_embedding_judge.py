@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import time
 import uuid
 from typing import TYPE_CHECKING, Any, Literal
@@ -8,6 +9,10 @@ from .models import JudgeResult
 
 if TYPE_CHECKING:
     pass  # nothing to import at type-check time; sentence-transformers is optional
+
+
+class EmbeddingJudgeError(ValueError):
+    """The similarity could not be computed (e.g. the encoder returned NaN)."""
 
 
 class EmbeddingJudge:
@@ -58,6 +63,14 @@ class EmbeddingJudge:
         else:
             similarity = self._jaccard_similarity(actual, expected)
             method = "token-jaccard (fallback)"
+
+        if not math.isfinite(similarity):
+            # A NaN compares False with the threshold, so it read as a "fail" with
+            # a NaN score that then poisons every average it enters.
+            raise EmbeddingJudgeError(
+                f"similarity via {method} is {similarity!r}, not a number: "
+                "the embeddings could not be compared, so there is no verdict"
+            )
 
         verdict: Literal["pass", "fail", "uncertain"]
         if similarity >= self.similarity_threshold:

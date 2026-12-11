@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,14 @@ from typing import Any
 import pytest
 import yaml
 
+from novafabric.capture.file_effects import (
+    FILE_EFFECTS_REF,
+    STATE_FILE,
+    FileEffectsRecord,
+    FileState,
+    parse_record,
+    render_record,
+)
 from novafabric.masking import MaskerSpec, MaskingPipeline
 from novafabric.masking._registry import LoadedMasker
 from novafabric.masking.examples import EmailMasker
@@ -34,6 +43,7 @@ from novafabric.pii.envelope import (
     read_capsule_file,
     render_value,
 )
+from novafabric.replay._fidelity import file_effects_check
 
 PEPPER = b"stage-pepper"
 S = "patient-0042"
@@ -259,3 +269,159 @@ def test_a_latin1_text_file_is_protected_not_skipped_as_binary(
     assert after.endswith(" écrit\n".encode("latin-1"))
     kr = _keyring(store_path)
     assert read_capsule_file(cap, "outputs/notes.txt", keyring=kr, run_id=RUN) == raw.decode("latin-1")
+
+
+# --- file-effects.json was rewritten as YAML, so no JSON reader could open it ---------
+
+
+def _file_effects(cap: Path, written: str) -> bytes:
+    record = FileEffectsRecord(
+        complete=True,
+        files=[
+            FileState(written, STATE_FILE, "sha256:" + "a" * 64, 12),
+            FileState("out/clean.txt", STATE_FILE, "sha256:" + "b" * 64, 3),
+        ],
+    )
+    raw = render_record(record).encode("utf-8")
+    (cap / FILE_EFFECTS_REF).write_bytes(raw)
+    return raw
+
+
+def test_file_effects_with_the_subject_stays_json(tmp_path: Path, store_path: Path) -> None:
+    cap = _bare_capsule(tmp_path)
+    _file_effects(cap, f"~/reports/{S}.csv")
+    findings, errors = _stage(store_path).run(cap, RUN)
+    assert findings == [] and errors == []
+
+    after = (cap / FILE_EFFECTS_REF).read_bytes()
+    assert S.encode() not in after
+    doc = json.loads(after)  # JSON, not YAML text
+    assert TOKEN_RE.search(doc["files"][0]["path"])
+    # The layout render_record writes, so the file reads like any other record.
+    assert after.decode("utf-8") == json.dumps(doc, indent=2, sort_keys=True) + "\n"
+    record = parse_record(after)
+    assert len(record.files) == 2
+    assert record.files[1].path == "out/clean.txt"
+    # A protected path names no file at replay: the record says it cannot be used.
+    assert record.complete is False
+    assert record.reason is not None and "redacted" in record.reason
+
+    # Same locators as before: the envelope opens under its field path.
+    kr = _keyring(store_path)
+    rendered = read_capsule_file(cap, FILE_EFFECTS_REF, keyring=kr, run_id=RUN)
+    assert rendered["files"][0]["path"] == f"~/reports/{S}.csv"
+    kr.close()
+
+
+def test_file_effects_without_pii_is_left_byte_identical(
+    tmp_path: Path, store_path: Path
+) -> None:
+    cap = _bare_capsule(tmp_path)
+    before = _file_effects(cap, "out/report.csv")
+    _, errors = _stage(store_path).run(cap, RUN)
+    assert errors == []
+    assert (cap / FILE_EFFECTS_REF).read_bytes() == before
+    assert not (cap / "redaction_manifest.json").exists()
+
+
+def test_malformed_file_effects_json_is_dropped_never_left_in_plaintext(
+    tmp_path: Path, store_path: Path
+) -> None:
+    cap = _bare_capsule(tmp_path)
+    (cap / FILE_EFFECTS_REF).write_text(
+        '{"schema": "novafabric.file-effects/1", "files": [{"path": "~/' + S
+    )
+    _, errors = _stage(store_path).run(cap, RUN)
+    assert (cap / FILE_EFFECTS_REF).read_bytes() == b""
+    assert errors and errors[-1]["action_taken"] == "drop"
+    assert errors[-1]["target_ref"] == FILE_EFFECTS_REF
+
+
+# --- a redacted file-effects.json stayed "complete", so replay judged nothing ---------
+
+
+def test_file_effects_with_the_subject_is_marked_incomplete(
+    tmp_path: Path, store_path: Path
+) -> None:
+    cap = _bare_capsule(tmp_path)
+    _file_effects(cap, f"~/reports/{S}.csv")
+    _stage(store_path).run(cap, RUN)
+    doc = json.loads((cap / FILE_EFFECTS_REF).read_bytes())
+    assert doc["complete"] is False
+    assert doc["reason"] == "the --pii-subject capture stage redacted this record at capture"
+    assert S not in doc["reason"]
+
+
+def test_file_effects_protected_in_mask_only_mode_is_marked_incomplete(
+    tmp_path: Path,
+) -> None:
+    """The DEK store is unavailable: the path is masked, and still marked unusable."""
+
+    def broken() -> DEKStore:
+        raise RuntimeError("no store")
+
+    cap = _bare_capsule(tmp_path)
+    _file_effects(cap, f"~/reports/{S}.csv")
+    stage = SubjectEnvelopeStage(S, pepper=PEPPER, dek_store_factory=broken)
+    stage.run(cap, RUN)
+    record = parse_record((cap / FILE_EFFECTS_REF).read_bytes())
+    assert S not in record.files[0].path
+    assert record.complete is False
+
+
+def test_a_clean_file_effects_record_keeps_complete_true(
+    tmp_path: Path, store_path: Path
+) -> None:
+    cap = _bare_capsule(tmp_path)
+    before = _file_effects(cap, "out/report.csv")
+    _stage(store_path).run(cap, RUN)
+    after = (cap / FILE_EFFECTS_REF).read_bytes()
+    assert after == before
+    assert parse_record(after).complete is True
+
+
+def test_another_json_file_is_not_given_complete_or_reason(
+    tmp_path: Path, store_path: Path
+) -> None:
+    """Only file-effects.json is marked; any other .json keeps the plain rewrite."""
+    cap = _bare_capsule(tmp_path)
+    (cap / "other.json").write_text(json.dumps({"owner": S}))
+    _stage(store_path).run(cap, RUN, targets=[("other.json", "artifact")])
+    doc = json.loads((cap / "other.json").read_text())
+    assert S not in doc["owner"]
+    assert set(doc) == {"owner"}
+
+
+def test_replay_does_not_call_a_redacted_record_equal(
+    tmp_path: Path, store_path: Path
+) -> None:
+    """The fail-open: a protected path never matches a replay write, so it was
+    counted "not touched (not judged)" and file_effects came out equal=True."""
+    cap = _bare_capsule(tmp_path)
+    _file_effects(cap, f"~/reports/{S}.csv")
+    _stage(store_path).run(cap, RUN)
+    data = (cap / FILE_EFFECTS_REF).read_bytes()
+    # The evidence digest binds the stored (redacted) bytes, as sealing does after
+    # the masking step, so only the record's own complete flag can refuse it.
+    manifest: dict[str, Any] = {
+        "run_id": RUN,
+        "capture_mode": "cli-wrapper",
+        "evidence_digests": {
+            FILE_EFFECTS_REF: {
+                "sha256": "sha256:" + hashlib.sha256(data).hexdigest(),
+                "size_bytes": len(data),
+            }
+        },
+    }
+    cwd, home = tmp_path / "work", tmp_path / "home"
+    cwd.mkdir()
+    home.mkdir()
+    check = file_effects_check(
+        cap, manifest, None, cwd=cwd, home=home, replay_writes=(set(), None)
+    ).as_dict()
+    assert check["equal"] is None
+    # Either guard may refuse first: the record's own complete=false flag ("…
+    # incomplete … redacted …") or replay's file-effects redaction guard
+    # ("redaction changed file-effects.json …"). Both must name redaction.
+    assert "redact" in check["note"]
+    assert "incomplete" in check["note"] or "cannot be resolved" in check["note"]

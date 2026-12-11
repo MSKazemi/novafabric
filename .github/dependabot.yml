@@ -20,9 +20,23 @@
 # and confirm each result is covered by a directory or directories entry.
 version: 2
 updates:
+  # Airflow pin of the synthetic DAG example (isolated demo environment only).
+  - package-ecosystem: "pip"
+    directory: "/examples/airflow-dag"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+
   # CI-only MCP SDK 2.x client (#244), hash-locked apart from uv.lock.
   - package-ecosystem: "pip"
     directory: "/.github/tools/mcp-client"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+
+  # The optional Airflow operators package.
+  - package-ecosystem: "uv"
+    directory: "/integrations/airflow"
     schedule:
       interval: "weekly"
       day: "monday"

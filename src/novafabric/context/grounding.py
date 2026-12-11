@@ -53,10 +53,10 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from novafabric.capture.events import RetrievedDocument, VectorRetrievalEvent
-from novafabric.context._refs import validate_digest, validate_id
+from novafabric.context._refs import reject_extra_content, validate_digest, validate_id
 
 SCHEMA_VERSION = "0.1.0"
 
@@ -109,6 +109,11 @@ class ChunkRef(BaseModel):
             return None
         return validate_digest(v, field="chunk.content_hash")
 
+    @model_validator(mode="after")
+    def _no_extra_content(self) -> ChunkRef:
+        reject_extra_content(self.model_extra, where="chunk")
+        return self
+
 
 class SpanGrounding(BaseModel):
     """One output span and the chunks claimed to support it (NF-112)."""
@@ -123,6 +128,11 @@ class SpanGrounding(BaseModel):
     @classmethod
     def _check_span_id(cls, v: object) -> str:
         return validate_id(v, field="span.span_id")
+
+    @model_validator(mode="after")
+    def _no_extra_content(self) -> SpanGrounding:
+        reject_extra_content(self.model_extra, where="span")
+        return self
 
 
 class GroundingMap(BaseModel):
@@ -147,6 +157,11 @@ class GroundingMap(BaseModel):
         if v is None:
             return None
         return validate_digest(v, field="grounding.corpus_pin_ref")
+
+    @model_validator(mode="after")
+    def _no_extra_content(self) -> GroundingMap:
+        reject_extra_content(self.model_extra, where="grounding")
+        return self
 
 
 # ── Construction from shipped events ──────────────────────────────────────

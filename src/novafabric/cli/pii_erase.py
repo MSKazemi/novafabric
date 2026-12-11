@@ -32,6 +32,7 @@ from rich.console import Console
 from rich.markup import escape
 
 from novafabric import _paths as _nf_paths
+from novafabric.cli.pii_erasure_queue import app as erasure_queue_app
 from novafabric.pii.dek import (
     ErasureDeferredReceipt,
     ErasureHeldReceipt,
@@ -57,6 +58,7 @@ app = typer.Typer(
     ),
     no_args_is_help=True,
 )
+app.add_typer(erasure_queue_app, name="erasure-queue")
 
 
 def _find_capsule_ids_for_subject(subject_id: str, capsule_dir: Path) -> list[str] | None:
@@ -151,7 +153,9 @@ def erase_cmd(
     outcome is appended to the audit log as an erasure.request event
     (subject hash only).
 
-    Exit codes: 0 = erased or deferred; 1 = failure (no DEK, store error);
+    Exit codes: 0 = erased or deferred; 1 = failure (no DEK, store error, or
+    the outcome's receipt or audit event could not be written -- the receipt
+    then goes to stdout and the error names which record is missing);
     3 = held by a legal hold (nothing erased).
 
     Scope: single data subject.
@@ -207,10 +211,22 @@ def erase_cmd(
 
     receipt_json = result.model_dump_json(indent=2)
 
+    # The DEK state has already changed (or been decided) and cannot be undone, so
+    # neither record may be lost to the other's failure: a receipt that cannot be
+    # written to --output goes to stdout instead, and the audit event is attempted
+    # either way. Either failure exits 1 after both were tried, never a traceback.
+    receipt_error: OSError | None = None
     if output is not None:
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(receipt_json, encoding="utf-8")
-    audit_erasure(subject_id, result, actor="cli-user", via="nova pii erase")
+        try:
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(receipt_json, encoding="utf-8")
+        except OSError as exc:
+            receipt_error = exc
+    audit_error: Exception | None = None
+    try:
+        audit_erasure(subject_id, result, actor="cli-user", via="nova pii erase")
+    except Exception as exc:  # noqa: BLE001 — the erasure itself cannot be undone
+        audit_error = exc
 
     if isinstance(result, ErasureReceipt):
         err_console.print(
@@ -234,8 +250,23 @@ def erase_cmd(
             soft_wrap=True,
         )
 
-    if output is None:
+    if output is None or receipt_error is not None:
         sys.stdout.write(receipt_json + "\n")
+    if receipt_error is not None:
+        err_console.print(
+            f"[red]✗[/red] The receipt could not be written to {escape(str(output))}: "
+            f"{escape(str(receipt_error))}. It was written to stdout instead; keep it.",
+            soft_wrap=True,
+        )
+    if audit_error is not None:
+        err_console.print(
+            "[red]✗[/red] The erasure.request audit event could not be appended: "
+            f"{escape(str(audit_error))}. The outcome above stands; the receipt is its "
+            "only record.",
+            soft_wrap=True,
+        )
+    if receipt_error is not None or audit_error is not None:
+        raise typer.Exit(code=1)
     if isinstance(result, ErasureHeldReceipt):
         raise typer.Exit(code=EXIT_HELD)
 

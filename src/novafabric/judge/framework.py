@@ -43,7 +43,8 @@ def aggregate_judgments(
     else:
         consensus = "uncertain"
 
-    consensus_score = sum(r.score for r in results) / len(results) if results else 0.5
+    scores = [r.score for r in results if r.score is not None]
+    consensus_score = sum(scores) / len(scores) if scores else None
 
     return AggregatedJudgment(
         run_id=run_id,
@@ -90,7 +91,7 @@ class JudgeFramework:
                         judge_id=type(judge).__name__,
                         judge_type="rule",
                         verdict="uncertain",
-                        score=0.5,
+                        score=None,
                         rationale=f"Judge failed: {exc}",
                         criteria="unknown",
                         actual_output=actual,
@@ -110,8 +111,16 @@ class JudgeFramework:
 
         Uses the kappa when the judgment carries one (several items), else the
         raw pairwise agreement of a single item. A single judge has nothing to
-        agree with and passes.
+        agree with and passes if it reached a verdict.
+
+        False when no judge reached a verdict (every result is ``uncertain``,
+        e.g. all judges raised or the endpoint was unreachable) or when the
+        judgment names no judge: judges that all failed do not "agree".
         """
+        if not judgment.judges:
+            return False
+        if judgment.results and all(r.verdict == "uncertain" for r in judgment.results):
+            return False
         if judgment.inter_judge_agreement is not None:
             return judgment.inter_judge_agreement >= self.kappa_threshold
         if judgment.raw_agreement is not None:

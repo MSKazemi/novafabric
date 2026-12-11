@@ -23,6 +23,7 @@ from typing import Annotated, Optional
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from novafabric.cli._output import emit_json
 
@@ -106,6 +107,17 @@ def provenance_card_cmd(
         transforms_from_capsule,
     )
 
+    # A missing capsule reads as "no lineage.jsonl", i.e. an empty transformHistory:
+    # a mistyped --from-capsule produced (and with --sign, signed) a card claiming
+    # the dataset was never transformed. Refuse it like a malformed --hash.
+    if from_capsule is not None and not from_capsule.is_dir():
+        console.print(
+            f"[red]✗[/red] --from-capsule {escape(str(from_capsule))} is not a capsule "
+            "directory — nothing is built or signed.",
+            markup=True,
+            highlight=False,
+        )
+        raise typer.Exit(code=2)
     transforms = transforms_from_capsule(from_capsule) if from_capsule else None
     try:
         card = build_card(

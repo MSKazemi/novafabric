@@ -76,20 +76,40 @@ class TestLLMJudgeAPIKeyCheck:
 
 
 class TestLLMJudgeAPIFailure:
-    def test_api_failure_returns_uncertain(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """When ALL API calls fail, verdict is uncertain and score is 0.5."""
+    def test_all_calls_failing_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """When ALL API calls fail, nothing was judged: no verdict and no score."""
         monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
         judge = LLMJudge("criteria", k_samples=2)
 
-        with patch("novafabric.judge._llm_judge.httpx.post", side_effect=Exception("connection refused")):
+        with patch(
+            "novafabric.judge._llm_judge.httpx.post",
+            side_effect=Exception("connection refused"),
+        ), pytest.raises(LLMJudgeAPIError, match="all 2 judge calls failed"):
+            judge.judge("actual output")
+
+    def test_one_failed_call_is_recorded_as_uncertain(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+        judge = LLMJudge("criteria", k_samples=3)
+
+        with patch(
+            "novafabric.judge._llm_judge.httpx.post",
+            side_effect=[Exception("reset"), _mock_response("pass"), _mock_response("pass")],
+        ):
             result = judge.judge("actual output")
 
-        assert result.verdict == "uncertain"
-        assert result.score == pytest.approx(0.5)
+        assert result.verdict == "pass"
+        assert result.metadata["sample_verdicts"] == ["uncertain", "pass", "pass"]
         assert "API call failed" in result.rationale
 
-    def test_http_error_response_returns_uncertain(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """HTTP 4xx/5xx raises, sample is recorded as uncertain."""
+    @pytest.mark.parametrize("k_samples", [0, -1])
+    def test_k_samples_below_one_is_refused(self, k_samples: int) -> None:
+        with pytest.raises(ValueError, match="k_samples"):
+            LLMJudge("criteria", k_samples=k_samples)
+
+    def test_http_error_response_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """HTTP 4xx/5xx on the only sample raises."""
         monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
         judge = LLMJudge("criteria", k_samples=1)
 
@@ -99,10 +119,10 @@ class TestLLMJudgeAPIFailure:
             "403 Forbidden", request=MagicMock(), response=MagicMock()
         )
 
-        with patch("novafabric.judge._llm_judge.httpx.post", return_value=mock_resp):
-            result = judge.judge("actual output")
-
-        assert result.verdict == "uncertain"
+        with patch(
+            "novafabric.judge._llm_judge.httpx.post", return_value=mock_resp
+        ), pytest.raises(LLMJudgeAPIError, match="403 Forbidden"):
+            judge.judge("actual output")
 
 
 class TestLLMJudgeMajorityVote:
@@ -189,6 +209,37 @@ class TestLLMJudgeMajorityVote:
             result = judge.judge("output")
 
         assert result.verdict == "pass"
+
+    @pytest.mark.parametrize(
+        ("content", "verdict"),
+        [
+            ("PASS", "pass"),
+            ("**Verdict:** pass.", "pass"),
+            ("Verdict: **PASS**", "pass"),
+            ("This output does not pass the criteria. Verdict: FAIL", "uncertain"),
+            ("The output does not PASS.", "uncertain"),
+            ("I cannot tell whether this should PASS", "uncertain"),
+            ("It passes some checks. Verdict: FAIL", "uncertain"),
+            ("It doesn't meet the bar.\nPASS", "uncertain"),
+            ("It does not fail.", "uncertain"),
+            ("The output does not meet the criteria.\nFAIL", "fail"),
+            ("This output fails the criteria.", "fail"),
+            ('"PASS"', "uncertain"),
+            ('```json\n{"rationale": "does not pass", "verdict": "fail"}\n```', "fail"),
+            ('```\n{"verdict": "pass", "rationale": "no failure found"}\n```', "pass"),
+        ],
+    )
+    def test_a_reply_that_is_not_plain_json_never_passes_in_doubt(
+        self, monkeypatch: pytest.MonkeyPatch, content: str, verdict: str
+    ) -> None:
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = {"choices": [{"message": {"content": content}}]}
+
+        with patch("novafabric.judge._llm_judge.httpx.post", return_value=mock_resp):
+            result = LLMJudge("criteria", k_samples=1).judge("output")
+
+        assert result.verdict == verdict
 
     def test_expected_output_included_in_prompt(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """When expected output is provided, prompt includes the reference."""

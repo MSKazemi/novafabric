@@ -1,0 +1,19 @@
+{
+  "signals": [
+    {
+      "signal": "erroneous_output",
+      "evidence_refs": [
+        "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ]
+    },
+    {
+      "signal": "generative_ai_output",
+      "evidence_refs": [
+        "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ]
+    },
+    {
+      "signal": "data_poisoning"
+    }
+  ]
+}

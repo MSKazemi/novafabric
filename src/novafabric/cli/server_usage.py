@@ -123,11 +123,22 @@ def usage_reconcile_cmd(
         return
 
     rep = result.report
+    bound = " — lower bound (scan truncated)" if rep.truncated else ""
     typer.echo(f"Capsule store: {rep.capsule_dir}")
-    typer.echo(f"  derived : {rep.derived_capsules} capsules, {rep.derived_bytes} bytes")
+    typer.echo(
+        f"  derived : {rep.derived_capsules} capsules, {rep.derived_bytes} bytes{bound}"
+    )
     typer.echo(f"  metered : {rep.metered_capsules} capsules, {rep.metered_bytes} bytes")
-    typer.echo(f"  drift   : {rep.drift_capsules:+d} capsules, {rep.drift_bytes:+d} bytes")
-    if rep.in_sync:
+    typer.echo(
+        f"  drift   : {rep.drift_capsules:+d} capsules, {rep.drift_bytes:+d} bytes{bound}"
+    )
+    if rep.truncated:
+        # Only a report-only run gets here (--apply refuses a truncated scan).
+        typer.echo(
+            "Derived usage is a lower bound (scan truncated at its entry budget): "
+            "the drift is not measurable and --apply is refused."
+        )
+    elif rep.in_sync:
         typer.echo("In sync — no adjustment needed.")
     elif result.applied:
         typer.echo(

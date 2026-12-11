@@ -17,6 +17,7 @@ documented follow-on — no capsule mutation, no capture-path change.
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 
 from pydantic import BaseModel
@@ -47,12 +48,19 @@ def attribute_spend(
     totals, the wasted fraction, and a per-status breakdown (keys sorted for byte-identical output).
     An empty input yields a safe all-zero attribution. Descriptive only — it does not judge whether
     the spend was justified.
+
+    Raises:
+        TypeError: a run is not a mapping.
+        ValueError: a run lacks a string ``run_id``/``status``, or its ``cost`` is missing,
+            negative, NaN or infinite.
     """
     productive_set = set(productive_statuses)
     by_status: dict[str, float] = {}
     total = 0.0
     productive = 0.0
     for run in runs:
+        if not isinstance(run, Mapping):
+            raise TypeError(f"each run must be an object, got {type(run).__name__}")
         run_id = run.get("run_id")
         status = run.get("status")
         if not isinstance(run_id, str) or not isinstance(status, str):
@@ -61,6 +69,10 @@ def attribute_spend(
         if not isinstance(raw_cost, (int, float)) or isinstance(raw_cost, bool):
             raise ValueError(f"run {run_id!r} is missing a numeric cost")
         cost = float(raw_cost)
+        # NaN passes `cost < 0` and then reports 0% wasted on a NaN total; infinity
+        # (`1e999` is valid JSON) makes wasted = inf - inf = NaN. Neither is a recorded cost.
+        if not math.isfinite(cost):
+            raise ValueError(f"run {run_id!r} has a non-finite cost {cost}")
         if cost < 0:
             raise ValueError(f"run {run_id!r} has negative cost {cost}")
 

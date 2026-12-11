@@ -5,7 +5,8 @@ capsule events and routes them to the configured accumulator backend.
 
 Local mode (default): :class:`DuckDBAccumulator`
 Scale mode: :class:`ClickHouseAccumulator` (activated when ``NOVA_CLICKHOUSE_URL``
-is set in the environment)
+is set in the environment; without the ``clickhouse`` extra installed the factory
+refuses to start instead of falling back to the in-memory store)
 
 cap-002 / ADR-0066 (Evidence Fabric v1.0)
 """

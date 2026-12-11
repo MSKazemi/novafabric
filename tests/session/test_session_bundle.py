@@ -561,6 +561,69 @@ class TestSessionIdTraversal:
         assert list(root.iterdir()) == []
 
 
+def _reforge_empty(src: Path, dst: Path) -> None:
+    """A self-consistent bundle whose session.json AND index list no members.
+
+    Every digest still matches (the capsule files stay listed in artifacts[]),
+    so before the empty-session check this verified PASSED with 0 members.
+    """
+    from novafabric.evidence.bundle import _canonical_manifest_hash
+
+    with zipfile.ZipFile(src) as zf:
+        manifest = json.loads(zf.read("session.json"))
+        index = json.loads(zf.read("session-bundle.json"))
+    manifest["member_runs"] = []
+    raw = json.dumps(manifest).encode()
+    digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+    index["members"] = []
+    index["session_manifest"]["sha256"] = digest
+    for art in index["artifacts"]:
+        if art["path"] == "session.json":
+            art["sha256"], art["size_bytes"] = digest, len(raw)
+    index.pop("manifest_hash")
+    index["manifest_hash"] = _canonical_manifest_hash(index)
+    _rezip(
+        src,
+        dst,
+        {"session.json": raw, "session-bundle.json": json.dumps(index).encode()},
+    )
+
+
+class TestEmptySessionBundle:
+    def test_memberless_bundle_fails_verification(
+        self, exported: tuple[str, Path, Path], tmp_path: Path
+    ) -> None:
+        _sid, _root, out = exported
+        empty = tmp_path / "empty.zip"
+        _reforge_empty(out, empty)
+        report = verify_session_bundle(empty)
+        assert not report.ok
+        assert report.members == 0
+        assert any("no members" in p for p in report.problems), report.problems
+        # Only the empty-session problem: every digest in the forgery is consistent.
+        assert len(report.problems) == 1, report.problems
+
+    def test_memberless_bundle_is_not_imported(
+        self, exported: tuple[str, Path, Path], tmp_path: Path
+    ) -> None:
+        _sid, _root, out = exported
+        empty = tmp_path / "empty.zip"
+        _reforge_empty(out, empty)
+        dest = tmp_path / "elsewhere" / "sessions"
+        with pytest.raises(SessionBundleError, match="no members"):
+            import_session_bundle(empty, root=dest)
+        assert [p.name for p in dest.iterdir()] == []
+
+    def test_a_one_member_bundle_still_verifies(self, tmp_path: Path) -> None:
+        """Edge: the check is "zero members", not "fewer than two"."""
+        sid, root, caps = build_session(tmp_path, run_ids=(RUN_1,))
+        out = tmp_path / "one.zip"
+        export_session_bundle(sid, out, root=root, capsule_base=caps)
+        report = verify_session_bundle(out)
+        assert report.ok, report.problems
+        assert report.members == 1
+
+
 class TestVerifyNeverRaises:
     def test_malformed_capsule_ref_is_a_problem_not_an_exception(
         self, exported: tuple[str, Path, Path], tmp_path: Path

@@ -94,6 +94,42 @@ class TestUnregisterAssetService:
         with pytest.raises(AssetNotFoundError):
             get_asset("unreg-tool", "1.0.0", db_path=db_path)
 
+    def test_nothing_is_deleted_when_the_audit_entry_cannot_be_written(
+        self,
+        registered_tool: dict,
+        db_path: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # A directory where the log file should be: every append fails.
+        blocked = tmp_path / "audit-is-a-directory"
+        blocked.mkdir()
+        monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(blocked))
+
+        with pytest.raises(OSError):
+            unregister_asset("unreg-tool", "1.0.0", actor="tester", db_path=db_path)
+
+        assert get_asset("unreg-tool", "1.0.0", db_path=db_path)["name"] == "unreg-tool"
+
+    def test_cli_reports_an_unwritable_audit_log_without_a_traceback(
+        self,
+        registered_tool: dict,
+        db_path: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        blocked = tmp_path / "audit-is-a-directory"
+        blocked.mkdir()
+        monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(blocked))
+
+        result = runner.invoke(
+            app, ["unregister", "unreg-tool@1.0.0", "--yes", "--db", str(db_path)]
+        )
+
+        assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit)
+        assert "Not unregistered" in result.output
+
     def test_removes_eval_results(
         self, registered_tool: dict, db_path: Path, audit_log_path: Path
     ) -> None:

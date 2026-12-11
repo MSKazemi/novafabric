@@ -156,6 +156,26 @@ def test_liability_invalid_fixtures_exit_2_and_do_not_write(capsule: Path, fixtu
     assert (capsule / "capsule.yaml").read_bytes() == before
 
 
+@pytest.mark.parametrize("target", ["chain", "manifest"])
+def test_a_deeply_nested_document_exits_2_not_a_traceback(
+    capsule: Path, tmp_path: Path, target: str
+) -> None:
+    nested = "[" * 100_000 + "]" * 100_000
+    chain = tmp_path / "c.json"
+    chain.write_text(nested if target == "chain" else "[]", encoding="utf-8")
+    if target == "manifest":
+        (capsule / "capsule.yaml").write_text(nested, encoding="utf-8")
+
+    result = runner.invoke(
+        app,
+        ["insurance", "liability", "show", "--capsule", str(capsule), "--chain", str(chain)],
+    )
+
+    assert result.exit_code == 2, result.output
+    assert isinstance(result.exception, SystemExit)
+    assert "nested too deeply" in _flat(result.output)
+
+
 def test_liability_write_requires_chain(capsule: Path) -> None:
     code, _ = _invoke("insurance", "liability", "show", "--capsule", str(capsule), "--write")
     assert code == 2
@@ -410,3 +430,97 @@ def test_run_id_resolution(capsule: Path, monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setenv("NOVAFABRIC_CAPSULE_DIR", str(capsule.parent))
     code, _ = _invoke("insurance", "liability", "show", "--capsule", "run_1")
     assert code == 0
+
+
+# ── misspelt keys ──────────────────────────────────────────────────────────
+
+
+_REF = "sha256:" + "c" * 64
+
+
+@pytest.mark.parametrize(
+    "chain_doc",
+    [
+        {"liability_chian": [{"role": "agent", "party_ref": _REF}]},
+        {},
+        None,
+        [{"role": "agent", "party_ref": _REF, "contribution_mraker": "recorded"}],
+        {"liability_chain": [{"role": "agent", "party_ref": _REF, "acted_as": _REF}]},
+    ],
+)
+def test_liability_misspelt_chain_exits_2_and_does_not_write(
+    capsule: Path, tmp_path: Path, chain_doc: Any
+) -> None:
+    before = (capsule / "capsule.yaml").read_bytes()
+    doc = tmp_path / "c.json"
+    doc.write_text(json.dumps(chain_doc))
+    code, out = _invoke(
+        "insurance",
+        "liability",
+        "show",
+        "--capsule",
+        str(capsule),
+        "--chain",
+        str(doc),
+        "--write",
+    )
+    assert code == 2 and "Invalid liability chain" in out
+    assert (capsule / "capsule.yaml").read_bytes() == before
+
+
+def test_liability_bare_list_chain_is_still_accepted(capsule: Path, tmp_path: Path) -> None:
+    doc = tmp_path / "c.json"
+    doc.write_text(json.dumps([{"role": "agent", "party_ref": _REF}]))
+    body = _json(
+        "insurance", "liability", "show", "--capsule", str(capsule), "--chain", str(doc)
+    )
+    assert body["liability_chain"][0]["party_ref"] == _REF
+
+
+def test_sla_unknown_term_key_exits_2(capsule: Path, tmp_path: Path) -> None:
+    terms = tmp_path / "t.json"
+    terms.write_text(
+        '{"metric":"availability","operator":"gte","threshold":"99.9","window":"m","units":"%"}'
+    )
+    code, out = _invoke(
+        "insurance", "sla", "verify", "--capsule", str(capsule), "--sla", str(terms),
+        "--observed", "99.2",
+    )
+    assert code == 2 and "unknown key" in _flat(out)
+
+
+@pytest.mark.parametrize(
+    "facts_doc",
+    [{"trigger_fact": []}, {"trigger_facts": [], "observation": {"error_rate": "0.07"}}],
+)
+def test_coverage_misspelt_facts_key_exits_2(
+    capsule: Path, tmp_path: Path, facts_doc: Any
+) -> None:
+    before = (capsule / "capsule.yaml").read_bytes()
+    facts = tmp_path / "f.json"
+    facts.write_text(json.dumps(facts_doc))
+    code, out = _invoke(*_cov(capsule, "--write", facts=str(facts)))
+    assert code == 2 and "unknown key" in _flat(out)
+    assert (capsule / "capsule.yaml").read_bytes() == before
+
+
+@pytest.mark.parametrize("key", ["exclusion", "parametric_trigger"])
+def test_coverage_misspelt_exclusions_key_exits_2(
+    capsule: Path, tmp_path: Path, key: str
+) -> None:
+    exclusions = tmp_path / "e.json"
+    exclusions.write_text(json.dumps({key: []}))
+    code, out = _invoke(
+        "insurance",
+        "coverage",
+        "check",
+        "--capsule",
+        str(capsule),
+        "--exclusions",
+        str(exclusions),
+        "--facts",
+        str(FIXTURES / "coverage-facts-valid.json"),
+        "--event-kind",
+        "erroneous_output",
+    )
+    assert code == 2 and "unknown key" in _flat(out)

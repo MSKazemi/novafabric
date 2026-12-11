@@ -36,7 +36,11 @@ same bounds as the YAML keys: an out-of-range value (`NOVAFABRIC_SERVER_PORT=999
 `Invalid server config`, naming the field. Secrets
 are **environment-only** and stripped from YAML: `NOVAFABRIC_POSTGRES_DSN`,
 `NOVAFABRIC_OFFLINE_KEY_PATH`, `NOVAFABRIC_SCIM_TOKEN` and `NOVAFABRIC_SERVER_TOKEN`
-(`server/config.py::load_config`). See [Server Deployment Guide — Scenario 2](server-deployment.md) for the
+(`server/config.py::load_config`). A key no setting reads — a misspelling such as `rate_limit:`
+for `rate_limits:`, or `oidc.issuer_ur` — is ignored, so its setting stays at the default; the
+loader logs a warning naming every such key path (never its value), and one for each secret key
+found in the YAML, and `nova doctor` server preflight reports them as `WARN`. A future release
+may refuse unknown keys. See [Server Deployment Guide — Scenario 2](server-deployment.md) for the
 Postgres backend and migration from SQLite.
 
 > **Local auth (ADR-0184, experimental — shipped 2026-07-16).** With OIDC
@@ -59,7 +63,7 @@ Postgres backend and migration from SQLite.
 | Backend | Status | Notes |
 |---|---|---|
 | OIDC (JWT Bearer + JWKS) | **experimental** | The primary team backend. Setup: [Server Deployment Guide — Scenario 3](server-deployment.md). JWKS cache flush: `nova server flush-jwks-cache`. [ADR-0018](../decisions.md) |
-| Offline ed25519 tokens | **experimental** | Air-gapped/CI/SLURM machine identity without an IdP. `nova server issue-token --subject worker-01 --roles reader,writer --expires-in 30d`; revoke with `nova server revoke-token <jti>`. Revocations are recorded in the `token_audit` table. |
+| Offline ed25519 tokens | **experimental** | Air-gapped/CI/SLURM machine identity without an IdP. `nova server issue-token --subject worker-01 --roles reader,writer --expires-in 30d`; revoke a token on the server with `POST /v0/admin/offline-tokens/{jti}/revoke` (admin; optional body `{"reason": "…"}`; idempotent; audited as `revoke_offline_token`) — the server checks its registry on every offline-token request, even when it holds only the `.pub`, and refuses the token if that store cannot be read. `nova server revoke-token <jti> --server URL` calls that route; without `--server` it only marks `<key-stem>-tokens.db` beside the key on the host where it runs, which a server elsewhere never reads. |
 | SCIM 2.0 provisioning | **experimental** | Off by default (endpoints 404). Enable with `NOVAFABRIC_SERVER_SCIM_ENABLED=1` **and** `NOVAFABRIC_SCIM_TOKEN`. `/scim/v2/*` per RFC 7644; all provisioning actions land in the append-only `scim_audit_events` table. [ADR-0139](../decisions.md) |
 | SAML 2.0 SSO | **experimental, opt-in** | SP metadata via `nova server saml-metadata`. `POST /v0/auth/saml/acs` consumes assertions only when `saml.experimental_acs_enabled: true` is set in `server.yaml` **and** `novafabric[saml]` (signxml + lxml, cleared the license gate in v0.73.0) is installed; otherwise it returns **501**. Even then a verified assertion is answered **501** `saml_session_unavailable`: the server cannot yet issue a session for a SAML login. NovaFabric never skips assertion signature verification. A Security-Architect review remains a pre-production blocking condition ([ADR-0138](../decisions.md) §D5). |
 | Device-grant demo flow | **off by default (endpoints 404)** | The RFC 8628 `/v0/auth/device/code\|token\|approve` flow is local/testing scaffolding whose HS256 tokens the real verifier never honours; `/approve` is unauthenticated. It stays unmounted unless you set `NOVAFABRIC_SERVER_DEMO_DEVICE_GRANT=1`. **Never enable it in production** — use OIDC or offline tokens instead. [ADR-0198](../decisions.md) |
@@ -304,8 +308,19 @@ registry schema change with no ROADMAP target).
   `<capsule-dir>/../registries/` and `./.novafabric/registries/` — refuses deletion (409 `legal_hold_active` / per-item
   `held`) and there is **no force override**. Honest limit: holds are
   registry-global today — one active hold freezes the whole delete
-  surface. Unexpired WORM locks refuse with 409 `worm_hold`. **NovaSeal-sealed
-  capsules (`.seal/` present) refuse with 409 `sealed_capsule`** unless
+  surface. Unexpired WORM locks refuse with 409 `worm_hold`, and so does a
+  `worm.db` row carrying a legal hold (`LocalWormAdapter.lock`) after its retention date. A
+  `retention-policy.yaml` that sets `deletion_mode: prohibited` in **any** registry (same
+  locations as holds) refuses with 409 `deletion_prohibited` (bulk: per-item `held`), and one
+  that cannot be read or validated refuses with 409 `retention_policy_unavailable`; no flag
+  overrides either. Registry-global, like holds, because these routes have no registry for a
+  capsule. `nova capsule delete` applies the same registry-global check (naming another
+  `--registry` does not sidestep it). The retention *window* (`retention_days`) is not applied
+  here: `nova capsule delete --registry` and `nova retention` apply it; `nova retention apply
+  -r <r>` reads only its own registry's policies. **NovaSeal-sealed
+  capsules (`.seal/` present) refuse with 409 `sealed_capsule`** — fail closed: any
+  `.seal` entry counts, including a regular file, a dangling symlink or one that cannot be
+  statted, so a broken seal never makes a capsule deletable — unless
   `NOVAFABRIC_ALLOW_SEALED_DELETE=1` (experimental; never overrides a hold or
   WORM). If a configured `worm.db` (any `registries/*/worm.db` under
   `$NOVAFABRIC_HOME`, `./.novafabric` or the capsule store's parent) exists but cannot be
@@ -323,7 +338,7 @@ registry schema change with no ROADMAP target).
   `legal_hold_active` and `nova hold list` shows an active
   `__corrupt__:<registry>` hold — repair or remove the damaged line before retrying.
 - **Order of checks and a runnable probe** (experimental, ADR-0206 P2): hold, then WORM, then
-  seal. The same function backs `DELETE /v0/capsules/{id}`, bulk delete and `nova serve`'s
+  retention policy (`deletion_mode`), then seal. The same function backs `DELETE /v0/capsules/{id}`, bulk delete and `nova serve`'s
   `DELETE /api/runs/{id}`. Against a throwaway directory (no server needed):
 
   ```python
@@ -432,8 +447,10 @@ Operating notes:
   list/get and the delivery log are `admin` or `auditor`; `reader`/`writer`
   have no access.
 - **SSRF guard (v0.98.0, works today).** A webhook URL whose host resolves to a
-  private, link-local, reserved, or unspecified address is **rejected at
-  create/update time** — the server refuses to be used as a probe of your
+  private, link-local, reserved, or unspecified address — or to any other
+  address that is not globally reachable, such as the shared address space
+  `100.64.0.0/10` (carrier-grade NAT, the Alibaba Cloud metadata service) — is
+  **rejected at create/update time** — the server refuses to be used as a probe of your
   internal network. The host is resolved and checked again before **every
   delivery attempt**, so a name that later resolves to an internal address
   (DNS rebinding) receives nothing: the attempt is recorded as failed, with the
@@ -466,6 +483,7 @@ Operating notes:
   never delays or fails ingest (bounded queue, drop-with-audit on overflow).
   Scheduled retries are in-memory (P1): rows left `pending`/`retrying` across
   a restart are not auto-resumed — redeliver them manually.
-- **Audit:** every lifecycle change, delivery attempt, and queue overflow
+- **Audit:** every lifecycle change, test ping and manual redelivery (each
+  under the requesting principal), delivery attempt, and queue overflow
   appends to the hash-chained audit log (and flows to SIEM export as
   `webhook.*` OCSF rows). The secret never appears in any audit entry.

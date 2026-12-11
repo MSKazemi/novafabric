@@ -80,7 +80,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Final, Protocol, TextIO
+from typing import Any, BinaryIO, Final, Protocol
 
 from novafabric.support_bundle._redact import (
     REDACTION_RULESET_VERSION,
@@ -319,6 +319,33 @@ def _canonical_json(d: dict[str, Any]) -> str:
 
 def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _recompute_entry_hash(record: dict[str, Any]) -> str:
+    """SHA-256 of *record*'s canonical JSON without its own ``entry_hash``."""
+    return _sha256(_canonical_json({k: v for k, v in record.items() if k != "entry_hash"}))
+
+
+def _last_object_line(data: bytes) -> str | None:
+    """The last line of *data* that parses as a JSON object, stripped, else ``None``.
+
+    Corrupt, non-UTF-8 and non-object lines are skipped, as ``AuditLog.append``
+    skips them when it picks the predecessor a new entry chains onto.
+    """
+    for raw in reversed(data.split(b"\n")):
+        try:
+            line = raw.decode("utf-8").strip()
+        except UnicodeDecodeError:
+            continue
+        if not line:
+            continue
+        try:
+            parsed: Any = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            return line
+    return None
 
 
 # --- source resolution ------------------------------------------------------
@@ -707,6 +734,24 @@ class _ChainVerifier:
                 f"{MAX_RETAINED_CHAIN_ERRORS} (count still exact)"
             )
 
+    def anchor(self, raw_line: str | None) -> None:
+        """Chain onto *raw_line*, the last entry before the walk starts.
+
+        For a follow that starts at EOF: the first new entry's ``prev_hash``
+        names the last entry already in the file. Without this anchor the walk
+        expected ``None`` and reported a prev_hash mismatch on every clean log.
+        The skipped entries themselves are not verified (that is ``export``).
+        A line that is not a JSON object anchors nothing.
+        """
+        if not self._enabled or raw_line is None:
+            return
+        try:
+            parsed: Any = json.loads(raw_line)
+        except json.JSONDecodeError:
+            return
+        if isinstance(parsed, dict):
+            self._prev_recomputed = _recompute_entry_hash(parsed)
+
     def reset(self, reason: str) -> None:
         """Restart the chain walk (e.g. after log rotation).
 
@@ -719,9 +764,25 @@ class _ChainVerifier:
             self._record_error(f"chain restarted: {reason} (continuity not verified)")
         self._prev_recomputed = None
 
+    def consume_bytes(self, raw: bytes, lineno: int) -> dict[str, Any] | None:
+        """Decode one raw line as UTF-8 and :meth:`consume` it. ``None`` = skip.
+
+        A line that is not UTF-8 (disk damage, a hand edit) is a chain error on
+        that line and the walk goes on, as in ``AuditLog.verify``. Reading the
+        file as text raised UnicodeDecodeError out of the whole export instead.
+        """
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            if self._enabled:
+                self._record_error(f"line {lineno}: not valid UTF-8 — {exc}")
+            return None
+        return self.consume(text, lineno)
+
     def consume(self, raw_line: str, lineno: int) -> dict[str, Any] | None:
         """Parse one raw line, advancing the chain. ``None`` = skip."""
-        stripped = raw_line.rstrip("\n")
+        # "\r\n" too: the file is read as bytes, so a CRLF copy keeps its "\r".
+        stripped = raw_line.rstrip("\r\n")
         if not stripped:
             return None
         try:
@@ -745,8 +806,7 @@ class _ChainVerifier:
                     f"line {lineno}: prev_hash mismatch "
                     f"(stored={stored_prev_hash!r}, expected={self._prev_recomputed!r})"
                 )
-            d_no_hash = {k: v for k, v in record.items() if k != "entry_hash"}
-            recomputed = _sha256(_canonical_json(d_no_hash))
+            recomputed = _recompute_entry_hash(record)
             if stored_entry_hash != recomputed:
                 self._record_error(
                     f"line {lineno}: entry_hash mismatch "
@@ -832,9 +892,10 @@ def export_entries(
     if not src_path.exists():
         return ExportResult(entries_exported=0, chain_errors=verifier.errors)
 
-    with src_path.open("r", encoding="utf-8") as fh:
+    # Bytes, decoded per line: one non-UTF-8 byte is a chain error on its own line.
+    with src_path.open("rb") as fh:
         for lineno, raw_line in enumerate(fh, start=1):
-            record = verifier.consume(raw_line, lineno)
+            record = verifier.consume_bytes(raw_line, lineno)
             if record is None:
                 continue
             if not _in_window(_parse_ts(record.get(ts_field)), since, until):
@@ -878,17 +939,25 @@ class _TailReader:
       record; it is held in a buffer and completed on a later cycle instead
       of being parsed as corrupt.
 
+    The file is read as bytes and each line is returned undecoded, so a line
+    that is not UTF-8 is the consumer's chain error on that line, never an
+    exception out of the reader, and a multibyte character split across two
+    writes is held with its partial line rather than decoded half-way.
+
     A file that does not exist yet is not an error: the reader waits for it,
     so a tailer can be started before the first audit event is ever written.
     """
 
     def __init__(self, path: Path) -> None:
         self._path = path
-        self._fh: TextIO | None = None
+        self._fh: BinaryIO | None = None
         self._identity: tuple[int, int] | None = None
-        self._pending = ""
+        self._pending = b""
         self.lineno = 0
         self.rotations = 0
+        #: The last complete JSON-object line skipped by a start at EOF, so the
+        #: chain walk can anchor on it; ``None`` when nothing was skipped.
+        self.skipped_last_line: str | None = None
 
     def _identity_of(self, path: Path) -> tuple[int, int] | None:
         try:
@@ -899,40 +968,51 @@ class _TailReader:
 
     def _open(self, *, from_start: bool) -> None:
         try:
-            fh = self._path.open("r", encoding="utf-8")
+            fh = self._path.open("rb")
         except OSError:
             return
         lineno = 0
+        skipped_last: str | None = None
         if not from_start:
             # Tail semantics: start at EOF, but count the lines skipped so an
-            # error names the file's real line number.
-            for chunk in iter(lambda: fh.read(1 << 20), ""):
-                lineno += chunk.count("\n")
+            # error names the file's real line number, and keep the last
+            # complete entry so the chain walk can anchor on it. An
+            # unterminated tail (a torn write) is never that entry: the writer
+            # terminates it and chains onto the entry before it.
+            carry = b""
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                lineno += chunk.count(b"\n")
+                complete, newline, carry = (carry + chunk).rpartition(b"\n")
+                if newline:
+                    skipped_last = _last_object_line(complete) or skipped_last
         self._fh = fh
+        self.skipped_last_line = skipped_last
         self._identity = self._identity_of(self._path)
-        self._pending = ""
+        self._pending = b""
         self.lineno = lineno
 
     def open_initial(self, *, from_start: bool) -> None:
         self._open(from_start=from_start)
 
-    def _drain(self) -> list[tuple[int, str]]:
+    def _drain(self) -> list[tuple[int, bytes]]:
         """Every complete line now available from the open handle, with its number."""
         if self._fh is None:
             return []
-        lines: list[tuple[int, str]] = []
+        lines: list[tuple[int, bytes]] = []
         while True:
             chunk = self._fh.readline()
             if not chunk:
                 break
             self._pending += chunk
-            if self._pending.endswith("\n"):
+            if self._pending.endswith(b"\n"):
                 self.lineno += 1
                 lines.append((self.lineno, self._pending))
-                self._pending = ""
+                self._pending = b""
         return lines
 
-    def read_available(self) -> tuple[list[tuple[int, str]], bool, list[tuple[int, str]]]:
+    def read_available(
+        self,
+    ) -> tuple[list[tuple[int, bytes]], bool, list[tuple[int, bytes]]]:
         """``(old_lines, rotated, new_lines)`` for this poll cycle.
 
         The lines of the file being followed come first; when it was rotated or
@@ -993,7 +1073,10 @@ def follow_entries(
 
     By default it starts at EOF (``tail`` semantics); ``from_start=True``
     replays the existing file first. Redaction, rendering and chain
-    verification are the same code paths as the one-shot export.
+    verification are the same code paths as the one-shot export. Starting at
+    EOF, the walk anchors on the last entry already in the file, so the first
+    new entry's ``prev_hash`` is checked against it; the skipped entries
+    themselves are not verified here (``nova audit-log export`` does that).
 
     *stop* is polled each cycle so a caller (or a test) can end the loop;
     *sleep* is injectable for the same reason. Both default to "run until
@@ -1015,6 +1098,8 @@ def follow_entries(
 
     reader = _TailReader(src_path)
     reader.open_initial(from_start=from_start)
+    # Starting at EOF: the next entry chains onto the last one we skipped.
+    verifier.anchor(reader.skipped_last_line)
     emitted = 0
 
     try:
@@ -1027,7 +1112,7 @@ def follow_entries(
                 if i == 1:  # the old file's tail is consumed before the restart
                     verifier.reset(f"{src_path.name} rotated or truncated")
                 for lineno, raw_line in batch:
-                    record = verifier.consume(raw_line, lineno)
+                    record = verifier.consume_bytes(raw_line, lineno)
                     if record is None:
                         continue
                     out.write(render_record(record, source=source, fmt=fmt) + "\n")

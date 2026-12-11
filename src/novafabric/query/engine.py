@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Protocol
 
+from novafabric.query.errors import QueryExecutionError, QueryParseError
 from novafabric.query.indexer import IndexRows
 from novafabric.query.model import LOG_LEVEL_RANKS, Predicate
 
@@ -240,12 +241,55 @@ def _rank_of(level: str | None) -> int | None:
     return LOG_LEVEL_RANKS.get(level)
 
 
+#: Dimensions that exist on model-call rows only. Score rows are indexed with
+#: ``model``/``model_id`` NULL (a score belongs to a run, not to one call), so
+#: no predicate on them can ever match a score row.
+_CALL_ONLY_DIMENSIONS: frozenset[str] = frozenset({"model", "model_id"})
+
+
+def check_score_predicates(predicates: tuple[Predicate, ...]) -> None:
+    """Refuse a model/model_id predicate on a query that aggregates scores.
+
+    Score rows carry no model, so ``where model = X`` with ``avg(score[f])``
+    matched no score row and the aggregate came back null, which read as "no
+    scores" rather than "this filter cannot apply to scores" (owner decision
+    A51, 2026-12-11).
+    """
+    for pred in predicates:
+        if pred.dimension in _CALL_ONLY_DIMENSIONS:
+            raise QueryParseError(
+                f"score rows have no model; filter scores by run or suite "
+                f"(got {pred.normalized()!r})"
+            )
+
+
+def _epoch_iso(epoch: float) -> str:
+    """RFC 3339 rendering of an epoch, for error messages only."""
+    try:
+        return datetime.fromtimestamp(epoch, timezone.utc).isoformat().replace("+00:00", "Z")
+    except (OverflowError, OSError, ValueError):
+        return repr(epoch)
+
+
 def _build_where(
     predicates: tuple[Predicate, ...],
     since_epoch: float | None,
     until_epoch: float,
 ) -> tuple[str, list[Any]]:
-    """Compose the WHERE clause from internal tokens only; values are bound."""
+    """Compose the WHERE clause from internal tokens only; values are bound.
+
+    A window whose start is not before its end (``since >= until``) can only
+    match nothing, and "0 rows" reads as "nothing happened". It is refused with
+    :class:`QueryExecutionError` instead. It happens with a typo'd timestamp, and
+    with a saved view that pairs a relative ``since`` (``30d``) with a fixed
+    ``until``: once ``now - 30d`` passes ``until`` the view went silently empty.
+    """
+    if since_epoch is not None and since_epoch >= until_epoch:
+        raise QueryExecutionError(
+            f"empty time window: since {_epoch_iso(since_epoch)} is not before "
+            f"until {_epoch_iso(until_epoch)} (until is exclusive), so no capsule "
+            "can match; widen the window or fix the timestamps"
+        )
     clauses: list[str] = ["created_at < ?"]
     params: list[Any] = [until_epoch]
     if since_epoch is not None:
@@ -365,8 +409,19 @@ class QueryIndex:
         predicates: tuple[Predicate, ...],
         since_epoch: float | None,
         until_epoch: float,
+        *,
+        for_aggregation: bool = False,
     ) -> list[dict[str, Any]]:
-        """Filtered score rows (dims + name/value), aggregation-ready."""
+        """Filtered score rows (dims + name/value), aggregation-ready.
+
+        ``for_aggregation=True`` is for callers that aggregate the score values
+        (``avg(score[x])``): a ``model``/``model_id`` predicate is then refused by
+        :func:`check_score_predicates` instead of silently yielding a null
+        aggregate. Run selection (the filter bar) leaves it ``False``: there a
+        model filter legitimately selects runs through their call rows.
+        """
+        if for_aggregation:
+            check_score_predicates(predicates)
         columns = _COLUMNS + ("name", "value")
         return self._fetch("scores", columns, predicates, since_epoch, until_epoch)
 

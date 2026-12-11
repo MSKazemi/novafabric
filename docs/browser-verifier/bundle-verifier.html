@@ -1,0 +1,849 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- No network: nothing may be loaded, fetched or submitted. Scripts and styles are inline only. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NovaFabric Evidence Bundle verifier (experimental)</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 52rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.45; }
+  label { display: block; margin-top: 1rem; font-weight: 600; }
+  textarea { width: 100%; font-family: monospace; }
+  button { margin-top: 1rem; padding: .4rem 1.2rem; }
+  #verdict { margin-top: 1.5rem; padding: .8rem 1rem; border: 2px solid; font-weight: 700; display: none; }
+  .good { border-color: #1a7f37; color: #1a7f37; }
+  .warn { border-color: #9a6700; color: #9a6700; }
+  .bad { border-color: #cf222e; color: #cf222e; }
+  li { overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<h1>Evidence Bundle verifier <small>(experimental)</small></h1>
+<p>Checks a NovaFabric Evidence Bundle (<code>.zip</code>) in this browser. Nothing is uploaded and
+nothing is fetched. A verifier is only as trustworthy as the copy you opened: get this file from a
+source you trust, not from whoever sent you the bundle.</p>
+
+<label for="bundle">Evidence Bundle</label>
+<input id="bundle" type="file" accept=".zip">
+<label for="keyfile">Signer public key you already trust (PEM, optional but needed to know who signed)</label>
+<input id="keyfile" type="file">
+<label for="keytext">or paste it</label>
+<textarea id="keytext" rows="4" spellcheck="false"></textarea>
+<button id="run" type="button">Verify</button>
+
+<div id="verdict" role="status"></div>
+<div id="details"></div>
+
+<script id="nf-verifier">
+"use strict";
+(() => {
+  // A port of novafabric.evidence.bundle_verify.verify_bundle_archive. Where this page cannot
+  // do what that function does, it answers "not_verified"; it never skips a check and passes.
+  const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;
+  const MAX_TOTAL_BYTES = 256 * 1024 * 1024;
+  const MAX_MANIFEST_BYTES = 64 * 1024 * 1024;
+  const MAX_MEMBERS = 100000;
+  const MAX_KEYS = 256;
+  const MAX_DEPTH = 200;
+  const MEMBERS_ENVELOPE = "attestations/bundle.intoto.json";
+  const MEMBERS_SIGNATURE = "signatures/bundle.sig";
+  const MEMBERS_CERTIFICATE = "signatures/bundle.cert";
+  const MEMBERS_FILES = new Set([MEMBERS_ENVELOPE, MEMBERS_SIGNATURE, MEMBERS_CERTIFICATE]);
+  const PREDICATE_RUN = "https://novafabric.io/runcapsule/v0";
+  const PREDICATE_LINEAGE = "https://novafabric.io/lineage/v0";
+  const PREDICATE_MEMBERS = "https://novafabric.io/evidence-bundle-members/v0";
+  const CAPSULE_COPY = "run-capsule/";
+  const NOT_CHECKED = [
+    "RFC 3161 timestamp: no token is validated and no time in the bundle is trusted",
+    "Transparency log (Sigstore / Rekor) entries and certificate chains or revocation",
+    "NovaSeal seals inside the capsule copy",
+    "Chain-of-custody and self-authentication blocks, and any admissibility status",
+    "JSON Schema conformance of the manifest or the capsule files",
+    "Whether the captured content is true, complete or free of secrets",
+  ];
+
+  class Unsupported extends Error {}   // this page cannot decide: never a pass
+  class Invalid extends Error {}       // the input is wrong
+
+  const subtle = () => {
+    if (!globalThis.crypto || !globalThis.crypto.subtle) {
+      throw new Unsupported("this browser exposes no WebCrypto here; nothing was verified");
+    }
+    return globalThis.crypto.subtle;
+  };
+  const encoder = new TextEncoder();
+  const utf8 = (bytes) => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+
+  function concat(parts) {
+    const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let at = 0;
+    for (const p of parts) { out.set(p, at); at += p.length; }
+    return out;
+  }
+  const equalBytes = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+  const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  const sha256 = async (bytes) => new Uint8Array(await subtle().digest("SHA-256", bytes));
+  const sha256Hex = async (bytes) => hex(await sha256(bytes));
+
+  function compareCodePoints(a, b) {
+    const x = Array.from(a), y = Array.from(b);
+    for (let i = 0; i < x.length && i < y.length; i++) {
+      const d = x[i].codePointAt(0) - y[i].codePointAt(0);
+      if (d) return d;
+    }
+    return x.length - y.length;
+  }
+  function comparePaths(a, b) {
+    const x = a.split("/"), y = b.split("/");
+    for (let i = 0; i < x.length && i < y.length; i++) {
+      const d = compareCodePoints(x[i], y[i]);
+      if (d) return d;
+    }
+    return x.length - y.length;
+  }
+
+  // ── JSON, kept close enough to Python to recompute its canonical hashes ──
+  class Num { constructor(raw) { this.raw = raw; } }
+
+  function parseJson(text) {
+    let i = 0;
+    const fail = (why) => { throw new Invalid(`invalid JSON at ${i}: ${why}`); };
+    const space = () => { while (" \t\n\r".includes(text[i]) && i < text.length) i++; };
+    const numberRe = /-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?/y;
+    function string() {
+      const start = i++;
+      while (i < text.length && text[i] !== '"') i += text[i] === "\\" ? 2 : 1;
+      if (i >= text.length) fail("unterminated string");
+      i++;
+      try { return JSON.parse(text.slice(start, i)); } catch { return fail("bad string"); }
+    }
+    function value(depth) {
+      if (depth > MAX_DEPTH) throw new Unsupported("JSON is nested too deeply to check");
+      space();
+      const c = text[i];
+      if (c === '"') return string();
+      if (c === "{") {
+        const out = new Map();
+        i++; space();
+        if (text[i] === "}") { i++; return out; }
+        for (;;) {
+          space();
+          if (text[i] !== '"') fail("expected a key");
+          const key = string();
+          if (out.has(key)) fail("duplicate key");
+          space();
+          if (text[i++] !== ":") fail("expected ':'");
+          out.set(key, value(depth + 1));
+          space();
+          const sep = text[i++];
+          if (sep === "}") return out;
+          if (sep !== ",") fail("expected ',' or '}'");
+        }
+      }
+      if (c === "[") {
+        const out = [];
+        i++; space();
+        if (text[i] === "]") { i++; return out; }
+        for (;;) {
+          out.push(value(depth + 1));
+          space();
+          const sep = text[i++];
+          if (sep === "]") return out;
+          if (sep !== ",") fail("expected ',' or ']'");
+        }
+      }
+      for (const [word, v] of [["true", true], ["false", false], ["null", null]]) {
+        if (text.startsWith(word, i)) { i += word.length; return v; }
+      }
+      numberRe.lastIndex = i;
+      const m = numberRe.exec(text);
+      if (!m) fail("unexpected input");
+      i += m[0].length;
+      return new Num(m[0]);
+    }
+    const result = value(0);
+    space();
+    if (i !== text.length) fail("trailing data");
+    return result;
+  }
+
+  const quote = (s) => JSON.stringify(s).replace(/[\u007f-￿]/g,
+    (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+
+  /** json.dumps(value, sort_keys=True, separators=(",", ":")). */
+  function canonical(v) {
+    if (v === null) return "null";
+    if (v === true) return "true";
+    if (v === false) return "false";
+    if (typeof v === "string") return quote(v);
+    if (v instanceof Num) {
+      if (!/^-?[0-9]{1,4000}$/.test(v.raw)) {
+        throw new Unsupported("a non-integer number cannot be canonicalised here; use nova verify");
+      }
+      return v.raw === "-0" ? "0" : v.raw;
+    }
+    if (Array.isArray(v)) return "[" + v.map(canonical).join(",") + "]";
+    const keys = [...v.keys()].sort(compareCodePoints);
+    return "{" + keys.map((k) => quote(k) + ":" + canonical(v.get(k))).join(",") + "}";
+  }
+  const canonicalHash = async (v) => "sha256:" + await sha256Hex(encoder.encode(canonical(v)));
+
+  const isMap = (v) => v instanceof Map;
+  const asList = (v) => (Array.isArray(v) ? v : []);
+  const get = (m, k) => (isMap(m) && m.has(k) ? m.get(k) : null);
+  const bare = (d) => (typeof d === "string" ? d.replace(/^sha256:/, "") : "");
+  function truthy(v) {
+    if (v === null || v === false || v === "") return false;
+    if (v instanceof Num) return Number(v.raw) !== 0;
+    if (Array.isArray(v)) return v.length > 0;
+    if (isMap(v)) return v.size > 0;
+    return true;
+  }
+
+  // ── ZIP. Stricter than Python: anything ambiguous or unfamiliar is refused ──
+  const CRC_TABLE = new Uint32Array(256).map((_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  function crc32(bytes) {
+    let c = 0xffffffff;
+    for (const b of bytes) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+
+  async function inflate(data, size) {
+    if (typeof DecompressionStream !== "function") {
+      throw new Unsupported("this browser cannot decompress ZIP members");
+    }
+    let stream;
+    try { stream = new DecompressionStream("deflate-raw"); }
+    catch { throw new Unsupported("this browser cannot decompress raw deflate"); }
+    const reader = new Blob([data]).stream().pipeThrough(stream).getReader();
+    const parts = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > size) { await reader.cancel(); throw new Invalid("member exceeds its declared size"); }
+      parts.push(value);
+    }
+    return concat(parts);
+  }
+
+  /** {names, files: Map name -> {size, data|null}, duplicates}; data null means damaged. */
+  async function readZip(buf) {
+    const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    const u16 = (o) => view.getUint16(o, true);
+    const u32 = (o) => view.getUint32(o, true);
+    let end = -1;
+    for (let o = buf.length - 22; o >= 0 && o >= buf.length - 22 - 65535; o--) {
+      if (u32(o) === 0x06054b50) { end = o; break; }
+    }
+    if (end < 0 || end + 22 + u16(end + 20) !== buf.length) throw new Invalid("not a readable ZIP");
+    const count = u16(end + 10), cdSize = u32(end + 12), cdOffset = u32(end + 16);
+    if (count === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+      throw new Unsupported("ZIP64 archives are not supported here; use nova verify");
+    }
+    if (u16(end + 4) || u16(end + 6) || u16(end + 8) !== count || cdOffset + cdSize !== end) {
+      throw new Invalid("inconsistent ZIP directory (split archive or extra data)");
+    }
+    if (count > MAX_MEMBERS) throw new Unsupported("too many archive members to check here");
+    const entries = [];
+    let at = cdOffset, declared = 0;
+    for (let n = 0; n < count; n++) {
+      if (at + 46 > end || u32(at) !== 0x02014b50) throw new Invalid("bad ZIP directory entry");
+      const flags = u16(at + 8), method = u16(at + 10), crc = u32(at + 16);
+      const csize = u32(at + 20), size = u32(at + 24), offset = u32(at + 42);
+      const nameLen = u16(at + 28), extraLen = u16(at + 30), commentLen = u16(at + 32);
+      const next = at + 46 + nameLen + extraLen + commentLen;
+      if (next > end) throw new Invalid("truncated ZIP directory");
+      if (flags & 0x41) throw new Unsupported("encrypted archive members cannot be checked");
+      for (let x = at + 46 + nameLen; x + 4 <= at + 46 + nameLen + extraLen; x += 4 + u16(x + 2)) {
+        if (u16(x) === 0x0001 || u16(x) === 0x7075) {
+          throw new Unsupported("ZIP64 or alternate-name extra fields are not supported here");
+        }
+      }
+      const rawName = buf.subarray(at + 46, at + 46 + nameLen);
+      if (!(flags & 0x800) && rawName.some((b) => b > 0x7f)) {
+        throw new Unsupported("non-UTF-8 member names are not supported here");
+      }
+      let name;
+      try { name = utf8(rawName); } catch { throw new Invalid("member name is not UTF-8"); }
+      if (name.includes("\0")) throw new Invalid("member name contains NUL");
+      declared += size;
+      entries.push({ name, rawName, method, crc, csize, size, offset });
+      at = next;
+    }
+    if (at !== end) throw new Invalid("ZIP directory has unlisted data");
+    if (declared > MAX_TOTAL_BYTES) {
+      throw new Unsupported("the bundle is too large to check in a browser; use nova verify");
+    }
+    const files = new Map(), duplicates = new Set();
+    let previousEnd = 0;
+    for (const e of [...entries].sort((a, b) => a.offset - b.offset)) {
+      const o = e.offset;
+      if (o < previousEnd || o + 30 > cdOffset || u32(o) !== 0x04034b50) {
+        throw new Invalid("overlapping or missing member header");
+      }
+      const start = o + 30 + u16(o + 26) + u16(o + 28);
+      previousEnd = start + e.csize;
+      if (previousEnd > cdOffset) throw new Invalid("member data runs past the archive");
+      if (!equalBytes(buf.subarray(o + 30, o + 30 + u16(o + 26)), e.rawName) || u16(o + 8) !== e.method) {
+        throw new Invalid("member header differs from the ZIP directory");
+      }
+    }
+    for (const e of entries) {
+      const start = e.offset + 30 + u16(e.offset + 26) + u16(e.offset + 28);
+      const stored = buf.subarray(start, start + e.csize);
+      let data = null;
+      if (e.method !== 0 && e.method !== 8) {
+        throw new Unsupported(`compression method ${e.method} is not supported here`);
+      }
+      try {
+        const out = e.method === 0 ? stored : await inflate(stored, e.size);
+        if (out.length === e.size && crc32(out) === e.crc) data = out;
+      } catch (err) {
+        if (err instanceof Unsupported) throw err;
+      }
+      if (files.has(e.name)) duplicates.add(e.name);
+      files.set(e.name, { size: e.size, data });
+    }
+    return { names: new Set(files.keys()), files, duplicates: [...duplicates] };
+  }
+
+  // ── keys and signatures ──
+  const SPKI_PREFIX = "302a300506032b6570032100";
+
+  function base64(text) {
+    if (typeof text !== "string" || text.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(text)) {
+      throw new Invalid("not base64");
+    }
+    return Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+  }
+
+  async function loadKey(der) {
+    if (der.length !== 44 || !hex(der).startsWith(SPKI_PREFIX)) {
+      throw new Invalid("public key is not ed25519");
+    }
+    const key = await subtle().importKey("spki", der, { name: "Ed25519" }, false, ["verify"]);
+    return { key, fingerprint: "sha256:" + await sha256Hex(der) };
+  }
+
+  const PEM = /-----BEGIN PUBLIC KEY-----([A-Za-z0-9+/=\s]+?)-----END PUBLIC KEY-----/g;
+  const pemDer = (body) => base64(body.replace(/\s+/g, ""));
+
+  async function certificateKey(bytes) {
+    const text = utf8(bytes).trim();
+    const blocks = [...text.matchAll(PEM)];
+    if (blocks.length !== 1 || blocks[0][0] !== text) throw new Invalid("not one PEM public key");
+    return loadKey(pemDer(blocks[0][1]));
+  }
+
+  /** Fingerprints of the caller's keys. A key that was given and cannot be used is an error. */
+  async function trustedFingerprints(text) {
+    if (!text || !text.trim()) return null;
+    const blocks = [...text.matchAll(PEM)];
+    if (!blocks.length) throw new Invalid("the trusted key holds no PUBLIC KEY block");
+    if (blocks.length > MAX_KEYS) throw new Invalid("too many trusted keys");
+    const out = new Set();
+    for (const b of blocks) out.add((await loadKey(pemDer(b[1]))).fingerprint);
+    return out;
+  }
+
+  async function requireEd25519() {
+    try {
+      await subtle().generateKey({ name: "Ed25519" }, false, ["sign", "verify"]);
+    } catch (err) {
+      if (err instanceof Unsupported) throw err;
+      throw new Unsupported("this browser has no Ed25519 in WebCrypto; no signature can be checked");
+    }
+  }
+
+  function pae(type, body) {
+    const t = encoder.encode(type);
+    return concat([encoder.encode(`DSSEv1 ${t.length} `), t, encoder.encode(` ${body.length} `), body]);
+  }
+
+  // ── capsule root (evidence/merkle.py root_over_files) ──
+  async function capsuleRoot(files, version) {
+    const leaves = [];
+    for (const [path, data] of files) {
+      if (version === 2) {
+        const p = encoder.encode(path);
+        const len = new Uint8Array(4);
+        new DataView(len.buffer).setUint32(0, p.length);
+        leaves.push(await sha256(concat([Uint8Array.of(2), len, p, await sha256(data)])));
+      } else {
+        leaves.push(await sha256(concat([Uint8Array.of(0), data])));
+      }
+    }
+    async function node(lo, hi) {
+      if (hi - lo === 1) return leaves[lo];
+      let mid = 1;
+      while (mid * 2 < hi - lo) mid *= 2;
+      return sha256(concat([Uint8Array.of(1), await node(lo, lo + mid), await node(lo + mid, hi)]));
+    }
+    return hex(leaves.length ? await node(0, leaves.length) : await sha256(new Uint8Array(0)));
+  }
+
+  // ── statements and subjects ──
+  function predicateRunId(statement) {
+    const id = get(get(statement, "predicate"), "run_id");
+    return typeof id === "string" && id && !id.includes("/") && id !== "." && id !== ".." ? id : null;
+  }
+  const statementDigests = (statement) => new Set(asList(get(statement, "subject"))
+    .map((e) => get(get(e, "digest"), "sha256"))
+    .filter((d) => typeof d === "string").map(bare));
+  const sameSet = (a, b) => a.size === b.size && [...a].every((v) => b.has(v));
+
+  function subjectProblem(statement, att, capsuleHashes) {
+    if (!isMap(statement)) return "statement is not a JSON object";
+    const label = get(att, "predicate_type");
+    if (truthy(label) && get(statement, "predicateType") !== label) {
+      return "statement predicateType differs from the manifest entry";
+    }
+    const digests = new Set();
+    for (const entry of asList(get(statement, "subject"))) {
+      const d = get(get(entry, "digest"), "sha256");
+      if (typeof d !== "string") return "statement subject has no sha256 digest";
+      digests.add(bare(d));
+    }
+    const expected = new Set(asList(get(att, "subject_hashes"))
+      .filter((h) => typeof h === "string").map(bare));
+    if (!digests.size || !sameSet(digests, expected)) {
+      return "statement subject differs from manifest subject_hashes";
+    }
+    if (get(statement, "predicateType") === PREDICATE_RUN
+        && ![...digests].every((d) => capsuleHashes.has(d))) {
+      return "run subject differs from manifest subject.capsule_hash";
+    }
+    return "";
+  }
+
+  async function contentProblem(statement, names, read, copies) {
+    const type = get(statement, "predicateType");
+    const digests = statementDigests(statement);
+    const runId = predicateRunId(statement);
+    try {
+      if (type === PREDICATE_RUN) {
+        let prefix = CAPSULE_COPY;
+        if (runId && [...names].some((n) => n.startsWith(`${CAPSULE_COPY}${runId}/`))) {
+          prefix = `${CAPSULE_COPY}${runId}/`;
+        }
+        const members = [...names]
+          .filter((n) => n.startsWith(prefix) && !n.endsWith("/"))
+          .map((n) => [n.slice(prefix.length), read(n)])
+          .sort((a, b) => comparePaths(a[0], b[0]));
+        if (!members.length) return `the bundle has no capsule copy under ${prefix}`;
+        let matches = false;
+        for (const v of [2, 1]) matches = matches || digests.has(await capsuleRoot(members, v));
+        if (!matches) return `the capsule copy under ${prefix} does not hash to the signed subject`;
+        copies.push(prefix);
+      } else if (type === PREDICATE_LINEAGE) {
+        const candidates = runId ? [`lineage-subgraph/${runId}/edges.jsonl`] : [];
+        candidates.push("lineage-subgraph/edges.jsonl");
+        const present = candidates.filter((c) => names.has(c));
+        if (present.length !== 1) {
+          return `expected one lineage edges.jsonl for this run, found ${present.length}`;
+        }
+        if (!digests.has(await sha256Hex(read(present[0])))) {
+          return `${present[0]} does not hash to the signed subject`;
+        }
+      }
+    } catch (err) {
+      if (err instanceof Unsupported) throw err;
+      return `cannot read the signed content (${err.message})`;
+    }
+    return "";
+  }
+
+  function runIdProblem(statement, labels) {
+    if (get(statement, "predicateType") !== PREDICATE_RUN) return "";
+    const signed = predicateRunId(statement);
+    if (signed === null) return "";
+    for (const d of statementDigests(statement)) {
+      const label = labels.has(d) ? labels.get(d) : null;
+      if (label !== null && label !== signed) {
+        return "manifest subject.run_id differs from the run_id the run statement signs";
+      }
+    }
+    return "";
+  }
+
+  async function membersStatementProblem(statement, path, sig, report) {
+    if (get(statement, "predicateType") !== PREDICATE_MEMBERS) return "";
+    if (path !== MEMBERS_ENVELOPE || get(sig, "signature_path") !== MEMBERS_SIGNATURE
+        || get(sig, "certificate_path") !== MEMBERS_CERTIFICATE) {
+      return "a members statement is not at its fixed paths";
+    }
+    if (report.membersPredicate !== null) return "more than one members statement";
+    const predicate = get(statement, "predicate");
+    if (!isMap(predicate)) return "members statement has no predicate object";
+    const members = get(predicate, "members");
+    if (!isMap(members) || ![...members.values()].every((v) => typeof v === "string")) {
+      return "members statement has no {path: sha256} members map";
+    }
+    if (typeof get(predicate, "manifest_core_sha256") !== "string") {
+      return "members statement has no manifest_core_sha256";
+    }
+    if (!sameSet(new Set([bare(await canonicalHash(members))]), statementDigests(statement))) {
+      return "members statement subject differs from the digest of its members map";
+    }
+    return "";
+  }
+
+  function unsignedClaims(manifest, signedRuns) {
+    const raw = get(manifest, "subject");
+    const entries = Array.isArray(raw) ? raw : raw !== null ? [raw] : [];
+    const problems = [], seen = new Set();
+    for (const entry of entries) {
+      const hash = get(entry, "capsule_hash");
+      if (typeof hash !== "string") { problems.push("a manifest subject entry has no capsule_hash"); continue; }
+      const run = signedRuns.find((r) => r.digests.has(bare(hash)));
+      const path = get(entry, "capsule_path_in_bundle");
+      if (!run) {
+        problems.push("a manifest subject is not covered by a verified signed run statement");
+      } else if (entry.has("run_id") && entry.get("run_id") !== run.runId) {
+        problems.push("a manifest subject run_id differs from the signed run_id");
+      } else if (path !== null && path !== run.prefix) {
+        problems.push("a manifest subject capsule_path_in_bundle differs from the signed copy");
+      }
+      if (seen.has(bare(hash))) problems.push("a manifest subject is listed more than once");
+      seen.add(bare(hash));
+    }
+    if (!entries.length && signedRuns.length) {
+      problems.push("manifest.json has no subject for the signed run statements");
+    }
+    if (manifest.has("run_id") && !signedRuns.some((r) => r.runId === manifest.get("run_id"))) {
+      problems.push("manifest run_id is not a run any verified run statement signs");
+    }
+    return problems;
+  }
+
+  // ── recipe steps 1, 3 and 4 ──
+  async function checkSignatures(manifest, read, names, trusted) {
+    const r = {
+      manifestHashOk: false, checked: 0, unsigned: [], badSignatures: [], badSubjects: [],
+      fingerprints: [], notTrusted: [], errors: [], signedMembers: new Set(),
+      membersPredicate: null, membersPromised: false,
+    };
+    const stored = get(manifest, "manifest_hash");
+    if (!truthy(stored)) {
+      r.errors.push("manifest.json has no manifest_hash");
+    } else {
+      const work = new Map(manifest);
+      work.delete("manifest_hash");
+      r.manifestHashOk = stored === await canonicalHash(work);
+    }
+    let attestations = get(manifest, "attestations");
+    if (!Array.isArray(attestations)) {
+      r.errors.push("manifest attestations is not a list");
+      attestations = [];
+    }
+    if (!attestations.length) r.errors.push("the bundle lists no attestations");
+    const byEnvelope = new Map();
+    for (const s of asList(get(manifest, "signatures"))) {
+      if (typeof get(s, "envelope_path") === "string") byEnvelope.set(get(s, "envelope_path"), s);
+    }
+    const subject = get(manifest, "subject");
+    const subjects = Array.isArray(subject) ? subject : [subject];
+    const capsuleHashes = new Set(), labels = new Map();
+    for (const s of subjects) {
+      const h = get(s, "capsule_hash");
+      if (typeof h !== "string") continue;
+      if (h) capsuleHashes.add(bare(h));
+      if (s.has("run_id")) labels.set(bare(h), s.get("run_id"));
+    }
+    const copies = [], signedRuns = [];
+    for (const att of attestations) {
+      const path = get(att, "path");
+      if (!isMap(att) || typeof path !== "string") {
+        r.errors.push("an attestation entry is not an object with a string path");
+        continue;
+      }
+      const sig = byEnvelope.get(path);
+      if (!sig) { r.unsigned.push(path); continue; }
+      const certPath = get(sig, "certificate_path");
+      const detached = get(sig, "signature_path");
+      if (!names.has(path) || typeof certPath !== "string" || !names.has(certPath)) {
+        r.badSignatures.push(`${path} (envelope or certificate missing)`);
+        continue;
+      }
+      let statement, fingerprint;
+      try {
+        const envelope = parseJson(utf8(read(path)));
+        const signature = base64(get(asList(get(envelope, "signatures"))[0], "sig"));
+        const type = get(envelope, "payloadType");
+        if (typeof type !== "string") throw new Invalid("envelope has no payloadType");
+        const payload = base64(get(envelope, "payload"));
+        const cert = await certificateKey(read(certPath));
+        const good = await subtle().verify({ name: "Ed25519" }, cert.key, signature, pae(type, payload));
+        if (!good) throw new Invalid("DSSE signature verification failed");
+        if (truthy(detached)) {
+          if (typeof detached !== "string" || !names.has(detached) || !equalBytes(read(detached), signature)) {
+            throw new Invalid("detached signature differs from the envelope signature");
+          }
+        }
+        statement = parseJson(utf8(payload));
+        fingerprint = cert.fingerprint;
+      } catch (err) {
+        if (err instanceof Unsupported) throw err;
+        r.badSignatures.push(`${path} (${err.message || err.name})`);
+        continue;
+      }
+      r.checked++;
+      if (!r.fingerprints.includes(fingerprint)) r.fingerprints.push(fingerprint);
+      const isTrusted = trusted === null || trusted.has(fingerprint);
+      if (!isTrusted) r.notTrusted.push(path);
+      const problem = subjectProblem(statement, att, capsuleHashes)
+        || await contentProblem(statement, names, read, copies)
+        || runIdProblem(statement, labels)
+        || await membersStatementProblem(statement, path, sig, r);
+      if (problem) { r.badSubjects.push(`${path} (${problem})`); continue; }
+      if (isTrusted) {
+        for (const m of [path, certPath, detached]) if (typeof m === "string") r.signedMembers.add(m);
+      }
+      const type = get(statement, "predicateType");
+      if (type === PREDICATE_RUN) {
+        signedRuns.push({
+          runId: predicateRunId(statement), digests: statementDigests(statement),
+          prefix: copies[copies.length - 1],
+        });
+        const predicate = get(statement, "predicate");
+        if (isMap(predicate) && predicate.has("members_statement")) r.membersPromised = true;
+      } else if (type === PREDICATE_LINEAGE && isTrusted) {
+        const id = predicateRunId(statement);
+        for (const c of ["lineage-subgraph/edges.jsonl", `lineage-subgraph/${id}/edges.jsonl`]) {
+          if (names.has(c)) r.signedMembers.add(c);
+        }
+      } else if (type === PREDICATE_MEMBERS && isTrusted) {
+        r.membersPredicate = get(statement, "predicate");
+      }
+    }
+    r.badSubjects.push(...unsignedClaims(manifest, signedRuns));
+    const uncovered = [...names].filter((n) => n.startsWith(CAPSULE_COPY) && !n.endsWith("/")
+      && !copies.some((p) => n.startsWith(p))).sort(compareCodePoints);
+    if (uncovered.length) {
+      r.badSubjects.push(`${uncovered.length} file(s) under ${CAPSULE_COPY} are not in a capsule `
+        + `copy that a verified run attestation signs (first: ${uncovered[0]})`);
+    }
+    if (!r.notTrusted.length) {
+      for (const n of names) if (copies.some((p) => n.startsWith(p))) r.signedMembers.add(n);
+    }
+    return r;
+  }
+
+  async function checkMembers(manifest, report, digestOf, names) {
+    const files = [...names].filter((n) => !n.endsWith("/"));
+    const predicate = report.membersPredicate;
+    if (predicate === null) {
+      if (report.membersPromised) {
+        return { problems: ["the run statement names a members statement but none verified"],
+                 signed: false, unsigned: [] };
+      }
+      const unsigned = files.filter((n) => !report.signedMembers.has(n) && n !== "manifest.json")
+        .sort(compareCodePoints);
+      return { problems: [], signed: false, unsigned: ["manifest.json", ...unsigned] };
+    }
+    const members = predicate.get("members");
+    const expected = new Set(files.filter((n) => n !== "manifest.json" && !MEMBERS_FILES.has(n)));
+    const problems = [];
+    for (const n of expected) {
+      if (!members.has(n)) problems.push(`${n} is not covered by the signed members statement`);
+      else if (await digestOf(n) !== members.get(n)) {
+        problems.push(`${n} differs from the digest the members statement signs`);
+      }
+    }
+    for (const n of members.keys()) {
+      if (!expected.has(n)) problems.push(`${n} is listed in the members statement but missing`);
+    }
+    const core = new Map(manifest);
+    core.delete("manifest_hash");
+    for (const [key, field] of [["artifacts", "path"], ["attestations", "path"],
+                                ["signatures", "envelope_path"]]) {
+      if (Array.isArray(core.get(key))) {
+        core.set(key, core.get(key).filter((e) => !MEMBERS_FILES.has(get(e, field))));
+      }
+    }
+    if (await canonicalHash(core) !== predicate.get("manifest_core_sha256")) {
+      problems.push("manifest.json fields differ from what the members statement signs");
+    }
+    return { problems, signed: !problems.length, unsigned: [] };
+  }
+
+  async function run(bytes, trustedText) {
+    if (bytes.length > MAX_ARCHIVE_BYTES) {
+      throw new Unsupported("the bundle is too large to check in a browser; use nova verify");
+    }
+    await requireEd25519();
+    const trusted = await trustedFingerprints(trustedText).catch((err) => {
+      if (err instanceof Unsupported) throw err;
+      throw new Unsupported(`the trusted key cannot be used, so nothing was verified: ${err.message}`);
+    });
+    const { names, files, duplicates } = await readZip(bytes);
+    const entry = files.get("manifest.json");
+    if (!entry) throw new Invalid("the archive has no manifest.json: not an Evidence Bundle");
+    if (entry.size > MAX_MANIFEST_BYTES) throw new Unsupported("manifest.json is too large to check");
+    if (!entry.data) throw new Invalid("manifest.json is damaged");
+    const manifest = parseJson(utf8(entry.data));
+    if (!isMap(manifest)) throw new Invalid("manifest.json is not a JSON object");
+
+    const read = (name) => {
+      const data = files.get(name) && files.get(name).data;
+      if (!data) throw new Invalid(`${name}: damaged or missing archive member`);
+      return data;
+    };
+    const digests = new Map();
+    const digestOf = async (name) => {
+      if (!digests.has(name)) {
+        const data = files.get(name).data;
+        digests.set(name, data ? "sha256:" + await sha256Hex(data) : "unreadable");
+      }
+      return digests.get(name);
+    };
+
+    const raw = asList(get(manifest, "artifacts"));
+    const modified = [], missing = [], listed = new Set(["manifest.json"]);
+    for (const art of raw) {
+      if (!isMap(art)) continue;
+      const path = get(art, "path");
+      if (typeof path !== "string" || !names.has(path)) { missing.push(String(path)); continue; }
+      listed.add(path);
+      if (await digestOf(path) !== get(art, "sha256")) modified.push(path);
+    }
+    const unlisted = [...names].filter((n) => !listed.has(n)).sort(compareCodePoints);
+    const s = await checkSignatures(manifest, read, names, trusted);
+    const m = await checkMembers(manifest, s, digestOf, names);
+
+    const signaturesOk = s.checked > 0 && !s.unsigned.length && !s.badSignatures.length;
+    const ok = !modified.length && !missing.length && !unlisted.length && !duplicates.length
+      && s.manifestHashOk && signaturesOk && !s.badSubjects.length && !s.notTrusted.length
+      && !s.errors.length && !m.problems.length;
+    const verdict = !ok ? "failed" : m.signed ? "passed" : "passed_signed_content_only";
+    const signerTrust = s.checked === 0 ? "none"
+      : trusted === null ? "unanchored" : s.notTrusted.length ? "untrusted" : "anchored";
+
+    // A check is "ok" only if it ran over something; otherwise it is not_checked.
+    const check = (name, failed, ran) => ({ name, status: failed ? "failed" : ran ? "ok" : "not_checked" });
+    const checks = [
+      check("Listed artifact digests", modified.length > 0, raw.length > 0 && !missing.length),
+      check("All listed artifacts present", missing.length > 0, raw.length > 0),
+      check("No unlisted or duplicate files", unlisted.length + duplicates.length > 0, true),
+      check("manifest_hash matches the manifest", !s.manifestHashOk, true),
+      check("Attestation signatures", s.badSignatures.length + s.unsigned.length > 0, s.checked > 0),
+      check("Attestation subjects match the bundle's content", s.badSubjects.length > 0, signaturesOk),
+      check("Every file is covered by the signed members statement", m.problems.length > 0, m.signed),
+      check("Signer is the trusted key you gave", s.notTrusted.length > 0,
+            trusted !== null && signaturesOk),
+    ];
+    const problems = [
+      ...modified.map((p) => `artifact modified: ${p}`),
+      ...missing.map((p) => `artifact missing: ${p}`),
+      ...unlisted.map((p) => `file not in manifest: ${p}`),
+      ...duplicates.map((p) => `duplicate archive member: ${p}`),
+      ...(s.manifestHashOk ? [] : ["manifest_hash does not match the manifest"]),
+      ...s.badSignatures.map((p) => `bad signature: ${p}`),
+      ...s.unsigned.map((p) => `unsigned attestation: ${p}`),
+      ...s.badSubjects.map((p) => `subject: ${p}`),
+      ...s.notTrusted.map((p) => `signer is not a trusted key: ${p}`),
+      ...s.errors,
+      ...m.problems.map((p) => `members: ${p}`),
+    ];
+    const notChecked = [...NOT_CHECKED];
+    if (trusted === null) notChecked.unshift("Who signed: no trusted key was given");
+    const token = files.get("manifest.dsse.tsr");
+    return {
+      verdict, signerTrust, checks, problems, notChecked, unsignedMembers: m.unsigned,
+      fingerprints: s.fingerprints, hasTimestampToken: Boolean(token && token.size > 0),
+    };
+  }
+
+  /** Never throws: any error is a verdict that is not a pass. */
+  async function verifyBundle(bytes, trustedText) {
+    try {
+      return await run(bytes, trustedText);
+    } catch (err) {
+      return {
+        verdict: err instanceof Invalid ? "failed" : "not_verified",
+        signerTrust: "none", checks: [], problems: [String(err.message || err)],
+        notChecked: ["Everything: verification did not complete"], unsignedMembers: [],
+        fingerprints: [], hasTimestampToken: false,
+      };
+    }
+  }
+
+  globalThis.NovaBundleVerifier = { verifyBundle };
+  if (typeof document === "undefined") return;
+
+  const $ = (id) => document.getElementById(id);
+  let generation = 0;
+  const clear = () => {
+    generation++;
+    $("verdict").style.display = "none";
+    $("verdict").textContent = "";
+    $("details").replaceChildren();
+  };
+  function section(title, items) {
+    if (!items.length) return;
+    const h = document.createElement("h2"), ul = document.createElement("ul");
+    h.textContent = title;
+    for (const item of items) {
+      const li = document.createElement("li");
+      li.textContent = item;
+      ul.append(li);
+    }
+    $("details").append(h, ul);
+  }
+  function headline(result) {
+    const unpinned = result.signerTrust !== "anchored";
+    if (result.verdict === "failed") return ["bad", "FAILED"];
+    if (result.verdict === "not_verified") return ["bad", "NOT VERIFIED: this page could not check the bundle"];
+    let text = result.verdict === "passed" ? "PASSED" : "PASSED: signed content only";
+    if (unpinned) text += ". Signer NOT checked: this shows internal consistency, not who made it";
+    return [unpinned || result.verdict !== "passed" ? "warn" : "good", text];
+  }
+  for (const id of ["bundle", "keyfile", "keytext"]) $(id).addEventListener("input", clear);
+  $("run").addEventListener("click", async () => {
+    clear();
+    const mine = generation;
+    const file = $("bundle").files[0];
+    if (!file) return;
+    $("verdict").className = "warn";
+    $("verdict").style.display = "block";
+    $("verdict").textContent = "Checking…";
+    let result;
+    try {
+      const keyFile = $("keyfile").files[0];
+      let keys = $("keytext").value;
+      if (keyFile) {
+        const fromFile = await keyFile.text();
+        // An empty key file must not silently mean "no key".
+        keys += "\n" + (fromFile.trim() ? fromFile : "empty key file");
+      }
+      if (file.size > MAX_ARCHIVE_BYTES) {
+        result = await verifyBundle({ length: file.size }, keys);
+      } else {
+        result = await verifyBundle(new Uint8Array(await file.arrayBuffer()), keys);
+      }
+    } catch (err) {
+      if (mine === generation) $("verdict").textContent = `NOT VERIFIED: ${err.message}`;
+      return;
+    }
+    if (mine !== generation) return;
+    const [tone, text] = headline(result);
+    $("verdict").className = tone;
+    $("verdict").textContent = `${file.name}: ${text}`;
+    section("Checks", result.checks.map((c) => `${c.status.replace("_", " ").toUpperCase()}: ${c.name}`));
+    section("Problems", result.problems);
+    section("Signer key fingerprints", result.fingerprints);
+    section("Files no signature covers", result.unsignedMembers);
+    section("Not checked by this page", result.notChecked.concat(
+      result.hasTimestampToken ? ["This bundle carries manifest.dsse.tsr; it was ignored"] : []));
+  });
+})();
+</script>
+</body>
+</html>

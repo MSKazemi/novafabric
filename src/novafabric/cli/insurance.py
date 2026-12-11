@@ -50,6 +50,7 @@ from typing import Annotated, Any
 import typer
 import yaml
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from novafabric.capsule._manifest_write import FORCE_UNSEAL_FLAG, FORCE_UNSEAL_HELP
@@ -96,6 +97,14 @@ _MANIFEST_NAME = "capsule.yaml"
 MAX_INPUT_BYTES = 1 * 1024 * 1024
 #: Cap on a capsule manifest read.
 MAX_MANIFEST_BYTES = 16 * 1024 * 1024
+#: Keys each declared input document may carry (see the option help and the CLI reference).
+_CHAIN_KEYS = frozenset({"liability_chain"})
+_EDGE_KEYS = frozenset(
+    {"role", "party_ref", "acted_as_ref", "basis_ref", "contribution_marker"}
+)
+_SLA_KEYS = frozenset({"metric", "operator", "threshold", "window", "unit"})
+_EXCLUSION_DOC_KEYS = frozenset({"exclusions", "parametric_triggers"})
+_FACTS_DOC_KEYS = frozenset({"trigger_facts", "observations"})
 
 
 class _InputError(Exception):
@@ -140,6 +149,8 @@ def _read_json(path: Path) -> tuple[Any, bytes]:
         return json.loads(raw, parse_float=Decimal), raw
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise _InputError(f"{path.name} is not valid JSON: {exc}") from exc
+    except RecursionError as exc:
+        raise _InputError(f"{path.name} is nested too deeply to read") from exc
 
 
 def _read_manifest(capsule_dir: Path) -> dict[str, Any]:
@@ -148,9 +159,40 @@ def _read_manifest(capsule_dir: Path) -> dict[str, Any]:
         data = yaml.safe_load(raw)
     except yaml.YAMLError as exc:
         raise _InputError(f"could not parse {_MANIFEST_NAME}: {exc}") from exc
+    except RecursionError as exc:
+        raise _InputError(f"{_MANIFEST_NAME} is nested too deeply to read") from exc
     if not isinstance(data, dict):
         raise _InputError(f"{_MANIFEST_NAME} is not a mapping")
     return data
+
+
+def _check_keys(doc: dict[str, Any], allowed: frozenset[str], what: str) -> None:
+    """Refuse a key the declared shape does not list.
+
+    A misspelt key would otherwise be dropped and the record built without it:
+    an exclusion set that matches nothing, a chain that is never written.
+    """
+    unknown = sorted(repr(key) for key in doc if key not in allowed)
+    if unknown:
+        raise _InputError(
+            escape(
+                f"{what} has unknown key(s) {', '.join(unknown)}; "
+                f"allowed: {', '.join(sorted(allowed))}"
+            )
+        )
+
+
+def _declared_chain(doc: Any) -> list[Any]:
+    """Return the entries of a ``--chain`` document (a list or ``{liability_chain: [...]}``)."""
+    if isinstance(doc, dict):
+        _check_keys(doc, _CHAIN_KEYS, "--chain")
+        doc = doc.get("liability_chain")
+    if not isinstance(doc, list):
+        raise _InputError("liability_chain must be a JSON list")
+    for index, entry in enumerate(doc):
+        if isinstance(entry, dict):
+            _check_keys(entry, _EDGE_KEYS, f"chain entry {index}")
+    return doc
 
 
 def _existing_facet(manifest: dict[str, Any]) -> dict[str, Any]:
@@ -260,9 +302,10 @@ def liability_show(
         if write and chain is None:
             raise _InputError("--write requires --chain")
         manifest = _read_manifest(capsule_dir)
+        entries: Any
         if chain is not None:
             doc, _raw = _read_json(chain)
-            entries = doc.get("liability_chain") if isinstance(doc, dict) else doc
+            entries = _declared_chain(doc)
         else:
             entries = _existing_facet(manifest).get("liability_chain")
         if entries is not None and not isinstance(entries, list):
@@ -350,6 +393,7 @@ def sla_verify(
         terms, raw = _read_json(sla)
         if not isinstance(terms, dict):
             raise _InputError("--sla must be a JSON object")
+        _check_keys(terms, _SLA_KEYS, "--sla")
         record = build_sla_breach(
             sla_ref=digest_artifact(raw),
             metric=terms.get("metric", ""),
@@ -432,6 +476,8 @@ def coverage_check(
         observed, _ = _read_json(facts)
         if not isinstance(declared, dict) or not isinstance(observed, dict):
             raise _InputError("--exclusions and --facts must be JSON objects")
+        _check_keys(declared, _EXCLUSION_DOC_KEYS, "--exclusions")
+        _check_keys(observed, _FACTS_DOC_KEYS, "--facts")
         observations = observed.get("observations") or {}
         if not isinstance(observations, dict):
             raise _InputError("observations must be a JSON object")

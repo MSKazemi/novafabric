@@ -306,12 +306,24 @@ async def _read_capped(request: Request) -> bytes:
     return b"".join(chunks)
 
 
+def _decode_error(exc: BaseException) -> str:
+    if isinstance(exc, RecursionError):
+        return "nested too deeply"
+    return str(exc)
+
+
 def _parse_request(raw: bytes) -> tuple[Any, str | None, str | None]:
-    """``(document, kind, base_sha256)`` from the request body, or a refusal."""
+    """``(document, kind, base_sha256)`` from the request body, or a refusal.
+
+    ``ValueError`` covers ``JSONDecodeError`` and ``UnicodeDecodeError`` but also
+    an integer past Python's 4300-digit conversion limit, which ``json`` raises
+    as a plain ``ValueError``; ``RecursionError`` is a nesting too deep to
+    decode. Both fit under the body cap and were a 500 with no audit record.
+    """
     try:
         body = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise _Refusal(f"request body is not valid JSON: {exc}") from exc
+    except (ValueError, RecursionError) as exc:
+        raise _Refusal(f"request body is not valid JSON: {_decode_error(exc)}") from exc
     if not isinstance(body, dict):
         raise _Refusal("request body must be a JSON object")
     text, document = body.get("text"), body.get("document")
@@ -322,8 +334,8 @@ def _parse_request(raw: bytes) -> tuple[Any, str | None, str | None]:
             raise _Refusal("`text` must be a string")
         try:
             document = json.loads(text)
-        except json.JSONDecodeError as exc:
-            raise _Refusal(f"document is not valid JSON: {exc}") from exc
+        except (ValueError, RecursionError) as exc:
+            raise _Refusal(f"document is not valid JSON: {_decode_error(exc)}") from exc
     kind = body.get("kind")
     if kind not in (None, "widget", "dashboard"):
         raise _Refusal("`kind` must be 'widget' or 'dashboard'")
@@ -346,8 +358,13 @@ def _evaluate(store: DashboardStore, document: Any, kind: str | None) -> dict[st
         item: Widget | Dashboard = (
             load_dashboard(document) if kind == "dashboard" else load_widget(document)
         )
+        normalized = item.to_json()
     except DashboardError as exc:
         raise _Refusal(str(exc)) from exc
+    except RecursionError as exc:
+        # A nesting the C decoder accepted can still exhaust the Python-level
+        # validator or the indenting encoder.
+        raise _Refusal(f"{kind} is nested too deeply to validate") from exc
     if not _ID_RE.fullmatch(item.id):  # defence in depth: the schema already says so
         raise _Refusal(f"id {item.id!r} does not match {ID_PATTERN}")
     path = store.dashboard_path(item.id) if kind == "dashboard" else store.widget_path(item.id)
@@ -365,11 +382,10 @@ def _evaluate(store: DashboardStore, document: Any, kind: str | None) -> dict[st
         existing = path.read_text(encoding="utf-8", errors="replace")
         try:
             on_disk = json.loads(existing)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             on_disk = None  # a corrupt file may be overwritten; that is how it is fixed
         if isinstance(on_disk, dict) and on_disk.get("builtin"):
             raise _Refusal(f"{path.name} is a built-in document and is read-only (ADR-0235 D5)")
-    normalized = item.to_json()
     warnings: list[str] = []
     if isinstance(item, Dashboard):
         missing = store.unresolved_widget_ids(item)
@@ -551,7 +567,12 @@ def build_dashboards_router(
             except (QueryParseError, QueryExecutionError, ValueError) as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
             except QueryIndexError as exc:
-                raise HTTPException(status_code=500, detail=str(exc)) from exc
+                # The index error names absolute capsule paths and OSError text:
+                # logged under a reference, never returned.
+                raise HTTPException(
+                    status_code=500,
+                    detail=client_error_text(exc, where="indexing the capsule store"),
+                ) from exc
             rows = result["rows"]
             capped = rows[:ROW_CAP]
             return {
@@ -671,6 +692,11 @@ def build_dashboards_router(
             raise HTTPException(
                 status_code=500, detail=client_error_text(exc, where="dashboard write")
             ) from exc
+        except Exception as exc:
+            # "Every outcome is audited": an unexpected failure is still a 500,
+            # but it leaves its record (the type only; the text may hold paths).
+            _audit("error", f"apply failed: {type(exc).__name__}")
+            raise
         ident.update(kind=result["kind"], id=result["id"])
         _audit(
             "ok",

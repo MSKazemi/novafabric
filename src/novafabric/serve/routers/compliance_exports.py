@@ -124,12 +124,13 @@ def _run_foia(v: dict[str, Any]) -> dict[str, Any]:
 
 def _run_whistleblower(v: dict[str, Any]) -> dict[str, Any]:
     from novafabric.compliance.export.public._whistleblower import (
+        attestation_document,
         build_whistleblower_attestation,
     )
 
     # The builder takes the whole document so its source-protection invariant
     # (I-5) sees every supplied field — never a pre-filtered subset.
-    return _dump(build_whistleblower_attestation(v))
+    return attestation_document(build_whistleblower_attestation(v))
 
 
 def _run_election(v: dict[str, Any]) -> dict[str, Any]:

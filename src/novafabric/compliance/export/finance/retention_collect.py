@@ -31,7 +31,7 @@ import json
 import sqlite3
 import zipfile
 from collections.abc import Iterable
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +44,9 @@ _TSR = "manifest.dsse.tsr"
 #: Upper bounds on the bundle members read into memory (a manifest or TSR is KiB in practice).
 _MANIFEST_MAX_BYTES = 16 * 1024 * 1024
 _TSR_MAX_BYTES = 1024 * 1024
+#: ``locked_until`` reported for a local WORM row that carries a legal hold
+#: (``LocalWormAdapter.lock`` writes it to ``hold_ids``): a hold has no expiry.
+HELD_INDEFINITELY = datetime.max.replace(tzinfo=timezone.utc)
 
 
 class CorruptEvidenceError(Exception):
@@ -217,6 +220,11 @@ def read_local_worm(
     stored digest), but over a ``mode=ro`` connection so the export never writes the store.
     *required* — the entry was found on disk (a discovered ``worm.db``), so one that is not a
     readable file (a dangling link, a directory) is corrupt evidence, not "no lock".
+
+    A row with a legal hold (non-empty ``hold_ids``, written by ``LocalWormAdapter.lock``)
+    reads as locked until :data:`HELD_INDEFINITELY` and carries its hold ids: the hold does
+    not end with the retention date. The stored date is still parsed, so a damaged one is
+    corrupt evidence even on a held row; a table without a ``hold_ids`` column holds no hold.
     """
     if not worm_db.exists():
         if required:
@@ -228,19 +236,25 @@ def read_local_worm(
     try:
         conn = sqlite3.connect(worm_db.resolve().as_uri() + "?mode=ro", uri=True)
         try:
+            columns = {c[1] for c in conn.execute("PRAGMA table_info(worm_capsules)")}
+            holds_col = "hold_ids" if "hold_ids" in columns else "''"
+            query = (
+                f"SELECT locked_until, data, sha256, {holds_col}"  # noqa: S608 — fixed literal
+                " FROM worm_capsules WHERE capsule_id = ?"
+            )
             for run_id in dict.fromkeys(run_ids):
-                row = conn.execute(
-                    "SELECT locked_until, data, sha256 FROM worm_capsules WHERE capsule_id = ?",
-                    (run_id,),
-                ).fetchone()
+                row = conn.execute(query, (run_id,)).fetchone()
                 if row is None:
                     continue
-                locked_until, data, stored_sha = row
+                locked_until, data, stored_sha, raw_holds = row
+                retained_until = datetime.fromisoformat(locked_until)
+                hold_ids = _hold_ids(raw_holds)
                 facts[run_id] = WormFacts(
                     ref=f"{worm_db}#{run_id}",
                     backend_type="local",
-                    locked_until=datetime.fromisoformat(locked_until),
+                    locked_until=HELD_INDEFINITELY if hold_ids else retained_until,
                     integrity_ok=hashlib.sha256(data).hexdigest() == stored_sha,
+                    hold_ids=hold_ids,
                 )
         finally:
             conn.close()
@@ -251,6 +265,19 @@ def read_local_worm(
     except Exception as exc:  # sqlite3.DatabaseError / bad timestamps — corrupt evidence
         raise CorruptEvidenceError(f"unreadable WORM database {worm_db}: {exc}") from exc
     return facts
+
+
+def _hold_ids(raw: object) -> list[str]:
+    """The legal-hold ids of one ``hold_ids`` cell (``LocalWormAdapter.lock`` joins with ``,``).
+
+    Raises:
+        ValueError: the cell is not text (a damaged row; reported as corrupt evidence).
+    """
+    if raw is None or raw == "":
+        return []
+    if not isinstance(raw, str):
+        raise ValueError(f"hold_ids is {type(raw).__name__}, not text")
+    return [h for h in raw.split(",") if h]
 
 
 def read_worm_receipts(path: Path) -> dict[str, WormFacts]:

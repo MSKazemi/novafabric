@@ -33,6 +33,9 @@ MANIFEST_PAYLOAD_TYPE = "application/vnd.novafabric.export-manifest+json"
 #: Name of the manifest object written last at the destination.
 MANIFEST_FILENAME = "export-manifest.json"
 
+#: ``extensions`` key listing member blobs that ``--worm`` could not protect.
+WORM_UNLOCKED_EXTENSION: Final = "dev.novafabric.worm_unlocked"
+
 
 class ExportMember(BaseModel):
     """One batch member: a capsule referenced by id + content hash + size."""

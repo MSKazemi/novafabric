@@ -145,6 +145,74 @@ def test_a_malformed_tool_call_line_is_refused_not_skipped(store: Path) -> None:
         scan_for_dependents(store, tool_id="search", version="1.0.0")
 
 
+def test_a_malformed_tool_call_line_is_a_named_error_naming_the_capsule(store: Path) -> None:
+    """The CLI catches ToolDeprecationError only; anything else reached the user as a traceback."""
+    (store / "run-old" / "tool-calls.jsonl").write_text("{not json\n")
+    with pytest.raises(ToolDeprecationError, match="capsule run-old could not be read"):
+        build_deprecation(
+            store, tool_id="search", deprecated_version="1.0.0", deprecated_at=WHEN
+        )
+
+
+def test_a_malformed_model_call_line_is_a_named_error(store: Path) -> None:
+    """`scan_capsule` raises QueryIndexError, which is not a ValueError at all."""
+    (store / "run-new" / "model-calls.jsonl").write_text("{not json\n")
+    with pytest.raises(ToolDeprecationError, match="capsule run-new could not be read"):
+        scan_for_dependents(store, tool_id="search", version="1.0.0")
+
+
+def test_a_non_utf8_tool_call_file_is_a_named_error(store: Path) -> None:
+    (store / "run-old" / "tool-calls.jsonl").write_bytes(b"\xff\xfe\x00garbage\n")
+    with pytest.raises(ToolDeprecationError, match="capsule run-old could not be read"):
+        scan_for_dependents(store, tool_id="search", version="1.0.0")
+
+
+def _write_calls(capsule: Path, records: list[dict]) -> None:
+    capsule.joinpath("tool-calls.jsonl").write_text(
+        "\n".join(json.dumps(r) for r in records) + "\n"
+    )
+
+
+def test_a_call_with_no_recorded_version_is_unknown_not_cleared(tmp_path: Path) -> None:
+    """A replay placeholder (ADR-0321) may omit `tool_version`; it was silently in no bucket."""
+    root = tmp_path / "capsules"
+    root.mkdir()
+    placeholder = _capsule(root, "run-replay", [])
+    _write_calls(placeholder, [{"tool_name": "search", "arguments": {}}])
+    dependent, unknown, scanned = scan_for_dependents(root, tool_id="search", version="1.0.0")
+    assert (dependent, unknown, scanned) == ([], ["run-replay"], 1)
+
+
+def test_a_blank_recorded_version_is_unknown(tmp_path: Path) -> None:
+    root = tmp_path / "capsules"
+    root.mkdir()
+    _capsule(root, "run-blank", [("search", "")])
+    dependent, unknown, _ = scan_for_dependents(root, tool_id="search", version="1.0.0")
+    assert (dependent, unknown) == ([], ["run-blank"])
+
+
+def test_a_pinned_call_beside_a_versionless_one_is_a_dependent(tmp_path: Path) -> None:
+    """A confirmed pin wins: the run is listed once, as a dependent."""
+    root = tmp_path / "capsules"
+    root.mkdir()
+    run = _capsule(root, "run-both", [])
+    _write_calls(run, [
+        {"tool_name": "search", "arguments": {}},
+        {"tool_name": "search", "tool_version": "1.0.0", "arguments": {}},
+    ])
+    dependent, unknown, _ = scan_for_dependents(root, tool_id="search", version="1.0.0")
+    assert (dependent, unknown) == (["run-both"], [])
+
+
+def test_a_versionless_call_to_another_tool_is_not_unknown(tmp_path: Path) -> None:
+    root = tmp_path / "capsules"
+    root.mkdir()
+    run = _capsule(root, "run-other", [])
+    _write_calls(run, [{"tool_name": "write", "arguments": {}}])
+    dependent, unknown, scanned = scan_for_dependents(root, tool_id="search", version="1.0.0")
+    assert (dependent, unknown, scanned) == ([], [], 1)
+
+
 def test_a_missing_capsule_directory_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ToolDeprecationError, match="capsule directory not found"):
         scan_for_dependents(tmp_path / "nope", tool_id="search", version="1.0.0")

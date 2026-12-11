@@ -18,6 +18,7 @@ from rich.console import Console
 
 from novafabric._paths import EVIDENCE_KEY_NAME, nova_home
 from novafabric._safe_path import atomic_write_bytes, fsync_dir, write_private_file
+from novafabric.cli._markup import safe
 
 console = Console()
 err_console = Console(stderr=True)
@@ -80,7 +81,7 @@ def init_cmd(
     already_existed = key_path.exists()
 
     if already_existed and not force:
-        console.print(f"[green]Already initialized:[/green] {root}")
+        console.print(f"[green]Already initialized:[/green] {safe(root)}")
         console.print("[dim]Use --force to regenerate the signing keypair.[/dim]")
         _print_sealing_status(root)
         return
@@ -100,12 +101,12 @@ def init_cmd(
     atomic_write_bytes(pub_path, pub_pem)
 
     action = "Reinitialized" if already_existed else "Initialized"
-    console.print(f"[green]{action}:[/green] {root}")
-    console.print(f"  capsules  → {root / 'capsules'}")
-    console.print(f"  keys      → {key_path}")
+    console.print(f"[green]{action}:[/green] {safe(root)}")
+    console.print(f"  capsules  → {safe(root / 'capsules')}")
+    console.print(f"  keys      → {safe(key_path)}")
     if archive_dir is not None:
         console.print(
-            f"[yellow]⚠ The previous keypair was archived to {archive_dir}.[/yellow] "
+            f"[yellow]⚠ The previous keypair was archived to {safe(archive_dir)}.[/yellow] "
             "Evidence Bundles signed with it verify only with the archived public key."
         )
     console.print()
@@ -118,7 +119,7 @@ def init_cmd(
 def _print_sealing_status(root: Path) -> None:
     """Offer `nova seal init` — never run it (ADR-0301: sealing is an explicit choice)."""
     if (root / "novaseal.yaml").exists():
-        console.print(f"[dim]Capsule sealing: configured ({root / 'novaseal.yaml'}).[/dim]")
+        console.print(f"[dim]Capsule sealing: configured ({safe(root / 'novaseal.yaml')}).[/dim]")
         return
     console.print(
         "  nova seal init                  # optional: seal new capsules with a local, "
@@ -150,7 +151,7 @@ def _refuse_if_sealing_uses(root: Path, key_path: Path) -> None:
         same = False
     if same:
         err_console.print(
-            f"[red]nova init --force:[/red] {config} signs capsules with {key_path}. "
+            f"[red]nova init --force:[/red] {safe(config)} signs capsules with {safe(key_path)}. "
             "Rotating it here would leave a certificate that no longer matches the key. "
             "Rotate the sealing key with `nova seal init --force`, or point key_path at "
             "another key first."

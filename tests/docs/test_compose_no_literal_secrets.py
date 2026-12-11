@@ -21,7 +21,9 @@ What is checked, without Docker (the YAML is parsed directly):
    variable;
 3. no command or healthcheck passes ``--password <literal>``;
 4. the bootstrap script generates exactly the secrets the compose file needs,
-   and the generated file is excluded from git and from the build context.
+   and the generated file is excluded from git and from the build context;
+5. a disposable fixture, which does carry a literal password, publishes its
+   ports on the loopback interface only.
 
 Scope: every tracked ``docker-compose*.y*ml`` / ``compose*.y*ml`` outside
 ``tests/``. Test rigs under ``tests/`` are disposable fixtures with throwaway
@@ -135,6 +137,49 @@ def test_disposable_fixtures_still_exist_and_stay_under_tests() -> None:
     for fixture in DISPOSABLE_FIXTURES:
         assert fixture.startswith("tests/"), fixture
         assert fixture in tracked, f"stale DISPOSABLE_FIXTURES entry: {fixture}"
+
+
+#: Host addresses a published port may bind in a fixture that carries a password.
+_LOOPBACK_HOSTS = ("127.0.0.1", "[::1]", "::1")
+
+
+def non_loopback_ports(compose: dict[str, Any], label: str) -> list[str]:
+    """Return one message per port *compose* publishes beyond the loopback interface.
+
+    Short syntax ``"15432:5432"`` (and ``"0.0.0.0:..."``) binds every interface;
+    long syntax without ``host_ip`` does too.
+    """
+    problems: list[str] = []
+    for name, service in (compose.get("services") or {}).items():
+        for port in (service or {}).get("ports") or []:
+            if isinstance(port, dict):
+                host = str(port.get("host_ip", ""))
+            else:
+                text = str(port)
+                host = text.rsplit(":", 2)[0] if text.count(":") >= 2 else ""
+            if host not in _LOOPBACK_HOSTS:
+                problems.append(f"{label}: service {name!r} publishes {port!r} beyond loopback")
+    return problems
+
+
+def test_disposable_fixtures_publish_only_on_loopback() -> None:
+    """A throwaway password is still a password: an all-interfaces bind lets anyone
+    on the network into the rig's database while it runs (#231)."""
+    problems: list[str] = []
+    for rel in sorted(DISPOSABLE_FIXTURES):
+        compose = yaml.safe_load((REPO_ROOT / rel).read_text(encoding="utf-8")) or {}
+        problems += non_loopback_ports(compose, rel)
+    assert not problems, "\n  ".join(problems)
+
+
+def test_loopback_checker_flags_an_all_interfaces_bind() -> None:
+    for port in ("15432:5432", "0.0.0.0:15432:5432", {"target": 5432, "published": 15432}):
+        assert non_loopback_ports(_synthetic(ports=[port]), "x"), port
+
+
+def test_loopback_checker_accepts_loopback_binds() -> None:
+    ports = ["127.0.0.1:15432:5432", {"target": 5432, "published": 15432, "host_ip": "127.0.0.1"}]
+    assert non_loopback_ports(_synthetic(ports=ports), "x") == []
 
 
 def test_no_compose_file_contains_a_literal_secret() -> None:

@@ -380,7 +380,9 @@ def test_actuarial_block_with_no_features_is_not_emitted() -> None:
 def test_extraction_never_raises_on_an_odd_capsule() -> None:
     """Fail-open: capture must not be blocked by a shape surprise."""
     assert extract_loss_features({"facets": "not-a-mapping", "error": 7}) == []
-    assert extract_loss_features({"facets": {"safety": {"decisions": "nope"}}})[0].count == 0
+    for unreadable in ("nope", {"disposition": "block"}, None, 7):
+        capsule = {"facets": {"safety": {"decisions": unreadable}}}
+        assert extract_loss_features(capsule) == []
 
 
 def test_resolver_failure_is_recorded_as_unbound_not_raised() -> None:
@@ -535,3 +537,9 @@ def _bound_record() -> IncidentLoss:
         loss_items=[_item()],
         resolver=_resolves(DFIR_BUNDLE),
     )
+
+
+def test_safety_facet_without_decisions_records_no_trip_count() -> None:
+    """A facet holding only attempts says nothing about guardrail decisions."""
+    capsule = {"facets": {"safety": {"jailbreak": [{"disposition": "block"}]}}}
+    assert extract_loss_features(capsule) == []

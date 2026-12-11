@@ -159,7 +159,20 @@ def _boundary() -> str:
 
 
 def _emit_json(payload: dict[str, Any]) -> None:
-    typer.echo(json.dumps(payload, indent=2, sort_keys=True))
+    """Print ``payload`` as JSON, whatever the recorded block's extra fields hold.
+
+    Every embodied model is ``extra="allow"``, and ``capsule.yaml`` is YAML: an
+    unquoted ``recorded_on: 2024-05-01`` extra arrives as a ``date``, and a
+    nested mapping can mix integer and string keys. Neither is a defect in the
+    evidence, so neither may turn ``--json`` into a traceback: a value JSON has
+    no type for is written as its string form (dates as ISO-8601), and keys are
+    left in recorded order when they cannot be sorted.
+    """
+    try:
+        text = json.dumps(payload, indent=2, sort_keys=True, default=str)
+    except TypeError:  # mixed key types cannot be ordered
+        text = json.dumps(payload, indent=2, default=str)
+    typer.echo(text)
 
 
 def _defect(json_out: bool, kind: str, exc: Exception) -> None:

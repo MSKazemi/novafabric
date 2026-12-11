@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from pathlib import Path
 from typing import Any
@@ -406,3 +407,101 @@ def test_rejected_credential_is_not_echoed() -> None:
     )
     assert result.exit_code == 2
     assert "hunter2" not in result.output
+
+
+_MARKUP_VALUES = ["[/x]", "[bold]x", "[link=http://e]x"]
+
+
+@pytest.mark.parametrize("value", _MARKUP_VALUES)
+def test_to_value_that_looks_like_markup_prints_literally(value: str) -> None:
+    """``--to '[/x]'`` raised Rich's MarkupError; the others silently lost text."""
+    result = _invoke(
+        "--facet", str(VALID_CHAIN), "--to", value, "--tool", TOOL, "--post-digest", D03,
+    )  # fmt: skip
+    assert result.exit_code == 2, result.output
+    assert isinstance(result.exception, SystemExit)  # not a MarkupError traceback
+    assert value in result.stderr
+    assert "format version" in " ".join(result.stderr.split())
+    assert _boundary_printed(result)
+
+
+@pytest.mark.parametrize("value", _MARKUP_VALUES)
+def test_stored_hop_value_that_looks_like_markup_prints_literally(
+    tmp_path: Path, value: str
+) -> None:
+    """A stored record is untrusted too: its text reaches the BROKEN/Refused lines."""
+    data = json.loads(VALID_CHAIN.read_text())
+    data["format_migration_chain"][1]["to_version"] = value
+    f = tmp_path / "f.json"
+    f.write_text(json.dumps(data))
+
+    check = _invoke("--facet", str(f), "--check")
+    assert check.exit_code == 1, check.output
+    assert isinstance(check.exception, SystemExit)
+    assert "BROKEN" in check.stderr and value in check.stderr
+    assert _boundary_printed(check)
+
+    append = _invoke(
+        "--facet", str(f), "--to", "run-capsule@0.5.0", "--tool", TOOL, "--post-digest", D03,
+    )  # fmt: skip
+    assert append.exit_code == 1, append.output
+    assert isinstance(append.exception, SystemExit)
+    assert "Refused" in append.stderr and value in append.stderr
+    assert append.stdout == ""
+
+
+# No "/" in a file name, so the markup-closing "[/x]" form cannot be one.
+@pytest.mark.parametrize("name", ["[bold]x.json", "[link=e]x.json"])
+def test_output_path_that_looks_like_markup_prints_literally(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    result = _invoke(
+        "--facet", str(VALID_CHAIN), "--to", "run-capsule@0.5.0", "--tool", TOOL,
+        "--post-digest", D03, "--migrated-at", "2040-01-01T00:00:00Z", "-o", name,
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / name).is_file()
+    assert f"Wrote updated preservation facet to {name}" in result.stderr
+
+
+def test_non_utf8_facet_file_exits_2_not_a_traceback(tmp_path: Path) -> None:
+    f = tmp_path / "facet.json"
+    f.write_bytes(b"\xff\xfe\x00\x80 not utf-8")
+    result = _invoke("--facet", str(f), "--check")
+    assert result.exit_code == 2, result.output
+    assert isinstance(result.exception, SystemExit)
+    assert "cannot read facet file" in " ".join(result.stderr.split())
+    assert _boundary_printed(result)
+
+
+def test_utf8_facet_file_still_loads(tmp_path: Path) -> None:
+    f = tmp_path / "facet.json"
+    f.write_bytes(VALID_CHAIN.read_bytes())
+    result = _invoke("--facet", str(f), "--check")
+    assert result.exit_code == 0, result.output
+
+
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads a mode-000 file"
+)
+def test_unreadable_migrated_artifact_exits_2_not_a_traceback(tmp_path: Path) -> None:
+    artifact = tmp_path / "migrated.yaml"
+    artifact.write_bytes(b"migrated")
+    artifact.chmod(0)
+    try:
+        result = _invoke(
+            "--facet", str(VALID_CHAIN), "--to", "run-capsule@0.5.0", "--tool", TOOL,
+            "--migrated-artifact", str(artifact), "--migrated-at", "2040-01-01T00:00:00Z",
+        )  # fmt: skip
+    finally:
+        artifact.chmod(0o600)
+    assert result.exit_code == 2, result.output
+    assert isinstance(result.exception, SystemExit)
+    # Typer's readable=True usually refuses first ("is not readable"); the command's own
+    # check covers a file that becomes unreadable after that. Either way: exit 2, no traceback.
+    err = " ".join(result.stderr.split())
+    assert "cannot read --migrated-artifact" in err or "is not readable" in err
+    assert result.stdout == ""
+    if "cannot read --migrated-artifact" in err:  # the command ran: it prints its boundary
+        assert _boundary_printed(result)

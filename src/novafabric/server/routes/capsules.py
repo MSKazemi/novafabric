@@ -428,8 +428,10 @@ def _unpack_and_publish(
             )
             try:
                 manifest = yaml.safe_load(manifest_bytes)
-            except yaml.YAMLError as exc:
+            except (yaml.YAMLError, ValueError, RecursionError) as exc:
                 raise BadRequestError(f"capsule.yaml is invalid YAML: {exc}")
+            if not isinstance(manifest, dict):
+                raise BadRequestError("capsule.yaml must be a YAML mapping.")
 
             run_id = manifest.get("run_id")
             if not run_id:

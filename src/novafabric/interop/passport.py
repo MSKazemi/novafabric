@@ -24,7 +24,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from enum import Enum
 
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 #: The passport components NovaFabric projects, in a stable render order.
 PASSPORT_COMPONENTS: tuple[str, ...] = (
@@ -64,6 +64,33 @@ class PassportDocument(BaseModel):
     status: PassportStatus
     signed: bool = False  # unsigned projection; seal-path signing is a follow-on
     # Intentionally NO valid/trusted/certified/verdict field beyond the honest status.
+
+    @model_validator(mode="after")
+    def _components_are_well_formed(self) -> PassportDocument:
+        """Refuse a component list ``build_passport`` could not have produced.
+
+        ``nova passport verify`` re-derives the status from this list, so an entry it would
+        have to skip or guess at is an error, not a silent drop: an unknown or repeated
+        name, a ``present`` component without a non-empty ref, or an ``absent``/``opaque``
+        component carrying one. The *status* is deliberately not checked here: a document
+        whose status disagrees with its components must load so ``verify`` can report it.
+        A component that is not listed at all reads as ``absent``.
+        """
+        names = [c.name for c in self.components]
+        unknown = sorted(set(names) - set(PASSPORT_COMPONENTS))
+        if unknown:
+            raise ValueError(f"unknown passport component(s): {', '.join(unknown)}")
+        repeated = sorted({n for n in names if names.count(n) > 1})
+        if repeated:
+            raise ValueError(f"passport component(s) listed more than once: {', '.join(repeated)}")
+        for c in self.components:
+            if c.state is ComponentState.present and not (c.ref or "").strip():
+                raise ValueError(f"passport component {c.name} is present without a ref")
+            if c.state is not ComponentState.present and c.ref is not None:
+                raise ValueError(
+                    f"passport component {c.name} is {c.state.value} but carries a ref"
+                )
+        return self
 
 
 def build_passport(

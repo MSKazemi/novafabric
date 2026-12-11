@@ -27,6 +27,7 @@ from .store import (
     ErasureReceipt,
     HeldCapsule,
     active_erasure_holds,
+    dek_fingerprint,
     open_dek_store,
 )
 
@@ -40,5 +41,6 @@ __all__ = [
     "ErasureReceipt",
     "HeldCapsule",
     "active_erasure_holds",
+    "dek_fingerprint",
     "open_dek_store",
 ]

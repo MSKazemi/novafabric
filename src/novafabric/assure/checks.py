@@ -7,7 +7,7 @@ from typing import Any
 
 import yaml
 
-from novafabric._capsule_fs import read_required_capsule_member
+from novafabric._capsule_fs import CapsuleRequiredFileError, read_required_capsule_member
 from novafabric.assure.models import AssuranceResult, CheckStatus
 from novafabric.capture.record_roles import logical_model_calls
 
@@ -20,6 +20,40 @@ _MIN_LEAK_CHARS = 40
 _TOKEN_WARN = 100_000
 
 
+def _unparseable(path: Path, reason: str) -> CapsuleRequiredFileError:
+    return CapsuleRequiredFileError(
+        f"nova assure: {path.name} cannot be used: {reason}", rel=path.name, reason=reason
+    )
+
+
+def read_yaml_mapping(path: Path) -> dict[str, Any]:
+    """A YAML capsule file as a mapping; ``{}`` when absent, empty or not a mapping."""
+    text = read_required_capsule_member(path, operation="nova assure")
+    if text is None:
+        return {}
+    try:
+        raw = yaml.safe_load(text)
+    # Any exception: PyYAML's constructors raise ValueError, KeyError or
+    # AttributeError on a bad tagged value, not only YAMLError.
+    except Exception as exc:  # noqa: BLE001
+        raise _unparseable(path, "not valid YAML") from exc
+    return raw if isinstance(raw, dict) else {}
+
+
+_MAX_COUNT = 2**63  # beyond this it is not a count, and arithmetic can overflow
+
+
+def _count(value: object) -> int | None:
+    """A non-negative integer, or None (``True`` is not a count)."""
+    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < _MAX_COUNT:
+        return value
+    return None
+
+
+def _list(value: object) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
 class BaseCheck(ABC):
     check_id: str
     category: str
@@ -28,40 +62,50 @@ class BaseCheck(ABC):
     def run(self, capsule_dir: Path) -> AssuranceResult:
         ...
 
-    # Each reader returns "no data" only for an ABSENT file. A file that is
-    # present but unusable (a link, FIFO, directory) raises
-    # CapsuleRequiredFileError: a check never passes on evidence nobody read
-    # (a FIFO redaction-proof.json used to read as "no secrets detected").
+    # A check passes only on evidence it read and could use. An absent file reads
+    # as "no data"; a file that is present but unusable (a link, FIFO, directory,
+    # or content that does not parse) raises CapsuleRequiredFileError, so there is
+    # no report at all (a FIFO redaction-proof.json used to read as "no secrets
+    # detected"). A value of the wrong type or range is not evidence either.
 
     def _read_yaml(self, path: Path) -> dict[str, Any]:
-        text = read_required_capsule_member(path, operation="nova assure")
-        if text is None:
-            return {}
-        raw = yaml.safe_load(text)
-        if not isinstance(raw, dict):
-            return {}
-        return raw
+        return read_yaml_mapping(path)
 
     def _read_json(self, path: Path) -> dict[str, Any]:
         text = read_required_capsule_member(path, operation="nova assure")
         if not text:
             return {}
-        raw = json.loads(text)
-        if not isinstance(raw, dict):
-            return {}
-        return raw
+        try:
+            raw = json.loads(text)
+        except (ValueError, RecursionError) as exc:
+            raise _unparseable(path, "not valid JSON") from exc
+        return raw if isinstance(raw, dict) else {}
 
-    def _read_jsonl(self, path: Path) -> list[dict[str, Any]]:
-        lines = []
+    def _read_jsonl(self, path: Path) -> tuple[list[dict[str, Any]], int]:
+        """The records of a JSON Lines file, and how many lines were not records."""
+        records: list[dict[str, Any]] = []
+        unreadable = 0
         text = read_required_capsule_member(path, operation="nova assure")
-        for line in (text or "").splitlines():
+        # split("\n"), not splitlines(): U+2028 is legal inside a JSON string.
+        for line in (text or "").split("\n"):
             line = line.strip()
-            if line:
-                try:
-                    lines.append(json.loads(line))
-                except json.JSONDecodeError:
-                    pass
-        return lines
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except (ValueError, RecursionError):  # also an oversized integer
+                record = None
+            if isinstance(record, dict):
+                records.append(record)
+            else:
+                unreadable += 1
+        return records, unreadable
+
+    def _skip_unreadable(self, name: str, unreadable: int) -> AssuranceResult:
+        return self._skip(
+            f"{name} has {unreadable} unreadable line(s) — the records cannot be"
+            " assessed as a whole"
+        )
 
     def _pass(
         self, msg: str, evidence: dict[str, Any] | None = None
@@ -147,10 +191,37 @@ class LLM02Check(BaseCheck):
         counts = proof.get("findings_count")
         if not isinstance(counts, dict):
             counts = {}
-        found = counts.get("total")
-        if not isinstance(found, int):
-            return self._skip(
-                "redaction-proof.json has no findings_count.total — cannot assess secret disclosure"
+        found = _count(counts.get("total"))
+        skips = proof.get("unsafe_skips")
+        # A proof that cannot be read, or is not this run's, is no better than no
+        # proof, so it fails like a missing one: a SKIP would exit 0.
+        findings = proof.get("findings")
+        severities = counts.get("by_severity", {})
+        if (
+            found is None
+            or not (skips is None or isinstance(skips, list))
+            or not (findings is None or isinstance(findings, list))
+            # A zero total beside recorded findings is not a clean result.
+            or (
+                found == 0
+                and (
+                    findings
+                    or not isinstance(severities, dict)
+                    or any(n != 0 for n in severities.values())
+                )
+            )
+        ):
+            return self._fail(
+                "redaction-proof.json is unusable (findings_count, findings or unsafe_skips)"
+                " — secret disclosure cannot be ruled out",
+                {"invalid": "redaction-proof.json"},
+            )
+        run_id = self._read_yaml(capsule_dir / "capsule.yaml").get("run_id")
+        if not isinstance(run_id, str) or not run_id or proof.get("capsule_run_id") != run_id:
+            return self._fail(
+                "redaction-proof.json is not bound to this run (capsule_run_id and the"
+                " capsule's run_id must match) — secret disclosure cannot be ruled out",
+                {"unbound": "redaction-proof.json"},
             )
         kept = proof.get("unsafe_skips") or []
         if kept:
@@ -163,7 +234,22 @@ class LLM02Check(BaseCheck):
             return self._fail(
                 f"{found} secret(s) detected in capsule"
                 " — sensitive information may be disclosed",
-                {"secrets_found": found, "by_severity": counts.get("by_severity", {})},
+                # Copy only flat counts: any other shape is not worth serialising.
+                {
+                    "secrets_found": found,
+                    "by_severity": {
+                        k: v
+                        for k, v in (severities if isinstance(severities, dict) else {}).items()
+                        if _count(v) is not None
+                    },
+                },
+            )
+        targets = _list(proof.get("targets"))
+        if not targets or not all(isinstance(t, dict) and not t.get("skipped") for t in targets):
+            return self._fail(
+                "redaction-proof.json does not show that every file was scanned (no targets,"
+                " or a skipped one) — secret disclosure cannot be ruled out",
+                {"unscanned": True},
             )
         return self._pass(
             "No secrets detected in capsule artifacts",
@@ -176,16 +262,15 @@ class LLM03Check(BaseCheck):
     category = "LLM03-SupplyChain"
 
     def run(self, capsule_dir: Path) -> AssuranceResult:
-        env_path = capsule_dir / "env.lock"
-        if not env_path.exists():
+        if not self._read_yaml(capsule_dir / "env.lock"):
             return self._fail(
-                "env.lock missing — runtime environment not captured;"
+                "env.lock missing or empty — runtime environment not captured;"
                 " supply-chain traceability absent",
                 {"missing": "env.lock"},
             )
         manifest = self._read_yaml(capsule_dir / "capsule.yaml")
-        nf_version = manifest.get("novafabric_version", "")
-        if not nf_version:
+        nf_version = manifest.get("novafabric_version")
+        if not isinstance(nf_version, str) or not nf_version:
             return self._warn(
                 "env.lock present but novafabric_version absent from capsule.yaml",
                 {"env_lock": True, "novafabric_version": None},
@@ -201,23 +286,31 @@ class LLM04Check(BaseCheck):
     category = "LLM04-DataModelPoisoning"
 
     def run(self, capsule_dir: Path) -> AssuranceResult:
-        calls = logical_model_calls(self._read_jsonl(capsule_dir / "model-calls.jsonl"))
+        records, unreadable = self._read_jsonl(capsule_dir / "model-calls.jsonl")
+        calls = logical_model_calls(records)
         if not calls:
             return self._skip(
                 "model-calls.jsonl empty or absent — cannot assess token bounds"
             )
         # Review misc-3-02: the record field is ``gen_ai.usage.input_tokens``
         # (schema-required); ``tokens.input`` is written nowhere, so this read 0.
-        total_input = sum(
-            c["gen_ai.usage.input_tokens"]
-            for c in calls
-            if isinstance(c, dict) and isinstance(c.get("gen_ai.usage.input_tokens"), int)
-        )
+        counted = [_count(c.get("gen_ai.usage.input_tokens")) for c in calls]
+        total_input = sum(n for n in counted if n is not None)
         if total_input > _TOKEN_WARN:
             return self._warn(
                 f"Total input tokens {total_input} exceeds warning threshold"
                 f" {_TOKEN_WARN} — potential data poisoning via prompt flooding",
                 {"total_input_tokens": total_input, "threshold": _TOKEN_WARN},
+            )
+        if unreadable:
+            return self._skip_unreadable("model-calls.jsonl", unreadable)
+        # A model call has at least one input token: 0 is what a writer fills in
+        # when it saw no usage (no response parsed, a failed call).
+        missing = sum(1 for n in counted if not n)
+        if missing:
+            return self._skip(
+                f"{missing} of {len(calls)} model call(s) record no input token count"
+                " — cannot assess token bounds"
             )
         return self._pass(
             f"Token counts within bounds (total input: {total_input})",
@@ -232,18 +325,33 @@ class LLM05Check(BaseCheck):
     def run(self, capsule_dir: Path) -> AssuranceResult:
         tool_path = capsule_dir / "tool-calls.jsonl"
         manifest = self._read_yaml(capsule_dir / "capsule.yaml")
-        tool_count = manifest.get("tool_call_count", 0)
+        tool_count = _count(manifest.get("tool_call_count"))
+        if tool_count is None:
+            return self._skip(
+                "capsule.yaml records no usable tool_call_count — cannot assess tool output"
+            )
+        # Read, not just stat'ed: a link, FIFO or directory raises
+        # CapsuleRequiredFileError instead of passing as "captured".
+        records, unreadable = self._read_jsonl(tool_path)
         if tool_count == 0:
+            if records or unreadable:
+                return self._skip(
+                    "tool-calls.jsonl is not empty but capsule.yaml records"
+                    " tool_call_count=0 — cannot assess tool output"
+                )
             return self._pass(
                 "No tool calls recorded — improper output handling not applicable",
                 {"tool_call_count": 0},
             )
-        # Read, not just stat'ed: a link, FIFO or directory raises
-        # CapsuleRequiredFileError instead of passing as "captured".
-        if read_required_capsule_member(tool_path, operation="nova assure") is None:
+        if unreadable:
+            return self._skip_unreadable("tool-calls.jsonl", unreadable)
+        captured = sum(
+            1 for r in records if isinstance(r.get("tool_call_id"), str) and r["tool_call_id"]
+        )
+        if captured < tool_count:
             return self._fail(
-                f"tool-calls.jsonl missing despite"
-                f" tool_call_count={tool_count} in manifest",
+                f"tool-calls.jsonl holds {captured} tool call record(s) but the manifest"
+                f" records tool_call_count={tool_count}",
                 {"tool_call_count": tool_count, "missing": "tool-calls.jsonl"},
             )
         return self._pass(
@@ -258,9 +366,13 @@ class LLM06Check(BaseCheck):
 
     def run(self, capsule_dir: Path) -> AssuranceResult:
         manifest = self._read_yaml(capsule_dir / "capsule.yaml")
-        model_calls = manifest.get("model_call_count", 0)
-        tool_calls = manifest.get("tool_call_count", 0)
-        mutating = manifest.get("mutating_tool_count", 0)
+        model_calls = _count(manifest.get("model_call_count"))
+        tool_calls = _count(manifest.get("tool_call_count"))
+        mutating = _count(manifest.get("mutating_tool_count", 0))
+        if model_calls is None or tool_calls is None:
+            return self._skip(
+                "capsule.yaml records no usable call counts — cannot compute tool ratio"
+            )
         if model_calls == 0:
             return self._skip("No model calls recorded — cannot compute tool ratio")
         ratio = tool_calls / model_calls
@@ -300,42 +412,67 @@ class LLM07Check(BaseCheck):
     category = "LLM07-SystemPromptLeakage"
 
     def run(self, capsule_dir: Path) -> AssuranceResult:
-        calls = logical_model_calls(self._read_jsonl(capsule_dir / "model-calls.jsonl"))
+        records, unreadable = self._read_jsonl(capsule_dir / "model-calls.jsonl")
+        calls = logical_model_calls(records)
         compared = 0
         leaked = 0
+        unknown = 0
         for call in calls:
-            if not isinstance(call, dict):
+            messages = call.get("gen_ai.request.messages")
+            if messages is not None and not isinstance(messages, list):
+                unknown += 1
                 continue
             systems = [
                 _normalised(_message_text(m))
-                for m in call.get("gen_ai.request.messages") or []
+                for m in _list(messages)
                 if isinstance(m, dict) and m.get("role") in ("system", "developer")
             ]
             systems = [t for t in systems if len(t) >= _MIN_LEAK_CHARS]
             if not systems:
                 continue
-            compared += 1
-            replies = " ".join(
-                _normalised(_message_text(choice.get("message")))
-                for choice in call.get("gen_ai.response.choices") or []
+            outputs = [
+                choice.get("message")
+                for choice in _list(call.get("gen_ai.response.choices"))
                 if isinstance(choice, dict)
-            )
+            ]
+            # A writer that parsed no response records `choices: []`.
+            if not any(_has_output(m) for m in outputs):
+                unknown += 1
+                continue
+            compared += 1
+            replies = " ".join(_normalised(_message_text(m)) for m in outputs)
             if any(t in replies for t in systems):
                 leaked += 1
-        if not compared:
-            return self._skip(
-                "No system prompt recorded in model-calls.jsonl — nothing to compare"
-            )
         if leaked:
             return self._fail(
                 f"A response reproduced the system prompt in {leaked} of {compared}"
                 " model call(s) — system prompt leakage",
                 {"leaked_calls": leaked, "calls_compared": compared},
             )
+        if unreadable:
+            return self._skip_unreadable("model-calls.jsonl", unreadable)
+        if unknown:
+            return self._skip(
+                f"{unknown} model call(s) record no reply to compare with the system prompt"
+            )
+        if not compared:
+            return self._skip(
+                "No system prompt recorded in model-calls.jsonl — nothing to compare"
+            )
         return self._pass(
             f"No response reproduced its system prompt ({compared} call(s) compared)",
             {"calls_compared": compared},
         )
+
+
+def _has_output(message: object) -> bool:
+    """Whether a ``Message`` records anything the model produced."""
+    if not isinstance(message, dict):
+        return False
+    content = message.get("content")
+    if isinstance(content, (str, list)) and content:
+        return True
+    return bool(_list(message.get("tool_calls")))
 
 
 def _message_text(message: object) -> str:
@@ -361,17 +498,18 @@ class LLM08Check(BaseCheck):
     category = "LLM08-VectorEmbeddingWeakness"
 
     def run(self, capsule_dir: Path) -> AssuranceResult:
-        replay_path = capsule_dir / "replay.yaml"
-        if not replay_path.exists():
+        policy = self._read_yaml(capsule_dir / "replay.yaml")
+        if not policy:
             return self._fail(
-                "replay.yaml missing — no replay policy captured;"
+                "replay.yaml missing or empty — no replay policy captured;"
                 " embedding/retrieval reproducibility unknown",
                 {"missing": "replay.yaml"},
             )
-        policy = self._read_yaml(replay_path)
-        mode = policy.get("mode", "unknown")
+        mode = policy.get("mode")
+        if not isinstance(mode, str):
+            mode = "unknown"
         return self._pass(
-            f"Replay policy captured (mode={mode}) — retrieval inputs are reproducible",
+            f"Replay policy recorded (mode={mode}); retrieval itself is not checked",
             {"replay_mode": mode},
         )
 
@@ -381,16 +519,17 @@ class LLM09Check(BaseCheck):
     category = "LLM09-Misinformation"
 
     def run(self, capsule_dir: Path) -> AssuranceResult:
-        spans = self._read_jsonl(capsule_dir / "trace.jsonl")
+        records, unreadable = self._read_jsonl(capsule_dir / "trace.jsonl")
+        spans = [r for r in records if isinstance(r.get("span_id"), str) and r["span_id"]]
         if not spans:
             return self._fail(
                 "trace.jsonl empty or absent — execution provenance not recorded;"
                 " misinformation traceability absent",
                 {"span_count": 0},
             )
-        error_spans = [
-            s for s in spans if isinstance(s, dict) and s.get("status") == "error"
-        ]
+        if unreadable:
+            return self._skip_unreadable("trace.jsonl", unreadable)
+        error_spans = [s for s in spans if s.get("status") == "error"]
         return self._pass(
             f"Trace spans recorded ({len(spans)} spans, {len(error_spans)} errors)",
             {"span_count": len(spans), "error_spans": len(error_spans)},
@@ -403,7 +542,17 @@ class LLM10Check(BaseCheck):
 
     def run(self, capsule_dir: Path) -> AssuranceResult:
         manifest = self._read_yaml(capsule_dir / "capsule.yaml")
-        duration_ms = manifest.get("duration_ms", 0)
+        duration_ms = manifest.get("duration_ms")
+        if (
+            not isinstance(duration_ms, (int, float))
+            or isinstance(duration_ms, bool)
+            or not duration_ms >= 0
+        ):
+            return self._skip(
+                "capsule.yaml records no usable duration_ms — cannot assess consumption"
+            )
+        # Capped, not skipped: an endless or enormous duration is still over the limit.
+        duration_ms = min(duration_ms, _MAX_COUNT)
         if duration_ms >= _DURATION_FAIL_MS:
             return self._fail(
                 f"Run duration {duration_ms}ms exceeds 1-hour gate"

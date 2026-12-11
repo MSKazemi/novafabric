@@ -39,7 +39,7 @@ from rich.table import Table
 from novafabric import _paths as _nf_paths
 from novafabric.audit import AuditLog, resolve_audit_log_path
 from novafabric.pii.dek import DEKStore, open_dek_store
-from novafabric.retention.actions import SweepExecutor
+from novafabric.retention.actions import SweepExecutor, bounded_names
 from novafabric.retention.holds import (
     RETENTION_POLICY_FILENAME,
     WORM_DB_FILENAME,
@@ -69,6 +69,7 @@ from novafabric.retention.sweep import (
     load_sweep_options,
     matches,
     plan_sweep,
+    scan_capsules,
     split_by_scope,
 )
 from novafabric.retention.windows import compute_due_at
@@ -227,18 +228,24 @@ def _read_active_hold_ids(registry: str, capsule_dir: Path) -> list[str]:
 def _apply_time_hold_check(
     registry: str, capsule_dir: Path, worm_db: Optional[Path]  # noqa: UP045
 ) -> Callable[[PlannedDecision], Optional[str]]:  # noqa: UP045
-    """Re-read holds and WORM locks right before each action (ADR-0134 D4).
+    """Re-read holds, WORM locks and ``deletion_mode`` right before each action (ADR-0134 D4).
 
     The plan was built from a snapshot; the confirmation prompt and the sweep
     itself take time, and a hold placed meanwhile must still win. ``worm.db``
     locations are re-discovered too, so a database that appeared, was emptied or
     became unreadable since planning is seen: an unreadable one skips the item as
-    ``worm_state_unavailable`` (fail closed).
+    ``worm_state_unavailable`` (fail closed). Before a ``purge`` every policy copy
+    is re-read as well, so ``deletion_mode: prohibited`` set since planning skips
+    the item as ``deletion_prohibited``, and a copy that became unreadable or
+    invalid skips it as ``retention_policy_unavailable`` (the plan applies the
+    same rule, :func:`_read_deletion_mode`).
     """
     from novafabric.retention.holds import active_hold_ids
 
+    extra = (capsule_base_holds_root(capsule_dir),)
+
     def check(decision: PlannedDecision) -> Optional[str]:  # noqa: UP045
-        ids = active_hold_ids(registry, extra_roots=(capsule_base_holds_root(capsule_dir),))
+        ids = active_hold_ids(registry, extra_roots=extra)
         if ids:
             return f"legal_hold_active: {', '.join(ids)}"
         try:
@@ -249,9 +256,31 @@ def _apply_time_hold_check(
         locked_until = locks.get(decision.item.item_id)
         if locked_until is not None and locked_until > datetime.now(tz=timezone.utc):
             return "worm_hold"
+        if decision.action is RetentionAction.PURGE:
+            return _purge_prohibited_now(registry, extra)
         return None
 
     return check
+
+
+def _purge_prohibited_now(registry: str, extra_roots: tuple[Path, ...]) -> Optional[str]:  # noqa: UP045
+    """Why a purge must not run now per the policy files as they are now, or None.
+
+    Every copy is re-discovered and re-read: ``prohibited`` in any one wins, and
+    a copy that cannot be listed, read or validated fails closed.
+    """
+    try:
+        policies = retention_policy_paths(registry, extra_roots=extra_roots)
+    except RegistryStateUnreadableError as exc:
+        return f"{POLICY_UNAVAILABLE}: {exc}"
+    for path in policies:
+        try:
+            mode = RetentionPolicy.from_yaml(path).deletion_mode
+        except (OSError, ValueError, ValidationError, yaml.YAMLError, RecursionError) as exc:
+            return f"{POLICY_UNAVAILABLE}: {path}: {type(exc).__name__}"
+        if mode == "prohibited":
+            return "deletion_prohibited"
+    return None
 
 
 def _read_deletion_mode(policies: tuple[Path, ...]) -> str:
@@ -264,7 +293,7 @@ def _read_deletion_mode(policies: tuple[Path, ...]) -> str:
     for path in policies:
         try:
             modes.add(RetentionPolicy.from_yaml(path).deletion_mode)
-        except (OSError, ValueError, ValidationError, yaml.YAMLError) as exc:
+        except (OSError, ValueError, ValidationError, yaml.YAMLError, RecursionError) as exc:
             _refuse(
                 f"{POLICY_UNAVAILABLE}: retention policy {path} is unreadable or invalid: {exc}"
             )
@@ -283,9 +312,10 @@ def _load_bindings_or_exit(policy: Path) -> list[RetentionBinding]:
     try:
         return load_bindings(policy)
     except ValueError as exc:
-        console.print(f"[red]✗[/red] {exc}")
+        # The ValidationError text quotes the file's own values: never Rich markup.
+        console.print(f"[red]✗[/red] {escape(str(exc))}", soft_wrap=True)
         raise typer.Exit(code=1) from exc
-    except (OSError, yaml.YAMLError) as exc:
+    except (OSError, yaml.YAMLError, RecursionError) as exc:
         _refuse(f"{POLICY_UNAVAILABLE}: retention policy {policy} cannot be read: {exc}")
 
 
@@ -293,9 +323,9 @@ def _load_options_or_exit(policy: Path) -> SweepOptions:
     try:
         return load_sweep_options(policy)
     except ValueError as exc:
-        console.print(f"[red]✗[/red] {exc}")
+        console.print(f"[red]✗[/red] {escape(str(exc))}", soft_wrap=True)
         raise typer.Exit(code=1) from exc
-    except (OSError, yaml.YAMLError) as exc:
+    except (OSError, yaml.YAMLError, RecursionError) as exc:
         _refuse(f"{POLICY_UNAVAILABLE}: retention policy {policy} cannot be read: {exc}")
 
 
@@ -310,6 +340,8 @@ class _Sweep:
     acted: list[PlannedDecision]
     excluded: list[PlannedDecision]
     files: _RegistryFiles
+    #: Capsule dirs whose manifest could not be read (crypto-shred refuses).
+    unreadable: tuple[str, ...] = ()
 
     @property
     def capture_capsules(self) -> int:
@@ -325,12 +357,41 @@ class _Sweep:
             self.capture_capsules, len(self.excluded), self.files.policy
         )
 
+    def unknown_subjects(self) -> dict[str, list[str]]:
+        """Every capsule whose subjects are unknown, in full (the JSON output)."""
+        return {
+            "unreadable_capsules": sorted(self.unreadable),
+            "redaction_manifest_unreadable": sorted(
+                i.item_id for i in self.items if i.redaction_manifest_error is not None
+            ),
+        }
+
+    def preview(self, registry: str, plan: list[PlannedDecision]) -> list[RetentionActionRecord]:
+        """Dry-run *plan* over apply's own inventory: shows the skips apply would make."""
+        return SweepExecutor(registry=registry, principal="dry-run", audit_log=None).execute(
+            plan, dry_run=True, inventory=self.items, unreadable=self.unreadable
+        )
+
+
+def _unknown_subjects_note(sweep: _Sweep) -> str | None:
+    """One line naming (at most 20) capsules that make apply refuse every crypto-shred."""
+    shreds = any(b.action is RetentionAction.CRYPTO_SHRED for b in sweep.bindings)
+    if not sweep.unreadable or not shreds:
+        return None
+    return (
+        f"{len(sweep.unreadable)} capsule(s) could not be read; no crypto-shred destroys a "
+        "key until they are repaired or removed: "
+        + bounded_names(sorted(sweep.unreadable))
+    )
+
 
 def _build_plan(
     registry: str,
     capsule_dir: Path,
     worm_db: Optional[Path],  # noqa: UP045
     action_filter: Optional[str],  # noqa: UP045
+    *,
+    include_sealed: bool = False,
 ) -> _Sweep:
     files = _resolve_registry_files(registry, capsule_dir, worm_db)
     bindings = _load_bindings_or_exit(files.policy)
@@ -345,15 +406,17 @@ def _build_plan(
             )
             raise typer.Exit(code=1) from exc
         bindings = [b for b in bindings if b.action is wanted]
-    items = enumerate_capsules(capsule_dir)
+    inventory = scan_capsules(capsule_dir)
+    items = inventory.items
     holds = HoldContext(
         active_hold_ids=_read_active_hold_ids(registry, capsule_dir),
         deletion_mode=_read_deletion_mode(files.policies),  # type: ignore[arg-type]
         worm_locks=_read_worm_locks(files),
     )
-    plan = plan_sweep(items, bindings, holds)
+    plan = plan_sweep(items, bindings, holds, include_sealed=include_sealed)
     acted, excluded = split_by_scope(plan, options)
-    return _Sweep(plan, bindings, items, options, acted, excluded, files)
+    unreadable = tuple(u.name for u in inventory.unreadable)
+    return _Sweep(plan, bindings, items, options, acted, excluded, files, unreadable)
 
 
 # ---------------------------------------------------------------------------
@@ -370,13 +433,15 @@ def _records_table(records: list[RetentionActionRecord], title: str) -> Table:
     table.add_column("outcome")
     table.add_column("reason")
     for r in records:
+        # Item ids and reasons carry capsule-controlled text (an identity_mismatch
+        # reason quotes the manifest's run_id): printed literally, never as markup.
         table.add_row(
-            r.item_id,
-            r.binding_id,
+            escape(r.item_id),
+            escape(r.binding_id),
             r.action.value,
             r.due_at.isoformat(),
             r.outcome.value,
-            r.reason or "",
+            escape(r.reason or ""),
         )
     return table
 
@@ -413,6 +478,7 @@ def _emit_records(
                 "excluded": [r.model_dump(mode="json", exclude_none=True) for r in excluded],
                 "notice": notice,
             },
+            "unknown_subjects": sweep.unknown_subjects(),
         }
         typer.echo(json.dumps(payload, indent=2))
         return
@@ -432,6 +498,9 @@ def _emit_records(
         )
     if notice is not None:
         console.print(f"[yellow]Note:[/yellow] {notice}")
+    unknown_note = _unknown_subjects_note(sweep)
+    if unknown_note is not None:
+        console.print(f"[yellow]Note:[/yellow] {unknown_note}")
 
 
 # ---------------------------------------------------------------------------
@@ -461,6 +530,8 @@ def plan_cmd(
     """Dry-run: list what WOULD be affected by the retention bindings. Touches nothing.
 
     Identical due-computation code path as `nova retention apply` (ADR-0134 D3).
+    A crypto-shred apply would refuse because a capsule's subjects are unknown is
+    shown `skipped` with apply's reason.
 
     Scope: one registry's bindings over one capsule directory.
 
@@ -471,9 +542,8 @@ def plan_cmd(
     """
     resolved_dir = capsule_dir if capsule_dir is not None else _default_capsule_dir()
     sweep = _build_plan(registry, resolved_dir, worm_db, action)
-    executor = SweepExecutor(registry=registry, principal="dry-run", audit_log=None)
-    records = executor.execute(sweep.acted, dry_run=True)
-    excluded = executor.execute(sweep.excluded, dry_run=True)
+    records = sweep.preview(registry, sweep.acted)
+    excluded = sweep.preview(registry, sweep.excluded)
     _emit_records(
         records, registry=registry, mode="dry-run", json_out=json_out,
         sweep=sweep, excluded=excluded,
@@ -515,6 +585,13 @@ def apply_cmd(
         min=0,
         help="Art.17(3)(b) minimum retention window for crypto-shred (ADR-0069).",
     ),
+    include_sealed: bool = typer.Option(
+        False,
+        "--include-sealed",
+        help="Let a purge delete NovaSeal-sealed capsules (a .seal/ directory). "
+        "Default: they are skipped (sealed_capsule), as `nova capsule delete` "
+        "refuses them. On opt-in the audit record keeps the seal_root_digest.",
+    ),
     json_out: bool = typer.Option(False, "--json", help="Emit JSON."),
 ) -> None:
     """Apply due retention actions; every decision is appended to the audit log.
@@ -525,6 +602,11 @@ def apply_cmd(
     item. Idempotent and fail-safe: re-runs are no-ops; a per-item failure is
     recorded `error` and the sweep continues.
 
+    A capsule whose manifest run_id is not its directory name is never acted on
+    (`skipped: identity_mismatch`). A purge skips a NovaSeal-sealed capsule
+    (`skipped: sealed_capsule`) unless --include-sealed; a sealed capsule purged
+    on that opt-in records the sealed manifest's `seal_root_digest`.
+
     Capture capsules (capsule.yaml, written by `nova capture` and the adapters)
     are acted on only when retention-policy.yaml sets
     `include_capture_capsules: true`; otherwise they are listed and excluded.
@@ -533,7 +615,10 @@ def apply_cmd(
     captured with `nova capture --pii-subject`, the subject is resolved from its
     redaction_manifest.json with NOVA_PII_PEPPER, and the subject's PII becomes
     unreadable in every capsule captured for that subject. Without the pepper
-    the item is skipped; a capsule with no subject records `no_dek`.
+    the item is skipped; a capsule with no subject records `no_dek`. Unknown
+    subjects fail closed: an unusable redaction_manifest.json is skipped
+    (`redaction_manifest_unreadable`), and no key is destroyed while any capsule
+    could not be read (`inventory_incomplete`).
 
     Scope: one registry's bindings over one capsule directory.
 
@@ -542,9 +627,12 @@ def apply_cmd(
       nova retention apply --registry my-registry --dry-run
       nova retention apply --registry my-registry --yes
       nova retention apply -r my-registry --action crypto-shred --limit 100 --yes
+      nova retention apply -r my-registry --action purge --include-sealed --dry-run
     """
     resolved_dir = capsule_dir if capsule_dir is not None else _default_capsule_dir()
-    sweep = _build_plan(registry, resolved_dir, worm_db, action)
+    sweep = _build_plan(
+        registry, resolved_dir, worm_db, action, include_sealed=include_sealed
+    )
     plan = sweep.acted  # capture capsules only when the policy opts in
     due_count = sum(1 for d in plan if d.decision is Decision.DUE)
 
@@ -576,15 +664,17 @@ def apply_cmd(
             hold_check=_apply_time_hold_check(registry, resolved_dir, worm_db),
             hold_roots=(capsule_base_holds_root(resolved_dir),),
             pepper=_pii_pepper(),
+            include_sealed=include_sealed,
         )
-        records = executor.execute(plan, dry_run=dry_run, limit=limit, inventory=sweep.items)
+        records = executor.execute(
+            plan, dry_run=dry_run, limit=limit, inventory=sweep.items,
+            unreadable=sweep.unreadable,
+        )
     finally:
         if dek_store is not None:
             dek_store.close()
 
-    excluded = SweepExecutor(
-        registry=registry, principal="dry-run", audit_log=None
-    ).execute(sweep.excluded, dry_run=True)
+    excluded = sweep.preview(registry, sweep.excluded)
     mode = "dry-run" if dry_run else "apply"
     _emit_records(
         records, registry=registry, mode=mode, json_out=json_out,
@@ -625,6 +715,12 @@ def status_cmd(
     resolved_dir = capsule_dir if capsule_dir is not None else _default_capsule_dir()
     sweep = _build_plan(registry, resolved_dir, worm_db, None)
     now = datetime.now(tz=timezone.utc)
+    # Due items apply would refuse (unknown subjects): the same check, via the preview.
+    refused = {
+        d.item.item_id
+        for d, r in zip(sweep.acted, sweep.preview(registry, sweep.acted), strict=True)
+        if d.decision is Decision.DUE and r.outcome is SweepOutcome.SKIPPED
+    }
 
     rows: list[dict[str, object]] = []
     for binding in sweep.bindings:
@@ -632,6 +728,9 @@ def status_cmd(
             continue
         mine = [d for d in sweep.acted if binding.id in d.matched_binding_ids]
         due = sum(1 for d in mine if d.decision is Decision.DUE)
+        would_skip = sum(
+            1 for d in mine if d.decision is Decision.DUE and d.item.item_id in refused
+        )
         excluded = sum(1 for d in sweep.excluded if binding.id in d.matched_binding_ids)
         pending = [
             compute_due_at(binding.window, i.created_at)
@@ -646,6 +745,7 @@ def status_cmd(
                 "action": binding.action.value,
                 "due_now": due,
                 "held": len(mine) - due,
+                "due_now_refused": would_skip,
                 "excluded_capture_capsules": excluded,
                 "next_due_at": min(pending).isoformat() if pending else None,
             }
@@ -658,6 +758,7 @@ def status_cmd(
             "include_capture_capsules": sweep.options.include_capture_capsules,
             "capture_capsules_enumerated": sweep.capture_capsules,
             "bindings": rows,
+            "unknown_subjects": sweep.unknown_subjects(),
         }
         typer.echo(json.dumps(payload, indent=2))
         return
@@ -670,17 +771,24 @@ def status_cmd(
     table.add_column("action")
     table.add_column("due now")
     table.add_column("held")
+    if refused:
+        table.add_column("refused")  # due, but apply would skip: subjects unknown
     if show_excluded:
         table.add_column("excluded")  # capture capsules apply does not act on
     table.add_column("next due")
     for row in rows:
         cells = [str(row["binding_id"]), str(row["action"]), str(row["due_now"]), str(row["held"])]
+        if refused:
+            cells.append(str(row["due_now_refused"]))
         if show_excluded:
             cells.append(str(row["excluded_capture_capsules"]))
         table.add_row(*cells, str(row["next_due_at"] or "-"))
     console.print(table)
     if notice is not None:
         console.print(f"[yellow]Note:[/yellow] {notice}")
+    unknown_note = _unknown_subjects_note(sweep)
+    if unknown_note is not None:
+        console.print(f"[yellow]Note:[/yellow] {unknown_note}")
 
 
 @app.command("explain")

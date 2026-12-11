@@ -65,7 +65,12 @@ def _strip(value: Any) -> Any:
 
 
 def _sse_events(text: str) -> list[Any] | None:
-    """The ``data:`` payloads of a Server-Sent Events body, or None if it is not one."""
+    """The ``data:`` payloads of a Server-Sent Events body, or None if it is not one.
+
+    A payload nested too deeply to parse or strip (``RecursionError``) is kept as raw text,
+    as a non-JSON payload is, exactly as :func:`_body_view` does for a whole body: the
+    recorded reply is a server's bytes, and one deep event must not crash ``nova diff``.
+    """
     events: list[Any] = []
     for line in text.splitlines():
         if not line.startswith("data:"):
@@ -73,7 +78,7 @@ def _sse_events(text: str) -> list[Any] | None:
         payload = line[len("data:") :].strip()
         try:
             events.append(_strip(json.loads(payload)))
-        except ValueError:
+        except (ValueError, RecursionError):
             events.append(payload)
     return events or None
 

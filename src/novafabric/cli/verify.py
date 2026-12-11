@@ -861,7 +861,7 @@ def _is_export_manifest(path: Path) -> bool:
 
     try:
         data = json.loads(path.read_text())
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return False
     return isinstance(data, dict) and "export_id" in data and "batch_digest" in data
 
@@ -1281,9 +1281,10 @@ def _verify_redaction_seal(
     """Verify a ``nova subject-proof`` report seal (G-CROSS-004) against its report.
 
     Three checks, all required (review cli-b-02): the envelope's signature verifies;
-    its signed payload is exactly *report_path* bound to intent ``verified`` — the
-    form ``nova subject-proof`` seals — so a valid seal over some other document
-    does not pass; and the signer's identity is reported: ``SELF-ASSERTED`` without
+    its signed payload is exactly *report_path* bound to intent ``authored`` — the
+    form ``nova subject-proof`` seals — or ``verified``, which earlier releases
+    wrote, so a valid seal over some other document does not pass; and the signer's
+    identity is reported: ``SELF-ASSERTED`` without
     *ca_bundle* (any self-made key signs a valid envelope), chain-validated — or
     failed — with it. *report_path* defaults to ``X.json`` for ``X.seal.json``.
 
@@ -1322,16 +1323,24 @@ def _verify_redaction_seal(
         raise typer.Exit(code=1) from exc
     _print_check("Signature (DSSE ECDSA P-256)", True)
 
+    signed_as: str | None = None
     try:
-        expected = json.dumps(
-            bind_intent(json.loads(report_path.read_bytes()), SigningIntent.VERIFIED),
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode("utf-8")
-        covered = extract_payload(seal_bytes) == expected
+        payload = extract_payload(seal_bytes)
+        report = json.loads(report_path.read_bytes())
+        for intent in (SigningIntent.AUTHORED, SigningIntent.VERIFIED):
+            expected = json.dumps(
+                bind_intent(report, intent), sort_keys=True, separators=(",", ":")
+            ).encode("utf-8")
+            if payload == expected:
+                signed_as = intent.value
+                break
     except (OSError, ValueError, TypeError, AttributeError, EnvelopeError):
-        covered = False
-    _print_check(f"Seal covers the report {report_path.name} (intent: verified)", covered)
+        signed_as = None
+    covered = signed_as is not None
+    _print_check(
+        f"Seal covers the report {report_path.name} (intent: {signed_as or 'authored'})",
+        covered,
+    )
     if not covered:
         console.print(
             f"\n[red]✗[/red] the signed payload does not cover {report_path}: the report "

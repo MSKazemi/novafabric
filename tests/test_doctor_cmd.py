@@ -412,6 +412,31 @@ class TestLegacyCleartextTokenReport:
         assert "cleartext" in result.output
         assert result.exit_code == 0, result.output
 
+    @staticmethod
+    def _unreadable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A directory where the store should be: unreadable even for root."""
+        store = tmp_path / "tokens.jsonl"
+        store.mkdir()
+        monkeypatch.setattr("novafabric.serve.token_store.tokens_path", lambda: store)
+
+    def test_unreadable_store_is_not_reported_ok(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._unreadable(tmp_path, monkeypatch)
+        result = runner.invoke(app, ["doctor", "--check-tokens"])
+        assert isinstance(result.exception, SystemExit), result.exception
+        assert result.exit_code == 1, result.output
+        assert "cannot read token store:" in result.output
+        assert "no token secret is stored in cleartext" not in result.output
+
+    def test_unreadable_store_without_the_flag_keeps_the_exit_code(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._unreadable(tmp_path, monkeypatch)
+        result = runner.invoke(app, ["doctor", "--check-extras"])
+        assert result.exit_code == 0, result.output
+        assert "cannot read token store:" in result.output
+
     def test_flag_is_documented_in_help(self) -> None:
         result = runner.invoke(app, ["doctor", "--help"])
         assert_flag_in_help(result, "--check-tokens")
@@ -478,3 +503,42 @@ def test_every_nova_command_doctor_prints_actually_exists() -> None:
         "nova doctor prints these commands, and the CLI has no such command: "
         + "; ".join(sorted(set(bad)))
     )
+
+
+class TestOutsideTextIsNotReadAsMarkup:
+    """Error text, paths and env values can contain ``[...]``; print it as written."""
+
+    def test_storage_error_keeps_bracketed_text(self) -> None:
+        reason = "requires 'novafabric[server]' [/bold]"
+        with patch("novafabric.cli.doctor.get_backend", side_effect=RuntimeError(reason)):
+            result = runner.invoke(app, ["doctor", "--check-storage"])
+        assert isinstance(result.exception, SystemExit), repr(result.exception)
+        assert result.exit_code == 1, result.output
+        assert "novafabric[server]" in result.output
+        assert "[/bold]" in result.output
+
+    def test_storage_db_path_keeps_bracketed_text(self) -> None:
+        info = StorageInfo(
+            backend="sqlite",
+            db_path="/x/[dim]/r.db",
+            schema_version=None,
+            row_counts={},
+            migration_pending=None,
+            db_exists=False,
+        )
+        with patch("novafabric.cli.doctor.get_backend") as get_backend:
+            get_backend.return_value.info.return_value = info
+            result = runner.invoke(app, ["doctor", "--check-storage"])
+        assert result.exit_code == 0, result.output
+        assert "/x/[dim]/r.db" in result.output
+
+    def test_slurm_export_env_keeps_bracketed_text(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("SLURM_JOB_ID", "1")
+        monkeypatch.setenv("SLURM_EXPORT_ENV", "A=[/]")
+        monkeypatch.delenv("NOVAFABRIC_GLOBAL_RUN_ID", raising=False)
+        result = runner.invoke(app, ["doctor", "--check-scheduler"])
+        assert isinstance(result.exception, SystemExit), repr(result.exception)
+        assert result.exit_code == 1, result.output
+        assert "A=[/]" in result.output

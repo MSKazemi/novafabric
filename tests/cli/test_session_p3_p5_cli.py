@@ -161,6 +161,9 @@ class TestBundleCli:
         verified = runner.invoke(app, ["session", "verify-bundle", str(out)])
         assert verified.exit_code == 0, verified.output
         assert "PASSED" in verified.output
+        # The bundle is unsigned: anyone editing it can recompute its digests.
+        flat = " ".join(verified.output.split())
+        assert "unsigned" in flat and "not who made it" in flat
         verified_json = runner.invoke(app, ["session", "verify-bundle", str(out), "--json"])
         assert json.loads(verified_json.stdout)["ok"] is True
 
@@ -393,3 +396,122 @@ class TestReplayP5Cli:
         result = runner.invoke(app, ["session", "replay", "--help"])
         for flag in ("--from", "--to", "--turn-mode", "--dry-run"):
             assert_flag_in_help(result, flag)
+
+
+class TestUntrustedTextIsNotMarkup:
+    """Bundle member names and manifest fields print literally, never as Rich markup.
+
+    Before the fix a zip member named ``x[/x].json`` made `verify-bundle` crash with
+    a MarkupError traceback (a closing tag with no opening tag), and a tag such as
+    ``[red]...[/red]`` in a name, role or user_ref was silently swallowed.
+    """
+
+    def _export(self, session: tuple[str, Path, Path], out: Path) -> None:
+        sid, root, caps = session
+        result = runner.invoke(
+            app,
+            [
+                "session",
+                "export",
+                sid,
+                "-o",
+                str(out),
+                "--session-dir",
+                str(root),
+                "--capsule-dir",
+                str(caps),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+
+    @pytest.mark.parametrize("member", ["x[/x].json", "[red]evil[/red].json"])
+    def test_verify_bundle_prints_a_markup_member_name_literally(
+        self, session: tuple[str, Path, Path], tmp_path: Path, member: str
+    ) -> None:
+        out = tmp_path / "s.zip"
+        self._export(session, out)
+        with zipfile.ZipFile(out, "a") as zf:
+            zf.writestr(member, b"{}")
+
+        result = runner.invoke(app, ["session", "verify-bundle", str(out)])
+
+        # The documented exit code for a failed verification, not a traceback.
+        assert result.exit_code == 1, result.output
+        assert isinstance(result.exception, SystemExit)
+        assert "FAILED" in result.output
+        assert squash(f"not in index: {member}") in squash(result.output)
+
+    def test_verify_bundle_json_is_unchanged_for_a_markup_member(
+        self, session: tuple[str, Path, Path], tmp_path: Path
+    ) -> None:
+        out = tmp_path / "s.zip"
+        self._export(session, out)
+        with zipfile.ZipFile(out, "a") as zf:
+            zf.writestr("x[/x].json", b"{}")
+
+        result = runner.invoke(app, ["session", "verify-bundle", str(out), "--json"])
+
+        assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit)
+        report = json.loads(result.stdout)
+        assert report["ok"] is False
+        assert "not in index: x[/x].json" in report["problems"]
+
+    def test_import_of_a_markup_member_bundle_is_a_clean_refusal(
+        self, session: tuple[str, Path, Path], tmp_path: Path
+    ) -> None:
+        out = tmp_path / "s.zip"
+        self._export(session, out)
+        with zipfile.ZipFile(out, "a") as zf:
+            zf.writestr("x[/x].json", b"{}")
+
+        dest = tmp_path / "dest"
+        result = runner.invoke(app, ["session", "import", str(out), "--session-dir", str(dest)])
+
+        assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit)
+
+    def test_show_prints_markup_in_role_and_user_ref_literally(self, tmp_path: Path) -> None:
+        root, caps = tmp_path / "sessions", tmp_path / "caps"
+        created = runner.invoke(
+            app,
+            ["session", "new", "--user", "[bold]u-1[/bold]", "--session-dir", str(root)],
+        )
+        assert created.exit_code == 0, created.output
+        sid = created.stdout.strip().splitlines()[0]
+        make_capsule(caps, RUN_1)
+        added = runner.invoke(
+            app,
+            [
+                "session",
+                "add",
+                sid,
+                str(caps / RUN_1),
+                "--role",
+                "step[/x]",
+                "--session-dir",
+                str(root),
+            ],
+        )
+        assert added.exit_code == 0, added.output
+
+        shown = runner.invoke(
+            app,
+            ["session", "show", sid, "--session-dir", str(root), "--capsule-dir", str(caps)],
+        )
+
+        assert shown.exit_code == 0, shown.output
+        assert shown.exception is None
+        assert squash("user_ref: [bold]u-1[/bold]") in squash(shown.output)
+        assert "step[/x]" in squash(shown.output)
+
+    def test_plain_names_still_render(
+        self, session: tuple[str, Path, Path], tmp_path: Path
+    ) -> None:
+        # Escaping must not change ordinary output: the round trip still passes.
+        out = tmp_path / "s.zip"
+        self._export(session, out)
+        result = runner.invoke(app, ["session", "verify-bundle", str(out)])
+        assert result.exit_code == 0, result.output
+        assert "PASSED" in result.output
+        assert "\\" not in result.output

@@ -935,3 +935,35 @@ def test_auto_success_reports_what_it_registered(tmp_path: Path) -> None:
     ], env=env)
     assert result.exit_code == 0, result.output
     assert "1 registered" in result.output and "0 failed" in result.output
+
+
+_TWO_RELEASES = ["gpt-4o-2024-08-06", "gpt-4o-2024-11-20"]
+
+
+def _two_release_calls(models: list[str]) -> list[dict]:
+    return [{"gen_ai.system": "openai", "gen_ai.request.model": m} for m in models]
+
+
+def test_analyze_recent_keeps_each_release_of_a_model(tmp_path: Path) -> None:
+    runs = tmp_path / "runs"
+    for i, model in enumerate(_TWO_RELEASES):
+        base = runs / str(i)
+        base.mkdir(parents=True)
+        _write_capsule(base, model_calls=_two_release_calls([model])).rename(runs / f"run{i}")
+        base.rmdir()
+
+    suggestions = SuggestionEngine().analyze_recent(runs)
+
+    models = {s.detected_version: s.call_count for s in suggestions if s.asset_type == "model"}
+    assert models == {"2024.8.6": 1, "2024.11.20": 1}
+
+
+def test_write_drafts_keeps_each_release_of_a_model(tmp_path: Path) -> None:
+    capsule = _write_capsule(tmp_path, model_calls=_two_release_calls(_TWO_RELEASES))
+    suggestions = [s for s in SuggestionEngine().analyze(capsule) if s.asset_type == "model"]
+    out = tmp_path / "drafts"
+
+    _write_drafts(suggestions, out)
+
+    drafted = {yaml.safe_load(p.read_text())["spec"]["artifact_path"] for p in out.iterdir()}
+    assert drafted == set(_TWO_RELEASES)

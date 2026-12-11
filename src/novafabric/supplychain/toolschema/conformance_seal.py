@@ -29,7 +29,9 @@ module hashes and counts, it does not interpret schemas.
 
 **⚠ "Not checked" is not "conforming".** A verdict is absent when a tool call declared no
 ``*_schema_ref``. Counting those as conforming would let a capsule where nothing declared a schema
-report perfect conformance, so ``unchecked`` is its own count.
+report perfect conformance, so ``unchecked`` is its own count. The same holds for a verdict that
+is present but decided nothing: ADR-0128 records ``null`` for a target whose schema could not be
+resolved, so a verdict with no ``true`` and no ``false`` is ``unchecked`` too.
 
 **On reproducibility:** an ADR-0128 verdict carries ``checked_at``, so re-running validation
 produces a different verdict and therefore a different digest. That is correct for a tamper seal —
@@ -74,7 +76,8 @@ class ConformanceSeal(BaseModel):
     calls: int = 0
     conforming: int = 0
     violating: int = 0
-    #: Calls that declared no schema, so nothing was checked. **Not** conforming.
+    #: Calls where nothing was checked: no schema declared, or every declared target's verdict
+    #: is ``null`` (schema unresolved, or result skipped on an errored call). **Not** conforming.
     unchecked: int = 0
     #: The ADR-0128 verdicts, verbatim and in recorded order — what the digest is over.
     verdicts: list[dict[str, Any] | None] = Field(default_factory=list)
@@ -100,6 +103,16 @@ def _is_violation(verdict: Mapping[str, Any]) -> bool:
     return verdict.get("arguments_valid") is False or verdict.get("result_valid") is False
 
 
+def _was_checked(verdict: Mapping[str, Any]) -> bool:
+    """True when at least one payload got a ``true`` verdict.
+
+    A verdict whose targets are all ``null`` checked nothing: the declared schema could not be
+    resolved (ADR-0128 ``schema-unresolved``), or only a result schema was declared and the tool
+    errored. Counting that as conforming would report a pass for a payload nobody validated.
+    """
+    return verdict.get("arguments_valid") is True or verdict.get("result_valid") is True
+
+
 def seal_conformance(verdicts: Sequence[Mapping[str, Any] | None]) -> ConformanceSeal:
     """Seal the recorded ADR-0128 verdicts for one capsule's tool calls.
 
@@ -118,12 +131,13 @@ def seal_conformance(verdicts: Sequence[Mapping[str, Any] | None]) -> Conformanc
         )
     present = [v for v in verdicts if v is not None]
     violating = sum(1 for v in present if _is_violation(v))
+    conforming = sum(1 for v in present if not _is_violation(v) and _was_checked(v))
     return ConformanceSeal(
         sealed_digest=digest_of(verdicts),
         calls=len(verdicts),
-        conforming=len(present) - violating,
+        conforming=conforming,
         violating=violating,
-        unchecked=len(verdicts) - len(present),
+        unchecked=len(verdicts) - conforming - violating,
         verdicts=[dict(v) if v is not None else None for v in verdicts],
     )
 

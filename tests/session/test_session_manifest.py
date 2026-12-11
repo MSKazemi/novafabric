@@ -171,6 +171,45 @@ class TestStore:
     def test_list_sessions_empty_root(self, tmp_path: Path) -> None:
         assert list_sessions(root=tmp_path / "nope") == []
 
+    @pytest.mark.parametrize(
+        "bad_id",
+        [
+            "../escape",
+            f"{SID}/../../escape",
+            "/abs/path",
+            "",
+            SID.lower(),  # ULIDs are upper-case Crockford base32
+            SID + "\n",
+        ],
+    )
+    def test_non_ulid_session_id_never_becomes_a_path(self, tmp_path: Path, bad_id: str) -> None:
+        root = tmp_path / "sessions"
+        with pytest.raises(SessionIntegrityError, match="invalid session id"):
+            session_manifest_path(bad_id, root=root)
+        with pytest.raises(SessionIntegrityError, match="invalid session id"):
+            load_session(bad_id, root=root)
+
+    def test_save_refuses_a_non_ulid_manifest_id_without_writing(self, tmp_path: Path) -> None:
+        root = tmp_path / "sessions"
+        manifest = new_session()
+        manifest.session_id = "../escape"
+        with pytest.raises(SessionIntegrityError, match="invalid session id"):
+            save_session(manifest, root=root)
+        assert not (tmp_path / "escape").exists()
+
+    def test_load_refuses_a_manifest_declaring_another_session(self, tmp_path: Path) -> None:
+        """A copied session dir keeps the original id; saving it would overwrite the original."""
+        original = new_session()
+        save_session(original, root=tmp_path)
+        (tmp_path / SID).mkdir()
+        (tmp_path / SID / "session.json").write_bytes(
+            session_manifest_path(original.session_id, root=tmp_path).read_bytes()
+        )
+        with pytest.raises(SessionIntegrityError, match="declares session_id"):
+            load_session(SID, root=tmp_path)
+        # The original still loads: the check compares, it does not repair.
+        assert load_session(original.session_id, root=tmp_path) == original
+
 
 # ---------------------------------------------------------------------------
 # Ordering invariants (cross-item; not expressible in JSON Schema)

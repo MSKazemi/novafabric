@@ -5,8 +5,9 @@
 ;
 ; NOTE: this repo's compose `prod`-profile pgbouncer service
 ; (deploy/docker/docker-compose.yml) does NOT read this file — it sets
-; AUTH_TYPE=trust (no SCRAM userlist check) and mounts no userlist.txt at
-; all. This template documents the SCRAM/userlist workflow for a standalone
+; AUTH_TYPE=scram-sha-256 and the image writes its own userlist from
+; DB_USER/DB_PASSWORD, so clients need the nova password; it mounts no
+; userlist.txt. This template documents the SCRAM/userlist workflow for a standalone
 ; (non-compose) pgBouncer deployment; see deploy/docker/README-pgbouncer.md.
 ;
 ; Generating SCRAM-SHA-256 hashes

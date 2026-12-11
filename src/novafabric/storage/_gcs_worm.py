@@ -1,9 +1,17 @@
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from .worm import IntegrityResult, WormEntry, WormReceipt
+from .worm import (
+    SHA256_METADATA_KEY,
+    IntegrityResult,
+    WormEntry,
+    WormReceipt,
+    compare_digest_result,
+    unverified_result,
+)
 
 
 class GCSWormAdapter:
@@ -20,6 +28,8 @@ class GCSWormAdapter:
     def put(self, capsule_id: str, data: bytes, retention_days: int) -> WormReceipt:
         locked_until = datetime.now(tz=timezone.utc) + timedelta(days=retention_days)
         blob = self._bucket.blob(capsule_id)
+        # verify_integrity compares the content against this digest.
+        blob.metadata = {SHA256_METADATA_KEY: hashlib.sha256(data).hexdigest()}
         blob.upload_from_string(data)
         return WormReceipt(
             capsule_id=capsule_id,
@@ -42,19 +52,50 @@ class GCSWormAdapter:
         return [
             WormEntry(
                 capsule_id=b.name,
-                # placeholder — GCS retention is a bucket-level policy;
-                # per-blob locked_until is not returned by list_blobs.
-                locked_until=datetime.now(tz=timezone.utc) + timedelta(days=1),
+                # Unknown: GCS retention is a bucket-level policy and list_blobs
+                # returns no per-blob retain-until date. Never invented.
+                locked_until=None,
                 size_bytes=b.size or 0,
             )
             for b in blobs
         ]
 
     def verify_integrity(self, capsule_id: str) -> IntegrityResult:
+        """Stream-hash the blob and compare it with the sha256 ``put`` stored.
+
+        ``ok`` only on a match. A blob stored without that metadata is
+        ``unverified`` (its content was not checked), a different digest is a
+        ``mismatch``, an absent blob is ``missing``, and a failed request is an
+        ``error``: none of them is ok.
+        """
         try:
-            blob = self._bucket.blob(capsule_id)
-            if not blob.exists():
-                return IntegrityResult(capsule_id=capsule_id, ok=False, error="not found")
-            return IntegrityResult(capsule_id=capsule_id, ok=True)
+            blob = self._bucket.get_blob(capsule_id)  # loads metadata, not content
+            if blob is None:
+                return IntegrityResult(
+                    capsule_id=capsule_id, ok=False, status="missing", error="not found"
+                )
+            stored = (blob.metadata or {}).get(SHA256_METADATA_KEY)
+            if not stored:
+                return unverified_result(capsule_id)
+            sink = _HashingSink()
+            blob.download_to_file(sink)  # written in chunks, hashed as it arrives
+            actual = sink.hexdigest()
         except Exception as exc:
-            return IntegrityResult(capsule_id=capsule_id, ok=False, error=str(exc))
+            return IntegrityResult(
+                capsule_id=capsule_id, ok=False, status="error", error=str(exc)
+            )
+        return compare_digest_result(capsule_id, str(stored), actual)
+
+
+class _HashingSink:
+    """A write-only file object that keeps only the running sha256 of what it receives."""
+
+    def __init__(self) -> None:
+        self._digest = hashlib.sha256()
+
+    def write(self, chunk: bytes) -> int:
+        self._digest.update(chunk)
+        return len(chunk)
+
+    def hexdigest(self) -> str:
+        return self._digest.hexdigest()

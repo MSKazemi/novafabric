@@ -113,28 +113,39 @@ function ProposalCard({ proposal, onVerify, verifying, verifyResult }: ProposalC
   );
 }
 
+const OUTCOME_STYLES = {
+  passed: {
+    box: 'border-[color-mix(in_oklab,var(--color-status-success)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-success)_8%,transparent)]',
+    text: 'text-[var(--color-status-success)]',
+  },
+  bypassed: {
+    box: 'border-[color-mix(in_oklab,var(--color-status-pending)_35%,transparent)] bg-[color-mix(in_oklab,var(--color-status-pending)_10%,transparent)]',
+    text: 'text-[var(--color-status-pending)]',
+  },
+  failed: {
+    box: 'border-[color-mix(in_oklab,var(--color-status-failure)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)]',
+    text: 'text-[var(--color-status-failure)]',
+  },
+};
+
 function VerifyResultPanel({ result }: { result: SealVerifyResponse }) {
+  // A bypass answers `passed` without running any check; it is not a verification.
+  const outcome = result.bypass_used ? 'bypassed' : result.passed ? 'passed' : 'failed';
+  const headline = {
+    passed: '✓ SoD verification passed',
+    bypassed: '⚠ SoD bypass used: the checks did not run',
+    failed: `✗ SoD verification failed (exit ${result.exit_code})`,
+  }[outcome];
+
   return (
-    <div
-      className={clsx(
-        'rounded border p-3 space-y-2',
-        result.passed
-          ? 'border-[color-mix(in_oklab,var(--color-status-success)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-success)_8%,transparent)]'
-          : 'border-[color-mix(in_oklab,var(--color-status-failure)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)]',
-      )}
-    >
+    <div className={clsx('rounded border p-3 space-y-2', OUTCOME_STYLES[outcome].box)}>
       <div className="flex items-center gap-2">
-        <span
-          className={clsx(
-            'text-xs font-mono font-bold',
-            result.passed ? 'text-[var(--color-status-success)]' : 'text-[var(--color-status-failure)]',
-          )}
-        >
-          {result.passed ? '✓ SoD verification passed' : `✗ SoD verification failed (exit ${result.exit_code})`}
+        <span className={clsx('text-xs font-mono font-bold', OUTCOME_STYLES[outcome].text)}>
+          {headline}
         </span>
       </div>
 
-      {!result.passed && (
+      {outcome !== 'passed' && (
         <p className="text-xs text-[var(--color-text-muted)]">{result.message}</p>
       )}
 

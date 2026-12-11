@@ -54,6 +54,7 @@ from novafabric.diagnose.attribution import (
     RunAttribution,
     StepAttribution,
     _read_jsonl,
+    _skipped_note,
     record_step_id,
 )
 from novafabric.diagnose.causal_graph import causal_root_candidates
@@ -361,6 +362,9 @@ class RootCauseSearch:
     candidates_considered: int = 0
     bounded: bool = False
     note: str = ""
+    #: Stream ref -> lines the candidate back-trace could not parse. A failing
+    #: step on one of them was never a candidate, so the note names them.
+    skipped_malformed_lines: dict[str, int] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -371,6 +375,7 @@ class RootCauseSearch:
             "candidates_considered": self.candidates_considered,
             "bounded": self.bounded,
             "note": self.note,
+            "skipped_malformed_lines": dict(self.skipped_malformed_lines),
         }
 
 
@@ -394,22 +399,32 @@ def search_root_cause(
 
     Returns a :class:`RootCauseSearch` with ``confirmed=None`` when no candidate
     within the bound flips the outcome; ``bounded=True`` then records that more
-    causal-root candidates existed than were searched.
+    causal-root candidates existed than were searched. The note calls the search
+    exhaustive only when every candidate was searched *and* refuted by replay: an
+    ``INCONCLUSIVE`` attempt was never measured, so it is counted as untested.
     """
     capsule_dir = Path(capsule_dir)
     capped = max(1, min(int(max_interventions), _MAX_INTERVENTIONS_CEILING))
 
     causal = causal_root_candidates(capsule_dir)
+    skipped = dict(causal.skipped_malformed_lines)
+    skipped_note = _skipped_note(skipped)
+
+    def _noted(note: str) -> str:
+        # Never a "no root cause" (or any other) answer that hides the lines
+        # the back-trace could not read: a failing step there was never searched.
+        return f"{note} {skipped_note}" if skipped_note else note
 
     if causal.status.lower() not in _FAILURE_STATUSES:
         return RootCauseSearch(
             run_id=causal.run_id,
             status=causal.status,
             confirmed=None,
-            note=(
+            note=_noted(
                 f"original run status is '{causal.status}', not a failure; "
                 "there is no failure outcome to search for"
             ),
+            skipped_malformed_lines=skipped,
         )
 
     if not causal.root_candidates:
@@ -417,7 +432,13 @@ def search_root_cause(
             run_id=causal.run_id,
             status=causal.status,
             confirmed=None,
-            note="no failing causal-root candidate found; nothing to search",
+            note=_noted(
+                "no failing causal-root candidate found in the lines that could be "
+                "parsed; nothing to search"
+                if skipped
+                else "no failing causal-root candidate found; nothing to search"
+            ),
+            skipped_malformed_lines=skipped,
         )
 
     manifest_text = read_required_capsule_member(
@@ -459,6 +480,10 @@ def search_root_cause(
             break
 
     bounded = confirmed is None and len(causal.root_candidates) > capped
+    # An INCONCLUSIVE attempt was never measured (unmappable, no re-executable
+    # command, aborted replay): it neither confirms nor refutes its candidate,
+    # so a search that hit one cannot call itself exhaustive.
+    untested = sum(1 for a in attempts if a.verdict is Verdict.INCONCLUSIVE)
     if confirmed is not None:
         note = (
             f"decisive root cause found after {len(attempts)} of "
@@ -470,6 +495,19 @@ def search_root_cause(
             f"no candidate flipped the outcome within the bound of {capped} "
             f"intervention(s); {len(causal.root_candidates)} causal-root "
             "candidate(s) existed in total — search was bounded, not exhaustive."
+        )
+        if untested:
+            note += (
+                f" {untested} of the {len(attempts)} searched candidate(s) could "
+                "not be tested (INCONCLUSIVE)."
+            )
+    elif untested:
+        note = (
+            f"no candidate flipped the outcome, but {untested} of "
+            f"{len(causal.root_candidates)} causal-root candidate(s) could not be "
+            "tested (INCONCLUSIVE — see each attempt's reason); only "
+            f"{len(attempts) - untested} were refuted by replay — the search was "
+            "not exhaustive."
         )
     else:
         note = (
@@ -485,5 +523,6 @@ def search_root_cause(
         attempts=attempts,
         candidates_considered=len(attempts),
         bounded=bounded,
-        note=note,
+        note=_noted(note),
+        skipped_malformed_lines=skipped,
     )

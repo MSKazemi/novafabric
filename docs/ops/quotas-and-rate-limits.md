@@ -195,6 +195,8 @@ next one (no cron) and are retention-bounded
 **Reporting — `GET /v0/usage`** (`?period=YYYY-MM`, default current):
 per-workspace metric totals, org rollups, and — for admin/auditor only — the
 `global` store-derived figures plus a `drift` block (derived minus metered).
+`drift.truncated` is `true` when the store walk stopped at its 1,000,000-entry
+budget: the derived figures, and so the drift, are then a lower bound.
 Other principals get a **filtered** response (their membership workspaces
 only) — filtering, not 403. Accounting is best-effort relative to the
 upload: a metering failure is logged + audited and never fails the write.
@@ -226,7 +228,11 @@ next run to report. Two refusals by design: there is no workspace selector (attr
 unmetered bytes to a real workspace would be a guess), and a negative
 adjustment that would take the `default` workspace below zero is refused
 (exit `1`) — the over-count belongs to another workspace, typically after an
-out-of-band deletion. Every run appends a `usage.reconcile` entry to the
+out-of-band deletion. `--apply` is also refused (exit `1`, nothing written)
+when the store scan stopped at its 1,000,000-entry budget: the derived side
+is then only a lower bound, and a report-only run logs a warning instead and
+marks the report `truncated: true` (`--json`) and "lower bound (scan
+truncated)" (text). Every run appends a `usage.reconcile` entry to the
 hash-chained audit log (an *unkeyed* SHA-256 chain — tamper-evident, not a
 keyed signature). Note: adjustment rows count toward the `default`
 workspace's budget, if one is configured.

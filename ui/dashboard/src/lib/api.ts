@@ -824,6 +824,8 @@ export interface SealVerifyResponse {
   passed: boolean;
   exit_code: number;
   message: string;
+  /** An active bypass decided `passed`; the checks did not run. */
+  bypass_used?: boolean;
   check_results: SealCheckResult[];
 }
 
@@ -1394,6 +1396,13 @@ export interface ForensicsTimeline {
   events: ForensicsTimelineEvent[];
   gaps: string[]; // evidence that could not be reconstructed (deduped, sorted)
   honesty_line: string;
+  // null (or absent, from an older server) = no cited capsule's seal was checked.
+  source_checks?: ForensicsSourceCheck[] | null;
+}
+export interface ForensicsSourceCheck {
+  capsule: string;
+  status: 'verified' | 'failed' | 'unsealed' | 'missing' | 'unsafe-name' | 'not-checked';
+  detail: string | null;
 }
 
 // Replay workspace (issue #269): GET /api/runs/{run_id}/replayability, read-only.
@@ -2063,7 +2072,7 @@ export const api = {
 
   // ---------- DB-COST-1: Cost report (v0.19.0 — cap-002) ----------
   costPricing: () =>
-    request<{ pricing: Array<{ model: string; input_price_per_1k_usd: number; output_price_per_1k_usd: number }>; source: string; note: string }>(
+    request<{ pricing: Array<{ model: string; input_price_per_1k_usd: number; output_price_per_1k_usd: number; cached_price_per_1k_usd: number | null }>; source: string; note: string }>(
       '/api/cost/pricing'
     ),
   costReport: (params: { run_id?: string; days?: number } = {}) =>
@@ -2215,7 +2224,8 @@ export const api = {
     ),
 
   auditVerify: (report: Record<string, unknown>) =>
-    postJson<{ ok: boolean; valid: boolean; report_id?: string; profile?: string; overall_score?: number; errors: string[] }>(
+    // Schema check only: `valid` means well-formed; score and seal flag are the report's claims.
+    postJson<{ ok: boolean; valid: boolean; checked?: 'schema'; report_id?: string; profile?: string; overall_score?: number; claimed_evidence_seal_verified?: boolean; note?: string; errors: string[] }>(
       '/api/compliance/audit/verify', { report }
     ),
 
@@ -2241,6 +2251,7 @@ export const api = {
     postJson<{
       server_name: string;
       overall_risk_level: string;
+      incomplete?: string[];
       total_findings: number;
       tools: Array<{
         tool_name: string;
@@ -2255,6 +2266,7 @@ export const api = {
       ok: boolean;
       server_name?: string;
       overall_risk_level?: string;
+      incomplete?: string[];
       total_findings?: number;
       tools?: Array<{
         tool_name: string;

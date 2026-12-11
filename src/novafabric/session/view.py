@@ -3,8 +3,9 @@
 Resolution never fails the whole command: a member whose ``capsule_ref``
 cannot be located is reported ``missing``; one whose ``capsule.yaml`` no
 longer matches the recorded content digest is reported ``tampered`` (the
-session is never silently repaired). Everything here reads capsules; nothing
-writes them (one capsule, one writer).
+session is never silently repaired). A ``capsule.yaml`` that is a symlink or
+cannot be read can never match, so it is reported ``tampered`` too.
+Everything here reads capsules; nothing writes them (one capsule, one writer).
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from pydantic import BaseModel
 from novafabric._capsule_fs import read_capsule_member_or_none
 from novafabric.session.manifest import (
     MemberRun,
+    NotACapsuleError,
     SessionManifest,
     capsule_manifest_digest,
     parse_capsule_ref,
@@ -113,7 +115,16 @@ def _resolve_one(member: MemberRun, session_dir: Path, capsule_base: Path | None
         if not (candidate / "capsule.yaml").is_file():
             continue
         found = candidate
-        if capsule_manifest_digest(candidate) == digest:
+        try:
+            on_disk = capsule_manifest_digest(candidate)
+        except (NotACapsuleError, OSError) as exc:
+            # ``is_file()`` follows a link, the digest read does not: a
+            # capsule.yaml that is a link, or that cannot be read, is not the
+            # file the session recorded. It is reported (``tampered`` unless a
+            # later candidate matches), never raised out of the whole command.
+            logger.warning("session member %s: unreadable capsule.yaml: %s", member.run_id, exc)
+            continue
+        if on_disk == digest:
             matched = True
             break
     if found is None:

@@ -41,6 +41,9 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Mapping
+
+from pydantic import BaseModel
 
 #: The one digest form the rest of the capsule uses. Matched strictly
 #: (lower-case hex, exact length) so a truncated or upper-cased digest fails at
@@ -53,6 +56,16 @@ DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 #: text or chunk body smuggled through an id field — exactly what I-2 exists to
 #: stop.
 MAX_ID_LENGTH = 512
+
+#: ``extra`` field names that announce content rather than a reference to it
+#: (``content``, ``page_content``, ``chunk_text``, ``embedding``, …). Matched on
+#: the last ``_``-separated token, after a camelCase split, so ``contentHash``
+#: and ``chunk_ref`` stay legal.
+_CONTENT_KEY_RE = re.compile(
+    r"(?:^|_)(?:content|text|body|prompt|completion|embedding|embeddings|vector)$",
+    re.IGNORECASE,
+)
+_CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 
 
 # ── Errors ────────────────────────────────────────────────────────────────
@@ -152,6 +165,48 @@ def validate_id(value: object, *, field: str) -> str:
             "identifier limit; this looks like inlined content, not an id"
         )
     return value
+
+
+def reject_extra_content(extra: Mapping[str, object] | None, *, where: str) -> None:
+    """Raise if a model's ``extra`` fields carry content rather than references (I-2).
+
+    Every model in this layer keeps ``extra="allow"`` for forward compatibility,
+    and the declared fields are guarded by :func:`validate_digest` /
+    :func:`validate_id`. Without this walk the open part of the shape was not:
+    ``ChunkRef.model_validate(document.model_dump())`` would keep a
+    ``RetrievedDocument``'s opt-in ``content``, and ``ContextEntry(**message, …)``
+    a chat message's text — inside an artifact documented as digests only.
+
+    Refuses a field *named* for content, raw bytes, or a string longer than
+    :data:`MAX_ID_LENGTH`, at any depth. The walk is iterative, so a deeply
+    nested value cannot exhaust the stack. The value is never echoed.
+
+    Raises:
+        ContentCaptureError: naming the field path and the rule, never the value.
+    """
+    pending: list[tuple[str, str, object]] = [
+        (f"{where}.{key}", str(key), value) for key, value in (extra or {}).items()
+    ]
+    while pending:
+        path, name, value = pending.pop()
+        if name and _CONTENT_KEY_RE.search(_CAMEL_BOUNDARY_RE.sub("_", name)):
+            raise ContentCaptureError(
+                f"{path} is named for content; context provenance holds digests and "
+                "ids only — digest the item with digest_content() (ADR-0143 I-2)"
+            )
+        if isinstance(value, (bytes, bytearray, memoryview)):
+            raise ContentCaptureError(f"{path} holds raw bytes, not a reference (ADR-0143 I-2)")
+        if isinstance(value, str) and len(value) > MAX_ID_LENGTH:
+            raise ContentCaptureError(
+                f"{path} is {len(value)} chars, over the {MAX_ID_LENGTH}-char "
+                "identifier limit; this looks like inlined content (ADR-0143 I-2)"
+            )
+        if isinstance(value, BaseModel):
+            value = value.model_dump()
+        if isinstance(value, Mapping):
+            pending.extend((f"{path}.{key}", str(key), child) for key, child in value.items())
+        elif isinstance(value, (list, tuple)):
+            pending.extend((f"{path}[{index}]", "", child) for index, child in enumerate(value))
 
 
 def digest_content(content: str | bytes) -> str:

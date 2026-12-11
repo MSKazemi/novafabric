@@ -48,6 +48,8 @@ export function useRegistryActions({
   // Eval dialog history (20 results for the selected asset).
   const [evalHistory, setEvalHistory] = useState<EvalHistoryEntry[] | null>(null);
   const [evalHistoryLoading, setEvalHistoryLoading] = useState(false);
+  // A failed history read: the history is unknown, never "no eval runs recorded".
+  const [evalHistoryError, setEvalHistoryError] = useState<string | null>(null);
 
   // DD-3: Rollback
   const [rollbackTarget, setRollbackTarget] = useState<AssetSummary | null>(null);
@@ -60,6 +62,8 @@ export function useRegistryActions({
   const [approvalsRequired, setApprovalsRequired] = useState(1);
   const [approvalsSupported, setApprovalsSupported] = useState(true);
   const [approvalsLoading, setApprovalsLoading] = useState(false);
+  // A failed approvals read: the count is unknown, never "0 recorded".
+  const [approvalsError, setApprovalsError] = useState<string | null>(null);
   const [approveRole, setApproveRole] = useState('reviewer');
   const [approveNote, setApproveNote] = useState('');
   const [approveBusy, setApproveBusy] = useState(false);
@@ -79,6 +83,7 @@ export function useRegistryActions({
 
   // Fetch eval history when the eval dialog opens
   useEffect(() => {
+    setEvalHistoryError(null);
     if (!evalTarget) {
       setEvalHistory(null);
       return;
@@ -86,7 +91,10 @@ export function useRegistryActions({
     setEvalHistoryLoading(true);
     api.getEvalHistory(evalTarget.id, 20)
       .then((data) => setEvalHistory(data.history as EvalHistoryEntry[]))
-      .catch(() => setEvalHistory([]))
+      .catch((e: unknown) => {
+        setEvalHistory(null);
+        setEvalHistoryError(`Could not load eval history: ${(e as Error).message}`);
+      })
       .finally(() => setEvalHistoryLoading(false));
   }, [evalTarget]);
 
@@ -169,13 +177,20 @@ export function useRegistryActions({
   const onApprovalOpen = useCallback(async (a: AssetSummary) => {
     setApprovalAsset(a);
     setApprovals([]);
+    setApprovalsError(null);
     setApprovalsLoading(true);
     try {
       const res = await api.getApprovals(a.id);
       setApprovals(res.approvals);
       setApprovalsRequired(res.required);
       setApprovalsSupported(res.supported);
-    } catch { setApprovals([]); }
+    } catch (e) {
+      // Keep the dialog open to say so: a previous asset's supported:false
+      // must not hide the failure, and an empty list here is not "0 recorded".
+      setApprovals([]);
+      setApprovalsSupported(true);
+      setApprovalsError(`Could not load approvals: ${(e as Error).message}`);
+    }
     finally { setApprovalsLoading(false); }
   }, []);
 
@@ -184,13 +199,22 @@ export function useRegistryActions({
     setApproveBusy(true);
     try {
       await api.approveAsset(approvalAsset.id, approveRole, approveNote);
-      onFlash('success', `Approval recorded for ${approvalAsset.name}@${approvalAsset.version}`);
-      // Refresh approvals inline
-      const res = await api.getApprovals(approvalAsset.id);
-      setApprovals(res.approvals);
-      setApproveNote('');
     } catch (e) {
       onFlash('error', `Approval failed: ${(e as Error).message}`);
+      setApproveBusy(false);
+      return;
+    }
+    onFlash('success', `Approval recorded for ${approvalAsset.name}@${approvalAsset.version}`);
+    setApproveNote('');
+    // Refresh approvals inline. The approval is already recorded, so a failed
+    // reload must not read as "Approval failed" (that invites a duplicate).
+    try {
+      const res = await api.getApprovals(approvalAsset.id);
+      setApprovals(res.approvals);
+      setApprovalsError(null);
+    } catch (e) {
+      setApprovals([]);
+      setApprovalsError(`Approval recorded, but the list could not be reloaded: ${(e as Error).message}`);
     } finally { setApproveBusy(false); }
   }, [approvalAsset, approveRole, approveNote, onFlash]);
 
@@ -241,7 +265,7 @@ export function useRegistryActions({
     // register
     registerOpen, setRegisterOpen, registerYaml, setRegisterYaml, registerBusy, onRegisterConfirm,
     // eval
-    evalTarget, setEvalTarget, evalBusy, evalHistory, evalHistoryLoading, onEvalConfirm,
+    evalTarget, setEvalTarget, evalBusy, evalHistory, evalHistoryLoading, evalHistoryError, onEvalConfirm,
     // promote
     promoteTarget, setPromoteTarget, promoteTo, setPromoteTo,
     promoteForce, setPromoteForce, promoteBusy, promoteError, setPromoteError, onPromoteConfirm,
@@ -251,7 +275,7 @@ export function useRegistryActions({
     unregisterTarget, setUnregisterTarget, unregisterForce, setUnregisterForce, unregisterBusy, onUnregisterConfirm,
     // approvals
     approvalAsset, setApprovalAsset, approvals, approvalsRequired, approvalsSupported,
-    approvalsLoading, approveRole, setApproveRole, approveNote, setApproveNote, approveBusy,
+    approvalsLoading, approvalsError, approveRole, setApproveRole, approveNote, setApproveNote, approveBusy,
     onApprovalOpen, onApproveSubmit,
     // bulk
     bulkBusy, onBulkPromote,

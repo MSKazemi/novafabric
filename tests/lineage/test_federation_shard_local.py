@@ -92,6 +92,18 @@ def _shard_req(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("depth", [0, -3, 21, 10**9])
+def test_shard_refuses_a_depth_outside_the_bound(shard_client: TestClient, depth: int) -> None:
+    resp = shard_client.post("/lineage/shard-local-query", json=_shard_req("provenance", "run-A", depth))
+    assert resp.status_code == 422
+
+
+def test_shard_accepts_the_deepest_allowed_depth(shard_client: TestClient) -> None:
+    resp = shard_client.post("/lineage/shard-local-query", json=_shard_req("provenance", "run-A", 20))
+    assert resp.status_code == 200
+    assert resp.json()["partial"] is False
+
+
 def test_shard_local_query_provenance(shard_client: TestClient) -> None:
     resp = shard_client.post(
         "/lineage/shard-local-query",

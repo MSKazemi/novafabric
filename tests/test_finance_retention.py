@@ -217,6 +217,94 @@ def test_read_local_worm_tampered_and_corrupt(tmp_path: Path) -> None:
         rc.read_local_worm(corrupt, ["run-1"])
 
 
+def _expire(db: Path, run_id: str) -> None:
+    """Move a row's stored retention date into the past, as time passing would."""
+    past = (NOW - timedelta(days=400)).isoformat()
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "UPDATE worm_capsules SET locked_until = ? WHERE capsule_id = ?", (past, run_id)
+        )
+
+
+def test_read_local_worm_held_row_has_no_expiry(tmp_path: Path) -> None:
+    """A legal hold set by LocalWormAdapter.lock outlives the retention date."""
+    db = tmp_path / "worm.db"
+    adapter = LocalWormAdapter(db)
+    adapter.put("run-1", b"capsule", retention_days=1)
+    adapter.put("run-2", b"other", retention_days=1)
+    adapter.lock("run-1", "LH-1")
+    adapter.lock("run-1", "LH-2")
+    _expire(db, "run-1")
+    _expire(db, "run-2")
+    got = rc.read_local_worm(db, ["run-1", "run-2"])
+    held, free = got["run-1"], got["run-2"]
+    assert held.locked_until == rc.HELD_INDEFINITELY and held.hold_ids == ["LH-1", "LH-2"]
+    assert held.integrity_ok is True
+    assert free.locked_until < NOW and free.hold_ids == []
+    held_row = worm_row("run-1", held, as_of=NOW)
+    assert held_row.facts["legal_hold_ids"] == "LH-1,LH-2"
+    assert "no expiry" in held_row.facts["locked_until"]
+    assert (held_row.status, held_row.reason) == ("partial", LOCAL_WORM_REASON)
+    free_row = worm_row("run-2", free, as_of=NOW)
+    assert "expired" in (free_row.reason or "") and "legal_hold_ids" not in free_row.facts
+
+
+def test_read_local_worm_held_row_with_damaged_date_is_corrupt(tmp_path: Path) -> None:
+    """A hold does not mask a damaged stored date: still corrupt evidence (exit 2)."""
+    db = tmp_path / "worm.db"
+    adapter = LocalWormAdapter(db)
+    adapter.put("run-1", b"capsule", retention_days=1)
+    adapter.lock("run-1", "LH-1")
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE worm_capsules SET locked_until = 'not-a-date'")
+    with pytest.raises(rc.CorruptEvidenceError):
+        rc.read_local_worm(db, ["run-1"])
+
+
+def test_read_local_worm_non_text_hold_ids_is_corrupt(tmp_path: Path) -> None:
+    db = tmp_path / "worm.db"
+    LocalWormAdapter(db).put("run-1", b"capsule", retention_days=1)
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE worm_capsules SET hold_ids = ?", (b"\x00LH",))
+    with pytest.raises(rc.CorruptEvidenceError):
+        rc.read_local_worm(db, ["run-1"])
+
+
+def test_read_local_worm_table_without_hold_ids_column(tmp_path: Path) -> None:
+    """A database from before hold_ids existed reads its stored dates as before."""
+    db = tmp_path / "worm.db"
+    until = (NOW + timedelta(days=5)).isoformat()
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "CREATE TABLE worm_capsules (capsule_id TEXT PRIMARY KEY, data BLOB NOT NULL,"
+            " sha256 TEXT NOT NULL, locked_until TEXT NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO worm_capsules VALUES (?, ?, ?, ?)",
+            ("run-1", b"c", hashlib.sha256(b"c").hexdigest(), until),
+        )
+    got = rc.read_local_worm(db, ["run-1"])["run-1"]
+    assert got.locked_until == datetime.fromisoformat(until) and got.hold_ids == []
+
+
+def test_collect_held_row_wins_over_later_unheld_copy(tmp_path: Path) -> None:
+    """Across worm.db copies the held one wins: its lock has no expiry."""
+    held_db, other_db = tmp_path / "a" / "worm.db", tmp_path / "b" / "worm.db"
+    LocalWormAdapter(held_db).put("run-1", b"c", retention_days=1)
+    LocalWormAdapter(held_db).lock("run-1", "LH-9")
+    _expire(held_db, "run-1")
+    LocalWormAdapter(other_db).put("run-1", b"c", retention_days=3650)
+    facts = rc.collect_bundle_facts(
+        [_bundle(tmp_path)],
+        worm_dbs=[other_db, held_db],
+        worm_receipts=None,
+        audit_log=tmp_path / "absent-audit.jsonl",
+    )
+    worm = facts[0].worm
+    assert worm is not None and worm.hold_ids == ["LH-9"]
+    assert worm.locked_until == rc.HELD_INDEFINITELY
+
+
 def test_read_worm_receipts(tmp_path: Path) -> None:
     receipt = {
         "capsule_id": "run-1",

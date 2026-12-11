@@ -354,8 +354,8 @@ the portable Agent Card and the Task/Message/Artifact mapping (ADR-0149). The
 | `novafabric.embodied` | `embodied` | Embodied / cyber-physical agent evidence — declared sensor streams and actuation records (P1), plus the declared ODD with observed excursions (`verdict` always null) and the perception→actuation trajectory chain, walked offline by `nova embodied trajectory verify` (P2, experimental), plus sim-to-real lineage (`unbound: true` when the sim policy does not resolve), pseudonymous teleop handoffs and per-clock-domain timing evidence (`nova embodied sim2real show|verify`, `teleop list`, `timing show` — P3, experimental). Stores references, digests, and counts only (never frames, point clouds, audio, or control credentials); never in a control path. | ADR-0162 |
 | `novafabric.science` | `science_provenance` | Scientific-reproducibility / research-integrity provenance as a verifiable DAG of research steps. Never runs experiments or adjudicates validity. | ADR-0164 |
 | `novafabric.memstore` | `memstore_mutation` | Persistent-knowledge / organisational-memory governance — an append-only ledger of who changed which shared-KB entry and when (store-external); P2 adds an `access` block (which agent read/wrote which entry, `contained:false` as out-of-scope *evidence*, never enforcement) and cross-run derivation (a read traced to the write that seeded it) — `nova memstore`, experimental. Distinct from the [`nova memory`](cli-reference.md) capture feature. | ADR-0171 |
-| `novafabric.retrieval` | `fetch_provenance` (+ source pinning) | Retrieval-source authority & knowledge provenance — what an external retriever or the agent fetched, and whether a pinned source still matches. Never fetches, crawls, or ranks. | ADR-0153 |
-| `novafabric.context` | *(standalone artifacts)* | Context provenance — an ordered manifest of what entered the model's context window (`ContextManifest`) and the span→chunk support map a producer claimed (`GroundingMap`). Records `sha256:` digests only; never scores groundedness. Ships as standalone artifacts, not a registered capsule facet (ADR-0196 D2). | ADR-0143 (NF-112/113) |
+| `novafabric.retrieval` | `fetch_provenance` (+ source pinning) | Retrieval-source authority & knowledge provenance — what an external retriever or the agent fetched, and whether a pinned source still matches (`pin_status`: `match`, `mismatch`, `unpinned`, or `unverifiable` for a pin that is not a `sha256:` digest — never reported as a mismatch). Never fetches, crawls, or ranks. | ADR-0153 |
+| `novafabric.context` | *(standalone artifacts)* | Context provenance — an ordered manifest of what entered the model's context window (`ContextReceipt`) and the span→chunk support map a producer claimed (`GroundingMap`). Records `sha256:` digests and short ids only — an extra field named for content (`content`, `text`, `prompt`, `embedding`, …), raw bytes, or a string over 512 characters is refused; never scores groundedness. Ships as standalone artifacts, not a registered capsule facet (ADR-0196 D2). | ADR-0143 (NF-112/113) |
 
 ---
 
@@ -375,7 +375,8 @@ were missing under capture (**works today**). It patches:
 - **httpx** — `httpx.Client.send`, recording requests classified by the URL registry (`src/novafabric/capture/hooks/url_registry.yaml` + `~/.novafabric/url_registry.yaml` override). Default coverage: OpenAI, Anthropic, Cohere, Together, Mistral, Replicate, AWS Bedrock, Ollama (default port 11434). Non-default Ollama ports are detected automatically from `OLLAMA_BASE_URL` / `OLLAMA_HOST` at call time.
 - **httpx2** — `httpx2.Client.send` / `httpx2.AsyncClient.send`, same classification and records as `httpx` (network events carry `library: "httpx2"`). `openai` 3.x builds its default client on `httpx2`, so without this hook an OpenAI call left no transport record and no network event. Installed only when `httpx2` is importable — never a NovaFabric dependency. Under an SDK call each attempt is still a `transport` record (ADR-0305), so one call counts once. **Works today.**
 - **requests** — `requests.Session.send`, same URL-registry classification (v0.5; RFC-0001 Option C wire-level layer). Covers LangChain HTTP adapters, LlamaIndex REST clients, and any SDK that ships over `requests`.
-- **aiohttp** — `aiohttp.ClientSession._request`, async wire-level capture (v0.6 / C-3.1). Catches LangChain async paths, FastAPI agents, streaming-first SDKs.
+- **aiohttp** — `aiohttp.ClientSession._request`, async wire-level capture (v0.6 / C-3.1). Records the request, **not the response** (the record carries `io.novafabric.response_not_recorded`). Catches LangChain async paths, FastAPI agents, streaming-first SDKs.
+- **urllib.request** — **not recorded** (experimental count only). A `POST` to a URL-registry model host is counted as a dropped `model-calls.jsonl` record in `capture-health.json`, `replayability.json` says `partial` (`model_call_not_recorded`) and `nova capture` says so. `http.client` used directly is not seen.
 - **urllib3** — `urllib3.connectionpool.HTTPConnectionPool.urlopen`, lowest-tier wire-level capture (v0.6 / C-3.2). Sits below `requests` and `boto3`; transitively covers AWS Bedrock and any SDK that uses `urllib3` directly. Layered with the higher hooks via a context-local guard so a single `requests` call records exactly once. For Bedrock `Converse` / `ConverseStream` it also records the response (copied as botocore reads it), and mocked replay serves those calls back at this layer (**experimental**; see [replay modes](architecture/replay-modes.md)). A Bedrock endpoint set with `AWS_ENDPOINT_URL_BEDROCK_RUNTIME` / `AWS_ENDPOINT_URL_BEDROCK` is detected at call time.
 - **MCP (Model Context Protocol)** — `mcp.client.session.ClientSession.call_tool`, recording every tool invocation as a `tool-calls.jsonl` entry with `transport=mcp` and a synthesized JSON-RPC envelope (v0.5; ADR-0015 §Primary). A result the server marks `isError: true` — how MCP reports a failing tool — is recorded as `status: error` with `error.type: McpToolError` and the result kept; mocked replay returns that result, as the original call did (releases up to v0.107.0 recorded it as a success). The same holds for `nova mcp-proxy`. **Works today — fail-open:** the hooked call returns, or raises, exactly what the un-hooked call would have. If the record cannot be built or written (a full disk, a removed capsule directory, a response object whose attributes raise), the record is dropped — never reported as a tool error — and the workload continues. The loss is counted (`MCPHook.dropped_records` and the capture's in-process drop counter) and logged once as a structured warning (`nova_event=capture.record_dropped`, exception type only). Under `nova capture` the hook runs in the workload's own process; that process hands its drop counts to `nova capture` when it exits, and they land in the capsule's `capture-health.json` under `sources.workload` (a process that ends with `os._exit` or is killed hands off nothing).
 - **Third-party plugins** — any class registered under the `novafabric.hooks` entry-point group is auto-discovered alongside the built-ins (v0.5.x experimental; RFC-0001 §Detailed design — Option C). Plugin authors: see [`docs/integrations/writing-a-hook-plugin.md`](integrations/writing-a-hook-plugin.md).
@@ -439,7 +440,7 @@ Choose one with `nova capture --runner <name>`:
 |---|---|---|---|
 | **`local`** | v0.5.x | Runs the workload as a local subprocess. Default; no remote infrastructure needed. | — |
 | **`docker`** | v0.6 | Runs the workload inside a Docker container. The image must already have NovaFabric installed. Capsule directory is mounted as a volume so artifacts land on the host. | `image` |
-| **`kubernetes`** | v0.6.1 | Runs the workload as a Kubernetes `Job` via `kubectl` shell-out. Artifacts are pulled back via `kubectl cp`. | `image`, `namespace` |
+| **`kubernetes`** | v0.6.1 | Runs the workload as a Kubernetes `Job` via `kubectl` shell-out. A `kubectl cp` copy-back is attempted; it fails once the pod has completed. | `image`, `namespace` |
 | **`slurm`** | v0.6.1 | Runs the workload as a SLURM batch job: the generated script goes to `sbatch` on stdin (never `--wrap`), polled with `sacct`. Trusts a shared filesystem for artifacts (no rsync). | `partition` |
 | **`lsf`** | — | Runs the workload as an IBM LSF batch job: the script goes to `bsub` on stdin, polled with `bjobs`. Shared filesystem, no rsync. | — (`queue` defaults to `normal`) |
 | **`pbs`** | — | Runs the workload as a PBS batch job: `qsub <capsule>/nova-<run>.pbs`, polled with `qstat`. Shared filesystem, no rsync. | — (`queue` defaults to `default`) |
@@ -585,10 +586,10 @@ determination starts.
 
 Before a capsule is finalized, `SecretScannerV0` scans every capsule file against the
 `gitleaks-core-v0` rule pack — LLM provider keys (Anthropic, OpenAI, HuggingFace,
-Replicate, Langfuse, and others) and, since v0.105.0, AWS and GitHub credentials
-(18 rules in pack 0.7.0). Detected values are redacted in-place as
+Replicate, Langfuse, and others), since v0.105.0 AWS and GitHub credentials, and (not
+yet released) the password in a `user:password@` URL (19 rules in pack 0.8.0). Detected values are redacted in-place as
 `[REDACTED:rule-id]`. The scan is pattern-based: formats it does not detect (PEM keys,
-JWTs, passwords, connection-string credentials, …) are listed in
+JWTs, passwords outside a URL, …) are listed in
 [the Run Capsule reference](architecture/run-capsule.md).
 
 After scanning, `redaction-proof.json` is written. It records:
@@ -662,8 +663,10 @@ Inside the re-spawned process:
   `chat.completions.create`, OpenAI `responses.create` and Anthropic
   `messages.create` calls — sync or async, and with `stream=True` as the chunk or
   event stream the SDK would have produced (ADR-0304) — including the
+  Anthropic `messages.stream()` helper (experimental; only for a capsule that
+  recorded such a call) and the
   assistant's recorded tool-call requests. `parse`, legacy completions,
-  Anthropic `messages.stream()` and `with_raw_response` calls are **refused**,
+  `with_raw_response` calls are **refused**,
   not sent to the network. Since v0.105.0 (experimental), a recorded call that **failed** (a rate limit, a 4xx,
   a 5xx after the SDK's retries, a timeout) is replayed by raising the same SDK
   exception class at its position, from an allow-list
@@ -854,7 +857,10 @@ Two further, **experimental** layers (ADR-0101) turn a ranking into evidence:
   to check whether the outcome actually flips. `--search-root-cause` widens
   this into a bounded sweep over the NF-019 candidates, earliest/shallowest
   first, until one confirms a flip — the decisive root cause, replay-proven
-  rather than merely ranked.
+  rather than merely ranked. A candidate the sweep could not test (a tool or
+  span failure, or a capsule with no re-executable command) is reported
+  `INCONCLUSIVE`. When that happens the search is reported as not exhaustive,
+  even if no candidate flipped the outcome.
 
 None of this uses an LLM judge: attribution is structural (trace + lineage
 walk) and verification is a real, zero-token replay — a hallucination-risk or
@@ -870,7 +876,7 @@ and the Evidence Bundle:
 
 | Surface | CLI | Records | ADR |
 |---|---|---|---|
-| Energy-Anchored Action Receipts | `nova energy probe/attest/verify/report` | Per-action energy receipts + a conservation check, so an energy claim is falsifiable rather than asserted | ADR-0093 |
+| Energy-Anchored Action Receipts | `nova energy probe/attest/verify/report` | Per-action energy receipts that `verify` checks for tampering and unbacked measurements. The conservation check has no node total yet and reports `unmeasurable` | ADR-0093 |
 | Adversary-anchored accountability ledger | `nova ledger anchor/verify/status` | Sidecar hash chains + signed checkpoints for every capsule `.jsonl` stream, so tampering with a stream after the fact is detectable | ADR-0094 |
 | Structured safety case | `nova safety-case build/verify/export` | A compiled, evidence-grounded Claims-Arguments-Evidence (CAE) safety case over a capsule, exportable as JSON, Markdown, an EU AI Act Annex IV section, or a NIST AI RMF report | ADR-0095 |
 
@@ -974,6 +980,10 @@ labelled by who writes each type today:
 | `depends_on` | This asset depends on another asset | the registry, from an asset's declared dependencies |
 | `migration_source` | This v1.0.0 capsule was upgraded from a v0.1.x capsule (same run) | `nova migrate` (ADR-0034 §6) |
 | `derived_from`, `evaluated_by`, `attested_by` | Reserved by the schema | no NovaFabric writer emits them today |
+
+A line of `assets.jsonl` or `produced.jsonl` that is not a JSON object (a torn write, `null`,
+a bare string or list), or whose `asset_ref`, `registry` or `path` is not a non-empty string,
+gives no edge. Every other line still gives its edge.
 
 Two further vocabularies share the lineage store
 (`lineage/_types.py::LINEAGE_EDGE_TYPES`): the typed parent/child and session edges
@@ -1304,7 +1314,9 @@ Smoke suite**. The five benchmark adapters run in a container pinned by an OCI i
 digest **you supply** (`NOVAFABRIC_GAIA_OCI_DIGEST`, `NOVAFABRIC_MMLU_OCI_DIGEST`, …);
 without one they refuse to start (ADR-0308). The Smoke suite runs in the host
 environment. Every promotion passes the policy gate, whose input carries the latest
-eval score, and `nova promote direct --significance-gate` (opt-in) blocks only on a
+eval score and the `unsafe_skips` count of the capsules that consumed the asset version
+(`null` when unknown, which the built-in gate refuses; see
+[Policy and governance](cli-reference.md#policy-and-governance-v08)), and `nova promote direct --significance-gate` (opt-in) blocks only on a
 statistically significant regression over the recent eval sequence (ADR-0080).
 
 ---

@@ -271,6 +271,9 @@ _BUILT_IN_HOOKS: tuple[tuple[str, str, str], ...] = (
     ("httpx2",     "novafabric.capture.hooks._httpx",      "Httpx2Hook"),
     ("aiohttp",    "novafabric.capture.hooks._aiohttp",    "AiohttpHook"),
     ("urllib3",    "novafabric.capture.hooks._urllib3",    "Urllib3Hook"),
+    # Records nothing: counts the model calls urllib.request makes, which no
+    # hook records, so the capsule does not read as complete.
+    ("urllib.request", "novafabric.capture.hooks._urllib", "UrllibHook"),
 )
 
 

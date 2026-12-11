@@ -168,6 +168,8 @@ What is done for you:
   `curl -u user:password` (ruleset `v6`).
 - Only regular `*.log` files are read. A symbolic link in the log directory is skipped, so
   it cannot pull a file from elsewhere into the archive.
+- A recent log that could not be read, or did not fit in the 5 MiB log limit, is named in
+  `logs/README.txt`. Check that file before assuming the bundle holds every log.
 - Your home directory becomes `~`. Your user name becomes `[USER]` after a home,
   scratch or tmp directory and in a `user=` field. This computer's host name becomes
   `[HOSTNAME]` where it stands as a whole word, so `serve-<host>.log` keeps it.

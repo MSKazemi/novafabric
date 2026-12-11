@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "signal": "erroneous_output",
+      "class": "affirmative"
+    },
+    {
+      "signal": "erroneous_output",
+      "class": "excluded"
+    }
+  ]
+}

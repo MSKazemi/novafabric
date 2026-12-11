@@ -8,6 +8,7 @@
 package novasealbatchsigner
 
 import (
+	"fmt"
 	"time"
 
 	"go.opentelemetry.io/collector/component"
@@ -43,6 +44,20 @@ type Config struct {
 	// LocalWAL enables the local WAL-backed signer for development and testing
 	// without a keystore service.  Default: false.
 	LocalWAL bool `mapstructure:"local_wal"`
+}
+
+// Validate rejects a timeout that is not positive when the config is loaded.
+//
+// Each batch is signed under context.WithTimeout(ctx, Timeout). With 0 (the
+// "no timeout" value in many OpenTelemetry components) or a negative value that
+// context has already expired, the signer refuses every batch, and the
+// processor then drops every batch (fail_open: false) or forwards every batch
+// unsigned (fail_open: true). "validate" passed such a config before.
+func (c *Config) Validate() error {
+	if c.Timeout <= 0 {
+		return fmt.Errorf("timeout must be greater than 0 (got %s): it is the deadline for signing one batch; the default is 5s", c.Timeout)
+	}
+	return nil
 }
 
 // createDefaultConfig returns a Config with all production-safe defaults.

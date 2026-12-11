@@ -36,11 +36,17 @@ from novafabric.capture.hooks._ollama import (
 )
 from novafabric.capture.hooks._sdk_streams import (
     ANTHROPIC_MESSAGES_SURFACE,
+    ANTHROPIC_RAW_SURFACE,
     API_SURFACE_EXT,
     OPENAI_CHAT_SURFACE,
     OPENAI_RESPONSES_SURFACE,
 )
-from novafabric.capture.hooks._wire_body import GENERIC_WIRE_SURFACE, has_wire_response
+from novafabric.capture.hooks._wire_body import (
+    GENERIC_WIRE_SURFACE,
+    UNSERVED_SDK_SURFACES,
+    UNSERVED_SURFACE_EXT,
+    has_wire_response,
+)
 from novafabric.capture.record_roles import (
     ROLE_LOGICAL,
     classify_model_calls,
@@ -164,6 +170,24 @@ MAX_LISTED_CHILD_PROCESSES = 10
 # ── model calls ──────────────────────────────────────────────────────────────
 
 
+def refused_surface(record: Any) -> str | None:
+    """The SDK method this call was made through, when the dispatcher refuses it
+    (so no queue serves the record, whatever it holds), else ``None``.
+
+    The name comes from a fixed list: a capsule cannot put its own text here.
+    """
+    ext = record.get("extensions") if isinstance(record, dict) else None
+    if not isinstance(ext, dict):
+        return None
+    if ext.get(API_SURFACE_EXT) == ANTHROPIC_RAW_SURFACE:
+        return (f"{MODEL_SURFACES['anthropic']} via with_raw_response / "
+                "with_streaming_response")
+    marked = ext.get(UNSERVED_SURFACE_EXT)
+    if not isinstance(marked, str) or not marked:
+        return None
+    return marked if marked in UNSERVED_SDK_SURFACES else "an SDK method"
+
+
 def model_queue_key(record: dict[str, Any]) -> str | None:
     """The replay queue a recorded model call belongs to, or ``None``.
 
@@ -172,6 +196,8 @@ def model_queue_key(record: dict[str, Any]) -> str | None:
     ``extensions["io.novafabric.api_surface"] = "openai.responses"``. A record
     marked with any other surface is not servable.
     """
+    if refused_surface(record) is not None:
+        return None
     surface = _surface_marker(record)
     if surface == GENERIC_WIRE_SURFACE:  # ADR-0324: any gen_ai.system
         return GENERIC_WIRE_SURFACE

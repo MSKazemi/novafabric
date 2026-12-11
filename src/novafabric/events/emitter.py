@@ -11,10 +11,16 @@ Environment variables
 ``NOVA_EVENTS_WEBHOOK``
     One or more webhook URLs, comma-separated (enables the webhook sink).
     User-configured only — NovaFabric ships with NO default destination.
+``NOVA_EVENTS_COMMAND``
+    A local command that receives each event as one JSON line on stdin
+    (enables the command sink, experimental). Split into arguments like a
+    POSIX shell would, then run without a shell; see
+    :mod:`novafabric.events.command_sink`. No default command.
 ``NOVA_EVENTS_MAX_RETRIES``
-    Bounded webhook retry count (default 2).
+    Bounded webhook and command retry count (default 2).
 ``NOVA_EVENTS_TIMEOUT_S``
-    Per-request webhook timeout in seconds (default 5.0).
+    Per-request webhook timeout and per-run command timeout in seconds
+    (default 5.0; a command run is capped at 60).
 ``NOVA_EVENTS_SIGN_SECRET``
     Shared HMAC-SHA256 secret; enables signing. Never written to config,
     the log, or any payload.
@@ -26,12 +32,14 @@ from __future__ import annotations
 
 import logging
 import os
+import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 
+from novafabric.events.command_sink import CommandSink
 from novafabric.events.hygiene import sanitize_record, strip_local_only
 from novafabric.events.model import EventType, LifecycleEvent, Subject, SubjectKind
 from novafabric.events.signing import sign_record
@@ -50,6 +58,7 @@ logger = logging.getLogger(__name__)
 
 ENV_LOG = "NOVA_EVENTS_LOG"
 ENV_WEBHOOK = "NOVA_EVENTS_WEBHOOK"
+ENV_COMMAND = "NOVA_EVENTS_COMMAND"
 ENV_MAX_RETRIES = "NOVA_EVENTS_MAX_RETRIES"
 ENV_TIMEOUT_S = "NOVA_EVENTS_TIMEOUT_S"
 ENV_SIGN_SECRET = "NOVA_EVENTS_SIGN_SECRET"
@@ -66,10 +75,14 @@ class EventsConfig:
     timeout_s: float = DEFAULT_TIMEOUT_S
     sign_secret: bytes | None = None
     sign_keyid: str = "default"
+    #: Command sink argv (``NOVA_EVENTS_COMMAND``, split); empty = no command sink.
+    command: tuple[str, ...] = ()
 
     @property
     def enabled(self) -> bool:
-        return self.log_path is not None or bool(self.webhook_urls)
+        return (
+            self.log_path is not None or bool(self.webhook_urls) or bool(self.command)
+        )
 
 
 def _int_env(env: Mapping[str, str], key: str, default: int) -> int:
@@ -94,6 +107,27 @@ def _float_env(env: Mapping[str, str], key: str, default: float) -> float:
         return default
 
 
+def _command_env(env: Mapping[str, str]) -> tuple[str, ...]:
+    """Split ``NOVA_EVENTS_COMMAND`` into an argv; () when unset or unparseable.
+
+    The value is never logged: a command line may carry a token.
+    """
+    raw = env.get(ENV_COMMAND, "").strip()
+    if not raw:
+        return ()
+    try:
+        argv = shlex.split(raw)
+    except ValueError as exc:
+        logger.warning(
+            "ignoring %s: it cannot be split into arguments (%s); "
+            "no command sink is configured",
+            ENV_COMMAND,
+            exc,
+        )
+        return ()
+    return tuple(argv)
+
+
 def load_config_from_env(env: Mapping[str, str] | None = None) -> EventsConfig:
     """Build the emitter configuration from ``NOVA_EVENTS_*`` variables."""
     env = os.environ if env is None else env
@@ -116,6 +150,7 @@ def load_config_from_env(env: Mapping[str, str] | None = None) -> EventsConfig:
         timeout_s=_float_env(env, ENV_TIMEOUT_S, DEFAULT_TIMEOUT_S),
         sign_secret=secret_raw.encode("utf-8") if secret_raw else None,
         sign_keyid=keyid or "default",
+        command=_command_env(env),
     )
 
 
@@ -128,6 +163,14 @@ def build_sink(config: EventsConfig) -> EventSink:
         sinks.append(
             WebhookSink(
                 url, timeout_s=config.timeout_s, max_retries=config.max_retries
+            )
+        )
+    if config.command:
+        sinks.append(
+            CommandSink(
+                config.command,
+                timeout_s=config.timeout_s,
+                max_retries=config.max_retries,
             )
         )
     if not sinks:

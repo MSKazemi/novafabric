@@ -1,8 +1,21 @@
 from __future__ import annotations
 
-from typing import Protocol, runtime_checkable
+import hashlib
+import hmac
+from collections.abc import Iterable
+from typing import Literal, Protocol, runtime_checkable
 
 from pydantic import AwareDatetime, BaseModel
+
+#: Object metadata key the cloud adapters store the content's sha256 hex digest under.
+SHA256_METADATA_KEY = "sha256"
+
+#: Read size when a cloud adapter stream-hashes an object (memory stays bounded).
+HASH_CHUNK_BYTES = 1024 * 1024
+
+#: ``IntegrityResult.status`` values. Only ``ok`` means the content was checked
+#: and matched; ``unverified`` means there was nothing to check it against.
+IntegrityStatus = Literal["ok", "unverified", "mismatch", "missing", "error"]
 
 
 class WormReceipt(BaseModel):
@@ -14,7 +27,9 @@ class WormReceipt(BaseModel):
 
 class WormEntry(BaseModel):
     capsule_id: str
-    locked_until: AwareDatetime
+    #: ``None`` when the backend's listing does not report a per-object retention
+    #: date (Azure and GCS: a container/bucket-level policy). Unknown, never guessed.
+    locked_until: AwareDatetime | None
     size_bytes: int
 
 
@@ -22,6 +37,40 @@ class IntegrityResult(BaseModel):
     capsule_id: str
     ok: bool
     error: str = ""
+    #: What the check established (additive; ``None`` from adapters that do not set
+    #: it). ``ok`` is True only for ``status == "ok"``.
+    status: IntegrityStatus | None = None
+
+
+def unverified_result(capsule_id: str) -> IntegrityResult:
+    """No stored digest to compare: present, but its content was not checked."""
+    return IntegrityResult(
+        capsule_id=capsule_id,
+        ok=False,
+        status="unverified",
+        error=f"unverified: no {SHA256_METADATA_KEY} metadata stored with the object",
+    )
+
+
+def sha256_of_chunks(chunks: Iterable[bytes]) -> str:
+    """Hex sha256 of *chunks*, hashed as they arrive (no whole-object buffer)."""
+    digest = hashlib.sha256()
+    for chunk in chunks:
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def compare_digest_result(capsule_id: str, stored: str, actual: str) -> IntegrityResult:
+    """``ok`` only when the stored sha256 metadata equals the content's digest."""
+    # Bytes, so a non-ASCII metadata value is a mismatch rather than a TypeError.
+    if hmac.compare_digest(stored.strip().lower().encode(), actual.encode()):
+        return IntegrityResult(capsule_id=capsule_id, ok=True, status="ok")
+    return IntegrityResult(
+        capsule_id=capsule_id,
+        ok=False,
+        status="mismatch",
+        error="sha256 mismatch: the stored metadata does not match the content",
+    )
 
 
 @runtime_checkable

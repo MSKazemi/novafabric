@@ -28,13 +28,17 @@ No new storage backend is introduced.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import os
+import stat
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
 from novafabric._safe_path import atomic_write_bytes
+from novafabric.object_capsule_store.cas import compute_sha256
 
 _OBJECTS_PREFIX = "objects/"
+_MISMATCH = "bytes at the destination do not match the member"
 
 
 class DestinationError(Exception):
@@ -63,6 +67,13 @@ class ExportDestination(Protocol):
         """Read back a member blob for verification; ``None`` if missing."""
         ...
 
+    def lock_blob(self, content_hash: str) -> str | None:
+        """Apply WORM protection to an already-present blob after checking its bytes.
+
+        Returns ``None`` when the blob is protected, else why it is not.
+        """
+        ...
+
     def put_manifest(self, name: str, data: bytes, *, worm: bool = False) -> None:
         """Write the manifest object — always the final write of an export."""
         ...
@@ -89,6 +100,24 @@ class LocalDirDestination:
         if not path.is_file():
             return None
         return path.read_bytes()
+
+    def lock_blob(self, content_hash: str) -> str | None:
+        # One descriptor for check and chmod, so both act on the same file.
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        try:
+            fd = os.open(self._blob_path(content_hash), flags)
+            with os.fdopen(fd, "rb") as handle:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    return "not a regular file"
+                if "sha256:" + compute_sha256(handle.read()) != content_hash:
+                    return _MISMATCH
+                if os.fstat(fd).st_mode & 0o222:
+                    os.fchmod(fd, 0o444)
+                if os.fstat(fd).st_mode & 0o222:
+                    return "the file system kept the file writable"
+        except OSError as exc:
+            return f"cannot make read-only: {exc}"
+        return None
 
     def put_manifest(self, name: str, data: bytes, *, worm: bool = False) -> None:
         self._atomic_write(self.root / name, data, worm=worm)
@@ -125,8 +154,6 @@ class S3Destination:
         self._prefix = prefix
         self._retention_days = worm_retention_days
         if client is None:  # pragma: no cover — exercised only with boto3 installed
-            import os
-
             try:
                 import boto3
             except ImportError as exc:
@@ -170,6 +197,29 @@ class S3Destination:
                 return None
             raise
         return bytes(resp["Body"].read())
+
+    def lock_blob(self, content_hash: str) -> str | None:
+        target = {"Bucket": self._bucket, "Key": self._key(blob_key(content_hash))}
+        until = datetime.now(tz=timezone.utc) + timedelta(days=self._retention_days)
+        try:
+            resp = self._client.get_object(**target)
+            if "sha256:" + compute_sha256(bytes(resp["Body"].read())) != content_hash:
+                return _MISMATCH
+            if resp.get("VersionId"):  # lock exactly the version that was checked
+                target["VersionId"] = resp["VersionId"]
+            try:
+                self._client.put_object_retention(
+                    **target,
+                    Retention={"Mode": "COMPLIANCE", "RetainUntilDate": until},
+                )
+            except Exception:
+                # COMPLIANCE retention cannot be shortened: a longer one is refused.
+                current = self._client.get_object_retention(**target)["Retention"]
+                if current["Mode"] != "COMPLIANCE" or current["RetainUntilDate"] < until:
+                    raise
+        except Exception as exc:
+            return f"cannot apply Object Lock retention: {exc}"
+        return None
 
     def put_manifest(self, name: str, data: bytes, *, worm: bool = False) -> None:
         self._put(self._key(name), data, worm=worm)

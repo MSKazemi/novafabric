@@ -169,6 +169,42 @@ def test_malformed_arguments_are_reported_not_canonical() -> None:
     assert call.digest is None
 
 
+def _deep_json(depth: int) -> str:
+    return '{"a": ' + "[" * depth + "]" * depth + ', "b": 2}'
+
+
+def test_deeply_nested_arguments_are_a_refusal_not_a_crash() -> None:
+    # Deep enough that the canonicaliser (or json.loads) hits the recursion limit.
+    # The SDK's own invoker handles that input; the seam must not raise before it.
+    handler = Recorder()
+    seam._set_handler(handler)
+    (wrapped,) = wrap_tools([add])
+    out = _invoke(wrapped, _deep_json(100_000))
+    assert "error occurred" in str(out)  # the SDK's failure handler, exactly as unwrapped
+    (call,) = handler.calls
+    assert call.arguments is None
+    assert call.not_canonical == "the tool arguments could not be copied: RecursionError"
+    assert call.digest is None
+    assert CALLS == []
+
+
+def test_describe_call_never_raises_on_deep_arguments() -> None:
+    call = seam.describe_call(add, None, None, _deep_json(100_000), "unknown")
+    assert call.arguments is None
+    assert call.not_canonical is not None and "RecursionError" in call.not_canonical
+
+
+def test_shallow_nested_arguments_are_still_canonical() -> None:
+    call = seam.describe_call(add, None, None, '{"a": [[1]], "b": 2}', "unknown")
+    assert call.not_canonical is None
+    assert call.arguments == {"a": [[1]], "b": 2}
+
+
+def test_invalid_json_keeps_its_own_reason() -> None:
+    call = seam.describe_call(add, None, None, "{not json", "unknown")
+    assert call.not_canonical == "the tool arguments are not valid JSON"
+
+
 def test_mutation_classes_are_declared_in_code_and_validated() -> None:
     handler = Recorder()
     seam._set_handler(handler)

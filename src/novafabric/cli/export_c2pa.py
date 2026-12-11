@@ -6,6 +6,8 @@ from typing import Annotated, Optional
 import typer
 from rich.console import Console
 
+from novafabric.cli._markup import safe
+
 console = Console()
 
 
@@ -59,10 +61,10 @@ def export_c2pa_cmd(
     except (FileNotFoundError, ValueError, CapsuleEntryError) as exc:
         # CapsuleEntryError: a link or special file at the output, or a linked
         # directory on its path inside the capsule -- never written through.
-        console.print(f"[red]x[/red] {exc}")
+        console.print(f"[red]x[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
 
-    console.print(f"[green]✓[/green] C2PA manifest written to {written}")
+    console.print(f"[green]✓[/green] C2PA manifest written to {safe(written)}")
     console.print(
         "[dim]Note: manifest is structurally valid for TSP signing. "
         "C2PA hard-binding requires enrollment with a C2PA-certified Trust Service Provider.[/dim]"

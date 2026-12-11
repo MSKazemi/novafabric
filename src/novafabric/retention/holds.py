@@ -139,7 +139,10 @@ def hold_roots(extra_roots: Iterable[Path] = ()) -> list[Path]:
     roots: list[Path] = []
     seen: set[Path] = set()
     for root in (canonical_holds_root(), legacy_cli_holds_root(), *extra_roots):
-        key = root.resolve()
+        try:
+            key = root.resolve()
+        except (OSError, RuntimeError):  # a link loop: kept, and read as unresolved
+            key = Path(os.path.abspath(root))
         if key not in seen:
             seen.add(key)
             roots.append(root)
@@ -242,6 +245,53 @@ def entry_present(path: Path) -> bool:
     return True
 
 
+def link_does_not_resolve(path: Path) -> bool:
+    """True when *path* is a symbolic link whose target cannot be reached.
+
+    A registry directory (or a hold root) kept on other storage behind a link, with
+    that storage unmounted, is such a link. ``Path.is_dir`` answers ``False`` for it
+    and every path through it raises ``FileNotFoundError``, which the enumerators
+    read as "no registry": its holds, WORM locks and policies would vanish. A
+    target that cannot be examined (a loop, permission denied) counts too.
+    """
+    try:
+        if not os.path.islink(path):
+            return False
+        os.stat(path)
+    except OSError:
+        return True
+    return False
+
+
+UNRESOLVED_LINK_REASON = "is a link that does not resolve (storage unmounted or moved?)"
+
+
+def unresolved_link_on_path(path: Path) -> Path | None:
+    """The link that keeps *path* from existing, or ``None`` when nothing does.
+
+    Walks up from *path* to the nearest entry that exists. If that entry is a link
+    that does not resolve (``$NOVAFABRIC_HOME`` on an unmounted share, a
+    ``registries`` link, a registry directory link), it is returned: *path* is
+    missing only because that storage is unreachable, which is not "no registry".
+    An entry that cannot be examined is returned too (fail closed).
+    """
+    for candidate in (path, *path.parents):
+        try:
+            os.lstat(candidate)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return candidate
+        return candidate if link_does_not_resolve(candidate) else None
+    return None
+
+
+def _refuse_unresolved(root: Path, registry: str) -> None:
+    broken = unresolved_link_on_path(root / registry)
+    if broken is not None:
+        raise RegistryStateUnreadableError(broken, UNRESOLVED_LINK_REASON)
+
+
 def registry_file_entries(
     registry: str, filename: str, *, extra_roots: Iterable[Path] = ()
 ) -> list[Path]:
@@ -252,14 +302,16 @@ def registry_file_entries(
     is returned too, so that reading it fails and the gate refuses.
 
     Raises:
-        RegistryStateUnreadableError: see :func:`entry_present`.
+        RegistryStateUnreadableError: see :func:`entry_present`; also when a root
+            or the registry directory is a link that does not resolve.
     """
     validate_registry_name(registry)
-    return [
-        path
-        for root in hold_roots(extra_roots)
-        if entry_present(path := root / registry / filename)
-    ]
+    found: list[Path] = []
+    for root in hold_roots(extra_roots):
+        _refuse_unresolved(root, registry)
+        if entry_present(path := root / registry / filename):
+            found.append(path)
+    return found
 
 
 def retention_policy_paths(
@@ -378,6 +430,10 @@ def _ledgers(
 ) -> Iterator[tuple[str, Path, str | None]]:
     """``(registry, ledger, error)`` for every hold ledger; *error* if unlistable."""
     for root in hold_roots(extra_roots):
+        broken = unresolved_link_on_path(root if registry is None else root / registry)
+        if broken is not None:
+            yield registry or "*", broken, f"{broken} {UNRESOLVED_LINK_REASON}"
+            continue
         if registry is not None:
             path = root / registry / HOLDS_FILENAME
             if _ledger_entry(path):
@@ -391,6 +447,9 @@ def _ledgers(
             yield "*", root, f"hold location cannot be listed: {exc}"
             continue
         for reg_dir in reg_dirs:
+            if link_does_not_resolve(reg_dir):
+                yield reg_dir.name, reg_dir, f"{reg_dir} {UNRESOLVED_LINK_REASON}"
+                continue
             path = reg_dir / HOLDS_FILENAME
             if reg_dir.is_dir() and _ledger_entry(path):
                 yield reg_dir.name, path, None

@@ -67,6 +67,51 @@ def test_bar_chart_draws_one_rect_per_non_null_bucket() -> None:
     assert heights == [100.0, 200.0]
 
 
+def _rects(svg: str) -> list[tuple[float, float]]:
+    """``(y, height)`` of every bar, in draw order."""
+    return [
+        (float(y), float(h))
+        for y, h in re.findall(r'<rect [^>]*y="(-?[0-9.]+)"[^>]*height="(-?[0-9.]+)"', svg)
+    ]
+
+
+def test_all_negative_bars_hang_from_a_zero_line_inside_the_plot() -> None:
+    """Every suite regressed: each delta bar hangs from zero, sized by its value.
+
+    The domain used to stop at the largest value (-0.05 here), so the zero line
+    sat above the plot: the -0.05 bar was drawn outside it and the -0.2 bar
+    filled the whole height.
+    """
+    svg = svg_bar_chart(_points(-0.05, -0.2))
+    assert svg is not None
+    (y_small, h_small), (y_big, h_big) = _rects(svg)
+    # Domain [-0.2, 0] over a 200px plot that starts at y=16: zero is the top edge.
+    assert y_small == y_big == 16.0
+    assert h_small == 50.0
+    assert h_big == 200.0
+    assert ">0</text>" in svg  # the zero tick is labelled
+    assert ">-0.2</text>" in svg
+
+
+def test_all_negative_line_chart_domain_includes_zero() -> None:
+    svg = svg_line_chart(_points(-3.0, -1.0))
+    assert svg is not None
+    assert ">0</text>" in svg
+    assert ">-3</text>" in svg
+    ys = [float(m) for m in re.findall(r'<circle [^>]*cy="(-?[0-9.]+)"', svg)]
+    assert all(16.0 <= y <= 216.0 for y in ys), "every mark lies inside the plot"
+
+
+def test_mixed_sign_bars_keep_their_domain() -> None:
+    """Edge: data spanning zero is unchanged — zero was already inside."""
+    svg = svg_bar_chart(_points(-1.0, 3.0))
+    assert svg is not None
+    (y_neg, h_neg), (y_pos, h_pos) = _rects(svg)
+    # Domain [-1, 3] over 200px → 50px per unit; zero line at y = 16 + 150 = 166.
+    assert (y_neg, h_neg) == (166.0, 50.0)
+    assert (y_pos, h_pos) == (16.0, 150.0)
+
+
 # ── gap handling ─────────────────────────────────────────────────────────────
 
 

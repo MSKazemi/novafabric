@@ -95,7 +95,11 @@ def ingest_capsule_cmd(
         console.print(
             f"[yellow]warning:[/yellow] capsule dir does not exist: {resolved_dir}"
         )
-        if not watch:
+        # Only --all has nothing left to do (0 capsules, exit 0). A single
+        # RUN_ID still resolves below: an absolute capsule path is ingested,
+        # a bare id is "not found" (exit 1), and a missing RUN_ID is a usage
+        # error (exit 1) — never a silent exit 0 that indexed nothing.
+        if all_capsules and not watch:
             raise typer.Exit(code=0)
 
     try:

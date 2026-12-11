@@ -25,8 +25,9 @@ Determinism classification (normative downgrade rule, ADR-0094 §B):
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 import yaml
 from pydantic import BaseModel, Field
@@ -40,6 +41,11 @@ REPLAY_ATTESTATION_PREDICATE_TYPE = "https://novafabric.io/replay-attestation/v0
 
 DeterminismClass = Literal["BIT_EXACT", "BOUNDED_EQUIVALENT", "NON_DETERMINISTIC"]
 LockMode = Literal["deterministic", "best-effort"]
+
+#: A concrete digest pin, as ``schemas/replay-attestation.schema.json`` ``Sha256`` defines it.
+_SHA256_RE = re.compile(r"sha256:[0-9a-f]{64}")
+
+_T = TypeVar("_T")
 
 
 class PinnedModel(BaseModel):
@@ -166,30 +172,69 @@ def classify_determinism(
     return "NON_DETERMINISTIC"
 
 
+def _sha256_pin(value: object) -> str | None:
+    """*value* when it is a concrete ``sha256:<64 lowercase hex>`` digest, else ``None``."""
+    return value if isinstance(value, str) and _SHA256_RE.fullmatch(value) else None
+
+
+def _int_pin(value: object) -> int | None:
+    """*value* when it is an integer (not a bool), else ``None``."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _number_pin(value: object) -> float | None:
+    """*value* when it is a number (not a bool), else ``None``."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    return None
+
+
+def _shared_pin(values: list[_T | None]) -> _T | None:
+    """The first call's pin when **every** call carries one, else ``None``.
+
+    One unpinned call makes the run unpinned: a pin read from the first call
+    alone would certify the calls after it without looking at them.
+    """
+    if not values or any(v is None for v in values):
+        return None
+    return values[0]
+
+
+def _mapping(value: object) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
 def pinned_block_from_capsule(capsule_dir: Path) -> PinnedBlock:
     """Extract the pinned model/env dimensions recorded in a capsule.
 
-    Reads the first logical record of ``model-calls.jsonl`` (OTel ``gen_ai.*`` pins,
+    Reads every logical record of ``model-calls.jsonl`` (OTel ``gen_ai.*`` pins,
     plus the optional ``model_digest`` extension) and ``env.lock`` (lock mode,
     container image digest, python lock-file hash, inference determinism).
-    Missing values are recorded as ``None`` — never fabricated — which
-    honestly precludes ``BIT_EXACT`` via the normative downgrade rule.
+    The model ids, temperature and top_p describe the first logical call;
+    ``model_digest`` and ``seed`` are reported only when **every** logical call
+    carries one, so a single unpinned call precludes ``BIT_EXACT``.
+    Missing values, and values of the wrong type or shape (a digest that is
+    not ``sha256:<hex>``, a seed that is not an integer), are recorded as
+    ``None`` — never fabricated — which honestly precludes ``BIT_EXACT`` via
+    the normative downgrade rule.
     """
     model = PinnedModel(request_model="unknown", response_model="unknown")
     calls_path = capsule_dir / "model-calls.jsonl"
     if os.path.lexists(calls_path):
-        # ADR-0305: the first LOGICAL call -- a transport record only mirrors
+        # ADR-0305: LOGICAL calls only -- a transport record only mirrors
         # the request model, never the model that actually answered. A stream
         # that is present but unusable raises CapsuleRequiredFileError.
-        for rec in read_logical_model_calls(calls_path, required=True)[:1]:
-            request_model = str(rec.get("gen_ai.request.model", "unknown"))
+        calls = read_logical_model_calls(calls_path, required=True)
+        if calls:
+            first = calls[0]
+            request_model = str(first.get("gen_ai.request.model", "unknown"))
             model = PinnedModel(
                 request_model=request_model,
-                response_model=str(rec.get("gen_ai.response.model", request_model)),
-                model_digest=rec.get("model_digest"),
-                seed=rec.get("gen_ai.request.seed"),
-                temperature=rec.get("gen_ai.request.temperature"),
-                top_p=rec.get("gen_ai.request.top_p"),
+                response_model=str(first.get("gen_ai.response.model", request_model)),
+                model_digest=_shared_pin([_sha256_pin(c.get("model_digest")) for c in calls]),
+                seed=_shared_pin([_int_pin(c.get("gen_ai.request.seed")) for c in calls]),
+                temperature=_number_pin(first.get("gen_ai.request.temperature")),
+                top_p=_number_pin(first.get("gen_ai.request.top_p")),
             )
 
     env = PinnedEnv(lock_mode="best-effort")
@@ -205,14 +250,17 @@ def pinned_block_from_capsule(capsule_dir: Path) -> PinnedBlock:
             data = {}
         if isinstance(data, dict):
             mode = data.get("mode")
-            container = data.get("container") or {}
-            python = data.get("python") or {}
-            inference = (data.get("hardware") or {}).get("inference") or {}
+            container = _mapping(data.get("container"))
+            python = _mapping(data.get("python"))
+            inference = _mapping(_mapping(data.get("hardware")).get("inference"))
+            deterministic = inference.get("deterministic")
             env = PinnedEnv(
                 lock_mode=mode if mode == "deterministic" else "best-effort",
-                container_image_digest=container.get("image_digest"),
-                python_lock_file_hash=python.get("lock_file_hash"),
-                inference_deterministic=inference.get("deterministic"),
+                container_image_digest=_sha256_pin(container.get("image_digest")),
+                python_lock_file_hash=_sha256_pin(python.get("lock_file_hash")),
+                inference_deterministic=(
+                    deterministic if isinstance(deterministic, bool) else None
+                ),
             )
     return PinnedBlock(model=model, env=env)
 

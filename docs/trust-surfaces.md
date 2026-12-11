@@ -182,7 +182,9 @@ the report model has no value field at all, so a value handed in alongside a
 record cannot reach the output.
 
 Input: a JSON object with either `fields` (`[{path, state}]`) or raw
-`findings` (MaskingPipeline finding records, adapted automatically).
+`findings` (MaskingPipeline finding records, adapted automatically). The
+`masker_findings` and `masker_errors` of a redaction proof are read too; a field
+where a masker failed is `unknown` and listed in `masking_failures`.
 
 ```bash
 $ nova redaction-xray xray.json --capsule-id run-2041
@@ -216,6 +218,8 @@ ancestor is `amber`, never dressed up as `green`. Components carry a
 ref/digest only, never the component body.
 
 Input: `{"agent_ref": ..., "present": {component: ref}, "opaque": [...]}`.
+Each `present` ref must be a non-empty string: `null`, a number, a list, an
+object or `""` is malformed input (exit `2`), never a present component.
 
 ```bash
 $ nova passport issue refs.json
@@ -231,12 +235,15 @@ status: (amber)
 $ nova passport issue refs.json --json > agent-passport.json
 $ nova passport verify agent-passport.json
 ...
-verified — status (amber) matches
+consistent — status (amber) follows from the listed components. The document is unsigned and its component refs were not resolved.
 ```
 
 `verify` re-derives the verdict offline and confirms it matches the
 document. Exit codes: `issue` — `0` rendered, `2` malformed input; `verify` —
-`0` match, `3` status mismatch, `2` malformed input.
+`0` match, `3` status mismatch, `2` malformed input. A component list `issue`
+could not have written is malformed input: an unknown or repeated component
+name, a `present` component without a non-empty ref, or an `absent`/`opaque`
+component carrying one. A component that is not listed reads as `absent`.
 
 **Honest limits:** this slice emits an **unsigned** projection
 (`signed: false`). Sealing the passport through the shipped seal path,

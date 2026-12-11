@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -195,6 +196,90 @@ def test_evidence_verify_reports_a_tampered_local_log_entry(
     ).json()
     assert body["log_integrity_ok"] is False
     assert body["valid"] is False
+
+
+@pytest.mark.parametrize("failing_first", [True, False])
+def test_evidence_verify_fails_when_one_runs_local_check_raises(
+    env: dict[str, Path], monkeypatch: pytest.MonkeyPatch, failing_first: bool
+) -> None:
+    """A check that cannot run is reported and fails the verdict, in either order."""
+    from novafabric.serve import evidence_verify  # noqa: PLC0415
+    from novafabric.trust.novaseal import capsule_verify  # noqa: PLC0415
+
+    other = "01HVERIFYRAISES00000000000"
+    shutil.copytree(env["capsule"], env["capsules"] / other)
+    _profile_with_absent_log(env, monkeypatch)
+    _bundle_for_run(env["evidence"], "b3")
+    signed = [other, RUN_ID] if failing_first else [RUN_ID, other]
+    monkeypatch.setattr(
+        evidence_verify.BundleCheck, "run_ids", property(lambda self: list(signed))
+    )
+    real = capsule_verify.verify_capsule
+
+    def verify(cdir: Path, profile: object) -> object:
+        if cdir.name == other:
+            raise RuntimeError("log unreadable")
+        return real(cdir, profile)
+
+    monkeypatch.setattr(capsule_verify, "verify_capsule", verify)
+    body = _client(env).post("/api/evidence/b3/verify", headers=AUTH_HEADERS).json()
+    assert body["log_integrity_ok"] is False
+    assert body["valid"] is False
+    assert any(other in e and "RuntimeError" in e for e in body["errors"])
+
+
+@pytest.mark.parametrize(
+    ("config_text", "error_type"),
+    [(None, "SealConfigError"), ("- a list\n", "SealConfigError"), ("a: [\n", "ParserError")],
+    ids=["missing-file", "not-a-mapping", "bad-yaml"],
+)
+def test_evidence_verify_fails_when_the_seal_config_cannot_be_loaded(
+    env: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    config_text: str | None,
+    error_type: str,
+) -> None:
+    """A configured check that cannot run is a failure, not "not checked"."""
+    config = env["tmp"] / "unusable.yaml"
+    if config_text is not None:
+        config.write_text(config_text)
+    monkeypatch.setenv("NOVAFABRIC_SEAL_CONFIG", str(config))
+    _bundle_for_run(env["evidence"], "b4")
+
+    response = _client(env).post("/api/evidence/b4/verify", headers=AUTH_HEADERS)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["log_integrity_ok"] is False
+    assert body["seal_available"] is True
+    assert body["valid"] is False
+    assert any(error_type in e for e in body["errors"])
+    assert not any(str(config) in e for e in body["errors"])
+
+
+def test_evidence_verify_without_a_seal_config_is_not_checked(env: dict[str, Path]) -> None:
+    _bundle_for_run(env["evidence"], "b5")
+    body = _client(env).post("/api/evidence/b5/verify", headers=AUTH_HEADERS).json()
+    assert body["log_integrity_ok"] is None
+    assert body["seal_available"] is False
+    assert body["valid"] is True, body["errors"]
+
+
+def test_evidence_verify_fails_when_the_local_capsule_is_refused(
+    env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A capsule the server will not read (403) is present, so it is not "not checked"."""
+    _profile_with_absent_log(env, monkeypatch)
+    _bundle_for_run(env["evidence"], "b6")
+    outside = env["tmp"] / "outside.txt"
+    outside.write_text("x\n")
+    (env["capsule"] / "linked.txt").symlink_to(outside)
+
+    body = _client(env).post("/api/evidence/b6/verify", headers=AUTH_HEADERS).json()
+
+    assert body["log_integrity_ok"] is False
+    assert body["valid"] is False
+    assert any(RUN_ID in e for e in body["errors"])
 
 
 # ── runs verify route ──────────────────────────────────────────────────────

@@ -1305,6 +1305,11 @@ nova energy verify $BASE
 
 Exit codes: `0` OK, `3` receipt-integrity failure, `4` energy conservation diverged.
 
+The conservation check (`compute_conservation` in Python) says `unmeasurable`, never
+`balanced`, when it has nothing honest to compare: no node total, a node total that is not
+a positive finite number of joules, or a measured receipt whose joules are not finite and
+non-negative.
+
 ### Per-stream ledger sealing (`nova ledger`, ADR-0094)
 
 The ledger builds a sidecar hash-chain per capsule `.jsonl` stream and DSSE-signs a

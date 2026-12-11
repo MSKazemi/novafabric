@@ -564,6 +564,9 @@ async def delete_user(user_id: str, request: Request, actor: _Actor, db_path: Db
     roles_before, roles_after = _revoke_all_roles(
         user.user_name, oidc_configured=_oidc_configured(request), db_path=db_path
     )
+    # The store writes a tombstone in the same transaction as the deletion:
+    # without it nothing would match the subject any more, and its offline
+    # tokens and API keys (which carry their own roles) would keep working.
     scim_store.delete_user(user_id, db_path=db_path)
     scim_store.append_audit_event(
         actor=actor,

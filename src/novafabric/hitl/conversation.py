@@ -60,6 +60,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from datetime import datetime, timezone
 from typing import Any, Literal
@@ -441,11 +442,20 @@ def resolve_turn(facet: ConversationFacet, turn_id: str) -> Turn | None:
     Returns None for an unknown id rather than raising: the caller — a later
     accountability facet, or `nova hitl thread show` — is the one that decides
     whether a dangling ref is fatal in its context (I-4).
+
+    Also returns None when ``turn_id`` names more than one turn. :func:`build_facet`
+    refuses duplicates, but a facet read back from a capsule is not rebuilt, and
+    returning the first match would anchor an approval, override or rationale to
+    one of several turns chosen by list order (see :class:`DuplicateTurnError`).
+    An ambiguous ref does not resolve.
     """
+    found: Turn | None = None
     for item in facet.turns:
         if item.turn_id == turn_id:
-            return item
-    return None
+            if found is not None:
+                return None
+            found = item
+    return found
 
 
 def dangling_turn_refs(
@@ -459,9 +469,11 @@ def dangling_turn_refs(
     evidence is invalid (I-4).
 
     Duplicates in ``refs`` are preserved so a caller can report per-occurrence.
+    A ref naming a turn id that occurs more than once in the thread is
+    returned too: it does not resolve to *a* turn (see :func:`resolve_turn`).
     """
-    known = {item.turn_id for item in facet.turns}
-    return [ref for ref in refs if ref not in known]
+    counts = Counter(item.turn_id for item in facet.turns)
+    return [ref for ref in refs if counts.get(ref, 0) != 1]
 
 
 def broken_parent_refs(facet: ConversationFacet) -> list[str]:

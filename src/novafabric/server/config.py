@@ -9,7 +9,11 @@ they must be supplied via env vars only.
 from __future__ import annotations
 
 import ipaddress
+import logging
 import os
+import types
+import typing
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -18,6 +22,8 @@ from pydantic import BaseModel, Field, TypeAdapter, field_validator, model_valid
 from pydantic import ValidationError as PydanticValidationError
 
 from novafabric.server.saml import SamlConfig
+
+logger = logging.getLogger(__name__)
 
 
 class InsecureBindError(ValueError):
@@ -742,6 +748,98 @@ def _load_explicit_file(path: Path) -> dict[str, Any]:
     return raw
 
 
+def _model_in(annotation: Any) -> tuple[str, type[BaseModel]] | None:
+    """How a field's annotation holds a model: ``("model"|"dict"|"list", Model)``, else None.
+
+    Understands ``Model``, ``Model | None``, ``dict[str, Model]`` and ``list[Model]``
+    (each optionally ``| None``) — the shapes the server config uses.
+    """
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return "model", annotation
+    origin = typing.get_origin(annotation)
+    args = typing.get_args(annotation)
+    if origin in (typing.Union, types.UnionType):
+        found = [shape for arg in args if (shape := _model_in(arg)) is not None]
+        return found[0] if len(found) == 1 else None
+    if origin is dict and len(args) == 2:
+        inner = _model_in(args[1])
+        return ("dict", inner[1]) if inner is not None and inner[0] == "model" else None
+    if origin is list and len(args) == 1:
+        inner = _model_in(args[0])
+        return ("list", inner[1]) if inner is not None and inner[0] == "model" else None
+    return None
+
+
+def _unknown_keys(raw: Mapping[Any, Any], model: type[BaseModel], prefix: str) -> list[str]:
+    known: dict[str, Any] = {}
+    for name, info in model.model_fields.items():
+        known[name] = info.annotation
+        if info.alias:
+            known[info.alias] = info.annotation
+    found: list[str] = []
+    for key, value in raw.items():
+        path = f"{prefix}{key}"
+        if key not in known:
+            found.append(path)
+            continue
+        shape = _model_in(known[key])
+        if shape is None:
+            continue
+        kind, sub = shape
+        if kind == "model" and isinstance(value, Mapping):
+            found.extend(_unknown_keys(value, sub, f"{path}."))
+        elif kind == "dict" and isinstance(value, Mapping):
+            for name, item in value.items():
+                if isinstance(item, Mapping):
+                    found.extend(_unknown_keys(item, sub, f"{path}.{name}."))
+        elif kind == "list" and isinstance(value, list):
+            for index, item in enumerate(value):
+                if isinstance(item, Mapping):
+                    found.extend(_unknown_keys(item, sub, f"{path}[{index}]."))
+    return found
+
+
+def unknown_config_keys(raw: Mapping[Any, Any]) -> list[str]:
+    """Dotted paths of every key in *raw* that no :class:`ServerConfig` field reads, sorted.
+
+    The config models ignore unknown keys, so a misspelt key (``rate_limit:``,
+    ``oidc.issuer_ur``) silently leaves its setting at the default. This names them
+    so the loader can warn; it never returns a value, only the key path. Keys that
+    must come from the environment (:data:`_YAML_SECRET_KEYS`) are reported
+    separately by :func:`yaml_secret_keys`, not here.
+    """
+    body = {k: v for k, v in raw.items() if k not in _YAML_SECRET_KEYS}
+    return sorted(_unknown_keys(body, ServerConfig, ""))
+
+
+def yaml_secret_keys(raw: Mapping[Any, Any]) -> list[str]:
+    """Top-level keys in *raw* that the loader drops because they must come from the env."""
+    return sorted(k for k in _YAML_SECRET_KEYS if k in raw)
+
+
+def _warn_ignored(source: Path, raw: Mapping[Any, Any]) -> None:
+    unknown = unknown_config_keys(raw)
+    if unknown:
+        logger.warning(
+            "server config %s: %d unknown key(s) ignored, so their settings stay at the "
+            "default: %s. Check the spelling against docs/ops/server-admin-guide.md; a "
+            "future release may refuse unknown keys.",
+            source,
+            len(unknown),
+            ", ".join(unknown),
+            extra={"config_path": str(source), "unknown_keys": unknown},
+        )
+    secret_keys = yaml_secret_keys(raw)
+    if secret_keys:
+        logger.warning(
+            "server config %s: %s ignored; these values are read from the environment "
+            "only, never from YAML.",
+            source,
+            ", ".join(secret_keys),
+            extra={"config_path": str(source), "ignored_secret_keys": secret_keys},
+        )
+
+
 def load_config(config_path: Path | None = None, *, strict: bool = False) -> ServerConfig:
     """Load ServerConfig from a YAML file (or the default path) plus env overrides.
 
@@ -755,14 +853,23 @@ def load_config(config_path: Path | None = None, *, strict: bool = False) -> Ser
     absent. Without an explicit path the default
     location is optional either way: a missing default file means defaults plus
     environment, unchanged.
+
+    Keys no config field reads, and secret keys that must come from the
+    environment, are logged as a warning naming each key path (never a value):
+    see :func:`unknown_config_keys`. They are still ignored, as before.
     """
     if strict and config_path is not None:
+        path = config_path
         raw: Any = _load_explicit_file(config_path)
     else:
         path = config_path or _DEFAULT_CONFIG_PATH
         if not path.exists():
             return ServerConfig()
         raw = yaml.safe_load(path.read_text()) or {}
+    if isinstance(raw, Mapping):
+        # Warn, do not refuse: an unknown key is ignored today and refusing it now
+        # would stop servers whose files carry a stray key (review server item 1).
+        _warn_ignored(path, raw)
     # Strip secret keys that must not come from YAML
     for secret_key in _YAML_SECRET_KEYS:
         raw.pop(secret_key, None)

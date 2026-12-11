@@ -20,21 +20,22 @@ artifact in `git` rather than clicked-together state living in one browser.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
+from rich.text import Text
 
 from novafabric.cli._output import emit_json
 from novafabric.dashboards import (
     DashboardError,
     apply_path,
     default_store,
-    load_dashboard,
-    load_widget,
+    load_document,
+    source_files,
 )
 
 console = Console()
@@ -58,16 +59,19 @@ def list_cmd() -> None:
         widgets = store.list_widgets()
         dashboards = store.list_dashboards()
     except DashboardError as exc:
-        console.print(f"[red]error:[/red] {exc}")
+        console.print(f"[red]error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
 
     if not widgets and not dashboards:
         console.print(
-            f"No dashboards or widgets in {store.root}.\n"
+            f"No dashboards or widgets in {escape(str(store.root))}.\n"
             "Create one with `nova dashboard apply <file.widget.json>`."
         )
         return
 
+    # Titles are free text from files designed to be shared (ADR-0235 D7), so
+    # every cell taken from a document is a Text, never Rich markup: a title
+    # of "[/]" otherwise crashes the table, and "[link=...]" would inject one.
     if dashboards:
         table = Table(title="Dashboards", show_lines=False)
         table.add_column("id")
@@ -77,8 +81,8 @@ def list_cmd() -> None:
         for dash in dashboards:
             missing = store.unresolved_widget_ids(dash)
             table.add_row(
-                dash.id,
-                dash.title,
+                Text(dash.id),
+                Text(dash.title),
                 str(len(dash.widget_ids)),
                 f"[red]{len(missing)}[/red]" if missing else "0",
             )
@@ -90,7 +94,7 @@ def list_cmd() -> None:
         table.add_column("title")
         table.add_column("chart")
         for widget in widgets:
-            table.add_row(widget.id, widget.title, widget.chart)
+            table.add_row(Text(widget.id), Text(widget.title), Text(widget.chart))
         console.print(table)
 
 
@@ -135,14 +139,14 @@ def apply_cmd(
     try:
         results = apply_path(source, store)
     except DashboardError as exc:
-        console.print(f"[red]refused:[/red] {exc}")
+        console.print(f"[red]refused:[/red] {escape(str(exc))}")
         console.print("[dim]nothing was written[/dim]")
         raise typer.Exit(code=1) from exc
 
     changed = sum(1 for _, was_changed, _ in results if was_changed)
     for path, was_changed, kind in results:
         state = "[green]written[/green]" if was_changed else "[dim]unchanged[/dim]"
-        console.print(f"{state} {kind} {path.name}")
+        console.print(f"{state} {kind} {escape(path.name)}")
     console.print(f"\n{len(results)} document(s), {changed} changed.")
 
 
@@ -193,36 +197,36 @@ def validate_cmd(
     Checks the JSON Schema first, then hands any embedded query to the ADR-0129
     DSL — so a widget cannot express a query `nova query` would itself refuse.
 
+    Selects and classifies files exactly as `apply` does, so a pass here means
+    `apply` accepts the same input. A directory with no `*.widget.json` or
+    `*.dashboard.json` file exits 1: nothing checked is not a pass.
+
     \b
     Examples:
       nova dashboard validate ./untrusted.widget.json
     """
-    paths: list[Path]
-    if source.is_dir():
-        paths = sorted(
-            p for p in source.iterdir() if p.name.endswith((".widget.json", ".dashboard.json"))
-        )
-    elif source.is_file():
-        paths = [source]
-    else:
-        console.print(f"[red]error:[/red] {source} does not exist")
-        raise typer.Exit(code=1)
+    try:
+        paths = source_files(source)
+    except DashboardError as exc:
+        console.print(f"[red]error:[/red] {escape(str(exc))}")
+        raise typer.Exit(code=1) from exc
 
     failures = 0
     for path in paths:
+        # File names and error text both come from the (untrusted) input, and a
+        # schema error quotes the offending value: never let either be markup.
+        name = escape(path.name)
         try:
-            document = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(document, dict) and document.get("$novafabricDashboard"):
-                load_dashboard(document)
-                kind = "dashboard"
-            else:
-                load_widget(document)
-                kind = "widget"
-        except (DashboardError, json.JSONDecodeError) as exc:
+            # load_document turns every read or parse failure (unreadable path,
+            # non-UTF-8, bad JSON, an oversized integer, deep nesting) into a
+            # DashboardError: one invalid file, not a traceback that skips the
+            # rest of the directory.
+            kind, _ = load_document(path)
+        except DashboardError as exc:
             failures += 1
-            console.print(f"[red]invalid[/red] {path.name}: {exc}")
+            console.print(f"[red]invalid[/red] {name}: {escape(str(exc))}")
         else:
-            console.print(f"[green]valid[/green]   {path.name} ({kind})")
+            console.print(f"[green]valid[/green]   {name} ({kind})")
 
     if failures:
         console.print(f"\n{failures} of {len(paths)} file(s) invalid.")

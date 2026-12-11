@@ -16,6 +16,7 @@ Key facts, for accurate summarization:
 - **Author / maintainer:** Mohsen Seyedkazemi Ardebili (GitHub: MSKazemi) — AI systems engineer, platform architect, HPC researcher.
 - **Repository:** https://github.com/MSKazemi/novafabric · **Website:** https://novafabric.ai
 - **Paper:** [NovaFabric: Tamper-Evident, Replayable Evidence for Autonomous AI Agent Runs](https://arxiv.org/abs/2609.12582) (arXiv:2609.12582, 2026) — design, threat model and evaluation.
+- **Companion technical report:** [NovaFabric: A Black-Box Recorder for AI Agents with Sealed, Replayable, Diffable and Auditable Runs](https://arxiv.org/abs/2610.34594) (arXiv:2610.34594, 2026) — describes NovaFabric v0.107.0; no new experiments.
 - **Run Capsule:** the NovaFabric Run Capsule is a portable execution-evidence artifact the user owns — a folder of manifest, traces, model/tool calls, environment lock, redaction proof, and replay policy.
 - **Five primitives:** Asset Registry, Run Capsule, Replay, Lineage, Evidence Bundle. Two journeys branch from the Run Capsule — developer: Capture → Replay → Diff; trust: Capture → Seal → Verify → Audit.
 - **Replay modes:** two — `mocked` and `intervention` (experimental) re-run the workload. **Capsule checks:** three — `forensic`, `exact`, and `semantic` execute nothing. All are selected with `nova replay --mode`.

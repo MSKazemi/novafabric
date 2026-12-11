@@ -58,6 +58,21 @@ class FieldXRay(BaseModel):
     # Intentionally NO value field — the ADR-0174 §1 invariant, enforced at the type level.
 
 
+class MaskingFailure(BaseModel):
+    """A field where masking did not run to completion. Never carries the value."""
+
+    path: str
+    reason: str
+    action_taken: str
+
+
+# The values a failure may report; anything else in a proof reads as "other", so
+# free text from a capsule never reaches the report.
+_FAILURE_REASONS = frozenset({"raised", "timeout", "oversize", "declined_invalid"})
+# ``unreadable_proof`` is the reader's own reason; a proof cannot claim it.
+_FAILURE_ACTIONS = frozenset({"redact", "drop"})
+
+
 class XRayReport(BaseModel):
     capsule_id: str | None = None
     fields: list[FieldXRay]
@@ -65,6 +80,7 @@ class XRayReport(BaseModel):
     sensitive_total: int
     sensitive_protected: int
     coverage: float | None
+    masking_failures: list[MaskingFailure] = []
 
 
 def build_field_xray(
@@ -117,3 +133,58 @@ def field_states_from_findings(
         state = _STRATEGY_STATE.get(verb, FieldState.redacted)
         out.append(FieldXRay(path=path, state=state))
     return out
+
+
+def _proof_records(proof: Mapping[str, Any], key: str) -> list[Mapping[str, Any]]:
+    value = proof.get(key)
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(v, Mapping) for v in value):
+        raise ValueError(f"{key!r} is not a list of records")
+    return value
+
+
+def _with_failures(
+    fields: list[FieldXRay], failures: list[MaskingFailure], capsule_id: str | None
+) -> XRayReport:
+    # A field where a masker failed is ``unknown``, whatever else is recorded for it.
+    failed = dict.fromkeys(f.path for f in failures)
+    records = [f for f in fields if f.path not in failed]
+    records += [FieldXRay(path=path, state=FieldState.unknown) for path in failed]
+    report = build_field_xray(records, capsule_id=capsule_id)
+    return report.model_copy(update={"masking_failures": failures})
+
+
+def build_proof_xray(proof: object, *, capsule_id: str | None = None) -> XRayReport:
+    """Project a ``redaction-proof.json`` document.
+
+    Reads the built-in ``findings`` and the operator maskers' ``masker_findings``
+    and ``masker_errors`` (ADR-0135). A field named by an error is reported
+    ``unknown`` and listed in ``masking_failures``.
+
+    Raises:
+        ValueError: *proof* is not an object, or one of the three is not a list of objects.
+    """
+    if not isinstance(proof, Mapping):
+        raise ValueError("the redaction proof is not a JSON object")
+    findings = _proof_records(proof, "findings") + _proof_records(proof, "masker_findings")
+    failures: list[MaskingFailure] = []
+    for error in _proof_records(proof, "masker_errors"):
+        reason = str(error.get("reason"))
+        action = str(error.get("action_taken"))
+        failures.append(
+            MaskingFailure(
+                path=str(error.get("target_ref", "")),
+                reason=reason if reason in _FAILURE_REASONS else "other",
+                action_taken=action if action in _FAILURE_ACTIONS else "other",
+            )
+        )
+    return _with_failures(field_states_from_findings(findings), failures, capsule_id)
+
+
+def unreadable_proof_xray(capsule_id: str | None = None) -> XRayReport:
+    """The report for a redaction proof that is present and cannot be read."""
+    failure = MaskingFailure(
+        path="redaction-proof.json", reason="unreadable_proof", action_taken="none"
+    )
+    return _with_failures([], [failure], capsule_id)

@@ -1,4 +1,4 @@
-"""A strict-mode refusal must leave nothing behind, in every adapter.
+"""A strict-mode refusal must leave nothing behind, in every adapter and ``@agent``.
 
 ``NOVAFABRIC_CAPTURE_STRICT=1`` makes an overlapping capture raise
 ``ConcurrentCaptureRefused``. The hooks stay untouched (pinned by
@@ -146,9 +146,19 @@ def _google_adk(d: Path) -> None:
     )
 
 
+def _sdk_agent(d: Path) -> None:
+    from novafabric.sdk.agent import agent
+
+    @agent(name="x", version="1", capsule_dir=d)
+    def never_runs() -> None:
+        raise AssertionError("a refused capture must not run the workload")
+
+    never_runs()
+
+
 DRIVERS: list[Callable[[Path], None]] = [
     _crewai, _autogen, _dspy, _langgraph_invoke, _langgraph_stream, _haystack,
-    _llamaindex, _pydantic_ai, _a2a, _openai_agents, _bedrock, _google_adk,
+    _llamaindex, _pydantic_ai, _a2a, _openai_agents, _bedrock, _google_adk, _sdk_agent,
 ]
 
 

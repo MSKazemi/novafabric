@@ -166,6 +166,16 @@ class AuditReport(BaseModel):
             "the report: the report itself is not signed."
         ),
     )
+    sealed_capsule_count: int | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            "How many of the capsule_count capsules carried a NovaSeal seal that verified "
+            "and names their evidence streams (signer self-asserted). None on reports "
+            "written before it existed. An unsealed capsule is not a finding, so this is "
+            "the only place it shows."
+        ),
+    )
     findings: list[AuditFinding] = Field(
         default_factory=list,
         description=(

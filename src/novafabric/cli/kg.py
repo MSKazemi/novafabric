@@ -11,13 +11,14 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Optional
+from typing import TYPE_CHECKING, Annotated, Any, NoReturn, Optional
 
 if TYPE_CHECKING:
     from novafabric.kg.spkg.graph_store import SpkgGraphStore
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from novafabric.cli._extras import rich_install_command
@@ -146,7 +147,8 @@ def kg_status_cmd(
         color = "green" if health == "ok" else "red"
         console.print(f"[{color}]KG store health:[/{color}] {health}")
         console.print(f"  db_path:    {status.get('db_path')}")
-        console.print(f"  edge_count: {status.get('edge_count', 0)}")
+        if "edge_count" in status:
+            console.print(f"  edge_count: {status['edge_count']}")
         node_counts = status.get("node_counts", {})
         if node_counts:
             tbl = Table(title="Node counts per layer", show_header=True)
@@ -375,20 +377,41 @@ def kg_ingest_cmd(
             console.print(f"[red]Error:[/red] {exc}", highlight=False)
             raise typer.Exit(1)
 
+        stored = batch = written = 0
+        unstored = False
+
+        def _flush() -> bool:
+            # Called before the batch is acked (a failed write must not lose it).
+            nonlocal stored, batch, written, unstored
+            unstored = True  # stays set if the flush raises
+            written += pipeline.flush_to_store()
+            unstored = pipeline.pending_count > 0
+            if not unstored:
+                stored, batch = stored + batch, 0
+            return not unstored
+
         async def _run_nats() -> int:
+            nonlocal batch
             consumer = CapsuleEventConsumer()
-            count = 0
-            async for event in consumer.iter_from_nats(nats_url, nats_subject):
+            async for event in consumer.iter_from_nats(
+                nats_url, nats_subject, flush=_flush
+            ):
                 pipeline.ingest_event(event, novaseal_valid=novaseal_verified)
-                count += 1
-            return count
+                batch += 1
+            return stored
 
         ingested = _run_async(_run_nats())
-        written = pipeline.flush_to_store()
         console.print(
             f"Ingested [cyan]{ingested}[/cyan] NATS events → "
-            f"wrote [green]{written}[/green] KG edges to {path}"
+            f"wrote [green]{written}[/green] KG edge updates to {path}"
         )
+        if unstored:
+            console.print(
+                "[red]Error:[/red] a batch could not be written to the KG; its "
+                "messages were not acknowledged and will be redelivered.",
+                highlight=False,
+            )
+            raise typer.Exit(1)
         return
 
     # Local-dir mode (default)
@@ -741,6 +764,16 @@ def kg_queue_list_cmd(
     console.print(table)
 
 
+def _fail_unresolved(item_id: str) -> NoReturn:
+    """The approve or reject changed nothing: say so and exit 1."""
+    console.print(
+        f"[red]Error:[/red] review item {escape(item_id)} not found or already resolved.",
+        highlight=False,
+        soft_wrap=True,
+    )
+    raise typer.Exit(1)
+
+
 # ---------------------------------------------------------------------------
 # nova kg entity-queue approve <item_id> --canonical <name>
 # ---------------------------------------------------------------------------
@@ -774,8 +807,10 @@ def kg_queue_approve_cmd(
     from novafabric.kg.review_queue import HumanReviewQueueWriter
 
     q = HumanReviewQueueWriter(db_path=Path(queue_db))
-    q.approve(item_id, canonical=canonical, resolved_by=resolved_by)
+    changed = q.approve(item_id, canonical=canonical, resolved_by=resolved_by)
     q.close()
+    if not changed:
+        _fail_unresolved(item_id)
     console.print(
         f"[green]Approved:[/green] {item_id} → canonical={canonical!r} "
         f"(resolved_by={resolved_by!r})"
@@ -811,8 +846,10 @@ def kg_queue_reject_cmd(
     from novafabric.kg.review_queue import HumanReviewQueueWriter
 
     q = HumanReviewQueueWriter(db_path=Path(queue_db))
-    q.reject(item_id, resolved_by=resolved_by)
+    changed = q.reject(item_id, resolved_by=resolved_by)
     q.close()
+    if not changed:
+        _fail_unresolved(item_id)
     console.print(
         f"[yellow]Rejected:[/yellow] {item_id} (resolved_by={resolved_by!r})"
     )

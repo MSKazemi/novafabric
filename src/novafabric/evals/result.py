@@ -19,7 +19,10 @@ class Metric(BaseModel):
 class StatisticalContext(BaseModel):
     model_config = {"extra": "forbid"}
 
-    sample_size: Optional[int] = None
+    # The schema's ``minimum: 1``: the z-test divides by the sample size, so 0
+    # raised ZeroDivisionError and a negative one a math domain error in
+    # ``nova eval compare --min-samples 0`` instead of a named parse error.
+    sample_size: Optional[int] = Field(default=None, ge=1)
     confidence_interval: Optional[list[float]] = None  # exactly 2 elements
     p_value: Optional[float] = None  # must be in [0, 1]
 

@@ -215,3 +215,35 @@ def test_default_views_dir_is_project_local(monkeypatch: pytest.MonkeyPatch, tmp
     monkeypatch.delenv("NOVAFABRIC_VIEWS_DIR", raising=False)
     monkeypatch.chdir(tmp_path)
     assert default_views_dir() == tmp_path / ".novafabric" / "views"
+
+
+# ── a reference is never a path ──────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("suffix", [".yaml", ".yml", ".json"])
+@pytest.mark.parametrize("absolute", [True, False])
+def test_a_path_reference_never_reaches_a_file_outside_the_views_dir(
+    views_dir: Path, absolute: bool, suffix: str
+) -> None:
+    views_dir.mkdir(parents=True)
+    outside = views_dir.parent / f"compose{suffix}"
+    outside.write_text("services: {}\n")
+    ref = str(views_dir.parent / "compose") if absolute else "../compose"
+    with pytest.raises(ViewNotFoundError):
+        delete_view(ref, views_dir)
+    with pytest.raises(ViewNotFoundError):
+        load_view(ref, views_dir)
+    assert outside.read_text() == "services: {}\n"
+
+
+def test_a_view_name_containing_a_slash_still_resolves(views_dir: Path) -> None:
+    save_view(_view("cost-by-model", name="cost/model"), views_dir)
+    assert load_view("cost/model", views_dir).view_id == "cost-by-model"
+    assert not delete_view("cost/model", views_dir).exists()
+
+
+def test_a_hand_named_file_still_resolves_by_its_stem(views_dir: Path) -> None:
+    views_dir.mkdir(parents=True)
+    path = views_dir / "My_View.yaml"
+    path.write_text(yaml.safe_dump(_view("real-id").model_dump(mode="json")))
+    assert resolve_view_file("My_View", views_dir) == path

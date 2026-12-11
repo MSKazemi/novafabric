@@ -243,6 +243,7 @@ export default function RegistryTab({
         target={actions.evalTarget}
         history={actions.evalHistory}
         historyLoading={actions.evalHistoryLoading}
+        historyError={actions.evalHistoryError}
         busy={actions.evalBusy}
         onConfirm={actions.onEvalConfirm}
         onCancel={() => actions.setEvalTarget(null)}
@@ -320,6 +321,7 @@ export default function RegistryTab({
           approvals={actions.approvals}
           required={actions.approvalsRequired}
           loading={actions.approvalsLoading}
+          error={actions.approvalsError}
           role={actions.approveRole}
           setRole={actions.setApproveRole}
           note={actions.approveNote}

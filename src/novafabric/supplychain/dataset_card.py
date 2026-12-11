@@ -161,8 +161,13 @@ def transforms_from_capsule(capsule_dir: str | Path) -> list[Transform]:
         if not line:
             continue
         try:
-            edge: dict[str, Any] = json.loads(line)
+            edge: Any = json.loads(line)
         except json.JSONDecodeError:
+            continue
+        # A line that is valid JSON but not an object (an array, a string) is as
+        # malformed as one that is not JSON: skip it. It used to raise
+        # AttributeError on ``edge.get`` and end the command in a traceback.
+        if not isinstance(edge, dict):
             continue
         edge_type = str(edge.get("edge_type", ""))
         if edge_type not in _DERIVATION_EDGE_TYPES:

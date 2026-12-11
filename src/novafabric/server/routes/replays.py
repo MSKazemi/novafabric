@@ -10,18 +10,23 @@ Job *state* is durable (ADR-0242: the shared :class:`~novafabric.jobs.JobStore`
 under ``$NOVAFABRIC_HOME/jobs.db``), so a restart or a different ``--workers``
 process reports correct status instead of 404 — the pre-ADR in-memory
 ``_JOBS`` dict lost every job on restart and was invisible to sibling
-workers. SSE *progress events* remain in-process detail: after a restart the
-stream replays no history, but the terminal event is still emitted from
-durable state. Replay jobs are single-attempt (re-running a half-finished
-replay automatically is not wanted); an interrupted job therefore reads
-``failed`` with an explicit interruption error — visible, never silent.
+workers. SSE *progress events* remain in-process detail, kept for running
+jobs and the most recently finished ones: after a restart, or once a finished
+job's events are dropped, the stream replays no history, but the terminal
+event is still emitted from durable state. Replay jobs are single-attempt
+(re-running a half-finished replay automatically is not wanted); an
+interrupted job therefore reads ``failed`` with an explicit interruption
+error — visible, never silent.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import threading
+import time
 import uuid
+from collections import deque
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -36,18 +41,27 @@ from novafabric.server.errors import BadRequestError, ConflictError, NotFoundErr
 from novafabric.server.rbac import Role, require_role
 
 router = APIRouter(prefix="/replays", tags=["replays"])
+logger = logging.getLogger(__name__)
 
 _KIND = "replay"
 
-# Progress events are in-process, bounded per job; the durable store carries
-# state. One lock guards the event lists.
+# The thread running a replay renews its lease; once the process is gone the
+# lease lapses and the job reads ``failed``.
+_LEASE_SECONDS = 60.0
+_HEARTBEAT_SECONDS = 10.0
+
+# Progress events are in-process, bounded per job and in the number of finished
+# jobs kept; the durable store carries state. One lock guards both structures.
 _EVENTS: dict[str, list[dict[str, Any]]] = {}
+_FINISHED: deque[str] = deque()  # finished jobs still in _EVENTS, oldest first
 _EVENTS_LOCK = threading.Lock()
 _MAX_EVENTS_PER_JOB = 1000
+_MAX_FINISHED_EVENT_LOGS = 100
 
 # Path-keyed cache: NOVAFABRIC_HOME can differ per process configuration (and
-# per test); the store for a given db path is constructed once and recovery
-# (expired leases → visible failed state) runs on that first construction.
+# per test); the store for a given db path is constructed once. Recovery
+# (expired leases → visible failed state) runs then, and again whenever a job
+# is read with a lapsed lease.
 _stores: dict[Path, JobStore] = {}
 _store_lock = threading.Lock()
 
@@ -65,9 +79,23 @@ def _jobs() -> JobStore:
         return store
 
 
+def _current_job(replay_id: str) -> Job:
+    """Read a job, recording a lapsed lease first.
+
+    A lease can still be current when the restarted server opens the store, so
+    recovery at construction alone leaves such a job ``running`` for good.
+    """
+    store = _jobs()
+    job = store.get(replay_id)
+    if job.state is JobState.RUNNING and (job.lease_expires_at or 0.0) < time.time():
+        store.expire_leases()
+        job = store.get(replay_id)
+    return job
+
+
 def _get_job(replay_id: str) -> Job:
     try:
-        job = _jobs().get(replay_id)
+        job = _current_job(replay_id)
     except JobNotFoundError:
         raise NotFoundError(f"Replay '{replay_id}' not found.") from None
     if job.kind != _KIND:
@@ -92,7 +120,7 @@ async def schedule_replay(
     if not mode:
         raise BadRequestError("mode is required")
     valid_modes = {"forensic", "mocked", "shadow", "dry_run"}
-    if mode not in valid_modes:
+    if not isinstance(mode, str) or mode not in valid_modes:
         raise BadRequestError(f"mode must be one of {sorted(valid_modes)}")
 
     # Verify the capsule exists. run_id must be one safe path segment: an
@@ -112,14 +140,12 @@ async def schedule_replay(
         max_attempts=1,
         job_id=replay_id,
     )
-    with _EVENTS_LOCK:
-        _EVENTS[replay_id] = []
 
     # Claim immediately and execute in a background thread: the request-scoped
     # runner keeps the pre-ADR execution model while the state is durable.
     worker_id = f"replays-{uuid.uuid4().hex[:8]}"
     # misc-3-03: claim this request's own job, never "the oldest queued replay".
-    claimed = store.claim_job(replay_id, worker_id, lease_seconds=3600.0)
+    claimed = store.claim_job(replay_id, worker_id, lease_seconds=_LEASE_SECONDS)
     if claimed is not None:
         threading.Thread(
             target=_run_replay_job,
@@ -184,7 +210,7 @@ async def replay_events(  # pragma: no cover — SSE streaming; tested in integr
         polls = 0
         while polls < max_polls:
             try:
-                job = _jobs().get(replay_id)
+                job = _current_job(replay_id)
             except JobNotFoundError:
                 break
 
@@ -222,6 +248,24 @@ def _push_event(replay_id: str, event_type: str, data: dict[str, Any]) -> None:
             events.append({"event": event_type, **data})
 
 
+def _retire_events(replay_id: str) -> None:
+    """Count *replay_id* as finished and drop the oldest finished event logs."""
+    with _EVENTS_LOCK:
+        _FINISHED.append(replay_id)
+        while len(_FINISHED) > _MAX_FINISHED_EVENT_LOGS:
+            _EVENTS.pop(_FINISHED.popleft(), None)
+
+
+def _keep_lease(replay_id: str, worker_id: str, done: threading.Event) -> None:
+    """Renew the job's lease until *done*, or until the job is no longer ours."""
+    while not done.wait(_HEARTBEAT_SECONDS):
+        try:
+            if not _jobs().heartbeat(replay_id, worker_id, lease_seconds=_LEASE_SECONDS):
+                return
+        except Exception:  # noqa: BLE001 — a failed renewal is retried on the next beat
+            logger.warning("replay %s: lease renewal failed", replay_id, exc_info=True)
+
+
 def _run_replay_job(
     replay_id: str, worker_id: str, capsule_path: Path, mode: str
 ) -> None:
@@ -231,6 +275,10 @@ def _run_replay_job(
 
     _push_event(replay_id, "progress", {"message": f"Starting {mode} replay…"})
 
+    done = threading.Event()
+    threading.Thread(
+        target=_keep_lease, args=(replay_id, worker_id, done), daemon=True
+    ).start()
     try:
         from novafabric.replay._engine import ReplayEngine
         from novafabric.replay._flags import ReplayFlags
@@ -261,6 +309,10 @@ def _run_replay_job(
             _jobs().fail(replay_id, worker_id, err_msg)
         except StaleWorkerError:
             return
+
+    finally:
+        done.set()
+        _retire_events(replay_id)
 
 
 # ---------- helpers ----------

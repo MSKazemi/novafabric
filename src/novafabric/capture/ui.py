@@ -68,6 +68,7 @@ from typing import Any, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from novafabric.capture.events import url_without_userinfo
 from novafabric.capture.media import media_capture_enabled
 from novafabric.capture.secrets import redact_secrets_in_text, scan_text_rule_ids
 
@@ -291,7 +292,7 @@ class UiRecorder:
                 kind=kind,  # type: ignore[arg-type]  # validated by pydantic
                 target_ref=target_ref,
                 coords=coords,
-                url=url,
+                url=url_without_userinfo(url) if url else url,
                 typed=typed,
                 **({"at": at} if at else {}),
             )

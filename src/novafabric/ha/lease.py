@@ -13,10 +13,16 @@ and the two implementations behaviorally identical). Correctness properties:
 - **Renewal is holder-guarded**: a renew by anything but the current,
   unexpired holder returns ``False`` — a writer that lost its lease learns
   so on its next heartbeat and must halt mutating work (ADR-0244 D4).
-- **Time comes from the caller** (``time.time()``): the lease margin, not
-  clock perfection, carries safety — document NTP as a deployment
-  requirement; the fencing check (not the clock) is the split-brain
-  backstop.
+- **Expiry is decided by the database clock** (ADR-0244 D1: ``WHERE
+  expires_at < now()``). ``acquire`` and ``renew`` compute both the new
+  ``expires_at`` and the "is it expired?" comparison inside the SQL
+  statement — ``now()`` on Postgres, ``julianday('now')`` on SQLite — so
+  every contender is judged against one clock. A node whose own clock runs
+  fast cannot take over a live lease, and one whose clock runs slow cannot
+  renew a lapsed one. ``expires_at`` stays Unix epoch seconds.
+  :meth:`LeaseState.expired` is a caller-side, advisory check against the
+  local clock; it never decides a takeover. The fencing check (not any
+  clock) remains the split-brain backstop.
 """
 
 from __future__ import annotations
@@ -39,6 +45,11 @@ class LeaseState:
     expires_at: float
 
     def expired(self, now: float | None = None) -> bool:
+        """Advisory check against ``now`` (default: the local clock).
+
+        The store's ``acquire``/``renew`` never use this: they compare against
+        the database clock in SQL.
+        """
         return (now or time.time()) >= self.expires_at
 
 
@@ -78,20 +89,31 @@ CREATE TABLE IF NOT EXISTS writer_lease (
 
 # One atomic statement for acquire, shared shape across both dialects:
 # take the row when it is expired, unheld, or already ours; bump the fencing
-# token exactly when the holder changes.
+# token exactly when the holder changes. ``{now}`` is replaced by the dialect's
+# database-clock expression (Unix epoch seconds), so expiry is judged by the
+# database, never by the calling node's clock (ADR-0244 D1).
+_NOW = "{now}"
+
 _ACQUIRE_SQL = """
 UPDATE writer_lease SET
     fencing_token = fencing_token + (CASE WHEN holder_id IS :h THEN 0 ELSE 1 END),
     holder_id = :h,
-    expires_at = :exp
-WHERE singleton = 1 AND (holder_id IS NULL OR holder_id = :h OR expires_at <= :now)
+    expires_at = {now} + :ttl
+WHERE singleton = 1 AND (holder_id IS NULL OR holder_id = :h OR expires_at <= {now})
 RETURNING holder_id, fencing_token, expires_at
 """
 
 _RENEW_SQL = """
-UPDATE writer_lease SET expires_at = :exp
-WHERE singleton = 1 AND holder_id = :h AND expires_at > :now
+UPDATE writer_lease SET expires_at = {now} + :ttl
+WHERE singleton = 1 AND holder_id = :h AND expires_at > {now}
 """
+
+# SQLite's 'now' is fixed for the whole statement, so both uses agree.
+# julianday() counts days from the Julian epoch; 2440587.5 is 1970-01-01.
+_SQLITE_NOW = "((julianday('now') - 2440587.5) * 86400.0)"
+# Postgres now() is the transaction start; each call here is its own
+# single-statement transaction.
+_PG_NOW = "CAST(EXTRACT(EPOCH FROM now()) AS DOUBLE PRECISION)"
 
 _RELEASE_SQL = """
 UPDATE writer_lease SET holder_id = NULL, expires_at = 0
@@ -119,20 +141,17 @@ class SqliteLeaseStore(WriterLeaseStore):
         return conn
 
     def acquire(self, holder_id: str, ttl_seconds: float) -> LeaseState | None:
-        now = time.time()
-        params = {"h": holder_id, "exp": now + ttl_seconds, "now": now}
+        params = {"h": holder_id, "ttl": float(ttl_seconds)}
         with closing(self._connect()) as conn, conn:
-            row = conn.execute(_ACQUIRE_SQL, params).fetchone()
+            row = conn.execute(_ACQUIRE_SQL.replace(_NOW, _SQLITE_NOW), params).fetchone()
         if row is None:
             return None
         return LeaseState(row["holder_id"], row["fencing_token"], row["expires_at"])
 
     def renew(self, holder_id: str, ttl_seconds: float) -> bool:
-        now = time.time()
+        params = {"h": holder_id, "ttl": float(ttl_seconds)}
         with closing(self._connect()) as conn, conn:
-            cur = conn.execute(
-                _RENEW_SQL, {"h": holder_id, "exp": now + ttl_seconds, "now": now}
-            )
+            cur = conn.execute(_RENEW_SQL.replace(_NOW, _SQLITE_NOW), params)
         return cur.rowcount == 1
 
     def release(self, holder_id: str) -> bool:
@@ -189,12 +208,11 @@ class PostgresLeaseStore(WriterLeaseStore):
     @staticmethod
     def _pg(sql: str) -> str:
         return (
-            sql.replace(":h", "%(h)s").replace(":exp", "%(exp)s").replace(":now", "%(now)s")
+            sql.replace(_NOW, _PG_NOW).replace(":h", "%(h)s").replace(":ttl", "%(ttl)s")
         )
 
     def acquire(self, holder_id: str, ttl_seconds: float) -> LeaseState | None:
-        now = time.time()
-        params = {"h": holder_id, "exp": now + ttl_seconds, "now": now}
+        params = {"h": holder_id, "ttl": float(ttl_seconds)}
         with self._conn() as conn, conn.cursor() as cur:
             cur.execute(
                 self._pg(_ACQUIRE_SQL).replace("IS %(h)s", "IS NOT DISTINCT FROM %(h)s"),
@@ -206,11 +224,8 @@ class PostgresLeaseStore(WriterLeaseStore):
         return LeaseState(row[0], row[1], row[2])
 
     def renew(self, holder_id: str, ttl_seconds: float) -> bool:
-        now = time.time()
         with self._conn() as conn, conn.cursor() as cur:
-            cur.execute(
-                self._pg(_RENEW_SQL), {"h": holder_id, "exp": now + ttl_seconds, "now": now}
-            )
+            cur.execute(self._pg(_RENEW_SQL), {"h": holder_id, "ttl": float(ttl_seconds)})
             return bool(cur.rowcount == 1)
 
     def release(self, holder_id: str) -> bool:

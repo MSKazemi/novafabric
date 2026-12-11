@@ -876,6 +876,7 @@ _ALL_CHECKS = [
     "config",
     "data-dir",
     "capsule-dir",
+    "capsule-store",
     "secret-files",
     "database",
     "listen-port",

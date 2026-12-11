@@ -5,7 +5,8 @@ One-time, idempotent migration from a local SQLite database to Postgres.
 Exit codes
 ----------
 0 — success (all row counts verified)
-1 — verification failure (Postgres row count lower than SQLite)
+1 — verification failure (Postgres row count lower than SQLite, or a source row
+    not in Postgres under its primary key)
 2 — connection / import error
 """
 
@@ -175,6 +176,15 @@ def _print_summary(summary: MigrationSummary) -> None:
     console.print()
     if summary.verification_passed:
         console.print("[bold green]PASS[/bold green] — row counts verified.")
+    elif summary.not_landed:
+        lost = ", ".join(f"{t} ({n} rows)" for t, n in summary.not_landed.items())
+        console.print(
+            f"[bold red]FAIL[/bold red] — source rows not in Postgres: {lost}. Each "
+            "collided with a different Postgres row on a unique key (for assets, "
+            "the same name and version under another id), so the insert skipped it.",
+            soft_wrap=True,
+        )
+        _print_mismatch_detail(summary)
     else:
         console.print(
             "[bold red]FAIL[/bold red] — row count mismatch. "

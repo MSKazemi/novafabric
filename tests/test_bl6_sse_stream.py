@@ -18,6 +18,7 @@ pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from novafabric.serve import app as serve_app  # noqa: E402
 from novafabric.serve.app import _RunEventBus, create_app  # noqa: E402
 
 TOKEN = "test-token-sse-bl6"
@@ -99,13 +100,44 @@ def test_run_event_bus_unsubscribe_nonexistent_is_noop() -> None:
     bus.unsubscribe(orphan)  # must not raise
 
 
-def test_run_event_bus_publish_drops_when_queue_full() -> None:
-    """Publish to a full queue must not block or raise — it silently drops."""
+def test_run_event_bus_overflow_tells_the_subscriber_to_resync() -> None:
+    """A subscriber that falls behind is dropped and told, never silently."""
     bus = _RunEventBus()
     q = bus.subscribe()
-    # Fill the queue to capacity (maxsize=64)
-    for i in range(q.maxsize):
-        q.put_nowait({"run_id": str(i)})
-    # This must not raise even though the queue is full
-    bus.publish({"run_id": "overflow"})
-    bus.unsubscribe(q)
+    for i in range(q.maxsize + 5):
+        bus.publish({"run_id": str(i)})  # must not block or raise
+    assert q not in bus._queues, "a subscriber that lost events stays subscribed"
+    assert q.get_nowait() is None, "no resync marker was left for the subscriber"
+    assert q.empty()
+
+
+def test_stream_ends_with_resync_event_after_overflow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The HTTP stream says ``resync`` and closes, so the client reconnects."""
+    buses: list[_RunEventBus] = []
+
+    class _Recording(_RunEventBus):
+        def __init__(self) -> None:
+            super().__init__()
+            buses.append(self)
+
+    monkeypatch.setattr(serve_app, "_RunEventBus", _Recording)
+    app = create_app(token=TOKEN, capsule_dir=tmp_path / "runs", db_path=None)
+    endpoint = next(
+        r.endpoint for r in app.routes if getattr(r, "path", "") == "/api/runs/stream"
+    )
+
+    async def _read() -> list[str]:
+        response = await endpoint(t=TOKEN, authorization=None)
+        for i in range(100):
+            buses[0].publish({"run_id": str(i)})
+
+        async def _drain() -> list[str]:
+            return [chunk async for chunk in response.body_iterator]
+
+        return await asyncio.wait_for(_drain(), timeout=5.0)
+
+    chunks = asyncio.run(_read())
+    assert chunks == [": connected\n\n", "event: resync\ndata: {}\n\n"]
+    assert buses[0]._queues == []

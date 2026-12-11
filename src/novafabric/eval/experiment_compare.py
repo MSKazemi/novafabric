@@ -26,10 +26,12 @@ contract is inherited verbatim (``3`` on ``ACCEPT_H1``, else ``0``).
 Hard errors, never silent skew (spec §Edge cases): comparing experiments whose
 ``dataset_ref`` differs raises :class:`DatasetMismatchError`; a metric that is
 boolean on one side and numeric on the other raises
-:class:`MetricTypeMismatchError`. Items present on one side only, errored items,
-and items without a score for the metric are reported ``unmatched`` (one side
-``null``) and excluded from the SPRT sequences — the SPRT operates only on
-paired outcomes.
+:class:`MetricTypeMismatchError`; an item the record says was scored whose score
+records are not in its capsule's score log (capsule moved or deleted, log
+unreadable) raises :class:`ScoreEvidenceMissingError`. Items present on one side
+only, errored items, and items without a score for the metric are reported
+``unmatched`` (one side ``null``) and excluded from the SPRT sequences — the SPRT
+operates only on paired outcomes.
 
 Score-config comparability (ADR-0117 D4/P4): every comparison carries a
 ``score_config`` block keyed by the recorded config digests — same digest ⇒
@@ -95,6 +97,15 @@ class NoPairedObservationsError(ExperimentError):
     An empty sequence leaves the SPRT at ``CONTINUE`` (exit 0), which a CI gate
     reads as "no regression" — for a typo'd metric name as much as for a
     candidate that failed every item.
+    """
+
+
+class ScoreEvidenceMissingError(ExperimentError):
+    """An item the experiment records as scored has no readable score record.
+
+    Its capsule was moved or deleted, or its score log replaced or made
+    unreadable. Treating the item as unscored would drop it from the paired
+    sequences and let the gate judge on the items that are left.
     """
 
 
@@ -224,7 +235,23 @@ def _run_value(run: ItemRun, metric: str) -> tuple[float | None, ScoreValueType 
         return None, None
     scores_path = Path(run.capsule_ref) / SCORES_FILENAME
     # A capsule's own score log: never through a link, never a FIFO.
-    scores = read_scores(scores_path, capsule_member=True)
+    try:
+        scores = read_scores(scores_path, capsule_member=True)
+    except (ValueError, OSError) as exc:
+        raise ScoreEvidenceMissingError(
+            f"item {run.item_id!r}: its score log {scores_path} cannot be read: {exc}"
+        ) from exc
+    # read_scores answers [] for a capsule that is gone. The record says this
+    # item was scored, so a missing record is lost evidence, not an unscored
+    # item: dropping it from the pairs would let the gate pass on the rest.
+    present = {score.score_id for score in scores}
+    missing = [score_id for score_id in run.score_ids if score_id not in present]
+    if missing:
+        raise ScoreEvidenceMissingError(
+            f"item {run.item_id!r}: the experiment records score(s) {', '.join(missing)}, "
+            f"but {scores_path} does not hold them (the capsule was moved or deleted, or "
+            "its score log replaced); the comparison cannot be judged without them"
+        )
     wanted = _with_corrections(set(run.score_ids), scores)
     for score in effective_scores(scores):
         if score.score_id not in wanted or score.name != metric:
@@ -255,8 +282,9 @@ def compare_experiments(
 
     Raises :class:`DatasetMismatchError` when the pinned ``dataset_ref`` differs
     on any field, :class:`MetricTypeMismatchError` on a boolean/numeric
-    disagreement, and :class:`NoPairedObservationsError` when no item carries the
-    metric on both sides. The verdict is produced verbatim by ADR-0080's
+    disagreement, :class:`ScoreEvidenceMissingError` when a recorded score
+    cannot be found, and :class:`NoPairedObservationsError` when no item carries
+    the metric on both sides. The verdict is produced verbatim by ADR-0080's
     ``significance_diff``; ``exit_code`` follows its contract.
     """
     if baseline.dataset_ref != candidate.dataset_ref:

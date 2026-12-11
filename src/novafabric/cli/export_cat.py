@@ -103,7 +103,7 @@ def export_cat_cmd(
     s = trail.summary
     console.print(
         f"CAT-style agent-event trail  run: {escape(trail.run_id)}  "
-        f"trail={trail.trail_status}  events={len(trail.events)}  "
+        f"trail={escape(trail.trail_status)}  events={len(trail.events)}  "
         f"complete={s['complete']} partial={s['partial']} missing={s['missing']}"
     )
     console.print(f"[dim]{escape(trail.regime)}[/dim]")
@@ -111,11 +111,12 @@ def export_cat_cmd(
         why = f"  ({escape('; '.join(row.reasons))})" if row.reasons else ""
         req = "" if row.required else " (optional)"
         console.print(
-            f"  {_MARK[row.status]} {row.key:<14} {row.status} events={row.event_count}{req}{why}"
+            f"  {_MARK[row.status]} {escape(row.key):<14} {escape(row.status)} "
+            f"events={row.event_count}{req}{why}"
         )
     for ev in trail.events:
         console.print(
-            f"    #{ev.sequence} {escape(ev.timestamp or '(no timestamp)')}  {ev.stage}  "
+            f"    #{ev.sequence} {escape(ev.timestamp or '(no timestamp)')}  {escape(ev.stage)}  "
             f"{escape(ev.event_type)}  actor={escape(ev.actor_ref or '-')}  "
             f"outcome={escape(ev.outcome or '-')}  ref={escape(ev.source_ref)}"
         )

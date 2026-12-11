@@ -167,10 +167,13 @@ def cost_estimate_cmd(
     """
     from novafabric.cost.pricing_catalog import (  # noqa: PLC0415 — keep CLI import light
         PricingCatalogError,
+        charge_gaps,
         cost_for_model_call_record,
         load_catalog_file,
         load_merged_catalog,
+        resolve_entry,
     )
+    from novafabric.cost.usage_breakdown import distinct_token_count  # noqa: PLC0415
 
     if fmt not in ("table", "json"):
         typer.echo(f"Error: unknown format {fmt!r}; choose table or json", err=True)
@@ -200,6 +203,8 @@ def cost_estimate_cmd(
     grouped: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     totals: dict[tuple[str, str], float] = {}
     call_count = 0
+    distinct_total = 0
+    unknown_reasons: dict[str, int] = {}
     if os.path.lexists(calls_path):
         from novafabric.capture.record_roles import read_logical_model_calls
 
@@ -209,6 +214,11 @@ def cost_estimate_cmd(
         # CapsuleRequiredFileError: never a $0 report for calls nobody read.
         for record in read_logical_model_calls(calls_path, required=True):
             call_count += 1
+            distinct, reason = distinct_token_count(record)
+            if distinct is None:
+                unknown_reasons[str(reason)] = unknown_reasons.get(str(reason), 0) + 1
+            else:
+                distinct_total += distinct
             model = record.get("gen_ai.response.model") or record.get(
                 "gen_ai.request.model"
             )
@@ -245,17 +255,40 @@ def cost_estimate_cmd(
                 },
             )
             row["calls"] += 1
-            row["amount"] = round(row["amount"] + cost["amount"], 6)
+            # Sum unrounded; round once below. Rounding the running sum lost
+            # every call priced under 5e-7 (10,000 calls at 4e-7 summed to 0).
+            row["amount"] += cost["amount"]
+            resolved = resolve_entry(catalog, model_id, at=at_date)
+            if basis == "estimated" and resolved is not None:
+                for name, found in zip(
+                    ("uncharged_usage_types", "double_charged_usage_types"),
+                    charge_gaps(record, resolved.entry),
+                    strict=True,
+                ):
+                    if found:
+                        row[name] = sorted({*row.get(name, []), *found})
             totals_key = (basis, currency)
-            totals[totals_key] = round(
-                totals.get(totals_key, 0.0) + cost["amount"], 6
-            )
+            totals[totals_key] = totals.get(totals_key, 0.0) + cost["amount"]
 
+    for row in grouped.values():
+        if isinstance(row["amount"], float):
+            row["amount"] = round(row["amount"], 6)
+    totals = {key: round(amount, 6) for key, amount in totals.items()}
     rows = sorted(grouped.values(), key=lambda r: (r["model_id"], r["basis"]))
+    unknown = sum(unknown_reasons.values())
+    # Unknown stays unknown: no total when any call, or every call, is missing.
+    distinct_known = call_count > 0 and unknown == 0
+    distinct_tokens = {
+        "total": distinct_total if distinct_known else None,
+        "calls_counted": call_count - unknown,
+        "calls_unknown": unknown,
+        "unknown_reasons": dict(sorted(unknown_reasons.items())),
+    }
     if fmt == "json":
         payload = {
             "capsule_dir": str(capsule_dir),
             "calls": call_count,
+            "distinct_tokens": distinct_tokens,
             "pricing_catalog_digest": catalog.digest,
             "rows": rows,
             "totals": [
@@ -272,6 +305,18 @@ def cost_estimate_cmd(
     typer.echo("")
     for (basis, currency), amount in sorted(totals.items()):
         typer.echo(f"{basis} total: {amount:g} {currency}")
+    if distinct_known:
+        typer.echo(f"distinct tokens: {distinct_total}")
+    else:
+        why = ", ".join(f"{r} ({n})" for r, n in sorted(unknown_reasons.items()))
+        typer.echo(f"distinct tokens: unknown for {unknown} of {call_count} call(s): {why}")
+    for row in rows:
+        for name, label in (
+            ("uncharged_usage_types", "not charged"),
+            ("double_charged_usage_types", "charged twice"),
+        ):
+            if name in row:
+                typer.echo(f"{row['model_id']}: {label}: {', '.join(row[name])}")
     typer.echo(
         "estimated amounts are derived from the local pricing catalog "
         f"({catalog.digest}) — estimates, not billing records"

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from ._embedding_judge import EmbeddingJudge
+from ._embedding_judge import EmbeddingJudge, EmbeddingJudgeError
 from ._kappa import compute_kappa, interpret_kappa
 from ._llm_judge import LLMJudge, LLMJudgeAPIError
 from ._numerical_judge import NumericalJudge
@@ -14,6 +14,7 @@ __all__ = [
     "LLMJudge",
     "LLMJudgeAPIError",
     "EmbeddingJudge",
+    "EmbeddingJudgeError",
     "NumericalJudge",
     "aggregate_judgments",
     "compute_kappa",

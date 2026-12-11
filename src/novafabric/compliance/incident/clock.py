@@ -111,6 +111,20 @@ def applicable_obligations(classification: str) -> list[Obligation]:
     return result
 
 
+def aware_utc(now: datetime) -> datetime:
+    """*now* converted to UTC; a naive datetime is refused, never guessed.
+
+    ``datetime.astimezone`` reads a naive value as the host's local time, which
+    silently moved every deadline and ``overdue`` flag by the host's UTC offset.
+
+    Raises:
+        ValueError: *now* has no timezone.
+    """
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now must be timezone-aware (UTC)")
+    return now.astimezone(timezone.utc)
+
+
 class DeadlineClock:
     """Computes Art. 73 deadlines from an incident's clock anchor."""
 
@@ -121,9 +135,7 @@ class DeadlineClock:
         ``overdue`` flips strictly *after* the deadline instant;
         ``days_remaining`` is the signed floor of whole days until it.
         """
-        if now.tzinfo is None:
-            raise ValueError("now must be timezone-aware (UTC)")
-        now = now.astimezone(timezone.utc)
+        now = aware_utc(now)
         anchor = incident.clock_anchor
         deadlines: list[ObligationDeadline] = []
         for obligation in applicable_obligations(incident.classification):

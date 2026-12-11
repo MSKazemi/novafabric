@@ -8,6 +8,8 @@ Covers:
 """
 from __future__ import annotations
 
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Iterator
 
@@ -19,6 +21,7 @@ pytest.importorskip("starlette")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from novafabric.serve.app import create_app  # noqa: E402
+from novafabric.serve.auth import token_fingerprint  # noqa: E402
 
 VALID_TOKEN = "test-token-entity-queue-0001"
 H = {"host": "127.0.0.1:4321"}
@@ -214,3 +217,68 @@ def test_entity_queue_reject_requires_auth(client: TestClient) -> None:
         json={},
     )
     assert r.status_code in (401, 403)
+
+
+# ---------------------------------------------------------------------------
+# resolved_by
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("action", ["approve", "reject"])
+@pytest.mark.parametrize("claimed", [{"resolved_by": "someone-else"}, {}])
+def test_resolved_by_is_the_calling_token(
+    client: TestClient, queue_db: Path, action: str, claimed: dict[str, str]
+) -> None:
+    (item_id,) = _pre_enqueue(queue_db, [f"{action}-who"])
+
+    r = client.post(
+        f"/api/kg/entity-queue/{item_id}/{action}",
+        headers=AUTH_HEADERS,
+        json={"canonical": "gpt-4o", **claimed},
+    )
+
+    assert r.status_code == 200, r.text
+    with closing(sqlite3.connect(queue_db)) as conn:
+        (recorded,) = conn.execute(
+            "SELECT resolved_by FROM entity_review_queue WHERE item_id = ?", (item_id,)
+        ).fetchone()
+    assert recorded == f"serve:{token_fingerprint(VALID_TOKEN)}"
+
+
+# ---------------------------------------------------------------------------
+# Nothing to resolve
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("action", ["approve", "reject"])
+def test_unknown_item_is_404(client: TestClient, queue_db: Path, action: str) -> None:
+    _pre_enqueue(queue_db, ["someone-else-pending"])
+
+    r = client.post(
+        f"/api/kg/entity-queue/no-such-item/{action}",
+        headers=AUTH_HEADERS,
+        json={"canonical": "gpt-4o"},
+    )
+
+    assert r.status_code == 404, r.text
+    assert "no-such-item" in r.json()["detail"]
+
+
+@pytest.mark.parametrize("action", ["approve", "reject"])
+def test_resolved_item_is_404_and_keeps_its_resolution(
+    client: TestClient, queue_db: Path, action: str
+) -> None:
+    (item_id,) = _pre_enqueue(queue_db, [f"{action}-twice"])
+    url = f"/api/kg/entity-queue/{item_id}"
+    first = client.post(f"{url}/approve", headers=AUTH_HEADERS, json={"canonical": "first"})
+    assert first.status_code == 200, first.text
+
+    r = client.post(f"{url}/{action}", headers=AUTH_HEADERS, json={"canonical": "second"})
+
+    assert r.status_code == 404, r.text
+    with closing(sqlite3.connect(queue_db)) as conn:
+        row = conn.execute(
+            "SELECT status, suggested_canonical FROM entity_review_queue WHERE item_id = ?",
+            (item_id,),
+        ).fetchone()
+    assert row == ("approved", "first")

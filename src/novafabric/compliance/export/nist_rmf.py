@@ -40,6 +40,8 @@ from novafabric.compliance.capture_coverage import (
     TOOL_PERMISSION_EVENTS_LEGACY_FILE,
 )
 
+from ._seal_guard import seal_is_valid_or_refuse
+
 #: ``RMFMetric.measurement_method`` for evidence this version does not capture.
 NOT_CAPTURED_METHOD = "not_captured"
 
@@ -100,8 +102,11 @@ class NISTAIRMFReporter:
     - ``capsule.yaml`` — provenance, model, tools, capture_level
     - ``eval_result.json`` — performance and regression metrics
     - ``audit_coverage.json`` — policy audit coverage from ``nova audit``
-    - ``evidence_bundle.json`` — signed evidence presence
+    - ``.seal/`` — the NovaSeal seal, verified (GV-1.2)
     - ``redaction_manifest.json`` — PII handling
+
+    A capsule whose ``.seal`` fails verification is refused with
+    :class:`~novafabric.compliance.export._seal_guard.CapsuleSealInvalidError`.
     """
 
     # Thresholds for compliance determination.
@@ -113,7 +118,12 @@ class NISTAIRMFReporter:
     }
 
     def build_report(self, capsule_dir: Path) -> NISTRMFReport:
-        """Build a NIST AI RMF quantitative report from *capsule_dir*."""
+        """Build a NIST AI RMF quantitative report from *capsule_dir*.
+
+        Raises:
+            CapsuleSealInvalidError: the capsule carries a ``.seal`` that fails
+                verification.
+        """
         manifest = self._load_manifest(capsule_dir)
         run_id = manifest.get("run_id", "unknown")
         asset_id = manifest.get("asset_id")
@@ -223,11 +233,16 @@ class NISTAIRMFReporter:
         else:
             missing.append("audit_coverage.json")
 
-        # GV-1.2: Evidence bundle signed.
-        bundle_path = capsule_dir / "evidence_bundle.json"
-        signed = 1.0 if bundle_path.exists() else 0.0
-        if not bundle_path.exists():
-            missing.append("evidence_bundle.json")
+        # GV-1.2: Evidence signed. Scored from the capsule's NovaSeal seal, verified
+        # here — never from a file's presence. The metric used to read 1.0, compliant,
+        # for any file named evidence_bundle.json (an empty "{}" or a directory
+        # included), which NovaFabric never writes into a capsule and whose signature
+        # nothing checked. A seal that fails verification raises
+        # CapsuleSealInvalidError: the capsule changed after it was sealed, so no
+        # report is built from it.
+        signed = 1.0 if seal_is_valid_or_refuse(capsule_dir) else 0.0
+        if not signed:
+            missing.append(".seal")
         metrics.append(
             RMFMetric(
                 metric_id="GV-1.2",
@@ -235,10 +250,15 @@ class NISTAIRMFReporter:
                 rmf_function="GOVERN",
                 risk_category="transparency",
                 value=signed,
-                measurement_method="file_presence",
-                data_source="evidence_bundle.json",
+                measurement_method="seal_verified",
+                data_source=".seal",
                 threshold=self._THRESHOLDS["evidence_signing_rate"],
                 compliant=signed >= self._THRESHOLDS["evidence_signing_rate"],
+                notes=(
+                    "the capsule's seal verifies against the bytes it names"
+                    if signed
+                    else "the capsule carries no seal"
+                ),
             )
         )
 
@@ -383,7 +403,11 @@ class NISTAIRMFReporter:
                     )
                 )
             except Exception:
-                pass
+                # A report that is present but unreadable is a gap, as for every
+                # other source here. It used to vanish without a trace, so a
+                # capsule whose regression report was corrupt could still read
+                # completeness "complete".
+                missing.append("regression_report.json:parse_error")
 
         return metrics, missing
 

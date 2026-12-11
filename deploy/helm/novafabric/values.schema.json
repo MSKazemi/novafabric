@@ -90,6 +90,15 @@
         "tls": {"type": "array"}
       }
     },
+    "route": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "host": {"type": "string"},
+        "insecureEdgeTerminationPolicy": {"type": "string", "enum": ["Redirect", "None"]},
+        "annotations": {"type": "object"}
+      }
+    },
     "networkPolicy": {
       "type": "object",
       "properties": {

@@ -29,6 +29,11 @@ from uuid import UUID
 import psycopg
 import psycopg.rows
 
+from novafabric._pg_statement_timeout import (
+    apply_local_statement_timeout,
+    is_statement_timeout,
+    resolve_statement_timeout_ms,
+)
 from novafabric.metadata_store._keyset import (
     RUNS_ORDER_BY,
     parse_store_cursor,
@@ -36,7 +41,11 @@ from novafabric.metadata_store._keyset import (
     timestamp_key,
     validate_typed_key,
 )
-from novafabric.metadata_store.interface import MetadataStore, RLSContextMissing
+from novafabric.metadata_store.interface import (
+    MetadataQueryTimeoutError,
+    MetadataStore,
+    RLSContextMissing,
+)
 from novafabric.server.pagination import encode_keyset_cursor
 
 # Module-level ContextVar so each asyncio task / thread gets its own active connection.
@@ -117,6 +126,12 @@ class PostgresMetadataStore(MetadataStore):
         libpq-compatible connection string, e.g.
         ``postgresql://user:password@host:5432/dbname``.
 
+    statement_timeout_ms:
+        Bound on every statement inside ``begin_tenant_context()``, set with
+        ``SET LOCAL statement_timeout``. None (default) reads
+        ``NOVAFABRIC_PG_STATEMENT_TIMEOUT_MS``, else 30 000; ``0`` disables it. A
+        tighter non-zero value set on the role or database is left in force.
+
     Thread-safety
     -------------
     The active connection is tracked in a ``contextvars.ContextVar`` so that each
@@ -124,7 +139,10 @@ class PostgresMetadataStore(MetadataStore):
     across threads while a tenant context is open.
     """
 
-    def __init__(self, dsn: str, *, pool: Any = None) -> None:
+    def __init__(
+        self, dsn: str, *, pool: Any = None, statement_timeout_ms: int | None = None
+    ) -> None:
+        self.statement_timeout_ms = resolve_statement_timeout_ms(statement_timeout_ms)
         self._dsn = dsn
         # Optional psycopg_pool.ConnectionPool (ADR-0221). When set,
         # begin_tenant_context checks out from the pool instead of opening a
@@ -138,6 +156,7 @@ class PostgresMetadataStore(MetadataStore):
         *,
         min_size: int = 1,
         max_size: int = 10,
+        statement_timeout_ms: int | None = None,
     ) -> "PostgresMetadataStore":
         """Construct a store backed by an opt-in psycopg connection pool (ADR-0221).
 
@@ -150,6 +169,8 @@ class PostgresMetadataStore(MetadataStore):
         """
         from psycopg_pool import ConnectionPool
 
+        # Validate before opening the pool, so a bad value opens no connection.
+        resolve_statement_timeout_ms(statement_timeout_ms)
         pool = ConnectionPool(
             conninfo=dsn,
             min_size=min_size,
@@ -157,7 +178,7 @@ class PostgresMetadataStore(MetadataStore):
             kwargs={"autocommit": False, "row_factory": psycopg.rows.dict_row},
             open=True,
         )
-        return cls(dsn, pool=pool)
+        return cls(dsn, pool=pool, statement_timeout_ms=statement_timeout_ms)
 
     def pool_stats(self) -> tuple[int, int] | None:
         """Return ``(in_use, size)`` for the pool, or None when no pool is set.
@@ -293,7 +314,19 @@ class PostgresMetadataStore(MetadataStore):
                 # only contain hex digits and hyphens.
                 safe_tid = str(UUID(str(tenant_id)))  # re-parse to guarantee UUID format
                 conn.execute(f"SET LOCAL app.current_tenant_id = '{safe_tid}'")  # noqa: S608
+                # Bound every statement of this request's transaction, so one
+                # slow query cannot pin a primary connection. Transaction-scoped
+                # like the tenant GUC, so it never outlives the request on a
+                # pooled or PgBouncer connection.
+                apply_local_statement_timeout(conn, self.statement_timeout_ms)
                 yield self
+        except Exception as exc:
+            if not is_statement_timeout(exc):
+                raise
+            # Never the driver error: its context can carry the statement text.
+            raise MetadataQueryTimeoutError(
+                "A metadata store query", self.statement_timeout_ms
+            ) from None
         finally:
             _active_conn_var.reset(token)
             if pool_cm is not None:

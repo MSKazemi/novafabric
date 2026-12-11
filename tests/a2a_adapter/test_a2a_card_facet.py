@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
 from novafabric.a2a.card import (
     UNSIGNED,
@@ -26,6 +27,7 @@ from novafabric.a2a.card import (
     write_portable_export,
 )
 from novafabric.a2a.messages import card_fingerprint
+from novafabric.cli.a2a_card import app
 
 CARD = {
     "name": "planner",
@@ -263,3 +265,64 @@ def test_an_untouched_card_matches_and_an_old_facet_is_unchecked() -> None:
     assert verify_facet(facet).signature_block_matches is True
     legacy = facet.model_copy(update={"signature_digest": None})
     assert verify_facet(legacy).signature_block_matches is None
+
+
+# ── the card and the facet's `signed` field must agree ────────────────────────
+
+
+@pytest.mark.parametrize("key", ["signature", "signatures"])
+@pytest.mark.parametrize("legacy", [False, True])
+def test_a_block_not_present_at_capture_is_a_mismatch(key: str, legacy: bool) -> None:
+    unsigned = {k: v for k, v in CARD.items() if k != "signature"}
+    facet = build_facet(unsigned)
+    if legacy:
+        facet = _doc_edit(facet, signature_digest=None)
+    later = dict(facet.card, **{key: {"alg": "EdDSA", "sig": "ffff"}})
+    calls: list[object] = []
+
+    def verifier(card: object) -> bool:
+        calls.append(card)
+        return True
+
+    result = verify_facet(_doc_edit(facet, card=later), verifier=verifier)
+    assert result.signature_block_matches is False
+    assert result.signature_ok is None
+    assert "differs" in result.signature_status
+    assert calls == []
+
+
+def test_a_legacy_facet_missing_its_captured_block_is_a_mismatch() -> None:
+    facet = build_facet(CARD)
+    stripped = {k: v for k, v in facet.card.items() if k != "signature"}
+    legacy = _doc_edit(facet, card=stripped, signature_digest=None)
+    assert verify_facet(legacy).signature_block_matches is False
+
+
+def test_a_verifier_is_not_asked_about_a_block_that_was_not_captured() -> None:
+    facet = build_facet(CARD)
+    other = dict(facet.card, signature={"alg": "EdDSA", "sig": "ffff"})
+    result = verify_facet(_doc_edit(facet, card=other), verifier=lambda c: True)
+    assert result.signature_ok is None
+
+
+def test_cli_verify_fails_when_the_card_disagrees_with_signed(tmp_path: Path) -> None:
+    unsigned = {k: v for k, v in CARD.items() if k != "signature"}
+    doc = build_facet(unsigned).model_dump(exclude_none=True)
+    doc["card"]["signature"] = {"alg": "EdDSA", "sig": "ffff"}
+    path = tmp_path / "facet.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    result = CliRunner().invoke(app, ["verify", "--facet", str(path)])
+    assert result.exit_code == 1
+
+
+def test_cli_capture_into_the_current_dir_records_a_relative_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    Path("card.json").write_text(json.dumps(CARD), encoding="utf-8")
+    result = CliRunner().invoke(
+        app, ["capture", "--card", "card.json", "--outputs", ".", "--out", "facet.json"]
+    )
+    assert result.exit_code == 0
+    recorded = json.loads(Path("facet.json").read_text())["portable_export"]
+    assert recorded == export_filename(card_fingerprint(CARD))

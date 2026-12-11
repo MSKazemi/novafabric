@@ -105,6 +105,7 @@ from novafabric.cli.init_ import init_cmd
 from novafabric.cli.insights import insights_cmd
 from novafabric.cli.inspect_ import inspect_cmd
 from novafabric.cli.insurance import app as insurance_app
+from novafabric.cli.insurance_insurability import insurability_cmd
 from novafabric.cli.kg import kg_app
 from novafabric.cli.label import label_app
 from novafabric.cli.ledger import ledger_app
@@ -622,12 +623,15 @@ app.add_typer(
     name="safety-case",
     help="Compile/verify/export an evidence-grounded safety case (ADR-0095).",
 )
-# ADR-0170 P2 (NF-383/384/386): risk-transfer evidence — records, never decides.
+# ADR-0170 P2 (NF-383/384/386) + P4 NF-390: risk-transfer evidence — records, never decides.
+# `insurability` lives in its own module and is attached to the group here.
+insurance_app.command("insurability")(insurability_cmd)
 app.add_typer(
     insurance_app,
     name="insurance",
-    help="Risk-transfer evidence: liability chain, SLA breach, coverage trigger "
-    "(experimental, ADR-0170). Never decides fault, coverage or a payout.",
+    help="Risk-transfer evidence: liability chain, SLA breach, coverage trigger, "
+    "insurability classification (experimental, ADR-0170). Never decides fault, "
+    "coverage or a payout.",
 )
 # ADR-0164 P2 (NF-323) + P3 (NF-322/329): agentic-science provenance — record-only.
 app.add_typer(

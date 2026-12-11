@@ -50,6 +50,7 @@ from typing import Annotated, Any, Optional
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 console = Console()
@@ -82,7 +83,7 @@ def _exit_for_signer_error(exc: Exception) -> typer.Exit:
     """Print a maker-checker trust failure and map it to the ``nova promote`` exit code."""
     from novafabric.registry.signers import SignerVerificationError  # noqa: PLC0415
 
-    console.print(f"[red]{exc}[/red]", soft_wrap=True)
+    console.print(f"[red]{escape(str(exc))}[/red]", soft_wrap=True)
     if isinstance(exc, SignerVerificationError) and exc.party == "approver":
         return typer.Exit(code=EXIT_APPROVAL_SIGNATURE)
     if isinstance(exc, SignerVerificationError) and exc.party == "proposer":
@@ -110,21 +111,23 @@ def _short_hash(content_hash: Optional[str]) -> str:
 
 
 def _pointer_line(record: dict[str, Any]) -> str:
+    """One label pointer as Rich markup; stored values are escaped."""
     suffix = "  (auto)" if record.get("auto") else ""
     return (
-        f"{record['label']} → {record['target_version']}  "
-        f"({_short_hash(record['content_hash'])}){suffix}"
+        f"{escape(str(record['label']))} → {escape(str(record['target_version']))}  "
+        f"({escape(_short_hash(record['content_hash']))}){suffix}"
     )
 
 
 def _describe_change(change: dict[str, Any]) -> str:
+    """A protection change as Rich markup; the stored policy path is escaped."""
     if not change["protected"]:
         return "unprotect"
     text = f"required approvals {change['base_required_approvals']} → " + str(
         change["required_approvals"]
     )
     if change.get("policy_ref"):
-        text += f", policy {change['policy_ref']}"
+        text += f", policy {escape(str(change['policy_ref']))}"
     else:
         text += ", built-in default policy"
     return text
@@ -173,7 +176,7 @@ def label_set_cmd(
             reason=reason,
         )
     except (LabelError, ValueError) as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
 
     if json_output:
@@ -181,15 +184,15 @@ def label_set_cmd(
         return
     if not moved:
         console.print(
-            f"[yellow]=[/yellow] '{label}' already points at "
-            f"{record['target_version']} — no move recorded."
+            f"[yellow]=[/yellow] '{escape(label)}' already points at "
+            f"{escape(str(record['target_version']))} — no move recorded."
         )
         return
     previous = record["previous_version"] or "(unset)"
     console.print(
-        f"[green]✓[/green] moved {label}: {previous} → "
-        f"{record['target_version']}  "
-        f"(moved_by={record['moved_by']}, at {record['moved_at']})"
+        f"[green]✓[/green] moved {escape(label)}: {escape(str(previous))} → "
+        f"{escape(str(record['target_version']))}  "
+        f"(moved_by={escape(str(record['moved_by']))}, at {record['moved_at']})"
     )
 
 
@@ -218,7 +221,7 @@ def label_get_cmd(
     try:
         record = get_label(asset_name, label, asset_type=asset_type)
     except (LabelError, ValueError) as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
 
     if json_output:
@@ -252,9 +255,12 @@ def label_list_cmd(
         typer.echo(json.dumps(records, indent=2, ensure_ascii=False))
         return
     if not records:
-        console.print(f"No versions or labels found for '{asset_name}'.")
+        console.print(f"No versions or labels found for '{escape(asset_name)}'.")
         return
-    table = Table(title=f"Labels on '{asset_name}'")
+    # Table cells and titles are Rich markup: every stored value is escaped, so a
+    # bracket in a version or a principal name prints as written, never as a style
+    # or a MarkupError.
+    table = Table(title=f"Labels on '{escape(asset_name)}'")
     table.add_column("Label", style="cyan")
     table.add_column("Target", justify="right")
     table.add_column("Content hash")
@@ -262,11 +268,11 @@ def label_list_cmd(
     table.add_column("Moved by")
     for r in records:
         table.add_row(
-            r["label"] + (" (auto)" if r.get("auto") else ""),
-            r["target_version"],
-            _short_hash(r["content_hash"]),
-            str(r["moved_at"])[:19],
-            r["moved_by"],
+            escape(str(r["label"])) + (" (auto)" if r.get("auto") else ""),
+            escape(str(r["target_version"])),
+            escape(_short_hash(r["content_hash"])),
+            escape(str(r["moved_at"])[:19]),
+            escape(str(r["moved_by"])),
         )
     console.print(table)
 
@@ -300,16 +306,16 @@ def label_history_cmd(
     try:
         records = label_history(asset_name, label)
     except (LabelError, ValueError) as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
 
     if json_output:
         typer.echo(json.dumps(records, indent=2, ensure_ascii=False))
         return
     if not records:
-        console.print(f"No label moves recorded for '{asset_name}'.")
+        console.print(f"No label moves recorded for '{escape(asset_name)}'.")
         return
-    scope = f"'{asset_name}'" + (f" label '{label}'" if label else "")
+    scope = f"'{escape(asset_name)}'" + (f" label '{escape(label)}'" if label else "")
     table = Table(title=f"Label history of {scope}")
     table.add_column("Moved at")
     table.add_column("Label", style="cyan")
@@ -318,12 +324,14 @@ def label_history_cmd(
     table.add_column("Reason")
     for r in records:
         previous = r["previous_version"] or "(unset)"
+        # The reason is free text another principal wrote: escaped, so a stray
+        # "[/]" cannot crash the audit view and "[conceal]" cannot hide part of it.
         table.add_row(
-            str(r["moved_at"])[:19],
-            r["label"],
-            f"{previous} → {r['target_version']}",
-            r["moved_by"],
-            r["reason"] or "",
+            escape(str(r["moved_at"])[:19]),
+            escape(str(r["label"])),
+            f"{escape(str(previous))} → {escape(str(r['target_version']))}",
+            escape(str(r["moved_by"])),
+            escape(str(r["reason"] or "")),
         )
     console.print(table)
 
@@ -442,13 +450,13 @@ def label_protect_cmd(
                 identity=identity or getpass.getuser(),
             )
         except (LabelError, ValueError) as exc:
-            console.print(f"[red]{exc}[/red]", soft_wrap=True)
+            console.print(f"[red]{escape(str(exc))}[/red]", soft_wrap=True)
             raise typer.Exit(code=1) from None
         except (SignerVerificationError, KeyNotFoundError) as exc:
             console.print(
-                f"[red]'{label}' on '{asset_name}' is protected: removing or weakening "
-                "the protection is maker-checker (ADR-0114), and the proposal could not "
-                "be signed by a trusted maker.[/red]",
+                f"[red]'{escape(label)}' on '{escape(asset_name)}' is protected: "
+                "removing or weakening the protection is maker-checker (ADR-0114), "
+                "and the proposal could not be signed by a trusted maker.[/red]",
                 soft_wrap=True,
             )
             raise _exit_for_signer_error(exc) from None
@@ -457,16 +465,18 @@ def label_protect_cmd(
             return
         console.print(
             f"[yellow]…[/yellow] proposed protection change {change['change_id']} on "
-            f"'{label}' ({_describe_change(change)}); proposed_by={change['proposed_by']}.\n"
+            f"'{escape(label)}' ({_describe_change(change)}); "
+            f"proposed_by={escape(str(change['proposed_by']))}.\n"
             f"  The label stays protected until {change['base_required_approvals']} "
             "distinct checker(s) approve (maker-checker, ADR-0114): run "
-            f"[bold]nova label approve-move {asset} {label} {change['change_id']}[/bold] "
+            f"[bold]nova label approve-move {escape(asset)} {escape(label)} "
+            f"{change['change_id']}[/bold] "
             "as a different identity.",
             soft_wrap=True,
         )
         return
     except (LabelError, ValueError) as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
 
     if json_output:
@@ -474,14 +484,14 @@ def label_protect_cmd(
         return
     if record["protected"]:
         console.print(
-            f"[green]✓[/green] '{label}' on '{asset_name}' is now protected "
+            f"[green]✓[/green] '{escape(label)}' on '{escape(asset_name)}' is now protected "
             f"(required approvals: {record['required_approvals']}). Moves need "
             "'nova label propose-move' + 'nova label approve-move' by a "
             "second principal."
         )
     else:
         console.print(
-            f"[yellow]✓[/yellow] '{label}' on '{asset_name}' is free again — "
+            f"[yellow]✓[/yellow] '{escape(label)}' on '{escape(asset_name)}' is free again — "
             "'nova label set' applies immediately (ADR-0113)."
         )
 
@@ -540,7 +550,7 @@ def label_propose_move_cmd(
             identity=identity or getpass.getuser(),
         )
     except (LabelError, ValueError) as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
     except (SignerVerificationError, KeyNotFoundError) as exc:
         raise _exit_for_signer_error(exc) from None
@@ -551,10 +561,11 @@ def label_propose_move_cmd(
     previous = record["from_version"] or "(unset)"
     console.print(
         f"[green]✓[/green] proposed move {record['move_id']}: "
-        f"{label} {previous} → {record['proposed_version']} "
-        f"(proposed_by={record['proposed_by']})\n"
-        f"  Awaiting approval — run [bold]nova label approve-move {asset} "
-        f"{label} {record['move_id']}[/bold] as a different identity."
+        f"{escape(label)} {escape(str(previous))} → "
+        f"{escape(str(record['proposed_version']))} "
+        f"(proposed_by={escape(str(record['proposed_by']))})\n"
+        f"  Awaiting approval — run [bold]nova label approve-move {escape(asset)} "
+        f"{escape(label)} {record['move_id']}[/bold] as a different identity."
     )
 
 
@@ -626,7 +637,7 @@ def label_approve_move_cmd(
             )
             return
     except (LabelError, ValueError) as exc:
-        console.print(f"[red]{exc}[/red]", soft_wrap=True)
+        console.print(f"[red]{escape(str(exc))}[/red]", soft_wrap=True)
         raise typer.Exit(code=1) from None
     except (SignerVerificationError, KeyNotFoundError) as exc:
         raise _exit_for_signer_error(exc) from None
@@ -640,7 +651,7 @@ def label_approve_move_cmd(
             note=note,
         )
     except (LabelError, ValueError) as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
     except (SignerVerificationError, KeyNotFoundError) as exc:
         raise _exit_for_signer_error(exc) from None
@@ -651,14 +662,17 @@ def label_approve_move_cmd(
     previous = record["from_version"] or "(unset)"
     if record["state"] == "applied":
         console.print(
-            f"[green]✓[/green] applied move {move_id}: "
-            f"{label} {previous} → {record['proposed_version']} "
+            f"[green]✓[/green] applied move {escape(move_id)}: "
+            f"{escape(label)} {escape(str(previous))} → "
+            f"{escape(str(record['proposed_version']))} "
             f"(approvals: {len(record['approvals'])})"
         )
     elif record["state"] == "rejected":
-        console.print(f"[yellow]✗[/yellow] rejected move {move_id} — label not moved.")
+        console.print(
+            f"[yellow]✗[/yellow] rejected move {escape(move_id)} — label not moved."
+        )
     else:
-        console.print(f"[yellow]…[/yellow] move {move_id}: {detail}")
+        console.print(f"[yellow]…[/yellow] move {escape(move_id)}: {escape(str(detail))}")
 
 
 def _approve_protection_change(
@@ -686,17 +700,21 @@ def _approve_protection_change(
         return
     if record["state"] == "applied":
         console.print(
-            f"[green]✓[/green] applied protection change {change_id} on '{label}' "
+            f"[green]✓[/green] applied protection change {escape(change_id)} on "
+            f"'{escape(label)}' "
             f"({_describe_change(record)}; approvals: "
             f"{len([a for a in record['approvals'] if a['decision'] == 'approve'])})"
         )
     elif record["state"] == "rejected":
         console.print(
-            f"[yellow]✗[/yellow] rejected protection change {change_id} — "
+            f"[yellow]✗[/yellow] rejected protection change {escape(change_id)} — "
             "protection unchanged."
         )
     else:
-        console.print(f"[yellow]…[/yellow] protection change {change_id}: {detail}")
+        console.print(
+            f"[yellow]…[/yellow] protection change {escape(change_id)}: "
+            f"{escape(str(detail))}"
+        )
 
 
 @label_app.command("status")
@@ -729,7 +747,7 @@ def label_status_cmd(
     try:
         status = label_status(asset_name, label)
     except (LabelError, ValueError) as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
 
     if json_output:
@@ -743,10 +761,12 @@ def label_status_cmd(
         and not status["pending_moves"]
         and not status["protection_changes"]
     ):
-        console.print(f"No labels, protection, or pending moves for '{asset_name}'.")
+        console.print(
+            f"No labels, protection, or pending moves for '{escape(asset_name)}'."
+        )
         return
 
-    table = Table(title=f"Label status of '{asset_name}'")
+    table = Table(title=f"Label status of '{escape(asset_name)}'")
     table.add_column("Label", style="cyan")
     table.add_column("Target", justify="right")
     table.add_column("Protected")
@@ -755,15 +775,17 @@ def label_status_cmd(
     for r in status["pointers"]:
         config = protected.get(r["label"])
         table.add_row(
-            r["label"] + (" (auto)" if r.get("auto") else ""),
-            r["target_version"],
+            escape(str(r["label"])) + (" (auto)" if r.get("auto") else ""),
+            escape(str(r["target_version"])),
             "yes" if config else "no",
             str(config["required_approvals"]) if config else "-",
         )
         seen.add(r["label"])
     for name, config in protected.items():
         if name not in seen:
-            table.add_row(name, "(unset)", "yes", str(config["required_approvals"]))
+            table.add_row(
+                escape(str(name)), "(unset)", "yes", str(config["required_approvals"])
+            )
     console.print(table)
 
     if status["pending_moves"]:
@@ -777,13 +799,13 @@ def label_status_cmd(
         for m in status["pending_moves"]:
             previous = m["from_version"] or "(unset)"
             moves.add_row(
-                m["move_id"],
-                m["label"],
-                f"{previous} → {m['proposed_version']}",
-                m["state"],
+                escape(str(m["move_id"])),
+                escape(str(m["label"])),
+                f"{escape(str(previous))} → {escape(str(m['proposed_version']))}",
+                escape(str(m["state"])),
                 f"{len([a for a in m['approvals'] if a['decision'] == 'approve'])}"
                 f"/{m.get('required_approvals', 1)}",
-                m["proposed_by"],
+                escape(str(m["proposed_by"])),
             )
         console.print(moves)
 
@@ -798,11 +820,11 @@ def label_status_cmd(
         for c in status["protection_changes"]:
             approvals = len([a for a in c["approvals"] if a["decision"] == "approve"])
             changes.add_row(
-                c["change_id"],
-                c["label"],
+                escape(str(c["change_id"])),
+                escape(str(c["label"])),
                 _describe_change(c),
-                c["state"],
+                escape(str(c["state"])),
                 f"{approvals}/{c['base_required_approvals']}",
-                c["proposed_by"],
+                escape(str(c["proposed_by"])),
             )
         console.print(changes)

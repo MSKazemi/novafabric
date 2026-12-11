@@ -3,7 +3,8 @@
 First-class non-human principals. POST creates the account AND mints an offline
 ed25519 token (ADR-0018, ``offline_tokens.issue_token``) bound to subject
 ``svc:<name>`` — the token is returned exactly once and never stored. Disabling
-revokes the token via the existing ``token_audit`` revocation path (spec I4).
+revokes the token in the server's revocation registry and via the existing
+``token_audit`` revocation path (spec I4).
 
 Requires ``NOVAFABRIC_OFFLINE_KEY_PATH`` (the existing offline signing key
 secret); without it, token minting is refused with a clear 400.
@@ -11,6 +12,8 @@ secret); without it, token minting is refused with a clear 400.
 
 from __future__ import annotations
 
+import logging
+import sqlite3
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -24,6 +27,8 @@ from novafabric.server.auth import AuthContext
 from novafabric.server.deps import DbPath
 from novafabric.server.errors import BadRequestError, ConflictError, NotFoundError
 from novafabric.server.rbac import Role, require_role
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/service-accounts", tags=["service-accounts"])
 
@@ -135,9 +140,15 @@ async def disable_service_account(
 ) -> dict[str, Any]:
     """Disable a service account and revoke its outstanding token (admin only).
 
-    Revocation reuses the existing ``token_audit`` path; independently, the
-    disabled flag is checked at token verification time (spec I4).
+    The token minted at creation (``token_jti``) is revoked in two places: the
+    server registry (``offline_token_revocations``, A13), which every
+    offline-token request checks, and the ``token_audit`` file beside the key
+    when that file has a record of it. Independently, the disabled flag is
+    checked at token verification time (spec I4). Tokens minted for the same
+    subject outside this API (``nova server issue-token --subject svc:<name>``)
+    are unknown here; the disabled flag still blocks them.
     """
+    from novafabric.server import offline_revocations
     from novafabric.server.offline_tokens import revoke_token
 
     account = workspace_store.get_service_account(account_id, db_path=db_path)
@@ -146,18 +157,42 @@ async def disable_service_account(
 
     account = workspace_store.disable_service_account(account_id, db_path=db_path)
 
-    token_revoked = False
-    key_path = request.app.state.config.offline_key_path
-    if account["token_jti"] and key_path:
+    file_revoked = False
+    registry_revoked = False
+    token_jti = account["token_jti"]
+    if token_jti:
         try:
-            revoke_token(account["token_jti"], Path(key_path))
-            token_revoked = True
+            offline_revocations.revoke(
+                token_jti,
+                revoked_by=auth.subject or "anonymous",
+                reason="service account disabled",
+                db_path=db_path,
+            )
+            registry_revoked = True
+        except (sqlite3.Error, OSError) as exc:
+            # The account is already disabled and the flag is checked on every
+            # request, so the token stays refused; report the gap, don't 500.
+            logger.warning(
+                "Could not record service-account token %s in the revocation registry: %s",
+                token_jti,
+                exc,
+            )
+    key_path = request.app.state.config.offline_key_path
+    if token_jti and key_path:
+        try:
+            revoke_token(token_jti, Path(key_path))
+            file_revoked = True
         except KeyError:
-            token_revoked = False  # no audit row (e.g. audit DB moved) — flag stays authoritative
+            file_revoked = False  # no audit row (e.g. audit DB moved) — flag stays authoritative
+    token_revoked = registry_revoked or file_revoked
 
     audit.append(
         action="disable_service_account",
-        args={"account_id": account_id, "token_revoked": token_revoked},
+        args={
+            "account_id": account_id,
+            "token_revoked": token_revoked,
+            "registry_revoked": registry_revoked,
+        },
         cli_equivalent=f"POST /v0/service-accounts/{account_id}/disable",
         actor_token_fp=_actor_fp(auth),
         result="ok",

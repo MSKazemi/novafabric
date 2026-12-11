@@ -137,7 +137,8 @@ $ nova science instrument show --capsule <run-id>
 ```
 
 `lab verify` fails when an instrument reference resolves to no record, an instrument was
-calibrated after the experiment started, a digest no longer re-derives, or the block names an
+calibrated after the experiment started, a digest no longer re-derives, the block names a
+`capsule_root` other than the science root the capsule records, or the block names an
 unknown `lab_kind`. It checks that your declarations are *coherent*, not that the experiment
 was sound (`verdict: null`). NovaFabric never talks to the lab or the instrument, and the
 blocks refuse telemetry, raw readings, or credentials outright — record the digest of a
@@ -186,6 +187,10 @@ for the full list of what is and is not claimed.
 The system and its evaluation are described in the paper
 [*NovaFabric: Tamper-Evident, Replayable Evidence for Autonomous AI Agent Runs*](https://arxiv.org/abs/2609.12582)
 (arXiv:2609.12582, 2026) — cite it for the design and the measured results.
+
+A companion technical report with no new experiments,
+[*NovaFabric: A Black-Box Recorder for AI Agents with Sealed, Replayable, Diffable and Auditable Runs*](https://arxiv.org/abs/2610.34594)
+(arXiv:2610.34594, 2026), describes the architecture of NovaFabric v0.107.0.
 
 The repository carries a [`CITATION.cff`](../CITATION.cff), so GitHub's "Cite this
 repository" button produces BibTeX and APA directly. When you used the software, also cite the

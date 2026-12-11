@@ -196,9 +196,13 @@ def _verify_unsigned(manifest: ExportManifest, src_dir: Path) -> tuple[_Status, 
 
 
 def _unsafe_capsule_id_errors(manifest: ExportManifest, store_root: Path) -> list[str]:
-    """One problem per member whose ``capsule_id`` is not a safe directory name in the store."""
+    """One problem per member whose ``capsule_id`` is not a safe directory name in the store,
+    or names two different contents (the store keeps one capsule per id)."""
     errors: list[str] = []
+    hashes: dict[str, str] = {}
     for member in manifest.members:
+        if hashes.setdefault(member.capsule_id, member.content_hash) != member.content_hash:
+            errors.append(f"member {member.capsule_id!r}: listed twice with different content")
         try:
             safe_child(store_root, member.capsule_id, field="capsule_id")
         except (UnsafePathSegmentError, PathEscapeError) as exc:
@@ -211,8 +215,8 @@ def _staged_parent_run_id(staged_dir: Path) -> str | None:
     import yaml  # noqa: PLC0415
 
     try:
-        meta = yaml.safe_load((staged_dir / "capsule.yaml").read_text())
-    except (OSError, yaml.YAMLError):
+        meta = yaml.safe_load((staged_dir / "capsule.yaml").read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError, yaml.YAMLError):
         return None
     if not isinstance(meta, dict):
         return None
@@ -446,7 +450,7 @@ def import_batch(
         manifest_path = src_dir / MANIFEST_FILENAME
         try:
             raw = json.loads(manifest_path.read_text())
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RecursionError) as exc:
             return _refuse("INVALID", [f"manifest unreadable/invalid: {exc}"], EXIT_INVALID)
 
         # Step 2 — manifest structure against the closed ADR-0141 schema.
@@ -495,8 +499,10 @@ def import_batch(
         # Step 6 — member classification (content-addressed idempotency, D4/D5).
         records: dict[str, MemberRecord] = {}
         to_import: list[str] = []
-        batch_ids = {m.capsule_id for m in manifest.members}
-        for member in manifest.members:
+        # A member listed twice (same id, same bytes) is processed and counted once.
+        unique = list({m.capsule_id: m for m in manifest.members}.values())
+        batch_ids = {m.capsule_id for m in unique}
+        for member in unique:
             target = resolved_root / member.capsule_id
             if target.is_dir():
                 try:
@@ -614,7 +620,7 @@ def import_batch(
                 conn.commit()
                 conn.close()
 
-        members = [records[m.capsule_id] for m in manifest.members]
+        members = [records[m.capsule_id] for m in unique]
         counts = ImportCounts(
             imported=sum(1 for r in members if r.action == "imported"),
             skipped_existing=sum(1 for r in members if r.action == "skipped_existing"),

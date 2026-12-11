@@ -34,7 +34,7 @@ from novafabric.compliance.export.models import (
     NIS2IncidentReport,
 )
 from novafabric.compliance.export.provenance import EvidenceSource
-from novafabric.compliance.incident.clock import DeadlineClock
+from novafabric.compliance.incident.clock import DeadlineClock, aware_utc
 from novafabric.compliance.incident.models import Incident
 
 _AIM_MISSING_REASON = "not_recorded_in_incident_store"
@@ -47,9 +47,9 @@ def build_aim_report(
 
     Best-effort mapping onto the AIM structured-report fields ([EVIDENCE
     src-804] in gap-010); unpopulated fields are explicit, never silently
-    omitted.
+    omitted. A naive *now* raises ``ValueError`` (see :func:`aware_utc`).
     """
-    stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    stamp = aware_utc(now) if now is not None else datetime.now(timezone.utc)
     # ADR-0197 I-1: AIM report is a projection over operator-authored incident
     # data; NovaFabric verifies no capsule here, so mark operator_asserted.
     completeness = [
@@ -93,8 +93,9 @@ def build_nis2_report_from_incident(
 
     Phase 2/3 narrative fields stay unset (they are authored at report time,
     not stored on the record); the completeness summary says so explicitly.
+    A naive *now* raises ``ValueError`` (see :func:`aware_utc`).
     """
-    stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    stamp = aware_utc(now) if now is not None else datetime.now(timezone.utc)
     completeness = [
         CompletenessSummaryEntry(
             field_name=name,

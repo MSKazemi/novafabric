@@ -38,7 +38,7 @@ import stat
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -189,9 +189,46 @@ def check_config(config_path: Path | None) -> tuple[PreflightResult, ServerConfi
 
     if path.is_file():
         detail = f"{path} parses and validates"
+        ignored = _ignored_config_keys(path, server_config)
+        if ignored:
+            return (
+                _result(
+                    "config",
+                    "WARN",
+                    f"{detail}, but ignores {ignored} (their settings stay at the default)",
+                    "fix the spelling of each key (docs/ops/server-admin-guide.md); set "
+                    "secrets through the environment, not YAML",
+                ),
+                cfg,
+            )
     else:
         detail = f"no file at {path}; built-in defaults plus environment validate"
     return _result("config", "PASS", detail), cfg
+
+
+def _ignored_config_keys(path: Path, server_config: Any) -> str:
+    """The keys the loader ignores in *path*, as one line of key paths; "" if none.
+
+    Key paths only — a value may be a secret. The file has already loaded, so a
+    second read that fails now (it changed meanwhile) reports nothing rather
+    than turning a PASS into an error.
+    """
+    import yaml
+
+    try:
+        raw = yaml.safe_load(path.read_text())
+    except (OSError, yaml.YAMLError):
+        return ""
+    if not isinstance(raw, dict):
+        return ""
+    parts = []
+    unknown = server_config.unknown_config_keys(raw)
+    if unknown:
+        parts.append(f"{len(unknown)} unknown key(s): {', '.join(unknown)}")
+    secret_keys = server_config.yaml_secret_keys(raw)
+    if secret_keys:
+        parts.append(f"environment-only key(s): {', '.join(secret_keys)}")
+    return "; ".join(parts)
 
 
 # ---------------------------------------------------------------------------
@@ -238,6 +275,29 @@ def check_directory(name: str, path: Path) -> PreflightResult:
             f"chown the directory to the service user, or chmod u+rwx {path}",
         )
     return _result(name, "PASS", f"{path} exists and is writable (mode {_mode(st)})")
+
+
+def check_capsule_store() -> PreflightResult:
+    """No capsules sit in another store of this deployment the server will not serve.
+
+    WARN, never FAIL: the server starts either way. Looks at a bounded number of
+    entries of ``$NOVAFABRIC_HOME/capsules`` and, with ``NOVAFABRIC_HOME`` set, of
+    ``$NOVAFABRIC_HOME/../capsules`` (the dashboard mode's store in the image).
+    """
+    from novafabric._capsule_dir_mismatch import CAPSULE_DIR_ENV, capsule_dir_mismatch_from_env
+    from novafabric._paths import default_capsule_dir
+
+    mismatch = capsule_dir_mismatch_from_env()
+    if mismatch is None:
+        return _result(
+            "capsule-store", "PASS", f"no capsules found outside {default_capsule_dir()}"
+        )
+    return _result(
+        "capsule-store",
+        "WARN",
+        f"{mismatch.other} holds capsules, but the server uses {mismatch.resolved}",
+        f"set {CAPSULE_DIR_ENV}={mismatch.other} if that is your store (nothing is moved)",
+    )
 
 
 def _offline_private_key(offline_key_path: str) -> tuple[Path | None, Path]:
@@ -804,6 +864,7 @@ def run_server_preflight(config_path: Path | None = None) -> list[PreflightResul
             "capsule-dir", lambda: check_directory("capsule-dir", _paths.default_capsule_dir())
         )
     )
+    results.append(_guarded("capsule-store", check_capsule_store))
     results.append(_guarded("secret-files", lambda: check_secret_files(cfg)))
 
     if cfg is None:

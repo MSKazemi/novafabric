@@ -10,6 +10,7 @@ its runs-cache rows are removed in a recoverable order. Success is printed and
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -20,6 +21,7 @@ from rich.console import Console
 from rich.markup import escape
 
 from novafabric import _paths as _nf_paths
+from novafabric._capsule_fs import CapsuleEntryError
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
 from novafabric.storage._retention import RetentionPolicy, RetentionPolicyEngine
 
@@ -65,7 +67,7 @@ def _check_retention(
     for path in paths:
         try:
             policy = RetentionPolicy.from_yaml(path)
-        except (OSError, ValueError, ValidationError, yaml.YAMLError) as exc:
+        except (OSError, ValueError, ValidationError, yaml.YAMLError, RecursionError) as exc:
             raise RetentionRefusal(
                 f"retention_policy_unavailable: retention policy {path} is unreadable or "
                 f"invalid (fail closed; --force does not skip this): {exc}"
@@ -84,12 +86,48 @@ def _check_retention(
     return applied
 
 
+def _computed_age_days(run_dir: Path) -> int | None:
+    """Whole days since the manifest's ``created_at``, or ``None`` when not measurable.
+
+    Read the way the seal binds it (the signed payload when sealed), never
+    following a link and bounded. An absent, unreadable or undated manifest, or a
+    ``created_at`` in the future, gives ``None``: unknown, never a guess.
+    """
+    from novafabric._capsule_manifest import CapsuleManifestError, read_capsule_manifest
+
+    try:
+        manifest = read_capsule_manifest(run_dir, operation="nova capsule delete")
+    except (CapsuleManifestError, CapsuleEntryError, OSError) as exc:
+        log.warning("capsule delete: cannot read the manifest of %s: %s", run_dir, exc)
+        return None
+    if manifest is None:
+        return None
+    raw = manifest.data.get("created_at")
+    try:
+        if isinstance(raw, datetime):
+            created = raw
+        elif isinstance(raw, str):
+            created = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        else:
+            return None
+    except ValueError:
+        return None
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    elapsed = datetime.now(tz=timezone.utc) - created
+    return elapsed.days if elapsed.total_seconds() >= 0 else None
+
+
 @app.command("delete")
 def capsule_delete(
     capsule_id: str = typer.Argument(..., help="Capsule ID to delete"),
     registry: str = typer.Option(..., "--registry", "-r", help="Registry name"),
-    age_days: int = typer.Option(
-        0, "--age-days", help="Age of the capsule in days (used for retention check)"
+    age_days: Optional[int] = typer.Option(  # noqa: UP045
+        None,
+        "--age-days",
+        help="Age of the capsule in days (used for retention check; default: 0). "
+        "The audit entry records it as age_source=user beside the age computed from "
+        "the manifest's created_at, when readable.",
     ),
     force: bool = typer.Option(
         False,
@@ -151,8 +189,12 @@ def capsule_delete(
         console.print(f"[red]Invalid capsule id: {capsule_id!r}[/red]")
         raise typer.Exit(code=1)
 
-    # Holds always win — every registry, --force included (ADR-0206 D2) — then WORM
-    # and seals. Checked before existence so a held id is reported as held.
+    # Holds always win — every registry, --force included (ADR-0206 D2) — then WORM,
+    # deletion_mode: prohibited in ANY registry, and seals. Checked before existence
+    # so a held id is reported as held. Registry-global like the server routes: a
+    # capsule has no registry and --registry is a free string, so a per-registry
+    # check alone could be sidestepped by naming another registry. _check_retention
+    # below still applies --registry's own window.
     try:
         core.check_deletable(store, capsule_id)
     except core.DeleteBlockedError as exc:
@@ -178,8 +220,13 @@ def capsule_delete(
         )
         raise typer.Exit(code=1)
 
+    # The retention check uses the age the user typed (0 when omitted); the audit
+    # records it as asserted, beside the age the manifest's created_at measures.
+    age_source = "user" if age_days is not None else "default"
+    asserted_age = age_days if age_days is not None else 0
+    computed_age = _computed_age_days(store / capsule_id)
     try:
-        policies = _check_retention(registry, store, age_days=age_days, force=force)
+        policies = _check_retention(registry, store, age_days=asserted_age, force=force)
     except RetentionRefusal as exc:
         console.print(f"[red]Deletion blocked:[/red] {exc}", soft_wrap=True)
         raise typer.Exit(code=1) from None
@@ -204,7 +251,9 @@ def capsule_delete(
         resource_id=capsule_id,
         details={
             "registry": registry,
-            "age_days": age_days,
+            "age_days": asserted_age,
+            "age_source": age_source,
+            "computed_age_days": computed_age,
             "force": force,
             "capsule_dir": str(store),
             "retention_policies": policies,

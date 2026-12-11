@@ -55,6 +55,34 @@ def test_missing_file_exits_two(tmp_path):
     assert result.exit_code == 2
 
 
+def test_events_are_ordered_by_instant_not_string(tmp_path):
+    # As strings "10:00:00.5Z" < "10:00:00Z" and "11:30+02:00" > "10:00Z"; by instant the
+    # +02:00 event (09:30Z) is first and the fractional one last.
+    doc = {
+        "incident_id": "INC-2",
+        "events": [
+            {"ts": "2026-07-16T10:00:00.5Z", "source_capsule": "late", "seq": 0, "kind": "run"},
+            {"ts": "2026-07-16T10:00:00Z", "source_capsule": "mid", "seq": 0, "kind": "run"},
+            {"ts": "2026-07-16T11:30:00+02:00", "source_capsule": "early", "seq": 0, "kind": "run"},
+        ],
+    }
+    result = runner.invoke(app, ["forensics", "timeline", str(_write(tmp_path, doc)), "--json"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert [e["source_capsule"] for e in payload["events"]] == ["early", "mid", "late"]
+
+
+def test_naive_ts_exits_two_with_a_named_error(tmp_path):
+    doc = {
+        "incident_id": "INC-3",
+        "events": [{"ts": "2026-07-16T10:00:00", "source_capsule": "a", "seq": 0, "kind": "run"}],
+    }
+    result = runner.invoke(app, ["forensics", "timeline", str(_write(tmp_path, doc))])
+    assert result.exit_code == 2
+    assert isinstance(result.exception, SystemExit)  # a clean exit, not a traceback
+    assert "timezone" in result.output
+
+
 def test_malformed_json_exits_two(tmp_path):
     p = tmp_path / "bad.json"
     p.write_text("{nope")

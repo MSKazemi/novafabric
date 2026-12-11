@@ -7,6 +7,7 @@
  * Honesty rule: declared/unavailable energy is shown distinctly from measured;
  * UNSUPPORTED / CONTESTED claims are never rendered as compliant.
  */
+import { useState } from 'react';
 import type { Tab } from '../Sidebar';
 import { api } from '../../../lib/api';
 import type { EnergyConfidence, SafetyBackingState } from '../../../lib/api';
@@ -16,10 +17,17 @@ import TabShell from './TabShell';
 import ActionButton from '../../ui/ActionButton';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 
-function ResultCard({ title, children }: { title: string; children: React.ReactNode }) {
+/** Energy receipts listed in the card; the rest are counted, never silently dropped. */
+const MAX_RECEIPT_ROWS = 20;
+
+type Load = 'evidence' | 'safety';
+
+function ResultCard({ title, runId, children }: { title: string; runId: string; children: React.ReactNode }) {
   return (
     <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] p-3 text-xs space-y-1">
-      <div className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)]">{title}</div>
+      <div className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)]">
+        {title} <span className="normal-case font-mono">· run {runId}</span>
+      </div>
       {children}
     </div>
   );
@@ -72,10 +80,24 @@ export default function SpineTab({ onNavigate }: { onNavigate?: (t: Tab) => void
   const rid = runId.trim();
   const disabled = !rid;
 
+  // The run each load was last started for. A result is shown only while the Run ID
+  // field still names that run, and its card names it: after the field changes, the
+  // previous run's energy and ledger must not sit unlabelled beside the new run's
+  // safety case.
+  const [ranFor, setRanFor] = useState<Record<Load, string>>({ evidence: '', safety: '' });
+  const shows = (load: Load) => ranFor[load] !== '' && ranFor[load] === rid;
+
   const loadEvidence = () => {
     if (!rid) return;
+    setRanFor((prev) => ({ ...prev, evidence: rid }));
     energy.run(rid);
     ledger.run(rid);
+  };
+
+  const buildSafetyCase = () => {
+    if (!rid) return;
+    setRanFor((prev) => ({ ...prev, safety: rid }));
+    safety.run(rid);
   };
 
   const claims = (safety.result?.nodes ?? []).filter((n) => n.node_type === 'claim');
@@ -98,7 +120,7 @@ export default function SpineTab({ onNavigate }: { onNavigate?: (t: Tab) => void
           />
         </label>
         <ActionButton onClick={loadEvidence} pending={energy.pending || ledger.pending} disabled={disabled} variant="primary">Load evidence</ActionButton>
-        <ActionButton onClick={() => safety.run(rid)} pending={safety.pending} disabled={disabled}>Build safety-case</ActionButton>
+        <ActionButton onClick={buildSafetyCase} pending={safety.pending} disabled={disabled}>Build safety-case</ActionButton>
         {onNavigate && (
           <ActionButton onClick={() => onNavigate('runs')} variant="ghost" size="sm">Browse runs →</ActionButton>
         )}
@@ -106,8 +128,8 @@ export default function SpineTab({ onNavigate }: { onNavigate?: (t: Tab) => void
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
         {/* Energy */}
-        {energy.result && (
-          <ResultCard title="Energy & carbon (ADR-0093)">
+        {energy.result && shows('evidence') && (
+          <ResultCard title="Energy & carbon (ADR-0093)" runId={ranFor.evidence}>
             {energy.result.conservation ? (
               <div className="space-y-0.5 mb-1">
                 <div className="flex items-center gap-3">
@@ -145,7 +167,7 @@ export default function SpineTab({ onNavigate }: { onNavigate?: (t: Tab) => void
                   </tr>
                 </thead>
                 <tbody>
-                  {energy.result.receipts.slice(0, 20).map((r, i) => (
+                  {energy.result.receipts.slice(0, MAX_RECEIPT_ROWS).map((r, i) => (
                     <tr key={`${r.action_ref.kind}-${r.action_ref.id}-${i}`} className="text-[var(--color-text-muted)]">
                       <td className="pr-2 truncate max-w-[10rem]">{r.action_ref.kind}</td>
                       <td className="pr-2 truncate max-w-[8rem]">{r.measurement_source}</td>
@@ -156,12 +178,17 @@ export default function SpineTab({ onNavigate }: { onNavigate?: (t: Tab) => void
                 </tbody>
               </table>
             )}
+            {energy.result.receipts.length > MAX_RECEIPT_ROWS && (
+              <p className="text-[10px] text-[var(--color-text-faint)]">
+                showing the first {MAX_RECEIPT_ROWS} of {energy.result.receipts.length} receipts
+              </p>
+            )}
           </ResultCard>
         )}
 
         {/* Ledger */}
-        {ledger.result && (
-          <ResultCard title="Ledger integrity (ADR-0094)">
+        {ledger.result && shows('evidence') && (
+          <ResultCard title="Ledger integrity (ADR-0094)" runId={ranFor.evidence}>
             <div className="flex items-center gap-3 mb-1">
               <StatusChip status={ledger.result.status} tone={ledgerTone(ledger.result.status)} />
               <span className="text-[10px] text-[var(--color-text-faint)]">exit {ledger.result.exit_code}</span>
@@ -190,8 +217,8 @@ export default function SpineTab({ onNavigate }: { onNavigate?: (t: Tab) => void
         )}
 
         {/* Safety-case */}
-        {(safety.result || safety.error) && (
-          <ResultCard title="Safety case (ADR-0095)">
+        {(safety.result || safety.error) && shows('safety') && (
+          <ResultCard title="Safety case (ADR-0095)" runId={ranFor.safety}>
             {safety.error ? (
               <p className="text-[var(--color-status-failure)]">{safety.error}</p>
             ) : safety.result ? (

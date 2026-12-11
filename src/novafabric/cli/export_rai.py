@@ -17,6 +17,7 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 console = Console()
 err_console = Console(stderr=True)
@@ -46,13 +47,19 @@ def export_rai_scorecard_cmd(
       nova export-rai-scorecard rai.json
       nova export-rai-scorecard rai.json --json
     """
+    from novafabric.compliance.export._refs import require_known_names
     from novafabric.compliance.rai.scorecard import build_rai_scorecard
 
     if not document.exists():
         err_console.print(f"[red]Document not found:[/red] {document}")
         raise typer.Exit(2)
     try:
-        doc = json.loads(document.read_text())
+        doc = json.loads(document.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as exc:
+        err_console.print(
+            f"[red]Could not read document:[/red] {escape(str(document))} is not UTF-8 text"
+        )
+        raise typer.Exit(2) from exc
     except (json.JSONDecodeError, OSError) as exc:
         err_console.print(f"[red]Could not read document:[/red] {exc}")
         raise typer.Exit(2) from exc
@@ -61,13 +68,14 @@ def export_rai_scorecard_cmd(
         raise typer.Exit(2)
 
     try:
+        require_known_names("document", doc, ("evidence", "not_applicable", "partial"), noun="key")
         scorecard = build_rai_scorecard(
             doc.get("evidence", {}),
             not_applicable=doc.get("not_applicable", []),
             partial=doc.get("partial", []),
         )
     except (ValueError, TypeError) as exc:
-        err_console.print(f"[red]Invalid scorecard input:[/red] {exc}")
+        err_console.print(f"[red]Invalid scorecard input:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
     if json_out:

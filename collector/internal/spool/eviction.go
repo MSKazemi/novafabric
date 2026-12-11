@@ -53,7 +53,8 @@ func evictOldest(dir string, cp *Checkpoint, m SpoolMetrics) error {
 	return nil
 }
 
-// totalSpoolBytes returns the sum of sizes of all committed .jsonl files in dir.
+// totalSpoolBytes returns the sum of sizes of all committed .jsonl files in dir and of the
+// segments the reader set aside (*.unreadable), so set-aside files stay inside the bound.
 func totalSpoolBytes(dir string) (int64, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -62,7 +63,7 @@ func totalSpoolBytes(dir string) (int64, error) {
 
 	var total int64
 	for _, e := range entries {
-		if !strings.HasSuffix(e.Name(), ".jsonl") {
+		if !strings.HasSuffix(e.Name(), ".jsonl") && !strings.HasSuffix(e.Name(), unreadableSuffix) {
 			continue
 		}
 		info, err := e.Info()

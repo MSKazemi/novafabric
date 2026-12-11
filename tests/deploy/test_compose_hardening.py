@@ -121,6 +121,20 @@ def test_pgbouncer_requires_a_password_and_listens_where_it_is_checked() -> None
     assert "backend" in pgb["networks"]
 
 
+#: Reference files next to the stack that describe the compose PgBouncer service.
+PGBOUNCER_REFERENCES = ("pgbouncer.ini", "pgbouncer-userlist.txt", "README-pgbouncer.md")
+
+
+@pytest.mark.parametrize("name", PGBOUNCER_REFERENCES)
+def test_no_reference_file_says_the_compose_pgbouncer_trusts_clients(name: str) -> None:
+    """Two of these still said ``AUTH_TYPE=trust`` after the service moved to SCRAM:
+    an operator reading them would think the published port lets anyone in, or that
+    trust is the intended setting."""
+    text = (REPO_ROOT / "deploy" / "docker" / name).read_text(encoding="utf-8")
+    assert re.search(r"AUTH_TYPE\s*[=:]\s*trust", text) is None, name
+    assert _load(SOURCE)["services"]["pgbouncer"]["environment"]["AUTH_TYPE"] in text, name
+
+
 def test_nothing_else_joins_the_postgres_network() -> None:
     services = _load(SOURCE)["services"]
     on_backend = {n for n, s in services.items() if "backend" in (s.get("networks") or [])}

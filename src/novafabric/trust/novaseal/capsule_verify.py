@@ -216,6 +216,7 @@ class CapsuleVerification:
         every chain check that was asked for. The radar's Signature axis."""
         return (
             self.result.signature_ok
+            and self.result.certificate_bound
             and self.binding.ok
             and self.capsule_id_ok
             and self.chain_ok
@@ -324,7 +325,9 @@ def _log_entry_capsule_id(capsule_dir: Path) -> str:
             )
         )
         value = entry.get("entry", {}).get("capsule_id", "")
-    except (OSError, ValueError, AttributeError, CapsuleEntryError):
+    except (OSError, ValueError, RecursionError, AttributeError, CapsuleEntryError):
+        # RecursionError: nested deeper than the decoder allows (verify_capsule
+        # raises nothing for a malformed capsule).
         return ""
     return value if isinstance(value, str) else ""
 
@@ -859,7 +862,14 @@ def verify_capsule(
 
     # ADR-0301: the signer trust level is what *this verifier* established.
     result.ca_chain_ok = chain_check is not None and chain_check.ok
-    if result.signature_ok and chain_check is not None and chain_check.ok:
+    # An envelope carrying a certificate not bound to its signing key failed identity
+    # verification; a chain that validates through another entry does not undo that.
+    if (
+        result.signature_ok
+        and result.certificate_bound
+        and chain_check is not None
+        and chain_check.ok
+    ):
         result.identity_trust = anchored_identity_trust(chain_check.anchor)
     # Only a TSA chain that reached a verifier anchor makes the time trusted.
     result.timestamp_trust = timestamp_trust_for(
@@ -916,6 +926,7 @@ SEAL_REASONS: frozenset[str] = frozenset(
         "seal_not_a_directory",  # .seal is a regular or special file
         "seal_unreadable",  # .seal or a seal file could not be read
         "signature_invalid",  # the DSSE signature does not verify
+        "certificate_not_bound",  # an entry's certificate is not its signing key's
         "evidence_modified",  # a file the seal binds was edited, removed or substituted
         "capsule_id_mismatch",  # log-entry.json names another capsule
         "capture_tampered",  # the capture recorded tampering during the run
@@ -945,6 +956,8 @@ def _failure_reason(result: CapsuleVerification) -> str:
         return "seal_unreadable"
     if not result.result.signature_ok:
         return "signature_invalid"
+    if not result.result.certificate_bound:
+        return "certificate_not_bound"
     if result.special_entries:
         return "special_entry"
     if result.capture_tampered is not None:

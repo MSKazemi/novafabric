@@ -178,8 +178,17 @@ forces an in-process run, and the daemon worker does not enable fast-emit. See [
   (SIGTERM, then SIGKILL after a short grace).
 - **Local only.** The socket is an `AF_UNIX` socket under
   `$NOVAFABRIC_HOME/run/` (directory `0700`, socket `0600`, owned by the agent
-  UID). Connections from other UIDs are rejected (`SO_PEERCRED`). **There is no
-  network listener.** No root is required.
+  UID). Connections from other UIDs are rejected (`SO_PEERCRED`). The check runs
+  both ways: before it sends anything (the request carries your environment and
+  your terminal's stdin/stdout/stderr), `novacap` reads the UID of the process
+  serving the socket and, if it is not yours or cannot be read, sends nothing,
+  prints a `novacap: … served by uid N, not by you …` warning and runs the
+  workload directly. **There is no network listener.** No root is required.
+- **Malformed input drops only that connection.** A request frame larger than
+  16 MiB, or one that is not a UTF-8 JSON object (for example an HTTP request
+  sent to the socket), is refused before it is buffered: the daemon closes that
+  client and keeps serving. A bad frame on a running worker's control connection
+  cancels that run, the same as a client disconnect.
 - **No new dependencies.** Pure Python standard library.
 
 ## 6. Configuration
@@ -189,6 +198,13 @@ forces an in-process run, and the daemon worker does not enable fast-emit. See [
 | Socket path | `NOVAFABRIC_CAPTURE_SOCKET` | `$NOVAFABRIC_HOME/run/capture.sock` |
 | Data root | `NOVAFABRIC_HOME` | `~/.novafabric` |
 | Max concurrent runs | `nova daemon start --max-concurrency N` | 64 |
+
+The directory that holds the socket must be yours with no group or other access.
+`nova daemon start` creates a missing one with mode `0700`; it never changes the
+mode of an existing one, and it replaces an existing file at the socket path only
+if that file is a socket you own. Otherwise it prints why and exits `1`. With a
+`NOVAFABRIC_CAPTURE_SOCKET` override, use a directory made for the socket, not
+your home directory or `/tmp`.
 
 ## 7. Troubleshooting
 
@@ -203,6 +219,10 @@ forces an in-process run, and the daemon worker does not enable fast-emit. See [
   is owned by the UID that started the daemon; run `novacap` as the same user, or
   point `NOVAFABRIC_CAPTURE_SOCKET` at your own daemon. The run itself still
   happens (directly, without the warm-start saving).
+- **`novacap: the capture daemon socket … is served by uid N, not by you`.** The
+  socket at that path belongs to another user's daemon, so `novacap` sent it
+  nothing and ran the workload directly. Point `NOVAFABRIC_CAPTURE_SOCKET` (or
+  `NOVAFABRIC_HOME`) at a path only you can write and start your own daemon there.
 - **`refused the run (busy)`.** The daemon is at `--max-concurrency`; the run
   went direct. Raise the cap if this is routine.
 

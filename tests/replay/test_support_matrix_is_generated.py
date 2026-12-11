@@ -18,7 +18,11 @@ from pathlib import Path
 from novafabric.replay._bedrock_serve import SERVED_URLLIB3_SURFACE
 from novafabric.replay._client_transport import SERVED_CLIENT_SURFACES, TRANSPORT_FOR_URL
 from novafabric.replay._contract import TOOL_SURFACE_MCP
-from novafabric.replay._dispatcher import SERVED_MODEL_SURFACES, UNSUPPORTED_MODEL_SURFACES
+from novafabric.replay._dispatcher import (
+    SERVED_MODEL_SURFACES,
+    SERVED_STREAM_HELPERS,
+    UNSUPPORTED_MODEL_SURFACES,
+)
 from novafabric.replay._ollama_serve import SERVED_TRANSPORT_SURFACES
 from novafabric.replay._support_matrix import BEGIN_MARKER, END_MARKER, ROWS, render_block
 
@@ -49,6 +53,7 @@ def test_the_docs_page_carries_the_generated_matrix() -> None:
 def test_rows_match_the_dispatcher_patch_tables() -> None:
     served = {(m, c, a) for _, m, c, a, _ in SERVED_MODEL_SURFACES}
     served.add(("mcp.client.session", "ClientSession", "call_tool"))
+    served |= {(m, c, a) for m, c, a, _, _ in SERVED_STREAM_HELPERS}
     # ADR-0320: Ollama calls are served at the httpx/httpx2 transport.
     served |= {(m, c, a) for m, c, a, _ in SERVED_TRANSPORT_SURFACES}
     # ADR-0324 amendment: and through a client's own transport, at the client.

@@ -119,6 +119,76 @@ def test_empty_batch_round_trip():
 
 
 # ---------------------------------------------------------------------------
+# Decoding resolves the embedded writer schema against EvidenceEvent
+# ---------------------------------------------------------------------------
+
+def _container(schema: dict, records: list[dict]) -> bytes:
+    """An Avro container written under *schema* (not the EvidenceEvent one)."""
+    from io import BytesIO
+
+    from fastavro import parse_schema, writer
+
+    buf = BytesIO()
+    writer(buf, parse_schema(schema), records)
+    return buf.getvalue()
+
+
+def _evidence_schema() -> dict:
+    import json
+
+    from novafabric.evidence_fabric.avro_serializer import _SCHEMA_PATH
+
+    return json.loads(_SCHEMA_PATH.read_text())
+
+
+_OTHER_RECORD = {
+    "type": "record",
+    "name": "SomethingElse",
+    "fields": [{"name": "x", "type": "long"}],
+}
+
+
+def test_deserialize_refuses_a_container_of_another_record():
+    """Decoded with its own embedded schema, this used to come back as {"x": 1}."""
+    from novafabric.evidence_fabric.avro_serializer import AvroSerializer
+
+    with pytest.raises(ValueError, match="not an EvidenceEvent"):
+        AvroSerializer().deserialize(_container(_OTHER_RECORD, [{"x": 1}]))
+
+
+def test_deserialize_batch_refuses_a_container_of_another_record():
+    from novafabric.evidence_fabric.avro_serializer import AvroSerializer
+
+    data = _container(_OTHER_RECORD, [{"x": 1}, {"x": 2}])
+    with pytest.raises(ValueError, match="not an EvidenceEvent"):
+        AvroSerializer().deserialize_batch(data)
+
+
+def test_deserialize_refuses_an_event_missing_a_field_without_default():
+    from novafabric.evidence_fabric.avro_serializer import AvroSerializer
+
+    schema = _evidence_schema()
+    schema["fields"] = [f for f in schema["fields"] if f["name"] != "event_id"]
+    event = _make_event(2)
+    del event["event_id"]
+    with pytest.raises(ValueError, match="not an EvidenceEvent"):
+        AvroSerializer().deserialize(_container(schema, [event]))
+
+
+def test_deserialize_drops_a_field_a_newer_writer_added():
+    """Schema evolution still works: an extra writer field is skipped, not an error."""
+    from novafabric.evidence_fabric.avro_serializer import AvroSerializer
+
+    schema = _evidence_schema()
+    schema["fields"] = [*schema["fields"], {"name": "extra", "type": "string"}]
+    event = {**_make_event(3), "extra": "added later"}
+    decoded = AvroSerializer().deserialize(_container(schema, [event]))
+    assert "extra" not in decoded
+    assert decoded["event_id"] == event["event_id"]
+    assert decoded["payload"] == event["payload"]
+
+
+# ---------------------------------------------------------------------------
 # Test 5: import guard — fastavro absent raises ImportError with pip hint
 # ---------------------------------------------------------------------------
 

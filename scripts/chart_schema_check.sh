@@ -72,8 +72,9 @@ render production "Deployment Service ServiceAccount PersistentVolumeClaim Netwo
 render optional-bundled-postgres "Deployment Ingress NetworkPolicy PodDisruptionBudget Secret" \
   --set postgres.auth.password="$pw" "${optional[@]}" \
   --set persistence.storageClass=standard --set postgres.persistence.storageClass=standard
-render optional-external-postgres "Deployment Ingress NetworkPolicy PodDisruptionBudget" \
-  "${external[@]}" "${optional[@]}" --set persistence.enabled=false
+render optional-external-postgres "Deployment Ingress NetworkPolicy PodDisruptionBudget Route" \
+  -f "$CHART/values-openshift.yaml" "${external[@]}" "${optional[@]}" \
+  --set persistence.enabled=false --set route.enabled=true
 render dashboard "Deployment Service" \
   --set postgres.auth.password="$pw" --set mode=dashboard --set serve.insecure=true \
   --set serve.acknowledgeInsecureExposure=i-accept-serving-evidence-over-plain-http
@@ -96,5 +97,7 @@ render branches-external-postgres "Deployment Service Secret" \
   --set serve.topology=false --set serve.tv5=false --set 'serve.extraArgs[0]=--no-open' \
   --set 'serviceAccount.annotations.example\.com/owner=platform'
 
-"$KUBECONFORM" -strict -summary -kubernetes-version "$KUBERNETES_VERSION" \
+# Route is an OpenShift CRD with no schema in the Kubernetes set: it is skipped, not
+# validated.
+"$KUBECONFORM" -strict -summary -skip Route -kubernetes-version "$KUBERNETES_VERSION" \
   -schema-location "$SCHEMA_LOCATION" "$OUT"/*.yaml

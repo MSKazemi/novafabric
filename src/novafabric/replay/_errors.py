@@ -104,6 +104,28 @@ class ReplayRecordedToolError(Exception):
         self.error_type = error_type
 
 
+class CapsuleSealError(Exception):
+    """The capsule carries a seal that does not verify (ADR-0332).
+
+    Raised before anything is spawned or served. The engine records it as
+    ``status: aborted`` with ``error.type: CapsuleSealInvalid``.
+    """
+
+    #: Stable ``error.type`` written to ``replay_result.yaml``.
+    error_type = "CapsuleSealInvalid"
+
+    def __init__(self, capsule_dir: object, reason: str, detail: str = "") -> None:
+        super().__init__(
+            f"the capsule's seal does not verify (reason: {reason}"
+            + (f"; {detail}" if detail else "")
+            + f"); nothing was replayed -- run `nova verify {capsule_dir}` for the details"
+        )
+        self.reason = reason
+
+    def as_error(self) -> dict[str, Any]:
+        return {"type": self.error_type, "message": str(self)}
+
+
 class CapsuleNotReplayableError(Exception):
     """The capsule records no command a replay could re-run.
 
@@ -162,23 +184,33 @@ class ModelSurfaceNotServableError(Exception):
     #: Divergence kind reported instead under ``--permissive``.
     kind = "model_surface_not_servable"
 
-    def __init__(self, by_system: dict[str, dict[str, Any]]) -> None:
+    def __init__(
+        self, by_system: dict[str, dict[str, Any]],
+        refused: dict[str, int] | None = None,
+    ) -> None:
         self.by_system = {k: dict(v) for k, v in by_system.items()}
-        super().__init__(self.describe(self.by_system))
+        super().__init__(self.describe(self.by_system, refused))
 
     @property
     def count(self) -> int:
         return sum(int(v.get("count", 0)) for v in self.by_system.values())
 
     @staticmethod
-    def describe(by_system: dict[str, dict[str, Any]]) -> str:
-        from novafabric.replay._servability import describe_by_system
+    def describe(
+        by_system: dict[str, dict[str, Any]], refused: dict[str, int] | None = None,
+    ) -> str:
+        from novafabric.replay._servability import describe_by_system, describe_refused
 
         total = sum(int(v.get("count", 0)) for v in by_system.values())
+        causes = []
+        if not refused or total > sum(refused.values()):
+            causes.append("no recorded response on a surface replay serves")
+        if refused:
+            causes.append(describe_refused(refused))
         return (
             f"the capsule records {total} model call{'s' if total != 1 else ''} "
             f"mocked replay cannot serve -- {describe_by_system(by_system)} -- "
-            "(no recorded response on a surface replay serves); replayed, "
+            f"({'; or '.join(causes)}); replayed, "
             f"{'they' if total != 1 else 'it'} would run live. A strict replay "
             "refuses to start; pass --permissive to run it anyway and report "
             f"{'them' if total != 1 else 'it'} (ADR-0319)"

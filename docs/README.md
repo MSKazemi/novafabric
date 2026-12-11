@@ -147,6 +147,7 @@ implemented versus design intent.
 | [Incident runbook](ops/incident-runbook.md) | On-call symptom → diagnosis → action tables — probes, auth lockout, 429s, WORM/disk, index drift, seal failures |
 | [Troubleshooting](ops/troubleshooting.md) | Local install and `nova serve`: symptom → `nova doctor` / check → fix for an unreachable server, a rejected token, Postgres DSN errors, missing extras and a missing NovaSeal key; what a support bundle holds and what to review before sharing it |
 | [Air-gapped install](ops/air-gapped-install.md) | Offline deployment — wheel mirroring, offline ed25519 tokens, no-phone-home guarantee, private-endpoint configuration |
+| [Offline browser verifier](browser-verifier/README.md) | **Experimental.** One static page that checks an Evidence Bundle with no install and no network; what it checks, what it does not, and its threat model |
 | [Monitoring & self-observability](ops/monitoring.md) | Prometheus `/metrics`, `/livez` vs `/readyz`, `/v0/version`, opt-in self-tracing (experimental) |
 | [Quotas & rate limits](ops/quotas-and-rate-limits.md) | API token-bucket rate limiting (429 contract) + warn-then-reject storage quotas (experimental, off by default) |
 | [Encryption at rest](ops/encryption-at-rest.md) | Opt-in envelope encryption for the object capsule store — KMS-wrapped DEKs, crypto-shred (experimental, never the default) |
@@ -188,7 +189,7 @@ implemented versus design intent.
 ## Releases
 
 - [Release process](release-process.md) — how a release is cut (quality gates, version bump, tag)
-- [Release manifest](release-manifest.md) — **experimental**, not yet in a release: an offline script that lists every release artifact with its size and SHA-256 and checks a download against it
+- [Release manifest](release-manifest.md) — **experimental**, in releases since v0.110.0: an offline script that lists every release artifact with its size and SHA-256 and checks a download against it
 - [CI workflows](ci.md) — every GitHub Actions workflow: trigger, jobs, what it gates, timeouts, permissions, and open findings
 - [Support policy](support-policy.md) — which versions get fixes, for how long, and what an upgrade promises
 - [Performance SLO catalog](slo.md) — every published performance number, labelled `gated` / `measured` / `target` (generated)

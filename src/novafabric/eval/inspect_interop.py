@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from pathlib import Path
 from typing import Any, Literal
 
@@ -151,6 +152,27 @@ def _scorer_source(scorer: str) -> ScoreSource:
     return ScoreSource.JUDGE if scorer.startswith("model_graded") else ScoreSource.CODE
 
 
+def _json_safe(value: Any) -> Any:
+    """NaN and infinity are not JSON: keep them as strings."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_json_safe(v) for v in value]
+    return value
+
+
+def _keep_or_omit(
+    key: str, value: Any, unmapped: dict[str, Any], omitted: list[str]
+) -> None:
+    """Preserve a scalar; list a structured value by name (it can hold prompts)."""
+    if isinstance(value, (str, int, float)):
+        unmapped[key] = value
+    elif value is not None:
+        omitted.append(key)
+
+
 def _map_value(value: Any) -> tuple[bool | float | str, ScoreValueType] | None:
     """Map an Inspect score value to ``(value, value_type)``; ``None`` = unmappable.
 
@@ -161,7 +183,11 @@ def _map_value(value: Any) -> tuple[bool | float | str, ScoreValueType] | None:
     if isinstance(value, bool):
         return value, ScoreValueType.BOOLEAN
     if isinstance(value, (int, float)):
-        return float(value), ScoreValueType.NUMERIC
+        try:
+            number = float(value)
+        except OverflowError:
+            return None
+        return (number, ScoreValueType.NUMERIC) if math.isfinite(number) else None
     if isinstance(value, str):
         return value, ScoreValueType.CATEGORICAL
     return None
@@ -181,24 +207,29 @@ def import_inspect_log(path: str | Path) -> InspectImportResult:
         data = json.loads(p.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise InspectLogError(f"{p}: not valid JSON: {exc}") from exc
+    return import_inspect_data(data, str(p))
+
+
+def import_inspect_data(data: Any, label: str) -> InspectImportResult:
+    """:func:`import_inspect_log` over an already-parsed log; *label* names it in errors."""
     if not isinstance(data, dict):
-        raise InspectLogError(f"{p}: expected a JSON object at the top level")
+        raise InspectLogError(f"{label}: expected a JSON object at the top level")
 
     version = data.get("version")
     if not isinstance(version, int):
-        raise InspectLogError(f"{p}: missing integer 'version' — not an Inspect eval log")
+        raise InspectLogError(f"{label}: missing integer 'version' — not an Inspect eval log")
     if version not in SUPPORTED_LOG_VERSIONS:
         raise InspectLogError(
-            f"{p}: unsupported Inspect log version {version} "
+            f"{label}: unsupported Inspect log version {version} "
             f"(supported: {', '.join(str(v) for v in SUPPORTED_LOG_VERSIONS)})"
         )
 
     eval_block = data.get("eval")
     if not isinstance(eval_block, dict):
-        raise InspectLogError(f"{p}: missing 'eval' header block — not an Inspect eval log")
+        raise InspectLogError(f"{label}: missing 'eval' header block — not an Inspect eval log")
     samples = data.get("samples", [])
     if not isinstance(samples, list):
-        raise InspectLogError(f"{p}: 'samples' must be a list")
+        raise InspectLogError(f"{label}: 'samples' must be a list")
 
     dataset = eval_block.get("dataset")
     dataset_name = dataset.get("name", "") if isinstance(dataset, dict) else ""
@@ -215,6 +246,11 @@ def import_inspect_log(path: str | Path) -> InspectImportResult:
     unmapped: dict[str, Any] = {}
     omitted: list[str] = []
     scores: list[Score] = []
+
+    # Top-level status, error, plan, ...: never dropped silently.
+    for key, value in data.items():
+        if key not in ("version", "eval", "samples", "results"):
+            _keep_or_omit(key, value, unmapped, omitted)
 
     # eval-header fields with no native target: preserved (spec R3).
     for key, value in eval_block.items():
@@ -276,6 +312,9 @@ def import_inspect_log(path: str | Path) -> InspectImportResult:
     # Aggregate results → capsule-subject Scores (one per scorer metric).
     results = data.get("results")
     if isinstance(results, dict):
+        for key, value in results.items():
+            if key != "scores":
+                _keep_or_omit(f"results.{key}", value, unmapped, omitted)
         agg_subject = _digest(
             {"task": provenance.task, "task_id": provenance.task_id, "scope": "results"}
         )
@@ -289,6 +328,8 @@ def import_inspect_log(path: str | Path) -> InspectImportResult:
                 continue
             metrics = entry.get("metrics")
             if not isinstance(metrics, dict):
+                if metrics is not None:
+                    unmapped[f"results.scores[{entry_idx}].metrics"] = metrics
                 continue
             for metric_name, metric in metrics.items():
                 metric_value = metric.get("value") if isinstance(metric, dict) else metric
@@ -310,7 +351,7 @@ def import_inspect_log(path: str | Path) -> InspectImportResult:
                 )
 
     return InspectImportResult(
-        provenance=provenance, scores=scores, unmapped=unmapped, omitted=omitted
+        provenance=provenance, scores=scores, unmapped=_json_safe(unmapped), omitted=omitted
     )
 
 
@@ -342,6 +383,9 @@ def export_inspect_log(capsule: str | Path) -> dict[str, Any]:
 
     record = _read_import_record(capsule_dir)
     prov = record.get("provenance", {}) if isinstance(record.get("provenance"), dict) else {}
+
+    kept = record.get("unmapped")
+    status = kept.get("status") if isinstance(kept, dict) else None
 
     span_scores = [s for s in scores if s.subject_kind == "span"]
     capsule_scores = [s for s in scores if s.subject_kind == "capsule"]
@@ -408,7 +452,7 @@ def export_inspect_log(capsule: str | Path) -> dict[str, Any]:
 
     return {
         "version": prov.get("log_version", SUPPORTED_LOG_VERSIONS[-1]),
-        "status": "success",
+        "status": status if isinstance(status, str) else "success",
         "eval": {
             "run_id": prov.get("inspect_run_id", ""),
             "created": prov.get("created", ""),

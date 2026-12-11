@@ -81,7 +81,8 @@ def test_seal_then_verify_then_tamper_then_fail(tmp_path: Path) -> None:
         app, ["toolschema", "conformance", "--capsule", str(capsule), "--verify", digest]
     )
     assert ok.exit_code == 0, ok.output
-    assert "verified" in ok.output.lower()
+    assert "digest matches the supplied value" in ok.output.lower()
+    assert "seal verified" not in ok.output.lower()
 
     # Rewrite the failing verdict as a pass — exactly what a seal exists to catch.
     capsule.joinpath("tool-calls.jsonl").write_text(
@@ -103,6 +104,7 @@ def test_verify_json_reports_the_recomputed_digest(tmp_path: Path) -> None:
     assert result.exit_code == 1
     payload = json.loads(result.stdout)
     assert payload["verified"] is False
+    assert payload["checked"] == "digest"
     assert payload["recomputed"].startswith("sha256:")
 
 

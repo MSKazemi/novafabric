@@ -42,6 +42,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric.cli._markup import safe
 from novafabric.eval.annotation_queue import (
     AnnotationError,
     AnnotationQueue,
@@ -80,7 +81,7 @@ def _default_identity() -> str:
 
 
 def _fail(exc: Exception) -> NoReturn:
-    console.print(f"[red]{exc}[/red]")
+    console.print(f"[red]{safe(exc)}[/red]")
     raise typer.Exit(code=1) from exc
 
 
@@ -91,15 +92,15 @@ def _item_json(item: QueueItem) -> str:
 def _print_item(item: QueueItem) -> None:
     style = _STATE_STYLE.get(item.state.value, "white")
     console.print(
-        f"item {item.item_id}  [{style}]{item.state.value}[/{style}]  "
-        f"subject={item.subject}  kind={item.subject_kind}"
+        f"item {safe(item.item_id)}  [{style}]{safe(item.state.value)}[/{style}]  "
+        f"subject={safe(item.subject)}  kind={safe(item.subject_kind)}"
     )
     if item.assignee:
-        console.print(f"  assignee: {item.assignee}")
+        console.print(f"  assignee: {safe(item.assignee)}")
     if item.checker:
-        console.print(f"  checker:  {item.checker}")
+        console.print(f"  checker:  {safe(item.checker)}")
     if item.resulting_score_ids:
-        console.print(f"  scores:   {', '.join(item.resulting_score_ids)}")
+        console.print(f"  scores:   {safe(', '.join(item.resulting_score_ids))}")
 
 
 def _parse_selector(pairs: list[str]) -> SubjectSelector:
@@ -205,8 +206,8 @@ def queue_create(
         return
     checker_note = " (maker-checker)" if queue.require_checker else ""
     console.print(
-        f"[green]Created[/green] queue [bold]{queue.name}[/bold]{checker_note}\n"
-        f"  queue_id={queue.queue_id}\n  criteria: {', '.join(queue.criteria)}"
+        f"[green]Created[/green] queue [bold]{safe(queue.name)}[/bold]{checker_note}\n"
+        f"  queue_id={safe(queue.queue_id)}\n  criteria: {safe(', '.join(queue.criteria))}"
     )
     if queue.seal:
         console.print(
@@ -263,8 +264,8 @@ def queue_add(
         typer.echo(_item_json(item))
         return
     console.print(
-        f"[green]Enqueued[/green] item {item.item_id} ({item.subject_kind}) "
-        f"on queue {queue_ref}\n  subject={item.subject}"
+        f"[green]Enqueued[/green] item {safe(item.item_id)} ({safe(item.subject_kind)}) "
+        f"on queue {safe(queue_ref)}\n  subject={safe(item.subject)}"
     )
 
 
@@ -295,9 +296,9 @@ def queue_list(
     for q in queues:
         progress = queue_progress(q.queue_id)
         table.add_row(
-            q.name,
-            ", ".join(q.criteria),
-            q.assignment_policy.value,
+            safe(q.name),
+            safe(", ".join(q.criteria)),
+            safe(q.assignment_policy.value),
             "yes" if q.require_checker else "no",
             *(str(progress[s.value]) for s in ItemState),
         )
@@ -327,12 +328,12 @@ def queue_show(
         }
         typer.echo(json.dumps(payload, indent=2))
         return
-    console.print(f"[bold]{queue.name}[/bold]  ({queue.assignment_policy.value})")
-    console.print(f"  queue_id: {queue.queue_id}")
-    console.print(f"  criteria: {', '.join(queue.criteria)}")
+    console.print(f"[bold]{safe(queue.name)}[/bold]  ({safe(queue.assignment_policy.value)})")
+    console.print(f"  queue_id: {safe(queue.queue_id)}")
+    console.print(f"  criteria: {safe(', '.join(queue.criteria))}")
     console.print(f"  maker-checker: {'required' if queue.require_checker else 'off'}")
     if queue.description:
-        console.print(f"  {queue.description}")
+        console.print(f"  {safe(queue.description)}")
     progress = queue_progress(queue.queue_id)
     console.print(
         "  progress: "
@@ -343,11 +344,11 @@ def queue_show(
         table.add_column(col, overflow="fold")
     for item in items:
         table.add_row(
-            item.item_id,
-            item.state.value,
-            item.subject_kind,
-            item.assignee or "",
-            item.checker or "",
+            safe(item.item_id),
+            safe(item.state.value),
+            safe(item.subject_kind),
+            safe(item.assignee or ""),
+            safe(item.checker or ""),
             str(len(item.resulting_score_ids)),
         )
     console.print(table)
@@ -393,10 +394,10 @@ def annotate_next(
     if json_output:
         typer.echo(_item_json(item))
         return
-    console.print(f"[green]Claimed[/green] by {identity}:")
+    console.print(f"[green]Claimed[/green] by {safe(identity)}:")
     _print_item(item)
     console.print(
-        f"  Grade it with [bold]nova annotate submit {item.item_id} "
+        f"  Grade it with [bold]nova annotate submit {safe(item.item_id)} "
         f"--score <criterion>=<value>[/bold]"
     )
 
@@ -454,17 +455,19 @@ def annotate_submit(
         typer.echo(_item_json(item))
         return
     console.print(
-        f"[green]Submitted[/green] {len(scores)} HUMAN score(s) by {item.assignee}:"
+        f"[green]Submitted[/green] {len(scores)} HUMAN score(s) by {safe(item.assignee)}:"
     )
     for s in scores:
-        console.print(f"  {s.name} = {s.value!r}  (score_id={s.score_id})")
+        console.print(
+            f"  {safe(s.name)} = {safe(repr(s.value))}  (score_id={safe(s.score_id)})"
+        )
     if item.state is ItemState.CHECKER_PENDING:
         console.print(
-            f"  Awaiting checker — run [bold]nova annotate confirm {item.item_id} "
+            f"  Awaiting checker — run [bold]nova annotate confirm {safe(item.item_id)} "
             f"--as <checker>[/bold] as a different identity."
         )
     else:
-        console.print(f"  Item {item.item_id} completed.")
+        console.print(f"  Item {safe(item.item_id)} completed.")
     queue = get_queue(item.queue_id)
     if queue.seal:
         console.print(
@@ -508,8 +511,8 @@ def annotate_confirm(
         typer.echo(_item_json(item))
         return
     console.print(
-        f"[green]Confirmed[/green] item {item.item_id} by {item.checker} "
-        f"(maker: {item.assignee}) — completed."
+        f"[green]Confirmed[/green] item {safe(item.item_id)} by {safe(item.checker)} "
+        f"(maker: {safe(item.assignee)}) — completed."
     )
 
 
@@ -527,7 +530,7 @@ def annotate_skip(
         item = skip_item(item_id, note=note)
     except AnnotationError as exc:
         _fail(exc)
-    console.print(f"[yellow]Skipped[/yellow] item {item.item_id} (no score written).")
+    console.print(f"[yellow]Skipped[/yellow] item {safe(item.item_id)} (no score written).")
 
 
 @queue_app.command("populate")
@@ -579,7 +582,7 @@ def queue_populate(
         return
     prefix = "[yellow]Would enqueue[/yellow]" if dry_run else "[green]Enqueued[/green]"
     console.print(
-        f"{prefix} {summary['added']} item(s) on queue {summary['queue']}\n"
+        f"{prefix} {summary['added']} item(s) on queue {safe(summary['queue'])}\n"
         f"  scanned={summary['scanned']} matched={summary['matched']} "
         f"already-present={summary['skipped_existing']} "
         f"sampled-out={summary['skipped_sample']}"

@@ -1,0 +1,24 @@
+[build-system]
+requires = ["hatchling>=1.33.0,<2"]  # bounded: see docs/ci.md, "Pinned build inputs"
+build-backend = "hatchling.build"
+
+[project]
+name = "novafabric-airflow"
+version = "0.1.0"
+description = "Experimental Airflow 3 operators that capture a task as a NovaFabric Run Capsule"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.12"
+authors = [{ name = "Mohsen Seyedkazemi Ardebili" }]
+# Only the Task SDK: the operators drive the `nova` command line, so NovaFabric
+# can live in its own environment. Install `[local]` to put it in this one.
+dependencies = ["apache-airflow-task-sdk>=1.4.0"]
+
+[project.optional-dependencies]
+local = ["novafabric>=0.110.0"]
+
+[project.entry-points."apache_airflow_provider"]
+provider_info = "novafabric_airflow:get_provider_info"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/novafabric_airflow"]

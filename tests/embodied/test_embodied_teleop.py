@@ -159,6 +159,18 @@ def test_bad_latency_is_refused(latency: Any) -> None:
         _handoff(latency_ms=latency)
 
 
+@pytest.mark.parametrize("latency", [10**400, -(10**400)])
+def test_int_past_float_range_is_a_named_refusal_not_an_overflow(latency: int) -> None:
+    # math.isfinite(10**400) raises OverflowError; it must surface as the
+    # named error the CLI maps to exit 1, never as a traceback.
+    with pytest.raises(InvalidLatencyError):
+        _handoff(latency_ms=latency)
+
+
+def test_largest_in_range_int_latency_is_still_accepted() -> None:
+    assert _handoff(latency_ms=86_400_000).latency_ms == 86_400_000.0
+
+
 @pytest.mark.parametrize("ts", ["2026-07-13T10:02:12", "yesterday", "", None])
 def test_naive_or_bad_ts_is_refused(ts: Any) -> None:
     with pytest.raises(InvalidTimestampError):

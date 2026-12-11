@@ -285,7 +285,9 @@ it never executes — and maps changed files to test files. The governing rule i
 `Makefile`, `tests/conftest.py` (or `pytest.ini`/`setup.cfg`/`tox.ini`), or Python outside
 `src/` and `tests/`, escalates to the whole fast suite; a non-Python file such as a schema or a
 workflow selects nothing there, which is why the push gate classifies paths itself (table
-above). Tier 0b matches by location and module name only and never escalates.
+above). Tier 0b matches by location and module name only and never escalates. If the selector
+itself fails (git cannot list the changes, the index cannot be read), tiers 0b and 1 fail with
+its error rather than reporting "nothing to run".
 
 **What tiers 0 and 1 cannot see.** Static analysis cannot follow a string-referenced entrypoint,
 a plugin registered by name, or a runtime `importlib` call. A green tier 0 is a fast pre-check,
@@ -1003,8 +1005,10 @@ and field. `evidence_type` must be one of the tokens the engine has a checker fo
 `pii_scan`, `policy_events`, `seal_signature`, `lineage`, `tool_calls` (the set is
 `KNOWN_EVIDENCE_TYPES` in `compliance/audit/engine.py`). An unknown token is refused when the
 profile loads, with a `ProfileValidationError` that lists the known ones, so a typo cannot leave
-a control silently uncovered. A control must list at least one requirement: the engine scores a
-control with nothing to check as covered, so the loader refuses one. `tool_calls` needs a non-empty `tool-calls.jsonl`: every capture creates
+a control silently uncovered. A control must list at least one requirement, and at least one
+must be required (the default): a control with no requirements, or whose requirements are all
+`required: false`, is refused. (A control built that way in Python is scored `missing` when
+none of its evidence is found.) `weight` must be a finite number greater than 0. `tool_calls` needs a non-empty `tool-calls.jsonl`: every capture creates
 that file, empty, so its existence alone is not evidence. Note that `tool_permissions` and
 `policy_events` read `tool-permission-events.jsonl`, which `nova capture` does not write
 today. When no scanned capsule carries that file, those requirements are listed under
@@ -1476,8 +1480,8 @@ the change into `docs/user-guide.md`'s v0.75–v0.94 cohort table, and note it i
 |---|---|---|
 | `trust/novaseal/x509_identity.py` | 0055 | Offline signing identity pinned to an x509 cert's SHA-256 fingerprint (ECDSA-P256/RSA-PSS) — verification checks `fingerprint ∈ pinned` **and** the signature. Optional **experimental** CA-bundle chain validation (`ca_bundle=`, `validate_certificate_chain`, via `cryptography.x509.verification`, offline) makes trust "pinned OR chain"; `nova verify --ca-bundle` applies it to the DSSE signer cert. |
 | `trust/novaseal/hybrid_signature.py` | 0072 | Crypto-agility envelope over a pluggable algorithm registry — Ed25519 today, a post-quantum algorithm (ML-DSA) can register as a second signer later with no envelope format change ("either alone suffices"). |
-| `trust/did.py` | 0075 | Self-certifying `did:key` (Ed25519, base58btc + multicodec, no network lookup) plus Verifiable Credential issue/verify. |
-| `trust/delegation.py` | 0106 | Signed user → agent → sub-agent "acted-as" delegation chain (`issue_grant`, `verify_delegation_chain`) — scope only ever attenuates down the chain, never escalates. |
+| `trust/did.py` | 0075 | Self-certifying `did:key` (Ed25519, base58btc + multicodec, no network lookup) plus Verifiable Credential issue/verify. `verify_credential` never raises (a naive `now` is read as UTC); a did:key longer than 128 base58 characters is refused before decoding. |
+| `trust/delegation.py` | 0106 | Signed user → agent → sub-agent "acted-as" delegation chain (`issue_grant`, `verify_delegation_chain`) — scope only ever attenuates down the chain, never escalates. Every failure, an unparseable `not_after` included, is a `DelegationError`; a naive `now` is read as UTC. |
 | `trust/novaseal/witness.py` | 0097 | Checkpoint + witness cosigning over the existing NovaSeal Merkle log's consistency proofs — anti-split-view; a second party corroborates the log hasn't forked. |
 | `compliance/sovereignty.py` | 0077 | Jurisdiction site-seals (`issue_site_seal`/`verify_site_seal`) — an Ed25519 signature verified under the key registered for the *declared* jurisdiction, so a seal made with any other key fails verification. It is a signed claim, [not proof of physical residency](ops/data-residency.md#what-each-level-of-assurance-needs). `check_cross_jurisdiction_read` returns a read decision from a `ResidencyPolicy`; the caller enforces it. |
 
@@ -1974,6 +1978,12 @@ receipt = store.put_capsule(
 adapter, a NovaSeal client and a `LocalWal` (see `object_capsule_store/client.py`); a dictionary
 trained elsewhere can be loaded with `reg.register(dict_id, dict_bytes)`.
 
+`put_capsule` skips the upload when an object already sits at the content-addressed key, but
+only after streaming that object through SHA-256 (`WormAdapter.iter_object_chunks`) and finding
+the same bytes; anything else raises `CapsuleIntegrityError` naming the key, with no chain commit
+and no receipt. A custom adapter that can stream from its backend should override
+`iter_object_chunks`; the default reads the whole object through `get_object`.
+
 Install with `pip install novafabric[ocs-compress]`.
 
 ### JanusGraph lineage backend
@@ -2231,6 +2241,11 @@ my-suite-v1 = "my_package.my_suite:MySuiteAdapter"
 
 After `pip install -e .`, `nova eval list` will show the new suite. `nova eval run <capsule> --suite my-suite-v1` will invoke it.
 
+An entry point that fails to import, whose constructor or `suite_id()` raises, or that does not
+implement `EvalSuiteAdapter` is skipped by both commands, so one broken plugin does not stop the
+other suites. `nova eval list` shows it as `error`; `nova eval run` names it in the error when no
+other adapter answers to the requested suite id (exit 1).
+
 The built-in suites (GAIA, SWE-bench, AgentBench, MMLU, Smoke) ship as OCI-pinned
 containers and can gate promotion on regression via OPA/Rego — see the eval sections of
 [`docs/cli-reference.md`](cli-reference.md).
@@ -2311,7 +2326,11 @@ Failure semantics (the contract your masker lives under):
   `masker_errors[]`. The raw value is never written.
 - **Fail-safe for the workload.** A masker failure never crashes or blocks the captured
   command; capture continues. A masker that cannot be *loaded*, however, aborts capture
-  before the workload starts — expected masking is never silently skipped.
+  before the workload starts — expected masking is never silently skipped. The error
+  names the cause: "not found" only when the configured module itself does not exist;
+  a module that exists but fails to import (a missing dependency, a syntax error) is
+  reported as "failed to import" with the underlying error. `pattern_ids` must be a
+  non-empty list or tuple of non-empty strings.
 - **Every mask is evidence.** Each applied mask emits a `masker_findings[]` entry in
   `redaction-proof.json` (`masker_id`, `pattern_id`, `target_ref`, `match_hash` of the
   pre-mask bytes, `chain_position`); the proof stays hash-chained. `match_hash` is an
@@ -2323,7 +2342,8 @@ Failure semantics (the contract your masker lives under):
   stored that plain digest.
 
 Reference implementation: `novafabric.masking.examples.EmailMasker` (registered as
-`novafabric-email`). See [ADR-0135](decisions.md) for the masking-pipeline decision; schemas:
+`novafabric-email`; its `config.replacement` marker is inserted verbatim, so backslashes
+and `\g<0>` are plain text, not regex references). See [ADR-0135](decisions.md) for the masking-pipeline decision; schemas:
 `schemas/masking-config.schema.json`, `schemas/masker-finding.schema.json`,
 `schemas/masker-error.schema.json`. ML-based PII detectors (e.g. Presidio) are **not**
 bundled — an external masker package may wrap one, but it must stay offline and clear

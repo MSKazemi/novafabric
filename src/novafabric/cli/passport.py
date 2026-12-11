@@ -21,6 +21,7 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 console = Console()
 err_console = Console(stderr=True)
@@ -34,12 +35,12 @@ passport_app = typer.Typer(
 
 def _load_object(document: Path) -> dict[str, object]:
     if not document.exists():
-        err_console.print(f"[red]Document not found:[/red] {document}")
+        err_console.print(f"[red]Document not found:[/red] {escape(str(document))}")
         raise typer.Exit(2)
     try:
         doc = json.loads(document.read_text())
     except (json.JSONDecodeError, OSError) as exc:
-        err_console.print(f"[red]Could not read document:[/red] {exc}")
+        err_console.print(f"[red]Could not read document:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict):
         err_console.print("[red]Document must be a JSON object.[/red]")
@@ -47,16 +48,35 @@ def _load_object(document: Path) -> dict[str, object]:
     return doc
 
 
+def _json_kind(value: object) -> str:
+    """Name a JSON value's kind for an error message, without echoing the value."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "a boolean"
+    if isinstance(value, (int, float)):
+        return "a number"
+    if isinstance(value, list):
+        return "an array"
+    if isinstance(value, dict):
+        return "an object"
+    return "a blank string"
+
+
 def _render(doc: object) -> None:
     from novafabric.interop.passport import PassportDocument
 
     assert isinstance(doc, PassportDocument)
     # Render the status in parens — rich would strip a bracketed [green] as a style tag.
-    console.print(f"agent: {doc.agent_ref}")
+    # agent_ref and refs come from the supplied document: escape them so a "[/x]" or
+    # "[link=...]" in one prints literally instead of being read as Rich markup.
+    console.print(f"agent: {escape(doc.agent_ref)}", soft_wrap=True)
     console.print(f"status: ({doc.status.value})")
     for component in doc.components:
-        ref = component.ref or "—"
-        console.print(f"  {component.name:<11} {component.state.value:<8} {ref}")
+        ref = escape(component.ref) if component.ref else "—"
+        console.print(
+            f"  {escape(component.name):<11} {component.state.value:<8} {ref}", soft_wrap=True
+        )
 
 
 @passport_app.command("issue")
@@ -88,15 +108,27 @@ def passport_issue_cmd(
     if not isinstance(present, dict) or not isinstance(opaque, list):
         err_console.print("[red]`present` must be an object and `opaque` an array.[/red]")
         raise typer.Exit(2)
+    # A ref is carried verbatim as the component's evidence. Stringifying a non-string
+    # (``str(None)`` -> "None") would count the component as present on no evidence, so
+    # anything but a non-empty string is malformed input, never a present component.
+    refs: dict[str, str] = {}
+    for name, ref in present.items():
+        if not isinstance(ref, str) or not ref.strip():
+            err_console.print(
+                f"[red]Invalid passport input:[/red] present component "
+                f"{escape(repr(name))} needs a non-empty string ref, got {_json_kind(ref)}"
+            )
+            raise typer.Exit(2)
+        refs[str(name)] = ref
 
     try:
         passport = build_passport(
             agent_ref=agent_ref,
-            present={str(k): str(v) for k, v in present.items()},
+            present=refs,
             opaque=[str(x) for x in opaque],
         )
     except ValueError as exc:
-        err_console.print(f"[red]Invalid passport input:[/red] {exc}")
+        err_console.print(f"[red]Invalid passport input:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
     if json_out:
@@ -125,7 +157,7 @@ def passport_verify_cmd(
     try:
         recorded = PassportDocument.model_validate(obj)
     except ValueError as exc:
-        err_console.print(f"[red]Not a valid passport document:[/red] {exc}")
+        err_console.print(f"[red]Not a valid passport document:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
     from novafabric.interop.passport import ComponentState
@@ -136,7 +168,15 @@ def passport_verify_cmd(
         if c.state is ComponentState.present and c.ref is not None
     }
     opaque = [c.name for c in recorded.components if c.state is ComponentState.opaque]
-    recomputed = build_passport(agent_ref=recorded.agent_ref, present=present, opaque=opaque)
+    try:
+        # PassportDocument's validator already refuses every list build_passport would
+        # reject; this keeps the documented exit 2 if the two ever drift apart.
+        recomputed = build_passport(
+            agent_ref=recorded.agent_ref, present=present, opaque=opaque
+        )
+    except ValueError as exc:
+        err_console.print(f"[red]Not a valid passport document:[/red] {escape(str(exc))}")
+        raise typer.Exit(2) from exc
 
     _render(recomputed)
     if recomputed.status is not recorded.status:
@@ -145,5 +185,12 @@ def passport_verify_cmd(
             f"recomputed=({recomputed.status.value})"
         )
         raise typer.Exit(3)
-    console.print(f"[green]verified[/green] — status ({recomputed.status.value}) matches")
+    # A passport is unsigned and its refs are not dereferenced here: this checks the
+    # document agrees with itself, nothing more.
+    console.print(
+        f"[green]consistent[/green] — status ({recomputed.status.value}) follows from the "
+        "listed components. The document is unsigned and its component refs were not "
+        "resolved.",
+        soft_wrap=True,
+    )
     raise typer.Exit(0)

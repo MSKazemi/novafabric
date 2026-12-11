@@ -191,9 +191,143 @@ service is never touched. Note the disk output first (`data_volume_id` on AWS,
 
 Each example's README has the exact steps.
 
+## Compose release bundle on the Compute Engine VM (experimental, not tested)
+
+The [Compose release bundle](../installation.md#compose-release-bundle-experimental)
+(PostgreSQL and the experimental dashboard, every image pinned by digest) can
+run on the VM the GCP example creates, in place of the host-installed server.
+These are manual steps. This project has not run them on any VM, and no
+template or workflow automates them. Complete the
+[real-provider test gate](#real-provider-test-gate) first.
+
+### Before applying
+
+- In `terraform.tfvars`, set `admin_cidrs = ["35.235.240.0/20"]` (SSH through
+  Identity-Aware Proxy), keep `assign_public_ip = false` and leave
+  `client_cidrs` empty: you reach the dashboard through an SSH tunnel.
+- Grant the operator, not the VM, `roles/iap.tunnelResourceAccessor` and
+  `roles/compute.osAdminLogin`. The VM keeps no service account.
+- Give the subnetwork outbound access (for example Cloud NAT) to the Ubuntu
+  archive, the Python package index and the registries `ghcr.io` and Docker Hub.
+
+### 1. Verify the bundle on your workstation, then copy it
+
+```bash
+V=0.110.0
+gh release download "v$V" --repo MSKazemi/novafabric \
+  --pattern "novafabric-compose-$V.tar.gz" --pattern "novafabric-compose-$V.tar.gz.sigstore.json"
+cosign verify-blob "novafabric-compose-$V.tar.gz" \
+  --bundle "novafabric-compose-$V.tar.gz.sigstore.json" \
+  --certificate-identity https://github.com/MSKazemi/novafabric/.github/workflows/verify-release.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+tar -xOzf "novafabric-compose-$V.tar.gz" "novafabric-compose-$V/bundle.json" | grep "\"version\": \"$V\""
+sha256sum "novafabric-compose-$V.tar.gz" > "novafabric-compose-$V.sha256"
+gcloud compute scp --tunnel-through-iap --zone <zone> \
+  "novafabric-compose-$V.tar.gz" "novafabric-compose-$V.sha256" novafabric:
+```
+
+Stop if any command fails.
+
+### 2. Put Docker's state on the data disk
+
+On the VM (`gcloud compute ssh --zone <zone> --tunnel-through-iap novafabric`),
+check the copy, wait for the first boot to finish, and stop the host-installed
+server:
+
+```bash
+V=0.110.0
+sha256sum -c "novafabric-compose-$V.sha256"
+sudo cloud-init status --wait
+mountpoint /var/lib/novafabric          # stop here if it is not a mount point
+sudo systemctl disable --now novafabric
+```
+
+Configure Docker **before** installing it, so the PostgreSQL volume (`pg-data`)
+is created on the data disk and not on the boot disk, which is deleted with the
+VM. The drop-in keeps Docker from starting when the disk is not mounted.
+
+```bash
+sudo install -d /etc/docker /etc/systemd/system/docker.service.d
+echo '{"data-root": "/var/lib/novafabric/docker"}' | sudo tee /etc/docker/daemon.json
+printf '[Unit]\nRequiresMountsFor=/var/lib/novafabric\n' |
+  sudo tee /etc/systemd/system/docker.service.d/data-disk.conf
+sudo apt-get update
+sudo apt-get install -y docker.io docker-compose-v2
+sudo docker info --format '{{.DockerRootDir}}'   # must print /var/lib/novafabric/docker
+```
+
+### 3. Install the bundle
+
+```bash
+sudo install -d -m 0700 /var/lib/novafabric/compose
+sudo tar -xzf "novafabric-compose-$V.tar.gz" -C /var/lib/novafabric/compose
+sudo -i
+cd /var/lib/novafabric/compose/novafabric-compose-0.110.0
+export NOVA_DATA_DIR=/var/lib/novafabric/compose/data
+sha256sum -c SHA256SUMS
+```
+
+Then follow "Install" in the bundle's own `README.md`, which matches the
+version you downloaded. After it creates `.env`, record the data directory
+there so later `docker compose` commands use it:
+
+```bash
+printf 'NOVA_DATA_DIR=%s\n' "$NOVA_DATA_DIR" >> .env
+```
+
+Reach the dashboard from your workstation through a tunnel, and get its token
+as the bundle README describes:
+
+```bash
+gcloud compute ssh --zone <zone> --tunnel-through-iap novafabric -- -L 4321:localhost:4321
+```
+
+The dashboard listens on `127.0.0.1:4321`. To serve other users, terminate TLS
+in a reverse proxy on the VM (the examples in
+`/etc/novafabric/reverse-proxy/` point at port 7433; change it to 4321) and
+only then name `client_cidrs`.
+
+**Replacing the VM** with this stack on the data disk is not covered. The new
+VM's first boot starts the host-installed server again, and systemd changes the
+ownership of everything under `/var/lib/novafabric` if the directory's owner
+differs from the new `novafabric` user, which would break the PostgreSQL volume.
+Before any replacement, take the dump and the data directory copy from
+"Upgrade" in the bundle README and keep them off the VM.
+
+## Real-provider test gate
+
+Offline `validate` and mock-provider tests are the only checks this project
+runs. A run against a real cloud account needs the repository owner's separate,
+written approval **before** any `tofu plan` or `tofu apply`, naming the project,
+region, spending limit and the date by which everything is deleted. Merging a
+change here is not that approval. Record with the run:
+
+- the commit, the OpenTofu version and the bundle checksum;
+- the health checks, and for the Compose bundle `docker compose ps` and the
+  `DockerRootDir` line;
+- the teardown output below.
+
+Cleanup for the GCP example, after `sudo docker compose down` on the VM if the
+bundle ran (never `down -v` while the data matters). The disk is protected, so
+choose one path from [Teardown](#teardown); for a throwaway test with no
+evidence to keep:
+
+```bash
+tofu destroy -var keep_disk_on_destroy=false
+gcloud compute instances list --project <project> --filter="name=novafabric"
+gcloud compute disks list --project <project> --filter="name~^novafabric"
+gcloud compute firewall-rules list --project <project> --filter="name~^novafabric-allow-"
+```
+
+All three lists must be empty. Also remove what you created for the test outside
+the example (Cloud NAT, network, IAM grants). Until such a record exists, the
+labels on this page stay as they are.
+
 ## Limits of this slice
 
-- No container-image install method yet; the host installs the PyPI release.
+- No automated container install: the templates install the PyPI release. The
+  [Compose bundle steps](#compose-release-bundle-on-the-compute-engine-vm-experimental-not-tested)
+  are manual and GCP only.
 - No secret-store fetch on the host: you write the env file.
 - No object-storage input, managed database, DNS, certificate or load balancer;
   see [staged cloud extensions](#staged-cloud-extensions-not-tested) for what

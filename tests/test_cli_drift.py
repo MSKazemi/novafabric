@@ -76,6 +76,48 @@ def test_behavioral_tool_mix_json(tmp_path):
     assert payload["value"] > 0.0
 
 
+def test_behavioral_tool_mix_without_distance_is_labelled_jsd(tmp_path):
+    # Before: the CLI default "psi" labelled a Jensen-Shannon value as psi.
+    doc = {
+        "kind": "behavioral",
+        "dimension": "tool-call-mix",
+        "baseline": {"search": 0.5, "write": 0.5},
+        "window": {"search": 0.9, "write": 0.1},
+        "threshold": 0.1,
+    }
+    result = runner.invoke(app, ["drift", "detect", str(_write(tmp_path, doc)), "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["distance"] == "jensen-shannon"
+
+
+def test_behavioral_tool_mix_with_psi_exits_two(tmp_path):
+    doc = {
+        "kind": "behavioral",
+        "dimension": "tool-call-mix",
+        "distance": "psi",
+        "baseline": {"search": 0.5, "write": 0.5},
+        "window": {"search": 0.9, "write": 0.1},
+        "threshold": 0.1,
+    }
+    result = runner.invoke(app, ["drift", "detect", str(_write(tmp_path, doc))])
+    assert result.exit_code == 2, result.output
+    assert isinstance(result.exception, SystemExit)
+    assert "categorical" in result.output
+
+
+def test_behavioral_numeric_without_distance_uses_psi(tmp_path):
+    doc = {
+        "kind": "behavioral",
+        "dimension": "cost-per-run",
+        "baseline": [0.01, 0.011, 0.012, 0.013],
+        "window": [0.05, 0.051, 0.052, 0.053],
+        "threshold": 0.2,
+    }
+    result = runner.invoke(app, ["drift", "detect", str(_write(tmp_path, doc)), "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["distance"] == "psi"
+
+
 def test_unknown_statistic_exits_two(tmp_path):
     doc = dict(_OUTPUT_DOC)
     doc["statistic"] = "chi2"
@@ -187,3 +229,29 @@ def test_root_cause_baseline_not_array_exits_two(tmp_path):
         app, ["drift", "root-cause", str(_write_named(tmp_path, "bad.json", doc))]
     )
     assert result.exit_code == 2
+
+
+# ── a NaN threshold or quality signal is bad input (exit 2), not "stable" ──────
+# `json.loads` accepts the bare `NaN` that `json.dumps(float("nan"))` writes.
+
+
+def test_detect_nan_threshold_exits_two(tmp_path):
+    doc = dict(_OUTPUT_DOC)
+    doc["threshold"] = float("nan")
+    result = runner.invoke(app, ["drift", "detect", str(_write(tmp_path, doc)), "--json"])
+    assert result.exit_code == 2, result.output
+    assert result.stdout == ""
+    assert "threshold must be a finite number" in result.output
+
+
+def test_silent_failure_nan_quality_exits_two(tmp_path):
+    doc = {
+        "threshold": 0.5,
+        "runs": [{"run_id": "r1", "status": "success", "quality_signal": float("nan")}],
+    }
+    result = runner.invoke(
+        app, ["drift", "silent-failure", str(_write_named(tmp_path, "nan.json", doc)), "--json"]
+    )
+    assert result.exit_code == 2, result.output
+    assert result.stdout == ""
+    assert "non-finite quality_signal" in result.output

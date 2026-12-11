@@ -29,6 +29,10 @@ _EPS = 1e-9
 
 #: Two-sample statistics supported for numeric samples.
 NUMERIC_STATISTICS: tuple[str, ...] = ("psi", "ks")
+#: The only distance computed over categorical distributions (mappings).
+CATEGORICAL_DISTANCE = "jensen-shannon"
+#: The numeric distance used by :func:`build_behavioral_drift` when none is named.
+DEFAULT_NUMERIC_DISTANCE = "psi"
 
 
 def _require_finite(name: str, sample: Sequence[float]) -> None:
@@ -41,6 +45,17 @@ def _require_finite(name: str, sample: Sequence[float]) -> None:
     for x in sample:
         if not math.isfinite(x):
             raise ValueError(f"{name} must contain only finite numbers, got {x!r}")
+
+
+def _require_finite_threshold(threshold: float) -> None:
+    """Refuse a NaN or infinite threshold.
+
+    ``drifted`` is ``value >= threshold``, and every comparison with NaN is false, so a
+    ``"threshold": NaN`` document (``json.loads`` accepts it) reported every sample as not
+    drifted and never raised the drift alert. ``+inf`` does the same by construction.
+    """
+    if not math.isfinite(threshold):
+        raise ValueError(f"threshold must be a finite number, got {threshold!r}")
 
 
 def psi(baseline: Sequence[float], window: Sequence[float], *, bins: int = 10) -> float:
@@ -187,7 +202,13 @@ def build_output_drift(
     window_meta: Mapping[str, object],
     baseline_id: str | None = None,
 ) -> OutputDriftRecord:
-    """Compute an output-drift record (NF-151) over numeric samples against a ``threshold``."""
+    """Compute an output-drift record (NF-151) over numeric samples against a ``threshold``.
+
+    Raises:
+        ValueError: if ``threshold`` is not finite, a sample is empty or non-finite, or the
+            statistic is unknown.
+    """
+    _require_finite_threshold(threshold)
     value = _numeric_distance(statistic, baseline, window)
     return OutputDriftRecord(
         metric=metric,
@@ -203,7 +224,7 @@ def build_output_drift(
 def build_behavioral_drift(
     *,
     dimension: str,
-    distance: str,
+    distance: str | None = None,
     baseline: Sequence[float] | Mapping[str, float],
     window: Sequence[float] | Mapping[str, float],
     threshold: float,
@@ -212,15 +233,30 @@ def build_behavioral_drift(
 
     A categorical dimension (a tool-call mix, supplied as mappings) uses Jensen–Shannon distance;
     a numeric dimension (cost/tokens/trajectory, supplied as sequences) uses ``distance`` (``psi`` /
-    ``ks``). ``drifted`` is ``value >= threshold``.
+    ``ks``). ``drifted`` is ``value >= threshold``; a NaN or infinite ``threshold`` is refused
+    with ``ValueError``, because no value compares ``>=`` to it and it would read as no drift.
+
+    ``distance`` defaults to ``jensen-shannon`` for mappings and ``psi`` for sequences, and the
+    record always names the statistic actually computed. An explicit ``distance`` other than
+    ``jensen-shannon`` for mappings is refused with ``ValueError``: a Jensen–Shannon value
+    labelled ``psi`` would be read against PSI's bands, which mean something else.
     """
+    _require_finite_threshold(threshold)
     base_out: dict[str, float] | list[float]
     win_out: dict[str, float] | list[float]
     if isinstance(baseline, Mapping) and isinstance(window, Mapping):
+        if distance is not None and distance != CATEGORICAL_DISTANCE:
+            raise ValueError(
+                f"distance {distance!r} cannot be computed over categorical distributions "
+                f"(mappings); they use {CATEGORICAL_DISTANCE!r}. Omit distance or pass "
+                f"{CATEGORICAL_DISTANCE!r}"
+            )
+        distance = CATEGORICAL_DISTANCE
         value = jensen_shannon_distance(baseline, window)
         base_out = dict(baseline)
         win_out = dict(window)
     elif isinstance(baseline, Sequence) and isinstance(window, Sequence):
+        distance = distance if distance is not None else DEFAULT_NUMERIC_DISTANCE
         value = _numeric_distance(distance, list(baseline), list(window))
         base_out = list(baseline)
         win_out = list(window)

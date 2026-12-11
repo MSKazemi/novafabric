@@ -1,0 +1,61 @@
+# Metadata for public-sector software catalogues.
+# Specification: https://publiccodeyml.github.io/v0/
+publiccodeYmlVersion: "0"
+
+name: NovaFabric
+url: https://github.com/MSKazemi/novafabric.git
+landingURL: https://novafabric.ai/
+softwareVersion: "0.110.0"
+releaseDate: "2026-12-04"
+logo: docs/assets/brand/novafabric-mark.svg
+roadmap: https://github.com/MSKazemi/novafabric/blob/main/ROADMAP.md
+
+developmentStatus: beta
+softwareType: standalone/other
+platforms:
+  - linux
+categories:
+  - application-development
+  - it-development
+
+description:
+  en:
+    shortDescription: Self-hosted replay and evidence infrastructure for AI agents and agentic systems.
+    longDescription: |
+      NovaFabric records an AI agent run, or any other command, as a Run Capsule: a
+      portable, secret-scanned folder that stays on your own infrastructure. Capture
+      needs no changes to the application code.
+
+      From a capsule you can replay the run against its recorded responses on the
+      supported model and tool interfaces, compare it with another run, trace its
+      lineage, and export an Evidence Bundle for review. Signing is optional and uses
+      your own key.
+
+      The local command-line tools are in beta. Server mode, the web dashboard and the
+      cluster collection features are experimental. Replay does not cover every
+      interface and is not a sandbox, and a secret scan is not proof that no secret
+      remains. NovaFabric produces evidence for an assessment; it does not certify
+      compliance with any law or standard.
+    documentation: https://novafabric.ai/docs/
+    features:
+      - Capture of agent runs without code changes
+      - Mocked replay of recorded model and tool responses on supported interfaces
+      - Structural comparison of two runs
+      - Lineage and provenance queries
+      - Optional signing and offline verification of run records
+      - Secret scanning of captured data
+      - Self-hosted operation with no accounts and no telemetry
+
+legal:
+  license: Apache-2.0
+  mainCopyrightOwner: Mohsen Seyedkazemi Ardebili
+
+maintenance:
+  type: community
+  contacts:
+    - name: Mohsen Seyedkazemi Ardebili
+
+localisation:
+  localisationReady: false
+  availableLanguages:
+    - en

@@ -135,14 +135,20 @@ def trend_cmd(
         raise SystemExit(1) from exc
 
     wrote_file = False
-    if html_file is not None:
-        written = write_trend_html(report, html_file)
-        typer.echo(f"Wrote {written}")
-        wrote_file = True
-    if json_file is not None:
-        json_file.parent.mkdir(parents=True, exist_ok=True)
-        json_file.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-        typer.echo(f"Wrote {json_file}")
-        wrote_file = True
+    try:
+        if html_file is not None:
+            written = write_trend_html(report, html_file)
+            typer.echo(f"Wrote {written}")
+            wrote_file = True
+        if json_file is not None:
+            json_file.parent.mkdir(parents=True, exist_ok=True)
+            json_file.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+            typer.echo(f"Wrote {json_file}")
+            wrote_file = True
+    except OSError as exc:
+        # An output path that is a directory, sits under a regular file, or is
+        # not writable is a runtime error (exit 1), not a traceback.
+        typer.echo(f"Trend error: cannot write output: {exc}", err=True)
+        raise SystemExit(1) from exc
     if not wrote_file:
         typer.echo(json.dumps(report))

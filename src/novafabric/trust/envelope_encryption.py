@@ -69,9 +69,11 @@ __all__ = [
     "BlobAuthenticationError",
     "CiphertextIntegrityError",
     "DekUnwrapError",
+    "DekWrapError",
     "EncryptedBlob",
     "EnvelopeBindingError",
     "EnvelopeEncryptionError",
+    "KekUnavailableError",
     "ShreddedBlobError",
     "decrypt_blob",
     "encrypt_blob",
@@ -111,6 +113,18 @@ class BlobAuthenticationError(EnvelopeEncryptionError):
 
 class DekUnwrapError(EnvelopeEncryptionError):
     """The KMS backend could not unwrap the wrapped DEK (tampered or wrong KEK)."""
+
+
+class DekWrapError(EnvelopeEncryptionError):
+    """The KMS backend could not wrap a fresh DEK (KEK missing, unreadable or malformed)."""
+
+
+class KekUnavailableError(EnvelopeEncryptionError, ValueError):
+    """The configured KEK cannot be loaded, so encryption cannot be enabled.
+
+    A ``ValueError`` too, so callers that already treat an encryption
+    misconfiguration as a ``ValueError`` at construction keep doing so.
+    """
 
 
 class CiphertextIntegrityError(EnvelopeEncryptionError):
@@ -267,6 +281,9 @@ def encrypt_blob(
 
     Raises:
         NotImplementedError: if *backend* lacks the wrap capability.
+        DekWrapError: if the backend fails to wrap the DEK or name its KEK
+            (for a local KEK file: missing, unreadable, or not 32 raw bytes /
+            64 hex chars; for a cloud KMS: its SDK error).
     """
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -275,13 +292,27 @@ def encrypt_blob(
     nonce = os.urandom(12)
     aad = envelope_aad(object_id) if object_id is not None else None
     ciphertext = AESGCM(dek).encrypt(nonce, plaintext, aad)
-    wrapped_dek = kms.wrap_key(dek)
+    try:
+        wrapped_dek = kms.wrap_key(dek)
+        kek_ref = kms.kek_ref()
+    except (EnvelopeEncryptionError, NotImplementedError):
+        # Typed envelope errors and the missing-capability signal propagate as-is.
+        raise
+    except Exception as exc:
+        # A local KEK file raises FileNotFoundError / ValueError /
+        # UnicodeDecodeError, a cloud KMS its SDK exception. Report the type
+        # only: a decode error's message quotes a byte of the KEK file.
+        raise DekWrapError(
+            f"Backend {type(backend).__name__} failed to wrap the data key "
+            f"({type(exc).__name__}): the KEK is missing, unreadable or malformed, "
+            "or the KMS backend rejected the wrap. Nothing was written."
+        ) from exc
     return EncryptedBlob(
         algo=_ALGO,
         nonce_b64=base64.b64encode(nonce).decode("ascii"),
         ciphertext_b64=base64.b64encode(ciphertext).decode("ascii"),
         wrapped_dek_b64=base64.b64encode(wrapped_dek).decode("ascii"),
-        kek_ref=kms.kek_ref(),
+        kek_ref=kek_ref,
         content_sha256=hashlib.sha256(ciphertext).hexdigest(),
         shredded=False,
         tenant_key_id=tenant_key_id,

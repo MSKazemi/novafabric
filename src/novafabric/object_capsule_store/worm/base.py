@@ -100,6 +100,19 @@ class WormAdapter(ABC):
     def get_object(self, key: str) -> bytes:
         """Download and return the raw bytes at *key*."""
 
+    def iter_object_chunks(self, key: str, chunk_size: int = 1 << 20) -> Iterator[bytes]:
+        """Yield the bytes :meth:`get_object` returns for *key*, in order, in chunks.
+
+        For hashing an object without holding all of it. This default reads
+        the whole object through :meth:`get_object` (so a decorating adapter,
+        such as the encrypting one, yields exactly what its ``get_object``
+        returns) and only slices it; adapters that can stream from the backend
+        override it to keep memory bounded by *chunk_size*.
+        """
+        data = self.get_object(key)
+        for start in range(0, len(data), chunk_size):
+            yield data[start : start + chunk_size]
+
     @abstractmethod
     def put_log_object(self, key: str, data: bytes) -> str:
         """Upload a chain-log object (no WORM policy applied — FR constraint).

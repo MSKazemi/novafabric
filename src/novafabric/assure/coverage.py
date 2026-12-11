@@ -22,7 +22,12 @@ from datetime import datetime
 
 from pydantic import BaseModel
 
-from novafabric.assure.case import AssuranceCase, NodeType, _normalise_digest, validate_case
+from novafabric.assure.case import (
+    AssuranceCase,
+    NodeType,
+    _normalise_digest,
+    _unsupported_leaves,
+)
 from novafabric.assure.currency import CurrencyLedger, IntervalStatus, compute_interval_status
 from novafabric.assure.defeater import Defeater, open_defeaters
 
@@ -41,15 +46,25 @@ class ArgumentCoverage(BaseModel):
     overdue_nodes: list[str]
 
 
-def _reachable_from(start: str, edges: dict[str, list[str]]) -> set[str]:
+def _nodes_reaching(targets: set[str], edges: dict[str, list[str]]) -> set[str]:
+    """Return every node with a ``supported_by`` path to one of *targets* (targets included).
+
+    One iterative walk over the *reversed* edges, so the work is linear in nodes + edges.
+    Walking forward from each goal in turn is quadratic: a long goal chain in a document this
+    command reads from disk would make an offline read effectively hang.
+    """
+    parents: dict[str, list[str]] = {}
+    for parent, children in edges.items():
+        for child in children:
+            parents.setdefault(child, []).append(parent)
     seen: set[str] = set()
-    stack = [start]
+    stack = list(targets)
     while stack:
         n = stack.pop()
         if n in seen:
             continue
         seen.add(n)
-        stack.extend(edges.get(n, []))
+        stack.extend(parents.get(n, []))
     return seen
 
 
@@ -84,14 +99,13 @@ def compute_argument_coverage(
     }
 
     goal_ids = [n.id for n in case.nodes if n.type is NodeType.goal]
-    goals_with_leaf = sum(
-        1
-        for gid in goal_ids
-        if _reachable_from(gid, edges) & resolvable_solutions
-    )
+    reaching = _nodes_reaching(resolvable_solutions, edges)
+    goals_with_leaf = sum(1 for gid in goal_ids if gid in reaching)
 
-    # Unsupported leaves — reuse the D1 validator's definition so the two never drift apart.
-    unsupported = validate_case(case, resolvable).unsupported_leaves
+    # Unsupported leaves — the D1 validator's own definition, so the two never drift apart.
+    # Called directly, not through validate_case: that returns early (with no leaves) on a
+    # case over MAX_CASE_NODES, which would report "0 unsupported" for leaves never checked.
+    unsupported = _unsupported_leaves(case, resolvable)
 
     overdue: list[str] = []
     if ledger is not None and ledger.nodes:

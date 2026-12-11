@@ -33,6 +33,7 @@ directory (ADR-0129 D3).
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -171,9 +172,21 @@ def _opt_int(value: Any) -> int | None:
 
 
 def _opt_num(value: Any) -> float | None:
+    """Finite number as a float, or ``None`` (absent) for anything else.
+
+    JSON readers accept ``NaN``/``Infinity`` and YAML accepts ``.nan``/``.inf``,
+    so a record can carry a non-finite amount. It is not a measurement: kept,
+    it poisons every aggregate it joins and a ``nova trend`` report then
+    emits ``"value": NaN``, which is not valid JSON. An integer too large for
+    a float is refused the same way rather than raising ``OverflowError``.
+    """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value)
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _load_manifest(capsule_dir: Path) -> dict[str, Any] | None:

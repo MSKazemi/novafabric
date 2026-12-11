@@ -12,6 +12,7 @@ is missing.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import time
@@ -23,6 +24,7 @@ from typing import Any
 import yaml
 
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
+from novafabric._paths import current_dir, recorded_working_directory
 from novafabric.capture.env import capture_environment, host_info
 from novafabric.capture.finalize import finalize_in_process_capsule
 from novafabric.capture.hooks import ConcurrentCaptureRefused
@@ -53,7 +55,10 @@ _MAX_LIVE_INVOCATIONS = 64
 class _Run:
     """State of ONE in-flight invocation (never shared between invocations)."""
 
-    __slots__ = ("writer", "run_id", "span_id", "created_at", "t0", "hook_token", "invocation")
+    __slots__ = (
+        "writer", "run_id", "span_id", "created_at", "t0", "hook_token", "invocation",
+        "task", "on_task_done", "cwd",
+    )
 
     def __init__(
         self, writer: Any, run_id: str, span_id: str, created_at: str, t0: float, hook_token: str,
@@ -61,12 +66,16 @@ class _Run:
     ) -> None:
         #: ADR-0306 Q7: the process_invocation facet, so replay can re-run it.
         self.invocation = invocation
+        self.cwd = current_dir()  # read at start: the run may remove it
         self.writer = writer
         self.run_id = run_id
         self.span_id = span_id
         self.created_at = created_at
         self.t0 = t0
         self.hook_token = hook_token
+        #: The task that drives the invocation, watched for a run ADK never ends.
+        self.task: asyncio.Task[Any] | None = None
+        self.on_task_done: Any = None
 
 
 def _pick(ctx: Any, invocation_context: Any) -> Any:
@@ -106,7 +115,9 @@ class NovaAdkPlugin:
         from novafabric.replay._errors import ReplayDivergenceError
 
         try:
-            self._begin(_invocation_key(_pick(ctx, invocation_context)))
+            key = _invocation_key(_pick(ctx, invocation_context))
+            self._begin(key)
+            self._watch_task(key)
         except (ConcurrentCaptureRefused, ReplayDivergenceError):
             # strict mode is an explicit operator request to refuse; a replay
             # divergence (ADR-0306 Q7) fails closed like every dispatcher's
@@ -147,6 +158,30 @@ class NovaAdkPlugin:
         with self._lock:
             self._runs[key] = run
 
+    def _watch_task(self, key: str) -> None:
+        """Close the capsule if the driving task ends and no callback has.
+
+        ADK calls neither ``after_run`` nor ``on_run_error`` when the task is
+        cancelled from outside (a timeout, a dropped request), which would leave
+        the wire hooks claimed and no capsule written.
+        """
+        task = asyncio.current_task()
+        with self._lock:
+            run = self._runs.get(key)
+        if task is None or run is None or run.task is not None:
+            return
+        # A task that only advances the generator by one step ends long before
+        # the invocation does.
+        if type(task.get_coro()).__name__ == "async_generator_asend":
+            return
+
+        def _on_done(done: asyncio.Task[Any]) -> None:
+            reason = "cancelled" if done.cancelled() else "no_final_response"
+            self._close(key, None, partial=reason)
+
+        run.task, run.on_task_done = task, _on_done
+        task.add_done_callback(_on_done)
+
     async def after_run_callback(
         self, ctx: Any = None, *, invocation_context: Any = None, **kwargs: Any
     ) -> None:
@@ -164,16 +199,23 @@ class NovaAdkPlugin:
         self._end(_pick(ctx, invocation_context), error or RuntimeError("run failed"))
 
     def _end(self, ctx: Any, error: BaseException | None) -> None:
+        self._close(_invocation_key(ctx), error)
+
+    def _close(self, key: str, error: BaseException | None, partial: str | None = None) -> None:
         with self._lock:
-            run = self._runs.pop(_invocation_key(ctx), None)
+            run = self._runs.pop(key, None)
         if run is None:
             return
+        if run.task is not None:
+            run.task.remove_done_callback(run.on_task_done)
         try:
-            self._finish(run, _invocation_key(ctx), error)
+            self._finish(run, key, error, partial)
         except Exception:
             _log.debug("google_adk: could not finalise a capture", exc_info=True)
 
-    def _finish(self, run: _Run, inv_key: str, error: BaseException | None) -> None:
+    def _finish(
+        self, run: _Run, inv_key: str, error: BaseException | None, partial: str | None = None
+    ) -> None:
         from novafabric.capture.hooks import uninstall_all, wire_capture_state
         from novafabric.capture.replay import minimal_replay_policy
 
@@ -203,7 +245,8 @@ class NovaAdkPlugin:
 
         run_id, created_at = run.run_id, run.created_at
         steps.do("env.lock", lambda: writer.write_text("env.lock", yaml.dump(
-            capture_environment(created_at=created_at, run_id=run_id), allow_unicode=True
+            capture_environment(created_at=created_at, run_id=run_id, cwd=run.cwd),
+            allow_unicode=True
         )))
         steps.do("replay.yaml", lambda: writer.write_text(
             "replay.yaml", yaml.dump(minimal_replay_policy(), allow_unicode=True)
@@ -224,11 +267,11 @@ class NovaAdkPlugin:
             "created_at": created_at,
             "finished_at": finished_at,
             "duration_ms": duration_ms,
-            "status": "failure" if failed else "success",
+            "status": "failure" if failed else "partial" if partial else "success",
             "command": ["@google-adk:run"],
             "capture_mode": "sdk-decorator",
             "novafabric_version": novafabric_version(),
-            "working_directory": str(Path.cwd()).replace(str(Path.home()), "~"),
+            "working_directory": recorded_working_directory(run.cwd),
             "host": host,
             "environment_ref": "env.lock",
             "replay_policy_ref": "replay.yaml",
@@ -250,6 +293,8 @@ class NovaAdkPlugin:
                 "adk_invocation_id": inv_key,
             },
         }
+        if partial:
+            manifest["metadata"]["partial_reason"] = partial
         if error is not None:
             manifest["error"] = {
                 "type": type(error).__name__,

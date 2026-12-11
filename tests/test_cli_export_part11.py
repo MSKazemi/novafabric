@@ -57,3 +57,10 @@ def test_malformed_exits_two(tmp_path):
     p.write_text("{nope")
     result = runner.invoke(app, ["export-part11", str(p)])
     assert result.exit_code == 2
+
+
+def test_misspelt_partial_key_exits_two(tmp_path):
+    doc = {**_DOC, "partail": {"signer_identity": "unverified"}}
+    result = runner.invoke(app, ["export-part11", str(_write(tmp_path, doc))])
+    assert result.exit_code == 2, result.output
+    assert "partail" in result.output

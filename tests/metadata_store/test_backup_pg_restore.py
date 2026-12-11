@@ -88,6 +88,9 @@ def test_full_pg_backup_restore_cycle(
     by_name = {s.name: s for s in out.steps}
     assert by_name["pg-restore"].ok
     assert by_name["pg-migrations"].ok
+    # ADR-0211 D4: both Alembic tracks ran against the restored database.
+    assert "metadata track:" in by_name["pg-migrations"].detail
+    assert "registry track: alembic upgrade head complete" in by_name["pg-migrations"].detail
     assert "3" in by_name["check-target-db"].detail or by_name["check-target-db"].ok
     assert "match the manifest" in by_name["verify-db-counts"].detail
     rls = by_name["verify-rls"].detail

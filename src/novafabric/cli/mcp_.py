@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import unicodedata
 from enum import Enum
 from pathlib import Path
 from typing import Annotated, Any, Optional
@@ -23,8 +24,28 @@ class ScanThreshold(str, Enum):
     LOW = "LOW"
 
 
-console = Console()
+console = Console(emoji=False)  # a ":name:" in a manifest value stays text
 err_console = Console(stderr=True)
+
+
+def _shown(value: str) -> str:
+    """*value*, taken from a manifest, as plain text that cannot leave its line.
+
+    Control, format, line-separator and surrogate characters are written as
+    escapes, and Rich markup is not interpreted.
+    """
+    visible = "".join(
+        char.encode("unicode_escape").decode()
+        if unicodedata.category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"}
+        else char
+        for char in value
+    )
+    return escape(visible)
+
+
+def _print_incomplete(reasons: list[str]) -> None:
+    for reason in reasons:
+        console.print(f"[yellow]Scan incomplete:[/yellow] {escape(reason)}", soft_wrap=True)
 
 
 @app.command("scan")
@@ -40,10 +61,14 @@ def scan_cmd(
 ) -> None:
     """Scan an MCP server manifest for OWASP LLM supply-chain risks.
 
-    Checks for tool poisoning, server impersonation, and other supply-chain
-    attack vectors. Reads a manifest's top-level `tools` or a tools/list
-    response's `result.tools`. Exits 0 if no findings at or above the threshold,
-    1 otherwise, and 2 when the document has no tools list to scan.
+    Matches each tool's text and schema against fixed rules: prompt-injection
+    phrases, external URLs, code execution and excessive agency. Reads a
+    manifest's top-level `tools` or a tools/list response's `result.tools`.
+    Exits 0 if no findings at or above the threshold,
+    1 if there are some, and 2 when the document has no tools list to scan or
+    only part of it could be scanned (more pages, or a schema nested too deep)
+    and that part has no such findings. This command reads the file; it does
+    not contact a server or fetch further pages.
 
     Scope: single manifest file.
 
@@ -73,7 +98,7 @@ def scan_cmd(
         for f in tool.findings
     )
 
-    table = Table(title=f"MCP Risk Scan: {report.server_name}", show_header=True)
+    table = Table(title=f"MCP Risk Scan: {_shown(report.server_name)}", show_header=True)
     table.add_column("Tool")
     table.add_column("Category")
     table.add_column("Severity")
@@ -89,7 +114,7 @@ def scan_cmd(
                 "INFO": "dim",
             }.get(finding.severity.value, "")
             table.add_row(
-                finding.tool_name,
+                _shown(finding.tool_name),
                 finding.category.value,
                 finding.severity.value,
                 finding.message,
@@ -100,9 +125,12 @@ def scan_cmd(
     console.print(f"\nTools scanned: {len(report.tools)}")
     console.print(f"Overall risk level: [bold]{report.overall_risk_level}[/bold]")
     console.print(f"Total findings: {report.total_findings}")
+    _print_incomplete(report.incomplete)
 
     if fail:
         raise typer.Exit(1)
+    if report.incomplete:
+        raise typer.Exit(2)
 
 
 @app.command("risk-report")
@@ -141,18 +169,25 @@ def risk_report_cmd(
         print(json.dumps(report.model_dump_report(), indent=2))
         return
 
-    console.print(f"\n[bold]MCP Risk Report — {report.server_name}[/bold]")
+    # soft_wrap: Rich must not break a long manifest value into report-like lines.
+    console.print(
+        f"\n[bold]MCP Risk Report — {_shown(report.server_name)}[/bold]", soft_wrap=True
+    )
     console.print(f"Overall risk level: [bold]{report.overall_risk_level}[/bold]")
     console.print(f"Total tools scanned: {len(report.tools)}")
     console.print(f"Total findings: {report.total_findings}")
+    _print_incomplete(report.incomplete)
 
     for tool in report.tools:
         if not tool.findings:
             continue
-        console.print(f"\n  Tool: [cyan]{tool.tool_name}[/cyan] (score {tool.risk_score:.1f})")
+        console.print(
+            f"\n  Tool: [cyan]{_shown(tool.tool_name)}[/cyan] (score {tool.risk_score:.1f})",
+            soft_wrap=True,
+        )
         for f in tool.findings:
-            console.print(f"    [{f.severity.value}] {f.category.value} — {f.message}")
-            console.print(f"      Evidence: {f.evidence}")
+            console.print(f"    [{f.severity.value}] {f.category.value} — {_shown(f.message)}")
+            console.print(f"      Evidence: {_shown(f.evidence)}", soft_wrap=True)
 
 
 @app.command(

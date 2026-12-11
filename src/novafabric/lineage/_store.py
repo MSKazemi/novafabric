@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Collection
+from datetime import datetime, timezone
 from pathlib import Path
 from types import TracebackType
 from typing import Any
@@ -35,6 +36,28 @@ def _edge_type_clause(edge_type: EdgeTypeFilter, column: str) -> tuple[str, tupl
     types = (edge_type,) if isinstance(edge_type, str) else tuple(sorted(set(edge_type)))
     placeholders = ",".join("?" * len(types))
     return f"AND {column} IN ({placeholders})", types
+
+
+def _utc_instant(value: str) -> str:
+    """*value*, an ISO-8601 timestamp, as fixed-width UTC text that sorts by instant.
+
+    A timestamp without an offset is read as UTC.
+    """
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        raise ValueError(f"not an ISO-8601 timestamp: {value!r}") from None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")
+
+
+def _stored_instant(value: str) -> str:
+    """:func:`_utc_instant` for a stored ``created_at``; an unreadable one is kept as is."""
+    try:
+        return _utc_instant(value)
+    except (ValueError, OverflowError):
+        return value
 
 
 _DDL = """
@@ -420,7 +443,13 @@ class LineageStore:
     def time_travel(
         self, ref: str, asof: str, kind: str | None = None, limit: int = 5000
     ) -> list[dict[str, Any]]:
-        """Edges touching *ref* created at or before *asof*, oldest first (at most *limit*)."""
+        """Edges touching *ref* created at or before *asof*, oldest first (at most *limit*).
+
+        *asof* is ISO-8601, compared as an instant (any offset; none means UTC).
+        Raises :class:`ValueError` when it is not a timestamp.
+        """
+        cutoff = _utc_instant(asof)
+        self._conn.create_function("nova_instant", 1, _stored_instant, deterministic=True)
         node_id = self._node_id_for_ref(ref, kind)
         if node_id is None:
             return []
@@ -433,10 +462,10 @@ class LineageStore:
             JOIN lineage_nodes ns ON ns.node_id = e.source_id
             JOIN lineage_nodes nt ON nt.node_id = e.target_id
             WHERE (e.source_id = ? OR e.target_id = ?)
-              AND e.created_at <= ?
-            ORDER BY e.created_at
+              AND nova_instant(e.created_at) <= ?
+            ORDER BY nova_instant(e.created_at)
             LIMIT ?
             """,
-            (node_id, node_id, asof, limit),
+            (node_id, node_id, cutoff, limit),
         ).fetchall()
         return self._rows_to_dicts(rows)

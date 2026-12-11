@@ -342,9 +342,11 @@ migrate-schema-smoke:
 
 verify-smoke: ## Smoke-test nova verify on the most recent local capsule
 	@echo "=== nova verify smoke ==="
-	@CAPSULE=$$(ls -1t "$${NOVAFABRIC_HOME:-$$HOME/.novafabric}/capsules" 2>/dev/null | head -1); \
+	@CAPSULE=$$(ls -1td "$${NOVAFABRIC_HOME:-$$HOME/.novafabric}/capsules"/*/ 2>/dev/null | head -1); \
+	CAPSULE=$${CAPSULE%/}; \
 	if [ -z "$$CAPSULE" ]; then echo "No capsules found — run nova capture first."; exit 0; fi; \
-	uv run nova verify "$${NOVAFABRIC_HOME:-$$HOME/.novafabric}/capsules/$$CAPSULE" || true
+	if [ ! -d "$$CAPSULE/.seal" ]; then echo "Skipped: $$CAPSULE is not sealed (run nova seal init, then capture again)."; exit 0; fi; \
+	uv run nova verify "$$CAPSULE"
 
 suggest-register-smoke: ## Smoke-test nova suggest-register (dry run, no auto-register)
 	@echo "=== nova suggest-register smoke ==="

@@ -8,6 +8,7 @@ from typing import Annotated, Optional
 import typer
 from rich.console import Console
 
+from novafabric.cli._markup import safe
 from novafabric.lineage._store import LineageGraphTooLargeError, LineageStore
 from novafabric.lineage.analytics._graph import collect_subgraph
 from novafabric.lineage.analytics.export_interop import (
@@ -86,12 +87,12 @@ def export_graph_cmd(
         if ref is not None:
             nodes, edges = collect_subgraph(store, ref, kind=kind, depth=depth)
             if not nodes:
-                console.print(f"[red]x[/red] Unknown ref: {ref}")
+                console.print(f"[red]x[/red] Unknown ref: {safe(ref)}")
                 raise typer.Exit(code=1)
         else:
             nodes, edges = store.all_nodes(), store.all_edges()
     except LineageGraphTooLargeError as exc:
-        console.print(f"[red]x[/red] {exc}")
+        console.print(f"[red]x[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
 
     rendered = _RENDERERS[fmt](nodes, edges)
@@ -101,6 +102,6 @@ def export_graph_cmd(
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(rendered, encoding="utf-8")
     console.print(
-        f"[green]✓[/green] {fmt.value} export written to {out} "
+        f"[green]✓[/green] {fmt.value} export written to {safe(out)} "
         f"({len(nodes)} nodes, {len(edges)} edges)"
     )

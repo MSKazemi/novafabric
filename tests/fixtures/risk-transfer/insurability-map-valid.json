@@ -1,0 +1,19 @@
+{
+  "label": "example AI policy form (01 26)",
+  "entries": [
+    {
+      "signal": "erroneous_output",
+      "class": "affirmative",
+      "clause_ref": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    {
+      "signal": "run_failure",
+      "class": "silent"
+    },
+    {
+      "signal": "generative_ai_output",
+      "class": "excluded",
+      "clause_ref": "sha256:4047404740474047404740474047404740474047404740474047404740474047"
+    }
+  ]
+}

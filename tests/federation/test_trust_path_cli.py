@@ -302,6 +302,64 @@ def test_oversize_manifest_is_refused(tmp_path: Path, monkeypatch: pytest.Monkey
     assert runner.invoke(app, ["trust-path", "show", "--capsule", str(cap)]).exit_code == 2
 
 
+def test_symlinked_manifest_is_refused(tmp_path: Path) -> None:
+    # The linked-to file holds a valid path: following the link would show it
+    # (exit 0) as if it were this capsule's record.
+    outside = _capsule(tmp_path, valid_path(), name="outside")
+    d = tmp_path / "cap"
+    d.mkdir()
+    (d / "capsule.yaml").symlink_to(outside / "capsule.yaml")
+    show = runner.invoke(app, ["trust-path", "show", "--capsule", str(d)])
+    assert show.exit_code == 2, show.output
+    assert "orgB" not in show.output
+    verify = _verify("--capsule", str(d), "--anchor", f"orgA={_pem(tmp_path, A)}")
+    assert verify.exit_code == 2, verify.output
+    assert "PASS" not in verify.output
+
+
+def test_symlinked_manifest_inside_the_capsule_is_refused_too(tmp_path: Path) -> None:
+    # Edge: even a link to a sibling file in the same directory is refused; the
+    # manifest must be the regular file itself.
+    cap = _capsule(tmp_path, valid_path())
+    (cap / "capsule.yaml").rename(cap / "real.yaml")
+    (cap / "capsule.yaml").symlink_to("real.yaml")
+    result = runner.invoke(app, ["trust-path", "show", "--capsule", str(cap)])
+    assert result.exit_code == 2, result.output
+    assert isinstance(result.exception, SystemExit)
+
+
+def test_non_utf8_manifest_is_input_error(tmp_path: Path) -> None:
+    d = tmp_path / "cap"
+    d.mkdir()
+    (d / "capsule.yaml").write_bytes(b"run_id: \xff\xfe\n")
+    result = runner.invoke(app, ["trust-path", "show", "--capsule", str(d)])
+    assert result.exit_code == 2, result.output
+    assert isinstance(result.exception, SystemExit)
+
+
+def test_regular_manifest_at_the_cap_still_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cap = _capsule(tmp_path, valid_path())
+    size = (cap / "capsule.yaml").stat().st_size
+    monkeypatch.setattr(cli_mod, "_MAX_MANIFEST_BYTES", size)
+    result = runner.invoke(app, ["trust-path", "show", "--capsule", str(cap)])
+    assert result.exit_code == 0, result.output
+    assert "orgC" in result.output
+
+
+@pytest.mark.parametrize("org", ["orgA[/x]", "orgA[/]", "[bold]orgA", "[link=https://e.x]orgA"])
+def test_show_prints_markup_like_org_ids_literally(tmp_path: Path, org: str) -> None:
+    # show does not verify signatures, so the org ids are untrusted text. A
+    # markup-shaped id must print as-is: no MarkupError, no styling, no link.
+    hops = valid_path()
+    hops[0] = {**hops[0], "from_org": org}
+    cap = _capsule(tmp_path, hops)
+    result = runner.invoke(app, ["trust-path", "show", "--capsule", str(cap)])
+    assert result.exit_code == 0, result.output
+    assert org in result.output
+
+
 def test_show_lists_hops_unverified(tmp_path: Path) -> None:
     cap = _capsule(tmp_path, valid_path(max0=1))
     result = runner.invoke(app, ["trust-path", "show", "--capsule", str(cap)])

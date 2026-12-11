@@ -197,6 +197,11 @@ oidc:
   when there is no discovery document.
 - Roles are read from the `nova_roles` claim (falling back to `roles`); the claim
   name is not configurable.
+- A token must carry `exp`, `iss`, `aud`, a non-empty string `sub`, and `iat`
+  as a number; otherwise it is refused with `401`. An `auth_time` claim is
+  optional, but when present it must be a number no later than `iat` (60 s of
+  leeway), or the token is refused with `401`. Step-up re-authentication reads
+  `auth_time`, else `iat` ([operator guide](../operator-guide.md#step-up-re-authentication)).
 - The JWKS is cached for 3600 s; the interval is not configurable. A token whose
   `kid` is not in the cache triggers a re-fetch, but the server fetches at most
   once every 30 s (failed fetches included), so a key the IdP has just rotated
@@ -326,16 +331,22 @@ it needs the private key and answers 400 when the server was given only the `.pu
 
 ### Revoke a token
 
-Each issued token has a `jti` (token ID) claim. Revoke it by ID:
+Each issued token has a `jti` (token ID) claim. Revoke it by ID on each server
+that accepts it (experimental; needs an admin bearer token):
 
 ```bash
-nova server revoke-token <token-id>
+nova server revoke-token <token-id> --server https://nova.example.com --token "$ADMIN_TOKEN"
 ```
 
-Revocation is recorded in a SQLite file next to the key,
-`<key-dir>/offline-key-tokens.db`, whatever the server backend. The server sees
-a revocation only if it reads that same file, so revoke on the host whose key
-directory the server uses. Revoked tokens return HTTP 401 on the next API call.
+This records the revocation in that server's registry
+(`POST /v0/admin/offline-tokens/{jti}/revoke`), which the server checks on every
+offline-token request, so the token returns HTTP 401 on the next call even when
+the server holds only the `.pub`.
+
+Without `--server`, the revocation is recorded only in a SQLite file next to the
+key, `<key-dir>/offline-key-tokens.db`, whatever the server backend. A server
+sees that revocation only if it reads that same file, so it works only on the
+host whose key directory the server uses.
 
 ### Config for offline mode
 
@@ -776,7 +787,7 @@ to the `/v0/` API, capsules, assets, lineage, or evidence.
 | `GET` | `/scim/v2/Users/{id}` | Read one user. |
 | `GET` | `/scim/v2/Users?filter=…` | List; `eq` filter on `userName`/`externalId`/`active`; `startIndex`/`count` pagination. |
 | `PATCH` | `/scim/v2/Users/{id}` | Partial update — `active: false` **de-provisions** (Okta and Entra ID PATCH dialects accepted). |
-| `DELETE` | `/scim/v2/Users/{id}` | Hard delete (discouraged; prefer deactivate — it preserves the trail). |
+| `DELETE` | `/scim/v2/Users/{id}` | Hard delete (discouraged; prefer deactivate — it preserves the trail). Leaves a tombstone that keeps the `userName` blocked. |
 | `POST` | `/scim/v2/Groups` | Provision a group (group→role mapping applied via `nova server scim-map-group`). |
 | `GET` | `/scim/v2/Groups/{id}` | Read one group. |
 | `GET` | `/scim/v2/Groups?filter=…` | List groups. |
@@ -793,6 +804,21 @@ the NovaFabric `/v0/` error model.
 - `active: false` (or `DELETE`) revokes **all** of the subject's
   `role_assignments` rows immediately — the same table `nova server
   assign-role` writes; the `userName` is the auth subject.
+- `active: false` also makes every offline token (`nova server issue-token`)
+  and every API key (`nova server api-key create`) whose subject or owner is
+  that `userName` fail with `401`, including credentials minted with their own
+  roles, which never read `role_assignments`. Re-activating the user
+  (`active: true`) makes them valid again until they expire; revoke them with
+  `nova server revoke-token` or `nova server api-key revoke` if they should
+  stay dead.
+- A hard `DELETE` blocks the subject the same way: it leaves a tombstone row
+  (table `scim_user_tombstones`, created with the other SCIM tables), so the
+  deleted `userName`'s offline tokens and API keys keep failing with `401`.
+  Creating a User with the same `userName` again clears the tombstone; the new
+  user's `active` flag then decides.
+- If the SCIM tables cannot be read, offline tokens and API keys are refused
+  (`401`) rather than let through. A registry that never used SCIM is not
+  touched: the check is read-only and creates no tables.
 - The ADR-0060 **last-admin lockout guard** applies: a SCIM deprovision that
   would remove the last admin (with no OIDC configured in the server YAML) is refused
   with a SCIM `409` and *nothing* is mutated — the user stays active and
@@ -948,6 +974,12 @@ Env overrides: `NOVAFABRIC_SERVER_INGEST_MAX_UPLOAD_BYTES`,
   An archive with no such member is `422 no_capsule_root`, one where two members
   extract to `capsule.yaml` is `422 unsafe_member_name`, and one with no
   `capsule.yaml` anywhere is `400`.
+- Any two members that extract to one path (a repeated name, or `a/x` beside
+  `a/./x`), a member used as both a file and a directory (`a` and `a/x`), and a
+  name too long for the filesystem are `422 unsafe_member_name`: nothing is
+  silently overwritten. A member that is encrypted, corrupt (CRC mismatch, bad
+  compressed data) or in a compression method this Python cannot read is `400`,
+  naming the member. In every case nothing is stored.
 - Uploads larger than 256 MiB now require explicit operator config — raise
   `max_upload_bytes`, or set any key to `0` to disable that limit
   (escape hatch, discouraged).

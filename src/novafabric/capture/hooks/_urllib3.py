@@ -467,6 +467,8 @@ def _shadow_body_reads(
     response: Any,
     feed: Callable[[Any], None],
     finish: Callable[..., None],
+    *,
+    decoding: Callable[[bool], None] | None = None,
 ) -> bool:
     """Shadow *response*'s body-reading methods with copying wrappers.
 
@@ -474,8 +476,9 @@ def _shadow_body_reads(
     exceptions are unchanged), copies the bytes it returns to *feed*, and calls
     ``finish(complete=…, error=…)`` once the body is exhausted, the read raised, or
     the response is closed or collected. Wrappers hold the response weakly (no
-    reference cycle); nothing is read ahead. False when the instance cannot take
-    attributes (nothing is changed then)."""
+    reference cycle); nothing is read ahead. *decoding* is told, before each copy,
+    whether urllib3 decoded the ``content-encoding`` of those bytes. False when the
+    instance cannot take attributes (nothing is changed then)."""
     cls = type(response)
     try:
         vars(response)
@@ -497,6 +500,15 @@ def _shadow_body_reads(
         except Exception:  # noqa: BLE001
             pass
 
+    def _mode(args: tuple[Any, ...], kwargs: dict[str, Any], at: int = 1) -> None:
+        if decoding is None:
+            return
+        try:
+            flag = args[at] if len(args) > at else kwargs.get("decode_content")
+            decoding(bool(getattr(ref(), "decode_content", False) if flag is None else flag))
+        except Exception:  # noqa: BLE001 -- capture must never fail the workload
+            pass
+
     def _amount(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
         return args[0] if args else kwargs.get("amt")
 
@@ -506,6 +518,7 @@ def _shadow_body_reads(
         except Exception as exc:
             _end(exc)
             raise
+        _mode(args, kwargs)
         _copy(data)
         amt = _amount(args, kwargs)
         if amt is None or (amt != 0 and not data):
@@ -518,6 +531,7 @@ def _shadow_body_reads(
         except Exception as exc:
             _end(exc)
             raise
+        _mode(args, kwargs)
         _copy(data)
         if not data and _amount(args, kwargs) != 0:
             _end(exhausted=True)
@@ -526,6 +540,7 @@ def _shadow_body_reads(
     def read_chunked(*args: Any, **kwargs: Any) -> Iterator[Any]:
         try:
             for chunk in cls.read_chunked(ref(), *args, **kwargs):
+                _mode(args, kwargs)
                 _copy(chunk)
                 yield chunk
         except Exception as exc:

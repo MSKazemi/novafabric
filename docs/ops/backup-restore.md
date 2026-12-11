@@ -88,7 +88,8 @@ auto-detected from the verified manifest: verify the set (no skip flag) →
 pre-flight (target reachable; **non-empty target refused** without `--force`,
 which first takes a `db.pre-restore.pgdump` safety dump) →
 `pg_restore --clean --if-exists --single-transaction` (failure rolls back —
-target unchanged) → `alembic upgrade head` → verification (row counts vs the
+target unchanged) → `alembic upgrade head` on both the MetadataStore and the registry
+track (the `pg-migrations` step names each and fails if either fails) → verification (row counts vs the
 manifest, RLS re-applied and proven, schema-skew
 comparator `ok`, storage check). Exit codes: `0` success · `1` any failure (an
 invalid set, missing tooling, a refused non-empty target, or a failed step — the
@@ -293,7 +294,9 @@ read, **every** deletion refuses with `worm_state_unavailable`: `nova capsule de
 `DELETE /v0/capsules/{id}` and bulk delete (HTTP 409), the dashboard's
 `DELETE /api/runs/{id}`, metadata-index delete, and `nova retention plan|apply|status|explain`.
 An unreadable `retention-policy.yaml` refuses `nova capsule delete` and `nova retention` with
-`retention_policy_unavailable`. Nothing is deleted, and there is no override flag.
+`retention_policy_unavailable`; in any registry location it also refuses `DELETE /v0/capsules/{id}`,
+bulk delete and the dashboard's `DELETE /api/runs/{id}` (HTTP 409), which read every registry's
+policy for `deletion_mode`. Nothing is deleted, and there is no override flag.
 
 PII erasure (`nova pii erase`, the erasure queue, REST erasure) and the restore-time
 crypto-shred replay do not read `worm.db` at all: crypto-shred destroys a key, not the
@@ -312,6 +315,9 @@ Recovery:
    - *Locked* — another process holds a write lock; let it finish or stop it, then retry.
    - *Hot journal left by a crashed writer* — open it read-write once so SQLite rolls the
      journal back: `python -c "import sqlite3,sys; sqlite3.connect(sys.argv[1]).execute('PRAGMA integrity_check').fetchall()" worm.db`.
+   - *Registry directory is a link that does not resolve* — the storage it points to is
+     unmounted or was moved. Mount it again or fix the link; do not delete the link, which
+     would make NovaFabric treat that registry's holds and locks as not configured.
    - *Corrupt, empty, wrong file, dangling symbolic link* — restore `worm.db` from the latest
      verified backup set (`nova restore`, or copy the member out of the set and check its
      hash against the manifest). Then re-apply any WORM lock recorded after that backup.
@@ -346,7 +352,19 @@ Governed by [ADR-0181](../decisions.md)
   normative deny-filter — never by convention.
 - `nova backup verify <set.tar.gz>` — offline integrity check: every member's
   SHA-256 against the manifest plus the DSSE signature when present. Exit 1 on
-  any mismatch. No live deployment, network, or private keys required.
+  any mismatch. No live deployment, network, or private keys required. The
+  signature is checked under the key the set itself carries, so it shows the set
+  is unchanged since that key signed it, not who signed it; the output names the
+  signer key for you to compare with your own (CLI reference, `nova backup
+  verify`). A set whose manifest says `unsigned` is reported as unsigned.
+  **`--signer-key <PEM public key | PEM certificate | sha256:fingerprint>`
+  (experimental, ADR-0331)** pins the signer: the set then passes only if a
+  signature that verifies on its own was made with that key, compared on the
+  SubjectPublicKeyInfo (certificate validity dates play no part). Another
+  signer, an unsigned set or a broken signature exits 1 naming both keys; an
+  unusable key file or malformed fingerprint exits 2 without checking the set.
+  Keep the pinned fingerprint where whoever can write the backups cannot also
+  change it.
 - `nova restore <set.tar.gz> [--home PATH] [--force]` — **local profile**:
   runs the spec's normative order — verify the set (no flag to skip it) →
   prepare the home (a non-empty home is refused without `--force`; with it,
@@ -357,6 +375,8 @@ Governed by [ADR-0181](../decisions.md)
   cannot be resurrected from an older backup) → the §1.5 verification chain
   (doctor storage check + `seal log verify` when a Merkle log exists). The
   restore reports ok **only when verification passes**; exit 1 otherwise.
+  `--signer-key` (experimental, ADR-0331) adds the same signer pin to the first
+  step: a set signed with another key is refused before the home is touched.
 
   The replay destroys a key only on evidence it can check (works today). A
   decision log whose audit hash chain does not verify contributes no record, and
@@ -369,6 +389,23 @@ Governed by [ADR-0181](../decisions.md)
   step fails, naming the holds. Destruction cannot be undone, and only a person
   can decide what the hold requires. Release the hold, or establish that it does
   not cover those subjects, then restore again.
+
+  **Erasures outside the retention sweep are replayed too** (works today,
+  unreleased; a DEK protects only PII captured with `--pii-subject`). `nova pii erase`, `POST /api/compliance/pii/erase` and the erasure
+  queue log a completed erasure as an `erasure.request` audit entry carrying
+  `dek_fingerprint`, a domain-separated SHA-256 of the destroyed key. It never
+  names the subject, and needs no `NOVA_PII_PEPPER`. The replay fingerprints
+  every restored DEK row and destroys any whose fingerprint was logged, under
+  the same chain and hold rules. Before this, a backup taken before such an
+  erasure brought the key back and the restore reported success. An erasure
+  logged before fingerprints were recorded cannot be matched to a key: the step
+  counts it in its detail and does not fail. The log does not name those
+  subjects (by design), so take them from your own erasure records — the
+  receipts `nova pii erase --output` wrote, or `$NOVAFABRIC_HOME/evidence/erasure/`
+  for queue erasures — and run `nova pii erase` again for any whose key came
+  back. An erasure whose audit entry could not be written (the route logs
+  `audit append failed`) is not replayed either. A key the replay must destroy
+  but cannot (the DEK store is unreadable or read-only) fails the step.
 - `nova restore <set.tar.gz> --dsn <target> [--force] [--home PATH]` —
   **pg-dump profile (experimental, ADR-0217)**: the automated §1.2 restore,
   auto-detected from the manifest — verified set, pre-flight + safety dump,
@@ -417,10 +454,11 @@ validates too.
 
 > **Custody note:** because `dek.db` (raw per-subject DEKs) travels in the
 > default set, a backup set is a **sensitive artifact** — store it encrypted
-> at rest with restricted access. Crypto-shred replay on restore guarantees
-> shredded subjects stay shredded regardless (the replay also reads a
-> moved-aside live audit log, so shreds applied *after* the backup survive a
-> `--force` restore of an older set).
+> at rest with restricted access. Crypto-shred replay on restore destroys again
+> every key the audit log records as destroyed — sweep shreds and fingerprinted
+> erasures alike (the replay also reads a moved-aside live audit log, so shreds
+> applied *after* the backup survive a `--force` restore of an older set). An
+> erasure logged before key fingerprints were recorded is counted, not replayed.
 
 **Key policy (ADR-0216 D4):** signing keys (`keyring`, `novaseal.yaml` +
 PEMs) stay excluded by default. A full-DR set needs the **dual opt-in**:
@@ -432,7 +470,7 @@ restores `pg-dump` sets: a non-empty target DB is refused without `--force`
 (which first writes `db.pre-restore.pgdump` into the `.pre-restore-…/`
 directory), then `pg_restore --clean --if-exists --single-transaction
 --no-owner --no-privileges` (failure rolls back — target unchanged), `alembic
-upgrade head`, manifest-anchored row-count verification, and RLS
+upgrade head` on the MetadataStore and registry tracks, manifest-anchored row-count verification, and RLS
 re-application + proof. The manual §1.2 procedure remains the fallback for
 very large dumps (`--jobs` parallel restore is incompatible with
 `--single-transaction`).

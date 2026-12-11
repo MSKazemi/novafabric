@@ -8,6 +8,7 @@ from typing import Any, Optional
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from novafabric._paths import promote_signers_path
 from novafabric.registry.service import (
@@ -28,7 +29,7 @@ from novafabric.registry.signers import (
     approval_payload,
     proposal_payload,
 )
-from novafabric.spec.models import AssetStatus
+from novafabric.spec.models import AssetStatus, AssetType
 from novafabric.trust.keyring import (
     KeyNotFoundError,
     ensure_keypair,
@@ -62,7 +63,7 @@ def _load_signing_key(identity: str) -> tuple[Any, str]:
     try:
         return ensure_keypair(identity, create=False)
     except KeyNotFoundError as exc:
-        console.print(f"[red]{exc}[/red]", soft_wrap=True)
+        console.print(f"[red]{escape(str(exc))}[/red]", soft_wrap=True)
         raise typer.Exit(code=1) from None
 
 
@@ -72,6 +73,33 @@ def _parse_ref(asset_ref: str) -> tuple[str, str]:
         raise typer.Exit(code=1)
     name, version = asset_ref.rsplit("@", 1)
     return name, version
+
+
+def _require_score_records(scores_file: Path, metric: str) -> None:
+    """Exit 1 unless *scores_file* holds at least one boolean record for *metric*."""
+    from novafabric.eval.scores import boolean_metric_outcomes, read_scores  # noqa: PLC0415
+
+    # The gate reads the file again, so a pipe would be empty the second time.
+    if not scores_file.is_file():
+        console.print(
+            f"[red]--scores-file must be a regular file: {escape(str(scores_file))}[/red]",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=1)
+    try:
+        outcomes = boolean_metric_outcomes(read_scores(scores_file), metric)
+    except ValueError as exc:
+        console.print(str(exc), style="red", markup=False, soft_wrap=True)
+        raise typer.Exit(code=1) from None
+    if not outcomes:
+        console.print(
+            f"No score records for metric {metric!r} in {scores_file}: "
+            "the significance gate has nothing to evaluate.",
+            style="red",
+            markup=False,
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=1)
 
 
 class _KeyringSigner:
@@ -118,8 +146,8 @@ def _emit_slsa_provenance(
         if eval_verdict_sha256 is None:
             console.print(
                 "[yellow]⚠[/yellow] no eval result is recorded for "
-                f"{name}@{version}: the SLSA-for-ML provenance carries no eval-verdict "
-                "byproduct.",
+                f"{escape(f'{name}@{version}')}: the SLSA-for-ML provenance carries "
+                "no eval-verdict byproduct.",
                 soft_wrap=True,
             )
         statement = ml_promotion_provenance(
@@ -164,9 +192,12 @@ def promote_direct_cmd(
     scores_file: Optional[Path] = typer.Option(
         None,
         "--scores-file",
+        exists=True,
+        dir_okay=False,
         help=(
             "With --significance-gate: source the pass/fail sequence from this "
-            "evidence-grade scores.jsonl instead of the eval_results table (NF-007)."
+            "evidence-grade scores.jsonl instead of the eval_results table (NF-007). "
+            "The file must hold at least one record for --metric."
         ),
     ),
     metric: str = typer.Option(
@@ -222,6 +253,9 @@ def promote_direct_cmd(
             console.print("[red]Confirmation failed. Aborting.[/red]")
             raise typer.Exit(code=1)
 
+    if significance_gate and scores_file is not None and not force:
+        _require_score_records(scores_file, metric)
+
     try:
         result = promote_asset_direct(
             name,
@@ -234,11 +268,28 @@ def promote_direct_cmd(
             sig_scores_metric=metric,
         )
     except (AssetNotFoundError, InvalidLifecycleTransitionError, PromotionBlockedError) as exc:
-        console.print(f"[red]{exc}[/red]", soft_wrap=True)
+        console.print(f"[red]{escape(str(exc))}[/red]", soft_wrap=True)
         raise typer.Exit(code=1)
 
     tag = " [yellow](forced)[/yellow]" if result["forced_promotion"] else ""
-    console.print(f"[green]Promoted[/green] {name}@{version} → {result['status']}{tag}")
+    console.print(
+        f"[green]Promoted[/green] {escape(f'{name}@{version}')} → {result['status']}{tag}"
+    )
+
+    # The registry runs the significance gate only for an unforced agent promotion
+    # into staging or production.
+    gate_ran = (
+        significance_gate
+        and not force
+        and result["asset_type"] == AssetType.agent.value
+        and to in (AssetStatus.staging, AssetStatus.production)
+    )
+    if significance_gate and not gate_ran:
+        console.print(
+            "[yellow]⚠[/yellow] the significance gate did not run: it applies to agent "
+            "assets promoted to staging or production, and --force skips it.",
+            soft_wrap=True,
+        )
 
     if slsa_provenance:
         prov_path = _emit_slsa_provenance(
@@ -246,12 +297,14 @@ def promote_direct_cmd(
             name=name,
             version=version,
             identity=identity,
-            gated=significance_gate,
+            gated=gate_ran,
             out=slsa_out,
             ml_profile=slsa_ml_profile,
         )
         profile = "SLSA-for-ML " if slsa_ml_profile else ""
-        console.print(f"[green]✓[/green] {profile}SLSA provenance written: {prov_path}")
+        console.print(
+            f"[green]✓[/green] {profile}SLSA provenance written: {escape(str(prov_path))}"
+        )
 
 
 @promote_app.command("keygen")
@@ -278,10 +331,12 @@ def promote_keygen_cmd(
     existed = path.exists()
     private_key, key_fp = ensure_keypair(identity, create=True)
     state = "already exists (unchanged)" if existed else "created"
-    console.print(f"Key for {identity!r} {state}: {path} (fingerprint {key_fp})", soft_wrap=True)
+    console.print(
+        escape(f"Key for {identity!r} {state}: {path} (fingerprint {key_fp})"), soft_wrap=True
+    )
     console.print(
         "To bind it, an operator adds this entry under `signers:` in "
-        f"{promote_signers_path()}:",
+        f"{escape(str(promote_signers_path()))}:",
         soft_wrap=True,
     )
     # Plain stdout: the stanza must be copy-pasteable YAML, free of Rich markup/wrapping.
@@ -319,7 +374,7 @@ def promote_propose_cmd(
     try:
         spec_sha256 = asset_spec_sha256(name, version)
     except AssetNotFoundError as exc:
-        console.print(f"[red]{exc}[/red]", soft_wrap=True)
+        console.print(f"[red]{escape(str(exc))}[/red]", soft_wrap=True)
         raise typer.Exit(code=1) from None
     payload = proposal_payload(
         proposal_id=proposal_id, name=name, version=version, to_status=to.value,
@@ -338,23 +393,24 @@ def promote_propose_cmd(
             proposal_id=proposal_id,
         )
     except SignerVerificationError as exc:
-        console.print(f"[red]{exc}[/red]", soft_wrap=True)
+        console.print(f"[red]{escape(str(exc))}[/red]", soft_wrap=True)
         raise typer.Exit(code=EXIT_PROPOSAL_SIGNATURE) from None
     except (AssetNotFoundError, InvalidLifecycleTransitionError, SoDViolationError) as exc:
-        console.print(f"[red]{exc}[/red]", soft_wrap=True)
+        console.print(f"[red]{escape(str(exc))}[/red]", soft_wrap=True)
         raise typer.Exit(code=1)
 
     superseded = (
-        f"\n  superseded unverified proposal: {result['superseded']}"
+        f"\n  superseded unverified proposal: {escape(str(result['superseded']))}"
         if result.get("superseded")
         else ""
     )
     console.print(
         f"[green]Proposal created[/green] {result['proposal_id']}\n"
-        f"  {name}@{version} → {result['to_status']}\n"
-        f"  proposer: {result['proposer']} (key fp: {key_fp}, signature verified)"
+        f"  {escape(f'{name}@{version}')} → {result['to_status']}\n"
+        f"  proposer: {escape(str(result['proposer']))} "
+        f"(key fp: {key_fp}, signature verified)"
         f"{superseded}\n"
-        f"  Run [bold]nova promote approve {asset_ref} --identity APPROVER[/bold] "
+        f"  Run [bold]nova promote approve {escape(asset_ref)} --identity APPROVER[/bold] "
         "as a different bound identity to complete."
     )
 
@@ -383,13 +439,14 @@ def promote_approve_cmd(
     private_key, key_fp = _load_signing_key(identity)
     proposal = get_open_proposal(name, version)
     if proposal is None:
-        console.print(f"[red]No open promotion proposal found for '{name}@{version}'.[/red]")
+        ref = escape(f"{name}@{version}")
+        console.print(f"[red]No open promotion proposal found for '{ref}'.[/red]")
         raise typer.Exit(code=1)
     try:
         # The checker signs the content as it is now (rlr-04).
         spec_sha256 = asset_spec_sha256(name, version)
     except AssetNotFoundError as exc:
-        console.print(f"[red]{exc}[/red]", soft_wrap=True)
+        console.print(f"[red]{escape(str(exc))}[/red]", soft_wrap=True)
         raise typer.Exit(code=1) from None
     payload = approval_payload(
         proposal_id=str(proposal["proposal_id"]),
@@ -410,19 +467,20 @@ def promote_approve_cmd(
             approver_sig=sig,
         )
     except SignerVerificationError as exc:
-        console.print(f"[red]{exc}[/red]", soft_wrap=True)
+        console.print(f"[red]{escape(str(exc))}[/red]", soft_wrap=True)
         code = EXIT_PROPOSAL_SIGNATURE if exc.party == "proposer" else EXIT_APPROVAL_SIGNATURE
         raise typer.Exit(code=code) from None
     except SelfApprovalError as exc:
-        console.print(f"[red]{exc}[/red]", soft_wrap=True)
+        console.print(f"[red]{escape(str(exc))}[/red]", soft_wrap=True)
         raise typer.Exit(code=EXIT_SELF_APPROVAL) from None
     except (AssetNotFoundError, SoDViolationError, PromotionBlockedError) as exc:
-        console.print(f"[red]{exc}[/red]", soft_wrap=True)
+        console.print(f"[red]{escape(str(exc))}[/red]", soft_wrap=True)
         raise typer.Exit(code=1)
 
     console.print(
         f"[green]Promotion approved and executed[/green] "
-        f"{name}@{version} → {result['status']}\n"
+        f"{escape(f'{name}@{version}')} → {result['status']}\n"
         f"  proposal: {result['proposal_id']}\n"
-        f"  approver: {result['approver']} (key fp: {key_fp}, signatures verified)"
+        f"  approver: {escape(str(result['approver']))} "
+        f"(key fp: {key_fp}, signatures verified)"
     )

@@ -36,19 +36,25 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import yaml
-
-from novafabric._capsule_fs import read_required_capsule_member
 from novafabric.diagnose.attribution import (
     AgentErrorTaxonomy,
-    CapsuleNotFoundError,
     Step,
     _classify,
+    _is_run_root,
+    _load_manifest,
     _load_steps,
+    _parent_span_id,
+    _skipped_note,
+    outcome_root_to_drop,
 )
 
 #: Marker for a hypothesis with no replay confirmation (NF-022).
 UNVERIFIED = "unverified"
+
+_CAUSAL_NOTE = (
+    "Causal-graph back-trace over recorded spans (NF-019); candidates are "
+    "unverified — no intervention replay was run (NF-022)."
+)
 
 _MAX_ANCESTOR_WALK = 10_000  # bounded walk — guards a malformed cyclic parent chain
 
@@ -87,10 +93,10 @@ class CausalAttribution:
     status: str
     root_candidates: list[CausalRootCandidate] = field(default_factory=list)
     n_error_nodes: int = 0
-    note: str = (
-        "Causal-graph back-trace over recorded spans (NF-019); candidates are "
-        "unverified — no intervention replay was run (NF-022)."
-    )
+    note: str = _CAUSAL_NOTE
+    #: Stream ref -> lines that could not be parsed (see
+    #: :attr:`~novafabric.diagnose.attribution.RunAttribution.skipped_malformed_lines`).
+    skipped_malformed_lines: dict[str, int] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -99,16 +105,12 @@ class CausalAttribution:
             "n_error_nodes": self.n_error_nodes,
             "root_candidates": [c.as_dict() for c in self.root_candidates],
             "note": self.note,
+            "skipped_malformed_lines": dict(self.skipped_malformed_lines),
         }
 
 
 def _parent_id(step: Step) -> str | None:
-    raw = step.raw
-    for key in ("parent_span_id", "parent_id", "parentSpanId"):
-        val = raw.get(key)
-        if isinstance(val, str) and val:
-            return val
-    return None
+    return _parent_span_id(step.raw)
 
 
 def _depth(step_id: str, parents: dict[str, str | None], present: set[str]) -> int:
@@ -153,25 +155,33 @@ def causal_root_candidates(capsule_dir: Path | str) -> CausalAttribution:
     (NF-022). Raises :class:`CapsuleNotFoundError` if there is no ``capsule.yaml``.
     """
     capsule_dir = Path(capsule_dir)
-    manifest_path = capsule_dir / "capsule.yaml"
-    # Absent: CapsuleNotFoundError. Present but unusable (a link, FIFO,
-    # directory): CapsuleRequiredFileError. Never a verdict on an empty manifest.
-    manifest_text = read_required_capsule_member(manifest_path, operation="nova diagnose")
-    if manifest_text is None:
-        raise CapsuleNotFoundError(f"No capsule.yaml under {capsule_dir}")
-    manifest = yaml.safe_load(manifest_text) or {}
+    # Absent: CapsuleNotFoundError. Present but unusable or not a YAML mapping:
+    # CapsuleRequiredFileError. Never a verdict on an unreadable manifest.
+    manifest = _load_manifest(capsule_dir)
     run_id = str(manifest.get("run_id", capsule_dir.name))
     status = str(manifest.get("status", "unknown"))
 
-    steps = _load_steps(capsule_dir, manifest)
+    skipped: dict[str, int] = {}
+    steps = _load_steps(capsule_dir, manifest, skipped)
     by_id: dict[str, Step] = {s.step_id: s for s in steps}
     present = set(by_id)
     parents: dict[str, str | None] = {s.step_id: _parent_id(s) for s in steps}
-    erroring = {s.step_id for s in steps if s.has_error}
+    n_error_nodes = len({s.step_id for s in steps if s.has_error})
+    # The run's own root span records the outcome: while another step errors it
+    # is neither a candidate nor a failing ancestor, so the calls hooked under it
+    # (parent_span_id = root) are no longer hidden behind it (ADR-0084, A27).
+    dropped_root = outcome_root_to_drop(manifest, steps)
+
+    def _counts(step: Step) -> bool:
+        if not step.has_error:
+            return False
+        return dropped_root is None or not _is_run_root(step, dropped_root)
+
+    erroring = {s.step_id for s in steps if _counts(s)}
 
     candidates: list[CausalRootCandidate] = []
     for step in steps:
-        if not step.has_error:
+        if not _counts(step):
             continue
         if _has_failing_ancestor(step.step_id, parents, erroring, present):
             continue  # downstream of an earlier failure — not a causal root
@@ -199,9 +209,17 @@ def causal_root_candidates(capsule_dir: Path | str) -> CausalAttribution:
 
     # Deterministic order: highest rank first, ties broken by step_id.
     candidates.sort(key=lambda c: (-c.rank_score, c.step_id))
+    root_note = (
+        f"The run's root span '{dropped_root}' records the run's outcome and is left "
+        "out while another step has an error."
+        if dropped_root is not None
+        else ""
+    )
     return CausalAttribution(
         run_id=run_id,
         status=status,
         root_candidates=candidates,
-        n_error_nodes=len(erroring),
+        n_error_nodes=n_error_nodes,
+        note=" ".join(part for part in (_CAUSAL_NOTE, root_note, _skipped_note(skipped)) if part),
+        skipped_malformed_lines=skipped,
     )

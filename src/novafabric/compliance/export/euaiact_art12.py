@@ -48,7 +48,7 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, Field
 
-from novafabric._capsule_fs import read_required_capsule_member
+from novafabric._capsule_fs import is_capsule_regular_file, read_required_capsule_member
 
 from ._seal_guard import seal_for_log_claims
 from .models import (
@@ -316,7 +316,14 @@ def build_art12_report(
     capsule_ref = build_capsule_ref(capsule_dir, generated_at)
 
     def _has_stream(*names: str) -> bool:
-        return any((capsule_dir / n).exists() for n in names)
+        # A regular file in the capsule, never through a link (novafabric._capsule_fs).
+        return any(is_capsule_regular_file(capsule_dir, n) for n in names)
+
+    def _ref_names_a_stream(key: str) -> bool:
+        # Capture writes trace_ref / model_calls_ref whether or not the stream was
+        # written, so the key alone is not evidence: the file it names must be there.
+        ref = manifest.get(key)
+        return isinstance(ref, str) and bool(ref) and _has_stream(ref)
 
     entries: list[CompletenessSummaryEntry] = []
 
@@ -352,7 +359,7 @@ def build_art12_report(
     ))
 
     # Traceability — a trace stream / trace_ref.
-    has_trace = bool(manifest.get("trace_ref")) or _has_stream("trace.jsonl")
+    has_trace = _has_stream("trace.jsonl") or _ref_names_a_stream("trace_ref")
     entries.append(_entry(
         "traceability",
         "capsule carries an execution trace enabling traceability"
@@ -363,7 +370,7 @@ def build_art12_report(
     ))
 
     # Input/output records — NovaFabric evidence, not a stand-alone Act duty.
-    has_io = _has_stream("model-calls.jsonl") or bool(manifest.get("model_calls_ref"))
+    has_io = _has_stream("model-calls.jsonl") or _ref_names_a_stream("model_calls_ref")
     entries.append(_entry(
         "input_output_records",
         "capsule records model inputs/outputs enabling verification of results"

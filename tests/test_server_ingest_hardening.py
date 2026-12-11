@@ -38,6 +38,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from novafabric.server.app import create_app  # noqa: E402
 from novafabric.server.config import IngestConfig, ServerConfig  # noqa: E402
+from novafabric.server.ingest import SPOOL_DIR_NAME  # noqa: E402
 
 # --------------------------------------------------------------------------- #
 # Archive builders (in-memory; spec fixture vocabulary)
@@ -177,15 +178,17 @@ class TestAtomicIngest:
     def test_crash_mid_extract_does_not_wedge_run_id(
         self, client: TestClient, capsule_dir: Path
     ) -> None:
-        """A genuine mid-extract crash (file/dir collision) must not leave a
+        """A mid-extract failure (file/dir collision) must not leave a
         partial ``capsule_dir/<run_id>`` behind; retrying with a clean archive
         must succeed instead of hitting the duplicate 409.
         """
         # sub/x is written as a file, then sub/x/y needs sub/x to be a
-        # directory -> FileExistsError mid-extract, after capsule.yaml landed.
+        # directory. The collision is found mid-extract, after capsule.yaml
+        # landed, and is refused as a clashing member (422), not a 500.
         bad = _valid_capsule_zip("wedge-run", {"sub/x": b"file", "sub/x/y": b"boom"})
         resp1 = _upload(client, bad)
-        assert resp1.status_code >= 500  # the crash itself
+        assert resp1.status_code == 422, resp1.text
+        assert resp1.json()["error"]["details"]["reason"] == "unsafe_member_name"
 
         # No partial capsule directory may remain.
         assert not (capsule_dir / "wedge-run").exists()
@@ -1100,3 +1103,21 @@ class TestTheCheckedManifestIsThePublishedOne:
         assert "unsafe_member_name" in resp.text
         assert not (capsule_dir / "first").exists()
         assert not (capsule_dir / "second").exists()
+
+
+@pytest.mark.parametrize(
+    "manifest_bytes",
+    [
+        pytest.param(b"- a\n", id="list"),
+        pytest.param(b"hello\n", id="scalar"),
+        pytest.param(b"", id="empty"),
+        pytest.param(b"run_id: " + b"[" * 100_000, id="deeply-nested"),
+    ],
+)
+def test_unusable_manifest_is_400_and_leaves_no_spool(
+    client: TestClient, capsule_dir: Path, manifest_bytes: bytes
+) -> None:
+    resp = _upload(client, _zip_bytes({"capsule.yaml": manifest_bytes}, stored=True))
+
+    assert resp.status_code == 400, resp.text
+    assert list((capsule_dir / SPOOL_DIR_NAME).iterdir()) == []

@@ -9,7 +9,7 @@ from typing import Any, Callable
 import pytest
 
 from novafabric.query import QueryIndexError
-from novafabric.query.indexer import find_capsule, scan_capsule_dir
+from novafabric.query.indexer import _opt_num, find_capsule, scan_capsule_dir
 
 CapsuleFactory = Callable[..., Path]
 RecordFactory = Callable[..., dict[str, Any]]
@@ -163,6 +163,47 @@ def test_missing_cost_is_null_not_zero(
     make_capsule("run-nc", model_calls=[model_call(cost=None)])
     rows = scan_capsule_dir(capsule_dir)
     assert rows.calls[0].cost is None
+
+
+@pytest.mark.parametrize(
+    "bad", [float("nan"), float("inf"), float("-inf"), 10**400],
+    ids=["nan", "inf", "-inf", "int-overflows-float"],
+)
+def test_opt_num_refuses_non_finite_values(bad: object) -> None:
+    assert _opt_num(bad) is None
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(0, 0.0), (3, 3.0), (0.25, 0.25), (-1.5, -1.5), (1e308, 1e308)],
+)
+def test_opt_num_keeps_finite_numbers(value: float, expected: float) -> None:
+    result = _opt_num(value)
+    assert isinstance(result, float)
+    assert result == expected
+
+
+@pytest.mark.parametrize("value", [None, True, False, "0.1", [1.0]])
+def test_opt_num_refuses_non_numbers(value: object) -> None:
+    assert _opt_num(value) is None
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_non_finite_metrics_in_a_capsule_are_absent(
+    make_capsule: CapsuleFactory, capsule_dir: Path, model_call: RecordFactory, bad: float
+) -> None:
+    # json.dumps writes NaN/Infinity and json.loads reads them back.
+    record = model_call(cost=bad, duration_ms=None, prompt_tokens=None, completion_tokens=7)
+    record["duration_ms"] = bad
+    record["gen_ai.usage.input_tokens"] = bad
+    make_capsule("run-nf", model_calls=[record])
+    (call,) = scan_capsule_dir(capsule_dir).calls
+    assert call.cost is None
+    assert call.cost_currency is None  # no amount, so no currency either
+    assert call.latency is None
+    assert call.prompt_tokens is None
+    assert call.completion_tokens == 7.0
+    assert call.total_tokens == 7.0  # the absent prompt count adds nothing
 
 
 def test_corrupt_manifest_fails_closed(capsule_dir: Path) -> None:

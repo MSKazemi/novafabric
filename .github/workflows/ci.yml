@@ -671,7 +671,7 @@ jobs:
 
       # ui/dashboard/ carries vitest.config.ts and tests/unit/*.test.tsx, but no job ran
       # them until 2026-09-08 — a vitest bump here was unverifiable by CI.
-      # Playwright suites (test:e2e/test:visual/test:a11y) stay out: they need
+      # Playwright suites (test:e2e/test:a11y) stay out: they need
       # browsers and a served build.
       - name: Unit tests (vitest)
         working-directory: ui/dashboard

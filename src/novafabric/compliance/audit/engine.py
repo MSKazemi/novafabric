@@ -164,9 +164,12 @@ def _seal_findings(capsule_dirs: Sequence[Path]) -> list[AuditFinding]:
     seal is evidence) and says nothing about tampering. A capsule with no ``.seal``, or one
     whose seal verifies and names its evidence streams, is not a finding.
     """
+    return _findings_from_verdicts([(cd, seal_verdict_of_evidence(cd)) for cd in capsule_dirs])
+
+
+def _findings_from_verdicts(verdicts: Sequence[tuple[Path, SealVerdict]]) -> list[AuditFinding]:
     findings: list[AuditFinding] = []
-    for cd in capsule_dirs:
-        verdict = seal_verdict_of_evidence(cd)
+    for cd, verdict in verdicts:
         if verdict.coverage == "invalid":
             findings.append(
                 AuditFinding(
@@ -309,7 +312,12 @@ class AuditEngine:
         seal_verified = any(
             _has_evidence(cd, "seal_signature") for cd in capsule_dirs
         )
-        findings = _seal_findings(capsule_dirs)
+        # One verification per capsule serves both the findings and the count. Only a
+        # "bound" seal counts: an "unbound" one verifies but cannot show edits to the
+        # evidence streams, and is never reported as verified.
+        verdicts = [(cd, seal_verdict_of_evidence(cd)) for cd in capsule_dirs]
+        findings = _findings_from_verdicts(verdicts)
+        sealed_count = sum(1 for _, v in verdicts if v.coverage == "bound")
 
         return AuditReport(
             report_id=str(ULID()),
@@ -327,6 +335,7 @@ class AuditEngine:
             overall_score=round(overall_score, 4),
             coverages=coverages,
             evidence_seal_verified=seal_verified,
+            sealed_capsule_count=sealed_count,
             findings=findings,
         )
 
@@ -431,10 +440,13 @@ class AuditEngine:
         total_reqs = total_required + total_optional
 
         # Score: required carry full weight; optional carry half weight
-        if total_reqs == 0:
-            # No requirements at all — trivially covered
-            coverage_score = 1.0
-            status: str = "covered"
+        if total_reqs == 0 or (total_required == 0 and optional_satisfied == 0):
+            # Nothing required and nothing found: no evidence bears on the control,
+            # so it is missing. "Every required requirement met" holds vacuously
+            # here and must not be read as covered. (When a required requirement
+            # was set aside as not captured, the not-captured note says why.)
+            coverage_score = 0.0
+            status: str = "missing"
         else:
             required_score = (required_satisfied / total_required) if total_required > 0 else 1.0
             optional_score = (optional_satisfied / total_optional) if total_optional > 0 else 1.0
