@@ -87,37 +87,58 @@ def verify_policy_text(
     tenant write rows into any other — passed (review storage-backup-19).
 
     Only policies on tables in the store's schema count (see :func:`verify_force_rls`).
+
+    Every other **permissive** policy on the table makes it ``False``: Postgres ORs
+    permissive policies together, so a second one (``USING (true)``, carried in by a
+    restored dump or added by hand) opens every tenant's rows however canonical
+    ``tenant_isolation`` is. Restrictive policies only narrow access and are allowed.
     """
     target = _store_schema(conn, schema)
     if target is None:
         return {}
     rows = conn.execute(
-        """SELECT n.nspname, c.relname, pg_get_expr(p.polqual, p.polrelid) AS qual,
+        """SELECT n.nspname, c.relname, p.polname, p.polpermissive,
+                  pg_get_expr(p.polqual, p.polrelid) AS qual,
                   pg_get_expr(p.polwithcheck, p.polrelid) AS withcheck
            FROM pg_policy p
            JOIN pg_class c ON c.oid = p.polrelid
            JOIN pg_namespace n ON n.oid = c.relnamespace
-           WHERE c.relname = ANY(%s) AND n.nspname = %s
-             AND p.polname = 'tenant_isolation'""",
+           WHERE c.relname = ANY(%s) AND n.nspname = %s""",
         (list(tables), target),
     ).fetchall()
-    return {
-        row[1]: row[2] == CANONICAL_POLICY_QUAL and row[3] == CANONICAL_POLICY_QUAL
-        for row in rows
-        if row[0] == target
-    }
+    canonical: dict[str, bool] = {}
+    widened: set[str] = set()
+    for nspname, relname, polname, permissive, qual, withcheck in rows:
+        if nspname != target:
+            continue
+        if polname == "tenant_isolation":
+            canonical[relname] = (
+                qual == CANONICAL_POLICY_QUAL and withcheck == CANONICAL_POLICY_QUAL
+            )
+        elif permissive is not False:  # unknown counts as widening
+            widened.add(relname)
+    return {table: ok and table not in widened for table, ok in canonical.items()}
 
 
 def verify_role_split(conn: psycopg.Connection[Any]) -> dict[str, Any]:
-    """Return role audit dict with novafabric_app_bypassrls and novafabric_migrator_bypassrls."""
+    """Return role audit dict with novafabric_app_bypassrls and novafabric_migrator_bypassrls.
+
+    Each value is True when the role skips row-level security: it has ``BYPASSRLS``
+    **or** is a superuser. Postgres never applies row security to a superuser, ``FORCE``
+    included, so a superuser ``novafabric_app`` with ``NOBYPASSRLS`` defeats every
+    policy just as ``BYPASSRLS`` does. A role that is not found is left out, which
+    callers read as a failure.
+    """
     rows = conn.execute(
-        "SELECT rolname, rolbypassrls FROM pg_roles"
+        "SELECT rolname, rolbypassrls, rolsuper FROM pg_roles"
         " WHERE rolname IN ('novafabric_app', 'novafabric_migrator')"
     ).fetchall()
     result: dict[str, Any] = {}
     for row in rows:
+        # Unknown (NULL) counts as bypassing: never True-by-default for isolation.
+        bypasses = row[1] is None or row[2] is None or bool(row[1]) or bool(row[2])
         if row[0] == "novafabric_app":
-            result["novafabric_app_bypassrls"] = bool(row[1])
+            result["novafabric_app_bypassrls"] = bypasses
         elif row[0] == "novafabric_migrator":
-            result["novafabric_migrator_bypassrls"] = bool(row[1])
+            result["novafabric_migrator_bypassrls"] = bypasses
     return result

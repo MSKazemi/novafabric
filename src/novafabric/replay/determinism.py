@@ -24,19 +24,20 @@ from a fully pinned run is a finding. Until now nothing recorded that difference
 --certify``) already classifies a replay as ``BIT_EXACT`` /
 ``BOUNDED_EQUIVALENT`` / ``NON_DETERMINISTIC``, and it *does* read pins:
 ``pinned_block_from_capsule()`` plus ``_is_fully_pinned()`` require a
-``model_digest``, a ``seed`` and ``lock_mode == "deterministic"``.
+``model_digest``, a ``seed``, a ``temperature`` (finite and the same on every
+call) and ``lock_mode == "deterministic"``.
 
 That classifier answers *"was this replay reproducible?"* — it needs an
 **executed replay** and compares outcome digests. This module answers the
 narrower, earlier question *"was the original run's **sampling** regime one where
 a replay could be expected to match?"*, from the capsule alone, with **no replay
-required**. It also reads **temperature**, which the classifier does not consider
-at all.
+required**. The classifier only asks that a temperature be recorded and shared;
+this module also judges its *value* (a pinned ``temperature=1.2`` is
+``not-eligible`` here, while the classifier still lets it reach ``BIT_EXACT`` on
+an exact match, as the schema's "non-zero, unpinned" wording allows).
 
-The two are complementary, not rivals, and they are deliberately kept apart:
-folding temperature into ``classify_determinism`` would change what a signed
-``ReplayAttestation`` asserts, which is an ADR-level decision about an existing
-evidence artifact. ``verdict_for()`` is untouched for the same reason.
+The two are complementary, not rivals, and they are deliberately kept apart.
+``verdict_for()`` is untouched.
 
 Three properties shape the design:
 

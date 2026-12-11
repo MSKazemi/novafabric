@@ -18,8 +18,8 @@ Provides:
 - pii: PII detection gate, redaction manifests, and subject index (cap-001)
 - export: EU AI Act Annex IV and NIS2 incident exports (cap-002, cap-005)
 
-OQ-01 (GDPR Art.17) status: UNRESOLVED.
-cap-001 PII redaction operates in LEGAL-HOLD DRAFT MODE only until OQ-01 is resolved.
+OQ-01 (GDPR Art.17) status: resolved by ADR-0069. cap-001 PII redaction is
+active: manifests carry ``legal_hold_mode=False`` and can be sealed.
 """
 
 __all__ = [

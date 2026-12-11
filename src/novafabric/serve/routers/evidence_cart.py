@@ -201,6 +201,36 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+#: How many ``-N`` suffixes one export tries before giving up on a free name.
+MAX_NAME_ATTEMPTS: Final[int] = 100
+
+
+def _free_bundle_path(out_dir: Path, stem: str) -> Path:
+    """``<stem>.zip`` in *out_dir*, or ``<stem>-N.zip`` when that name is taken.
+
+    The name has one-second resolution, so the same cart exported twice within a
+    second named the same file, and ``os.replace`` silently swapped the first,
+    already audited bundle for the second. A name that exists (or has a partial
+    build beside it) is never reused; the caller holds the single-flight lock,
+    so no other export of this server can take the name before it is used.
+
+    Raises:
+        HTTPException: 409 when every candidate name is taken.
+    """
+    for n in range(1, MAX_NAME_ATTEMPTS + 1):
+        candidate = out_dir / (f"{stem}.zip" if n == 1 else f"{stem}-{n}.zip")
+        partial = candidate.with_suffix(".zip.partial")
+        if not (os.path.lexists(candidate) or os.path.lexists(partial)):
+            return candidate
+    raise HTTPException(
+        status_code=409,
+        detail=(
+            f"{MAX_NAME_ATTEMPTS} bundles named for this cart and second already exist; "
+            "retry in a second"
+        ),
+    )
+
+
 class _NotResolvable(Exception):
     """A cart kind with no resolver in this slice."""
 
@@ -426,7 +456,9 @@ def build_evidence_cart_router(
 
         out_dir = _evidence_dir()
         out_dir.mkdir(parents=True, exist_ok=True)
-        final_path = out_dir / f"cart-{cart_id}-{read_point[:19].replace(':', '')}.zip"
+        final_path = _free_bundle_path(
+            out_dir, f"cart-{cart_id}-{read_point[:19].replace(':', '')}"
+        )
         partial = final_path.with_suffix(".zip.partial")
         cli_verify = f"nova verify {final_path}"
         refs = [{"kind": i.kind, "ref": i.ref} for i in resolved.items]

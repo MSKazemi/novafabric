@@ -871,7 +871,10 @@ include them explicitly in your override.
 Set `OLLAMA_BASE_URL` (used by `langchain_ollama`) or `OLLAMA_HOST` (used by the
 raw `ollama` SDK) to the actual server address. The URL registry reads these
 environment variables **at call time**, so they work even when loaded by
-`python-dotenv` inside the workload — no manual registry file needed:
+`python-dotenv` inside the workload — no manual registry file needed. Only a
+request to exactly that host and port is captured, resolved as the ollama client
+resolves it (`OLLAMA_HOST=localhost` means `localhost:11434`; `http://host` means
+port 80), so another service on the same host is not recorded as a model call:
 
 ```bash
 # Tunnel on port 11437:
@@ -1725,7 +1728,7 @@ postgres --revision ${NOVA_DB_REVISION:-head}`).
 
 | Variable | Default | Effect |
 |---|---|---|
-| `NOVA_MODE` | `dashboard` | Selects the process above |
+| `NOVA_MODE` | `dashboard` | Selects the process above. Exactly `dashboard` or `server` (lower case, no spaces); any other value makes the entrypoint exit `2` with an error naming it, before it waits for Postgres or runs anything |
 | `NOVA_PORT` | `4321` (dashboard) / `7433` (server) | Listen port. The bundled `docker-compose.yml` publishes only `127.0.0.1:4321`, so with `NOVA_MODE=server` also set `NOVA_PORT=4321` or add your own port mapping |
 | `NOVA_WORKERS` | `1` | `nova server start --workers N` — uvicorn worker processes (server mode only; needs Postgres) |
 | `NOVA_DB_REVISION` | `head` | Alembic revision to upgrade to. In server mode it pins the registry track (`p0001`…) and the MetadataStore track goes to its head. The server refuses to start when stamped behind head, so pinning below head breaks a server-mode deploy |

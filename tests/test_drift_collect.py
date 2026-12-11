@@ -175,6 +175,30 @@ def test_an_empty_window_is_zero_runs_not_an_error(store: Path) -> None:
     assert _runs(store, since="2020-01-01T00:00:00Z", until="2020-01-02T00:00:00Z") == []
 
 
+def test_an_inverted_window_is_refused_naming_both_bounds(store: Path) -> None:
+    """since >= until matches nothing whatever the store holds; [] would read as 'no drift'."""
+    with pytest.raises(CollectError, match="empty time window") as info:
+        _runs(store, since="2026-07-11T00:00:00Z", until="2026-07-10T00:00:00Z")
+    assert "2026-07-11T00:00:00Z" in str(info.value)
+    assert "2026-07-10T00:00:00Z" in str(info.value)
+
+
+def test_a_zero_width_window_is_refused(store: Path) -> None:
+    # Edge: until is exclusive, so since == until is empty too.
+    with pytest.raises(CollectError, match="empty time window"):
+        _runs(store, since="2026-07-11T00:00:00Z", until="2026-07-11T00:00:00Z")
+
+
+def test_a_relative_since_past_a_fixed_until_is_refused(store: Path) -> None:
+    # NOW - 1d = 2026-07-11T12:00Z, already after this fixed until.
+    with pytest.raises(CollectError, match="empty time window"):
+        _runs(store, since="1d", until="2026-07-10T00:00:00Z")
+
+
+def test_a_one_second_window_is_still_accepted(store: Path) -> None:
+    assert _runs(store, since="2026-07-11T00:00:00Z", until="2026-07-11T00:00:01Z") != []
+
+
 def test_a_duration_in_until_is_refused_with_the_reason(store: Path) -> None:
     """`until` takes a timestamp only — inherited from `nova query`, and said so plainly.
 

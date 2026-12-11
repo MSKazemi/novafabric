@@ -78,13 +78,27 @@ class RotatingFileSink:
             )
         if backup_count < 0:
             raise SinkError(f"backup_count must not be negative (got {backup_count})")
+        #: A write or flush already raised SinkError (see :meth:`close`).
+        self._failed = False
         self._path = path
         self._max_bytes = max_bytes
         self._backup_count = backup_count
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        # Append: a restarted tailer must not destroy what it already shipped.
-        self._fh = self._path.open("a", encoding="utf-8")
-        self._size = self._path.stat().st_size
+        # A path that cannot be opened (a directory, no permission, a parent that
+        # is a file) is a configuration error like the ones above, so the caller's
+        # SinkError handler reports it instead of a traceback.
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            # Append: a restarted tailer must not destroy what it already shipped.
+            self._fh = self._path.open("a", encoding="utf-8")
+        except OSError as exc:
+            raise SinkError(
+                f"cannot open {self._path} for appending: {exc.strerror or exc}"
+            ) from exc
+        try:
+            self._size = os.fstat(self._fh.fileno()).st_size
+        except OSError as exc:
+            self._fh.close()
+            raise SinkError(f"cannot stat {self._path}: {exc.strerror or exc}") from exc
         self.rotations = 0
 
     def _rotate(self) -> None:
@@ -109,24 +123,62 @@ class RotatingFileSink:
         self.rotations += 1
 
     def write(self, text: str) -> int:
+        """Append *text*, rotating first if needed.
+
+        Raises:
+            SinkError: the write or the rotation failed (a full disk, a file
+                removed from under the sink). Records from this one on were
+                not delivered; the sink is not usable afterwards.
+        """
         encoded_len = len(text.encode("utf-8"))
-        # Rotate first so a record is never split across a boundary. A single
-        # record larger than max_bytes still gets written whole — truncating
-        # it would corrupt the stream — into its own freshly rotated file.
-        if self._size and self._size + encoded_len > self._max_bytes:
-            self._rotate()
-        self._fh.write(text)
+        try:
+            # Rotate first so a record is never split across a boundary. A single
+            # record larger than max_bytes still gets written whole — truncating
+            # it would corrupt the stream — into its own freshly rotated file.
+            if self._size and self._size + encoded_len > self._max_bytes:
+                self._rotate()
+            self._fh.write(text)
+        except OSError as exc:
+            self._failed = True
+            raise SinkError(f"writing {self._path} failed: {exc.strerror or exc}") from exc
         self._size += encoded_len
         return len(text)
 
     def flush(self) -> None:
-        self._fh.flush()
-        os.fsync(self._fh.fileno())
+        """Flush and fsync; a failure (``ENOSPC``, ``EIO``) is a :class:`SinkError`."""
+        try:
+            self._fh.flush()
+            os.fsync(self._fh.fileno())
+        except OSError as exc:
+            self._failed = True
+            raise SinkError(f"writing {self._path} failed: {exc.strerror or exc}") from exc
 
     def close(self) -> None:
-        if not self._fh.closed:
+        """Flush and close.
+
+        A flush failure is a :class:`SinkError`, unless an earlier write or
+        flush already raised one: the loss was reported then, and the second
+        failure would only replace that report.
+        """
+        if self._fh.closed:
+            return
+        try:
             self._fh.flush()
             self._fh.close()
+        except OSError as exc:
+            already_reported = self._failed
+            self._failed = True
+            self._close_quietly()
+            if not already_reported:
+                raise SinkError(
+                    f"writing {self._path} failed: {exc.strerror or exc}"
+                ) from exc
+
+    def _close_quietly(self) -> None:
+        try:
+            self._fh.close()
+        except OSError:
+            pass  # only reached after a failure that close() reports, or already did
 
     def __enter__(self) -> RotatingFileSink:
         return self
@@ -271,9 +323,14 @@ class SyslogSink:
                 f"syslog address {address!r} must be host:port or a /unix/socket path"
             )
         try:
-            return host, int(port_text)
+            port = int(port_text)
         except ValueError as exc:
             raise SinkError(f"syslog port in {address!r} is not a number") from exc
+        # socket.connect raises OverflowError (not OSError) past 65535, which used
+        # to escape the caller's SinkError handler as a traceback.
+        if not 1 <= port <= 65535:
+            raise SinkError(f"syslog port in {address!r} must be 1-65535 (got {port})")
+        return host, port
 
     def _connect_unix(self) -> socket.socket:
         # /dev/log is SOCK_DGRAM on Linux and SOCK_STREAM on some systems;
@@ -340,7 +397,16 @@ class SyslogSink:
     def write(self, text: str) -> int:
         if not text.strip():
             return 0
-        self._sock.sendall(self._frame(text))
+        try:
+            self._sock.sendall(self._frame(text))
+        except OSError as exc:
+            # ECONNREFUSED: a UDP send after the daemon stopped (the ICMP error
+            # from the previous datagram); EPIPE/ECONNRESET on a stream socket.
+            # Not retried here: buffering and retry are the syslog daemon's job.
+            raise SinkError(
+                f"sending to syslog endpoint {self._address!r} failed: "
+                f"{exc.strerror or exc}"
+            ) from exc
         self.messages_sent += 1
         return len(text)
 

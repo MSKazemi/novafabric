@@ -32,6 +32,9 @@ from novafabric.backup.restore import (
     RestoreError,
     _extract_members,
     _prepare_home,
+    _reject_member_path_collisions,
+    _reject_non_regular_members,
+    _reject_unsafe_member,
     _replay_crypto_shreds,
     _run_migrations,
     _verify_set,
@@ -90,6 +93,22 @@ def restore_manifest_backup(
         )
     )
     manifest = read_manifest(set_path)
+    # The same member checks as the local restore, before anything is written:
+    # an absolute or traversal path, a key path, or a link/device entry is
+    # refused with a named error. Without them a crafted path reached
+    # _prepare_home (which moves ``home / parts[0]`` aside) and failed there
+    # with a shutil traceback.
+    for member in manifest.members:
+        _reject_unsafe_member(member.path, allow_keys=manifest.includes_keys)
+    _reject_non_regular_members(set_path, [m.path for m in manifest.members])
+    _reject_member_path_collisions(manifest.members)
+    if not any(m.path == OBJECT_STORE_MANIFEST_NAME for m in manifest.members):
+        # Only listed members are hash-checked by verification; an unlisted
+        # listing in the archive is unverified input.
+        raise RestoreError(
+            f"manifest-only set does not list {OBJECT_STORE_MANIFEST_NAME} as a "
+            "member, so its bytes were never verified — refusing to restore"
+        )
     listing = _read_listing(set_path)
 
     # --- 2. resolve-backend: fingerprint sanity (warn, never fail) ----------
@@ -173,7 +192,16 @@ def _read_listing(set_path: Path) -> ObjectStoreListing:
                 f"manifest-only set has no {OBJECT_STORE_MANIFEST_NAME} member"
             )
         with fh:
-            return ObjectStoreListing.model_validate(json.loads(fh.read()))
+            raw = fh.read()
+    try:
+        return ObjectStoreListing.model_validate(json.loads(raw))
+    except (ValueError, RecursionError) as exc:
+        # JSONDecodeError, UnicodeDecodeError and pydantic's ValidationError are
+        # ValueErrors; each used to escape as a traceback.
+        raise RestoreError(
+            f"{OBJECT_STORE_MANIFEST_NAME} is not a valid object-store listing: "
+            f"{type(exc).__name__}: {exc}"
+        ) from exc
 
 
 def _live_fingerprint(

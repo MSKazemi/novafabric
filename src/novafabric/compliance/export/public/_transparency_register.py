@@ -22,6 +22,7 @@ from enum import Enum
 from pydantic import BaseModel
 
 from ..provenance import EvidenceSource
+from ._supplied import supplied
 
 
 class RegisterStandard(str, Enum):
@@ -110,7 +111,8 @@ def build_transparency_register(
     ``standard`` selects the register shape (``atrs`` / ``amsterdam`` / ``helsinki``); an unknown
     value raises ``ValueError``. For each required field a sealed ``capsule_evidence`` ref takes
     precedence over an ``operator_declared`` value; a field backed by neither is listed in
-    ``manual_completion_required`` and never fabricated. Capsule-evidence fields carry only the ref.
+    ``manual_completion_required`` and never fabricated. A null or blank entry does not back a
+    field. Capsule-evidence fields carry only the ref.
     """
     try:
         std = RegisterStandard(standard)
@@ -123,12 +125,14 @@ def build_transparency_register(
     fields: list[TransparencyRegisterField] = []
     manual: list[str] = []
     for name in REGISTER_REQUIRED[std]:
-        if name in capsule_evidence:
+        # A null or blank entry is not a source: it falls through, and a field with
+        # no real value goes to manual_completion_required rather than out empty.
+        if supplied(capsule_evidence, name):
             fields.append(TransparencyRegisterField(
                 name=name, source=FieldSource.capsule_evidence,
                 evidence_ref=capsule_evidence[name],
             ))
-        elif name in operator_declared:
+        elif supplied(operator_declared, name):
             fields.append(TransparencyRegisterField(
                 name=name, source=FieldSource.operator_declared,
                 value=operator_declared[name],

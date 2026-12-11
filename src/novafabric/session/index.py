@@ -340,6 +340,10 @@ def list_sessions_fast(root: Path | None = None) -> SessionListing:
         if not path.exists():  # removed between the check and the open
             return _scan(root, "missing", f"session index {path} vanished before it was read")
         return _scan(root, "corrupt", f"unreadable index {path}: {exc}")
+    except (ValueError, TypeError) as exc:
+        # A row whose stat columns hold text (SQLite keeps a non-numeric value
+        # in an INTEGER column as written) is a corrupt index, not a crash.
+        return _scan(root, "corrupt", f"undecodable index row: {exc}")
 
     disk = _disk_state(sessions_root(root))
     if disk != indexed_stats:
@@ -357,6 +361,6 @@ def list_sessions_fast(root: Path | None = None) -> SessionListing:
     for _dir_name, raw in sorted(readable, key=lambda item: item[0], reverse=True):
         try:
             manifests.append(SessionManifest.model_validate(json.loads(raw)))
-        except ValueError as exc:
+        except (ValueError, TypeError) as exc:  # TypeError: a non-text manifest_json
             return _scan(root, "corrupt", f"undecodable index row: {exc}")
     return SessionListing(manifests=manifests, source="index", index_status="fresh")

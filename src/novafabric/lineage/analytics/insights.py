@@ -8,6 +8,7 @@ is reported as unavailable — never fabricated (ADR-0215 I-2).
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -117,6 +118,14 @@ class InsightsReport:
 
 
 def _payload_cost(payload: dict[str, Any]) -> float | None:
+    """The first finite cost in *payload* (or its ``usage_totals``), else ``None``.
+
+    A node payload is an edge endpoint, which the edge schema leaves open, and
+    Python's JSON reader accepts ``NaN`` and ``Infinity``. A non-finite cost is
+    not a cost: it broke the hotspot sort and made ``--output json`` emit
+    ``NaN``, which is not JSON. It is skipped like any other non-number, and so
+    is an integer too large for a float (``float()`` raises ``OverflowError``).
+    """
     candidates: list[dict[str, Any]] = [payload]
     usage = payload.get("usage_totals")
     if isinstance(usage, dict):
@@ -124,8 +133,14 @@ def _payload_cost(payload: dict[str, Any]) -> float | None:
     for container in candidates:
         for key in _COST_KEYS:
             value = container.get(key)
-            if isinstance(value, (int, float)) and not isinstance(value, bool):
-                return float(value)
+            if not isinstance(value, (int, float)) or isinstance(value, bool):
+                continue
+            try:
+                cost = float(value)
+            except OverflowError:
+                continue
+            if math.isfinite(cost):
+                return cost
     return None
 
 

@@ -38,7 +38,11 @@ import yaml
 from novafabric._capsule_fs import read_capsule_file
 from novafabric.capsule.ulid_util import is_valid_ulid, new_ulid
 from novafabric.eval.significance import wilson_interval
-from novafabric.evidence.intoto import dsse_sign, make_intoto_statement
+from novafabric.evidence.intoto import (
+    binds_empty_input,
+    dsse_sign,
+    make_intoto_statement,
+)
 from novafabric.safetycase.models import (
     SAFETY_CASE_SCHEMA_VERSION,
     ArgumentStrategy,
@@ -421,6 +425,15 @@ class SafetyCaseCompiler:
         statement = self._verified_statement(data)
         if statement is None:
             return _Resolved(ev, BackingState.UNKNOWN)
+        if binds_empty_input(statement):
+            return _Resolved(
+                ev,
+                BackingState.CONTESTED,
+                contest_reason=(
+                    "The replay attestation's capsule digest is that of empty input: "
+                    "it binds no capsule.yaml."
+                ),
+            )
         current = self._capsule_hash(capsule_dir).removeprefix("sha256:")
         if current not in _subject_digests(statement):
             return _Resolved(

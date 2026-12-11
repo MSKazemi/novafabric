@@ -35,7 +35,9 @@ or adjudicates.
   timestamps, or a duplicate clock domain.
 - ``2`` — nothing could be checked: the capsule was not found or not readable
   (or over the manifest size cap), a named local artifact could not be read,
-  or (``trajectory verify`` / ``sim2real verify`` only) nothing is recorded. A verifier that
+  a recorded block could not be walked for raw payloads (it contains itself,
+  e.g. a YAML ``&a [*a]`` alias, or nests more than 64 levels deep), or
+  (``trajectory verify`` / ``sim2real verify`` only) nothing is recorded. A verifier that
   exits ``0`` on an absent chain would pass exactly the capsules with nothing
   to check.
 """
@@ -175,6 +177,30 @@ def _emit_json(payload: dict[str, Any]) -> None:
     typer.echo(text)
 
 
+def _unwalkable(json_out: bool, kind: str, exc: Exception) -> None:
+    """Report a recorded object that could not be walked at all, and exit ``2``.
+
+    A cyclic or over-deep block (``BoundaryPayloadError``) was never fully
+    checked for raw payloads, so it is "nothing could be checked", not a
+    defect finding (owner rule A70).
+    """
+    if json_out:
+        _emit_json(
+            {
+                "ok": False,
+                "error": type(exc).__name__,
+                "detail": str(exc),
+                "boundary": _boundary(),
+            }
+        )
+    else:
+        err_console.print(
+            f"[red]Could not check the {escape(kind)} record:[/red] {escape(str(exc))}"
+        )
+        console.print(_boundary())
+    raise typer.Exit(2)
+
+
 def _defect(json_out: bool, kind: str, exc: Exception) -> None:
     """Report a defective recorded object and exit ``1``."""
     name = type(exc).__name__
@@ -204,6 +230,7 @@ def odd_show_cmd(capsule: CapsuleOpt, json_out: JsonOpt = False) -> None:
     """
     from novafabric.embodied import (
         AdjudicationRefusedError,
+        BoundaryPayloadError,
         ExcursionOrderError,
         InvalidReferenceError,
         InvalidTimestampError,
@@ -225,6 +252,9 @@ def odd_show_cmd(capsule: CapsuleOpt, json_out: JsonOpt = False) -> None:
         return
     try:
         odd = OddConformance.model_validate(raw)
+    except BoundaryPayloadError as exc:
+        _unwalkable(json_out, "ODD", exc)
+        return  # pragma: no cover - _unwalkable always exits
     except (
         AdjudicationRefusedError,
         ExcursionOrderError,
@@ -281,6 +311,7 @@ def trajectory_verify_cmd(capsule: CapsuleOpt, json_out: JsonOpt = False) -> Non
       nova embodied trajectory verify --capsule 01HXAY7M5JZ8R7K4P9DPBYK2WX --json
     """
     from novafabric.embodied import (
+        BoundaryPayloadError,
         InvalidReferenceError,
         InvalidTimestampError,
         RawPayloadRejectedError,
@@ -303,6 +334,9 @@ def trajectory_verify_cmd(capsule: CapsuleOpt, json_out: JsonOpt = False) -> Non
         if not isinstance(raw, list):
             raise TypeError("facets.embodied.trajectory must be a list of hops")
         hops = [TrajectoryHop.model_validate(hop) for hop in raw]
+    except BoundaryPayloadError as exc:
+        _unwalkable(json_out, "trajectory", exc)
+        return  # pragma: no cover - _unwalkable always exits
     except (
         InvalidReferenceError,
         InvalidTimestampError,
@@ -399,10 +433,12 @@ def _p3_errors() -> tuple[type[Exception], ...]:
 
 
 def _load_sim2real(json_out: bool, raw: Any) -> Any:
-    from novafabric.embodied import Sim2RealLineage
+    from novafabric.embodied import BoundaryPayloadError, Sim2RealLineage
 
     try:
         return Sim2RealLineage.model_validate(raw)
+    except BoundaryPayloadError as exc:
+        _unwalkable(json_out, "sim2real", exc)
     except _p3_errors() as exc:
         _defect(json_out, "sim2real", exc)
 
@@ -586,7 +622,7 @@ def teleop_list_cmd(
       nova embodied teleop list --capsule ./capsules/run-01HX
       nova embodied teleop list --capsule 01HXAY --direction autonomy_to_human --json
     """
-    from novafabric.embodied import TeleopHandoff, handoff_findings
+    from novafabric.embodied import BoundaryPayloadError, TeleopHandoff, handoff_findings
     from novafabric.embodied.teleop import check_handoff_sequence
 
     if direction is not None and direction not in ("autonomy_to_human", "human_to_autonomy"):
@@ -602,6 +638,9 @@ def teleop_list_cmd(
             raise TypeError("facets.embodied.teleop must be a list of handoffs")
         handoffs = [TeleopHandoff.model_validate(item) for item in raw]
         check_handoff_sequence(handoffs)
+    except BoundaryPayloadError as exc:
+        _unwalkable(json_out, "teleop", exc)
+        return  # pragma: no cover - _unwalkable always exits
     except _p3_errors() as exc:
         _defect(json_out, "teleop", exc)
         return  # pragma: no cover - _defect always exits
@@ -654,7 +693,7 @@ def timing_show_cmd(capsule: CapsuleOpt, json_out: JsonOpt = False) -> None:
       nova embodied timing show --capsule ./capsules/run-01HX
       nova embodied timing show --capsule 01HXAY7M5JZ8R7K4P9DPBYK2WX --json
     """
-    from novafabric.embodied import ClockTiming, timing_findings
+    from novafabric.embodied import BoundaryPayloadError, ClockTiming, timing_findings
     from novafabric.embodied.timing import check_timing_sequence
 
     embodied = _load_embodied(capsule)
@@ -667,6 +706,9 @@ def timing_show_cmd(capsule: CapsuleOpt, json_out: JsonOpt = False) -> None:
             raise TypeError("facets.embodied.timing must be a list of clock-domain entries")
         entries = [ClockTiming.model_validate(item) for item in raw]
         check_timing_sequence(entries)
+    except BoundaryPayloadError as exc:
+        _unwalkable(json_out, "timing", exc)
+        return  # pragma: no cover - _unwalkable always exits
     except _p3_errors() as exc:
         _defect(json_out, "timing", exc)
         return  # pragma: no cover - _defect always exits

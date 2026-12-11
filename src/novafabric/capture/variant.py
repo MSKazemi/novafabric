@@ -11,7 +11,9 @@ manifest. This is pure provenance, not experimentation:
   is derived or defaulted (ADR-0116 D2). In particular ``assignment_source``
   — the field that documents that an *external* system made the decision —
   must itself be supplied by the caller, and ``assigned_at`` is never
-  substituted with the capture time.
+  substituted with the capture time. ``extensions`` must be plain JSON data: a
+  tuple is recorded as a list, and a value YAML cannot write as plain data (an
+  object, a set, bytes, NaN) is refused before capture.
 - Absent inputs ⇒ absent block; a capsule without variant attribution is the
   common case and stays byte-identical to pre-ADR-0116 capsules.
 
@@ -23,6 +25,7 @@ experiment id from one source is never paired with a variant id from another.
 from __future__ import annotations
 
 import logging
+import math
 import os
 from collections.abc import Mapping
 from datetime import datetime
@@ -45,6 +48,8 @@ _FIELD_KEYS = frozenset(
 )
 _ALLOWED_KEYS = _FIELD_KEYS | {"extensions"}
 _REQUIRED_KEYS = ("experiment_id", "variant_id", "assignment_source")
+#: Deepest nesting accepted inside ``extensions`` (keeps the walk bounded).
+_MAX_EXTENSIONS_DEPTH = 32
 
 VariantSource = Literal["cli-flag", "env-var", "sdk-arg"]
 
@@ -101,6 +106,62 @@ def _valid_rfc3339(value: str) -> bool:
     return parsed.tzinfo is not None
 
 
+def _plain_value(value: Any, where: str, source: VariantSource, depth: int) -> Any:
+    """*value* as plain JSON data (dict, list, str, int, float, bool, None), or raise.
+
+    ``capsule.yaml`` is written with ``yaml.dump``, which tags anything that is
+    not plain data (a tuple, an ``OrderedDict``, an enum, any object) as
+    ``!!python/...``; every reader parses the manifest with ``yaml.safe_load``,
+    which refuses those tags, so one such value made the whole capsule
+    unreadable. A tuple becomes a list and a ``str``/``int``/``float`` subclass
+    its base value (the same JSON); anything else is refused before capture.
+    """
+    if depth > _MAX_EXTENSIONS_DEPTH:
+        raise InvalidVariantAttributionError(
+            f"variant attribution 'extensions' is nested deeper than "
+            f"{_MAX_EXTENSIONS_DEPTH} levels (from {source})"
+        )
+    if value is None or type(value) is bool:
+        return value
+    if isinstance(value, str):
+        return str.__str__(value)
+    if isinstance(value, int) and not isinstance(value, bool):
+        return int(value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise InvalidVariantAttributionError(
+                f"variant attribution 'extensions' value at {where} is not a finite "
+                f"number (from {source})"
+            )
+        return float(value)
+    if isinstance(value, Mapping):
+        out: dict[str, Any] = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise InvalidVariantAttributionError(
+                    f"variant attribution 'extensions' keys must be strings; {where} has a "
+                    f"{type(key).__name__} key (from {source})"
+                )
+            plain_key = str.__str__(key)
+            out[plain_key] = _plain_value(item, f"{where}.{plain_key}", source, depth + 1)
+        return out
+    if isinstance(value, (list, tuple)):
+        return [
+            _plain_value(item, f"{where}[{i}]", source, depth + 1) for i, item in enumerate(value)
+        ]
+    raise InvalidVariantAttributionError(
+        f"variant attribution 'extensions' value at {where} is a {type(value).__name__}, "
+        f"not JSON data (a string, number, boolean, null, list or mapping) (from {source})"
+    )
+
+
+def _plain_extensions(extensions: Mapping[str, Any], source: VariantSource) -> dict[str, Any]:
+    """The caller's ``extensions`` mapping as plain JSON data (:func:`_plain_value`)."""
+    plain = _plain_value(extensions, "extensions", source, 0)
+    assert isinstance(plain, dict)  # a Mapping always yields a dict
+    return plain
+
+
 def _resolve_tier(
     fields: Mapping[str, Any], source: VariantSource
 ) -> VariantAttribution | None:
@@ -122,6 +183,8 @@ def _resolve_tier(
         raise InvalidVariantAttributionError(
             f"variant attribution 'extensions' must be a mapping (from {source})"
         )
+    if extensions is not None:
+        extensions = _plain_extensions(extensions, source)
     if not any(values.values()) and extensions is None:
         return None  # tier supplied nothing — fall through
 

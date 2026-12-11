@@ -1,0 +1,11 @@
+# Golden fixture (ADR-0152 NF-202): a checkpoint_digest that is not a sha256 digest.
+# The facet does not parse; `nova model chain verify` exits 2.
+run_id: 01J8AY7M7QM4YZ2K7N9DPBYM04
+facets:
+  model_provenance:
+    schema_version: 0.1.0
+    model_id: example-org/chat-8b
+    checkpoint_chain:
+      - stage: base
+        checkpoint_id: base-8b
+        checkpoint_digest: sha256:not-a-digest

@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
@@ -17,8 +17,30 @@ class LocalSigner:
     """Local ed25519 signer that satisfies the dsse_sign signer protocol."""
 
     def __init__(self, private_key_path: Path) -> None:
+        """Load an unencrypted ed25519 PEM key.
+
+        Raises:
+            OSError: the file cannot be read.
+            ValueError: it is not an unencrypted ed25519 private key in PEM
+                format (including a passphrase-protected key, and a key type
+                the installed ``cryptography`` cannot load). Every caller
+                reports ``OSError``/``ValueError`` as a clean error.
+        """
         with open(private_key_path, "rb") as fh:
-            key = serialization.load_pem_private_key(fh.read(), password=None)
+            data = fh.read()
+        try:
+            key = serialization.load_pem_private_key(data, password=None)
+        except TypeError as exc:
+            # cryptography raises TypeError for an encrypted key loaded without
+            # a password; callers only expect OSError/ValueError.
+            raise ValueError(
+                f"{private_key_path} is passphrase-protected; NovaFabric needs an "
+                "unencrypted ed25519 private key in PEM format"
+            ) from exc
+        except UnsupportedAlgorithm as exc:
+            raise ValueError(
+                f"{private_key_path} is not an ed25519 private key in PEM format"
+            ) from exc
         if not isinstance(key, Ed25519PrivateKey):
             raise ValueError(
                 f"{private_key_path} is not an ed25519 private key in PEM format"
@@ -97,8 +119,15 @@ def ensure_signing_key(private_key_path: Path) -> Path:
 
 
 def verify_with_pem(public_pem: bytes, pae_bytes: bytes, signature: bytes) -> bool:
-    """Verify a signature against PAE bytes using a PEM-encoded public key."""
-    pubkey = serialization.load_pem_public_key(public_pem)
+    """Verify a signature against PAE bytes using a PEM-encoded public key.
+
+    Raises ``ValueError`` for a key that is not an ed25519 public key in PEM
+    format, including a key type the installed ``cryptography`` cannot load.
+    """
+    try:
+        pubkey = serialization.load_pem_public_key(public_pem)
+    except UnsupportedAlgorithm as exc:
+        raise ValueError("public key is not ed25519") from exc
     if not isinstance(pubkey, Ed25519PublicKey):
         raise ValueError("public key is not ed25519")
     try:

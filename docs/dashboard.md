@@ -43,7 +43,7 @@ You choose:
 |---|---|
 | **Workload** (Python script, Python module, uv-managed project, pytest suite, other) | Fills **Command to capture** with a starting command you can edit. |
 | **Command to capture** | Your command, after `--`, with each argument shell-quoted. |
-| **Capture level** (experimental) | `NOVA_CAPTURE_LEVEL=<level>` before `nova capture` for any level other than `standard`. The capture level comes only from that variable (`nova policy capture-level get --help`). Today only `forensic` and `air_gapped` change capture (they keep tool payloads instead of digests); `minimal` behaves like `standard`, and `air_gapped` blocks no network call. |
+| **Capture level** (experimental) | `NOVA_CAPTURE_LEVEL=<level>` before `nova capture` for any level other than `standard`. The capture level comes only from that variable (`nova policy capture-level get --help`). Today only `forensic` and `air_gapped` change capture (they keep tool payloads instead of digests); `minimal` behaves like `standard`, and `air_gapped` blocks no network call. The Policy tab's **Capture Level Policy** panel shows the restart command for the level it was made for, and only while that level is selected. |
 | **Write the capsule where this server reads** | `--output-dir <dir>`, where `<dir>` is the capsule directory the server reports. Shown only when the server reports one; on by default. |
 | **More options** | `--timeout <seconds>` and `--environment <tag>` (development, test, staging, production). |
 
@@ -609,7 +609,9 @@ Collect runs while you investigate, then export them as **one** signed Evidence 
   the reason, and nothing is written. **Export anyway and record the omissions** proceeds and
   records the missing items in `curation.json`; there is no path that silently produces a
   smaller bundle. Cart kinds other than `run`/`capsule` (charts, diffs, lineage queries) have
-  no resolver yet and are reported as unresolved (**planned**).
+  no resolver yet and are reported as unresolved (**planned**). A reason from a file-system
+  error (a capsule deleted or unreadable at the read point) gives the error type and the
+  system's reason only, never the server's file path.
 - **Legal holds**: held runs export, and the bundle says so (`contains_held_evidence`, hold
   ids per item). The export never places, releases or changes a hold.
 - **Audited, or not exported**: each export appends an `evidence.export` entry to the
@@ -864,7 +866,7 @@ bars to filter (ADR-0234 D1 navigation) is **planned**.
 | Runs | Runs & Debug | v0.7 | Run list, search/filter, inspect capsule, validate, replay, verify; capsule tree, run lineage edges, secret scan (v0.46.0); **v0.64.0:** per-run **Forensics** timeline view (`/api/runs/{id}/forensics-timeline`, P5) + saved filter presets (E2); **v0.103.0 (experimental):** filter bar (`/api/filter/*`, ADR-0232/0233), full view state in the URL, capsule explorer with summary strip + **Integrity** and **Lineage** views — see [Runs view state](#dashboard-tabs-complete-inventory) |
 | Diff | Runs & Debug | v0.7 | N-run comparison (2–5), word-level diff, mutation badges; **experimental:** aligned A/B comparison with the first divergent step and the selected pair's fields side by side (see [Aligned comparison](#aligned-comparison-and-first-divergence-experimental)) |
 | Registry | Govern & Promote | v0.7 | Asset lifecycle: eval, promote, rollback, register, suggest-register, unregister |
-| Governance | Govern & Promote | v0.16.0 | Classify (EU AI Act/NIST/OMB), audit (6 profiles), export-examiner, policy sign |
+| Governance | Govern & Promote | v0.16.0 | Classify (EU AI Act/NIST/OMB), audit (6 profiles), export-examiner, policy sign. The audit, examiner, Annex IV and OWASP assurance panels name the run each result is for and show it only while the run field names that run |
 | Eval | Govern & Promote | v0.55.0 | Eval suites (`eval list`), run a suite (`eval run`), regression compare (`eval compare`) |
 | Risk | Govern & Promote | v0.55.0 | OWASP LLM assurance (`assure`), secret scan, failure attribution (`diagnose`), risk-tier classify, MCP scan. Each result card names its run and shows only while the Run ID field names that run; a failed vocabulary read says so |
 | Lineage | Provenance & Trust | v0.7 | Provenance / blast-radius / replay-chain DAG, interactive query, OpenLineage/PROV export |
@@ -875,13 +877,13 @@ bars to filter (ADR-0234 D1 navigation) is **planned**.
 | Evidence | Provenance & Trust | v0.9 | Bundle list, server-side verification (the `nova verify <bundle>.zip` verifier + TSR + Merkle), download |
 | Audit | Provenance & Trust | v0.7 | Dashboard mutation audit log, action-type filter |
 | Holds | Govern & Promote | v0.11 | Place/release legal holds, sidebar badge count |
-| Policy | Govern & Promote | v0.11 | Interactive OPA/Rego check, ALLOW/DENY badge, explain trace |
+| Policy | Govern & Promote | v0.11 | Interactive OPA/Rego check, ALLOW/DENY badge, explain trace. **Policy Explain** reports a missing audit log as an error, and says "No entries found" only when the whole log was searched; a search that stopped early says older entries were not searched |
 | Seal | Provenance & Trust | v0.13.0 | NovaSeal verify, Sigstore sign/verify, linked-envelope proposals, bypass; **v0.98.0:** trust-surface views — **Trust Radar** SVG glyph (ADR-0173) and **Redaction X-Ray** heat overlay + coverage meter (ADR-0174), reading `/api/runs/{run_id}/{trust-radar,redaction-xray}`. An unverifiable guarantee renders `n/a` (hollow tick, excluded from the claim polygon), never `fail`; the X-Ray shows paths and states only — never a field value |
 | Spine | Provenance & Trust | v0.56.0 | Accountability Spine: per-run energy receipts + conservation check (ADR-0093), append-only ledger verify (ADR-0094), structured safety case (ADR-0095) — read-only (`/api/runs/{id}/{energy,ledger,safety-case}`). Each card names the run it was loaded for and is hidden while the Run ID field names another run; the first 20 energy receipts are listed and the card says how many more there are |
-| Compliance | Compliance | v0.15.2 | GDPR RoPA, AI-SBOM, NIST RMF, CRA coverage, erasure, audit bundle/verify (8+ panels) |
-| Incidents | Compliance | v0.55.0 | EU AI Act Art. 73 incident records with a live reporting-deadline clock; open/list/transition/export (AIM, NIS2); per-row **Triage** panel (experimental) |
-| Capture | Runs & Debug | v0.7 | Capture matrix (4 runners + distributed + MCP/API proxies), adapters, recent capsules |
-| Infra | Platform | v0.12.6 | Phase 0–6 component status cards (NovaSeal, Collector, OCS, MetaDB, Lineage, …); **v0.64.0:** **Backups** card (`/api/infra/backups`, P7 — read-only manifest listing) + **Maintenance** card of idempotent confirm-gated safe mutations (reindex-runs / topology re-seed / KG rebuild, P8-P10) |
+| Compliance | Compliance | v0.15.2 | GDPR RoPA, AI-SBOM, NIST RMF, CRA coverage, erasure, audit bundle/verify (8+ panels). The C2PA, RoPA, tool-permission and NIS2 panels name the run each result is for and show it only while the run field names that run |
+| Incidents | Compliance | v0.55.0 | EU AI Act Art. 73 incident records with a live reporting-deadline clock; open/list/transition/export (AIM, NIS2); per-row **Triage** panel (experimental). A failed incident-store read is shown as an error, never as "No incidents recorded"; a list capped by the server says how many incidents exist |
+| Capture | Runs & Debug | v0.7 | Capture matrix (4 runners + distributed + MCP/API proxies), adapters, recent capsules (a failed read of them is shown as a failure, not hidden) |
+| Infra | Platform | v0.12.6 | Phase 0–6 component status cards (NovaSeal, Collector, OCS, MetaDB, Lineage, …); **v0.64.0:** **Backups** card (`/api/infra/backups`, P7 — read-only manifest listing) + **Maintenance** card of idempotent confirm-gated safe mutations (reindex-runs / topology re-seed / KG rebuild, P8-P10). **Storage Operations** names the bucket and endpoint an Object Lock result is for, and the run an inspection is for; each result shows only while its fields still hold those values |
 | Storage | Platform | v0.55.0 | WORM object-store stats/validate/inspect, manifest chain, collector status, gated DB upgrade + rebuild-metadata-db, system-card export |
 | Ops | Platform | v0.55.0 | Installation diagnostics (`doctor`), warm-daemon liveness (read-only), JWKS flush |
 | Admin | Platform | v0.7 | Token management, role management (API v0.14.3; UI partial), JWKS flush, new-run-id, DB ops. A failed reload keeps the tab (and an open issue-token dialog) under a "Refresh failed" warning; only a failed first load shows the error box |
@@ -895,9 +897,7 @@ throughput, evidence-inventory, policy-audit, seal-verification, release-compari
 **Compliance tab panels:** GDPR Art.30 RoPA, AI-SBOM (CycloneDX ML-BOM), NIST AI RMF, AI-SBOM
 coverage/CRA deadline, GDPR erasure request/status (real DEK destruction since
 ADR-0210, **experimental** — PII is unreadable afterwards only in capsules captured with `--pii-subject` (ADR-0314), `confirmed: true` required), audit coverage/bundle/verify, C2PA,
-RO-Crate, EU AI Act Art.12. The hub loads the run list once for the panels' run pickers: a failed
-read is shown as an error (never as "no runs"), and when the server has more runs than the first
-page the hub says how many the pickers list.
+RO-Crate, EU AI Act Art.12.
 
 **Governance tab panels:** risk classification, audit-profile coverage, examiner export, policy
 signing, regulatory vocabularies + manual classification + eval suites/run (v0.46.0).
@@ -969,7 +969,7 @@ complementary lenses on the same data — pick the right one for the task:
 | **Call-graph** | 2D layered (dagre) layout following the directed run → model → tool flow | Reading call direction/hierarchy |
 | **Treemap** | Rectangles with area proportional to agent count | Spotting the biggest clusters at a glance |
 | **Table** | Sortable, searchable exact list of clusters | Precise lookup; the anti-hairball |
-| **3D (experimental)** | Three.js orbit view (TV-5); labels appear on hover/selection, drawn with a font bundled in the viewer (JetBrains Mono, Latin subset; a label with characters outside it is not drawn, and nothing is fetched from the internet) | Spatial exploration (not default) |
+| **3D (experimental)** | Three.js orbit view (TV-5); labels appear on hover/selection, drawn with a font bundled in the viewer (JetBrains Mono, Latin subset; a label with characters outside it is not drawn, and nothing is fetched from the internet). The header names the window on the canvas; a snapshot that fails to load is reported with the window still shown | Spatial exploration (not default) |
 
 Graph modes provide on-screen **+ / − / Fit** zoom controls. Labels are
 decluttered — only large, hovered, or selected nodes are labeled — so the
@@ -1061,8 +1061,8 @@ The dashboard exposes the **majority** of the read-side and many of the write-si
 | List active legal holds | `nova hold list <registry>` | ✅ Holds tab (v0.11) | `GET /api/holds` — lists every registry in the hold store shared with `nova hold` (`$NOVAFABRIC_HOME/registries/`, plus holds still at the pre-unification `<capsule-dir>/../registries/` and `./.novafabric/registries/`); sidebar badge shows active count. A hold placed here blocks `nova retention` and `nova capsule delete` too. When a reload fails, the last list stays on screen under a "Refresh failed … may not be current" warning. |
 | Interactive policy check | *(no direct CLI equivalent — there is no `nova policy check`; the CLI surface is `nova policy test` for the Rego suite and `nova policy explain <decision-id>` for a past decision. Corrected 2026-08-01.)* | ✅ Policy tab (v0.11) | `POST /api/policy/check` — evaluates a `PolicyInput` (action, subject, resource) via the OPA engine and returns a `PolicyDecision`; large ALLOW/DENY badge + reason + metadata; yellow warning when OPA is not installed. **v0.12.7:** resource ref autocompletes `name@version` when kind = asset, or `run_id` when kind = capsule/replay; loads at mount from `GET /api/assets` and `GET /api/runs`. **v0.12.9 (DU-9):** Rego source textarea with 300 ms debounced client-side syntax check (missing `package`, unbalanced braces); advisory warning banner, does not block submission. **v0.13.2 (DC-5 Explain):** "explain" checkbox triggers `POST /api/policy/check` with `explain: true`; backend runs a second OPA subprocess with `--explain full --format pretty`; `trace_text` returned in `PolicyDecision`; decision result shows "show trace ↓" toggle that reveals a `max-h-64` scrollable monospace trace panel. **Scope:** checking the packaged policies needs `read`; submitting your own Rego source needs `admin` (403 otherwise), and every evaluation runs in a sandboxed `opa` (no server environment, no `opa.runtime`/`http.send`/`net.lookup_ip_addr`). |
 | Export GDPR Art.30 RoPA entry | `nova export-ropa <capsule> --output ropa.json` | ✅ Compliance tab → **GDPR Art.30 RoPA Export** (v0.37.0) | `POST /api/compliance/export/ropa` — optional `controller_name` / `controller_contact`; completeness badge + missing-fields list + JSON document display. |
-| Export AI-SBOM (CycloneDX 1.7) | `nova export-aibom <capsule> [--output aibom.json]` | ✅ Compliance tab → **AI-SBOM Export** (v0.37.0) | `POST /api/compliance/export/aibom` — component list (type/name/version/description), `serial_number`, `bom_format`. CycloneDX ML-BOM 1.7 (ECMA-424 2nd Edition) since v0.39.0. |
-| Export NIST AI RMF report | `nova export-nist-rmf <capsule> --output report.json` | ✅ Compliance tab → **NIST AI RMF Report** (v0.37.0) | `POST /api/compliance/export/nist-rmf` — GOVERN/MAP/MEASURE/MANAGE score bars, risk-level badge, missing-evidence list. |
+| Export AI-SBOM (CycloneDX 1.7) | `nova export-aibom <capsule> [--output aibom.json]` | ✅ Compliance tab → **AI-SBOM Export** (v0.37.0) | `POST /api/compliance/export/aibom` — component list (type/name/version/description), `serial_number`, `bom_format`. CycloneDX ML-BOM 1.7 (ECMA-424 2nd Edition) since v0.39.0. The result (or error) names its run and shows only while the Run ID field names that run; the HIPAA proof and RO-Crate panels behave the same way. |
+| Export NIST AI RMF report | `nova export-nist-rmf <capsule> --output report.json` | ✅ Compliance tab → **NIST AI RMF Report** (v0.37.0) | `POST /api/compliance/export/nist-rmf` — GOVERN/MAP/MEASURE/MANAGE score bars, risk-level badge, missing-evidence list. The report names its run and shows only while the Run ID field names that run. |
 | Check AIBOM coverage (CRA) | `nova aibom status [--capsules-dir <dir>]` | ✅ Compliance tab → **AI-SBOM Coverage Status** (v0.37.0) | `GET /api/aibom/status` — auto-loads on mount; total/covered/missing capsule counts, coverage progress bar, CRA deadline 2026-09-11. An `aibom.json` that is empty, corrupt or fails `nova aibom validate` does not count as covered. |
 | Execute GDPR Art.17 erasure | `nova pii erase <subject_id>` | ✅ Compliance tab → **GDPR Erasure Request** (**experimental**, ADR-0210) | `POST /api/compliance/erasure/request` — **real DEK destruction** (experimental — makes PII unreadable only in capsules captured with `--pii-subject`, ADR-0314; replaced the v0.18.0 no-op stub): persists the request in `$NOVAFABRIC_HOME/erasure.db`, then destroys the subject's AES-256-GCM DEK through the same `DEKStore.erase_subject` code path as the CLI. Safe-mutations gated — body must carry `confirmed: true` (400 otherwise, nothing mutated). Terminal states `COMPLETED` (receipt + `receipt_sha256`), `DEFERRED` (Art.17(3)(b) retention window, `earliest_erasure_at`), `HELD` (an active legal hold kept the DEK, GDPR Art.17(3)(e) → 409 `legal_hold_active`), `FAILED` (error receipt; unknown subject → `subject_not_found`). Duplicate request while one is PENDING re-attaches to it (idempotency + crash recovery). Both audit surfaces record the action hash-only (`subject_sha256`, never the raw subject). Gated only on crypto-shredding's own prerequisite (the DEK store loads; 409 `crypto_shred_unavailable` otherwise) — `NOVA_CAP003_ENABLED`, which governs the separate dual-object split, does not gate it. `GET /api/compliance/erasure/status` lists the persisted queue. The `/v0` server-mode mirror is **planned** (ADR-0210 D7), not implemented. |
 | Mocked replay (re-execute agent code, cache hits) | `nova replay <capsule> --mode mocked` | ❌ — | Mocked replay spawns the agent subprocess. That straddles Layer B/C; in v0.7 it is **CLI-only** until the sandbox model lands per ADR-0027. The Runs inspector's **Replay modes** view shows its contract, this capsule's replayability report and the exact command to copy — it does not start it (experimental). |
@@ -1527,7 +1527,9 @@ The **Collector** card's own detail list separates what ships from what does not
 `novafabric-hpc-hub` is listed under **Future design — not implemented**, because the binary is a
 stub that exits `1` (see `ROADMAP.md`), and the 100K events/sec / p99 < 200 ms figures are labelled a
 design target, not a measured result. When the server has no collector-status route, the card says
-"Collector status is not reported by this server" instead of checking forever.
+"Collector status is not reported by this server" instead of checking forever. Any other
+failed read (a server error, a network failure) is reported as a failed check; after a good check,
+the card keeps the last status and says it is from the last successful check.
 
 ---
 
@@ -1982,6 +1984,31 @@ labelled as not current. Panels that load their data with their own code rather
 than these shared paths (for example Home and the Infrastructure cards) do not
 follow this rule yet.
 
+**Failed and stale reads in panels with their own loading code.** Two rules apply
+to the panels below. **A failed read says so**: a network error, a 5xx answer, or a
+200 answer whose body says `ok: false` is never shown as an empty list, a zero count
+or "not found". **A result names what it was for**: a result made for one input (a
+run, a bucket, a level, a decision id) names that input and is shown only while the
+field still holds it, so it never passes for an answer about the value typed after it.
+
+| Tab → panel | A failed read | A result kept on screen |
+|---|---|---|
+| Runs → **Load more** | *Loading runs failed (…)* above the list; cleared by the next successful page | — |
+| Admin → tokens | A failed reload shows *Refresh failed (…)* with a retry button; an open one-time-token dialog stays open | — |
+| Holds | A failed refresh keeps the list and says it is from the last successful load | — |
+| Lineage | A failed reload keeps the graph and says how many edges it shows from the last successful load | — |
+| Risk | A failed vocabulary read says *Could not load the vocabularies (…)*, not that there are none | Each check's card names the run it ran for and shows only while that run is entered |
+| Compliance → AI-SBOM export, HIPAA proof, NIST RMF, RO-Crate, C2PA, RoPA, tool permissions, NIS2, audit, Annex IV, assurance, examiner | An error is shown only for the run it was for | Each result names its run (and, where it applies, the profile, deployment, incident or phase) and shows only while the fields still hold them |
+| Compliance → run pickers | *Could not load the run list (…)*; pickers list only the runs already known to the page | A capped list says how many runs exist |
+| Incidents | An `ok: false` answer is an error, not "No incidents recorded", and the sidebar count is left alone | A capped list says how many incidents exist |
+| Policy → **Policy Explain** | A missing audit log is an error | "No entries found" only after a whole-log search; a search that stopped early says older entries were not searched |
+| Policy → **Capture Level Policy** | — | The restart command names its level and shows only while that level is selected |
+| KG → **Multi-Layer Topology** | An `ok: false` answer without a reason still says the query failed | A failed refresh says the counts shown are from the last successful load |
+| Topology (3D view) | *Failed to load snapshot … — still showing window …* | The header names the window on the canvas; only the newest requested snapshot is applied |
+| Infra → **Collector** | A 404 says the server does not report the collector; any other failure says the check failed | After a good check, a failed one says the status shown is from the last successful check |
+| Infra → **Storage Operations** | — | The Object Lock result names its bucket and endpoint, and an inspection its run; each shows only while the fields still hold them |
+| Capture → **Recent capsules** | *Could not load the recent capsules (…)* instead of hiding the section | — |
+
 **Limits.** In-memory lists have a named maximum and drop their oldest entries,
 so a tab left open for hours does not grow without bound:
 
@@ -2157,6 +2184,12 @@ The dashboard exposes two topology views that are easy to confuse:
 
 **Re-ingest All** only updates the KG topology. It has no effect on the live Topology view.
 **Restarting `nova serve`** re-seeds the live Topology from disk. It does not change KuzuDB.
+
+If the Multi-Layer Topology query fails, the panel says so, also when the server's answer
+carries no reason. A **Refresh** whose request fails (the server cannot be reached, or the
+call errors) keeps the last counts on screen and says they are from the last successful
+load; a refresh the server answers with a failure (`ok: false`) clears the counts and shows
+only the failure.
 
 Full comparison with update-trigger matrix: [KG topology vs. Live Topology](./architecture.md#kg-topology-vs-live-topology).
 

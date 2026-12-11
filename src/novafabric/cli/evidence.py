@@ -33,6 +33,7 @@ from novafabric.evidence.completeness import (
     attest_completeness,
     compute_completeness,
 )
+from novafabric.evidence.intoto import CapsuleManifestMissingError
 from novafabric.evidence.reperformance import (
     NotAttestableError,
     ReperformanceAttestation,
@@ -131,7 +132,11 @@ def evidence_completeness_cmd(
         else:
             typer.echo(payload)
         return
-    envelope = attest_completeness(capsule_dir, assertion, _load_signer(key))
+    try:
+        envelope = attest_completeness(capsule_dir, assertion, _load_signer(key))
+    except CapsuleManifestMissingError as exc:
+        console.print(f"[red]✗[/red] {safe(exc)} — nothing was signed.")
+        raise typer.Exit(code=1) from exc
     path = output or Path("completeness.intoto.json")
     _write_output(path, json.dumps(envelope, indent=2) + "\n")
     console.print(f"[green]✓[/green] Signed completeness attestation: {safe(path)}")
@@ -280,7 +285,7 @@ def evidence_attest_replay_cmd(
     result = ReplayEngine(capsule_dir=capsule_dir, flags=flags, base_dir=base).run()
     try:
         attestation = build_reperformance_attestation(capsule_dir, result)
-    except NotAttestableError as exc:
+    except (NotAttestableError, CapsuleManifestMissingError) as exc:
         console.print(f"[red]✗[/red] {safe(exc)} — nothing was signed.")
         raise typer.Exit(code=1) from exc
     envelope = sign_reperformance(attestation, signer)

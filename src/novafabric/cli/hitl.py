@@ -53,7 +53,7 @@ from novafabric.hitl.decision_context import (
     receipts_for_turn,
     verify_decision_contexts,
 )
-from novafabric.hitl.handoff import check_handoff_signature, load_handoffs
+from novafabric.hitl.handoff import check_handoff_run, check_handoff_signature, load_handoffs
 from novafabric.hitl.override import load_overrides
 from novafabric.hitl.rationale import load_rationales
 
@@ -198,6 +198,11 @@ def _notice() -> None:
     console.print(f"[dim]{NOTICE}[/dim]", highlight=False)
 
 
+def _tristate(value: bool | None) -> str:
+    """A check result for the table: ``True`` / ``False``, or ``unchecked`` for ``None``."""
+    return "unchecked" if value is None else str(value)
+
+
 def _defects_json(defects: list[RecordDefect]) -> list[dict[str, Any]]:
     return [{"index": d.index, "error": d.error} for d in defects]
 
@@ -329,7 +334,9 @@ def context_verify(
     """Re-perform every decision-context receipt offline (fail-closed).
 
     Exit 0 all receipts re-perform; 1 any receipt is defective (dangling
-    turn_ref, context_root mismatch, duplicate, malformed); 2 nothing to check.
+    turn_ref, context_root mismatch, duplicate, a shown item rendered after
+    decided_at, a decided_by that did not author the human turn, malformed);
+    2 nothing to check. A check that could not be made prints 'unchecked'.
 
     \b
     Examples:
@@ -354,7 +361,9 @@ def context_verify(
             label = "[green]OK[/green]" if v.ok else "[red]DEFECTIVE[/red]"
             console.print(
                 f"  {label} [{v.index}] turn={escape(v.turn_ref)} resolves={v.turn_resolves} "
-                f"root_matches={v.root_matches} duplicate={v.duplicate_for_turn}",
+                f"root_matches={v.root_matches} duplicate={v.duplicate_for_turn} "
+                f"shown_before_decision={escape(_tristate(v.shown_before_decision))} "
+                f"decider_is_turn_author={escape(_tristate(v.decider_is_turn_author))}",
                 highlight=False,
             )
         _print_defects(result.defects, "decision_context")
@@ -472,9 +481,13 @@ def handoff_list(
 
     A sha256 sig is a reference to an external envelope and is reported
     reference_only (not verified here); a signer ref that is not
-    fingerprint-shaped leaves the key unbound. Exits 1 when a handoff is
-    malformed (including from_party == to_party), its turn_ref dangles, its
-    ed25519 signature is invalid, or its key contradicts the signer fingerprint.
+    fingerprint-shaped leaves the key unbound. Each handoff's run_binding
+    compares its signed run_id with the capsule's: bound, mismatch (it names
+    another run), unbound (no run_id; signed before it was required, a
+    warning) or unchecked (the capsule has no run_id). Exits 1 when a handoff
+    is malformed (including from_party == to_party), its turn_ref dangles, its
+    ed25519 signature is invalid, its key contradicts the signer fingerprint,
+    or its run_binding is mismatch.
 
     \b
     Examples:
@@ -484,16 +497,19 @@ def handoff_list(
     loaded = load_handoffs(cap)
     dangling = set(dangling_refs(facet, [r.turn_ref for _, r in loaded.records]))
     checks = {i: check_handoff_signature(r) for i, r in loaded.records}
+    runs = {i: check_handoff_run(r, cap.get("run_id")) for i, r in loaded.records}
     rows = [
         {
             "index": i,
             **r.model_dump(exclude_none=True),
             "turn_resolves": r.turn_ref not in dangling,
             "signature_check": checks[i].to_dict(),
+            "run_binding": runs[i],
         }
         for i, r in loaded.records
     ]
     bad_sig = any(not c.ok for c in checks.values())
+    bad_run = any(binding == "mismatch" for binding in runs.values())
     if as_json:
         _emit_json({"handoffs": rows, "defects": _defects_json(loaded.defects)})
     else:
@@ -502,16 +518,24 @@ def handoff_list(
             check = checks[i]
             flag = " [red]DANGLING turn_ref[/red]" if r.turn_ref in dangling else ""
             sig_label = "[green]" if check.ok else "[red]"
+            # Run-binding colour: only ``bound`` is green; ``unbound`` and
+            # ``unchecked`` are warnings, ``mismatch`` a failure. Constant style
+            # branches and an escaped value, so no capsule text is parsed as markup.
+            rb = runs[i]
             console.print(
                 f"  [{i}] turn={escape(r.turn_ref)} {escape(r.from_party)} -> "
                 f"{escape(r.to_party)} at={r.at} "
                 f"scope={','.join(r.scope)} reason={r.reason}{flag}\n"
-                f"      sig: {sig_label}{check.signature}[/] key_binding={check.key_binding}",
+                f"      sig: {sig_label}{check.signature}[/] key_binding={check.key_binding} "
+                "run_binding="
+                f"{'[green]' if rb == 'bound' else '[red]' if rb == 'mismatch' else '[yellow]'}"
+                f"{escape(rb)}[/]",
                 highlight=False,
             )
         _print_defects(loaded.defects, "handoff")
         _notice()
-    raise typer.Exit(EXIT_DEFECTIVE if dangling or loaded.defects or bad_sig else EXIT_OK)
+    failed = dangling or loaded.defects or bad_sig or bad_run
+    raise typer.Exit(EXIT_DEFECTIVE if failed else EXIT_OK)
 
 
 # ── acted-as ──────────────────────────────────────────────────────────────

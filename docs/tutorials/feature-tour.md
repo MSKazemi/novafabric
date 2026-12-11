@@ -743,7 +743,9 @@ Status — **experimental** (ADR-0314; per-subject encryption and `nova pii eras
 separate capability from the cap-003 split and do not read `NOVA_CAP003_ENABLED`). For a
 capsule captured with `--pii-subject`, the
 audit trail (hashes, signatures, lineage) survives while the subject's PII becomes
-undecryptable: readers show `[erased]`. PII in capsules captured without `--pii-subject`
+undecryptable: the Python envelope reader (`novafabric.pii.envelope`) shows `[erased]`,
+while `nova diff`, `nova search`, the API and the dashboard show the stored `[NFPII:v1:…]` token, which can
+no longer be opened. PII in capsules captured without `--pii-subject`
 is not encrypted and erasure does not affect it. Dashboard
 equivalents: the **Compliance** tab has a GDPR Erasure panel (which calls
 `/api/compliance/erasure/*`, the persisted queue of ADR-0210); the **Infra** tab has a
@@ -1427,7 +1429,8 @@ nova safety-case export /tmp/nova-tour/case.json --format nist-rmf --output nist
 
 The `annex-iv` renderer binds to the same 15 EU AI Act Annex IV element ids as
 `nova export-annex-iv`; `nist-rmf` renders the NIST AI RMF view. Honesty is
-structural throughout: a `CONTESTED` claim renders its reason, an `UNSUPPORTED`
+structural throughout: a `CONTESTED` or `UNKNOWN` claim renders its reason (or
+`no reason recorded` when it carries none), an `UNSUPPORTED`
 claim is never laundered to "compliant", residual risk defaults to
 `not-quantified` (the compiler refuses to reproduce the literature's disavowed
 illustrative figures as measurements), and backing states are driven mechanically by

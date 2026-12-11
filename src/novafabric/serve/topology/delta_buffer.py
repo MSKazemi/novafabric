@@ -111,25 +111,28 @@ class DeltaBuffer:
     def replay_since(self, checkpoint_id: int) -> list[dict[str, Any]]:
         """Return all events with seq > checkpoint_id within the 60-second window.
 
-        Returns an empty list if checkpoint_id is outside the retention window
-        (i.e., it is older than _WINDOW_SECONDS).
+        Returns an empty list if checkpoint_id is outside the retention window,
+        that is when any event after it has aged out of the window or been
+        evicted by the size bound: a replay with a hole in it would leave the
+        client's graph silently wrong, so it gets nothing and must reset.
+        ``checkpoint_id`` 0 asks for everything still retained.
         """
         now = time.monotonic()
         cutoff = now - self._WINDOW_SECONDS
 
         with self._lock:
-            # Find the oldest stored event; if the checkpoint is before the window start,
-            # return empty (gap too large — client must do a full reset).
-            if self._deque and checkpoint_id > 0:
-                oldest = self._deque[0]
-                if oldest.enqueued_at < cutoff and oldest.seq > checkpoint_id:
-                    return []
-
-            return [
+            replay = [
                 se.event
                 for se in self._deque
                 if se.seq > checkpoint_id and se.enqueued_at >= cutoff
             ]
+            # Seqs are contiguous, so the replay is complete only when it starts
+            # right after the checkpoint. Comparing against the oldest *stored*
+            # event alone missed both holes: events aged out but still stored
+            # behind an older one, and events the size bound already evicted.
+            if checkpoint_id > 0 and replay and replay[0]["seq"] != checkpoint_id + 1:
+                return []
+            return replay
 
     @property
     def latest_seq(self) -> int:

@@ -1103,12 +1103,62 @@ def test_falsy_values_count_as_unset(deployment: dict[str, Path]) -> None:
     assert _only_auth_tls(_run(deployment)).status == "PASS"  # type: ignore[attr-defined]
 
 
-def test_an_unknown_mode_warns(deployment: dict[str, Path]) -> None:
+def test_an_unknown_mode_fails(deployment: dict[str, Path]) -> None:
+    # A81: the entrypoint exits 2 on an unknown NOVA_MODE, so this is a FAIL.
     _compose_nova(deployment, environment="      NOVA_MODE: kiosk\n")
     check = _only_auth_tls(_run(deployment))
-    assert check.status == "WARN"  # type: ignore[attr-defined]
-    assert "NOVA_MODE" in check.detail  # type: ignore[attr-defined]
+    assert check.status == "FAIL"  # type: ignore[attr-defined]
+    assert "unknown NOVA_MODE" in check.detail  # type: ignore[attr-defined]
     assert "kiosk" not in cp.render(_run(deployment))  # a value is never printed
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "      NOVA_MODE: Server\n",  # case: the entrypoint compares as is
+        "      NOVA_MODE: SERVER\n",
+        '      NOVA_MODE: "server "\n',  # a quoted trailing space reaches the container
+        "      NOVA_MODE: ' dashboard'\n",
+        "      - NOVA_MODE=sever\n",
+    ],
+)
+def test_a_mode_the_entrypoint_refuses_fails_without_trimming(
+    deployment: dict[str, Path], line: str
+) -> None:
+    # It used to strip the value and only warn; the image exits 2 on each of these.
+    _compose_nova(deployment, environment=line)
+    check = _only_auth_tls(_run(deployment))
+    assert check.status == "FAIL", check  # type: ignore[attr-defined]
+    assert "unknown NOVA_MODE" in check.detail  # type: ignore[attr-defined]
+    assert "'dashboard' or 'server' (unset means dashboard)" in check.detail  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    "environment",
+    [
+        "",  # unset: the entrypoint's default
+        '      NOVA_MODE: ""\n',  # empty: ${NOVA_MODE:-dashboard} means dashboard too
+        "      NOVA_MODE: dashboard\n",
+        "      NOVA_MODE:   dashboard   # plain YAML scalars carry no surrounding spaces\n",
+    ],
+)
+def test_unset_empty_and_exact_dashboard_are_dashboard(
+    deployment: dict[str, Path], environment: str
+) -> None:
+    _compose_nova(deployment, environment=environment)
+    check = _only_auth_tls(_run(deployment))
+    assert check.status == "PASS", check  # type: ignore[attr-defined]
+    assert "unknown NOVA_MODE" not in check.detail  # type: ignore[attr-defined]
+
+
+def test_an_unknown_mode_from_the_env_file_fails(deployment: dict[str, Path]) -> None:
+    _compose_nova(deployment, environment="      - NOVA_MODE=${NOVA_MODE:-dashboard}\n")
+    env = deployment["env"]
+    env.write_text(f"NOVA_POSTGRES_PASSWORD={GOOD_SECRET}\nNOVA_MODE=Server\n", encoding="utf-8")
+    env.chmod(0o600)
+    check = _only_auth_tls(_run(deployment))
+    assert check.status == "FAIL"  # type: ignore[attr-defined]
+    assert "unknown NOVA_MODE" in check.detail  # type: ignore[attr-defined]
 
 
 def test_settings_resolve_from_env_file_shell_and_pass_through(deployment: dict[str, Path]) -> None:

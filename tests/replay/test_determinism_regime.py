@@ -149,29 +149,38 @@ def test_the_shipped_determinism_classifier_still_exists() -> None:
 
     That classifier (ADR-0094 B, `nova replay --certify`) answers "was this replay
     reproducible?" from an executed replay and outcome digests, reading
-    `model_digest` / `seed` / `lock_mode`. This module answers the earlier
-    question — "was the original run's *sampling* regime deterministic?" — from
-    the capsule alone, and reads temperature, which the classifier does not.
+    `model_digest` / `seed` / `temperature` / `lock_mode`. It asks only that a
+    temperature be *recorded* (finite, the same on every call): the schema says
+    an *unpinned* temperature precludes BIT_EXACT. This module answers the
+    earlier question — "was the original run's *sampling* regime deterministic?"
+    — from the capsule alone, and also judges the temperature's *value*.
 
-    If the classifier ever grows temperature awareness, these two overlap and one
-    should absorb the other. This test exists so that becomes a decision rather
-    than a silent duplication.
+    The split is pinned here so that moving the value judgement into the
+    classifier (which changes what a signed ReplayAttestation asserts) is a
+    decision rather than a silent duplication.
     """
     from novafabric.evidence.replay_attestation import (
-        _is_fully_pinned,
+        PinnedBlock,
+        PinnedEnv,
+        PinnedModel,
         classify_determinism,
-        pinned_block_from_capsule,
     )
 
-    assert callable(classify_determinism)
-    assert callable(pinned_block_from_capsule)
+    def _pinned(temperature: float | None) -> PinnedBlock:
+        return PinnedBlock(
+            model=PinnedModel(
+                request_model="m",
+                response_model="m",
+                model_digest="sha256:" + "2c" * 32,
+                seed=42,
+                temperature=temperature,
+                top_p=1.0,
+            ),
+            env=PinnedEnv(lock_mode="deterministic"),
+        )
 
-    import inspect
-
-    source = inspect.getsource(_is_fully_pinned)
-    assert "temperature" not in source, (
-        "the shipped classifier now considers temperature, which is what "
-        "replay/determinism.py was written to add. Reconcile them — folding one "
-        "into the other changes what a signed ReplayAttestation asserts, so it "
-        "needs an ADR, but they must not both quietly assess the same thing."
-    )
+    digest = "abc123"
+    # recorded but non-zero: the classifier does not judge the value ...
+    assert classify_determinism(digest, digest, _pinned(1.2)) == "BIT_EXACT"
+    # ... but an unrecorded temperature is an unpinned one.
+    assert classify_determinism(digest, digest, _pinned(None)) == "NON_DETERMINISTIC"

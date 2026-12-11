@@ -52,12 +52,12 @@ def impact(
     from novafabric.supplychain.toolschema.impact import compute_schema_impact
 
     if not document.exists():
-        err_console.print(f"[red]Document not found:[/red] {document}")
+        err_console.print(f"[red]Document not found:[/red] {escape(str(document))}")
         raise typer.Exit(2)
     try:
         doc = json.loads(document.read_text())
     except (ValueError, OSError, RecursionError) as exc:
-        err_console.print(f"[red]Could not read document:[/red] {exc}")
+        err_console.print(f"[red]Could not read document:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict) or not isinstance(doc.get("tool_calls"), list):
         err_console.print("[red]Document must be an object with a 'tool_calls' list.[/red]")
@@ -70,7 +70,7 @@ def impact(
             tool_calls=doc["tool_calls"],
         )
     except (ValueError, TypeError, RecursionError) as exc:
-        err_console.print(f"[red]Invalid impact input:[/red] {exc}")
+        err_console.print(f"[red]Invalid impact input:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
     if json_out:
@@ -78,15 +78,18 @@ def impact(
         raise typer.Exit(0)
 
     n_broken = len(report.broken_run_ids)
-    head = (
-        f"[red]{n_broken} run(s) break[/red]" if n_broken else "[green]no runs break[/green]"
-    )
+    if n_broken:
+        head = f"[red]{n_broken} run(s) break[/red]"
+    elif report.checked:
+        head = "[green]no runs break[/green]"
+    else:
+        head = "[yellow]nothing checked[/yellow]"
     console.print(
-        f"Tool-schema impact for {report.tool_id or '(unnamed tool)'} — {head} "
+        f"Tool-schema impact for {escape(report.tool_id or '(unnamed tool)')} — {head} "
         f"of {report.checked} checked (evidence, not a gate)"
     )
     for b in report.broken_run_ids:
-        console.print(f"  {escape(b.run_id)}: {escape(', '.join(b.failing_paths))}")
+        console.print(f"  {escape(b.run_id)}: {escape(', '.join(b.failing_paths))}", soft_wrap=True)
     if report.unresolved_run_ids:
         console.print(
             f"[yellow]{len(report.unresolved_run_ids)} run(s) could not be checked[/yellow] "
@@ -146,12 +149,14 @@ def track(
     loaded: dict[str, object] = {}
     for label, path in (("--from-schema", from_schema), ("--to-schema", to_schema)):
         if not path.exists():
-            err_console.print(f"[red]Schema not found ({label}):[/red] {path}")
+            err_console.print(
+                f"[red]Schema not found ({label}):[/red] {escape(str(path))}", soft_wrap=True
+            )
             raise typer.Exit(2)
         try:
             loaded[label] = json.loads(path.read_text())
         except (ValueError, OSError, RecursionError) as exc:
-            err_console.print(f"[red]Could not read {label}:[/red] {exc}")
+            err_console.print(f"[red]Could not read {label}:[/red] {escape(str(exc))}")
             raise typer.Exit(2) from exc
 
     try:
@@ -162,7 +167,7 @@ def track(
             max_diff_entries=max_diff,
         )
     except ToolSchemaChangeError as exc:
-        err_console.print(f"[red]Could not classify:[/red] {exc}")
+        err_console.print(f"[red]Could not classify:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
     if json_out:
@@ -176,20 +181,20 @@ def track(
         "additive": "green",
     }[change.change_class]
     console.print(
-        f"Tool-schema change — {change.tool_id}: "
+        f"Tool-schema change — {escape(change.tool_id)}: "
         f"[{colour}]{change.change_class}[/{colour}]\n"
         f"  {change.from_schema_digest[:14]}… -> {change.to_schema_digest[:14]}…"
     )
     for entry in change.diff:
         detail = f" ({entry.was} -> {entry.now})" if entry.was or entry.now else ""
-        console.print(f"    {entry.op}: {entry.path}{detail}")
+        console.print(escape(f"    {entry.op}: {entry.path}{detail}"), soft_wrap=True)
     if change.diff_truncated:
         console.print(
             f"  [dim]showing {len(change.diff)} of {change.diff_total} difference(s); "
             "the class is computed over all of them[/dim]"
         )
     if change.reason:
-        console.print(f"  [dim]{change.reason}[/dim]")
+        console.print(f"  [dim]{escape(change.reason)}[/dim]")
 
     raise typer.Exit(0)
 
@@ -253,26 +258,28 @@ def deprecations(
             successor=successor,
         )
     except ToolDeprecationError as exc:
-        err_console.print(f"[red]Could not build the deprecation record:[/red] {exc}")
+        err_console.print(f"[red]Could not build the deprecation record:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
     if json_out:
         print(json.dumps(record.model_dump(exclude_none=True), indent=2))
         raise typer.Exit(0)
 
+    successor_text = f", successor {record.successor}" if record.successor else ""
     console.print(
-        f"Tool deprecation — {record.tool_id} @ {record.deprecated_version} "
-        f"(retired {record.deprecated_at})"
-        + (f", successor {record.successor}" if record.successor else "")
+        escape(
+            f"Tool deprecation — {record.tool_id} @ {record.deprecated_version} "
+            f"(retired {record.deprecated_at}){successor_text}"
+        )
     )
     console.print(
         f"  {len(record.dependent_run_ids)} run(s) pinned to it, "
         f"of {record.capsules_scanned} capsule(s) scanned"
     )
     for run_id in record.dependent_run_ids:
-        console.print(f"    [red]pinned[/red] {run_id}")
+        console.print(f"    [red]pinned[/red] {escape(run_id)}")
     for run_id in record.unknown_version_run_ids:
-        console.print(f"    [yellow]unknown version[/yellow] {run_id}")
+        console.print(f"    [yellow]unknown version[/yellow] {escape(run_id)}")
     if record.unknown_version_run_ids:
         console.print(
             "  [dim]a recorded version of 'unknown' can be neither confirmed nor cleared[/dim]"

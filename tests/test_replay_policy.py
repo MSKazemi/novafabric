@@ -64,11 +64,13 @@ def test_tool_override_takes_precedence() -> None:
 
 def test_legacy_action_shape_is_enforced_like_allow() -> None:
     """`action: replay|refuse` maps to `allow: true|false` in the table the
-    replayed process enforces; another action is ignored, never guessed at."""
+    replayed process enforces. Another action refuses the whole file (A71,
+    tests/replay/test_replay_policy_allow_bool.py); an entry with neither is
+    ignored (test_override_with_neither_allow_nor_action_is_not_applied)."""
     policy = {"tool_overrides": [
         {"tool_name": "a", "action": "replay"},
         {"tool_name": "b", "action": "refuse"},
-        {"tool_name": "c", "action": "mock"},
+        {"tool_name": "c"},
     ]}
     table = PolicyEvaluator(policy, ReplayFlags()).tool_policy_table()
     assert table == {"overrides": {"a": {"allow": True}, "b": {"allow": False}}}

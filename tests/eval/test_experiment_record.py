@@ -227,6 +227,81 @@ def test_load_corrupt_record_raises(tmp_path: Path) -> None:
         load_experiment("01HXAY7M7QM4YZ2K7N9DPBYK2W", tmp_path)
 
 
+def test_save_does_not_write_through_a_dangling_link(tmp_path: Path) -> None:
+    """exists() is False for a dangling link, so write_text wrote to its target."""
+    final = finalize_experiment(_running())
+    target = tmp_path / "outside.json"
+    store = tmp_path / "store"
+    store.mkdir()
+    (store / f"{final.experiment_id}.json").symlink_to(target)
+    with pytest.raises(ExperimentExistsError):
+        save_experiment(final, store)
+    assert not target.exists()
+
+
+def test_save_into_an_unwritable_place_is_an_experiment_error(tmp_path: Path) -> None:
+    final = finalize_experiment(_running())
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("x")
+    with pytest.raises(ExperimentError) as excinfo:
+        save_experiment(final, blocker / "store")
+    assert not isinstance(excinfo.value, ExperimentExistsError)
+    assert "cannot create experiment store" in str(excinfo.value)
+
+
+def test_a_store_path_that_is_a_file_is_not_reported_as_an_existing_experiment(
+    tmp_path: Path,
+) -> None:
+    final = finalize_experiment(_running())
+    blocker = tmp_path / "store"
+    blocker.write_text("x")
+    with pytest.raises(ExperimentError) as excinfo:
+        save_experiment(final, blocker)
+    assert not isinstance(excinfo.value, ExperimentExistsError)
+    assert "cannot create experiment store" in str(excinfo.value)
+
+
+def test_saved_record_is_byte_identical_to_the_old_format(tmp_path: Path) -> None:
+    final = finalize_experiment(_running())
+    path = save_experiment(final, tmp_path)
+    expected = json.dumps(final.model_dump(mode="json", exclude_none=True), indent=2) + "\n"
+    assert path.read_text(encoding="utf-8") == expected
+
+
+def test_load_non_utf8_record_is_an_experiment_error(tmp_path: Path) -> None:
+    """UnicodeDecodeError is a ValueError, not OSError: it escaped as a traceback."""
+    (tmp_path / "01HXAY7M7QM4YZ2K7N9DPBYK2W.json").write_bytes(b'{"x": "\xff"}')
+    with pytest.raises(ExperimentError, match="not UTF-8"):
+        load_experiment("01HXAY7M7QM4YZ2K7N9DPBYK2W", tmp_path)
+
+
+def test_list_with_a_non_utf8_record_is_an_experiment_error(tmp_path: Path) -> None:
+    (tmp_path / "01HXAY7M7QM4YZ2K7N9DPBYK2W.json").write_bytes(b"\xff\xfe")
+    with pytest.raises(ExperimentError, match="not UTF-8"):
+        list_experiments(tmp_path)
+
+
+def test_cli_show_non_utf8_record_exits_cleanly(tmp_path: Path) -> None:
+    from typer.testing import CliRunner
+
+    from novafabric.cli.main import app
+
+    (tmp_path / "01HXAY7M7QM4YZ2K7N9DPBYK2W.json").write_bytes(b"\xff\xfe")
+    result = CliRunner().invoke(
+        app,
+        [
+            "experiment",
+            "show",
+            "01HXAY7M7QM4YZ2K7N9DPBYK2W",
+            "--experiments-dir",
+            str(tmp_path),
+        ],
+    )
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert result.exit_code == 2, result.output
+    assert "not UTF-8" in result.output
+
+
 def test_list_experiments_sorted_and_empty(tmp_path: Path) -> None:
     assert list_experiments(tmp_path / "absent") == []
     first = finalize_experiment(_running(created_at="2026-07-15T00:00:01+00:00"))

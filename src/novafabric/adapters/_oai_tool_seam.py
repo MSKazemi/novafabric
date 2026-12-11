@@ -10,6 +10,10 @@ Unlike Google ADK, the Agents SDK documents **no** way to skip a tool.
 surface, the seam fails safe:
 
 * a tool whose ``on_invoke_tool`` is not callable is returned unchanged;
+* around the SDK's own invoker the seam is a generated subclass of the SDK's
+  invoker class (:func:`_seam_invoker`), so the SDK's ``isinstance`` checks --
+  approval argument preparation for a callable ``needs_approval``,
+  ``FunctionTool.__wrapped__`` -- answer as they would for the unwrapped tool;
 * the invoker delegates to the SDK's own invoker for every attribute it does
   not define (``prepare_arguments``, the sync marker, ``__wrapped__`` lookups)
   and re-wraps itself when the SDK rebinds it to a copied tool;
@@ -291,7 +295,8 @@ class _SeamInvoker:
         self._config = config
         self._tool = tool
         #: The user's function, read from the tool *before* its invoker was
-        #: replaced (afterwards the SDK's ``__wrapped__`` raises).
+        #: replaced (afterwards the SDK's ``__wrapped__`` raises unless the seam
+        #: is the SDK-class subclass built by :func:`_seam_invoker`).
         self._func = func
         setattr(self, _MARKER, True)
 
@@ -311,7 +316,9 @@ class _SeamInvoker:
         if inner is self._inner:
             self._tool = function_tool
             return self
-        return _SeamInvoker(inner, self._config, function_tool, self._func)
+        seam = _seam_invoker(inner, self._config, function_tool, self._func)
+        # None: the copy keeps the SDK's own invoker, so its approval checks hold.
+        return inner if seam is None else seam
 
     async def __call__(self, context: Any, arguments_json: Any) -> Any:
         handler = _handler
@@ -331,6 +338,79 @@ class _SeamInvoker:
             raise
         handler.after(context, result)
         return result
+
+
+#: The SDK's own invoker class, by module and name (``agents.tool``, 0.24.0).
+_SDK_INVOKER = ("agents.tool", "_FailureHandlingFunctionToolInvoker")
+#: Generated seam classes, one per SDK invoker class.
+_SDK_SEAM_CLASSES: dict[type, type] = {}
+_SDK_SEAM_LOCK = threading.Lock()
+
+
+def _sdk_seam_class(cls: type) -> type:
+    """A subclass of the SDK invoker class *cls* with the seam's methods first."""
+    with _SDK_SEAM_LOCK:
+        seam_cls = _SDK_SEAM_CLASSES.get(cls)
+        if seam_cls is None:
+            seam_cls = type("_SeamInvoker", (_SeamInvoker, cls), {"__module__": __name__})
+            _SDK_SEAM_CLASSES[cls] = seam_cls
+        return seam_cls
+
+
+def _seam_invoker(inner: Any, config: _Config, tool: Any, func: Any) -> _SeamInvoker | None:
+    """The seam around *inner*, still an instance of the SDK's invoker class.
+
+    The SDK decides by ``isinstance(on_invoke_tool, _FailureHandlingFunctionToolInvoker)``
+    whether it may prepare a call's arguments for a callable ``needs_approval``
+    (``util/_approvals.py``): only then does it check that validation leaves the
+    arguments unchanged, and require approval when it does not or cannot tell
+    (validators, coercion such as ``"5"`` to ``5``). A plain wrapper fails that check,
+    so the policy saw the raw arguments and a call the unwrapped tool would pause for
+    approval could run without it. The SDK also reads ``FunctionTool.__wrapped__``
+    through the same check. So the seam around the SDK's own invoker is a generated
+    subclass of that class carrying a copy of its state: the SDK's methods
+    (``prepare_arguments``, ``_get_wrapped_callable``) work unchanged, the seam's
+    ``__call__`` and rebinding come first, and the call still goes through *inner*.
+    Any other invoker gets the plain :class:`_SeamInvoker`.
+
+    Returns ``None`` -- leave the tool unwrapped -- when *inner* is an SDK invoker
+    (or a subclass of one), the subclass cannot be built, and the tool has a
+    callable ``needs_approval``: the plain seam would fail the SDK's check and
+    re-open the gap above, so approval wins over capture. When the observer of
+    unwrapped function tools is installed, it still sees the call.
+    """
+    cls = type(inner)
+    if not _is_sdk_invoker(cls):
+        return _SeamInvoker(inner, config, tool, func)
+    if isinstance(getattr(inner, "__dict__", None), dict):
+        try:
+            seam: _SeamInvoker = object.__new__(_sdk_seam_class(cls))
+            seam.__dict__.update(vars(inner))
+            _SeamInvoker.__init__(seam, inner, config, tool, func)
+            return seam
+        except Exception:  # noqa: BLE001 -- fail safe, below
+            _log.warning(
+                "novafabric: could not build the Agents SDK seam as a subclass of the "
+                "SDK invoker",
+                exc_info=True,
+            )
+    if callable(getattr(tool, "needs_approval", None)):
+        _log.warning(
+            "novafabric: Agents SDK tool %r left unwrapped so its callable "
+            "needs_approval keeps the SDK's argument checks; its calls are not "
+            "routed through the seam",
+            str(getattr(tool, "name", "") or ""),
+        )
+        return None
+    return _SeamInvoker(inner, config, tool, func)
+
+
+def _is_sdk_invoker(cls: type) -> bool:
+    """Whether *cls* is the SDK's invoker class or a subclass of it (by name, no import)."""
+    return any(
+        (getattr(base, "__module__", None), getattr(base, "__name__", None)) == _SDK_INVOKER
+        for base in getattr(cls, "__mro__", (cls,))
+    )
 
 
 class _Config:
@@ -359,8 +439,10 @@ def wrap_tools(
 
     Each wrapped tool is a **copy**; the originals are not touched. Tools that
     are not ``FunctionTool`` instances (hosted tools, MCP servers, ...), tools
-    already wrapped, and tools whose ``on_invoke_tool`` is not callable are
-    returned as they are, and keep running live in a replay.
+    already wrapped, tools whose ``on_invoke_tool`` is not callable, and tools
+    with a callable ``needs_approval`` the seam cannot wrap without losing the
+    SDK's approval checks (see :func:`_seam_invoker`) are returned as they are,
+    and keep running live in a replay.
 
     ``mutation_classes`` maps a tool name to one of ``codec.MUTATION_CLASSES``
     (declared in the workload's own code, never read from a capsule); the
@@ -381,7 +463,11 @@ def wrap_tools(
             continue
         wrapped = copy.copy(tool)
         func = _wrapped_callable(wrapped)
-        wrapped.on_invoke_tool = _SeamInvoker(wrapped.on_invoke_tool, config, wrapped, func)
+        seam = _seam_invoker(wrapped.on_invoke_tool, config, wrapped, func)
+        if seam is None:
+            out.append(tool)  # see _seam_invoker: approval checks over capture
+            continue
+        wrapped.on_invoke_tool = seam
         out.append(wrapped)
     return out
 

@@ -73,6 +73,7 @@ eval_app = typer.Typer(
 from novafabric.cli.eval_card import card_app, score_app  # noqa: E402
 from novafabric.cli.eval_contamination import contamination_check_cmd  # noqa: E402
 from novafabric.cli.eval_cost import eval_cost_cmd  # noqa: E402
+from novafabric.cli.eval_dataset_version import dataset_version_app  # noqa: E402
 from novafabric.cli.eval_inter_rater import eval_inter_rater_cmd  # noqa: E402
 from novafabric.cli.eval_interop import export_inspect_cmd, import_inspect_cmd  # noqa: E402
 from novafabric.cli.eval_offline import offline_cmd  # noqa: E402
@@ -89,6 +90,8 @@ eval_app.command("export-inspect")(export_inspect_cmd)
 eval_app.command("cost")(eval_cost_cmd)
 # NF-224 (ADR-0154): human inter-rater agreement over the capsule's scores.
 eval_app.command("inter-rater")(eval_inter_rater_cmd)
+# NF-226 (ADR-0154): dataset-version chain integrity (split-swap detection).
+eval_app.add_typer(dataset_version_app, name="dataset-version")
 
 
 @eval_app.command("agent")

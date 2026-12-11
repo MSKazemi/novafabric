@@ -345,7 +345,7 @@ def replay_cmd(
     try:
         capsule = resolve_capsule_ref(capsule)
     except CapsuleRefError as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from exc
     from novafabric._capsule_incomplete import incomplete_capsule_warning  # noqa: PLC0415
 
@@ -398,13 +398,19 @@ def replay_cmd(
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=EXIT_ENVIRONMENT_MISMATCH) from exc
     except InterventionError as exc:
-        console.print(f"[red]✗ Intervention error:[/red] {exc}")
+        console.print(f"[red]✗ Intervention error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
 
     if result.status == "dry_run":
         dry_report_path = base / result.replay_id / "dry_run_report.txt"
         if dry_report_path.exists():
-            console.print(dry_report_path.read_text(), end="")
+            console.print(
+                dry_report_path.read_text(),
+                end="",
+                markup=False,
+                highlight=False,
+                soft_wrap=True,  # print the report as written, never re-wrapped
+            )
         _print_capsule_seal(result.capsule_seal)
         if result.error is not None:
             # The real run would refuse this capsule: fail the dry run too.
@@ -414,8 +420,9 @@ def replay_cmd(
     status_icon = "[green]✓[/green]" if result.status == "success" else "[red]✗[/red]"
     result_path = base / result.replay_id
     console.print(
-        f"{status_icon} Replay written: {result_path}  "
-        f"(replay_id={result.replay_id}  mode={result.mode})"
+        f"{status_icon} Replay written: {escape(str(result_path))}  "
+        f"(replay_id={result.replay_id}  mode={result.mode})",
+        soft_wrap=True,
     )
 
     _print_capsule_seal(result.capsule_seal)
@@ -532,7 +539,7 @@ def replay_cmd(
 
     if result.env_warnings:
         for w in result.env_warnings:
-            console.print(f"  [yellow]⚠ {w.get('message', '')}[/yellow]")
+            console.print(f"  [yellow]⚠ {escape(str(w.get('message', '')))}[/yellow]")
 
     if result.fidelity is not None:
         _print_fidelity(result.fidelity)
@@ -542,7 +549,7 @@ def replay_cmd(
     ):
         console.print(
             "  [yellow]⚠ substitution not delivered to the re-executed workload: "
-            f"{result.intervention.get('substitution_note', '')}[/yellow]",
+            f"{escape(str(result.intervention.get('substitution_note', '')))}[/yellow]",
             highlight=False,
         )
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -82,19 +83,95 @@ def upsert_run(conn: sqlite3.Connection, summary: dict[str, Any]) -> None:
     )
 
 
+@dataclass(frozen=True)
+class RunsIndexResult:
+    """What one :func:`index_runs` scan did."""
+
+    #: Rows inserted or refreshed.
+    inserted: int
+    #: Capsules skipped because another capsule already holds their run_id.
+    conflicts: int
+
+
+#: (run_id, capsule dir name) pairs already warned about, so the watcher's
+#: poll (every few seconds) logs a standing conflict once, not on every pass.
+_WARNED_CONFLICTS: set[tuple[str, str]] = set()
+_WARNED_CONFLICTS_MAX = 4096
+
+
+def _warn_conflict(run_id: str, holder: str, skipped: str) -> None:
+    key = (run_id, skipped)
+    if key in _WARNED_CONFLICTS:
+        return
+    if len(_WARNED_CONFLICTS) >= _WARNED_CONFLICTS_MAX:
+        _WARNED_CONFLICTS.clear()
+    _WARNED_CONFLICTS.add(key)
+    # Directory names only, never full paths.
+    logger.warning(
+        "runs index: skipped capsule %s: run_id %s is already held by capsule %s",
+        skipped,
+        run_id,
+        holder,
+    )
+
+
+def _row_owner(capsule_path: object) -> Path | None:
+    """The capsule dir holding a row, or ``None`` when it is unknown or gone.
+
+    A row whose capsule no longer exists (moved or deleted out of band) holds
+    nothing: the capsule now carrying that run_id may take it over.
+    """
+    if not isinstance(capsule_path, str) or not capsule_path:
+        return None
+    path = Path(capsule_path)
+    try:
+        return path.resolve() if path.is_dir() else None
+    except OSError:
+        return None
+
+
+def _held_under_name(capsule_path: object, name: str) -> bool:
+    """Whether a row's stored capsule dir is named *name* (or names no dir at all)."""
+    if not isinstance(capsule_path, str) or not capsule_path:
+        return True  # an older row with no path: keep the O(new) skip
+    return Path(capsule_path).name == name
+
+
 def build_runs_index(
     capsule_dir: Path,
     conn: sqlite3.Connection,
     *,
     incremental: bool = True,
 ) -> int:
+    """Populate runs_cache from the capsule filesystem; return rows inserted.
+
+    See :func:`index_runs`, which also reports run_id conflicts.
+    """
+    return index_runs(capsule_dir, conn, incremental=incremental).inserted
+
+
+def index_runs(
+    capsule_dir: Path,
+    conn: sqlite3.Connection,
+    *,
+    incremental: bool = True,
+) -> RunsIndexResult:
     """Populate runs_cache from the capsule filesystem.
 
     When ``incremental=True`` (default), only capsule directories not yet
     in the cache are scanned — making subsequent calls O(new_runs).
-    Returns the number of rows inserted. A capsule whose ``capsule.yaml`` is
-    unreadable, not a mapping, or holds a value SQLite cannot store is skipped
-    with a logged warning; it never stops the rest of the scan.
+    A capsule whose ``capsule.yaml`` is unreadable, not a mapping, or holds a
+    value SQLite cannot store is skipped with a logged warning; it never stops
+    the rest of the scan.
+
+    One row per run_id, and the first capsule seen for it keeps the row: a
+    later capsule whose ``capsule.yaml`` claims the same run_id is skipped,
+    logged with both directory names, and counted in ``conflicts``. It used
+    to replace the row, so any capsule could put itself behind another run's
+    id in the dashboard. A row whose capsule no longer exists is taken over.
+    One exception to "first seen": a capsule whose directory is named after
+    the run_id takes the row from a holder whose directory is not, so the
+    result does not depend on directory sort order or the index's history.
     """
     import yaml  # noqa: PLC0415
 
@@ -103,18 +180,25 @@ def build_runs_index(
         load_capsule_manifest,
     )
 
-    existing: set[str] = set()
-    if incremental:
-        rows = conn.execute("SELECT run_id FROM runs_cache").fetchall()
-        existing = {r[0] for r in rows}
+    # run_id -> the row's stored capsule_path. Resolved (a stat) only for a
+    # run_id a scanned capsule claims, so an incremental poll stays O(new).
+    owners: dict[str, object] = {
+        str(r[0]): r[1]
+        for r in conn.execute("SELECT run_id, capsule_path FROM runs_cache").fetchall()
+    }
+    existing: set[str] = set(owners) if incremental else set()
 
     inserted = 0
+    conflicts = 0
     for d in discover_capsule_dirs(capsule_dir):
         # O(new) invariant (ADR-0206): an already-indexed capsule dir is
         # skipped *before* its manifest is parsed. Dir name == run_id for
         # every in-tree writer; the post-parse check below still covers the
-        # exotic mismatch case.
-        if incremental and d.name in existing:
+        # exotic mismatch case. A row for this name held by a capsule in a
+        # directory of another name is not this capsule's: parse it, so the
+        # run's own capsule can take the row back (below). A string compare,
+        # no stat, so a steady-state poll stays O(new).
+        if incremental and d.name in existing and _held_under_name(owners[d.name], d.name):
             continue
         # One unreadable capsule must not stop the index. Every caller (the
         # serve watcher's poll, the maintenance reindex, server startup) used
@@ -138,9 +222,28 @@ def build_runs_index(
                 type(m).__name__,
             )
             continue
-        run_id = m.get("run_id", d.name)
-        if incremental and run_id in existing:
-            continue
+        # str(): the column is TEXT, so a YAML integer id is stored as text.
+        run_id = str(m.get("run_id", d.name))
+        here = d.resolve()
+        # True when this capsule replaces a row another (or a vanished) capsule held.
+        moved = False
+        if run_id in owners:
+            holder = _row_owner(owners[run_id])
+            moved = holder != here
+            if holder is not None and holder != here:
+                conflicts += 1
+                if d.name != run_id or holder.name == run_id:
+                    _warn_conflict(run_id, holder.name, d.name)
+                    continue
+                # This capsule's directory is named after the run_id and the
+                # holder's is not: every in-tree writer names the directory
+                # after the run, so this is the run's own capsule. It takes the
+                # row back, else "first seen" would hand the row to whichever
+                # claimant sorts first on a fresh index (or after the store
+                # moved), and a directory named to sort first would win it.
+                _warn_conflict(run_id, d.name, holder.name)
+            elif incremental and run_id in existing and holder is not None:
+                continue  # this capsule's row is already there
         cmd = m.get("command", [])
         try:
             conn.execute(
@@ -163,7 +266,7 @@ def build_runs_index(
                     m.get("mutating_tool_count", 0),
                     json.dumps(cmd) if cmd else None,
                     m.get("novafabric_version"),
-                    str(d.resolve()),
+                    str(here),
                 ),
             )
         except (
@@ -177,14 +280,31 @@ def build_runs_index(
             # integer past 64 bits, a command json cannot encode).
             logger.warning("runs index: skipped capsule %s: %s", d.name, exc)
             continue
+        owners[run_id] = str(here)
         inserted += 1
         # ADR-0204 (experimental): content-index the redacted capsule text.
         # Fail-open — never blocks runs_cache population.
-        from novafabric.query.content_index import maybe_index_capsule  # noqa: PLC0415
+        from novafabric.query.content_index import (  # noqa: PLC0415
+            delete_run,
+            maybe_index_capsule,
+        )
 
-        maybe_index_capsule(conn, d, str(run_id))
+        if moved:
+            # The run's content rows were extracted from the previous holder, and
+            # maybe_index_capsule skips a run whose index state is current, so
+            # without this the run's search results would stay the old capsule's
+            # text under the new holder's row.
+            try:
+                delete_run(conn, run_id)
+            except Exception as exc:  # noqa: BLE001 — fail-open, like the index itself
+                logger.warning(
+                    "runs index: could not clear content index rows of run %s: %s",
+                    run_id,
+                    exc,
+                )
+        maybe_index_capsule(conn, d, run_id)
     conn.commit()
-    return inserted
+    return RunsIndexResult(inserted=inserted, conflicts=conflicts)
 
 
 def query_runs(
@@ -481,4 +601,18 @@ def prune_orphaned_runs(conn: sqlite3.Connection) -> int:
         conn.execute("DELETE FROM runs_cache WHERE run_id = ?", (run_id,))
     if orphans:
         conn.commit()
+        # The content index is derived from the same capsule. Left behind, its
+        # current state row would make a later capsule with this run_id skip
+        # indexing, and search would keep returning the vanished capsule's text.
+        from novafabric.query.content_index import delete_run  # noqa: PLC0415
+
+        for run_id in orphans:
+            try:
+                delete_run(conn, run_id)
+            except Exception as exc:  # noqa: BLE001 — fail-open, like the index itself
+                logger.warning(
+                    "runs index: could not clear content index rows of run %s: %s",
+                    run_id,
+                    exc,
+                )
     return len(orphans)

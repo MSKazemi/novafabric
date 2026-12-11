@@ -46,7 +46,6 @@ from pathlib import Path
 from typing import Annotated, Any, NoReturn
 
 import typer
-import yaml
 from pydantic import ValidationError
 from rich.console import Console
 from rich.markup import escape
@@ -93,8 +92,8 @@ memstore_app.add_typer(access_app, name="access")
 console = Console()
 err_console = Console(stderr=True)
 
-_MANIFEST_NAME = "capsule.yaml"
-#: Largest capsule manifest or ledger sidecar this command will parse.
+#: Largest ``--ledger`` sidecar this command will parse. Capsule manifests are
+#: bounded by the shared manifest reader.
 MAX_INPUT_BYTES = 16 * 1024 * 1024
 
 CapsulesOpt = Annotated[
@@ -126,17 +125,29 @@ def _fail(message: str) -> NoReturn:
 
 
 def _read_bounded(path: Path, what: str) -> str:
+    # Read at most one byte past the limit: a stat-then-read check would let a
+    # file that grows in between be read whole.
     try:
-        size = path.stat().st_size
-        if size > MAX_INPUT_BYTES:
-            _fail(f"{what} is {size} bytes, over the {MAX_INPUT_BYTES}-byte limit")
-        return path.read_text(encoding="utf-8")
+        with path.open("rb") as fh:
+            raw = fh.read(MAX_INPUT_BYTES + 1)
+        if len(raw) > MAX_INPUT_BYTES:
+            _fail(f"{what} is over the {MAX_INPUT_BYTES}-byte limit")
+        return raw.decode("utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         _fail(f"Could not read {what}: {exc}")
 
 
 def _load_manifests(capsules: list[str]) -> list[dict[str, Any]]:
-    """Resolve and parse every ``--capsule``; exit 2 on any unreadable one."""
+    """Resolve and parse every ``--capsule``; exit 2 on any unreadable one.
+
+    The manifest is read the way the seal binds it: a sealed capsule's is the
+    signed payload, never the editable ``capsule.yaml`` copy beside it, and no
+    link is followed (ADR-0251).
+    """
+    from novafabric._capsule_manifest import (
+        CapsuleManifestError,
+        read_capsule_manifest,
+    )
     from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 
     if not capsules:
@@ -149,14 +160,13 @@ def _load_manifests(capsules: list[str]) -> list[dict[str, Any]]:
             capsule_dir = resolve_capsule_ref(ref)
         except CapsuleRefError as exc:
             _fail(str(exc))
-        text = _read_bounded(capsule_dir / _MANIFEST_NAME, f"{ref}/{_MANIFEST_NAME}")
         try:
-            manifest = yaml.safe_load(text)
-        except yaml.YAMLError as exc:
-            _fail(f"Could not parse {ref}/{_MANIFEST_NAME}: {exc}")
-        if not isinstance(manifest, dict):
-            _fail(f"{ref}/{_MANIFEST_NAME} is not a mapping.")
-        manifests.append(manifest)
+            manifest = read_capsule_manifest(capsule_dir, operation="nova memstore")
+        except CapsuleManifestError as exc:
+            _fail(f"Could not read the manifest of {ref}: {exc}")
+        if manifest is None:
+            _fail(f"{ref} has no capsule manifest.")
+        manifests.append(manifest.data)
     return manifests
 
 
@@ -164,7 +174,9 @@ def _load_sidecar(path: Path) -> list[MutationRecord]:
     """Parse an explicit ledger sidecar; exit 2 when unreadable, 1 when malformed."""
     try:
         doc = json.loads(_read_bounded(path, str(path)))
-    except json.JSONDecodeError as exc:
+    # ValueError: bad JSON or an integer over Python's digit limit;
+    # RecursionError: nesting deeper than the parser can follow.
+    except (ValueError, RecursionError) as exc:
         _fail(f"{path} is not JSON: {exc}")
     rows = doc.get("ledger") if isinstance(doc, dict) else doc
     if not isinstance(rows, list):

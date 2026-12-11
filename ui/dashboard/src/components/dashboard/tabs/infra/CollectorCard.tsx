@@ -1,7 +1,7 @@
 // DD-2: Collector Status Card. Extracted verbatim from InfraTab.tsx
 // (dashboard-modernization split).
 import { useEffect, useState } from 'react';
-import { api } from '../../../../lib/api';
+import { api, ServeApiError } from '../../../../lib/api';
 import { usePolling } from '../../../../lib/usePolling';
 import { BADGE_COLOR, StatRow } from './badges';
 
@@ -14,6 +14,9 @@ export default function CollectorCard() {
   // #283: a server without the collector-status route is "not reported", not
   // an endless "Checking collector…".
   const [unreachable, setUnreachable] = useState(false);
+  // Any other failed read (5xx, network, timeout) is a failed check, not "not reported";
+  // and when it follows a good read, the stats on screen are no longer current.
+  const [pollError, setPollError] = useState<string | null>(null);
 
   const doFetch = () => {
     setLoading(true);
@@ -21,9 +24,17 @@ export default function CollectorCard() {
       .then((d) => {
         setData(d);
         setUnreachable(false);
+        setPollError(null);
         setLastChecked(new Date());
       })
-      .catch(() => setUnreachable(true))
+      .catch((e: unknown) => {
+        if (e instanceof ServeApiError && e.status === 404) {
+          setUnreachable(true);
+          setPollError(null);
+        } else {
+          setPollError(e instanceof Error ? e.message : String(e));
+        }
+      })
       .finally(() => setLoading(false));
   };
 
@@ -108,7 +119,18 @@ export default function CollectorCard() {
           )}
         </div>
 
-        {data === null && unreachable ? (
+        {data !== null && (pollError !== null || unreachable) && (
+          <p role="alert" className="text-[11px] text-[var(--color-status-failure)]">
+            The last check failed ({pollError ?? 'collector status is no longer reported by this server'}); the
+            status below is from the last successful check{relativeTime ? ` (${relativeTime})` : ''}.
+          </p>
+        )}
+        {data === null && pollError !== null ? (
+          <p role="alert" className="text-[11px] text-[var(--color-status-failure)]">
+            Could not read the collector status ({pollError}). This is a failed check, not a
+            collector that is absent.
+          </p>
+        ) : data === null && unreachable ? (
           <p className="text-[11px] text-[var(--color-text-faint)]">
             Collector status is not reported by this server. Check the health file instead:{' '}
             <code className="font-mono text-[10px]">~/.novafabric/collector-health.json</code>

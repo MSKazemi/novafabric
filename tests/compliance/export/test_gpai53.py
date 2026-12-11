@@ -157,3 +157,66 @@ def test_a_revision_sealed_before_v2_still_verifies_its_fields() -> None:
     edited = form.model_copy(deep=True)
     edited.revisions[0].fields["training_data"] = "changed"
     assert not verify_history(edited)
+
+
+def test_a_form_with_no_revisions_does_not_verify() -> None:
+    from novafabric.compliance.export.gpai53 import Gpai53Form
+
+    form = build_gpai53_form(
+        "gpai-x", initial_fields={"training_data": "summary"}, created_at=_T0
+    )
+    assert verify_history(form)
+    assert not verify_history(form.model_copy(update={"revisions": []}))
+    assert not verify_history(Gpai53Form(model_name="gpai-x"))
+
+
+def test_a_pre_v2_revision_after_a_v2_revision_does_not_verify() -> None:
+    """Only ``fields`` bind a pre-v2 digest, so relabelling the latest v2 revision as
+    pre-v2 would let its retention_until change unnoticed."""
+    from novafabric.compliance.export.gpai53 import _canonical_digest
+
+    form = append_revision(
+        build_gpai53_form(
+            "gpai-x", initial_fields={"training_data": "summary"}, created_at=_T0
+        ),
+        fields={"training_data": "summary v2"},
+        created_at=_T1,
+    )
+    assert verify_history(form)
+    rewritten = form.model_copy(deep=True)
+    latest = rewritten.revisions[-1]
+    latest.retention_until = "2027-01-01T00:00:00Z"
+    latest.digest_scheme = None
+    latest.content_digest = _canonical_digest(latest.fields)
+    assert not verify_history(rewritten)
+
+
+def test_pre_v2_revisions_followed_by_v2_still_verify() -> None:
+    """An old form appended to by this version: pre-v2 first, then v2."""
+    from novafabric.compliance.export.gpai53 import (
+        Gpai53Form,
+        Gpai53Revision,
+        _canonical_digest,
+    )
+
+    fields = {"training_data": "summary"}
+    legacy = Gpai53Revision(
+        revision=1, fields=fields, created_at="2026-01-01T00:00:00Z",
+        retention_until="2036-01-01T00:00:00Z", content_digest=_canonical_digest(fields),
+    )
+    form = append_revision(
+        Gpai53Form(model_name="gpai-x", revisions=[legacy]),
+        fields={"training_data": "summary v2"},
+        created_at=_T1,
+    )
+    assert form.revisions[-1].digest_scheme == "v2"
+    assert verify_history(form)
+
+
+def test_append_to_a_form_with_no_revisions_is_a_clean_error() -> None:
+    from novafabric.compliance.export.gpai53 import Gpai53Form
+
+    with pytest.raises(ValueError, match="no revision to chain onto"):
+        append_revision(
+            Gpai53Form(model_name="gpai-x"), fields={"a": "b"}, created_at=_T1
+        )

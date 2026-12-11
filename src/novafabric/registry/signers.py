@@ -318,6 +318,13 @@ def load_signer_trust_list(path: Path | None = None) -> SignerTrustList:
         raise SignerTrustListError("PyYAML is required to read the signer trust list")
     try:
         raw = yaml.safe_load(resolved.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as exc:
+        # A ValueError, not an OSError: without this it escaped every caller's
+        # `except SignerVerificationError` as a traceback.
+        raise SignerTrustListError(
+            f"cannot read signer trust list {resolved}: not UTF-8 text "
+            f"(byte {exc.start})"
+        ) from exc
     except (OSError, yaml.YAMLError) as exc:
         raise SignerTrustListError(f"cannot read signer trust list {resolved}: {exc}") from exc
     return parse_signer_trust_list(raw, source=str(resolved))

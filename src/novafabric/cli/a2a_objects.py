@@ -41,7 +41,7 @@ err_console = Console(stderr=True)
 
 def _load(path: Path, what: str) -> dict[str, Any]:
     if not path.is_file():
-        err_console.print(f"[red]{what} not found:[/red] {escape(str(path))}")
+        err_console.print(f"[red]{what} not found:[/red] {escape(str(path))}", soft_wrap=True)
         raise typer.Exit(2)
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))

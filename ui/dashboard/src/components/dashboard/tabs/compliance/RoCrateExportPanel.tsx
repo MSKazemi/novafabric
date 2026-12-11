@@ -17,10 +17,15 @@ export default function RoCrateExportPanel({ runIds }: { runIds: string[] }) {
     size_bytes: number;
     note: string;
   } | null>(null);
+  // The run the shown result or error is for: it shows only while the field still names
+  // that run, so "Download ZIP" never hands over one run's archive under another run's ID.
+  const [resultFor, setResultFor] = useState('');
+  const current = resultFor !== '' && resultFor === runId.trim();
 
   function handleExport() {
     const id = runId.trim();
     if (!id) return;
+    setResultFor(id);
     setLoading(true);
     setError(null);
     setResult(null);
@@ -80,14 +85,15 @@ export default function RoCrateExportPanel({ runIds }: { runIds: string[] }) {
         W3C RO-Crate v1.1 — portable, interoperable capsule archive
       </p>
 
-      {error && (
+      {error && current && (
         <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
           {error}
         </div>
       )}
 
-      {result && (
+      {result && current && (
         <div className="space-y-2">
+          <p className="text-[10px] font-mono text-[var(--color-text-faint)]">for run {resultFor}</p>
           <div className="flex flex-wrap items-center gap-3">
             <span className="text-[10px] text-[var(--color-text-faint)] font-mono">{result.filename}</span>
             <span className="text-[10px] text-[var(--color-text-faint)]">{(result.size_bytes / 1024).toFixed(1)} KB</span>

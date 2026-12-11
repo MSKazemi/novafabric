@@ -303,7 +303,8 @@ def promote_direct_cmd(
         )
         profile = "SLSA-for-ML " if slsa_ml_profile else ""
         console.print(
-            f"[green]✓[/green] {profile}SLSA provenance written: {escape(str(prov_path))}"
+            f"[green]✓[/green] {profile}SLSA provenance written: {escape(str(prov_path))}",
+            soft_wrap=True,
         )
 
 

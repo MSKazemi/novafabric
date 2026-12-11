@@ -14,10 +14,15 @@ export default function RoPAExportPanel({ runIds }: { runIds: string[] }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<Awaited<ReturnType<typeof api.exportRopa>> | null>(null);
+  // The run the shown result or error is for: it shows only while the field still names
+  // that run, so one run's RoPA entry never sits under another run's ID.
+  const [resultFor, setResultFor] = useState('');
+  const current = resultFor !== '' && resultFor === runId.trim();
 
   function handleExport() {
     const id = runId.trim();
     if (!id) return;
+    setResultFor(id);
     setLoading(true);
     setError(null);
     setResult(null);
@@ -82,14 +87,15 @@ export default function RoPAExportPanel({ runIds }: { runIds: string[] }) {
         </button>
       </div>
 
-      {error && (
+      {error && current && (
         <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
           {error}
         </div>
       )}
 
-      {result && (
+      {result && current && (
         <div className="space-y-2">
+          <p className="text-[10px] font-mono text-[var(--color-text-faint)]">for run {resultFor}</p>
           <div className="flex items-center gap-3 flex-wrap">
             <span className={clsx(
               'text-[10px] font-semibold px-1.5 py-0.5 rounded',
@@ -110,7 +116,7 @@ export default function RoPAExportPanel({ runIds }: { runIds: string[] }) {
             {JSON.stringify(result.document, null, 2)}
           </pre>
           <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
-            $ nova export-ropa {runId} --output ropa.json{controllerName ? ` --controller-name "${controllerName}"` : ''}
+            $ nova export-ropa {resultFor} --output ropa.json{controllerName ? ` --controller-name "${controllerName}"` : ''}
           </p>
         </div>
       )}

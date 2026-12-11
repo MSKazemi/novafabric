@@ -18,6 +18,9 @@ Dynamic Ollama detection: ``OLLAMA_BASE_URL`` (langchain_ollama) and
 ``OLLAMA_HOST`` (ollama SDK) are read at *call time* (not hook-install time)
 so that workloads that load these variables via ``python-dotenv`` are captured
 even when the env var is not yet set when the hook installs via sitecustomize.
+A request is classified ``ollama`` only when it goes to exactly the host and
+port the variable names, resolved the way the ollama client does (no scheme:
+port 11434 by default).
 
 Dynamic AWS Bedrock detection, the same way: ``AWS_ENDPOINT_URL_BEDROCK_RUNTIME``
 and ``AWS_ENDPOINT_URL_BEDROCK`` -- botocore's service-specific endpoint variables
@@ -32,7 +35,7 @@ import os
 import re
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 import yaml
 from pydantic import BaseModel, Field, ValidationError, model_validator
@@ -114,20 +117,29 @@ class UrlRegistry(BaseModel):
         ``OLLAMA_HOST``.  Both are loaded by the workload via python-dotenv
         *after* sitecustomize installs the hook, so this check must run at
         HTTP-call time, not at hook-install time.
+
+        The request must go to exactly the host and port the variable names, as
+        the ollama client resolves it (:func:`_ollama_netloc`). This used to be a
+        substring test of ``host[:port]`` against the whole URL, so
+        ``OLLAMA_HOST=localhost`` classified every request to any
+        ``http://localhost:<port>/`` service (a vector store, a local API) as an
+        Ollama model call and recorded its bodies, as did a URL that merely held
+        the host in its query string.
         """
+        target: tuple[str, int | None] | None = None
         for env_var in ("OLLAMA_BASE_URL", "OLLAMA_HOST"):
             raw = os.environ.get(env_var, "").strip()
             if not raw:
                 continue
-            try:
-                parsed = urlparse(raw if "://" in raw else f"http://{raw}")
-                host = parsed.hostname or ""
-                port = parsed.port
-                fragment = f"{host}:{port}" if port else host
-                if fragment and fragment in url:
-                    return True
-            except Exception:
-                pass
+            endpoint = _ollama_netloc(raw)
+            if endpoint is None:
+                continue
+            if target is None:
+                target = _netloc(url)
+                if target is None:
+                    return False
+            if endpoint == target:
+                return True
         return False
 
 
@@ -148,6 +160,32 @@ def _netloc(url: str) -> tuple[str, int | None] | None:
     except ValueError:
         return None
     return (host, port) if host else None
+
+
+#: The port the ollama client uses for a host given without a scheme or port.
+OLLAMA_DEFAULT_PORT = 11434
+
+
+def _ollama_netloc(raw: str) -> tuple[str, int] | None:
+    """``(host, port)`` the ollama client connects to for *raw* (its ``_parse_host``).
+
+    No scheme: port 11434 unless one is given; ``http://`` / ``https://``
+    without a port: 80 / 443; an empty host is ``127.0.0.1``. ``None`` when
+    *raw* does not parse.
+    """
+    port = OLLAMA_DEFAULT_PORT
+    scheme, _, hostport = raw.partition("://")
+    if not hostport:
+        scheme, hostport = "http", raw
+    elif scheme == "http":
+        port = 80
+    elif scheme == "https":
+        port = 443
+    try:
+        split = urlsplit(f"{scheme}://{hostport}")
+        return (split.hostname or "127.0.0.1").lower(), split.port or port
+    except ValueError:
+        return None
 
 
 def _env_bedrock_match(url: str) -> bool:

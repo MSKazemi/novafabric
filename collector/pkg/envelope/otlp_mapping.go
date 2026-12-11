@@ -3,6 +3,7 @@ package envelope
 import (
 	"encoding/hex"
 	"fmt"
+	"math"
 	"time"
 
 	otlpcommonv1 "go.opentelemetry.io/proto/otlp/common/v1"
@@ -41,7 +42,7 @@ const (
 //   - Nil pointer fields are omitted (attribute not added).
 func ToOTLPLogRecord(e *EventEnvelope) *otlplogspb.LogRecord {
 	lr := &otlplogspb.LogRecord{
-		TimeUnixNano:         uint64(e.StartedAt.UnixNano()),
+		TimeUnixNano:         unixNanoOrUnknown(e.StartedAt),
 		ObservedTimeUnixNano: uint64(time.Now().UTC().UnixNano()),
 	}
 
@@ -167,12 +168,30 @@ func FromOTLPLogRecord(lr *otlplogspb.LogRecord) (*EventEnvelope, error) {
 		}
 	}
 
-	// Reconstruct StartedAt from TimeUnixNano.
-	if lr.TimeUnixNano > 0 {
+	// Reconstruct StartedAt from TimeUnixNano. A value above math.MaxInt64 has no int64
+	// nanosecond form: it used to wrap negative and come back as a date before 1970. It is
+	// left unknown (zero), as 0 is.
+	if lr.TimeUnixNano > 0 && lr.TimeUnixNano <= math.MaxInt64 {
 		e.StartedAt = time.Unix(0, int64(lr.TimeUnixNano)).UTC()
 	}
 
 	return e, nil
+}
+
+// maxUnixNanoTime is the latest instant whose Unix time in nanoseconds fits an int64
+// (2262-04-11T23:47:16.854775807Z).
+var maxUnixNanoTime = time.Unix(0, math.MaxInt64)
+
+// unixNanoOrUnknown returns t as OTLP nanoseconds since the Unix epoch, or 0 ("unknown" in
+// OTLP) when t is the zero time or outside 1970-01-01..2262-04-11. time.Time.UnixNano is
+// undefined outside the int64 range and negative before 1970; cast to uint64, the zero
+// time became a timestamp in the year 2339 and a pre-1970 time one centuries ahead (a
+// second before the epoch: the year 2554).
+func unixNanoOrUnknown(t time.Time) uint64 {
+	if t.IsZero() || t.Before(time.Unix(0, 0)) || t.After(maxUnixNanoTime) {
+		return 0
+	}
+	return uint64(t.UnixNano())
 }
 
 // strAttr is a helper that builds a string-valued OTLP KeyValue.

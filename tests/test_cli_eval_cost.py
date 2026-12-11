@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
@@ -71,6 +72,35 @@ def test_missing_required_exits_two(tmp_path):
 def test_missing_file_exits_two(tmp_path):
     result = runner.invoke(app, ["eval", "cost", str(tmp_path / "nope.json")])
     assert result.exit_code == 2
+
+
+@pytest.mark.parametrize(
+    ("field", "literal"),
+    [
+        ("token_in", "1e999"),  # JSON reads it as inf; int(inf) raised OverflowError
+        ("token_out", "-1e999"),
+        ("wall_seconds", "1" + "0" * 400),  # an int past float range; float() overflows
+        ("usd_cost", "1" + "0" * 400),
+        ("energy_wh", "1" + "0" * 400),
+    ],
+)
+def test_an_overflowing_figure_exits_two_not_a_traceback(tmp_path, field, literal):
+    doc = dict(_DOC)
+    doc[field] = "__PLACEHOLDER__"
+    p = tmp_path / "cost.json"
+    p.write_text(json.dumps(doc).replace('"__PLACEHOLDER__"', literal))
+    result = runner.invoke(app, ["eval", "cost", str(p)])
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert result.exit_code == 2, result.output
+    assert "Invalid eval-cost input" in result.output
+
+
+def test_a_large_but_representable_token_count_still_renders(tmp_path):
+    doc = dict(_DOC)
+    doc["token_in"] = 10**18
+    result = runner.invoke(app, ["eval", "cost", str(_write(tmp_path, doc)), "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["token_in"] == 10**18
 
 
 def test_malformed_exits_two(tmp_path):

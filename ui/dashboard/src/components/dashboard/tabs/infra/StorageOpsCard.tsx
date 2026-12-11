@@ -17,9 +17,18 @@ export default function StorageOpsCard({ runIds }: { runIds: string[] }) {
   const [inspResult, setInspResult] = useState<{ audit_object_key: string; pii_object_key: string | null; cap003_enabled: boolean; layout?: string; note: string } | null>(null);
   const [inspErr, setInspErr] = useState<string | null>(null);
 
+  // The inputs each result was made for. A result shows only while the fields still
+  // hold them: an "OK" for one bucket must never read as a validation of the bucket
+  // typed after it, nor one run's object keys as another run's.
+  const [validFor, setValidFor] = useState<{ endpoint: string; bucket: string } | null>(null);
+  const [inspFor, setInspFor] = useState('');
+  const validCurrent = validFor !== null && validFor.endpoint === endpoint && validFor.bucket === bucket;
+  const inspCurrent = inspFor !== '' && inspFor === runId.trim();
+
   const validate = useCallback(async () => {
     setValLoading(true);
     setValResult(null);
+    setValidFor({ endpoint, bucket });
     try {
       const r = await api.storageValidate(endpoint || undefined, bucket || 'nova-capsules');
       setValResult(r);
@@ -33,6 +42,7 @@ export default function StorageOpsCard({ runIds }: { runIds: string[] }) {
   const inspect = useCallback(async () => {
     const id = runId.trim();
     if (!id) return;
+    setInspFor(id);
     setInspLoading(true);
     setInspErr(null);
     setInspResult(null);
@@ -86,13 +96,16 @@ export default function StorageOpsCard({ runIds }: { runIds: string[] }) {
         >
           {valLoading ? 'validating…' : 'Validate'}
         </button>
-        {valResult && (
+        {valResult && validFor && validCurrent && (
           <div className={clsx(
             'text-[11px] font-mono rounded border px-3 py-2',
             valResult.ok
               ? 'border-[color-mix(in_oklab,var(--color-status-success)_35%,transparent)] text-[var(--color-status-success)] bg-[color-mix(in_oklab,var(--color-status-success)_8%,transparent)]'
               : 'border-[color-mix(in_oklab,var(--color-status-failure)_35%,transparent)] text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)]'
           )}>
+            <div className="text-[10px] text-[var(--color-text-faint)]">
+              bucket {validFor.bucket || 'nova-capsules'} · {validFor.endpoint ? `endpoint ${validFor.endpoint}` : 'configured endpoint'}
+            </div>
             {valResult.ok ? 'OK — ' + JSON.stringify(valResult.result) : (valResult.error_class || 'error') + ': ' + valResult.error}
           </div>
         )}
@@ -119,11 +132,12 @@ export default function StorageOpsCard({ runIds }: { runIds: string[] }) {
             {inspLoading ? 'inspecting…' : 'Inspect'}
           </button>
         </div>
-        {inspErr && (
+        {inspErr && inspCurrent && (
           <div className="text-[11px] font-mono text-[var(--color-status-failure)]">{inspErr}</div>
         )}
-        {inspResult && (
+        {inspResult && inspCurrent && (
           <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-3 py-2 space-y-1 text-[11px] font-mono">
+            <div><span className="text-[var(--color-text-faint)]">run:</span> {inspFor}</div>
             <div><span className="text-[var(--color-text-faint)]">layout:</span> {inspResult.layout ?? 'unknown'} <span className="text-[var(--color-text-faint)]">(names computed; the store was not contacted)</span></div>
             <div><span className="text-[var(--color-text-faint)]">audit:</span> {inspResult.audit_object_key}</div>
             <div>

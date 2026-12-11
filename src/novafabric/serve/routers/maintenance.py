@@ -42,9 +42,9 @@ def build_maintenance_router(
         if db_path is None:
             return {"ok": False, "error": "no database configured"}
         from novafabric.registry.runs_cache import (
-            build_runs_index,
             count_cached_runs,
             ensure_runs_cache,
+            index_runs,
             prune_orphaned_runs,
         )
         from novafabric.registry.store import get_connection, init_schema
@@ -58,11 +58,19 @@ def build_maintenance_router(
         try:
             init_schema(conn)
             ensure_runs_cache(conn)
-            reindexed = build_runs_index(capsule_dir, conn, incremental=False)
+            result = index_runs(capsule_dir, conn, incremental=False)
             pruned = prune_orphaned_runs(conn) if prune else 0
             total = count_cached_runs(conn)
         finally:
             conn.close()
-        return {"ok": True, "reindexed": reindexed, "pruned": pruned, "total": total}
+        # conflicts: capsules skipped because another capsule holds their
+        # run_id (named in the server log, never in this response).
+        return {
+            "ok": True,
+            "reindexed": result.inserted,
+            "conflicts": result.conflicts,
+            "pruned": pruned,
+            "total": total,
+        }
 
     return router

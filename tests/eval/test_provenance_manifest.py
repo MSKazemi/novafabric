@@ -22,6 +22,8 @@ hashing" check the ADR describes. The empirical rebuild-and-reproduce spike
 
 from __future__ import annotations
 
+import pytest
+
 from novafabric.eval.provenance_manifest import (
     EvalProvenanceManifest,
     build_eval_manifest,
@@ -110,6 +112,70 @@ class TestClosureMatch:
         obs["kernel_flags"]["tf32"] = "on"
         result = verify_eval_closure(obs, m)
         assert "flag:tf32" in result.mismatches
+
+    def test_a_manifest_edited_after_sealing_does_not_match(self) -> None:
+        """The digest was never recomputed: an edited seed matched an edited run."""
+        m = _manifest()
+        edited = m.model_copy(update={"seeds": {"global": 42, "torch": 999}})
+        obs = _closure(edited)
+        result = verify_eval_closure(obs, edited)
+        assert result.matches is False
+        assert result.mismatches == ["manifest_digest"]
+
+    def test_a_manifest_loaded_from_json_with_an_edited_hash_does_not_match(self) -> None:
+        m = _manifest()
+        data = m.model_dump()
+        data["dataset_hashes"] = {"mmlu": "sha256:" + "e" * 64}
+        loaded = EvalProvenanceManifest.model_validate(data)
+        result = verify_eval_closure(_closure(loaded), loaded)
+        assert result.matches is False
+        assert "manifest_digest" in result.mismatches
+
+    def test_a_forged_digest_does_not_match(self) -> None:
+        m = _manifest()
+        forged = m.model_copy(update={"manifest_digest": "sha256:" + "0" * 64})
+        result = verify_eval_closure(_closure(forged), forged)
+        assert result.mismatches == ["manifest_digest"]
+
+    def test_an_intact_manifest_reports_no_digest_mismatch(self) -> None:
+        m = _manifest()
+        obs = _closure(m)
+        obs["seeds"]["torch"] = 999
+        result = verify_eval_closure(obs, m)
+        assert "manifest_digest" not in result.mismatches
+        assert result.mismatches == ["seed:torch"]
+
+    def test_an_empty_closure_manifest_round_trips(self) -> None:
+        m = build_eval_manifest(suite_id="s", container_digest="", created_at=_CREATED)
+        result = verify_eval_closure({"container_digest": ""}, m)
+        assert result.matches is True
+
+    def test_a_missing_flag_pinned_as_the_string_none_is_a_mismatch(self) -> None:
+        m = _manifest(kernel_flags={"tf32": "None"})
+        obs = _closure(m)
+        del obs["kernel_flags"]["tf32"]
+        result = verify_eval_closure(obs, m)
+        assert result.matches is False
+        assert result.mismatches == ["flag:tf32"]
+
+    def test_a_flag_observed_as_the_string_none_still_matches(self) -> None:
+        m = _manifest(kernel_flags={"tf32": "None"})
+        result = verify_eval_closure(_closure(m), m)
+        assert result.matches is True
+
+    @pytest.mark.parametrize("section", ["kernel_flags", "seeds", "dataset_hashes"])
+    @pytest.mark.parametrize("bad", [["tf32", "global", "mmlu"], "text", 7])
+    def test_a_section_that_is_not_a_mapping_is_a_mismatch_not_an_error(
+        self, section: str, bad: object
+    ) -> None:
+        m = _manifest()
+        obs = _closure(m)
+        obs[section] = bad
+        result = verify_eval_closure(obs, m)
+        assert result.matches is False
+        prefix = {"kernel_flags": "flag:", "seeds": "seed:", "dataset_hashes": "dataset:"}
+        assert result.mismatches
+        assert all(mm.startswith(prefix[section]) for mm in result.mismatches)
 
     def test_robust_to_partial_observed(self) -> None:
         # A closure missing whole sections still verifies (reports mismatches), never raises.

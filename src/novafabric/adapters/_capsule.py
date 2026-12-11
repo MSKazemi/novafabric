@@ -43,6 +43,7 @@ from novafabric.capture.process_invocation import AdapterRun, attach_facet, begi
 # Module-level so tests can patch via ``novafabric.adapters._capsule.<name>``.
 from novafabric.capture.record_roles import count_logical_model_calls_in_file
 from novafabric.capture.teardown import TeardownSteps, novafabric_version, open_capsule_writer
+from novafabric.policies.capture_level import PAYLOAD_LEVELS, CaptureLevelPolicy
 
 
 def _now() -> str:
@@ -102,11 +103,16 @@ class AdapterCapture:
     cwd: Path | None = field(default_factory=current_dir)
 
     def fail(self, exc: BaseException) -> None:
-        """Record *exc* as the run's failure. Never swallows it."""
+        """Record *exc* as the run's failure. Never swallows it.
+
+        The message can quote prompts or tool data, so it is kept only at a
+        payload capture level; below that the type alone says what failed.
+        """
         self.exit_code = 1
+        keep = CaptureLevelPolicy.from_env().level in PAYLOAD_LEVELS
         self.error = {
             "type": type(exc).__name__,
-            "message": str(exc),
+            "message": str(exc) if keep else "(not recorded at this capture level)",
             "traceback_ref": None,
         }
 

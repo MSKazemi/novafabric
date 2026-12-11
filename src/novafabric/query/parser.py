@@ -194,7 +194,9 @@ def _split_top_level(text: str) -> list[str]:
 
 def parse_select(value: str | list[str]) -> tuple[Aggregate, ...]:
     """Parse the ``select`` clause — a comma-separated flag string or a list."""
-    items = _split_top_level(value) if isinstance(value, str) else list(value)
+    items = _split_top_level(value) if isinstance(value, str) else value
+    if not isinstance(items, (list, tuple)) or not all(isinstance(i, str) for i in items):
+        raise QueryParseError("select must be a string or a list of strings")
     items = [s for s in (i.strip() for i in items) if s]
     if not items:
         raise QueryParseError("select requires at least one aggregate expression")

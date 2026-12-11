@@ -13,9 +13,11 @@
 # limitations under the License.
 """PII detection gate and redaction manifest (cap-001).
 
-OQ-01 (GDPR Art.17) is UNRESOLVED.
-This module operates in LEGAL-HOLD DRAFT MODE until OQ-01 is resolved.
-Redacted capsules are written to legal_hold/ staging, NOT sealed.
+cap-001 is ACTIVE: OQ-01 (GDPR Art.17) was resolved by ADR-0069 (AES-256-GCM DEK
+lifecycle). :class:`PIIDetectionGate` produces manifests with
+``legal_hold_mode=False`` that can be sealed into capsules; nothing is staged
+under ``legal_hold/``. (This docstring said "LEGAL-HOLD DRAFT MODE" after the
+gate and manifest had graduated.)
 """
 
 from .detector import (

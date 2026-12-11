@@ -37,9 +37,19 @@ import time
 from pathlib import Path
 from typing import Any
 
+from novafabric._oneline import one_line
 from novafabric.capsule._atomic import atomic_replace, write_text_fsync
+from novafabric.capsule.ulid_util import is_valid_run_id
 
 logger = logging.getLogger(__name__)
+
+
+class OrphanManifestError(ValueError):
+    """A spool manifest or the run id it names cannot be used.
+
+    Raised for a run id that is not a ULID or UUID v7 (it would name a path
+    outside the spool) and for a ``capsule.json`` that is not a JSON object.
+    """
 
 # Prometheus counter — optional at runtime (prometheus_client is a dev dep).
 try:
@@ -103,18 +113,38 @@ class OrphanManager:
         self._timeout_s = pending_parent_timeout_s
         self._clock_fn = clock_fn or time.time
 
+    def _run_dir(self, run_id: object) -> Path:
+        """``<spool>/<run_id>``, for a ULID or UUID v7 run id only.
+
+        Run ids come from manifests (a child's ``parent_run_id``, a parent's
+        ``run_id``). Anything else, such as ``../elsewhere``, would name a
+        directory outside the spool, so it is refused.
+        """
+        if not isinstance(run_id, str) or not is_valid_run_id(run_id):
+            raise OrphanManifestError(
+                f"not a ULID or UUID v7 run id: {one_line(repr(run_id))}"
+            )
+        return self._spool / run_id
+
     def _capsule_path(self, run_id: str) -> Path:
-        return self._spool / run_id / "capsule.json"
+        return self._run_dir(run_id) / "capsule.json"
 
     def _read_capsule(self, run_id: str) -> dict[str, Any] | None:
         p = self._capsule_path(run_id)
         if not p.exists():
             return None
-        result: dict[str, Any] = json.loads(p.read_text(encoding="utf-8"))
+        try:
+            result = json.loads(p.read_text(encoding="utf-8"))
+        except ValueError as exc:  # JSONDecodeError and UnicodeDecodeError
+            raise OrphanManifestError(
+                f"{run_id}/capsule.json is not readable JSON: {type(exc).__name__}"
+            ) from exc
+        if not isinstance(result, dict):
+            raise OrphanManifestError(f"{run_id}/capsule.json is not a JSON object")
         return result
 
     def _write_capsule_atomic(self, run_id: str, data: dict[str, Any]) -> Path:
-        run_dir = self._spool / run_id
+        run_dir = self._run_dir(run_id)
         run_dir.mkdir(parents=True, exist_ok=True)
         dest = run_dir / "capsule.json"
         tmp = dest.with_suffix(".tmp")
@@ -127,6 +157,10 @@ class OrphanManager:
 
         If the real parent already exists in the spool, returns its manifest instead.
         FR-14 + FR-16 (OTel emit on creation).
+
+        Raises:
+            OrphanManifestError: *parent_run_id* is not a ULID or UUID v7, or the
+                parent or placeholder ``capsule.json`` is not a JSON object.
         """
         # Check if real parent exists
         real_manifest = self._read_capsule(parent_run_id)
@@ -185,6 +219,11 @@ class OrphanManager:
         remains but is superseded (child rows unchanged).
 
         Returns the written real parent manifest.
+
+        Raises:
+            ValueError: the manifest has no ``run_id``.
+            OrphanManifestError: its ``run_id`` is not a ULID or UUID v7, so it
+                would name a directory outside the spool.
         """
         parent_run_id = real_parent_manifest.get("run_id", "")
         if not parent_run_id:
@@ -232,13 +271,29 @@ class OrphanManager:
                 )
             except Exception:
                 continue
+            if not isinstance(data, dict):
+                # A JSON list or scalar has no parent_run_id; calling .get() on
+                # it used to abort the scan for every other child.
+                logger.warning(
+                    "novafabric.orphan: %s/capsule.json is not a JSON object; skipped",
+                    one_line(entry.name),
+                )
+                continue
 
             parent_run_id = data.get("parent_run_id")
             if not parent_run_id:
                 continue
 
-            # Check if real parent exists
-            real_parent = self._read_capsule(parent_run_id)
+            # Check if real parent exists. One child naming an unusable parent
+            # (not a run id, or a corrupt parent manifest) is skipped with a
+            # warning instead of aborting the scan for every other child.
+            try:
+                real_parent = self._read_capsule(parent_run_id)
+            except OrphanManifestError as exc:
+                logger.warning(
+                    "novafabric.orphan: child %s skipped: %s", one_line(entry.name), exc
+                )
+                continue
             if real_parent and not real_parent.get("is_synthetic"):
                 continue
 
@@ -254,7 +309,13 @@ class OrphanManager:
 
             elapsed = now - created_epoch
             if elapsed >= self._timeout_s:
-                self.ensure_placeholder(parent_run_id)
+                try:
+                    self.ensure_placeholder(parent_run_id)
+                except OrphanManifestError as exc:  # a corrupt existing placeholder
+                    logger.warning(
+                        "novafabric.orphan: child %s skipped: %s", one_line(entry.name), exc
+                    )
+                    continue
                 created_placeholders.append(parent_run_id)
 
         return created_placeholders

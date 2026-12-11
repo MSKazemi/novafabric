@@ -304,7 +304,11 @@ def test_forged_stream_digest_is_corrupt(tmp_path: Path) -> None:
         collect_trail_facts(cap)
 
 
-@pytest.mark.parametrize("line", [b"not json\n", b"[1, 2]\n"])
+@pytest.mark.parametrize(
+    "line",
+    [b"not json\n", b"[1, 2]\n", b"[" * 100_000 + b"]" * 100_000 + b"\n"],
+    ids=["not-json", "not-object", "deeper-than-the-parser"],
+)
 def test_malformed_stream_line_is_corrupt(tmp_path: Path, line: bytes) -> None:
     cap = make_capsule(tmp_path, streams={}, bind=False)
     (cap / "model-calls.jsonl").write_bytes(line)
@@ -435,6 +439,7 @@ def test_oversize_stream_is_corrupt(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     [
         (None, "no capsule.yaml"),
         ("a: [unclosed\n", "unparseable"),
+        ("a: " + "[" * 50_000 + "]" * 50_000 + "\n", "unparseable"),  # deeper than the parser
         ("- a\n", "not a mapping"),
         ("evidence_digests: [1]\n", "not a mapping"),
         ("evidence_digests: {tool-calls.jsonl: 3}\n", "no sha256"),

@@ -2,7 +2,7 @@
  * TV5Panel — 3D Three.js topology view using react-three-fiber.
  * Activated when nova serve is started with --tv5 flag.
  */
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Canvas } from "@react-three/fiber";
 import { OrbitControls, Text } from "@react-three/drei";
 import { TimeSlider } from "./TimeSlider.js";
@@ -10,6 +10,7 @@ import { useTV5Store } from "./tv5Store.js";
 import { authFetch } from "../../auth/serveToken.js";
 import { tv5WsUrl } from "../../api/endpoints.js";
 import { LABEL_FONT_URL } from "./labelFont.js";
+import { createLoadSequencer, fetchTv5Snapshot, snapshotFailureText } from "./snapshotLoad.js";
 
 /** Health color encoding: p99 latency → hue */
 export function latencyToColor(p99Ms: number): string {
@@ -173,7 +174,15 @@ export function TV5Panel({ token }: { token: string }) {
   const [edges, setEdges] = useState<EdgeData[]>([]);
   const [windows, setWindows] = useState<SnapshotWindow[]>([]);
   const [wsConnected, setWsConnected] = useState(false);
+  // Panel-level failures (window list, WebGL); a snapshot failure is kept apart so a
+  // later good snapshot clears it without hiding these.
   const [error, setError] = useState<string | null>(null);
+  const [snapshotError, setSnapshotError] = useState<string | null>(null);
+  // The window whose graph is on the canvas — not necessarily the one selected, when the
+  // selected one failed to load.
+  const [shownWindowId, setShownWindowId] = useState<string | null>(null);
+  const shownRef = useRef<string | null>(null);
+  const [loads] = useState(createLoadSequencer);
 
   // Cross-panel state from zustand store
   const selectedNodeId = useTV5Store((s) => s.selectedNodeId);
@@ -182,32 +191,17 @@ export function TV5Panel({ token }: { token: string }) {
   const setSelectedWindow = useTV5Store((s) => s.setSelectedWindow);
 
   const loadSnapshot = async (windowId: string) => {
+    const ticket = loads.start();
     try {
-      // Prefer msgpack if available; fall back to JSON
-      const resp = await authFetch(token, `/api/tv5/snapshot/${encodeURIComponent(windowId)}`, {
-        headers: { Accept: "application/msgpack, application/json;q=0.9" },
-      });
-      if (!resp.ok) return;
-      const contentType = resp.headers.get("content-type") ?? "";
-      let snapshot: Record<string, unknown>;
-      if (contentType.includes("msgpack")) {
-        const buffer = await resp.arrayBuffer();
-        try {
-          const { decode } = await import("@msgpack/msgpack");
-          snapshot = decode(new Uint8Array(buffer)) as Record<string, unknown>;
-        } catch {
-          // @msgpack/msgpack not bundled — fall back to JSON text decode
-          snapshot = JSON.parse(new TextDecoder().decode(buffer)) as Record<
-            string,
-            unknown
-          >;
-        }
-      } else {
-        snapshot = (await resp.json()) as Record<string, unknown>;
-      }
+      const snapshot = await fetchTv5Snapshot((url, init) => authFetch(token, url, init), windowId);
+      if (!loads.isLatest(ticket)) return; // a newer load was started meanwhile
       applySnapshot(snapshot);
+      shownRef.current = windowId;
+      setShownWindowId(windowId);
+      setSnapshotError(null);
     } catch (e) {
-      setError(`Failed to load snapshot ${windowId}: ${String(e)}`);
+      if (!loads.isLatest(ticket)) return;
+      setSnapshotError(snapshotFailureText(windowId, e, shownRef.current));
     }
   };
 
@@ -301,6 +295,8 @@ export function TV5Panel({ token }: { token: string }) {
     setSelectedWindow(null);
   };
 
+  const shownError = [error, snapshotError].filter(Boolean).join(" · ") || null;
+
   // Split windows by tier for TimeSlider
   const fineWindows = windows.filter((w) => w.tier === "fine");
   const coarseWindows = windows.filter((w) => w.tier === "coarse");
@@ -330,6 +326,11 @@ export function TV5Panel({ token }: { token: string }) {
         <span style={{ color: "#94a3b8", fontSize: "12px" }}>
           TV-5 3D View {wsConnected ? "●" : "○"}
         </span>
+        {shownWindowId && (
+          <span style={{ color: "#94a3b8", fontSize: "12px" }}>
+            Showing window {shownWindowId}
+          </span>
+        )}
         {selectedNodeId && (
           <span style={{ color: "#60a5fa", fontSize: "12px" }}>
             Selected: {selectedNodeId}
@@ -339,8 +340,9 @@ export function TV5Panel({ token }: { token: string }) {
 
       {/* 3D Canvas */}
       <div style={{ flex: 1, position: "relative", minHeight: 0 }}>
-        {error && (
+        {shownError && (
           <div
+            role="alert"
             style={{
               position: "absolute",
               top: 8,
@@ -353,7 +355,7 @@ export function TV5Panel({ token }: { token: string }) {
               zIndex: 10,
             }}
           >
-            {error}
+            {shownError}
           </div>
         )}
         {nodes.length === 0 ? (
@@ -366,7 +368,7 @@ export function TV5Panel({ token }: { token: string }) {
               color: "#9ca3af",
             }}
           >
-            {error
+            {shownError
               ? null
               : "No snapshot data yet — trigger a run or call /api/topology/seed"}
           </div>

@@ -23,16 +23,33 @@ logger = logging.getLogger(__name__)
 REKOR_ENTRY_KIND = "dsse"
 REKOR_ENTRY_API_VERSION = "0.0.1"
 
+#: The variable that turns publishing on.
+REKOR_URL_ENV = "NOVA_REKOR_URL"
 
+
+def rekor_configured() -> bool:
+    """True when :func:`maybe_publish` will try to publish (``NOVA_REKOR_URL`` is set)."""
+    return bool(os.environ.get(REKOR_URL_ENV))
+
+
+def rekor_publish_failed(log_uuid: str | None) -> bool:
+    """True when :func:`maybe_publish` returned None although publishing was configured.
+
+    ``None`` means two different things: Rekor is not configured (nothing was
+    tried), or it is and the publish failed (the reason is in the WARNING log).
+    A caller must not report the second as the first.
+    """
+    return log_uuid is None and rekor_configured()
 
 
 def maybe_publish(envelope_bytes: bytes, *, timeout_s: float = 10.0) -> str | None:
     """Publish *envelope_bytes* to Rekor if NOVA_REKOR_URL is set.
 
     Returns the Rekor log entry UUID (opaque string) on success, None otherwise.
-    Never raises — caller must handle None as "not published".
+    Never raises — caller must handle None as "not published", and tell a failed
+    publish from an unconfigured one with :func:`rekor_publish_failed`.
     """
-    rekor_url = os.environ.get("NOVA_REKOR_URL")
+    rekor_url = os.environ.get(REKOR_URL_ENV)
     if not rekor_url:
         return None
 

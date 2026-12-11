@@ -28,6 +28,7 @@ from typing import Annotated, Optional
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 app = typer.Typer(
     name="audit-log",
@@ -295,20 +296,29 @@ def tail_cmd(
         raise typer.Exit(code=2) from exc
 
     try:
-        result = follow_entries(
-            source=source,
-            fmt=fmt,
-            out=sink if sink is not None else sys.stdout,
-            from_start=from_start or not follow,
-            poll_interval=poll_interval,
-            stop=stop,
-        )
+        try:
+            result = follow_entries(
+                source=source,
+                fmt=fmt,
+                out=sink if sink is not None else sys.stdout,
+                from_start=from_start or not follow,
+                poll_interval=poll_interval,
+                stop=stop,
+            )
+        finally:
+            if sink is not None:
+                sink.close()
     except SiemExportError as exc:
         err_console.print(f"[red]✗[/red] {exc}")
         raise typer.Exit(code=2) from exc
-    finally:
-        if sink is not None:
-            sink.close()
+    except SinkError as exc:
+        # A write, flush or close failed (ENOSPC, the syslog daemon gone):
+        # entries from that point on were not delivered.
+        err_console.print(
+            f"[red]✗[/red] audit sink failed: {escape(str(exc))}; "
+            "entries from that point on were not delivered"
+        )
+        raise typer.Exit(code=2) from exc
 
     err_console.print(
         f"[dim]streamed {result.entries_emitted} entr"

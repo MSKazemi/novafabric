@@ -396,3 +396,20 @@ class TestSelection:
             select_capsules(root=capsule_root, since="not-a-date")
         with pytest.raises(ExportSelectionError, match="--until"):
             select_capsules(root=capsule_root, until="also-bad")
+
+
+@pytest.mark.parametrize("error", [PermissionError, OSError, RuntimeError])
+def test_verify_reports_a_member_it_cannot_read(
+    capsule_root: Path, tmp_path: Path, signer: LocalSigner, public_pem: bytes,
+    monkeypatch: pytest.MonkeyPatch, error: type[Exception],
+) -> None:
+    dest = tmp_path / "out"
+    _export([make_capsule(capsule_root, "run-a")], dest, signer)
+
+    def unreadable(self: LocalDirDestination, content_hash: str) -> bytes:
+        raise error("denied")
+
+    monkeypatch.setattr(LocalDirDestination, "get_blob", unreadable)
+    report = verify_export_manifest(_manifest_path(dest), public_pem)
+    assert report.status is VerifyStatus.INCOMPLETE
+    assert report.problems == [f"member unreadable: run-a ({error.__name__})"]

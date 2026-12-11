@@ -3,6 +3,9 @@ import signal
 import socket
 import threading
 import time
+from types import SimpleNamespace
+
+import pytest
 
 from novafabric.daemon import worker as worker_mod
 from novafabric.daemon.protocol import write_frame
@@ -87,3 +90,58 @@ def test_the_worker_outlives_the_runners_own_escalation():
     from novafabric.runners._local import INTERRUPT_GRACE_S
 
     assert worker_mod._GRACE_KILL_S > INTERRUPT_GRACE_S + 1.0
+
+
+def _run_worker_in_process(monkeypatch, request):
+    """`run_worker` with its process-wide effects stubbed; returns the env it applied."""
+    applied = {}
+
+    class _Orchestrator:
+        def __init__(self, **kwargs):
+            pass
+
+        def run(self, command):
+            return SimpleNamespace(exit_code=0, run_id="r", capsule_dir="c")
+
+    monkeypatch.setattr(worker_mod, "recv_fds", lambda *a: [])
+    monkeypatch.setattr(worker_mod, "_apply_env", lambda env: applied.update(env=env))
+    monkeypatch.setattr(worker_mod, "_start_cancel_watcher", lambda *a: None)
+    monkeypatch.setattr(worker_mod, "CaptureOrchestrator", _Orchestrator)
+    monkeypatch.setattr(worker_mod, "write_frame", lambda *a: None)
+    monkeypatch.setattr(worker_mod.os, "chdir", lambda path: None)
+    monkeypatch.setattr(worker_mod.os, "setpgrp", lambda: None)
+    worker_mod.run_worker(object(), request)  # type: ignore[arg-type]
+    return applied["env"]
+
+
+def test_an_empty_environment_stays_empty(monkeypatch):
+    assert _run_worker_in_process(monkeypatch, {"argv": ["true"], "env": {}}) == {}
+
+
+def test_a_missing_environment_is_the_daemons(monkeypatch):
+    assert _run_worker_in_process(monkeypatch, {"argv": ["true"]}) == dict(os.environ)
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        {"op": "signal", "signum": "abc"},
+        {"op": "signal", "signum": None},
+        {"op": "signal", "signum": int(signal.SIGKILL)},
+        {"op": "signal", "signum": 10**9},
+        [1],
+    ],
+    ids=["text", "null", "other-signal", "out-of-range", "not-an-object"],
+)
+def test_cancel_watcher_sends_only_sigint_or_sigterm(monkeypatch, frame):
+    killed = []
+    monkeypatch.setattr(worker_mod.os, "killpg", lambda pg, sig: killed.append(sig))
+    monkeypatch.setattr(worker_mod, "_GRACE_KILL_S", 0.0)
+    a, b = socket.socketpair()
+    done = threading.Event()
+    t = worker_mod._start_cancel_watcher(b, done)
+    write_frame(a, frame)
+    _join_finished(t)
+    assert killed == [signal.SIGTERM, signal.SIGKILL]
+    a.close()
+    b.close()

@@ -13,7 +13,8 @@ Design notes:
 - **Fixed axis order** (:data:`AXIS_ORDER`) so a radar's shape is comparable across capsules.
 - **``n/a`` is not failure.** A guarantee that is absent/``None`` (e.g. an unsealed capsule
   has no ``signature_ok``) renders as an ``na`` axis with ``value=None``, kept distinct from
-  a ``fail`` axis (``value=0.0``).
+  a ``fail`` axis (``value=0.0``). A numeric guarantee that is NaN or infinite is
+  present but unreadable, and is a ``fail`` axis — never ``ok``.
 - **Hard-fail axes** (:data:`HARD_FAIL_AXES`) — the seal integrity anchors. A ``fail`` on any
   of them is ``critical``; a ``fail``/partial on the rest is a ``partial`` dent.
 - A capsule with **no seal** (signature ``n/a``) can never be ``attested`` — its verdict is
@@ -21,6 +22,7 @@ Design notes:
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from enum import Enum
 from typing import Any
@@ -79,7 +81,14 @@ def _to_value(raw: Any) -> float | None:
     if isinstance(raw, bool):  # must precede the numeric check (bool is an int)
         return 1.0 if raw else 0.0
     if isinstance(raw, (int, float)):
-        return max(0.0, min(1.0, float(raw)))
+        value = float(raw)
+        # NaN and ±inf are present but not a measurement. ``min(1.0, nan)`` is 1.0,
+        # so a NaN coverage used to plot as a full ``ok`` axis (and could make the
+        # verdict ``attested``). A guarantee that was reported but cannot be read
+        # is not met: ``fail``.
+        if not math.isfinite(value):
+            return 0.0
+        return max(0.0, min(1.0, value))
     return None  # unknown type → treat as not applicable, never as a pass
 
 

@@ -41,7 +41,9 @@ def sanitize_record(record: dict[str, Any]) -> dict[str, Any]:
 #: from every record sent to an outbound sink (webhooks, alert endpoints).
 #: ``capsule_dir`` is an absolute local path and can reveal a home directory and
 #: user name (issue #276); outbound receivers still get the seal's capsule id.
-LOCAL_ONLY_PAYLOAD_KEYS = frozenset({"capsule_dir"})
+#: ``target_path`` is the same kind of path for ``ops.backup.failed``; outbound
+#: receivers get the target's final component in ``target``.
+LOCAL_ONLY_PAYLOAD_KEYS = frozenset({"capsule_dir", "target_path"})
 
 
 def strip_local_only(record: dict[str, Any]) -> dict[str, Any]:

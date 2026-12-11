@@ -19,7 +19,7 @@ source-file order" is always well-defined within one JSONL file.
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -374,6 +374,10 @@ def build_agent_graph(capsule_dir: Path) -> AgentExecutionGraph:
         ts = _parse_ts(nodes[node_id].started_at)
         if ts is None:
             return (1, 0.0, file_order[node_id])
+        if ts.tzinfo is None:
+            # A zone-less timestamp read in the host's local zone would make
+            # sibling order, and so graph_digest, depend on the machine's TZ.
+            ts = ts.replace(tzinfo=timezone.utc)
         return (0, ts.timestamp(), file_order[node_id])
 
     for group_key in sorted(groups, key=lambda k: (k[0] or "", k[1])):

@@ -184,13 +184,28 @@ def canonical_body(
     metadata (``version``, ``commit_message``, ``created_at``, ``status``) is
     excluded. Serialization is UTF-8, no insignificant whitespace, keys
     sorted, non-ASCII preserved.
+
+    Raises:
+        ValueError: if ``config`` holds a NaN or infinite number. JSON has no
+            spelling for one: the body would carry a bare ``NaN`` token, and the
+            stored record serializes it as ``null``, so the content hash could
+            never be re-derived from the record it names.
     """
     body = {
         "template": _template_as_plain(template),
         "variables": sorted(variables or []),
         "config": config or {},
     }
-    return json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    try:
+        return json.dumps(
+            body, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+        )
+    except ValueError as exc:
+        raise ValueError(
+            "prompt config contains a NaN or infinite number; JSON cannot represent it, "
+            "so the content hash would not match the stored record — use a finite "
+            f"number or null ({exc})"
+        ) from exc
 
 
 def compute_content_hash(

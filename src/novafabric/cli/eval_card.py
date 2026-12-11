@@ -266,7 +266,9 @@ def _load_pinned_key(path: Path) -> Ed25519PublicKey:
         raise typer.Exit(code=2)
     key = serialization.load_pem_public_key(blocks[0])
     if not isinstance(key, Ed25519PublicKey):  # the loader already refuses this
-        console.print(f"[red]Error:[/red] {escape(str(path))} is not an Ed25519 public key.")
+        console.print(
+            f"[red]Error:[/red] {escape(str(path))} is not an Ed25519 public key.", soft_wrap=True
+        )
         raise typer.Exit(code=2)
     return key
 

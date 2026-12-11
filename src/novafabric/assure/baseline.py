@@ -43,6 +43,7 @@ of its own and is deliberately not invented here.
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -151,20 +152,32 @@ def pin_baseline(
     """Build a baseline pin.
 
     Raises:
-        BaselineError: if *criterion* is outside the C3 vocabulary, or a run's
-            ``baseline_root`` is not a canonical digest.
+        BaselineError: if *criterion* is outside the C3 vocabulary, a run's
+            ``baseline_root`` is not a canonical digest, two runs share a
+            ``run_id`` (a pin must name one set of bytes per run), or
+            *pinned_at* is not an RFC 3339 timestamp with a UTC offset.
     """
     if criterion not in CRITERIA:
         raise BaselineError(
             f"unknown criterion {criterion!r}; expected one of {', '.join(CRITERIA)}"
         )
+    _check_pinned_at(pinned_at)
+    try:
+        pinned_runs = [
+            r if isinstance(r, BaselineRun) else BaselineRun.model_validate(r) for r in runs
+        ]
+    except ValueError as exc:
+        raise BaselineError(str(exc)) from exc
+    duplicates = _duplicate_run_ids(pinned_runs)
+    if duplicates:
+        raise BaselineError(
+            f"run id(s) pinned more than once: {duplicates}; a pin binds each run to "
+            "exactly one sealed root"
+        )
     try:
         return BaselinePin(
             baseline_id=baseline_id,
-            runs=[
-                r if isinstance(r, BaselineRun) else BaselineRun.model_validate(r)
-                for r in runs
-            ],
+            runs=pinned_runs,
             criterion=criterion,  # type: ignore[arg-type]
             pinned_at=pinned_at,
             cost_profile=cost_profile,
@@ -272,9 +285,30 @@ def verify_pin(
     false`` would fabricate a finding.
 
     The pin is never modified — not even on a mismatch. See the module docstring.
+
+    Raises:
+        BaselineError: a run being verified appears in the pin more than once with
+            different roots. Which root "the" pin names for it is then undefined,
+            so neither entry is checked: answering from the first would report a
+            match while another entry for the same run disagrees. The pin itself
+            stays readable (:func:`facet_from_capsule` accepts it); only this
+            verification refuses it.
     """
-    results: list[BaselineVerification] = []
+    roots_by_run: dict[str, set[str]] = {}
     for run in pin.runs:
+        roots_by_run.setdefault(run.run_id, set()).add(run.baseline_root)
+    ambiguous = sorted(rid for rid in capsule_dirs if len(roots_by_run.get(rid, ())) > 1)
+    if ambiguous:
+        raise BaselineError(
+            f"run id(s) {ambiguous} are pinned more than once with different roots; "
+            "the pin is ambiguous, so nothing was verified"
+        )
+    results: list[BaselineVerification] = []
+    checked: set[str] = set()
+    for run in pin.runs:
+        if run.run_id in checked:
+            continue  # an identical duplicate entry: one result per run
+        checked.add(run.run_id)
         directory = capsule_dirs.get(run.run_id)
         if directory is None:
             continue
@@ -297,6 +331,41 @@ def verify_pin(
             )
         )
     return results
+
+
+def _check_pinned_at(value: object) -> None:
+    """Refuse a *pinned_at* that is not an RFC 3339 timestamp with an offset.
+
+    Checked when a pin is built, never when one is read back: a stored pin is
+    immutable evidence and stays readable whatever it holds. The value is kept
+    exactly as given — only checked, never rewritten.
+    """
+    if not isinstance(value, str) or not value.strip():
+        raise BaselineError("pinned_at must be an RFC 3339 timestamp, e.g. 2026-07-01T00:00:00Z")
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError as exc:
+        raise BaselineError(
+            f"pinned_at must be an RFC 3339 timestamp, e.g. 2026-07-01T00:00:00Z; "
+            f"got {value[:64]!r}"
+        ) from exc
+    if parsed.tzinfo is None:  # also a bare date, which parses as naive midnight
+        raise BaselineError(
+            "pinned_at must be a date and time with a UTC offset (e.g. "
+            "2026-07-01T00:00:00Z); a bare date or a naive time cannot be ordered "
+            "across hosts"
+        )
+
+
+def _duplicate_run_ids(runs: list[BaselineRun]) -> list[str]:
+    seen: set[str] = set()
+    dups: set[str] = set()
+    for run in runs:
+        (dups if run.run_id in seen else seen).add(run.run_id)
+    return sorted(dups)
 
 
 def _as_prefixed(root: str) -> str:

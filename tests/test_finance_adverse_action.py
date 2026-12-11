@@ -319,7 +319,12 @@ def test_forged_input_digest_is_corrupt(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     ("content", "match"),
-    [(b"{not json\n", "not JSON"), (b"[1, 2]\n", "not a JSON object"), (b"\xff\xfe\n", "not JSON")],
+    [
+        (b"{not json\n", "not JSON"),
+        (b"[1, 2]\n", "not a JSON object"),
+        (b"\xff\xfe\n", "not JSON"),
+        (b"[" * 100_000 + b"]" * 100_000 + b"\n", "not JSON"),  # deeper than the parser
+    ],
 )
 def test_malformed_model_call_line_is_corrupt(tmp_path: Path, content: bytes, match: str) -> None:
     cap = make_capsule(tmp_path, bind=False)
@@ -333,6 +338,7 @@ def test_malformed_model_call_line_is_corrupt(tmp_path: Path, content: bytes, ma
     [
         (b"- a\n- b\n", "not a mapping"),
         (b"run_id: [unclosed\n", "unparseable"),
+        (b"run_id: " + b"[" * 50_000 + b"]" * 50_000 + b"\n", "unparseable"),
         (b"\xff\xfe", "unparseable"),
         (b"run_id: r\nevidence_digests: [1]\n", "evidence_digests is not a mapping"),
         (b"run_id: r\nevidence_digests:\n  x: {size_bytes: 1}\n", "carries no sha256"),

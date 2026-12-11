@@ -146,9 +146,13 @@ def _texts(content: Any) -> Iterator[Any]:
             yield block["json"]
     if text is not None:
         try:
-            yield json.loads(text)
-        except ValueError:
-            pass
+            parsed = json.loads(text)
+        except (ValueError, RecursionError):
+            # RecursionError: JSON nested deeper than the interpreter's limit (a
+            # tool output is untrusted data). Not a reading; it used to escape
+            # `nova replay` as a traceback.
+            return
+        yield parsed
 
 
 def _readings(echo: Any, record: dict[str, Any]) -> Iterator[Any]:

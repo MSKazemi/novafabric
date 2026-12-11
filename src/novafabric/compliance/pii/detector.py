@@ -89,12 +89,22 @@ class RegexDetector:
     Args:
         patterns: List of dicts with keys ``entity_type``, ``pattern`` (compiled),
                   and ``score``.  Defaults to the built-in EMAIL / PHONE / PERSON patterns.
+
+    Raises:
+        ValueError: *patterns* is an empty list. A detector with no patterns
+            finds nothing, so every scan it backs would report a payload as
+            free of PII without having looked for any.
     """
 
     def __init__(
         self,
         patterns: list[dict[str, Any]] | None = None,
     ) -> None:
+        if patterns is not None and len(patterns) == 0:
+            raise ValueError(
+                "RegexDetector needs at least one pattern; pass None for the "
+                "built-in EMAIL / PHONE / PERSON patterns"
+            )
         self._patterns = patterns if patterns is not None else _DEFAULT_PATTERNS
 
     def detect(self, text: str) -> list[PIISpan]:
@@ -188,13 +198,18 @@ def make_detector(config: dict[str, Any] | None = None) -> PIIDetector:
     """Factory that returns a :class:`PIIDetector` based on *config*.
 
     Config keys:
-      ``backend``: ``"regex"`` (default) | ``"presidio"`` | ``"custom"``
+      ``backend``: ``"regex"`` (default) | ``"presidio"``.  There is no
+      ``"custom"`` backend here (a config dict cannot carry the callable):
+      wrap your function in :class:`CustomDetector` directly.
       ``patterns``: list of pattern dicts (for ``regex`` backend)
       ``entities``: list of Presidio entity names (for ``presidio`` backend)
       ``language``: language code (for ``presidio`` backend, default ``"en"``)
 
     Returns:
         A configured :class:`PIIDetector` instance.
+
+    Raises:
+        ValueError: an unknown ``backend`` (including ``"custom"``).
     """
     cfg = config or {}
     backend = cfg.get("backend", "regex")
@@ -208,5 +223,6 @@ def make_detector(config: dict[str, Any] | None = None) -> PIIDetector:
         )
     raise ValueError(
         f"Unknown PII detector backend: {backend!r}. "
-        "Supported backends: 'regex', 'presidio'."
+        "Supported backends: 'regex', 'presidio'. For your own detection "
+        "function, construct CustomDetector(fn) directly."
     )

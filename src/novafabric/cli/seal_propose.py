@@ -1028,10 +1028,10 @@ def ratchet_init_cmd(
     try:
         state = init_ratchet(node_id)
     except RatchetError as exc:
-        console.print(f"[red]✗[/red] {exc}")
+        console.print(f"[red]✗[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
     console.print(
-        f"[green]✓[/green] Ratchet initialised for node {state.node_id} "
+        f"[green]✓[/green] Ratchet initialised for node {escape(state.node_id)} "
         f"(epoch {state.epoch})"
     )
 
@@ -1056,10 +1056,10 @@ def ratchet_rotate_cmd(
     try:
         state = rotate(node_id)
     except RatchetError as exc:
-        console.print(f"[red]✗[/red] {exc}")
+        console.print(f"[red]✗[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
     console.print(
-        f"[green]✓[/green] Rotated node {state.node_id} to epoch {state.epoch}; "
+        f"[green]✓[/green] Rotated node {escape(state.node_id)} to epoch {state.epoch}; "
         "previous chain key erased (best-effort)"
     )
 
@@ -1084,11 +1084,11 @@ def ratchet_status_cmd(
 
     try:
         state = load_state(node_id)
+        records = EpochRegistry().records(node_id)
     except RatchetError as exc:
-        console.print(f"[red]✗[/red] {exc}")
+        console.print(f"[red]✗[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
-    console.print(f"node:    {state.node_id}")
+    console.print(f"node:    {escape(state.node_id)}")
     console.print(f"epoch:   {state.epoch}")
-    console.print(f"rotated: {state.rotated_at}")
-    records = EpochRegistry().records(node_id)
+    console.print(f"rotated: {escape(str(state.rotated_at))}")
     console.print(f"registry epochs: {[r.epoch for r in records]}")

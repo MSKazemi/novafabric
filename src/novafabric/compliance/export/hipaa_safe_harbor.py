@@ -38,7 +38,11 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from novafabric._capsule_fs import read_capsule_member_or_none, read_required_capsule_member
+from novafabric._capsule_fs import (
+    CapsuleRequiredFileError,
+    read_required_capsule_member,
+    read_required_capsule_text,
+)
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -162,6 +166,14 @@ STATUS_REDACTED = "redacted"
 STATUS_PRESENT_UNREDACTED = "present_unredacted"
 STATUS_NOT_ASSESSABLE = "not_assessable"
 
+#: Proof-level ``evidence_status``: every redaction-evidence file present was read,
+#: or at least one could not be (listed in ``unreadable_files``).
+EVIDENCE_COMPLETE = "complete"
+EVIDENCE_INCOMPLETE = "incomplete"
+
+#: Read bound per redaction-evidence file; a larger file is reported unreadable.
+_MAX_REDACTION_FILE_BYTES = 64 * 1024 * 1024
+
 #: Identifiers that cannot be assessed from structured text redaction evidence alone.
 _NOT_ASSESSABLE_DEFAULT: frozenset[str] = frozenset(
     {
@@ -242,6 +254,21 @@ class HIPAASafeHarborProof(BaseModel):
         default_factory=list,
         description="Capsule files examined to produce this assessment.",
     )
+    unreadable_files: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Redaction-evidence files present in the capsule that could not be read or "
+            "parsed, each as '<file>: <reason>'. Their contents are not in this assessment."
+        ),
+    )
+    evidence_status: str = Field(
+        default=EVIDENCE_COMPLETE,
+        description=(
+            "'complete' when every redaction-evidence file present was read; 'incomplete' "
+            "when any is listed in unreadable_files. Says whether the evidence was read, "
+            "never whether Safe Harbor is met."
+        ),
+    )
     expert_determination_ref: str | None = Field(
         default=None,
         description=(
@@ -307,7 +334,7 @@ class HIPAASafeHarborExporter:
         run_id: str = manifest.get("run_id", "unknown") or "unknown"
         capsule_id: str = capsule_dir.name
 
-        redaction_data, source_files = self._load_redaction_evidence(capsule_dir)
+        redaction_data, source_files, unreadable = self._load_redaction_evidence(capsule_dir)
         if (capsule_dir / "capsule.yaml").exists():
             source_files = ["capsule.yaml"] + [f for f in source_files if f != "capsule.yaml"]
 
@@ -365,6 +392,10 @@ class HIPAASafeHarborExporter:
             assessment_date=assessment_date,
             identifiers=identifiers,
             source_files=source_files,
+            # A redaction file that could not be read may hold evidence this proof
+            # does not show; the evidence is then incomplete, never "complete".
+            unreadable_files=unreadable,
+            evidence_status=EVIDENCE_INCOMPLETE if unreadable else EVIDENCE_COMPLETE,
             proof_digest="",  # computed below
         )
 
@@ -410,81 +441,98 @@ class HIPAASafeHarborExporter:
 
     def _load_redaction_evidence(
         self, capsule_dir: Path
-    ) -> tuple[list[tuple[str, str]], list[str]]:
+    ) -> tuple[list[tuple[str, str]], list[str], list[str]]:
         """Read all supported redaction evidence files from *capsule_dir*.
 
         Returns a tuple of:
         - List of (entity_type, source_label) tuples found across all files.
         - List of source file names that were found and read.
+        - List of ``'<file>: <reason>'`` for files present but unreadable or
+          malformed. Their contents are not in the assessment, so the caller
+          must not present the evidence as complete.
         """
         redaction_entries: list[tuple[str, str]] = []
         source_files_found: list[str] = []
+        unreadable: list[str] = []
 
-        # Standard redaction manifest filenames (in preference order).
-        candidate_filenames = [
+        # Standard redaction manifest filenames (in preference order), then the
+        # legal-hold copy at legal_hold/<capsule_dir_name>/redaction-manifest.json.
+        candidates = [
             "redaction_manifest.json",
             "redaction-manifest.json",
             "redaction-proof.json",
+            f"legal_hold/{capsule_dir.name}/redaction-manifest.json",
         ]
 
-        for filename in candidate_filenames:
-            path = capsule_dir / filename
-            if path.exists():
-                entries = self._parse_redaction_file(path, filename)
-                if entries:
-                    redaction_entries.extend(entries)
-                    source_files_found.append(filename)
-
-        # Also check legal_hold/<capsule_dir_name>/redaction-manifest.json
-        capsule_id = capsule_dir.name
-        legal_hold_path = capsule_dir / "legal_hold" / capsule_id / "redaction-manifest.json"
-        if legal_hold_path.exists() and "legal_hold" not in [
-            s.split("/")[0] for s in source_files_found
-        ]:
-            lh_filename = f"legal_hold/{capsule_id}/redaction-manifest.json"
-            entries = self._parse_redaction_file(legal_hold_path, lh_filename)
-            if entries:
+        for rel in candidates:
+            entries, problem = self._parse_redaction_file(capsule_dir, rel)
+            if problem is not None:
+                unreadable.append(f"{rel}: {problem}")
+            elif entries:
                 redaction_entries.extend(entries)
-                source_files_found.append(lh_filename)
+                source_files_found.append(rel)
 
-        return redaction_entries, source_files_found
+        return redaction_entries, source_files_found, unreadable
 
     def _parse_redaction_file(
-        self, path: Path, source_label_prefix: str
-    ) -> list[tuple[str, str]]:
-        """Parse a redaction evidence JSON file.
+        self, capsule_dir: Path, rel: str
+    ) -> tuple[list[tuple[str, str]], str | None]:
+        """Parse redaction evidence JSON file *rel* of *capsule_dir*.
 
         Supports two formats:
         - ``{"redacted_items": [{"pii_type": "EMAIL"}, ...]}`` (legacy flat format)
         - ``{"entries": [{"detection_rule_id": "EMAIL"}, ...]}`` (RedactionManifest format)
 
-        Returns a list of (entity_type, source_label) tuples.
+        Returns ``(entries, problem)``: the (entity_type, source_label) tuples, and
+        ``None`` or the reason a file that is present could not be used (a link,
+        special or over-size file, not UTF-8, not JSON, not an object, or a
+        section that is not a list). An absent file is ``([], None)``.
         """
         results: list[tuple[str, str]] = []
         try:
-            capsule_text = (
-                read_capsule_member_or_none(path, operation="compliance export") or ""
+            text = read_required_capsule_text(
+                capsule_dir,
+                rel,
+                operation="compliance export",
+                max_bytes=_MAX_REDACTION_FILE_BYTES,
+                errors="strict",
             )
-            data = json.loads(capsule_text)
-        except Exception:
-            return results
+        except CapsuleRequiredFileError:
+            # A fixed reason: the exception text carries the absolute capsule path,
+            # which must not enter the proof (or make its digest host-dependent).
+            return results, (
+                "not a readable regular UTF-8 file (a link, special or over-size file, "
+                "or invalid UTF-8)"
+            )
+        if text is None:
+            return results, None
+        try:
+            data = json.loads(text)
+        # ValueError: not JSON, or an integer over Python's digit limit;
+        # RecursionError: nesting deeper than the parser follows.
+        except (ValueError, RecursionError):
+            return results, "not valid JSON"
 
         if not isinstance(data, dict):
-            return results
+            return results, "not a JSON object"
+        sections = {key: data.get(key, []) for key in ("redacted_items", "entries")}
+        for key, value in sections.items():
+            if not isinstance(value, list):
+                return results, f"'{key}' is not a list"
 
         # Format 1: {"redacted_items": [...]}
-        for item in data.get("redacted_items", []):
+        for item in sections["redacted_items"]:
             pii_type = item.get("pii_type", "") if isinstance(item, dict) else ""
-            if pii_type:
-                results.append((pii_type.upper(), f"{source_label_prefix}:{pii_type}"))
+            if isinstance(pii_type, str) and pii_type:
+                results.append((pii_type.upper(), f"{rel}:{pii_type}"))
 
         # Format 2: {"entries": [...]} (RedactionManifest schema)
-        for entry in data.get("entries", []):
+        for entry in sections["entries"]:
             rule_id = entry.get("detection_rule_id", "") if isinstance(entry, dict) else ""
-            if rule_id:
-                results.append((rule_id.upper(), f"{source_label_prefix}:{rule_id}"))
+            if isinstance(rule_id, str) and rule_id:
+                results.append((rule_id.upper(), f"{rel}:{rule_id}"))
 
-        return results
+        return results, None
 
     @staticmethod
     def _compute_digest(proof: HIPAASafeHarborProof) -> str:

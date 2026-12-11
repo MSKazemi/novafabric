@@ -94,32 +94,48 @@ def show(
       nova capture-ui show --capsule runs/run_1
       nova capture-ui show --capsule runs/run_1 --json
     """
-    from novafabric.capture.ui import actions_from_capsule, observations_from_capsule
+    from novafabric.capture.ui import (
+        UiActionsFacet,
+        UiFacetError,
+        UiObservationsFacet,
+        actions_from_capsule,
+        observations_from_capsule,
+    )
 
     manifest = _capsule_manifest(capsule)
-    actions = actions_from_capsule(manifest)
-    observations = observations_from_capsule(manifest)
+    # A facet that is present but malformed is reported, never shown as absent; the
+    # other facet is still shown.
+    errors: list[str] = []
+    actions: UiActionsFacet | None = None
+    observations: UiObservationsFacet | None = None
+    try:
+        actions = actions_from_capsule(manifest)
+    except UiFacetError as exc:
+        errors.append(str(exc))
+    try:
+        observations = observations_from_capsule(manifest)
+    except UiFacetError as exc:
+        errors.append(str(exc))
 
     if json_out:
-        print(
-            json.dumps(
-                {
-                    "ui_actions": actions.model_dump(mode="json", exclude_none=True)
-                    if actions
-                    else None,
-                    "ui_observations": observations.model_dump(
-                        mode="json", exclude_none=True
-                    )
-                    if observations
-                    else None,
-                    "honesty": HONESTY_LINE,
-                },
-                indent=2,
-            )
-        )
+        payload: dict[str, Any] = {
+            "ui_actions": actions.model_dump(mode="json", exclude_none=True)
+            if actions
+            else None,
+            "ui_observations": observations.model_dump(mode="json", exclude_none=True)
+            if observations
+            else None,
+            "honesty": HONESTY_LINE,
+        }
+        if errors:
+            payload["errors"] = errors
+        print(json.dumps(payload, indent=2))
         raise typer.Exit(0)
 
-    if actions is None and observations is None:
+    for error in errors:
+        err_console.print(f"[red]✗[/red] {safe(error)}; not shown")
+
+    if actions is None and observations is None and not errors:
         console.print("No computer-use evidence in this capsule.")
         console.print(f"[dim]{HONESTY_LINE}[/dim]")
         raise typer.Exit(0)
@@ -188,10 +204,24 @@ def verify(
       nova capture-ui verify --capsule runs/run_1
       nova capture-ui verify --capsule runs/run_1 --strict
     """
-    from novafabric.capture.ui import observations_from_capsule, unresolved_observations
+    from novafabric.capture.ui import (
+        UiFacetError,
+        observations_from_capsule,
+        unresolved_observations,
+    )
 
     manifest = _capsule_manifest(capsule)
-    facet = observations_from_capsule(manifest)
+    try:
+        facet = observations_from_capsule(manifest)
+    except UiFacetError as exc:
+        # Present but not readable: nothing was verified, which is not "nothing to
+        # verify". Exit 2 with or without --strict.
+        if json_out:
+            print(json.dumps({"ui_observations": None, "error": str(exc), "unresolved": []},
+                             indent=2))
+        else:
+            err_console.print(f"[red]✗ cannot verify:[/red] {safe(exc)}")
+        raise typer.Exit(2) from None
 
     if facet is None:
         if json_out:

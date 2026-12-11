@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -62,9 +63,10 @@ func NewLocalWALKeystore(cfg LocalWALConfig) *LocalWALKeystore {
 // to DevKeysDir/<uuid>.pem (mode 0400), and caches the signer. Subsequent
 // calls return the same signer without re-reading the file.
 //
-// Returns an error if NOVAFABRIC_ENV is set to "production".
+// Returns an error if NOVAFABRIC_ENV is set to "production", in any letter case and with
+// surrounding whitespace ignored.
 func (lw *LocalWALKeystore) GetActiveSigner(_ context.Context) (Signer, error) {
-	if os.Getenv("NOVAFABRIC_ENV") == "production" {
+	if IsProductionEnv(os.Getenv("NOVAFABRIC_ENV")) {
 		return nil, errors.New("novaseal: LocalWALKeystore must not be used in production (NOVAFABRIC_ENV=production)")
 	}
 
@@ -95,6 +97,15 @@ func (lw *LocalWALKeystore) GetActiveSigner(_ context.Context) (Signer, error) {
 
 	// No existing key found — generate a new one.
 	return lw.generateAndPersist(dir)
+}
+
+// IsProductionEnv reports whether a NOVAFABRIC_ENV value names production. The comparison
+// ignores letter case and surrounding whitespace: the guard used to match only the exact
+// string "production", so NOVAFABRIC_ENV=Production (or "PRODUCTION", or a value with a
+// trailing newline from a templated env file) let the dev key sign in production with
+// nothing but a WARN.
+func IsProductionEnv(value string) bool {
+	return strings.EqualFold(strings.TrimSpace(value), "production")
 }
 
 // Close is a no-op for LocalWALKeystore. It satisfies the same surface as

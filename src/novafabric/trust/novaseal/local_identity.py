@@ -74,6 +74,10 @@ class MissingCaKeyError(LocalIdentityError):
     """Rotation needs the local CA private key, and it is absent or unreadable."""
 
 
+class ExpiredCaError(LocalIdentityError):
+    """Rotation would issue the new leaf under a local CA that has expired."""
+
+
 @dataclass(frozen=True)
 class LocalIdentityPaths:
     """Where the local sealing identity lives under one ``NOVAFABRIC_HOME``."""
@@ -173,6 +177,10 @@ def init_local_identity(
             ``ca.crt.pem``), and log a ``key_rotation`` entry in the Merkle log.
         new_ca: With *force*, also archive and regenerate the local CA. Breaks
             continuity for verifiers who pinned the old CA.
+
+            With no ``novaseal.yaml`` both still apply to material left in
+            ``keys/novaseal/``: *force* archives a left signing key instead of
+            reusing it, *new_ca* a left CA (status ``"created"``, no log entry).
         now: Clock override for tests.
 
     Raises:
@@ -181,6 +189,9 @@ def init_local_identity(
             ``nova seal init`` — reported with *force* too; never replaced.
         BrokenManagedConfigError: the managed config does not load and *force* is off.
         MissingCaKeyError: rotation without ``new_ca`` but the CA key is unusable.
+        ExpiredCaError: rotation without ``new_ca`` but the local CA has expired
+            (nothing is archived). On first setup an expired CA left in place is
+            archived and replaced instead, like any other unusable CA.
     """
     if new_ca and not force:
         raise LocalIdentityError("--new-ca replaces the local seal CA; it requires --force")
@@ -212,7 +223,7 @@ def init_local_identity(
             return _describe_existing(paths)
         return _rotate(paths, when, new_ca=new_ca)
 
-    return _create(paths, when)
+    return _create(paths, when, force=force, new_ca=new_ca)
 
 
 # ---------------------------------------------------------------------------
@@ -220,16 +231,31 @@ def init_local_identity(
 # ---------------------------------------------------------------------------
 
 
-def _create(paths: LocalIdentityPaths, when: datetime.datetime) -> LocalIdentityResult:
+def _create(
+    paths: LocalIdentityPaths,
+    when: datetime.datetime,
+    *,
+    force: bool = False,
+    new_ca: bool = False,
+) -> LocalIdentityResult:
+    """First setup (no ``novaseal.yaml``). Material left in ``keys/novaseal/`` is
+    reused, except what the caller asked to replace: ``force`` archives a left
+    signing key and leaf, ``new_ca`` a left CA. Without a config there is no
+    configured Merkle log, so no ``key_rotation`` entry is written."""
     _ensure_dir(paths.directory)
 
     ca_pair = _load_ca(paths)
+    if ca_pair is not None and (new_ca or _ca_expired(ca_pair[1], when)):
+        ca_pair = None  # replacement asked for, or it cannot issue a leaf
+    movable: list[Path] = []
+    if ca_pair is None:  # an unusable, expired or unwanted CA: keep it, never overwrite it
+        movable += [p for p in (paths.ca_key, paths.ca_cert) if p.exists()]
+    if force:  # --force asks for a new signing key: never reuse one left in place
+        movable += [p for p in (paths.signing_key, paths.signing_cert) if p.exists()]
+    archive_dir: Optional[Path] = _archive(paths, when, movable) if movable else None
+
     ca_reused = ca_pair is not None
-    archive_dir: Optional[Path] = None
     if ca_pair is None:
-        leftovers = [p for p in (paths.ca_key, paths.ca_cert) if p.exists()]
-        if leftovers:  # an unusable half-CA: keep it, never overwrite it
-            archive_dir = _archive(paths, when, leftovers)
         ca_pair = _write_new_ca(paths, when)
     ca_key, ca_cert = ca_pair
 
@@ -267,6 +293,14 @@ def _rotate(
             f"the local seal CA ({paths.ca_key}, {paths.ca_cert}) is missing or unreadable, "
             "so a new leaf cannot be issued under it. Restore it, or pass --new-ca "
             "(verifiers who pinned the old CA will no longer validate new capsules)."
+        )
+    if ca_pair is not None and _ca_expired(ca_pair[1], when):
+        # Checked before anything is archived: a failed rotation changes nothing.
+        raise ExpiredCaError(
+            f"the local seal CA ({paths.ca_cert}) expired on "
+            f"{ca_pair[1].not_valid_after_utc:%Y-%m-%d %H:%M} UTC, so no new leaf can be "
+            "issued under it. Pass --new-ca to replace it (verifiers who pinned the old "
+            "CA will no longer validate new capsules)."
         )
 
     old_keyid: Optional[str] = None
@@ -534,6 +568,12 @@ def _load_ca(
     if _spki(cert.public_key()) != _spki(key.public_key()):
         return None
     return key, cert
+
+
+def _ca_expired(ca_cert: x509.Certificate, when: datetime.datetime) -> bool:
+    """True when *ca_cert* is no longer valid at *when*: a leaf issued under it
+    would end before it starts (the certificate builder refuses that)."""
+    return ca_cert.not_valid_after_utc <= when
 
 
 def _spki(public_key: object) -> bytes:

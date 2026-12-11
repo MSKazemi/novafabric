@@ -1,6 +1,6 @@
 // Multi-layer topology summary panel. Extracted verbatim from KGTab.tsx
 // (dashboard-modernization split).
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { api } from '../../../../lib/api';
 import { labelClass, type KGTopology } from './shared';
 
@@ -24,6 +24,8 @@ export default function TopologyLayerPanel() {
   const [loading, setLoading] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const topoRef = useRef<KGTopology | null>(null);
+  topoRef.current = topo;
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -32,9 +34,15 @@ export default function TopologyLayerPanel() {
       const r = await api.kgTopology();
       setTopo(r);
       setLoaded(true);
-      if (!r.ok && r.error) setError(r.error);
+      // An ok:false body without an `error` field showed nothing at all: no counts and
+      // no message, as if the query had answered with an empty graph.
+      if (!r.ok) setError(r.error || 'the server reported a failure (ok: false)');
     } catch (e) {
-      setError((e as Error).message);
+      // A failed refresh keeps the last counts on screen: say they are not current.
+      const message = (e as Error).message;
+      setError(topoRef.current?.ok
+        ? `${message} — the counts below are from the last successful load`
+        : message);
     } finally {
       setLoading(false);
     }

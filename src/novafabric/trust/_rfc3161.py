@@ -61,16 +61,12 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
-import ssl
 import struct
 import urllib.request
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Final, Sequence
+from typing import Final, Sequence
 
 import httpx
-
-if TYPE_CHECKING:
-    from cryptography import x509 as _x509
 
 logger = logging.getLogger(__name__)
 
@@ -476,18 +472,34 @@ _REVOCATION_UNKNOWN = "unknown"
 _REVOCATION_TIMEOUT: Final[float] = 3.0
 
 
+class _RefuseRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow a redirect: an https probe must not be bounced to http."""
+
+    def redirect_request(self, *_args: object, **_kwargs: object) -> None:
+        return None
+
+
+# Only the HTTPS and redirect-refusing handlers matter; the probe URLs are
+# already restricted to https:// before a request is built.
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_RefuseRedirect)
+
+
 @dataclass
 class TsaChainResult:
     """Result of TSA trust-chain and revocation verification.
 
     Attributes:
-        chain_ok: True if the signing cert chain is trusted (or could not be
-            checked due to missing cert, in which case a note is in ``errors``).
-        revocation_status: ``"good"`` | ``"revoked"`` | ``"unknown"``.
-            ``"unknown"`` is used when the OCSP responder / CRL is unreachable.
-        ocsp_checked: True if an OCSP round-trip was attempted AND returned a
-            definitive response.
-        errors: Human-readable notes about any degraded checks.
+        chain_ok: True only when the token's signer was validated to a supplied
+            trust anchor (see :func:`verify_tsa_chain`). False whenever no anchor
+            was given, the signer certificate could not be found, or any check
+            failed; the reason is in ``errors``.
+        revocation_status: ``"good"`` | ``"revoked"`` | ``"unknown"``. Always
+            ``"unknown"`` here: the optional online probe only tests whether an
+            OCSP responder / CRL distribution point answers; it never reads a
+            revocation status.
+        ocsp_checked: True if an OCSP round-trip returned a definitive response
+            (never, today).
+        errors: Human-readable notes about failed or degraded checks.
     """
 
     chain_ok: bool
@@ -498,6 +510,10 @@ class TsaChainResult:
 
 def _extract_signing_cert_from_tsr(token_der: bytes) -> "object | None":
     """Extract the first certificate from a CMS SignedData TSR DER.
+
+    Positional, so never used to decide trust (the SET has no defined order and
+    may start with a root); :func:`verify_tsa_chain` identifies the signer by
+    ``SignerInfo.sid`` instead.
 
     Returns a ``cryptography.x509.Certificate`` or ``None`` on failure.
     """
@@ -593,6 +609,11 @@ def _check_ocsp(cert: "object", errors: list[str]) -> "str":
     ocsp_url = _get_ocsp_url(cert)
     if not ocsp_url:
         return _REVOCATION_UNKNOWN
+    if not ocsp_url.startswith("https://"):
+        # urllib also opens file:// and ftp:// — a URL taken from a certificate
+        # must never make this process read a local file or speak cleartext.
+        errors.append("OCSP responder URL is not https; not contacted")
+        return _REVOCATION_UNKNOWN
 
     try:
         from cryptography import x509
@@ -608,7 +629,7 @@ def _check_ocsp(cert: "object", errors: list[str]) -> "str":
         req.add_header("Connection", "close")
 
         try:
-            with urllib.request.urlopen(req, timeout=_REVOCATION_TIMEOUT) as resp:
+            with _NO_REDIRECT_OPENER.open(req, timeout=_REVOCATION_TIMEOUT) as resp:
                 status_code = resp.getcode()
             if status_code in (200, 405):  # 405 = HEAD not allowed but server is up
                 # Reachable; we cannot determine definitive status without issuer
@@ -641,13 +662,13 @@ def _check_crl_reachability(cert: "object", errors: list[str]) -> "str":
         return _REVOCATION_UNKNOWN
 
     for url in urls:
-        if not url.startswith(("http://", "https://")):
+        if not url.startswith("https://"):
             continue
         try:
             req = urllib.request.Request(url, method="HEAD")
             req.add_header("Connection", "close")
-            with urllib.request.urlopen(req, timeout=_REVOCATION_TIMEOUT) as resp:
-                if resp.getcode() in (200, 206, 301, 302):
+            with _NO_REDIRECT_OPENER.open(req, timeout=_REVOCATION_TIMEOUT) as resp:
+                if resp.getcode() in (200, 206):
                     # CRL is reachable — we can't determine revocation status
                     # without parsing the CRL DER, so return unknown with note.
                     errors.append(
@@ -661,140 +682,66 @@ def _check_crl_reachability(cert: "object", errors: list[str]) -> "str":
     return _REVOCATION_UNKNOWN
 
 
-def _build_cert_chain(cert: "object", trusted_ca_pem: str | None) -> "tuple[bool, list[str]]":
-    """Attempt to validate cert chain. Returns (chain_ok, errors)."""
+def _signer_cert(token_der: bytes) -> "object | None":
+    """The certificate ``SignerInfo.sid`` names among the token's certificates, or None.
+
+    Identified by the CMS signer identifier, never by position in the certificate
+    SET (a token may carry its root first). None when the token is not strictly
+    parseable or the named certificate is not embedded.
+    """
     try:
-        from cryptography import x509
-        from cryptography.hazmat.primitives.serialization import Encoding
+        from novafabric.trust.novaseal.tsa_token import TsaTokenError, parse_timestamp_token
+        from novafabric.trust.novaseal.tsa_trust import _matches_sid
 
-        assert isinstance(cert, x509.Certificate)
-
-        # Check if self-signed
-        if cert.issuer == cert.subject:
-            # Self-signed: if a trusted CA PEM is provided, check membership
-            if trusted_ca_pem:
-                trusted_certs = _parse_pem_bundle(trusted_ca_pem)
-                cert_der = cert.public_bytes(Encoding.DER)
-                for tc in trusted_certs:
-                    if tc.public_bytes(Encoding.DER) == cert_der:
-                        return True, []
-                return False, [
-                    "Self-signed cert not found in provided trusted_ca_pem bundle"
-                ]
-            # No trusted CA provided: accept self-signed (degraded trust)
-            return True, ["Self-signed cert accepted (no trusted CA PEM provided)"]
-
-        # CA-signed: if trusted CA PEM provided, verify issuer is in bundle
-        if trusted_ca_pem:
-            issuer_certs = _parse_pem_bundle(trusted_ca_pem)
-            for ic in issuer_certs:
-                if ic.subject == cert.issuer:
-                    # Found issuer — do a basic signature verification
-                    try:
-                        from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
-                        sig_hash = cert.signature_hash_algorithm
-                        if sig_hash is None:
-                            return False, [
-                                "Unsupported issuer signature algorithm (no hash)"
-                            ]
-                        pub = ic.public_key()
-                        try:
-                            if isinstance(pub, ec.EllipticCurvePublicKey):
-                                pub.verify(
-                                    cert.signature,
-                                    cert.tbs_certificate_bytes,
-                                    ec.ECDSA(sig_hash),
-                                )
-                            elif isinstance(pub, rsa.RSAPublicKey):
-                                pub.verify(
-                                    cert.signature,
-                                    cert.tbs_certificate_bytes,
-                                    padding.PKCS1v15(),
-                                    sig_hash,
-                                )
-                            else:
-                                return False, [
-                                    f"Unsupported issuer key type: {type(pub).__name__}"
-                                ]
-                            return True, []
-                        except Exception as sig_exc:
-                            return False, [f"Issuer signature verification failed: {sig_exc}"]
-                    except ImportError:
-                        return True, ["Issuer found but signature not verified (import error)"]
-            return False, ["Issuer cert not found in trusted_ca_pem bundle"]
-
-        # No trusted CA: degrade gracefully
-        return True, ["CA-signed cert accepted without chain verification (no trusted CA PEM)"]
-
-    except ImportError:
-        return False, ["cryptography package not available for chain validation"]
-    except Exception as exc:
-        return False, [f"Chain validation error: {exc}"]
-
-
-def _parse_pem_bundle(pem: str) -> "list[_x509.Certificate]":
-    """Parse a PEM bundle (possibly multiple certs) into a list of x509.Certificate."""
-    try:
-        from cryptography.x509 import load_pem_x509_certificate
-
-        certs: list[_x509.Certificate] = []
-        lines = pem.encode() if isinstance(pem, str) else pem
-        # Split on BEGIN CERTIFICATE markers
-        import re
-        pattern = re.compile(
-            b"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----",
-            re.DOTALL,
-        )
-        for match in pattern.finditer(lines):
-            try:
-                certs.append(load_pem_x509_certificate(match.group(0)))
-            except Exception:
-                pass
-        return certs
-    except (ImportError, Exception):
-        return []
+        try:
+            token = parse_timestamp_token(token_der)
+        except TsaTokenError:
+            return None
+        return next((c for c in token.certificates if _matches_sid(c, token.signer)), None)
+    except Exception:  # noqa: BLE001 — this function never raises (documented)
+        return None
 
 
 def verify_tsa_chain(
     token_der: bytes,
     trusted_ca_pem: str | None = None,
+    *,
+    online_revocation_probe: bool = False,
 ) -> TsaChainResult:
-    """Verify the TSA token's signing certificate chain and revocation status.
+    """Check a TSA token's signer against an operator trust anchor (legacy surface).
+
+    **Unused:** nothing in NovaFabric calls this function (2026-12-11). NovaSeal
+    verifies RFC 3161 tokens with
+    :func:`novafabric.trust.novaseal.tsa_trust.verify_tsa_trust_chain`, which this
+    function now delegates to; prefer calling that directly.
+
+    ``chain_ok`` is True only when *trusted_ca_pem* holds at least one trust anchor
+    and the token passes ``verify_tsa_trust_chain`` against it (signer named by
+    ``SignerInfo.sid``, ESSCertID binding, CMS signature, timeStamping EKU, RFC 5280
+    path to the anchor at ``genTime``). Without an anchor ``chain_ok`` is False: the
+    system/public CA store is never used as a TSA anchor.
+
+    No network access by default. With ``online_revocation_probe=True`` the signer's
+    OCSP responder / CRL distribution points are sent a HEAD request — ``https://``
+    URLs only, no redirects followed, 3 s timeout — which can only show that they
+    answer; ``revocation_status`` stays ``"unknown"``. For revocation evidence use
+    ``verify_tsa_trust_chain(..., crl_cache_dir=...)`` with operator-synced CRLs.
 
     Args:
         token_der: Raw DER-encoded TSR (TimeStampResponse) bytes.
-        trusted_ca_pem: PEM-encoded CA bundle to trust.  If ``None``, uses
-            the system trust store path via ``ssl.get_default_verify_paths()``
-            (reads from disk; may be empty in stripped environments — degrades
-            gracefully).
+        trusted_ca_pem: PEM-encoded TSA trust anchors. ``None`` or blank: no anchor.
+        online_revocation_probe: Opt in to the HEAD probe above.
 
     Returns:
-        ``TsaChainResult`` with chain/revocation checks populated.
-        Never raises; all failures are captured in ``errors``.
+        ``TsaChainResult``. Never raises; all failures are captured in ``errors``.
     """
     errors: list[str] = []
-
-    # Resolve trusted CA PEM
-    effective_pem: str | None = trusted_ca_pem
-    if effective_pem is None:
-        try:
-            vp = ssl.get_default_verify_paths()
-            ca_file = vp.cafile or vp.openssl_cafile
-            if ca_file:
-                try:
-                    import pathlib
-                    effective_pem = pathlib.Path(ca_file).read_text(errors="replace")
-                except OSError as e:
-                    errors.append(f"Could not read system CA bundle ({ca_file}): {e}")
-        except Exception as e:
-            errors.append(f"ssl.get_default_verify_paths() failed: {e}")
-
-    # Extract signing cert
-    cert = _extract_signing_cert_from_tsr(token_der)
+    cert = _signer_cert(token_der)
     if cert is None:
         errors.append(
             "Could not extract signing certificate from TSR "
-            "(token may be a stub or use unsupported CMS structure)"
+            "(token is not strictly parseable, or the certificate SignerInfo names "
+            "is not embedded)"
         )
         return TsaChainResult(
             chain_ok=False,
@@ -803,22 +750,31 @@ def verify_tsa_chain(
             errors=errors,
         )
 
-    # Chain validation
-    chain_ok, chain_errors = _build_cert_chain(cert, effective_pem)
-    errors.extend(chain_errors)
+    chain_ok = False
+    if trusted_ca_pem is None or not trusted_ca_pem.strip():
+        errors.append("no TSA trust anchor supplied (trusted_ca_pem); chain not trusted")
+    else:
+        try:
+            from novafabric.trust.novaseal.tsa_trust import verify_tsa_trust_chain
 
-    # Revocation: try OCSP first, then CRL as fallback
+            result = verify_tsa_trust_chain(token_der, trusted_ca_pem.encode("utf-8"))
+            chain_ok = result.valid
+            if not result.valid:
+                errors.append(result.reason)
+        except Exception as exc:  # noqa: BLE001 — this function never raises (documented)
+            errors.append(f"TSA chain validation error: {type(exc).__name__}")
+
     ocsp_checked = False
     revocation_status = _REVOCATION_UNKNOWN
-
-    ocsp_status = _check_ocsp(cert, errors)
-    if ocsp_status != _REVOCATION_UNKNOWN:
-        ocsp_checked = True
-        revocation_status = ocsp_status
+    if online_revocation_probe:
+        ocsp_status = _check_ocsp(cert, errors)
+        if ocsp_status != _REVOCATION_UNKNOWN:
+            ocsp_checked = True
+            revocation_status = ocsp_status
+        else:
+            revocation_status = _check_crl_reachability(cert, errors)
     else:
-        # Fall back to CRL reachability check
-        crl_status = _check_crl_reachability(cert, errors)
-        revocation_status = crl_status
+        errors.append("revocation not checked (offline; online_revocation_probe not set)")
 
     return TsaChainResult(
         chain_ok=chain_ok,

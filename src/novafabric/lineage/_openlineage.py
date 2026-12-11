@@ -81,8 +81,12 @@ def build_complete_event(
     with_facets: bool = False,
     with_otel_correlation: bool = False,
     manifest: dict[str, Any] | None = None,
+    event_type: str | None = None,
 ) -> dict[str, Any]:
-    event_type = "COMPLETE" if exit_code == 0 else "FAIL"
+    """The terminal run event. *event_type*, when given, overrides the
+    ``exit_code`` rule (``COMPLETE`` for 0, else ``FAIL``)."""
+    if event_type is None:
+        event_type = "COMPLETE" if exit_code == 0 else "FAIL"
     job_name = _stable_job_name(command)
     run_facets: dict[str, Any] = {
         "nominalTime": {
@@ -166,6 +170,35 @@ def build_complete_event(
     }
 
 
+#: Run-capsule ``status`` → OpenLineage terminal ``eventType``. ``aborted`` maps to
+#: ``FAIL``, as a signal-killed ``cli-wrapper`` run's non-zero exit code already does.
+_STATUS_EVENT_TYPE = {
+    "success": "COMPLETE",
+    "failure": "FAIL",
+    "partial": "FAIL",
+    "aborted": "FAIL",
+}
+
+
+def _terminal_event_type(manifest: dict[str, Any]) -> str:
+    """The terminal ``eventType`` a capsule's manifest actually supports.
+
+    An integer ``exit_code`` decides, as before. Without one (it is required only
+    for ``cli-wrapper`` capsules) the run's ``status`` decides. With neither the
+    outcome is unknown: ``OTHER``, never ``COMPLETE`` — a missing or unreadable
+    exit code used to be read as 0 and exported as a successful run.
+    """
+    exit_code = manifest.get("exit_code")
+    if isinstance(exit_code, str) and exit_code.strip().lstrip("-").isdigit():
+        exit_code = int(exit_code)
+    if isinstance(exit_code, int) and not isinstance(exit_code, bool):
+        return "COMPLETE" if exit_code == 0 else "FAIL"
+    status = manifest.get("status")
+    if isinstance(status, str) and status in _STATUS_EVENT_TYPE:
+        return _STATUS_EVENT_TYPE[status]
+    return "OTHER"
+
+
 def build_events_from_capsule(
     capsule_dir: Path,
     *,
@@ -184,14 +217,16 @@ def build_events_from_capsule(
     except Exception as exc:
         _log.warning("Failed to parse capsule.yaml in %s: %s", capsule_dir, exc)
         return []
+    if not isinstance(manifest, dict):
+        # A list or scalar document: .get() raised AttributeError, a traceback.
+        _log.warning("capsule.yaml in %s is not a mapping", capsule_dir)
+        return []
     run_id: str = manifest.get("run_id", "")
     command: list[str] = manifest.get("command", []) or []
     started_at: str = manifest.get("created_at", "")
     finished_at: str = manifest.get("finished_at", "")
-    try:
-        exit_code: int = int(manifest.get("exit_code", 0))
-    except (TypeError, ValueError):
-        exit_code = 0
+    event_type = _terminal_event_type(manifest)
+    exit_code = 0 if event_type == "COMPLETE" else 1
     if not run_id or not command:
         return []
     return [
@@ -206,5 +241,6 @@ def build_events_from_capsule(
             with_facets=with_facets,
             with_otel_correlation=with_otel_correlation,
             manifest=manifest,
+            event_type=event_type,
         ),
     ]

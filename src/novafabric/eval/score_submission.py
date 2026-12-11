@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -280,6 +281,8 @@ def submit_request(
         raise CapsuleUnusableError(
             f"{SCORES_FILENAME} holds an unreadable record; nothing was written: {exc}"
         ) from exc
+    except OSError as exc:  # unreadable log (EACCES, EIO): unknown, never "no scores"
+        raise _io_unusable(exc, SCORES_FILENAME, "cannot be read") from exc
     # read_scores skips a partial final record (an append cut short); the strict
     # append refuses to follow one, so refuse up front (the same rule).
     if strict_append_refused(root, SCORES_FILENAME):
@@ -329,6 +332,8 @@ def submit_request(
         raise CapsuleUnusableError(
             f"capsule {root.name} cannot be checked: {exc}"
         ) from exc
+    except OSError as exc:  # e.g. an unreadable capsule.yaml or evidence file
+        raise _io_unusable(exc, "a capsule file", "cannot be read to check the subject") from exc
     if score.subject not in known:
         raise SubjectNotFoundError(
             f"subject {score.subject} is not a span/capsule digest of capsule {root.name}"
@@ -345,7 +350,22 @@ def submit_request(
         raise ScoresStreamBusyError(str(exc)) from exc
     except StrictAppendRefusedError as exc:  # cut short since the check above
         raise CapsuleUnusableError(str(exc)) from exc
+    except OSError as exc:  # ENOSPC, EACCES, EIO; append_line leaves no partial line
+        raise _io_unusable(exc, SCORES_FILENAME, "the append failed") from exc
     return SubmitResult(score=score, idempotent_replay=False, config_bound=config is not None)
+
+
+def _io_unusable(exc: OSError, fallback: str, what: str) -> CapsuleUnusableError:
+    """A :class:`CapsuleUnusableError` for an I/O failure, naming the file, never its path.
+
+    The message travels into API responses and the audit log, so it carries the
+    file's base name and the OS reason (``strerror``), not ``str(exc)``, which
+    holds the absolute path of the capsule on the server.
+    """
+    raw = exc.filename
+    name = Path(os.fsdecode(raw)).name if isinstance(raw, (str, bytes)) and raw else fallback
+    reason = exc.strerror or type(exc).__name__
+    return CapsuleUnusableError(f"{name}: {what}: {reason}; the score was not recorded")
 
 
 def submit(

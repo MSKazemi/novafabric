@@ -59,6 +59,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -131,6 +132,13 @@ def _entry(receipt: ConsentReceipt) -> dict[str, Any]:
     return out
 
 
+def _os_reason(exc: OSError) -> str:
+    """``<file name>: <OS reason>`` for an I/O error, never the absolute path."""
+    raw = exc.filename
+    name = Path(os.fsdecode(raw)).name if isinstance(raw, (str, bytes)) and raw else "a file"
+    return f"{name}: {exc.strerror or type(exc).__name__}"
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -182,6 +190,11 @@ def build_consent_statement(
             # A link inside the capsule is never followed; no root, no statement.
             raise ConsentAttestationError(
                 f"cannot compute the capsule Merkle root ({exc}); refusing to attest"
+            ) from exc
+        except OSError as exc:
+            # An unreadable capsule file: a root over fewer files binds nothing.
+            raise ConsentAttestationError(
+                f"cannot compute the capsule Merkle root ({_os_reason(exc)}); refusing to attest"
             ) from exc
     statement = make_intoto_statement(
         predicate_type=CONSENT_ATTESTATION_PREDICATE_TYPE,
@@ -295,6 +308,10 @@ def verify_consent_attestation(
     statement = _verify_envelope(envelope, public_pem, result)
     if statement is None:
         return result
+    if not isinstance(statement, dict):
+        # A signed payload that is JSON but not an object (a list, a string).
+        result.fail("statement", "not an in-toto v1 consent-attestation statement")
+        return result
     predicate = statement.get("predicate")
     if (
         statement.get("_type") != INTOTO_STATEMENT_TYPE
@@ -309,6 +326,15 @@ def verify_consent_attestation(
     attested = predicate.get("consents")
     if not isinstance(attested, list) or not all(isinstance(e, dict) for e in attested):
         result.fail("predicate", "consents is not a list of entries")
+        return result
+    if not attested:
+        # build_consent_statement refuses to attest nothing; a statement that does
+        # vouches for no receipt, so it cannot verify as "ok" (A23).
+        result.fail("predicate", "the attestation covers no consent receipt")
+        return result
+    subjects = statement.get("subject")
+    if not isinstance(subjects, list):
+        result.fail("subjects", "statement subject is not a list")
         return result
 
     # Predicate self-consistency: set digest and every withdrawal digest.
@@ -336,16 +362,21 @@ def verify_consent_attestation(
         for e in attested
     }
     have = {
-        (s.get("name"), (s.get("digest") or {}).get("sha256"))
-        for s in statement.get("subject", [])
-        if isinstance(s, dict)
+        (s.get("name"), digest.get("sha256"))
+        for s in subjects
+        if isinstance(s, dict) and isinstance(digest := s.get("digest") or {}, dict)
     }
-    if want != have or len(statement.get("subject", [])) != len(attested):
+    if want != have or len(subjects) != len(attested):
         result.fail("subjects", "statement subjects do not equal the attested receipts")
     else:
         result.passed("subjects")
 
-    if predicate.get("run_id") != capsule.get("run_id"):
+    attested_run_id = predicate.get("run_id")
+    if not isinstance(attested_run_id, str) or not attested_run_id:
+        # Two missing run_ids compare equal; that binds the attestation to nothing.
+        result.fail("run_id", "attestation names no run_id")
+        return result
+    if attested_run_id != capsule.get("run_id"):
         result.fail("run_id", "attestation run_id differs from the capsule's")
         return result
     result.passed("run_id")
@@ -362,6 +393,11 @@ def verify_consent_attestation(
             # The root cannot be recomputed without following a link: that is a
             # failed check, not a stale one, and capsule_root_matches stays None.
             result.fail("capsule_merkle_root", f"capsule root not recomputed: {exc}")
+            return result
+        except OSError as exc:
+            # An unreadable capsule file: the root was not recomputed, so it is
+            # neither a match nor merely stale (A23) -- a failed check.
+            result.fail("capsule_merkle_root", f"capsule root not recomputed: {_os_reason(exc)}")
             return result
         if not result.capsule_root_matches:
             # Informational: any later annotation (incl. a withdrawal) moves the root.

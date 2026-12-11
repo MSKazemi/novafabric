@@ -106,6 +106,30 @@ _DATA_URI_RE = re.compile(r"data:[^,;]*;base64,", re.IGNORECASE)
 #: enforcing the reference-not-bytes boundary.
 _INLINE_PAYLOAD_MAX_LEN = 256
 
+#: Deepest container nesting :func:`reject_raw_payloads` walks below the value
+#: it is given. Embodied records are references, digests and counts; nothing
+#: legitimate nests this deep, and the bound keeps the walk's memory bounded.
+MAX_PAYLOAD_DEPTH = 64
+
+
+class BoundaryPayloadError(Exception):
+    """Raised when a value cannot be walked for raw payloads at all.
+
+    A container that contains itself (a YAML alias such as ``&a [*a]`` builds
+    one) or nesting deeper than :data:`MAX_PAYLOAD_DEPTH`. Not a statement that
+    the value holds a payload — it was never fully checked, which is why it is
+    a separate error from :class:`RawPayloadRejectedError` and the CLI reports
+    it as "nothing could be checked" (exit 2), not as a defect (exit 1).
+
+    Not a ``ValueError``, for the reason given on
+    :class:`RawPayloadRejectedError`. Names the field, never the value.
+    """
+
+    def __init__(self, path: str, rule: str) -> None:
+        super().__init__(f"field {path or '<root>'!r} cannot be checked for raw payloads: {rule}")
+        self.path = path
+        self.rule = rule
+
 
 class RawPayloadRejectedError(Exception):
     """Raised when sensor payload bytes are offered to the facet (I-2).
@@ -191,22 +215,60 @@ def reject_raw_payloads(value: Any, *, path: str = "") -> None:
     it is a payload (``{"frames": "<huge b64>"}`` trips both; ``{"image": ""}``
     trips only the key rule, and should).
 
+    Iterative, in the same depth-first order the recursive walk used (so the
+    first payload reported is unchanged). A container reached again through a
+    shared alias is walked once; one that is its own ancestor is a cycle.
+
     Raises:
         RawPayloadRejectedError: naming the field and the rule, never the value.
+        BoundaryPayloadError: the value contains itself, or nests deeper than
+            :data:`MAX_PAYLOAD_DEPTH` — it could not be walked.
     """
-    if isinstance(value, Mapping):
-        for key, child in value.items():
-            name = str(key)
-            child_path = f"{path}.{name}" if path else name
+    # Frames: ("node", value, path, depth) — check a value;
+    #         ("key", name, child, child_path, depth) — check a key, then its value;
+    #         ("exit", id) — a container's children are all done.
+    stack: list[tuple[Any, ...]] = [("node", value, path, 0)]
+    on_path: set[int] = set()  # containers being walked: an ancestor seen again is a cycle
+    done: set[int] = set()  # containers fully walked: a shared alias is not re-walked
+    while stack:
+        frame = stack.pop()
+        if frame[0] == "exit":
+            on_path.discard(frame[1])
+            done.add(frame[1])
+            continue
+        if frame[0] == "key":
+            _, name, child, child_path, depth = frame
             if _PAYLOAD_KEY_RE.fullmatch(_normalise_key(name)):
                 raise RawPayloadRejectedError(child_path, "payload-named field")
-            reject_raw_payloads(child, path=child_path)
-        return
-    if isinstance(value, (list, tuple)):
-        for index, item in enumerate(value):
-            reject_raw_payloads(item, path=f"{path}[{index}]")
-        return
-    _check_scalar(value, path)
+            stack.append(("node", child, child_path, depth))
+            continue
+        _, node, node_path, depth = frame
+        if not isinstance(node, (Mapping, list, tuple)):
+            _check_scalar(node, node_path)
+            continue
+        ident = id(node)
+        if ident in on_path:
+            raise BoundaryPayloadError(node_path, "it contains itself (a cyclic reference)")
+        if ident in done:
+            continue
+        if depth > MAX_PAYLOAD_DEPTH:
+            raise BoundaryPayloadError(
+                node_path, f"it is nested more than {MAX_PAYLOAD_DEPTH} levels deep"
+            )
+        on_path.add(ident)
+        stack.append(("exit", ident))
+        children: list[tuple[Any, ...]]
+        if isinstance(node, Mapping):
+            children = [
+                ("key", str(key), child, f"{node_path}.{key}" if node_path else str(key), depth + 1)
+                for key, child in node.items()
+            ]
+        else:
+            children = [
+                ("node", item, f"{node_path}[{index}]", depth + 1)
+                for index, item in enumerate(node)
+            ]
+        stack.extend(reversed(children))
 
 
 def _own_fields(model: BaseModel) -> dict[str, Any]:
@@ -263,6 +325,8 @@ def _validate_ref(value: str | None) -> str | None:
 
 __all__ = [
     "IN_MISSION_BOUNDARY",
+    "MAX_PAYLOAD_DEPTH",
+    "BoundaryPayloadError",
     "InvalidReferenceError",
     "RawPayloadRejectedError",
     "digest_stream",

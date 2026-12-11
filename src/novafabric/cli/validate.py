@@ -428,6 +428,11 @@ def _validate_tool_schemas(
 
     report = validate_capsule_tool_calls(capsule_dir)
     console.print(f"tool-calls.jsonl: {report.total} records")
+    if report.unparseable:
+        # Never silently omitted: these lines were not checked at all.
+        console.print(
+            f"  [yellow]![/yellow] {safe(report.unparseable)} unparseable line(s), not checked"
+        )
     console.print(
         f"  schema-checked   : {report.checked}   "
         f"({report.no_schema} had no schema_ref → null)"
@@ -453,12 +458,17 @@ def _validate_tool_schemas(
             console.print(
                 f"      {safe(err['target'])} {safe(err['path'])}: {safe(err['message'])}"
             )
-    gate = "exit 1 on violation" if fail_on_violation else "report-only; exit 0"
+    gate = (
+        "exit 1 on violation or unparseable line" if fail_on_violation
+        else "report-only; exit 0"
+    )
     console.print(
         f"conformance: {report.payloads_valid}/{report.payloads_checked} "
         f"checked payloads valid ({gate})"
     )
-    if fail_on_violation and report.violations:
+    # A74: under the gate an unparseable line is a violation. A record the
+    # gate could not read must not pass it (A23: never True for the unchecked).
+    if fail_on_violation and (report.violations or report.unparseable):
         raise typer.Exit(code=1)
 
 
@@ -477,7 +487,7 @@ def validate_cmd(
         False,
         "--fail-on-schema-violation",
         help="With --schemas: exit non-zero if any checked payload violates its "
-        "schema (CI gate).",
+        "schema, or any tool-calls.jsonl line cannot be parsed (CI gate).",
     ),
     write: bool = typer.Option(
         False,

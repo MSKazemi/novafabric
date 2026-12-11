@@ -76,6 +76,27 @@ def test_connection_error_keeps_its_text_but_not_the_secret(
     assert "***" in message
 
 
+def test_libpq_text_naming_the_role_is_kept_as_documented(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The docs say the DSN and the password are never printed, and that libpq's own text
+    # (which can name the role) is kept. This pins the second half so the docs cannot
+    # drift back to claiming the user is hidden.
+    _fake_psycopg(
+        monkeypatch,
+        FakeOperationalError(
+            'connection to server at "db.example" (10.0.0.5), port 5432 failed: FATAL:  '
+            'password authentication failed for user "nova"'
+        ),
+    )
+    with pytest.raises(PostgresUnavailableError) as info:
+        PostgresBackend(DSN).info()
+    message = str(info.value)
+    assert 'for user "nova"' in message
+    assert "10.0.0.5" in message
+    assert PASSWORD not in message and DSN not in message
+
+
 def test_decoded_url_password_is_scrubbed_too(monkeypatch: pytest.MonkeyPatch) -> None:
     dsn = "postgresql://nova:p%40ss%20word@db.example/novadb"
     _fake_psycopg(monkeypatch, FakeOperationalError("server said p@ss word and p%40ss%20word"))

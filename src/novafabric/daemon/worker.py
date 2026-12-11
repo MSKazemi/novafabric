@@ -35,6 +35,18 @@ def _apply_env(env: dict[str, str]) -> None:
     os.environ.update(env)
 
 
+def _requested_signal(msg: object) -> int:
+    """The signal a control frame asks for: SIGINT or SIGTERM, nothing else.
+
+    Anything else (another number, not a number, not an object) is a SIGTERM, so
+    that a bad frame still cancels the run and cannot end the watcher.
+    """
+    if isinstance(msg, dict) and msg.get("op") == "signal":
+        if msg.get("signum") == signal.SIGINT:
+            return int(signal.SIGINT)
+    return int(signal.SIGTERM)
+
+
 def _start_cancel_watcher(conn: socket.socket, done: threading.Event) -> threading.Thread:
     """Watch the control socket. On an inbound ``{op:"signal"}`` frame or a
     client disconnect (EOF) — and only while the run is still active — terminate
@@ -51,13 +63,11 @@ def _start_cancel_watcher(conn: socket.socket, done: threading.Event) -> threadi
                 continue
             try:
                 msg = read_frame(conn)
-            except OSError:
+            except (OSError, ValueError, RecursionError):
                 msg = None
             if done.is_set():
                 return
-            signum: int = int(signal.SIGTERM)
-            if msg and msg.get("op") == "signal":
-                signum = int(msg.get("signum", signal.SIGTERM))
+            signum = _requested_signal(msg)
             try:
                 os.killpg(os.getpgrp(), signum)
                 time.sleep(_GRACE_KILL_S)
@@ -81,7 +91,9 @@ def run_worker(conn: socket.socket, request: dict[str, Any]) -> int:  # pragma: 
     """
     command = list(request["argv"])
     cwd = request.get("cwd") or os.getcwd()
-    env = request.get("env") or dict(os.environ)
+    env = request.get("env")
+    if env is None:  # an empty environment is the caller's, and stays empty
+        env = dict(os.environ)
 
     fds = recv_fds(conn, 3)
     if len(fds) == 3:

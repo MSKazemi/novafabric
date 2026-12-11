@@ -79,7 +79,9 @@ never had a KEK, and writes its new objects under the default KEK (flat mode).
 On the write path (`TenantKeyRegistry.backend_for_write`), before every wrap:
 
 - a tenant listed in `revoked-tenants.txt` is refused with `TenantKeyRevokedError`,
-  whether or not this process ever loaded its key;
+  whether or not this process ever loaded its key. Names are matched exactly, and also
+  without regard to case when the KEK directory's file names ignore case (the macOS and
+  Windows defaults), since `Acme.kek` and `acme.kek` are then one key file;
 - a tenant whose key this process had loaded, and whose `<tenant>.kek` is now gone, is
   refused the same way and its cached key dropped;
 - a tombstone file that exists but cannot be read (not a regular file, not UTF-8, over

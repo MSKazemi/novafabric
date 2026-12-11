@@ -63,9 +63,14 @@ def _load(path: Path) -> dict[str, Any]:
     return data
 
 
+#: run_id of the THREADED fixture, which the record tests write into.
+RUN_ID = "01HXAY7M5JZ8R7K4P9DPBYK2WX"
+
+
 def _signed(**kw: Any) -> HandoffRecord:
     base: dict[str, Any] = {
         "signer": HUMAN,
+        "run_id": RUN_ID,
         "turn_ref": "t2",
         "from_party": AGENT,
         "to_party": HUMAN,

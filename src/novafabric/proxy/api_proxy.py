@@ -74,6 +74,7 @@ from novafabric.capture.hooks._url_registry import load_url_registry
 from novafabric.cost.usage_types import usage_from_anthropic, usage_from_openai
 from novafabric.proxy._relay import HandlerSink as _HandlerSink
 from novafabric.proxy._relay import ResponseSink as _ResponseSink
+from novafabric.proxy._relay import read_request_body
 
 if TYPE_CHECKING:
     import httpx
@@ -972,8 +973,9 @@ class ApiProxy:
 
         class _Handler(BaseHTTPRequestHandler):
             def _serve(self, method: str) -> None:
-                length = int(self.headers.get("Content-Length", "0") or "0")
-                body = self.rfile.read(length) if length > 0 else b""
+                body = read_request_body(self)
+                if body is None:
+                    return
                 # Convert headers to a plain dict (Message-like → dict[str,str]).
                 hdrs = {str(k): str(v) for k, v in self.headers.items()}
                 if method == "POST" and _asks_for_stream(self.path, body):

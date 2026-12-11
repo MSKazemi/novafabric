@@ -242,7 +242,7 @@ def policy_sign(
     version = policy_store.put(envelope.decode("utf-8"))
 
     console.print(f"[green]Policy signed and stored:[/green] version {version}")
-    console.print(f"  store: {escape(str(store_path))}")
+    console.print(f"  store: {escape(str(store_path))}", soft_wrap=True)
     console.print(f"  proposers: {escape(str(proposers))}")
     console.print(f"  approvers: {escape(str(approvers))}")
     console.print(f"  bypass_valid_hours: {bypass_valid_hours}")
@@ -302,7 +302,8 @@ def policy_list(
         console.print(tbl)
     else:
         console.print(
-            f"[yellow]No Rego files found in bundle:[/yellow] {escape(str(bundle_path))}"
+            f"[yellow]No Rego files found in bundle:[/yellow] {escape(str(bundle_path))}",
+            soft_wrap=True,
         )
 
     # ── Section 2: signed promotion policies ─────────────────────────────────
@@ -313,7 +314,8 @@ def policy_list(
     if not db_path.exists():
         console.print(
             f"\n[dim]No signed promotion policies found "
-            f"(DB not yet created: {escape(str(db_path))})[/dim]"
+            f"(DB not yet created: {escape(str(db_path))})[/dim]",
+            soft_wrap=True,
         )
         legacy = legacy_policy_db() if db is None else None
         if legacy is not None:
@@ -330,7 +332,8 @@ def policy_list(
         store.close()
     except Exception as exc:  # noqa: BLE001
         err_console.print(
-            f"[red]Error reading PolicyStore ({escape(str(db_path))}):[/red] {escape(str(exc))}"
+            f"[red]Error reading PolicyStore ({escape(str(db_path))}):[/red] {escape(str(exc))}",
+            soft_wrap=True,
         )
         raise typer.Exit(code=1)
 

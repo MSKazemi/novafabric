@@ -29,6 +29,7 @@ Quota breach keeps its ``critical`` severity and lives at its call site in
 from __future__ import annotations
 
 import logging
+from pathlib import Path, PurePath
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -182,11 +183,43 @@ def emit_backup_failed_alert(
     recoverability guarantee that is already gone, and it is usually
     discovered at the worst possible moment. This is exactly the class of
     silent failure operational alerting exists for.
+
+    *target* is a local path, which can reveal a home directory and user name
+    (issue #276), so it never leaves the host: the full path goes in
+    ``target_path``, a local-only key (:data:`~novafabric.events.hygiene.
+    LOCAL_ONLY_PAYLOAD_KEYS`), while ``target`` and the subject carry only its
+    final component. *reason* is usually an exception message that repeats the
+    path, so the path, and the home directory, are shortened in it too.
     """
+    name = _target_name(target)
     _safe_emit(
         event_type="ops.backup.failed",
         severity="critical",
-        subject_ref=f"backup:{target}",
-        payload={"operation": operation, "target": target, "reason": reason},
+        subject_ref=f"backup:{name}",
+        payload={
+            "operation": operation,
+            "target": name,
+            "target_path": target,
+            "reason": _shorten_paths(reason, target, name),
+        },
         source="nova backup",
     )
+
+
+def _target_name(target: str) -> str:
+    """The final path component of *target*, or ``backup`` when it has none."""
+    return PurePath(target.rstrip("/\\")).name or "backup"
+
+
+def _shorten_paths(text: str, target: str, name: str) -> str:
+    """*text* with *target* replaced by *name* and the home directory by ``~``."""
+    stripped = target.rstrip("/\\")
+    if stripped:
+        text = text.replace(stripped, name)
+    try:
+        home = str(Path.home())
+    except (RuntimeError, KeyError):  # no resolvable home directory
+        return text
+    if len(home) > 1:
+        text = text.replace(home, "~")
+    return text

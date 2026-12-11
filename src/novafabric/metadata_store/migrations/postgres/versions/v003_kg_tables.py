@@ -1,12 +1,18 @@
 """KG alias table + entity resolution queue DDL.
 
-Adds two tables required by the Tier-2/Tier-3 entity resolution pipeline
+Adds two tables shaped for the Tier-2/Tier-3 entity resolution pipeline
 (ADR-0067 Capsule Knowledge Graph v1).
+
+No code reads or writes these tables today. The Tier-2 resolver
+(``kg/alias_resolver.py``) and the Tier-3 queue writer (``kg/review_queue.py``)
+each keep their own SQLite database (``alias_table`` and the review queue), not
+these Postgres tables. They are reserved for a Postgres-backed resolver.
 
 Tables are NOT tenant-scoped (they hold organisation-wide canonical name
 mappings and review items, not per-tenant data), so no RLS policies are
-applied here.  Access should be controlled via the ``novafabric_app`` role
-permissions granted in v001.
+applied here. No migration grants ``novafabric_app`` any privilege on them
+(v001, v002, v004 and v005 grant only on the tenant tables), so the application
+role cannot use them until a later migration adds a grant.
 
 Revision ID: v003
 Revises: v002
@@ -15,8 +21,8 @@ Create Date: 2026-05-19
 References
 ----------
 - ADR-0067: Capsule Knowledge Graph v1
-- src/novafabric/kg/alias_resolver.py — Tier-2 resolver (reads kg_alias_table)
-- src/novafabric/kg/review_queue.py   — Tier-3 queue writer (writes kg_entity_resolution_queue)
+- src/novafabric/kg/alias_resolver.py — Tier-2 resolver (SQLite ``alias_table``)
+- src/novafabric/kg/review_queue.py   — Tier-3 queue writer (SQLite review queue)
 """
 from __future__ import annotations
 
@@ -26,7 +32,7 @@ branch_labels = None
 depends_on = None
 
 # ---------------------------------------------------------------------------
-# DDL strings — applied by run_migrations() / nova kg init --postgres
+# DDL strings — applied by upgrade() below (``nova db upgrade`` on the MetadataStore track)
 # ---------------------------------------------------------------------------
 
 UPGRADE_SQL = """

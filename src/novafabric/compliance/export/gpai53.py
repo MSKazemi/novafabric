@@ -172,6 +172,8 @@ def append_revision(
     """Seal a new revision recording a material change, chained onto the latest revision."""
     if not fields:
         raise ValueError("a revision must not have empty fields")
+    if not form.revisions:
+        raise ValueError("the form has no revision to chain onto; create it with build_gpai53_form")
     latest = form.revisions[-1]
     revision = _seal_revision(
         model_name=form.model_name,
@@ -192,13 +194,23 @@ def verify_history(form: Gpai53Form) -> bool:
     returns ``False``.
 
     A ``v2`` revision binds every attribute and the model name. A revision sealed
-    before ``v2`` (no ``digest_scheme``) can only be checked for its ``fields``.
+    before ``v2`` (no ``digest_scheme``) can only be checked for its ``fields``, and
+    only before the first ``v2`` revision: every revision sealed after one is ``v2``,
+    so a pre-``v2`` revision there is a rewritten one.
+
+    A form with no revisions returns ``False``: there is no history to verify.
     """
+    if not form.revisions:
+        return False
     prev: str | None = None
+    seen_v2 = False
     for rev in form.revisions:
         if rev.digest_scheme == _DIGEST_SCHEME:
             expected = _revision_digest(form.model_name, rev)
+            seen_v2 = True
         elif rev.digest_scheme is None:
+            if seen_v2:
+                return False
             expected = _canonical_digest(rev.fields)
         else:
             return False  # a scheme this version does not know is not verified

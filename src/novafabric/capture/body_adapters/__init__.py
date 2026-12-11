@@ -102,6 +102,25 @@ def _resolve_adapter_name_for_url(url: str) -> str | None:
     model_id = _model_id_from_bedrock_url(url)
     if model_id is None:
         return None
+    # An ARN (``arn:aws:bedrock:<region>::foundation-model/<id>`` or
+    # ``...:inference-profile/<profile id>``) names the model after its last "/".
+    model_id = model_id.rsplit("/", 1)[-1]
+    name = _adapter_for_model_id(model_id)
+    if name is None:
+        # A cross-region inference profile id is a model id behind a
+        # geography prefix (``us.anthropic.claude-...``, ``global.``,
+        # ``us-gov.``); the request body is the underlying provider's.
+        profile = _INFERENCE_PROFILE_PREFIX_RE.match(model_id)
+        if profile is not None:
+            name = _adapter_for_model_id(model_id[profile.end():])
+    return name
+
+
+#: The geography prefix of a Bedrock cross-region inference profile id.
+_INFERENCE_PROFILE_PREFIX_RE = re.compile(r"[a-z]{2,6}(?:-[a-z]{2,6})?\.")
+
+
+def _adapter_for_model_id(model_id: str) -> str | None:
     for prefix, name in _BEDROCK_PROVIDER_TO_ADAPTER:
         if model_id.startswith(prefix):
             return name
@@ -167,6 +186,10 @@ class _BedrockTitanAdapter:
         out: dict[str, Any] = {"model": _model_id_from_bedrock_url(url) or "unknown"}
         if "inputText" in body and isinstance(body["inputText"], str):
             out["messages"] = [{"role": "user", "content": body["inputText"]}]
+        elif isinstance(body.get("messages"), list):
+            # Amazon Nova (routed here by the ``amazon.`` prefixes) sends a
+            # ``messages`` list, not Titan's ``inputText``; it used to be dropped.
+            out["messages"] = body["messages"]
         # Titan nests sampling params under textGenerationConfig.
         cfg = body.get("textGenerationConfig")
         if isinstance(cfg, dict):

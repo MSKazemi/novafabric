@@ -392,6 +392,9 @@
   "nova eval cost": {
     "status": "builder-only"
   },
+  "nova eval dataset-version verify": {
+    "status": "builder-only"
+  },
   "nova eval export-inspect": {
     "status": "builder-only"
   },
@@ -430,6 +433,9 @@
     "status": "builder-only"
   },
   "nova eval score list": {
+    "status": "builder-only"
+  },
+  "nova eval suite-chain verify": {
     "status": "builder-only"
   },
   "nova events emit": {
@@ -730,6 +736,15 @@
   "nova insurance sla verify": {
     "status": "builder-only"
   },
+  "nova jobs cancel": {
+    "status": "builder-only"
+  },
+  "nova jobs list": {
+    "status": "builder-only"
+  },
+  "nova jobs status": {
+    "status": "builder-only"
+  },
   "nova kg alias list": {
     "status": "real-panel",
     "tab": "kg",
@@ -961,6 +976,12 @@
   "nova migrate-to-postgres": {
     "status": "cli-only",
     "reason": "One-shot local SQLite-to-Postgres migration run by an operator."
+  },
+  "nova model chain show": {
+    "status": "builder-only"
+  },
+  "nova model chain verify": {
+    "status": "builder-only"
   },
   "nova new-run-id": {
     "status": "real-panel",

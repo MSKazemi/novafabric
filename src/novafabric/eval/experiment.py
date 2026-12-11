@@ -41,6 +41,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
@@ -271,25 +272,91 @@ def default_experiments_dir() -> Path:
 
 
 def save_experiment(experiment: Experiment, experiments_dir: Path | None = None) -> Path:
-    """Persist *experiment* as ``<experiment_id>.json``; never overwrites (D1)."""
+    """Persist *experiment* as ``<experiment_id>.json``; never overwrites (D1).
+
+    The file is created exclusively (``O_CREAT | O_EXCL``, no link followed): a
+    record that appears between check and write, or a link planted at the name
+    (a dangling one passed ``exists()`` and was written through), is
+    :class:`ExperimentExistsError`, never overwritten. A directory or file that
+    cannot be created or written is :class:`ExperimentError`, not a bare
+    ``OSError``.
+    """
     directory = experiments_dir if experiments_dir is not None else default_experiments_dir()
-    directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{experiment.experiment_id}.json"
-    if path.exists():
+    payload = experiment.model_dump(mode="json", exclude_none=True)
+    data = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
+    try:
+        # Separately: mkdir raises FileExistsError when *directory* is a file,
+        # which is not "this experiment already exists".
+        directory.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ExperimentError(
+            f"cannot create experiment store {directory}: {exc.strerror or exc}"
+        ) from exc
+    try:
+        fd = os.open(
+            path,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+            0o644,
+        )
+    except FileExistsError as exc:
         raise ExperimentExistsError(
             f"experiment {experiment.experiment_id} already exists at {path}; "
             "a re-run must mint a new experiment_id (ADR-0120 D1)"
-        )
-    payload = experiment.model_dump(mode="json", exclude_none=True)
-    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        ) from exc
+    except OSError as exc:
+        raise ExperimentError(
+            f"cannot create experiment file {path}: {exc.strerror or exc}"
+        ) from exc
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+    except OSError as exc:
+        # Do not leave a truncated record behind: it would fail to parse forever
+        # and block the id (the store never overwrites).
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        raise ExperimentError(
+            f"cannot write experiment file {path}: {exc.strerror or exc}"
+        ) from exc
     return path
+
+
+def _read_record_bytes(path: Path) -> bytes:
+    """The record's bytes; a FIFO, device or directory is refused, never read.
+
+    ``list_experiments`` parses every ``*.json`` entry in the store, a special file
+    included. ``Path.read_text`` waited forever on a FIFO named ``<id>.json`` and
+    read a link to ``/dev/zero`` until memory ran out, so ``nova experiment list``
+    hung. The entry is opened non-blocking and must be a regular file (a link to
+    one still works).
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"{path.name} is not a regular file")
+        chunks: list[bytes] = []
+        while chunk := os.read(fd, 1 << 20):
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    return b"".join(chunks)
 
 
 def _parse_experiment_file(path: Path) -> Experiment:
     try:
-        text = path.read_text(encoding="utf-8")
+        text = _read_record_bytes(path).decode("utf-8")
     except OSError as exc:
         raise ExperimentError(f"cannot read experiment file {path}: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        # A ValueError, not an OSError: it escaped as a traceback from
+        # `nova experiment show/list/compare` instead of a named error.
+        raise ExperimentError(
+            f"invalid experiment record {path}: not UTF-8 text ({exc.reason} at byte {exc.start})"
+        ) from exc
     try:
         return Experiment.model_validate_json(text)
     except ValueError as exc:

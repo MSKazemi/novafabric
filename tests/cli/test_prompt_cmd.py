@@ -140,6 +140,21 @@ def test_register_rejects_bad_config_and_missing_file(tmp_path: Path) -> None:
     assert missing.exit_code == 2
 
 
+@pytest.mark.parametrize("token", ["NaN", "Infinity", "-Infinity"])
+def test_register_refuses_a_non_finite_config_number(token: str) -> None:
+    # json.loads accepts these tokens; the hash covered "NaN" while the stored
+    # record held null, so the content hash did not match its own record.
+    result = runner.invoke(
+        app,
+        ["prompt", "register", "x", "-t", "b", "--config", f'{{"temperature": {token}}}'],
+    )
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit)
+    assert "NaN or infinite" in " ".join(result.output.split())
+    listed = runner.invoke(app, ["prompt", "list", "x"])
+    assert listed.exit_code == 1, listed.output  # nothing was registered
+
+
 def test_register_rejects_bad_chat_json(tmp_path: Path) -> None:
     not_json = tmp_path / "bad.json"
     not_json.write_text("{oops", encoding="utf-8")

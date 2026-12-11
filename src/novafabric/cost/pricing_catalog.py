@@ -104,7 +104,7 @@ class Price(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    amount: float = Field(ge=0)
+    amount: float = Field(ge=0, allow_inf_nan=False)
     unit: PriceUnit = "per_1k"
 
 
@@ -178,7 +178,7 @@ def load_catalog_file(path: Path) -> PricingCatalog:
     """
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise PricingCatalogError(f"cannot read pricing catalog {path}: {exc}") from exc
     suffix = path.suffix.lower()
     try:
@@ -191,7 +191,10 @@ def load_catalog_file(path: Path) -> PricingCatalog:
                 f"unsupported pricing catalog suffix {suffix!r} for {path} "
                 "(expected .yaml, .yml, or .json)"
             )
-    except (json.JSONDecodeError, yaml.YAMLError) as exc:
+    # ValueError covers bad JSON and an integer over Python's digit limit;
+    # RecursionError is nesting deeper than the parser follows. Escaping as
+    # themselves, they would skip the "skip this layer" handling of every caller.
+    except (ValueError, RecursionError, yaml.YAMLError) as exc:
         raise PricingCatalogError(f"malformed pricing catalog {path}: {exc}") from exc
     if not isinstance(data, Mapping):
         raise PricingCatalogError(

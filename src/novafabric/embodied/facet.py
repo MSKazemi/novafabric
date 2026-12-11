@@ -208,6 +208,18 @@ class ActuationRecord(BaseModel):
     #: True when no receipt is bound, or when the bound one did not resolve.
     #: Recorded, never fatal, never dropped.
     unbound: bool = True
+    #: True only when :func:`build_actuation` resolved the receipt and its
+    #: bytes matched ``action_receipt_ref``. Absent (``None``) when no resolver
+    #: was given: the ref was asserted, never checked (see :func:`confirmation`).
+    receipt_verified: bool | None = None
+
+    @field_validator("receipt_verified", mode="before")
+    @classmethod
+    def _strict_receipt_verified(cls, value: Any) -> Any:
+        # `"true"` / `1` must not coerce into a claimed verification.
+        if value is not None and not isinstance(value, bool):
+            raise InvalidReferenceError("receipt_verified must be a JSON boolean or absent")
+        return value
 
     @field_validator("target_ref", "action_receipt_ref", mode="before")
     @classmethod
@@ -242,20 +254,65 @@ class ActuationRecord(BaseModel):
         """
         if self.action_receipt_ref is None:
             self.unbound = True
+        # A verification claim cannot outlive the binding it verified.
+        if self.unbound and self.receipt_verified:
+            self.receipt_verified = False
         reject_raw_payloads(_own_fields(self))
         return self
 
 
-def is_confirmed(record: ActuationRecord) -> bool:
-    """Return True only for a command with a *bound* action-receipt.
+ConfirmationReason = Literal["verified", "no_receipt", "unbound", "unverified", "mismatch"]
 
-    Reads the recorded binding back out; it does not judge whether the
-    physical action was correct, safe, or in-ODD (I-3). A ``False`` here means
-    "NovaFabric holds no receipt for this", never "the command did not
-    happen" — the agent declared it either way, and that declaration is what
-    the record preserves.
+
+class Confirmation(BaseModel):
+    """Why :func:`is_confirmed` answered as it did."""
+
+    model_config = ConfigDict(frozen=True)
+
+    confirmed: bool
+    reason: ConfirmationReason
+
+
+def confirmation(record: ActuationRecord, receipt: str | bytes | None = None) -> Confirmation:
+    """Say whether ``record``'s action-receipt is resolved *and* verified.
+
+    ``receipt`` is the receipt bytes, when the reader holds them: they are
+    re-hashed against ``action_receipt_ref`` here. Without them, only a
+    capture-time verification (:func:`build_actuation` with a resolver, which
+    sets ``receipt_verified``) counts. Reasons:
+
+    - ``verified`` — the receipt matched, now or at capture;
+    - ``no_receipt`` — no ``action_receipt_ref`` was recorded;
+    - ``unbound`` — the receipt did not resolve or named other bytes at capture;
+    - ``mismatch`` — the supplied ``receipt`` hashes to something else;
+    - ``unverified`` — a ref was recorded but never checked (no resolver at
+      capture, no receipt supplied now). Never a pass (A23).
     """
-    return record.action_receipt_ref is not None and not record.unbound
+    if record.action_receipt_ref is None:
+        return Confirmation(confirmed=False, reason="no_receipt")
+    if record.unbound:
+        return Confirmation(confirmed=False, reason="unbound")
+    if receipt is not None:
+        if verify_receipt_binding(record.action_receipt_ref, receipt):
+            return Confirmation(confirmed=True, reason="verified")
+        return Confirmation(confirmed=False, reason="mismatch")
+    if record.receipt_verified is True:
+        return Confirmation(confirmed=True, reason="verified")
+    return Confirmation(confirmed=False, reason="unverified")
+
+
+def is_confirmed(record: ActuationRecord, receipt: str | bytes | None = None) -> bool:
+    """Return True only for a command whose action-receipt is resolved and verified.
+
+    See :func:`confirmation` for the reason behind a ``False``. A receipt ref
+    that was asserted but never checked is ``False`` (``unverified``), not
+    confirmed. Reads the recorded binding back out; it does not judge whether
+    the physical action was correct, safe, or in-ODD (I-3). A ``False`` here
+    means "NovaFabric holds no verified receipt for this", never "the command
+    did not happen" — the agent declared it either way, and that declaration is
+    what the record preserves.
+    """
+    return confirmation(record, receipt).confirmed
 
 
 class VerifiedBlock(BaseModel):
@@ -368,8 +425,11 @@ def build_actuation(
     With a receipt ref but no ``resolver`` the record is left ``unbound=False``:
     the caller has asserted a binding this function was given no way to check,
     and inventing an ``unbound`` mark for an unchecked ref would report a
-    finding nobody made. With **no** receipt ref at all the record is
-    ``unbound=True`` — nothing was even claimed to bind it.
+    finding nobody made. It is not *confirmed* either: ``receipt_verified``
+    stays absent and :func:`is_confirmed` answers ``False`` (``unverified``).
+    Only a resolver whose bytes match sets ``receipt_verified=True``. With
+    **no** receipt ref at all the record is ``unbound=True`` — nothing was even
+    claimed to bind it.
 
     Note the asymmetry with the sibling ADR-0170 ``build_incident_loss``, which
     *raises* on a missing ref: an incident-loss record without its DFIR bundle
@@ -384,6 +444,7 @@ def build_actuation(
         RawPayloadRejectedError: if any argument carries sensor bytes.
     """
     unbound = True
+    verified: bool | None = None
     if action_receipt_ref is not None:
         unbound = False
         if resolver is not None:
@@ -396,6 +457,7 @@ def build_actuation(
                 # over a lookup error.
                 artifact = None
             unbound = artifact is None or not verify_receipt_binding(action_receipt_ref, artifact)
+            verified = not unbound
     return ActuationRecord(
         command_class=command_class,
         target_ref=target_ref,
@@ -403,6 +465,7 @@ def build_actuation(
         issued_by=issued_by,
         action_receipt_ref=action_receipt_ref,
         unbound=unbound,
+        receipt_verified=verified,
     )
 
 

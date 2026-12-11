@@ -43,6 +43,8 @@ DELEGATION_SCHEMA = REPO_ROOT / "schemas" / "features" / "delegation-chain-v0.sc
 P3 = FIXTURES / "p3-accountability-capsule.json"
 OK_DOC = FIXTURES / "nf084-delegation-established.json"
 BROKEN_DOC = FIXTURES / "nf084-delegation-broken.json"
+#: The chain root's granter in both NF-084 fixtures (``user:did:example:alice``).
+ALICE = "human:did:example:alice"
 
 
 def _load(path: Path) -> dict[str, Any]:
@@ -82,7 +84,7 @@ def test_resolution_does_not_call_nf084_verify(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_established_hop_surfaces_nf084_state() -> None:
-    res = resolve_hop(_load(OK_DOC), _hop_ref())
+    res = resolve_hop(_load(OK_DOC), _hop_ref(), principal_ref=ALICE)
     assert res.established
     d = res.to_dict()
     assert d["present"] is True and d["hop_index"] == 1
@@ -91,7 +93,7 @@ def test_established_hop_surfaces_nf084_state() -> None:
 
 
 def test_broken_hop_is_surfaced_verbatim() -> None:
-    res = resolve_hop(_load(BROKEN_DOC), _hop_ref())
+    res = resolve_hop(_load(BROKEN_DOC), _hop_ref(), principal_ref=ALICE)
     assert res.state == "broken"
     assert res.broken_hop == 1
     assert not res.established
@@ -99,14 +101,14 @@ def test_broken_hop_is_surfaced_verbatim() -> None:
 
 def test_broken_hop_elsewhere_still_not_established() -> None:
     doc = _load(BROKEN_DOC)
-    res = resolve_hop(doc, doc["chain"][0]["grant_ref"])
+    res = resolve_hop(doc, doc["chain"][0]["grant_ref"], principal_ref=ALICE)
     assert res.state == "broken" and res.broken_hop == 1
 
 
 def test_walk_not_ok_without_broken_hop_is_broken() -> None:
     doc = _load(OK_DOC)
     doc["verified"]["walk_ok"] = False
-    assert resolve_hop(doc, _hop_ref()).state == "broken"
+    assert resolve_hop(doc, _hop_ref(), principal_ref=ALICE).state == "broken"
 
 
 @pytest.mark.parametrize(
@@ -132,7 +134,7 @@ def test_walk_not_ok_without_broken_hop_is_broken() -> None:
 def test_resolution_states(mutate: Any, state: str) -> None:
     doc = _load(OK_DOC)
     mutate(doc)
-    assert resolve_hop(doc, _hop_ref()).state == state
+    assert resolve_hop(doc, _hop_ref(), principal_ref=ALICE).state == state
 
 
 def test_no_document_is_absent() -> None:
@@ -226,8 +228,46 @@ def test_principal_matches_hop_granter() -> None:
     assert res.established and res.principal_match == "hop_granter"
 
 
-def test_no_principal_skips_match() -> None:
-    assert resolve_hop(_load(OK_DOC), _hop_ref()).principal_match is None
+def test_no_principal_is_never_established() -> None:
+    """A clean NF-084 walk with no principal_ref given is a defect, not 'established'."""
+    res = resolve_hop(_load(OK_DOC), _hop_ref())
+    assert res.state == "no_principal"
+    assert not res.established
+    assert res.principal_match is None
+    assert res.walk_ok is True  # the walk is still surfaced
+    assert res.detail is not None and res.detail.startswith("no principal")
+    assert "NF-084 walk: established" in res.detail
+    assert res.to_dict()["state"] == "no_principal"
+
+
+@pytest.mark.parametrize(
+    ("doc_path", "mutate", "walk"),
+    [
+        (BROKEN_DOC, lambda d: None, "broken"),
+        (OK_DOC, lambda d: d.pop("verified"), "unverified"),
+    ],
+)
+def test_no_principal_overrides_every_walk_state(
+    doc_path: Path, mutate: Any, walk: str
+) -> None:
+    doc = _load(doc_path)
+    mutate(doc)
+    res = resolve_hop(doc, _hop_ref())
+    assert res.state == "no_principal"
+    assert res.detail is not None and f"NF-084 walk: {walk}" in res.detail
+
+
+def test_no_principal_does_not_mask_an_unreadable_document() -> None:
+    """Edge: lookup failures before the principal check keep their own state."""
+    assert resolve_hop(None, _hop_ref()).state == "absent"
+    doc = _load(OK_DOC)
+    doc["chain"] = []
+    assert resolve_hop(doc, _hop_ref()).state == "malformed"
+
+
+def test_empty_principal_ref_is_a_mismatch_not_a_skip() -> None:
+    res = resolve_hop(_load(OK_DOC), _hop_ref(), principal_ref="")
+    assert res.state == "principal_mismatch" and res.principal_match == "none"
 
 
 @pytest.mark.parametrize(

@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
+	"unicode"
 
 	otlplogspb "go.opentelemetry.io/proto/otlp/logs/v1"
 	"google.golang.org/protobuf/proto"
@@ -50,6 +52,9 @@ Output (stdout):
   OK key_id=<id>                       the signature verifies
   INVALID key_id=<id> error=<reason>   it does not (wrong key, key ID mismatch,
                                        missing signature attributes, altered batch)
+  A key ID holding a space or a non-printable character is printed Go-quoted
+  ("…"), and so is an error holding a non-printable character, so a batch cannot
+  add lines or fields to the output.
 
 Environment:
   HOME             locates the dev-keys directory for --local-wal
@@ -156,11 +161,37 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	result := verifier.VerifyResourceLogs(ctx, &rl, signer)
 	if result.Valid {
-		fmt.Fprintf(stdout, "OK key_id=%s\n", result.KeyID)
+		fmt.Fprintf(stdout, "OK key_id=%s\n", outputField(result.KeyID))
 		return 0
 	}
-	fmt.Fprintf(stdout, "INVALID key_id=%s error=%s\n", result.KeyID, result.Error)
+	fmt.Fprintf(stdout, "INVALID key_id=%s error=%s\n", outputField(result.KeyID), outputReason(result.Error))
 	return 1
+}
+
+// outputField renders a value for a "name=value" field of the one-line result.
+// The key ID comes from the batch under verification, so it is untrusted: a
+// newline in it could start a forged "OK key_id=…" line on stdout, and a space
+// could fake an "error=" field. A value of printable, non-space characters is
+// printed as is (every real key ID); anything else is printed Go-quoted.
+func outputField(s string) string {
+	for _, r := range s {
+		if r == ' ' || !unicode.IsPrint(r) {
+			return strconv.Quote(s)
+		}
+	}
+	return s
+}
+
+// outputReason renders the error, the last field of the line, so it may hold
+// spaces; it is Go-quoted only if it holds a character that is not printable
+// (a newline, a carriage return or another control character).
+func outputReason(s string) string {
+	for _, r := range s {
+		if r != ' ' && !unicode.IsPrint(r) {
+			return strconv.Quote(s)
+		}
+	}
+	return s
 }
 
 // parsePublicKey reads an Ed25519 public key from PEM: the standard SPKI

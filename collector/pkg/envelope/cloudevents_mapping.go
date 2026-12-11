@@ -3,6 +3,8 @@ package envelope
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"strings"
 
 	cloudevents "github.com/cloudevents/sdk-go/v2"
 )
@@ -34,7 +36,9 @@ func ToCloudEvent(e *EventEnvelope) (cloudevents.Event, error) {
 	ce.SetTime(e.StartedAt)
 	ce.SetSpecVersion("1.0")
 
-	if e.TraceID != "" && e.SpanID != "" {
+	// Only well-formed ids make a traceparent, as ToOTLPLogRecord sets TraceId/SpanId only for
+	// valid hex of the right length; a malformed value would be an invalid W3C header.
+	if traceIDPattern.MatchString(e.TraceID) && spanIDPattern.MatchString(e.SpanID) {
 		ce.SetExtension("traceparent", traceparentFromEnvelope(e))
 	}
 
@@ -82,9 +86,43 @@ func ToCloudEvent(e *EventEnvelope) (cloudevents.Event, error) {
 	return ce, nil
 }
 
+// traceparentPattern is the W3C Trace Context version-00 traceparent: lowercase hex trace-id
+// (32) and parent-id (16), any two-hex-digit flags. It is the same pattern the Python mapper
+// (src/novafabric/envelope/cloudevents.py, _TRACEPARENT_RE) applies.
+var traceparentPattern = regexp.MustCompile(`^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$`)
+
+// traceIDPattern and spanIDPattern are the envelope's trace_id and span_id formats.
+var (
+	traceIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	spanIDPattern  = regexp.MustCompile(`^[0-9a-f]{16}$`)
+)
+
 // FromCloudEvent reconstructs an EventEnvelope from a CloudEvents event
-// produced by [ToCloudEvent]. Returns an error if required fields are absent.
+// produced by [ToCloudEvent].
+//
+// Returns an error if a required attribute is absent or empty: id, source, type, time, and
+// the novarunglobal and novarun extensions, the same set the Python mapper requires. A
+// missing time used to yield a zero StartedAt (which ToOTLPLogRecord then wrote as a
+// timestamp in the 24th century) and missing run identifiers an envelope with empty run_id
+// and global_run_id. A traceparent that is not a valid W3C version-00 value is ignored, as
+// in Python, instead of copying any four dash-separated fields into TraceID and SpanID.
 func FromCloudEvent(ce cloudevents.Event) (*EventEnvelope, error) {
+	// Whitespace-only counts as empty, as the SDK's own setters trim before checking.
+	if strings.TrimSpace(ce.ID()) == "" {
+		return nil, fmt.Errorf("envelope: CloudEvent missing required attribute %q", "id")
+	}
+	if strings.TrimSpace(ce.Type()) == "" {
+		return nil, fmt.Errorf("envelope: CloudEvent missing required attribute %q", "type")
+	}
+	if ce.Time().IsZero() {
+		return nil, fmt.Errorf("envelope: CloudEvent missing required attribute %q", "time")
+	}
+	for _, ext := range []string{"novarunglobal", "novarun"} {
+		if _, ok := stringExt(ce.Extensions(), ext); !ok {
+			return nil, fmt.Errorf("envelope: CloudEvent missing required attribute %q", ext)
+		}
+	}
+
 	e := &EventEnvelope{
 		EnvelopeVersion: EnvelopeVersion,
 		SchemaVersion:   SchemaVersion,
@@ -104,12 +142,10 @@ func FromCloudEvent(ce cloudevents.Event) (*EventEnvelope, error) {
 
 	// Reconstruct TraceID and SpanID from traceparent extension.
 	// Format: "00-<32hex>-<16hex>-<flags>"
-	if tp, ok := ce.Extensions()["traceparent"]; ok && tp != "" {
-		tpStr := fmt.Sprintf("%v", tp)
-		parts := splitTraceparent(tpStr)
-		if len(parts) == 4 {
-			e.TraceID = parts[1]
-			e.SpanID = parts[2]
+	if tp, ok := stringExt(ce.Extensions(), "traceparent"); ok {
+		if m := traceparentPattern.FindStringSubmatch(tp); m != nil {
+			e.TraceID = m[1]
+			e.SpanID = m[2]
 		}
 	}
 
@@ -150,21 +186,6 @@ func FromCloudEvent(ce cloudevents.Event) (*EventEnvelope, error) {
 	}
 
 	return e, nil
-}
-
-// splitTraceparent splits a traceparent string by "-". Returns nil if the
-// string has fewer than 4 segments.
-func splitTraceparent(tp string) []string {
-	var parts []string
-	start := 0
-	for i := 0; i < len(tp); i++ {
-		if tp[i] == '-' {
-			parts = append(parts, tp[start:i])
-			start = i + 1
-		}
-	}
-	parts = append(parts, tp[start:])
-	return parts
 }
 
 // stringExt extracts an extension value as a string from a CloudEvents

@@ -206,15 +206,22 @@ class DistributedCapsuleValidator:
     def check_timeout_and_finalize(
         self,
         created_epoch_s: float,
-        fail_mode: FailMode | str = FailMode.fail_open,
+        fail_mode: FailMode | str | None = None,
     ) -> str | None:
         """Check if pending_parent_timeout has elapsed and finalize if so.
+
+        *fail_mode* ``None`` (the default) applies the ``fail_mode`` the parent
+        manifest recorded at commit, which is where ``NOVAFABRIC_FAIL_MODE``
+        lands; a manifest that records none is finalised fail-open, as before.
+        An explicit *fail_mode* still wins.
 
         Returns the new status string, or None if no transition occurred.
         """
         manifest = self._read_manifest()
         if manifest.get("status", "RUNNING") != "RUNNING":
             return None
+        if fail_mode is None:
+            fail_mode = str(manifest.get("fail_mode") or FailMode.fail_open.value)
 
         timeout_s = float(manifest.get("pending_parent_timeout_s", 86400.0))
         now = self._time_fn()

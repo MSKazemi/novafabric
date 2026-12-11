@@ -66,7 +66,7 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Any, Literal, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from novafabric.capture.events import url_without_userinfo
 from novafabric.capture.media import media_capture_enabled
@@ -378,15 +378,25 @@ def attach_facet(
     return capsule
 
 
+class UiFacetError(ValueError):
+    """A ``ui_actions`` / ``ui_observations`` facet is in the capsule but is not one.
+
+    Raised instead of returning ``None``: an edited or corrupt facet read as "no
+    facet" made ``nova capture-ui verify --strict`` pass with "nothing to verify".
+    The message names the facet and the first failing field, never a value (a
+    value here can be typed text).
+    """
+
+
 def actions_from_capsule(capsule: Mapping[str, Any]) -> UiActionsFacet | None:
-    """Read the NF-166 facet back, or ``None``."""
+    """Read the NF-166 facet back; ``None`` when absent, :class:`UiFacetError` when malformed."""
     return _read(capsule, ACTIONS_FACET_NAME, UiActionsFacet)
 
 
 def observations_from_capsule(
     capsule: Mapping[str, Any],
 ) -> UiObservationsFacet | None:
-    """Read the NF-167 facet back, or ``None``."""
+    """Read the NF-167 facet back; ``None`` when absent, :class:`UiFacetError` when malformed."""
     return _read(capsule, OBSERVATIONS_FACET_NAME, UiObservationsFacet)
 
 
@@ -397,15 +407,20 @@ def _read(
     capsule: Mapping[str, Any], name: str, model: type[_FacetT]
 ) -> _FacetT | None:
     facets = capsule.get("facets")
-    if not isinstance(facets, Mapping):
+    if not isinstance(facets, Mapping) or name not in facets:
         return None
-    body = facets.get(name)
+    body = facets[name]
     if not isinstance(body, Mapping):
-        return None
+        raise UiFacetError(f"facets.{name} is a {type(body).__name__}, not a mapping")
     try:
         return model.model_validate(dict(body))
-    except ValueError:
-        return None
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        where = ".".join(str(part) for part in first["loc"]) or "(the facet)"
+        raise UiFacetError(
+            f"facets.{name} is malformed: {where}: {first['msg']} "
+            f"({exc.error_count()} problem(s))"
+        ) from None
 
 
 def unresolved_observations(

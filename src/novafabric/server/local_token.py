@@ -12,6 +12,7 @@ requires an auto-generated bearer token. Token resolution has parity with
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import secrets
 from pathlib import Path
@@ -19,6 +20,8 @@ from typing import Final
 
 from novafabric._paths import server_token_path
 from novafabric._safe_path import write_private_file
+
+_log = logging.getLogger(__name__)
 
 TOKEN_ENV: Final[str] = "NOVAFABRIC_SERVER_TOKEN"
 
@@ -41,6 +44,25 @@ def token_fingerprint(token: str) -> str:
     return digest[:FINGERPRINT_LEN]
 
 
+def _stored_token(path: Path) -> str | None:
+    """The token stored at *path*: ``None`` if absent, ``""`` if empty or unreadable.
+
+    An unreadable or non-UTF-8 file is logged and treated as holding no token,
+    never left to escape as a traceback at server start.
+    """
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as exc:
+        _log.warning(
+            "cannot read the local server token file %s (%s); using a fresh token",
+            path,
+            type(exc).__name__,
+        )
+        return ""
+
+
 def generate_token() -> str:
     """Return the local server auth token.
 
@@ -52,14 +74,9 @@ def generate_token() -> str:
     env_token = os.environ.get(TOKEN_ENV, "").strip()
     if env_token:
         return env_token
-    existing = server_token_path()
-    if existing.exists():
-        try:
-            stored = existing.read_text().strip()
-            if stored:
-                return stored
-        except OSError:
-            pass
+    stored = _stored_token(server_token_path())
+    if stored:
+        return stored
     return secrets.token_urlsafe(32)
 
 
@@ -73,15 +90,56 @@ def write_token_file(token: str) -> Path:
     return write_private_file(server_token_path(), (token + "\n").encode("utf-8"))
 
 
-def ensure_local_token() -> tuple[str, Path]:
-    """Resolve the local token and make sure the token file exists (mode 0600).
+def _create_token_file(path: Path, token: str) -> str:
+    """Create the absent token file holding *token*; return the token now on disk.
 
-    Returns ``(token, token_file_path)``. The file is created if absent so an
-    operator on the same machine can always recover the token without
-    restarting the server.
+    Several server workers can start at once with no file. The file is created
+    exclusively, so the first worker's token wins and every later worker adopts
+    it instead of overwriting it with a token of its own (which would leave each
+    worker accepting a different secret). A filesystem without hard links falls
+    back to a plain atomic write.
     """
-    token = generate_token()
+    data = (token + "\n").encode("utf-8")
+    try:
+        write_private_file(path, data, exclusive=True)
+    except FileExistsError:
+        winner = _stored_token(path)
+        if winner:
+            return winner
+        write_private_file(path, data)
+    except OSError:
+        write_private_file(path, data)
+    return token
+
+
+def ensure_local_token() -> tuple[str, Path]:
+    """Resolve the local token and make sure the token file holds it (mode 0600).
+
+    Returns ``(token, token_file_path)``. The file is created if absent, and
+    rewritten if it is empty, so an operator on the same machine can always
+    recover the token the server accepts without restarting the server. A file
+    that exists but cannot be read is left untouched.
+    """
     path = server_token_path()
-    if not path.exists():
-        path = write_token_file(token)
+    env_token = os.environ.get(TOKEN_ENV, "").strip()
+    if env_token:
+        if not path.exists():
+            write_token_file(env_token)
+        return env_token, path
+    stored = _stored_token(path)
+    if stored:
+        return stored, path
+    token = secrets.token_urlsafe(32)
+    if stored is None:
+        return _create_token_file(path, token), path
+    if path.is_file() and _is_blank(path):
+        write_token_file(token)
     return token, path
+
+
+def _is_blank(path: Path) -> bool:
+    """True when *path* is readable and holds only whitespace."""
+    try:
+        return not path.read_bytes().strip()
+    except OSError:
+        return False

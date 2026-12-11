@@ -62,7 +62,9 @@ def assemble_cmd(
     from novafabric.compliance.governance.dsar import assemble_dsar
 
     if not document.exists():
-        err_console.print(f"[red]DSAR document not found:[/red] {escape(str(document))}")
+        err_console.print(
+            f"[red]DSAR document not found:[/red] {escape(str(document))}", soft_wrap=True
+        )
         raise typer.Exit(2)
     try:
         doc = json.loads(document.read_text())
@@ -126,7 +128,9 @@ def sla_cmd(
     from novafabric.compliance.governance.dsar_sla import compute_dsar_sla
 
     if not document.exists():
-        err_console.print(f"[red]SLA document not found:[/red] {escape(str(document))}")
+        err_console.print(
+            f"[red]SLA document not found:[/red] {escape(str(document))}", soft_wrap=True
+        )
         raise typer.Exit(2)
     try:
         doc = json.loads(document.read_text())

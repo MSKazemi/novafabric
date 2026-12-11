@@ -200,6 +200,8 @@ budget: the derived figures, and so the drift, are then a lower bound.
 Other principals get a **filtered** response (their membership workspaces
 only) — filtering, not 403. Accounting is best-effort relative to the
 upload: a metering failure is logged + audited and never fails the write.
+Workspace rows page by offset (`?limit=`, `?cursor=` set to the returned
+`next_cursor`); a malformed, negative or foreign cursor is a 400 `invalid_cursor`.
 
 ### Reconciliation and chargeback export (ADR-0208 P2/P3)
 

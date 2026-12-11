@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -40,7 +41,14 @@ def test_livez_returns_200_ok(client: TestClient) -> None:
     assert resp.json() == {"status": "ok"}
 
 
-def test_readyz_itemized_checks(client: TestClient) -> None:
+def test_readyz_itemized_checks(client: TestClient, tmp_path: Path) -> None:
+    # A real registry file: the probe never creates one (A69).
+    conn = sqlite3.connect(tmp_path / "registry.db")
+    try:
+        conn.execute("CREATE TABLE IF NOT EXISTS _probe_fixture (x INTEGER)")
+        conn.commit()
+    finally:
+        conn.close()
     resp = client.get("/readyz", headers=LOCALHOST_HEADERS)
     assert resp.status_code == 200
     body = resp.json()

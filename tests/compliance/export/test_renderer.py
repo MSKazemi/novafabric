@@ -63,6 +63,74 @@ class TestRenderHtml:
         assert "evidence-refs" in html or "Evidence refs" in html or "ref-2" in html
 
 
+class TestRenderHtmlEscapesEveryValue:
+    """Capsule, operator and CLI values are text in the PDF's HTML, never markup."""
+
+    _ATTACH = '<link rel="attachment" href="file:///etc/passwd">'
+    _IMG = '<img src="http://example.invalid/x.png">'
+
+    def test_element_content_title_and_refs_are_escaped(self) -> None:
+        doc = _minimal_document()
+        doc.elements[0].content = self._ATTACH
+        doc.elements[1].element_title = self._IMG
+        doc.elements[1].evidence_refs = ["file:<script>x</script>"]
+        html = _render_html(doc)
+
+        assert "<link" not in html
+        assert "<img" not in html
+        assert "<script>" not in html
+        assert "&lt;link rel=&quot;attachment&quot;" in html
+        assert "&lt;img src=&quot;http://example.invalid/x.png&quot;&gt;" in html
+
+    def test_document_fields_are_escaped(self) -> None:
+        doc = _minimal_document().model_copy(update={"deployment_id": self._IMG})
+        html = _render_html(doc)
+        assert "<img" not in html
+        assert "&lt;img" in html
+
+    def test_an_attribute_value_cannot_break_out(self) -> None:
+        # completeness_flag lands inside class="badge badge-{status}".
+        doc = _minimal_document()
+        doc.elements[2].completeness_flag = 'x" onload="evil'
+        html = _render_html(doc)
+        assert 'onload="evil' not in html
+        assert "badge-x&quot; onload=&quot;evil" in html
+
+    def test_provenance_digest_is_escaped(self) -> None:
+        from novafabric.compliance.export.provenance import (
+            EvidenceSource,
+            EvidenceSourceRef,
+        )
+
+        doc = _minimal_document()
+        doc.elements[0].evidence_source = EvidenceSource.capsule_verified
+        doc.elements[0].evidence_ref = EvidenceSourceRef(
+            capsule_id="c", content_digest="sha256:<b>x</b>", verified_at="t"
+        )
+        html = _render_html(doc)
+        assert "<b>x</b>" not in html
+        assert "sha256:&lt;b&gt;x&lt;/b&gt;" in html
+
+    def test_plain_values_are_unchanged(self) -> None:
+        # Edge: ordinary text renders as before.
+        html = _render_html(_minimal_document())
+        assert "Content for element 1" in html
+        assert "test-deploy-001" in html
+
+    def test_the_pdf_path_receives_the_escaped_html(self, tmp_path: Path) -> None:
+        doc = _minimal_document()
+        doc.elements[0].content = self._ATTACH
+        mock_html_cls = MagicMock(return_value=MagicMock())
+        mock_weasyprint = MagicMock()
+        mock_weasyprint.HTML = mock_html_cls
+
+        with patch.dict(sys.modules, {"weasyprint": mock_weasyprint}):
+            DocumentRenderer().render(doc, tmp_path, pdf=True)
+
+        rendered = mock_html_cls.call_args.kwargs["string"]
+        assert "<link" not in rendered
+
+
 class TestDocumentRenderer:
     def test_render_json_ld_only(self, tmp_path: Path) -> None:
         doc = _minimal_document()

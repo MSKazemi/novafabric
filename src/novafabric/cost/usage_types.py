@@ -78,16 +78,23 @@ _ANTHROPIC_TOP: dict[str, str] = {
 }
 
 
+#: Largest per-call count accepted (the int64 range). No provider reports more
+#: tokens than this; a bigger value is planted, and summing a handful of
+#: 4000-digit integers would make the manifest unserialisable (Python refuses
+#: to print an int over 4300 digits), failing capture finalize.
+_MAX_COUNT = 2**63 - 1
+
+
 def _as_count(value: object) -> int | None:
     """Return ``value`` as a verbatim non-negative int, else ``None``.
 
-    Strict on purpose: bools, floats, strings, Mock objects, and negative
-    numbers are all "not a reported count" — recorded as absent, never
-    coerced or zero-guessed.
+    Strict on purpose: bools, floats, strings, Mock objects, negative
+    numbers and counts past :data:`_MAX_COUNT` are all "not a reported
+    count" — recorded as absent, never coerced or zero-guessed.
     """
     if isinstance(value, bool) or not isinstance(value, int):
         return None
-    return value if value >= 0 else None
+    return value if 0 <= value <= _MAX_COUNT else None
 
 
 def _get(payload: object, key: str) -> object:
@@ -262,13 +269,18 @@ def usage_totals_from_model_calls(path: Path) -> dict[str, Any] | None:
     if text is None:
         return None
     blocks: list[Mapping[str, Any]] = []
-    for line in text.splitlines():
+    # JSONL records end at "\n" only: ``splitlines`` would also cut a record at
+    # U+2028/U+0085, which JSON allows unescaped inside a string.
+    for line in text.split("\n"):
         line = line.strip()
         if not line:
             continue
         try:
             record = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
+            # ValueError covers JSONDecodeError and an integer literal past
+            # Python's 4300-digit limit; RecursionError a deeply nested line.
+            # This runs at capture finalize, so a planted line must never raise.
             continue
         if isinstance(record, dict):
             block = record.get("nova.usage")

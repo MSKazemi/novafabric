@@ -137,10 +137,17 @@ def verify_site_seal(
     raw = jurisdiction_pubkeys.get(seal.jurisdiction)
     if raw is None:
         return False
+    if isinstance(raw, (bytearray, memoryview)):
+        # ``from_public_bytes`` accepts only ``bytes``: a bytes-like registered key
+        # raised TypeError and so read as False. It is the same key; normalise it.
+        raw = bytes(raw)
     try:
         pubkey = Ed25519PublicKey.from_public_bytes(raw)
         pubkey.verify(seal.signature, _seal_message(seal.jurisdiction, seal.content_digest))
-    except (InvalidSignature, ValueError):
+    except (InvalidSignature, ValueError, TypeError):
+        # TypeError: a registered key that is not bytes (e.g. a hex or base64
+        # string read from a config file) used to escape, contradicting "never
+        # raises". It verifies nothing, so it is a False like any other failure.
         return False
     return True
 

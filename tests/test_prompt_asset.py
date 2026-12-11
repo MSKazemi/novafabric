@@ -123,6 +123,29 @@ def test_empty_variables_and_config_participate_as_empty() -> None:
     assert compute_content_hash("x") == compute_content_hash("x", [], {})
 
 
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_a_non_finite_config_number_is_refused(bad: float) -> None:
+    # The body is normative JSON; a bare NaN token is not JSON, and the stored
+    # record would hold null, so its hash could never be re-derived.
+    with pytest.raises(ValueError, match="NaN or infinite"):
+        compute_content_hash("x", [], {"temperature": bad})
+    with pytest.raises(ValueError, match="NaN or infinite"):
+        canonical_body("x", [], {"nested": {"values": [1.0, bad]}})
+
+
+def test_finite_and_null_config_values_still_hash() -> None:
+    body = canonical_body("x", [], {"temperature": 0.0, "top_p": None, "big": 1e308})
+    assert '"top_p":null' in body
+    assert compute_content_hash("x", [], {"temperature": 0.0}).startswith("sha256:")
+
+
+def test_register_refuses_a_non_finite_config_and_writes_nothing(tmp_db: Path) -> None:
+    with pytest.raises(ValueError, match="NaN or infinite"):
+        register_prompt_version("triage", "body", config={"t": float("nan")}, db_path=tmp_db)
+    with pytest.raises(PromptNotFoundError):
+        get_prompt_version("triage", db_path=tmp_db)
+
+
 # ---------------------------------------------------------------------------
 # PromptAsset model
 # ---------------------------------------------------------------------------

@@ -145,30 +145,43 @@ def collect_object_store_listing(
             enumeration at scale).
         deep: Also run ``read_chain(verify_integrity=True)`` per run.
         wal_state: Local WAL drain state, recorded verbatim.
+
+    Raises:
+        ObjectStoreListingError: the bucket cannot be enumerated, a run's head
+            commit or newest checkpoint cannot be read or parsed, or (``deep``)
+            a run's chain fails integrity. The message names the run.
     """
     per_tenant: dict[str, dict[str, dict[str, list[int]]]] = {}
-    for key in adapter.iter_objects(_CHAIN_ROOT):
-        parts = key.split("/")
-        if len(parts) != 4 or parts[0] != "_capsule_log":
-            continue
-        _, tenant, run_id, fname = parts
-        if tenants is not None and tenant not in tenants:
-            continue
-        bucket = per_tenant.setdefault(tenant, {}).setdefault(
-            run_id, {"commits": [], "checkpoints": []}
-        )
-        if fname.endswith(".checkpoint.ndjson"):
-            stem = fname.replace(".checkpoint.ndjson", "")
-            kind = "checkpoints"
-        elif fname.endswith(".json"):
-            stem = fname.replace(".json", "")
-            kind = "commits"
-        else:
-            continue
-        try:
+    try:
+        # Streamed: one LIST pass, never the whole key set in memory.
+        for key in adapter.iter_objects(_CHAIN_ROOT):
+            parts = key.split("/")
+            if len(parts) != 4 or parts[0] != "_capsule_log":
+                continue
+            _, tenant, run_id, fname = parts
+            if tenants is not None and tenant not in tenants:
+                continue
+            bucket = per_tenant.setdefault(tenant, {}).setdefault(
+                run_id, {"commits": [], "checkpoints": []}
+            )
+            if fname.endswith(".checkpoint.ndjson"):
+                stem = fname[: -len(".checkpoint.ndjson")]
+                kind = "checkpoints"
+            elif fname.endswith(".json"):
+                stem = fname[: -len(".json")]
+                kind = "commits"
+            else:
+                continue
+            # The writer names versions with plain ASCII digits. int() also
+            # accepts "+5", "-1", " 7" and "1_0", and would pin a head that was
+            # never written.
+            if not (stem.isascii() and stem.isdigit()):
+                continue
             bucket[kind].append(int(stem))
-        except ValueError:
-            continue
+    except Exception as exc:  # noqa: BLE001 — any backend failure (network, auth)
+        raise ObjectStoreListingError(
+            f"cannot enumerate {_CHAIN_ROOT}: {type(exc).__name__}: {exc}"
+        ) from exc
 
     entries: list[TenantEntry] = []
     total_runs = 0
@@ -181,23 +194,32 @@ def collect_object_store_listing(
             if not versions:
                 continue
             head_version = versions[-1]
-            head_raw = adapter.get_object(_version_key(tenant, run_id, head_version))
-            head_commit = ManifestCommit.model_validate_json(head_raw)
             checkpoint_ref: Optional[CheckpointRef] = None
             checkpoints = sorted(per_tenant[tenant][run_id]["checkpoints"])
-            if checkpoints:
-                ckpt_version = checkpoints[-1]
-                ckpt_key = (
-                    f"_capsule_log/{tenant}/{run_id}/"
-                    f"{ckpt_version:010d}.checkpoint.ndjson"
-                )
-                checkpoint_ref = CheckpointRef(
-                    key=ckpt_key,
-                    checkpoint_version=ckpt_version,
-                    sha256=hashlib.sha256(adapter.get_object(ckpt_key)).hexdigest(),
-                )
-            if deep:
-                writer.read_chain(tenant, run_id, verify_integrity=True)
+            # A head that cannot be read or parsed, an unreadable checkpoint, or
+            # (deep) a chain that fails integrity is a failed listing, named by
+            # run — never a traceback, and never a listing that omits the run.
+            try:
+                head_raw = adapter.get_object(_version_key(tenant, run_id, head_version))
+                head_commit = ManifestCommit.model_validate_json(head_raw)
+                if checkpoints:
+                    ckpt_version = checkpoints[-1]
+                    ckpt_key = (
+                        f"_capsule_log/{tenant}/{run_id}/"
+                        f"{ckpt_version:010d}.checkpoint.ndjson"
+                    )
+                    checkpoint_ref = CheckpointRef(
+                        key=ckpt_key,
+                        checkpoint_version=ckpt_version,
+                        sha256=hashlib.sha256(adapter.get_object(ckpt_key)).hexdigest(),
+                    )
+                if deep:
+                    writer.read_chain(tenant, run_id, verify_integrity=True)
+            except Exception as exc:  # noqa: BLE001 — backend, parse and integrity errors
+                raise ObjectStoreListingError(
+                    f"run {tenant}/{run_id} (head v{head_version}): "
+                    f"{type(exc).__name__}: {exc}"
+                ) from exc
             heads.append(
                 RunChainHead(
                     run_id=run_id,

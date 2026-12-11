@@ -422,9 +422,12 @@ class WebhookDispatcher:
         # public address then and to 169.254.169.254 or 10.x now (DNS
         # rebinding) received every signed delivery (review server-17). Resolve
         # and classify again before each POST; a refused attempt is recorded
-        # and retried like any failed one, and nothing is sent.
+        # and retried like any failed one, and nothing is sent. The host is
+        # resolved ONCE and the POST goes to an address that lookup returned: a
+        # second lookup by the HTTP client could answer with an address that was
+        # never checked.
         try:
-            store.validate_url(
+            target = store.resolve_delivery_target(
                 hook["url"],
                 allow_insecure_url=self._config.allow_insecure_url,
                 allow_internal_targets=self._config.allow_internal_targets,
@@ -444,7 +447,10 @@ class WebhookDispatcher:
         # One POST per scheduled attempt: the sink's in-call retry loop is
         # disabled (max_retries=0) so the persisted attempt count is exact.
         sink = WebhookSink(
-            hook["url"], timeout_s=self._config.timeout_s, max_retries=0
+            hook["url"],
+            timeout_s=self._config.timeout_s,
+            max_retries=0,
+            connect_addresses=target.addresses,
         )
         result = sink.deliver({}, headers=headers, body=attempt.body)
         self._record_result(attempt, result)

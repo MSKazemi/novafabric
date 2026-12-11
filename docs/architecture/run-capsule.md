@@ -530,7 +530,10 @@ Distributed runs, such as a SLURM job across several nodes, use a separate
 writer, `capsule/writer.py:CapsuleWriter` with `ParentCapsuleTracker`. It records
 one PARENT plus N WORKER capsules under a shared `global_run_id`, in a
 `capsule.json` that follows `schemas/parent_child_capsule_v1.schema.json`.
-`capsule/orphan.py` handles workers whose parent never finalised. The commands
+`capsule/orphan.py` handles workers whose parent never finalised. It uses a run id
+from a manifest as a spool directory name only when it is a ULID or UUID v7, and
+its timeout scan skips, with a warning, a child whose manifest or named parent is
+unusable. The commands
 are `nova run new-run-id | validate-distributed | show | lineage`
 (`capsule/cli.py`).
 

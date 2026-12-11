@@ -51,7 +51,9 @@ import getpass
 import hashlib
 import json
 import logging
+import os
 import sqlite3
+import stat
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -1164,6 +1166,41 @@ def _expire_stale_moves(
     )
 
 
+#: Upper bound on a ``policy_ref`` Rego file. Policies are kilobytes; the bound
+#: stops a path such as ``/dev/zero`` exhausting the approver's memory.
+MAX_POLICY_BYTES = 1 << 20
+
+
+def _read_policy_source(path: Path) -> str:
+    """Read a ``policy_ref`` file: a regular file, at most :data:`MAX_POLICY_BYTES`, UTF-8.
+
+    Opened ``O_NONBLOCK`` and checked with ``fstat`` on the open descriptor, so a
+    FIFO neither blocks the approve step waiting for a writer nor is read. Raises
+    ``OSError`` or ``ValueError`` (``UnicodeDecodeError`` included); the caller
+    fails closed on either.
+    """
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("not a regular file")
+        chunks: list[bytes] = []
+        size = 0
+        while size <= MAX_POLICY_BYTES:
+            chunk = os.read(fd, MAX_POLICY_BYTES + 1 - size)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+    finally:
+        os.close(fd)
+    if size > MAX_POLICY_BYTES:
+        raise ValueError(f"larger than {MAX_POLICY_BYTES} bytes")
+    try:
+        return b"".join(chunks).decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"not UTF-8 text (byte {exc.start})") from exc
+
+
 def _policy_gate(record: dict[str, Any], approver: str) -> tuple[bool, str]:
     """Evaluate the snapshotted Rego policy (ADR-0019) for a ready move.
 
@@ -1175,10 +1212,9 @@ def _policy_gate(record: dict[str, Any], approver: str) -> tuple[bool, str]:
     policy_ref = record.get("policy_ref")
     if not policy_ref:
         return True, "built-in default policy (distinct-approver invariants)"
-    path = Path(policy_ref)
     try:
-        source = path.read_text(encoding="utf-8")
-    except OSError as exc:
+        source = _read_policy_source(Path(policy_ref))
+    except (OSError, ValueError) as exc:
         return False, f"policy_ref '{policy_ref}' unreadable (fail-closed): {exc}"
 
     from novafabric.policy import (  # noqa: PLC0415 — lazy: only custom policies

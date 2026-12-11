@@ -162,11 +162,13 @@ def redaction_xray_cmd(
         for failure in report.masking_failures:
             console.print(
                 f"  [red]x[/red] {escape(failure.path)}  "
-                f"(reason: {failure.reason}; action: {failure.action_taken})"
+                f"(reason: {failure.reason}; action: {failure.action_taken})",
+                soft_wrap=True,
             )
     for field in report.fields:
         console.print(
-            f"  {_MARK.get(field.state.value, '?')} {escape(field.path)}  ({field.state.value})"
+            f"  {_MARK.get(field.state.value, '?')} {escape(field.path)}  ({field.state.value})",
+            soft_wrap=True,
         )
 
     raise typer.Exit(0)

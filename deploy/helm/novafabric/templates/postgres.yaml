@@ -55,8 +55,11 @@ spec:
             - name: postgres
               containerPort: 5432
           readinessProbe:
+            # Over TCP: on a fresh volume the image's entrypoint first runs a
+            # temporary server on the Unix socket only, which a socket check
+            # reports as ready before the real server listens.
             exec:
-              command: ["pg_isready", "-U", {{ .Values.postgres.auth.username | quote }}, "-q"]
+              command: ["pg_isready", "-h", "127.0.0.1", "-U", {{ .Values.postgres.auth.username | quote }}, "-q"]
             initialDelaySeconds: 5
             periodSeconds: 5
           resources:

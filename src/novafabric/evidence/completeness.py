@@ -21,7 +21,11 @@ import yaml
 from pydantic import BaseModel, Field
 
 from novafabric._capsule_fs import read_required_capsule_file, read_required_capsule_member
-from novafabric.evidence.intoto import dsse_sign, make_intoto_statement
+from novafabric.evidence.intoto import (
+    CapsuleManifestMissingError,
+    dsse_sign,
+    make_intoto_statement,
+)
 
 COMPLETENESS_PREDICATE_TYPE = "https://novafabric.io/completeness/v0"
 
@@ -164,13 +168,16 @@ def attest_completeness(
 
     Subject is the capsule manifest (``capsule.yaml``) digest, matching the
     existing run-statement subject convention.
+
+    Raises:
+        CapsuleManifestMissingError: ``capsule.yaml`` is absent or empty.
     """
-    digest = hashlib.sha256(
-        read_required_capsule_file(
-            capsule_dir, "capsule.yaml", operation="evidence completeness"
-        )
-        or b""
-    ).hexdigest()
+    manifest = read_required_capsule_file(
+        capsule_dir, "capsule.yaml", operation="evidence completeness"
+    )
+    if not manifest:
+        raise CapsuleManifestMissingError
+    digest = hashlib.sha256(manifest).hexdigest()
     statement = make_intoto_statement(
         predicate_type=COMPLETENESS_PREDICATE_TYPE,
         subject_name=f"run-capsule/{assertion.run_id}",

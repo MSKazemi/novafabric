@@ -317,6 +317,9 @@ def test_unchecked_receipt_is_not_reported_as_a_finding() -> None:
         action_receipt_ref=REF_B,
     )
     assert record.unbound is False
+    # ... and not a confirmation either: nothing verified the receipt (A58).
+    assert record.receipt_verified is None
+    assert is_confirmed(record) is False
 
 
 def test_receiptless_command_cannot_be_marked_bound_on_any_path() -> None:
@@ -496,7 +499,10 @@ def test_golden_embodied_facet_round_trips(schema: dict[str, Any]) -> None:
 
     motion = next(a for a in facet.actuation if a.command_class == "motion")
     release = next(a for a in facet.actuation if a.command_class == "payload_release")
-    assert is_confirmed(motion) is True
+    # The fixture asserts a receipt ref but records no verification: it is
+    # bound but not confirmed until someone checks the receipt (A58).
+    assert motion.unbound is False
+    assert is_confirmed(motion) is False
     assert is_confirmed(release) is False
 
     assert facet.model_dump(exclude_none=True) == raw

@@ -1,0 +1,23 @@
+[
+  {
+    "version": "v1",
+    "dataset_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "split_hash": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "supersedes": null,
+    "effective_at": "2026-10-01T00:00:00Z"
+  },
+  {
+    "version": "v2",
+    "dataset_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "split_hash": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+    "supersedes": "v1",
+    "effective_at": "2026-11-01T00:00:00Z"
+  },
+  {
+    "version": "v3",
+    "dataset_hash": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "split_hash": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+    "supersedes": "v2",
+    "effective_at": "2026-12-01T00:00:00+00:00"
+  }
+]

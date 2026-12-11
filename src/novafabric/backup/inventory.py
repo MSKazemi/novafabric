@@ -16,9 +16,10 @@ from __future__ import annotations
 
 import json
 import tarfile
+import zlib
 from pathlib import Path
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
 from novafabric.backup.create import MANIFEST_NAME
 from novafabric.backup.models import BackupManifest
@@ -63,7 +64,19 @@ def _summarize(archive: Path) -> BackupSetSummary:
                 )
             raw = member.read()
         manifest = BackupManifest.model_validate(json.loads(raw))
-    except (tarfile.TarError, OSError, json.JSONDecodeError, ValidationError, KeyError) as exc:
+    except (
+        tarfile.TarError,
+        OSError,
+        # A truncated .tar.gz (a disk-full or interrupted copy) raises EOFError,
+        # and corrupt deflate data can raise zlib.error, from inside tarfile.
+        EOFError,
+        zlib.error,
+        # JSONDecodeError, UnicodeDecodeError (non-UTF-8 manifest bytes) and
+        # pydantic's ValidationError are all ValueErrors.
+        ValueError,
+        RecursionError,  # a manifest of deeply nested JSON arrays
+        KeyError,
+    ) as exc:
         return BackupSetSummary(
             filename=archive.name,
             ok=False,

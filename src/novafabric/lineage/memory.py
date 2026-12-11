@@ -53,8 +53,22 @@ def node_ref_for_memory(memory_key: str, *, namespace: str | None = None) -> str
     ``"user_prefs"``) do not collapse into one node and cross-contaminate each
     other's back-trace. Unnamespaced keys stay bare so that existing graphs
     keep their node ids.
+
+    ``%`` and ``:`` inside the namespace are percent-escaped, so the first
+    ``:`` of a ref always ends the namespace: ``("a:b", "c")`` and
+    ``("a", "b:c")`` used to share the ref ``a:b:c`` and so one node. A
+    namespace without either character gives the same ref as before. A bare
+    key that contains ``:`` can still equal a namespaced ref; that is kept so
+    existing unnamespaced node ids do not change.
     """
-    return memory_key if namespace is None else f"{namespace}:{memory_key}"
+    if namespace is None:
+        return memory_key
+    return f"{_escape_namespace(namespace)}:{memory_key}"
+
+
+def _escape_namespace(namespace: str) -> str:
+    # '%' first, so an escape sequence already in the name stays distinct.
+    return namespace.replace("%", "%25").replace(":", "%3A")
 
 
 def memory_node(memory_key: str, *, namespace: str | None = None) -> dict[str, str]:

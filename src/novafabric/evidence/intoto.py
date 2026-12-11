@@ -1,11 +1,45 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 from typing import Any
 
 INTOTO_STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
 DSSE_PAYLOAD_TYPE = "application/vnd.in-toto+json"
+
+#: SHA-256 of no bytes. As a capsule digest it names no content.
+EMPTY_INPUT_SHA256 = hashlib.sha256(b"").hexdigest()
+
+
+class CapsuleManifestMissingError(FileNotFoundError):
+    """``capsule.yaml`` is absent or empty, so a statement would bind nothing."""
+
+    def __init__(self) -> None:
+        super().__init__("capsule.yaml missing: nothing to bind")
+
+
+def binds_empty_input(statement: object) -> bool:
+    """True when a ``run-capsule/`` subject's digest is that of empty input.
+
+    Such a statement stays readable; a verifier reports it as a failed check.
+    """
+    if not isinstance(statement, dict):
+        return False
+    subjects = statement.get("subject")
+    if not isinstance(subjects, list):
+        return False
+    for subject in subjects:
+        if not isinstance(subject, dict):
+            continue
+        digest = subject.get("digest")
+        if (
+            str(subject.get("name", "")).startswith("run-capsule/")
+            and isinstance(digest, dict)
+            and str(digest.get("sha256", "")).removeprefix("sha256:") == EMPTY_INPUT_SHA256
+        ):
+            return True
+    return False
 
 
 def make_intoto_statement(

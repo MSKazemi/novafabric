@@ -20,7 +20,11 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from novafabric._capsule_fs import read_capsule_file
-from novafabric.evidence.intoto import dsse_sign, make_intoto_statement
+from novafabric.evidence.intoto import (
+    CapsuleManifestMissingError,
+    dsse_sign,
+    make_intoto_statement,
+)
 from novafabric.replay._result import ReplayResult
 
 REPERFORMANCE_PREDICATE_TYPE = "https://novafabric.io/reperformance/v0"
@@ -93,6 +97,7 @@ def build_reperformance_attestation(
             preconditions, so an ineligible (or unassessed) result must not become a
             signed ``match: exact`` (ADR-0269 option B: refuse to attest what was
             not performed).
+        CapsuleManifestMissingError: ``capsule.yaml`` is absent or empty.
     """
     if (result.capsule_seal or {}).get("state") == "invalid":
         raise NotAttestableError(
@@ -105,12 +110,13 @@ def build_reperformance_attestation(
             f"exact-mode replay of {result.replay_of_run_id} is not eligible for an "
             f"exact verdict: {reasons}"
         )
-    manifest_path = capsule_dir / "capsule.yaml"
-    capsule_hash = hashlib.sha256(
-        read_capsule_file(capsule_dir, "capsule.yaml", operation="reperformance")
-        if manifest_path.exists()
-        else b""
-    ).hexdigest()
+    try:
+        manifest = read_capsule_file(capsule_dir, "capsule.yaml", operation="reperformance")
+    except FileNotFoundError:
+        manifest = b""
+    if not manifest:
+        raise CapsuleManifestMissingError
+    capsule_hash = hashlib.sha256(manifest).hexdigest()
     return ReperformanceAttestation(
         run_id=result.replay_of_run_id,
         capsule_hash=capsule_hash,

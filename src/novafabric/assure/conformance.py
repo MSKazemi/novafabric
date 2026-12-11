@@ -17,7 +17,11 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from novafabric.assure.case import AssuranceCase
+from novafabric.assure.case import AssuranceCase, NodeType
+
+#: The node types a conformance map may bind (ADR-0166 D3): the claims an
+#: argument makes. Evidence, context and assumptions argue toward nothing.
+_CLAIM_NODE_TYPES = frozenset({NodeType.goal, NodeType.strategy})
 
 
 class Standard(str, Enum):
@@ -54,16 +58,30 @@ def conformance_receipt(
 ) -> dict[str, Any]:
     """Render a deterministic OSCAL-shaped conformance-receipt.
 
-    * Each map entry whose node exists in ``case`` → an ``observation``.
+    * Each map entry whose node is a ``goal`` or ``strategy`` in ``case`` → an
+      ``observation``.
     * An entry whose node is absent from ``case`` → a ``gap`` (``unknown_node``).
+    * An entry whose node exists but is not a ``goal``/``strategy`` → a ``gap``
+      (``not_a_claim_node``): a solution, context, assumption or justification
+      argues toward no clause, so recording it as one would put a claim into the
+      receipt that the argument never makes.
     * Each id in ``unsupported_leaves`` → a ``gap`` (``unsupported_leaf``).
     """
-    known_ids = {n.id for n in case.nodes}
+    types = {n.id: n.type for n in case.nodes}
 
     observations: list[dict[str, str]] = []
     gaps: list[dict[str, str]] = []
     for entry in conformance_map.entries:
-        if entry.node_id in known_ids:
+        node_type = types.get(entry.node_id)
+        if node_type is not None and node_type not in _CLAIM_NODE_TYPES:
+            gaps.append(
+                {
+                    "node_id": entry.node_id,
+                    "issue": "not_a_claim_node",
+                    "node_type": node_type.value,
+                }
+            )
+        elif node_type is not None:
             observations.append(
                 {
                     "node_id": entry.node_id,

@@ -503,6 +503,23 @@ def test_missing_policy_ref_fails_closed(db_path: Path, tmp_path: Path) -> None:
     assert get_label("triage", "production", db_path=db_path)["target_version"] == "1"
 
 
+def test_non_utf8_policy_ref_fails_closed_and_keeps_the_approval(
+    db_path: Path, tmp_path: Path
+) -> None:
+    """A non-UTF-8 policy file raised UnicodeDecodeError mid-approve: a traceback."""
+    rego = tmp_path / "latin1.rego"
+    rego.write_bytes(b"package novafabric.authz\n# caf\xe9\n")
+    _protected_prod(db_path, policy_ref=str(rego))
+    move = propose_move("triage", "production", "2", identity="alice", db_path=db_path)
+    record, detail = approve_move(
+        "triage", "production", move["move_id"], identity="bob", db_path=db_path
+    )
+    assert record["state"] == "pending"
+    assert "fail-closed" in detail and "not UTF-8" in detail
+    assert len(record["approvals"]) == 1
+    assert get_label("triage", "production", db_path=db_path)["target_version"] == "1"
+
+
 class _FakeEngine:
     def __init__(self, allow: bool, reason: str) -> None:
         self._allow, self._reason = allow, reason

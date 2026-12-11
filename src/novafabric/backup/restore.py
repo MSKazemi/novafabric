@@ -50,7 +50,7 @@ import sqlite3
 import tarfile
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import IO, TYPE_CHECKING, Optional
+from typing import IO, TYPE_CHECKING, Iterator, Optional
 
 if TYPE_CHECKING:  # pragma: no cover
     from novafabric.object_capsule_store.worm.base import WormAdapter
@@ -249,6 +249,7 @@ def restore_backup(
     for member in manifest.members:
         _reject_unsafe_member(member.path, allow_keys=manifest.includes_keys)
     _reject_non_regular_members(set_path, [m.path for m in manifest.members])
+    _reject_member_path_collisions(manifest.members)
 
     roots = {
         "audit_log_path": audit_log_path,
@@ -355,7 +356,7 @@ def restore_backup(
     if is_pg:
         steps.append(_verify_pg_counts(resolved_dsn or "", manifest))
         steps.append(_verify_pg_rls(resolved_dsn or ""))
-    steps.append(_verify_storage(home))
+    steps.append(_verify_storage(home, is_pg=is_pg))
     steps.append(_verify_seal_log(home))
     steps.append(_verify_state_dbs(home, restorable))
 
@@ -424,6 +425,30 @@ def _reject_non_regular_members(set_path: Path, paths: list[str]) -> None:
                     f"Set member {path!r} is not a regular file (tar type "
                     f"{info.type!r}) — a backup set never holds links; refusing to restore"
                 )
+
+
+def _reject_member_path_collisions(members: list[BackupMember]) -> None:
+    """Refuse a set that lists a member path that is also a parent of another member.
+
+    ``registries`` and ``registries/a.db`` cannot both be written: one is a file,
+    the other needs it as a directory. Each passes every per-member check, so
+    without this the restore failed part-way through extraction with an
+    ``IsADirectoryError`` or ``FileExistsError`` traceback, after the home was
+    prepared and some members written. Archive paths are compared within each
+    origin; a pair split across two origins whose roots overlap is not caught
+    here. A set written by ``create_backup`` never holds such a pair.
+    """
+    by_origin: dict[str, set[PurePosixPath]] = {}
+    for member in members:
+        by_origin.setdefault(member.origin, set()).add(PurePosixPath(member.path))
+    for paths in by_origin.values():
+        for path in sorted(paths):
+            for parent in path.parents:
+                if parent != PurePosixPath(".") and parent in paths:
+                    raise RestoreError(
+                        f"Set lists both {str(parent)!r} and {str(path)!r}: a member "
+                        "cannot be a file and a directory — refusing to restore"
+                    )
 
 
 def _write_member_bytes(fh: IO[bytes], dst: Path, *, mode: int = 0o644) -> None:
@@ -696,9 +721,11 @@ def _replay_crypto_shreds(
     Destroying a key is irreversible, so the replay acts only on evidence it can
     check (adversarial review, 2026-10-22):
 
-    * **The log's hash chain must verify** (:meth:`AuditLog.verify`). A log with
+    * **The log's hash chain must verify** (:meth:`AuditLog.verify`), for every
+      log that exists, whether or not any record was found in it. A log with
       any chain error contributes no records — a line appended or edited outside
-      the chain cannot destroy a key — and the step fails. The chain is unkeyed:
+      the chain cannot destroy a key, and a removed shred record cannot pass as
+      "no records" — and the step fails. The chain is unkeyed:
       this stops edits that do not recompute the chain, not a writer who
       rewrites it (NovaSeal is the keyed layer).
     * **The receipt must be about the record**: a regular file (not a symbolic
@@ -736,14 +763,15 @@ def _replay_crypto_shreds(
         if found is None:
             continue
         erasures = _read_erasure_fingerprints(log_path)
-        if found or erasures[0] or erasures[1]:
-            chain_errors = _audit_chain_errors(log_path)
-            if chain_errors:
-                unverified.append(
-                    f"{log_path} ({len(chain_errors)} chain error(s), first: {chain_errors[0]})"
-                )
-                found = []
-                erasures = (set(), set())
+        # Every existing log is chain-checked, records or not (A76): "no records"
+        # is only true of a log whose chain verifies. A record removed from the
+        # middle of the log, or damaged past parsing, leaves the readers nothing
+        # to find; only the chain shows it.
+        chain_errors = _audit_chain_errors(log_path)
+        if chain_errors:
+            unverified.append(_describe_chain_break(log_path, chain_errors))
+            found = []
+            erasures = (set(), set())
         records = found if records is None else records + found
         fingerprints |= erasures[0]
         unfingerprinted |= erasures[1]
@@ -752,10 +780,13 @@ def _replay_crypto_shreds(
             name=name,
             ok=False,
             detail=(
-                "decision log audit chain does not verify: "
+                "decision log hash chain does not verify: "
                 + "; ".join(unverified)
-                + " — no crypto-shred from an unverifiable log is replayed, "
-                "shred preservation cannot be proven, restore failed"
+                + ". No crypto-shred or erasure was replayed, so shred preservation "
+                "cannot be proven: the restore FAILED and the restored home must not "
+                "serve reads (its files were extracted; what was there before was "
+                "moved aside, not deleted). If this log predates v0.107.0 or contains "
+                f"a torn line from a crash, see {CHAIN_BREAK_DOC}"
             ),
         )
     if records is None:
@@ -1436,15 +1467,29 @@ def _verify_state_dbs(home: Path, members: list[BackupMember]) -> RestoreStepRes
     )
 
 
-def _verify_storage(home: Path) -> RestoreStepResult:
-    """Doctor storage check (programmatic): backend reachable, schema present."""
+def _verify_storage(home: Path, *, is_pg: bool = False) -> RestoreStepResult:
+    """Doctor storage check (programmatic): backend reachable, schema present.
+
+    A restored home without ``registry.db`` passes only for a ``pg-dump`` set,
+    whose metadata lives in Postgres and was verified by the pg steps. A
+    ``local-full`` set always carries ``registry.db`` (create refuses without
+    one), so its absence after a restore means the set is incomplete — it used
+    to pass with a "delegated to pg steps" detail no pg step ever backed.
+    """
     from novafabric.storage import get_backend
 
     registry_db = home / "registry.db"
     if not registry_db.exists():
-        # Only possible for pg-dump sets (the local profile requires
-        # registry.db at create time): the metadata lives in Postgres and was
-        # verified by the pg steps.
+        if not is_pg:
+            return RestoreStepResult(
+                name="verify-storage",
+                ok=False,
+                detail=(
+                    f"no registry.db at {registry_db} after restoring a "
+                    "local-full set — the set does not carry the registry "
+                    "(create always includes it), restore incomplete"
+                ),
+            )
         return RestoreStepResult(
             name="verify-storage",
             ok=True,
@@ -1517,24 +1562,38 @@ def _read_shred_records(decision_log_path: Path) -> Optional[list[dict[str, obje
     if not decision_log_path.is_file():
         return None
     records: list[dict[str, object]] = []
-    with decision_log_path.open("r", encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
+    for entry in _iter_log_entries(decision_log_path):
+        if entry is None or entry.get("event_type") != _RETENTION_EVENT:
+            continue  # an unparsed line is a chain error (_audit_chain_errors)
+        details = entry.get("details")
+        if (
+            isinstance(details, dict)
+            and details.get("action") == "crypto-shred"
+            and details.get("outcome") == "applied"
+        ):
+            records.append(details)
+    return records
+
+
+def _iter_log_entries(log_path: Path) -> Iterator[Optional[dict[str, object]]]:
+    """Every non-blank line of an audit log: its JSON object, or None when unparsed.
+
+    Decoded per line, as :meth:`AuditLog.verify` does: a line that is not UTF-8,
+    not JSON or not a JSON object yields None instead of raising (a text-mode
+    read raised UnicodeDecodeError mid-restore, and ``entry.get`` on a list
+    raised AttributeError).
+    """
+    with log_path.open("rb") as fh:
+        for raw in fh:
+            raw = raw.strip()
+            if not raw:
                 continue
             try:
-                entry = json.loads(line)
-            except json.JSONDecodeError:
-                continue  # chain integrity is the audit verifier's job
-            if entry.get("event_type") != _RETENTION_EVENT:
+                entry = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+                yield None
                 continue
-            details = entry.get("details") or {}
-            if (
-                details.get("action") == "crypto-shred"
-                and details.get("outcome") == "applied"
-            ):
-                records.append(details)
-    return records
+            yield entry if isinstance(entry, dict) else None
 
 
 def _read_erasure_fingerprints(log_path: Path) -> tuple[set[str], set[str]]:
@@ -1547,27 +1606,19 @@ def _read_erasure_fingerprints(log_path: Path) -> tuple[set[str], set[str]]:
     """
     fingerprints: set[str] = set()
     unfingerprinted: set[str] = set()
-    with log_path.open("r", encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                entry = json.loads(line)
-            except json.JSONDecodeError:
-                continue  # chain integrity is the audit verifier's job
-            if not isinstance(entry, dict) or entry.get("event_type") != _ERASURE_EVENT:
-                continue
-            details = entry.get("details")
-            if not isinstance(details, dict) or details.get("state") != "COMPLETED":
-                continue
-            fingerprint = details.get("dek_fingerprint")
-            if isinstance(fingerprint, str) and _FINGERPRINT_RE.match(fingerprint):
-                fingerprints.add(fingerprint)
-            else:
-                unfingerprinted.add(
-                    json.dumps([entry.get("timestamp"), details], sort_keys=True, default=str)
-                )
+    for entry in _iter_log_entries(log_path):
+        if entry is None or entry.get("event_type") != _ERASURE_EVENT:
+            continue  # an unparsed line is a chain error (_audit_chain_errors)
+        details = entry.get("details")
+        if not isinstance(details, dict) or details.get("state") != "COMPLETED":
+            continue
+        fingerprint = details.get("dek_fingerprint")
+        if isinstance(fingerprint, str) and _FINGERPRINT_RE.match(fingerprint):
+            fingerprints.add(fingerprint)
+        else:
+            unfingerprinted.add(
+                json.dumps([entry.get("timestamp"), details], sort_keys=True, default=str)
+            )
     return fingerprints, unfingerprinted
 
 
@@ -1599,6 +1650,28 @@ def _subjects_with_fingerprints(
         if fingerprint in fingerprints:
             matched.append((str(subject_id), fingerprint))
     return matched
+
+
+#: Where an operator reads what a decision-log chain break means and what can be
+#: done about it (A98). Named in the refusal so the failure says how to recover.
+CHAIN_BREAK_DOC = "docs/ops/backup-restore.md#decision-log-chain-breaks"
+
+_CHAIN_ERROR_LINE_RE = re.compile(r"^line (\d+): (.*)$", re.DOTALL)
+
+
+def _describe_chain_break(log_path: Path, chain_errors: list[str]) -> str:
+    """``<log>: first broken line N: <reason> (K chain error(s))`` for a refusal.
+
+    The reason is the verifier's text up to its parenthesised detail (the stored
+    and expected hashes), which says nothing an operator acts on. An error that
+    names no line (the log could not be read) is given whole.
+    """
+    count = f"{len(chain_errors)} chain error(s)"
+    match = _CHAIN_ERROR_LINE_RE.match(chain_errors[0])
+    if match is None:
+        return f"{log_path}: {chain_errors[0]} ({count})"
+    reason = match.group(2).split(" (", 1)[0].strip()
+    return f"{log_path}: first broken line {match.group(1)}: {reason} ({count})"
 
 
 def _audit_chain_errors(log_path: Path) -> list[str]:

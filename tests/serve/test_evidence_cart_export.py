@@ -379,3 +379,35 @@ def test_an_unknown_kind_and_an_empty_cart_are_rejected(client: TestClient) -> N
     r = _export(client, [_item("x", kind="screenshot")])
     assert r.status_code == 422
     assert "allowed" in r.json()["detail"]
+
+
+def test_an_unreadable_capsule_names_no_server_path(
+    client: TestClient, capsules: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A capsule gone (or unreadable) at hashing time: the reason keeps no absolute path.
+
+    The reason is returned to the dashboard and written into the signed bundle's
+    curation record; an OSError's message carries the server's capsule path.
+    """
+    a, b = _run(capsules), _run(capsules)
+    from novafabric.evidence import merkle
+
+    real = merkle.capsule_merkle_root
+
+    def flaky(capsule_dir: Path, **kw: Any) -> str:
+        if capsule_dir.name == b:
+            raise FileNotFoundError(2, "No such file or directory", str(capsule_dir))
+        return real(capsule_dir, **kw)
+
+    monkeypatch.setattr(merkle, "capsule_merkle_root", flaky)
+
+    r = _export(client, [_item(a), _item(b)])
+    assert r.status_code == 409, r.text
+    assert str(capsules) not in r.text
+    (gone,) = r.json()["unresolved"]
+    assert gone["unresolved_reason"] == "FileNotFoundError: No such file or directory"
+
+    r = _export(client, [_item(a), _item(b)], accept_unresolved=True)
+    assert r.status_code == 200, r.text
+    curation = _curation(Path(r.json()["bundle_path"]))
+    assert str(capsules) not in json.dumps(curation)

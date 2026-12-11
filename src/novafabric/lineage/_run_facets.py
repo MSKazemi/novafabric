@@ -176,7 +176,11 @@ def _read_eval_verdict(capsule_dir: Path) -> tuple[str, str | None, list[dict[st
             read_capsule_member_or_none(eval_path, operation="lineage facets") or ""
         )
         data = json.loads(capsule_text)
-    except (ValueError, OSError):
+    except (ValueError, OSError, RecursionError):
+        return "n/a", None, None
+    if not isinstance(data, dict):
+        # Parsed but not an eval result (a list, a string, null): as unparseable,
+        # not an AttributeError that aborts the whole OpenLineage export.
         return "n/a", None, None
     passed = data.get("passed")
     if passed is True:
@@ -186,7 +190,10 @@ def _read_eval_verdict(capsule_dir: Path) -> tuple[str, str | None, list[dict[st
     else:
         verdict = "n/a"
     metrics = data.get("metrics") if isinstance(data.get("metrics"), list) else None
-    return verdict, data.get("suite_id"), metrics
+    # Omitted like a non-list ``metrics``: a non-string suite_id would fail the
+    # facet schema and raise FacetValidationError for the whole export.
+    suite_id = data.get("suite_id")
+    return verdict, suite_id if isinstance(suite_id, str) else None, metrics
 
 
 def build_run_facets(

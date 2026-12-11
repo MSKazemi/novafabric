@@ -25,10 +25,16 @@ export default function ToolPermissionPanel({ runIds }: { runIds: string[] }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [events, setEvents] = useState<ToolPermissionEventRecord[] | null>(null);
+  // The run the shown events or error are for: they show only while the field still
+  // names that run, so one capsule's events (or its "none recorded") never sit under
+  // another run's ID.
+  const [resultFor, setResultFor] = useState('');
+  const current = resultFor !== '' && resultFor === runId.trim();
 
   const load = useCallback(async () => {
     const id = runId.trim();
     if (!id) return;
+    setResultFor(id);
     setLoading(true);
     setError(null);
     setEvents(null);
@@ -80,15 +86,16 @@ export default function ToolPermissionPanel({ runIds }: { runIds: string[] }) {
         $ nova capture --run-id {runId || '<run_id>'} &amp;&amp; nova lineage provenance {runId || '<run_id>'}
       </div>
 
-      {error && (
+      {error && current && (
         <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
           {error}
         </div>
       )}
 
-      {events !== null && (
+      {events !== null && current && (
         <div className="space-y-2">
           <div className="flex items-center gap-3 text-[10px] text-[var(--color-text-faint)]">
+            <span className="font-mono">for run {resultFor}</span>
             <span>{events.length} event{events.length !== 1 ? 's' : ''}</span>
             {denied > 0 && <span className="text-[var(--color-status-failure)]">{denied} denied</span>}
             {escalated > 0 && <span className="text-[var(--color-status-pending)]">{escalated} escalated</span>}

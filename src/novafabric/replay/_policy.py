@@ -22,6 +22,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from novafabric._capsule_fs import CapsuleRequiredFileError
 from novafabric.replay._contract import (
     NO_COVERAGE,
     TOOL_SURFACE_MCP,
@@ -60,25 +61,97 @@ class ToolOverride:
         return f"tool_override allow={'true' if self.allow else 'false'}"
 
 
+#: Longest tool name a refusal quotes (the name is capsule data).
+_MAX_NAME_IN_ERROR = 120
+
+
+class ReplayPolicyMalformedError(CapsuleRequiredFileError):
+    """``replay.yaml`` ``tool_overrides`` holds an entry replay cannot read.
+
+    A :class:`~novafabric._capsule_fs.CapsuleRequiredFileError`, so ``nova``
+    prints one ``error:`` line and exits 2 (the root group's rule). Nothing from
+    the file is loaded: an unreadable entry may be an ``allow: false`` the author
+    meant, and dropping it would let the tool run live (fail-open). The message
+    names the entry and its tool, never the offending value.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(
+            f"replay.yaml is present but cannot be used: {reason}. No override from it "
+            "was loaded, because a dropped allow: false would let the tool run live; "
+            "fix the entry (allow must be true or false) or remove it, then try again.",
+            rel="replay.yaml",
+            reason=reason,
+        )
+
+
+def _entry_label(index: int, name: str) -> str:
+    shown = name if len(name) <= _MAX_NAME_IN_ERROR else name[:_MAX_NAME_IN_ERROR] + "…"
+    return f"tool_overrides[{index}] (tool {shown!r})"
+
+
 def load_tool_overrides(replay_policy: dict[str, Any]) -> dict[str, ToolOverride]:
     """``tool_name`` -> override. The schema shape is ``{tool_name, allow: bool}``;
-    the legacy ``action: replay|refuse`` shape is still read. An entry with
-    neither (or another ``action``) is ignored rather than guessed at."""
+    the legacy ``action: replay|refuse`` shape is still read (a boolean ``allow``
+    wins over it). An entry with neither (``allow`` and ``action`` unset, null or
+    an empty ``action``) states no decision and denies nothing, so it is ignored.
+
+    Fails closed on an ``allow`` that is set but is not a boolean (``"false"``,
+    ``0``, ``"no"``) and, with no boolean ``allow``, on an ``action`` other than
+    ``replay`` / ``refuse`` (``mock``, ``deny``, ``false``):
+    :class:`ReplayPolicyMalformedError` names the entry and its tool, never the
+    value, and nothing from the file is loaded. Ignoring either used to drop a
+    deny the author may have meant, so the tool could run live. ``allow: null``
+    counts as unset. The same refusal covers a ``tool_overrides`` that is not a
+    list (a mapping used to be iterated by its keys and every deny in it dropped)
+    and an entry that states a decision but names no tool.
+
+    A tool named twice keeps its deny: ``allow: false`` always holds, so a later
+    ``allow: true`` for the same tool never lifts an earlier restriction.
+    """
+    raw = replay_policy.get("tool_overrides")
+    if not raw:
+        return {}
+    if not isinstance(raw, list):
+        raise ReplayPolicyMalformedError(
+            f"tool_overrides is not a list (got {type(raw).__name__})"
+        )
     out: dict[str, ToolOverride] = {}
-    for override in replay_policy.get("tool_overrides") or []:
+    for index, override in enumerate(raw):
         if not isinstance(override, dict):
             continue
         name = override.get("tool_name", "")
-        if not isinstance(name, str) or not name:
-            continue
         allow = override.get("allow")
         action = override.get("action", "")
+        if not isinstance(name, str) or not name:
+            if allow is not None or (action is not None and action != ""):
+                raise ReplayPolicyMalformedError(
+                    f"tool_overrides[{index}] states a decision but has no tool_name "
+                    "string"
+                )
+            continue
         rationale = override.get("rationale")
         rationale = str(rationale) if rationale else None
         if isinstance(allow, bool):
-            out[name] = ToolOverride(name, allow, rationale)
+            decided = ToolOverride(name, allow, rationale)
+        elif allow is not None:
+            raise ReplayPolicyMalformedError(
+                f"{_entry_label(index, name)}: allow is not a boolean "
+                f"(got {type(allow).__name__})"
+            )
         elif action in ("replay", "refuse"):
-            out[name] = ToolOverride(name, action == "replay", rationale)
+            decided = ToolOverride(name, action == "replay", rationale)
+        elif action is not None and action != "":
+            raise ReplayPolicyMalformedError(
+                f"{_entry_label(index, name)}: action is neither replay nor refuse "
+                f"(a {type(action).__name__})"
+            )
+        else:
+            continue
+        previous = out.get(name)
+        if previous is not None and not previous.allow:
+            continue  # a restriction already stated for this tool always holds
+        out[name] = decided
     return out
 
 
@@ -133,7 +206,21 @@ class PolicyEvaluator:
     def __init__(self, replay_policy: dict[str, Any], flags: ReplayFlags) -> None:
         self._policy = replay_policy
         self._flags = flags
-        self._overrides = load_tool_overrides(replay_policy)
+        #: Why ``tool_overrides`` was not loaded, when a mode that enforces no
+        #: override read a malformed one (A26: a capsule check never fails on it).
+        self.overrides_error: str | None = None
+        try:
+            self._overrides = load_tool_overrides(replay_policy)
+        except ReplayPolicyMalformedError as exc:
+            # Only `mocked` enforces overrides (ADR-0306); there an unreadable deny
+            # must stop the replay. Every other mode runs no tool dispatcher, so
+            # overrides only colour --dry-run: a read-only check (forensic,
+            # semantic, exact) of a stored capsule stays readable, with nothing
+            # from the file loaded and the reason named in the report.
+            if flags.mode == "mocked":
+                raise
+            self._overrides = {}
+            self.overrides_error = exc.reason
 
     @property
     def overrides(self) -> dict[str, ToolOverride]:
@@ -430,10 +517,15 @@ class PolicyEvaluator:
 
     def dry_run_report(self, tool_calls: list[dict[str, Any]]) -> str:
         decisions = self.check_all(tool_calls)
+        not_loaded = (
+            f"replay.yaml tool_overrides not loaded: {self.overrides_error}; "
+            "--mode mocked refuses this capsule until it is fixed\n"
+            if self.overrides_error else ""
+        )
         if not decisions:
-            return "[dry-run] No tool calls in this capsule.\n"
+            return "[dry-run] No tool calls in this capsule.\n" + not_loaded
 
-        lines = ["[dry-run: no execution]\n", "Tool call policy report:\n"]
+        lines = ["[dry-run: no execution]\n", "Tool call policy report:\n", not_loaded]
         for d in decisions:
             icon = {"mock": "MOCK", "allow": "ALLOW", "live": "LIVE"}.get(d.decision, "DENY")
             if d.decision == "covered":

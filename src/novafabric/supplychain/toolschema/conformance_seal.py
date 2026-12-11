@@ -170,8 +170,12 @@ def verify_seal(
     *verdicts* must come from the capsule facet and *sealed_digest* from the attestation
     predicate — two independent sources. Recomputing from the object that carries the digest
     would re-hash its own input and always agree.
+
+    The comparison ignores letter case and surrounding whitespace: hex digests are
+    case-insensitive, and an uppercase copy of the right digest is not a broken seal. The
+    ``sha256:`` prefix is still required, and so is every hex character.
     """
-    return digest_of(verdicts) == sealed_digest
+    return digest_of(verdicts).lower() == sealed_digest.strip().lower()
 
 
 # ── Capsule facet ─────────────────────────────────────────────────────────

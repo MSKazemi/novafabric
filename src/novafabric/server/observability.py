@@ -80,6 +80,9 @@ CHECK_OK = "ok"
 CHECK_FAIL = "fail"
 CHECK_SKIPPED = "skipped"
 CHECK_UNKNOWN = "unknown"
+#: A local store that does not exist yet and is created on first write
+#: (the SQLite registry). Not a failure; never ``"ok"`` either.
+CHECK_NOT_CREATED = "not_created"
 
 #: Single collapsed route label for requests that matched no registered route.
 UNMATCHED_ROUTE = "unmatched"
@@ -650,7 +653,7 @@ def readiness_response(
     """Run itemized readiness *checks* and build the /readyz response.
 
     200 ``{"status": "ok"}`` when no check fails; 503 ``{"status": "degraded"}``
-    when any check reports ``"fail"``. ``"skipped"`` and ``"unknown"`` never
+    when any check reports ``"fail"``. ``"skipped"``, ``"unknown"`` and ``"not_created"`` never
     fail readiness. The body contains only check names and statuses — never
     DSNs, hostnames, or error strings (spec normative rule).
 
@@ -678,12 +681,28 @@ def readiness_response(
 
 
 def check_sqlite_db(db_path: Path | None) -> str:
-    """Cheap SELECT 1 against the SQLite registry database."""
+    """Cheap read of the SQLite registry database's header.
+
+    ``SELECT 1`` was the probe, and it never touches the file: SQLite reads
+    the database only when a statement needs the schema, so a corrupt or
+    non-database file at the registry path answered ``"ok"``.
+    ``PRAGMA schema_version`` reads the header page, which is what fails with
+    "file is not a database".
+
+    The file is opened read-only (``mode=ro``) and never created: a probe must
+    not write. It used to create an empty registry at the configured path,
+    which also hid a typo'd ``db_path`` behind a fresh, empty database. A
+    registry that does not exist yet reports ``"not_created"``, which does not
+    fail readiness: the server creates it on its first write (owner decision
+    A69, 2026-12-11).
+    """
     try:
-        path = db_path or _default_db_path()
-        conn = sqlite3.connect(path, timeout=2)
+        path = Path(db_path or _default_db_path())
+        if not path.exists():
+            return CHECK_NOT_CREATED
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=2)
         try:
-            conn.execute("SELECT 1")
+            conn.execute("PRAGMA schema_version").fetchone()
         finally:
             conn.close()
         return CHECK_OK

@@ -12,10 +12,15 @@ export default function AssurancePanel({ runIds }: { runIds: string[] }) {
   const [result, setResult] = useState<Awaited<ReturnType<typeof api.assureRun>> | null>(null);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  // The run the shown result or error is for: it shows only while the field still names
+  // that run, so one run's PASS never sits under another run's ID.
+  const [resultFor, setResultFor] = useState('');
+  const current = resultFor !== '' && resultFor === runId.trim();
 
   const run = useCallback(async () => {
     const id = runId.trim();
     if (!id) return;
+    setResultFor(id);
     setLoading(true);
     setErr(null);
     setResult(null);
@@ -83,16 +88,17 @@ export default function AssurancePanel({ runIds }: { runIds: string[] }) {
       >
         {loading ? '…' : 'Run Assurance Checks'}
       </button>
-      {err && (
+      {err && current && (
         <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
           {err}
         </div>
       )}
-      {result && result.ok === false && (
+      {result && current && result.ok === false && (
         <p className="text-xs text-[var(--color-text-faint)] font-mono">{result.reason ?? 'Capsule not found'}</p>
       )}
-      {result && result.overall_status && (
+      {result && current && result.overall_status && (
         <div className="space-y-2">
+          <p className="text-[10px] font-mono text-[var(--color-text-faint)]">for run {resultFor}</p>
           <div className="flex items-center gap-2">
             <span className={clsx('text-[9px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded', statusCls(result.overall_status))}>
               {result.overall_status}

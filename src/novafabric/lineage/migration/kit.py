@@ -76,15 +76,33 @@ def _edges_from_lineage_jsonl(data: str | bytes, capsule_run_id: str) -> list[Li
     Returns:
         List of ``LineageEdge`` objects (may be empty).
     """
+    return _parse_lineage_jsonl(data, capsule_run_id)[0]
+
+
+def _parse_lineage_jsonl(
+    data: str | bytes, capsule_run_id: str
+) -> tuple[list[LineageEdge], int]:
+    """``(edges, skipped)`` for one ``lineage.jsonl``; *skipped* counts unusable lines.
+
+    A line that is valid JSON but not an object, or whose ``source``/``target`` is
+    not an object, is skipped like a line that is not JSON. It used to raise
+    ``AttributeError`` out of the loop and lose the capsule's other edges too.
+    """
     if isinstance(data, bytes):
         data = data.decode("utf-8", errors="replace")
     edges: list[LineageEdge] = []
+    skipped = 0
     for lineno, line in enumerate(data.splitlines(), start=1):
         line = line.strip()
         if not line:
             continue
         try:
-            record: dict[str, Any] = json.loads(line)
+            record = json.loads(line)
+            if not isinstance(record, dict):
+                raise TypeError(f"a JSON {type(record).__name__}, not an object")
+            for side in ("source", "target"):
+                if not isinstance(record.get(side, {}), dict):
+                    raise TypeError(f"{side} is not an object")
             edge = LineageEdge(
                 edge_id=str(record.get("edge_id", "")),
                 edge_type=str(record.get("edge_type", "")),
@@ -96,12 +114,13 @@ def _edges_from_lineage_jsonl(data: str | bytes, capsule_run_id: str) -> list[Li
                 created_at=str(record.get("created_at", "")),
             )
             edges.append(edge)
-        except (json.JSONDecodeError, KeyError, TypeError) as exc:
+        except (ValueError, KeyError, TypeError, RecursionError) as exc:
+            skipped += 1
             log.warning(
                 "lineage.jsonl line %d in capsule %r skipped: %s",
                 lineno, capsule_run_id, exc,
             )
-    return edges
+    return edges, skipped
 
 
 def _edges_from_capsule_bytes(capsule_bytes: bytes, capsule_run_id: str) -> list[LineageEdge]:
@@ -118,28 +137,42 @@ def _edges_from_capsule_bytes(capsule_bytes: bytes, capsule_run_id: str) -> list
     Returns:
         List of ``LineageEdge`` objects extracted from ``lineage.jsonl``.
     """
+    edges, _skipped, _readable = _read_capsule_lineage(capsule_bytes, capsule_run_id)
+    return edges
+
+
+def _read_capsule_lineage(
+    capsule_bytes: bytes, capsule_run_id: str
+) -> tuple[list[LineageEdge], int, bool]:
+    """``(edges, skipped_lines, readable)`` for one capsule archive.
+
+    ``readable`` is False when the archive or its ``lineage.jsonl`` could not be
+    read — not the same as a capsule that has no lineage, which is readable with
+    no edges.
+    """
     try:
         with zipfile.ZipFile(io.BytesIO(capsule_bytes)) as zf:
             names = zf.namelist()
             # Accept both bare "lineage.jsonl" and prefixed "<run_id>/lineage.jsonl"
             matches = [n for n in names if n == "lineage.jsonl" or n.endswith("/lineage.jsonl")]
             if not matches:
-                return []
+                return [], 0, True
             # Use the first match (there should only be one)
             raw = zf.read(matches[0])
-            return _edges_from_lineage_jsonl(raw, capsule_run_id)
     except zipfile.BadZipFile:
         log.warning(
             "Capsule %r is not a valid ZIP archive — skipping lineage extraction",
             capsule_run_id,
         )
-        return []
+        return [], 0, False
     except Exception as exc:
         log.warning(
             "Failed to extract lineage from capsule %r: %s — skipping",
             capsule_run_id, exc,
         )
-        return []
+        return [], 0, False
+    edges, skipped = _parse_lineage_jsonl(raw, capsule_run_id)
+    return edges, skipped, True
 
 
 def _run_divergence_check(
@@ -223,7 +256,14 @@ def migrate_from_ocs(
                         check.  Defaults to all run_ids encountered.
 
     Returns:
-        ``{"loaded": int, "diverged": int, "committed": bool, "capsules_scanned": int}``.
+        ``{"loaded": int, "diverged": int, "committed": bool, "capsules_scanned": int,
+        "skipped_lines": int, "capsules_unreadable": list[str]}``. ``skipped_lines``
+        counts ``lineage.jsonl`` lines that held no usable edge, and
+        ``capsules_unreadable`` names (``run_id:uri``) each capsule whose archive or
+        ``lineage.jsonl`` could not be read, so its edges are missing from
+        ``loaded``. The divergence check compares the target against these same
+        parsed edges, so it cannot see what was skipped: read these two keys
+        before trusting a migration as complete.
 
     Raises:
         MigrationDivergenceError: if *validate* is ``True`` and divergence is
@@ -237,18 +277,32 @@ def migrate_from_ocs(
             "migrate_from_ocs: run_ids is empty — no capsules will be scanned. "
             "Pass an explicit list of run_ids to migrate."
         )
-        return {"loaded": 0, "diverged": 0, "committed": False, "capsules_scanned": 0}
+        return {
+            "loaded": 0,
+            "diverged": 0,
+            "committed": False,
+            "capsules_scanned": 0,
+            "skipped_lines": 0,
+            "capsules_unreadable": [],
+        }
 
     all_edges: list[LineageEdge] = []
     run_id_set: set[str] = set()
     capsules_scanned = 0
+    skipped_lines = 0
+    capsules_unreadable: list[str] = []
 
     for run_id in run_ids:
         uris = ocs.list_capsules(tenant=tenant, run_id=run_id)
         for uri in uris:
             capsules_scanned += 1
             capsule_bytes = ocs.get_capsule(tenant=tenant, run_id=run_id, capsule_uri=uri)
-            edges = _edges_from_capsule_bytes(capsule_bytes, capsule_run_id=run_id)
+            edges, skipped, readable = _read_capsule_lineage(
+                capsule_bytes, capsule_run_id=run_id
+            )
+            skipped_lines += skipped
+            if not readable:
+                capsules_unreadable.append(f"{run_id}:{uri}")
             for edge in edges:
                 all_edges.append(edge)
                 if isinstance(edge.source, dict):
@@ -268,6 +322,8 @@ def migrate_from_ocs(
             "diverged": 0,
             "committed": False,
             "capsules_scanned": capsules_scanned,
+            "skipped_lines": skipped_lines,
+            "capsules_unreadable": capsules_unreadable,
         }
 
     for edge in all_edges:
@@ -282,6 +338,8 @@ def migrate_from_ocs(
         "diverged": diverged,
         "committed": True,
         "capsules_scanned": capsules_scanned,
+        "skipped_lines": skipped_lines,
+        "capsules_unreadable": capsules_unreadable,
     }
 
 

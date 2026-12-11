@@ -22,6 +22,7 @@ in-mission-boundary line. Commands are read-only over the capsules supplied.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 from pathlib import Path
@@ -341,8 +342,103 @@ def test_unreadable_manifest_exits_2(tmp_path: Path, content: str | bytes) -> No
 
 
 def test_oversize_manifest_exits_2(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cli_mod, "MAX_INPUT_BYTES", 10)
+    from novafabric import _capsule_manifest
+
+    monkeypatch.setattr(_capsule_manifest, "_MAX_MANIFEST_BYTES", 10)
     assert _run("access", "ledger", *_caps(world), "--store", STORE).exit_code == 2
+
+
+def test_oversize_sidecar_exits_2(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli_mod, "MAX_INPUT_BYTES", 10)
+    result = _run(
+        "provenance",
+        "--entry",
+        "pb-4471",
+        *_caps(world),
+        "--store",
+        STORE,
+        "--ledger",
+        str(world["ledger"]),
+    )
+    assert isinstance(result.exception, SystemExit)
+    assert result.exit_code == 2
+    assert "byte limit" in _flat(result.output)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "[" * 100_000 + "]" * 100_000,  # deeper than the JSON parser recurses
+        '{"ledger": [' + "9" * 5000 + "]}",  # over Python's int-digit limit
+    ],
+    ids=["deep-nesting", "huge-integer"],
+)
+def test_unparseable_sidecar_exits_2_not_traceback(
+    world: dict[str, Any], content: str
+) -> None:
+    world["ledger"].write_text(content)
+    result = _run(
+        "provenance",
+        "--entry",
+        "pb-4471",
+        *_caps(world),
+        "--store",
+        STORE,
+        "--ledger",
+        str(world["ledger"]),
+    )
+    assert isinstance(result.exception, SystemExit)
+    assert result.exit_code == 2
+    assert "is not JSON" in _flat(result.output)
+
+
+def _seal_unsigned(capsule: Path, manifest: dict[str, Any]) -> None:
+    """Write ``.seal/manifest.dsse`` carrying *manifest* as its payload.
+
+    The manifest reader takes the payload without checking the signature (that is
+    ``nova verify``'s job), so an unsigned envelope is enough to pin what is read.
+    """
+    payload = base64.b64encode(json.dumps(manifest).encode("utf-8")).decode("ascii")
+    (capsule / ".seal").mkdir()
+    (capsule / ".seal" / "manifest.dsse").write_text(
+        json.dumps({"payloadType": "application/json", "payload": payload, "signatures": []})
+    )
+
+
+def test_sealed_capsule_is_read_from_its_signed_payload(world: dict[str, Any]) -> None:
+    """An edited ``capsule.yaml`` beside a seal cannot change the evidence reported."""
+    honest = _run("access", "ledger", *_caps(world), "--store", STORE, "--json")
+    assert honest.exit_code == 0, honest.output
+    honest_rows = json.loads(honest.stdout)["accesses"]
+    assert honest_rows  # the fixture records accesses, so the check below has teeth
+
+    for manifest, d in zip(world["doc"]["capsules"], world["dirs"], strict=True):
+        _seal_unsigned(d, manifest)
+        # The on-disk copy now claims no memstore evidence at all.
+        (d / "capsule.yaml").write_text(yaml.safe_dump({"run_id": manifest["run_id"]}))
+
+    sealed = _run("access", "ledger", *_caps(world), "--store", STORE, "--json")
+    assert sealed.exit_code == 0, sealed.output
+    assert json.loads(sealed.stdout)["accesses"] == honest_rows
+
+
+def test_unreadable_seal_exits_2(world: dict[str, Any]) -> None:
+    d = world["dirs"][0]
+    (d / ".seal").mkdir()
+    (d / ".seal" / "manifest.dsse").write_text("not an envelope")
+    result = _run("access", "ledger", *_caps(world), "--store", STORE)
+    assert isinstance(result.exception, SystemExit)
+    assert result.exit_code == 2
+
+
+def test_linked_manifest_is_not_followed(world: dict[str, Any]) -> None:
+    d = world["dirs"][0]
+    outside = world["tmp"] / "outside.yaml"
+    (d / "capsule.yaml").replace(outside)
+    (d / "capsule.yaml").symlink_to(outside)
+    result = _run("access", "ledger", "--capsule", str(d), "--store", STORE)
+    assert isinstance(result.exception, SystemExit)
+    assert result.exit_code == 2
 
 
 def test_input_bounds_exit_2(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:

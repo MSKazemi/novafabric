@@ -24,6 +24,7 @@ from typing import Annotated, Optional
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 app = typer.Typer(
     name="backup",
@@ -293,7 +294,8 @@ def verify(
         # does not currently wrap those into BackupVerifyError, so they used
         # to surface as a raw traceback with exit 0-by-accident instead of a
         # clean failure. A verification command must fail legibly.
-        err_console.print(f"[red]✗[/red] {exc}")
+        # Escaped: the message can carry text from the archive (A72 review).
+        err_console.print(f"[red]✗[/red] {escape(str(exc))}")
         # ADR-0192 wired source. This branch matters at least as much as the
         # `not result.ok` one below: a set that cannot even be read is a
         # backup that does not exist for recovery purposes.
@@ -304,7 +306,10 @@ def verify(
         )
         raise typer.Exit(code=1) from exc
 
-    console.print(f"Set:     {result.set_id} ({result.profile})")
+    # Set id, profile, member paths and errors come from the archive, which
+    # anyone can craft: printed as text, never as Rich markup (a "[/]" in a
+    # member path raised MarkupError; "[link=…]" rendered as a link).
+    console.print(f"Set:     {escape(result.set_id)} ({escape(result.profile)})")
     console.print(f"Members: {len(result.ok_members)} ok / {len(result.checks)} total")
     if result.includes_keys:
         console.print(
@@ -335,11 +340,11 @@ def verify(
         console.print("Signing: [yellow]unsigned[/yellow] (hash integrity only)")
 
     for check in result.mismatched:
-        err_console.print(f"[red]✗ mismatch[/red] {check.path}")
+        err_console.print(f"[red]✗ mismatch[/red] {escape(check.path)}", soft_wrap=True)
     for check in result.missing:
-        err_console.print(f"[red]✗ missing[/red]  {check.path}")
+        err_console.print(f"[red]✗ missing[/red]  {escape(check.path)}", soft_wrap=True)
     for error in result.errors:
-        err_console.print(f"[red]✗[/red] {error}")
+        err_console.print(f"[red]✗[/red] {escape(error)}")
 
     if not result.ok:
         err_console.print("[red]✗ Backup set verification FAILED[/red]")
@@ -469,7 +474,8 @@ def restore_cmd(
             signer_key=pinned,
         )
     except RestoreError as exc:
-        err_console.print(f"[red]✗[/red] {exc}")
+        # Escaped: refusals name member paths from the archive (A72 review).
+        err_console.print(f"[red]✗[/red] {escape(str(exc))}")
         from novafabric.events.sources import emit_backup_failed_alert  # noqa: PLC0415
 
         emit_backup_failed_alert(
@@ -481,13 +487,15 @@ def restore_cmd(
             code=2 if isinstance(exc, BucketUnreachableError) else 1
         ) from exc
 
-    console.print(f"Set:  {result.set_id} ({result.profile})")
-    console.print(f"Home: {result.home}")
+    # The set id, profile and step details carry archive and log text: printed
+    # as text, so a crafted set cannot crash this report or hide the FAILED line.
+    console.print(f"Set:  {escape(result.set_id)} ({escape(result.profile)})")
+    console.print(f"Home: {escape(result.home)}")
     if result.moved_aside:
-        console.print(f"Pre-existing data moved aside: {result.moved_aside}")
+        console.print(f"Pre-existing data moved aside: {escape(result.moved_aside)}")
     for step in result.steps:
         mark = "[green]✓[/green]" if step.ok else "[red]✗[/red]"
-        console.print(f"  {mark} {step.name}: {step.detail}")
+        console.print(f"  {mark} {step.name}: {escape(step.detail)}")
 
     if not result.ok:
         err_console.print(

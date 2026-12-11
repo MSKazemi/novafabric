@@ -19,6 +19,7 @@ import shutil
 import time
 import uuid
 import zipfile
+import zlib
 from contextlib import AbstractAsyncContextManager
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any
@@ -464,6 +465,12 @@ def _unpack_and_publish(
         os.rename(tmp_root, dest)
         fsync_dir(dest.parent)
         tmp_root = None
+    except (
+        zipfile.BadZipFile, zlib.error, NotImplementedError, EOFError, UnicodeDecodeError
+    ) as exc:
+        # Raised while opening the archive or a member: a newer ZIP version, an
+        # unknown compression method, a name or data that cannot be decoded.
+        raise BadRequestError("Uploaded file is not a readable ZIP archive.") from exc
     finally:
         # Step 7 — cleanup invariant: spool + temp dir go away on every exit
         # path; a crashed request never leaves a partial capsule_dir/<run_id>.

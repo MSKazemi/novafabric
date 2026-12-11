@@ -95,12 +95,27 @@ def full_home(tmp_path: Path) -> Path:
     return home
 
 
+def _chained_audit_log(path: Path, resource_id: str) -> Path:
+    """A real hash-chained audit log, written by the production chain writer.
+
+    Restore chain-checks every decision log that exists (A76), so a hand-written
+    unchained line would fail the crypto-shred replay step.
+    """
+    from novafabric.audit import AuditEventType, AuditLog
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    AuditLog(path).append(
+        event_type=AuditEventType.EVIDENCE_EXPORT,
+        actor="test",
+        resource_id=resource_id,
+        details={"note": "unrelated entry"},
+    )
+    return path
+
+
 @pytest.fixture()
 def audit_log(tmp_path: Path) -> Path:
-    log = tmp_path / "audit-root" / "audit.jsonl"
-    log.parent.mkdir(parents=True)
-    log.write_text('{"event_type": "other"}\n')
-    return log
+    return _chained_audit_log(tmp_path / "audit-root" / "audit.jsonl", "backed-up")
 
 
 # ---------------------------------------------------------------------------
@@ -329,21 +344,21 @@ def test_restore_never_silently_overwrites_live_audit_log(
         tmp_path / "set.tar.gz", home=full_home, audit_log_path=audit_log
     )
     home_b = tmp_path / "home-b"
-    live_audit = tmp_path / "live" / "audit.jsonl"
-    live_audit.parent.mkdir(parents=True)
-    live_audit.write_text('{"live": true}\n')
+    live_audit = _chained_audit_log(tmp_path / "live" / "audit.jsonl", "live")
+    live_bytes = live_audit.read_bytes()
+    assert live_bytes != audit_log.read_bytes()
 
     with pytest.raises(RestoreError, match="refusing to overwrite live external"):
         restore_backup(result.archive_path, home=home_b, audit_log_path=live_audit)
-    assert live_audit.read_text() == '{"live": true}\n'  # untouched
+    assert live_audit.read_bytes() == live_bytes  # untouched
 
     out = restore_backup(
         result.archive_path, home=home_b, audit_log_path=live_audit, force=True
     )
-    assert out.ok is True
+    assert out.ok is True, [s for s in out.steps if not s.ok]
     assert out.moved_aside is not None
     aside = Path(out.moved_aside) / "external" / "audit" / "audit.jsonl"
-    assert aside.read_text() == '{"live": true}\n'  # preserved, never deleted
+    assert aside.read_bytes() == live_bytes  # preserved, never deleted
     assert live_audit.read_text() == audit_log.read_text()  # restored content
 
 

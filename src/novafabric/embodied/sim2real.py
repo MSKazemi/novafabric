@@ -42,6 +42,7 @@ the spec says to record.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import stat
 from collections.abc import Callable, Collection, Mapping
@@ -196,6 +197,11 @@ def _matches(ref: str, artifact: str | bytes) -> bool:
     return ref == f"sha256:{hashlib.sha256(raw).hexdigest()}"
 
 
+def _open_nonblocking(path: str, flags: int) -> int:
+    """``open()`` opener adding ``O_NONBLOCK`` where the platform has it."""
+    return os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
+
+
 def digest_artifact_file(path: Path, *, max_bytes: int = MAX_ARTIFACT_BYTES) -> str:
     """Stream-hash a local artifact file into a ``sha256:`` digest.
 
@@ -216,7 +222,13 @@ def digest_artifact_file(path: Path, *, max_bytes: int = MAX_ARTIFACT_BYTES) -> 
     hasher = hashlib.sha256()
     read = 0
     try:
-        with path.open("rb") as handle:
+        # The path can be swapped for a FIFO between the stat above and this
+        # open, and a blocking open of a FIFO waits forever for a writer. Open
+        # non-blocking (a no-op for a regular file), then check the file
+        # actually opened, not the one stat'ed.
+        with open(path, "rb", opener=_open_nonblocking) as handle:  # noqa: PTH123 - opener
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise ArtifactReadError(f"{path} is not a regular file")
             while chunk := handle.read(_CHUNK):
                 read += len(chunk)
                 if read > max_bytes:

@@ -12,6 +12,8 @@ capsule without it stays valid).
 """
 from __future__ import annotations
 
+import math
+
 from pydantic import BaseModel
 
 #: The evaluation-integrity honesty line the NF-221-230 spec makes normative.
@@ -45,19 +47,25 @@ def build_eval_cost(
 ) -> EvalCost:
     """Assemble a self-reported eval-cost disclosure from supplied values.
 
-    All required figures (and ``energy_wh`` when given) must be non-negative. ``self_reported`` is
-    always forced ``True`` — this is a disclosure of the harness's figures, never a measurement.
+    All required figures (and ``energy_wh`` when given) must be finite and non-negative.
+    ``self_reported`` is always forced ``True`` — this is a disclosure of the harness's
+    figures, never a measurement.
     """
-    for name, value in (
+    figures: list[tuple[str, float]] = [
         ("wall_seconds", wall_seconds),
         ("token_in", token_in),
         ("token_out", token_out),
         ("usd_cost", usd_cost),
-    ):
+    ]
+    if energy_wh is not None:
+        figures.append(("energy_wh", energy_wh))
+    for name, value in figures:
+        # NaN compares false with 0, so `value < 0` let it through, and an infinite
+        # cost is no figure at all; `--json` then printed NaN/Infinity, not JSON.
+        if not math.isfinite(value):
+            raise ValueError(f"{name} must be a finite number, got {value}")
         if value < 0:
             raise ValueError(f"{name} must be non-negative, got {value}")
-    if energy_wh is not None and energy_wh < 0:
-        raise ValueError(f"energy_wh must be non-negative, got {energy_wh}")
 
     return EvalCost(
         wall_seconds=wall_seconds,

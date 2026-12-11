@@ -68,6 +68,12 @@ spec:
               {{- end }}
           env:
             {{- include "novafabric.env" . | nindent 12 }}
+          # The same requests and limits as the app container: a namespace
+          # ResourceQuota that requires limits rejects a pod whose init container
+          # has none, and the migration then runs unbounded. Init containers run
+          # before the app, so this does not add to the pod's request.
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
           {{- if .Values.securityContext.readOnlyRootFilesystem }}
           volumeMounts:
             - name: tmp

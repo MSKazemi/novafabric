@@ -20,7 +20,7 @@ definition, and versioning policy.
 | `load_signing_profile()` return type | **Stable** | |
 | `VerificationResult` fields | **Stable** | Additive only until `NOVASEAL_MAJOR` |
 | Cap-004: `ToolPermissionEvent` schema | **Stable** | JSON Schema at `schemas/tool-permission-event.schema.json` |
-| Cap-001: `RedactionManifest` schema | **Experimental** | OQ-01 unresolved; may change before legal-hold mode is removed |
+| Cap-001: `RedactionManifest` schema | **Experimental** | OQ-01 resolved by ADR-0069 and legal-hold staging is off (`legal_hold_mode` is `false`); not yet promoted to stable |
 | Cap-002: `AnnexIVDocument` schema | **Stable** | JSON Schema at `schemas/annex-iv-document.schema.json` |
 | Internal modules (`merkle.py` internals other than `open_merkle_log` and the `root_version` contract) | **Internal** | No stability guarantee |
 | CLI commands (`nova verify`, `nova seal`) | **Stable** | Flag renames require deprecation notice ≥1 minor version |
@@ -113,9 +113,13 @@ increment.  They are documented with `# experimental` or `**experimental**` in
 docstrings and this file.
 
 Currently experimental:
-- `RedactionManifest` and `redaction-manifest.schema.json` — OQ-01 (GDPR Art.17)
-  is unresolved.  The schema may change when legal-hold mode is lifted.
-- `PIIDetectionGate.scan()` return type — pending OQ-01 resolution.
+- `RedactionManifest` and `redaction-manifest.schema.json`: OQ-01 (GDPR Art.17) was
+  resolved by ADR-0069 and cap-001 is active, so manifests are written with
+  `legal_hold_mode: false` and nothing is staged under `legal_hold/`. The schema still
+  requires that field so older manifests stay valid. It stays experimental until it is
+  promoted.
+- `PIIDetectionGate.scan()` return type: OQ-01 is resolved, but the type has not been
+  promoted to stable.
 
 ---
 

@@ -277,12 +277,19 @@ def collect_extended_components(
                 )
             )
         else:
-            if not src.is_file():
+            # is_file() follows a link; a link (dangling or not) is still opened
+            # below, so it is refused rather than reported absent.
+            if not src.is_file() and not src.is_symlink():
                 out.append(_absent(name))
                 continue
             dst = stage / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(src, dst)
+            # Through _capsule_fs, like the directory components: a link is
+            # refused (CapsuleLinkError) and a FIFO or device is never opened.
+            with open_capsule_file(
+                home, rel, operation=_COPY_OPERATION
+            ) as fsrc, open(dst, "xb") as fdst:
+                shutil.copyfileobj(fsrc, fdst)
             out.append(
                 CollectedComponent(
                     members=[member_fn(dst, rel, kind="log", role=name)],
@@ -349,10 +356,23 @@ def _collect_merkle(
         # reaching outside it would slurp an unrelated deployment's log.
         # Only an EXPLICIT location is honored: the env override or the
         # home's own novaseal.yaml.
-        uri = os.environ.get("NOVAFABRIC_SEAL_DB_PATH") or _merkle_uri_from_config(
-            home / "novaseal.yaml"
-        )
+        config_uri, config_error = _merkle_uri_from_config(home / "novaseal.yaml")
+        uri = os.environ.get("NOVAFABRIC_SEAL_DB_PATH") or config_uri
         if uri is None:
+            if config_error is not None:
+                # An unreadable config does not show the log is absent: it may
+                # name a log outside the home. Say so in the signed coverage row.
+                return CollectedComponent(
+                    members=[],
+                    coverage=CoverageEntry(
+                        component=name,
+                        status="skipped",
+                        detail=(
+                            f"{config_error}: the seal transparency log's location "
+                            "is unknown, so it is not in this set"
+                        ),
+                    ),
+                )
             return _absent(name)
         from novafabric.trust.novaseal.log_location import is_postgres_dsn  # noqa: PLC0415
 
@@ -495,19 +515,28 @@ def _collect_keys(
     )
 
 
-def _merkle_uri_from_config(config_path: Path) -> Optional[str]:
-    """``merkle_db`` from the home's novaseal.yaml, or None."""
+def _merkle_uri_from_config(config_path: Path) -> tuple[Optional[str], Optional[str]]:
+    """``(merkle_db, error)`` from the home's novaseal.yaml.
+
+    ``(None, None)`` when there is no config or it names no ``merkle_db``;
+    ``(None, reason)`` when the config exists but cannot be read or parsed. A
+    malformed config never breaks a backup, but it is not evidence that there is
+    no Merkle log either, so the caller reports it instead of "absent". The
+    reason names the exception type only: a YAML error quotes the file's text.
+    """
     if not config_path.is_file():
-        return None
+        return None, None
     try:
         import yaml
 
-        raw = yaml.safe_load(config_path.read_text())
-    except Exception:  # noqa: BLE001 — malformed config never breaks a backup
-        return None
+        raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001 — malformed config never breaks a backup
+        return None, f"{config_path.name} cannot be read ({type(exc).__name__})"
+    if raw is not None and not isinstance(raw, dict):
+        return None, f"{config_path.name} is not a YAML mapping"
     if isinstance(raw, dict) and raw.get("merkle_db"):
-        return str(raw["merkle_db"])
-    return None
+        return str(raw["merkle_db"]), None
+    return None, None
 
 
 def _seal_config_files(config_path: Path) -> list[Path]:

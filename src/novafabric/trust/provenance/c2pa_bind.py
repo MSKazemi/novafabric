@@ -398,7 +398,9 @@ def _read_json(capsule_dir: Path, rel: str) -> Any | None:
             capsule_dir, rel, max_bytes=_MAX_SIDECAR_BYTES, operation=_READ_OPERATION
         )
         return json.loads(raw.decode("utf-8"))
-    except (OSError, ValueError, CapsuleEntryError):
+    except (OSError, ValueError, CapsuleEntryError, RecursionError):
+        # RecursionError: nested deeper than the decoder allows (a few KB of "["
+        # fits well inside the read bound) — unparseable, so skipped like the rest.
         return None
 
 

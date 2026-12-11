@@ -124,7 +124,10 @@ an `ed25519:` signature over the canonical record — produced by `novafabric.hi
 the same keyring primitive maker-checker approvals use — or a `sha256:` reference to a signature
 envelope held elsewhere. `nova hitl handoff list` verifies the first kind offline; if the signer is a
 fingerprint ref (`human:fp:<hex>`) it also checks the key against the fingerprint. The second kind is
-shown as `reference_only`.
+shown as `reference_only`. `sign_handoff` requires the capsule's `run_id` and signs it with the
+record, so a signed handoff copied into another run's capsule is `mismatch` under
+`check_handoff_run` and `record_handoff` refuses it. A handoff signed before `run_id` existed
+carries none and is reported `unbound` (a warning), never as bound to the run.
 
 **Acted-on-behalf binding (NF-186).** Joins a turn to the NF-084 delegation hop the agent acted
 under: `turn_ref`, `delegation_hop_ref` (the hop's `grant_ref` digest) and `principal_ref`.
@@ -132,8 +135,11 @@ under: `turn_ref`, `delegation_hop_ref` (the hop's `grant_ref` digest) and `prin
 document says its verifier recorded — `established`, or `broken` with its `broken_hop` index, or
 `unverified` / `absent` / `ambiguous` / `malformed`. The binding's `principal_ref` must also be
 that hop's granter or the chain root's granter (`user:did:…` in the document matches
-`human:did:…`); otherwise the state is `principal_mismatch` and the command exits 1. It does not
-re-verify the chain: `established` is labelled "as recorded by the NF-084 document, not
+`human:did:…`); otherwise the state is `principal_mismatch` and the command exits 1. The hop is
+also checked against the turn it is bound to: a `grantee` that is not the turn's author is
+`grantee_mismatch`, and a turn later than the hop's `not_after` is `expired_at_turn` (the grant
+had lapsed when it was exercised). Both exit 1 and are named in `--json` (`grantee_is_turn_author`,
+`expired_at_turn`; `null` when not checked). It does not re-verify the chain: `established` is labelled "as recorded by the NF-084 document, not
 re-verified".
 
 ## Honest limitations

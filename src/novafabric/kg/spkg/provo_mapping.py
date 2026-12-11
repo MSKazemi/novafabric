@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from novafabric._capsule_fs import read_required_capsule_member
+from novafabric._capsule_fs import CapsuleRequiredFileError, read_required_capsule_member
 from novafabric.lineage._types import node_id_for
 
 from . import ontology
@@ -157,6 +159,11 @@ def read_lineage_edges(capsule_dir: str | Path) -> list[dict[str, Any]]:
     the SHACL provenance-pointer requirement stays satisfiable and both the canonical RDF
     and the operational LPG are rebuilt from an identical edge set. A missing
     ``lineage.jsonl`` yields an empty list (an unlineaged capsule is valid).
+
+    A line that is not JSON, not an object, or whose ``source``/``target`` is
+    present but not an object raises
+    :class:`~novafabric._capsule_fs.CapsuleRequiredFileError` naming the line:
+    the graph is never built from the lines that happened to parse.
     """
     capsule_dir = Path(capsule_dir)
     edges: list[dict[str, Any]] = []
@@ -166,14 +173,31 @@ def read_lineage_edges(capsule_dir: str | Path) -> list[dict[str, Any]]:
     )
     if lineage_text is None:
         return edges
-    for line in lineage_text.splitlines():
+    for lineno, line in enumerate(lineage_text.splitlines(), start=1):
         line = line.strip()
         if not line:
             continue
-        edge: dict[str, Any] = json.loads(line)
+        try:
+            edge = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise _bad_lineage_line(lineno, f"not JSON ({exc.msg})") from exc
+        if not isinstance(edge, dict):
+            raise _bad_lineage_line(lineno, f"a JSON {type(edge).__name__}, not an object")
+        for end in ("source", "target"):
+            if edge.get(end) is not None and not isinstance(edge[end], dict):
+                raise _bad_lineage_line(lineno, f"its {end!r} is not an object")
         edge.setdefault("capsule_run_id", capsule_dir.name)
         edges.append(edge)
     return edges
+
+
+def _bad_lineage_line(lineno: int, why: str) -> CapsuleRequiredFileError:
+    """The refusal for one unusable ``lineage.jsonl`` line (no server path in it)."""
+    return CapsuleRequiredFileError(
+        f"lineage.jsonl line {lineno} is {why}; refused",
+        rel="lineage.jsonl",
+        reason=f"line {lineno}: {why}",
+    )
 
 
 def _xsd_datetime(value: Any) -> str | None:
@@ -191,6 +215,27 @@ def _xsd_datetime(value: Any) -> str | None:
     except ValueError:
         return None
     return text
+
+
+_INT_TEXT = re.compile(r"[+-]?\d{1,30}")
+
+
+def _xsd_integer(value: Any) -> int | None:
+    """Return ``value`` as an ``xsd:integer``, or ``None`` if it is not a whole number.
+
+    A manifest field such as ``exit_code: "killed"``, ``1.5``, ``.nan`` or ``true``
+    is dropped, like an unparseable timestamp, rather than crashing the mapping
+    (``int("killed")`` raised ``ValueError``) or being truncated (``int(1.5) == 1``).
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if math.isfinite(value) and value.is_integer() else None
+    if isinstance(value, str) and _INT_TEXT.fullmatch(value.strip()):
+        return int(value.strip())
+    return None
 
 
 def capsule_manifest_to_provo(capsule_dir: str | Path) -> Graph:
@@ -260,8 +305,9 @@ def capsule_manifest_to_provo(capsule_dir: str | Path) -> Graph:
     ):
         if manifest.get(key) is not None:
             g.add((run_uri, NFNS[attr], Literal(str(manifest[key]), datatype=XSD.string)))
-    if manifest.get("exit_code") is not None:
-        g.add((run_uri, NFNS.exitCode, Literal(int(manifest["exit_code"]), datatype=XSD.integer)))
+    exit_code = _xsd_integer(manifest.get("exit_code"))
+    if exit_code is not None:
+        g.add((run_uri, NFNS.exitCode, Literal(exit_code, datatype=XSD.integer)))
 
     digests = manifest.get("evidence_digests")
     if not isinstance(digests, dict):
@@ -279,10 +325,9 @@ def capsule_manifest_to_provo(capsule_dir: str | Path) -> Graph:
         if isinstance(meta, dict):
             if meta.get("sha256"):
                 g.add((ent, NFNS.sha256, Literal(str(meta["sha256"]), datatype=XSD.string)))
-            if meta.get("size_bytes") is not None:
-                g.add(
-                    (ent, NFNS.sizeBytes, Literal(int(meta["size_bytes"]), datatype=XSD.integer))
-                )
+            size_bytes = _xsd_integer(meta.get("size_bytes"))
+            if size_bytes is not None:
+                g.add((ent, NFNS.sizeBytes, Literal(size_bytes, datatype=XSD.integer)))
     return g
 
 

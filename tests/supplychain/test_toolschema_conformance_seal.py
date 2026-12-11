@@ -61,6 +61,23 @@ def test_deleting_a_verdict_breaks_the_seal() -> None:
     assert verify_seal(seal.verdicts[:-1], seal.sealed_digest) is False
 
 
+def test_an_uppercase_copy_of_the_digest_still_verifies() -> None:
+    """Hex is case-insensitive; an uppercased or padded copy is the same digest."""
+    seal = seal_conformance(VERDICTS)
+    assert verify_seal(seal.verdicts, seal.sealed_digest.upper()) is True
+    assert verify_seal(seal.verdicts, f"  {seal.sealed_digest}\n") is True
+
+
+def test_case_folding_does_not_loosen_the_comparison() -> None:
+    """A missing prefix, a truncated digest or a changed record still fail."""
+    seal = seal_conformance(VERDICTS)
+    bare_hex = seal.sealed_digest.removeprefix("sha256:")
+    assert verify_seal(seal.verdicts, bare_hex) is False
+    assert verify_seal(seal.verdicts, seal.sealed_digest[:-1].upper()) is False
+    assert verify_seal(seal.verdicts, "") is False
+    assert verify_seal(seal.verdicts[:-1], seal.sealed_digest.upper()) is False
+
+
 def test_reordering_the_verdicts_breaks_the_seal() -> None:
     """The verdicts describe a sequence of calls; reordering describes a different run."""
     seal = seal_conformance(VERDICTS)

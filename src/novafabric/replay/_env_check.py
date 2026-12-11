@@ -31,13 +31,14 @@ def _unreadable(field: str, value: Any, expected: str) -> EnvWarning:
     message is printed by the CLI.
     """
     got = type(value).__name__
+    name = field if field == "env.lock" else f"env.lock {field}"
     return EnvWarning(
         field=field,
         recorded=f"<{got}>",
         current="",
         severity="major",
         message=(
-            f"env.lock {field} is not {expected} (got {got}); "
+            f"{name} is not {expected} (got {got}); "
             "it could not be compared with this host"
         ),
     )

@@ -8,11 +8,16 @@ Two cursor formats coexist (ADR-0206, experimental):
 * **legacy v0 offset** — base64url JSON ``{"offset": N}``: accepted for one
   deprecation cycle (ADR-0188) and served by the old materialized-list path.
 
-:func:`parse_cursor` is the strict decoder used by the capsules list route:
-a non-empty cursor that fails to parse raises :class:`InvalidCursorError`
-(→ 400 ``invalid_cursor``), replacing the old silent restart-at-offset-0.
-:func:`decode_cursor` keeps the legacy lenient behavior for the routes that
-have not moved to keyset yet (assets, lineage — ADR-0206 P2).
+:func:`parse_cursor` is the strict decoder for the ``/v0`` list routes
+(capsules, assets, lineage nodes and webhook deliveries among them): a
+non-empty cursor that fails to parse, or a negative offset, raises
+:class:`InvalidCursorError` (→ 400 ``invalid_cursor``), replacing the old
+silent restart-at-offset-0. A route that pages by offset still decodes with
+it and rejects a ``keyset`` result as a foreign cursor.
+:func:`decode_cursor` is the legacy lenient decoder, kept for compatibility:
+an unparseable cursor reads as offset 0 and a negative offset is returned
+as-is, so a route that still calls it serves a bad cursor as page one. New
+routes must use :func:`parse_cursor`.
 """
 
 from __future__ import annotations
@@ -26,6 +31,9 @@ T = TypeVar("T")
 
 _MAX_LIMIT = 500
 _DEFAULT_LIMIT = 50
+#: Largest legacy offset a strict cursor may carry. Far past any real listing,
+#: and leaves room for ``offset + limit`` inside a signed 64-bit integer.
+_MAX_OFFSET = 2**62
 
 
 class InvalidCursorError(Exception):
@@ -42,6 +50,8 @@ def decode_cursor(cursor: str | None) -> int:
     """Decode a cursor string back to an integer offset.
 
     Returns 0 if the cursor is None, empty, or invalid (best-effort; no exception).
+    A negative offset is returned unchanged. Legacy and lenient: list routes use
+    :func:`parse_cursor`, which refuses both (ADR-0206).
     """
     if not cursor:
         return 0
@@ -80,7 +90,7 @@ def parse_cursor(cursor: str | None) -> ParsedCursor:
 
     Absent/empty → first page. A v1 cursor must carry ``v == 1`` and a
     two-element ``k`` of ``[str|null, str]``. A legacy v0 cursor must carry a
-    non-negative integer ``offset``. Anything else — undecodable base64,
+    JSON integer ``offset`` from 0 to 2**62. Anything else — undecodable base64,
     non-JSON, unknown version, malformed key — raises
     :class:`InvalidCursorError` (ADR-0206: corrupted cursors fail loudly
     instead of silently restarting iteration).
@@ -109,12 +119,16 @@ def parse_cursor(cursor: str | None) -> ParsedCursor:
             raise InvalidCursorError("malformed keyset cursor key")
         return ParsedCursor(kind="keyset", key=(key[0], key[1]))
     if "offset" in data:
-        try:
-            offset = int(data["offset"])
-        except (TypeError, ValueError) as exc:
-            raise InvalidCursorError("malformed offset cursor") from exc
+        offset = data["offset"]
+        # Only a JSON integer, as encode_cursor writes. int() used to accept
+        # "12", 1.9 and true, and raised OverflowError (a 500) on Infinity.
+        if isinstance(offset, bool) or not isinstance(offset, int):
+            raise InvalidCursorError("malformed offset cursor")
         if offset < 0:
             raise InvalidCursorError("negative offset cursor")
+        if offset > _MAX_OFFSET:
+            # SQLite binds 64-bit integers only: a larger OFFSET is a 500.
+            raise InvalidCursorError("offset cursor out of range")
         return ParsedCursor(kind="offset", offset=offset)
     raise InvalidCursorError("cursor carries neither 'v' nor 'offset'")
 

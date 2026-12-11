@@ -626,6 +626,11 @@ the registry tables
 ([upgrade guide §4b](upgrade-guide.md#4b-the-metadatastore-version-table-and-the-one-time-stamp-move),
 which also lists the states it refuses and the reverse move for a rollback).
 
+The `resources` value applies to the `migrate` init container as well as the app
+container, so a namespace ResourceQuota that requires limits admits the pod, and a
+large migration is bounded by the same memory limit. Init containers run first, so
+this does not add to the pod's request.
+
 Because the init container now migrates the MetadataStore track, its tables exist
 before the server starts. A missing `CREATE ROLE … BYPASSRLS` privilege fails the
 init container instead of the first MetadataStore call. Upgrading a database the
@@ -635,7 +640,9 @@ superuser or `BYPASSRLS` role once
 
 In server mode the chart's readiness/liveness probes hit `/readyz` and `/livez`
 (both modes expose them); `/readyz` gates traffic on database reachability and
-schema-skew. Provide OIDC config as a mounted `server.yaml` (the `oidc:` block) —
+schema-skew. The bundled evaluation Postgres reports ready only once it accepts TCP
+connections (`pg_isready -h 127.0.0.1`), not while its first-start init server is
+listening on the Unix socket alone. Provide OIDC config as a mounted `server.yaml` (the `oidc:` block) —
 `extraEnv` cannot enable OIDC, because no OIDC environment variables exist.
 
 ---

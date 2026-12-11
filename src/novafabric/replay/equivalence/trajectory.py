@@ -159,6 +159,11 @@ def compare(
             record how much.
 
     Note:
+        In ``edit`` mode the distance is the Levenshtein distance, but
+        ``divergent_steps`` are compared by position (as in ``ordered``), so an
+        inserted or removed call marks every later step divergent. Aligning the
+        steps to the edit script is future design.
+
         Both trajectories are expected to be canonicalized already
         (``canonicalize.canonicalize``). Comparing raw trajectories works but
         will report formatting differences as divergences.

@@ -13,9 +13,14 @@ export default function AnnexIVPanel({ runIds }: { runIds: string[] }) {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<Record<string, unknown> | null>(null);
   const [deploymentSuggestions, pushDeploymentId] = useLocalMru('nova-deployment-ids');
+  // What the shown export or error was made for. It shows only while the run field still
+  // names that run; its label and download name come from these, not the current fields.
+  const [madeFor, setMadeFor] = useState<{ run: string; deployment: string } | null>(null);
+  const current = madeFor !== null && madeFor.run === runId.trim();
 
   const run = useCallback(async () => {
     if (!runId.trim() || !deploymentId.trim()) return;
+    setMadeFor({ run: runId.trim(), deployment: deploymentId.trim() });
     setLoading(true);
     setError(null);
     setResult(null);
@@ -31,15 +36,15 @@ export default function AnnexIVPanel({ runIds }: { runIds: string[] }) {
   }, [runId, deploymentId, pushDeploymentId]);
 
   const downloadJson = useCallback(() => {
-    if (!result) return;
+    if (!result || !madeFor) return;
     const blob = new Blob([JSON.stringify(result, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `annex-iv-${deploymentId || 'export'}.json`;
+    a.download = `annex-iv-${madeFor.deployment || 'export'}.json`;
     a.click();
     URL.revokeObjectURL(url);
-  }, [result, deploymentId]);
+  }, [result, madeFor]);
 
   const complete = typeof result?.complete_elements === 'number' ? result.complete_elements as number : null;
   const total = typeof result?.total_elements === 'number' ? result.total_elements as number : null;
@@ -90,14 +95,17 @@ export default function AnnexIVPanel({ runIds }: { runIds: string[] }) {
         </button>
       </div>
 
-      {error && (
+      {error && current && (
         <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
           {error}
         </div>
       )}
 
-      {result && (
+      {result && current && madeFor && (
         <div className="space-y-2">
+          <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
+            for run {madeFor.run} · deployment {madeFor.deployment}
+          </p>
           <div className="flex items-center justify-between">
             <span className="text-[10px] text-[var(--color-text-faint)]">
               {complete !== null && total !== null

@@ -366,16 +366,24 @@ def _calls(replay_dir: Path) -> tuple[list[CallProvenance], CallsState, int, str
             # not what the replay served: no per-call provenance to show.
             return [], "absent", 0, None
         rows: list[CallProvenance] = []
+        # A line that is not JSON, or JSON that is not a record, is still a line of
+        # the stream: it is counted as not listed, never dropped, so the listing
+        # cannot look complete while missing calls (A23).
+        unreadable = 0
         streams: tuple[tuple[Literal["model", "tool"], str], ...] = (
             ("model", _MODEL_CALLS),
             ("tool", _TOOL_CALLS),
         )
         for stream, member in streams:
             text = _read_bounded(replay_dir / member, MAX_REPLAY_STREAM_BYTES)
-            for record in _jsonl(text):
+            records, bad_lines = _jsonl_counted(text)
+            unreadable += bad_lines
+            for record in records:
                 row = _call_row(stream, record)
                 if row is not None:
                     rows.append(row)
+                else:
+                    unreadable += 1
     except _OverLimitError as over:
         info = over.info
         message = (
@@ -385,7 +393,8 @@ def _calls(replay_dir: Path) -> tuple[list[CallProvenance], CallsState, int, str
         return [], "over_limit", 0, message
     except Exception as exc:  # noqa: BLE001 -- unusable member: reported, never a 500
         return [], "invalid", 0, _error_text(exc)
-    return rows[:MAX_CALL_ROWS], "present", max(0, len(rows) - MAX_CALL_ROWS), None
+    not_listed = max(0, len(rows) - MAX_CALL_ROWS) + unreadable
+    return rows[:MAX_CALL_ROWS], "present", not_listed, None
 
 
 def _parse_result(path: Path, run_id: str) -> dict[str, Any] | None:
@@ -533,16 +542,26 @@ def _read_member(cdir: Path, name: str) -> str | None:
     )
 
 
-def _jsonl(text: str | None) -> list[Any]:
-    """Records of a JSONL stream as the replay engine reads them (bad lines skipped)."""
+def _jsonl_counted(text: str | None) -> tuple[list[Any], int]:
+    """``(records, unreadable_lines)`` of a JSONL stream; blank lines are neither."""
     records: list[Any] = []
+    unreadable = 0
     for line in (text or "").splitlines():
         if line.strip():
             try:
                 records.append(json.loads(line))
             except json.JSONDecodeError:
-                continue
-    return records
+                unreadable += 1
+    return records, unreadable
+
+
+def _jsonl(text: str | None) -> list[Any]:
+    """Records of a JSONL stream as the replay engine reads them (bad lines skipped).
+
+    For the ``current`` classification, which must agree with ``nova replay``. The
+    per-call listing uses :func:`_jsonl_counted` so a skipped line is counted.
+    """
+    return _jsonl_counted(text)[0]
 
 
 def _current(cdir: Path) -> tuple[dict[str, Any] | None, str | None, OverLimit | None]:

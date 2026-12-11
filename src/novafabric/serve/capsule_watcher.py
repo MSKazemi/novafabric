@@ -185,12 +185,25 @@ class WatchdogBackend:
     # exists to prevent.
     QUEUE_MAX = 4096
 
+    #: Most capsule directories kept waiting for their ``capsule.yaml``. A capture
+    #: creates its directory when it starts and writes ``capsule.yaml`` only at
+    #: finalize, so the create event is drained before there is a manifest to
+    #: read. Such a directory is re-checked on every poll instead of dropped (it
+    #: used to be dropped, and the run never reached the index). Past the bound,
+    #: the overflow flag degrades to a rescan, as for the queue.
+    PENDING_MAX = 4096
+
     def __init__(self, capsule_dir: Path) -> None:
         from watchdog.observers import Observer  # noqa: PLC0415
 
         self._capsule_dir = capsule_dir
         self._queue: queue.Queue[Path] = queue.Queue(maxsize=self.QUEUE_MAX)
         self._overflowed = threading.Event()
+        #: Capsule directories seen without a ``capsule.yaml`` yet (see PENDING_MAX).
+        self._pending: set[Path] = set()
+        #: True once the full pending set refused a directory, until a sweep has
+        #: re-adopted every directory still awaiting its manifest.
+        self._refused = False
         self._observer = Observer()
         self._scheduled = False
         if capsule_dir.exists():
@@ -222,6 +235,52 @@ class WatchdogBackend:
         if not self._observer.is_alive():
             self._observer.start()
         self._scheduled = True
+        # A capture already running when the watch starts created its directory
+        # before it, so no create event will come. Its manifest arrives later;
+        # the startup index cannot read it either. Watch it like a queued one.
+        # The watch is live first, so nothing falls between the two.
+        self._adopt_unfinished()
+
+    def _adopt_unfinished(self) -> None:
+        """Add every capsule directory still awaiting its manifest to the pending set.
+
+        Used at watch start, and again once the pending set has room after it
+        refused a directory: a refused directory is in neither the queue nor the
+        set, so without this sweep a capture still running when the set drained
+        below its bound was never looked at again.
+        """
+        try:
+            entries = list(self._capsule_dir.iterdir())
+        except OSError:
+            entries = []
+        for entry in entries:
+            if self._awaiting_manifest(entry):
+                self._keep_pending(entry)
+
+    @staticmethod
+    def _awaiting_manifest(path: Path) -> bool:
+        """True for a real directory (not a link) with no ``capsule.yaml`` entry yet."""
+        try:
+            if path.is_symlink() or not path.is_dir():
+                return False
+            os.lstat(path / "capsule.yaml")
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        return False
+
+    def _keep_pending(self, path: Path) -> None:
+        if path in self._pending:
+            return
+        if len(self._pending) >= self.PENDING_MAX:
+            # Degrade, never drop: the rescan indexes whatever has a manifest,
+            # and the sweep in poll_once re-adopts this directory once there
+            # is room if it is still waiting then.
+            self._refused = True
+            self._overflowed.set()
+            return
+        self._pending.add(path)
 
     def poll_once(self, capsule_dir: Path, conn: sqlite3.Connection) -> int:
         if not self._scheduled and capsule_dir.exists():
@@ -251,24 +310,51 @@ class WatchdogBackend:
                 capsule_dir,
             )
             inserted += build_runs_index(capsule_dir, conn, incremental=True)
+        # Directories still waiting for their manifest are re-checked first.
+        candidates: list[Path] = sorted(self._pending)
+        self._pending.clear()
         while True:
             try:
-                p = self._queue.get_nowait()
+                candidates.append(self._queue.get_nowait())
             except queue.Empty:
                 break
+        # One directory can be both pending and queued again; visit it once.
+        for p in dict.fromkeys(candidates):
+            if self._awaiting_manifest(p):
+                # A capture still running: its capsule.yaml is written at
+                # finalize. Look again next poll rather than lose the run.
+                self._keep_pending(p)
+                continue
             # A watch event for a link (to a directory anywhere) is not a
             # capsule this server lists: iter_capsule_dirs' rule, per event.
             if p.is_symlink() or not is_capsule_regular_file(p, "capsule.yaml"):
                 continue
             try:
                 m = load_capsule_manifest(p)
-            except (FileNotFoundError, yaml.YAMLError):
+            except FileNotFoundError:
+                if self._awaiting_manifest(p):
+                    self._keep_pending(p)
+                continue
+            except yaml.YAMLError:
                 continue
             upsert_run(conn, _manifest_to_summary(p, m))
             # ADR-0204 (experimental): fail-open content indexing on ingest.
             from novafabric.query.content_index import maybe_index_capsule  # noqa: PLC0415
             maybe_index_capsule(conn, p, str(m.get("run_id", p.name)))
             inserted += 1
+        if self._refused and len(self._pending) < self.PENDING_MAX:
+            # Room again after a refusal. The refused directory may still be
+            # running: the rescans while saturated found no manifest, and once
+            # the set drains below its bound nothing else would look at it.
+            # Re-adopt everything still awaiting a manifest (this may refuse
+            # again, which sets the flag again).
+            self._refused = False
+            self._adopt_unfinished()
+        if len(self._pending) >= self.PENDING_MAX:
+            # Saturated: a directory refused a pending slot is in neither the
+            # queue nor the set, so rescan on every poll (the polling backend's
+            # behaviour) until there is room; its manifest is found when written.
+            self._overflowed.set()
         return inserted
 
     def close(self) -> None:

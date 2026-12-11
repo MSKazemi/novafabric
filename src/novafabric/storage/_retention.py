@@ -1,10 +1,54 @@
 from __future__ import annotations
 
+import os
+import stat
 from pathlib import Path
 from typing import Literal
 
 import yaml
 from pydantic import BaseModel
+
+#: A retention policy is a few hundred bytes; anything past this is refused.
+MAX_POLICY_BYTES = 1 << 20
+_READ_CHUNK = 64 * 1024
+
+
+class RetentionPolicyFileError(ValueError):
+    """The policy entry is not a regular file, or is larger than :data:`MAX_POLICY_BYTES`.
+
+    A ``ValueError``, so every reader that already refuses an unreadable or invalid
+    policy (``retention_policy_unavailable``) refuses this one the same way.
+    """
+
+
+def _read_policy_text(path: Path) -> str:
+    """Read a policy file without blocking on a FIFO or reading without end.
+
+    The registry gates return every entry named ``retention-policy.yaml``, a special
+    file included, "so that reading it fails and the gate refuses". ``read_text``
+    did not fail on a FIFO: it waited for a writer forever, so ``nova capsule
+    delete``, the deletion-mode check of ``nova retention`` and the finance export
+    hung instead of refusing; a link to ``/dev/zero`` read until memory ran out. The file is opened
+    ``O_NONBLOCK`` and must be a regular file (a symbolic link to one still works),
+    and at most :data:`MAX_POLICY_BYTES` are read.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(path, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise RetentionPolicyFileError(f"retention policy {path} is not a regular file")
+        chunks: list[bytes] = []
+        total = 0
+        while chunk := os.read(fd, _READ_CHUNK):
+            total += len(chunk)
+            if total > MAX_POLICY_BYTES:
+                raise RetentionPolicyFileError(
+                    f"retention policy {path} is larger than {MAX_POLICY_BYTES} bytes"
+                )
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    return b"".join(chunks).decode("utf-8")
 
 
 class LegalHold(BaseModel):
@@ -23,7 +67,14 @@ class RetentionPolicy(BaseModel):
 
     @classmethod
     def from_yaml(cls, path: Path) -> "RetentionPolicy":
-        data = yaml.safe_load(path.read_text())
+        """Load a policy file (UTF-8 YAML).
+
+        Raises:
+            OSError: the entry cannot be opened (missing, dangling link, permission).
+            RetentionPolicyFileError: not a regular file, or too large.
+            UnicodeDecodeError, yaml.YAMLError, pydantic.ValidationError: invalid content.
+        """
+        data = yaml.safe_load(_read_policy_text(path))
         return cls.model_validate(data)
 
 

@@ -33,7 +33,9 @@ or PII**.
 Structural invariants, enforced by validation:
 
 - exactly one **top goal** (a `goal` node nothing else supports),
-- the `supported_by` graph is **acyclic**,
+- the `supported_by` graph is **acyclic** (a cycle is reported as its own path,
+  e.g. `S1 -> S2 -> S1`, starting from its smallest node id — never a node that
+  merely hangs below it),
 - **no orphan** — every node is reachable from the top goal,
 - ids unique, every `supported_by` reference resolves.
 
@@ -101,7 +103,10 @@ clauses (supported identifiers today: `iso_iec_42001`, `iso_iec_42005`,
 `ul_4600`, `eu_ai_act`, `nist_ai_rmf`, `iso_iec_ieee_15026`). The output is a
 **conformance-receipt** shaped like an OSCAL assessment-results document:
 each mapped node becomes an `observation`; a mapping to an absent node, or to
-an unsupported evidence leaf, becomes a `gap`.
+an unsupported evidence leaf, becomes a `gap`. A mapping to a node that exists
+but is not a `goal` or `strategy` (a solution, context, assumption or
+justification) is a `gap` with issue `not_a_claim_node` — such a node argues
+toward no clause.
 
 This is deliberately **not a certificate**: it records that an argument was
 *assembled against* a clause — never that the clause is *met*. NovaFabric

@@ -1416,18 +1416,31 @@ def _resolve_key_path(key_path: Optional[Path]) -> Path:  # noqa: UP007
     return _nf_paths.keys_dir() / "offline-key.pem"
 
 
-def _parse_days(value: str) -> int:
-    """Parse a duration like ``90d`` or ``30`` into a positive number of days.
+#: Longest ``--expires-in`` accepted, the same ceiling as the REST API's
+#: ``expires_in_days`` (``server/routes/api_keys.py``). Past ~2.9 million days
+#: the expiry date overflowed ``datetime`` and the command crashed.
+_MAX_EXPIRY_DAYS = 3650
 
-    Anything else — ``2w``, ``12h``, ``0``, a negative count — is a usage error
-    (exit 2), not a ``ValueError`` traceback or a silently accepted zero
-    (review cli-b-16).
+
+def _parse_days(value: str) -> int:
+    """Parse a duration like ``90d`` or ``30`` into 1 to ``_MAX_EXPIRY_DAYS`` days.
+
+    Anything else — ``2w``, ``12h``, ``0``, a negative count, more than ten
+    years, a non-ASCII digit such as ``²`` — is a usage error (exit 2), not a
+    ``ValueError``/``OverflowError`` traceback or a silently accepted zero
+    (review cli-b-16). The ceiling matches the REST API's ``expires_in_days``.
     """
     text = value.strip()
     digits = text[:-1] if text.endswith("d") else text
-    if not digits.isdigit() or int(digits) <= 0:
+    if not (digits.isascii() and digits.isdigit()) or int(digits) <= 0:
         raise typer.BadParameter(
             f"{value!r} is not a positive number of days (e.g. 90d or 30)",
             param_hint="'--expires-in'",
         )
-    return int(digits)
+    days = int(digits)
+    if days > _MAX_EXPIRY_DAYS:
+        raise typer.BadParameter(
+            f"{value!r} is more than {_MAX_EXPIRY_DAYS} days (ten years)",
+            param_hint="'--expires-in'",
+        )
+    return days

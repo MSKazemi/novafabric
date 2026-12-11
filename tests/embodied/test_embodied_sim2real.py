@@ -291,9 +291,12 @@ def test_digest_artifact_file_unreadable(tmp_path: Path, monkeypatch: pytest.Mon
     path = tmp_path / "locked"
     path.write_bytes(b"x")
 
-    def boom(self: Path, *a: Any, **kw: Any) -> Any:
+    def boom(*a: Any, **kw: Any) -> Any:
         raise PermissionError(13, "Permission denied")
 
-    monkeypatch.setattr(Path, "open", boom)
+    import novafabric.embodied.sim2real as mod
+
+    # The artifact is opened through the module's non-blocking opener.
+    monkeypatch.setattr(mod, "_open_nonblocking", boom)
     with pytest.raises(ArtifactReadError, match="cannot read"):
         digest_artifact_file(path)

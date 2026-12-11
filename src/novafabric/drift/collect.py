@@ -133,6 +133,14 @@ def _iso(epoch: float) -> str:
     )
 
 
+def _iso_or_raw(epoch: float) -> str:
+    """:func:`_iso`, or the raw epoch when it is outside datetime's range. Messages only."""
+    try:
+        return _iso(epoch)
+    except (OverflowError, OSError, ValueError):
+        return repr(epoch)
+
+
 # ── Collecting run records ────────────────────────────────────────────────
 
 
@@ -231,12 +239,16 @@ def collect_runs(
     what ``nova query`` does, and accepting a duration here that ``nova query`` rejects would
     make the two mean different things by the same words.
 
-    An empty window is **not** an error: zero runs is a legitimate answer, and it is the
-    document-building step that refuses to turn zero samples into a drift record.
+    A window that matches no run is **not** an error: zero runs is a legitimate answer, and it
+    is the document-building step that refuses to turn zero samples into a drift record. An
+    **inverted** window (``since`` not before ``until``) is different: it can match nothing
+    whatever the store holds, so it is refused, as ``nova query`` refuses it. Typically a
+    relative ``since`` (``30d``) is paired with a fixed ``until`` that ``now - 30d`` has passed.
 
     Raises:
-        CollectError: if a run records costs in more than one currency, or a capsule under
-            *capsule_dir* has a manifest or record the scanner cannot read.
+        CollectError: if the window is inverted, a run records costs in more than one
+            currency, or a capsule under *capsule_dir* has a manifest or record the scanner
+            cannot read.
     """
     now = now or datetime.now(timezone.utc)
     try:
@@ -249,6 +261,13 @@ def collect_runs(
             f"invalid window: {exc}. `since` accepts a duration (`7d`) or a timestamp; "
             "`until` accepts a timestamp only — the same rule `nova query` follows"
         ) from exc
+    if since_epoch is not None and since_epoch >= until_epoch:
+        until_raw = until if until is not None else "now"
+        raise CollectError(
+            f"empty time window: since {_iso_or_raw(since_epoch)} ({since!r}) is not before "
+            f"until {_iso_or_raw(until_epoch)} ({until_raw!r}; until is exclusive), so no "
+            "run can match — this is not 'no drift'. Widen the window or fix the timestamps"
+        )
     rows = _scan(capsule_dir, use_cache=use_cache)
 
     def in_window(created_at: float) -> bool:

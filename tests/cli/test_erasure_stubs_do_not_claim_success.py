@@ -9,9 +9,12 @@ On an Art.17 surface that is the worst possible failure mode: the operator recor
 an erasure as started and nothing started. A loud failure is strictly better than
 a false success, so these now exit non-zero and name the working path.
 
-The real implementations are `nova pii erase` (ADR-0069) and `/v0/erasure`, which
-uses the persisted queue in `pii/erasure_queue.py`. Wiring this command to that
-queue changes what a compliance command *does* and is an owner decision (ADR-0210).
+The real implementations are `nova pii erase` (ADR-0069) and the dashboard's erasure
+flow on `nova serve` (`POST /api/compliance/erasure/request`), which uses the
+persisted queue in `pii/erasure_queue.py`. The stubs used to name a `/v0/erasure`
+server route that does not exist; ADR-0210 D7 only plans it, so they now say so.
+Wiring this command to that queue changes what a compliance command *does* and is
+an owner decision (ADR-0210).
 """
 
 from __future__ import annotations
@@ -46,6 +49,35 @@ def test_status_does_not_report_pending_for_an_unknown_id() -> None:
     assert "status=pending" not in result.output, (
         "reporting 'pending' for an id that was never created is a fabricated state"
     )
+
+
+def _flat(text: str) -> str:
+    """Output with Rich's line wrapping undone."""
+    return " ".join(text.split())
+
+
+def test_request_does_not_point_at_a_server_route_that_does_not_exist() -> None:
+    """No `/v0/erasure` route exists in `novafabric.server`; ADR-0210 D7 plans one."""
+    out = _flat(runner.invoke(app, ["erasure", "request", "--run-id", "r"]).output)
+    assert "POST /v0/erasure" not in out
+    assert "/v0) erasure route is planned, not implemented" in out
+    assert "POST /api/compliance/erasure/request" in out  # what nova serve does have
+    assert "nova pii erasure-queue list (experimental)" in out
+
+
+def test_status_names_where_queued_requests_are_listed() -> None:
+    out = _flat(runner.invoke(app, ["erasure", "status", "--request-id", "x"]).output)
+    assert "nova pii erasure-queue list (experimental)" in out
+
+
+def test_the_module_text_labels_the_server_route_planned() -> None:
+    from novafabric.cli import erasure
+
+    for text in (erasure.__doc__ or "", erasure.erasure_request_cmd.__doc__ or ""):
+        flat = _flat(text)
+        assert "server route, which uses" not in flat
+        assert "planned" in flat and "not implemented" in flat
+        assert "cap-003 gate" not in flat  # the gate is crypto-shredding's, ADR-0210 D6
 
 
 def test_the_group_help_does_not_promise_erasure() -> None:

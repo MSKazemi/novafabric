@@ -71,8 +71,19 @@ _ULID_RE = re.compile(r"^[0-7][0-9A-HJKMNP-TV-Z]{25}\Z")
 _SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 _ASSET_RE = re.compile(r"^asset://[^/]+/[^@]+@.+\Z")
 
+#: A placeholder the ADR-0009 redactor leaves in place of a secret
+#: (``[REDACTED:<rule>]``, or ``[REDACTED:<rule>:sha256:<8 hex>]`` for ``hash``).
+_REDACTION_MARKER_RE = re.compile(r"\[REDACTED:[^\]\s]+\]")
+
 #: Safety bound for thread resolution (spec: "a thread resolver MUST bound recursion").
 _MAX_THREAD_DEPTH = 10_000
+
+#: Longest ``comments.jsonl`` record :func:`iter_comments` reads, in characters
+#: (newline excluded). A regular file can hold a line with no end as well as
+#: ``/dev/zero`` can (a sparse file of NULs, a zip-bomb member), so the read is
+#: bounded here, not only by refusing special files. A comment comes from one
+#: command-line argument (at most 128 KiB on Linux), so no real record nears it.
+_MAX_RECORD_CHARS = 16 * 1024 * 1024
 
 
 def _now_iso() -> str:
@@ -170,6 +181,8 @@ def iter_comments(path: str | Path) -> Iterator[Comment]:
     yields a newline and grew one line until memory ran out) or a FIFO (which
     blocked forever) raises :class:`ValueError` naming the file, the same
     error an invalid record gives. The capsule directory itself may be a link.
+    A record longer than ``_MAX_RECORD_CHARS`` raises :class:`ValueError` too,
+    after reading at most that much of it.
     """
     p = Path(path)
     try:
@@ -179,7 +192,18 @@ def iter_comments(path: str | Path) -> Iterator[Comment]:
     except CapsuleEntryError as exc:
         raise ValueError(f"{p}: comment log refused: {exc}") from exc
     with io.TextIOWrapper(raw_fh, encoding="utf-8", errors="surrogateescape") as fh:
-        for line_no, raw in enumerate(fh, start=1):
+        line_no = 0
+        while True:
+            # Iterating the file reads a whole line however long it is.
+            raw = fh.readline(_MAX_RECORD_CHARS + 1)
+            if not raw:
+                break
+            line_no += 1
+            if len(raw.removesuffix("\n")) > _MAX_RECORD_CHARS:
+                raise ValueError(
+                    f"{p}:{line_no}: comment record longer than {_MAX_RECORD_CHARS} "
+                    "characters; refused unread"
+                )
             line = raw.strip()
             if not line:
                 continue
@@ -316,6 +340,11 @@ def gate_comment_body(body: str, *, redact: bool = False) -> tuple[str, bool]:
 
     redacted_body = redact_secrets_in_text(body)
     if not redacted_body.strip():
+        raise CommentSecretError("comment body refused: empty after secret redaction")
+
+    if not _REDACTION_MARKER_RE.sub("", redacted_body).strip():
+        # Masking leaves ``[REDACTED:<rule>]`` behind, so the check above never fired
+        # for an all-secret body: it was stored as nothing but markers.
         raise CommentSecretError("comment body refused: empty after secret redaction")
     return redacted_body, True
 

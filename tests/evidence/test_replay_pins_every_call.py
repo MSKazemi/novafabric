@@ -50,13 +50,41 @@ def _capsule(tmp_path: Path, calls: list[dict[str, Any]], env: object = None) ->
 
 
 def test_every_call_pinned_keeps_the_pins_and_bit_exact(tmp_path: Path) -> None:
-    capsule = _capsule(tmp_path, [_pinned_call(), _pinned_call(model_digest=_OTHER_DIGEST)])
+    capsule = _capsule(tmp_path, [_pinned_call(), _pinned_call()])
     pinned = pinned_block_from_capsule(capsule)
     assert pinned.model.model_digest == _DIGEST
     assert pinned.model.seed == 42
     cls, reasons = classify_match_verdict("exact", pinned)
     assert cls == "BIT_EXACT"
     assert reasons == []
+
+
+def test_calls_pinned_to_different_digests_are_not_one_pin(tmp_path: Path) -> None:
+    # Before: the first call's digest was signed as the run's, although the
+    # second call answered from another model.
+    capsule = _capsule(tmp_path, [_pinned_call(), _pinned_call(model_digest=_OTHER_DIGEST)])
+    pinned = pinned_block_from_capsule(capsule)
+    assert pinned.model.model_digest is None
+    assert pinned.model.seed == 42
+    cls, reasons = classify_match_verdict("exact", pinned)
+    assert cls == "NON_DETERMINISTIC"
+    assert any("model_digest" in r for r in reasons)
+
+
+def test_calls_pinned_to_different_seeds_are_not_one_pin(tmp_path: Path) -> None:
+    capsule = _capsule(
+        tmp_path, [_pinned_call(), _pinned_call(), _pinned_call(**{"gen_ai.request.seed": 7})]
+    )
+    pinned = pinned_block_from_capsule(capsule)
+    assert pinned.model.seed is None
+    assert pinned.model.model_digest == _DIGEST
+    cls, _ = classify_match_verdict("exact", pinned)
+    assert cls == "NON_DETERMINISTIC"
+
+
+def test_a_single_pinned_call_is_its_own_shared_pin(tmp_path: Path) -> None:
+    pinned = pinned_block_from_capsule(_capsule(tmp_path, [_pinned_call()]))
+    assert (pinned.model.model_digest, pinned.model.seed) == (_DIGEST, 42)
 
 
 def test_a_later_call_without_a_seed_unpins_the_run(tmp_path: Path) -> None:

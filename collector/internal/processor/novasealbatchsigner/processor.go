@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -166,15 +167,36 @@ func (p *novaSealBatchSignerProcessor) filterInvalidEnvelopeVersions(ld plog.Log
 					"observed_version", ver,
 					"expected_version", envelope.EnvelopeVersion,
 				)
+				label := envelopeVersionLabel(ver)
 				if p.invalidEnvelopeVersion != nil {
-					p.invalidEnvelopeVersion.WithLabelValues(ver).Inc()
+					p.invalidEnvelopeVersion.WithLabelValues(label).Inc()
 				} else {
-					metrics.InvalidEnvelopeVersionTotal.WithLabelValues(ver).Inc()
+					metrics.InvalidEnvelopeVersionTotal.WithLabelValues(label).Inc()
 				}
 				return true // remove this record
 			})
 		}
 	}
+}
+
+// otherEnvelopeVersionLabel is the observed_version label for a rejected version that is not
+// a short decimal number.
+const otherEnvelopeVersionLabel = "other"
+
+// envelopeVersionLabelPattern matches the observed versions kept as their own label value:
+// one to three decimal digits, at most 1000 distinct series.
+var envelopeVersionLabelPattern = regexp.MustCompile(`^[0-9]{1,3}$`)
+
+// envelopeVersionLabel maps an observed envelope_version to its metric label. The raw value
+// comes from the record body, which the sender controls: used as the label it created one
+// never-freed Prometheus series per distinct string, so a stream of records with unique
+// versions grew the collector's memory without bound. Anything that is not one to three
+// digits is counted as "other"; the error log still carries the raw value.
+func envelopeVersionLabel(ver string) string {
+	if envelopeVersionLabelPattern.MatchString(ver) {
+		return ver
+	}
+	return otherEnvelopeVersionLabel
 }
 
 // envelopeVersionFromRecord extracts the envelope_version string from a log

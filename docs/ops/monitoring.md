@@ -62,11 +62,15 @@ Per-check status vocabulary:
 | `fail` | Check failed (or raised) | **yes — 503, `"status": "degraded"`** |
 | `skipped` | Dependency not configured (e.g. no object store) | no |
 | `unknown` | Not determinable cheaply — honest degradation, never a fake `ok` | no |
+| `not_created` | A local store that does not exist yet; it is created on first write (the SQLite registry) | no |
 
 The compiled-in checks today:
 
-- **`db`** — a cheap `SELECT 1` against the configured backend (SQLite file
-  or Postgres DSN, 2 s timeout).
+- **`db`** — a cheap read against the configured backend, 2 s timeout:
+  `PRAGMA schema_version` on the SQLite file (reads its header, so a corrupt
+  or non-database file fails) or `SELECT 1` on the Postgres DSN. The SQLite
+  file is opened read-only and never created by the probe; a registry that
+  does not exist yet reports `not_created`.
 - **`migrations`** — compares the database's `alembic_version` stamp (SQLite
   or Postgres) against the head of the packaged **registry** migration track.
   `behind` or `ahead`/foreign ⇒ `fail`; an unstamped or unreadable database ⇒
@@ -354,7 +358,9 @@ Three additive, nullable row fields feed the dashboard's triage panel (**experim
   but it is stripped from every record sent off the host (`NOVA_EVENTS_WEBHOOK`, every
   `NOVA_ALERTS_*` endpoint), because the path can reveal a home directory and user name.
   External receivers get the seal's `capsule_id` instead; signed records are signed over the
-  stripped body they receive.
+  stripped body they receive. `ops.backup.failed` follows the same rule: the backup set's
+  full path is in the local-only `target_path`, while `target` and the subject (`backup:<name>`)
+  carry only its final component, and `reason` has that path and the home directory shortened.
 - `claimed_run_id` — the run id **named by the failed capsule's own `capsule.yaml`, which the
   failed seal does not vouch for**. A tampered capsule can name any run: treat it as an
   unverified claim and verify independently. Only a plain ref is kept (`[A-Za-z0-9._:@-]`, at

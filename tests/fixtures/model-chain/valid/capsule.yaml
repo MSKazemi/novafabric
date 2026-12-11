@@ -1,0 +1,24 @@
+# Golden fixture (ADR-0152 NF-202): a clean base -> sft -> rlhf ancestry with a pinned
+# fingerprint and NO checkpoint_chain_head, so `nova model chain verify` reports it
+# "unbound" (exit 3): every link resolves, but a truncated chain would look the same.
+run_id: 01J8AY7M7QM4YZ2K7N9DPBYM01
+facets:
+  model_provenance:
+    schema_version: 0.1.0
+    model_id: example-org/chat-8b
+    checkpoint_chain:
+      - stage: base
+        checkpoint_id: base-8b
+        checkpoint_digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      - stage: sft
+        checkpoint_id: sft-v3
+        checkpoint_digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        parent: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      - stage: rlhf
+        checkpoint_id: rlhf-v3
+        checkpoint_digest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+        parent: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        attestation_ref: oci://registry.example/attestations/rlhf-v3
+    weight_fingerprint:
+      fingerprint_scheme: model_signing_manifest
+      fingerprint_digest: sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd

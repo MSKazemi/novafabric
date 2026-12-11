@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -91,12 +91,23 @@ class RootCauseReport:
 
 
 def _parse_ts(value: str | None) -> datetime | None:
+    """*value* as an aware datetime; a timestamp without an offset is read as UTC.
+
+    Edge ``created_at`` and payload timestamps are free strings (the edge schema
+    types ``created_at`` as a plain string), so an imported capsule can carry
+    ``2026-01-01T00:00:00`` beside our own ``…Z``. Comparing or subtracting a
+    naive and an aware datetime raises ``TypeError``, which crashed the whole
+    ranking; every parsed value is therefore made aware.
+    """
     if not isinstance(value, str) or not value:
         return None
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
 
 
 def _node_timestamp(payload: dict[str, Any], edge_times: list[str]) -> datetime | None:

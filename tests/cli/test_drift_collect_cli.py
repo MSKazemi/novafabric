@@ -299,6 +299,30 @@ def test_root_cause_text_mode_reports_the_depth_and_counts(tmp_path: Path) -> No
 # ── policy is never defaulted, and bad input exits 2 ─────────────────────
 
 
+def test_an_inverted_window_exits_two_not_an_empty_document(tmp_path: Path) -> None:
+    result = _run(
+        _store(tmp_path),
+        "--window", "2026-07-03T00:00:00Z..2026-07-01T00:00:00Z", "--json", "--no-cache",
+    )
+    assert result.exit_code == 2, result.output
+    assert isinstance(result.exception, SystemExit)
+    assert "empty time window" in " ".join(result.output.split())
+    assert '"runs"' not in result.stdout
+
+
+def test_an_inverted_baseline_window_exits_two(tmp_path: Path) -> None:
+    result = _run(
+        _store(tmp_path),
+        "--emit", "detect", "--window", "..",
+        "--baseline", "2026-07-03T00:00:00Z..2026-07-01T00:00:00Z",
+        "--dimension", "cost", "--statistic", "psi", "--threshold", "0.2",
+        "--json", "--no-cache",
+    )
+    assert result.exit_code == 2, result.output
+    assert isinstance(result.exception, SystemExit)
+    assert "empty time window" in " ".join(result.output.split())
+
+
 def test_detect_without_a_threshold_is_refused(tmp_path: Path) -> None:
     result = _run(
         _store(tmp_path),

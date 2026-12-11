@@ -117,6 +117,11 @@ def _load_schema(ref: str, base_dir: Path, *, trusted: bool = True) -> tuple[Any
     """
     if ref.startswith(("http://", "https://")):
         return None, f"network schema refs are not fetched (offline-only): {ref}"
+    if "\x00" in ref:
+        # os.lstat (inside Path.resolve) raises ValueError, not OSError, on an
+        # embedded NUL: an absolute one escaped compute_verdict and crashed
+        # `nova validate --schemas` on a capsule that recorded such a ref.
+        return None, "schema_ref contains a NUL byte (not a file path)"
     path = Path(ref)
     if path.is_absolute():
         raw, problem = _read_absolute(path, ref, trusted=trusted)
@@ -126,7 +131,10 @@ def _load_schema(ref: str, base_dir: Path, *, trusted: bool = True) -> tuple[Any
         return None, problem
     try:
         schema = json.loads(raw.decode("utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError) as exc:
+        # RecursionError: a deeply nested schema file (well under the 1 MiB cap).
+        # Uncaught, it crashed `nova validate --schemas`, and at capture the
+        # record silently got no verdict at all — as if no schema was declared.
         return None, f"schema unreadable ({type(exc).__name__}): {ref}"
     if not isinstance(schema, (dict, bool)):
         return None, f"schema is not a JSON Schema object: {ref}"
@@ -282,6 +290,10 @@ class CapsuleToolSchemaReport:
     """Conformance summary over a capsule's tool-calls.jsonl (ADR-0128 P3)."""
 
     total: int = 0
+    #: Non-blank tool-calls.jsonl lines that are not a JSON object (truncated,
+    #: corrupt, nested too deeply, or a non-object value). They are not in
+    #: ``total`` and were never checked; a report must say so, not omit them.
+    unparseable: int = 0
     no_schema: int = 0
     arguments_checked: int = 0
     arguments_valid: int = 0
@@ -304,30 +316,44 @@ class CapsuleToolSchemaReport:
         return self.arguments_valid + self.result_valid
 
 
-def _read_tool_calls(capsule_dir: Path) -> list[dict[str, Any]]:
+def _read_tool_calls_counted(capsule_dir: Path) -> tuple[list[dict[str, Any]], int]:
+    """``(records, unparseable)``: the JSON-object lines, and how many non-blank lines were not."""
     records: list[dict[str, Any]] = []
+    unparseable = 0
     text = read_capsule_text_or_none(
         capsule_dir, "tool-calls.jsonl", operation="schema validation"
     )
     if text is None:
-        return records
+        return records, unparseable
     for line in text.splitlines():
         line = line.strip()
         if not line:
             continue
         try:
             parsed = json.loads(line)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
+            unparseable += 1
             continue
         if isinstance(parsed, dict):
             records.append(parsed)
-    return records
+        else:
+            unparseable += 1
+    return records, unparseable
+
+
+def _read_tool_calls(capsule_dir: Path) -> list[dict[str, Any]]:
+    return _read_tool_calls_counted(capsule_dir)[0]
 
 
 def validate_capsule_tool_calls(capsule_dir: Path) -> CapsuleToolSchemaReport:
-    """Re-validate every tool call in a capsule against its declared schemas."""
+    """Re-validate every tool call in a capsule against its declared schemas.
+
+    Lines that are not a JSON object are counted in ``unparseable``, never
+    silently dropped from the report.
+    """
     report = CapsuleToolSchemaReport()
-    for record in _read_tool_calls(capsule_dir):
+    records, report.unparseable = _read_tool_calls_counted(capsule_dir)
+    for record in records:
         report.total += 1
         verdict = compute_verdict(record, capsule_dir, trusted=False)
         report.verdicts.append(verdict)
@@ -391,8 +417,8 @@ def write_back_verdicts(capsule_dir: Path) -> int:
     for line in text.splitlines():
         try:
             record = json.loads(line) if line.strip() else None
-        except json.JSONDecodeError:
-            record = None
+        except (json.JSONDecodeError, RecursionError):
+            record = None  # kept byte-for-byte below
         verdict = (
             compute_verdict(record, capsule_dir, trusted=False)
             if isinstance(record, dict) else None

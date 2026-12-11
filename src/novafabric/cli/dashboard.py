@@ -146,7 +146,7 @@ def apply_cmd(
     changed = sum(1 for _, was_changed, _ in results if was_changed)
     for path, was_changed, kind in results:
         state = "[green]written[/green]" if was_changed else "[dim]unchanged[/dim]"
-        console.print(f"{state} {kind} {escape(path.name)}")
+        console.print(f"{state} {kind} {escape(path.name)}", soft_wrap=True)
     console.print(f"\n{len(results)} document(s), {changed} changed.")
 
 

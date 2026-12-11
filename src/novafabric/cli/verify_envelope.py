@@ -32,7 +32,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from rich.console import Console
 
-from novafabric.evidence.intoto import dsse_verify
+from novafabric.evidence.intoto import binds_empty_input, dsse_verify
 
 console = Console()
 
@@ -84,7 +84,11 @@ def verify_envelope_cmd(
         Path, typer.Option("--key", help="PEM-encoded Ed25519 public (or private) key.")
     ],
 ) -> None:
-    """Verify a DSSE envelope's Ed25519 signature (exit non-zero on failure)."""
+    """Verify a DSSE envelope's Ed25519 signature (exit non-zero on failure).
+
+    A run-capsule statement whose capsule digest is that of empty input fails too:
+    it binds no capsule.yaml.
+    """
     try:
         env = json.loads(envelope.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:  # missing, unreadable or not JSON
@@ -105,10 +109,16 @@ def verify_envelope_cmd(
         console.print(f"[red]✗ envelope verification FAILED[/red]: {shape_error}")
         raise typer.Exit(code=1)
     try:
-        dsse_verify(env, _verify)
+        statement = dsse_verify(env, _verify)
     except (ValueError, KeyError, IndexError) as exc:
         console.print(f"[red]✗ envelope verification FAILED[/red]: {exc}")
         raise typer.Exit(code=1) from exc
+    if binds_empty_input(statement):
+        console.print(
+            "[red]✗ envelope verification FAILED[/red]: the capsule digest is that of "
+            "empty input, so the statement binds no capsule.yaml (the signature is valid)"
+        )
+        raise typer.Exit(code=1)
 
     keyid = env.get("signatures", [{}])[0].get("keyid", "?")
     console.print(

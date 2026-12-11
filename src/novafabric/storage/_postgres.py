@@ -17,9 +17,12 @@ _KNOWN_TABLES = (
 class PostgresUnavailableError(RuntimeError):
     """Postgres could not be reached or read, or its DSN could not be parsed.
 
-    The message names the target as ``host/dbname`` only (:func:`redact_dsn`): it
-    never carries the DSN, the user or the password. ``nova doctor
-    --check-storage`` prints it and ``nova support-bundle`` stores it.
+    The message names the target as ``host/dbname`` (:func:`redact_dsn`) and never
+    carries the DSN or the password. Except for a DSN-parse error (dropped), it
+    keeps libpq's own text with those replaced by ``***``, and that text can name
+    the role (``password authentication failed for user "…"``) and the server
+    address. ``nova doctor --check-storage`` prints it and ``nova support-bundle``
+    stores it.
     """
 
 

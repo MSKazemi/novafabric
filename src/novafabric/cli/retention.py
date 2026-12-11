@@ -78,7 +78,7 @@ from novafabric.retention.worm_state import (
     read_worm_locks,
     worm_db_paths,
 )
-from novafabric.storage._retention import RetentionPolicy
+from novafabric.storage._retention import RetentionPolicy, RetentionPolicyFileError
 
 console = Console()
 
@@ -311,6 +311,8 @@ def _read_worm_locks(files: _RegistryFiles) -> dict[str, datetime]:
 def _load_bindings_or_exit(policy: Path) -> list[RetentionBinding]:
     try:
         return load_bindings(policy)
+    except RetentionPolicyFileError as exc:  # a FIFO, device or oversized entry
+        _refuse(f"{POLICY_UNAVAILABLE}: retention policy {policy} cannot be read: {exc}")
     except ValueError as exc:
         # The ValidationError text quotes the file's own values: never Rich markup.
         console.print(f"[red]✗[/red] {escape(str(exc))}", soft_wrap=True)
@@ -322,6 +324,8 @@ def _load_bindings_or_exit(policy: Path) -> list[RetentionBinding]:
 def _load_options_or_exit(policy: Path) -> SweepOptions:
     try:
         return load_sweep_options(policy)
+    except RetentionPolicyFileError as exc:  # a FIFO, device or oversized entry
+        _refuse(f"{POLICY_UNAVAILABLE}: retention policy {policy} cannot be read: {exc}")
     except ValueError as exc:
         console.print(f"[red]✗[/red] {escape(str(exc))}", soft_wrap=True)
         raise typer.Exit(code=1) from exc

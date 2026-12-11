@@ -20,6 +20,18 @@ PGUSER="${PGUSER:-nova}"
 #                         token is generated. Never runs --insecure-no-auth.
 NOVA_MODE="${NOVA_MODE:-dashboard}"
 
+# Any other value is refused before anything runs. It used to fall through to
+# dashboard mode, so a typo such as NOVA_MODE=Server or NOVA_MODE=sever started
+# the experimental dashboard (`--insecure`, irreversible operations) in place of
+# the authenticated API server the operator asked for.
+case "$NOVA_MODE" in
+    dashboard|server) ;;
+    *)
+        echo "[nova] error: unknown NOVA_MODE '$NOVA_MODE'; set it to 'dashboard' or 'server' (unset means dashboard)" >&2
+        exit 2
+        ;;
+esac
+
 # Migrate to the packaged script head by default. The server refuses to start
 # when the schema is stamped behind head (SchemaSkewError), so a pinned-below
 # revision breaks the deploy; operators who must pin can override NOVA_DB_REVISION.

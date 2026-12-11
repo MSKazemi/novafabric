@@ -19,9 +19,11 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import lzma
 import tempfile
 import threading
 import zipfile
+import zlib
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
@@ -167,6 +169,19 @@ def iter_file_chunks(
         handle.close()
 
 
+#: What reading a damaged member raises: a bad CRC or header, a corrupt deflate,
+#: LZMA or bzip2 stream, a truncated one, an unsupported compression method
+#: (``NotImplementedError``, a ``RuntimeError``) or an encrypted entry.
+_MEMBER_READ_ERRORS: Final[tuple[type[BaseException], ...]] = (
+    zipfile.BadZipFile,
+    zlib.error,
+    lzma.LZMAError,
+    EOFError,
+    RuntimeError,
+    OSError,
+)
+
+
 def _read_bounded(zf: zipfile.ZipFile, name: str, limit: int) -> bytes:
     with zf.open(name) as handle:
         return handle.read(limit + 1)
@@ -179,6 +194,11 @@ def _check_timestamp(
 
     The token timestamps ``attestations/run.intoto.json`` (what ``nova export
     evidence`` stamps). An empty token means the TSA was skipped: absent, not passed.
+
+    A token or envelope member that cannot be read (a corrupt compressed stream, an
+    unsupported compression method, an encrypted entry) is a failed timestamp, never
+    an exception: the verifier has already reported the damaged member, and one bad
+    bundle must not turn the list, detail or verify route into a 500.
     """
     from novafabric.trust.novaseal.timestamp import verify_timestamp  # noqa: PLC0415
     from novafabric.trust.novaseal.tsa_token import MAX_TOKEN_BYTES  # noqa: PLC0415
@@ -188,14 +208,21 @@ def _check_timestamp(
         if manifest.get("timestamp_status") == "failed":
             return False, None, ["Timestamp was not obtained during export (TSA error)"]
         return None, None, []
-    token = _read_bounded(zf, _TOKEN, MAX_TOKEN_BYTES)
+    try:
+        token = _read_bounded(zf, _TOKEN, MAX_TOKEN_BYTES)
+    except _MEMBER_READ_ERRORS as exc:
+        return False, None, [f"RFC 3161 token is unreadable: {type(exc).__name__}"]
     if not token:
         return None, None, []
     if len(token) > MAX_TOKEN_BYTES:
         return False, None, [f"RFC 3161 token is larger than {MAX_TOKEN_BYTES} bytes"]
     if _RUN_ENVELOPE not in names:
         return False, None, ["Cannot verify TSR: DSSE envelope missing"]
-    envelope = zf.read(_RUN_ENVELOPE)
+    try:
+        envelope = zf.read(_RUN_ENVELOPE)
+    except _MEMBER_READ_ERRORS as exc:
+        reason = f"Cannot verify TSR: DSSE envelope is unreadable: {type(exc).__name__}"
+        return False, None, [reason]
     try:
         if not verify_timestamp(token, envelope):
             return False, None, ["RFC 3161 TSR verification failed: hash mismatch"]
@@ -455,6 +482,14 @@ def _anchors_key(trusted_public_pems: Sequence[bytes]) -> str:
     return hashlib.sha256(b"\0".join(trusted_public_pems)).hexdigest()
 
 
+#: Everything that makes a list/detail verdict "not verified" rather than a 500.
+_VERDICT_ERRORS: Final[tuple[type[BaseException], ...]] = (
+    BundleArchiveError,
+    ValueError,
+    *_MEMBER_READ_ERRORS,
+)
+
+
 def _compute_verdict(
     handle: BinaryIO, trusted_public_pems: Sequence[bytes], tsa_chain_check: TsaChainCheck
 ) -> BundleVerdict:
@@ -463,7 +498,9 @@ def _compute_verdict(
         check = verify_bundle_handle(
             handle, trusted_public_pems=trusted_public_pems, tsa_chain_check=tsa_chain_check
         )
-    except (zipfile.BadZipFile, BundleArchiveError, OSError, EOFError, ValueError) as exc:
+    except _VERDICT_ERRORS as exc:
+        # An encrypted or unsupported-compression member still raises out of the
+        # verifier; it is an unverified bundle, not a failed list request.
         return BundleVerdict(False, reason=f"{type(exc).__name__}: {exc}"[:300])
     o = check.outcome
     created = o.manifest.get("created_at") or o.manifest.get("timestamp")

@@ -632,8 +632,9 @@ def capture_cmd(
         else:
             content_note = "with redacted content" if capture_content else "no content"
             console.print(
-                f"[green]✓[/green] OTel GenAI spans: {spans_path} "
-                f"({result.otel_genai_span_count} spans, {content_note})"
+                f"[green]✓[/green] OTel GenAI spans: {escape(str(spans_path))} "
+                f"({result.otel_genai_span_count} spans, {content_note})",
+                soft_wrap=True,
             )
 
     if result.exit_code == 0 and os.environ.get("NOVAFABRIC_SUGGEST", "1") != "0":
@@ -738,7 +739,7 @@ def _build_masking_pipeline(
             return None
         return MaskingPipeline(load_maskers(specs))
     except (MaskingConfigError, MaskerRegistrationError) as exc:
-        console.print(f"[red]Masking pipeline error (fail-closed):[/red] {exc}")
+        console.print(f"[red]Masking pipeline error (fail-closed):[/red] {escape(str(exc))}")
         raise typer.Exit(code=2) from exc
 
 

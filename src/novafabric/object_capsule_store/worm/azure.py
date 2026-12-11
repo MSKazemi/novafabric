@@ -33,6 +33,10 @@ OPERATOR REQUIREMENT (gap-audit.md Domain 2 / BQ-013):
     This is an Azure platform constraint, not an adapter defect.  See:
     https://docs.microsoft.com/en-us/azure/storage/blobs/immutable-storage-overview
 
+    ``put_object`` reports a lock only when it reads one back on the blob (a
+    ``Locked`` blob immutability policy expiring no earlier than requested);
+    otherwise ``locked_until_ms`` is ``None`` and ``lock_verified`` is False.
+
 Requires: ``pip install novafabric[worm-azure]``
 """
 
@@ -131,11 +135,48 @@ class AzureWormAdapter(WormAdapter):
                 ) from exc
             raise
         version_id: str = _version_id(resp)
+        until = self._read_back_lock(blob_client, key, locked_until)
         return WormPutResult(
             key=key,
             confirmation_token=version_id,
-            locked_until_ms=int(locked_until.timestamp() * 1000),
+            locked_until_ms=None if until is None else int(until.timestamp() * 1000),
+            lock_verified=until is not None,
         )
+
+    @staticmethod
+    def _read_back_lock(blob_client: Any, key: str, wanted: datetime) -> datetime | None:
+        """The blob's own ``Locked`` immutability expiry, if it holds until *wanted*.
+
+        This used to report ``now + retention_days`` for every put without looking:
+        a container with no policy, an unlocked one, or a shorter one all claimed a
+        lock. The blob's properties are read back instead; only a ``Locked`` policy
+        expiring no earlier than requested counts (5 s of clock slack). Anything else
+        (no policy, ``Unlocked``, too short, or a failed read) returns ``None``, and
+        the put reports ``locked_until_ms=None, lock_verified=False``.
+
+        A container-level time-based policy is not visible on a blob's properties,
+        so such a container reads as unverified even when its policy is locked: an
+        unconfirmed lock is reported as unconfirmed, never as a date.
+        """
+        try:
+            props = blob_client.get_blob_properties()
+        except Exception as exc:  # noqa: BLE001 — unread means unverified, never locked
+            log.warning(
+                "could not read back the immutability policy of %s: %s", key, type(exc).__name__
+            )
+            return None
+        policy = getattr(props, "immutability_policy", None)
+        mode = getattr(policy, "policy_mode", None)
+        expiry = getattr(policy, "expiry_time", None)
+        if not isinstance(mode, str) or mode.casefold() != "locked":
+            return None
+        if not isinstance(expiry, datetime):
+            return None
+        if expiry.tzinfo is None:
+            expiry = expiry.replace(tzinfo=timezone.utc)  # the service reports UTC
+        if expiry < wanted - timedelta(seconds=5):
+            return None
+        return expiry
 
     def apply_identical(
         self,

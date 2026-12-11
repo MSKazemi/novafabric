@@ -267,6 +267,10 @@ was issued under. With `kind=`, SQLite walks the primary key and filters; a
 `(kind, node_id)` index would make that seek O(page) (future design — a
 registry schema change with no ROADMAP target).
 
+**`GET /v0/webhooks/{hook_id}/deliveries`** pages by offset: pass back the
+`next_cursor` it returns. A malformed, negative or foreign (keyset) cursor is a
+400 `invalid_cursor`; it used to restart silently at page one.
+
 **Governed deletion (`admin` role only — writer/reader/auditor get 403):**
 
 - `DELETE /v0/capsules/{run_id}` — removes the capsule directory plus its
@@ -454,9 +458,16 @@ Operating notes:
   internal network. The host is resolved and checked again before **every
   delivery attempt**, so a name that later resolves to an internal address
   (DNS rebinding) receives nothing: the attempt is recorded as failed, with the
-  blocked address in `last_error`, and retried on the normal schedule. A
-  rebinding faster than the gap between that check and the connection itself is
-  not caught. **Loopback is always allowed**, so local webhooks keep
+  blocked address in `last_error`, and retried on the normal schedule. Each
+  attempt resolves the host once and connects to an address that lookup
+  returned (the `Host` header and TLS server name still name the original
+  host), so a direct connection always goes where the check looked. A name that
+  does not resolve is recorded as a failed attempt. ⚠ When the server's
+  environment routes the hook's host through a proxy (`HTTPS_PROXY`,
+  `HTTP_PROXY` or `ALL_PROXY`, not exempted by a `NO_PROXY` entry matching the
+  host *name*), the delivery goes through that proxy by name, and the proxy
+  resolves and connects. That is outside this guarantee: the proxy's own
+  egress policy decides what it can reach. **Loopback is always allowed**, so local webhooks keep
   working unchanged. A self-hosted deployment that legitimately posts to an
   internal receiver (`http://alertmanager.internal/...`) sets
   `webhooks.allow_internal_targets: true` — a documented, auditable opt-out,

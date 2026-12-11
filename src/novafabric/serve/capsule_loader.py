@@ -88,8 +88,29 @@ def discover_ingestable_dirs(base: Path) -> list[Path]:
     return iter_capsule_dirs(base, markers=_KG_EVENT_FILES)
 
 
+class ManifestFormatError(yaml.YAMLError, ValueError):
+    """``capsule.yaml`` is not UTF-8, nests too deeply, or is not a YAML mapping.
+
+    A ``yaml.YAMLError`` so every caller that already skips an unparsable
+    manifest (``except (FileNotFoundError, yaml.YAMLError)``: the run list, the
+    watcher, the content index) skips this one too, and a ``ValueError`` for the
+    callers that catch that instead. Before, ``- a`` or ``42`` parsed to a list or
+    an int and the first ``m.get`` raised ``AttributeError``, and non-UTF-8 bytes
+    raised ``UnicodeDecodeError``: one such capsule turned the whole run list into
+    a 500.
+    """
+
+
 def load_capsule_manifest(capsule_dir: Path) -> dict[str, Any]:
-    """Parse capsule.yaml and return its dict. Raises FileNotFoundError if missing."""
+    """Parse capsule.yaml and return its dict.
+
+    An empty manifest is ``{}``.
+
+    Raises:
+        FileNotFoundError: missing, or not a regular file (a link is never followed).
+        yaml.YAMLError: not valid YAML; :class:`ManifestFormatError` when it is not
+            UTF-8, nests too deeply, or is valid YAML but not a mapping.
+    """
     try:
         raw = read_capsule_file(capsule_dir, "capsule.yaml", operation=_OPERATION)
     except CapsuleEntryError as exc:
@@ -99,7 +120,23 @@ def load_capsule_manifest(capsule_dir: Path) -> dict[str, Any]:
         ) from exc
     except FileNotFoundError:
         raise FileNotFoundError(f"capsule.yaml not found in {capsule_dir}") from None
-    return yaml.safe_load(raw.decode("utf-8")) or {}
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ManifestFormatError(f"capsule.yaml in {capsule_dir} is not UTF-8") from None
+    try:
+        manifest = yaml.safe_load(text)
+    except RecursionError:
+        raise ManifestFormatError(
+            f"capsule.yaml in {capsule_dir} nests too deeply to parse"
+        ) from None
+    if manifest is None:
+        return {}
+    if not isinstance(manifest, dict):
+        raise ManifestFormatError(
+            f"capsule.yaml in {capsule_dir} is a YAML {type(manifest).__name__}, not a mapping"
+        )
+    return manifest
 
 
 def load_jsonl(capsule_dir: Path, filename: str) -> list[dict[str, Any]]:

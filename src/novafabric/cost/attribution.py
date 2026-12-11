@@ -180,7 +180,9 @@ class Money(BaseModel):
     @field_validator("currency")
     @classmethod
     def _validate_currency(cls, value: str) -> str:
-        if len(value) != 3 or not value.isascii() or not value.isupper():
+        # ``isupper`` alone is true for "U$D", "A1B" and "A B" (it ignores
+        # uncased characters), so letters are checked explicitly.
+        if len(value) != 3 or not value.isascii() or not value.isalpha() or not value.isupper():
             raise ValueError(
                 f"currency {value!r} is not an ISO-4217 alpha-3 code "
                 "(three uppercase letters, e.g. 'EUR')"

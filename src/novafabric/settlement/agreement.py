@@ -170,6 +170,27 @@ class AgreementVerification(BaseModel):
         return all(check is True for check in checks)
 
 
+def _check_text(value: str) -> None:
+    """Refuse a string with no UTF-8 form (a lone surrogate, e.g. from ``"\\ud800"`` in JSON)."""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise NonCanonicalTermsError(
+            "terms contain a string that is not valid Unicode (a lone surrogate); "
+            "it has no UTF-8 form to hash"
+        ) from exc
+
+
+def _check_int(value: int) -> None:
+    """Refuse an integer Python will not write out in decimal (``sys.int_info``)."""
+    try:
+        str(value)
+    except ValueError as exc:
+        raise NonCanonicalTermsError(
+            "terms contain an integer too long to write in decimal; use a string"
+        ) from exc
+
+
 def _canonical(value: Any, depth: int, budget: list[int]) -> Any:
     """Return ``value`` checked for a single canonical JSON form."""
     budget[0] -= 1
@@ -182,13 +203,20 @@ def _canonical(value: Any, depth: int, budget: list[int]) -> Any:
             "terms contain a float; use integer minor units or a string so the "
             "digest has one canonical form (ADR-0163 D3)"
         )
-    if value is None or isinstance(value, (bool, int, str)):
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        _check_int(value)
+        return value
+    if isinstance(value, str):
+        _check_text(value)
         return value
     if isinstance(value, Mapping):
         out: dict[str, Any] = {}
         for key, child in value.items():
             if not isinstance(key, str):
                 raise NonCanonicalTermsError("terms keys must be strings")
+            _check_text(key)
             out[key] = _canonical(child, depth + 1, budget)
         return out
     if isinstance(value, (list, tuple)):
@@ -201,8 +229,9 @@ def digest_terms(terms: Mapping[str, Any]) -> str:
 
     Raises:
         NonCanonicalTermsError: on a float, a non-string key, a non-JSON
-            value, or a structure beyond :data:`MAX_TERMS_DEPTH` /
-            :data:`MAX_TERMS_NODES`.
+            value, a string with no UTF-8 form (lone surrogate), an integer
+            too long to write in decimal, or a structure beyond
+            :data:`MAX_TERMS_DEPTH` / :data:`MAX_TERMS_NODES`.
         PaymentSecretRejectedError: if the terms carry a payment secret —
             hashing one would not leak it, but a caller holding a PAN inside
             contract terms has an integration bug worth hearing about.

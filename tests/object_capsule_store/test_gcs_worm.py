@@ -102,7 +102,7 @@ class TestPutObject:
             blob.retention.mode = None  # what the server actually holds
 
         blob.reload.side_effect = reload_unlocked
-        with pytest.raises(WormPolicyViolation, match="not LOCKED"):
+        with pytest.raises(WormPolicyViolation, match="not Locked"):
             adapter.put_object(_KEY, _DATA, _SHA256, _RETENTION_DAYS)
         blob.delete.assert_called_once()
 
@@ -112,7 +112,8 @@ class TestPutObject:
 
         adapter.put_object(_KEY, _DATA, _SHA256, _RETENTION_DAYS)
 
-        assert blob.retention.mode == "LOCKED"
+        # GCS spells the mode "Locked" (google-cloud-storage: 'Unlocked' or 'Locked').
+        assert blob.retention.mode == "Locked"
         blob.patch.assert_called_once()
 
     def test_locked_until_ms_in_future(self) -> None:

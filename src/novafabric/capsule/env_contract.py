@@ -43,6 +43,7 @@ NOVAFABRIC_* vars) — surfaced on demand, fail-loud, without changing
 from __future__ import annotations
 
 import logging
+import math
 import os
 from dataclasses import dataclass, field
 
@@ -246,6 +247,13 @@ def read_env() -> CapsuleEnvConfig:
             rank = int(raw_rank)
         except ValueError:
             warnings.append(f"NOVAFABRIC_RANK={raw_rank!r} is not an integer; ignoring.")
+        else:
+            if rank < 0:
+                # Ranks are 0-based; the schema requires rank >= 0.
+                warnings.append(
+                    f"NOVAFABRIC_RANK={raw_rank!r} is negative; ignoring."
+                )
+                rank = None
 
     # World size — NOVAFABRIC_WORLD_SIZE takes precedence; then scheduler probing
     world_size: int | None = None
@@ -257,6 +265,14 @@ def read_env() -> CapsuleEnvConfig:
             warnings.append(
                 f"NOVAFABRIC_WORLD_SIZE={raw_ws!r} is not an integer; ignoring."
             )
+        else:
+            if world_size < 1:
+                # The schema requires world_size >= 1; _probe_world_size()
+                # already drops a non-positive scheduler value the same way.
+                warnings.append(
+                    f"NOVAFABRIC_WORLD_SIZE={raw_ws!r} is not a positive integer; ignoring."
+                )
+                world_size = None
     if world_size is None:
         world_size = _probe_world_size()
 
@@ -296,12 +312,23 @@ def read_env() -> CapsuleEnvConfig:
     raw_timeout = os.environ.get("NOVAFABRIC_PENDING_PARENT_TIMEOUT")
     if raw_timeout:
         try:
-            pending_parent_timeout_s = float(raw_timeout)
+            parsed_timeout = float(raw_timeout)
         except ValueError:
             warnings.append(
                 f"NOVAFABRIC_PENDING_PARENT_TIMEOUT={raw_timeout!r} is not a float; "
                 "defaulting to 86400."
             )
+        else:
+            # NaN compares false with everything, so a NaN timeout reads as
+            # "already elapsed" and finalises a parent at once; inf and NaN are
+            # not JSON either. The schema wants a positive finite number.
+            if math.isfinite(parsed_timeout) and parsed_timeout > 0:
+                pending_parent_timeout_s = parsed_timeout
+            else:
+                warnings.append(
+                    f"NOVAFABRIC_PENDING_PARENT_TIMEOUT={raw_timeout!r} is not a "
+                    "positive finite number; defaulting to 86400."
+                )
 
     for w in warnings:
         logger.warning("novafabric.env_contract: %s", w)

@@ -27,7 +27,11 @@ two passes and never opens an entry it inspects:
    ``outputs/media/blob.bin``, ``extensions/...``, a FIFO at ``inputs/pipe``).
    NovaFabric never writes any of them into a capsule, so each was planted.
    A directory nested deeper than :data:`MAX_SWEEP_DEPTH` is not descended and
-   is recorded as ``not-swept``.
+   is recorded as ``not-swept``. A directory the capture user cannot open,
+   list or search (mode ``0700`` under another uid, say), or one replaced while
+   the sweep ran, is not swept either: it goes in :attr:`TamperReport.not_swept`
+   and the verdict is ``partial`` (``metadata.capture_sweep_partial``), a warning
+   rather than a failure, and never ``untampered``.
 
 Each removal is recorded as a :class:`TamperFinding`; removing a link never
 touches its target.
@@ -86,6 +90,7 @@ from novafabric.capture.streams import CAPSULE_STREAMS
 __all__ = [
     "CAPSULE_STREAMS",
     "MAX_SWEEP_DEPTH",
+    "SWEEP_PARTIAL_METADATA_KEY",
     "TAMPER_METADATA_KEY",
     "TamperFinding",
     "TamperReport",
@@ -93,6 +98,7 @@ __all__ = [
     "record_planted_entries_in_manifest",
     "record_tamper_in_manifest",
     "record_tamper_in_proof",
+    "sweep_partial_message",
     "tamper_message",
 ]
 
@@ -101,6 +107,10 @@ _log = logging.getLogger(__name__)
 #: The manifest ``metadata`` key that marks a capsule whose workload tampered
 #: with capsule-managed paths. ``nova verify`` and ``nova validate`` fail on it.
 TAMPER_METADATA_KEY: Final[str] = "capture_tampered"
+
+#: The manifest ``metadata`` key naming directories the sweep could not check
+#: (verdict ``partial``). A warning: no verifier fails on it.
+SWEEP_PARTIAL_METADATA_KEY: Final[str] = "capture_sweep_partial"
 
 #: The streams ``CapsuleWriter.open`` creates; recreated empty after a removal so
 #: the capsule keeps the shape ``nova validate`` requires.
@@ -182,16 +192,52 @@ class TamperReport:
     """What :func:`inspect_capsule_after_workload` found.
 
     ``findings`` holds at most ``_MAX_FINDINGS_RECORDED`` entries; ``omitted``
-    counts the rest (removed all the same).
+    counts the rest (removed all the same). ``not_swept`` names directories the
+    tree sweep could not open or list (permission denied, or replaced while it
+    ran), at most ``_MAX_FINDINGS_RECORDED``; ``not_swept_omitted`` counts the
+    rest. Nothing below them was checked, so the report is ``partial``.
     """
 
     findings: tuple[TamperFinding, ...] = ()
     root_replaced: bool = False
     omitted: int = 0
+    not_swept: tuple[str, ...] = ()
+    not_swept_omitted: int = 0
 
     @property
     def tampered(self) -> bool:
         return self.root_replaced or bool(self.findings)
+
+    @property
+    def partial(self) -> bool:
+        """True when part of the tree was not checked."""
+        return bool(self.not_swept) or self.not_swept_omitted > 0
+
+    @property
+    def verdict(self) -> str:
+        """``tampered``, ``partial`` (a warning) or ``untampered``.
+
+        An unchecked directory is not evidence of no tampering, so a sweep that
+        skipped one is never ``untampered``. It is not a failure either: a
+        directory the capture user may not read (``0700``, another uid under a
+        container runner) is ordinary workload output.
+        """
+        if self.tampered:
+            return "tampered"
+        return "partial" if self.partial else "untampered"
+
+    def partial_summary(self) -> str:
+        """One line naming the directories not swept; empty when there are none."""
+        if not self.partial:
+            return ""
+        shown = "; ".join(self.not_swept[:_SUMMARY_SHOWN])
+        total = len(self.not_swept) + self.not_swept_omitted
+        more = total - min(len(self.not_swept), _SUMMARY_SHOWN)
+        return (
+            f"{total} director{'y' if total == 1 else 'ies'} not swept "
+            f"(could not be opened or listed): {shown}"
+            + (f"; and {more} more" if more > 0 else "")
+        )
 
     @property
     def total(self) -> int:
@@ -259,11 +305,32 @@ def _recreate_at(name: str, dir_fd: int, *, directory: bool) -> bool:
         return False
 
 
+def _shown(rel: str) -> str:
+    """*rel* as recorded: a workload-chosen name, so redacted and truncated."""
+    return redact_secrets_in_text(rel)[:_MAX_LINK_TARGET]
+
+
 class _Sweep:
     """One pass over the managed paths below one directory fd."""
 
     def __init__(self) -> None:
         self.findings: list[TamperFinding] = []
+        #: Directories (capsule-relative, ``.`` for the root) left unchecked; a
+        #: dict used as an ordered set, so a workload planting many cannot make
+        #: recording them quadratic.
+        self.not_swept: dict[str, None] = {}
+
+    def skip(self, rel: str, exc: OSError) -> None:
+        """Record that *rel* could not be checked; nothing below it was swept."""
+        shown = _shown(rel)
+        if shown in self.not_swept:
+            return
+        if len(self.not_swept) < _SUMMARY_SHOWN:  # the rest are counted, not logged
+            _log.warning(
+                "capture_tamper_dir_not_swept",
+                extra={"entry": shown, "error_type": type(exc).__name__},
+            )
+        self.not_swept[shown] = None
 
     def check(
         self,
@@ -275,7 +342,12 @@ class _Sweep:
         recreate: bool,
         forbidden: bool = False,
     ) -> None:
-        st = _lstat_at(name, dir_fd)
+        try:
+            st = _lstat_at(name, dir_fd)
+        except OSError as exc:
+            # The directory holding *name* may not be searched (no x bit).
+            self.skip(rel.rpartition("/")[0] or ".", exc)
+            return
         if st is None:
             if recreate:
                 _recreate_at(name, dir_fd, directory=want_dir)
@@ -309,52 +381,59 @@ class _Sweep:
         self.findings.append(TamperFinding(rel, entry_kind(mode), action, target))
 
 
-def _open_dir_nofollow(name: str, dir_fd: int) -> int | None:
-    try:
-        return os.open(name, _DIR_FLAGS | _NOFOLLOW, dir_fd=dir_fd)
-    except OSError as exc:
-        if exc.errno not in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR):
-            _log.warning(
-                "capture_tamper_dir_unreadable",
-                extra={"entry": name, "error_type": type(exc).__name__},
-            )
-        return None
+def _open_rel_dir(root_fd: int, parts: tuple[str, ...]) -> int:
+    """An fd on directory *parts* below *root_fd*, every component ``O_NOFOLLOW``.
 
-
-def _open_rel_dir(root_fd: int, parts: tuple[str, ...]) -> int | None:
-    """An fd on directory *parts* below *root_fd*, every component ``O_NOFOLLOW``."""
+    Raises the :class:`OSError` of the first component that cannot be opened.
+    """
     fd = os.dup(root_fd)
     for part in parts:
-        next_fd = _open_dir_nofollow(part, fd)
-        os.close(fd)
-        if next_fd is None:
-            return None  # replaced by a link or removed since it was listed
+        try:
+            next_fd = os.open(part, _DIR_FLAGS | _NOFOLLOW, dir_fd=fd)
+        finally:
+            os.close(fd)
         fd = next_fd
     return fd
 
 
-def _sweep_tree(root_fd: int) -> list[TamperFinding]:
+def _sweep_tree(root_fd: int) -> tuple[list[TamperFinding], list[str]]:
     """Remove every symlink, FIFO, socket and device anywhere below *root_fd*.
 
     Directories are re-opened from the root one ``O_NOFOLLOW`` component at a
     time instead of being held open, so a wide tree never exhausts descriptors.
     Nothing is opened but directories, so a FIFO or device never blocks.
+
+    Returns the findings and the directories that could not be opened, listed
+    or searched (permission denied, or replaced since they were listed). Those
+    were not swept, and the report is ``partial`` for them; a directory removed
+    since it was listed has nothing left to sweep and is not recorded.
     """
     sweep = _Sweep()
     pending: list[tuple[str, ...]] = [()]
     while pending:
         parts = pending.pop()
-        fd = _open_rel_dir(root_fd, parts)
-        if fd is None:
+        dir_rel = "/".join(parts) or "."
+        try:
+            fd = _open_rel_dir(root_fd, parts)
+        except OSError as exc:
+            if exc.errno != errno.ENOENT:
+                sweep.skip(dir_rel, exc)
             continue
         try:
             try:
                 names = sorted(os.listdir(fd))
-            except OSError:
+            except OSError as exc:
+                sweep.skip(dir_rel, exc)
                 continue
             for name in names:
                 rel = "/".join((*parts, name))
-                st = _lstat_at(name, fd)
+                try:
+                    st = _lstat_at(name, fd)
+                except OSError as exc:
+                    # Listable but not searchable (r without x): no entry of it
+                    # can be examined, so none of the rest is either.
+                    sweep.skip(dir_rel, exc)
+                    break
                 if st is None or stat.S_ISREG(st.st_mode):
                     continue  # a hard link is a regular file: kept (module docstring)
                 if not stat.S_ISDIR(st.st_mode):
@@ -365,17 +444,23 @@ def _sweep_tree(root_fd: int) -> list[TamperFinding]:
                     pending.append((*parts, name))
         finally:
             os.close(fd)
-    return sorted(sweep.findings, key=lambda f: f.path)
+    return sorted(sweep.findings, key=lambda f: f.path), list(sweep.not_swept)
 
 
-def _sweep_root(root_fd: int) -> list[TamperFinding]:
+def _sweep_root(root_fd: int) -> tuple[list[TamperFinding], list[str]]:
+    """Both passes: ``(findings, directories not swept)``."""
     sweep = _Sweep()
     for name in _REQUIRED_DIRS:
         sweep.check(name, name, root_fd, want_dir=True, recreate=True)
     sweep.check(_SEAL_DIR, _SEAL_DIR, root_fd, want_dir=True, recreate=False, forbidden=True)
     for name in sorted(_MANAGED_FILES):
         sweep.check(name, name, root_fd, want_dir=False, recreate=name in _REQUIRED_STREAMS)
-    outputs_fd = _open_dir_nofollow("outputs", root_fd)
+    try:
+        outputs_fd: int | None = os.open("outputs", _DIR_FLAGS | _NOFOLLOW, dir_fd=root_fd)
+    except OSError as exc:
+        outputs_fd = None
+        if exc.errno not in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR):
+            sweep.skip("outputs", exc)  # e.g. mode 0000: its managed files go unchecked
     if outputs_fd is not None:
         try:
             for name in _OPTIONAL_OUTPUT_DIRS:
@@ -384,7 +469,8 @@ def _sweep_root(root_fd: int) -> list[TamperFinding]:
                 sweep.check(name, f"outputs/{name}", outputs_fd, want_dir=False, recreate=False)
         finally:
             os.close(outputs_fd)
-    return sweep.findings + _sweep_tree(root_fd)
+    tree_findings, tree_not_swept = _sweep_tree(root_fd)
+    return sweep.findings + tree_findings, sorted(set(sweep.not_swept) | set(tree_not_swept))
 
 
 def inspect_capsule_after_workload(
@@ -416,7 +502,7 @@ def inspect_capsule_after_workload(
         opened = os.fstat(root_fd)
         if (opened.st_dev, opened.st_ino) != (st.st_dev, st.st_ino):
             return TamperReport(root_replaced=True)  # swapped between lstat and open
-        findings = _sweep_root(root_fd)
+        findings, not_swept = _sweep_root(root_fd)
     finally:
         os.close(root_fd)
     if findings:
@@ -431,6 +517,8 @@ def inspect_capsule_after_workload(
     return TamperReport(
         findings=tuple(findings[:_MAX_FINDINGS_RECORDED]),
         omitted=max(0, len(findings) - _MAX_FINDINGS_RECORDED),
+        not_swept=tuple(not_swept[:_MAX_FINDINGS_RECORDED]),
+        not_swept_omitted=max(0, len(not_swept) - _MAX_FINDINGS_RECORDED),
     )
 
 
@@ -473,11 +561,20 @@ def record_tamper_in_proof(proof: dict[str, Any], report: TamperReport) -> dict[
 
 
 def record_tamper_in_manifest(manifest: dict[str, Any], report: TamperReport) -> None:
-    """Set ``metadata.capture_tampered`` on *manifest* when the report has findings."""
-    if not report.tampered:
+    """Record the sweep's verdict in *manifest* ``metadata``.
+
+    ``capture_tampered`` when the report has findings (``nova verify`` and
+    ``nova validate`` fail on it); ``capture_sweep_partial`` when part of the tree
+    could not be checked (a warning: no verifier fails on it, and the capsule is
+    never recorded as untampered without it).
+    """
+    if not report.tampered and not report.partial:
         return
     metadata = dict(manifest.get("metadata") or {})
-    metadata[TAMPER_METADATA_KEY] = report.summary()
+    if report.tampered:
+        metadata[TAMPER_METADATA_KEY] = report.summary()
+    if report.partial:
+        metadata[SWEEP_PARTIAL_METADATA_KEY] = report.partial_summary()
     manifest["metadata"] = metadata
 
 
@@ -515,10 +612,28 @@ def tamper_message(report: TamperReport) -> str:
             "while the workload ran (moved, or swapped for a link). Nothing more was "
             "written to it; the capsule is incomplete and must not be trusted."
         )
-    return (
+    message = (
         f"[novafabric] ✗ capture integrity: the workload replaced "
         f"{report.total} capsule path(s) with a link or special file: "
         f"{report.summary()}. None was followed; each was removed and is recorded "
         f"as tampered (metadata.{TAMPER_METADATA_KEY}, capture-health.json, "
         "redaction-proof.json). `nova verify` and `nova validate` fail this capsule."
+    )
+    if report.partial:
+        message += f" Also: {report.partial_summary()}."
+    return message
+
+
+def sweep_partial_message(report: TamperReport) -> str | None:
+    """The stderr warning for a sweep that skipped directories; ``None`` when it did not.
+
+    For a report that is ``partial`` but not ``tampered`` (:func:`tamper_message`
+    already covers both).
+    """
+    if not report.partial or report.tampered:
+        return None
+    return (
+        f"[novafabric] ! capture integrity: partial check: {report.partial_summary()}. "
+        "Nothing below them was checked for planted links or special files; "
+        f"recorded as metadata.{SWEEP_PARTIAL_METADATA_KEY} (a warning, not a failure)."
     )

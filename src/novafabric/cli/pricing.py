@@ -317,14 +317,19 @@ def pricing_add_cmd(
         "schema_version": SCHEMA_VERSION,
         "models": [m.model_dump(mode="json", exclude_none=True) for m in models],
     }
-    target.parent.mkdir(parents=True, exist_ok=True)
     if target.suffix.lower() == ".json":
         text = json.dumps(document, indent=2) + "\n"
     elif target.suffix.lower() in (".yaml", ".yml"):
         text = yaml.safe_dump(document, sort_keys=False, default_flow_style=False)
     else:
         _fail(f"unsupported catalog suffix {target.suffix!r} (use .yaml, .yml, or .json)")
-    target.write_text(text, encoding="utf-8")
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    except OSError as exc:
+        # A parent that is a file, a directory at the target, or no write
+        # permission: a clean error, not a traceback.
+        _fail(f"cannot write catalog {target}: {exc.strerror or exc}")
     action = "updated" if replaced else "added"
     dated = f" (effective_from {entry.effective_from})" if entry.effective_from else ""
     typer.echo(f"{action} pricing for {model_id!r}{dated} in {target}")

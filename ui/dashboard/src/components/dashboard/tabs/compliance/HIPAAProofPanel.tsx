@@ -11,10 +11,15 @@ export default function HIPAAProofPanel({ runIds }: { runIds: string[] }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<Awaited<ReturnType<typeof api.exportHipaaProof>> | null>(null);
+  // The run the shown result or error is for: it shows only while the field still names
+  // that run, so one run's proof never sits under another run's ID.
+  const [resultFor, setResultFor] = useState('');
+  const current = resultFor !== '' && resultFor === runId.trim();
 
   function handleGenerate() {
     const id = runId.trim();
     if (!id) return;
+    setResultFor(id);
     setLoading(true);
     setError(null);
     setResult(null);
@@ -63,14 +68,15 @@ export default function HIPAAProofPanel({ runIds }: { runIds: string[] }) {
         </button>
       </div>
 
-      {error && (
+      {error && current && (
         <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
           {error}
         </div>
       )}
 
-      {result?.ok && (
+      {result?.ok && current && (
         <div className="space-y-3">
+          <p className="text-[10px] font-mono text-[var(--color-text-faint)]">for run {resultFor}</p>
           <div className="flex items-center gap-3 flex-wrap">
             <span className="text-[10px] font-semibold text-[var(--color-text)]">
               {result.identifier_count}/18 identifier categories assessed
@@ -113,7 +119,7 @@ export default function HIPAAProofPanel({ runIds }: { runIds: string[] }) {
           </div>
           <p className="text-[10px] italic text-[var(--color-text-faint)]">{result.disclaimer}</p>
           <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
-            $ nova export-hipaa-proof {runId || '&lt;capsule_dir&gt;'} --output hipaa-proof.json
+            $ nova export-hipaa-proof {resultFor} --output hipaa-proof.json
           </p>
         </div>
       )}

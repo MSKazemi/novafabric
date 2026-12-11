@@ -79,6 +79,9 @@ MAX_SEGMENT_BYTES: Final[int] = 255
 
 _NOFOLLOW: Final[int] = getattr(os, "O_NOFOLLOW", 0)
 _CLOEXEC: Final[int] = getattr(os, "O_CLOEXEC", 0)
+#: Opening a FIFO for reading blocks until a writer appears; with this flag the
+#: open returns at once, so the "not a regular file" check can refuse it.
+_NONBLOCK: Final[int] = getattr(os, "O_NONBLOCK", 0)
 
 
 class UnsafePathSegmentError(ValueError):
@@ -289,11 +292,12 @@ def ensure_private_file(path: Path) -> Path:
 
     Raises:
         PathEscapeError: *path* is a symbolic link or not a regular file; a
-            secret is never written through one.
+            secret is never written through one. A FIFO planted at *path* is
+            refused at once rather than blocking the open until a writer appears.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    flags = os.O_RDONLY | os.O_CREAT | _NOFOLLOW | _CLOEXEC
+    flags = os.O_RDONLY | os.O_CREAT | _NOFOLLOW | _NONBLOCK | _CLOEXEC
     try:
         fd = os.open(path, flags, 0o600)
     except OSError as exc:

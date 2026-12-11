@@ -95,7 +95,10 @@ a success. NovaFabric has no on-disk ObjectCapsuleStore backend this command cou
 (the router's `local` backend is in-memory and test-only), so `--from-ocs` now **refuses
 with exit 1**, says that `--ocs-data-dir` was not read, and creates no target store. The
 Python function `novafabric.lineage.migration.kit.migrate_from_ocs()` still works against an
-`ObjectCapsuleStore` you construct yourself over a real WORM adapter. `--ocs-tenant`,
+`ObjectCapsuleStore` you construct yourself over a real WORM adapter. Its result reports
+`skipped_lines` (lineage lines that held no usable edge) and `capsules_unreadable` (each
+`run_id:uri` whose archive could not be read); the divergence check cannot see either, so
+check both are empty before treating a migration as complete. `--ocs-tenant`,
 `--ocs-run-ids` and `--ocs-data-dir` are kept so existing scripts fail loudly rather than
 with "no such option".
 

@@ -37,12 +37,13 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from novafabric.capture.events import GuardrailEvent
-from novafabric.safety._primitives import DetectorProvenance, digest_bytes
+from novafabric.safety._primitives import DIGEST_RE, DetectorProvenance, digest_bytes
 from novafabric.safety.attempts import (
     InjectionAttempt,
+    InvalidDigestError,
     JailbreakAttempt,
     sort_attempts,
 )
@@ -101,10 +102,31 @@ class GuardrailDecision(BaseModel):
     #: sha256 over the exact judged content. The content itself is not stored.
     decision_inputs_digest: str | None = None
     detector: DetectorProvenance | None = None
-    score: float | None = None
+    #: Finite only: ``json.dumps`` writes NaN/inf as the bare tokens ``NaN`` and
+    #: ``Infinity``, which are not JSON, so the capsule would stop parsing in any
+    #: strict reader (a browser's ``JSON.parse``, ``jq``).
+    score: float | None = Field(default=None, allow_inf_nan=False)
     decided_at: str
     category: str | None = None
     agent_id: str | None = None
+
+    @field_validator("decision_inputs_digest")
+    @classmethod
+    def _canonical_digest(cls, value: str | None) -> str | None:
+        """Accept only a canonical ``sha256:<64 hex>`` digest (I-3).
+
+        Without this, the judged content itself passed where its digest
+        belongs was written into the capsule verbatim. Raises
+        :class:`InvalidDigestError` (not a ``ValueError``, so pydantic keeps
+        the name) and never echoes the value, which may be that content.
+        """
+        if value is None or DIGEST_RE.match(value):
+            return value
+        raise InvalidDigestError(
+            "decision_inputs_digest is not a canonical 'sha256:<64 lowercase hex>' "
+            "digest; hash the judged content with digest_inputs() and keep the "
+            "content out of the capsule (ADR-0145 I-3)"
+        )
 
 
 def digest_inputs(content: str | bytes) -> str:
@@ -134,6 +156,7 @@ def decision_from_event(
     Raises:
         UnmappableOutcomeError: if ``event.outcome`` is ``error``. A detector
             that failed expressed no verdict; see ``_OUTCOME_TO_DISPOSITION``.
+        pydantic.ValidationError: if ``event.score`` is NaN or infinite.
     """
     disposition = _OUTCOME_TO_DISPOSITION.get(event.outcome)
     if disposition is None:

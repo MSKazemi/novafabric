@@ -17,10 +17,15 @@ export default function C2paExportPanel({ runIds }: { runIds: string[] }) {
     manifest: object;
     note: string;
   } | null>(null);
+  // The run the shown result or error is for: it shows only while the field still names
+  // that run, so one run's manifest never sits under another run's ID.
+  const [resultFor, setResultFor] = useState('');
+  const current = resultFor !== '' && resultFor === runId.trim();
 
   function handleExport() {
     const id = runId.trim();
     if (!id) return;
+    setResultFor(id);
     setLoading(true);
     setError(null);
     setResult(null);
@@ -79,14 +84,15 @@ export default function C2paExportPanel({ runIds }: { runIds: string[] }) {
         C2PA v2.3 — ADR-0074 / EU AI Act Art.50 · deadline 2026-08-02
       </p>
 
-      {error && (
+      {error && current && (
         <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
           {error}
         </div>
       )}
 
-      {result && (
+      {result && current && (
         <div className="space-y-2">
+          <p className="text-[10px] font-mono text-[var(--color-text-faint)]">for run {resultFor}</p>
           <div className="flex items-center justify-between">
             <span className="text-[10px] text-[var(--color-text-faint)]">run_id: <span className="font-mono">{result.run_id}</span></span>
             <CopyButton text={JSON.stringify(result.manifest, null, 2)} />

@@ -176,14 +176,15 @@ def test_mlflow_adapter_returns_none_without_env(
     assert result is None
 
 
-def test_mlflow_adapter_returns_truthy_with_env(
+def test_mlflow_adapter_returns_none_unchecked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # A tracking URI does not make an id valid: nothing looks the run up.
     monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
     from novafabric.adapters.mlflow import validate_run_id
 
     result = validate_run_id("some-run-id")
-    assert result is not None
+    assert result is None
 
 
 # ---------------------------------------------------------------------------

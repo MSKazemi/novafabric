@@ -160,7 +160,8 @@ class TestTargetIsRecheckedAtDelivery:
         _, record = store.create_webhook(receiver.url, actor="test", db_path=db)
         hook_id = record["hook_id"]
         monkeypatch.setattr(store, "_is_loopback_host", lambda host: False)
-        monkeypatch.setattr(store, "_blocked_ssrf_addresses", lambda host: ["169.254.169.254"])
+        # The delivery check classifies each resolved address (resolve_delivery_target).
+        monkeypatch.setattr(store, "_ssrf_blocked", lambda ip: "169.254.169.254")
         d = WebhookDispatcher(
             db_path=db,
             config=DispatchConfig(
@@ -184,7 +185,7 @@ class TestTargetIsRecheckedAtDelivery:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         _, record = store.create_webhook(receiver.url, actor="test", db_path=db)
-        monkeypatch.setattr(store, "_blocked_ssrf_addresses", lambda host: ["10.0.0.5"])
+        monkeypatch.setattr(store, "_ssrf_blocked", lambda ip: "10.0.0.5")
         d = WebhookDispatcher(
             db_path=db,
             config=DispatchConfig(

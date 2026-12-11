@@ -366,7 +366,10 @@ class AIBOMExporter:
                 continue
             try:
                 record = json.loads(line)
-            except json.JSONDecodeError:
+            # ValueError also covers an integer over Python's digit limit;
+            # RecursionError is nesting deeper than the parser follows. Both are
+            # damaged lines, skipped like any other.
+            except (ValueError, RecursionError):
                 continue
             if isinstance(record, dict):
                 records.append(record)

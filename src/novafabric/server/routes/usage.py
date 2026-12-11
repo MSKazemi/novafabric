@@ -41,7 +41,12 @@ from novafabric.server.auth import AuthContext, verify_token
 from novafabric.server.config import ServerConfig
 from novafabric.server.deps import get_capsule_dir, get_config, get_db_path
 from novafabric.server.errors import BadRequestError, error_response
-from novafabric.server.pagination import clamp_limit, decode_cursor, paginate
+from novafabric.server.pagination import (
+    InvalidCursorError,
+    clamp_limit,
+    paginate,
+    parse_cursor,
+)
 from novafabric.server.quotas import measure_capsule_store
 from novafabric.server.rbac import Role, check_role
 from novafabric.server.usage_export import (
@@ -173,6 +178,19 @@ async def get_usage(
             f"invalid period {period!r}: expected YYYY-MM", code="invalid_period"
         )
     period = period or usage.period_for()
+    # Strict cursor (ADR-0206): a corrupt cursor used to restart at page one,
+    # and a negative offset returned the tail with a next_cursor that skipped
+    # every earlier workspace row.
+    try:
+        parsed_cursor = parse_cursor(cursor)
+    except InvalidCursorError as exc:
+        raise BadRequestError(str(exc), code="invalid_cursor") from exc
+    if parsed_cursor.kind == "keyset":
+        raise BadRequestError(
+            "cursor does not belong to this listing (usage cursors are offset "
+            "cursors returned as next_cursor)",
+            code="invalid_cursor",
+        )
 
     rows = usage.usage_for_period(period, db_path=db_path)
     privileged = bool(_PRIVILEGED_ROLES & set(auth.roles))
@@ -218,8 +236,7 @@ async def get_usage(
             agg[metric] += value
 
     limit = clamp_limit(limit)
-    offset = decode_cursor(cursor)
-    page, next_cursor = paginate(rows, limit, offset)
+    page, next_cursor = paginate(rows, limit, parsed_cursor.offset)
 
     body: dict[str, Any] = {
         "period": period,

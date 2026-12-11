@@ -33,6 +33,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import sqlite3
 import subprocess
@@ -47,6 +48,7 @@ from novafabric import __version__ as _nova_version
 from novafabric._capsule_fs import CapsuleLinkError
 from novafabric._dsn import libpq_args, redact_dsn
 from novafabric._paths import capsule_dir_for_home
+from novafabric._safe_path import fsync_dir
 from novafabric.backup.coverage import (
     CAPSULE_DIR_ARC,
     CAPSULE_DIR_ORIGIN,
@@ -200,8 +202,9 @@ def create_backup(
             ``external/capsule-dir/`` with origin ``capsule-dir``.
 
     Raises:
-        BackupCreateError: when there is nothing to back up, the archive cannot
-            be written, or (pg profile) the dump fails / no DSN is available.
+        BackupCreateError: when there is nothing to back up, a store that exists
+            cannot be snapshotted or read, the archive cannot be written, or
+            (pg profile) the dump fails / no DSN is available.
         PgDumpNotFoundError: pg profile with no ``pg_dump`` binary on PATH.
     """
     if profile in ("pg", "postgres", PROFILE_PG_DUMP):
@@ -386,6 +389,16 @@ def create_backup(
                 )
             except CapsuleLinkError as exc:  # spool/ or seal/ratchet/ holds a link
                 raise BackupLinkError(str(exc), links=exc.links) from exc
+            except CoverageError as exc:
+                # A store that exists but cannot be snapshotted (corrupt or
+                # locked SQLite) is a failed backup: report it as one, so the
+                # CLI exits 1 and raises the backup-failed alert, not a traceback.
+                raise BackupCreateError(str(exc)) from exc
+            except OSError as exc:
+                # An unreadable audit log, dashboard-audit log or key file.
+                raise BackupCreateError(
+                    f"Cannot read a component to back up: {exc}"
+                ) from exc
             for collected in extended:
                 members.extend(collected.members)
                 coverage.append(collected.coverage)
@@ -583,6 +596,7 @@ def _collect_object_store(
     from novafabric.backup.object_store_manifest import (
         OBJECT_STORE_MANIFEST_NAME,
         BackendFingerprint,
+        ObjectStoreListingError,
         WalState,
         collect_object_store_listing,
     )
@@ -639,13 +653,16 @@ def _collect_object_store(
         backend_tag=backend_tag,
         encryption_enabled=os.environ.get("NOVA_OBJECT_STORE_ENCRYPTION") == "1",
     )
-    listing = collect_object_store_listing(
-        resolved_adapter,
-        fingerprint,
-        tenants=tenants,
-        deep=deep,
-        wal_state=wal_state,
-    )
+    try:
+        listing = collect_object_store_listing(
+            resolved_adapter,
+            fingerprint,
+            tenants=tenants,
+            deep=deep,
+            wal_state=wal_state,
+        )
+    except ObjectStoreListingError as exc:
+        raise BackupCreateError(f"Cannot list the object store: {exc}") from exc
     listing_path = stage / OBJECT_STORE_MANIFEST_NAME
     listing_path.write_text(
         json.dumps(listing.model_dump(mode="json"), indent=2, sort_keys=True),
@@ -877,22 +894,47 @@ def _write_archive(
     *,
     allow_keys: bool = False,
 ) -> None:
+    """Write the set to *archive_path* atomically: whole, or not at all.
+
+    The archive is built in a hidden ``.<name>.<random>.partial`` file beside the
+    target, fsynced, then renamed over it. A failure part-way (a denied member, a
+    full disk, a crash) used to leave a truncated ``nova-backup-*.tar.gz`` whose
+    manifest, written first, still read as a complete set, and truncated any
+    earlier set already at that path. Now the temporary file is removed, the
+    target is never touched, and the inventory glob never matches the temporary
+    name. Mode is ``0666`` less the umask, as before.
+    """
     archive_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = archive_path.with_name(
+        f".{archive_path.name}.{secrets.token_hex(8)}.partial"
+    )
+    created = False
     try:
-        with tarfile.open(archive_path, "w:gz") as tar:
-            tar.add(manifest_path, arcname=MANIFEST_NAME)
-            if dsse_path is not None:
-                tar.add(dsse_path, arcname=MANIFEST_DSSE_NAME)
-            for member in members:
-                # Defense in depth: the deny-filter already ran at collection
-                # time; refuse to archive a denied path no matter how it got in.
-                # ``allow_keys`` tracks the manifest's includes_keys (ADR-0216
-                # D4): only opted-in external key members may pass.
-                if is_denied(member.path, allow_keys=allow_keys):
-                    raise BackupCreateError(
-                        f"Refusing to archive excluded path {member.path!r} "
-                        "(key material / secrets must never enter a backup set)"
-                    )
-                tar.add(stage / member.path, arcname=member.path)
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+        created = True
+        with os.fdopen(fd, "wb") as raw:
+            with tarfile.open(fileobj=raw, mode="w:gz") as tar:
+                tar.add(manifest_path, arcname=MANIFEST_NAME)
+                if dsse_path is not None:
+                    tar.add(dsse_path, arcname=MANIFEST_DSSE_NAME)
+                for member in members:
+                    # Defense in depth: the deny-filter already ran at collection
+                    # time; refuse to archive a denied path no matter how it got in.
+                    # ``allow_keys`` tracks the manifest's includes_keys (ADR-0216
+                    # D4): only opted-in external key members may pass.
+                    if is_denied(member.path, allow_keys=allow_keys):
+                        raise BackupCreateError(
+                            f"Refusing to archive excluded path {member.path!r} "
+                            "(key material / secrets must never enter a backup set)"
+                        )
+                    tar.add(stage / member.path, arcname=member.path)
+            raw.flush()
+            os.fsync(raw.fileno())
+        os.replace(tmp_path, archive_path)
+        created = False
+        fsync_dir(archive_path.parent)
     except OSError as exc:
         raise BackupCreateError(f"Cannot write backup archive {archive_path}: {exc}") from exc
+    finally:
+        if created:
+            tmp_path.unlink(missing_ok=True)

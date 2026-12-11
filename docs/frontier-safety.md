@@ -54,7 +54,10 @@ Every `nova safety` output prints it, and the code enforces it:
   alignment-signal objects are capped at 512 characters.
 - **No duplication of guardrail decisions.** When a control-protocol monitor also acted as an
   input/output guardrail, reference that `facets.safety` decision by digest via
-  `guardrail_decision_ref`; inlining its fields raises `GuardrailDuplicationError`.
+  `guardrail_decision_ref`; inlining its fields raises `GuardrailDuplicationError`. A
+  `facets.safety` decision's own `decision_inputs_digest` must be a canonical `sha256:<64 hex>`
+  digest (use `digest_inputs()`); anything else raises `InvalidDigestError`. Its `score` is a
+  finite number or absent; NaN or infinity is refused.
 
 ## Recording from an integration
 

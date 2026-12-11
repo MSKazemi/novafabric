@@ -18,9 +18,26 @@ spec:
         app.kubernetes.io/name: novafabric
         app.kubernetes.io/component: gateway-collector
     spec:
+      # The collector never calls the Kubernetes API.
+      automountServiceAccountToken: false
+      # Non-root, no privilege escalation, no capabilities: the collector only
+      # listens on unprivileged ports (4317, 4318, 8888) and reads its config
+      # and TLS material from read-only mounts.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: collector
           image: ghcr.io/mskazemi/novafabric-collector:latest
+          securityContext:
+            allowPrivilegeEscalation: false
+            privileged: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           ports:
             - name: grpc
               containerPort: 4317
@@ -46,6 +63,7 @@ spec:
             - name: collector-config
               mountPath: /etc/otelcol/collector.yaml
               subPath: collector.yaml
+              readOnly: true
             - name: novaseal-mtls
               mountPath: /etc/novaseal/tls
               readOnly: true

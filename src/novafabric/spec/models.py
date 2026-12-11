@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import math
 import re
 from enum import Enum
 from typing import Annotated, Any, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 
 class AssetType(str, Enum):
@@ -24,6 +25,32 @@ class AssetStatus(str, Enum):
     staging = "staging"
     production = "production"
     archived = "archived"
+
+
+def _reject_nonfinite(value: Any, field: str) -> Any:
+    """Return *value*, or raise naming the first NaN/infinity anywhere inside it.
+
+    A spec is stored with ``model_dump_json()``, which writes a non-finite float as
+    ``null``: a declared ``.nan`` would be recorded (and digested into
+    ``spec_sha256``) as a different value without a word. Walked iteratively, so
+    nesting depth cannot exhaust the stack; each container is visited once.
+    """
+    stack: list[tuple[Any, str]] = [(value, field)]
+    seen: set[int] = set()
+    while stack:
+        node, path = stack.pop()
+        if isinstance(node, float) and not math.isfinite(node):
+            raise ValueError(
+                f"{path} is {node!r}; a spec value must be a finite number "
+                "(JSON has no NaN or infinity, and it would be stored as null)"
+            )
+        if isinstance(node, (dict, list, tuple)):
+            if id(node) in seen:
+                continue
+            seen.add(id(node))
+            items = node.items() if isinstance(node, dict) else enumerate(node)
+            stack.extend((child, f"{path}[{key!r}]") for key, child in items)
+    return value
 
 
 class _StrictSpecModel(BaseModel):
@@ -73,6 +100,13 @@ class BaseAssetSpec(_StrictSpecModel):
         ),
     )
 
+    @field_validator("extensions")
+    @classmethod
+    def _finite_extensions(cls, v: dict[str, Any]) -> dict[str, Any]:
+        # "Kept verbatim" (above) does not hold for a NaN, which is stored as null.
+        _reject_nonfinite(v, "extensions")
+        return v
+
     @field_validator("version")
     @classmethod
     def validate_semver(cls, v: str) -> str:
@@ -94,7 +128,7 @@ class ModelSpec(BaseAssetSpec):
 class AgentModelRef(_StrictSpecModel):
     provider: str
     name: str
-    temperature: float | None = None
+    temperature: float | None = Field(default=None, allow_inf_nan=False)
 
 
 class AgentSpecFields(_StrictSpecModel):
@@ -104,6 +138,11 @@ class AgentSpecFields(_StrictSpecModel):
     policies: list[Any]
     evals: list[str] = Field(min_length=1)
     memory: dict[str, Any] | None = None
+
+    @field_validator("prompts", "policies", "memory")
+    @classmethod
+    def _finite_values(cls, v: Any, info: ValidationInfo) -> Any:
+        return _reject_nonfinite(v, f"spec.{info.field_name}")
 
 
 class AgentSpec(BaseAssetSpec):

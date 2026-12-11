@@ -370,6 +370,12 @@ class SubjectEnvelopeStage:
             data, file_mode = _read(root, filename)
             raw = data.decode("utf-8")
             obj = json.loads(raw) if as_json else yaml.safe_load(raw)
+            if isinstance(obj, str):
+                # A file that parses to one bare string (the capsule is untrusted by
+                # now: a rewritten env.lock, say) used to be skipped unscanned, so
+                # its PII stayed in plaintext with no error. Protect it as text.
+                self._text(root, filename, run_id, errors, mask_only)
+                return
             if not isinstance(obj, (dict, list)):
                 return
 
@@ -393,6 +399,48 @@ class SubjectEnvelopeStage:
                 _rewrite(root, filename, text, file_mode)
         else:
             self._text(root, filename, run_id, errors, mask_only)
+
+    def _walk_event(
+        self, obj: Any, path: str, apply: Callable[[str, str], str]
+    ) -> tuple[Any, bool]:
+        """:func:`_walk` for one event record, plus numbers that spell the subject id.
+
+        ``_walk`` hands only strings to *apply*, so a subject id that is a number
+        (``--pii-subject 4815162342``) written as a JSON number
+        (``{"customer_id": 4815162342}``) stayed in plaintext with no manifest entry
+        and no error: the stage reported nothing to protect without having looked.
+        A number whose JSON text *equals* the subject id is now protected like the
+        same digits in a string, which turns it into a token string. Other numbers
+        are left alone, so counts and timestamps keep their type. Only event
+        streams take this path; NovaFabric's own typed metadata (``capsule.yaml``,
+        ``file-effects.json``) does not.
+        """
+        if isinstance(obj, bool):
+            return obj, False
+        if isinstance(obj, (int, float)):
+            text = json.dumps(obj)
+            if len(self._subject_id) < _MIN_LITERAL_SUBJECT or text != self._subject_id:
+                return obj, False
+            new = apply(path, text)
+            return (new, True) if new != text else (obj, False)
+        if isinstance(obj, dict):
+            out: dict[Any, Any] = {}
+            changed = False
+            for key, val in obj.items():
+                child = f"{path}.{key}" if path else str(key)
+                new_val, val_changed = self._walk_event(val, child, apply)
+                out[key] = new_val
+                changed = changed or val_changed
+            return (out if changed else obj), changed
+        if isinstance(obj, list):
+            items: list[Any] = []
+            changed = False
+            for i, val in enumerate(obj):
+                new_val, val_changed = self._walk_event(val, f"{path}[{i}]", apply)
+                items.append(new_val)
+                changed = changed or val_changed
+            return (items if changed else obj), changed
+        return _walk(obj, path, apply)
 
     def _jsonl(
         self, root: Path, filename: str, run_id: str, errors: list[dict[str, Any]],
@@ -422,7 +470,7 @@ class SubjectEnvelopeStage:
                 locator = f"{filename}#L{_n}" + (f" {p}" if p else "")
                 return self._protect(v, locator, run_id, errors, mask_only=mask_only)
 
-            new_obj, changed = _walk(obj, "", apply)
+            new_obj, changed = self._walk_event(obj, "", apply)
             if changed:
                 out.append(json.dumps(new_obj) + ("\n" if line.endswith("\n") else ""))
                 changed_any = True

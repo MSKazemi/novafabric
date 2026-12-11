@@ -53,6 +53,7 @@ from novafabric.retention.models import (
     SweepOptions,
 )
 from novafabric.retention.windows import compute_due_at
+from novafabric.storage._retention import _read_policy_text
 
 log = logging.getLogger(__name__)
 
@@ -82,12 +83,16 @@ def load_bindings(policy_path: Path) -> list[RetentionBinding]:
     A missing file or absent ``bindings:`` block yields ``[]`` — a registry
     with no bindings is swept for nothing (ADR-0134 D8).
 
+    The file is read like every other policy reader (non-blocking, regular files
+    only, size-capped), so a FIFO or device there refuses instead of hanging.
+
     Raises:
         ValueError: if the file exists but a binding is malformed.
+        RetentionPolicyFileError: the entry is not a regular file, or too large.
     """
     if not policy_path.exists():
         return []
-    data = yaml.safe_load(policy_path.read_text())
+    data = yaml.safe_load(_read_policy_text(policy_path))
     if not isinstance(data, dict):
         return []
     raw = data.get("bindings") or []
@@ -111,10 +116,11 @@ def load_sweep_options(policy_path: Path) -> SweepOptions:
 
     Raises:
         ValueError: if the file sets a switch to a value of the wrong type.
+        RetentionPolicyFileError: the entry is not a regular file, or too large.
     """
     if not policy_path.exists():
         return SweepOptions()
-    data = yaml.safe_load(policy_path.read_text())
+    data = yaml.safe_load(_read_policy_text(policy_path))
     if not isinstance(data, dict):
         return SweepOptions()
     try:

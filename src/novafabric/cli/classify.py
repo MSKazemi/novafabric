@@ -188,7 +188,7 @@ def classify_run(
     """
     if input is not None:
         if not input.exists():
-            console.print(f"[red]x[/red] File not found: {escape(str(input))}")
+            console.print(f"[red]x[/red] File not found: {escape(str(input))}", soft_wrap=True)
             raise typer.Exit(code=2)
         try:
             raw = input.read_bytes()
@@ -345,7 +345,9 @@ def from_capsule(
     """
     capsule_dir = _resolve_capsule(capsule_id, data_dir)
     if not capsule_dir.exists():
-        console.print(f"[red]x[/red] Capsule directory not found: {escape(str(capsule_dir))}")
+        console.print(
+            f"[red]x[/red] Capsule directory not found: {escape(str(capsule_dir))}", soft_wrap=True
+        )
         raise typer.Exit(code=2)
 
     # Present but unusable (a link, FIFO, directory): CapsuleRequiredFileError
@@ -354,7 +356,9 @@ def from_capsule(
         capsule_dir / "capsule.yaml", operation="nova classify"
     )
     if manifest_text is None:
-        console.print(f"[red]x[/red] capsule.yaml not found in: {escape(str(capsule_dir))}")
+        console.print(
+            f"[red]x[/red] capsule.yaml not found in: {escape(str(capsule_dir))}", soft_wrap=True
+        )
         raise typer.Exit(code=2)
 
     manifest = _load_yaml(manifest_text, "capsule.yaml")

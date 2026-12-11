@@ -143,7 +143,7 @@ follows one. They all share one module (`novafabric._capsule_fs`):
   over the remaining files. The CLI prints one `error:` line and exits 2 (`nova
   score submit` reports `capsule_unusable`, exit 2; `nova consent attest` exits
   1, and `nova consent verify-attestation` reports the root check as failed,
-  exit 1, not stale). `nova serve` answers 422, also for the evidence cart even
+  exit 1, not stale — for a capsule file that cannot be read, too). `nova serve` answers 422, also for the evidence cart even
   with `accept_unresolved`, so a linked capsule never becomes a recorded
   omission. Server-mode score submission answers 409. In `nova experiment run`
   the item is recorded as an error, with no score. Each file is opened with
@@ -243,7 +243,13 @@ follows one. They all share one module (`novafabric._capsule_fs`):
   signed manifest, `tampered_entries` in `capture-health.json`, and a skipped
   `<path>#tampered` target (`skip_reason: "stream_tampered: ..."`) in
   `redaction-proof.json` (the first 1,000 entries are listed one by one; the
-  summary always gives the total). Every later write is an atomic rename or an
+  summary always gives the total). A directory the capture user cannot open,
+  list or search (a `0700` directory under another uid, say) is not swept
+  either. It is not counted as tampering, but the check is then **partial**:
+  `metadata.capture_sweep_partial` in the signed manifest names it, and no
+  capsule with an unchecked directory is recorded as untampered. That key is a
+  warning; `nova verify` and `nova validate` do not fail on it. Every later
+  write is an atomic rename or an
   `O_NOFOLLOW` append, and every later read is a no-follow, non-blocking open,
   so an entry planted *after* the sweep (by a process the workload left
   running, which only the local runner allows) is refused or replaced, never
@@ -350,8 +356,8 @@ the portable Agent Card and the Task/Message/Artifact mapping (ADR-0149). The
 | Module | Capsule facet | Records | ADR |
 |---|---|---|---|
 | `novafabric.a2a` | `a2a_messages` | Multi-agent A2A messages & handoffs — the wire between agents. Distinct from the `novafabric.adapters.a2a` capture-time SDK adapter, which is a separate subsystem. | ADR-0142 |
-| `novafabric.settlement` | `settlement` | Agentic-commerce settlement provenance — mandate reconciliation, finality, and non-repudiation binding (P1/P2), plus the agent-to-agent payment-provenance chain walked offline by `nova settlement chain` (each `parent_hop` must resolve to an earlier hop; no forks, no FX between hops), negotiated-agreement evidence (`agreement_ref`, `terms_digest`, `parties`) and invoice/receipt binding (`matches_settlement` against the finality record; `unbound: true` when the document does not resolve) — P3, experimental. Amounts are integer minor units, never floats. Never processes payments, holds/moves funds, or decides a dispute. | ADR-0163 |
-| `novafabric.embodied` | `embodied` | Embodied / cyber-physical agent evidence — declared sensor streams and actuation records (P1), plus the declared ODD with observed excursions (`verdict` always null) and the perception→actuation trajectory chain, walked offline by `nova embodied trajectory verify` (P2, experimental), plus sim-to-real lineage (`unbound: true` when the sim policy does not resolve), pseudonymous teleop handoffs and per-clock-domain timing evidence (`nova embodied sim2real show|verify`, `teleop list`, `timing show` — P3, experimental). Stores references, digests, and counts only (never frames, point clouds, audio, or control credentials); never in a control path. | ADR-0162 |
+| `novafabric.settlement` | `settlement` | Agentic-commerce settlement provenance — mandate reconciliation, finality, and non-repudiation binding (P1/P2), plus the agent-to-agent payment-provenance chain walked offline by `nova settlement chain` (each `parent_hop` must resolve to an earlier hop; no forks, no FX between hops), negotiated-agreement evidence (`agreement_ref`, `terms_digest`, `parties`; terms with no single canonical JSON form — a float, a lone surrogate, an over-long integer — are refused, never hashed) and invoice/receipt binding (`matches_settlement` against the finality record; `unbound: true` when the document does not resolve) — P3, experimental. Amounts are integer minor units, never floats. Never processes payments, holds/moves funds, or decides a dispute. | ADR-0163 |
+| `novafabric.embodied` | `embodied` | Embodied / cyber-physical agent evidence — declared sensor streams and actuation records (P1), plus the declared ODD with observed excursions (`verdict` always null) and the perception→actuation trajectory chain, walked offline by `nova embodied trajectory verify` (P2, experimental), plus sim-to-real lineage (`unbound: true` when the sim policy does not resolve), pseudonymous teleop handoffs and per-clock-domain timing evidence (`nova embodied sim2real show|verify`, `teleop list`, `timing show` — P3, experimental). Stores references, digests, and counts only (never frames, point clouds, audio, or control credentials); never in a control path. An actuation counts as confirmed (`is_confirmed`) only when its action-receipt was resolved and its digest verified; an asserted, unchecked receipt is `unverified`. | ADR-0162 |
 | `novafabric.science` | `science_provenance` | Scientific-reproducibility / research-integrity provenance as a verifiable DAG of research steps. Never runs experiments or adjudicates validity. | ADR-0164 |
 | `novafabric.memstore` | `memstore_mutation` | Persistent-knowledge / organisational-memory governance — an append-only ledger of who changed which shared-KB entry and when (store-external); P2 adds an `access` block (which agent read/wrote which entry, `contained:false` as out-of-scope *evidence*, never enforcement) and cross-run derivation (a read traced to the write that seeded it) — `nova memstore`, experimental. Distinct from the [`nova memory`](cli-reference.md) capture feature. | ADR-0171 |
 | `novafabric.retrieval` | `fetch_provenance` (+ source pinning) | Retrieval-source authority & knowledge provenance — what an external retriever or the agent fetched, and whether a pinned source still matches (`pin_status`: `match`, `mismatch`, `unpinned`, or `unverifiable` for a pin that is not a `sha256:` digest — never reported as a mismatch). Never fetches, crawls, or ranks. | ADR-0153 |
@@ -377,7 +383,7 @@ were missing under capture (**works today**). It patches:
 - **requests** — `requests.Session.send`, same URL-registry classification (v0.5; RFC-0001 Option C wire-level layer). Covers LangChain HTTP adapters, LlamaIndex REST clients, and any SDK that ships over `requests`.
 - **aiohttp** — `aiohttp.ClientSession._request`, async wire-level capture (v0.6 / C-3.1). Records the request, **not the response** (the record carries `io.novafabric.response_not_recorded`). Catches LangChain async paths, FastAPI agents, streaming-first SDKs.
 - **urllib.request** — **not recorded** (experimental count only). A `POST` to a URL-registry model host is counted as a dropped `model-calls.jsonl` record in `capture-health.json`, `replayability.json` says `partial` (`model_call_not_recorded`) and `nova capture` says so. `http.client` used directly is not seen.
-- **urllib3** — `urllib3.connectionpool.HTTPConnectionPool.urlopen`, lowest-tier wire-level capture (v0.6 / C-3.2). Sits below `requests` and `boto3`; transitively covers AWS Bedrock and any SDK that uses `urllib3` directly. Layered with the higher hooks via a context-local guard so a single `requests` call records exactly once. For Bedrock `Converse` / `ConverseStream` it also records the response (copied as botocore reads it), and mocked replay serves those calls back at this layer (**experimental**; see [replay modes](architecture/replay-modes.md)). A Bedrock endpoint set with `AWS_ENDPOINT_URL_BEDROCK_RUNTIME` / `AWS_ENDPOINT_URL_BEDROCK` is detected at call time.
+- **urllib3** — `urllib3.connectionpool.HTTPConnectionPool.urlopen`, lowest-tier wire-level capture (v0.6 / C-3.2). Sits below `requests` and `boto3`; transitively covers AWS Bedrock and any SDK that uses `urllib3` directly. Layered with the higher hooks via a context-local guard so a single `requests` call records exactly once. For Bedrock `Converse` / `ConverseStream` it also records the response (copied as botocore reads it), and mocked replay serves those calls back at this layer (**experimental**; see [replay modes](architecture/replay-modes.md)). A Bedrock endpoint set with `AWS_ENDPOINT_URL_BEDROCK_RUNTIME` / `AWS_ENDPOINT_URL_BEDROCK` is detected at call time. The model id in the request path is read for bare ids, cross-region inference profiles (`us.anthropic.…`, `global.…`) and model or inference-profile ARNs alike.
 - **MCP (Model Context Protocol)** — `mcp.client.session.ClientSession.call_tool`, recording every tool invocation as a `tool-calls.jsonl` entry with `transport=mcp` and a synthesized JSON-RPC envelope (v0.5; ADR-0015 §Primary). A result the server marks `isError: true` — how MCP reports a failing tool — is recorded as `status: error` with `error.type: McpToolError` and the result kept; mocked replay returns that result, as the original call did (releases up to v0.107.0 recorded it as a success). The same holds for `nova mcp-proxy`. **Works today — fail-open:** the hooked call returns, or raises, exactly what the un-hooked call would have. If the record cannot be built or written (a full disk, a removed capsule directory, a response object whose attributes raise), the record is dropped — never reported as a tool error — and the workload continues. The loss is counted (`MCPHook.dropped_records` and the capture's in-process drop counter) and logged once as a structured warning (`nova_event=capture.record_dropped`, exception type only). Under `nova capture` the hook runs in the workload's own process; that process hands its drop counts to `nova capture` when it exits, and they land in the capsule's `capture-health.json` under `sources.workload` (a process that ends with `os._exit` or is killed hands off nothing).
 - **Third-party plugins** — any class registered under the `novafabric.hooks` entry-point group is auto-discovered alongside the built-ins (v0.5.x experimental; RFC-0001 §Detailed design — Option C). Plugin authors: see [`docs/integrations/writing-a-hook-plugin.md`](integrations/writing-a-hook-plugin.md).
 
@@ -396,7 +402,9 @@ through `io.novafabric.logical_call_id`, and every count — `model_call_count`,
 `nova cost`, `nova diff`, replay counters, `nova query`, the dashboard — counts
 logical calls only (ADR-0305, works today). A capsule captured before this marker
 existed is read with the same rule: readers recognise the old wire-plus-SDK duplicate
-shape. See [Model-call record roles](architecture/run-capsule.md#model-call-record-roles).
+shape. A line that does not parse (including one nested deeper than the JSON
+decoder allows) still counts as one call and is skipped by readers that need
+records. See [Model-call record roles](architecture/run-capsule.md#model-call-record-roles).
 
 **A hook never changes what the call does (works today; ADR-0021).** In particular:
 
@@ -1031,7 +1039,9 @@ attention, not calibrated importance, and degrade honestly when a data source
 ## OpenLineage Integration
 
 NovaFabric emits [OpenLineage](https://openlineage.io) 2.0.2 events from
-capsules. Events are typed as `START` and `COMPLETE` (or `FAIL`).
+capsules. Events are typed as `START` and `COMPLETE` (or `FAIL`). The capsule's
+`exit_code` decides, or its `status` when it has no exit code; a capsule with
+neither ends in `OTHER`, never in `COMPLETE`.
 
 Events can be emitted:
 

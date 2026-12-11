@@ -66,7 +66,7 @@ _AAD_DOMAIN = b"novafabric/pii-envelope/v1\n"
 _NONCE_BYTES = 12
 _GROUP = 16
 
-#: Placeholders a reader renders instead of plaintext. Never raises on any of them.
+#: Placeholders a reader renders instead of plaintext (see :func:`render_value`).
 ERASED = "[erased]"
 TAMPERED = "[tampered]"
 LOCKED = "[encrypted]"
@@ -298,7 +298,13 @@ def render_value(
     """Replace every envelope token in *text* with its plaintext or a placeholder.
 
     ``[erased]`` (subject's DEK gone), ``[tampered]`` (authentication failed) or
-    ``[encrypted]`` (this reader holds no key access). Never raises.
+    ``[encrypted]`` (this reader holds no key access). A malformed or tampered
+    token never raises; it renders ``[tampered]``.
+
+    Raises:
+        sqlite3.Error: the keyring's DEK store could not be read (the key
+            database locked past its timeout, or corrupt). Not caught here, so
+            a key store that fails to open is never shown as ``[erased]``.
     """
     if "[NFPII:" not in text:
         return text
@@ -364,6 +370,13 @@ def read_capsule_file(
 
     JSONL → list of records, YAML → the parsed document, anything else → text. Uses
     the same walk and locators as the capture stage, so field paths line up.
+
+    Raises:
+        OSError: the file cannot be read.
+        UnicodeDecodeError: a JSONL or YAML file, or a file holding NUL bytes, is
+            not valid UTF-8.
+        yaml.YAMLError: a YAML file does not parse.
+        sqlite3.Error: as for :func:`render_value`.
     """
     import yaml
 

@@ -276,6 +276,12 @@ namespace/pod/node (`host.kubernetes`); pinning `docker run` to the resolved dig
 detecting a moved tag; and node names in clear, which needs an owner decision because the
 manifest carries no hostname today.
 
+**Durable background jobs, next surfaces** (ADR-0242). `nova jobs list` and `nova jobs status`
+read the job store (experimental, read-only); `nova jobs cancel` cancels a queued or running job
+(experimental, cooperative: the worker is not signalled). Not yet: the `/v0/jobs`
+routes, `job.*` events and `nova_jobs_*` metrics (D5), the Postgres backend (D1), and moving
+erasure and other in-process work onto the service.
+
 Broad federation · distributed identity · the 2027 programmes below. Each has accepted
 ADRs; none has a target version. See [the decisions index](docs/decisions.md).
 
@@ -1158,11 +1164,15 @@ Sequenced into five waves **W11–W15** (continuing W1–W10):
 
 | Wave | Clusters (ADRs) | Features | Status |
 |---|---|---|---|
-| **W11 — Provenance into the run** | E1 training/model-provenance (0152) · E2 retrieval-source authority (0153) | NF-201–220 | future design — **ADRs 0152/0153 accepted 2026-07-13** (`/mska-approve`); build unblocked, nothing shipped |
-| **W12 — Integrity & investigation** | E3 eval/benchmark integrity (0154) · E4 DFIR/forensics/chain-of-custody (0155) | NF-221–240 | future design — **ADRs accepted** (2026-07-13, /mska-approve) · **0154 NF-224 `nova eval inter-rater` experimental** (unreleased: Krippendorff's alpha + reliability tier over a capsule's human scores, report only; the `inter_rater` facet stays future design) |
+| **W11 — Provenance into the run** | E1 training/model-provenance (0152) · E2 retrieval-source authority (0153) | NF-201–220 | future design — **ADRs 0152/0153 accepted 2026-07-13** (`/mska-approve`); build unblocked · **0152 P1/P2 library shipped** (`model_provenance` facet, checkpoint chain, fingerprint pin) · **`nova model chain show|verify` experimental** (unreleased: read-only walk + recorded-head check; `provenance`/`fingerprint`/`rlhf`/`reconcile` verbs stay planned) |
+| **W12 — Integrity & investigation** | E3 eval/benchmark integrity (0154) · E4 DFIR/forensics/chain-of-custody (0155) | NF-221–240 | future design — **ADRs accepted** (2026-07-13, /mska-approve) · **0154 NF-224 `nova eval inter-rater` experimental** (unreleased: Krippendorff's alpha + reliability tier over a capsule's human scores, report only; the `inter_rater` facet stays future design) · **0154 NF-226 `nova eval dataset-version verify` experimental** (unreleased: walks a supplied version-chain document, flags a split swap, checks Ed25519 entry signatures with `--public-key`; the `dataset_version_integrity` capsule facet stays future design) |
 | **W13 — Reach & ecosystem** | E5 third-party verifier/consumer ecosystem (0156) · E6 edge/on-device/offline (0157) | NF-241–260 | future design — **ADRs accepted** (2026-07-13, /mska-approve) |
 | **W14 — Reporting & regulated sectors** | E7 responsible-AI/ESG (0158) · E8 finance evidence pack (0159) · E9 healthcare evidence pack (0160) | NF-261–290 | future design — **ADRs accepted** (2026-07-13, /mska-approve) · **0159: NF-276 `nova export-model-independence` + NF-277 `nova export-retention` experimental** (2026-09-24, v0.102.0) |
 | **W15 — Data governance at fleet scale** | E10 data-governance & subject-rights at scale (0161) | NF-291–300 | future design — **ADRs accepted** (2026-07-13, /mska-approve) |
+
+W12 progress: **NF-230** `nova eval suite-chain verify` is **experimental** (unreleased) — it verifies a
+suite-provenance document (suite → tasks → scorers, digests re-hashed, scores walked to their scorer);
+the `facets.eval_suite_provenance` capsule facet and its sealing remain future design.
 
 All slices are **additive and optional** (`facets` / `nova export-*`; no Run Capsule / Asset Spec / CLI
 break), **record-only** (NovaFabric records/assembles/exports evidence — it never trains, serves,

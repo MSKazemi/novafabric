@@ -200,7 +200,8 @@ class RollupConservation(BaseModel):
     Identity (always true by construction, re-checked): ``run_total_cost ==
     root_subtree_cost + unchained_cost + unattributed_cost`` whenever a run
     total exists. ``ok`` is the spec's claim — the delegation roots account for
-    the *whole* run total, exactly.
+    the *whole* run total, exactly, and nothing is attributed beyond it
+    (``unattributed_cost`` is never negative when ``ok``).
     """
 
     model_config = ConfigDict(frozen=True)
@@ -650,6 +651,19 @@ def build_rollup(chains: list[list[GrantEdge]], facet: CostAttributionFacet) -> 
         if facet.run_total.cost is not None:
             run_total = _to_major(facet.run_total.cost.amount_minor, facet.run_total.cost.currency)
             unattributed = run_total - root_sum - unchained_sum
+            if unattributed < 0:
+                # The agents hold more than the run spent. The facet's own
+                # conservation block (re-checked below) may be absent, so this
+                # is checked here from the amounts themselves.
+                findings.append(
+                    RollupFinding(
+                        code="attribution_not_conserved",
+                        detail=(
+                            f"agents are attributed {-unattributed} {currency} more than the "
+                            f"run total {run_total}; parts exceed the whole"
+                        ),
+                    )
+                )
         else:
             findings.append(
                 RollupFinding(
@@ -666,7 +680,14 @@ def build_rollup(chains: list[list[GrantEdge]], facet: CostAttributionFacet) -> 
             )
         )
 
-    ok = run_total is not None and root_sum == run_total
+    # Roots equal to the run total are not "exact" when unchained agents hold
+    # cost on top: unattributed is then negative and the parts exceed the whole.
+    ok = (
+        run_total is not None
+        and root_sum == run_total
+        and unattributed is not None
+        and unattributed >= 0
+    )
     conservation = RollupConservation(
         currency=currency,
         roots=roots,

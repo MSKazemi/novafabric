@@ -39,7 +39,7 @@ import re
 from pathlib import Path
 from typing import Sequence
 
-from novafabric._capsule_fs import CapsuleEntryError
+from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file
 from novafabric.eval.card import EvalCard, card_digest
 from novafabric.eval.dataset_provenance import DatasetProvenanceFacet, write_facet
 from novafabric.eval.experiment import (
@@ -97,18 +97,44 @@ def render_command(command: Sequence[str], item: DatasetItem) -> list[str]:
     return [_PLACEHOLDER_RE.sub(lambda m: values[m.group(1)], arg) for arg in command]
 
 
-def _capsule_stdout(capsule_dir: Path) -> str:
-    path = capsule_dir / "outputs" / "stdout.txt"
-    if not path.exists():
+#: Largest recorded stdout the exact-match scorer reads. A larger one is refused
+#: (``CapsuleFileTooLargeError``) and the item is recorded as an error, never read
+#: whole into memory.
+_MAX_SCORED_STDOUT_BYTES = 64 * 1024 * 1024
+
+
+def _capsule_stdout(capsule_dir: Path) -> str | None:
+    """The capsule's recorded stdout as text; ``None`` when it is not UTF-8.
+
+    Capture stores the workload's stdout as raw bytes, so a workload that prints
+    a non-UTF-8 byte raised ``UnicodeDecodeError`` here and aborted the whole
+    experiment. A link, FIFO or over-size file raises ``CapsuleEntryError``
+    (handled by the caller as an errored item); a missing file is empty output.
+    """
+    try:
+        raw = read_capsule_file(
+            capsule_dir,
+            "outputs/stdout.txt",
+            operation="experiment exact-match scoring",
+            max_bytes=_MAX_SCORED_STDOUT_BYTES,
+        )
+    except FileNotFoundError:
         return ""
-    return path.read_text(encoding="utf-8")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
 
 
 def _score_exact_match(capsule_dir: Path, run_id: str, item: DatasetItem, metric: str) -> Score:
-    """Boolean exact-match Score over the capsule's recorded stdout (zero-token)."""
+    """Boolean exact-match Score over the capsule's recorded stdout (zero-token).
+
+    Output that is not UTF-8 text cannot equal the expected text: it scores False.
+    """
     from novafabric.evidence.merkle import capsule_merkle_root
 
-    passed = _capsule_stdout(capsule_dir).strip() == (item.expected or "").strip()
+    stdout = _capsule_stdout(capsule_dir)
+    passed = stdout is not None and stdout.strip() == (item.expected or "").strip()
     return Score(
         subject=capsule_merkle_root(capsule_dir),
         subject_kind="capsule",

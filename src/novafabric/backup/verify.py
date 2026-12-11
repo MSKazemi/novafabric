@@ -21,6 +21,7 @@ import binascii
 import hashlib
 import json
 import tarfile
+import zlib
 from pathlib import Path
 
 from cryptography import x509
@@ -45,6 +46,18 @@ class SignerKeyError(ValueError):
 _MAX_SIGNER_KEY_BYTES = 1 << 20
 
 _FINGERPRINT_PREFIX = "sha256:"
+
+#: What reading a damaged ``.tar.gz`` can raise. ``tarfile`` wraps most damage in
+#: ``TarError``, but a truncated gzip stream (an interrupted copy, a full disk)
+#: raises ``EOFError``, corrupt deflate data can raise ``zlib.error``, and an
+#: unreadable file raises ``OSError``. Each used to escape as a traceback from
+#: ``nova backup verify`` and ``nova restore``.
+_ARCHIVE_READ_ERRORS: tuple[type[BaseException], ...] = (
+    tarfile.TarError,
+    EOFError,
+    zlib.error,
+    OSError,
+)
 
 
 def verify_backup(path: Path, *, signer_key: str | None = None) -> VerifyResult:
@@ -97,7 +110,7 @@ def verify_backup(path: Path, *, signer_key: str | None = None) -> VerifyResult:
                     )
 
             signature_verified = _verify_signature(tar, manifest, errors, signers)
-    except tarfile.TarError as exc:
+    except _ARCHIVE_READ_ERRORS as exc:
         raise BackupVerifyError(f"Cannot read backup archive {path}: {exc}") from exc
 
     signer_pinned: bool | None = None
@@ -217,7 +230,7 @@ def read_manifest(path: Path) -> BackupManifest:
     try:
         with tarfile.open(path, "r:gz") as tar:
             return _read_manifest(tar, path)
-    except tarfile.TarError as exc:
+    except _ARCHIVE_READ_ERRORS as exc:
         raise BackupVerifyError(f"Cannot read backup archive {path}: {exc}") from exc
 
 
@@ -227,8 +240,12 @@ def _read_manifest(tar: tarfile.TarFile, path: Path) -> BackupManifest:
         raise BackupVerifyError(f"Backup set {path} has no {MANIFEST_NAME}")
     try:
         data = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise BackupVerifyError(f"{MANIFEST_NAME} is not valid JSON: {exc}") from exc
+    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError) as exc:
+        # json.loads on bytes raises UnicodeDecodeError, not JSONDecodeError,
+        # for bytes that are not UTF-8; deeply nested arrays raise RecursionError.
+        raise BackupVerifyError(
+            f"{MANIFEST_NAME} is not valid UTF-8 JSON: {type(exc).__name__}: {exc}"
+        ) from exc
     try:
         # Closed schema: BackupManifest forbids unknown keys, per the spec.
         return BackupManifest.model_validate(data)

@@ -307,28 +307,43 @@ def _find_cycle(edges: dict[str, list[str]], remaining: Iterable[str]) -> list[s
     the node count — because a corrupt case is exactly the input that would blow
     a recursive walk's stack, and this code runs inside offline verifiers on
     capsules they did not produce (the repo's bounded-recursion rule).
+
+    The walk follows **parents**, not children. Every node Kahn's algorithm
+    left behind keeps at least one parent that was also left behind — that is
+    why its in-degree never reached zero — so walking up from any of them must
+    revisit a node. Walking *down* gave no such guarantee: a rejected node can
+    sit below a cycle without being on one (a solution supported only by a node
+    on the cycle), and the old child walk dead-ended there and reported a "cycle"
+    of nodes that are not on any cycle.
+
+    The cycle is reported in ``supported_by`` order, starting from its smallest
+    id, so the same cycle is always named the same way.
     """
     remaining_set = set(remaining)
+    parents: dict[str, list[str]] = {n: [] for n in remaining_set}
+    for parent in remaining_set:
+        for child in edges.get(parent, []):
+            if child in remaining_set:
+                parents[child].append(parent)
     start = min(remaining_set)  # min, not next(iter(...)): deterministic reporting
     path: list[str] = []
     seen: dict[str, int] = {}
     current = start
-    for _ in range(len(edges) + 1):
+    for _ in range(len(remaining_set) + 1):
         if current in seen:
-            # Trim the lead-in: report the cycle itself, not the walk that
-            # happened to reach it.
-            return [*path[seen[current] :], current]
+            # Trim the lead-in, then turn the parent walk into supported_by order.
+            nodes = path[seen[current] :][::-1]
+            first = nodes.index(min(nodes))
+            nodes = nodes[first:] + nodes[:first]
+            return [*nodes, nodes[0]]
         seen[current] = len(path)
         path.append(current)
-        # Only children still in `remaining` lead back into a cycle; picking the
-        # lexicographically smallest keeps the reported path deterministic.
-        children = sorted(c for c in edges.get(current, []) if c in remaining_set)
-        if not children:
+        ups = parents.get(current, [])
+        if not ups:
             break
-        current = children[0]
-    # Unreachable for a graph Kahn's algorithm left behind (every such node has
-    # at least one unresolved parent, so the walk cannot terminate before
-    # revisiting), but returning the path is better than raising here.
+        current = min(ups)  # smallest id: deterministic reporting
+    # Unreachable for a graph Kahn's algorithm left behind (see above), but
+    # returning the path is better than raising here.
     return path
 
 

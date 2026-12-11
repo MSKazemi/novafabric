@@ -578,7 +578,11 @@ def verify_export_manifest(
 
     members_ok = 0
     for member in manifest.members:
-        data = dest.get_blob(member.content_hash)
+        try:
+            data = dest.get_blob(member.content_hash)
+        except Exception as exc:  # noqa: BLE001 — S3 clients raise their own types
+            problems.append(f"member unreadable: {member.capsule_id} ({type(exc).__name__})")
+            continue
         if data is None:
             problems.append(f"member missing at dest: {member.capsule_id} ({member.content_hash})")
             continue

@@ -38,8 +38,15 @@ NF-084 did not establish:
   is neither that hop's ``granter`` nor the chain root's ``granter`` (see
   :func:`principal_matches`); NF-084's recorded walk state is still surfaced
   in ``walk_ok`` / ``broken_hop``, but the binding is a defect;
-- ``established`` — NF-084 recorded ``walk_ok: true`` and ``broken_hop: null``
-  and the principal matches.
+- ``no_principal`` — :func:`resolve_hop` was given no ``principal_ref``, so
+  whose authority the hop carries was not checked; a defect for the same
+  reason, with the NF-084 walk state still surfaced;
+- ``grantee_mismatch`` — the hop's ``grantee`` is not the author of the turn
+  the binding anchors to (checked when the turn is known);
+- ``expired_at_turn`` — the turn's ``at`` is later than the hop's
+  ``not_after`` (checked when the turn is known);
+- ``established`` — NF-084 recorded ``walk_ok: true`` and ``broken_hop: null``,
+  the principal matches, and no turn check failed.
 
 **What "established" means — and does not.** It is the verdict *as recorded
 in the NF-084 document's own* ``verified`` *block*, which this module does not
@@ -73,7 +80,15 @@ from novafabric.hitl._records import (
     load_records,
     record_fail_open,
 )
-from novafabric.hitl.conversation import IdentityRefError, _validate_identity_ref
+from novafabric.hitl.conversation import (
+    ConversationError,
+    IdentityRefError,
+    Turn,
+    _parse_at,
+    _validate_identity_ref,
+    facet_from_capsule,
+    resolve_turn,
+)
 from novafabric.hitl.handoff import party_key, same_party
 
 RECORD_KEY = "acted_on_behalf"
@@ -95,6 +110,9 @@ HopState = Literal[
     "unverified",
     "broken",
     "principal_mismatch",
+    "no_principal",
+    "grantee_mismatch",
+    "expired_at_turn",
     "established",
 ]
 PrincipalMatch = Literal["hop_granter", "chain_root", "none"]
@@ -175,6 +193,12 @@ class HopResolution:
     walk_ok: bool | None = None
     detail: str | None = None
     principal_match: PrincipalMatch | None = None
+    #: The hop's ``grantee`` vs the author of the turn the binding anchors to;
+    #: ``None`` when no turn was given or the hop names no grantee (not checked).
+    grantee_is_turn_author: bool | None = None
+    #: The turn's ``at`` is later than the hop's ``not_after``; ``None`` when no
+    #: turn was given or the hop carries no ``not_after`` (not checked).
+    expired_at_turn: bool | None = None
 
     @property
     def established(self) -> bool:
@@ -196,6 +220,8 @@ class HopResolution:
             "broken_hop": self.broken_hop,
             "walk_ok": self.walk_ok,
             "principal_match": self.principal_match,
+            "grantee_is_turn_author": self.grantee_is_turn_author,
+            "expired_at_turn": self.expired_at_turn,
             "recorded_by": "nf084_document",
             "reverified": False,
             "detail": self.detail,
@@ -275,11 +301,38 @@ def _match_principal(
     return "none"
 
 
+def _check_turn(
+    hop: Mapping[str, Any], turn: Turn | None
+) -> tuple[bool | None, bool | None, str | None]:
+    """Return (grantee_is_turn_author, expired_at_turn, error) for ``hop`` at ``turn``.
+
+    Joins, never re-derives: the hop's own ``grantee`` and ``not_after`` are
+    compared with the turn the binding names. A value the hop does not carry
+    is ``None`` (not checked); an unparsable ``not_after`` is an error.
+    """
+    if turn is None:
+        return None, None, None
+    grantee = _bounded_str(hop.get("grantee"))
+    grantee_ok = None if grantee is None else principal_matches(turn.author, grantee)
+    raw = hop.get("not_after")
+    if raw is None:
+        return grantee_ok, None, None
+    not_after = _bounded_str(raw)
+    try:
+        if not_after is None:
+            raise ConversationError("not_after is not a bounded string")
+        expires = _parse_at(not_after, field="not_after")
+    except ConversationError:
+        return grantee_ok, None, "hop not_after is not an ISO-8601 timestamp"
+    return grantee_ok, turn.at_time > expires, None
+
+
 def resolve_hop(
     delegation: Mapping[str, Any] | None,
     delegation_hop_ref: str,
     *,
     principal_ref: str | None = None,
+    turn: Turn | None = None,
 ) -> HopResolution:
     """Look up ``delegation_hop_ref`` in an NF-084 document; never raises.
 
@@ -287,9 +340,21 @@ def resolve_hop(
     ``verified`` state recorded in the NF-084 document (not re-verified). It
     performs no signature, linkage, attenuation or expiry check of its own —
     those are NF-084's, and doing them here would be the re-derivation
-    ADR-0150 D4 rules out. When ``principal_ref`` is given it must match the
-    hop's ``granter`` or the chain root's ``granter``
-    (:func:`principal_matches`); otherwise the state is ``principal_mismatch``.
+    ADR-0150 D4 rules out. ``principal_ref`` must match the hop's ``granter``
+    or the chain root's ``granter`` (:func:`principal_matches`); otherwise the
+    state is ``principal_mismatch``. Without a ``principal_ref`` the principal
+    is not checked, so the state is ``no_principal`` (detail ``no principal``),
+    never ``established``: a clean walk alone does not say on whose behalf.
+
+    When ``turn`` (the turn the binding anchors to) is given, the join is
+    checked against it too: a hop whose ``grantee`` is not the turn's author
+    is ``grantee_mismatch`` (the agent that spoke is not the one the grant
+    went to), and a turn later than the hop's ``not_after`` is
+    ``expired_at_turn`` (the grant had lapsed when it was exercised) — even
+    when NF-084 recorded a clean walk, which says nothing about the turn's
+    time or speaker. Both are reported in named fields
+    (``grantee_is_turn_author``, ``expired_at_turn``); ``None`` means not
+    checked, never a pass.
     """
     if delegation is None:
         return HopResolution("absent", detail="no NF-084 delegation document")
@@ -326,6 +391,11 @@ def resolve_hop(
     present, walk_ok, broken, error = _read_verified(delegation)
     if error is not None:
         return HopResolution("malformed", detail=error, **base)
+    grantee_ok, expired, turn_error = _check_turn(hop, turn)
+    if turn_error is not None:
+        return HopResolution("malformed", detail=turn_error, **base)
+    base["grantee_is_turn_author"] = grantee_ok
+    base["expired_at_turn"] = expired
     match = _match_principal(principal_ref, chain, hop)
     base["principal_match"] = match
     if not present:
@@ -335,10 +405,23 @@ def resolve_hop(
         state, detail = "broken", "NF-084 did not establish this chain"
     else:
         state, detail = "established", ""
-    if match == "none":
+    walk_state = state
+    if match is None:
+        note = "no principal: principal_ref was not given, so the principal was not checked"
+        detail = f"{note}; NF-084 walk: {walk_state}"
+        state = "no_principal"
+    elif match == "none":
         note = "principal_ref matches neither this hop's granter nor the chain root's granter"
-        detail = f"{note}; NF-084 walk: {state}"
+        detail = f"{note}; NF-084 walk: {walk_state}"
         state = "principal_mismatch"
+    elif grantee_ok is False:
+        note = "the hop's grantee is not the author of the turn the binding anchors to"
+        detail = f"{note}; NF-084 walk: {walk_state}"
+        state = "grantee_mismatch"
+    elif expired is True:
+        note = "the turn is later than the hop's not_after; the grant had expired"
+        detail = f"{note}; NF-084 walk: {walk_state}"
+        state = "expired_at_turn"
     return HopResolution(state, broken_hop=broken, walk_ok=walk_ok, detail=detail or None, **base)
 
 
@@ -364,13 +447,28 @@ def bindings_for_turn(
     turn_ref: str,
     delegation: Mapping[str, Any] | None,
 ) -> tuple[list[ActedAsView], LoadedRecords[ActedOnBehalfRecord]]:
-    """Return the turn's bindings, each resolved against ``delegation``."""
+    """Return the turn's bindings, each resolved against ``delegation``.
+
+    The anchored turn (when it resolves) is passed to :func:`resolve_hop`, so
+    the grantee and expiry joins are checked; a malformed conversation facet
+    resolves no turn and leaves both unchecked.
+    """
     loaded = load_acted_on_behalf(capsule)
+    try:
+        facet = facet_from_capsule(dict(capsule))
+    except Exception:  # noqa: BLE001 — a broken thread resolves nothing
+        facet = None
+    anchored = resolve_turn(facet, turn_ref) if facet is not None else None
     views = [
         ActedAsView(
             i,
             rec,
-            resolve_hop(delegation, rec.delegation_hop_ref, principal_ref=rec.principal_ref),
+            resolve_hop(
+                delegation,
+                rec.delegation_hop_ref,
+                principal_ref=rec.principal_ref,
+                turn=anchored,
+            ),
         )
         for i, rec in loaded.records
         if rec.turn_ref == turn_ref

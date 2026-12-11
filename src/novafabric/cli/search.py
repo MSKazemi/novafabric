@@ -11,6 +11,7 @@ literally.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Annotated, Optional
 
@@ -49,6 +50,19 @@ def _hits_to_items(hits: list[RunContentHits]) -> list[dict[str, object]]:
         }
         for h in hits
     ]
+
+
+def _unreadable_capsule_dir(base: Path) -> str | None:
+    """Why *base* cannot be listed for a reindex sweep, or None when it can."""
+    try:
+        with os.scandir(base):
+            return None
+    except FileNotFoundError:
+        return "does not exist"
+    except NotADirectoryError:
+        return "is not a directory"
+    except OSError as exc:
+        return f"cannot be listed ({exc.strerror or type(exc).__name__})"
 
 
 def search_cmd(
@@ -102,7 +116,12 @@ def search_cmd(
     ] = False,
     capsule_dir: Annotated[
         Optional[Path],
-        typer.Option("--capsule-dir", help="Capsule directory (default: standard)."),
+        # readable=False: Typer's Path check (readable=True by default) would turn an
+        # unreadable directory into a generic usage error before the reindex guard
+        # below can say what is wrong and that nothing was changed.
+        typer.Option(
+            "--capsule-dir", help="Capsule directory (default: standard).", readable=False
+        ),
     ] = None,
     db_path: Annotated[
         Optional[Path],
@@ -118,6 +137,17 @@ def search_cmd(
 
         if reindex_flag:
             base = capsule_dir or default_capsule_dir()
+            problem = _unreadable_capsule_dir(base)
+            if problem is not None:
+                # The sweep garbage-collects every indexed run whose capsule it
+                # does not find, so a directory it cannot list would read as
+                # "every capsule was deleted" and empty the index.
+                typer.echo(
+                    f"Error: capsule directory {base} {problem}; nothing was reindexed "
+                    "or removed (pass --capsule-dir, or check NOVAFABRIC_CAPSULE_DIR).",
+                    err=True,
+                )
+                raise typer.Exit(code=2)
             try:
                 stats = reindex(conn, base, force=reindex_all)
             except ContentIndexUnavailableError as exc:

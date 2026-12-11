@@ -1,0 +1,18 @@
+# Golden fixture (ADR-0152 NF-202): every link resolves, but the recorded
+# checkpoint_chain_head (all zeros) is not the head of this chain - what a chain with its
+# last hops dropped after sealing looks like. `nova model chain verify` reports
+# head_mismatch and exits 4.
+run_id: 01J8AY7M7QM4YZ2K7N9DPBYM03
+facets:
+  model_provenance:
+    schema_version: 0.1.0
+    model_id: example-org/chat-8b
+    checkpoint_chain:
+      - stage: base
+        checkpoint_id: base-8b
+        checkpoint_digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      - stage: sft
+        checkpoint_id: sft-v3
+        checkpoint_digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        parent: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    checkpoint_chain_head: sha256:0000000000000000000000000000000000000000000000000000000000000000

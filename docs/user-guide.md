@@ -1704,7 +1704,9 @@ inside `spec:` — is a validation error that names the key, so a typo such as `
 for `suite:` is caught instead of silently dropped. Put vendor or custom data under the
 optional top-level `extensions:` mapping (reverse-DNS keys, kept verbatim), or in `tags:` /
 `external_refs:` (string values). (Before this change, unknown keys were accepted and
-discarded.)
+discarded.) A NaN or infinity (`.nan`, `.inf`) in `extensions:`, in an agent's
+`prompts` / `policies` / `memory`, or as `model.temperature` is a validation error: JSON
+cannot hold one, and it would have been stored as `null`.
 
 ```yaml
 extensions:

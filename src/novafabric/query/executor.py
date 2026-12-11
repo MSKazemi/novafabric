@@ -370,7 +370,11 @@ def run_query(
         call_rows = index.fetch_calls(plan.where, since_epoch, until_epoch)
         score_aggs = [agg for agg in plan.selects if agg.metric == "score"]
         score_rows = (
-            index.fetch_scores(plan.where, since_epoch, until_epoch) if score_aggs else []
+            index.fetch_scores(
+                plan.where, since_epoch, until_epoch, for_aggregation=True
+            )
+            if score_aggs
+            else []
         )
 
         # ADR-0233: widen the matched capsules to the plan's scope, then

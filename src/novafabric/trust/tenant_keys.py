@@ -97,6 +97,40 @@ def revoked_tenants(kek_dir: Path) -> frozenset[str]:
     return frozenset(n for n in names if n and not n.startswith("#"))
 
 
+def _names_fold_case(kek_dir: Path) -> bool:
+    """True when *kek_dir* resolves file names without regard to case.
+
+    That is the default on macOS (APFS) and Windows (NTFS): there ``Acme.kek`` and
+    ``acme.kek`` are one key file, so revoking either tenant name deletes the key
+    of both and the tombstone must cover both. Probed on the tombstone file itself.
+    """
+    try:
+        return os.path.samestat(
+            os.stat(kek_dir / REVOKED_TENANTS_FILE),
+            os.stat(kek_dir / REVOKED_TENANTS_FILE.upper()),
+        )
+    except OSError:
+        return False
+
+
+def is_tenant_revoked(kek_dir: Path, tenant: str) -> bool:
+    """True when *tenant* is listed in ``<kek_dir>/revoked-tenants.txt``.
+
+    Compared exactly, and also case-insensitively when the directory's file names
+    are (:func:`_names_fold_case`), because the key files then are too.
+
+    Raises:
+        TenantRevocationListError: the tombstone file is unreadable.
+    """
+    revoked = revoked_tenants(kek_dir)
+    if tenant in revoked:
+        return True
+    if revoked and _names_fold_case(kek_dir):
+        folded = tenant.lower()  # tenant names are ASCII (_TENANT_NAME)
+        return any(name.lower() == folded for name in revoked)
+    return False
+
+
 def revoke_tenant_kek(kek_dir: Path, tenant: str) -> bool:
     """Revoke *tenant*: tombstone it, then delete ``<kek_dir>/<tenant>.kek``.
 
@@ -214,7 +248,7 @@ class TenantKeyRegistry:
         """
         if tenant is not None:
             path = self._tenant_kek_path(tenant)
-            if self._kek_dir is not None and tenant in revoked_tenants(self._kek_dir):
+            if self._kek_dir is not None and is_tenant_revoked(self._kek_dir, tenant):
                 with self._lock:
                     self._cache.pop(tenant, None)
                 raise TenantKeyRevokedError(

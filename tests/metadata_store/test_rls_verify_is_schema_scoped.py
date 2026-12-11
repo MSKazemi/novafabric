@@ -88,11 +88,19 @@ def test_no_current_schema_returns_nothing() -> None:
     assert conn.params == []  # nothing else was queried
 
 
+def _pol(
+    schema: str, qual: str, withcheck: str | None, *, name: str = "tenant_isolation",
+    permissive: bool | None = True, table: str = "runs",
+) -> tuple[Any, ...]:
+    # (nspname, relname, polname, polpermissive, qual, withcheck)
+    return (schema, table, name, permissive, qual, withcheck)
+
+
 @pytest.mark.parametrize(
     "rows",
     [
-        [("public", "runs", "true", "true"), ("shadow", "runs", OK, OK)],
-        [("shadow", "runs", OK, OK), ("public", "runs", OK, "true")],
+        [_pol("public", "true", "true"), _pol("shadow", OK, OK)],
+        [_pol("shadow", OK, OK), _pol("public", OK, "true")],
     ],
 )
 def test_a_canonical_policy_in_another_schema_does_not_mask_ours(
@@ -103,8 +111,49 @@ def test_a_canonical_policy_in_another_schema_does_not_mask_ours(
 
 
 def test_our_canonical_policy_passes() -> None:
-    rows = [("public", "runs", OK, OK), ("shadow", "runs", "true", "true")]
+    rows = [_pol("public", OK, OK), _pol("shadow", "true", "true")]
     assert verify_policy_text(_Conn("public", rows), ("runs",)) == {"runs": True}  # type: ignore[arg-type]
+
+
+# ── a second permissive policy is ORed in and opens every tenant's rows ───────
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [_pol("public", OK, OK), _pol("public", "true", "true", name="backdoor")],
+        [_pol("public", "true", None, name="read_all"), _pol("public", OK, OK)],
+        [_pol("public", OK, OK), _pol("public", "true", "true", name="x", permissive=None)],
+    ],
+)
+def test_another_permissive_policy_fails_the_table(rows: list[tuple[Any, ...]]) -> None:
+    result = verify_policy_text(_Conn("public", rows), ("runs",))  # type: ignore[arg-type]
+    assert result == {"runs": False}
+
+
+def test_a_restrictive_extra_policy_only_narrows_and_passes() -> None:
+    rows = [
+        _pol("public", OK, OK),
+        _pol("public", "(deleted_at IS NULL)", None, name="live_only", permissive=False),
+    ]
+    assert verify_policy_text(_Conn("public", rows), ("runs",)) == {"runs": True}  # type: ignore[arg-type]
+
+
+def test_a_permissive_policy_in_another_schema_or_table_does_not_count() -> None:
+    rows = [
+        _pol("public", OK, OK),
+        _pol("shadow", "true", "true", name="backdoor"),
+        _pol("public", OK, OK, table="capsules"),
+        _pol("public", "true", "true", name="backdoor", table="capsules"),
+    ]
+    result = verify_policy_text(_Conn("public", rows), ("runs", "capsules"))  # type: ignore[arg-type]
+    assert result == {"runs": True, "capsules": False}
+
+
+def test_an_extra_policy_without_tenant_isolation_is_missing_not_passing() -> None:
+    rows = [_pol("public", "true", "true", name="backdoor")]
+    result = verify_policy_text(_Conn("public", rows), ("runs",))  # type: ignore[arg-type]
+    assert "runs" not in result  # callers read a missing key as a failure
 
 
 def test_the_schema_is_bound_not_interpolated() -> None:

@@ -111,6 +111,9 @@ $ nova drift detect drift.json
   so a closed baseline window is written `30d..2026-07-05T00:00:00Z`, not `30d..7d`. That
   asymmetry is inherited from `nova query` on purpose: accepting a duration here that
   `nova query` rejects would make the two mean different things by the same words.
+  An inverted window (`since` not before `until`, e.g. `30d..` paired with an `until` that
+  `now - 30d` has already passed) is refused with exit `2`: it can match no run, and an empty
+  result would read as "no drift".
 - **A missing value is not a zero.** A run that recorded no cost is left *out* of a cost sample
   rather than entered as `0.0`, and every document reports `contributing` and `missing` counts.
   Averaging absent runs in as zero drags the distribution toward a drift that did not happen.

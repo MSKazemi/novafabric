@@ -6,6 +6,21 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
+#: Largest request body a proxy reads; the body is held in memory.
+MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024
+
+
+def read_request_body(handler: Any) -> bytes | None:
+    """The request body, or ``None`` after answering 400 or 413 without reading it."""
+    try:
+        length = int(handler.headers.get("Content-Length") or "0")
+    except ValueError:
+        length = -1
+    if 0 <= length <= MAX_REQUEST_BODY_BYTES:
+        return bytes(handler.rfile.read(length)) if length else b""
+    handler.send_error(400 if length < 0 else 413)
+    return None
+
 
 class ResponseSink(Protocol):
     """Where a proxy's stream relay writes the client's response."""

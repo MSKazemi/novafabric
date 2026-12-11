@@ -11,7 +11,10 @@ function CaptureLevelPanel() {
   const [err, setErr] = useState<string | null>(null);
   const [selected, setSelected] = useState<string>('');
   const [submitting, setSubmitting] = useState(false);
-  const [result, setResult] = useState<{ instruction: string; note: string } | null>(null);
+  // `level` is the level the instruction was made for: it is shown only while that
+  // level is still the one selected, so its command is never shown (or copied) under
+  // another level's name.
+  const [result, setResult] = useState<{ level: string; instruction: string; note: string } | null>(null);
 
   useEffect(() => {
     api.captureLevelGet()
@@ -23,9 +26,10 @@ function CaptureLevelPanel() {
     if (!selected || selected === data?.current_level) return;
     setSubmitting(true);
     setErr(null);
+    setResult(null);
     try {
       const r = await api.captureLevelSet(selected);
-      setResult({ instruction: r.instruction, note: r.note });
+      setResult({ level: selected, instruction: r.instruction, note: r.note });
     } catch (e) {
       setErr((e as Error).message);
     } finally {
@@ -109,9 +113,9 @@ function CaptureLevelPanel() {
             {submitting ? 'validating…' : 'Set'}
           </button>
 
-          {result && (
+          {result && result.level === selected && (
             <div className="rounded border border-[color-mix(in_oklab,var(--color-status-pending)_35%,transparent)] bg-[color-mix(in_oklab,var(--color-status-pending)_8%,transparent)] px-3 py-2 space-y-2">
-              <p className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]">Restart required</p>
+              <p className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]">Restart required for {result.level}</p>
               <div className="relative">
                 <pre className="text-[11px] font-mono text-[var(--color-text)] pr-12">{result.instruction}</pre>
                 <div className="absolute top-0 right-0">
@@ -567,12 +571,17 @@ function PolicyExplainPanel() {
   const [decisionId, setDecisionId] = useState('');
   const [recentIds, setRecentIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<{ ok: boolean; decision_id: string; entries: Array<Record<string, unknown>>; count: number } | null>(null);
+  const [result, setResult] = useState<{ ok: boolean; decision_id: string; entries: Array<Record<string, unknown>>; count: number; truncated?: boolean } | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
     api.policyRecentDecisions().then(r => setRecentIds(r.decision_ids)).catch(() => {});
   }, []);
+
+  // The server bounds the search: it scans the newest part of the audit log and sets
+  // `truncated` when it stopped before the oldest entry. "No entries" is only an
+  // answer when the whole log was searched.
+  const searchedAll = result?.truncated !== true;
 
   const lookup = useCallback(async () => {
     const id = decisionId.trim();
@@ -582,6 +591,12 @@ function PolicyExplainPanel() {
     setResult(null);
     try {
       const r = await api.policyExplain(id);
+      // A missing audit log comes back as HTTP 200 with ok:false and no entries: that
+      // is not "No entries found for this decision ID".
+      if (r.ok === false) {
+        setErr((r as { reason?: string }).reason || 'the server reported a failure (ok: false)');
+        return;
+      }
       setResult(r);
     } catch (e) {
       setErr((e as Error).message);
@@ -624,8 +639,14 @@ function PolicyExplainPanel() {
           <p className="text-[10px] text-[var(--color-text-faint)] font-mono">
             {result.count} audit log entr{result.count === 1 ? 'y' : 'ies'} for <span className="text-[var(--color-text)]">{result.decision_id}</span>
           </p>
+          {!searchedAll && (
+            <p role="status" className="text-xs text-[var(--color-status-pending)]">
+              {result.entries.length === 0 ? 'Not found in' : 'Shown from'} the newest part of the audit log
+              only: the search stopped before older entries, which were not searched.
+            </p>
+          )}
           {result.entries.length === 0 ? (
-            <p className="text-xs text-[var(--color-text-faint)]">No entries found for this decision ID.</p>
+            searchedAll && <p className="text-xs text-[var(--color-text-faint)]">No entries found for this decision ID.</p>
           ) : (
             <pre className="text-[11px] font-mono text-[var(--color-text-muted)] bg-[var(--color-bg-sunken)] rounded border border-[var(--color-border)] p-3 overflow-x-auto max-h-64 overflow-y-auto whitespace-pre-wrap">
               {JSON.stringify(result.entries, null, 2)}

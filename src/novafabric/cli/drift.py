@@ -74,7 +74,7 @@ def detect(
     )
 
     if not document.exists():
-        err_console.print(f"[red]Document not found:[/red] {escape(str(document))}")
+        err_console.print(f"[red]Document not found:[/red] {escape(str(document))}", soft_wrap=True)
         raise typer.Exit(2)
     try:
         doc = json.loads(document.read_text())
@@ -117,7 +117,7 @@ def detect(
             raise typer.Exit(2)
     except typer.Exit:
         raise
-    except (ValueError, TypeError, KeyError) as exc:
+    except (ValueError, TypeError, KeyError, OverflowError) as exc:
         err_console.print(f"[red]Invalid drift input:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
@@ -182,7 +182,7 @@ def silent_failure(
     from novafabric.drift.silent_failure import detect_silent_failures
 
     if not document.exists():
-        err_console.print(f"[red]Document not found:[/red] {escape(str(document))}")
+        err_console.print(f"[red]Document not found:[/red] {escape(str(document))}", soft_wrap=True)
         raise typer.Exit(2)
     try:
         doc = json.loads(document.read_text())
@@ -211,7 +211,7 @@ def silent_failure(
             threshold=float(doc["threshold"]),
             success_statuses=[str(s) for s in success_statuses],
         )
-    except (ValueError, TypeError, KeyError) as exc:
+    except (ValueError, TypeError, KeyError, OverflowError) as exc:
         err_console.print(f"[red]Invalid silent-failure input:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
@@ -262,7 +262,7 @@ def root_cause(
     from novafabric.drift.root_cause import find_root_cause
 
     if not document.exists():
-        err_console.print(f"[red]Document not found:[/red] {escape(str(document))}")
+        err_console.print(f"[red]Document not found:[/red] {escape(str(document))}", soft_wrap=True)
         raise typer.Exit(2)
     try:
         doc = json.loads(document.read_text())
@@ -352,7 +352,7 @@ def fingerprint(
     )
 
     if not document.exists():
-        err_console.print(f"[red]Document not found:[/red] {escape(str(document))}")
+        err_console.print(f"[red]Document not found:[/red] {escape(str(document))}", soft_wrap=True)
         raise typer.Exit(2)
     try:
         doc = json.loads(document.read_text())
@@ -405,7 +405,7 @@ def fingerprint(
             if base is not None
             else None
         )
-    except (FingerprintError, ValueError, TypeError, KeyError) as exc:
+    except (FingerprintError, ValueError, TypeError, KeyError, OverflowError) as exc:
         err_console.print(f"[red]Invalid fingerprint input:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
@@ -582,7 +582,9 @@ def collect(
     if emit != "root-cause" and not capsules.is_dir():
         # root-cause reads the lineage store, not the capsule tree, so it must not fail on a
         # capsule directory it never opens.
-        err_console.print(f"[red]Capsule directory not found:[/red] {escape(str(capsules))}")
+        err_console.print(
+            f"[red]Capsule directory not found:[/red] {escape(str(capsules))}", soft_wrap=True
+        )
         raise typer.Exit(2)
 
     if emit == "root-cause":

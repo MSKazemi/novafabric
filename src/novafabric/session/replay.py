@@ -10,7 +10,9 @@ is one additive ``SessionReplayResult`` record (schema
 Honesty rules (ADR-0123 D5):
 
 - a member that is ``missing`` or ``tampered`` (per the ADR-0122 view
-  resolution) is a **hard refusal** — recorded, never silently skipped;
+  resolution) is a **hard refusal** — recorded, never silently skipped; so is
+  an ``ok`` member whose recorded streams or ``replay.yaml`` the engine refuses
+  to read (a link, FIFO, unreadable or unparseable file);
 - a hard refusal halts the session unless ``continue_past_refusal`` is set
   (which is itself logged into the result);
 - a soft divergence (the re-executed turn exited non-zero) halts under the
@@ -51,6 +53,7 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, Field
 
+from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._paths import default_replays_dir
 from novafabric.replay._engine import ReplayEngine, _load_replay_policy, _read_jsonl
 from novafabric.replay._flags import ReplayFlags
@@ -255,7 +258,15 @@ def _replay_turn(
         flags=ReplayFlags(mode=mode),
         base_dir=base_dir,
     )
-    result = engine.run()
+    try:
+        result = engine.run()
+    except (CapsuleEntryError, yaml.YAMLError) as exc:
+        # The member's digest covers capsule.yaml only, so a recorded stream or
+        # replay.yaml can still be a link, a FIFO, unreadable or unparseable.
+        # The engine refuses before running anything; for the session that is
+        # a hard refusal of this turn, recorded like a missing member — not an
+        # abort that loses every turn already replayed (ADR-0123 D5).
+        return _refused_turn(resolved, mode, f"member capsule cannot be replayed: {exc}")
 
     if mode == "exact" and result.exact_eligible is False:
         reasons = "; ".join(result.exact_reasons or []) or "exact preconditions not met"
@@ -466,7 +477,14 @@ def plan_session_replay(
         if member.status == "ok" and member.capsule_dir is not None:
             try:
                 exposure = _tool_exposure(Path(member.capsule_dir), effective)
-            except (OSError, ValueError, AttributeError, TypeError, yaml.YAMLError):
+            except (
+                CapsuleEntryError,  # a link, FIFO or unreadable tool log / replay.yaml
+                OSError,
+                ValueError,
+                AttributeError,
+                TypeError,
+                yaml.YAMLError,
+            ):
                 exposure = None  # plan output must never fail on one bad log
         turns.append(
             TurnReplayPlan(

@@ -14,16 +14,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const doctor = vi.fn();
 const listAdapters = vi.fn();
 
-vi.mock('@/lib/api', () => ({
-  api: {
-    doctor: (...a: unknown[]) => doctor(...a),
-    listAdapters: (...a: unknown[]) => listAdapters(...a),
-    listRuns: vi.fn(async () => ({ runs: [] })),
-    kgStatus: vi.fn(async () => ({ store: 'kuzu', store_health: 'ok', db_path: '/tmp/kg', edge_count: 0 })),
-    collectorStatus: vi.fn(async () => { throw new Error('404'); }),
-  },
-  ServeApiError: class ServeApiError extends Error {},
-}));
+vi.mock('@/lib/api', () => {
+  class ServeApiError extends Error {
+    constructor(public status: number, message: string) {
+      super(message);
+    }
+  }
+  return {
+    api: {
+      doctor: (...a: unknown[]) => doctor(...a),
+      listAdapters: (...a: unknown[]) => listAdapters(...a),
+      listRuns: vi.fn(async () => ({ runs: [] })),
+      kgStatus: vi.fn(async () => ({ store: 'kuzu', store_health: 'ok', db_path: '/tmp/kg', edge_count: 0 })),
+      // An older server without the route: 404 is "not reported" (a 5xx is a failed check).
+      collectorStatus: vi.fn(async () => { throw new ServeApiError(404, 'Not Found'); }),
+    },
+    ServeApiError,
+  };
+});
 
 import {
   EXTRAS_MAX_AGE_MS,

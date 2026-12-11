@@ -15,7 +15,9 @@
 
 Status — experimental (ADR-0314). ``nova pii erase`` destroys a data subject's
 AES-256-GCM DEK. PII captured with ``nova capture --pii-subject <id>`` is encrypted
-under that DEK, so after erasure it is unreadable and renders as ``[erased]``. PII
+under that DEK, so after erasure it is unreadable. The Python reader in
+:mod:`novafabric.pii.envelope` renders it as ``[erased]``; ``nova diff``, ``nova search``,
+the API and the dashboard display the stored ``[NFPII:v1:…]`` token unchanged. PII
 in capsules captured without --pii-subject is not encrypted; erasure does not touch
 it.
 """
@@ -138,7 +140,9 @@ def erase_cmd(
 
     Overwrites then deletes the per-subject Data Encryption Key from dek.db.
     PII captured with `nova capture --pii-subject <id>` is encrypted under this
-    DEK and becomes unreadable (readers render the placeholder 'erased'); PII in
+    DEK and becomes unreadable. Only the Python reader novafabric.pii.envelope
+    renders it as the placeholder 'erased'; nova diff, nova search, the API and
+    the dashboard print the stored NFPII token, which can no longer be opened. PII in
     capsules captured without --pii-subject is not encrypted and stays readable.
     WORM storage and NovaSeal manifest chains are not modified.
 

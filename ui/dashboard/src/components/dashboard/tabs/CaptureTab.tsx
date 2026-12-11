@@ -24,9 +24,20 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 
 export default function CaptureTab() {
   const [recentRuns, setRecentRuns] = useState<RunSummary[]>([]);
+  // A failed read hid the "Recent capsules" section, which looks the same as having
+  // no capsules: say the read failed instead.
+  const [recentError, setRecentError] = useState<string | null>(null);
 
   useEffect(() => {
-    api.listRuns().then(r => setRecentRuns(r.runs.slice(0, 5))).catch(() => {});
+    api.listRuns()
+      .then(r => {
+        if ((r as unknown as { ok?: unknown }).ok === false || !Array.isArray(r.runs)) {
+          setRecentError('the server reported a failure');
+          return;
+        }
+        setRecentRuns(r.runs.slice(0, 5));
+      })
+      .catch((e: unknown) => setRecentError(e instanceof Error ? e.message : String(e)));
   }, []);
 
   return (
@@ -170,7 +181,14 @@ COPY . .`}</pre>
       </div>
 
       {/* Recent capsules */}
-      {recentRuns.length > 0 && (
+      {recentError !== null && (
+        <Section title="Recent capsules">
+          <p role="alert" className="text-xs text-[var(--color-status-failure)]">
+            Could not load the recent capsules ({recentError}). This is a failed read, not an empty capsule store.
+          </p>
+        </Section>
+      )}
+      {recentError === null && recentRuns.length > 0 && (
         <Section title="Recent capsules">
           <ul className="space-y-2">
             {recentRuns.map(run => (

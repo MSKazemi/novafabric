@@ -33,6 +33,7 @@ import os
 import secrets
 import sqlite3
 import time
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -313,28 +314,10 @@ def _blocked_ssrf_addresses(host: str) -> list[str]:
     resolved best-effort (an unresolvable name is not blocked here — delivery
     would fail loudly, and blocking on transient DNS failure is brittle).
     """
-    import ipaddress
     import socket
 
-    def _classify(ip_str: str) -> str | None:
-        try:
-            ip = ipaddress.ip_address(ip_str)
-        except ValueError:
-            return None
-        if ip.is_loopback:
-            return None
-        if (
-            not ip.is_global
-            or ip.is_private
-            or ip.is_link_local
-            or ip.is_reserved
-            or ip.is_unspecified
-        ):
-            return ip_str
-        return None
-
     name = host.strip().lower()
-    literal = _classify(name)
+    literal = _ssrf_blocked(name)
     if literal is not None:
         return [literal]
     try:
@@ -344,10 +327,116 @@ def _blocked_ssrf_addresses(host: str) -> list[str]:
     blocked: list[str] = []
     for info in infos:
         addr = str(info[4][0])
-        classified = _classify(addr)
+        classified = _ssrf_blocked(addr)
         if classified is not None and classified not in blocked:
             blocked.append(classified)
     return blocked
+
+
+def _ssrf_blocked(ip_str: str) -> str | None:
+    """*ip_str* if it is a non-public, non-loopback address; None otherwise.
+
+    None also for a string that is not an IP address at all (a DNS name).
+    """
+    import ipaddress
+
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return None
+    if ip.is_loopback:
+        return None
+    if (
+        not ip.is_global
+        or ip.is_private
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_unspecified
+    ):
+        return ip_str
+    return None
+
+
+def _ssrf_refusal(host: str, blocked: list[str]) -> InvalidWebhookUrlError:
+    return InvalidWebhookUrlError(
+        f"webhook host {host!r} resolves to a private/"
+        f"link-local/reserved or other non-public address "
+        f"({', '.join(blocked)}); refused "
+        f"to prevent SSRF (set server.webhooks.allow_internal_targets "
+        f"to override)"
+    )
+
+
+@dataclass(frozen=True)
+class DeliveryTarget:
+    """Where one delivery attempt may connect.
+
+    ``addresses`` are the resolved addresses the SSRF check approved, in
+    resolver order. The attempt connects to one of them, never to a fresh
+    lookup of the name: a second lookup can answer differently from the one
+    that was checked. Empty when there is nothing to pin: the host is an IP
+    literal, or ``allow_internal_targets`` switched the guard off.
+    """
+
+    url: str
+    addresses: tuple[str, ...] = ()
+
+
+def resolve_delivery_target(
+    url: str,
+    *,
+    allow_insecure_url: bool = False,
+    allow_internal_targets: bool = False,
+) -> DeliveryTarget:
+    """:func:`validate_url` for one delivery attempt, resolving the host once.
+
+    The addresses the check approved are returned, so the attempt connects to
+    exactly what was checked. A name that does not resolve is refused here
+    (nothing could be sent to it anyway), so the attempt is recorded as
+    failed and retried like any other.
+
+    Raises:
+        InvalidWebhookUrlError: as :func:`validate_url`, or if the host does
+            not resolve.
+    """
+    import ipaddress
+    import socket
+
+    # Scheme and https rules only; the SSRF check runs on the single lookup below.
+    validate_url(url, allow_insecure_url=allow_insecure_url, allow_internal_targets=True)
+    if allow_internal_targets:
+        return DeliveryTarget(url)
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").strip().lower()
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass  # a DNS name: resolved once below
+    else:
+        # An IP literal: no lookup, so nothing can answer differently later.
+        literal = _ssrf_blocked(host)
+        if literal is not None:
+            raise _ssrf_refusal(host, [literal])
+        return DeliveryTarget(url)
+    try:
+        infos = socket.getaddrinfo(host, parsed.port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError) as exc:
+        raise InvalidWebhookUrlError(
+            f"webhook host {host!r} could not be resolved ({exc}); nothing was sent"
+        ) from exc
+    addresses: list[str] = []
+    for info in infos:
+        addr = str(info[4][0])
+        if addr not in addresses:
+            addresses.append(addr)
+    blocked = [a for a in addresses if _ssrf_blocked(a) is not None]
+    if blocked:
+        raise _ssrf_refusal(host, blocked)
+    if not addresses:
+        raise InvalidWebhookUrlError(
+            f"webhook host {host!r} resolved to no address; nothing was sent"
+        )
+    return DeliveryTarget(url, tuple(addresses))
 
 
 def validate_url(
@@ -385,13 +474,7 @@ def validate_url(
     if not allow_internal_targets:
         blocked = _blocked_ssrf_addresses(parsed.hostname)
         if blocked:
-            raise InvalidWebhookUrlError(
-                f"webhook host {parsed.hostname!r} resolves to a private/"
-                f"link-local/reserved or other non-public address "
-                f"({', '.join(blocked)}); refused "
-                f"to prevent SSRF (set server.webhooks.allow_internal_targets "
-                f"to override)"
-            )
+            raise _ssrf_refusal(parsed.hostname, blocked)
     return url
 
 

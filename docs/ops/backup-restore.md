@@ -349,10 +349,20 @@ Governed by [ADR-0181](../decisions.md)
   redacted `host/dbname` (`db_target`). Either way the manifest is DSSE-signed
   when a local NovaSeal profile is configured (honest
   `signing_status: "unsigned"` otherwise), and key material is excluded by a
-  normative deny-filter — never by convention.
+  normative deny-filter — never by convention. Files under the home are
+  copied without following a symbolic link: a link is refused, not copied. A store that exists but cannot
+  be snapshotted (a corrupt or locked SQLite file) or read (an audit log the
+  backing-up user cannot open) fails the backup: exit 1 and the
+  `ops.backup.failed` alert, never a partial set. The archive is written whole
+  or not at all: it is built in a hidden `.<name>.<random>.partial` file beside
+  the target and renamed into place only when complete, so a failed create
+  leaves no truncated set and never overwrites an earlier set at that path.
 - `nova backup verify <set.tar.gz>` — offline integrity check: every member's
   SHA-256 against the manifest plus the DSSE signature when present. Exit 1 on
-  any mismatch. No live deployment, network, or private keys required. The
+  any mismatch, and on an archive that cannot be read at all (truncated,
+  corrupt, or a manifest that is not UTF-8 JSON). No live deployment, network, or private keys required. Member
+  paths, the set id and the profile come from the set and are printed as typed,
+  never as terminal markup (this applies to `nova restore` output too). The
   signature is checked under the key the set itself carries, so it shows the set
   is unchanged since that key signed it, not who signed it; the output names the
   signer key for you to compare with your own (CLI reference, `nova backup
@@ -369,19 +379,27 @@ Governed by [ADR-0181](../decisions.md)
   runs the spec's normative order — verify the set (no flag to skip it) →
   prepare the home (a non-empty home is refused without `--force`; with it,
   existing data is moved aside into a timestamped `.pre-restore-…/` directory,
-  never deleted) → path-traversal-safe extraction → migrations to head →
+  never deleted) → path-traversal-safe extraction (a set that lists one path as
+  both a file and the parent of another member, such as `registries` and
+  `registries/a.db`, is refused before the home is touched) → migrations to head →
   **crypto-shred replay** (every applied `CRYPTO_SHRED` in the retention
   decision log is re-applied against the restored DEK store, so shredded data
   cannot be resurrected from an older backup) → the §1.5 verification chain
   (doctor storage check + `seal log verify` when a Merkle log exists). The
-  restore reports ok **only when verification passes**; exit 1 otherwise.
+  restore reports ok **only when verification passes**; exit 1 otherwise. A
+  `local-full` set that leaves no `registry.db` in the home fails the storage
+  check; only a `pg-dump` set, whose metadata is in Postgres, may lack it.
   `--signer-key` (experimental, ADR-0331) adds the same signer pin to the first
   step: a set signed with another key is refused before the home is touched.
 
   The replay destroys a key only on evidence it can check (works today). A
   decision log whose audit hash chain does not verify contributes no record, and
   the step fails. The chain is unkeyed: it catches an edited or appended line,
-  not a writer who rewrites the whole chain. A record's erasure receipt must be a
+  not a writer who rewrites the whole chain. Every decision log that exists is
+  chain-checked, whether or not it holds a shred record, so a log written
+  outside the audit chain writer fails the step; the step names the log, its
+  first broken line and the reason (see
+  [Decision log chain breaks](#decision-log-chain-breaks)). A record's erasure receipt must be a
   regular file named `<item_id>.receipt.json` for that record; a symbolic link
   or another item's receipt makes the record unresolvable, and the step fails.
   **Legal holds win.** If any hold is active, in the deployment's hold store or
@@ -417,7 +435,9 @@ Governed by [ADR-0181](../decisions.md)
 **every persistent local store**: `registry.db`, `capsules/`, `runs/`,
 `incidents.db`, `metadata.db`, `dek.db` (sensitive; restored 0600),
 `tsa_nonces.db`, `novaseal-merkle.db` (when local — a Postgres-backed seal
-log is skipped with a signed coverage row and covered by the server backup),
+log is skipped with a signed coverage row and covered by the server backup;
+a home `novaseal.yaml` that cannot be parsed makes the row `skipped` with
+that reason, never `absent`),
 `seal/ratchet/` (sensitive; epoch regression is burned on restore),
 `dashboard.duckdb` (DuckDB-native snapshot; skipped honestly when a live
 `nova serve` holds the writer lock), `dashboard-audit.jsonl`, `spool/`, the
@@ -482,7 +502,12 @@ countermeasure for chain logs not being WORM-locked), the newest checkpoint,
 and a secret-free backend fingerprint. Given the client's WAL (`--wal-db PATH`),
 create **refuses while it has pending or dead-lettered un-chained uploads**
 (`--allow-pending-wal` overrides and records the gap); without `--wal-db` the WAL
-is not checked and the command prints so. Restore verifies every pinned head as an *ancestor* of the live
+is not checked and the command prints so. A bucket that cannot be listed, a
+head that cannot be read, or (`--deep`) a chain that fails integrity fails the
+create (exit 1), naming the run. Before writing anything, restore
+applies the local restore's member checks (no absolute or `..` path, no key
+path, regular files only, no path that is both a file and a directory) and requires the manifest to list the object-store
+listing. It then verifies every pinned head as an *ancestor* of the live
 chain, rebuilds the metadata DB from the chain (ADR-0175 path), and exits
 **2** when the bucket is unreachable. Note there is no global point-in-time
 cut across runs — each chain is individually consistent (append-only makes
@@ -499,3 +524,73 @@ this safe).
 - Ratchet epoch-regression detection depends on the restored epoch registry;
   if the registry itself was lost, regression is undetectable — operators
   SHOULD rotate once after any restore.
+
+### Decision log chain breaks
+
+**Status: works today** (the refusal). There is no override flag; one is
+**future design**, deferred until an ADR decides it.
+
+`nova restore` replays crypto-shreds and logged erasures only from a decision
+log whose hash chain verifies, and it checks every decision log it reads,
+whether or not that log holds a shred record:
+
+- the deployment audit log: `NOVAFABRIC_AUDIT_LOG_PATH`, else
+  `$XDG_DATA_HOME/novafabric/audit.jsonl`, else
+  `~/.local/share/novafabric/audit.jsonl`. When the set carries an audit log,
+  the restore first writes it into that path's directory as `audit.jsonl`, so
+  with a path named `audit.jsonl` (both defaults are) this is the log from the
+  backup;
+- with `--force`, the live audit log the restore moved aside.
+
+One broken line anywhere in either log fails the `crypto-shred-replay` step.
+That step runs **after** extraction: the set's files are already in the home,
+and what was there before was moved aside into `.pre-restore-…/`, not deleted.
+The restore reports FAILED and exits 1, and the restored deployment must not
+serve reads. The step names each broken log, its first broken line and the
+reason, for example:
+
+```text
+crypto-shred-replay: decision log hash chain does not verify:
+  /srv/nova/audit.jsonl: first broken line 4812: prev_hash mismatch (3 chain error(s)). …
+```
+
+**Causes.** The chain cannot tell these apart, which is why it refuses:
+
+- **Two processes appending at once, in a release before v0.107.0.** The audit
+  log had no file lock then, so two writers could chain onto the same
+  predecessor (`prev_hash mismatch` on the later line). The fork stays in the
+  log for good; a log that was written by several processes before v0.107.0
+  may carry one.
+- **A torn line.** A crash in the middle of a write leaves a partial line
+  (`invalid JSON`). The next entry starts on a new line, so the torn line can
+  sit anywhere in the log, not only at its end.
+- **A line NovaFabric's audit writer did not write**: a hand edit, a line
+  appended by another tool, a log cut short or two logs joined (`entry_hash
+  mismatch`, `prev_hash mismatch`, `not a JSON object`, `not valid UTF-8`).
+- **Deliberate tampering**, which looks the same as any of the above. The chain
+  is unkeyed: it catches an edited line, not a writer who recomputes the whole
+  chain.
+
+**What you can do today.**
+
+- **Do not repair the log in place.** Rewriting the chain so that it verifies is
+  exactly what the check exists to catch, and it would destroy the evidence of
+  what happened. Keep a copy of the broken log.
+- **The only workaround** is to run the restore with `NOVAFABRIC_AUDIT_LOG_PATH`
+  pointing at a file that does not exist, in an empty directory, set for that
+  command only:
+
+  ```bash
+  NOVAFABRIC_AUDIT_LOG_PATH=/srv/restore-tmp/no-replay.jsonl nova restore set.tar.gz --home /srv/nova
+  ```
+
+  **This skips the crypto-shred replay entirely.** No shred and no logged
+  erasure is re-applied, so a key destroyed after the backup was taken comes
+  back from the backup, and the data it protected is readable again. Use it only
+  when you have established that no crypto-shred or erasure happened after the
+  backup was taken, or when you will re-apply each one by hand afterwards
+  (`nova pii erase` for erasures; see the erasure paragraph above). If the set
+  carries an audit log, the restore writes it into that directory as
+  `audit.jsonl`: name the variable's file anything else, or the restored log is
+  the one checked and the step fails again.
+

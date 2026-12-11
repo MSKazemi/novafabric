@@ -50,6 +50,30 @@ def test_unparseable_url_without_userinfo_keeps_its_host() -> None:
     assert result == "http://[::1/v1"
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        # urlparse reads "user" as the scheme and the rest as a path: no netloc.
+        (f"user:{SECRET}@gw.example.com/v1/", "gw.example.com/v1"),
+        # No colon before the "@": a bare path, token as the user name.
+        (f"{SECRET}@gw.example.com:8443/v1?k=1", "gw.example.com:8443/v1"),
+    ],
+)
+def test_userinfo_without_an_authority_marker_is_dropped(raw: str, expected: str) -> None:
+    result = EntityNormaliser().normalise("endpoint", raw)
+    assert result == expected
+    assert SECRET.lower() not in result
+
+
+def test_schemeless_endpoint_without_userinfo_is_unchanged() -> None:
+    # Edge: the no-authority branch only runs when an "@" is present.
+    assert EntityNormaliser().normalise("endpoint", "gw.example.com/v1/") == "gw.example.com/v1"
+    assert (
+        EntityNormaliser().normalise("endpoint", "gw.example.com/users/@me")
+        == "gw.example.com/users/@me"
+    )
+
+
 def test_path_containing_an_at_sign_is_not_mistaken_for_userinfo() -> None:
     result = EntityNormaliser().normalise("endpoint", "https://gw.example.com/users/@me")
     assert result == "https://gw.example.com/users/@me"

@@ -56,6 +56,13 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _str_list(value: object) -> list[str]:
+    """The string members of a manifest list field (absent or malformed → empty)."""
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, str)]
+
+
 # ── CapsuleWriter ────────────────────────────────────────────────────────
 
 
@@ -284,10 +291,29 @@ class ParentCapsuleTracker:
     ) -> dict[str, Any]:
         """Register a child capsule arriving; update children_arrived counter.
 
+        Each child counts once: its run id is recorded in ``children_arrived_ids``
+        and a repeated registration (a retried upload) does not count again, so a
+        duplicate cannot stand in for a child that never arrived. A child whose
+        status is anything but ``COMPLETE`` is recorded in ``children_failed_ids``,
+        which :meth:`finalize` reads for FR-05 (fail-closed).
+
         Returns updated manifest.
         """
         manifest = self._read_manifest()
-        manifest["children_arrived"] = manifest.get("children_arrived", 0) + 1
+        arrived_ids = _str_list(manifest.get("children_arrived_ids"))
+        failed_ids = _str_list(manifest.get("children_failed_ids"))
+        if child_run_id not in arrived_ids:
+            arrived_ids.append(child_run_id)
+            manifest["children_arrived"] = manifest.get("children_arrived", 0) + 1
+        else:
+            logger.warning(
+                "novafabric.parent_tracker: child %s registered again; not counted twice",
+                child_run_id,
+            )
+        if child_status != ParentStatus.COMPLETE.value and child_run_id not in failed_ids:
+            failed_ids.append(child_run_id)
+        manifest["children_arrived_ids"] = arrived_ids
+        manifest["children_failed_ids"] = failed_ids
 
         # cap-006 FR-24: warn if child reports different world_size
         child_world_size = None  # may be passed in future; placeholder
@@ -307,7 +333,7 @@ class ParentCapsuleTracker:
 
     def finalize(
         self,
-        fail_mode: FailMode | str = FailMode.fail_open,
+        fail_mode: FailMode | str | None = None,
         current_time: float | None = None,
     ) -> tuple[str, dict[str, Any]]:
         """Transition parent to terminal state based on children_arrived vs children_expected.
@@ -315,7 +341,12 @@ class ParentCapsuleTracker:
         FR-03: RUNNING → PARTIALLY_COMPLETE when timeout elapsed and 0 < arrived < expected.
         FR-04: RUNNING → FAILED when arrived == 0.
               RUNNING → COMPLETE when arrived == expected.
-        FR-05: NOVAFABRIC_FAIL_MODE=fail-closed → FAILED when any child failed.
+        FR-05: NOVAFABRIC_FAIL_MODE=fail-closed → FAILED when any child failed
+              (a child registered with a status other than ``COMPLETE``).
+
+        *fail_mode* ``None`` (the default) uses the ``fail_mode`` the parent
+        manifest recorded at commit, which is where ``NOVAFABRIC_FAIL_MODE`` lands;
+        an absent or unknown value is fail-open.
 
         Returns (new_status, updated_manifest).
         """
@@ -324,10 +355,13 @@ class ParentCapsuleTracker:
         arrived = manifest.get("children_arrived", 0)
         expected = manifest.get("children_expected")
         status = manifest.get("status", "RUNNING")
+        failed_ids = _str_list(manifest.get("children_failed_ids"))
 
         if status != "RUNNING":
             return status, manifest
 
+        if fail_mode is None:
+            fail_mode = str(manifest.get("fail_mode", FailMode.fail_open.value))
         if isinstance(fail_mode, str):
             try:
                 fail_mode = FailMode(fail_mode)
@@ -352,6 +386,11 @@ class ParentCapsuleTracker:
                 new_status = ParentStatus.COMPLETE.value
             else:
                 new_status = ParentStatus.FAILED.value
+
+        # FR-05: under fail-closed a failed child fails the parent, whatever the
+        # counts say. Fail-open keeps the count-based status.
+        if failed_ids and fail_mode == FailMode.fail_closed:
+            new_status = ParentStatus.FAILED.value
 
         manifest["status"] = new_status
         manifest["finished_at"] = _now_iso()

@@ -20,10 +20,15 @@ export default function ExaminerPanel({ runIds }: { runIds: string[] }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<{ ok: boolean; format: string; size_bytes: number; note: string } | null>(null);
+  // The run the shown result or error is for: it shows only while the field still names
+  // that run, so "Export generated" for one run never sits under another run's ID.
+  const [resultFor, setResultFor] = useState('');
+  const current = resultFor !== '' && resultFor === runId.trim();
 
   const run = useCallback(async () => {
     const id = runId.trim();
     if (!id) return;
+    setResultFor(id);
     setLoading(true);
     setError(null);
     setResult(null);
@@ -92,14 +97,15 @@ export default function ExaminerPanel({ runIds }: { runIds: string[] }) {
         </button>
       </div>
 
-      {error && (
+      {error && current && (
         <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
           {error}
         </div>
       )}
 
-      {result?.ok && (
+      {result?.ok && current && (
         <div className="text-xs text-[var(--color-status-success)] bg-[color-mix(in_oklab,var(--color-status-success)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-success)_25%,transparent)] rounded px-3 py-2 space-y-1">
+          <p className="text-[10px] font-mono text-[var(--color-text-faint)]">for run {resultFor}</p>
           <p className="font-semibold">Export generated ({(result.size_bytes / 1024).toFixed(1)} KB)</p>
           {result.note && (
             <p className="text-[10px] text-[var(--color-text-muted)]">{result.note}</p>

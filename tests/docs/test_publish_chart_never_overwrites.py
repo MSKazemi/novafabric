@@ -90,6 +90,10 @@ def _run_guard(
         'case "$STUB_MODE" in\n'
         '  found) cp "$STUB_REMOTE" "$dest/" ;;\n'
         f'  notfound) echo "Error: {REF}:{VERSION}: not found" >&2; exit 1 ;;\n'
+        f'  notfound-fetchref) echo "Error: failed to perform \\"FetchReference\\" on source: '
+        f'{REF}:{VERSION}: not found" >&2; exit 1 ;;\n'
+        f'  notfound-fetchref-other) echo "Error: failed to perform \\"FetchReference\\" on source: '
+        f'{REF}:9.9.9: not found" >&2; exit 1 ;;\n'
         f'  notfound-other) echo "Error: {REF}:9.9.9: not found" >&2; exit 1 ;;\n'
         '  denied) echo "Error: failed to authorize: 403 Forbidden" >&2; exit 1 ;;\n'
         "esac\n",
@@ -128,6 +132,21 @@ def test_a_new_version_is_pushed(tmp_path: Path) -> None:
     proc, out = _run_guard(tmp_path, "notfound")
     assert proc.returncode == 0, proc.stderr
     assert out == "push=true\n"
+
+
+@needs_shell
+def test_a_new_version_is_pushed_with_the_helm_3_18_not_found_message(tmp_path: Path) -> None:
+    """The pinned Helm reports a missing OCI tag as a failed FetchReference (v0.111.0 chart run)."""
+    proc, out = _run_guard(tmp_path, "notfound-fetchref")
+    assert proc.returncode == 0, proc.stderr
+    assert out == "push=true\n"
+
+
+@needs_shell
+def test_a_fetchref_not_found_for_another_version_is_refused(tmp_path: Path) -> None:
+    proc, out = _run_guard(tmp_path, "notfound-fetchref-other")
+    assert proc.returncode != 0
+    assert "push=true" not in out
 
 
 @needs_shell

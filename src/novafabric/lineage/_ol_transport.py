@@ -19,7 +19,8 @@ def emit_http(events: list[dict[str, Any]], url: str) -> None:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        urllib.request.urlopen(req, timeout=5)
+        with urllib.request.urlopen(req, timeout=5):
+            pass  # close each response: one open socket per event otherwise
 
 
 def emit_file(events: list[dict[str, Any]], path: str | Path) -> None:
@@ -52,6 +53,25 @@ def is_configured() -> bool:
     )
 
 
+def _http_failure_reason(exc: BaseException) -> str:
+    """Why an HTTP emit failed, in words that never repeat the URL.
+
+    ``str(exc)`` can carry part of ``OPENLINEAGE_URL``: ``http.client`` reports
+    ``https://user:token@host`` as ``nonnumeric port: 'token@host'``, and
+    ``urllib`` reports a URL without a scheme as ``unknown url type: '<url>'``.
+    Only the HTTP status, the socket error text, or the exception type is kept.
+    """
+    import urllib.error
+
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"HTTP {exc.code}"
+    if isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, OSError):
+        return exc.reason.strerror or type(exc.reason).__name__
+    if isinstance(exc, OSError) and exc.strerror:
+        return exc.strerror
+    return type(exc).__name__
+
+
 def emit_if_configured(events: list[dict[str, Any]]) -> None:
     url = os.environ.get("OPENLINEAGE_URL", "")
     file_path = os.environ.get("OPENLINEAGE_FILE", "")
@@ -61,7 +81,16 @@ def emit_if_configured(events: list[dict[str, Any]]) -> None:
         try:
             emit_http(events, url)
         except Exception as exc:
-            print(f"[novafabric] OpenLineage HTTP emit failed: {exc}", file=sys.stderr)
+            from novafabric.events.hygiene import redact_url
+
+            shown = redact_url(url)
+            if shown.startswith("<"):  # no scheme or host to show
+                shown = "OPENLINEAGE_URL"
+            print(
+                f"[novafabric] OpenLineage HTTP emit to {shown} failed: "
+                f"{_http_failure_reason(exc)}",
+                file=sys.stderr,
+            )
     if file_path:
         try:
             emit_file(events, file_path)

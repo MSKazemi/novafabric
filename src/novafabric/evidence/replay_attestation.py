@@ -15,7 +15,7 @@ never a third top-level format (ADR-0034).
 Determinism classification (normative downgrade rule, ADR-0094 §B):
 
 - **BIT_EXACT** — ``original == replay`` digests AND every required pin concrete
-  (model digest + seed present, deterministic lock mode);
+  (model digest + seed + temperature present, deterministic lock mode);
 - **BOUNDED_EQUIVALENT** — a named metric distance ``<= threshold``
   (``>= threshold`` when ``higher_is_closer``);
 - **NON_DETERMINISTIC** — any required pin null/missing, a mismatch with no
@@ -24,6 +24,7 @@ Determinism classification (normative downgrade rule, ADR-0094 §B):
 
 from __future__ import annotations
 
+import math
 import os
 import re
 from pathlib import Path
@@ -134,6 +135,11 @@ def _is_fully_pinned(pinned: PinnedBlock) -> list[str]:
         missing.append("model_digest")
     if pinned.model.seed is None:
         missing.append("seed")
+    # The schema: an unpinned temperature precludes BIT_EXACT. ``temperature`` is
+    # None when any logical call lacks one, carries a non-finite one, or the calls
+    # disagree (pinned_block_from_capsule).
+    if pinned.model.temperature is None:
+        missing.append("temperature")
     if pinned.env.lock_mode != "deterministic":
         missing.append("lock_mode!=deterministic")
     return missing
@@ -183,21 +189,36 @@ def _int_pin(value: object) -> int | None:
 
 
 def _number_pin(value: object) -> float | None:
-    """*value* when it is a number (not a bool), else ``None``."""
+    """*value* when it is a finite number (not a bool), else ``None``.
+
+    ``json.loads`` reads ``NaN`` and ``Infinity`` from ``model-calls.jsonl``, and
+    ``json.dumps`` writes them back: a non-finite temperature reached the signed
+    certificate as a ``NaN`` token, which is not JSON (RFC 8259), so a strict
+    verifier cannot parse the payload it is asked to trust.
+    """
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value)
+        try:
+            number = float(value)
+        except OverflowError:  # an int too large for a float
+            return None
+        return number if math.isfinite(number) else None
     return None
 
 
 def _shared_pin(values: list[_T | None]) -> _T | None:
-    """The first call's pin when **every** call carries one, else ``None``.
+    """The pin when **every** call carries the **same** one, else ``None``.
 
     One unpinned call makes the run unpinned: a pin read from the first call
-    alone would certify the calls after it without looking at them.
+    alone would certify the calls after it without looking at them. Calls
+    pinned to different values make it unpinned too: the certificate has one
+    ``model_digest``, one ``seed`` and one ``temperature``, and reporting the first call's would
+    sign a statement that is false for the others (a run whose second call
+    answered from another model, under the first model's digest).
     """
     if not values or any(v is None for v in values):
         return None
-    return values[0]
+    first = values[0]
+    return first if all(v == first for v in values) else None
 
 
 def _mapping(value: object) -> dict[str, Any]:
@@ -210,9 +231,10 @@ def pinned_block_from_capsule(capsule_dir: Path) -> PinnedBlock:
     Reads every logical record of ``model-calls.jsonl`` (OTel ``gen_ai.*`` pins,
     plus the optional ``model_digest`` extension) and ``env.lock`` (lock mode,
     container image digest, python lock-file hash, inference determinism).
-    The model ids, temperature and top_p describe the first logical call;
-    ``model_digest`` and ``seed`` are reported only when **every** logical call
-    carries one, so a single unpinned call precludes ``BIT_EXACT``.
+    The model ids and top_p describe the first logical call; ``model_digest``,
+    ``seed`` and ``temperature`` are reported only when **every** logical call
+    carries the same one, so a single unpinned call, or calls pinned to
+    different digests, seeds or temperatures, preclude ``BIT_EXACT``.
     Missing values, and values of the wrong type or shape (a digest that is
     not ``sha256:<hex>``, a seed that is not an integer), are recorded as
     ``None`` — never fabricated — which honestly precludes ``BIT_EXACT`` via
@@ -233,7 +255,9 @@ def pinned_block_from_capsule(capsule_dir: Path) -> PinnedBlock:
                 response_model=str(first.get("gen_ai.response.model", request_model)),
                 model_digest=_shared_pin([_sha256_pin(c.get("model_digest")) for c in calls]),
                 seed=_shared_pin([_int_pin(c.get("gen_ai.request.seed")) for c in calls]),
-                temperature=_number_pin(first.get("gen_ai.request.temperature")),
+                temperature=_shared_pin(
+                    [_number_pin(c.get("gen_ai.request.temperature")) for c in calls]
+                ),
                 top_p=_number_pin(first.get("gen_ai.request.top_p")),
             )
 

@@ -51,6 +51,17 @@ from novafabric.object_capsule_store.worm.base import (
 
 log = logging.getLogger(__name__)
 
+#: GCS per-object retention mode, spelled as the API and google-cloud-storage
+#: spell it (``Locked`` / ``Unlocked``). The adapter used to send and expect
+#: ``"LOCKED"``; GCS reads back ``"Locked"``, so the read-back check refused every
+#: object it had just locked.
+_GCS_LOCKED = "Locked"
+
+
+def _is_locked(mode: object) -> bool:
+    """True when a read-back retention mode is ``Locked`` (any letter case)."""
+    return isinstance(mode, str) and mode.casefold() == _GCS_LOCKED.casefold()
+
 
 class GcsWormAdapter(WormAdapter):
     """GCS WORM adapter using per-object retention (LOCKED mode).
@@ -105,13 +116,14 @@ class GcsWormAdapter(WormAdapter):
     ) -> WormPutResult:
         """Upload *data* to *key* with per-object WORM retention (LOCKED mode).
 
-        Sets ``objectRetention.mode = LOCKED`` and ``objectRetention.retainUntilTime``
+        Sets ``objectRetention.mode = Locked`` and ``objectRetention.retainUntilTime``
         on the blob.  GCS will reject DELETE and overwrite requests until the
         retention period expires.
 
         The upload carries a CRC32C checksum that GCS verifies (in-flight
         corruption is refused). Retention is a second call, so the object is
-        reloaded and must read back ``LOCKED`` until at least the requested time;
+        reloaded and must read back ``Locked`` (compared without regard to case)
+        until at least the requested time;
         if locking fails, the still-unlocked object is deleted before raising, so
         a retried put uploads and locks it again rather than finding it present
         and committing it unlocked (review storage-backup-12).
@@ -139,7 +151,7 @@ class GcsWormAdapter(WormAdapter):
 
         # Apply per-object retention (LOCKED mode), then read back what holds.
         try:
-            blob.retention.mode = "LOCKED"
+            blob.retention.mode = _GCS_LOCKED
             blob.retention.retain_until_time = locked_until
             blob.patch()
             blob.reload()
@@ -151,10 +163,10 @@ class GcsWormAdapter(WormAdapter):
                 f"could not apply WORM retention to gs://{self._bucket_name}/{key}: "
                 f"{type(exc).__name__}: {exc}"
             ) from exc
-        if mode != "LOCKED" or until is None or until < locked_until - timedelta(seconds=5):
+        if not _is_locked(mode) or until is None or until < locked_until - timedelta(seconds=5):
             self._discard_unlocked(blob, key)
             raise WormPolicyViolation(
-                f"gs://{self._bucket_name}/{key} is not LOCKED until {locked_until.isoformat()} "
+                f"gs://{self._bucket_name}/{key} is not Locked until {locked_until.isoformat()} "
                 f"after the retention update (mode={mode!r}, until={until!r})"
             )
 

@@ -37,6 +37,21 @@ _OPERATION = "an RO-Crate export"
 #: The crate's own metadata member (RO-Crate 1.1 §"RO-Crate Metadata File").
 _METADATA_NAME = "ro-crate-metadata.json"
 
+#: Root names a reader may take as the crate metadata: the 1.1 name and the 1.0
+#: legacy ``.jsonld`` name that RO-Crate 1.1 readers still accept.
+_RESERVED_ROOT_NAMES = frozenset({_METADATA_NAME, "ro-crate-metadata.jsonld"})
+
+
+def _is_reserved_root_name(rel: str) -> bool:
+    """True when *rel*, extracted, can land on a crate metadata name.
+
+    Compared case-insensitively (macOS and Windows file systems fold case, so
+    ``RO-Crate-Metadata.json`` extracted after the real member overwrites it)
+    and without trailing dots and spaces (Windows strips them on extraction,
+    and so does Python's ``zipfile`` there).
+    """
+    return "/" not in rel and rel.rstrip(". ").casefold() in _RESERVED_ROOT_NAMES
+
 
 class RoCrateReservedNameError(_capsule_fs.CapsuleEntryError):
     """The capsule holds a top-level file named like the crate's own metadata.
@@ -186,10 +201,14 @@ def export_ro_crate(capsule_dir: Path, output_path: Path) -> Path:
         for rel in listing.files
         if "/" not in rel or (rel.count("/") == 1 and rel.split("/")[0] in (".seal", "seal"))
     ]
-    if _METADATA_NAME in selected:
+    reserved = sorted(rel for rel in selected if _is_reserved_root_name(rel))
+    if reserved:
+        # The directory name only: the API returns this message (HTTP 422), and
+        # the server's absolute capsule path is not the caller's to see.
         raise RoCrateReservedNameError(
-            f"{capsule_dir} holds a file named {_METADATA_NAME}, the name of the crate's "
-            "own metadata; refusing to export (it would replace the metadata in the archive)"
+            f"capsule {capsule_dir.name} holds {', '.join(repr(r) for r in reserved)}, "
+            f"which can stand for the crate's own {_METADATA_NAME}; refusing to export "
+            "(it would replace the metadata in the archive or once extracted)"
         )
     payloads: dict[str, bytes] = {
         rel: read_capsule_file(listing.root, rel, operation=_OPERATION) for rel in selected

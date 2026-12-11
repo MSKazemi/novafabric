@@ -221,11 +221,20 @@ def _load_replay_policy(capsule_dir: Path) -> dict[str, Any]:
     return yaml.safe_load(text) or {}
 
 
-def _load_env_lock(capsule_dir: Path) -> dict[str, Any]:
+def _load_env_lock(capsule_dir: Path) -> Any:
+    """The parsed ``env.lock``, whatever its shape; ``{}`` when absent or empty.
+
+    Text that is not YAML is returned as is, so the environment check reports it
+    as not a mapping instead of the replay ending in a traceback.
+    """
     text = read_required_capsule_member(capsule_dir / "env.lock", operation="nova replay")
     if text is None:
         return {}
-    return yaml.safe_load(text) or {}
+    try:
+        value = yaml.safe_load(text)
+    except (yaml.YAMLError, ValueError):
+        return text
+    return {} if value is None else value
 
 
 class ReplayEngine:
@@ -315,7 +324,10 @@ class ReplayEngine:
 
     def _run_mode(self, manifest: dict[str, Any]) -> ReplayResult:
         replay_policy = _load_replay_policy(self._capsule_dir)
-        env_lock = _load_env_lock(self._capsule_dir)
+        # The environment check gets the raw value so a damaged lock is reported;
+        # everything else reads keys and gets a mapping.
+        recorded_env_lock = _load_env_lock(self._capsule_dir)
+        env_lock = recorded_env_lock if isinstance(recorded_env_lock, dict) else {}
         # ADR-0305: replay sees logical calls only -- the wire hook's transport
         # records are neither served nor counted (model_calls_recorded).
         # ADR-0319 classifies servability over the whole stream: a record's
@@ -328,7 +340,7 @@ class ReplayEngine:
             # request echoes under exactly the recorded digest is servable.
             tool_calls = recover_tool_results_from_echo(tool_calls, recorded_model_records)
 
-        env_warnings = EnvironmentResolver().check(env_lock)
+        env_warnings = EnvironmentResolver().check(recorded_env_lock)
         run_id = manifest.get("run_id", "unknown")
         evaluator = PolicyEvaluator(replay_policy, self._flags)
         # ADR-0306 r3c: a call made inside a tool call that is certain to be

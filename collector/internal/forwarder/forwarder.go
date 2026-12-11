@@ -118,11 +118,18 @@ func (f *Forwarder) subjectFor(eventJSON []byte) string {
 	return f.prefix + "." + env.RunID
 }
 
+// maxRunIDToken bounds the run_id used as a subject token. The envelope's
+// run_id is a 26-character ULID; nats-server closes the connection when a
+// protocol line exceeds max_control_line (4096 bytes by default), and nats.go
+// does not check the length first, so an over-long run_id wedged the spool
+// exactly as a space did.
+const maxRunIDToken = 256
+
 // isSubjectToken reports whether s can stand as one token of a NATS subject:
-// non-empty, with no token separator ('.'), no wildcard ('*', '>'), and no
-// space or control character.
+// non-empty, at most maxRunIDToken bytes, with no token separator ('.'), no
+// wildcard ('*', '>'), and no space or control character.
 func isSubjectToken(s string) bool {
-	if s == "" {
+	if s == "" || len(s) > maxRunIDToken {
 		return false
 	}
 	for i := 0; i < len(s); i++ {

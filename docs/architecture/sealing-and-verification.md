@@ -110,6 +110,11 @@ that behaviour, set it explicitly. The timestamp covers the signed envelope,
 signature included, so it sits outside the signature by design; `nova verify`
 checks that the token's message imprint matches this envelope.
 
+`_rfc3161.verify_tsa_chain` is a legacy Python helper that nothing in NovaFabric
+calls. It delegates to `tsa_trust.verify_tsa_trust_chain`, reports `chain_ok`
+only against a trust anchor you pass, and makes no network call unless
+`online_revocation_probe=True` (then `https://` only, no redirects followed).
+
 **An intact token is not a trusted time (works today).** Checking the token proves
 it is bound to this envelope and was not edited. It does not prove *who* the TSA
 is: anyone can mint a TSA certificate and sign any `genTime`, for example a

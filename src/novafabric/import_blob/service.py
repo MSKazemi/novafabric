@@ -173,7 +173,11 @@ def _verify_unsigned(manifest: ExportManifest, src_dir: Path) -> tuple[_Status, 
 
     source = LocalDirDestination(src_dir)
     for member in manifest.members:
-        data = source.get_blob(member.content_hash)
+        try:
+            data = source.get_blob(member.content_hash)
+        except OSError as exc:
+            problems.append(f"member unreadable: {member.capsule_id} ({type(exc).__name__})")
+            continue
         if data is None:
             problems.append(
                 f"member missing at source: {member.capsule_id} ({member.content_hash})"
@@ -550,7 +554,12 @@ def import_batch(
                 for capsule_id in to_import:
                     member = member_by_id[capsule_id]
                     record = records[capsule_id]
-                    data = source_dest.get_blob(member.content_hash)
+                    try:
+                        data = source_dest.get_blob(member.content_hash)
+                    except OSError as exc:
+                        record.action = "failed"
+                        record.detail = f"member unreadable: {capsule_id} ({type(exc).__name__})"
+                        continue
                     # Defense-in-depth TOCTOU re-hash (verified in step 5).
                     if data is None or ("sha256:" + compute_sha256(data) != member.content_hash):
                         record.action = "failed"

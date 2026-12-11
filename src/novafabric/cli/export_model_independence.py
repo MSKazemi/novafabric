@@ -16,11 +16,14 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 from rich.console import Console
 from rich.markup import escape
+
+if TYPE_CHECKING:
+    from novafabric.compliance.export.finance.model_independence import MakerCheckerRecord
 
 console = Console()
 err_console = Console(stderr=True)
@@ -85,7 +88,6 @@ def export_model_independence_cmd(
     """
     from novafabric._paths import registry_db_path
     from novafabric.compliance.export.finance.model_independence import (
-        MakerCheckerRecord,
         build_model_independence_file,
     )
     from novafabric.compliance.export.finance.model_independence_collect import (
@@ -124,6 +126,7 @@ def export_model_independence_cmd(
         err_console.print(f"[red]Unreadable maker-checker record:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
+    records = _with_this_commands_trust_hint(records)
     mif = build_model_independence_file(model_id=model, records=records)
 
     if json_out:
@@ -149,6 +152,55 @@ def export_model_independence_cmd(
         )
     console.print(f"[dim]{escape(mif.banner)}[/dim]")
     raise typer.Exit(0)
+
+
+def _no_trust_root_hint() -> str:
+    """Why a seal record did not verify when no promote trust root is set, for THIS command.
+
+    ``verify_sod``'s own text tells the reader to pass ``--ca-bundle`` or
+    ``--insecure-self-signed``: right for ``nova seal verify``, but this command has
+    neither flag, so only the environment variables can configure the trust root here.
+    """
+    from novafabric.promote.predicates import PROMOTE_CA_BUNDLE_ENV, PROMOTE_INSECURE_ENV
+
+    return (
+        "no promote trust root is configured, so the signer's identity cannot be checked "
+        "(the certificate inside an envelope is chosen by whoever signed it). Set "
+        f"{PROMOTE_CA_BUNDLE_ENV}=<pem>; for local development only, "
+        f"{PROMOTE_INSECURE_ENV}=1 accepts any self-signed signer"
+    )
+
+
+def _with_this_commands_trust_hint(
+    records: list[MakerCheckerRecord],
+) -> list[MakerCheckerRecord]:
+    """*records* with the verifier's no-trust-root advice replaced by :func:`_no_trust_root_hint`.
+
+    The verifier's text is taken from the same check it ran (``PromoteTrust.require``),
+    so only that exact advice is replaced; every other failure reason is kept as is.
+    """
+    from novafabric.promote.predicates import (
+        EnvelopeError,
+        PromoteTrust,
+        UntrustedSignerError,
+    )
+
+    try:
+        PromoteTrust.resolve().require()
+        return records
+    except UntrustedSignerError as exc:
+        verifier_text = str(exc)
+    except EnvelopeError:  # an unreadable CA bundle: the verifier names the variable's path
+        return records
+    hint = _no_trust_root_hint()
+    return [
+        rec.model_copy(
+            update={"verification_failure": rec.verification_failure.replace(verifier_text, hint)}
+        )
+        if rec.verification_failure and verifier_text in rec.verification_failure
+        else rec
+        for rec in records
+    ]
 
 
 def _run_id_or_exit(capsule_ref: str) -> str:

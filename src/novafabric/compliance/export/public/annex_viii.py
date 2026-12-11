@@ -19,6 +19,7 @@ from enum import Enum
 from pydantic import BaseModel
 
 from ..provenance import EvidenceSource
+from ._supplied import supplied
 
 #: Version-pinned standard tag.
 ANNEX_VIII_STANDARD = "EU AI Act Annex VIII / Art. 71 (Regulation (EU) 2024/1689)"
@@ -73,17 +74,20 @@ def build_annex_viii_entry(
 
     For each required field, a sealed ``capsule_evidence`` ref takes precedence over an
     ``operator_declared`` value; a field backed by neither is listed in ``unmapped_required`` and
-    never fabricated. Capsule-evidence fields carry only the ref — never the raw value.
+    never fabricated. A null or blank entry does not back a field. Capsule-evidence fields carry
+    only the ref — never the raw value.
     """
     fields: list[AnnexVIIIField] = []
     unmapped: list[str] = []
     for name in ANNEX_VIII_REQUIRED:
-        if name in capsule_evidence:
+        # A null or blank entry is not a source: it falls through, and a field with
+        # no real value is listed as unmapped rather than emitted empty.
+        if supplied(capsule_evidence, name):
             fields.append(AnnexVIIIField(
                 name=name, source=FieldSource.capsule_evidence,
                 evidence_ref=capsule_evidence[name],
             ))
-        elif name in operator_declared:
+        elif supplied(operator_declared, name):
             fields.append(AnnexVIIIField(
                 name=name, source=FieldSource.operator_declared,
                 value=operator_declared[name],

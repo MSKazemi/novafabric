@@ -27,6 +27,7 @@ from novafabric.cli.assure_impact import app as assure_impact_app
 from novafabric.cli.assure_run import app as assure_run_app
 from novafabric.cli.audit import app as audit_app
 from novafabric.cli.audit_log import app as audit_log_app
+from novafabric.cli.background_jobs import app as jobs_app
 from novafabric.cli.backup import app as backup_app
 from novafabric.cli.backup import restore_cmd
 from novafabric.cli.capsule import app as capsule_app
@@ -55,6 +56,7 @@ from novafabric.cli.energy import app as energy_app
 from novafabric.cli.erasure import app as erasure_app
 from novafabric.cli.euaiact import euaiact_app
 from novafabric.cli.eval_run import eval_app
+from novafabric.cli.eval_suite_chain import suite_chain_app
 from novafabric.cli.events import events_app
 from novafabric.cli.evidence import evidence_app
 from novafabric.cli.experiment import experiment_app
@@ -123,6 +125,7 @@ from novafabric.cli.migrate import migrate_to_postgres_cmd
 from novafabric.cli.migrate_capsule import migrate_capsule_cmd
 from novafabric.cli.migrate_format import migrate_format_cmd
 from novafabric.cli.migrate_schema import migrate_schema_cmd
+from novafabric.cli.model import model_app
 from novafabric.cli.passport import passport_app
 from novafabric.cli.pii_erase import app as pii_app
 from novafabric.cli.policy import app as policy_app
@@ -381,6 +384,8 @@ app.command("approve")(approve_cmd)
 app.command("rollback")(rollback_cmd)
 app.command("unregister")(unregister_cmd)
 app.add_typer(eval_app, name="eval", help="Run and manage evaluation suites.")
+# NF-230 (ADR-0154, experimental). Registered here, not in eval_run.py, to keep that file free.
+eval_app.add_typer(suite_chain_app, name="suite-chain")
 app.add_typer(
     experiment_app,
     name="experiment",
@@ -673,6 +678,11 @@ app.add_typer(
     name="kg",
     help="Capsule Knowledge Graph: ingest, query, and inspect (requires novafabric\\[scale-kg]).",
 )
+app.add_typer(
+    jobs_app,
+    name="jobs",
+    help="Durable background jobs: list, status and cancel (ADR-0242, experimental).",
+)
 
 # Top-level `nova new-run-id` shortcut (FR-27)
 _new_run_id_cb = capsule_phase3_app.registered_commands[0].callback
@@ -734,6 +744,8 @@ app.add_typer(passport_app, name="passport")
 app.add_typer(embodied_app, name="embodied")
 # ADR-0171 P2 (NF-392/395/396): shared-store access ledger + cross-run derivation.
 app.add_typer(memstore_app, name="memstore")
+# ADR-0152 P2 (NF-202/206): checkpoint-chain show/verify over model_provenance, offline.
+app.add_typer(model_app, name="model")
 
 # `nova policy capture-level get/set` — nested under existing policy typer
 policy_app.add_typer(

@@ -28,12 +28,17 @@ counts only — never frames, point clouds, video, audio, or control
 credentials.
 """
 
-from novafabric.embodied._boundary import IN_MISSION_BOUNDARY
+from novafabric.embodied._boundary import (
+    IN_MISSION_BOUNDARY,
+    MAX_PAYLOAD_DEPTH,
+    BoundaryPayloadError,
+)
 from novafabric.embodied._timestamps import InvalidTimestampError
 from novafabric.embodied.facet import (
     FACET_NAME,
     SCHEMA_VERSION,
     ActuationRecord,
+    Confirmation,
     EmbodiedFacet,
     InvalidReferenceError,
     MissingIssuerError,
@@ -44,6 +49,7 @@ from novafabric.embodied.facet import (
     attach_facet,
     build_actuation,
     build_facet,
+    confirmation,
     digest_stream,
     is_confirmed,
     reject_raw_payloads,
@@ -99,12 +105,15 @@ from novafabric.embodied.trajectory import (
 __all__ = [
     "FACET_NAME",
     "IN_MISSION_BOUNDARY",
+    "MAX_PAYLOAD_DEPTH",
     "SCHEMA_VERSION",
     "ActuationRecord",
     "AdjudicationRefusedError",
     "ArtifactReadError",
+    "BoundaryPayloadError",
     "ClockDomainConflictError",
     "ClockTiming",
+    "Confirmation",
     "EmbodiedFacet",
     "ExcursionOrderError",
     "FindingCode",
@@ -142,6 +151,7 @@ __all__ = [
     "build_teleop",
     "build_timing",
     "check_operator_ref",
+    "confirmation",
     "digest_artifact_file",
     "digest_stream",
     "handoff_findings",

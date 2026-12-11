@@ -119,7 +119,7 @@ Flags use Go's `flag` package, so `-spool` and `--spool` are the same flag.
 | `--spool DIR` | — (required) | `NOVAFABRIC_SPOOL_DIR` | Spool directory to drain. Created (mode 0750) if missing |
 | `--nats URL` | `nats://127.0.0.1:4222` | `NOVA_NATS_URL` | NATS server URL |
 | `--stream NAME` | `NOVA_EVIDENCE` | `NOVAFABRIC_SPOOL_STREAM` | JetStream stream. Created, or updated, at start to cover `<subject-prefix>.>` |
-| `--subject-prefix P` | `nova.evidence` | `NOVAFABRIC_SPOOL_SUBJECT` | Each event goes to `<P>.<run_id>`; an event with no parseable `run_id`, or a `run_id` that is not one NATS subject token (it contains a space, control character, `.`, `*` or `>`), goes to `<P>.unknown` |
+| `--subject-prefix P` | `nova.evidence` | `NOVAFABRIC_SPOOL_SUBJECT` | Each event goes to `<P>.<run_id>`; an event with no parseable `run_id`, or a `run_id` that is not one NATS subject token (it contains a space, control character, `.`, `*` or `>`, or is over 256 bytes), goes to `<P>.unknown` |
 | `--interval D` | `500ms` | — | Pause between drain passes (Go duration: `500ms`, `2s`). Must be positive |
 | `--max-events N` | `1000` | — | Most events read and published in one pass. Must be positive |
 
@@ -259,11 +259,13 @@ The processor drops log records whose JSON body carries an `envelope_version` ot
 
 **Metrics.** The processor records `nova_batch_sign_latency_seconds` and
 `nova_invalid_envelope_version_total` in the Go Prometheus default registry
-(`collector/pkg/metrics`). No binary serves that registry over HTTP today, and
+(`collector/pkg/metrics`). Its `observed_version` label is the rejected version when that is
+one to three digits, else `other`. No binary serves that registry over HTTP today, and
 `nova_batch_sign_errors_total` and `nova_collector_forwarded_events_total` are defined
 but not incremented by any binary.
 
-**Environment.** `NOVAFABRIC_ENV=production` makes `local_wal: true` fail at start.
+**Environment.** `NOVAFABRIC_ENV=production` (any letter case, surrounding whitespace
+ignored) makes `local_wal: true` fail at start.
 `HOME` locates the dev key. `${NAME}` (or `${env:NAME}`) in a config expands from the
 environment when the config loads.
 
@@ -301,6 +303,12 @@ OK key_id=<id>
 INVALID key_id=<id> error=<reason>
 ```
 
+The key ID is read from the batch being checked, so it is untrusted. One that holds a space
+or a non-printable character (a newline, for example) is printed Go-quoted
+(`key_id="x\nOK key_id=y"`), and so is a `<reason>` that holds a non-printable character.
+A batch therefore cannot add a line (such as a forged `OK`) or a field to the output.
+Ordinary key IDs are printed unchanged.
+
 **Exit codes.**
 
 | Code | Meaning |
@@ -310,7 +318,7 @@ INVALID key_id=<id> error=<reason>
 | `2` | Usage error: `--batch` missing, neither `--pubkey` nor `--local-wal`, `--pubkey` without `--key-id`, an unknown flag, or `-h` / `--help` |
 
 **Environment.** `HOME` locates the dev key for `--local-wal`;
-`NOVAFABRIC_ENV=production` makes `--local-wal` refuse to run (exit `1`).
+`NOVAFABRIC_ENV=production` (any letter case) makes `--local-wal` refuse to run (exit `1`).
 
 ### The dev key
 

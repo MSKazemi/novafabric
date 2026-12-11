@@ -102,6 +102,11 @@ class EntityNormaliser:
         """
         try:
             parsed = urllib.parse.urlparse(raw.strip())
+            if not parsed.netloc and "@" in raw:
+                # No ``//`` authority, so urlparse never isolates userinfo: it reads
+                # ``user:pw@gw.example/v1`` as scheme ``user`` + path, and
+                # ``token@gw.example/v1`` as a bare path, and both kept the secret.
+                return _scrub_unparseable_url(raw.strip()).rstrip("/").lower()
             scheme = "https" if parsed.scheme in ("http", "https") else parsed.scheme
             host = parsed.netloc.rpartition("@")[2]
             normalised = urllib.parse.urlunparse(

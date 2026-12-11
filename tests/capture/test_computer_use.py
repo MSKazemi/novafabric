@@ -31,6 +31,7 @@ from novafabric.capture.ui import (
     ACTIONS_FACET_NAME,
     KEYSTROKE_RESIDUAL_RISK,
     OBSERVATIONS_FACET_NAME,
+    UiFacetError,
     UiRecorder,
     actions_from_capsule,
     attach_facet,
@@ -303,7 +304,35 @@ def test_attaching_none_writes_nothing() -> None:
 def test_reading_a_capsule_without_the_facets_is_none() -> None:
     assert actions_from_capsule({}) is None
     assert observations_from_capsule({"facets": "nope"}) is None
-    assert actions_from_capsule({"facets": {ACTIONS_FACET_NAME: {"actions": 3}}}) is None
+    assert observations_from_capsule({"facets": {ACTIONS_FACET_NAME: {}}}) is None
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"actions": 3},  # wrong type
+        {"observations": [{"obs_seq": 0, "kind": "screenshot", "byte_size": 1}]},  # no hash
+        {"surprise": True},  # extra key (extra="forbid")
+        [],  # not a mapping
+        None,  # present but null
+    ],
+)
+def test_a_malformed_facet_raises_instead_of_reading_as_absent(body: Any) -> None:
+    """It read as None, so `capture-ui verify --strict` passed an edited facet with
+    "No ui_observations facet to verify"."""
+    name = ACTIONS_FACET_NAME if body == {"actions": 3} else OBSERVATIONS_FACET_NAME
+    reader = actions_from_capsule if name == ACTIONS_FACET_NAME else observations_from_capsule
+    with pytest.raises(UiFacetError, match=f"facets.{name}"):
+        reader({"facets": {name: body}})
+
+
+def test_a_malformed_facet_error_never_carries_the_value() -> None:
+    secret_ish = "typed-by-the-user-hunter2"
+    capsule = {"facets": {ACTIONS_FACET_NAME: {"actions": [{"action_seq": secret_ish}]}}}
+    with pytest.raises(UiFacetError) as info:
+        actions_from_capsule(capsule)
+    assert secret_ish not in str(info.value)
+    assert "actions.0" in str(info.value)
 
 
 # --- the span: does a capsule carrying these facets actually validate? --------

@@ -40,7 +40,10 @@ def deployment_environment_from_capsule(capsule_dir: str | Path) -> str | None:
     manifest_path = Path(capsule_dir) / CAPSULE_MANIFEST_FILE
     try:
         manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+    # PyYAML raises more than YAMLError on a malformed document: an impossible
+    # date (``2026-02-30``) escapes its timestamp constructor as ValueError, and
+    # deeply nested flow collections exhaust the recursive composer.
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, ValueError, RecursionError) as exc:
         logger.debug("no readable capsule manifest at %s: %s", manifest_path, exc)
         return None
     if not isinstance(manifest, dict):

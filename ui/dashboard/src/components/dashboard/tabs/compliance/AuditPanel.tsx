@@ -15,10 +15,15 @@ export default function AuditPanel({ runIds }: { runIds: string[] }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [report, setReport] = useState<Record<string, unknown> | null>(null);
+  // What the shown report or error was made for. It shows only while the run field still
+  // names that run, and its label names the run and profile it was scored against.
+  const [madeFor, setMadeFor] = useState<{ run: string; profile: string } | null>(null);
+  const current = madeFor !== null && madeFor.run === runId.trim();
 
   const run = useCallback(async () => {
     const id = runId.trim();
     if (!id) return;
+    setMadeFor({ run: id, profile });
     setLoading(true);
     setError(null);
     setReport(null);
@@ -88,14 +93,17 @@ export default function AuditPanel({ runIds }: { runIds: string[] }) {
         </button>
       </div>
 
-      {error && (
+      {error && current && (
         <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
           {error}
         </div>
       )}
 
-      {report && overallScore !== null && (
+      {report && overallScore !== null && current && madeFor && (
         <div className="space-y-3">
+          <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
+            for run {madeFor.run} · profile {madeFor.profile}
+          </p>
           {/* Score bar */}
           <div className="space-y-1">
             <div className="flex items-center justify-between text-[10px] font-mono text-[var(--color-text-faint)]">

@@ -48,6 +48,12 @@ prefix comparison.
   elsewhere (e.g. a DSSE produced by an external signer). Recorded, surfaced as
   ``reference_only``, and never claimed as verified.
 
+**Run binding (``run_id``).** :func:`sign_handoff` requires the capsule's
+``run_id`` and signs it with the rest of the record, so a signed handoff copied
+into another run's capsule is ``mismatch`` (:func:`check_handoff_run`) and is
+refused by :func:`record_handoff`. A handoff signed before ``run_id`` existed
+carries none and is reported ``unbound`` — a warning, never ``bound``.
+
 Record-only (I-4): a valid signature shows that the key signed this handoff
 record; it does not show that the transfer of responsibility was authorised,
 lawful, or adequate. Stored as a list at ``facets.conversation.handoff``.
@@ -116,11 +122,17 @@ _HANDOFF_FIELDS = frozenset(
         "sig",
         "signer",
         "signer_key",
+        "run_id",
     }
 )
 
 SignatureStatus = Literal["valid", "invalid", "reference_only"]
 KeyBinding = Literal["fingerprint_match", "fingerprint_mismatch", "unbound", "not_applicable"]
+#: A handoff's ``run_id`` vs the capsule it sits in (see :func:`check_handoff_run`).
+RunBinding = Literal["bound", "mismatch", "unbound", "unchecked"]
+
+#: A capsule run id: ULID, UUID or a short opaque token. No whitespace.
+_RUN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}")
 
 
 class SelfHandoffError(AccountabilityRecordError):
@@ -191,6 +203,21 @@ class HandoffRecord(BaseModel):
     sig: str
     signer: str | None = None
     signer_key: str | None = None
+    #: The capsule's ``run_id``, inside the signed payload so a signed handoff
+    #: cannot be replayed into another run's capsule. Optional only so that
+    #: handoffs signed before it existed still load (they report ``unbound``).
+    run_id: str | None = None
+
+    @field_validator("run_id", mode="before")
+    @classmethod
+    def _check_run_id(cls, v: object) -> str | None:
+        if v is None:
+            return None
+        if isinstance(v, str) and _RUN_ID_RE.fullmatch(v):
+            return v
+        raise AccountabilityRecordError(
+            "run_id must be a run identifier ([A-Za-z0-9._:+-], <= 128 chars, no whitespace)"
+        )
 
     @model_validator(mode="before")
     @classmethod
@@ -307,6 +334,7 @@ def sign_handoff(
     private_key: Ed25519PrivateKey,
     *,
     signer: str,
+    run_id: str,
     turn_ref: str,
     from_party: str,
     to_party: str,
@@ -319,9 +347,12 @@ def sign_handoff(
 
     Strict (raises on a malformed or self-handoff record). The signature is
     produced with the ADR-0058 keyring primitive over
-    :func:`handoff_signing_payload`.
+    :func:`handoff_signing_payload`. ``run_id`` — the run of the capsule the
+    handoff will be recorded in — is required and signed, so the record
+    verifies as ``bound`` only in that capsule (:func:`check_handoff_run`).
     """
     fields: dict[str, Any] = {
+        "run_id": run_id,
         "turn_ref": turn_ref,
         "from_party": from_party,
         "to_party": to_party,
@@ -383,6 +414,25 @@ def check_handoff_signature(record: HandoffRecord) -> SignatureCheck:
     return SignatureCheck("valid" if valid else "invalid", binding)
 
 
+def check_handoff_run(record: HandoffRecord, capsule_run_id: object) -> RunBinding:
+    """Compare a handoff's ``run_id`` with the run of the capsule it sits in.
+
+    - ``bound`` — equal. With an ``ed25519`` signature the ``run_id`` is inside
+      the signed payload, so it cannot be edited without the signature failing
+      (:func:`check_handoff_signature` reports that separately).
+    - ``mismatch`` — the handoff names another run: it was copied (replayed)
+      from another capsule. A failure.
+    - ``unbound`` — the handoff carries no ``run_id`` (signed before it was
+      required). Nothing ties it to this run; a warning, never ``bound``.
+    - ``unchecked`` — the capsule has no usable ``run_id`` to compare with.
+    """
+    if record.run_id is None:
+        return "unbound"
+    if not isinstance(capsule_run_id, str) or not capsule_run_id:
+        return "unchecked"
+    return "bound" if record.run_id == capsule_run_id else "mismatch"
+
+
 # ── Storage ───────────────────────────────────────────────────────────────
 
 
@@ -394,6 +444,9 @@ def record_handoff(
     A record whose ed25519 signature does not verify, or whose key contradicts
     a fingerprint-shaped signer ref, is not recorded: storing a receipt that
     already fails its own check would only plant a defect for a later reader.
+    Neither is a record whose ``run_id`` names another run than the capsule's
+    (:func:`check_handoff_run` ``mismatch`` — a handoff replayed from another
+    capsule).
     """
     try:
         validated = (
@@ -404,6 +457,9 @@ def record_handoff(
     if not check_handoff_signature(validated).ok:
         logger.warning("hitl: handoff record not attached (signature does not verify)")
         return RecordOutcome(capsule, False, "handoff signature does not verify")
+    if check_handoff_run(validated, capsule.get("run_id")) == "mismatch":
+        logger.warning("hitl: handoff record not attached (run_id names another run)")
+        return RecordOutcome(capsule, False, "handoff run_id does not match the capsule run_id")
     return record_fail_open(capsule, RECORD_KEY, HandoffRecord, validated, unique_per_turn=False)
 
 

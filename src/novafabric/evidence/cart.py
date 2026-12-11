@@ -290,7 +290,7 @@ class EvidenceCart:
                 digest = digest_for(item)
             except Exception as exc:  # noqa: BLE001 — one bad ref must not lose the rest
                 digest = None
-                reason = f"{type(exc).__name__}: {exc}"
+                reason = _failure_reason(exc)
             if digest is None and reason is None:
                 reason = "reference could not be resolved at the read point"
             holds: tuple[str, ...] = ()
@@ -319,6 +319,20 @@ class EvidenceCart:
         return ResolvedCart(
             resolved_at=resolved_at, resolved_by=resolved_by, items=tuple(resolved)
         )
+
+
+def _failure_reason(exc: Exception) -> str:
+    """Why a reference did not resolve, for the manifest, naming no file path.
+
+    The reason is written into the curation record of a signed, exported bundle
+    and returned to the dashboard. An ``OSError`` raised while reading a capsule
+    (its directory deleted between lookup and hashing, or unreadable to the
+    server) carries the server's absolute path in its message; only the error
+    type and the operating system's reason are kept.
+    """
+    if isinstance(exc, OSError) and (exc.filename is not None or exc.filename2 is not None):
+        return f"{type(exc).__name__}: {exc.strerror or 'operating-system error'}"
+    return f"{type(exc).__name__}: {exc}"
 
 
 class HoldLookupError(RuntimeError):

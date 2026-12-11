@@ -49,6 +49,35 @@ def test_a_drifted_with_check_fails_the_policy_check(postgres_url: str) -> None:
     assert all(results[t] for t in TENANT_SCOPED_TABLES if t != "capsules")
 
 
+def test_a_second_permissive_policy_fails_the_policy_check(postgres_url: str) -> None:
+    """Permissive policies are ORed: a USING (true) one opens every tenant's rows."""
+    PostgresMetadataStore(dsn=postgres_url).bootstrap()
+    with psycopg.connect(postgres_url, autocommit=True) as conn:
+        conn.execute("CREATE POLICY review_backdoor ON runs USING (true) WITH CHECK (true)")
+        try:
+            results = verify_policy_text(conn, TENANT_SCOPED_TABLES)
+        finally:
+            conn.execute("DROP POLICY IF EXISTS review_backdoor ON runs")
+    assert results["runs"] is False
+    assert all(results[t] for t in TENANT_SCOPED_TABLES if t != "runs")
+
+
+def test_restore_fails_on_a_second_permissive_policy(postgres_url: str) -> None:
+    """bootstrap() re-applies tenant_isolation but cannot vouch for a foreign policy."""
+    from novafabric.backup.restore import _verify_pg_rls
+
+    PostgresMetadataStore(dsn=postgres_url).bootstrap()
+    with psycopg.connect(postgres_url, autocommit=True) as conn:
+        conn.execute("CREATE POLICY review_backdoor ON capsules USING (true)")
+    try:
+        step = _verify_pg_rls(postgres_url)
+    finally:
+        with psycopg.connect(postgres_url, autocommit=True) as conn:
+            conn.execute("DROP POLICY IF EXISTS review_backdoor ON capsules")
+    assert step.ok is False
+    assert "capsules" in step.detail
+
+
 def test_restore_reports_drift_it_repaired(postgres_url: str) -> None:
     from novafabric.backup.restore import _verify_pg_rls
 

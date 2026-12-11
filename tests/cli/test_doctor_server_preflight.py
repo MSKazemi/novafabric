@@ -793,6 +793,20 @@ def test_auth_token_empty_file_fails(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert "empty" in result.detail
 
 
+def test_auth_token_empty_file_says_the_server_rewrites_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The server now writes its token into an empty file; the check must not say "unsaved"."""
+    home = _home(tmp_path, monkeypatch)
+    home.mkdir()
+    (home / ".server-token").write_text("")
+    result = pf.check_auth_token(ServerConfig())
+    assert "unsaved" not in result.detail
+    assert "next start" in result.detail
+    assert "NOVAFABRIC_SERVER_TOKEN" in result.fix
+    assert "\n" not in result.fix
+
+
 def test_generated_token_length_matches_the_server_generator() -> None:
     """The WARN threshold is the server's own token, not an invented policy."""
     import secrets

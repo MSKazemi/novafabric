@@ -11,10 +11,12 @@ the working paths rather than reporting a success that did not happen.
 
 Working today: ``nova pii erase <subject_id>`` (per-subject DEK destruction,
 ADR-0069/0314 — experimental; it makes PII unreadable only in capsules captured with
-``--pii-subject``)
-and the ``/v0/erasure`` server route, which uses the persisted queue in
-``pii/erasure_queue.py`` behind an explicit confirmation and a fail-closed
-cap-003 gate.
+``--pii-subject``), and, on ``nova serve``, the dashboard's erasure flow
+(``POST /api/compliance/erasure/request``, experimental, ADR-0210), which uses the
+persisted queue in ``pii/erasure_queue.py`` behind an explicit confirmation and
+fails closed when crypto-shredding is unavailable. ``nova pii erasure-queue list``
+(experimental) lists that queue. A server-mode (``/v0``) erasure route is
+**planned** (ADR-0210 D7), not implemented.
 """
 
 from __future__ import annotations
@@ -48,9 +50,11 @@ def erasure_request_cmd(
 
     The real implementations are ``nova pii erase`` (DEK destruction, ADR-0069;
     experimental: unreadable only for PII captured with ``--pii-subject``)
-    and the ``/v0/erasure`` server route, which uses the persisted queue in
-    ``pii/erasure_queue.py`` behind an explicit confirmation and a fail-closed
-    cap-003 gate. Wiring this command to that queue is a change to what a
+    and the dashboard's erasure flow on ``nova serve``
+    (``POST /api/compliance/erasure/request``, experimental), which uses the
+    persisted queue in ``pii/erasure_queue.py``; ``nova pii erasure-queue list``
+    (experimental) lists it. A server-mode (``/v0``) route is planned (ADR-0210
+    D7), not implemented. Wiring this command to that queue is a change to what a
     compliance command does and is left as an owner decision (ADR-0210).
     """
     err_console.print(
@@ -58,7 +62,10 @@ def erasure_request_cmd(
         "anything; it only printed a message.\n"
         "  Use [bold]nova pii erase <subject_id>[/bold] for GDPR Art.17 "
         "DEK destruction (experimental: covers PII captured with --pii-subject),\n"
-        "  or POST /v0/erasure on the server, which uses the persisted queue.\n"
+        "  or the dashboard's erasure flow on nova serve "
+        "(POST /api/compliance/erasure/request, experimental), which uses the "
+        "persisted queue; nova pii erasure-queue list (experimental) lists it.\n"
+        "  A server-mode (/v0) erasure route is planned, not implemented.\n"
         f"  (nothing was done for run_id={safe(run_id)})"
     )
     raise typer.Exit(2)
@@ -80,7 +87,8 @@ def erasure_status_cmd(
         "[red]nova erasure status is not implemented.[/red] It reported "
         "'pending' for every id, including ids that were never created.\n"
         "  Erasure receipts written by [bold]nova pii erase[/bold] are the "
-        "record of what actually happened.\n"
+        "record of what actually happened; requests made through the dashboard's "
+        "erasure flow are listed by nova pii erasure-queue list (experimental).\n"
         f"  (no status was looked up for request_id={safe(request_id)})"
     )
     raise typer.Exit(2)

@@ -11,6 +11,7 @@ Contract: design/spec/ops-observability-surface-v0.md
 from __future__ import annotations
 
 import re
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,23 @@ from novafabric.server.config import (  # noqa: E402
 
 def _client(cfg: ServerConfig) -> TestClient:
     return TestClient(create_app(cfg), raise_server_exceptions=False)
+
+
+def _make_db(path: Path) -> None:
+    """A real registry file. The /readyz probe never creates one (A69), and a
+    TestClient without ``with`` does not run the lifespan that would."""
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("CREATE TABLE IF NOT EXISTS _probe_fixture (x INTEGER)")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _junk_db(tmp_path: Path) -> Path:
+    path = tmp_path / "x.db"
+    path.write_bytes(b"not an sqlite database\n" * 256)
+    return path
 
 
 @pytest.fixture
@@ -86,7 +104,8 @@ class TestLivez:
 
 
 class TestReadyz:
-    def test_readyz_ok(self, client: TestClient) -> None:
+    def test_readyz_ok(self, client: TestClient, db_path: Path) -> None:
+        _make_db(db_path)
         resp = client.get("/readyz")
         assert resp.status_code == 200
         body = resp.json()
@@ -98,8 +117,14 @@ class TestReadyz:
         # No object store configured on the server app — spec: skipped.
         assert body["checks"]["object_store"] == "skipped"
 
+    def test_readyz_not_created_registry_stays_ready(self, client: TestClient) -> None:
+        """A69: a registry not created yet is reported, never created by the probe."""
+        resp = client.get("/readyz")
+        assert resp.status_code == 200
+        assert resp.json()["checks"]["db"] == "not_created"
+
     def test_readyz_degraded_on_broken_db(self, tmp_path: Path) -> None:
-        broken = tmp_path / "no-such-dir" / "x.db"
+        broken = _junk_db(tmp_path)
         c = _client(ServerConfig(db_path=str(broken)))
         resp = c.get("/readyz")
         assert resp.status_code == 503
@@ -338,7 +363,7 @@ class TestMetricInventory:
 
     def test_readyz_gauge_flips_on_broken_db(self, tmp_path: Path) -> None:
         pytest.importorskip("prometheus_client")
-        broken = tmp_path / "no-such-dir" / "x.db"
+        broken = _junk_db(tmp_path)
         c = _client(ServerConfig(db_path=str(broken), insecure_no_auth=True))
         assert c.get("/readyz").status_code == 503
         text = c.get("/metrics").text

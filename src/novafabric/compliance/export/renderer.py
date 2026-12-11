@@ -19,6 +19,7 @@ Install with: ``pip install 'novafabric[compliance]'``
 
 from __future__ import annotations
 
+import html
 import json
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -111,38 +112,50 @@ _PROVENANCE_HTML = (
 )
 
 
+def _e(value: object) -> str:
+    """HTML-escape one interpolated value (text and attribute context alike).
+
+    Element content is templated from the capsule manifest and from operator
+    overrides, and ``deployment_id`` comes from the command line. Unescaped, a
+    value such as ``<link rel="attachment" href="file:///…">`` or ``<img src=…>``
+    became live markup in the HTML WeasyPrint renders, which fetches the URLs it
+    names (and attaches linked files to the PDF).
+    """
+    return html.escape(str(value), quote=True)
+
+
 def _provenance_html(element: "AnnexIVElement") -> str:
     """Render the ADR-0197 evidence_source marker, if present."""
     if element.evidence_source is None:
         return ""
     ref = ""
     if element.evidence_ref is not None:
-        ref = f" — {element.evidence_ref.content_digest}"
-    return _PROVENANCE_HTML.format(source=element.evidence_source.value, ref=ref)
+        ref = f" — {_e(element.evidence_ref.content_digest)}"
+    return _PROVENANCE_HTML.format(source=_e(element.evidence_source.value), ref=ref)
 
 
 def _render_html(document: AnnexIVDocument) -> str:
-    """Render the AnnexIVDocument to an HTML string."""
+    """Render the AnnexIVDocument to an HTML string; every interpolated value is escaped."""
     summary_rows = "\n".join(
         _SUMMARY_ROW_TEMPLATE.format(
-            id=e.element_id,
-            title=e.element_title,
-            method=e.population_method,
-            status=e.completeness_flag,
+            id=_e(e.element_id),
+            title=_e(e.element_title),
+            method=_e(e.population_method),
+            status=_e(e.completeness_flag),
         )
         for e in document.elements
     )
 
     element_blocks = "\n".join(
         _ELEMENT_BLOCK_TEMPLATE.format(
-            id=e.element_id,
-            title=e.element_title,
-            status=e.completeness_flag,
-            method=e.population_method,
+            id=_e(e.element_id),
+            title=_e(e.element_title),
+            status=_e(e.completeness_flag),
+            method=_e(e.population_method),
             provenance_html=_provenance_html(e),
-            content=e.content or "(not available)",
+            content=_e(e.content or "(not available)"),
             evidence_html=(
-                _EVIDENCE_HTML.format(refs=", ".join(e.evidence_refs))
+                _EVIDENCE_HTML.format(refs=", ".join(_e(r) for r in e.evidence_refs))
                 if e.evidence_refs
                 else ""
             ),
@@ -151,9 +164,9 @@ def _render_html(document: AnnexIVDocument) -> str:
     )
 
     return _HTML_TEMPLATE.format(
-        deployment_id=document.deployment_id,
-        generated_at=document.generated_at,
-        schema_ref=document.schema_ref,
+        deployment_id=_e(document.deployment_id),
+        generated_at=_e(document.generated_at),
+        schema_ref=_e(document.schema_ref),
         summary_rows=summary_rows,
         element_blocks=element_blocks,
     )

@@ -59,7 +59,10 @@ original is identified by run id and digest, not by a filesystem path. (The repo
 `schemas/lineage-edge.schema.json` is the v1.0 target and is not yet in force.)
 `nova memory` derives `wrote_memory` / `read_memory` edges between runs and
 memory keys **on demand** (`lineage/memory.py`); they are not stored in
-`lineage.jsonl` or the lineage index.
+`lineage.jsonl` or the lineage index. A namespaced memory node's ref is
+`<namespace>:<key>`, with `%` and `:` in the namespace percent-escaped (`%25`, `%3A`), so
+`("a:b", "c")` and `("a", "b:c")` are two nodes. A bare (unnamespaced) key is its own ref,
+unescaped.
 
 A second, typed vocabulary, `capsule/schema.py:EdgeType` (`contains`, `spawned`,
 `delegated_to`, `member_of_session`, plus the two memory edges), belongs to the
@@ -118,7 +121,7 @@ Other `nova lineage` subcommands:
 | Kuzu (embedded) | `KuzuLineageStore` | `lineage-kuzu` | experimental, library-level |
 | Postgres (recursive CTE) | `PostgresLineageStore` | psycopg, through the `server` extra | experimental, library-level |
 | Apache AGE (openCypher on Postgres) | `AGELineageStore` | psycopg | experimental, library-level |
-| JanusGraph (Gremlin) | `JanusGraphLineageStore` | `janusgraph` | experimental, library-level |
+| JanusGraph (Gremlin) | `JanusGraphLineageStore` | `janusgraph` | experimental, library-level; runs keyed by `run_id`, assets and artifacts by their canonical ref |
 
 "Library-level" means the backend is implemented and has integration tests, but
 no `nova` command selects it yet. `nova lineage-store migrate` imports into the

@@ -70,7 +70,7 @@ def test_compare_with_a_zero_sample_size_is_a_named_error_not_a_crash(tmp_path: 
     baseline = _result_file(tmp_path / "b.json", sample_size=0, value=0.9)
     candidate = _result_file(tmp_path / "c.json", sample_size=0, value=0.5)
     res = runner.invoke(
-        app, ["eval", "compare", str(baseline), str(candidate), "--min-samples", "0"]
+        app, ["eval", "compare", str(baseline), str(candidate)]
     )
     assert isinstance(res.exception, SystemExit), res.output
     assert res.exit_code == 1, res.output

@@ -1345,6 +1345,11 @@ Python↔Go interop holds over the same topic):
 | `nova.batch.signature` / `nova.batch.signing_key_id` | `novabatchsig` / `novabatchkid` |
 | `payload` | `data` |
 
+Both readers (Python `from_cloudevents()` and Go `FromCloudEvent`) refuse an event missing
+`id`, `source`, `type`, `time`, `novarunglobal` or `novarun`, and read `traceparent` only
+when it is a valid W3C version-00 value (lowercase hex ids); a malformed one is ignored. The
+Go writer emits `traceparent` only for well-formed ids.
+
 Extension attribute names are lowercase `[a-z0-9]` per the CloudEvents naming
 rule (no hyphens or dots). Unknown broker-injected extension attributes are
 preserved across a `from_cloudevents()` → `to_cloudevents()` round-trip (stashed
@@ -1483,7 +1488,7 @@ the change into `docs/user-guide.md`'s v0.75–v0.94 cohort table, and note it i
 | `trust/did.py` | 0075 | Self-certifying `did:key` (Ed25519, base58btc + multicodec, no network lookup) plus Verifiable Credential issue/verify. `verify_credential` never raises (a naive `now` is read as UTC); a did:key longer than 128 base58 characters is refused before decoding. |
 | `trust/delegation.py` | 0106 | Signed user → agent → sub-agent "acted-as" delegation chain (`issue_grant`, `verify_delegation_chain`) — scope only ever attenuates down the chain, never escalates. Every failure, an unparseable `not_after` included, is a `DelegationError`; a naive `now` is read as UTC. |
 | `trust/novaseal/witness.py` | 0097 | Checkpoint + witness cosigning over the existing NovaSeal Merkle log's consistency proofs — anti-split-view; a second party corroborates the log hasn't forked. |
-| `compliance/sovereignty.py` | 0077 | Jurisdiction site-seals (`issue_site_seal`/`verify_site_seal`) — an Ed25519 signature verified under the key registered for the *declared* jurisdiction, so a seal made with any other key fails verification. It is a signed claim, [not proof of physical residency](ops/data-residency.md#what-each-level-of-assurance-needs). `check_cross_jurisdiction_read` returns a read decision from a `ResidencyPolicy`; the caller enforces it. |
+| `compliance/sovereignty.py` | 0077 | Jurisdiction site-seals (`issue_site_seal`/`verify_site_seal`) — an Ed25519 signature verified under the key registered for the *declared* jurisdiction, so a seal made with any other key fails verification. `verify_site_seal` never raises: a registered key that is not the raw 32 bytes (`bytes`, `bytearray` or `memoryview`; a hex or base64 string, say) verifies nothing and returns `False`, so decode keys before registering them. It is a signed claim, [not proof of physical residency](ops/data-residency.md#what-each-level-of-assurance-needs). `check_cross_jurisdiction_read` returns a read decision from a `ResidencyPolicy`; the caller enforces it. |
 
 None of these modules write to a capsule or mutate shipped schemas — they are
 additive, standalone primitives you import directly. Tests live alongside the
@@ -1539,7 +1544,7 @@ make spec-test
 |---|---|
 | `collector/pkg/canonical` | ADR-001 deterministic OTLP canonical encoding |
 | `collector/pkg/novaseal` | Ed25519 signer, KMS client, LocalWAL dev fallback |
-| `collector/pkg/envelope` | EventEnvelope Go types + OTLP / CloudEvents mappings |
+| `collector/pkg/envelope` | EventEnvelope Go types + OTLP / CloudEvents mappings (`started_at` ↔ `time_unix_nano`; a zero or out-of-range start time, outside 1970–2262, maps to OTLP's `0` = unknown) |
 | `collector/pkg/metrics` | Prometheus metrics registry |
 | `collector/internal/spool` | Lustre-safe rename-commit JSONL spool (cap-001) |
 | `collector/internal/processor/novasealbatchsigner` | OTel custom processor (cap-002) |
@@ -2007,7 +2012,13 @@ nodes = store.provenance("run-b", depth=3)  # nodes reachable along out-edges wi
 ```
 
 `JanusGraphLineageStore(gremlin_endpoint="ws://localhost:8182/gremlin", site_id="local")`
-implements `insert`, `provenance`, `blast_radius` and `replay_chain`. LDBC SNB BI queries via
+implements `insert`, `provenance`, `blast_radius` and `replay_chain`. A run is a `run` vertex
+keyed by `run_id`; an asset or artifact is a vertex labelled with its kind and keyed by its
+canonical ref in `node_ref` (the identity the other backends use). `insert` raises
+`UnsupportedLineageNodeError` (a `ValueError`) for an endpoint with no identity (a run without a
+`run_id`, an asset without an `asset_ref`, an artifact without a path) and writes nothing.
+`replay_chain` stops at 30 hops and does not revisit a run, so a
+`replayed_from` cycle ends. LDBC SNB BI queries via
 `novafabric.lineage.backends.janusgraph_snb.LineageSnbQueries(store)`; deploy the included Helm chart at
 `deploy/helm/janusgraph/`. Install with `pip install novafabric[janusgraph]`.
 

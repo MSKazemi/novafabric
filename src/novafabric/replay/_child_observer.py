@@ -265,9 +265,12 @@ def is_loopback_host(host: Any) -> bool:
 
     True for 127.0.0.0/8, ``::1``, an IPv4-mapped loopback address, the unspecified
     addresses ``0.0.0.0`` / ``::`` (a connect to them reaches this host on Linux),
-    and ``localhost`` or a name under ``.localhost``. Everything else -- every other
-    address and every other name, whatever it resolves to -- is not: the rule must
-    never call a destination local that might not be.
+    and ``localhost`` or a name under ``.localhost``. Those names are loopback by
+    definition (RFC 6761 section 6.3 reserves them for the local host), so they are
+    classified by name, not by what a resolver returns. Everything else -- every
+    other address and every other name, whatever it resolves to -- is not: apart
+    from that reserved name, the rule never calls a destination local because of
+    what it happens to resolve to.
     """
     import ipaddress
 

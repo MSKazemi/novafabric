@@ -1,0 +1,2 @@
+{"id": "arith-1", "prompt": "2 + 2", "expected": "4"}
+{"id": "arith-2", "prompt": "3 * 5", "expected": "15"}

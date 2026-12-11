@@ -120,11 +120,13 @@ def _is_root_regular_file(capsule_path: Path, name: object) -> bool:
     """True when *name* is a plain file name of a regular file in the capsule root.
 
     A separator would reach a subdirectory or, absolute, replace the root; ``""``,
-    ``.`` and ``..`` name directories, which ``S_ISREG`` already rejects.
+    ``.`` and ``..`` name directories, which ``S_ISREG`` already rejects. A NUL
+    names no file (``lstat`` raises ``ValueError`` on one), so it fails the
+    check instead of the whole run.
     """
-    if not isinstance(name, str) or "/" in name or "\\" in name:
+    if not isinstance(name, str) or "/" in name or "\\" in name or "\x00" in name:
         return False
     try:
         return stat.S_ISREG(os.lstat(capsule_path / name).st_mode)
-    except OSError:
+    except (OSError, ValueError):
         return False

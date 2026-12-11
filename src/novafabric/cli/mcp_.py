@@ -370,6 +370,32 @@ def card_validate(
     typer.echo(f"✓ valid SEP-1649 Server Card — {card.name} ({card.protocolVersion})")
 
 
+def _vector_problem(vector: Any) -> str | None:
+    """Why *vector* cannot be run as a conformance vector, or ``None``."""
+    if not isinstance(vector, dict):
+        return "malformed: the vector is not a JSON object"
+    messages = vector.get("messages", [])
+    if not isinstance(messages, list) or not all(
+        isinstance(leg, dict)
+        and isinstance(leg.get("message"), dict)
+        and isinstance(leg.get("direction"), str)
+        for leg in messages
+    ):
+        return "malformed: each of 'messages' needs a 'message' object and a 'direction'"
+    expect = vector.get("expect", {})
+    if not isinstance(expect, dict):
+        return "malformed: 'expect' is not an object"
+    forbidden = expect.get("no_raw_values", [])
+    if not isinstance(forbidden, list) or not all(isinstance(v, str) for v in forbidden):
+        return "malformed: 'no_raw_values' is not a list of strings"
+    # A vector with nothing to compare would pass having checked nothing.
+    compared = ("record_count", "rounds", "directions", "distinct_exchange_ids")
+    switches = ("shared_exchange_id", "tasks_extension_present", "no_raw_values")
+    if not (any(k in expect for k in compared) or any(expect.get(k) for k in switches)):
+        return "asserts nothing: 'expect' names no check"
+    return None
+
+
 @app.command("conformance")
 def mcp_conformance(
     vectors_dir: Annotated[
@@ -407,6 +433,11 @@ def mcp_conformance(
             vector = _json.loads(path.read_text())
         except (OSError, ValueError) as exc:
             results.append({"vector": path.name, "ok": False, "error": str(exc)})
+            continue
+
+        problem = _vector_problem(vector)
+        if problem is not None:
+            results.append({"vector": path.name, "ok": False, "failures": [problem]})
             continue
 
         tracker = ExchangeTracker()

@@ -158,15 +158,23 @@ def load_snapshot(path: Path) -> AdvisorySnapshot:
             raise AdvisorySnapshotError(
                 f"{path} is {size} bytes, larger than the {MAX_SNAPSHOT_BYTES}-byte limit"
             )
-        raw = path.read_bytes()[: MAX_SNAPSHOT_BYTES + 1]
+        # Read at most one byte past the limit, so a file that grew after the size
+        # check is refused below instead of being read whole into memory.
+        with path.open("rb") as handle:
+            raw = handle.read(MAX_SNAPSHOT_BYTES + 1)
     except OSError as exc:
         raise AdvisorySnapshotError(f"cannot read {path}: {exc.strerror or exc}") from exc
     if len(raw) > MAX_SNAPSHOT_BYTES:  # it grew after the size check
         raise AdvisorySnapshotError(f"{path} is larger than the {MAX_SNAPSHOT_BYTES}-byte limit")
     try:
         doc = json.loads(raw)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except ValueError as exc:
+        # JSONDecodeError and UnicodeDecodeError are ValueErrors, and so is an
+        # integer literal past Python's digit limit, which json.loads raises as a
+        # plain ValueError.
         raise AdvisorySnapshotError(f"{path} is not valid JSON: {exc}") from exc
+    except RecursionError as exc:
+        raise AdvisorySnapshotError(f"{path} is nested too deeply to read as JSON") from exc
     if not isinstance(doc, dict):
         raise AdvisorySnapshotError(f"{path} must hold a JSON object")
     try:

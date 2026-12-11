@@ -150,6 +150,86 @@ def test_item_without_expected_gets_no_score(tmp_path: Path) -> None:
     assert experiment.aggregate == []
 
 
+# ── the recorded stdout the exact-match scorer reads ──────────────────────────
+
+
+def test_non_utf8_stdout_scores_false_instead_of_aborting_the_experiment(
+    tmp_path: Path,
+) -> None:
+    """Capture stores raw bytes; read_text(encoding='utf-8') raised and lost every item."""
+    ds = load_dataset(
+        _dataset(
+            tmp_path,
+            [
+                {"item_id": "ok", "input": "hi", "expected": "hi"},
+                {"item_id": "bin", "input": "x", "expected": "x"},
+            ],
+        )
+    )
+    command = [
+        sys.executable,
+        "-c",
+        "import sys; sys.stdout.buffer.write(b'\\xff\\xfe') "
+        "if '{item_id}' == 'bin' else print('{input}')",
+    ]
+    experiment = run_experiment(ds, command, target=_TARGET, runs_dir=tmp_path / "runs")
+    by_id = {r.item_id: r for r in experiment.runs}
+    assert by_id["ok"].status.value == "ok"
+    assert by_id["bin"].status.value == "ok"
+    assert len(by_id["bin"].score_ids) == 1
+    bin_scores = read_scores(Path(by_id["bin"].capsule_ref) / SCORES_FILENAME)
+    assert [s.value for s in bin_scores] == [False]
+    assert experiment.aggregate[0].n == 2
+    assert experiment.aggregate[0].value == 0.5
+    assert experiment.status == "finalized"
+
+
+def test_oversized_stdout_is_an_errored_item_not_a_whole_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import novafabric.eval.experiment_runner as runner_mod
+
+    monkeypatch.setattr(runner_mod, "_MAX_SCORED_STDOUT_BYTES", 4)
+    ds = load_dataset(_dataset(tmp_path, [{"item_id": "a", "input": "hello", "expected": "hello"}]))
+    experiment = run_experiment(ds, _ECHO, target=_TARGET, runs_dir=tmp_path / "runs")
+    assert experiment.runs[0].status.value == "error"
+    assert experiment.runs[0].score_ids == []
+    assert experiment.aggregate == []
+    assert experiment.status == "finalized"
+
+
+def test_stdout_at_the_bound_is_still_scored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import novafabric.eval.experiment_runner as runner_mod
+
+    monkeypatch.setattr(runner_mod, "_MAX_SCORED_STDOUT_BYTES", len(b"hello\n"))
+    ds = load_dataset(_dataset(tmp_path, [{"item_id": "a", "input": "hello", "expected": "hello"}]))
+    experiment = run_experiment(ds, _ECHO, target=_TARGET, runs_dir=tmp_path / "runs")
+    assert experiment.runs[0].status.value == "ok"
+    assert experiment.aggregate[0].value == 1.0
+
+
+def test_capsule_stdout_reader_edges(tmp_path: Path) -> None:
+    from novafabric._capsule_fs import CapsuleEntryError
+    from novafabric.eval.experiment_runner import _capsule_stdout
+
+    cap = tmp_path / "cap"
+    cap.mkdir()
+    assert _capsule_stdout(cap) == ""  # no outputs/ at all: empty output
+    (cap / "outputs").mkdir()
+    assert _capsule_stdout(cap) == ""
+    (cap / "outputs" / "stdout.txt").write_bytes(b"caf\xc3\xa9\n")
+    assert _capsule_stdout(cap) == "café\n"
+    (cap / "outputs" / "stdout.txt").write_bytes(b"\xff")
+    assert _capsule_stdout(cap) is None
+    (cap / "outputs" / "stdout.txt").unlink()
+    (tmp_path / "elsewhere.txt").write_text("hello\n")
+    (cap / "outputs" / "stdout.txt").symlink_to(tmp_path / "elsewhere.txt")
+    with pytest.raises(CapsuleEntryError):
+        _capsule_stdout(cap)
+
+
 # ── compute_aggregates (pure) ────────────────────────────────────────────────
 
 _DIGEST = "sha256:" + "9" * 64

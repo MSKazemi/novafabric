@@ -23,6 +23,7 @@ observations and always exit 0, non-equivalence is the condition a canary alarms
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Any
@@ -98,7 +99,14 @@ def check(
     ],
     mode: Annotated[
         str,
-        typer.Option("--mode", help="Correspondence required: set | ordered | edit."),
+        typer.Option(
+            "--mode",
+            help=(
+                "Correspondence required: set | ordered | edit. In edit mode the distance "
+                "is a Levenshtein edit distance, but divergent_steps are compared by "
+                "position, so an inserted or removed call marks every later step divergent."
+            ),
+        ),
     ] = "ordered",
     tolerance: Annotated[
         float,
@@ -132,6 +140,12 @@ def check(
             f"(expected {safe(', '.join(m.value for m in MatchMode))})"
         )
         raise typer.Exit(2) from None
+    if not math.isfinite(tolerance):
+        # NaN passed the `< 0` check (every comparison with NaN is false) and was
+        # written into the JSON verdict as `NaN`, which is not JSON; inf admits
+        # every divergence and is written as `Infinity`.
+        err_console.print("[red]--tolerance must be a finite number.[/red]")
+        raise typer.Exit(2)
     if tolerance < 0:
         err_console.print("[red]--tolerance cannot be negative.[/red]")
         raise typer.Exit(2)

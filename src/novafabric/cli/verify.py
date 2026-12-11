@@ -882,12 +882,16 @@ def _verify_export_manifest_cli(
     try:
         pem = public_key.read_bytes()
     except OSError as exc:
-        err_console.print(f"[red]Error:[/red] cannot read --public-key: {exc}")
+        err_console.print(
+            f"[red]Error:[/red] cannot read --public-key: {escape(str(exc))}", soft_wrap=True
+        )
         raise typer.Exit(code=1)
 
     report = verify_export_manifest(manifest_path, pem, dest_override=dest)
 
-    console.print(f"\n[bold]Export manifest verification:[/bold] {manifest_path}")
+    console.print(
+        f"\n[bold]Export manifest verification:[/bold] {escape(str(manifest_path))}", soft_wrap=True
+    )
     invalid = report.status is VerifyStatus.INVALID
     _print_check("Signature (DSSE ed25519) + batch digest", not invalid)
     _print_check(
@@ -895,7 +899,7 @@ def _verify_export_manifest_cli(
         report.status is VerifyStatus.VALID,
     )
     for problem in report.problems:
-        console.print(f"  [red]✗[/red] {problem}")
+        console.print(f"  [red]✗[/red] {escape(problem)}")
     color = {"VALID": "green", "INCOMPLETE": "yellow", "INVALID": "red"}[report.status.value]
     console.print(f"\n[{color}]{report.status.value}[/{color}]")
     if report.status is not VerifyStatus.VALID:
@@ -1120,7 +1124,9 @@ def _verify_evidence_bundle(
         try:
             trusted_pems = load_trusted_public_keys(public_key)
         except TrustedKeysError as exc:
-            console.print(f"[red]Error:[/red] cannot use --public-key: {escape(str(exc))}")
+            console.print(
+                f"[red]Error:[/red] cannot use --public-key: {escape(str(exc))}", soft_wrap=True
+            )
             raise typer.Exit(code=1) from None
     try:
         zf = zipfile.ZipFile(bundle_path)

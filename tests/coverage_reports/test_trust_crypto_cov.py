@@ -30,16 +30,16 @@ from cryptography.x509.oid import NameOID
 from novafabric.trust import _rfc3161
 from novafabric.trust._rfc3161 import (
     TsaChainResult,
-    _build_cert_chain,
     _check_crl_reachability,
     _check_ocsp,
     _der_integer,
     _extract_signing_cert_from_tsr,
     _get_crl_urls,
     _get_ocsp_url,
-    _parse_pem_bundle,
     verify_tsa_chain,
 )
+
+_OPENER = "novafabric.trust._rfc3161._NO_REDIRECT_OPENER.open"
 
 # ===========================================================================
 # Shared cert builders (real cryptography objects, no network)
@@ -189,8 +189,16 @@ class TestExtractUrls:
 
 
 # ===========================================================================
-# _check_ocsp — mock urllib.request.urlopen (no network)
+# _check_ocsp — mock the redirect-refusing opener (no network)
 # ===========================================================================
+
+
+def _ok_response() -> MagicMock:
+    mock_resp = MagicMock()
+    mock_resp.getcode.return_value = 200
+    mock_resp.__enter__.return_value = mock_resp
+    mock_resp.__exit__.return_value = False
+    return mock_resp
 
 
 class TestCheckOcsp:
@@ -200,31 +208,33 @@ class TestCheckOcsp:
         assert _check_ocsp(cert, errors) == _rfc3161._REVOCATION_UNKNOWN
 
     def test_reachable_responder_returns_unknown_with_note(self):
-        cert, _ = _self_signed_cert(ocsp_url="http://ocsp.example.com")
+        cert, _ = _self_signed_cert(ocsp_url="https://ocsp.example.com")
         errors: list[str] = []
-        mock_resp = MagicMock()
-        mock_resp.getcode.return_value = 200
-        mock_resp.__enter__.return_value = mock_resp
-        mock_resp.__exit__.return_value = False
-        with patch("novafabric.trust._rfc3161.urllib.request.urlopen", return_value=mock_resp):
+        with patch(_OPENER, return_value=_ok_response()):
             result = _check_ocsp(cert, errors)
         assert result == _rfc3161._REVOCATION_UNKNOWN
         assert any("OCSP responder reachable" in e for e in errors)
 
     def test_network_failure_returns_unknown_with_note(self):
-        cert, _ = _self_signed_cert(ocsp_url="http://ocsp.example.com")
+        cert, _ = _self_signed_cert(ocsp_url="https://ocsp.example.com")
         errors: list[str] = []
-        with patch(
-            "novafabric.trust._rfc3161.urllib.request.urlopen",
-            side_effect=OSError("timeout"),
-        ):
+        with patch(_OPENER, side_effect=OSError("timeout")):
             result = _check_ocsp(cert, errors)
         assert result == _rfc3161._REVOCATION_UNKNOWN
         assert any("OCSP HEAD request failed" in e for e in errors)
 
+    @pytest.mark.parametrize("url", ["http://ocsp.example.com", "file:///etc/hostname"])
+    def test_non_https_responder_not_contacted(self, url):
+        cert, _ = _self_signed_cert(ocsp_url=url)
+        errors: list[str] = []
+        with patch(_OPENER, side_effect=AssertionError("must not be contacted")) as opener:
+            assert _check_ocsp(cert, errors) == _rfc3161._REVOCATION_UNKNOWN
+        opener.assert_not_called()
+        assert any("not https" in e for e in errors)
+
 
 # ===========================================================================
-# _check_crl_reachability — mock urlopen
+# _check_crl_reachability — mock the redirect-refusing opener
 # ===========================================================================
 
 
@@ -235,164 +245,30 @@ class TestCheckCrlReachability:
         assert _check_crl_reachability(cert, errors) == _rfc3161._REVOCATION_UNKNOWN
 
     def test_reachable_crl_returns_unknown_with_note(self):
-        cert, _ = _self_signed_cert(crl_url="http://crl.example.com/a.crl")
+        cert, _ = _self_signed_cert(crl_url="https://crl.example.com/a.crl")
         errors: list[str] = []
-        mock_resp = MagicMock()
-        mock_resp.getcode.return_value = 200
-        mock_resp.__enter__.return_value = mock_resp
-        mock_resp.__exit__.return_value = False
-        with patch("novafabric.trust._rfc3161.urllib.request.urlopen", return_value=mock_resp):
+        with patch(_OPENER, return_value=_ok_response()):
             result = _check_crl_reachability(cert, errors)
         assert result == _rfc3161._REVOCATION_UNKNOWN
         assert any("CRL distribution point reachable" in e for e in errors)
 
-    def test_non_http_url_skipped(self):
-        cert, _ = _self_signed_cert(crl_url="ldap://crl.example.com/a.crl")
+    @pytest.mark.parametrize(
+        "url", ["ldap://crl.example.com/a.crl", "http://crl.example.com/a.crl"]
+    )
+    def test_non_https_url_skipped(self, url):
+        cert, _ = _self_signed_cert(crl_url=url)
         errors: list[str] = []
-        # ldap:// is skipped; loop completes with no urlopen call.
-        with patch(
-            "novafabric.trust._rfc3161.urllib.request.urlopen",
-            side_effect=AssertionError("urlopen should not be called for ldap://"),
-        ):
+        with patch(_OPENER, side_effect=AssertionError("must not be contacted")) as opener:
             assert _check_crl_reachability(cert, errors) == _rfc3161._REVOCATION_UNKNOWN
+        opener.assert_not_called()
 
     def test_crl_unreachable_records_error(self):
-        cert, _ = _self_signed_cert(crl_url="http://crl.example.com/a.crl")
+        cert, _ = _self_signed_cert(crl_url="https://crl.example.com/a.crl")
         errors: list[str] = []
-        with patch(
-            "novafabric.trust._rfc3161.urllib.request.urlopen",
-            side_effect=OSError("conn refused"),
-        ):
+        with patch(_OPENER, side_effect=OSError("conn refused")):
             result = _check_crl_reachability(cert, errors)
         assert result == _rfc3161._REVOCATION_UNKNOWN
         assert any("CRL HEAD unreachable" in e for e in errors)
-
-
-# ===========================================================================
-# _build_cert_chain
-# ===========================================================================
-
-
-class TestBuildCertChain:
-    def test_self_signed_no_trusted_ca_accepts_degraded(self):
-        cert, _ = _self_signed_cert()
-        ok, errors = _build_cert_chain(cert, None)
-        assert ok is True
-        assert any("Self-signed cert accepted" in e for e in errors)
-
-    def test_self_signed_in_trusted_bundle_passes(self):
-        cert, _ = _self_signed_cert()
-        pem = cert.public_bytes(Encoding.PEM).decode()
-        ok, errors = _build_cert_chain(cert, pem)
-        assert ok is True
-        assert errors == []
-
-    def test_self_signed_not_in_trusted_bundle_fails(self):
-        cert, _ = _self_signed_cert()
-        other, _ = _self_signed_cert(common_name="someone-else")
-        other_pem = other.public_bytes(Encoding.PEM).decode()
-        ok, errors = _build_cert_chain(cert, other_pem)
-        assert ok is False
-        assert any("not found in provided trusted_ca_pem" in e for e in errors)
-
-    def test_ca_signed_no_trusted_ca_degraded(self):
-        ca_cert, ca_key = _self_signed_cert(common_name="ca")
-        leaf = _ca_signed_cert(ca_cert, ca_key)
-        ok, errors = _build_cert_chain(leaf, None)
-        assert ok is True
-        assert any("without chain verification" in e for e in errors)
-
-    def test_ca_signed_issuer_in_bundle_ecdsa_verifies(self):
-        ca_cert, ca_key = _self_signed_cert(common_name="ca-ec")
-        leaf = _ca_signed_cert(ca_cert, ca_key)
-        ca_pem = ca_cert.public_bytes(Encoding.PEM).decode()
-        ok, errors = _build_cert_chain(leaf, ca_pem)
-        assert ok is True
-        assert errors == []
-
-    def test_ca_signed_issuer_in_bundle_rsa_verifies(self):
-        ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-        name = cx509.Name([cx509.NameAttribute(NameOID.COMMON_NAME, "ca-rsa")])
-        ca_cert = (
-            cx509.CertificateBuilder()
-            .subject_name(name)
-            .issuer_name(name)
-            .public_key(ca_key.public_key())
-            .serial_number(cx509.random_serial_number())
-            .not_valid_before(datetime(2020, 1, 1, tzinfo=timezone.utc))
-            .not_valid_after(datetime(2030, 1, 1, tzinfo=timezone.utc))
-            .sign(ca_key, hashes.SHA256())
-        )
-        leaf = _ca_signed_cert(ca_cert, ca_key)
-        ca_pem = ca_cert.public_bytes(Encoding.PEM).decode()
-        ok, errors = _build_cert_chain(leaf, ca_pem)
-        assert ok is True
-        assert errors == []
-
-    def test_ca_signed_issuer_not_in_bundle_fails(self):
-        ca_cert, ca_key = _self_signed_cert(common_name="real-ca")
-        leaf = _ca_signed_cert(ca_cert, ca_key)
-        unrelated, _ = _self_signed_cert(common_name="unrelated-ca")
-        ok, errors = _build_cert_chain(leaf, unrelated.public_bytes(Encoding.PEM).decode())
-        assert ok is False
-        assert any("Issuer cert not found" in e for e in errors)
-
-    def test_ca_signed_wrong_issuer_signature_fails(self):
-        """Issuer subject matches but signature was made by a different key →
-        signature verification failure branch."""
-        ca_cert, ca_key = _self_signed_cert(common_name="impostor-ca")
-        # Sign the leaf with a *different* key than ca_cert's public key.
-        rogue_key = ec.generate_private_key(ec.SECP256R1())
-        leaf = (
-            cx509.CertificateBuilder()
-            .subject_name(cx509.Name([cx509.NameAttribute(NameOID.COMMON_NAME, "victim")]))
-            .issuer_name(ca_cert.subject)
-            .public_key(ec.generate_private_key(ec.SECP256R1()).public_key())
-            .serial_number(cx509.random_serial_number())
-            .not_valid_before(datetime(2020, 1, 1, tzinfo=timezone.utc))
-            .not_valid_after(datetime(2030, 1, 1, tzinfo=timezone.utc))
-            .sign(rogue_key, hashes.SHA256())
-        )
-        ca_pem = ca_cert.public_bytes(Encoding.PEM).decode()
-        ok, errors = _build_cert_chain(leaf, ca_pem)
-        assert ok is False
-        assert any("signature verification failed" in e.lower() for e in errors)
-
-    def test_bad_cert_object_returns_error(self):
-        ok, errors = _build_cert_chain(object(), None)
-        assert ok is False
-        assert errors  # assertion error captured in the generic except
-
-
-# ===========================================================================
-# _parse_pem_bundle
-# ===========================================================================
-
-
-class TestParsePemBundle:
-    def test_parses_single_cert(self):
-        cert, _ = _self_signed_cert()
-        pem = cert.public_bytes(Encoding.PEM).decode()
-        certs = _parse_pem_bundle(pem)
-        assert len(certs) == 1
-        assert certs[0].subject == cert.subject
-
-    def test_parses_multiple_certs(self):
-        c1, _ = _self_signed_cert(common_name="one")
-        c2, _ = _self_signed_cert(common_name="two")
-        pem = (
-            c1.public_bytes(Encoding.PEM).decode()
-            + c2.public_bytes(Encoding.PEM).decode()
-        )
-        certs = _parse_pem_bundle(pem)
-        assert len(certs) == 2
-
-    def test_empty_pem_returns_empty(self):
-        assert _parse_pem_bundle("") == []
-
-    def test_garbage_between_markers_skipped(self):
-        garbage = "-----BEGIN CERTIFICATE-----\nNOTBASE64\n-----END CERTIFICATE-----\n"
-        assert _parse_pem_bundle(garbage) == []
 
 
 # ===========================================================================
@@ -408,75 +284,78 @@ class TestVerifyTsaChain:
         assert result.revocation_status == _rfc3161._REVOCATION_UNKNOWN
         assert any("Could not extract signing certificate" in e for e in result.errors)
 
-    def test_self_signed_cert_with_explicit_pem(self):
+    def test_cert_bytes_without_signed_data_are_not_trusted(self):
+        """A bare certificate in TSR-shaped bytes is not a token: the signer is
+        named by SignerInfo.sid, so nothing is found and nothing is trusted."""
         cert, _ = _self_signed_cert()
         tsr = _tsr_embedding_cert(cert)
         pem = cert.public_bytes(Encoding.PEM).decode()
         result = verify_tsa_chain(tsr, trusted_ca_pem=pem)
-        assert result.chain_ok is True
+        assert result.chain_ok is False
+        assert any("Could not extract signing certificate" in e for e in result.errors)
 
-    def test_ocsp_branch_taken_when_responder_reachable(self):
-        """When OCSP returns a definitive status (mock returns 'good'), the OCSP
-        branch sets ocsp_checked=True (lines 768-770)."""
-        cert, _ = _self_signed_cert(ocsp_url="http://ocsp.example.com")
-        tsr = _tsr_embedding_cert(cert)
-        pem = cert.public_bytes(Encoding.PEM).decode()
-        with patch(
-            "novafabric.trust._rfc3161._check_ocsp",
-            return_value=_rfc3161._REVOCATION_GOOD,
+    @pytest.mark.parametrize("anchor", [None, "", "  "])
+    def test_no_anchor_is_not_chain_ok(self, anchor):
+        cert, _ = _self_signed_cert()
+        with patch("novafabric.trust._rfc3161._signer_cert", return_value=cert):
+            result = verify_tsa_chain(b"token", trusted_ca_pem=anchor)
+        assert result.chain_ok is False
+        assert any("no TSA trust anchor" in e for e in result.errors)
+
+    def test_offline_by_default(self):
+        cert, _ = _self_signed_cert(ocsp_url="https://ocsp.example.com")
+        with (
+            patch("novafabric.trust._rfc3161._signer_cert", return_value=cert),
+            patch("novafabric.trust._rfc3161._check_ocsp") as mock_ocsp,
+            patch("novafabric.trust._rfc3161._check_crl_reachability") as mock_crl,
         ):
-            result = verify_tsa_chain(tsr, trusted_ca_pem=pem)
+            result = verify_tsa_chain(b"token")
+        mock_ocsp.assert_not_called()
+        mock_crl.assert_not_called()
+        assert result.revocation_status == _rfc3161._REVOCATION_UNKNOWN
+        assert any("revocation not checked" in e for e in result.errors)
+
+    def test_ocsp_branch_taken_when_probe_opted_in(self):
+        cert, _ = _self_signed_cert(ocsp_url="https://ocsp.example.com")
+        with (
+            patch("novafabric.trust._rfc3161._signer_cert", return_value=cert),
+            patch(
+                "novafabric.trust._rfc3161._check_ocsp",
+                return_value=_rfc3161._REVOCATION_GOOD,
+            ),
+        ):
+            result = verify_tsa_chain(b"token", online_revocation_probe=True)
         assert result.ocsp_checked is True
         assert result.revocation_status == _rfc3161._REVOCATION_GOOD
+        assert result.chain_ok is False  # a revocation answer never implies trust
 
     def test_falls_back_to_crl_when_ocsp_unknown(self):
         cert, _ = _self_signed_cert()
-        tsr = _tsr_embedding_cert(cert)
-        pem = cert.public_bytes(Encoding.PEM).decode()
-        with patch(
-            "novafabric.trust._rfc3161._check_crl_reachability",
-            return_value=_rfc3161._REVOCATION_REVOKED,
-        ) as mock_crl:
-            result = verify_tsa_chain(tsr, trusted_ca_pem=pem)
+        with (
+            patch("novafabric.trust._rfc3161._signer_cert", return_value=cert),
+            patch(
+                "novafabric.trust._rfc3161._check_crl_reachability",
+                return_value=_rfc3161._REVOCATION_REVOKED,
+            ) as mock_crl,
+        ):
+            result = verify_tsa_chain(b"token", online_revocation_probe=True)
         mock_crl.assert_called_once()
         assert result.ocsp_checked is False
         assert result.revocation_status == _rfc3161._REVOCATION_REVOKED
 
-    def test_default_system_ca_path_read(self, monkeypatch):
-        """trusted_ca_pem=None → reads system CA bundle path (lines 732-743)."""
+    def test_validator_error_is_captured_not_raised(self):
         cert, _ = _self_signed_cert()
-        tsr = _tsr_embedding_cert(cert)
-        # Force a deterministic verify-paths result pointing at a temp PEM.
-        monkeypatch.setattr(
-            _rfc3161.ssl,
-            "get_default_verify_paths",
-            lambda: SimpleNamespace(cafile=None, openssl_cafile=None),
-        )
-        result = verify_tsa_chain(tsr)  # no trusted_ca_pem
-        assert isinstance(result, TsaChainResult)
-
-    def test_system_ca_read_error_recorded(self, monkeypatch, tmp_path):
-        cert, _ = _self_signed_cert()
-        tsr = _tsr_embedding_cert(cert)
-        missing = tmp_path / "does-not-exist.pem"
-        monkeypatch.setattr(
-            _rfc3161.ssl,
-            "get_default_verify_paths",
-            lambda: SimpleNamespace(cafile=str(missing), openssl_cafile=None),
-        )
-        result = verify_tsa_chain(tsr)
-        assert any("Could not read system CA bundle" in e for e in result.errors)
-
-    def test_get_default_verify_paths_raises_recorded(self, monkeypatch):
-        cert, _ = _self_signed_cert()
-        tsr = _tsr_embedding_cert(cert)
-
-        def _boom():
-            raise RuntimeError("no ssl")
-
-        monkeypatch.setattr(_rfc3161.ssl, "get_default_verify_paths", _boom)
-        result = verify_tsa_chain(tsr)
-        assert any("get_default_verify_paths() failed" in e for e in result.errors)
+        pem = cert.public_bytes(Encoding.PEM).decode()
+        with (
+            patch("novafabric.trust._rfc3161._signer_cert", return_value=cert),
+            patch(
+                "novafabric.trust.novaseal.tsa_trust.verify_tsa_trust_chain",
+                side_effect=RuntimeError("boom"),
+            ),
+        ):
+            result = verify_tsa_chain(b"token", trusted_ca_pem=pem)
+        assert result.chain_ok is False
+        assert any("RuntimeError" in e for e in result.errors)
 
 
 # ===========================================================================

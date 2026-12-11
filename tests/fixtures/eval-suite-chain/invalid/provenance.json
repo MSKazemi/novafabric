@@ -1,0 +1,35 @@
+{
+  "suite_id": "fixture-suite",
+  "suite_version": "1.0.1",
+  "tasks": [
+    {
+      "task_id": "arith",
+      "task_digest": "sha256:bad13bd21343a9dede81398d4687aeda57c6c2efce9237eb74e2f9a16c2b1329",
+      "dataset_version_ref": "fixture-arith@v1",
+      "scorers": ["exact-match", "judge-rubric"],
+      "ref": "tasks/arith.jsonl"
+    },
+    {
+      "task_id": "reading",
+      "task_digest": "sha256:910bfd8e379f7b7233bf497b5671cb8e3c212614fc2e5f49f315a29f82b9aed5",
+      "dataset_version_ref": "fixture-reading@v1",
+      "scorers": ["f1"],
+      "ref": "tasks/reading.jsonl"
+    }
+  ],
+  "scorers": [
+    {
+      "scorer_id": "exact-match",
+      "scorer_kind": "code",
+      "scorer_digest": "sha256:2d2789612345497148e62fd4223ac0ff94ed706bc7f6327279d27b3ab9354b80",
+      "ref": "scorers/exact_match.py"
+    },
+    {
+      "scorer_id": "judge-rubric",
+      "scorer_kind": "judge",
+      "scorer_digest": "sha256:c978ebe1e5212f5b85c5e85197653f910575fb5ac703a6fa02ef95c6152ee8ea",
+      "calibration_card_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "ref": "scorers/judge_rubric.md"
+    }
+  ]
+}

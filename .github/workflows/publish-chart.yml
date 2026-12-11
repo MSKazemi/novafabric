@@ -145,7 +145,11 @@ jobs:
               echo "::error::$ref:$version is already published with other files; refusing to overwrite it. Release a new patch version instead."
               exit 1
             fi
-          elif grep -qxF "Error: $ref:$version: not found" "$existing/pull.log"; then
+          # Older Helm prints the first form; the pinned Helm 3.22.1 prints the second (seen in
+          # the v0.111.0 chart run). Both name this exact reference; any other error refuses.
+          elif grep -qxF -e "Error: $ref:$version: not found" \
+               -e "Error: failed to perform \"FetchReference\" on source: $ref:$version: not found" \
+               "$existing/pull.log"; then
             echo "push=true" >> "$GITHUB_OUTPUT"
           else
             cat "$existing/pull.log"

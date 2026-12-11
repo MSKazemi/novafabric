@@ -39,6 +39,8 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
   const [incidents, setIncidents] = useState<IncidentView[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // Set only when the server returned the newest incidents and not all of them.
+  const [total, setTotal] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [showForm, setShowForm] = useState(false);
   // Issue #276: the incident whose triage panel is open (read-only drill-down).
@@ -51,8 +53,17 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
     setError(null);
     api.incidentList()
       .then((r) => {
+        // The server answers a failed store read with HTTP 200, ok:false and an empty
+        // list: that is not "No incidents recorded", and not 0 open in the sidebar.
+        if (r.ok === false) {
+          setError(r.error || 'the server reported a failure listing incidents');
+          return;
+        }
         const list = r.incidents ?? [];
         setIncidents(list);
+        // Older incidents past the server's cap are not returned: say so.
+        const page = r as { total?: unknown; truncated?: unknown };
+        setTotal(page.truncated === true && typeof page.total === 'number' ? page.total : null);
         onCountChange?.(list.filter((i) => i.status !== 'closed').length);
       })
       .catch((e) => setError(e instanceof Error ? e.message : String(e)))
@@ -129,6 +140,12 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
           <h3 className="text-xs font-semibold text-[var(--color-text-muted)] uppercase tracking-wider">New incident</h3>
           <IncidentOpenForm onOpened={() => { setShowForm(false); load(); }} />
         </section>
+      )}
+
+      {!error && !loading && total !== null && (
+        <p className="text-xs text-[var(--color-text-faint)]">
+          Showing the newest {incidents.length} of {total} incidents; the open count covers only these.
+        </p>
       )}
 
       <DataTable

@@ -27,7 +27,8 @@ four surfaces:
 - ``markdown``  — a generic readable Markdown document.
 - ``json``      — the canonical record (round-trips against the schema).
 
-**Honesty is structural.** A CONTESTED claim *must* render its contest reason; a
+**Honesty is structural.** A CONTESTED or UNKNOWN claim *always* renders a contest
+reason — its own, or ``no reason recorded`` when it carries none; a
 ``residual_risk`` of ``not-quantified`` renders as such — the renderer never
 fabricates a number, and never substitutes a compliance verdict for an honest
 backing state.
@@ -114,6 +115,20 @@ def _is_contestable(state: BackingState) -> bool:
     return state in (BackingState.CONTESTED, BackingState.UNKNOWN)
 
 
+#: Shown for a CONTESTED/UNKNOWN claim that carries no reason. Every renderer used to
+#: print the reason only when one was set, so such a claim rendered with nothing after
+#: its state — the "must render its contest reason" rule held only when it was free.
+NO_CONTEST_REASON = "no reason recorded"
+
+
+def _contest_text(claim: Claim) -> str | None:
+    """The reason to show for *claim*: its own, a named gap, or ``None`` (not contestable)."""
+    reason = (claim.contest_reason or "").strip()
+    if _is_contestable(claim.backing_state):
+        return reason or NO_CONTEST_REASON
+    return reason or None
+
+
 # --- json --------------------------------------------------------------------
 
 
@@ -140,8 +155,9 @@ def _render_markdown(case: SafetyCase) -> str:
         lines.append(
             f"- **{claim.id}** [{claim.backing_state.value}] — {claim.statement}"
         )
-        if claim.contest_reason:
-            lines.append(f"  - contest reason: {claim.contest_reason}")
+        reason = _contest_text(claim)
+        if reason:
+            lines.append(f"  - contest reason: {reason}")
         lines.extend(_evidence_lines(claim, index))
     return "\n".join(lines)
 
@@ -169,9 +185,10 @@ def _render_annex_iv(case: SafetyCase) -> str:
         lines.append(f"## Subject claim — {root.backing_state.value}")
         lines.append("")
         lines.append(root.statement)
-        if root.contest_reason:
+        root_reason = _contest_text(root)
+        if root_reason:
             lines.append("")
-            lines.append(f"> Contest reason: {root.contest_reason}")
+            lines.append(f"> Contest reason: {root_reason}")
         lines.append("")
 
     lines.append("## Annex IV elements")
@@ -186,9 +203,9 @@ def _render_annex_iv(case: SafetyCase) -> str:
         )
         lines.append("")
         lines.append(claim.statement)
-        if _is_contestable(claim.backing_state) and claim.contest_reason:
+        if _is_contestable(claim.backing_state):
             lines.append("")
-            lines.append(f"> {claim.backing_state.value}: {claim.contest_reason}")
+            lines.append(f"> {claim.backing_state.value}: {_contest_text(claim)}")
         ev_lines = _evidence_lines(claim, index)
         if ev_lines:
             lines.append("")
@@ -239,8 +256,9 @@ def _render_nist_rmf(case: SafetyCase) -> str:
     if root is not None:
         lines.append("")
         lines.append(f"Subject claim — {root.backing_state.value}: {root.statement}")
-        if root.contest_reason:
-            lines.append(f"> Contest reason: {root.contest_reason}")
+        root_reason = _contest_text(root)
+        if root_reason:
+            lines.append(f"> Contest reason: {root_reason}")
     lines.append("")
 
     for fn in (*_NIST_FUNCTIONS, _UNGROUPED):
@@ -253,8 +271,8 @@ def _render_nist_rmf(case: SafetyCase) -> str:
             lines.append(
                 f"- **{claim.id}** [{claim.backing_state.value}] — {claim.statement}"
             )
-            if _is_contestable(claim.backing_state) and claim.contest_reason:
-                lines.append(f"  - {claim.backing_state.value}: {claim.contest_reason}")
+            if _is_contestable(claim.backing_state):
+                lines.append(f"  - {claim.backing_state.value}: {_contest_text(claim)}")
             lines.extend(_evidence_lines(claim, index))
         lines.append("")
 

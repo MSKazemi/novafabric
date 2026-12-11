@@ -211,4 +211,4 @@ def _print_summary(outcome: ImportOutcome) -> None:
         console.print(f"  export_id:    {escape(receipt.export_id)}")
     console.print(f"  verification: {verification.mode} / {verification.status}")
     if outcome.receipt_path is not None:
-        console.print(f"  receipt:      {escape(str(outcome.receipt_path))}")
+        console.print(f"  receipt:      {escape(str(outcome.receipt_path))}", soft_wrap=True)

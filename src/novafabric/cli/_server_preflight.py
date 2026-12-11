@@ -758,8 +758,10 @@ def check_auth_token(cfg: ServerConfig) -> PreflightResult:
             return _result(
                 "auth-token",
                 "FAIL",
-                f"{token_file} is empty: the server would use a new, unsaved token on every start",
-                f"remove {token_file} so the server writes a fresh one, or pin {TOKEN_ENV}",
+                f"{token_file} is empty: the server writes a new token into it at the "
+                "next start, so no token a client holds today will be accepted",
+                f"write the token your clients use into {token_file}, pin {TOKEN_ENV}, "
+                "or start the server and hand clients the new token",
             )
     else:
         return _result(

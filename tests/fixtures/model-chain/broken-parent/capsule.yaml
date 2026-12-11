@@ -1,0 +1,20 @@
+# Golden fixture (ADR-0152 NF-202, spec failure case): the rlhf hop names a parent digest
+# (eeee...) that no hop in the chain carries. `nova model chain verify` names the broken
+# hop and exits 4.
+run_id: 01J8AY7M7QM4YZ2K7N9DPBYM02
+facets:
+  model_provenance:
+    schema_version: 0.1.0
+    model_id: example-org/chat-8b
+    checkpoint_chain:
+      - stage: base
+        checkpoint_id: base-8b
+        checkpoint_digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      - stage: sft
+        checkpoint_id: sft-v3
+        checkpoint_digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        parent: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      - stage: rlhf
+        checkpoint_id: rlhf-v3
+        checkpoint_digest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+        parent: sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee

@@ -275,11 +275,17 @@ class NISTAIRMFReporter:
         # underscore form too for older capsules.
         # L18: no NovaFabric producer writes this stream, so its absence is
         # "not captured by this version" — unscored, never non-compliant.
-        has_tool_events = any(
-            is_capsule_regular_file(capsule_dir, name)
-            for name in (TOOL_PERMISSION_EVENTS_FILE, TOOL_PERMISSION_EVENTS_LEGACY_FILE)
+        # data_source names the file actually found: it used to cite the hyphenated
+        # name even when only the legacy file was present.
+        tool_events_file = next(
+            (
+                name
+                for name in (TOOL_PERMISSION_EVENTS_FILE, TOOL_PERMISSION_EVENTS_LEGACY_FILE)
+                if is_capsule_regular_file(capsule_dir, name)
+            ),
+            None,
         )
-        if has_tool_events:
+        if tool_events_file is not None:
             metrics.append(
                 RMFMetric(
                     metric_id="MP-2.1",
@@ -288,7 +294,7 @@ class NISTAIRMFReporter:
                     risk_category="safety",
                     value=1.0,
                     measurement_method="file_presence",
-                    data_source=TOOL_PERMISSION_EVENTS_FILE,
+                    data_source=tool_events_file,
                     threshold=0.5,
                     compliant=True,
                 )

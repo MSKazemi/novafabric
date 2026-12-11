@@ -40,11 +40,30 @@ def test_parse_days_refuses_anything_but_positive_days(value: str) -> None:
         _parse_days(value)
 
 
-@pytest.mark.parametrize(("value", "days"), [("90d", 90), ("30", 30), (" 7d ", 7)])
+@pytest.mark.parametrize(("value", "days"), [("90d", 90), ("30", 30), (" 7d ", 7), ("3650d", 3650)])
 def test_parse_days_accepts_day_counts(value: str, days: int) -> None:
     from novafabric.cli.server import _parse_days
 
     assert _parse_days(value) == days
+
+
+@pytest.mark.parametrize("value", ["3651d", "9999999d", "99999999999", "²d", "١٢d"])
+def test_parse_days_refuses_overlong_or_non_ascii_counts(value: str) -> None:
+    import typer
+
+    from novafabric.cli.server import _parse_days
+
+    with pytest.raises(typer.BadParameter, match="days"):
+        _parse_days(value)
+
+
+def test_api_key_create_with_an_overflowing_expiry_is_a_usage_error(tmp_path: Path) -> None:
+    result = runner.invoke(
+        app,
+        ["server", "api-key", "create", "--owner", "a", "--roles", "reader",
+         "--expires-in", "9999999d", "--db-path", str(tmp_path / "r.db")],
+    )
+    _clean(result, 2)
 
 
 def test_issue_token_with_an_hours_expiry_is_a_usage_error(tmp_path: Path) -> None:

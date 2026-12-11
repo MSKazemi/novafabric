@@ -31,7 +31,13 @@ class WormPutResult:
 
     key: str
     confirmation_token: str  # ETag (S3), versionId (Azure), row-id (local)
-    locked_until_ms: int      # Unix epoch milliseconds (UTC)
+    #: Unix epoch milliseconds (UTC). ``None`` when the adapter could not confirm a
+    #: lock on the stored object (see ``lock_verified``): no date is invented.
+    locked_until_ms: int | None
+    #: Additive. ``True``: the adapter read back a lock on the stored object that
+    #: holds until ``locked_until_ms``. ``False``: it looked and could not confirm
+    #: one. ``None``: this adapter does not report it.
+    lock_verified: bool | None = None
 
 
 class WormAdapter(ABC):

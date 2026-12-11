@@ -194,8 +194,14 @@ class MigrationSummary:
 
 
 def _open_sqlite(source: Path) -> sqlite3.Connection:
-    """Open a read-only connection to the source SQLite file."""
-    conn = sqlite3.connect(f"file:{source}?mode=ro", uri=True)
+    """Open a read-only connection to the source SQLite file.
+
+    ``as_uri()`` percent-encodes the path. Pasted raw after ``file:``, a ``#``
+    or ``?`` in a directory name ended the path early and dropped ``mode=ro``:
+    SQLite created an empty database at the shorter path, and the migration
+    read zero rows from it and reported success.
+    """
+    conn = sqlite3.connect(f"{Path(source).resolve().as_uri()}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     return conn
 

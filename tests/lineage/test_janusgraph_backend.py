@@ -70,7 +70,7 @@ def _run(rid: str) -> dict:
 
 
 def _run_edges() -> list[LineageEdge]:
-    """A run-only replay chain D->C->B->A (JanusGraph models run vertices only)."""
+    """A run-only replay chain D->C->B->A, for the run-to-run parity checks."""
     return [
         LineageEdge(edge_type="replayed_from", source=_run("01RUNB"),
                     target=_run("01RUNA"), confidence="high", capsule_run_id="01RUNB"),
@@ -138,19 +138,14 @@ class TestJanusGraphParity:
 class TestJanusGraphLineageContract:
     """JanusGraph against the same contract the other four backends run.
 
-    Its own fixture above loads a run-only chain because this backend models run
-    vertices only; the contract graph includes an asset, so this class loads the
-    full reference graph and declares the asset gap rather than quietly using a
-    smaller graph. The exemption is `strict` — add an Asset vertex label and this
-    file fails until the entry is deleted.
+    The full reference graph, asset edge included, with no exemption: asset and
+    artifact endpoints are vertices of their own, keyed by the canonical node
+    ref every backend uses. (Until they were, this class declared
+    ``provenance_reaches_assets`` as a strict divergence, and an asset edge
+    either merged into one false run vertex or, briefly, raised.)
     """
 
-    DIVERGENCES = {
-        "provenance_reaches_assets": (
-            "JanusGraphLineageStore models run vertices only, so there is no "
-            "asset node for provenance() to return"
-        ),
-    }
+    DIVERGENCES: dict[str, object] = {}
 
     @pytest.fixture()
     def store(self, janusgraph_endpoint):

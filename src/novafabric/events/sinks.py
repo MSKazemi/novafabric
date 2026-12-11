@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 import logging
 import time
+import urllib.request
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -98,6 +100,33 @@ class FileSink:
             append_line(fh, line, name=self._path.name)
 
 
+def env_proxy_for(url: httpx.URL) -> str | None:
+    """The proxy URL the environment routes *url* through, or None for a direct connection.
+
+    Evaluated against *url*'s host as written — a name, never an address it
+    resolved to.
+
+    This approximates httpx's own ``trust_env=True`` matching with the standard
+    library only (httpx's matcher is private API): the scheme's proxy
+    (``HTTP_PROXY`` / ``HTTPS_PROXY``) wins over ``ALL_PROXY``; a ``*`` anywhere
+    in ``NO_PROXY`` disables proxies, as in httpx; other ``NO_PROXY`` entries go
+    through ``urllib.request.proxy_bypass``. One known difference: urllib lets a
+    ``.example.com`` entry also match ``example.com`` itself, where httpx matches
+    only its subdomains — so the approximation can only err towards a direct,
+    pinned connection, never towards an unpinned one.
+    """
+    proxies = urllib.request.getproxies()
+    proxy = proxies.get(url.scheme) or proxies.get("all")
+    if not proxy:
+        return None
+    no_proxy = proxies.get("no", "")
+    if any(entry.strip() == "*" for entry in no_proxy.split(",")):
+        return None
+    if urllib.request.proxy_bypass(url.host):
+        return None
+    return proxy
+
+
 class WebhookSink:
     """POSTs each event as JSON to one user-configured URL.
 
@@ -117,8 +146,21 @@ class WebhookSink:
         timeout_s: float = DEFAULT_TIMEOUT_S,
         max_retries: int = DEFAULT_MAX_RETRIES,
         backoff_s: float = DEFAULT_BACKOFF_S,
+        connect_addresses: Sequence[str] = (),
+        transport: httpx.BaseTransport | None = None,
     ) -> None:
+        """*connect_addresses*, when given, are the only addresses connected to.
+
+        They are the addresses an SSRF check approved for *url*'s host
+        (``server.webhooks.resolve_delivery_target``). The request then goes to
+        one of them, tried in order, with the ``Host`` header and the TLS server
+        name (SNI, and so certificate verification) still naming the original
+        host — never to a second lookup of the name, which could answer with an
+        address that was never checked. *transport* is for tests.
+        """
         self._url = url
+        self._addresses = tuple(connect_addresses)
+        self._transport = transport
         #: What logs, results and the audit trail may show: never the path/query,
         #: which for a Slack/Discord/Teams webhook is the secret (misc-2-04).
         self._shown_url = redact_url(url)
@@ -128,6 +170,46 @@ class WebhookSink:
 
     def send(self, record: dict[str, Any]) -> None:
         self.deliver(record)
+
+    def _post(self, payload: bytes, headers: dict[str, str]) -> httpx.Response:
+        """One POST: by name, or to the first pinned address that accepts a connection.
+
+        Pinning applies to a **direct** connection only. When the environment
+        routes *url*'s original host through a proxy (``HTTP(S)_PROXY`` /
+        ``ALL_PROXY``, not exempted by ``NO_PROXY``, decided exactly as httpx
+        decides it), the POST goes through that proxy by name, as before
+        pinning existed: the proxy resolves the name, so where it connects is
+        outside the pinning guarantee.
+        """
+        url = httpx.URL(self._url)
+        pin = bool(self._addresses) and env_proxy_for(url) is None
+        if not pin and self._transport is None:
+            return httpx.post(self._url, content=payload, headers=headers, timeout=self._timeout)
+        extensions: dict[str, Any] = {}
+        sent_headers = dict(headers)
+        targets = [url]
+        if pin:
+            # The name the receiver and its certificate expect, not the address.
+            sent_headers["Host"] = url.netloc.decode("ascii")
+            if url.scheme == "https":
+                extensions["sni_hostname"] = url.raw_host.decode("ascii")
+            targets = [url.copy_with(host=a) for a in self._addresses]
+        # An explicit transport also switches off httpx's own proxy lookup, which
+        # would otherwise be made against the address, not the name it was
+        # decided for. SSL_CERT_FILE/SSL_CERT_DIR are still honoured.
+        transport = self._transport or httpx.HTTPTransport()
+        last_error: httpx.ConnectError | None = None
+        with httpx.Client(timeout=self._timeout, transport=transport) as client:
+            for target in targets:
+                request = client.build_request(
+                    "POST", target, content=payload, headers=sent_headers, extensions=extensions
+                )
+                try:
+                    return client.send(request)
+                except httpx.ConnectError as exc:
+                    last_error = exc  # as a by-name connect would: try the next address
+        assert last_error is not None  # targets is never empty
+        raise last_error
 
     def deliver(
         self,
@@ -163,9 +245,7 @@ class WebhookSink:
         last_status: int | None = None
         for attempt in range(self._max_retries + 1):
             try:
-                response = httpx.post(
-                    self._url, content=payload, headers=merged, timeout=self._timeout
-                )
+                response = self._post(payload, merged)
                 last_status = response.status_code
                 response.raise_for_status()
                 return DeliveryResult(

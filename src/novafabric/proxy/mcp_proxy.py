@@ -51,7 +51,7 @@ from novafabric.capture._ulid import new_ulid
 from novafabric.capture.hooks._fail_open import note_capture_failure
 from novafabric.capture.hooks._mcp import mcp_tool_error
 from novafabric.mcp.exchanges import ExchangeTracker
-from novafabric.proxy._relay import HandlerSink, ResponseSink
+from novafabric.proxy._relay import HandlerSink, ResponseSink, read_request_body
 from novafabric.proxy.api_proxy import _filter_forwarded_headers, _filter_response_headers
 
 _log = logging.getLogger(__name__)
@@ -983,8 +983,9 @@ class MCPHttpProxy:
 
         class _Handler(BaseHTTPRequestHandler):
             def do_POST(self) -> None:  # noqa: N802 — stdlib API
-                length = int(self.headers.get("Content-Length", "0") or "0")
-                body = self.rfile.read(length) if length > 0 else b""
+                body = read_request_body(self)
+                if body is None:
+                    return
                 hdrs = {str(k): str(v) for k, v in self.headers.items()}
                 proxy_self._relay(
                     body, hdrs,

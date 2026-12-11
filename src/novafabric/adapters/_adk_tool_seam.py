@@ -395,10 +395,81 @@ class AdkToolHook:
             if pending is None or pending.call.tool_context is not tool_context:
                 return
             nested = pending.close()
-            record = self.build_record(pending, nested, value=value, error=error)
-            get_current_writer(self._writer).append_tool_call(record)
+            writer = get_current_writer(self._writer)
+            try:
+                record = self.build_record(pending, nested, value=value, error=error)
+            except Exception as exc:  # noqa: BLE001 -- e.g. an int json.dumps refuses
+                why = type(exc).__name__
+            else:
+                try:
+                    writer.append_tool_call(record)
+                    return
+                except (ValueError, TypeError) as exc:
+                    # With payloads on, raw arguments reach the writer unencoded: an
+                    # int json.dumps refuses fails in the writer's encoder, not in
+                    # build_record. The writer encodes before it opens the stream, so
+                    # no line was written. An OSError is not retried here (the
+                    # fallback would hit the same disk); the outer handler logs it.
+                    why = type(exc).__name__
+            # The call happened; a value the codec cannot encode must not make it
+            # vanish from the capsule. Keep a minimal, not-servable record that
+            # says why (debug log only: nothing is printed into the workload).
+            _log.debug(
+                "%s: tool call %r recorded without arguments or result (%s)",
+                self.SUBJECT, pending.call.tool_name, why,
+            )
+            writer.append_tool_call(self.fallback_record(pending, nested, error=error, why=why))
         except Exception:  # noqa: BLE001 -- recording never raises into the workload
             _log.debug("google_adk: could not write a tool record", exc_info=True)
+
+    def fallback_record(
+        self, pending: _Pending, nested: int, *, error: BaseException | None, why: str
+    ) -> dict[str, Any]:
+        """The record kept when :meth:`build_record` failed: names, timing, status
+        and the reason, never arguments, result or error text."""
+        call = pending.call
+        ext: dict[str, Any] = {
+            codec.TOOL_SURFACE_EXT: self.SURFACE_MARKER,
+            codec.QUALNAME_EXT: call.qualname,
+            self.CLASS_EXT: call.tool_class,
+            codec.RESULT_CODEC_EXT: codec.CODEC_NOT_SERVABLE,
+            codec.NOT_SERVABLE_REASON_EXT: (
+                f"the call could not be recorded in full ({why}); its arguments and "
+                "result were not kept"
+            ),
+        }
+        if call.function_call_id:
+            ext[self.CALL_ID_EXT] = call.function_call_id
+        if nested:
+            ext[codec.NESTED_RECORDS_EXT] = nested
+        record: dict[str, Any] = {
+            "schema_version": "0.1.0",
+            "tool_call_id": pending.tool_call_id,
+            "parent_span_id": self._parent_span_id,
+            "started_at": pending.started,
+            "finished_at": _now(),
+            "duration_ms": max(0, int((time.monotonic() - pending.t0) * 1000)),
+            "tool_name": call.tool_name,
+            "tool_version": "unknown",
+            "tool_provider": f"{self.PROVIDER_SCHEME}://{call.tool_class}",
+            "transport": "python",
+            "mutates": call.mutation_class not in ("none", "read-only"),
+            "mutation_class": call.mutation_class,
+            "arguments": {},
+            "arguments_schema_ref": None,
+            "result": None,
+            "result_schema_ref": None,
+            "status": "success" if error is None else "error",
+            "agent_call_id": None,
+            "extensions": ext,
+        }
+        if error is not None:
+            record["error"] = {
+                "type": type(error).__name__,
+                "message": "(not recorded: the record could not be built)",
+                "traceback_ref": None,
+            }
+        return record
 
     def build_record(
         self, pending: _Pending, nested: int, *,

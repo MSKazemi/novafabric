@@ -103,7 +103,8 @@ A page costs O(page) instead of O(offset). `limit` is 1 to 500, default 50.
 The legacy `{"offset": N}` cursor is still accepted for one deprecation cycle
 (ADR-0188). It is served by the old materialised path with a `Deprecation: true`
 header, or refused with `invalid_cursor` once `pagination.legacy_offset_cursors`
-is off.
+is off. `N` must be a JSON integer from 0 to 2^62. Any other offset (a string, a
+fraction, `true`, `Infinity`, or a larger number) is a 400 `invalid_cursor`.
 
 Code: `server/pagination.py:parse_cursor`, `encode_keyset_cursor`;
 `registry/runs_cache.py:query_runs`; `server/routes/capsules.py:list_capsules`.

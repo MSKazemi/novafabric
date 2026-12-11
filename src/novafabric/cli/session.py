@@ -267,7 +267,8 @@ def reindex_cmd(
     console.print(
         f"[green]✓[/green] Indexed {report.indexed} session(s)"
         + (f", {report.unreadable} unreadable (skipped)" if report.unreadable else "")
-        + f" → {escape(str(report.index_path))}"
+        + f" → {escape(str(report.index_path))}",
+        soft_wrap=True,
     )
 
 
@@ -319,7 +320,8 @@ def export_cmd(
         return
     console.print(
         f"[green]✓[/green] Bundled session {escape(session_id)}: {report.members} member(s), "
-        f"{report.files} file(s) → {escape(str(report.path))}"
+        f"{report.files} file(s) → {escape(str(report.path))}",
+        soft_wrap=True,
     )
     console.print(f"[dim]archive {escape(report.archive_sha256)}[/dim]")
 
@@ -751,7 +753,9 @@ def replay_cmd(
             f"whole_session_verdict: "
             f"[{verdict_style}]{result.whole_session_verdict}[/{verdict_style}]"
         )
-        console.print(f"[dim]Session replay result written: {escape(str(result_path))}[/dim]")
+        console.print(
+            f"[dim]Session replay result written: {escape(str(result_path))}[/dim]", soft_wrap=True
+        )
 
     if result.whole_session_verdict != "reproduced":
         raise typer.Exit(code=1)

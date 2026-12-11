@@ -31,7 +31,12 @@ from pydantic import BaseModel, Field
 from novafabric.server import webhooks as store
 from novafabric.server.auth import AuthContext
 from novafabric.server.errors import BadRequestError, ConflictError, NotFoundError
-from novafabric.server.pagination import clamp_limit, decode_cursor, paginate
+from novafabric.server.pagination import (
+    InvalidCursorError,
+    clamp_limit,
+    paginate,
+    parse_cursor,
+)
 from novafabric.server.rbac import Role, require_role
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
@@ -227,14 +232,29 @@ async def list_deliveries(
     cursor: str | None = None,
     limit: int = 50,
 ) -> dict[str, Any]:
-    """Cursor-paginated delivery-attempt log, newest first (admin, auditor)."""
+    """Cursor-paginated delivery-attempt log, newest first (admin, auditor).
+
+    The cursor is parsed strictly (ADR-0206): a malformed, negative or foreign
+    cursor is a 400 ``invalid_cursor``. It used to restart silently at
+    offset 0, and a negative offset returned the log's tail with a
+    ``next_cursor`` that skipped every row before it.
+    """
+    try:
+        parsed = parse_cursor(cursor)
+    except InvalidCursorError as exc:
+        raise BadRequestError(str(exc), code="invalid_cursor") from exc
+    if parsed.kind == "keyset":
+        raise BadRequestError(
+            "cursor does not belong to this listing (delivery cursors are "
+            "offset cursors returned as next_cursor)",
+            code="invalid_cursor",
+        )
     try:
         store.get_webhook(hook_id, db_path=_db_path(request))
     except store.UnknownWebhookError as exc:
         raise NotFoundError(f"webhook {hook_id!r} not found") from exc
     rows = store.list_deliveries(hook_id, status=status, db_path=_db_path(request))
-    offset = decode_cursor(cursor)
-    page, next_cursor = paginate(rows, clamp_limit(limit), offset)
+    page, next_cursor = paginate(rows, clamp_limit(limit), parsed.offset)
     return {"deliveries": page, "next_cursor": next_cursor, "total": len(rows)}
 
 

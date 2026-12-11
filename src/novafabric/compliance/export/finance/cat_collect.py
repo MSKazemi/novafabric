@@ -146,7 +146,8 @@ def _load_manifest(capsule_dir: Path) -> dict[str, Any]:
         raise CorruptCapsuleError(f"no capsule.yaml in {capsule_dir}")
     try:
         data = yaml.safe_load(raw.decode("utf-8"))
-    except (UnicodeDecodeError, yaml.YAMLError) as exc:
+    # RecursionError: nesting deeper than the YAML composer follows.
+    except (UnicodeDecodeError, yaml.YAMLError, RecursionError) as exc:
         raise CorruptCapsuleError(f"unparseable capsule.yaml in {capsule_dir}: {exc}") from exc
     if not isinstance(data, dict):
         raise CorruptCapsuleError(f"capsule.yaml in {capsule_dir} is not a mapping")
@@ -286,7 +287,8 @@ def _read_stream(
             continue
         try:
             record = json.loads(line)
-        except (UnicodeDecodeError, ValueError) as exc:
+        # RecursionError: nesting deeper than the JSON parser follows.
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise CorruptCapsuleError(f"{spec.name} line {lineno} is not JSON") from exc
         if not isinstance(record, dict):
             raise CorruptCapsuleError(f"{spec.name} line {lineno} is not a JSON object")

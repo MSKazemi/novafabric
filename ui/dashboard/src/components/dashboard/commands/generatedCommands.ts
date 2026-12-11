@@ -4155,6 +4155,45 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
     "generated": true
   },
   {
+    "id": "nova-eval-dataset-version-verify",
+    "name": "nova eval dataset-version verify",
+    "journey": "govern",
+    "description": "Verify a dataset-version chain and flag a split swap.",
+    "fields": [
+      {
+        "key": "chain",
+        "label": "chain",
+        "type": "text",
+        "hint": "Positional argument <chain>.",
+        "positional": true,
+        "required": true
+      },
+      {
+        "key": "ref",
+        "label": "--ref",
+        "type": "text",
+        "hint": "The version a score cites; must match exactly one entry.",
+        "flag": "--ref"
+      },
+      {
+        "key": "public-key",
+        "label": "--public-key",
+        "type": "text",
+        "hint": "Ed25519 public key (PEM) the entries are signed with; without it signatures are not checked and the result is unverified (exit 3).",
+        "flag": "--public-key"
+      },
+      {
+        "key": "json",
+        "label": "--json",
+        "type": "toggle",
+        "hint": "Emit the report as JSON.",
+        "flag": "--json"
+      }
+    ],
+    "docsPath": "/docs/cli-reference/",
+    "generated": true
+  },
+  {
     "id": "nova-eval-export-inspect",
     "name": "nova eval export-inspect",
     "journey": "govern",
@@ -4618,6 +4657,45 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "label": "--json",
         "type": "toggle",
         "hint": "Emit JSON instead of a table.",
+        "flag": "--json"
+      }
+    ],
+    "docsPath": "/docs/cli-reference/",
+    "generated": true
+  },
+  {
+    "id": "nova-eval-suite-chain-verify",
+    "name": "nova eval suite-chain verify",
+    "journey": "govern",
+    "description": "Walk suite -> tasks -> scorers; flag a missing or altered scorer or task.",
+    "fields": [
+      {
+        "key": "document",
+        "label": "document",
+        "type": "text",
+        "hint": "Positional argument <document>.",
+        "positional": true,
+        "required": true
+      },
+      {
+        "key": "root",
+        "label": "--root",
+        "type": "text",
+        "hint": "Directory the document's task and scorer refs are relative to. Each is re-hashed; links and special files are refused.",
+        "flag": "--root"
+      },
+      {
+        "key": "capsule",
+        "label": "--capsule",
+        "type": "text",
+        "hint": "Run capsule directory whose scores.jsonl is walked to the suite's scorers.",
+        "flag": "--capsule"
+      },
+      {
+        "key": "json",
+        "label": "--json",
+        "type": "toggle",
+        "hint": "Emit the report as JSON.",
         "flag": "--json"
       }
     ],
@@ -7535,6 +7613,109 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
     "generated": true
   },
   {
+    "id": "nova-jobs-cancel",
+    "name": "nova jobs cancel",
+    "journey": "infra",
+    "description": "Cancel a queued or running background job (ADR-0242).",
+    "fields": [
+      {
+        "key": "job-id",
+        "label": "job-id",
+        "type": "text",
+        "hint": "Positional argument <job_id>.",
+        "positional": true,
+        "required": true
+      },
+      {
+        "key": "yes",
+        "label": "--yes",
+        "type": "toggle",
+        "hint": "Cancel without asking.",
+        "flag": "--yes"
+      },
+      {
+        "key": "json",
+        "label": "--json",
+        "type": "toggle",
+        "hint": "Emit the outcome as JSON.",
+        "flag": "--json"
+      }
+    ],
+    "docsPath": "/docs/cli-reference/",
+    "generated": true
+  },
+  {
+    "id": "nova-jobs-list",
+    "name": "nova jobs list",
+    "journey": "infra",
+    "description": "List durable background jobs, newest first (read-only, ADR-0242).",
+    "fields": [
+      {
+        "key": "state",
+        "label": "--state",
+        "type": "text",
+        "hint": "Only jobs in this state.",
+        "flag": "--state"
+      },
+      {
+        "key": "kind",
+        "label": "--kind",
+        "type": "text",
+        "hint": "Only jobs of this kind (for example `replay`).",
+        "flag": "--kind"
+      },
+      {
+        "key": "tenant",
+        "label": "--tenant",
+        "type": "text",
+        "hint": "Only jobs of this tenant id.",
+        "flag": "--tenant"
+      },
+      {
+        "key": "limit",
+        "label": "--limit",
+        "type": "number",
+        "hint": "Newest jobs to show. A list cut short says so.",
+        "flag": "--limit",
+        "defaultValue": "100"
+      },
+      {
+        "key": "json",
+        "label": "--json",
+        "type": "toggle",
+        "hint": "Emit JSON instead of a table.",
+        "flag": "--json"
+      }
+    ],
+    "docsPath": "/docs/cli-reference/",
+    "generated": true
+  },
+  {
+    "id": "nova-jobs-status",
+    "name": "nova jobs status",
+    "journey": "infra",
+    "description": "Show one background job: state, attempts, lease, payload, result, error.",
+    "fields": [
+      {
+        "key": "job-id",
+        "label": "job-id",
+        "type": "text",
+        "hint": "Positional argument <job_id>.",
+        "positional": true,
+        "required": true
+      },
+      {
+        "key": "json",
+        "label": "--json",
+        "type": "toggle",
+        "hint": "Emit the job as JSON.",
+        "flag": "--json"
+      }
+    ],
+    "docsPath": "/docs/cli-reference/",
+    "generated": true
+  },
+  {
     "id": "nova-kg-alias-list",
     "name": "nova kg alias list",
     "journey": "audit",
@@ -9893,6 +10074,56 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Optional path for a JSONL migration log (one record per table).",
         "flag": "--log"
+      }
+    ],
+    "docsPath": "/docs/cli-reference/",
+    "generated": true
+  },
+  {
+    "id": "nova-model-chain-show",
+    "name": "nova model chain show",
+    "journey": "infra",
+    "description": "Print the checkpoint ancestry recorded in a capsule, hop by hop.",
+    "fields": [
+      {
+        "key": "capsule",
+        "label": "--capsule",
+        "type": "text",
+        "hint": "Capsule directory, or a bare run id under the capsule store.",
+        "flag": "--capsule",
+        "required": true
+      },
+      {
+        "key": "json",
+        "label": "--json",
+        "type": "toggle",
+        "hint": "Emit the report as JSON.",
+        "flag": "--json"
+      }
+    ],
+    "docsPath": "/docs/cli-reference/",
+    "generated": true
+  },
+  {
+    "id": "nova-model-chain-verify",
+    "name": "nova model chain verify",
+    "journey": "infra",
+    "description": "Walk a capsule's checkpoint ancestry and check its recorded head.",
+    "fields": [
+      {
+        "key": "capsule",
+        "label": "--capsule",
+        "type": "text",
+        "hint": "Capsule directory, or a bare run id under the capsule store.",
+        "flag": "--capsule",
+        "required": true
+      },
+      {
+        "key": "json",
+        "label": "--json",
+        "type": "toggle",
+        "hint": "Emit the report as JSON.",
+        "flag": "--json"
       }
     ],
     "docsPath": "/docs/cli-reference/",

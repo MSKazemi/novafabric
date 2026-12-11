@@ -1178,14 +1178,23 @@ def check_auth_tls(services: list[Service], lookup: Callable[[str], str | None])
             )
             checks += found
             continue
-        mode = (values.get("NOVA_MODE") or "dashboard").strip()
+        # The entrypoint's exact rule (A81): ``${NOVA_MODE:-dashboard}``, then
+        # dashboard or server, compared as is. No trimming or case folding: the
+        # image refuses "Server" or a quoted "server " and exits 2, so the check
+        # must not pass them. (It used to strip and only warn.)
+        mode = values.get("NOVA_MODE") or "dashboard"
         if mode not in NOVA_MODES:
             found.append(
                 Check(
                     label,
-                    "WARN",
-                    f"{service.name}: NOVA_MODE is not a mode the image knows "
-                    f"({', '.join(NOVA_MODES)}); auth and TLS are not checked",
+                    "FAIL",
+                    # The entrypoint's message, without the value: this check
+                    # never prints a setting's value.
+                    f"{service.name}: unknown NOVA_MODE; set it to 'dashboard' or "
+                    "'server' (unset means dashboard). The image's entrypoint exits 2 "
+                    "on this value, so the container would not start",
+                    "set NOVA_MODE to exactly dashboard or server (lower case, no spaces), "
+                    "or remove it",
                 )
             )
             checks += found

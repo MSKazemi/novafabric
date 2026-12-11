@@ -57,7 +57,9 @@ def assure_cmd(
     from novafabric.assure.models import CheckStatus
 
     if not capsule_path.exists():
-        err_console.print(f"[red]Capsule directory not found:[/red] {escape(str(capsule_path))}")
+        err_console.print(
+            f"[red]Capsule directory not found:[/red] {escape(str(capsule_path))}", soft_wrap=True
+        )
         raise typer.Exit(2)
 
     checker = AssuranceChecker()

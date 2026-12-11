@@ -8,7 +8,8 @@ harness reported, it does not measure or certify these figures.
 This first slice reads the figures from the document; the collector that reads ``facets.eval_cost``
 from a sealed capsule (``--capsule <run_id>``) is a documented follow-on.
 
-Exit codes: 0 — rendered; 2 — the input is missing/malformed, or a figure is negative.
+Exit codes: 0 — rendered; 2 — the input is missing/malformed, or a figure is negative or too
+large to convert (``1e999``).
 """
 from __future__ import annotations
 
@@ -74,7 +75,9 @@ def eval_cost_cmd(
             energy_wh=None if doc.get("energy_wh") is None else float(doc["energy_wh"]),
             hardware_ref=doc.get("hardware_ref"),
         )
-    except (ValueError, TypeError) as exc:
+    except (ValueError, TypeError, OverflowError) as exc:
+        # OverflowError: int(1e999) (JSON reads 1e999 as infinity) and float() of an
+        # integer literal past the float range both raise it, which escaped as a traceback.
         err_console.print(f"[red]Invalid eval-cost input:[/red] {exc}")
         raise typer.Exit(2) from exc
 

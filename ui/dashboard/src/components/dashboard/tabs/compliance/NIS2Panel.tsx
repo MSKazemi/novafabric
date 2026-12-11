@@ -14,9 +14,15 @@ export default function NIS2Panel({ runIds }: { runIds: string[] }) {
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<Record<string, unknown> | null>(null);
   const [incidentSuggestions, pushIncidentId] = useLocalMru('nova-incident-ids');
+  // What the shown report or error was made for. It shows only while the run field still
+  // names that run, and its label, phase and download name come from these, never from
+  // the fields as they are now.
+  const [madeFor, setMadeFor] = useState<{ run: string; incident: string; phase: number } | null>(null);
+  const current = madeFor !== null && madeFor.run === runId.trim();
 
   const run = useCallback(async () => {
     if (!runId.trim() || !incidentId.trim()) return;
+    setMadeFor({ run: runId.trim(), incident: incidentId.trim(), phase });
     setLoading(true);
     setError(null);
     setResult(null);
@@ -32,15 +38,15 @@ export default function NIS2Panel({ runIds }: { runIds: string[] }) {
   }, [runId, incidentId, phase, pushIncidentId]);
 
   const downloadJson = useCallback(() => {
-    if (!result) return;
+    if (!result || !madeFor) return;
     const blob = new Blob([JSON.stringify(result, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `nis2-phase${phase}-${incidentId || 'report'}.json`;
+    a.download = `nis2-phase${madeFor.phase}-${madeFor.incident || 'report'}.json`;
     a.click();
     URL.revokeObjectURL(url);
-  }, [result, phase, incidentId]);
+  }, [result, madeFor]);
 
   const missingFields = typeof result?.missing_fields === 'number' ? result.missing_fields as number : null;
 
@@ -110,17 +116,18 @@ export default function NIS2Panel({ runIds }: { runIds: string[] }) {
         $ nova export-nis2 {runId || '<capsule_dir>'} --output ./out/nis2.json --incident-id {incidentId || '<id>'} --phase {phase}
       </div>
 
-      {error && (
+      {error && current && (
         <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">
           {error}
         </div>
       )}
 
-      {result && (
+      {result && current && madeFor && (
         <div className="space-y-2">
+          <p className="text-[10px] font-mono text-[var(--color-text-faint)]">for run {madeFor.run}</p>
           <div className="flex items-center justify-between">
             <span className="text-[10px] text-[var(--color-text-faint)]">
-              Phase {phase} report generated
+              Phase {madeFor.phase} report generated for incident {madeFor.incident}
               {missingFields !== null && missingFields > 0 && (
                 <span className="text-[var(--color-status-pending)] ml-2">· {missingFields} fields missing (cap-006 required)</span>
               )}

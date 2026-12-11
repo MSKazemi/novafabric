@@ -308,6 +308,10 @@ def count_logical_model_calls(records: Iterable[Any]) -> int:
 def _read_lines(path: Path, *, required: bool = False) -> list[Any]:
     """Every non-blank line, parsed; a malformed line is kept as the raw string.
 
+    Malformed includes a line nested deeper than ``json.loads`` can decode,
+    which raised ``RecursionError`` out of every reader (``nova capture``'s
+    ``model_call_count`` included) before it was treated like any other.
+
     *path* is a capsule stream (``<capsule>/model-calls.jsonl``). It is opened
     without following a link and refused if it is not a regular file, so a
     planted ``model-calls.jsonl -> ~/.aws/credentials`` reads as no records.
@@ -332,7 +336,9 @@ def _read_lines(path: Path, *, required: bool = False) -> list[Any]:
             continue
         try:
             out.append(json.loads(line))
-        except ValueError:
+        except (ValueError, RecursionError):
+            # RecursionError: nested deeper than the decoder allows -- malformed
+            # too (no capture writer nests that deep), not a crash of the reader.
             out.append(line)
     return out
 

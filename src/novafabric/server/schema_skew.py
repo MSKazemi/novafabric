@@ -121,7 +121,11 @@ def _read_stamp_sqlite(db_path: Union[str, Path]) -> tuple[Optional[str], str]:
     if not path.exists():
         return None, _UNSTAMPED
     try:
-        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+        # as_uri() percent-encodes the path. Pasted raw into "file:...", a "#"
+        # or "?" in a directory name ended the path early, dropped mode=ro,
+        # and made SQLite create (and read) a stray empty database instead.
+        uri = f"{path.resolve().as_uri()}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=2)
         try:
             row = conn.execute(
                 "SELECT version_num FROM alembic_version LIMIT 1"
