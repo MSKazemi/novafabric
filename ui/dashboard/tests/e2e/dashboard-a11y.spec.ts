@@ -58,16 +58,61 @@ const VIEWS: Array<{ tab: string; ready: (page: Page) => Locator; disable?: stri
   },
 ];
 
-for (const { tab, ready, disable } of VIEWS) {
-  test(`a11y: /dashboard ?tab=${tab} has no serious or critical axe violations`, async ({ page }) => {
-    await mockApi(page, VIEW_ROUTES);
-    await gotoDashboard(page, tab === 'home' ? '' : `tab=${tab}`);
-    await expect(ready(page)).toBeVisible();
-    await expect(page.getByText(/view hit an error/)).toHaveCount(0);
-    await page.waitForLoadState('networkidle');
-    expect(await seriousViolations(page, disable)).toEqual([]);
-  });
+/**
+ * Viewport width x theme matrix (#280). One test per cell: the API mock is
+ * installed once and every view is loaded in turn inside that cell, so the
+ * spec runs 8 tests rather than 56. axe checks these sizes and themes only;
+ * this is not a WCAG conformance claim. The 200% zoom case is not covered.
+ */
+const WIDTHS = [390, 768, 1024, 1440] as const;
+const THEMES = ['light', 'dark'] as const;
+
+for (const width of WIDTHS) {
+  for (const theme of THEMES) {
+    test(`a11y: ${width}px ${theme} theme, every view has no serious or critical axe violations`, async ({ page }) => {
+      test.setTimeout(120_000);
+      await page.setViewportSize({ width, height: 900 });
+      await page.emulateMedia({ colorScheme: theme });
+      // The explicit setting wins over the media query; set both so the cell is unambiguous.
+      await page.addInitScript((t) => {
+        try { localStorage.setItem('novafabric.theme', t); } catch { /* storage unavailable */ }
+      }, theme);
+      await mockApi(page, VIEW_ROUTES);
+
+      for (const { tab, ready, disable } of VIEWS) {
+        await gotoDashboard(page, tab === 'home' ? '' : `tab=${tab}`);
+        await expect(ready(page), `${tab} at ${width}px ${theme}`).toBeVisible();
+        await expect(page.getByText(/view hit an error/)).toHaveCount(0);
+        await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+        await page.waitForLoadState('networkidle');
+        expect(await seriousViolations(page, disable), `${tab} at ${width}px ${theme}`).toEqual([]);
+      }
+    });
+  }
 }
+
+test('forced colors: focus ring and control borders resolve to system colors', async ({ page }) => {
+  await page.emulateMedia({ forcedColors: 'active' });
+  await mockApi(page);
+  await gotoDashboard(page, 'tab=runs');
+
+  await page.keyboard.press('Tab');
+  const skip = page.getByRole('link', { name: 'Skip to main content' });
+  await expect(skip).toBeFocused();
+  const outline = await skip.evaluate((el) => {
+    const s = getComputedStyle(el);
+    return { style: s.outlineStyle, width: parseFloat(s.outlineWidth) };
+  });
+  expect(outline.style).not.toBe('none');
+  expect(outline.width).toBeGreaterThanOrEqual(2);
+
+  const border = await page.getByRole('navigation').locator('button').first().evaluate((el) => {
+    const s = getComputedStyle(el);
+    return { style: s.borderTopStyle, width: parseFloat(s.borderTopWidth) };
+  });
+  expect(border.style).not.toBe('none');
+  expect(border.width).toBeGreaterThan(0);
+});
 
 test('the shell has one h1 naming the current view, a main landmark and a skip link', async ({ page }) => {
   await mockApi(page);

@@ -67,11 +67,12 @@ import json
 import os
 import platform
 import random
+import shutil
 import subprocess
 import sys
 import time
 from collections.abc import Iterable, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -1148,6 +1149,237 @@ def verify(
 # ------------------------------------------------------------------------- report
 
 
+# ------------------------------------------------------------- API read-back (experimental)
+
+#: Token for the throwaway in-process app of the read-back; never leaves the process.
+API_READBACK_TOKEN = "scale-workload-api-readback"
+#: ``GET /api/runs`` page size (the route allows at most 500).
+API_READBACK_PAGE = 500
+#: Runs also fetched one by one through ``GET /api/runs/{run_id}``.
+API_READBACK_DETAIL_SAMPLE = 20
+#: At most this many sweep sizes, each within 1..HARD_MAX_RUNS.
+MAX_SWEEP_SIZES = 8
+
+
+def _link_or_copy(src: str, dst: str) -> str:
+    """Hard-link *src* to *dst* (no bytes copied); copy when linking is refused."""
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+    return dst
+
+
+def api_readback(
+    plan: Plan,
+    out_dir: Path,
+    executed: Sequence[int],
+    *,
+    max_seconds: float | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Read the generated capsules back through the in-process ``nova serve`` app.
+
+    EXPERIMENTAL. ``nova serve`` lists the capsules directly under one directory,
+    while the workload keeps one store per run, so the capsules are hard-linked
+    (copied when linking fails) into ``out_dir/api-readback/capsules`` and served
+    from there with an empty, separate registry database: the list is the
+    capsule-scan path, not the lineage index, and nothing under the isolated home
+    is touched. The app is driven with Starlette's ``TestClient`` (no socket, no
+    subprocess). Compared with the plan: the number of runs, the exact set of run
+    ids, each run's status (``failure`` for a planned failure, else ``success``)
+    and, for a bounded sample, that ``GET /api/runs/{run_id}`` answers 200. Timings
+    are returned for the report only; no threshold exists. Returns
+    ``(summary, failures)`` where each failure has the oracle's ``{run, check, detail}``
+    shape.
+    """
+    import yaml
+    from fastapi.testclient import TestClient
+
+    from novafabric.serve.app import create_app
+
+    failures: list[dict[str, Any]] = []
+
+    def fail(check: str, detail: str) -> None:
+        failures.append({"run": None, "check": check, "detail": detail[:300]})
+
+    plan_by_index = {r.index: r for r in plan.runs}
+    root = out_dir / "api-readback" / "capsules"
+    root.mkdir(parents=True, exist_ok=True)
+    expected: dict[str, str] = {}  # run id -> planned status
+    for index in executed:
+        store = _run_store(out_dir, index)
+        capsules = sorted(p for p in store.iterdir() if p.is_dir()) if store.is_dir() else []
+        if len(capsules) != 1:
+            fail("api_expected", f"run {index}: {len(capsules)} capsule dirs, cannot be served")
+            continue
+        try:
+            manifest = yaml.safe_load((capsules[0] / "capsule.yaml").read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError):
+            manifest = None
+        run_id = str(manifest.get("run_id")) if isinstance(manifest, dict) else capsules[0].name
+        shutil.copytree(capsules[0], root / capsules[0].name, copy_function=_link_or_copy)
+        expected[run_id] = "failure" if plan_by_index[index].fails else "success"
+
+    app = create_app(
+        token=API_READBACK_TOKEN,
+        capsule_dir=root,
+        db_path=out_dir / "api-readback" / "registry.db",
+        static_dir=None,
+    )
+    client = TestClient(app)
+    # The server refuses a request whose Host is not a loopback name (the test client's
+    # default is "testserver"), so send the Host the other serve tests send.
+    headers = {"Authorization": f"Bearer {API_READBACK_TOKEN}", "host": "127.0.0.1:4321"}
+    t_start = time.monotonic()
+    stopped_reason: str | None = None
+    listed: dict[str, str | None] = {}
+    total: int | None = None
+    pages = 0
+    max_pages = len(expected) // API_READBACK_PAGE + 2
+    while pages < max_pages:
+        if max_seconds is not None and time.monotonic() - t_start >= max_seconds:
+            stopped_reason = f"api read-back time budget reached ({max_seconds} s)"
+            break
+        resp = client.get(
+            "/api/runs",
+            params={"limit": API_READBACK_PAGE, "offset": pages * API_READBACK_PAGE},
+            headers=headers,
+        )
+        pages += 1
+        if resp.status_code != 200:
+            fail("api_list", f"GET /api/runs answered {resp.status_code}")
+            break
+        body = resp.json()
+        total = body.get("total")
+        page = body.get("runs") or []
+        for row in page:
+            listed[str(row.get("run_id"))] = row.get("status")
+        if len(page) < API_READBACK_PAGE:
+            break
+    list_s = time.monotonic() - t_start
+
+    status_matched = 0
+    if stopped_reason is None:
+        if total != len(expected):
+            fail("api_count", f"API total {total} != {len(expected)} expected runs")
+        missing = sorted(set(expected) - set(listed))
+        extra = sorted(set(listed) - set(expected))
+        if missing:
+            fail("api_missing_ids", f"{len(missing)} run ids not listed, e.g. {missing[:3]}")
+        if extra:
+            fail("api_unexpected_ids", f"{len(extra)} unplanned run ids listed, e.g. {extra[:3]}")
+        for run_id, want in expected.items():
+            if run_id in listed:
+                if listed[run_id] == want:
+                    status_matched += 1
+                else:
+                    fail("api_status", f"{run_id}: status {listed[run_id]!r}, planned {want!r}")
+
+    t_detail = time.monotonic()
+    sample = sorted(expected)[:API_READBACK_DETAIL_SAMPLE]
+    detail_ok = 0
+    if stopped_reason is None:
+        for run_id in sample:
+            resp = client.get(f"/api/runs/{run_id}", headers=headers)
+            if resp.status_code == 200:
+                detail_ok += 1
+            else:
+                fail("api_detail", f"GET /api/runs/{run_id} answered {resp.status_code}")
+    summary: dict[str, Any] = {
+        "status": "experimental",
+        "expected": len(expected),
+        "listed": len(listed),
+        "total_reported": total,
+        "pages": pages,
+        "ids_matched": not failures and stopped_reason is None,
+        "status_matched": status_matched,
+        "detail_checked": len(sample) if stopped_reason is None else 0,
+        "detail_ok": detail_ok,
+        "stopped_reason": stopped_reason,
+        "list_s": round(list_s, 4),
+        "detail_s": round(time.monotonic() - t_detail, 4),
+    }
+    return summary, failures
+
+
+def parse_sweep_sizes(text: str) -> list[int]:
+    """``"10,100,1000"`` -> ``[10, 100, 1000]``; raises :class:`WorkloadError` on bad input."""
+    try:
+        sizes = [int(part) for part in text.split(",") if part.strip()]
+    except ValueError:
+        raise WorkloadError(
+            f"--ingest-sweep wants comma-separated integers, got {text!r}"
+        ) from None
+    if not sizes or len(sizes) > MAX_SWEEP_SIZES:
+        raise WorkloadError(f"--ingest-sweep wants 1..{MAX_SWEEP_SIZES} sizes")
+    for size in sizes:
+        if not 1 <= size <= HARD_MAX_RUNS:
+            raise WorkloadError(f"--ingest-sweep size {size} is outside 1..{HARD_MAX_RUNS}")
+    return sizes
+
+
+_ISOLATED_ENV = (
+    "NOVAFABRIC_HOME",
+    "NOVAFABRIC_AUDIT_LOG_PATH",
+    "NOVA_CAPTURE_LEVEL",
+    "NOVAFABRIC_URL_REGISTRY",
+    "NOVAFABRIC_CAPSULE_DIR",
+    "NOVAFABRIC_DB_PATH",
+    "NOVAFABRIC_SEAL_CONFIG",
+    "NOVAFABRIC_CAPTURE_WIRE_RESPONSES",
+)
+
+
+def ingest_sweep(
+    spec: WorkloadSpec,
+    sizes: Sequence[int],
+    out_dir: Path,
+    limits: Limits,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Generate each size in its own isolated sub-home and read it back through the API.
+
+    EXPERIMENTAL and report-only: ``ingest_s`` is the wall-clock time of the
+    generation (capture plus finalisation) and is never compared with a threshold.
+    The full oracle is not run per size; the API read-back is. The process
+    environment is restored afterwards. Returns ``(rows, failures)``.
+    """
+    saved = {name: os.environ.get(name) for name in _ISOLATED_ENV}
+    rows: list[dict[str, Any]] = []
+    failures: list[dict[str, Any]] = []
+    try:
+        for size in sizes:
+            sub = out_dir / "sweep" / f"n{size}"
+            sub.mkdir(parents=True, exist_ok=False)
+            _isolate(sub)
+            sized = replace(spec, runs=size)
+            plan = build_plan(sized)
+            gen = generate(plan, sub, limits)
+            summary, found = api_readback(
+                plan, sub, gen.executed, max_seconds=limits.max_oracle_seconds
+            )
+            failures.extend({**f, "detail": f"sweep n={size}: {f['detail']}"} for f in found)
+            rows.append(
+                {
+                    "runs": size,
+                    "generated": len(gen.executed),
+                    "stopped_reason": gen.stopped_reason,
+                    "ingest_s": round(gen.elapsed_s, 4),
+                    "runs_per_s": (
+                        round(len(gen.executed) / gen.elapsed_s, 2) if gen.elapsed_s > 0 else None
+                    ),
+                    "api_ids_matched": summary["ids_matched"],
+                    "api_list_s": summary["list_s"],
+                }
+            )
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+    return rows, failures
+
+
 def _percentile(sorted_values: Sequence[float], pct: int) -> float | None:
     """Nearest-rank percentile (rank = ceil(pct/100 * n)); ``None`` for no samples."""
     if not sorted_values:
@@ -1201,6 +1433,8 @@ def build_report(
     sealed: bool = False,
     public_surfaces: bool = False,
     oracle_s: float | None = None,
+    api_readback_summary: dict[str, Any] | None = None,
+    sweep: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The reproducibility manifest: identity, environment, counts, samples, verdict."""
     durations = sorted(gen.durations_s)
@@ -1232,6 +1466,7 @@ def build_report(
             {"id": key, "reason": reason}
             for key, reason in NOT_COVERED.items()
             if not (sealed and key == "sealing")
+            and not (api_readback_summary is not None and key == "dashboard_api")
         ],
         "stopped_reason": gen.stopped_reason,
         "oracle_stopped_reason": oracle.stopped_reason,
@@ -1254,6 +1489,20 @@ def build_report(
         },
         "failures": oracle.failures[:MAX_REPORTED_FAILURES],
         "failures_total": len(oracle.failures),
+        # Present only when --api-readback / --ingest-sweep ran (experimental).
+        **({"api_readback": api_readback_summary} if api_readback_summary is not None else {}),
+        **(
+            {
+                "ingest_sweep": {
+                    "status": "experimental",
+                    "method": "per size: generation wall-clock seconds, then an API "
+                    "read-back; informational, not a threshold",
+                    "sizes": sweep,
+                }
+            }
+            if sweep is not None
+            else {}
+        ),
     }
 
 
@@ -1353,6 +1602,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="seal every capsule with a throwaway local key created in the isolated "
         "home (offline, no timestamp authority) and verify each seal",
     )
+    parser.add_argument(
+        "--api-readback",
+        action="store_true",
+        help="experimental: also list the capsules through the in-process nova serve "
+        "/api app and compare run count, ids and status with the plan",
+    )
+    parser.add_argument(
+        "--ingest-sweep",
+        metavar="SIZES",
+        help="experimental: comma-separated small sizes (e.g. 10,100,1000); each is "
+        "generated in its own sub-home and read back through the API. Times are "
+        "report-only",
+    )
     args = parser.parse_args(argv)
 
     out_dir: Path = args.out.resolve()
@@ -1380,6 +1642,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     try:
         plan = build_plan(spec)
+        sweep_sizes = parse_sweep_sizes(args.ingest_sweep) if args.ingest_sweep else None
     except WorkloadError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -1396,6 +1659,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         max_seconds=limits.max_oracle_seconds,
     )
     oracle_s = time.monotonic() - t_oracle
+    readback_summary: dict[str, Any] | None = None
+    if args.api_readback:
+        readback_summary, readback_failures = api_readback(
+            plan, out_dir, gen.executed, max_seconds=limits.max_oracle_seconds
+        )
+        oracle.failures.extend(readback_failures)
+    sweep_rows: list[dict[str, Any]] | None = None
+    if sweep_sizes is not None:
+        sweep_rows, sweep_failures = ingest_sweep(spec, sweep_sizes, out_dir, limits)
+        oracle.failures.extend(sweep_failures)
     report = build_report(
         plan,
         gen,
@@ -1405,6 +1678,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         sealed=args.seal,
         public_surfaces=True,
         oracle_s=oracle_s,
+        api_readback_summary=readback_summary,
+        sweep=sweep_rows,
     )
     (out_dir / REPORT_NAME).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     c = report["counts"]

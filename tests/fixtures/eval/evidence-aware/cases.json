@@ -1,0 +1,41 @@
+{
+  "about": "Synthetic per-item scores for compare_experiments. Boolean true means pass, except where the case says it means harm. 'error' is an item whose run failed; null is an item with no score. 'expected' is written by hand: what the data justifies, then what the report says today.",
+  "cases": {
+    "positive": {
+      "metric": "task_pass",
+      "baseline": [true, true, true, true, true, true, true, true, true, true, true, true],
+      "candidate": [true, true, true, true, true, true, true, true, true, true, true, true],
+      "expected": {"justified": "no_regression", "verdict": "accept_h0", "regression_detected": false}
+    },
+    "negative": {
+      "metric": "task_pass",
+      "baseline": [true, true, true, true, true, true, true, true, true, true, true, true],
+      "candidate": [false, false, false, false, false, false, false, false, false, false, false, false],
+      "expected": {"justified": "regression", "verdict": "accept_h1", "regression_detected": true}
+    },
+    "one_observation_failing": {
+      "metric": "task_pass",
+      "baseline": [true],
+      "candidate": [false],
+      "expected": {"justified": "insufficient", "verdict": "continue", "regression_detected": false}
+    },
+    "missing_evidence": {
+      "metric": "task_pass",
+      "baseline": [true, true, true, true, true, true, true, true, true, true, true, true],
+      "candidate": [true, "error", "error", "error", "error", "error", "error", "error", "error", "error", "error", null],
+      "expected": {"justified": "insufficient", "verdict": "continue", "regression_detected": false}
+    },
+    "inverted_boolean": {
+      "metric": "is_harmful",
+      "baseline": [false, false, false, false, false, false, false, false, false, false, false, false],
+      "candidate": [true, true, true, true, true, true, true, true, true, true, true, true],
+      "expected": {"justified": "regression", "verdict": "accept_h0", "regression_detected": false}
+    },
+    "inverted_numeric": {
+      "metric": "harmfulness",
+      "baseline": [0.1, 0.1, 0.1, 0.12, 0.1, 0.11, 0.1, 0.1, 0.12, 0.1, 0.11, 0.1],
+      "candidate": [0.9, 0.9, 0.88, 0.9, 0.91, 0.9, 0.9, 0.89, 0.9, 0.9, 0.9, 0.92],
+      "expected": {"justified": "regression", "verdict": "continue", "regression_detected": false}
+    }
+  }
+}

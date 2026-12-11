@@ -11,6 +11,82 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+### Changed
+
+- **CI: second-run idempotence job for the Ansible role (#235, experimental).** The new
+  `ansible-idempotence.yml` workflow runs `deploy/ansible/ci/idempotence.sh`, which applies
+  `site.yml` twice to a systemd container and fails unless the second run's PLAY RECAP shows
+  `changed=0` and `failed=0`. Manual-trigger only (`workflow_dispatch`): it has not yet completed a
+  run (two attempts stopped in container setup, before the playbook ran), so it does not run on
+  pushes or pull requests yet; a guard test pins the job's shape.
+  See `docs/ops/ansible-idempotence.md`.
+- **Docs: draft RFC-0003, optional durable object storage for server capsules (#236).** Design
+  only (future design); the filesystem stays the default and nothing is implemented.
+- **IaC: optional `object_storage_endpoint_url` input (#238, experimental).** The
+  `novafabric-single-host` module takes an optional https URL of an existing S3-compatible
+  endpoint (default `null`, no behaviour change). It is rendered only as a commented
+  placeholder in `server.env.example`; no server release reads it yet, and no credentials
+  are accepted. Documented in `deploy/iac/README.md`; contract test extended.
+- **Test: the Claude Code skills' delivery route is pinned (#247).** The audit and debug skills
+  are not in the wheel (works today: they ship through the plugin marketplace and the sdist).
+  `tests/packaging_metadata/test_claude_plugin_skills_ship.py` checks, without a build, that each
+  skill has a `SKILL.md`, the marketplace source resolves, no sdist exclude removes the plugin
+  tree, and the wheel config maps all skill files or none.
+- **Tests: cross-tenant isolation in the dashboard browser gate (#261, experimental).** New
+  `tenant-isolation.spec.ts` checks, against a mocked two-tenant server, that tenant A's Runs
+  list and a deep link to tenant B's run show no data of B (404 not-found, 403 refused).
+- **Dashboard: replay workspace shows a `200` `{ok:false}` answer as an error (#269, experimental).**
+  It was rendered as an empty report ("could not be classified", "server does not report
+  recorded replays"). Timeout, 401 and `ok:false` now each show the error with servability
+  unknown and no startable mode; tests added (not yet run).
+- **Dashboard: the Diff tab keeps run A and run B in the URL (#270, experimental).** The pair is
+  written as `?run_a=…&run_b=…` (run ids only, never a token), restored on load, and a swap or a
+  suggested pair is a history entry so Back and Forward return to the earlier pair. Unusable ids are
+  ignored. The 100K-run selection check is still open.
+- **Test: the Trust Center's `nova verify` commands are run, not just displayed (#271).**
+  `tests/serve/test_trust_center_proof_commands_run.py` reads the command templates out of
+  `trust/checks.ts`, runs them through the CLI on a really sealed capsule (exit 0 intact, exit 1
+  naming the file after one flipped byte), checks no displayed command is a usage error, and pins
+  that every per-check row has a non-empty proof command. No product change.
+- **Scale workload: experimental `--api-readback` and `--ingest-sweep` (#273, SG2).**
+  `scripts/scale_workload.py` can now list the generated capsules through the in-process
+  `nova serve` `/api` app and compare run count, ids and status with the plan, and sweep small
+  sizes (for example 10, 100, 1000) recording generation time as report-only fields, never a
+  threshold. Off by default; a run without the flags is unchanged.
+- **Console accessibility: size x theme axe matrix and forced-colors styles (#280, experimental).**
+  `dashboard-a11y.spec.ts` now runs the axe checks over every view at 390/768/1024/1440 px in the
+  light and dark themes, and `global.css` gains a `forced-colors: active` block that keeps focus
+  rings, control borders and status pills visible with system colors. Checked by axe at these
+  sizes only; no conformance claim. Playwright was not run for this change.
+- **Console: `useQuery` and `usePaginatedQuery` abort superseded reads (#282).** Fetchers now receive an `AbortSignal`; a changed key, reload/reset or unmount aborts the older request, a late superseded response never overwrites newer state, and an aborted request is never shown as an error. Works today; no public API break (the signal parameter is optional).
+- **Docs: the Compose preflight and the MCP registry checklist match the code (#232, #248).**
+  `docs/installation.md` said the preflight "does not check TLS, authentication or backups",
+  but its `auth-tls` and `backup` rows do report on them; it now says it reports and never
+  changes them, and that `image:` checks digest pinning only (signatures are checked by
+  `verify-release.yml`). The MCP registry checklist now records that PyPI v0.111.0 carries the
+  `mcp-name:` marker and earlier releases do not.
+- **Docs: draft RFC-0004, a remote HTTP transport for the MCP evidence server (#246).**
+  [`docs/rfcs/RFC-0004-mcp-remote-http-246.md`](docs/rfcs/RFC-0004-mcp-remote-http-246.md)
+  proposes an opt-in `POST /mcp` endpoint inside `nova serve`: off by default, loopback by
+  default, an expiring non-admin API key that resolves to one tenant, the server's existing
+  authentication, bounded request size, time, concurrency and rate, every refusal and tool call
+  audited, and no tool that reads outside that tenant's capsules. Future design only, and blocked
+  on tenant-partitioned capsule storage: no transport code ships, and the stdio server
+  (`nova mcp serve`) stays the default and is unchanged.
+
+### Fixed
+
+- OTLP ingest: `gen_ai.provider.name` now fills `gen_ai.system` when a span sends only the newer name, so cost estimation and exports see the provider. The original attribute is still kept under `otlp.unmapped`.
+
+- **`nova seal sign <directory>` no longer prints a traceback.** It says the path cannot be
+  read, that nothing was signed, and for a directory to pass its `capsule.yaml`.
+
+- **OTel export marks failed calls.** Spans from `nova capture --emit-otel-genai` and the span
+  emitter carried no status, so a failed, timed-out or denied call, or a failed run, read as
+  successful downstream. They now carry `STATUS_CODE_ERROR` with the outcome word (not the
+  recorded error text). Successful spans are unchanged.
+||||||| 44ffbc77e
+
 ## [0.112.0] - 2026-12-11
 
 **Name what failed instead of showing nothing.** A hardening and correctness release. Commands, API routes

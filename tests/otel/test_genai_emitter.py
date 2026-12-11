@@ -19,10 +19,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 import yaml
 
 from novafabric.otel.content_bridge import bridge_messages, redact_text
 from novafabric.otel.genai_emitter import MAPPING_VERSION, emit_spans
+from novafabric.otel.genai_ingest import ingest_otlp_json
 
 
 def _capsule(
@@ -248,3 +250,44 @@ def test_cli_emit_otel_genai(tmp_path: Path) -> None:
     assert span_files, "expected an otel-genai-spans.json under the capsule"
     spans = json.loads(span_files[0].read_text())
     assert spans[0]["attributes"]["gen_ai.operation.name"] == "invoke_agent"
+
+
+# ── failure is exported (a failed call must not read as successful) ───────────
+
+
+@pytest.mark.parametrize("outcome", ["error", "timeout", "denied"])
+def test_a_failed_call_is_exported_as_an_error_span(tmp_path: Path, outcome: str) -> None:
+    cap = _capsule(
+        tmp_path,
+        model_calls=[{"status": outcome}],
+        tool_calls=[{"tool_name": "write", "status": outcome, "error": {"message": "CANARY"}}],
+        manifest_extra={"status": "failure"},
+    )
+    spans = emit_spans(cap)
+    assert [s["status"] for s in spans[1:]] == [
+        {"code": "STATUS_CODE_ERROR", "message": outcome}
+    ] * 2
+    assert spans[0]["status"] == {"code": "STATUS_CODE_ERROR", "message": "failure"}
+    assert "CANARY" not in json.dumps(spans)  # the error text stays in the capsule
+
+
+def test_success_and_unknown_outcomes_set_no_status(tmp_path: Path) -> None:
+    cap = _capsule(
+        tmp_path,
+        model_calls=[{"status": "success"}, {"status": "partial"}, {}],
+        tool_calls=[{"tool_name": "read", "status": ["error"]}],
+        manifest_extra={"status": "partial"},
+    )
+    assert all("status" not in s for s in emit_spans(cap))
+
+
+def test_a_denied_tool_survives_the_round_trip_as_an_error(tmp_path: Path) -> None:
+    cap = _capsule(tmp_path, tool_calls=[{"tool_name": "write", "status": "denied"}])
+    spans = emit_spans(cap)
+    wire = [
+        {**s, "attributes": [{"key": k, "value": {"stringValue": str(v)}}
+                             for k, v in s["attributes"].items()]}
+        for s in spans
+    ]  # fmt: skip
+    result = ingest_otlp_json({"resourceSpans": [{"scopeSpans": [{"spans": wire}]}]})
+    assert [t["status"] for t in result.tool_calls] == ["error"]

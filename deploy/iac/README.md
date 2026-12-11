@@ -59,6 +59,13 @@ instance, firewall and disk:
   `/etc/novafabric/server.env` (root, 0600) on the host, which you write; the
   unit is skipped until that file exists. So the DSN never reaches user-data,
   plans or state through these templates.
+- **Optional existing object-storage endpoint (experimental).**
+  `object_storage_endpoint_url` (default `null`, no change in behaviour) takes the
+  https URL of an S3-compatible service you already run. It is only written as a
+  commented placeholder into the rendered `server.env.example`; no NovaFabric
+  server release reads it yet (server capsule storage is the filesystem, **planned**
+  behind #236/#237), the module provisions no bucket, and it accepts no
+  credentials or URL with embedded credentials.
 - An **exact release** is required (`novafabric_version = "X.Y.Z"`), and pip
   runs with `--disable-pip-version-check`, so no update check is made from the
   host. `package_index_url` points pip at a mirror for air-gapped sites.

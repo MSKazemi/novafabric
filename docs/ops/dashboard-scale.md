@@ -70,6 +70,11 @@ checked against a seeded plan), see [Synthetic workload and verification oracle]
   answer for an older search does not replace the newer rows or total. The Runs list
   budgets run at widths 1440, 1024, 768 and 390; the budget numbers were measured at
   1440 and 390 only.
+- **Cross-tenant isolation in the browser** *(experimental)* — `tests/e2e/tenant-isolation.spec.ts`,
+  in the same Chromium gate, answers a mocked server by bearer token and checks that tenant A's
+  Runs list never shows tenant B's run, and that a direct link to B's run shows a not-found
+  (404) or refused (403) state with none of B's data. It tests the dashboard's handling of
+  those answers; the server-side tenant checks are covered by the API tests, not here.
 - **Interaction timing** *(NOT_RUN, not gated)* — INP, long tasks, frame rate, network
   bytes and graph rendering at 1,000 or more nodes are not measured.
 - **Postgres tier** — the `/v0` API's keyset path is exercised by the existing

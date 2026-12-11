@@ -1,0 +1,46 @@
+name: ansible-idempotence
+
+# Second-run idempotence check for the single-host Ansible role in deploy/ansible/
+# (#235). EXPERIMENTAL, MANUAL ONLY: the first run (on a Docker CE 28 test VM) failed
+# before the playbook ran, in the container's own `apt-get update` ("The repository
+# 'http://archive.ubuntu.com/ubuntu noble InRelease' is not signed", exit 100), so the job
+# is not triggered by pushes or pull requests until a run gets past that step.
+#
+# Applies site.yml twice to a systemd container and fails unless the second run's
+# PLAY RECAP reports changed=0 and failed=0 (deploy/ansible/ci/idempotence.sh).
+# ansible-core runs through uvx at an exact version, as an external GPL-3.0
+# command-line tool: never imported by novafabric, never in pyproject.toml or uv.lock.
+# The static lint job lives in ansible.yml.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ansible-idempotence-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  idempotence:
+    name: second run changes nothing
+    runs-on: ubuntu-24.04
+    # CI belongs to the PUBLIC repository; the private mirror must not re-run it.
+    if: github.repository == 'MSKazemi/novafabric'
+    timeout-minutes: 20
+    env:
+      ANSIBLE_CORE: "2.22.0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.14"  # keep equal to the uv stage in deploy/docker/Dockerfile
+
+      - name: Apply the play twice and require changed=0
+        run: bash deploy/ansible/ci/idempotence.sh

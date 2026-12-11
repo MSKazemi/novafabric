@@ -80,6 +80,7 @@ locals {
   env_example = templatefile("${path.module}/templates/server.env.example.tftpl", {
     backend           = var.backend
     env_file          = local.env_file
+    object_storage    = var.object_storage_endpoint_url
     secret_references = local.secret_references
     state_dir         = local.state_dir
   })

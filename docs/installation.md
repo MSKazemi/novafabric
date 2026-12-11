@@ -349,8 +349,12 @@ Limits: it reads the compose file as text and understands the block style the
 two NovaFabric compose files use (short-form `ports:` entries, `image:`,
 `build:`, `profiles:`), reporting anything else as WARN rather than guessing.
 A port in use by this stack itself (already running) is reported as a FAIL.
-It does not check TLS, authentication or backups: the stack's dashboard
-listens on `127.0.0.1` only and has no TLS of its own.
+It reports on authentication, TLS posture and backups (the `auth-tls` and
+`backup` rows above) but never sets any of them up or changes them: the
+stack's dashboard listens on `127.0.0.1` only and has no TLS of its own. For
+`image:<service>` it checks only that each image is pinned by digest; it does
+not verify a signature, which `verify-release.yml` does on the published
+bundle.
 
 ### Container hardening (works today)
 

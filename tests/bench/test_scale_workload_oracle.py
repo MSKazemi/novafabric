@@ -860,3 +860,110 @@ def test_opt_in_larger_workload_verifies(tmp_path: Path, monkeypatch: pytest.Mon
     assert report["counts"]["not_verified"] == 0
     for key in ("verified", "sealed", "cli_validated", "cli_lineage_matched", "cli_seal_verified"):
         assert report["counts"][key] == executed, key
+
+
+# ------------------------------------------------- API read-back (experimental)
+
+
+def test_api_readback_matches_the_clean_tree(
+    generated: Generated, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    g = _clone(generated, tmp_path / "c")
+    _env(monkeypatch, g.out / "home")
+    summary, failures = wl.api_readback(g.plan, g.out, g.gen.executed)
+    assert failures == []
+    assert summary["status"] == "experimental"
+    assert summary["expected"] == summary["listed"] == summary["total_reported"] == len(
+        g.gen.executed
+    )
+    assert summary["ids_matched"] is True
+    assert summary["status_matched"] == len(g.gen.executed)
+    assert summary["detail_ok"] == summary["detail_checked"] == len(g.gen.executed)
+    assert isinstance(summary["list_s"], float)
+
+
+def test_api_readback_catches_a_deleted_capsule(
+    generated: Generated, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    g = _clone(generated, tmp_path / "c")
+    _env(monkeypatch, g.out / "home")
+    shutil.rmtree(_capsule(g, g.gen.executed[0]))
+    summary, failures = wl.api_readback(g.plan, g.out, g.gen.executed)
+    assert summary["ids_matched"] is False
+    assert "api_expected" in {f["check"] for f in failures}
+
+
+def test_api_readback_catches_a_forged_status(
+    generated: Generated, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    g = _clone(generated, tmp_path / "c")
+    _env(monkeypatch, g.out / "home")
+    manifest_path = _capsule(g, g.gen.executed[0]) / "capsule.yaml"
+    manifest = yaml.safe_load(manifest_path.read_text())
+    manifest["status"] = "not-a-planned-status"
+    manifest_path.write_text(yaml.safe_dump(manifest, sort_keys=True))
+    summary, failures = wl.api_readback(g.plan, g.out, g.gen.executed)
+    assert summary["ids_matched"] is False
+    assert "api_status" in {f["check"] for f in failures}
+
+
+def test_api_readback_stops_on_its_time_budget(
+    generated: Generated, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    g = _clone(generated, tmp_path / "c")
+    _env(monkeypatch, g.out / "home")
+    summary, failures = wl.api_readback(g.plan, g.out, g.gen.executed, max_seconds=0.0)
+    assert failures == []  # a spent budget is not a mismatch ...
+    assert summary["stopped_reason"]  # ... but it is named, and never reported as matched
+    assert summary["ids_matched"] is False
+
+
+def test_parse_sweep_sizes() -> None:
+    assert wl.parse_sweep_sizes("10, 100,1000") == [10, 100, 1000]
+    for bad in ("", "a,b", "0", "10001", ",".join(["1"] * 9)):
+        with pytest.raises(wl.WorkloadError):
+            wl.parse_sweep_sizes(bad)
+
+
+def test_cli_default_run_has_no_api_readback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _cli_env(monkeypatch, tmp_path)
+    out = tmp_path / "wl"
+    assert wl.main(["--out", str(out), "--runs", "2", "--seed", "11", "--failure-rate", "0"]) == 0
+    report = json.loads((out / wl.REPORT_NAME).read_text())
+    assert "api_readback" not in report
+    assert "ingest_sweep" not in report
+    assert "dashboard_api" in {item["id"] for item in report["not_covered"]}
+    assert not (out / "api-readback").exists()
+
+
+def test_cli_api_readback_and_sweep_report_only_times(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _cli_env(monkeypatch, tmp_path)
+    out = tmp_path / "wl"
+    code = wl.main(
+        [
+            "--out", str(out), "--runs", "2", "--seed", "11", "--failure-rate", "0",
+            "--api-readback", "--ingest-sweep", "1,2",
+        ]
+    )  # fmt: skip
+    report = json.loads((out / wl.REPORT_NAME).read_text())
+    assert code == 0, report["failures"]
+    assert report["verdict"] == "PASS"
+    assert report["api_readback"]["ids_matched"] is True
+    assert report["api_readback"]["expected"] == 2
+    assert "dashboard_api" not in {item["id"] for item in report["not_covered"]}
+    rows = report["ingest_sweep"]["sizes"]
+    assert [r["runs"] for r in rows] == [1, 2]
+    assert all(r["generated"] == r["runs"] and r["api_ids_matched"] for r in rows)
+    assert all(isinstance(r["ingest_s"], float) for r in rows)
+    assert report["ingest_sweep"]["status"] == "experimental"
+
+
+def test_cli_rejects_a_bad_sweep(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _cli_env(monkeypatch, tmp_path)
+    out = tmp_path / "wl"
+    assert wl.main(["--out", str(out), "--runs", "1", "--ingest-sweep", "ten"]) == 2
+    assert not (out / wl.REPORT_NAME).exists()

@@ -19,8 +19,13 @@
  * items are cleared, `refusal` holds the server's reason and `error` the shared
  * refusal wording (`refusalText`). The next successful first page (`reset()` or
  * a deps change) restores the list; a 401 ends the session in `api.ts`.
+ *
+ * Each page fetch receives an `AbortSignal`. A newer fetch, a deps change or an
+ * unmount aborts the older one, and a superseded or aborted response never
+ * overwrites newer state or surfaces as an error.
  */
 import { useCallback, useEffect, useRef, useState, type DependencyList } from 'react';
+import { isAbortError } from './abort';
 import { PAGINATED_MAX_ITEMS, appendBounded } from './boundedList';
 import { isRefusal, refusalText } from './freshness';
 
@@ -39,8 +44,8 @@ export interface OffsetPage<T> {
 }
 
 export type PaginatedSource<T> =
-  | { mode: 'cursor'; fetch: (cursor: string | null) => Promise<CursorPage<T>> }
-  | { mode: 'offset'; pageSize: number; fetch: (offset: number, limit: number) => Promise<OffsetPage<T>> };
+  | { mode: 'cursor'; fetch: (cursor: string | null, signal?: AbortSignal) => Promise<CursorPage<T>> }
+  | { mode: 'offset'; pageSize: number; fetch: (offset: number, limit: number, signal?: AbortSignal) => Promise<OffsetPage<T>> };
 
 export interface PaginatedState<T> {
   items: T[];
@@ -93,6 +98,7 @@ export function usePaginatedQuery<T>(
   const cursorRef = useRef<string | null>(null);
   const offsetRef = useRef(0);
   const inflight = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
   const sourceRef = useRef(source);
   sourceRef.current = source;
   const countRef = useRef(0);
@@ -109,12 +115,15 @@ export function usePaginatedQuery<T>(
   const fetchPage = useCallback(async (append: boolean) => {
     if (append && countRef.current >= maxRef.current) return;
     const ticket = ++inflight.current;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     if (append) setLoadingMore(true);
     else { setLoading(true); setError(null); }
     try {
       const src = sourceRef.current;
       if (src.mode === 'cursor') {
-        const page = await src.fetch(append ? cursorRef.current : null);
+        const page = await src.fetch(append ? cursorRef.current : null, controller.signal);
         if (ticket !== inflight.current) return;
         cursorRef.current = page.next_cursor ?? null;
         const more = Boolean(page.next_cursor);
@@ -127,7 +136,7 @@ export function usePaginatedQuery<T>(
         setRefusal(null);
       } else {
         const offset = append ? offsetRef.current : 0;
-        const page = await src.fetch(offset, src.pageSize);
+        const page = await src.fetch(offset, src.pageSize, controller.signal);
         if (ticket !== inflight.current) return;
         offsetRef.current = offset + page.items.length;
         const more = page.has_more ?? (page.total != null
@@ -141,7 +150,7 @@ export function usePaginatedQuery<T>(
         setRefusal(null);
       }
     } catch (e) {
-      if (ticket !== inflight.current) return;
+      if (ticket !== inflight.current || (controller.signal.aborted && isAbortError(e))) return;
       const message = e instanceof Error ? e.message : String(e);
       if (isRefusal(e)) {
         // Drop every page held, not only the refused one; no further page is offered.
@@ -171,6 +180,11 @@ export function usePaginatedQuery<T>(
     cursorRef.current = null;
     offsetRef.current = 0;
     void fetchPage(false);
+    return () => {
+      // New key or unmount: cancel the request and invalidate its ticket.
+      inflight.current += 1;
+      abortRef.current?.abort();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, resetTick]);
 

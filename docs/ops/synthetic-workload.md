@@ -23,6 +23,10 @@ uv run python scripts/scale_workload.py --out /tmp/wl-big --runs 500 --seed 7 \
 
 # Opt-in: seal every capsule with a throwaway local key and verify each seal
 uv run python scripts/scale_workload.py --out /tmp/wl-sealed --seal
+
+# Experimental: also read the capsules back through the in-process nova serve /api app,
+# and sweep small sizes (times are report-only)
+uv run python scripts/scale_workload.py --out /tmp/wl-api --api-readback --ingest-sweep 10,100,1000
 ```
 
 `--out` must be empty or absent. Everything goes inside it:
@@ -181,6 +185,30 @@ byte-identical**: each generation gets new run ids, timestamps and durations, so
   wall-clock seconds of the whole check including the CLI read-back. These are informational.
   Nothing compares them with a threshold.
 
+## API read-back and ingest sweep (experimental)
+
+Both stages are off by default; a run without the flags is unchanged. Status: **experimental**
+(implemented, unstable, and its tests have not yet run in CI at the time of writing).
+
+- `--api-readback` hard-links the generated capsules into `<out>/api-readback/capsules` (one
+  flat directory, because `nova serve` lists the capsules directly under one directory; it
+  copies when linking fails) and drives the `nova serve` ASGI app in-process with Starlette's
+  `TestClient`: no socket, no subprocess. It pages `GET /api/runs` and checks the total, the
+  exact set of run ids and each run's status against the plan, and fetches up to 20 runs through
+  `GET /api/runs/{run_id}`. The app uses an empty registry database of its own, so this is the
+  capsule-scan read path, not the lineage index (the CLI read-back covers that). Any mismatch is
+  a failure (`api_count`, `api_missing_ids`, `api_unexpected_ids`, `api_status`, `api_detail`,
+  `api_expected`) and the verdict is `FAIL`. The report gains an `api_readback` block, and
+  `dashboard_api` leaves `not_covered`.
+- `--ingest-sweep 10,100,1000` generates each size (1 to 10 000, at most 8 sizes) in its own
+  sub-home under `<out>/sweep/n<size>/` and reads it back through the same API check. The
+  report's `ingest_sweep.sizes` rows hold the generation seconds (`ingest_s`), `runs_per_s`
+  and the read-back seconds. **These times are report-only: nothing compares them with a
+  threshold.** The full oracle is not run per size, only the API read-back.
+
+Not covered by either: authentication beyond the single throwaway bearer token, server mode,
+concurrent clients, the dashboard UI, and any statement about capacity.
+
 ## Bounds
 
 The spec limits in the table above are checked before anything is written. `--max-bytes`
@@ -230,8 +258,9 @@ the sum of the two budgets, plus a few seconds of start-up, under it.
 - **Real model providers.** Model calls go to one synthetic generic-wire host through
   `httpx.MockTransport`. The OpenAI and Anthropic SDK hooks, other HTTP client libraries,
   streamed responses and provider-specific body shapes are not exercised.
-- **The dashboard API.** The read-back goes through the `nova` CLI only; `nova serve` and its
-  `/api` routes are not exercised.
+- **The dashboard API, unless you pass `--api-readback`.** By default the read-back goes through
+  the `nova` CLI only. The opt-in, experimental `--api-readback` checks `GET /api/runs` and
+  `GET /api/runs/{run_id}` in-process; no other `/api` route is exercised.
 - **The browser.** It renders nothing. For dashboard latency at 100K rows, see
   [Dashboard scale gate](dashboard-scale.md).
 - **Tenants.** The issue asked for a tenant dimension; there is none, by design. The workload

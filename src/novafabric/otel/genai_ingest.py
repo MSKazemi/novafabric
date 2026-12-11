@@ -521,6 +521,20 @@ def _as_count(value: Any) -> int | None:
     return None
 
 
+def _fill_provider(attrs: dict[str, Any]) -> dict[str, Any]:
+    """Record ``gen_ai.provider.name`` under ``gen_ai.system`` when only the former is sent.
+
+    The OTel GenAI conventions renamed the attribute; capsules, cost estimation
+    and the SQL export read ``gen_ai.system``. The original key is left in place,
+    so it is still carried under ``otlp.unmapped``; an explicit ``gen_ai.system``
+    wins.
+    """
+    provider = attrs.get("gen_ai.provider.name")
+    if "gen_ai.system" in attrs or not isinstance(provider, str) or not provider:
+        return attrs
+    return {**attrs, "gen_ai.system": provider}
+
+
 def ingest_otlp_json(payload: Any) -> GenAIIngestResult:
     """Map an OTLP/HTTP JSON trace export to capsule event dicts (pure function).
 
@@ -541,6 +555,7 @@ def ingest_otlp_json(payload: Any) -> GenAIIngestResult:
         # path as natively-emitted ones. Non-OpenInference spans pass through
         # untouched.
         attrs = translate_openinference(attrs)
+        attrs = _fill_provider(attrs)
         if not any(k.startswith("gen_ai.") for k in attrs):
             result.skipped_spans += 1
             continue

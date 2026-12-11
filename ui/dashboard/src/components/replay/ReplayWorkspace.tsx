@@ -38,7 +38,18 @@ export default function ReplayWorkspace({ run, capsulePath, onAction, load = api
     let cancelled = false;
     setState(null);
     load(run.run_id).then(
-      view => { if (!cancelled) setState({ runId: run.run_id, view, error: null }); },
+      view => {
+        if (cancelled) return;
+        // A 200 body of `{ ok: false, error }` is a failure, not an empty report: showing it
+        // as one would read "could not be classified" / "server does not report replays".
+        const body = view as unknown as { ok?: unknown; error?: unknown } | null;
+        if (body && typeof body === 'object' && body.ok === false) {
+          const why = typeof body.error === 'string' && body.error.trim() ? body.error : 'the server answered ok: false';
+          setState({ runId: run.run_id, view: null, error: why });
+          return;
+        }
+        setState({ runId: run.run_id, view, error: null });
+      },
       (e: unknown) => {
         if (!cancelled) setState({ runId: run.run_id, view: null, error: e instanceof Error ? e.message : String(e) });
       },

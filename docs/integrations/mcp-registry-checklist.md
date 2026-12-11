@@ -33,8 +33,9 @@ against them on 2026-12-07.
 - PyPI ownership is still checked through an `mcp-name: <server name>` string in the package
   description, followed by a newline, whitespace, an HTML tag or `-->`. The `README.md` marker is
   on its own line inside an HTML comment.
-- PyPI's JSON API still names v0.110.0, uploaded 2026-12-06, as the newest `novafabric` release,
-  and its description still has no `mcp-name:` string.
+- PyPI's JSON API (checked 2026-12-11) names v0.111.0, uploaded 2026-12-11, as the newest
+  `novafabric` release. Its description has the `mcp-name:` string; v0.110.0 and every earlier
+  release do not.
 
 **Which version can be listed: not v0.110.0.** The registry confirms that the publisher owns a
 PyPI package by finding `mcp-name: <server name>` in that version's PyPI description, and

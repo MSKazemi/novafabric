@@ -203,6 +203,20 @@ def test_no_input_accepts_a_secret_value() -> None:
     )
 
 
+def test_object_storage_endpoint_is_optional_defaults_null_and_is_experimental() -> None:
+    block = _variable_block(_read(f"{MODULE}/variables.tf"), "object_storage_endpoint_url")
+    assert block is not None, "object_storage_endpoint_url must be declared"
+    assert re.search(r"^\s*default\s*=\s*null\s*$", block, re.M), "must default to null (not required)"
+    assert "https://" in block and "EXPERIMENTAL" in block
+    # Passed through to the rendered env example, and only when set.
+    assert "object_storage_endpoint_url" in _read(f"{MODULE}/main.tf")
+    tpl = _read(f"{MODULE}/templates/server.env.example.tftpl")
+    assert "%{ if object_storage != null ~}" in tpl
+    assert "# OBJECT_STORAGE_ENDPOINT_URL=" in tpl, "the value stays a comment, never live config"
+    readme = _read(f"{IAC}/README.md")
+    assert "object_storage_endpoint_url" in readme and "experimental" in readme.lower()
+
+
 def test_no_state_real_tfvars_or_remote_backend_is_committed() -> None:
     forbidden = re.compile(
         r"(\.tfstate(\..*)?|\.tfplan|\.tfvars|\.tfvars\.json|\.terraform\.lock\.hcl)$"

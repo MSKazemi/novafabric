@@ -251,7 +251,7 @@ timestamp the ingest time is only the importing machine's clock.
 | Capsule field | OTel GenAI | OpenInference |
 |---|---|---|
 | model | `gen_ai.request.model`, `gen_ai.response.model` | `llm.model_name` |
-| provider | `gen_ai.system` | `llm.provider`, `llm.system` |
+| provider | `gen_ai.system`, else `gen_ai.provider.name` (the current OTel name, also kept under `otlp.unmapped`) | `llm.provider`, `llm.system` |
 | token usage | `gen_ai.usage.input_tokens`, `.output_tokens` | `llm.token_count.prompt`, `.completion` |
 | request parameters | `gen_ai.request.*` (temperature, top_p, top_k, max_tokens, seed, penalties, stop_sequences, choice.count) | `llm.invocation_parameters` (JSON; no choice count) |
 | response id, finish reasons | `gen_ai.response.id`, `.finish_reasons` | not mapped |
@@ -274,6 +274,12 @@ timestamp the ingest time is only the importing machine's clock.
   So the capsule does not show that an exporter had truncated the content.
 - The model call of an OpenInference LLM span that also carries `graph.node.name`: the span
   is read as an agent span.
+- Any way to detect a missing or repeated span: with no span ids stored, a span sent
+  twice becomes two calls (and its tokens count twice), and a span the exporter left
+  out leaves no trace. Compare against the exporter's own count if that matters.
+- Any check of value types: a wrong-typed attribute (say, a text token count) is
+  stored as sent, and `nova validate` accepts the capsule. Calls stay in the order
+  sent, and a span without timestamps is recorded as `success` with no times.
 - Span events, except for their severity.
 - Spans with nothing mappable (only counted), and agent or chain spans beyond the first
   one's name.

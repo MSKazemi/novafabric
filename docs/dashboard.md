@@ -432,8 +432,10 @@ URL (`view=replay-modes`), so a link opens on the same report.
   call counts (recorded, servable, not servable, covered, would run live, not intercepted);
   and each reason with the provider and host where one applies. Below it, the capsule's
   own `replayability.json` — the prediction the capturing version wrote — or *unknown at
-  capture* for a capsule written without one. When the report cannot be loaded or the
-  capsule cannot be classified, servability is shown as unknown, never guessed. The server
+  capture* for a capsule written without one. When the report cannot be loaded (a timeout,
+  an expired session, or a `200` body of `{"ok": false}`) or the capsule cannot be
+  classified, servability is shown as unknown, never guessed, and no mode is startable
+  from the dashboard (works today, experimental view). The server
   reads each capsule member up to 16 MiB; a call stream above that is not classified at all
   (a prefix would give wrong counts), and the view says which file and points to
   `nova replay <capsule> --dry-run`.
@@ -527,7 +529,8 @@ integrity (no workload tampering recorded) and no links or special files. Each r
 - the **`nova verify` command** an auditor runs offline to check it independently, with the
   capsule path shell-quoted and a copy button. Checks that need an anchor point at the flag
   that supplies it (`--ca-bundle`, `--tsa-ca-bundle`, `--seal-config`); replace each `<…>`
-  with your own file. `nova verify` needs no server and no network.
+  with your own file. `nova verify` needs no server and no network. *(works today)* A test
+  runs these displayed commands against a sealed capsule and a tampered copy.
 - the **`nova verify --json` keys** that report the check (*In --json output*), so the
   auditor can match the dashboard's row to the CLI's own output — for example
   `identity_trust` and `ca_chain_ok` for the signer identity, `timestamp_trust` and
@@ -1489,7 +1492,7 @@ The current diff workflow has six friction steps: find run A in the Runs tab, co
 - **N-run cards say what the server found.** With three to five runs, each card's badge comes from the same server verdict as this panel: `N differences`, `no differences` (only when the comparison was complete and found nothing), or `incomplete` (the engine skipped malformed record lines, the case where `nova diff --assert-no-regressions` exits 2). A card never says "identical". An open card also gives that pair's first divergence in `nova diff`'s words, `none in model or tool calls`, or `not derivable`.
 - **Copy command** copies the equivalent `nova diff <run-a> <run-b>` (refs shell-quoted when needed). `nova diff` accepts a run id and looks it up in the default capsule store (`NOVAFABRIC_CAPSULE_DIR`, else `$NOVAFABRIC_HOME/capsules`). If `nova serve` reads another capsule directory, set that variable or pass the two capsule paths. Add `--output-format json` to get the report this panel reads.
 
-Not yet in the dashboard (**future design**, no target version): a single timeline of model and tool calls together, links from a pair to the run's event and evidence, a word-level comparison of message or argument content inside the pair detail, the aligned table for three or more runs (the N-run cards show the verdict and first divergence only), and updating the page URL when you diff or swap runs by hand (a `?run_a=…&run_b=…` or `?run_ids=…` link still opens a comparison).
+**Experimental (implemented, unreleased):** the Diff tab keeps run A and run B in the page URL as `?run_a=…&run_b=…` (run ids only, never a token). Picking a suggested pair or swapping is a history entry, so browser Back and Forward return to the earlier pair and drop the comparison of the other one; typing in a field updates the URL without adding history entries. An id with a path separator, a control character or over 200 characters is ignored. Not yet in the dashboard (**future design**, no target version): a single timeline of model and tool calls together, links from a pair to the run's event and evidence, a word-level comparison of message or argument content inside the pair detail, the aligned table for three or more runs (the N-run cards show the verdict and first divergence only) and an N-run (`?run_ids=…`) URL that follows the selection.
 
 ---
 
@@ -1728,6 +1731,15 @@ fallback colour and now uses it too.
   toggle, reduced motion). Both run in CI as part of the `browser-gates` job of `ci.yml`
   (serious and critical axe findings fail it), as does every other spec under `tests/e2e/` and
   the live smoke in `tests/live/` (see *Real-browser budgets* under Performance budgets below).
+- **Size and theme matrix** *(experimental, written for CI; not yet run)*: the same seven views are
+  checked by axe at widths 390, 768, 1024 and 1440 px, each in the light and the dark theme (eight
+  tests, one API mock per cell). This is "checked by axe at these sizes", not a conformance claim.
+  Not covered: 200% zoom (**planned**) and manual screen-reader output (above).
+- **Forced colors (Windows High Contrast)** *(experimental)*: a `forced-colors: active` block in
+  `src/styles/global.css` keeps the focus ring, control borders and status pills visible with
+  system colors; outlines are never removed. A Playwright test emulates forced colors and checks
+  the focus outline and a control border resolve to non-`none` styles. It has not been reviewed
+  by eye in a real high-contrast session.
 - **Keyboard-only journeys in a real browser** *(experimental, runs in CI)*:
   `tests/e2e/keyboard-journeys.spec.ts`, part of the `browser-gates` job of `ci.yml` (Chromium,
   mocked server). It connects, opens a run from the list, opens an event in **Events**, verifies the seal in

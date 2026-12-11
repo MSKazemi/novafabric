@@ -5,6 +5,11 @@
  * guarding (a superseded response never clobbers newer state), and optional
  * integration with the dashboard's global refresh tick.
  *
+ * `fn` receives an `AbortSignal` (optional to use). The previous request is
+ * aborted when the deps change, on reload and on unmount; an aborted request
+ * never sets `error`, and the ticket guard still drops a late response from a
+ * `fn` that ignores the signal.
+ *
  * Usage:
  *   const runs = useQuery(() => api.listRuns({ limit: 100 }), [refreshTick]);
  *   if (runs.error) return <ErrorBox message={runs.error} onRetry={runs.reload} />;
@@ -19,6 +24,7 @@
  * errors and 5xx keep the stale data.
  */
 import { useCallback, useEffect, useRef, useState, type DependencyList } from 'react';
+import { isAbortError } from './abort';
 import { isRefusal, refusalText } from './freshness';
 
 export interface QueryState<T> {
@@ -34,7 +40,7 @@ export interface QueryState<T> {
   reload: () => void;
 }
 
-export function useQuery<T>(fn: () => Promise<T>, deps: DependencyList = []): QueryState<T> {
+export function useQuery<T>(fn: (signal: AbortSignal) => Promise<T>, deps: DependencyList = []): QueryState<T> {
   const [data, setData] = useState<T | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -51,7 +57,8 @@ export function useQuery<T>(fn: () => Promise<T>, deps: DependencyList = []): Qu
     let cancelled = false;
     setLoading(true);
     setError(null);
-    fnRef.current().then(
+    const controller = new AbortController();
+    fnRef.current(controller.signal).then(
       (result) => {
         if (cancelled || ticket !== inflight.current) return;
         setData(result);
@@ -59,7 +66,8 @@ export function useQuery<T>(fn: () => Promise<T>, deps: DependencyList = []): Qu
         setLoading(false);
       },
       (e: unknown) => {
-        if (cancelled || ticket !== inflight.current) return;
+        // A cancelled read (unmount, new key, reload) is never an error state.
+        if (cancelled || ticket !== inflight.current || (controller.signal.aborted && isAbortError(e))) return;
         const message = e instanceof Error ? e.message : String(e);
         if (isRefusal(e)) {
           setData(null);
@@ -74,6 +82,7 @@ export function useQuery<T>(fn: () => Promise<T>, deps: DependencyList = []): Qu
     );
     return () => {
       cancelled = true;
+      controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, tick]);

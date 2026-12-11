@@ -128,6 +128,23 @@ def _severity_attributes(record: dict[str, Any]) -> dict[str, Any]:
     return {SEVERITY_NUMBER_ATTR: severity.number, SEVERITY_TEXT_ATTR: severity.text}
 
 
+def _status_fields(value: Any, failures: tuple[str, ...]) -> dict[str, Any]:
+    """The span ``status`` for a recorded outcome; empty (OTel *unset*) otherwise.
+
+    Without it a failed or denied call reads as successful downstream. The message is
+    the schema's outcome word, never the recorded error text.
+    """
+    if value not in failures:
+        return {}
+    return {"status": {"code": "STATUS_CODE_ERROR", "message": value}}
+
+
+#: Call outcomes in the tool-call and model-call schemas that mean it did not succeed.
+_CALL_FAILURES = ("error", "timeout", "denied")
+#: The same for the run outcome in the capsule manifest.
+_RUN_FAILURES = ("failure", "aborted")
+
+
 def _span(
     *,
     name: str,
@@ -207,6 +224,7 @@ def emit_spans(
             },
         )
     ]
+    spans[0].update(_status_fields(manifest.get("status"), _RUN_FAILURES))
 
     # LLM client spans (Stable semconv) from model-calls.jsonl -- one span per
     # logical call (ADR-0305: transport records are wire attempts, not calls).
@@ -243,6 +261,7 @@ def emit_spans(
                 attributes=attrs,
             )
         )
+        spans[-1].update(_status_fields(rec.get("status"), _CALL_FAILURES))
 
     # Tool/framework spans (Development semconv) from tool-calls.jsonl.
     for i, rec in enumerate(_read_jsonl(capsule_dir / "tool-calls.jsonl")):
@@ -265,5 +284,6 @@ def emit_spans(
                 },
             )
         )
+        spans[-1].update(_status_fields(rec.get("status"), _CALL_FAILURES))
 
     return spans

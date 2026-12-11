@@ -165,7 +165,17 @@ def seal_sign_cmd(
     # -- Load manifest bytes ------------------------------------------------
     manifest_path = _Path(capsule_manifest)
     if manifest_path.exists():
-        manifest_bytes = manifest_path.read_bytes()
+        try:
+            manifest_bytes = manifest_path.read_bytes()
+        except OSError as exc:
+            hint = " Pass its capsule.yaml." if manifest_path.is_dir() else ""
+            err_console.print(
+                f"Cannot read {capsule_manifest!r} ({exc.strerror}); nothing was signed.{hint}",
+                markup=False,
+                highlight=False,
+                soft_wrap=True,
+            )
+            raise typer.Exit(code=1) from None
     else:
         # Treat as inline JSON
         try:

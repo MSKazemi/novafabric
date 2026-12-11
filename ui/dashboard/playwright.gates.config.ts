@@ -54,6 +54,10 @@ export default defineConfig({
     // #261: the Runs list's stale status, reload after a reconnect, and a late
     // search answer that must not replace a newer one.
     'live-status.spec.ts',
+    // #261: tenant A never sees tenant B's run, by list or by deep link.
+    'tenant-isolation.spec.ts',
+    // #270: the Diff tab's run A and run B live in the URL; Back and Forward restore them.
+    'dashboard-diff-url-state.spec.ts',
   ],
   timeout: 60_000,
   expect: { timeout: 10_000 },

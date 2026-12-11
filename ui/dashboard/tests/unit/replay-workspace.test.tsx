@@ -28,6 +28,7 @@ import {
 } from '@/components/replay/modes';
 import RunInspector from '@/components/dashboard/tabs/runs/RunInspector';
 import { parseView } from '@/components/dashboard/tabs/runs/viewState';
+import { ServeApiError } from '@/lib/api';
 import type { FullCapsule, ReplayabilitySummary, ReplayabilityView, RunSummary } from '@/lib/api';
 
 const run: RunSummary = {
@@ -200,6 +201,51 @@ describe('ReplayWorkspace', () => {
     await user.click(screen.getByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
     expect(await screen.findByText('would refuse')).toBeInTheDocument();
+  });
+
+  describe.each([
+    ['a request timeout', () => Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' }), /timed out/],
+    ['a 401 mid-flight', () => new ServeApiError(401, 'session expired — reconnect with the current token from the terminal'), /session expired/],
+  ])('%s', (_name, makeError, message) => {
+    it('shows an error state, never a verdict, and offers no way to start anything', async () => {
+      const onAction = vi.fn();
+      render(<ReplayWorkspace run={run} capsulePath="/runs/R1" onAction={onAction} load={async () => { throw makeError(); }} />);
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent(message);
+      expect(alert).toHaveTextContent('unknown');
+      expect(screen.queryByText('would refuse')).toBeNull();
+      expect(screen.queryByText('would start')).toBeNull();
+      expect(screen.queryByText(/no replay of this run has been recorded/i)).toBeNull();
+      expect(screen.queryByRole('button', { name: /^run in dashboard/i })).toBeNull();
+      for (const title of ['Mocked — strict (default)', 'Mocked — permissive', 'Intervention']) {
+        const card = screen.getByRole('article', { name: title });
+        expect(card).toHaveTextContent('Copy only');
+      }
+      expect(screen.getByRole('article', { name: 'Mocked — strict (default)' }))
+        .toHaveTextContent('Unknown: the replayability report is not available.');
+      expect(onAction).not.toHaveBeenCalled();
+    });
+  });
+
+  it('treats a 200 body of ok:false as an error, not an empty report', async () => {
+    const onAction = vi.fn();
+    const bad = { ok: false, error: 'capsule store unavailable' } as unknown as ReplayabilityView;
+    render(<ReplayWorkspace run={run} capsulePath="/runs/R1" onAction={onAction} load={async () => bad} />);
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('capsule store unavailable');
+    expect(alert).toHaveTextContent('unknown');
+    expect(screen.queryByText(/could not be classified/)).toBeNull();
+    expect(screen.queryByText(/does not report recorded replays/)).toBeNull();
+    expect(screen.queryByText(/no replay of this run has been recorded/i)).toBeNull();
+    expect(screen.queryByRole('button', { name: /^run in dashboard/i })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(onAction).not.toHaveBeenCalled();
+  });
+
+  it('falls back to a plain message when an ok:false body carries no error text', async () => {
+    const bad = { ok: false } as unknown as ReplayabilityView;
+    render(<ReplayWorkspace run={run} capsulePath="/runs/R1" onAction={() => {}} load={async () => bad} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('ok: false');
   });
 
   it('shows a classifier error instead of a verdict', async () => {

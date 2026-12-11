@@ -1,0 +1,24 @@
+{
+  "_comment": "Written by hand from the scenario. 'happened' is what the scenario did; 'capsule' is what the current ingest is observed to keep. Three agents: planner delegates to worker in trace 1; auditor runs in trace 2. One chat span was delivered twice; one has a parent that was never exported.",
+  "happened": {
+    "model_calls": 4,
+    "tool_calls": 2,
+    "agents": ["auditor", "planner", "worker"],
+    "traces": 2,
+    "contextual_io": 2,
+    "parent_links": 9,
+    "dangling_parent_links": 1
+  },
+  "capsule": {
+    "spans_seen": 12,
+    "spans_ingested": 10,
+    "spans_skipped": 2,
+    "model_calls": 5,
+    "tool_calls": 2,
+    "agent_names": ["planner"],
+    "traces": 0,
+    "contextual_io": 0,
+    "parent_links": 0,
+    "run_status": "partial"
+  }
+}

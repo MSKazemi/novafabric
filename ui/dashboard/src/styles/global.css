@@ -52,6 +52,33 @@
       transition-duration: 0.01ms !important;
     }
   }
+
+  /*
+   * Forced colors (Windows High Contrast and similar). The browser replaces
+   * author colors with the user's system palette, so anything conveyed only by
+   * a background tint disappears. Keep focus, control borders and status
+   * pills visible using system colors. Outlines are never removed here.
+   */
+  @media (forced-colors: active) {
+    :focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+    }
+
+    button, input, select, textarea, [role='tab'], [role='option'] {
+      border: 1px solid ButtonText;
+    }
+
+    /* Pills and status text rely on tint in normal mode; give them an edge. */
+    [role='status'], [class*='rounded-full'] {
+      border: 1px solid CanvasText;
+    }
+
+    ::selection {
+      background: Highlight;
+      color: HighlightText;
+    }
+  }
 }
 
 @layer components {

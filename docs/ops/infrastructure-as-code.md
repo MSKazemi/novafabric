@@ -65,6 +65,11 @@ LTS (Python 3.12, the minimum NovaFabric supports). cloud-init reads it on the
   default database password: nothing here creates a database or a database
   user. You write the DSN on the host, so it stays out of user-data, plans and
   OpenTofu state.
+- **Optional existing object-storage endpoint (experimental).**
+  `object_storage_endpoint_url` (default `null`) records the https URL of an
+  S3-compatible service you run. It appears only as a commented placeholder in
+  `server.env.example`. No server release reads it (**planned**, #236/#237), the
+  module provisions no bucket, and it accepts no credentials.
 - **Evidence is on its own disk.** In both examples the capsules, the
   registry and the server token live on a dedicated data volume, not on the
   boot disk, so replacing the instance never takes them with it.

@@ -562,6 +562,12 @@ elevation, spacing, and motion come from `ui/dashboard/src/styles/tokens.css`; *
 (ADR-0199 keyset cursors and offset/limit) that also surfaces the
 `total`/`approximate`/`truncated` honesty signals for `TruncationNotice`.
 
+Both read hooks pass an `AbortSignal` to the fetcher (optional to use). A changed
+key, a reload/reset or an unmount aborts the older request, a late response from
+a superseded request is dropped, and an aborted request never sets `error`
+(works today; #282). A fetcher that ignores the signal is still protected by the
+stale-response guard.
+
 ### Tab structure (v0.97.0)
 
 Tabs are decomposed: each large tab is a thin shell over a per-tab directory

@@ -82,6 +82,8 @@ afterEach(() => {
   diffMock.mockReset();
   localStorage.clear();
   sessionStorage.clear();
+  // The Diff tab keeps run A and run B in the URL (#270); jsdom keeps the URL across tests.
+  window.history.replaceState({}, '', '/');
 });
 
 describe('comparisonVerdict', () => {

@@ -1,0 +1,29 @@
+{
+  "spans_seen": 5,
+  "skipped_spans": 1,
+  "agent_name": "order-helper",
+  "manifest_status": "partial",
+  "model_calls": [
+    {
+      "gen_ai.system": "openai",
+      "gen_ai.request.model": "synthetic-model",
+      "gen_ai.usage.input_tokens": 11,
+      "gen_ai.usage.output_tokens": 5,
+      "status": "success"
+    },
+    {
+      "gen_ai.system": "openai",
+      "gen_ai.request.model": "synthetic-model",
+      "gen_ai.usage.input_tokens": 23,
+      "gen_ai.usage.output_tokens": 7,
+      "status": "success"
+    }
+  ],
+  "tool_calls": [
+    {
+      "tool_name": "lookup_order",
+      "gen_ai.tool.call.id": "call_1",
+      "status": "error"
+    }
+  ]
+}

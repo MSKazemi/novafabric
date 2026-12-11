@@ -17,6 +17,7 @@ import { ErrorBox } from '../helpers';
 import { runLabel, shortTs } from '../../../lib/runUtils';
 import { SuggestInput } from '../../ui/SuggestInput';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
+import { useDiffPairUrl } from '../../../lib/diffUrlState';
 
 function ExitDot({ exitCode }: { exitCode: number | null }) {
   const ok = exitCode === 0 || exitCode === null;
@@ -154,8 +155,28 @@ interface MultiDiffResult {
 // ---- component ----
 
 export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) {
-  const [a, setA] = useState('');
-  const [b, setB] = useState('');
+  // A/B live in the URL (?run_a=&run_b=, ids only) so the pair is linkable and Back/Forward work.
+  const [pair, setPair] = useDiffPairUrl();
+  const a = pair.a;
+  const b = pair.b;
+  const pairRef = useRef(pair);
+  pairRef.current = pair;
+  const setA = useCallback((v: string | ((prev: string) => string)) => {
+    const next = typeof v === 'function' ? v(pairRef.current.a) : v;
+    pairRef.current = { ...pairRef.current, a: next };
+    setPair(pairRef.current);
+  }, [setPair]);
+  const setB = useCallback((v: string) => {
+    pairRef.current = { ...pairRef.current, b: v };
+    setPair(pairRef.current);
+  }, [setPair]);
+  // A committed choice of both runs (suggested pair, swap) is one history entry.
+  const setBoth = useCallback((nextA: string, nextB: string) => {
+    pairRef.current = { a: nextA, b: nextB };
+    setPair(pairRef.current, { push: true });
+  }, [setPair]);
+  // The pair the on-screen report belongs to, so Back/Forward cannot leave a stale report.
+  const [shownPair, setShownPair] = useState<{ a: string; b: string } | null>(null);
   const [report, setReport] = useState<DiffReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -172,14 +193,15 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
   const [rawDiff, setRawDiff] = useState<unknown>(null);
 
   useEffect(() => {
-    if (initialIds?.length) return;
+    // A pair already in the URL wins over the last session's pair.
+    if (initialIds?.length || pairRef.current.a || pairRef.current.b) return;
     try {
       const raw = sessionStorage.getItem(DIFF_SESSION_KEY);
       if (!raw) return;
       const stored = JSON.parse(raw) as { fromId: string; toId: string; result: DiffReport; capsuleA: FullCapsule | null; capsuleB: FullCapsule | null; raw?: unknown };
       if (stored.fromId) setA(stored.fromId);
       if (stored.toId) setB(stored.toId);
-      if (stored.result) setReport(stored.result);
+      if (stored.result) { setReport(stored.result); setShownPair({ a: stored.fromId, b: stored.toId }); }
       if (stored.capsuleA) setCapsuleA(stored.capsuleA);
       if (stored.capsuleB) setCapsuleB(stored.capsuleB);
       if (stored.raw) setRawDiff(stored.raw);
@@ -199,6 +221,7 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
       ]);
       const adapted = adaptDiffReport(r);
       setReport(adapted);
+      setShownPair({ a: runA, b: runB });
       setRawDiff(r);
       if (ca) setCapsuleA(ca);
       if (cb) setCapsuleB(cb);
@@ -290,8 +313,7 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
   const swapRuns = useCallback(() => {
     const nextA = b;
     const nextB = a;
-    setA(nextA);
-    setB(nextB);
+    setBoth(nextA, nextB);
     setError(null);
     if (report && nextA && nextB) {
       runDiff(nextA, nextB);
@@ -299,7 +321,19 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
     }
     setReport(null);
     try { sessionStorage.removeItem(DIFF_SESSION_KEY); } catch { /* ignore */ }
-  }, [a, b, report, runDiff]);
+  }, [a, b, report, runDiff, setBoth]);
+
+  // Back/Forward (or any URL change) to a different pair drops the report of the old one.
+  useEffect(() => {
+    if (!report || !shownPair) return;
+    if (shownPair.a === a && shownPair.b === b) return;
+    setReport(null);
+    setRawDiff(null);
+    setCapsuleA(null);
+    setCapsuleB(null);
+    setError(null);
+    try { sessionStorage.removeItem(DIFF_SESSION_KEY); } catch { /* ignore */ }
+  }, [a, b, report, shownPair]);
 
   const pairs = runs ? suggestPairs(runs) : [];
   const recent = runs
@@ -383,23 +417,29 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
         <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4">
           <p className="text-[11px] font-medium text-[var(--color-text-muted)] mb-2 uppercase tracking-wide">Suggested pairs</p>
           <div className="space-y-1.5">
-            {pairs.map(([ra, rb], i) => (
+            {pairs.map(([ra, rb], i) => {
+              const selected = a === ra.run_id && b === rb.run_id;
+              // The selected row is tinted with the accent; faint text on that tint is just
+              // under 4.5:1 in the dark theme (#280), so the selected row uses muted text.
+              const quiet = selected ? 'text-[var(--color-text-muted)]' : 'text-[var(--color-text-faint)]';
+              return (
               <button key={i} type="button"
-                onClick={() => { setA(ra.run_id); setB(rb.run_id); setReport(null); setError(null); sessionStorage.removeItem(DIFF_SESSION_KEY); }}
+                onClick={() => { setBoth(ra.run_id, rb.run_id); setReport(null); setError(null); sessionStorage.removeItem(DIFF_SESSION_KEY); }}
                 className={clsx(
                   'w-full text-left flex items-center gap-2 px-3 py-2 rounded border text-xs font-mono transition-colors',
-                  a === ra.run_id && b === rb.run_id
+                  selected
                     ? 'border-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)]'
                     : 'border-[var(--color-border)] hover:bg-[var(--color-bg-sunken)]',
                 )}>
                 <ExitDot exitCode={ra.exit_code} />
                 <span className="flex-1 truncate text-[var(--color-text)]">{runLabel(ra)}</span>
-                <span className="text-[var(--color-text-faint)] shrink-0">vs</span>
+                <span className={clsx(quiet, 'shrink-0')}>vs</span>
                 <ExitDot exitCode={rb.exit_code} />
                 <span className="flex-1 truncate text-[var(--color-text)]">{runLabel(rb)}</span>
-                <span className="text-[var(--color-text-faint)] shrink-0 text-[10px]">{shortTs(ra.created_at)}</span>
+                <span className={clsx(quiet, 'shrink-0 text-[10px]')}>{shortTs(ra.created_at)}</span>
               </button>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
