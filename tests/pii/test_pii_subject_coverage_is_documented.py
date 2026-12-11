@@ -74,7 +74,10 @@ def test_keys_and_non_string_values_stay_and_the_doc_says_so(tmp_path: Path) -> 
     out = _protect(tmp_path, subject, {subject: "x", "n": 4242, "s": "id 4242 here"})
     assert subject in out  # the key is unchanged
     assert out["n"] == 4242  # a number is never walked
-    assert "4242" not in str(out["s"])  # control: the string value is protected
+    # Control: the string value is protected. The token's random hex digits may
+    # contain "4242" by chance, so look for the subject outside the token only.
+    assert TOKEN_RE.search(str(out["s"]))
+    assert "4242" not in TOKEN_RE.sub("", str(out["s"]))
     bullet = _pii_subject_bullet()
     assert "object keys and non-string values" in bullet
     assert "file and directory names" in bullet

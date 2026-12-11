@@ -128,7 +128,7 @@ The `ci-green` jobs in the four release workflows are reusable-workflow calls. G
 is Helm (`v3.22.1`, the same in every workflow that installs it; a test keeps them equal). Python is pinned to a minor version (`"3.12"`): the patch level floats with the
 runner's tool cache (3.12.16 on 2026-11-27). Node is `"22"` with `check-latest: true`, so it floats
 on purpose, to pick up security releases. `uv` is pinned exactly: every `setup-uv` step sets
-`version: "0.13.13"`, the release the image's `uv` stage uses (see Pinned build inputs below).
+`version: "0.13.14"`, the release the image's `uv` stage uses (see Pinned build inputs below).
 Python dependencies come from `uv.lock`. Most jobs install with
 `uv sync --frozen`, and `lint` checks with `uv lock --check` that the lock matches `pyproject.toml`.
 
@@ -184,7 +184,7 @@ and fails when one of these comes back:
 |---|---|---|---|
 | Third-party actions | every `.github/workflows/*.yml` and `.github/actions/*/action.yml` | Full 40-hex commit SHA plus a `# vX.Y.Z` comment; a `docker://` action needs an image digest | Dependabot `github-actions` entry (directories `/` and `/.github/actions/*`), weekly, grouped. It rewrites the SHA and the comment together |
 | Base images | `deploy/docker/Dockerfile` (`python:3.12-slim`) | Tag and `@sha256:` digest | Dependabot `docker` entry for `/deploy/docker`; patch updates only for `python` |
-| `uv` in the image | `deploy/docker/Dockerfile`, stage `uv` | `ghcr.io/astral-sh/uv:0.13.13@sha256:b22461f4…` (the multi-arch index) | Same Dependabot `docker` entry: it reads the `FROM … AS uv` line. A `COPY --from=<image>` would not be seen, so the guard requires a tag and digest there too |
+| `uv` in the image | `deploy/docker/Dockerfile`, stage `uv` | `ghcr.io/astral-sh/uv:0.13.14@sha256:c27ad011…` (the multi-arch index) | Same Dependabot `docker` entry: it reads the `FROM … AS uv` line. A `COPY --from=<image>` would not be seen, so the guard requires a tag and digest there too |
 | OPA binary in the image | `deploy/docker/Dockerfile`, `ARG OPA_VERSION`, `OPA_SHA256_AMD64`, `OPA_SHA256_ARM64` | Version plus the sha256 of each architecture's `opa_linux_<arch>_static`, checked with `sha256sum -c` before the binary is installed; `opa version` then runs in the build | By hand: set `OPA_VERSION`, then copy the two hashes from that release's `opa_linux_amd64_static.sha256` and `opa_linux_arm64_static.sha256` assets and compare them with the asset `digest` the GitHub API reports. Dependabot does not read `ARG` values |
 | Helm in `helm-kind.yml` | `HELM_VERSION`, `HELM_SHA256` | Version plus sha256 of the tarball, `sha256sum -c` | By hand, from the `.sha256sum` file Helm publishes beside each tarball |
 | kubeconform in `release-toolchain.yml` (`chart-toolchain`) | `KUBECONFORM_VERSION`, `KUBECONFORM_SHA256`; schema commit `SCHEMA_COMMIT` in `scripts/chart_schema_check.sh` | Version plus sha256 of the tarball, `sha256sum -c`; schemas read at a full commit SHA of `yannh/kubernetes-json-schema` | By hand, from the release's `CHECKSUMS` file; move the schema commit when moving `KUBERNETES_VERSION` |
@@ -192,7 +192,7 @@ and fails when one of these comes back:
 | `uvx` tools | `pip-audit.yml` (`pip-audit==2.10.1`), `publish-pypi.yml` (`twine==7.0.0`), `ansible.yml` (`ansible-core==2.22.0`, `ansible-lint==26.11.1`, through the job `env:` `ANSIBLE_CORE` / `ANSIBLE_LINT`, on a uv-provided Python 3.13) | `--from "<tool>==X.Y.Z"` (`--with` for a second package). The tool's own dependencies are resolved when the job runs, not locked | By hand |
 | npm packages | `ci.yml`, `dashboard.yml`, `sdk-ts.yml` | `npm ci` against the committed `package-lock.json`; the Chromium build the `ci.yml` `browser-gates` job installs is the one that `@playwright/test` version names (`npx playwright install`) | Dependabot `npm` entries |
 | Python packages | every `uv sync` | `uv.lock` | Dependabot `uv` entries |
-| `uv` in CI | every `astral-sh/setup-uv` step in `.github/workflows/*.yml` and `.github/actions/capture/action.yml` | `version: "0.13.13"`, equal to the Dockerfile's `uv` stage tag | In the same pull request as the Dockerfile `uv` stage: Dependabot bumps that stage but does not read `setup-uv` inputs, so its uv pull request fails the guard until every `version:` matches. `python3 scripts/sync_uv_pins.py` rewrites every `setup-uv` `version:` under `.github/` (workflows and composite actions) to the stage's tag; `--check` lists the drift without writing. The capture action has no `uv-version` input: its callers get the same uv as CI |
+| `uv` in CI | every `astral-sh/setup-uv` step in `.github/workflows/*.yml` and `.github/actions/capture/action.yml` | `version: "0.13.14"`, equal to the Dockerfile's `uv` stage tag | In the same pull request as the Dockerfile `uv` stage: Dependabot bumps that stage but does not read `setup-uv` inputs, so its uv pull request fails the guard until every `version:` matches. `python3 scripts/sync_uv_pins.py` rewrites every `setup-uv` `version:` under `.github/` (workflows and composite actions) to the stage's tag; `--check` lists the drift without writing. The capture action has no `uv-version` input: its callers get the same uv as CI |
 | Service images | `services:` of `ci.yml` and `nightly-scale-gates.yml` (`postgres:16`) and `metadata_store_security_gate.yml` (`postgres:16-alpine`) | Tag plus the `@sha256:` digest of the multi-arch index (16.16 when pinned); the tag stays for readability and for the runner pairing in `test_workflow_runner_images_are_pinned.py` | By hand: `docker buildx imagetools inspect postgres:16` (read-only) prints the index `Digest:`; keep the major equal to the runner's client tools |
 | `docker run` images | `nightly-scale-gates.yml` (`SEAWEEDFS_IMAGE`, `chrislusf/seaweedfs:4.48`) | Tag plus `@sha256:` digest, passed through the step `env:` | By hand, the same way |
 | Build backend | `[build-system] requires` of `pyproject.toml`, `packages/nova_worm_conformance/pyproject.toml` and `examples/plugin-hook-reference/pyproject.toml` | `hatchling>=1.33.0,<2`: a floor at the release current when pinned and a bound below the next major | By hand. This is a range, not an exact pin, on purpose: `requires` ships in the sdist and binds everyone who builds from it, so an exact pin would force distribution packagers onto one hatchling release. The bound keeps a new major from changing `uv build` unannounced |
@@ -271,7 +271,7 @@ Three more rules apply to every workflow:
    is used as `"$VAR"`.
 
 The guard also requires every workflow to have a row in the matrix above. `setup-uv`'s
-`version: "0.13.13"` and the other pinned build inputs are checked by
+`version: "0.13.14"` and the other pinned build inputs are checked by
 `tests/docs/test_build_inputs_are_pinned.py` (see above).
 
 ## Findings

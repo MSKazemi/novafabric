@@ -46,7 +46,7 @@ Volumes, all removed by `make slurm-testbed-down`:
   not have it. Consequence: jobs are not confined to their CPU or memory allocation.
 - **A copy of the checkout, not a bind mount.** `testbed.sh sync` streams the files git
   sees (tracked and untracked, never ignored files such as `.env`) into `/shared/src`, and
-  installs it editable into `/shared/venv` with uv 0.13.13 (the version CI pins) and the
+  installs it editable into `/shared/venv` with uv 0.13.14 (the version CI pins) and the
   image's system Python 3.12. The test session writes into the tree
   (`tests/conftest.py` mints fixture keys under `tests/fixtures/promote/keys`), so a
   read-only mount does not work, and a read-write mount would let root in a container

@@ -71,7 +71,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.13"  # keep equal to the uv stage in deploy/docker/Dockerfile
+          version: "0.13.14"  # keep equal to the uv stage in deploy/docker/Dockerfile
           python-version: "3.12"
 
       - name: Install dependencies

@@ -109,13 +109,16 @@ for _ in $(seq 1 "$START_TIMEOUT"); do
 		PID=
 		die 1 "the collector exited before serving metrics on 127.0.0.1:${METRICS_PORT} (log above)"
 	fi
-	if curl -fsS "http://127.0.0.1:${METRICS_PORT}/metrics" -o "$WORK/metrics.txt" 2>/dev/null; then
+	# The endpoint can answer before the first otelcol_* series is recorded, so a
+	# scrape without them is retried, not taken as the answer.
+	if curl -fsS "http://127.0.0.1:${METRICS_PORT}/metrics" -o "$WORK/metrics.txt" 2>/dev/null &&
+		grep -q '^otelcol_' "$WORK/metrics.txt"; then
 		ok=1
 		break
 	fi
 	sleep 1
 done
-if [[ $ok != 1 ]] || ! grep -q '^otelcol_' "$WORK/metrics.txt"; then
+if [[ $ok != 1 ]]; then
 	cat "$WORK/run.log"
 	die 1 "no otelcol_* metrics on 127.0.0.1:${METRICS_PORT} within ${START_TIMEOUT}s"
 fi
