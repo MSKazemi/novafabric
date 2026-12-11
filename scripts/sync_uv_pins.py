@@ -11,8 +11,11 @@ It reads the workflows (``.github/workflows/*.yml``, ``*.yaml``) and the composi
 (``.github/actions/**/action.yml``, ``action.yaml``), finds each step that uses
 ``astral-sh/setup-uv@...`` and rewrites the value of that step's ``version:`` input, keeping
 its quoting and any trailing comment. Other inputs (``python-version:`` included) are left
-alone. A setup-uv step without a ``version:`` input is an error: the guard requires one, and
-this script does not invent YAML structure.
+alone. It also sets the uv stage of the other Dockerfiles that build with the same uv
+(``FOLLOWER_DOCKERFILES``: the SLURM test bed) to the runtime image's exact
+``uv:<tag>@sha256:<digest>``, so one Dependabot uv bump moves every image; a follower
+that is absent from the tree is skipped. A setup-uv step without a ``version:`` input is an
+error: the guard requires one, and this script does not invent YAML structure.
 
 Stdlib only (the files are edited line by line, not re-serialised). Usage, from the
 repository root::
@@ -37,7 +40,13 @@ REPO = Path(__file__).resolve().parents[1]
 
 DOCKERFILE = Path("deploy/docker/Dockerfile")
 
+#: Dockerfiles whose uv stage must name the same uv image (tag and digest) as DOCKERFILE.
+FOLLOWER_DOCKERFILES = (Path("deploy/hpc/slurm-testbed/Dockerfile"),)
+
 _DOCKERFILE_UV = re.compile(r"^FROM\s+ghcr\.io/astral-sh/uv:(?P<tag>[^@\s]+)@sha256:", re.M)
+_DOCKERFILE_UV_REF = re.compile(
+    r"^(?P<head>FROM\s+ghcr\.io/astral-sh/uv:)(?P<ref>[^@\s]+@sha256:[0-9a-f]{64})", re.M
+)
 _SETUP_UV_USES = re.compile(r"^\s*(?:-\s+)?uses:\s*[\"']?astral-sh/setup-uv@")
 _STEP_START = re.compile(r"^(?P<indent>\s*)-\s")
 _VERSION = re.compile(
@@ -63,6 +72,14 @@ def image_uv_version(dockerfile: str) -> str:
     if match is None:
         raise SyncError(f"{DOCKERFILE}: no `FROM ghcr.io/astral-sh/uv:<tag>@sha256:` stage")
     return match["tag"]
+
+
+def image_uv_ref(dockerfile: str, rel: Path) -> str:
+    """The ``<tag>@sha256:<digest>`` of a Dockerfile's uv stage."""
+    match = _DOCKERFILE_UV_REF.search(dockerfile)
+    if match is None:
+        raise SyncError(f"{rel}: no `FROM ghcr.io/astral-sh/uv:<tag>@sha256:<digest>` stage")
+    return match["ref"]
 
 
 def _indent(line: str) -> int:
@@ -153,7 +170,15 @@ def main(argv: list[str] | None = None) -> int:
         dockerfile = root / DOCKERFILE
         if not dockerfile.is_file():
             raise SyncError(f"{DOCKERFILE}: not found under {root}")
-        want = image_uv_version(dockerfile.read_text(encoding="utf-8"))
+        image_text = dockerfile.read_text(encoding="utf-8")
+        want = image_uv_version(image_text)
+        want_ref = image_uv_ref(image_text, DOCKERFILE)
+        followers = {
+            rel: read_keeping_newlines(root / rel)
+            for rel in FOLLOWER_DOCKERFILES
+            if (root / rel).is_file()
+        }
+        follower_refs = {rel: image_uv_ref(text, rel) for rel, text in followers.items()}
         texts = {rel: read_keeping_newlines(root / rel) for rel in target_files(root)}
         pins = {rel: find_pins(rel, text) for rel, text in texts.items()}
     except SyncError as exc:
@@ -165,8 +190,12 @@ def main(argv: list[str] | None = None) -> int:
         print("sync-uv-pins: no astral-sh/setup-uv step found under .github", file=sys.stderr)
         return 2
     drift = [pin for file_pins in pins.values() for pin in file_pins if pin.version != want]
-    if not drift:
-        print(f"sync-uv-pins: all {total} setup-uv steps install uv {want} ({DOCKERFILE})")
+    stale = sorted(rel for rel, ref in follower_refs.items() if ref != want_ref)
+    if not drift and not stale:
+        print(
+            f"sync-uv-pins: all {total} setup-uv steps and {len(followers)} other image(s) "
+            f"use uv {want} ({DOCKERFILE})"
+        )
         return 0
     if args.check:
         print(
@@ -175,12 +204,21 @@ def main(argv: list[str] | None = None) -> int:
         )
         for pin in drift:
             print(f"  {pin.path}:{pin.line}: {pin.version!r}", file=sys.stderr)
+        for rel in stale:
+            print(f"  {rel}: uv stage {follower_refs[rel]!r}", file=sys.stderr)
         print("Run `python3 scripts/sync_uv_pins.py` to rewrite them.", file=sys.stderr)
         return 1
     for rel in sorted({pin.path for pin in drift}):
         (root / rel).write_text(rewrite(texts[rel], pins[rel], want), encoding="utf-8", newline="")
         print(f"sync-uv-pins: rewrote {rel}")
-    print(f"sync-uv-pins: all {total} setup-uv steps now install uv {want}")
+    for rel in stale:
+        text = _DOCKERFILE_UV_REF.sub(lambda m: f"{m['head']}{want_ref}", followers[rel], count=1)
+        (root / rel).write_text(text, encoding="utf-8", newline="")
+        print(f"sync-uv-pins: rewrote the uv stage of {rel}")
+    print(
+        f"sync-uv-pins: all {total} setup-uv steps and {len(followers)} other image(s) "
+        f"now use uv {want}"
+    )
     return 0
 
 

@@ -1136,6 +1136,11 @@ longer forwards the submitting shell's environment (ADR-0270).
   `NOVAFABRIC_SLURM_SHARED_DIR` (its jobs used node-local `/tmp`) and
   `test_sitecustomize_fires_on_compute` failed with `KeyError` on a real cluster. The
   variables are now read at collection, like the opt-in gate.
+- **The test beds can no longer drift from CI's tool versions.** `scripts/sync_uv_pins.py`
+  now also sets the SLURM test bed's uv stage to the runtime image's uv (tag and digest), and
+  a guard test keeps `scripts/kind_live_runner_smoke.sh` on the Kind release and node image
+  that `helm-kind.yml` pins. The operator guide's live SLURM commands now set
+  `NOVAFABRIC_TEST_LIVE_SLURM=1`; without it the tests they name were skipped.
 
 ## [0.111.0] - 2026-12-11
 

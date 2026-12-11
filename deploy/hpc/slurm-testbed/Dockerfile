@@ -8,7 +8,8 @@
 # fixture and is never how NovaFabric itself is deployed.
 
 # The same uv as deploy/docker/Dockerfile (and CI's setup-uv steps). A named
-# stage, so Dependabot reads its tag.
+# stage, so Dependabot reads its tag; scripts/sync_uv_pins.py keeps it equal to
+# the runtime image's uv (tag and digest) after a Dependabot bump there.
 FROM ghcr.io/astral-sh/uv:0.13.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af AS uv
 
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS node

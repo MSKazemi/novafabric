@@ -91,7 +91,7 @@ def test_in_sync_tree_passes_and_rewrite_is_a_no_op(
     root = make_tree(tmp_path)
     before = snapshot(root)
     assert sync_uv_pins.main(["--root", str(root), "--check"]) == 0
-    assert "all 3 setup-uv steps install uv 0.14.1" in capsys.readouterr().out
+    assert "all 3 setup-uv steps and 0 other image(s) use uv 0.14.1" in capsys.readouterr().out
     assert sync_uv_pins.main(["--root", str(root)]) == 0
     assert snapshot(root) == before
 
@@ -175,3 +175,71 @@ def test_script_is_executable_and_the_guard_names_it() -> None:
     assert os.stat(SCRIPT).st_mode & stat.S_IXUSR
     guard = REPO / "tests" / "docs" / "test_build_inputs_are_pinned.py"
     assert "scripts/sync_uv_pins.py" in guard.read_text(encoding="utf-8")
+
+
+# --- Other images that build with the same uv (the SLURM test bed) -------------------------
+
+FOLLOWER = Path("deploy/hpc/slurm-testbed/Dockerfile")
+_FOLLOWER_TEXT = (
+    "# comment kept\n"
+    "FROM ghcr.io/astral-sh/uv:{ref} AS uv\n"
+    "FROM ubuntu:24.04@sha256:" + "c" * 64 + "\n"
+    "COPY --from=uv /uv /usr/local/bin/uv\n"
+)
+_IMAGE_REF = "0.14.1@sha256:" + "b" * 64
+
+
+def _with_follower(root: Path, ref: str) -> Path:
+    path = root / FOLLOWER
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_FOLLOWER_TEXT.format(ref=ref), encoding="utf-8")
+    return root
+
+
+def test_a_follower_on_the_same_uv_image_is_in_sync(tmp_path: Path) -> None:
+    root = _with_follower(make_tree(tmp_path), _IMAGE_REF)
+    assert sync_uv_pins.main(["--check", "--root", str(root)]) == 0
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "0.13.10@sha256:" + "b" * 64,  # older tag, same digest
+        "0.14.1@sha256:" + "d" * 64,  # same tag, other digest
+    ],
+)
+def test_a_follower_on_another_uv_image_is_drift_and_is_rewritten_exactly(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], ref: str
+) -> None:
+    root = _with_follower(make_tree(tmp_path), ref)
+    before = snapshot(root)
+    assert sync_uv_pins.main(["--check", "--root", str(root)]) == 1
+    assert f"{FOLLOWER}: uv stage {ref!r}" in capsys.readouterr().err
+    assert snapshot(root) == before
+
+    assert sync_uv_pins.main(["--root", str(root)]) == 0
+    after = snapshot(root)
+    assert after[str(FOLLOWER)] == _FOLLOWER_TEXT.format(ref=_IMAGE_REF)
+    assert {k: v for k, v in after.items() if k != str(FOLLOWER)} == {
+        k: v for k, v in before.items() if k != str(FOLLOWER)
+    }
+    assert sync_uv_pins.main(["--check", "--root", str(root)]) == 0
+
+
+def test_a_follower_without_a_uv_stage_is_an_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = make_tree(tmp_path)
+    (root / FOLLOWER).parent.mkdir(parents=True)
+    (root / FOLLOWER).write_text("FROM ubuntu:24.04\n", encoding="utf-8")
+    assert sync_uv_pins.main(["--check", "--root", str(root)]) == 2
+    assert str(FOLLOWER) in capsys.readouterr().err
+
+
+def test_the_slurm_test_bed_is_a_follower_and_uses_the_image_uv() -> None:
+    assert FOLLOWER in sync_uv_pins.FOLLOWER_DOCKERFILES
+    image = (REPO / "deploy/docker/Dockerfile").read_text(encoding="utf-8")
+    bed = (REPO / FOLLOWER).read_text(encoding="utf-8")
+    assert sync_uv_pins.image_uv_ref(bed, FOLLOWER) == sync_uv_pins.image_uv_ref(
+        image, Path("deploy/docker/Dockerfile")
+    )

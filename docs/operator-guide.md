@@ -567,6 +567,9 @@ runners:
 The test suite includes opt-in live tests that require a reachable SLURM cluster:
 
 ```bash
+# The live tests are opt-in: without this they are skipped
+export NOVAFABRIC_TEST_LIVE_SLURM=1
+
 # Minimal: echo test (no wire capture)
 export NOVAFABRIC_SLURM_SHARED_DIR=/home/vagrant
 uv run pytest tests/test_runners_slurm.py::TestSlurmRunnerLiveSmoke::test_echo_succeeds -v

@@ -255,6 +255,14 @@ def test_the_kind_node_image_is_pinned_and_matches_the_schema_check() -> None:
     assert f'KUBERNETES_VERSION="${{KUBERNETES_VERSION:-{m.group(1)}}}"' in check
 
 
+def test_the_live_runner_smoke_pins_the_same_kind_as_the_workflow() -> None:
+    """scripts/kind_live_runner_smoke.sh refuses any other Kind release, so its pins follow CI's."""
+    kind = next(s for s in _steps() if str(s.get("uses", "")).startswith("helm/kind-action@"))
+    smoke = (REPO / "scripts" / "kind_live_runner_smoke.sh").read_text(encoding="utf-8")
+    assert f'KIND_VERSION="{kind["with"]["version"]}"' in smoke
+    assert f'KIND_NODE_IMAGE="{kind["with"]["node_image"]}"' in smoke
+
+
 def test_kind_cleanup_never_fails_the_job() -> None:
     kind = next(s for s in _steps() if str(s.get("uses", "")).startswith("helm/kind-action@"))
     assert kind["with"]["ignore_failed_clean"] is True
