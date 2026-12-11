@@ -46,6 +46,11 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Changed
 
+- **`novafabric-spool-forwarder` reports a zero or negative `--interval` or `--max-events` as a
+  usage error.** It is now refused right after the flags are parsed, before the spool or NATS is
+  touched, with an `error:` line, the usage text and exit `2`. Before, the spool was opened and
+  NATS connected first and the exit code was `1`, which a supervisor reads as worth restarting.
+
 - **Upgrade: OTLP logs sidecar records carry a keyed digest of the body (experimental, ADR-0293).**
   New records written by `POST /api/otlp/v1/logs` store `body.content_digest` =
   `{"alg": "hmac-sha256", "key_id", "digest"}` (HMAC-SHA-256 under the per-installation key at

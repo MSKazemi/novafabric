@@ -28,6 +28,19 @@ import (
 // anything is read from the spool.
 var ErrInvalidOptions = errors.New("forwarder: invalid options")
 
+// ValidateOptions checks the drain options [Forwarder.Run] takes, so a caller
+// can refuse them as a usage error before opening the spool or connecting to
+// NATS. The error wraps [ErrInvalidOptions] and names the option.
+func ValidateOptions(interval time.Duration, maxEvents int) error {
+	if interval <= 0 {
+		return fmt.Errorf("%w: drain interval must be positive, got %s", ErrInvalidOptions, interval)
+	}
+	if maxEvents <= 0 {
+		return fmt.Errorf("%w: max events per pass must be positive, got %d", ErrInvalidOptions, maxEvents)
+	}
+	return nil
+}
+
 // Publisher sends a single event payload to the collector tier under subject.
 type Publisher interface {
 	Publish(subject string, eventJSON []byte) error
@@ -80,11 +93,8 @@ func (f *Forwarder) DrainBatch(maxEvents int) error {
 // a pass had already run), and a non-positive maxEvents forwarded nothing while
 // looking healthy.
 func (f *Forwarder) Run(ctx context.Context, interval time.Duration, maxEvents int) error {
-	if interval <= 0 {
-		return fmt.Errorf("%w: drain interval must be positive, got %s", ErrInvalidOptions, interval)
-	}
-	if maxEvents <= 0 {
-		return fmt.Errorf("%w: max events per pass must be positive, got %d", ErrInvalidOptions, maxEvents)
+	if err := ValidateOptions(interval, maxEvents); err != nil {
+		return err
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()

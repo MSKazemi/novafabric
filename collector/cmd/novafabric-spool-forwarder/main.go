@@ -19,8 +19,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -72,7 +74,8 @@ Exit codes:
      not be created, or a spool read or publish failed. The in-flight batch is not
      acknowledged; a restart re-reads it, so run this under a supervisor that
      restarts it
-  2  usage error: no spool directory, or an unknown flag
+  2  usage error: no spool directory, a zero or negative --interval or --max-events,
+     or an unknown flag
 
 See docs/collector-reference.md.
 `
@@ -144,6 +147,11 @@ func main() {
 		slog.Error("spool directory required (--spool or NOVAFABRIC_SPOOL_DIR)")
 		os.Exit(2)
 	}
+	// Refuse impossible drain options before touching the spool or NATS: they
+	// are a usage error, not a drain failure a restart could cure.
+	if err := checkOptions(opts, fs.Output()); err != nil {
+		os.Exit(exitUsage)
+	}
 
 	store, err := hpc.NewSpoolStore(opts.spoolDir, spoolSizeBound, nil)
 	if err != nil {
@@ -165,8 +173,42 @@ func main() {
 	slog.Info("novafabric-spool-forwarder: draining",
 		"spool", opts.spoolDir, "nats", opts.natsURL, "stream", opts.stream, "subject_prefix", opts.prefix)
 	if err := forwarder.New(store, pub, opts.prefix).Run(ctx, opts.interval, opts.maxEvents); err != nil {
-		slog.Error("forwarder exited with error (restart to re-read the in-flight batch)", "error", err)
-		os.Exit(1)
+		code := exitCodeForRunError(err)
+		if code == exitUsage {
+			slog.Error("invalid options", "error", err)
+		} else {
+			slog.Error("forwarder exited with error (restart to re-read the in-flight batch)", "error", err)
+		}
+		os.Exit(code)
 	}
 	slog.Info("novafabric-spool-forwarder: stopped cleanly")
+}
+
+// Exit codes beyond 0 (clean stop).
+const (
+	exitFailure = 1 // drain, spool or NATS failure: a restart re-reads the batch
+	exitUsage   = 2 // usage error: a restart cannot help
+)
+
+// checkOptions validates the drain options after flag parsing. On a bad value it
+// writes "error: <reason>" and the usage text to out and returns the error,
+// which wraps forwarder.ErrInvalidOptions.
+func checkOptions(o *options, out io.Writer) error {
+	if err := forwarder.ValidateOptions(o.interval, o.maxEvents); err != nil {
+		_, _ = fmt.Fprintf(out, "error: %v\n\n", err)
+		_, _ = fmt.Fprint(out, usageText)
+		_, _ = fmt.Fprint(out, usageFooter)
+		return err
+	}
+	return nil
+}
+
+// exitCodeForRunError maps an error from Forwarder.Run to the process exit
+// code: invalid options are a usage error (2), not a drain failure (1) whose
+// log line tells the operator a restart will re-read the batch.
+func exitCodeForRunError(err error) int {
+	if errors.Is(err, forwarder.ErrInvalidOptions) {
+		return exitUsage
+	}
+	return exitFailure
 }

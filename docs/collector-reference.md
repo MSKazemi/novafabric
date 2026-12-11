@@ -123,9 +123,9 @@ Flags use Go's `flag` package, so `-spool` and `--spool` are the same flag.
 | `--interval D` | `500ms` | — | Pause between drain passes (Go duration: `500ms`, `2s`). Must be positive |
 | `--max-events N` | `1000` | — | Most events read and published in one pass. Must be positive |
 
-A zero or negative `--interval` or `--max-events` is refused before the first drain pass
-(after the spool is opened and NATS is connected; nothing is read or published) with exit
-`1` and a message naming the option.
+A zero or negative `--interval` or `--max-events` is a usage error: it is refused right after
+the flags are parsed, before the spool is opened or NATS is contacted, with exit `2`, an
+`error:` line naming the option, and the usage text.
 
 A flag given on the command line overrides its environment variable.
 
@@ -165,8 +165,8 @@ never calls that code, so the variable has no effect on it.
 | Code | Meaning |
 |---|---|
 | `0` | Stopped cleanly on SIGINT/SIGTERM; also `-h` / `--help` |
-| `1` | The spool could not be opened, NATS or JetStream was unreachable, the stream could not be created, a spool read or publish failed, or `--interval` / `--max-events` was zero or negative |
-| `2` | Usage error: no spool directory (neither `--spool` nor `NOVAFABRIC_SPOOL_DIR`), or an unknown flag |
+| `1` | The spool could not be opened, NATS or JetStream was unreachable, the stream could not be created, or a spool read or publish failed |
+| `2` | Usage error: no spool directory (neither `--spool` nor `NOVAFABRIC_SPOOL_DIR`), a zero or negative `--interval` or `--max-events`, or an unknown flag |
 
 **Files** (in the spool directory):
 
