@@ -36,7 +36,8 @@ COMPOSE_AGE  := docker compose -f deploy/docker/docker-compose.yml --profile age
         compose-bootstrap compose-preflight dev-up dev-down dev-logs \
         prod-up prod-down prod-logs \
         age-up age-down \
-        docker-up docker-build docker-down docker-logs docker-token update _wait-token
+        docker-up docker-build docker-down docker-logs docker-token update _wait-token \
+        slurm-testbed-up slurm-testbed-down test-live-slurm test-live-k8s
 
 # ── Papers ───────────────────────────────────────────────────────────
 
@@ -124,6 +125,12 @@ help:
 	@echo "  docker-up         Alias for dev-up"
 	@echo "  docker-down       Alias for dev-down"
 	@echo "  docker-logs       Alias for dev-logs"
+	@echo ""
+	@echo "Live runner test beds (experimental, opt-in; disposable fixtures, not deployments):"
+	@echo "  slurm-testbed-up    Start a 4-container SLURM cluster (deploy/hpc/slurm-testbed) and build its venv"
+	@echo "  test-live-slurm     Live SlurmRunner tests + live_slurm scripts on it (a job must land on c1/c2)"
+	@echo "  slurm-testbed-down  Remove the SLURM test bed's containers AND volumes"
+	@echo "  test-live-k8s       Live KubernetesRunner tests on a throwaway Kind cluster, always deleted after"
 
 # ── Python quality gates ──────────────────────────────────────────────────────
 
@@ -499,6 +506,22 @@ helm-template: ## Render the chart (bundled + external-DB modes) to validate tem
 		--set externalDatabase.password=changeme \
 		--set ingress.enabled=true >/dev/null
 	@echo "helm chart renders cleanly (bundled + external-DB modes)"
+
+# ── Live runner test beds (experimental) ────────────────────────────────────
+# Opt-in: nothing in test-fast/test-par starts them. The SLURM test bed is a
+# disposable fixture (slurmd runs as root in its container), never a deployment:
+# see deploy/hpc/slurm-testbed/README.md.
+slurm-testbed-up: ## Start the SLURM test bed (slurmctld + c1 + c2 + slurmdbd) and build its venv
+	bash deploy/hpc/slurm-testbed/testbed.sh up
+
+test-live-slurm: ## Live SlurmRunner tests + live_slurm scripts on the SLURM test bed
+	bash deploy/hpc/slurm-testbed/testbed.sh test
+
+slurm-testbed-down: ## Remove the SLURM test bed's containers AND volumes
+	bash deploy/hpc/slurm-testbed/testbed.sh down
+
+test-live-k8s: ## Live KubernetesRunner tests on a throwaway Kind cluster (always deleted)
+	bash scripts/kind_live_runner_smoke.sh
 
 # git pull → rebuild nova image → rolling restart (databases untouched)
 update:

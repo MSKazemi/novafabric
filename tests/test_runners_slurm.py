@@ -411,6 +411,16 @@ class TestBatchScript:
         assert "exec python agent.py" in script
 
 
+# Read at import (collection), like the skipif gates below: tests/conftest.py strips
+# every NOVAFABRIC_* variable from the environment before each test runs, so a test
+# body that read os.environ would never see these. Reading them there sent every
+# live job's capsule dir to node-local /tmp and made the wire-capture test fail
+# with KeyError on a real cluster.
+_LIVE_SHARED_DIR = os.environ.get("NOVAFABRIC_SLURM_SHARED_DIR", "")
+_LIVE_VENV_PYTHON = os.environ.get("NOVAFABRIC_SLURM_VENV_PYTHON", "")
+_LIVE_VENV_SITE = os.environ.get("NOVAFABRIC_SLURM_VENV_SITE", "")
+
+
 @pytest.mark.skipif(
     os.environ.get("NOVAFABRIC_TEST_LIVE_SLURM", "") != "1",
     reason="opt-in: set NOVAFABRIC_TEST_LIVE_SLURM=1 to run against a real SLURM cluster",
@@ -434,7 +444,7 @@ class TestSlurmRunnerLiveSmoke:
         import shutil
         import uuid
 
-        base_env = os.environ.get("NOVAFABRIC_SLURM_SHARED_DIR", "")
+        base_env = _LIVE_SHARED_DIR
         if not base_env:
             yield tmp_path
             return
@@ -459,7 +469,7 @@ class TestSlurmRunnerLiveSmoke:
         )
 
     @pytest.mark.skipif(
-        not os.environ.get("NOVAFABRIC_SLURM_VENV_PYTHON"),
+        not _LIVE_VENV_PYTHON,
         reason=(
             "set NOVAFABRIC_SLURM_VENV_PYTHON to the venv Python path visible "
             "from compute nodes (e.g. /home/vagrant/novafabric-venv/bin/python3) "
@@ -477,8 +487,8 @@ class TestSlurmRunnerLiveSmoke:
         capsule_dir = shared_tmp / f"wire-{uuid.uuid4().hex[:6]}"
         capsule_dir.mkdir(parents=True, exist_ok=True)
 
-        venv_python = os.environ["NOVAFABRIC_SLURM_VENV_PYTHON"]
-        venv_site = os.environ.get("NOVAFABRIC_SLURM_VENV_SITE", "")
+        venv_python = _LIVE_VENV_PYTHON
+        venv_site = _LIVE_VENV_SITE
 
         py_cmd = (
             "import httpx\n"

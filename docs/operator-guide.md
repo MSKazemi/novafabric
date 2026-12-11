@@ -580,6 +580,16 @@ uv run pytest tests/test_runners_slurm.py::TestSlurmRunnerLiveSmoke -k sitecusto
 Both tests were validated against a 3-node cluster running Vagrant + libvirt.
 See [v0.6.12 release notes](releases/v0.6.12.md) for the full validation summary.
 
+**Without a cluster (experimental):** `make slurm-testbed-up && make test-live-slurm`
+starts a four-container SLURM 23.11 cluster from Ubuntu 24.04 packages (controller and
+submit node, two compute nodes, `slurmdbd`), checks that a job runs on a compute
+container, then runs the live tests above and `scripts/live_slurm_smoke.py` and
+`scripts/live_slurm_capture_e2e.py` against it. `make slurm-testbed-down` removes it with
+its volumes. It is a disposable test fixture on one host, not a production deployment
+and not a real HPC fabric: see
+[`deploy/hpc/slurm-testbed/README.md`](../deploy/hpc/slurm-testbed/README.md) for what
+it does and does not prove.
+
 ### 3.4 Kubernetes (KubernetesRunner)
 
 **Works today.** The workload runs as a Kubernetes `Job`. The runner submits the
@@ -737,6 +747,14 @@ Job.
 **Known limitation (v0.6):** The KubernetesRunner does not surface the workload's
 exact exit code when the Job fails. It reports `0` on `succeeded` and `1` on
 `failed`. Exact exit codes are queued for a v0.6.x follow-up.
+
+**Live test on a throwaway cluster (experimental):** `make test-live-k8s` runs
+`scripts/kind_live_runner_smoke.sh`: it creates a Kind cluster with a unique name (the
+Kind release and pinned node image `helm-kind.yml` uses, its kubeconfig in a temp dir so
+`~/.kube/config` is untouched), runs `NOVAFABRIC_TEST_LIVE_KUBERNETES=1 pytest
+tests/test_runners_kubernetes.py -k Live`, and deletes the cluster on exit, pass or fail.
+`NOVA_KIND_WITH_HELM=1` also builds the image from the tree and runs the Helm lifecycle
+(`scripts/helm_kind_smoke.sh run`). Requires Docker, `kind` v0.33.0 and `kubectl`.
 
 ---
 

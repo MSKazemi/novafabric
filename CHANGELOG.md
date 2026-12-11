@@ -11,6 +11,24 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+### Added
+
+- **Live runner test beds (experimental, opt-in).** `make slurm-testbed-up`,
+  `make test-live-slurm` and `make slurm-testbed-down` run the live `SlurmRunner` tests and
+  both `scripts/live_slurm_*.py` scripts on a four-container SLURM 23.11 cluster built from
+  Ubuntu 24.04 packages (`deploy/hpc/slurm-testbed/`), after checking that a job lands on a
+  compute container. `make test-live-k8s` (`scripts/kind_live_runner_smoke.sh`) runs the
+  live `KubernetesRunner` tests on a throwaway Kind cluster that is always deleted. Both are
+  disposable test fixtures, not deployments; nothing in `test-fast` or CI starts them.
+
+### Fixed
+
+- **The live SLURM tests read their settings again.** `tests/conftest.py` strips every
+  `NOVAFABRIC_*` variable before each test, so `TestSlurmRunnerLiveSmoke` never saw
+  `NOVAFABRIC_SLURM_SHARED_DIR` (its jobs used node-local `/tmp`) and
+  `test_sitecustomize_fires_on_compute` failed with `KeyError` on a real cluster. The
+  variables are now read at collection, like the opt-in gate.
+
 ## [0.111.0] - 2026-12-11
 
 **Report what could not be read; stop calling it verified.** A hardening and correctness release.

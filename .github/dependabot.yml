@@ -225,6 +225,20 @@ updates:
     schedule:
       interval: "weekly"
       day: "monday"
+  # SLURM test bed image (deploy/hpc/slurm-testbed, experimental test fixture): the
+  # ubuntu:24.04 base and the uv stage, both pinned by tag and digest. Digest moves
+  # carry Ubuntu's security rebuilds. A new Ubuntu release would change the SLURM
+  # version the live tests run against, so that stays a deliberate change.
+  - package-ecosystem: "docker"
+    directory: "/deploy/hpc/slurm-testbed"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    ignore:
+      - dependency-name: "ubuntu"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
   # OpenTofu/Terraform provider constraints of the experimental IaC examples
   # (deploy/iac/, #238). No lock file is committed there, so Dependabot proposes
   # constraint bumps; the iac-validate workflow re-validates every such PR.

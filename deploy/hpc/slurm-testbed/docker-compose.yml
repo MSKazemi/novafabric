@@ -1,0 +1,90 @@
+# SLURM test bed: a disposable test fixture, NOT a production deployment.
+#
+# A four-container SLURM 23.11 cluster (Ubuntu 24.04 packages) for NovaFabric's
+# opt-in live SLURM tests. Status: experimental. Read README.md first.
+#
+#   slurmdbd    MariaDB (local socket only) + slurmdbd: job accounting for sacct
+#   slurmctld   the controller, and the submit node where pytest runs (as `nova`)
+#   c1, c2      compute nodes running slurmd: partition `debug` (Default=YES)
+#
+# Volumes (all removed by `make slurm-testbed-down`):
+#   shared      mounted at /shared on the controller and both compute nodes: the
+#               "shared file system". testbed.sh copies the checkout's files that
+#               git sees (tracked + untracked, never ignored ones such as .env) to
+#               /shared/src, installs it editable into /shared/venv, and the tests
+#               use /shared/work (NOVAFABRIC_SLURM_SHARED_DIR).
+#   munge-key   the munge key, generated at first start, never committed
+# Nothing from the host is bind-mounted.
+#
+# Driven by deploy/hpc/slurm-testbed/testbed.sh (make slurm-testbed-up,
+# test-live-slurm, slurm-testbed-down). Nothing is published on a host port.
+
+name: nova-slurm-testbed
+
+x-node: &node
+  build:
+    context: .
+    target: node
+  image: nova-slurm-testbed-node:local
+  security_opt:
+    - no-new-privileges:true
+  stop_grace_period: 5s
+
+services:
+  slurmdbd:
+    <<: *node
+    build:
+      context: .
+      target: dbd
+    image: nova-slurm-testbed-dbd:local
+    hostname: slurmdbd
+    command: ["dbd"]
+    volumes:
+      - munge-key:/run/testbed-secrets
+    healthcheck:
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/6819"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+
+  slurmctld:
+    <<: *node
+    hostname: slurmctld
+    command: ["controller"]
+    depends_on:
+      slurmdbd:
+        condition: service_healthy
+    volumes:
+      - munge-key:/run/testbed-secrets
+      - shared:/shared
+    healthcheck:
+      test: ["CMD", "bash", "-c", "scontrol ping | grep ' is UP' >/dev/null"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+  c1:
+    <<: *node
+    hostname: c1
+    command: ["compute"]
+    depends_on:
+      slurmctld:
+        condition: service_healthy
+    volumes:
+      - munge-key:/run/testbed-secrets
+      - shared:/shared
+
+  c2:
+    <<: *node
+    hostname: c2
+    command: ["compute"]
+    depends_on:
+      slurmctld:
+        condition: service_healthy
+    volumes:
+      - munge-key:/run/testbed-secrets
+      - shared:/shared
+
+volumes:
+  shared:
+  munge-key:

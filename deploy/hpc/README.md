@@ -3,6 +3,11 @@
 This directory contains Slurm Prolog/Epilog scripts, NATS configuration templates,
 and an Ansible playbook for deploying the NovaFabric collector tier on HPC clusters.
 
+`slurm-testbed/` is separate from all of that: an **experimental**, disposable
+container SLURM cluster for running the live `SlurmRunner` tests without a real cluster
+(`make slurm-testbed-up && make test-live-slurm`). It is a test fixture, not a
+deployment; see [its README](slurm-testbed/README.md).
+
 ## Status
 
 **planned** — The HPC collector (Slurm + NATS profile) is Phase 2 of the NovaFabric
