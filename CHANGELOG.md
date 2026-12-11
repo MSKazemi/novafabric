@@ -11,8 +11,70 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
-### Changed
+## [0.112.0] - 2026-12-11
 
+**Name what failed instead of showing nothing.** A hardening and correctness release. Commands, API routes
+and dashboard tabs that met a damaged file, a hostile value or a failed read now name it and stop, instead of
+ending in a traceback, answering `500`, or showing the failure as an empty list, `0` or "not configured".
+`nova backup create` writes an archive whole or not at all and `nova restore` refuses more malformed sets
+before it touches the home; `nova evidence completeness` reads drop counts from `capture-health.json`; a
+`replay.yaml` deny is kept or refused, never dropped. New experimental commands verify a dataset-version
+chain (`nova eval dataset-version verify`), a suite-provenance chain (`nova eval suite-chain verify`) and a
+capsule's model checkpoint ancestry (`nova model chain`), and read and cancel durable background jobs
+(`nova jobs`). The Helm chart publish guard now recognises Helm 3.22.1's not-found message, which kept the
+v0.111.0 chart from being pushed, so the chart goes from 0.110.0 to 0.112.0. **Several entries change
+behaviour** (seal bypasses signed before v0.111.0 refused, an unknown `NOVA_MODE` refused by the Docker
+image, mocked replay of an unclear `replay.yaml` override, MetadataStore migrations under a tenant setting,
+strict cursors, `/readyz` on a corrupt registry, the `ops.backup.failed` payload, `sign_handoff(run_id=)`).
+Full notes and upgrade steps: [docs/releases/v0.112.0.md](docs/releases/v0.112.0.md).
+
+### Added
+
+- **`nova eval dataset-version verify` — catch a split swap in a dataset-version chain
+  (ADR-0154 NF-226, experimental).** Walks an append-only chain of
+  `{version, dataset_hash, split_hash, supersedes, effective_at, sig}` entries and names each
+  problem: the same version published with a different split (`split_swap`) or dataset, a
+  `supersedes` line that forks, breaks or restarts, `effective_at` going backwards, an unsigned
+  or badly signed entry (Ed25519, with `--public-key`), and a `--ref` that does not match
+  exactly one entry. Exit 0 verified, 3 unverified (signatures not checked), 4 a finding, 2 bad
+  input (a public key of a type the crypto library cannot load included, not a traceback). It
+  reads a chain document you supply; reading it from a capsule facet is future design.
+- **`nova jobs list` and `nova jobs status` (ADR-0242 D6, experimental).** Read the durable
+  background-job store (`$NOVAFABRIC_JOBS_DB` or `$NOVAFABRIC_HOME/jobs.db`, today `nova server`
+  replay jobs) with filters by state, kind and tenant, a `--limit` that says when a list is cut
+  short, and `--json`. Read-only: the database is opened with SQLite `mode=ro` and never created.
+  A database that exists but cannot be read exits 1 instead of listing nothing. The `/v0/jobs`
+  routes remain planned.
+- **`nova eval suite-chain verify` (ADR-0154 NF-230, experimental).** Walks a suite-provenance
+  document suite → tasks → scorers and flags a missing or altered scorer or task. With `--root` it
+  re-hashes every task and scorer artifact (links and special files refused); with `--capsule` it
+  walks each score to the scorer that made it and that scorer's task, checking the kind and a judge's
+  calibration card. Exit 0 intact, 1 broken, 2 input error, 3 incomplete: it never reports a chain
+  intact when a digest was not re-hashed or no score was walked. A document nested too deeply to
+  parse is an input error (exit 2), not a traceback. Verify only; it certifies nothing.
+- **`nova jobs cancel` (ADR-0242 D6, experimental).** Cancels a queued or running background job
+  through the store's guarded cancel, after asking (or with `--yes`). Cooperative: a running job's
+  worker is not signalled, so work in progress may still finish its side effects, but its result is
+  dropped. A finished job is refused and left unchanged, a job that finishes between the check and
+  the cancel is reported as such, and the database is never created; a file that is not a readable
+  job store is refused before anything writes to it.
+- **`nova model chain show|verify` — check a capsule's model checkpoint ancestry (ADR-0152
+  NF-202, experimental).** Reads `facets.model_provenance` from `capsule.yaml` and walks the
+  `checkpoint_chain`. Findings are named: a broken parent (with the hop), a cycle, a duplicate
+  checkpoint, a hop stored before its parent, a recorded `checkpoint_chain_head` that does not
+  match (dropped, added or edited hops), a replay fingerprint mismatch, and a recorded
+  `verified` flag the walk contradicts. Exit 0 intact, 3 unbound (no recorded head) or absent,
+  4 a finding, 2 unreadable. Hop attestation signatures and producer references are not
+  checked, and every report says so.
+- **Live runner test beds (experimental, opt-in).** `make slurm-testbed-up`,
+  `make test-live-slurm` and `make slurm-testbed-down` run the live `SlurmRunner` tests and
+  both `scripts/live_slurm_*.py` scripts on a four-container SLURM 23.11 cluster built from
+  Ubuntu 24.04 packages (`deploy/hpc/slurm-testbed/`), after checking that a job lands on a
+  compute container. `make test-live-k8s` (`scripts/kind_live_runner_smoke.sh`) runs the
+  live `KubernetesRunner` tests on a throwaway Kind cluster that is always deleted. Both are
+  disposable test fixtures, not deployments; nothing in `test-fast` or CI starts them.
+
+### Changed
 
 - **Docs: what GitHub enforces on a merge to `main` (#216).** `SECURITY.md` said that
   HIGH/CRITICAL audit findings block merges and that `main` had no required status check; both
@@ -22,13 +84,13 @@ longer forwards the submitting shell's environment (ADR-0270).
   lists all four npm lockfiles the audit covers (it named three), and `docs/ci.md` says that
   `scheduled-run-alerts.yml` has opened an issue on a real failure (#509) but that closing one
   automatically has not been observed. No workflow or repository setting changed.
+
 ### Fixed
 
 - **Dashboard Runs tab: a failed "Load more" now says so.** The page's error was shown only
   when no list had loaded, so a failed **Load more** left the list as it was with no
   message: the click looked ignored and the loaded page read as all there is. A "Loading
   runs failed (…)" line now sits above the list, and a retried page that answers clears it.
-
 - **Console: the live Runs list respects the applied search and filters (#282).** The run
   stream pushes every new run, and the list prepended each one, so with a status, text or date
   filter applied it showed runs that did not match. While a filter is applied the list now asks
@@ -1002,46 +1064,6 @@ longer forwards the submitting shell's environment (ADR-0270).
   waiting for OQ-01 and that legal-hold mode was still on. ADR-0069 resolved OQ-01: manifests
   are written with `legal_hold_mode: false`, and nothing is staged. Both surfaces stay
   **experimental**. Wording only.
-
-### Added
-
-- **`nova eval dataset-version verify` — catch a split swap in a dataset-version chain
-  (ADR-0154 NF-226, experimental).** Walks an append-only chain of
-  `{version, dataset_hash, split_hash, supersedes, effective_at, sig}` entries and names each
-  problem: the same version published with a different split (`split_swap`) or dataset, a
-  `supersedes` line that forks, breaks or restarts, `effective_at` going backwards, an unsigned
-  or badly signed entry (Ed25519, with `--public-key`), and a `--ref` that does not match
-  exactly one entry. Exit 0 verified, 3 unverified (signatures not checked), 4 a finding, 2 bad
-  input (a public key of a type the crypto library cannot load included, not a traceback). It
-  reads a chain document you supply; reading it from a capsule facet is future design.
-- **`nova jobs list` and `nova jobs status` (ADR-0242 D6, experimental).** Read the durable
-  background-job store (`$NOVAFABRIC_JOBS_DB` or `$NOVAFABRIC_HOME/jobs.db`, today `nova server`
-  replay jobs) with filters by state, kind and tenant, a `--limit` that says when a list is cut
-  short, and `--json`. Read-only: the database is opened with SQLite `mode=ro` and never created.
-  A database that exists but cannot be read exits 1 instead of listing nothing. The `/v0/jobs`
-  routes remain planned.
-- **`nova eval suite-chain verify` (ADR-0154 NF-230, experimental).** Walks a suite-provenance
-  document suite → tasks → scorers and flags a missing or altered scorer or task. With `--root` it
-  re-hashes every task and scorer artifact (links and special files refused); with `--capsule` it
-  walks each score to the scorer that made it and that scorer's task, checking the kind and a judge's
-  calibration card. Exit 0 intact, 1 broken, 2 input error, 3 incomplete: it never reports a chain
-  intact when a digest was not re-hashed or no score was walked. A document nested too deeply to
-  parse is an input error (exit 2), not a traceback. Verify only; it certifies nothing.
-- **`nova jobs cancel` (ADR-0242 D6, experimental).** Cancels a queued or running background job
-  through the store's guarded cancel, after asking (or with `--yes`). Cooperative: a running job's
-  worker is not signalled, so work in progress may still finish its side effects, but its result is
-  dropped. A finished job is refused and left unchanged, a job that finishes between the check and
-  the cancel is reported as such, and the database is never created; a file that is not a readable
-  job store is refused before anything writes to it.
-- **`nova model chain show|verify` — check a capsule's model checkpoint ancestry (ADR-0152
-  NF-202, experimental).** Reads `facets.model_provenance` from `capsule.yaml` and walks the
-  `checkpoint_chain`. Findings are named: a broken parent (with the hop), a cycle, a duplicate
-  checkpoint, a hop stored before its parent, a recorded `checkpoint_chain_head` that does not
-  match (dropped, added or edited hops), a replay fingerprint mismatch, and a recorded
-  `verified` flag the walk contradicts. Exit 0 intact, 3 unbound (no recorded head) or absent,
-  4 a finding, 2 unreadable. Hop attestation signatures and producer references are not
-  checked, and every report says so.
-
 - **`nova replay` prints its dry-run report and messages as written, and handles any `env.lock`.**
   The dry-run report was read as Rich markup, so bracketed text such as `[LIVE]` markers vanished
   and `[/x]` ended in a traceback. An `env.lock` that is a list, a bare value or not YAML now gives
@@ -1118,19 +1140,6 @@ longer forwards the submitting shell's environment (ADR-0270).
   raises a query error naming both bounds, so `nova query` / `nova view run` exit 1 and
   the dashboard filter bar's `/api/filter/runs` returns 422. A valid window that matches
   nothing is still an empty result.
-
-### Added
-
-- **Live runner test beds (experimental, opt-in).** `make slurm-testbed-up`,
-  `make test-live-slurm` and `make slurm-testbed-down` run the live `SlurmRunner` tests and
-  both `scripts/live_slurm_*.py` scripts on a four-container SLURM 23.11 cluster built from
-  Ubuntu 24.04 packages (`deploy/hpc/slurm-testbed/`), after checking that a job lands on a
-  compute container. `make test-live-k8s` (`scripts/kind_live_runner_smoke.sh`) runs the
-  live `KubernetesRunner` tests on a throwaway Kind cluster that is always deleted. Both are
-  disposable test fixtures, not deployments; nothing in `test-fast` or CI starts them.
-
-### Fixed
-
 - **The live SLURM tests read their settings again.** `tests/conftest.py` strips every
   `NOVAFABRIC_*` variable before each test, so `TestSlurmRunnerLiveSmoke` never saw
   `NOVAFABRIC_SLURM_SHARED_DIR` (its jobs used node-local `/tmp`) and

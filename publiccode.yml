@@ -5,7 +5,7 @@ publiccodeYmlVersion: "0"
 name: NovaFabric
 url: https://github.com/MSKazemi/novafabric.git
 landingURL: https://novafabric.ai/
-softwareVersion: "0.111.0"
+softwareVersion: "0.112.0"
 releaseDate: "2026-12-11"
 logo: docs/assets/brand/novafabric-mark.svg
 roadmap: https://github.com/MSKazemi/novafabric/blob/main/ROADMAP.md

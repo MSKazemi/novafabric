@@ -17,6 +17,6 @@ keeps it in step with the code:
 - `README.md` carries the `mcp-name:` marker the registry checks in the PyPI description.
 
 **A version can be listed only if its PyPI description carries that marker.** `0.110.0`
-does not, so the first version that can be listed is `0.111.0`, once it is on PyPI. The draft
-describes `0.111.0`: it lists `--call-timeout`, which `0.110.0` refuses, so it is not valid for
-`0.110.0` as written. The release that bumps the version updates it (release process, step 6).
+does not, so the first version that can be listed is `0.111.0`, on PyPI since 2026-12-11. The
+draft describes `0.112.0`: it lists `--call-timeout`, which `0.110.0` refuses, so it is not valid
+for `0.110.0` as written. The release that bumps the version updates it (release process, step 6).

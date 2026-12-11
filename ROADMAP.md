@@ -83,6 +83,20 @@ Ten more accepted-ADR slices, all **experimental**, none changing `schemas/run-c
 | 0306 slice 1 | Python functions declared with `record.tool` are captured as `transport: python` tool records and served by mocked replay before the body runs, one-to-one, fail-closed (`tool_result_not_servable`), `--permissive` gated by the safety ladder; per-surface tool counters; indexed tool matcher | `novafabric.capture.record.tool`, `replay_contract.tool_calls_by_surface` / `tool_calls_refused`, `docs/architecture/replay-modes.md#support-matrix` | **experimental** (v0.105.0). Payloads kept only at `forensic`/`air_gapped`; non-JSON results not servable; nested boundaries not servable in v0.105.0 (served since slice 4, v0.106.0); ~~slice 2~~ shipped (row below), slice 3 (framework seams) planned, ~~slice 4~~ landed in v0.106.0 (row below) |
 | 0306 slice 2 | `replay.yaml` `tool_overrides` enforced inside the mocked replay on MCP and `record.tool` (one decision shared with `--dry-run`, pinned dry-run == replay over every override × surface × flag); a capsule's restriction holds even under `--permissive`, its permission needs the operator's ladder flag; a strict replay refuses to start when an `allow: false` cannot be enforced (`ToolOverrideUnenforceable`, exit 3); `--permissive` runs an unmatched MCP call live only with `--allow-unknown-mutation` (behaviour change) | `nova replay` (`--permissive`, `--allow-*`, `--dry-run`), `replay_contract.tool_overrides`, divergence `override_unenforceable` | **experimental** (v0.105.0). Overrides are not enforced in `--mode intervention` (no tool dispatcher); a capsule-supplied class is never used to permit; slice 3 (framework seams) planned; ~~nested coverage, echo check, redact-then-hash for MCP~~ landed in v0.106.0 as slice 4 (row below) |
 
+### Landed — v0.112.0 (2026-12-11)
+
+Name what failed instead of showing nothing. A hardening and correctness release (experimental unless
+marked): commands, API routes and dashboard tabs that meet a damaged file, a hostile value or a failed
+read name it and stop instead of a traceback, a `500`, or an empty list, `0` or "not configured";
+`nova backup create` writes its archive whole or not at all and `nova restore` refuses more malformed
+sets before it touches the home; `nova evidence completeness` reads drop counts from
+`capture-health.json`; a `replay.yaml` deny is kept or refused, never dropped. New read-only verifiers
+walk a dataset-version chain (`nova eval dataset-version verify`), a suite-provenance chain
+(`nova eval suite-chain verify`) and a capsule's model checkpoint ancestry (`nova model chain`), and
+`nova jobs` lists, shows and cancels durable background jobs. Seal bypasses signed before v0.111.0 are
+now refused, and the Helm chart publishes again (0.110.0 → 0.112.0). Full list: CHANGELOG `[0.112.0]`
+and [docs/releases/v0.112.0.md](docs/releases/v0.112.0.md).
+
 ### Landed — v0.111.0 (2026-12-11)
 
 Report what could not be read; stop calling it verified. A hardening and correctness release
@@ -1164,13 +1178,13 @@ Sequenced into five waves **W11–W15** (continuing W1–W10):
 
 | Wave | Clusters (ADRs) | Features | Status |
 |---|---|---|---|
-| **W11 — Provenance into the run** | E1 training/model-provenance (0152) · E2 retrieval-source authority (0153) | NF-201–220 | future design — **ADRs 0152/0153 accepted 2026-07-13** (`/mska-approve`); build unblocked · **0152 P1/P2 library shipped** (`model_provenance` facet, checkpoint chain, fingerprint pin) · **`nova model chain show|verify` experimental** (unreleased: read-only walk + recorded-head check; `provenance`/`fingerprint`/`rlhf`/`reconcile` verbs stay planned) |
-| **W12 — Integrity & investigation** | E3 eval/benchmark integrity (0154) · E4 DFIR/forensics/chain-of-custody (0155) | NF-221–240 | future design — **ADRs accepted** (2026-07-13, /mska-approve) · **0154 NF-224 `nova eval inter-rater` experimental** (unreleased: Krippendorff's alpha + reliability tier over a capsule's human scores, report only; the `inter_rater` facet stays future design) · **0154 NF-226 `nova eval dataset-version verify` experimental** (unreleased: walks a supplied version-chain document, flags a split swap, checks Ed25519 entry signatures with `--public-key`; the `dataset_version_integrity` capsule facet stays future design) |
+| **W11 — Provenance into the run** | E1 training/model-provenance (0152) · E2 retrieval-source authority (0153) | NF-201–220 | future design — **ADRs 0152/0153 accepted 2026-07-13** (`/mska-approve`); build unblocked · **0152 P1/P2 library shipped** (`model_provenance` facet, checkpoint chain, fingerprint pin) · **`nova model chain show|verify` experimental** (new in v0.112.0: read-only walk + recorded-head check; `provenance`/`fingerprint`/`rlhf`/`reconcile` verbs stay planned) |
+| **W12 — Integrity & investigation** | E3 eval/benchmark integrity (0154) · E4 DFIR/forensics/chain-of-custody (0155) | NF-221–240 | future design — **ADRs accepted** (2026-07-13, /mska-approve) · **0154 NF-224 `nova eval inter-rater` experimental** (new in v0.111.0: Krippendorff's alpha + reliability tier over a capsule's human scores, report only; the `inter_rater` facet stays future design) · **0154 NF-226 `nova eval dataset-version verify` experimental** (new in v0.112.0: walks a supplied version-chain document, flags a split swap, checks Ed25519 entry signatures with `--public-key`; the `dataset_version_integrity` capsule facet stays future design) |
 | **W13 — Reach & ecosystem** | E5 third-party verifier/consumer ecosystem (0156) · E6 edge/on-device/offline (0157) | NF-241–260 | future design — **ADRs accepted** (2026-07-13, /mska-approve) |
 | **W14 — Reporting & regulated sectors** | E7 responsible-AI/ESG (0158) · E8 finance evidence pack (0159) · E9 healthcare evidence pack (0160) | NF-261–290 | future design — **ADRs accepted** (2026-07-13, /mska-approve) · **0159: NF-276 `nova export-model-independence` + NF-277 `nova export-retention` experimental** (2026-09-24, v0.102.0) |
 | **W15 — Data governance at fleet scale** | E10 data-governance & subject-rights at scale (0161) | NF-291–300 | future design — **ADRs accepted** (2026-07-13, /mska-approve) |
 
-W12 progress: **NF-230** `nova eval suite-chain verify` is **experimental** (unreleased) — it verifies a
+W12 progress: **NF-230** `nova eval suite-chain verify` is **experimental** (new in v0.112.0) — it verifies a
 suite-provenance document (suite → tasks → scorers, digests re-hashed, scores walked to their scorer);
 the `facets.eval_suite_provenance` capsule facet and its sealing remain future design.
 

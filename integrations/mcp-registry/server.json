@@ -8,13 +8,13 @@
     "url": "https://github.com/MSKazemi/novafabric",
     "source": "github"
   },
-  "version": "0.111.0",
+  "version": "0.112.0",
   "packages": [
     {
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "novafabric",
-      "version": "0.111.0",
+      "version": "0.112.0",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"

@@ -1109,6 +1109,11 @@ export interface paths {
         /**
          * List Deliveries
          * @description Cursor-paginated delivery-attempt log, newest first (admin, auditor).
+         *
+         *     The cursor is parsed strictly (ADR-0206): a malformed, negative or foreign
+         *     cursor is a 400 ``invalid_cursor``. It used to restart silently at
+         *     offset 0, and a negative offset returned the log's tail with a
+         *     ``next_cursor`` that skipped every row before it.
          */
         get: operations["list_deliveries_v0_webhooks__hook_id__deliveries_get"];
         put?: never;

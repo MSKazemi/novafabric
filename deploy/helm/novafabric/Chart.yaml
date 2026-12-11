@@ -8,9 +8,9 @@ type: application
 # and refuses to publish when the tag disagrees with these two fields, so the
 # chart in a checkout and the chart on GHCR describe the same release.
 # Guarded by tests/docs/test_release_metadata_is_consistent.py.
-version: 0.111.0
+version: 0.112.0
 # Default container image tag when image.tag is unset.
-appVersion: "0.111.0"
+appVersion: "0.112.0"
 keywords:
   - novafabric
   - ai
