@@ -160,8 +160,36 @@ export function boundGraph(
   const rank = (id: string) => (id === focus ? -1 : hops?.get(id) ?? 0);
   ids.sort((a, b) => rank(a) - rank(b) || (deg.get(b) ?? 0) - (deg.get(a) ?? 0) || (a < b ? -1 : a > b ? 1 : 0));
   const cap = Math.max(1, Math.floor(budget));
-  const kept = ids.slice(0, cap);
-  const keep = new Set(kept);
+  // Walk outwards from the best-ranked node, taking its neighbours in rank order, so the kept
+  // nodes touch each other. Taking the top `cap` by rank alone drew no edge at all when those
+  // nodes were all unconnected (for example every kept node an asset), while edges were loaded.
+  const pos = new Map(ids.map((id, i) => [id, i] as const));
+  const adj = new Map<string, string[]>();
+  for (const ed of edges) {
+    (adj.get(ed.source) ?? adj.set(ed.source, []).get(ed.source)!).push(ed.target);
+    (adj.get(ed.target) ?? adj.set(ed.target, []).get(ed.target)!).push(ed.source);
+  }
+  const keep = new Set<string>();
+  const kept: string[] = [];
+  const take = (id: string) => {
+    keep.add(id);
+    kept.push(id);
+  };
+  for (const seed of ids) {
+    // A lone seed would add a node that draws no edge: only start a new one with room for a pair.
+    if (kept.length >= cap || (kept.length > 0 && cap - kept.length < 2)) break;
+    if (keep.has(seed)) continue;
+    take(seed);
+    for (let head = kept.length - 1; head < kept.length && kept.length < cap; head++) {
+      const next = [...new Set(adj.get(kept[head]) ?? [])]
+        .filter((n) => !keep.has(n))
+        .sort((a, b) => (pos.get(a) ?? 0) - (pos.get(b) ?? 0));
+      for (const n of next) {
+        if (kept.length >= cap) break;
+        take(n);
+      }
+    }
+  }
   const drawn = edges.filter((e) => keep.has(e.source) && keep.has(e.target));
   return {
     nodeIds: kept,

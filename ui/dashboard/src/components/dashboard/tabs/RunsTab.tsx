@@ -18,7 +18,7 @@ import type { Tab } from '../Sidebar';
 import type { DetailView, RunAction, RunSort, StatusFilter, ValidationState, ReplayResult } from './runs/types';
 import { buildActionMeta } from './runs/actionMeta';
 import { useRunSearch } from './runs/useRunSearch';
-import { replayReportCounts } from './runs/replayReport';
+import { isReplayAction, replayActionErrorText, replayActionFlash } from './runs/replayOutcome';
 import RunFilters from './runs/RunFilters';
 import RunList from './runs/RunList';
 import RunInspector, { type SecretsState, type ChildrenState, type ForensicsState } from './runs/RunInspector';
@@ -291,30 +291,32 @@ export default function RunsTab({
         setReplayResult({ runId: run.run_id, result: r });
         setSelected(run);
         setDetailView('replay');
-        onFlash('success', `Forensic replay ${r.status} (id: ${r.replay_id.slice(0, 10)}…)`);
+        const f = replayActionFlash(action, r);
+        onFlash(f.tone, f.text);
       } else if (action === 'dry-run') {
         const res = await api.dryRunReplay(run.run_id);
         const r = res.result as unknown as ReplayResult;
         setReplayResult({ runId: run.run_id, result: r });
         setSelected(run);
         setDetailView('replay');
-        const blocked = replayReportCounts(r.dry_run_report).denied;
-        onFlash(blocked > 0 ? 'error' : 'success', `Dry-run: ${blocked} tool(s) would be denied`);
+        const f = replayActionFlash(action, r);
+        onFlash(f.tone, f.text);
       } else if (action === 'semantic') {
         const res = await api.semanticReplay(run.run_id);
         const r = res.result as unknown as ReplayResult;
         setReplayResult({ runId: run.run_id, result: r });
         setSelected(run);
         setDetailView('replay');
-        const score = r.similarity_score != null ? `${(r.similarity_score * 100).toFixed(1)}%` : '—';
-        onFlash('success', `Semantic analysis complete — similarity: ${score}`);
+        const f = replayActionFlash(action, r);
+        onFlash(f.tone, f.text);
       } else if (action === 'exact') {
         const res = await api.exactReplay(run.run_id);
         const r = res.result as unknown as ReplayResult;
         setReplayResult({ runId: run.run_id, result: r });
         setSelected(run);
         setDetailView('replay');
-        onFlash(r.exact_eligible ? 'success' : 'error', `Exact eligibility: ${r.exact_eligible ? '✓ eligible' : '✗ not eligible'}`);
+        const f = replayActionFlash(action, r);
+        onFlash(f.tone, f.text);
       } else if (action === 'redact') {
         const res = await api.redact(run.run_id);
         setSecretsState(null);
@@ -331,7 +333,10 @@ export default function RunsTab({
       }
       setActionTarget(null);
     } catch (e) {
-      onFlash('error', `${action} failed: ${(e as Error).message}`);
+      // A replay that outlived the console's deadline may still be running on the server.
+      onFlash('error', isReplayAction(action)
+        ? replayActionErrorText(action, e)
+        : `${action} failed: ${(e as Error).message}`);
     } finally {
       setActionBusy(false);
     }

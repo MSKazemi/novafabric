@@ -455,6 +455,12 @@ URL (`view=replay-modes`), so a link opens on the same report.
   same confirm dialog as the run's row buttons, and the result opens in the *Replay result*
   view. Their routes need the `admin` scope (`operate` for the dry-run); for a credential
   that lacks it the button is disabled and says which scope it needs and which it holds.
+  The toast after such a replay follows its outcome (works today): success only for a
+  completed result (`success`; a dry-run with no denied tool; a scored semantic replay; an
+  eligible exact check), an error for `failure`, `aborted`, a refusal, a `200` body of
+  `{"ok": false}` or a semantic replay with no score. The console waits up to 300 s for an
+  answer; past that it says the request timed out and that the replay may still be running
+  on the server, not that it failed.
 - **Mocked — permissive** follows `nova replay --help`: a model call with no recorded
   response gets an empty reply, unsupported model surfaces run live. The report's
   *not servable* count covers both cases and does not split them, so the card names both.
@@ -1491,6 +1497,7 @@ The current diff workflow has six friction steps: find run A in the Runs tab, co
 - **First divergence announced.** When a comparison loads, screen readers hear where the runs first diverge (`First divergence is at step 1, a model call changed (response).`). **Go to first divergence** announces the pair it moves to.
 - **Swap.** The **Swap** button beside **Diff** exchanges run A and run B. If a comparison is on screen it is fetched again the other way round, so B→A results are never shown under A→B labels.
 - **N-run cards say what the server found.** With three to five runs, each card's badge comes from the same server verdict as this panel: `N differences`, `no differences` (only when the comparison was complete and found nothing), or `incomplete` (the engine skipped malformed record lines, the case where `nova diff --assert-no-regressions` exits 2). A card never says "identical". An open card also gives that pair's first divergence in `nova diff`'s words, `none in model or tool calls`, or `not derivable`.
+- **Refused or missing runs** *(works today)*. When the server refuses the comparison (HTTP 401 or 403) the Diff tab shows `Access refused (<server reason>)` and no aligned panel, diff or verdict; a 404 says a run in the pair was not found; a run list that cannot be loaded is reported with a **Retry** button instead of leaving the run picker empty. N-run cards word a refused pair the same way.
 - **Copy command** copies the equivalent `nova diff <run-a> <run-b>` (refs shell-quoted when needed). `nova diff` accepts a run id and looks it up in the default capsule store (`NOVAFABRIC_CAPSULE_DIR`, else `$NOVAFABRIC_HOME/capsules`). If `nova serve` reads another capsule directory, set that variable or pass the two capsule paths. Add `--output-format json` to get the report this panel reads.
 
 **Experimental (implemented, unreleased):** the Diff tab keeps run A and run B in the page URL as `?run_a=…&run_b=…` (run ids only, never a token). Picking a suggested pair or swapping is a history entry, so browser Back and Forward return to the earlier pair and drop the comparison of the other one; typing in a field updates the URL without adding history entries. An id with a path separator, a control character or over 200 characters is ignored. Not yet in the dashboard (**future design**, no target version): a single timeline of model and tool calls together, links from a pair to the run's event and evidence, a word-level comparison of message or argument content inside the pair detail, the aligned table for three or more runs (the N-run cards show the verdict and first divergence only) and an N-run (`?run_ids=…`) URL that follows the selection.

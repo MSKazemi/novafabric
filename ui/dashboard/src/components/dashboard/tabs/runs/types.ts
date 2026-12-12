@@ -36,6 +36,8 @@ export interface ReplayResult {
   tool_calls_mocked: number;
   exit_code?: number | null;
   error?: Record<string, unknown> | null;
+  /** Why the result is not a match, or why a semantic replay has no score (server text). */
+  divergence_reason?: string | null;
   dry_run_report?: string;
   // semantic-mode fields
   similarity_score?: number | null;

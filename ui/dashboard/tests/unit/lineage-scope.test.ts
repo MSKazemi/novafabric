@@ -92,6 +92,24 @@ describe('boundGraph', () => {
     expect(n.hops.get(b.nodeIds[1])).toBe(1);
   });
 
+  // #274: with equal degrees the old rule kept the 60 smallest ids, which here are all assets,
+  // so the graph drew no edge at all while 100 edges were loaded.
+  const pairs: ScopeEdge[] = Array.from({ length: 100 }, (_, i) => e(`p${i}`, `run:r${i}`, 'consumed', `asset:a${i}@1`));
+
+  it('draws edges when the best-ranked nodes would not touch each other', () => {
+    const b = boundGraph(pairs, 60);
+    expect(b.edges.length).toBeGreaterThan(0);
+    expect(b.nodeIds.length).toBeLessThanOrEqual(60);
+    const touched = new Set(b.edges.flatMap((x) => [x.source, x.target]));
+    expect(b.nodeIds.every((id) => touched.has(id))).toBe(true);
+    expect(b.hiddenNodes).toBe(b.totalNodes - b.nodeIds.length);
+    expect(b.hiddenEdges).toBe(pairs.length - b.edges.length);
+  });
+
+  it('is deterministic whatever the edge order when nodes are disconnected', () => {
+    expect(boundGraph([...pairs].reverse(), 60).nodeIds).toEqual(boundGraph(pairs, 60).nodeIds);
+  });
+
   it('treats a non-positive budget as one node, never zero or negative', () => {
     expect(boundGraph(star, 0).nodeIds).toHaveLength(1);
   });

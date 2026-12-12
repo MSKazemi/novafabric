@@ -18,6 +18,23 @@ import { runLabel, shortTs } from '../../../lib/runUtils';
 import { SuggestInput } from '../../ui/SuggestInput';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import { useDiffPairUrl } from '../../../lib/diffUrlState';
+import { refusalText } from '../../../lib/freshness';
+import { classifyRunLookupError } from '../../../lib/investigationContext';
+
+/**
+ * What a failed `/api/diff` request is shown as (issue #270). Only the
+ * HTTP status decides: a 401 or 403 reads "Access refused (<server reason>)", a 404
+ * says a run was not found, anything else passes the server's message through. A
+ * failure is never shown as an empty run list, an empty diff or "no differences".
+ */
+export function diffFailureMessage(e: unknown, what: string): string {
+  const { kind, detail } = classifyRunLookupError(e);
+  if (kind === 'denied') return refusalText(detail, what);
+  if (kind === 'not-found') {
+    return `Not found: a run in this comparison is not in the store (the ID may be stale or the capsule deleted), so nothing was compared. ${detail}`;
+  }
+  return detail;
+}
 
 function ExitDot({ exitCode }: { exitCode: number | null }) {
   const ok = exitCode === 0 || exitCode === null;
@@ -181,6 +198,9 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [runs, setRuns] = useState<RunSummary[] | null>(null);
+  // Why the run list could not be loaded (#270): shown instead of an empty picker.
+  const [runsError, setRunsError] = useState<string | null>(null);
+  const [runsTick, setRunsTick] = useState(0);
   const [capsuleA, setCapsuleA] = useState<FullCapsule | null>(null);
   const [capsuleB, setCapsuleB] = useState<FullCapsule | null>(null);
   const [traceExpanded, setTraceExpanded] = useState(false);
@@ -238,7 +258,9 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
         }
       }
     } catch (e) {
-      setError((e as Error).message);
+      // The report, aligned view and capsules were cleared above, so a refusal or a
+      // missing run is shown alone, never next to a diff or a verdict.
+      setError(diffFailureMessage(e, 'both runs'));
     } finally { setBusy(false); }
   }, []);
 
@@ -262,13 +284,14 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
         if (res.status === 'fulfilled') {
           return { ...item, busy: false, report: res.value.report, raw: res.value.raw, capsule: res.value.capsule };
         }
-        return { ...item, busy: false, error: (res.reason as Error).message };
+        return { ...item, busy: false, error: diffFailureMessage(res.reason, 'both runs') };
       });
     });
   }, []);
 
   useEffect(() => {
     setMultiResults(null);
+    setRunsError(null);
     api.listRuns().then(r => {
       const sorted = [...r.runs].sort((x, y) => (y.created_at ?? '').localeCompare(x.created_at ?? ''));
       setRuns(sorted);
@@ -289,10 +312,17 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
           return pairs.length > 0 ? pairs[0][0].run_id : (sorted[0]?.run_id ?? '');
         });
       }
-    }).catch(() => {});
-  // Re-run when the set of IDs changes (join gives a stable string key)
+    }).catch((e: unknown) => {
+      // A refused, expired or failed list load is said, never left as an empty
+      // picker (#270). A refusal also drops a list loaded before it.
+      // A 404 here is not "a run in this comparison", so only a refusal is reworded.
+      const { kind, detail } = classifyRunLookupError(e);
+      if (kind === 'denied') setRuns(null);
+      setRunsError(`Could not load the run list: ${kind === 'denied' ? refusalText(detail, 'the runs list') : detail}`);
+    });
+  // Re-run when the set of IDs changes (join gives a stable string key), or on Retry
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialIds?.join(','), runMultiDiff]);
+  }, [initialIds?.join(','), runMultiDiff, runsTick]);
 
   // Auto-fire the diff once both values are settled and autoRun is armed
   useEffect(() => {
@@ -412,6 +442,8 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
           </button>
         </div>
       </form>
+
+      {runsError && <ErrorBox message={runsError} onRetry={() => setRunsTick(t => t + 1)} />}
 
       {pairs.length > 0 && (
         <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4">

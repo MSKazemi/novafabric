@@ -51,6 +51,19 @@ test('swap is a history entry: Back restores the earlier pair, Forward the swapp
   await expect(page.getByLabel('Run B', { exact: true })).toHaveValue('run-001');
 });
 
+test('a refused comparison (403 on /api/diff) reads "Access refused", never an empty or identical diff', async ({ page }) => {
+  await mockApi(page, { '/api/diff': { status: 403, body: { detail: 'run belongs to another tenant' } } });
+  await gotoDashboard(page, 'run_a=run-001&run_b=run-002');
+
+  await expect(page.getByLabel('Run A', { exact: true })).toHaveValue('run-001');
+  await expect(
+    page.getByRole('alert').filter({ hasText: 'Access refused (run belongs to another tenant)' }),
+  ).toBeVisible();
+  await expect(page.getByTestId('aligned-diff')).toHaveCount(0);
+  await expect(page.locator('[data-verdict]')).toHaveCount(0);
+  await expect(page.getByText(/no differences|identical/i)).toHaveCount(0);
+});
+
 test('swapping writes the run ids to the URL query', async ({ page }) => {
   await mockApi(page, { '/api/diff': { body: diffBody('run-001', 'run-002') } });
   await gotoDashboard(page, 'tab=diff&run_a=run-001&run_b=run-002');

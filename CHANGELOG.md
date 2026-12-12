@@ -13,6 +13,17 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Changed
 
+- **Dashboard: a replay toast follows the replay's outcome (#269, works today).** The Runs tab
+  showed a success-toned toast for a failed or aborted forensic replay and for a semantic replay
+  with no score; now only a completed result gets one, and a `200` body of `{"ok": false}` is shown
+  as an error. Replay requests give up after 300 s and say the replay may still be running on the
+  server instead of calling it failed.
+
+- **Dashboard: the Diff tab says when a run is refused or missing (#270).** A 401 or 403 on
+  `/api/diff` now reads `Access refused (<server reason>)` with no diff or verdict on screen, a
+  404 says a run in the pair was not found, and a failed run-list load shows an error with Retry
+  instead of an empty run picker.
+
 - **IaC: contract tests for `object_storage_endpoint_url` (#238).** The module's `tofu test` now
   checks that the default renders nothing, a valid https endpoint appears only as a commented
   placeholder, and an endpoint with embedded credentials or plain http is refused.
@@ -29,6 +40,16 @@ longer forwards the submitting shell's environment (ADR-0270).
   commands quoted as `nova doctor --check-extras` prints them. On the Admin tab the panel takes
   focus when it appears and Escape returns focus to the `nova doctor` button. The a11y matrix
   now covers the panel at 390/768/1024/1440 px in light and dark themes and in forced colors.
+- **Dashboard: real-browser budget for the Lineage tab at 10,000 nodes (#274, experimental).**
+  The new `ui/dashboard/tests/e2e/lineage-budget.spec.ts`, in the `browser-gates` job, loads a
+  deterministic mocked store of 5,000 edges spanning 10,000 nodes. It checks that the explorer
+  states the true total, draws at most 240 nodes in the Graph, Table and Outline views, and does
+  not keep growing heap, DOM nodes or listeners across Lineage -> Registry switches. Counts only,
+  no timings. The element and heap budgets in `browser-budget.json` are provisional until a CI
+  run measures them. Interaction latency, frame rate and larger stores are not measured.
+- **Console: the unscoped Lineage graph draws edges again (#274).** When the best-ranked nodes by degree and id
+  did not touch each other (for example all assets), the graph drew no edge and said "No lineage edges yet" while
+  edges were loaded. `boundGraph` now walks outwards from the best-ranked node, so the nodes it keeps are connected.
 - **CI: second-run idempotence job for the Ansible role (#235, experimental).** The new
   `ansible-idempotence.yml` workflow runs `deploy/ansible/ci/idempotence.sh`, which applies
   `site.yml` twice to a systemd container and fails unless the second run's PLAY RECAP shows

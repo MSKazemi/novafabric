@@ -75,6 +75,12 @@ checked against a seeded plan), see [Synthetic workload and verification oracle]
   Runs list never shows tenant B's run, and that a direct link to B's run shows a not-found
   (404) or refused (403) state with none of B's data. It tests the dashboard's handling of
   those answers; the server-side tenant checks are covered by the API tests, not here.
+- **Lineage tab at 10,000 nodes** *(experimental, written for the same Chromium gate; not yet run)* —
+  `tests/e2e/lineage-budget.spec.ts` loads 5,000 mocked edges spanning 10,000 nodes and counts
+  drawn graph nodes, table rows, outline items, mounted elements, heap, and heap/node/listener
+  growth over tab switches; the explorer draws at most 240 nodes and states the 10,000 total.
+  Its element and heap budgets are provisional until a CI run measures them. INP, frame rate
+  and a 100,000-node store stay NOT_RUN.
 - **Interaction timing** *(NOT_RUN, not gated)* — INP, long tasks, frame rate, network
   bytes and graph rendering at 1,000 or more nodes are not measured.
 - **Postgres tier** — the `/v0` API's keyset path is exercised by the existing

@@ -58,6 +58,9 @@ export default defineConfig({
     'tenant-isolation.spec.ts',
     // #270: the Diff tab's run A and run B live in the URL; Back and Forward restore them.
     'dashboard-diff-url-state.spec.ts',
+    // #274: the Lineage tab at 10,000 nodes stays bounded in every view and states
+    // the true total; budgets in browser-budget.json (`lineage`, `lineageNavigation`).
+    'lineage-budget.spec.ts',
   ],
   timeout: 60_000,
   expect: { timeout: 10_000 },

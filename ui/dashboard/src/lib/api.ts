@@ -339,6 +339,10 @@ export const SERVE_DEADLINE_MS = 30_000;
 // The token check reads /api/runs, which on a large store with no run cache reads every
 // capsule before answering. Such a server is slow, not gone, so it gets longer.
 export const TOKEN_CHECK_DEADLINE_MS = 300_000;
+// A replay POST answers only when the server-side replay has finished (#269). A
+// forensic replay re-runs the workload, so it gets the slow-server bound, not the
+// probe one. Giving up here does not stop the replay on the server.
+export const REPLAY_DEADLINE_MS = 300_000;
 
 export class ServeTimeoutError extends Error {
   constructor(ms: number = SERVE_DEADLINE_MS) {
@@ -457,13 +461,14 @@ async function request<T>(
   return res.json() as Promise<T>;
 }
 
-async function postJson<T>(path: string, body: unknown): Promise<T> {
+async function postJson<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
   const { token, base } = getCfg();
   if (!token) throw new ServeApiError(401, 'no token configured — connect first');
   const res = await fetch(`${base}${path}`, withBearer(token, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
+    signal,
   }));
   if (res.status === 401) {
     clearConnection();
@@ -478,6 +483,33 @@ async function postJson<T>(path: string, body: unknown): Promise<T> {
     throw new ServeApiError(res.status, message);
   }
   return res.json() as Promise<T>;
+}
+
+/** A replay POST's answer once it has been checked: always `ok: true` with a result. */
+export interface ReplayPostResponse {
+  ok: true;
+  result: Record<string, unknown>;
+}
+
+/**
+ * POST a replay under REPLAY_DEADLINE_MS (#269). A 200 body of `{ ok: false, error }`
+ * is a refusal, not a result, and rejects with the server's reason, as the replay
+ * workspace already reads it; so does a body without a result object. Past the
+ * deadline it rejects with ServeTimeoutError, which says nothing about the replay
+ * itself: it may still be running on the server.
+ */
+async function postReplay(path: string, confirmed: boolean): Promise<ReplayPostResponse> {
+  const body = await withDeadline(
+    signal => postJson<unknown>(path, { confirmed }, signal),
+    REPLAY_DEADLINE_MS,
+  );
+  const b = body && typeof body === 'object' ? (body as Record<string, unknown>) : null;
+  if (b?.ok === false) throw new ServeApiError(200, bodyMessage(b, 'the server answered ok: false'));
+  const result = b?.result;
+  if (!result || typeof result !== 'object' || Array.isArray(result)) {
+    throw new ServeApiError(200, 'the server sent no replay result');
+  }
+  return { ok: true, result: result as Record<string, unknown> };
 }
 
 /** ADR-0239 evidence-cart export result (experimental). */
@@ -1750,27 +1782,15 @@ export const api = {
       { ...opts, confirmed },
     ),
   forensicReplay: (run_id: string, confirmed = true) =>
-    postJson<{ ok: boolean; result: Record<string, unknown> }>(
-      `/api/runs/${encodeURIComponent(run_id)}/replay/forensic`,
-      { confirmed },
-    ),
+    postReplay(`/api/runs/${encodeURIComponent(run_id)}/replay/forensic`, confirmed),
   dryRunReplay: (run_id: string, confirmed = true) =>
-    postJson<{ ok: boolean; result: Record<string, unknown> }>(
-      `/api/runs/${encodeURIComponent(run_id)}/replay/dry-run`,
-      { confirmed },
-    ),
+    postReplay(`/api/runs/${encodeURIComponent(run_id)}/replay/dry-run`, confirmed),
   semanticReplay: (run_id: string, confirmed = true) =>
-    postJson<{ ok: boolean; result: Record<string, unknown> }>(
-      `/api/runs/${encodeURIComponent(run_id)}/replay/semantic`,
-      { confirmed },
-    ),
+    postReplay(`/api/runs/${encodeURIComponent(run_id)}/replay/semantic`, confirmed),
   getReplayability: (run_id: string) =>
     request<ReplayabilityView>(`/api/runs/${encodeURIComponent(run_id)}/replayability`),
   exactReplay: (run_id: string, confirmed = true) =>
-    postJson<{ ok: boolean; result: Record<string, unknown> }>(
-      `/api/runs/${encodeURIComponent(run_id)}/replay/exact`,
-      { confirmed },
-    ),
+    postReplay(`/api/runs/${encodeURIComponent(run_id)}/replay/exact`, confirmed),
   redact: (run_id: string, confirmed = true) =>
     postJson<{ ok: boolean; findings_count: number; proof_path: string }>(
       `/api/runs/${encodeURIComponent(run_id)}/redact`,

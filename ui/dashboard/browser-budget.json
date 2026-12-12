@@ -1,12 +1,15 @@
 {
-  "_about": "Real-browser budgets for the embedded dashboard (issue #261, second slice), checked by tests/e2e/browser-budget.spec.ts (playwright.gates.config.ts) in the `browser-gates` job of .github/workflows/ci.yml. Chromium only (Playwright's bundled build, pinned by package-lock.json). Every number is a count or a byte size read after a forced garbage collection (CDP HeapProfiler.collectGarbage, then Performance.getMetrics) or from the live DOM; nothing here is a wall-clock time. A failure names the metric, the measured value and the budget below. Raise a number only in the PR that needs it, and say why.",
+  "_about": "Real-browser budgets for the embedded dashboard (issue #261, second slice), checked by tests/e2e/browser-budget.spec.ts and, for the Lineage tab (issue #274), tests/e2e/lineage-budget.spec.ts (playwright.gates.config.ts) in the `browser-gates` job of .github/workflows/ci.yml. Chromium only (Playwright's bundled build, pinned by package-lock.json). Every number is a count or a byte size read after a forced garbage collection (CDP HeapProfiler.collectGarbage, then Performance.getMetrics) or from the live DOM; nothing here is a wall-clock time. A failure names the metric, the measured value and the budget below. Raise a number only in the PR that needs it, and say why.",
   "_measured": "Baseline: one local run of `npm run test:browser-gates` on 2026-12-02 (Linux x86-64, Node 24.21.0, @playwright/test 1.65.1, Chrome Headless Shell 159.0.8154.6, production build of this tree). Each budget is about 25% above the largest value measured, rounded up. Exceptions: maxRenderedEventRows is the code's own bound (two EVENT_PAGE pages of 200), not a measurement; heap growth is 2,000,000 bytes (about 2.5x the one laptop measurement of 788,360) because a single laptop run says little about the spread of a heap delta on a CI runner — tighten it once several CI runs have reported; and the DOM-node and listener growth metrics, whose baseline is near zero, carry a floor instead (200 nodes, 20 listeners). All three growth budgets are far below what one Runs tab left in memory per switch would add (a mounted Runs tab is about 1,100 elements). Every CI run writes its own values to the job summary and the `dashboard-browser-budget` artifact; when the runner's values differ, re-baseline from them.",
   "fixture": {
     "_about": "Synthetic, public-safe data generated in tests/e2e/fixtures/scale.ts. The server is mocked by Playwright route interception; no nova serve process runs.",
     "serverRunTotal": 100000,
     "runPageSize": 50,
     "eventsInOneCapsule": 5000,
-    "navigationCycles": 10
+    "navigationCycles": 10,
+    "_lineage": "Issue #274, tests/e2e/lineage-budget.spec.ts: a lineage store of lineageEdgeLimit edges spanning lineageNodeTotal distinct nodes (disjoint pairs; lineageEdges in fixtures/scale.ts). lineageEdgeLimit is the largest 'Show' option of the Lineage tab (LIMIT_OPTIONS in LineageTab.tsx), so this is the most nodes the tab can load at once.",
+    "lineageNodeTotal": 10000,
+    "lineageEdgeLimit": 5000
   },
   "baseline": {
     "runsList": {
@@ -43,6 +46,23 @@
       "_about": "Runs -> Registry -> Runs, loading three extra run pages on every visit. Growth is measured between the end of the warm-up (2 cycles) and the end of 10 more cycles; a component tree that is not released on unmount grows every number here once per cycle.",
       "jsHeapUsedBytes": 8730000,
       "jsHeapGrowthBytes": 2000000,
+      "domNodeGrowth": 200,
+      "jsEventListenerGrowth": 20
+    },
+    "lineage": {
+      "_about": "Lineage tab (issue #274) with all 5,000 edges / 10,000 nodes loaded, after 'Show more' up to the explorer's ceiling, in the Graph, Table and Outline views; maxMountedElements is the largest of the three. The three node and row counts are the code's own bound (ENTITY_NODE_CEILING = 240 in src/lib/lineageScope.ts), not a measurement.",
+      "_provisional": "maxMountedElements and jsHeapUsedBytes are NOT measured yet: they were set by hand on 2026-12-12 from an estimate (about 4,300 elements at 240 drawn graph nodes; the 5,000-edge page plus the Runs-tab heap baseline), with about 2x headroom, so they catch a view that renders every node (10,000 nodes are tens of thousands of elements) rather than small drift. There is no baseline entry for them. Re-baseline from the first CI run's job summary, as for the other budgets, and remove this note.",
+      "maxDrawnGraphNodes": 240,
+      "maxNodeTableRows": 240,
+      "maxOutlineItems": 240,
+      "maxMountedElements": 8000,
+      "jsHeapUsedBytes": 32000000
+    },
+    "lineageNavigation": {
+      "_about": "Lineage -> Registry -> Lineage, raising 'Show' to all 5,000 edges (10,000 nodes) on every visit. Growth is measured between the end of the warm-up (2 cycles) and the end of navigationCycles more; a Lineage tab that is not released on unmount would retain its loaded edges (several MB) once per cycle.",
+      "_provisional": "NOT measured yet (set by hand on 2026-12-12): heap growth is 4,000,000 bytes, twice the Runs navigation budget because each visit parses a 5,000-edge page; node and listener growth reuse the Runs floors. Re-baseline from the first CI run and remove this note.",
+      "jsHeapUsedBytes": 32000000,
+      "jsHeapGrowthBytes": 4000000,
       "domNodeGrowth": 200,
       "jsEventListenerGrowth": 20
     }
