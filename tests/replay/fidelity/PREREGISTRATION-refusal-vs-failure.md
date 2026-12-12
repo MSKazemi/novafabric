@@ -63,3 +63,51 @@ verdict set is unchanged.
 Synthetic observation pairs only for R1/F1-F3; no real engine failure is induced here. The
 corpus S9 is the only real pre-execution refusal. This does not say the engine's refusal is
 *correct* for any capsule, only that the harness no longer scores a post-start failure as one.
+
+## Amendment, 2026-12-12 — a registered falsifier fired (S2); owner chose a distinct verdict
+
+Written after running the strict rule once against the corpus and **before** the code below
+exists. The measurement that triggered it: with the strict rule, `S2` (record.tool at the
+standard capture level, registered `refused`) scored `diverged`. Its replay observation, from
+the harness-owned marker file: `started=True`, `finished=False`, `exit_code=None`, no output,
+no live activity. The engine's own report: `status: failure`, `exit_code: 1`,
+`model_calls_mocked: 2` of `model_calls_recorded: 2`, divergence `tool_result_not_servable`.
+So S2 is a **mid-run engine refusal**: the workload started, both recorded model calls were
+served, then the engine refused the unservable tool call. It is not a pre-execution refusal;
+only S9 is. The earlier headline "2 correctly refused" therefore counted one of each.
+
+The original rule is not edited above. Owner decision (asked 2026-12-12, answer "add a
+distinct verdict"): the harness gets a sixth verdict, `refused-mid-run`.
+
+### Amended rule (test-harness classifier; engine, schema, CLI and interfaces untouched)
+
+No live activity, outcome not reproduced and the report does not claim success, then:
+
+| replay | the report names a refusal (a divergence kind containing `not_servable`) | verdict |
+|---|---|---|
+| never started | either | `refused` |
+| started | yes | `refused-mid-run` |
+| started | no | `diverged` |
+
+### Added controls
+
+| id | replay observation | report | expected |
+|---|---|---|---|
+| M1 | started, not finished, no exit code, no output | failure + `tool_result_not_servable` | `refused-mid-run` |
+| M2 | M1 but the report claims success | success + `tool_result_not_servable` | `diverged` |
+| M3 | never started | failure + `tool_result_not_servable` | `refused` |
+| M4 | F1 (non-zero exit, finished) | failure, no refusal divergence | `diverged` |
+
+Corpus: `S2` is registered `{refused-mid-run}`; `S9` stays `{live-reported, refused}` and must
+still be `refused` with `started=False`. The per-surface report gains a `refused_mid_run`
+count and headline class beside `correctly_refused`, so a mid-run refusal is not counted as a
+pre-execution one. Evidence generated before this amendment records S2 as `refused`; it is left
+unchanged and is not re-scored. A report regenerated from a fresh session must show the headline
+split `1 correctly refused` + `1 refused mid-run`, otherwise this amendment is wrong.
+
+### Falsifiers added
+
+- A fresh session whose S2 is not `refused-mid-run`, or S9 not `refused`.
+- Any scenario other than S2 changing verdict class against its registration.
+- A mid-run refusal verdict for a replay whose report claims success, or whose divergences name
+  no refusal.
