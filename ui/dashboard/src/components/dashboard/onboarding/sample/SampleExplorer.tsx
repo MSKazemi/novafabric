@@ -54,7 +54,7 @@ function RunDetail({ run, headingId }: { run: SampleRun; headingId: string }) {
         </dd>
       </dl>
 
-      <div className="overflow-x-auto">
+      <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Sample model calls">
         <table className="w-full min-w-[28rem] border-collapse text-xs">
           <caption className="mb-1 text-left text-xs font-medium text-[var(--color-text)]">
             Model calls in {run.id} (sample)
@@ -82,7 +82,7 @@ function RunDetail({ run, headingId }: { run: SampleRun; headingId: string }) {
         </table>
       </div>
 
-      <div className="overflow-x-auto">
+      <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Sample tool calls">
         <table className="w-full min-w-[28rem] border-collapse text-xs">
           <caption className="mb-1 text-left text-xs font-medium text-[var(--color-text)]">
             Tool calls in {run.id} (sample)
@@ -159,7 +159,10 @@ export default function SampleExplorer({ onExit }: SampleExplorerProps) {
         </button>
       </section>
 
-      <div className="grid gap-4 p-3 sm:p-4 md:grid-cols-[minmax(0,16rem)_minmax(0,1fr)]">
+      {/* grid-cols-1 (minmax(0,1fr)), not an implicit auto column: the call tables' 28rem
+          minimum would otherwise widen the column past a 390px screen instead of scrolling
+          inside their own overflow box. */}
+      <div className="grid grid-cols-1 gap-4 p-3 sm:p-4 md:grid-cols-[minmax(0,16rem)_minmax(0,1fr)]">
         <section aria-labelledby={ids.runs} className="space-y-2">
           <h3 id={ids.runs} className="text-sm font-medium text-[var(--color-text)]">Sample runs</h3>
           <ul className="space-y-1" data-testid="sample-run-list">

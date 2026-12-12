@@ -143,35 +143,46 @@ export function ForensicResultPane({ result }: { result: ReplayResult }) {
 }
 
 export function SemanticResultPane({ result }: { result: ReplayResult }) {
-  const score = result.similarity_score ?? 0;
-  const pct = Math.round(score * 100);
-  const tone = pct >= 80 ? 'success' : pct >= 50 ? 'pending' : 'failure';
+  // #269: a result without a score measured nothing. It used to be drawn as 0%
+  // ("High variation"); now it says no score was recorded, in a neutral tone.
+  const score = typeof result.similarity_score === 'number' ? result.similarity_score : null;
+  const pct = score === null ? null : Math.round(score * 100);
+  const why = typeof result.divergence_reason === 'string' ? result.divergence_reason.trim() : '';
+  const tone = pct === null ? 'none' : pct >= 80 ? 'success' : pct >= 50 ? 'pending' : 'failure';
   const toneColor = tone === 'success'
     ? 'text-[var(--color-status-success)]'
     : tone === 'pending'
     ? 'text-[var(--color-status-pending)]'
-    : 'text-[var(--color-status-failure)]';
+    : tone === 'failure'
+    ? 'text-[var(--color-status-failure)]'
+    : 'text-[var(--color-text-muted)]';
   const toneBorder = tone === 'success'
     ? 'border-[color-mix(in_oklab,var(--color-status-success)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-success)_6%,transparent)]'
     : tone === 'pending'
     ? 'border-[color-mix(in_oklab,var(--color-status-pending)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-pending)_6%,transparent)]'
-    : 'border-[color-mix(in_oklab,var(--color-status-failure)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-failure)_6%,transparent)]';
+    : tone === 'failure'
+    ? 'border-[color-mix(in_oklab,var(--color-status-failure)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-failure)_6%,transparent)]'
+    : 'border-[var(--color-border)] bg-[var(--color-bg-raised)]';
 
   return (
     <div className="space-y-4">
       <div className={clsx('rounded-lg border p-4', toneBorder)}>
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <span className={clsx('text-2xl font-mono font-bold', toneColor)}>{pct}%</span>
+            <span className={clsx('text-2xl font-mono font-bold', toneColor)}>{pct === null ? 'No score' : `${pct}%`}</span>
             <span className="text-xs text-[var(--color-text-faint)] font-mono uppercase tracking-wider">semantic similarity</span>
           </div>
           <span className="text-xs text-[var(--color-text-faint)] font-mono">{result.duration_ms} ms</span>
         </div>
         <p className="mt-2 text-xs text-[var(--color-text-muted)]">
-          Average pairwise similarity across {result.model_calls_mocked} model call response{result.model_calls_mocked === 1 ? '' : 's'}.
-          {pct >= 80 ? ' High consistency — outputs are semantically stable.'
-            : pct >= 50 ? ' Moderate variation — some responses differ in meaning.'
-            : ' High variation — outputs diverge significantly across calls.'}
+          {pct === null
+            ? `The server recorded no similarity score${why ? ` (${why})` : ''}, so this replay makes no claim about consistency.`
+            : <>
+              Average pairwise similarity across {result.model_calls_mocked} model call response{result.model_calls_mocked === 1 ? '' : 's'}.
+              {pct >= 80 ? ' High consistency — outputs are semantically stable.'
+                : pct >= 50 ? ' Moderate variation — some responses differ in meaning.'
+                : ' High variation — outputs diverge significantly across calls.'}
+            </>}
         </p>
         {result.matched_run_id && (
           <p className="mt-1 text-[10px] font-mono text-[var(--color-text-faint)] break-all">
@@ -180,7 +191,8 @@ export function SemanticResultPane({ result }: { result: ReplayResult }) {
         )}
       </div>
 
-      {/* Similarity gauge */}
+      {/* Similarity gauge: only for a recorded score */}
+      {pct !== null && (
       <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4">
         <h4 className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-mono mb-3">Similarity gauge</h4>
         <div className="relative h-3 rounded-full bg-[var(--color-bg-sunken)] overflow-hidden">
@@ -193,6 +205,7 @@ export function SemanticResultPane({ result }: { result: ReplayResult }) {
           <span>0%</span><span>50%</span><span>100%</span>
         </div>
       </div>
+      )}
 
       <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4">
         <h4 className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-mono mb-2">Replay metadata</h4>

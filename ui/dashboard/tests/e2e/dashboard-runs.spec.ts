@@ -6,11 +6,13 @@
  * `/api/runs/search`, whose `total_approx` drives both affordances asserted
  * here (the list header counter and the shared `TruncationNotice` footer).
  */
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
+import { REPLAY_DEADLINE_MS } from '../../src/lib/api';
 import {
   mockApi,
   gotoDashboard,
   makeRun,
+  nav,
   runSearchPage,
   revealTab,
   tabButton,
@@ -113,5 +115,129 @@ test.describe('error resilience (journey 7)', () => {
 
     await expect(page.getByText('python job_1.py')).toBeVisible();
     await expect(tabButton(page, 'Runs')).toHaveAttribute('aria-current', 'page');
+  });
+});
+
+/**
+ * #269 — replay error states through the real Runs tab. The toast follows the
+ * replay's outcome: never a success toast for a refused, denied, timed-out or
+ * unscored replay, and a 401/403 reads as a refusal, not as a replay that ran.
+ * Only the replay POST paths `src/lib/api.ts` calls are mocked.
+ */
+test.describe('replay error states (#269)', () => {
+  const RUN = 'run-001';
+  const FORENSIC = `/api/runs/${RUN}/replay/forensic`;
+  const SEMANTIC = `/api/runs/${RUN}/replay/semantic`;
+  const capsule = {
+    run_id: RUN, capsule_path: `/capsules/${RUN}`, manifest: { run_id: RUN },
+    trace: [], model_calls: [], tool_calls: [], lineage: [], assets: [], inputs: [], outputs: [],
+  };
+
+  /** The toast container renders each toast as a button named "<Tone>: <text>". */
+  const successToasts = (page: Page) => page.getByRole('button', { name: /^Success:/ });
+
+  /** Open run-001 by deep link, start one replay mode from its row, and confirm it. */
+  async function confirmReplay(page: Page, mode: RegExp, dialogTitle: string, confirmLabel: string) {
+    await gotoDashboard(page, `tab=runs&run=${RUN}`);
+    // The selected row shows its actions; scope to that row so no other "replay" control matches.
+    const row = page.locator(`[data-run-row="${RUN}"]`).locator('xpath=..');
+    await row.getByRole('button', { name: mode }).click();
+    const dialog = page.getByRole('dialog', { name: dialogTitle });
+    await dialog.getByRole('button', { name: confirmLabel, exact: true }).click();
+  }
+
+  test('a 200 body of ok:false is an error toast, never a success toast or a result pane', async ({ page }) => {
+    await mockApi(page, {
+      [`/api/runs/${RUN}`]: { body: capsule },
+      [FORENSIC]: { body: { ok: false, error: 'replay denied by policy' } },
+    });
+    await confirmReplay(page, /^replay$/i, 'Run forensic replay', 'Run forensic replay');
+
+    await expect(page.getByRole('button', { name: /^Error: Forensic replay failed: replay denied by policy/ })).toBeVisible();
+    await expect(successToasts(page)).toHaveCount(0);
+    await expect(page.getByText(/✓\s*success/)).toHaveCount(0);
+  });
+
+  test('a 403 on the replay POST reads as a refusal by the server, not a replay that ran', async ({ page }) => {
+    await mockApi(page, {
+      [`/api/runs/${RUN}`]: { body: capsule },
+      [FORENSIC]: { status: 403, body: { detail: 'replay is disabled for this token' } },
+    });
+    await confirmReplay(page, /^replay$/i, 'Run forensic replay', 'Run forensic replay');
+
+    const toast = page.getByRole('button', {
+      name: /^Error: Forensic replay refused by the server \(HTTP 403\): replay is disabled for this token/,
+    });
+    await expect(toast).toBeVisible();
+    await expect(toast).not.toContainText(/failed|success/i);
+    await expect(successToasts(page)).toHaveCount(0);
+    // A 403 keeps the session: the shell is still there.
+    await expect(nav(page)).toBeVisible();
+  });
+
+  test('a 401 mid-flight drops to the connect screen and never claims the replay ran', async ({ page }) => {
+    await mockApi(page, {
+      [`/api/runs/${RUN}`]: { body: capsule },
+      [FORENSIC]: { status: 401, body: { detail: 'token revoked' } },
+    });
+    await confirmReplay(page, /^replay$/i, 'Run forensic replay', 'Run forensic replay');
+
+    await expect(page.getByText('Session expired — please reconnect with the current token.')).toBeVisible();
+    await expect(page.getByRole('button', { name: /^Error: Forensic replay refused by the server \(HTTP 401\)/ })).toBeVisible();
+    await expect(successToasts(page)).toHaveCount(0);
+  });
+
+  test('a replay POST that never answers says "timed out in the console" after the deadline, not "failed"', async ({ page }) => {
+    // Fake timers so the 300 s deadline (REPLAY_DEADLINE_MS) can be reached without waiting it out.
+    await page.clock.install();
+    await mockApi(page, { [`/api/runs/${RUN}`]: { body: capsule } });
+    // Registered after mockApi, so it wins for this path: the request is held, never answered.
+    await page.route((url) => url.pathname === FORENSIC, () => { /* never answers */ });
+    const sent = page.waitForRequest((req) => new URL(req.url()).pathname === FORENSIC);
+    await confirmReplay(page, /^replay$/i, 'Run forensic replay', 'Run forensic replay');
+    await sent;
+
+    // Before the deadline: still waiting, and no outcome is claimed either way.
+    await expect(page.getByRole('dialog', { name: 'Run forensic replay' }).getByRole('button', { name: /Working…/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: /^(Success|Error): Forensic replay/ })).toHaveCount(0);
+
+    await page.clock.fastForward(REPLAY_DEADLINE_MS);
+
+    const toast = page.getByRole('button', {
+      name: /^Error: Forensic replay timed out in the console \(the server did not answer within 300 s\)/,
+    });
+    await expect(toast).toBeVisible();
+    await expect(toast).toContainText('may still be running on the server');
+    await expect(toast).not.toContainText(/failed/i);
+    await expect(successToasts(page)).toHaveCount(0);
+  });
+
+  test('a completed semantic replay with no similarity score is not shown as passing or as 0%', async ({ page }) => {
+    await mockApi(page, {
+      [`/api/runs/${RUN}`]: { body: capsule },
+      [SEMANTIC]: {
+        body: {
+          ok: true,
+          result: {
+            replay_id: 'rp-sem-0001', replay_of_run_id: RUN, mode: 'semantic', status: 'success',
+            start_time: '2026-07-21T10:00:00Z', end_time: '2026-07-21T10:00:01Z', duration_ms: 12,
+            policy_flags_used: [], env_warnings: [], model_calls_mocked: 0, tool_calls_mocked: 0,
+            similarity_score: null, divergence_reason: 'no model calls to compare',
+          },
+        },
+      },
+    });
+    await confirmReplay(page, /^semantic$/i, 'Semantic similarity analysis', 'Run semantic analysis');
+
+    await expect(page.getByRole('button', {
+      name: /^Error: Semantic replay: no similarity score — no model calls to compare/,
+    })).toBeVisible();
+    await expect(successToasts(page)).toHaveCount(0);
+
+    // The result pane says no score was recorded; it never draws a missing score as 0%.
+    await expect(page.getByText('No score', { exact: true })).toBeVisible();
+    await expect(page.getByText(/recorded no similarity score \(no model calls to compare\)/)).toBeVisible();
+    await expect(page.getByText(/semantically stable|Moderate variation|High variation/)).toHaveCount(0);
+    await expect(page.getByText('Similarity gauge')).toHaveCount(0);
   });
 });

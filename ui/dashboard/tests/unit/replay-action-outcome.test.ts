@@ -133,9 +133,19 @@ describe('replayActionErrorText', () => {
   });
 
   it('any other error is reported as a failure with its message', () => {
-    const text = replayActionErrorText('semantic', Object.assign(new Error('replay refused'), { status: 403 }));
-    expect(text).toContain('failed');
-    expect(text).toContain('replay refused');
+    const text = replayActionErrorText('semantic', Object.assign(new Error('engine crashed'), { status: 500 }));
+    expect(text).toBe('Semantic replay failed: engine crashed');
+  });
+
+  it.each([403, 401] as const)('a %i is a refusal by the server, never "failed"', status => {
+    const text = replayActionErrorText('replay', Object.assign(new Error('replay is disabled for this token'), { status }));
+    expect(text).toBe(`Forensic replay refused by the server (HTTP ${status}): replay is disabled for this token`);
+    expect(text).not.toMatch(/failed|success/i);
+  });
+
+  it('a 200 body of ok:false is not a refusal by status: it keeps the server reason', () => {
+    const text = replayActionErrorText('replay', Object.assign(new Error('replay denied by policy'), { status: 200 }));
+    expect(text).toBe('Forensic replay failed: replay denied by policy');
   });
 
   it('a cancelled request is not called a timeout', () => {
