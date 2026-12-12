@@ -58,6 +58,19 @@ export function diffHref(runIds: string[]): string {
 }
 
 /** Deterministic, timezone-explicit rendering of an ISO time (UTC). */
+/**
+ * Why nothing is shown for a run that could not be loaded. A refusal is worded as a refusal
+ * (the run may well exist), a 404 as missing, and anything else as unknown: the old text
+ * guessed "deleted" for every failure, including a 403.
+ */
+export function runLoadFailureReason(httpStatus: number | null): string {
+  if (httpStatus === 401 || httpStatus === 403) {
+    return 'the server refused access to this run, so it is not known whether it exists.';
+  }
+  if (httpStatus === 404) return 'the server has no run with this id (it may have been deleted).';
+  return 'the server did not answer with this run, so its state is unknown.';
+}
+
 export function formatAt(iso: string): string {
   const ms = Date.parse(iso);
   if (Number.isNaN(ms)) return iso;
@@ -196,7 +209,7 @@ export default function TriagePanel({ model, onClose, loadRun = api.getRun, onIn
                     {s.state === 'error' && (
                       <p className="text-[var(--color-status-failure)]">
                         Could not load this run{s.httpStatus ? ` (HTTP ${s.httpStatus})` : ''}: {s.message}. Nothing is shown
-                        in its place — it may have been deleted, or this credential may not be allowed to read it.
+                        in its place — {runLoadFailureReason(s.httpStatus)}
                       </p>
                     )}
                     {s.state === 'ok' && (

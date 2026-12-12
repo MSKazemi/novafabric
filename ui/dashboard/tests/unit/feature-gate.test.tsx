@@ -218,13 +218,29 @@ describe('the gate tables match what the server and the CLI really have', () => 
         if (!def) continue;
         matched = true;
         const rest = words.slice(n);
-        const flags = new Set(def.fields.filter((f) => !f.positional).map((f) => f.flag ?? `--${f.key}`));
-        const placeholders = rest.filter((w) => /^[A-Z][A-Z_]*$/.test(w));
+        const flags = new Map(def.fields.filter((f) => !f.positional).map((f) => [f.flag ?? `--${f.key}`, f]));
+        const isPlaceholder = (w: string | undefined) => w !== undefined && /^[A-Z][A-Z_]*$/.test(w);
         const positionals = def.fields.filter((f) => f.positional).length;
-        for (const w of rest) {
-          if (w.startsWith('-') ? !flags.has(w) : !/^[A-Z][A-Z_]*$/.test(w)) offenders.push(`${g.cli}: ${w}`);
+        let placeholders = 0;
+        for (let i = 0; i < rest.length; i++) {
+          const w = rest[i];
+          if (!w.startsWith('-')) {
+            if (isPlaceholder(w)) placeholders++;
+            else offenders.push(`${g.cli}: ${w}`);
+            continue;
+          }
+          const flag = flags.get(w);
+          if (!flag) {
+            offenders.push(`${g.cli}: ${w}`);
+            continue;
+          }
+          // A flag that takes a value must be followed by an UPPERCASE placeholder for it.
+          if (flag.type !== 'toggle') {
+            if (!isPlaceholder(rest[i + 1])) offenders.push(`${g.cli}: ${w} needs a VALUE placeholder`);
+            i++;
+          }
         }
-        if (placeholders.length > positionals) offenders.push(`${g.cli}: too many arguments`);
+        if (placeholders > positionals) offenders.push(`${g.cli}: too many arguments`);
       }
       if (!matched) offenders.push(`${g.cli}: no such command`);
     }
@@ -236,6 +252,10 @@ describe('the gate tables match what the server and the CLI really have', () => 
     expect(TAB_CAPABILITY.dashboards.cli).toBe('nova dashboard list');
     expect(TAB_CAPABILITY.registry.cli).toBe('nova list');
     expect(FEATURE_CAPABILITY.knowledgeGraph.cli).toBe('nova kg status');
+    // Per-action gates (#283, third slice).
+    expect(FEATURE_CAPABILITY.runEvidenceExport.cli).toBe('nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP');
+    expect(FEATURE_CAPABILITY.evidenceCartExport.cli).toBe('nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP');
+    expect(FEATURE_CAPABILITY.savedViews.cli).toBe('nova view save NAME');
   });
 });
 

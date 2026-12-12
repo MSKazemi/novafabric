@@ -13,6 +13,23 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Changed
 
+- **Dashboard: per-action capability states (#283).** Export evidence, Export cart and server saved views
+  are disabled, with the reason and the CLI equivalent, when the server's `/api/version` capability list
+  leaves out `evidence`, `evidence_cart` or `saved_views`; one pure module (`src/lib/capabilityState.ts`)
+  maps the existing read to supported / unsupported / not-configured / denied / unknown. A 401/403 from
+  an export reads as a refusal and keeps the button enabled; an older server (no `/api/version`, no
+  capability list) changes nothing. Replay, redact and delete stay ungated: no capability covers them.
+
+- **Dashboard: Alerts counts say "at least N" when the read was bounded (#276, experimental).** The
+  Alerts tab's summary tiles counted only the rows on the page and showed that as the total. They now
+  use the server's `total` and `truncated` fields: a plain number only when the read was complete,
+  otherwise *at least N* with a note naming why (log window cut, per-log row cap reached, or a server
+  that does not report truncation). A new e2e case checks that a run of another tenant behind an alert
+  is reported as refused, never as not found or shown.
+- **Dashboard: the triage panel no longer says a refused run "may have been deleted" (#276).** When a run linked
+  from an alert or incident cannot be loaded, the panel now says why by HTTP status: a 401 or 403 reads as the
+  server refusing access (it is not known whether the run exists), a 404 as no run with that id, anything else
+  as unknown. Before, every failure carried the same "deleted, or not allowed" guess.
 - **Dashboard: Lineage budgets measured, and the sidebar test helper made unambiguous (#274).** The Lineage
   element and heap budgets in `browser-budget.json` now sit about 25% above one AWS run (3,860 elements, 9.3 MB
   heap, 12.5 MB after tab switches), and `reportAndCheck` also logs its measurements to the job log. `nav()` and

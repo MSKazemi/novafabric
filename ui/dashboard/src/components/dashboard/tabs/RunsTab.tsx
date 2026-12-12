@@ -13,6 +13,7 @@ import type { RunSummary, FullCapsule } from '../../../lib/api';
 import ConfirmDialog from '../ConfirmDialog';
 import EvidenceCartPanel from '../EvidenceCartPanel';
 import { useEvidenceCart } from '../../../lib/evidenceCart';
+import { refusalStatus } from '../../../lib/capabilityState';
 import { ErrorBox, Loading } from '../helpers';
 import type { Tab } from '../Sidebar';
 import type { DetailView, RunAction, RunSort, StatusFilter, ValidationState, ReplayResult } from './runs/types';
@@ -334,8 +335,12 @@ export default function RunsTab({
       setActionTarget(null);
     } catch (e) {
       // A replay that outlived the console's deadline may still be running on the server.
+      // A 401/403 is a refusal, said as one (#283) — never folded into "failed".
+      const refused = refusalStatus(e);
       onFlash('error', isReplayAction(action)
         ? replayActionErrorText(action, e)
+        : refused !== null
+        ? `${action} refused by the server (HTTP ${refused}): ${(e as Error).message}`
         : `${action} failed: ${(e as Error).message}`);
     } finally {
       setActionBusy(false);

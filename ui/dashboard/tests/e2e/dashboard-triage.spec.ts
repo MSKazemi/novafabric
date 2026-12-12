@@ -71,6 +71,26 @@ test('an alert without a recorded run says so instead of guessing', async ({ pag
   await expect(panel.getByRole('link', { name: /Open run/ })).toHaveCount(0);
 });
 
+test('a run of another tenant behind an alert is reported refused, never not-found or shown', async ({ page }) => {
+  const REASON = 'run belongs to another tenant';
+  await mockApi(page, {
+    '/api/alerts/recent': { body: ALERTS },
+    '/api/runs/run-001': { status: 403, body: { detail: REASON } },
+  });
+  await gotoDashboard(page, 'tab=alerts');
+  await page.getByRole('button', { name: 'Triage alert ops.seal.verify_failed about capsule:3f2a' }).click();
+  const panel = page.getByRole('dialog', { name: /Triage — ops.seal.verify_failed/ });
+  await panel.getByRole('link', { name: 'Open in the Run Explorer (unverified): Run run-001', exact: true }).click();
+
+  await expect.poll(() => new URL(page.url()).searchParams.get('run')).toBe('run-001');
+  const refusal = page.getByRole('alert').filter({ hasText: 'Could not load run detail' });
+  await expect(refusal).toContainText('the server refused access to this run, so nothing from it is shown.');
+  await expect(refusal).toContainText(REASON);
+  await expect(page.getByText(/no run with this ID is in the store/)).toHaveCount(0);
+  // Nothing of the refused run is rendered: no inspector header names it.
+  await expect(page.getByRole('main').locator('header code').filter({ hasText: /^run-001$/ })).toHaveCount(0);
+});
+
 test('incident triage opens from the row, and Open run lands on that run with Back returning', async ({ page }) => {
   await mockApi(page, {
     '/api/incidents': { body: INCIDENTS },

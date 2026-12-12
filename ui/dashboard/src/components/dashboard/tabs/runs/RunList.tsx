@@ -16,6 +16,8 @@ import type { RunSummary } from '../../../../lib/api';
 import { StatusDot } from '../../helpers';
 import EmptyState from '../../../ui/EmptyState';
 import TruncationNotice from '../../../ui/TruncationNotice';
+import { useActionAvailability } from '../../../ui/ActionGateNote';
+import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { writeResumeItem } from '../HomeTab';
 import type { RunAction, RunCostEntry, ValidationState } from './types';
 import { extractScenario } from './types';
@@ -94,6 +96,10 @@ export default function RunList({
 }: RunListProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  // #283: the per-row export is disabled only when /api/version says the
+  // evidence routes are not mounted; the reason is in the title here and in
+  // words in the run summary's note.
+  const exportGate = useActionAvailability(FEATURE_CAPABILITY.runEvidenceExport);
 
   // Virtual scroll — BL-5: collapse DOM at 10K rows
   const rowVirtualizer = useVirtualizer({
@@ -374,8 +380,11 @@ export default function RunList({
                   )}
                   <button
                     onClick={() => onAction(r, 'export')}
-                    title="Export signed evidence bundle"
-                    className={clsx(!onAddToCart && 'ml-auto', 'px-1.5 py-0.5 text-2xs rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-accent)] hover:border-[var(--color-accent)] uppercase tracking-wider font-medium')}
+                    disabled={!exportGate.enabled}
+                    title={exportGate.enabled
+                      ? 'Export signed evidence bundle'
+                      : `Not available on this server: ${exportGate.reason}${exportGate.cli ? ` CLI equivalent: ${exportGate.cli}` : ''}`}
+                    className={clsx(!onAddToCart && 'ml-auto', 'px-1.5 py-0.5 text-2xs rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-accent)] hover:border-[var(--color-accent)] uppercase tracking-wider font-medium disabled:opacity-50 disabled:cursor-not-allowed')}
                   >export ↗</button>
                 </div>
                 {/* Data ops row: validate + redact + secrets */}

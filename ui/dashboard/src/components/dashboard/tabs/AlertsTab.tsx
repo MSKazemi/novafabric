@@ -10,6 +10,7 @@ import { refusalText } from '../../../lib/freshness';
 import PollFreshnessIndicator from '../../ui/PollFreshnessIndicator';
 import TriagePanel from '../triage/TriagePanel';
 import { alertTriage } from '../triage/triageModel';
+import { alertCounts } from '../triage/alertCounts';
 import type { InvestigationLinkContext, InvestigationTarget } from '../../../lib/investigationContext';
 
 // Operational alerts feed (ADR-0192). Reads /api/alerts/recent — the
@@ -51,13 +52,14 @@ function OutcomeBadge({ outcome }: { outcome: string }) {
   return <span className={`font-mono text-2xs ${cls}`}>{OUTCOME_LABEL[outcome] ?? outcome}</span>;
 }
 
-function StatTile({ label, value, tone }: { label: string; value: string; tone?: string }) {
+function StatTile({ label, value, tone, caption }: { label: string; value: string; tone?: string; caption?: string }) {
   return (
     <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-raised)] px-4 py-3">
       <div className={labelClass}>{label}</div>
       <div className={`mt-1 text-xl font-semibold font-mono ${tone ?? 'text-[var(--color-text)]'}`}>
         {value}
       </div>
+      {caption && <div className="mt-0.5 text-2xs font-mono text-[var(--color-text-muted)]">{caption}</div>}
     </div>
   );
 }
@@ -140,14 +142,10 @@ export default function AlertsTab({ onInvestigate }: AlertsTabProps = {}) {
   const query = useLivePoll(() => api.alertsRecent(ALERTS_LIMIT), ALERTS_POLL_MS, auto);
   const data = query.data;
 
-  const counts = useMemo(() => {
-    const rows = data?.alerts ?? [];
-    return {
-      total: rows.length,
-      critical: rows.filter((r) => r.severity === 'critical').length,
-      failed: rows.filter((r) => r.outcome === 'failed' || r.outcome === 'dropped').length,
-    };
-  }, [data]);
+  // Issue #276: the feed is a bounded read — a count is exact only when the
+  // server's answer proves nothing was left unread, otherwise "at least N".
+  const counts = useMemo(() => (data ? alertCounts(data, ALERTS_LIMIT) : null), [data]);
+  const shownCaption = counts && !counts.critical.exact ? `of the ${counts.shown} shown` : undefined;
 
   return (
     <TabShell
@@ -155,7 +153,7 @@ export default function AlertsTab({ onInvestigate }: AlertsTabProps = {}) {
       icon="alerts"
       subtitle="Operational alerts (quota, rate-limit, policy, drift, seal, backup) and their delivery outcomes"
       cli={['nova audit-log export', 'nova events emit']}
-      help="Read-only feed from the hash-chained audit log + ops.* events. Configure outbound delivery server-side with NOVA_ALERTS_* (Slack/PagerDuty/email/webhook). Alerting is OFF by default (ADR-0192). Triage (per row, experimental) opens a read-only panel: the run the alert source recorded — or “no run linked” — links to the run, its Events and Integrity views when the alert carries a run id (each missing id is named), a timeline, and copyable next commands; it runs nothing. Its one action, Open incident from this alert, opens the incident form with the claimed run prefilled and marked unverified (needs the operate scope; audited). Acknowledge, silence and assign are not offered here — they belong to your alert receiver. The words next to the pause button say how current the table is (live, paused, update failed, offline); a failed refresh keeps the last good rows and retries with growing delays, but a refusal (HTTP 403) clears them and says access was refused."
+      help="Read-only feed from the hash-chained audit log + ops.* events. Configure outbound delivery server-side with NOVA_ALERTS_* (Slack/PagerDuty/email/webhook). Alerting is OFF by default (ADR-0192). The feed is a bounded read of the newest log entries: a count is exact only when the server reports it read everything, otherwise it reads “at least N” and says why. Triage (per row, experimental) opens a read-only panel: the run the alert source recorded — or “no run linked” — links to the run, its Events and Integrity views when the alert carries a run id (each missing id is named), a timeline, and copyable next commands; it runs nothing. Its one action, Open incident from this alert, opens the incident form with the claimed run prefilled and marked unverified (needs the operate scope; audited). Acknowledge, silence and assign are not offered here — they belong to your alert receiver. The words next to the pause button say how current the table is (live, paused, update failed, offline); a failed refresh keeps the last good rows and retries with growing delays, but a refusal (HTTP 403) clears them and says access was refused."
       actions={
         <>
           <PollFreshnessIndicator tracker={query.tracker} intervalMs={ALERTS_POLL_MS} subject="Alerts" />
@@ -187,20 +185,36 @@ export default function AlertsTab({ onInvestigate }: AlertsTabProps = {}) {
             </Button>
           </div>
         )}
-        {data && (
-          <div className="grid grid-cols-3 gap-3">
-            <StatTile label="recent alerts" value={String(counts.total)} />
+        {counts && (
+          <div className="grid grid-cols-3 gap-3" data-testid="alert-counts">
+            <StatTile
+              label="recent alerts"
+              value={counts.recent.text}
+              caption={counts.recent.exact ? undefined : 'lower bound'}
+            />
             <StatTile
               label="critical"
-              value={String(counts.critical)}
-              tone={counts.critical ? 'text-[var(--color-status-failure)]' : undefined}
+              value={counts.critical.text}
+              caption={shownCaption}
+              tone={counts.critical.n ? 'text-[var(--color-status-failure)]' : undefined}
             />
             <StatTile
               label="delivery failures"
-              value={String(counts.failed)}
-              tone={counts.failed ? 'text-[var(--color-status-failure)]' : undefined}
+              value={counts.failed.text}
+              caption={shownCaption}
+              tone={counts.failed.n ? 'text-[var(--color-status-failure)]' : undefined}
             />
           </div>
+        )}
+        {counts && counts.reasons.length > 0 && (
+          <p
+            role="note"
+            aria-label="Why the counts are lower bounds"
+            className="rounded border border-[var(--color-border)] bg-[var(--color-bg-raised)] px-3 py-2 text-[11px] font-mono text-[var(--color-text-muted)]"
+          >
+            Counts are lower bounds: {counts.reasons.join('; ')}. Export the audit log
+            (<code>nova audit-log export</code>) for the full history.
+          </p>
         )}
         <DataTable
           columns={COLUMNS}

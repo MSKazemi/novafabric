@@ -17,6 +17,8 @@ import { useState } from 'react';
 import { clsx } from 'clsx';
 import { api, type CartExportFailure, type CartExportOk } from '../../lib/api';
 import { MAX_CART_ITEMS, useEvidenceCart } from '../../lib/evidenceCart';
+import { FEATURE_CAPABILITY } from '../../lib/featureGate';
+import ActionGateNote, { useActionAvailability } from '../ui/ActionGateNote';
 
 type Phase =
   | { kind: 'idle' }
@@ -39,6 +41,13 @@ export default function EvidenceCartPanel({ onFlash }: {
   const cart = useEvidenceCart();
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' });
   const [open, setOpen] = useState(false);
+  // #283: disabled, with the reason and the CLI alternative, only when
+  // /api/version says POST /api/evidence/cart/export is not mounted. A 401/403
+  // from the export itself reads as a refusal; the server stays authoritative.
+  const exportGate = useActionAvailability(
+    FEATURE_CAPABILITY.evidenceCartExport,
+    phase.kind === 'failed' ? phase.failure.status : null,
+  );
 
   if (cart.items.length === 0 && phase.kind !== 'done') return null;
 
@@ -93,8 +102,11 @@ export default function EvidenceCartPanel({ onFlash }: {
             type="button"
             data-testid="cart-export"
             onClick={() => setPhase({ kind: 'confirm' })}
-            disabled={phase.kind === 'busy' || cart.items.length === 0 || over}
-            title={over ? `At most ${MAX_CART_ITEMS} items per export` : 'Export the cart as one signed Evidence Bundle'}
+            disabled={phase.kind === 'busy' || cart.items.length === 0 || over || !exportGate.enabled}
+            aria-describedby={exportGate.unavailable ? 'cart-export-unavailable' : undefined}
+            title={!exportGate.enabled
+              ? `Not available on this server: ${exportGate.reason}`
+              : over ? `At most ${MAX_CART_ITEMS} items per export` : 'Export the cart as one signed Evidence Bundle'}
             className={clsx(
               'px-2 py-0.5 rounded border text-[10px] font-medium',
               'border-[var(--color-accent)] text-[var(--color-accent)] hover:bg-[var(--color-accent)] hover:text-[var(--color-accent-fg)]',
@@ -103,6 +115,12 @@ export default function EvidenceCartPanel({ onFlash }: {
           >{phase.kind === 'busy' ? 'Exporting…' : 'Export cart'}</button>
         </span>
       </div>
+
+      {exportGate.unavailable && (
+        <div className="mt-2">
+          <ActionGateNote id="cart-export-unavailable" availability={exportGate} />
+        </div>
+      )}
 
       {over && (
         <p role="alert" className="mt-1 text-[var(--color-status-failure)]">
@@ -187,6 +205,7 @@ export default function EvidenceCartPanel({ onFlash }: {
           {phase.failure.remedy && phase.failure.error !== 'unresolved_items' && (
             <p className="text-[var(--color-text-muted)]">{phase.failure.remedy}</p>
           )}
+          {exportGate.status === 'denied' && <ActionGateNote availability={exportGate} />}
         </div>
       )}
     </section>

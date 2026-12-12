@@ -799,6 +799,7 @@ API: `GET /api/alerts/recent` rows carry three additive, nullable fields: `capsu
 `claimed_run_id` (unverified, as above) and `first_divergence`
 (`{path, reason, stream, divergent_files}`); see
 [Monitoring](ops/monitoring.md) (§ “Dashboard read endpoint”).
+**Exact or lower-bound counts** *(experimental)*. The **recent alerts**, **critical** and **delivery failures** tiles show a plain number only when the bounded read is provably complete (`truncated: false` and a `total` below the 100 requested); otherwise they read *at least N* (critical and failures say *of the N shown*) and a note names why — never a truncated count as the total.
 **What this alert points to** *(experimental, second slice)*. For an alert, the panel lists
 four references, each either a link to another view of this dashboard or a sentence naming
 the id the alert does not carry:
@@ -1187,9 +1188,18 @@ A CLI equivalent is listed only where one really does the same job, and each is 
 CLI's own command tree (a unit test resolves every command and flag against the generated command
 registry, which a server-side test keeps in sync with `nova --help`).
 
+**Actions, not only views** *(experimental — issue #283, third slice)*: **Export evidence** (Runs row and
+run summary, capability `evidence`), **Export cart** (`evidence_cart`) and saving or deleting a server
+saved view (`saved_views`) are disabled when the capability is absent, with the reason and the CLI
+equivalent (`nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP`, one bundle per capsule;
+`nova view save NAME`) — saved views fall back to browser-local views. A 401/403 from an export reads
+"refused by the server", never "not found", and leaves the button enabled: the server decides each
+request. There is no "stale" state: the `/api/version` answer carries no timestamp.
+
 Not in this slice: panels inside a run (forensics timeline, trust radar and redaction X-ray, replay
-workspace), the backup status card, the query panel, saved views and the evidence-cart export still
-show the server's error when their route is absent. The sidebar does not mark unavailable tabs yet.
+workspace), the backup status card and the query panel still show the server's error when their route
+is absent. Replay, redact and delete in the Runs tab are not gated: `/api/version` reports no
+capability for their routes. The sidebar does not mark unavailable tabs yet.
 
 ## Version diagnostics and "About this console" *(experimental — issues #263, #283, first slice)*
 

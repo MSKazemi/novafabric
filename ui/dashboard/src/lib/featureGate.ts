@@ -71,6 +71,8 @@ export const CAPABILITY_SINCE: Readonly<Record<string, string>> = {
   registry: '1.0',
   lineage: '1.0',
   evidence: '1.0',
+  evidence_cart: '1.0',
+  saved_views: '1.0',
   holds: '1.0',
   reports: '1.0',
   incidents: '1.0',
@@ -296,6 +298,24 @@ export const FEATURE_CAPABILITY = {
   runExplorer: { capability: 'runs', feature: 'Run Explorer' },
   // "Open incident from this alert" in the alert triage panel (#276).
   incidentOpen: { capability: 'incidents', feature: 'Opening an incident', cli: 'nova incident open' },
+  // Per-action gates (lib/capabilityState.ts). Each names the capability whose
+  // representative route is mounted by the same server code as the action's
+  // own route (serve/routers/version_contract.py CAPABILITY_ROUTES):
+  // "Export evidence" in the Runs tab (POST /api/evidence/{run_id}, served next to GET /api/evidence).
+  runEvidenceExport: {
+    capability: 'evidence',
+    feature: 'Exporting an Evidence Bundle',
+    cli: 'nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP',
+  },
+  // "Export cart" (POST /api/evidence/cart/export is itself the capability's route).
+  // No CLI command exports a cart; the alternative is one bundle per capsule.
+  evidenceCartExport: {
+    capability: 'evidence_cart',
+    feature: 'Exporting the evidence cart',
+    cli: 'nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP',
+  },
+  // Saving / deleting a server saved view in the Runs tab (POST /api/views, DELETE /api/views/{id}).
+  savedViews: { capability: 'saved_views', feature: 'Saving a server view', cli: 'nova view save NAME' },
 } as const satisfies Readonly<Record<string, GatedFeature>>;
 
 /** The props FeatureUnavailable needs for an unavailable capability. */

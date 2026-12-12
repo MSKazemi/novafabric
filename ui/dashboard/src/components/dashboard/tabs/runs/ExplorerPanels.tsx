@@ -17,6 +17,8 @@ import { shareableUrl } from '../../../../lib/shareLink';
 import StatusPill from '../../../ui/primitives/StatusPill';
 import Button from '../../../ui/primitives/Button';
 import CopyButton from '../../../ui/CopyButton';
+import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
+import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import EmptyState from '../../../ui/EmptyState';
 import { ErrorBox, Loading } from '../../helpers';
 import type { RunAction } from './types';
@@ -62,6 +64,9 @@ export function CapsuleSummary({
   const command = (run.command?.length ? run.command : (m.command as string[] | undefined)) ?? [];
   // Never a token-bearing link, even if start-up left ?token= in the address bar (#278).
   const link = typeof window === 'undefined' ? '' : shareableUrl(window.location.href);
+  // Disabled, with the reason and the CLI equivalent, only when /api/version
+  // says the evidence routes are not mounted (#283); the server still decides.
+  const exportGate = useActionAvailability(FEATURE_CAPABILITY.runEvidenceExport);
 
   return (
     <section
@@ -90,9 +95,17 @@ export function CapsuleSummary({
       <div className="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Run actions">
         <Button size="sm" variant="secondary" onClick={() => onAction(run, 'dry-run')}>Replay dry-run</Button>
         <Button size="sm" variant="secondary" onClick={() => onAction(run, 'replay')}>Forensic replay</Button>
-        <Button size="sm" variant="secondary" onClick={() => onAction(run, 'export')}>Export evidence</Button>
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => onAction(run, 'export')}
+          disabled={!exportGate.enabled}
+          title={exportGate.enabled ? undefined : `Not available on this server: ${exportGate.reason}`}
+          aria-describedby={exportGate.enabled ? undefined : 'run-export-unavailable'}
+        >Export evidence</Button>
         {link && <CopyButton text={link} label="Copy link" />}
       </div>
+      <ActionGateNote id="run-export-unavailable" availability={exportGate} />
     </section>
   );
 }

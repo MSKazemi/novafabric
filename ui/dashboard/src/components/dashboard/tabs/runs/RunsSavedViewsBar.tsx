@@ -13,12 +13,14 @@
  * bar falls back to browser-local views (`localStorage`, E2) and says so.
  * Views saved locally before this existed stay visible, marked *local*.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { clsx } from 'clsx';
 import { api, type RunsViewState, type ServerSavedView } from '../../../../lib/api';
 import { useSavedViews } from '../../../../lib/savedViews';
 import type { RunSort, StatusFilter } from './types';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
+import { useActionAvailability } from '../../../ui/ActionGateNote';
 
 /** The shape the pre-D4 local views stored (E2). */
 export interface LocalRunsView {
@@ -51,17 +53,28 @@ export default function RunsSavedViewsBar({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ tone: 'error' | 'info'; text: string } | null>(null);
 
+  // #283: when /api/version says /api/views is not mounted, saving and
+  // deleting server views are not offered at all (no call to an absent route):
+  // the bar goes straight to browser-local views and names the CLI command.
+  const viewsGate = useActionAvailability(FEATURE_CAPABILITY.savedViews);
+  // A list read started before the gate closed must not overwrite its reason.
+  const gateOpen = useRef(viewsGate.enabled);
+  gateOpen.current = viewsGate.enabled;
+
   const reload = useCallback(() => {
     if (typeof api.listSavedViews !== 'function') {
       setServer({ kind: 'unavailable', reason: 'this dashboard build has no server views' });
       return;
     }
     api.listSavedViews()
-      .then(r => setServer({ kind: 'ok', views: r.views }))
-      .catch(e => setServer({ kind: 'unavailable', reason: (e as Error).message }));
+      .then(r => { if (gateOpen.current) setServer({ kind: 'ok', views: r.views }); })
+      .catch(e => { if (gateOpen.current) setServer({ kind: 'unavailable', reason: (e as Error).message }); });
   }, []);
 
-  useEffect(() => { reload(); }, [reload]);
+  useEffect(() => {
+    if (viewsGate.enabled) reload();
+    else setServer({ kind: 'unavailable', reason: viewsGate.reason ?? 'this server does not serve saved views' });
+  }, [reload, viewsGate.enabled, viewsGate.reason]);
 
   const state: RunsViewState = {
     f: current.filter ?? '',
@@ -192,6 +205,11 @@ export default function RunsSavedViewsBar({
       {server.kind === 'unavailable' && (
         <p className="text-[10px] text-[var(--color-text-faint)]" data-testid="views-local-fallback">
           Saving in this browser only — server saved views unavailable ({server.reason}).
+          {!viewsGate.enabled && viewsGate.cli && (
+            <>
+              {' '}CLI equivalent: <code className="font-mono text-[var(--color-text-muted)]">{viewsGate.cli}</code>
+            </>
+          )}
         </p>
       )}
       {message && (

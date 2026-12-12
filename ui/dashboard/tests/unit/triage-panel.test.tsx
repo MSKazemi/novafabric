@@ -7,7 +7,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { describe, expect, it, vi } from 'vitest';
 
 import { GENERATED_COMMANDS } from '@/components/dashboard/commands/generatedCommands';
-import TriagePanel, { MAX_LOADED_RUNS, diffHref, formatAt, runHref } from '@/components/dashboard/triage/TriagePanel';
+import TriagePanel, { MAX_LOADED_RUNS, diffHref, formatAt, runHref, runLoadFailureReason } from '@/components/dashboard/triage/TriagePanel';
 import { alertTriage, incidentTriage, isSafeRunId, renderCommand } from '@/components/dashboard/triage/triageModel';
 import { ServeApiError, type AlertRow, type FullCapsule, type IncidentView } from '@/lib/api';
 
@@ -215,6 +215,22 @@ describe('TriagePanel', () => {
     expect(screen.queryByText('success')).toBeNull();
     // The command keeps its placeholder rather than a guessed directory.
     expect(screen.getByText('nova verify <capsule-dir-of-run-a> --json')).toBeTruthy();
+  });
+
+  it('words a refusal as a refusal, never as a deleted run', async () => {
+    const loadRun = vi.fn(async () => { throw new ServeApiError(403, 'forbidden for this workspace'); });
+    render(<TriagePanel model={incidentTriage({ ...incident, run_ids: ['run-a'] })} onClose={() => {}} loadRun={loadRun} />);
+    await waitFor(() => expect(screen.getByText(/server refused access to this run/)).toBeTruthy());
+    expect(screen.queryByText(/deleted/)).toBeNull();
+  });
+
+  it('chooses the failure reason by HTTP status', () => {
+    expect(runLoadFailureReason(401)).toMatch(/refused access/);
+    expect(runLoadFailureReason(403)).toMatch(/refused access/);
+    expect(runLoadFailureReason(404)).toMatch(/no run with this id/);
+    expect(runLoadFailureReason(500)).toMatch(/state is unknown/);
+    expect(runLoadFailureReason(null)).toMatch(/state is unknown/);
+    for (const code of [401, 403, 500, null]) expect(runLoadFailureReason(code)).not.toMatch(/deleted/);
   });
 
   it('flags a capsule that is missing on disk', async () => {
