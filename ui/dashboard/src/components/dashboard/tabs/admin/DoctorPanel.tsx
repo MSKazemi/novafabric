@@ -1,11 +1,17 @@
 // System diagnostics (nova doctor). Extracted verbatim from AdminTab.tsx
 // (dashboard-modernization split).
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
 import { Panel, SectionHeading } from './helpers';
 import SupportHandoff from '../../SupportHandoff';
-import { classifySupportFailure, type SupportFailureKind } from '../../../../lib/supportFailure';
+import {
+  classifySupportFailure,
+  doctorSupportContext,
+  missingOptionalExtras,
+  type MissingExtra,
+  type SupportFailureKind,
+} from '../../../../lib/supportFailure';
 
 export default function DoctorPanel() {
   const [checks, setChecks] = useState<Array<{ name: string; ok: boolean; detail: string }> | null>(null);
@@ -13,6 +19,8 @@ export default function DoctorPanel() {
   const [doctorOk, setDoctorOk] = useState<boolean | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [errKind, setErrKind] = useState<SupportFailureKind | null>(null);
+  const [missingExtras, setMissingExtras] = useState<MissingExtra[]>([]);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   const run = useCallback(async () => {
     setLoading(true);
@@ -21,10 +29,12 @@ export default function DoctorPanel() {
     // Clear previous results so a stale failure is not shown as the new check runs.
     setChecks(null);
     setDoctorOk(null);
+    setMissingExtras([]);
     try {
       const r = await api.doctor({ deadline: true });
       setDoctorOk(r.ok ?? null);
       setChecks(r.checks);
+      setMissingExtras(missingOptionalExtras(r.extras));
     } catch (e) {
       setErr((e as Error).message);
       setErrKind(classifySupportFailure(e));
@@ -33,11 +43,17 @@ export default function DoctorPanel() {
     }
   }, []);
 
+  const supportContext = loading
+    ? null
+    : doctorSupportContext({ requestFailed: err !== null, errorKind: errKind, ok: doctorOk, checks, missingExtras });
+
   return (
     <Panel>
       <div className="flex items-center justify-between mb-3">
         <SectionHeading>System Diagnostics</SectionHeading>
         <button
+          ref={triggerRef}
+          type="button"
           onClick={run}
           disabled={loading}
           className="text-[10px] font-mono px-2.5 py-1 rounded border border-[var(--color-accent)] text-[var(--color-accent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] disabled:opacity-50 transition-colors"
@@ -85,7 +101,16 @@ export default function DoctorPanel() {
           </table>
         </div>
       )}
-      {(err !== null || doctorOk === false || checks?.some((c) => !c.ok) === true) && <SupportHandoff context={errKind ?? 'health'} />}
+      {supportContext !== null && (
+        // Only a click on "nova doctor" produces a result here, so the panel takes
+        // focus when it appears and Escape hands focus back to that button.
+        <SupportHandoff
+          context={supportContext}
+          missingExtras={missingExtras}
+          focusOnMount
+          onDismiss={() => triggerRef.current?.focus()}
+        />
+      )}
     </Panel>
   );
 }

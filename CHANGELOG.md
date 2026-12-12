@@ -13,6 +13,22 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Changed
 
+- **IaC: contract tests for `object_storage_endpoint_url` (#238).** The module's `tofu test` now
+  checks that the default renders nothing, a valid https endpoint appears only as a commented
+  placeholder, and an endpoint with embedded credentials or plain http is refused.
+
+- **CI: an alert when a release publish workflow fails (#221, experimental).** The new
+  `release-publish-alerts.yml` opens one issue per workflow and tag when `Publish container image`,
+  `Publish Helm chart`, `Publish to PyPI` or `Release` fails on a `v*` tag push, and never closes one by
+  itself. v0.111.0 had shipped with its chart push failed and nothing said so; its release notes now say it
+  was partly published. It has not yet run on a real failure; a guard test runs its script against a stub `gh`.
+
+- **Dashboard: the support handoff tells a missing optional extra apart from a failure (#312,
+  works today).** When every `nova doctor` check is ok but the report lists an optional extra as
+  not installed, the Admin and Ops panels say so (not a failed check) and offer copy-only install
+  commands quoted as `nova doctor --check-extras` prints them. On the Admin tab the panel takes
+  focus when it appears and Escape returns focus to the `nova doctor` button. The a11y matrix
+  now covers the panel at 390/768/1024/1440 px in light and dark themes and in forced colors.
 - **CI: second-run idempotence job for the Ansible role (#235, experimental).** The new
   `ansible-idempotence.yml` workflow runs `deploy/ansible/ci/idempotence.sh`, which applies
   `site.yml` twice to a systemd container and fails unless the second run's PLAY RECAP shows
@@ -77,6 +93,12 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **`POST /api/compliance/export/{kind}` refuses a body key it does not know.** A misspelt
+  optional key such as `partal` for `partial` was dropped without a word, so the export read as
+  complete. A key that is neither `run_id` nor one of the kind's catalog fields now answers
+  `400` and names the key; the whistleblower kind, which forwards extra keys to its builder,
+  is unchanged. The dashboard's export panel only sends catalog fields.
+
 - **Ansible role: boolean variables passed with `-e` as text now work on ansible-core 2.19 and
   later.** `-e novafabric_backup_timer_enabled=false` arrives as the *string* `false`; newer
   ansible-core refuses a string as a `when:` condition ("Conditionals must have a boolean
@@ -94,7 +116,6 @@ longer forwards the submitting shell's environment (ADR-0270).
   emitter carried no status, so a failed, timed-out or denied call, or a failed run, read as
   successful downstream. They now carry `STATUS_CODE_ERROR` with the outcome word (not the
   recorded error text). Successful spans are unchanged.
-||||||| 44ffbc77e
 
 ## [0.112.0] - 2026-12-11
 

@@ -527,7 +527,23 @@ EXPORT_KINDS: dict[str, ExportKindSpec] = {
 
 
 def _validate_fields(spec: ExportKindSpec, body: dict[str, Any]) -> dict[str, Any]:
-    """Validate the JSON body against ``spec.fields``; raise HTTP 422 on failure."""
+    """Validate the JSON body against ``spec.fields``; raise HTTP 422 on failure.
+
+    A top-level key that is not one of ``spec.fields`` (or ``run_id``) is refused
+    with HTTP 400 unless the kind sets ``forward_unknown``. Dropped, a misspelt
+    optional key such as ``partal`` for ``partial`` let the export read as complete.
+    """
+    known = tuple(f_spec.key for f_spec in spec.fields)
+    if not spec.forward_unknown:
+        unknown = sorted(repr(key) for key in body if key != "run_id" and key not in known)
+        if unknown:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"body has unknown key(s) {', '.join(unknown)}; "
+                    f"allowed: {', '.join(('run_id', *known))}"
+                ),
+            )
     values: dict[str, Any] = {}
     missing: list[str] = []
     for f_spec in spec.fields:
@@ -566,7 +582,6 @@ def _validate_fields(spec: ExportKindSpec, body: dict[str, Any]) -> dict[str, An
             detail=f"missing required field(s): {', '.join(missing)}",
         )
     if spec.forward_unknown:
-        known = {f_spec.key for f_spec in spec.fields}
         for key, val in body.items():
             if key != "run_id" and key not in known:
                 values[key] = val

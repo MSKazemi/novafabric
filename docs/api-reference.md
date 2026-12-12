@@ -478,7 +478,10 @@ always reported as a gap, never fabricated. Each source is capped
 required/optional fields) that the dashboard's dynamic export panel renders;
 `POST /api/compliance/export/{kind}` runs the matching CLI-only exporter's own
 builder function given a JSON body instead of CLI flags, and every call is
-audit-logged with its `cli_equivalent`. This complements — and does not
+audit-logged with its `cli_equivalent`. A body key that is neither `run_id` nor
+one of the kind's catalog fields is refused with `400`, naming the key (the
+whistleblower kind passes extra keys to its builder, which refuses any
+source-identifying one). This complements — and does not
 replace — the bespoke literal routes above (`/api/compliance/export/aibom`,
 `c2pa`, `hipaa-proof`, `nist-rmf`, `rocrate`, `ropa`), which stay in place;
 the generic `{kind}` route is registered last so it never shadows them

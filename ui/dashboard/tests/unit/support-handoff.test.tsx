@@ -113,6 +113,7 @@ describe('distinct support-handoff variants', () => {
     ['unauthorized', /did not accept this session token/i],
     ['forbidden', /refused this request \(HTTP 403\)/i],
     ['timeout', /did not answer in time/i],
+    ['missing-extra', /optional extras are not installed/i],
   ] as const;
 
   it.each(variantCopy)('renders the %s guidance', (context, copy) => {
@@ -120,7 +121,7 @@ describe('distinct support-handoff variants', () => {
     expect(screen.getByRole('region', { name: 'Local troubleshooting' })).toHaveTextContent(copy);
   });
 
-  it.each(['disconnected', 'health', 'unauthorized', 'forbidden', 'timeout'] as const)(
+  it.each(['disconnected', 'health', 'unauthorized', 'forbidden', 'timeout', 'missing-extra'] as const)(
     '%s guidance never claims success, asks for a token, or shows the stored token',
     (context) => {
       localStorage.setItem('novafabric.serve-token', 'tok-SECRET-123');
@@ -137,4 +138,108 @@ describe('distinct support-handoff variants', () => {
       }
     },
   );
+});
+
+describe('missing optional extra (#312)', () => {
+  const OTLP = { name: 'otlp', missing: ['opentelemetry-proto'], install: "pip install 'novafabric[otlp]'" };
+  const HEALTHY = [{ name: 'registry', ok: true, detail: 'ready' }];
+
+  it('renders its own guidance: not a failed check, install then restart nova serve', () => {
+    render(<SupportHandoff context="missing-extra" missingExtras={[OTLP]} />);
+    const region = screen.getByRole('region', { name: 'Local troubleshooting' });
+    expect(region).toHaveTextContent(/optional extras are not installed/i);
+    expect(region).toHaveTextContent(/not a failed check/i);
+    expect(region).toHaveTextContent(/restart nova serve/i);
+    expect(region).toHaveTextContent("pip install 'novafabric[otlp]'");
+    expect(region).toHaveTextContent('opentelemetry-proto');
+    expect(screen.getByRole('button', { name: 'Copy nova doctor --check-extras' })).toBeInTheDocument();
+  });
+
+  it('copies the exact install command, and nothing else', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    render(<SupportHandoff context="missing-extra" missingExtras={[OTLP]} />);
+    fireEvent.click(screen.getByRole('button', { name: "Copy pip install 'novafabric[otlp]'" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("pip install 'novafabric[otlp]'"));
+    expect(writeText).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent("pip install 'novafabric[otlp]' copied."));
+  });
+
+  it('lists at most three install commands and says how many more there are', () => {
+    const extras = ['a2a', 'avro', 'nats', 'otlp', 'query'].map((name) => ({ name, missing: [], install: `pip install 'novafabric[${name}]'` }));
+    render(<SupportHandoff context="missing-extra" missingExtras={extras} />);
+    expect(screen.getAllByRole('button', { name: /^Copy pip install/ })).toHaveLength(3);
+    expect(screen.getByText(/2 more optional extras are not installed/)).toBeInTheDocument();
+  });
+
+  it('never lists install commands in a failure context', () => {
+    render(<SupportHandoff context="health" missingExtras={[OTLP]} />);
+    expect(screen.queryByRole('button', { name: /^Copy pip install/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Copy nova doctor --check-extras' })).not.toBeInTheDocument();
+  });
+
+  it('DoctorPanel shows the missing-extra state when every check is ok but an extra is not installed', async () => {
+    doctorMock.mockResolvedValue({
+      ok: true,
+      checks: HEALTHY,
+      extras: [{ name: 'otlp', installed: false, missing: ['opentelemetry-proto'], install: "pip install 'novafabric[otlp]'" }],
+    });
+    render(<DoctorPanel />);
+    fireEvent.click(screen.getByRole('button', { name: 'nova doctor' }));
+    const region = await screen.findByRole('region', { name: 'Local troubleshooting' });
+    expect(region).toHaveTextContent(/not a failed check/i);
+    expect(screen.getByRole('button', { name: "Copy pip install 'novafabric[otlp]'" })).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('DoctorPanel keeps the failure guidance when a check failed, even with an extra missing', async () => {
+    doctorMock.mockResolvedValue({
+      ok: false,
+      checks: [{ name: 'registry', ok: false, detail: 'unavailable' }],
+      extras: [{ name: 'otlp', installed: false, missing: ['opentelemetry-proto'] }],
+    });
+    render(<DoctorPanel />);
+    fireEvent.click(screen.getByRole('button', { name: 'nova doctor' }));
+    const region = await screen.findByRole('region', { name: 'Local troubleshooting' });
+    expect(region).toHaveTextContent(/A health check failed/);
+    expect(region).not.toHaveTextContent(/not a failed check/i);
+  });
+
+  it('DoctorPanel shows nothing when every extra is installed or the server does not report extras', async () => {
+    doctorMock.mockResolvedValueOnce({ ok: true, checks: HEALTHY, extras: [{ name: 'otlp', installed: true, missing: [] }] });
+    render(<DoctorPanel />);
+    fireEvent.click(screen.getByRole('button', { name: 'nova doctor' }));
+    await screen.findByText('ready');
+    expect(screen.queryByRole('region', { name: 'Local troubleshooting' })).not.toBeInTheDocument();
+
+    doctorMock.mockResolvedValueOnce({ ok: true, checks: HEALTHY, extras: [] });
+    fireEvent.click(screen.getByRole('button', { name: 'nova doctor' }));
+    await screen.findByText('ready');
+    expect(screen.queryByRole('region', { name: 'Local troubleshooting' })).not.toBeInTheDocument();
+  });
+});
+
+describe('support handoff focus (#312)', () => {
+  it('takes focus when a user-started doctor run produces it, and Escape returns focus to the trigger', async () => {
+    doctorMock.mockResolvedValue({ checks: [{ name: 'registry', ok: false, detail: 'unavailable' }] });
+    render(<DoctorPanel />);
+    const trigger = screen.getByRole('button', { name: 'nova doctor' });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const heading = await screen.findByRole('heading', { name: 'Troubleshoot locally' });
+    await waitFor(() => expect(heading).toHaveFocus());
+
+    const copy = screen.getByRole('button', { name: 'Copy nova doctor' });
+    copy.focus();
+    fireEvent.keyDown(copy, { key: 'Escape' });
+    expect(screen.getByRole('button', { name: 'nova doctor' })).toHaveFocus();
+    // The guidance stays on screen; Escape only moves focus.
+    expect(screen.getByRole('region', { name: 'Local troubleshooting' })).toBeInTheDocument();
+  });
+
+  it('does not take focus or offer Escape unless the caller asks', () => {
+    render(<SupportHandoff context="health" />);
+    expect(screen.getByRole('heading', { name: 'Troubleshoot locally' })).not.toHaveFocus();
+    expect(screen.queryByText(/Press Escape/)).not.toBeInTheDocument();
+  });
 });

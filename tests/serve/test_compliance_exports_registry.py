@@ -296,6 +296,79 @@ class TestRunExport:
         assert res.status_code == 422
         assert "evidence" in res.json()["detail"]
 
+    def test_misspelt_key_is_refused_400_naming_it(
+        self, client: TestClient, audit_file: Path
+    ) -> None:
+        # A dropped `partal` left ongoing_monitoring reading as complete.
+        res = client.post(
+            "/api/compliance/export/model-risk",
+            json={
+                "model_id": "credit-scorer-v3",
+                "ongoing_monitoring": ["cap:sha256:ee"],
+                "partal": ["ongoing_monitoring"],
+            },
+            headers=AUTH_HEADERS,
+        )
+        assert res.status_code == 400, res.text
+        detail = res.json()["detail"]
+        assert "'partal'" in detail
+        assert "partial" in detail  # the allowed keys are listed
+        assert not [
+            e for e in _audit_entries(audit_file) if e["action"] == "export_model_risk"
+        ]
+
+    def test_every_unknown_key_is_named(self, client: TestClient) -> None:
+        res = client.post(
+            "/api/compliance/export/foia",
+            json={"decision_ref": "d", "redaction": [], "extra": 1},
+            headers=AUTH_HEADERS,
+        )
+        assert res.status_code == 400, res.text
+        detail = res.json()["detail"]
+        assert "'extra'" in detail and "'redaction'" in detail
+
+    def test_misspelt_required_key_is_named_not_just_missing(
+        self, client: TestClient
+    ) -> None:
+        res = client.post(
+            "/api/compliance/export/foia",
+            json={"decison_ref": "d"},
+            headers=AUTH_HEADERS,
+        )
+        assert res.status_code == 400, res.text
+        assert "'decison_ref'" in res.json()["detail"]
+
+    def test_valid_body_with_run_id_is_unchanged(self, client: TestClient) -> None:
+        res = client.post(
+            "/api/compliance/export/model-risk",
+            json={
+                "run_id": RUN_ID,
+                "model_id": "m",
+                "ongoing_monitoring": ["cap:sha256:ee"],
+                "partial": ["ongoing_monitoring"],
+            },
+            headers=AUTH_HEADERS,
+        )
+        assert res.status_code == 200, res.text
+        statuses = {p["pillar"]: p["status"] for p in res.json()["document"]["pillars"]}
+        assert statuses["ongoing_monitoring"] == "partial"
+
+    def test_whistleblower_still_forwards_extra_keys_to_its_builder(
+        self, client: TestClient
+    ) -> None:
+        # forward_unknown: the builder, not the router, refuses a source identifier.
+        res = client.post(
+            "/api/compliance/export/whistleblower",
+            json={
+                "content_digest": "sha256:" + "c" * 64,
+                "authenticity_attestation": "s:1",
+                "ip_address": "10.0.0.1",
+            },
+            headers=AUTH_HEADERS,
+        )
+        assert res.status_code == 400, res.text
+        assert "source-identifying" in res.json()["detail"]
+
     def test_optional_run_id_resolves_and_echoes(self, client: TestClient) -> None:
         res = client.post(
             "/api/compliance/export/public-incident",

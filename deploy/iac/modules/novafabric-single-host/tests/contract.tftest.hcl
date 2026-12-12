@@ -323,6 +323,50 @@ run "oidc_is_rendered_into_server_yaml" {
   }
 }
 
+# ------------------------------------------------- object-storage endpoint ---
+
+run "no_object_storage_endpoint_by_default" {
+  command = plan
+
+  assert {
+    condition     = !strcontains(output.user_data, "OBJECT_STORAGE_ENDPOINT_URL")
+    error_message = "with the default (null) nothing about object storage may be rendered."
+  }
+}
+
+run "an_object_storage_endpoint_is_rendered_only_as_a_comment" {
+  command = plan
+  variables {
+    object_storage_endpoint_url = "https://s3.internal.example:9000"
+  }
+
+  assert {
+    condition     = strcontains(output.user_data, "# OBJECT_STORAGE_ENDPOINT_URL=https://s3.internal.example:9000")
+    error_message = "the endpoint must be rendered as a commented placeholder."
+  }
+
+  assert {
+    condition     = !strcontains(output.user_data, "\nOBJECT_STORAGE_ENDPOINT_URL=")
+    error_message = "the endpoint must never be rendered as an active setting: no server release reads it."
+  }
+}
+
+run "an_object_storage_endpoint_with_credentials_is_refused" {
+  command = plan
+  variables {
+    object_storage_endpoint_url = "https://key:secret@s3.internal.example"
+  }
+  expect_failures = [var.object_storage_endpoint_url]
+}
+
+run "a_plain_http_object_storage_endpoint_is_refused" {
+  command = plan
+  variables {
+    object_storage_endpoint_url = "http://s3.internal.example"
+  }
+  expect_failures = [var.object_storage_endpoint_url]
+}
+
 # ------------------------------------------------------------- data volume ---
 
 run "no_data_volume_by_default" {

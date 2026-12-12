@@ -24,8 +24,26 @@ const EDGE = (id: string, source: string, target: string) => ({
   schema_version: '1', emitter: { name: 'nova', version: '0.95.0' },
 });
 
+/** The install command `nova doctor --check-extras` prints for the otlp extra. */
+const OTLP_INSTALL = "pip install 'novafabric[otlp]'";
+
+/**
+ * A doctor result whose checks are all ok but which reports one optional extra
+ * as not installed: the Ops tab then shows the support handoff in its
+ * `missing-extra` state (#312), with a copy-only install command.
+ */
+const DOCTOR_MISSING_EXTRA = {
+  ok: true,
+  checks: [{ name: 'capsule_dir', ok: true, detail: '/tmp/capsules' }],
+  extras: [
+    { name: 'otlp', installed: false, requires: ['opentelemetry-proto'], missing: ['opentelemetry-proto'], install: OTLP_INSTALL },
+    { name: 'serve', installed: true, requires: ['fastapi'], missing: [], install: "pip install 'novafabric[serve]'" },
+  ],
+};
+
 /** Data for the views whose routes the default fixture table does not answer. */
 const VIEW_ROUTES = {
+  '/api/doctor': { body: DOCTOR_MISSING_EXTRA },
   '/api/lineage/edges': {
     body: { count: 2, total: 2, edges: [EDGE('E1', 'asset:dataset/a', 'run:run-001'), EDGE('E2', 'run:run-001', 'asset:model/b')] },
   },
@@ -50,6 +68,12 @@ const VIEWS: Array<{ tab: string; ready: (page: Page) => Locator; disable?: stri
   { tab: 'compliance', ready: (p) => p.getByRole('tablist', { name: 'Compliance areas' }) },
   { tab: 'diff', ready: (p) => p.getByRole('searchbox', { name: 'Filter recent runs' }) },
   { tab: 'audit', ready: (p) => p.getByRole('row', { name: /serve\.start/ }) },
+  // The local troubleshooting / support handoff panel (#312), in its missing-extra state.
+  {
+    tab: 'ops',
+    ready: (p) => p.getByRole('region', { name: 'Local troubleshooting' })
+      .getByRole('button', { name: `Copy ${OTLP_INSTALL}`, exact: true }),
+  },
   // Same React Flow exemptions as a11y.spec.ts, scoped to the one view that renders it.
   {
     tab: 'lineage',
@@ -61,7 +85,7 @@ const VIEWS: Array<{ tab: string; ready: (page: Page) => Locator; disable?: stri
 /**
  * Viewport width x theme matrix (#280). One test per cell: the API mock is
  * installed once and every view is loaded in turn inside that cell, so the
- * spec runs 8 tests rather than 56. axe checks these sizes and themes only;
+ * spec runs 8 tests rather than 64. axe checks these sizes and themes only;
  * this is not a WCAG conformance claim. The 200% zoom case is not covered.
  */
 const WIDTHS = [390, 768, 1024, 1440] as const;
@@ -112,6 +136,54 @@ test('forced colors: focus ring and control borders resolve to system colors', a
   });
   expect(border.style).not.toBe('none');
   expect(border.width).toBeGreaterThan(0);
+});
+
+test('forced colors: the support handoff keeps visible control borders (#312)', async ({ page }) => {
+  await page.emulateMedia({ forcedColors: 'active' });
+  await mockApi(page, VIEW_ROUTES);
+  await gotoDashboard(page, 'tab=ops');
+
+  const help = page.getByRole('region', { name: 'Local troubleshooting' });
+  const copy = help.getByRole('button', { name: `Copy ${OTLP_INSTALL}`, exact: true });
+  await expect(copy).toBeVisible();
+  const border = await copy.evaluate((el) => {
+    const s = getComputedStyle(el);
+    return { style: s.borderTopStyle, width: parseFloat(s.borderTopWidth) };
+  });
+  expect(border.style).not.toBe('none');
+  expect(border.width).toBeGreaterThan(0);
+  await page.waitForLoadState('networkidle');
+  expect(await seriousViolations(page)).toEqual([]);
+});
+
+test('support handoff: opened from the keyboard, takes focus, Escape returns it to the trigger (#312)', async ({ page }) => {
+  await mockApi(page, {
+    '/api/admin/tokens': { body: { tokens: [], session_token_fingerprint: 'fp-test' } },
+    '/api/admin/roles': { body: { server_mode: false, roles: [], message: 'Roles are not configured in local mode.' } },
+    '/api/doctor': { body: DOCTOR_MISSING_EXTRA },
+  });
+  await gotoDashboard(page, 'tab=admin');
+
+  const trigger = page.getByRole('button', { name: 'nova doctor', exact: true });
+  await expect(trigger).toBeVisible();
+  await trigger.focus();
+  await page.keyboard.press('Enter');
+
+  // Focus lands inside the panel, on its heading.
+  const help = page.getByRole('region', { name: 'Local troubleshooting' });
+  await expect(help.getByRole('heading', { name: 'Troubleshoot locally' })).toBeFocused();
+  await expect(help).toContainText('not a failed check');
+
+  // Tab reaches the panel's own copy-only controls, with a visible focus ring.
+  await page.keyboard.press('Tab');
+  const copy = help.getByRole('button', { name: `Copy ${OTLP_INSTALL}`, exact: true });
+  await expect(copy).toBeFocused();
+  expect(await copy.evaluate((el) => getComputedStyle(el).outlineStyle)).not.toBe('none');
+
+  // Escape hands focus back to the control that ran the check; the guidance stays.
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+  await expect(help).toBeVisible();
 });
 
 test('the shell has one h1 naming the current view, a main landmark and a skip link', async ({ page }) => {

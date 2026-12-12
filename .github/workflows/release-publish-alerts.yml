@@ -1,0 +1,105 @@
+name: Release publish alerts
+
+# A release is published by four workflows that all start on a `v*` tag push:
+# the PyPI upload, the container image, the Helm chart and the GitHub Release.
+# When one of them fails the other channels may already be live, and nobody is
+# watching the Actions tab for a tag run (v0.111.0 shipped with its chart push
+# failed and no signed manifest; nothing said so, #221). This workflow turns a
+# failed tag-push run of any of those four into an issue.
+#
+# - It acts only on runs started by a `push` of a tag named `v*` (for a tag
+#   push `workflow_run.head_branch` is the tag name). A manual re-run, a
+#   schedule or a pull request run is ignored: whoever dispatches a run is
+#   already looking at it.
+# - On `failure`, `timed_out` or `startup_failure` it opens one issue per
+#   workflow and tag, titled "Release publish failed: <name> <tag>" and
+#   labelled `release-publish-failure`, or comments on that issue when it is
+#   already open. A success or any other conclusion does nothing: whether a
+#   half-published release is repaired is a human decision, so a person closes
+#   the issue after the re-run (docs/release-process.md, "When a channel is
+#   missing or wrong").
+# - Two alert jobs for the same workflow and tag can run at once, so after
+#   opening an issue it lists the open ones with that exact title and label
+#   again and closes every newer duplicate, pointing at the oldest.
+#
+# Nothing is checked out and nothing from the event is pasted into a script:
+# every value reaches the shell through `env:`. Only the one job may write
+# issues. tests/docs/test_release_publish_alerts.py keeps the watched list equal
+# to the workflows that publish on a tag and checks the rest.
+on:
+  workflow_run:
+    workflows:
+      - Publish container image
+      - Publish Helm chart
+      - Publish to PyPI
+      - Release
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  alert:
+    if: >-
+      github.repository == 'MSKazemi/novafabric'
+      && github.event.workflow_run.event == 'push'
+      && startsWith(github.event.workflow_run.head_branch, 'v')
+      && contains(fromJSON('["failure", "timed_out", "startup_failure"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    # The group is the watched workflow's name, the tag and `github.sha` (for a
+    # workflow_run event, the head of main when the alert starts), as the
+    # workflow security baseline asks of every non-pull-request group.
+    concurrency:
+      group: release-publish-alerts-${{ github.event.workflow_run.name }}-${{ github.event.workflow_run.head_branch }}-${{ github.sha }}
+      cancel-in-progress: false
+
+    steps:
+      - name: Open or update the issue for this workflow and tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          LABEL: release-publish-failure
+          WATCHED: ${{ github.event.workflow_run.name }}
+          TAG: ${{ github.event.workflow_run.head_branch }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          RUN_NUMBER: ${{ github.event.workflow_run.run_number }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          title="Release publish failed: $WATCHED $TAG"
+          # Open issues with exactly this title and the label, oldest first.
+          matching() {
+            gh issue list --state open --label "$LABEL" --limit 200 --json number,title \
+              | jq -r --arg t "$title" '[.[] | select(.title == $t) | .number] | sort | .[]'
+          }
+          listing=$(matching)
+          open=$(printf '%s\n' "$listing" | sed -n 1p)
+          run_line="[run $RUN_NUMBER, attempt $RUN_ATTEMPT]($RUN_URL) on commit $HEAD_SHA concluded \`$CONCLUSION\`."
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "Still failing: $run_line"
+            echo "commented on issue #$open"
+          else
+            gh label create "$LABEL" --force --color B60205 \
+              --description "A release publish workflow failed on a tag"
+            body="The publish workflow \`$WATCHED\` failed for tag \`$TAG\`: $run_line
+
+          Other channels of this release may already be live. Check docs/release-process.md, section \"When a channel is missing or wrong\", re-run the failed workflow from the Actions tab (it can be dispatched on the tag), and close this issue by hand once the channel is repaired.
+
+          Opened by \`release-publish-alerts.yml\`. Each further failed run for this tag adds a comment here."
+            gh issue create --title "$title" --label "$LABEL" --body "$body"
+            # Another alert job may have opened the same issue meanwhile: keep the oldest.
+            listing=$(matching)
+            mapfile -t found <<<"$listing"
+            for dup in "${found[@]:1}"; do
+              if gh issue close "$dup" --comment "Duplicate of #${found[0]}, which tracks this workflow and tag."; then
+                echo "closed duplicate issue #$dup"
+              else
+                echo "::warning::could not close duplicate issue #$dup (another alert job may have closed it)"
+              fi
+            done
+          fi

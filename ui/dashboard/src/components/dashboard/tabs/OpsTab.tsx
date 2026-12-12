@@ -10,13 +10,20 @@ import { useMutation } from '../../../lib/useMutation';
 import TabShell from './TabShell';
 import ActionButton from '../../ui/ActionButton';
 import SupportHandoff from '../SupportHandoff';
-import { classifySupportFailure, type SupportFailureKind } from '../../../lib/supportFailure';
+import {
+  classifySupportFailure,
+  doctorSupportContext,
+  missingOptionalExtras,
+  type MissingExtra,
+  type SupportFailureKind,
+} from '../../../lib/supportFailure';
 
 export default function OpsTab() {
   const [checks, setChecks] = useState<Array<{ name: string; ok: boolean; detail: string }>>([]);
   const [doctorLoading, setDoctorLoading] = useState(true);
   const [doctorOk, setDoctorOk] = useState<boolean | null>(null);
   const [doctorError, setDoctorError] = useState<{ message: string; kind: SupportFailureKind | null } | null>(null);
+  const [missingExtras, setMissingExtras] = useState<MissingExtra[]>([]);
   // null: not answered yet. 'unknown': the request failed, which is not "not running".
   const [daemon, setDaemon] = useState<{ alive: boolean; socket_path?: string } | 'unknown' | null>(null);
 
@@ -25,9 +32,10 @@ export default function OpsTab() {
     setChecks([]);
     setDoctorOk(null);
     setDoctorError(null);
+    setMissingExtras([]);
     setDaemon(null);
     api.doctor({ deadline: true })
-      .then((r) => { setChecks(r.checks ?? []); setDoctorOk(r.ok ?? null); })
+      .then((r) => { setChecks(r.checks ?? []); setDoctorOk(r.ok ?? null); setMissingExtras(missingOptionalExtras(r.extras)); })
       .catch((e: Error) => setDoctorError({ message: e.message, kind: classifySupportFailure(e) }))
       .finally(() => setDoctorLoading(false));
     api.daemonStatus()
@@ -39,6 +47,16 @@ export default function OpsTab() {
   const flushJwks = useMutation(() => api.flushJwksCache(), { successMessage: 'JWKS cache flushed' });
 
   const okCount = checks.filter((c) => c.ok).length;
+  // The Ops tab runs doctor on load, so its handoff never takes focus.
+  const supportContext = doctorLoading
+    ? null
+    : doctorSupportContext({
+      requestFailed: doctorError !== null,
+      errorKind: doctorError?.kind ?? null,
+      ok: doctorOk,
+      checks,
+      missingExtras,
+    });
   const status = daemon === 'unknown' ? null : daemon;
   const daemonLabel = daemon === null ? 'Checking…' : status === null ? 'Status unknown' : status.alive ? 'Running' : 'Not running';
 
@@ -87,8 +105,8 @@ export default function OpsTab() {
             ))}
           </div>
         )}
-        {!doctorLoading && (doctorError !== null || doctorOk === false || checks.some((c) => !c.ok)) && (
-          <SupportHandoff context={doctorError?.kind ?? 'health'} />
+        {supportContext !== null && (
+          <SupportHandoff context={supportContext} missingExtras={missingExtras} />
         )}
       </section>
 
