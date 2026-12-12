@@ -352,6 +352,7 @@ def build(
                 "unmeasured": 0,
                 "faithful": 0,
                 "correctly_refused": 0,
+                "refused_mid_run": 0,
                 "live_reported": 0,
                 "diverged": 0,
                 "unexpected": 0,
@@ -382,6 +383,7 @@ def build(
             row["met_preregistration"] += 1
             row["faithful"] += verdict == "faithful"
             row["correctly_refused"] += verdict == "refused"
+            row["refused_mid_run"] += verdict == "refused-mid-run"
             row["live_reported"] += verdict == "live-reported"
         row["diverged"] += sum(r["verdict"] == "diverged" for r in scenario_runs)
 
@@ -457,6 +459,8 @@ def _headline(surfaces: dict[str, dict[str, Any]]) -> dict[str, int]:
             classes["faithful"] += 1
         elif seen == {"refused"}:
             classes["correctly_refused"] += 1
+        elif seen == {"refused-mid-run"}:
+            classes["refused_mid_run"] += 1
         elif seen == {"live-reported"}:
             classes["live_reported"] += 1
         elif seen == {"diverged"}:
@@ -466,6 +470,7 @@ def _headline(surfaces: dict[str, dict[str, Any]]) -> dict[str, int]:
     keys = (
         "faithful",
         "correctly_refused",
+        "refused_mid_run",
         "live_reported",
         "diverged",
         "mixed",
@@ -988,7 +993,9 @@ def render_markdown(report: dict[str, Any]) -> str:
     lines += [
         f"**Read this first.** {h['met_preregistration']} of {h['surfaces']} surfaces met their "
         f"pre-registered verdict: {h['faithful']} as faithful replay, {h['correctly_refused']} "
-        f"as correctly refused, {h['live_reported']} as live-reported (activity the engine "
+        f"as correctly refused (the workload never started), {h['refused_mid_run']} as "
+        f"refused mid-run (the workload started, then the engine refused), "
+        f"{h['live_reported']} as live-reported (activity the engine "
         f"disclosed), {h['diverged']} as diverged (the outcome was not reproduced). That is "
         f"not {h['surfaces']}/{h['surfaces']} faithful replays, and not "
         "production validation.",
@@ -1010,9 +1017,9 @@ def render_markdown(report: dict[str, Any]) -> str:
         "the interval is Wilson 95% on `met pre-registration / measured`.",
         "",
         "| Surface | Pre-registered | Attempted | Executed | Measured | Faithful | Refused | "
-        "Live-reported | Diverged | Unmeasured | Met pre-reg. | Wilson 95% | Replay wall s "
-        "(mean / max) | Status |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "Refused mid-run | Live-reported | Diverged | Unmeasured | Met pre-reg. | Wilson 95% | "
+        "Replay wall s (mean / max) | Status |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for name, row in report["surfaces"].items():
         if row["wilson95"] is None:
@@ -1023,7 +1030,8 @@ def render_markdown(report: dict[str, Any]) -> str:
         lines.append(
             f"| {name} | {', '.join(row['preregistered'])} | {row['attempted']} | "
             f"{row['executed']} | {row['measured']} | {row['faithful']} | "
-            f"{row['correctly_refused']} | {row['live_reported']} | {row['diverged']} | "
+            f"{row['correctly_refused']} | {row['refused_mid_run']} | {row['live_reported']} | "
+            f"{row['diverged']} | "
             f"{row['unmeasured']} | {row['met_preregistration']} | {stat} | "
             f"{_wall(row['replay_wall_s'])} | **{row['status']}** |"
         )

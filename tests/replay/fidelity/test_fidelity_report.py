@@ -696,12 +696,36 @@ def test_volatile_provenance_fields_do_not_split_identical_sessions() -> None:
 
 def test_headline_separates_faithful_refused_and_live_reported_surfaces() -> None:
     report = _ok_report_from(
-        _summary("S1"), _summary("S2", verdict="refused"), _summary("S4", verdict="live-reported")
+        _summary("S1"), _summary("S9", verdict="refused"), _summary("S4", verdict="live-reported")
     )
     h = report["headline"]
     assert h["surfaces"] == 3 and h["met_preregistration"] == 3
     assert (h["faithful"], h["correctly_refused"], h["live_reported"]) == (1, 1, 1)
     assert h["faithful"] < h["met_preregistration"]
+
+
+def test_headline_does_not_count_a_mid_run_refusal_as_a_pre_execution_one() -> None:
+    """S2 refuses after the workload started; S9 refuses before it. Two classes, not one."""
+    report = _ok_report_from(
+        _summary("S9", verdict="refused"), _summary("S2", verdict="refused-mid-run")
+    )
+    h = report["headline"]
+    assert h["surfaces"] == h["met_preregistration"] == 2
+    assert (h["correctly_refused"], h["refused_mid_run"], h["mixed"]) == (1, 1, 0)
+    markdown = _report.render_markdown(report)
+    assert "1 as correctly refused" in markdown
+    assert "1 as refused mid-run" in markdown
+    row = report["surfaces"][SCENARIOS["S2"].surface]
+    assert (row["correctly_refused"], row["refused_mid_run"]) == (0, 1)
+
+
+def test_a_surface_registered_as_refused_mid_run_fails_if_it_comes_back_plain_refused() -> None:
+    """The class is part of the registration: S2 coming back ``refused`` is unexpected."""
+    report = _report.build(
+        [_baseline(_summary("S2", verdict="refused"), provenance=_good_provenance())]
+    )
+    assert report["headline"]["unexpected"] == 1
+    assert report["ok"] is False
 
 
 def test_headline_counts_a_preregistered_divergence_as_diverged_not_as_a_replay() -> None:

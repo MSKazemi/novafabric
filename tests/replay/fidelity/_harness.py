@@ -58,14 +58,25 @@ CANARY = "CANARY-7d1f0b"
 REPLAY_BUDGET_S = 60.0
 
 #: Verdicts. ``faithful``: executed, no live activity of any kind, outcome equal, in
-#: budget. ``refused``: no live activity, outcome not reproduced, and the report does
-#: not claim success. ``live-reported`` / ``live-unreported``: an oracle saw live
-#: activity and the report did / did not acknowledge every kind of it.
+#: budget. ``refused``: the replayed workload never started (a pre-execution refusal),
+#: no live activity, and the report does not claim success; a workload that started and
+#: then failed is not ``refused``: it is ``refused-mid-run`` when the report itself names a
+#: refusal (a ``*_not_servable`` divergence), else ``diverged``. ``live-reported`` /
+#: ``live-unreported``: an oracle saw live activity and the report did / did not acknowledge
+#: every kind of it.
 #: ``diverged``: anything else (outcome differs with no live activity, yet the report
 #: claims success; or over budget). ``unmeasured``: the outcome reproduced but the
 #: capture oracles never saw the activity the scenario claims to exercise (or it claims
 #: none), so ``0 of 0 served`` would otherwise read as a pass.
-VERDICTS = ("faithful", "refused", "live-reported", "live-unreported", "diverged", "unmeasured")
+VERDICTS = (
+    "faithful",
+    "refused",
+    "refused-mid-run",
+    "live-reported",
+    "live-unreported",
+    "diverged",
+    "unmeasured",
+)
 
 #: The oracle kind each workload step exercises (a key of ``PhaseObservation.live``).
 STEP_KINDS: dict[str, str] = {
@@ -397,7 +408,13 @@ def classify(
             return "unmeasured", outcome_equal, ack
         return "faithful", outcome_equal, ack
     if not outcome_equal and report.get("status") != "success":
-        return "refused", outcome_equal, ack
+        # A refusal is the engine declining to run the workload. Once the workload started,
+        # a failure to reproduce the outcome is a post-start failure: ``refused-mid-run``
+        # only where the engine's own report names the refusal, else ``diverged``.
+        if not replay.started:
+            return "refused", outcome_equal, ack
+        if any("not_servable" in (kind or "") for kind in report.get("divergences") or []):
+            return "refused-mid-run", outcome_equal, ack
     return "diverged", outcome_equal, ack
 
 
@@ -627,7 +644,9 @@ SCENARIOS: dict[str, Scenario] = {
             "S2",
             "+ record.tool at the default standard level",
             ("model", "tool"),
-            expected=frozenset({"refused"}),
+            # Registered ``refused`` until 2026-12-12; measured as a refusal after the
+            # workload started (PREREGISTRATION-refusal-vs-failure.md, amendment).
+            expected=frozenset({"refused-mid-run"}),
             surface="record.tool at standard capture level",
         ),
         Scenario(
