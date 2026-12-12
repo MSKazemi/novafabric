@@ -213,12 +213,18 @@ export async function mockApi(page: Page, overrides: RouteTable = {}): Promise<v
 export async function gotoDashboard(page: Page, query = ''): Promise<void> {
   const qs = `token=${TOKEN}${query ? `&${query}` : ''}`;
   await page.goto(`/dashboard?${qs}`);
-  await expect(page.getByRole('navigation')).toBeVisible();
+  await expect(nav(page)).toBeVisible();
 }
 
-/** The sidebar nav region (the `<nav role="navigation">` inside the aside). */
+/**
+ * The sidebar nav region (the `<nav role="navigation">` inside the aside).
+ *
+ * Scoped to the labelled sidebar landmark: an unscoped `getByRole('navigation')` also matches
+ * the "Investigation context" nav that a run or lineage view mounts, and Playwright's strict
+ * mode then fails the call (a flaky `dashboard-trust-checks` run, #274).
+ */
 export function nav(page: Page) {
-  return page.getByRole('navigation');
+  return page.locator('aside[aria-label="Dashboard navigation"]').getByRole('navigation');
 }
 
 /**

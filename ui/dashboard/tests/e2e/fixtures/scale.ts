@@ -321,6 +321,8 @@ export async function reportAndCheck(testInfo: TestInfo, measurements: Measureme
   );
   await testInfo.attach('budget-measurements', { body, contentType: 'application/json' });
   writeFileSync(testInfo.outputPath('budget-measurements.json'), body);
+  // Also in the job log, so a run's numbers can be read without downloading the artifact.
+  console.log(`budget-measurements ${body}`);
   for (const m of measurements) {
     expect
       .soft(m.value, `${m.metric} = ${m.value} ${m.unit}, over its budget of ${m.budget} ${m.unit} (${BUDGET_FILE})`)

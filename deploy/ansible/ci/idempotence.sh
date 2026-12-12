@@ -46,8 +46,15 @@ parse_recap() {
 docker run -d --name "$name" --privileged --cgroupns=host \
   -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock \
   "$image" >/dev/null
-docker exec "$name" bash -c \
-  'apt-get update -qq && apt-get install -y -qq python3 python3-venv sudo acl curl ca-certificates >/dev/null'
+# apt's signature check ran into systemd still booting (a "GPG error ... not signed" on a fresh
+# container, intermittent): wait for the init to settle, then retry the install once.
+docker exec "$name" systemctl is-system-running --wait >/dev/null 2>&1 || true
+apt_setup='apt-get update -qq && apt-get install -y -qq python3 python3-venv sudo acl curl ca-certificates >/dev/null'
+docker exec "$name" bash -c "$apt_setup" || {
+  echo "apt setup failed once; retrying after 10 s"
+  sleep 10
+  docker exec "$name" bash -c "$apt_setup"
+}
 docker cp "$(command -v uv)" "$name:/usr/local/bin/uv"
 docker cp "$(command -v uvx)" "$name:/usr/local/bin/uvx"
 docker cp "$here" "$name:/opt/ansible"

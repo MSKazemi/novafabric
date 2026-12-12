@@ -14,7 +14,10 @@ ansible-core 2.22 rejects as a conditional. The script now passes typed JSON, th
 its booleans with `| bool`, and the script copies both binaries and sets the locale. With
 those fixes the fifth run passed. On the same container, `-e novafabric_backup_timer_enabled=false`
 passed as plain text, as the README tells an operator to, left no backup timer and stayed
-idempotent (`changed=0`), and `=true` installed and enabled the timer. One passing run on one
+idempotent (`changed=0`), and `=true` installed and enabled the timer. A later run, on a separate VM, failed again in apt's signature check (`noble-security InRelease ... not signed`)
+after the job had passed three times, so that failure is intermittent. The script now waits for
+systemd to settle before apt and retries the install once; that wait and retry have **not yet been run**.
+One passing run on one
 VM is not a trend: the job stays experimental and manual-only until it has passed repeatedly. The workflow runs only when started by hand
 (`workflow_dispatch`), not on pushes or pull requests. Next: run it again, then decide whether to let it run on pull requests that touch `deploy/ansible/`.
 

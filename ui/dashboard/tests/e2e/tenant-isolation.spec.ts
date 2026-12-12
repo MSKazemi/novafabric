@@ -15,7 +15,7 @@
  * The tampered-capsule half of #261 lives in `proof-status.spec.ts`.
  */
 import { test, expect, type Page, type Route } from '@playwright/test';
-import { defaultRoutes, makeRun, runSearchPage } from './fixtures/dashboard';
+import { defaultRoutes, makeRun, nav, runSearchPage } from './fixtures/dashboard';
 
 const TOKEN_A = 'e2e-tenant-a-token';
 const TOKEN_B = 'e2e-tenant-b-token';
@@ -91,7 +91,7 @@ async function mockTenants(page: Page, foreign: Foreign) {
 
 async function openAs(page: Page, token: string, query: string) {
   await page.goto(`/dashboard?token=${token}&${query}`);
-  await expect(page.getByRole('navigation')).toBeVisible();
+  await expect(nav(page)).toBeVisible();
 }
 
 /** Nothing of tenant B may be on the page, by id or by content. */

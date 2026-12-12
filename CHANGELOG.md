@@ -13,6 +13,11 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Changed
 
+- **Dashboard: Lineage budgets measured, and the sidebar test helper made unambiguous (#274).** The Lineage
+  element and heap budgets in `browser-budget.json` now sit about 25% above one AWS run (3,860 elements, 9.3 MB
+  heap, 12.5 MB after tab switches), and `reportAndCheck` also logs its measurements to the job log. `nav()` and
+  `gotoDashboard` in the e2e fixtures are scoped to the labelled sidebar, so a view that also mounts the
+  Investigation context nav no longer breaks them in strict mode (a flaky `dashboard-trust-checks` run).
 - **Dashboard: a replay toast follows the replay's outcome (#269, works today).** The Runs tab
   showed a success-toned toast for a failed or aborted forensic replay and for a semantic replay
   with no score; now only a completed result gets one, and a `200` body of `{"ok": false}` is shown
@@ -86,6 +91,14 @@ longer forwards the submitting shell's environment (ADR-0270).
   `trust/checks.ts`, runs them through the CLI on a really sealed capsule (exit 0 intact, exit 1
   naming the file after one flipped byte), checks no displayed command is a usage error, and pins
   that every per-check row has a non-empty proof command. No product change.
+- **Test: offline verification runs on an actually exported Evidence Bundle in a clean environment
+  (#271).** `tests/serve/test_trust_center_bundle_verify.py` seals a capsule, exports it with
+  `nova export-evidence`, deletes the producer's capsule, keys and Merkle log, and verifies with a
+  fresh `HOME`/`XDG_*` and no `NOVAFABRIC_*` variables: `nova verify <bundle>.zip` (with and without
+  `--public-key`) and the Trust Center's displayed `nova verify --json <capsule_dir>` on the
+  extracted `run-capsule/` both pass, and both fail with exit 1 naming the file after one flipped byte.
+  It also pins a limit: the Trust Center shows no bundle-specific command, and its `--json` command
+  is a usage error on the ZIP itself. No product change.
 - **Scale workload: experimental `--api-readback` and `--ingest-sweep` (#273, SG2).**
   `scripts/scale_workload.py` can now list the generated capsules through the in-process
   `nova serve` `/api` app and compare run count, ids and status with the plan, and sweep small

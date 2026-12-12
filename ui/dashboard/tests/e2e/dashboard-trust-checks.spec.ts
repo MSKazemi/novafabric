@@ -8,7 +8,7 @@
  */
 import { test, expect } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
-import { gotoDashboard, mockApi } from './fixtures/dashboard';
+import { gotoDashboard, mockApi, nav } from './fixtures/dashboard';
 
 const RUN = 'run-001';
 const capsule = {
@@ -76,4 +76,15 @@ test('an unsealed capsule shows no passed check', async ({ page }) => {
   await expect(list.locator('[data-status="passed"]')).toHaveCount(0);
   await expect(list.locator('[data-status="not_established"]')).toHaveCount(11);
   await expect(page.getByTestId('trust-verdict')).toContainText('Not sealed');
+});
+
+test('the sidebar helper stays unambiguous when the Investigation context nav is also mounted', async ({ page }) => {
+  await mockApi(page, { [`/api/runs/${RUN}`]: { body: capsule } });
+  await gotoDashboard(page, `tab=runs&run=${RUN}&view=integrity`);
+  // A run view mounts a second navigation landmark; an unscoped getByRole('navigation') then
+  // resolves to two elements and fails in strict mode (a flaky run of this spec, #274).
+  await expect(page.getByTestId('investigation-links')).toBeVisible();
+  await expect(page.getByRole('navigation')).toHaveCount(2);
+  await expect(nav(page)).toHaveCount(1);
+  await expect(nav(page)).toBeVisible();
 });
