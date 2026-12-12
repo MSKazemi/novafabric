@@ -16,7 +16,9 @@ those fixes the fifth run passed. On the same container, `-e novafabric_backup_t
 passed as plain text, as the README tells an operator to, left no backup timer and stayed
 idempotent (`changed=0`), and `=true` installed and enabled the timer. A later run, on a separate VM, failed again in apt's signature check (`noble-security InRelease ... not signed`)
 after the job had passed three times, so that failure is intermittent. The script now waits for
-systemd to settle before apt and retries the install once; that wait and retry have **not yet been run**.
+systemd to settle before apt and retries the install once. Two runs on separate VMs then passed and
+never took the retry; that is consistent with the fix but does not prove it, since the failure
+hit 2 of the first 5 runs.
 One passing run on one
 VM is not a trend: the job stays experimental and manual-only until it has passed repeatedly. The workflow runs only when started by hand
 (`workflow_dispatch`), not on pushes or pull requests. Next: run it again, then decide whether to let it run on pull requests that touch `deploy/ansible/`.

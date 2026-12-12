@@ -18,6 +18,14 @@ longer forwards the submitting shell's environment (ADR-0270).
   heap, 12.5 MB after tab switches), and `reportAndCheck` also logs its measurements to the job log. `nav()` and
   `gotoDashboard` in the e2e fixtures are scoped to the labelled sidebar, so a view that also mounts the
   Investigation context nav no longer breaks them in strict mode (a flaky `dashboard-trust-checks` run).
+- **Dashboard: the Trust Center shows the offline command for an exported Evidence Bundle (#271,
+  works today).** Every offline command it showed was `nova verify --json <capsule_dir>`-style, and
+  `nova verify` refuses `--json` on a `.zip` (exit 2). The panel and its shareable summary now add
+  one copy-only line, `nova verify <bundle>.zip`, labelled for a bundle exported with
+  `nova export-evidence`, and say that `--json` is for capsule directories. A test reads every
+  command the Trust Center shows, runs it on a real sealed capsule and on the bundle exported from
+  it, and fails if a command is shown for an artifact the CLI refuses it on.
+
 - **Dashboard: a replay toast follows the replay's outcome (#269, works today).** The Runs tab
   showed a success-toned toast for a failed or aborted forensic replay and for a semantic replay
   with no score; now only a completed result gets one, and a `200` body of `{"ok": false}` is shown

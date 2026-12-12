@@ -578,6 +578,12 @@ CLI does not re-check would read *No CLI equivalent* rather than borrow a generi
 `nova validate <capsule_dir>`, the command that re-checks completeness, with a copy button;
 the summary and the JSON export carry it too.
 
+For an Evidence Bundle you exported with `nova export-evidence`, the panel and the summary also
+show `nova verify <bundle>.zip` with a copy button *(works today)*: replace `<bundle>.zip` with
+your bundle file. The per-check `--json` commands are for capsule directories; `nova verify`
+refuses `--json` and `--strict` on a `.zip` (exit 2). A test runs every command the panel shows
+on a real sealed capsule and on the bundle exported from it.
+
 **Download JSON** (a `nova-verification-<run>.json` file, built in the browser) is a
 machine-readable **copy of what the dashboard server reported — not an independent proof**,
 and its `notice` field says so; the proof is running the offline commands it lists on your own

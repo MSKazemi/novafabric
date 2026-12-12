@@ -53,6 +53,12 @@ export interface TrustCheck {
 /** Placeholder used when the capsule path is not known. */
 export const CAPSULE_PLACEHOLDER = '<capsule_dir>';
 
+/**
+ * Placeholder for an exported Evidence Bundle. Always a placeholder: the view does
+ * not know where the auditor keeps the bundle, so no path (and no token) is put in it.
+ */
+export const BUNDLE_PLACEHOLDER = '<bundle>.zip';
+
 const NOT_REPORTED = 'The server did not report this check, so it is not established here.';
 const NOT_SEALED = 'The capsule has no .seal/ directory, so there is nothing to check.';
 /** The binding compares files with the envelope's payload, which only a verified signature makes "the signed" one. */
@@ -61,7 +67,7 @@ const UNSIGNED_PAYLOAD =
 
 /** POSIX shell quoting for a path an auditor will paste into a terminal. */
 export function shellQuote(value: string): string {
-  if (value === CAPSULE_PLACEHOLDER) return value;
+  if (value === CAPSULE_PLACEHOLDER || value === BUNDLE_PLACEHOLDER) return value;
   if (/^[\w@%+=:,./-]+$/.test(value)) return value;
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
@@ -423,6 +429,23 @@ export function validateCommand(capsulePath?: string | null): string {
   return `nova validate ${shellQuote(capsulePath && capsulePath.trim() ? capsulePath : CAPSULE_PLACEHOLDER)}`;
 }
 
+/**
+ * The offline check for an Evidence Bundle exported with `nova export-evidence`:
+ * `nova verify <bundle>.zip` recomputes the artifact digests, `manifest_hash`, the
+ * attestation signatures and the signed subjects. It takes no `--json` and no
+ * `--strict`: `nova verify` refuses both on a `.zip` (exit 2); they are for
+ * capsule directories. tests/serve/test_trust_center_commands_match_artifact_type.py
+ * runs it on a real exported bundle.
+ */
+export function bundleVerifyCommand(): string {
+  return `nova verify ${shellQuote(BUNDLE_PLACEHOLDER)}`;
+}
+
+/** Shown with `bundleVerifyCommand`: which artifact it is for, and why it has no --json. */
+export const BUNDLE_COMMAND_NOTE =
+  'For an Evidence Bundle you exported with nova export-evidence: run it on the .zip itself. ' +
+  'The --json commands are for capsule directories; nova verify refuses --json on a .zip.';
+
 /** Every check `nova verify <capsule-dir>` performs, with its own status. */
 export function buildTrustChecks(r: CapsuleVerifyResult, capsulePath?: string | null): TrustCheck[] {
   const rows = [
@@ -680,6 +703,7 @@ export function trustSummary(runId: string, r: CapsuleVerifyResult, captureIncom
     '',
     `Check it yourself, offline, on your own copy of the capsule directory: ${commands.json}`,
     `Require every claim to be anchored: ${commands.strict}`,
+    `For an Evidence Bundle you exported with nova export-evidence (--json is for capsule directories): ${bundleVerifyCommand()}`,
     ...(captureIncomplete ? [`Check the capture is complete: ${validateCommand()}`] : []),
     'Replace each <…> with your own path or file. nova verify needs no server and no network.',
     'A passed check states what the cryptography established about these files, not that their content is correct, compliant or certified.',

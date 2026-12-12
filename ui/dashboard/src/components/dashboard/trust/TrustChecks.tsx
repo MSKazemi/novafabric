@@ -17,9 +17,11 @@ import { clsx } from 'clsx';
 import type { CapsuleVerifyResult } from '../../../lib/api';
 import CopyButton from '../../ui/CopyButton';
 import {
+  BUNDLE_COMMAND_NOTE,
   NO_CLI_EQUIVALENT,
   STATUS_WORDS,
   buildTrustChecks,
+  bundleVerifyCommand,
   summaryFilename,
   trustSummary,
   trustVerdict,
@@ -195,6 +197,18 @@ export default function TrustChecks({
         shown with each check. <code className="font-mono">nova verify</code> needs no server and no network;
         replace each <code className="font-mono">&lt;…&gt;</code> with your own file.
       </p>
+
+      {/* Copy-only and always the placeholder: the view does not know where the bundle is. */}
+      <div className="space-y-1 text-[10px] text-[var(--color-text-faint)]" data-testid="trust-bundle-command">
+        <div className="flex items-start gap-2 min-w-0">
+          <span className="whitespace-nowrap pt-1">Exported Evidence Bundle</span>
+          <code className="flex-1 min-w-0 break-all font-mono text-[10px] text-[var(--color-text)] bg-[var(--color-bg-sunken)] rounded px-1.5 py-1">
+            {bundleVerifyCommand()}
+          </code>
+          <CopyButton text={bundleVerifyCommand()} label="Copy" />
+        </div>
+        <p>{BUNDLE_COMMAND_NOTE}</p>
+      </div>
 
       {captureIncomplete && (
         <div className="flex items-start gap-2 min-w-0 text-[10px] text-[var(--color-text-faint)]" data-testid="trust-validate-command">

@@ -305,12 +305,13 @@ def test_a_flipped_byte_in_the_exported_bundle_fails_both_routes_clearly(
 def test_the_displayed_json_command_is_for_directories_not_the_bundle_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Today's limit, pinned: the Trust Center shows no bundle command.
+    """The CLI's limit, pinned: ``--json`` is for capsule directories, not the ZIP.
 
-    Its ``nova verify --json <capsule_dir>`` is a usage error on the ZIP itself, so an
-    auditor holding only the bundle runs ``nova verify <bundle>.zip`` or extracts
-    ``run-capsule/`` first (both proven above). If either side changes, this fails and
-    the Trust Center text and docs need a look.
+    The Trust Center's ``nova verify --json <capsule_dir>`` is a usage error on the ZIP
+    itself, which is why it also shows ``nova verify <bundle>.zip`` for a bundle (checked
+    for every displayed command in test_trust_center_commands_match_artifact_type.py).
+    If the CLI starts accepting ``--json`` on a ZIP, this fails and the Trust Center text
+    and docs need a look.
     """
     handed = _export_and_hand_over(tmp_path, monkeypatch)
     result = runner.invoke(cli_app, _displayed_json_command(handed.bundle))
