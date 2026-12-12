@@ -123,6 +123,21 @@ describe('OnboardingPanel sample mode', () => {
     expect(within(mode).queryByRole('link')).toBeNull();
   });
 
+  it('never presents a sample as captured, verified, valid, signed, sealed or trusted, for any run', async () => {
+    const CLAIM = /\b(verified|valid|validated|signed|sealed|trusted|authentic|genuine|real capture)\b/i;
+    render(<OnboardingPanel onRunsFound={() => {}} onNavigate={() => {}} />);
+    const mode = await enterSampleMode();
+    for (const run of SAMPLE_RUNS) {
+      fireEvent.click(screen.getByRole('button', { name: new RegExp(run.id) }));
+      expect(within(screen.getByTestId('sample-run-detail')).getByText(run.id, { selector: 'span' })).toBeTruthy();
+      const names = [...mode.querySelectorAll('[aria-label], [title]')]
+        .map((el) => `${el.getAttribute('aria-label') ?? ''} ${el.getAttribute('title') ?? ''}`);
+      expect([mode.textContent ?? '', ...names].join(' ')).not.toMatch(CLAIM);
+      // What verification there is says, in words, that there is none.
+      expect(within(mode).getByText(/Sample data has no capsule on disk, no seal and no signature/)).toBeTruthy();
+    }
+  });
+
   it('hides the capture guide while in sample mode, so no sample mixes with real-run controls', async () => {
     render(<OnboardingPanel onRunsFound={() => {}} onNavigate={() => {}} />);
     await enterSampleMode();

@@ -8,6 +8,7 @@
  * Status vocabulary (`ReplayResult.status` on the server): `success`,
  * `failure`, `aborted`, `dry_run`. Anything else, or none, is not a success.
  */
+import { refusalStatus } from '../../../../lib/capabilityState';
 import { replayReportCounts } from './replayReport';
 import type { ReplayResult, RunAction } from './types';
 
@@ -95,11 +96,17 @@ export function replayActionFlash(action: ReplayAction, r: ReplayResult): Replay
 /**
  * The toast for a replay request that threw. A client deadline (`TimeoutError`,
  * ServeTimeoutError in lib/api.ts) is not a failed replay: the server may still
- * be running it, so the text says so and never says "failed".
+ * be running it, so the text says so and never says "failed". A 401 or 403 is a
+ * refusal by the server, said as one (#283), never "failed": that word reads as
+ * if the replay had run.
  */
 export function replayActionErrorText(action: ReplayAction, e: unknown): string {
   const name = e && typeof e === 'object' ? (e as { name?: unknown }).name : undefined;
   const message = e instanceof Error ? e.message : String(e);
+  const refused = refusalStatus(e);
+  if (refused !== null) {
+    return `${LABEL[action]} refused by the server (HTTP ${refused}): ${message}`;
+  }
   if (name === 'TimeoutError') {
     return `${LABEL[action]} timed out in the console (${message}). `
       + 'The replay may still be running on the server: check the recorded replays before starting another.';

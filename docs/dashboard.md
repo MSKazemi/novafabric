@@ -460,7 +460,9 @@ URL (`view=replay-modes`), so a link opens on the same report.
   eligible exact check), an error for `failure`, `aborted`, a refusal, a `200` body of
   `{"ok": false}` or a semantic replay with no score. The console waits up to 300 s for an
   answer; past that it says the request timed out and that the replay may still be running
-  on the server, not that it failed.
+  on the server, not that it failed. A 401 or 403 reads "refused by the server (HTTP 401/403)",
+  never "failed". A semantic result with no score shows *No score* and the server's reason,
+  never 0% or a consistency verdict.
 - **Mocked — permissive** follows `nova replay --help`: a model call with no recorded
   response gets an empty reply, unsupported model surfaces run live. The report's
   *not servable* count covers both cases and does not split them, so the card names both.

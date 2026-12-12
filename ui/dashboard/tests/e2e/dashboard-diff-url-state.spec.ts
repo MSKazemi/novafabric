@@ -2,7 +2,7 @@
  * Issue #270 — the Diff tab keeps run A and run B in the URL (ids only, never a
  * token), restores them on load, and Back/Forward move between pairs.
  */
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { mockApi, gotoDashboard } from './fixtures/dashboard';
 
 const ZERO = { a: { model_calls: 0, tool_calls: 0 }, b: { model_calls: 0, tool_calls: 0 } };
@@ -62,6 +62,75 @@ test('a refused comparison (403 on /api/diff) reads "Access refused", never an e
   await expect(page.getByTestId('aligned-diff')).toHaveCount(0);
   await expect(page.locator('[data-verdict]')).toHaveCount(0);
   await expect(page.getByText(/no differences|identical/i)).toHaveCount(0);
+});
+
+/**
+ * `/api/diff` answered per query, as the server would: a 403 when either run is
+ * `denied`, otherwise an empty diff of exactly the pair asked for, so the shown
+ * `nova diff <a> <b>` command tells which pair a report belongs to.
+ */
+async function mockDiffPerPair(page: Page, denied: string | null = null) {
+  await page.route((url) => url.pathname === '/api/diff', (route) => {
+    const q = new URL(route.request().url()).searchParams;
+    const runA = q.get('run_a') ?? '';
+    const runB = q.get('run_b') ?? '';
+    if (denied !== null && (runA === denied || runB === denied)) {
+      return route.fulfill({
+        status: 403,
+        contentType: 'application/json',
+        body: JSON.stringify({ detail: 'run belongs to another tenant' }),
+      });
+    }
+    return route.fulfill({ contentType: 'application/json', body: JSON.stringify(diffBody(runA, runB)) });
+  });
+}
+
+const cliFor = (page: Page, runA: string, runB: string) =>
+  page.getByRole('button', { name: `Copy CLI command: nova diff ${runA} ${runB}`, exact: true });
+
+test('an N-run comparison with one refused run marks only that run as refused, with no verdict for it', async ({ page }) => {
+  await mockApi(page);
+  // Registered after mockApi, so it answers /api/diff.
+  await mockDiffPerPair(page, 'run-003');
+  await gotoDashboard(page, 'run_ids=run-001,run-002,run-003');
+
+  const refused = page.getByRole('button', { name: /vs\s*run-003…/ });
+  const allowed = page.getByRole('button', { name: /vs\s*run-002…/ });
+  await expect(refused).toContainText('error');
+  await expect(refused.locator('[data-verdict]')).toHaveCount(0);
+  // The other run's comparison still completes and carries the server's verdict.
+  await expect(allowed.locator('[data-verdict]')).toHaveCount(1);
+  await expect(allowed).not.toContainText('error');
+
+  // Exactly one refusal, for the refused run: its card shows the refusal, not an empty diff.
+  await expect(page.getByText(/^Error: Access refused \(run belongs to another tenant\)/)).toHaveCount(1);
+});
+
+test('Back and Forward restore the pair and never leave the other pair\'s report on screen', async ({ page }) => {
+  await mockApi(page);
+  await mockDiffPerPair(page);
+  await gotoDashboard(page, 'tab=diff&run_a=run-001&run_b=run-002');
+  await expect(cliFor(page, 'run-001', 'run-002')).toBeVisible();
+
+  // Swap with a report on screen re-runs the comparison the other way round.
+  await page.getByRole('button', { name: 'Swap run A and run B' }).click();
+  await expect(cliFor(page, 'run-002', 'run-001')).toBeVisible();
+
+  await page.goBack();
+  await expect(page.getByLabel('Run A', { exact: true })).toHaveValue('run-001');
+  await expect(page.getByLabel('Run B', { exact: true })).toHaveValue('run-002');
+  // The swapped pair's report is gone; nothing is shown under the restored labels until it is re-run.
+  await expect(cliFor(page, 'run-002', 'run-001')).toHaveCount(0);
+  await expect(page.getByTestId('aligned-diff')).toHaveCount(0);
+  // Scoped to the pair form: the sidebar's Diff tab carries the same name.
+  const form = page.locator('form').filter({ has: page.getByLabel('Run A', { exact: true }) });
+  await form.getByRole('button', { name: 'Diff', exact: true }).click();
+  await expect(cliFor(page, 'run-001', 'run-002')).toBeVisible();
+
+  await page.goForward();
+  await expect(page.getByLabel('Run A', { exact: true })).toHaveValue('run-002');
+  await expect(page.getByLabel('Run B', { exact: true })).toHaveValue('run-001');
+  await expect(cliFor(page, 'run-001', 'run-002')).toHaveCount(0);
 });
 
 test('swapping writes the run ids to the URL query', async ({ page }) => {

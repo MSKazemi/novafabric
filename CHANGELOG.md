@@ -13,6 +13,21 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Changed
 
+- **Dashboard: the first-run sample mode fits a 390px screen (#265).** Below the `md` breakpoint its
+  layout grid had an implicit auto column, so the 28rem minimum of the model- and tool-call tables
+  widened the whole sample frame past a phone-width screen. The column is now `minmax(0, 1fr)` and the
+  tables scroll inside their own box; wider screens are unchanged. New e2e cases walk the guide and the
+  sample mode by keyboard at 1440px and 390px with axe, and check that a token typed into the connect
+  form never reaches the URL, a copied command or the page.
+
+- **Dashboard: a refused replay no longer reads as "failed", and an unscored semantic replay is not
+  drawn as 0% (#269, works today).** A 401 or 403 on a replay POST from the Runs tab now says
+  "refused by the server (HTTP 401/403)" instead of "Forensic replay failed", which read as if the
+  replay had run. The *Replay result* view for a semantic replay without a similarity score showed
+  "0%" and "High variation"; it now says *No score* with the server's reason and draws no gauge.
+  New browser tests cover the replay `ok: false`, 401, 403, timeout and unscored cases, an N-run diff
+  with one refused run (#270), and Back/Forward never leaving the other pair's diff on screen.
+
 - **Upgrade: OTLP ingest keeps structure by default; content needs the existing opt-in.** `POST
   /api/otlp/v1/traces` and `novafabric.otel.ingest_otlp_json`/`ingest_otlp_protobuf` now follow the
   capture level. At `minimal`/`standard` (the default) a capsule keeps span structure: names, roles,
