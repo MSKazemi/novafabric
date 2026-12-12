@@ -102,6 +102,12 @@ APP_SOURCES_CHANGED: dict[str, Any] = {
 }
 
 
+#: sha256 of ``{"model": ["capture-answer:q1", "capture-answer:q2"]}`` with sorted keys: the
+#: output of an S1 run that answered both recorded calls. Registered as a literal in
+#: ``PREREGISTRATION-extra-live-call.md``; deliberately not computed through the workload.
+S1_RECORDED_OUTPUT_DIGEST = "87dc1f525e8d30b7efad1cda8f638b0b7b31fcf1817382cb49541833c6afd34f"
+
+
 def app_sources_output_digest(values: dict[str, Any]) -> str:
     """The output digest an S14 run must have: the *recorded* model answers plus *values*."""
     expected = {"app_sources": values, "model": ["capture-answer:q1", "capture-answer:q2"]}

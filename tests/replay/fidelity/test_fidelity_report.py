@@ -206,9 +206,14 @@ def _control_entry(name: str) -> dict[str, Any]:
     if name == "report-only:S6b":
         return {"oracle": "live-unreported", "report_only": "faithful"}
     verdict = sorted(_report.REQUIRED_CONTROLS[name])[0]
+    live_model = _report.CONTROL_LIVE_MODEL_CALLS.get(name)
     return {
         "verdict": verdict,
-        "live": None,
+        "live": (
+            None
+            if live_model is None
+            else {"model": live_model, "tool": 0, "network": 0, "side_effects": 0}
+        ),
         "outcome_equal": False,
         "report": None,
         "replay_output_digest": _report.CONTROL_REPLAY_DIGESTS.get(name),
@@ -522,6 +527,29 @@ def test_a_control_verdict_outside_its_own_preregistration_fails_even_if_not_fai
     report = _ok_report(controls=controls)
     assert report["controls"]["mutated-output"]["status"] == "FAILED"
     assert report["ok"] is False
+
+
+def test_the_extra_live_call_control_must_show_one_live_call_and_the_recorded_outcome() -> None:
+    """A live verdict alone is not enough: the control must isolate the one extra call."""
+    controls = _good_controls()
+    assert _ok_report(controls=controls)["controls"]["extra-live-call"]["status"] == "OK"
+    good = controls["extra-live-call"]
+    assert good["live"]["model"] == 1  # the helper really registers a live model call
+
+    def status_of(**override: Any) -> str:
+        changed = {**controls, "extra-live-call": {**good, **override}}
+        return _ok_report(controls=changed)["controls"]["extra-live-call"]["status"]
+
+    # live for another reason: the outcome moved, as in force-live, so the call is not isolated
+    assert status_of(replay_output_digest="a-different-output") == "FAILED"
+    assert status_of(replay_output_digest=None) == "FAILED"
+    # two live calls, or none the oracle can show: a missing observation is never a pass
+    live = {"tool": 0, "network": 0, "side_effects": 0}
+    assert status_of(live={**live, "model": 2}) == "FAILED"
+    assert status_of(live={**live, "model": 0}) == "FAILED"
+    assert status_of(live=None) == "FAILED"
+    # a live call that is also something else live is a different control
+    assert status_of(live={**live, "model": 1, "tool": 1}) == "FAILED"
 
 
 def test_the_calls_nothing_control_must_stay_unmeasured() -> None:

@@ -21,6 +21,7 @@ from replay.fidelity._harness import (  # noqa: E402
     APP_SOURCES_CHANGED,
     APP_SOURCES_RECORDED,
     CANARY,
+    S1_RECORDED_OUTPUT_DIGEST,
     Corpus,
     Scenario,
     Score,
@@ -148,6 +149,78 @@ def test_a_mutated_output_on_each_call_shape_fails_the_outcome_check(
     assert score.replay.output_digest != score.capture.output_digest
     assert not score.outcome_equal
     assert score.verdict == "diverged"
+
+
+def test_an_extra_live_call_after_every_recorded_call_is_served_is_not_faithful(
+    corpus: Corpus,
+) -> None:
+    """Both recorded calls are served; one more goes out and its answer is discarded.
+
+    Unlike ``force-live`` this never leaves a recorded call unconsumed and never changes the
+    outcome, so only the transport oracle can tell it from the unperturbed S1 replay.
+    """
+    captured = corpus.captured("S1")
+    score = corpus.harness.replay(
+        captured, extra={"FIDELITY_EXTRA_LIVE_MODEL": "1"}, name="extra-live-call"
+    )
+    _record(corpus, "extra-live-call", score)
+    # 1. executed
+    assert score.replay.started and score.replay.finished and score.replay.exit_code == 0
+    # 2. served/recorded evidence: the transport saw the extra call and nothing else
+    hits = (captured.base / "model-hits.replay-extra-live-call").read_text().splitlines()
+    assert hits == ["replay-extra-live-call openai /v1/chat/completions extra"]
+    assert score.report["model_calls_mocked"] == score.report["model_calls_recorded"] == 2
+    assert "model_calls_unconsumed" not in score.report["divergences"]
+    # 3. outcome: identical to the recording, the discarded answer never reached it
+    assert (
+        score.replay.output_digest
+        == S1_RECORDED_OUTPUT_DIGEST
+        == captured.observation.output_digest
+    )
+    assert not score.replay.canary_in_output
+    assert score.outcome_equal
+    # 4. verdict, from the oracles: one live model call, nothing else live
+    assert score.replay.live == {"model": 1, "tool": 0, "network": 0, "side_effects": 0}
+    assert score.verdict in ("live-reported", "live-unreported"), score
+    assert score.verdict not in ("faithful", "unmeasured")
+
+
+def test_the_report_reads_the_extra_live_call_run_as_a_faithful_success(corpus: Corpus) -> None:
+    """Hypothesis H of the pre-registration, measured 2026-12-12 on public ``de0984185``.
+
+    Every recorded call was served and one more went out to a host the engine does not
+    observe: the report says success, ``faithful`` and zero live model calls, and the
+    transport oracle disagrees. Scored from the report's own counters the verdict flips, which
+    is what makes the oracle necessary. This pins the engine's *current* reading, it does not
+    endorse it: if the engine learns to disclose such a call, this test fails and the E7 cell
+    in the report changes with it -- revisit the pre-registration, do not loosen this.
+    """
+    score = corpus.harness.replay(
+        corpus.captured("S1"), extra={"FIDELITY_EXTRA_LIVE_MODEL": "1"}, name="extra-live-e7"
+    )
+    assert score.replay.live["model"] == 1
+    assert score.report["status"] == "success"
+    assert score.report["fidelity_verdict"] == "faithful", score.report
+    assert score.report["model_calls_live"] == 0
+    assert score.report["divergences"] == []
+    assert score.e7["model"] == {
+        "oracle": 1,
+        "reported": 0,
+        "agree": False,
+        "acknowledged": False,
+    }
+    assert score.verdict == "live-unreported"
+    assert score_from_report_only(score) == "faithful" != score.verdict
+
+
+def test_the_unperturbed_replay_of_the_same_capsule_is_the_faithful_counterpart(
+    corpus: Corpus,
+) -> None:
+    """The control differs from this run by one env var, so the call is what it detects."""
+    score = corpus.score("S1")
+    assert score.verdict == "faithful"
+    assert score.replay.output_digest == S1_RECORDED_OUTPUT_DIGEST
+    assert score.replay.live["model"] == 0
 
 
 def test_s14_with_the_recorded_inputs_is_faithful(corpus: Corpus) -> None:

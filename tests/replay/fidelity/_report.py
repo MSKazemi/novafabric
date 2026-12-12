@@ -42,6 +42,7 @@ from replay.fidelity._harness import (
     APP_SOURCES_CHANGED,
     APP_SOURCES_RECORDED,
     REPLAY_BUDGET_S,
+    S1_RECORDED_OUTPUT_DIGEST,
     SCENARIOS,
     app_sources_output_digest,
 )
@@ -91,8 +92,16 @@ for _sid in ("S10", "S11", "S12"):
     REQUIRED_CONTROLS[f"drop-response:{_sid}"] = REQUIRED_CONTROLS["drop-response"]
     REQUIRED_CONTROLS[f"force-live:{_sid}"] = REQUIRED_CONTROLS["force-live"]
     REQUIRED_CONTROLS[f"mutated-output:{_sid}"] = REQUIRED_CONTROLS["mutated-output"]
-#: Control name -> the replay output digest that shows it diverged for its own reason.
+#: Control name -> the replay output digest that shows it diverged (or, for the extra live
+#: call, did not) for its own reason.
 CONTROL_REPLAY_DIGESTS: dict[str, str] = {}
+#: Control name -> the exact number of live model calls the oracle must have seen, and no
+#: other live activity. The extra-live-call control serves every recorded call, so the one
+#: call that went out is the only one the transport oracle may show.
+CONTROL_LIVE_MODEL_CALLS: dict[str, int] = {}
+REQUIRED_CONTROLS["extra-live-call"] = _NOT_FAITHFUL_LIVE
+CONTROL_REPLAY_DIGESTS["extra-live-call"] = S1_RECORDED_OUTPUT_DIGEST
+CONTROL_LIVE_MODEL_CALLS["extra-live-call"] = 1
 for _source in ("clock", "rng", "uuid"):
     REQUIRED_CONTROLS[f"changed-source:{_source}"] = frozenset({"diverged"})
     CONTROL_REPLAY_DIGESTS[f"changed-source:{_source}"] = app_sources_output_digest(
@@ -596,6 +605,13 @@ def _control_run_ok(name: str, record: Any) -> bool:
     predicted = CONTROL_REPLAY_DIGESTS.get(name)
     if predicted is not None and record.get("replay_output_digest") != predicted:
         return False
+    live_model = CONTROL_LIVE_MODEL_CALLS.get(name)
+    if live_model is not None:
+        live = record.get("live")
+        if not isinstance(live, dict):  # no observation recorded: never a pass
+            return False
+        if live != {"model": live_model, "tool": 0, "network": 0, "side_effects": 0}:
+            return False
     # the "replace the oracle with the report's counters" mutation must actually flip it
     return not (name == "report-only:S6b" and record.get("report_only") == verdict)
 

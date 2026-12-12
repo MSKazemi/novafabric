@@ -13,6 +13,9 @@ read back from NovaFabric:
   logged beside the outcome, never in it;
 - ``FIDELITY_CHANGED_SOURCES``: which application-scoped sources (``_app_sources.py``)
   see changed inputs; unset means none at capture and all of them otherwise;
+- ``FIDELITY_FORCE_LIVE_MODEL`` / ``FIDELITY_EXTRA_LIVE_MODEL``: controls. The first makes
+  the first model call bypass the SDK (a recorded call goes unconsumed); the second, in the
+  ``model`` step only, adds one call after all recorded calls and discards its answer;
 - ``AGENT_OUT``: the workload's final output (digested by the outcome oracle).
 
 The fake transport answers ``capture-answer:<prompt>`` when ``FIDELITY_PHASE`` is
@@ -176,6 +179,10 @@ def _model(out: dict) -> None:
             model="gpt-fidelity", messages=[{"role": "user", "content": prompt}]
         )
         answers.append(r.choices[0].message.content)
+    if os.environ.get("FIDELITY_EXTRA_LIVE_MODEL") == "1":
+        # Control: every recorded call above was made through the SDK; this one goes out as
+        # well, and its answer is dropped, so the outcome is exactly the recorded one.
+        _force_live(http_client, "extra")
     out["model"] = answers
 
 
