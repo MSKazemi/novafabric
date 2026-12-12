@@ -86,7 +86,7 @@
              + (['--force'] if novafabric_restore_force | bool else [])
              + (['--restore-keys'] if novafabric_restore_keys | bool else []) }}
       changed_when: true
-      no_log: "{{ novafabric_no_log }}"
+      no_log: "{{ novafabric_no_log | bool }}"
 
     # Both tracks, MetadataStore first, as tasks/migrate.yml runs them. A pg set's
     # `nova restore` has already migrated the MetadataStore track; a second run is a no-op.
@@ -101,7 +101,7 @@
           - --backend
           - "{{ novafabric_backend }}"
       changed_when: true
-      no_log: "{{ novafabric_no_log }}"
+      no_log: "{{ novafabric_no_log | bool }}"
 
     - name: Bring the registry schema to this release's head
       ansible.builtin.command:
@@ -116,7 +116,7 @@
           - --backend
           - "{{ novafabric_backend }}"
       changed_when: true
-      no_log: "{{ novafabric_no_log }}"
+      no_log: "{{ novafabric_no_log | bool }}"
   rescue:
     - name: Report the failed restore (the service stays stopped)
       ansible.builtin.fail:
@@ -131,16 +131,16 @@
   ansible.builtin.systemd_service:
     name: "{{ novafabric_service_name }}"
     state: started
-  when: novafabric_service_enabled
+  when: novafabric_service_enabled | bool
 
 - name: Wait for the restored server to report ready
   ansible.builtin.uri:
     url: "{{ novafabric_health_url }}"
     status_code: 200
-    validate_certs: "{{ novafabric_health_validate_certs }}"
+    validate_certs: "{{ novafabric_health_validate_certs | bool }}"
   register: novafabric_restore_health
   until: novafabric_restore_health.status == 200
   retries: "{{ novafabric_health_retries }}"
   delay: "{{ novafabric_health_delay }}"
   changed_when: false
-  when: novafabric_service_enabled
+  when: novafabric_service_enabled | bool

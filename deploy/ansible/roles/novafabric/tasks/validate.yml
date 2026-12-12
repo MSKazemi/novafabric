@@ -41,7 +41,7 @@
       novafabric_backend is postgres but novafabric_postgres_dsn is not set. Provide it
       from ansible-vault; the role has no default DSN.
     quiet: true
-  no_log: "{{ novafabric_no_log }}"
+  no_log: "{{ novafabric_no_log | bool }}"
 
 - name: Check the optional secrets are well formed
   ansible.builtin.assert:
@@ -52,4 +52,4 @@
       novafabric_server_token, when set, must be at least 32 characters, and no secret
       may contain a line break.
     quiet: true
-  no_log: "{{ novafabric_no_log }}"
+  no_log: "{{ novafabric_no_log | bool }}"

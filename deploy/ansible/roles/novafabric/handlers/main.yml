@@ -11,4 +11,4 @@
   ansible.builtin.systemd_service:
     name: "{{ novafabric_service_name }}"
     state: restarted
-  when: novafabric_service_enabled
+  when: novafabric_service_enabled | bool

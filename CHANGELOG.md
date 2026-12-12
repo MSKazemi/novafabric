@@ -16,8 +16,9 @@ longer forwards the submitting shell's environment (ADR-0270).
 - **CI: second-run idempotence job for the Ansible role (#235, experimental).** The new
   `ansible-idempotence.yml` workflow runs `deploy/ansible/ci/idempotence.sh`, which applies
   `site.yml` twice to a systemd container and fails unless the second run's PLAY RECAP shows
-  `changed=0` and `failed=0`. Manual-trigger only (`workflow_dispatch`): it has not yet completed a
-  run (two attempts stopped in container setup, before the playbook ran), so it does not run on
+  `changed=0` and `failed=0`. Manual-trigger only (`workflow_dispatch`): it passed on its fifth attempt
+  (four earlier ones stopped in container setup or in the role itself, all fixed), which is one
+  passing run, so it does not run on
   pushes or pull requests yet; a guard test pins the job's shape.
   See `docs/ops/ansible-idempotence.md`.
 - **Docs: draft RFC-0003, optional durable object storage for server capsules (#236).** Design
@@ -75,6 +76,14 @@ longer forwards the submitting shell's environment (ADR-0270).
   (`nova mcp serve`) stays the default and is unchanged.
 
 ### Fixed
+
+- **Ansible role: boolean variables passed with `-e` as text now work on ansible-core 2.19 and
+  later.** `-e novafabric_backup_timer_enabled=false` arrives as the *string* `false`; newer
+  ansible-core refuses a string as a `when:` condition ("Conditionals must have a boolean
+  result"), and older versions treated it as true and installed the timer. The role now casts
+  `novafabric_backup_timer_enabled`, `novafabric_service_enabled`, `novafabric_no_log` and
+  `novafabric_health_validate_certs` with `| bool` wherever they are used. Found by the
+  experimental idempotence job, the first time its playbook ran.
 
 - OTLP ingest: `gen_ai.provider.name` now fills `gen_ai.system` when a span sends only the newer name, so cost estimation and exports see the provider. The original attribute is still kept under `otlp.unmapped`.
 

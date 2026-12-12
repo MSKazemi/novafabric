@@ -21,17 +21,17 @@
 - name: Enable and start the service
   ansible.builtin.systemd_service:
     name: "{{ novafabric_service_name }}"
-    enabled: "{{ novafabric_service_enabled }}"
-    state: "{{ 'started' if novafabric_service_enabled else 'stopped' }}"
+    enabled: "{{ novafabric_service_enabled | bool }}"
+    state: "{{ 'started' if novafabric_service_enabled | bool else 'stopped' }}"
 
 - name: Wait for the server to report ready
   ansible.builtin.uri:
     url: "{{ novafabric_health_url }}"
     status_code: 200
-    validate_certs: "{{ novafabric_health_validate_certs }}"
+    validate_certs: "{{ novafabric_health_validate_certs | bool }}"
   register: novafabric_health
   until: novafabric_health.status == 200
   retries: "{{ novafabric_health_retries }}"
   delay: "{{ novafabric_health_delay }}"
   changed_when: false
-  when: novafabric_service_enabled
+  when: novafabric_service_enabled | bool

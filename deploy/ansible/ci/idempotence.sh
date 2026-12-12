@@ -61,10 +61,10 @@ INV
 docker cp "$workdir/inventory.yml" "$name:/opt/ansible/ci-inventory.yml"
 
 run_play() {
-  docker exec -w /opt/ansible -e UV_PYTHON=3.13 "$name" \
+  docker exec -w /opt/ansible -e UV_PYTHON=3.13 -e LANG=C.UTF-8 -e LC_ALL=C.UTF-8 "$name" \
     uvx --from "ansible-core==${ansible_core}" ansible-playbook \
       -i ci-inventory.yml site.yml \
-      --extra-vars "novafabric_version=${version} novafabric_backend=sqlite novafabric_backup_timer_enabled=false"
+      --extra-vars "{\"novafabric_version\": \"${version}\", \"novafabric_backend\": \"sqlite\", \"novafabric_backup_timer_enabled\": false}"
 }
 
 echo "== run 1: converge"

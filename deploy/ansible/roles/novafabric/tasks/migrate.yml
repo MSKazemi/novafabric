@@ -41,7 +41,7 @@
   changed_when: >-
     novafabric_migration_pending | bool
     or 'moved the MetadataStore stamp' in (novafabric_migrate_metadata.stdout ~ novafabric_migrate_metadata.stderr)
-  no_log: "{{ novafabric_no_log }}"
+  no_log: "{{ novafabric_no_log | bool }}"
 
 - name: Run the registry migrations
   ansible.builtin.command:
@@ -56,7 +56,7 @@
       - --backend
       - "{{ novafabric_backend }}"
   changed_when: novafabric_migration_pending | bool
-  no_log: "{{ novafabric_no_log }}"
+  no_log: "{{ novafabric_no_log | bool }}"
 
 - name: Record the completed migration
   ansible.builtin.copy:

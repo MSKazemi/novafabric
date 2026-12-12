@@ -103,7 +103,7 @@
          + (['--include-keys'] if novafabric_backup_include_keys | bool else []) }}
   register: novafabric_pre_upgrade_backup
   changed_when: true
-  no_log: "{{ novafabric_no_log }}"
+  no_log: "{{ novafabric_no_log | bool }}"
   when: novafabric_upgrading | bool and novafabric_backup_before_upgrade | bool
 
 - name: Stop NovaFabric before replacing the installed release

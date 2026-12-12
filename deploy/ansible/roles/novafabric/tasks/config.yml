@@ -34,6 +34,6 @@
     owner: root
     group: root
     mode: "0600"
-  no_log: "{{ novafabric_no_log }}"
+  no_log: "{{ novafabric_no_log | bool }}"
   notify:
     - Restart NovaFabric

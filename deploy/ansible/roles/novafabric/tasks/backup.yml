@@ -14,7 +14,7 @@
     - backup.service
     - backup.timer
   notify: Reload systemd
-  when: novafabric_backup_timer_enabled
+  when: novafabric_backup_timer_enabled | bool
 
 - name: Reload systemd for the backup units
   ansible.builtin.meta: flush_handlers
@@ -27,6 +27,6 @@
 - name: Enable, or disable, the backup timer
   ansible.builtin.systemd_service:
     name: "{{ novafabric_service_name }}-backup.timer"
-    enabled: "{{ novafabric_backup_timer_enabled }}"
-    state: "{{ 'started' if novafabric_backup_timer_enabled else 'stopped' }}"
-  when: novafabric_backup_timer_enabled or novafabric_backup_timer_unit.stat.exists
+    enabled: "{{ novafabric_backup_timer_enabled | bool }}"
+    state: "{{ 'started' if novafabric_backup_timer_enabled | bool else 'stopped' }}"
+  when: novafabric_backup_timer_enabled | bool or novafabric_backup_timer_unit.stat.exists
