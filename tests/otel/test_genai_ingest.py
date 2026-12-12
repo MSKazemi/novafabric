@@ -156,6 +156,7 @@ def test_ingest_never_fabricates_content() -> None:
 
 
 def test_ingest_carries_content_only_when_present() -> None:
+    """Content is stored only when content storage is on (OTLP content defaults)."""
     messages = [{"role": "user", "content": "hello"}]
     payload = {"resourceSpans": [{"scopeSpans": [{"spans": [{
         "name": "chat m",
@@ -164,18 +165,28 @@ def test_ingest_carries_content_only_when_present() -> None:
             "gen_ai.input.messages": messages,
         },
     }]}]}]}
-    result = ingest_otlp_json(payload)
+    result = ingest_otlp_json(payload, content="full")
     assert result.model_calls[0]["gen_ai.input.messages"] == messages
+    structure = ingest_otlp_json(payload, content="structure").model_calls[0]
+    assert "gen_ai.input.messages" not in structure
+    assert structure["otlp.content_withheld"]["gen_ai.input.messages"]["count"] == 1
 
 
 def test_ingest_unknown_genai_attrs_carried_and_enumerated() -> None:
-    result = ingest_otlp_json(_valid_payload())
+    result = ingest_otlp_json(_valid_payload(), content="full")
     mc = result.model_calls[0]
     assert mc["otlp.unmapped"] == {"gen_ai.future.attribute": "unknown-to-mapping-v1"}
     assert result.unmapped_keys == ["gen_ai.future.attribute"]
     # Other-namespace attrs are dropped but enumerated, never silent.
     assert "http.request.method" not in result.dropped_keys  # skipped span: not ingested
     assert result.dropped_keys == []
+    # By default a text value is described, not carried.
+    structure = ingest_otlp_json(_valid_payload(), content="structure")
+    assert structure.unmapped_keys == []
+    assert structure.withheld_keys == ["gen_ai.future.attribute"]
+    assert structure.model_calls[0]["otlp.content_withheld"] == {
+        "gen_ai.future.attribute": {"type": "string", "chars": len("unknown-to-mapping-v1")}
+    }
 
 
 def test_ingest_error_status_span() -> None:
@@ -186,11 +197,14 @@ def test_ingest_error_status_span() -> None:
         "attributes": {"gen_ai.tool.name": "boom"},
         "status": {"code": "STATUS_CODE_ERROR", "message": "tool timeout"},
     }]}]}]}
-    result = ingest_otlp_json(payload)
+    result = ingest_otlp_json(payload, content="full")
     tc = result.tool_calls[0]
     assert tc["status"] == "error"
     assert tc["error"]["type"] == "OTLPStatusError"
     assert tc["error"]["message"] == "tool timeout"
+    withheld = ingest_otlp_json(payload, content="structure").tool_calls[0]
+    assert withheld["error"]["message"] == "span reported STATUS_CODE_ERROR (message withheld)"
+    assert "status_message" not in withheld
 
 
 def test_ingest_unclassified_genai_span_skipped_honestly() -> None:
@@ -347,7 +361,7 @@ def test_write_capsule_redacts_ingested_secrets(tmp_path: Path) -> None:
             ],
         },
     }]}]}]}
-    cdir = write_ingest_capsule(ingest_otlp_json(payload), tmp_path)
+    cdir = write_ingest_capsule(ingest_otlp_json(payload, content="full"), tmp_path)
     content = (cdir / "model-calls.jsonl").read_text()
     assert "sk-ABCDEFGHIJKLMNOPQRSTUVWX01" not in content
     assert "REDACTED" in content
@@ -432,6 +446,6 @@ def test_unknown_attributes_on_an_agent_span_are_reported_as_dropped_not_unmappe
 
 
 def test_unknown_attributes_on_a_model_span_are_still_preserved() -> None:
-    result = ingest_otlp_json(_valid_payload())
+    result = ingest_otlp_json(_valid_payload(), content="full")
     assert result.unmapped_keys == ["gen_ai.future.attribute"]
     assert result.model_calls[0]["otlp.unmapped"] == {"gen_ai.future.attribute": "unknown-to-mapping-v1"}

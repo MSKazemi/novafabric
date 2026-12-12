@@ -7885,7 +7885,18 @@ paths:
 
         unsealed and is reported in ``finalization_error`` (still a 200: the data
 
-        was written).'
+        was written).
+
+
+        By default, OTLP ingest keeps span structure and withholds message
+
+        content (``content: "structure"``; the withheld fields are listed in
+
+        ``content_fields_withheld``). The server''s ``NOVA_CAPTURE_LEVEL=forensic``
+
+        or ``air_gapped`` stores it (``content: "full"``); a request cannot change
+
+        this.'
       parameters:
       - in: query
         name: token

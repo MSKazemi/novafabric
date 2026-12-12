@@ -421,7 +421,9 @@ def _otlp_payload(*, agent_name: str = "summarizer", content: str = "hello") -> 
 def _otlp_capsule(tmp_path: Path, **payload: str) -> Path:
     from novafabric.otel.genai_ingest import ingest_otlp_json, write_ingest_capsule
 
-    return write_ingest_capsule(ingest_otlp_json(_otlp_payload(**payload)), tmp_path / "runs")
+    # Content storage on: these tests need message content to reach the scanners.
+    result = ingest_otlp_json(_otlp_payload(**payload), content="full")
+    return write_ingest_capsule(result, tmp_path / "runs")
 
 
 def _assert_ingested_label(manifest: dict[str, Any]) -> None:

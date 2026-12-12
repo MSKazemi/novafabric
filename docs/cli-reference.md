@@ -12009,8 +12009,8 @@ Valid levels: `minimal`, `standard` (default), `forensic`, `air_gapped`.
 | Level | Works today | Not implemented |
 |---|---|---|
 | `minimal` | Same behaviour as `standard`. | **Planned:** a metadata-only capture with no model IDs or tool names. The field allowlist exists in `policies/capture_level.py` but no capture path applies it. |
-| `standard` | Adapter, tool-hook and record-façade paths keep digests, not payloads. | **Planned:** redacted model-call content. Wire-level model-call capture (`model-calls.jsonl`) stores full prompts and responses at this level, as at every level. |
-| `forensic` | Adapter, tool-hook and record-façade paths also keep payloads (tool arguments and results, state dicts, document text), which mocked replay of those calls needs. | — |
+| `standard` | Adapter, tool-hook and record-façade paths keep digests, not payloads. OTLP trace ingest on `nova serve` keeps span structure and withholds message content. | **Planned:** redacted model-call content. Wire-level model-call capture (`model-calls.jsonl`) stores full prompts and responses at this level, as at every level. |
+| `forensic` | Adapter, tool-hook and record-façade paths also keep payloads (tool arguments and results, state dicts, document text), which mocked replay of those calls needs. OTLP trace ingest also stores message content. | — |
 | `air_gapped` | Same as `forensic`. | **Planned:** blocking external network calls. Nothing blocks them today. |
 
 The level does **not** reduce what `nova capture` records from model calls: at every level a default

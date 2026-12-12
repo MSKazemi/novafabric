@@ -1,0 +1,319 @@
+# Copyright 2024 NovaFabric Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""OTLP content defaults: what trace ingest keeps of a span's message content.
+
+By default, OTLP trace ingest keeps span structure and withholds message
+content. It follows the capture level (``NOVA_CAPTURE_LEVEL``, ADR-0066), the
+same switch the adapter, tool-hook and record-facade paths consult:
+
+- ``minimal``, ``standard``, unset or unknown: :attr:`ContentMode.STRUCTURE`.
+  Message and choice arrays, system instructions, tool arguments and results,
+  any other ``gen_ai.*``/``novafabric.*`` value that is not a number, a boolean
+  or a short structural label, and the span status message are replaced by a
+  description of their shape: type, item count, roles, finish reasons, part
+  types, tool-call ids and names, and character counts. The values are not
+  written anywhere.
+- ``forensic`` or ``air_gapped``: :attr:`ContentMode.FULL`. Values are stored as
+  sent, after the usual credential scan at finalization (ADR-0009).
+
+The level is read when ingest runs, never at import. A caller of the Python API
+can pass the mode explicitly; there is no per-request switch on the HTTP route,
+so an exporter cannot raise what a server keeps.
+
+Span and agent names are identifiers and are kept in both modes, bounded to
+:data:`MAX_NAME_CHARS` characters.
+
+Everything here is a pure function over decoded attribute values.
+"""
+
+from __future__ import annotations
+
+from enum import Enum
+from typing import Any, Final
+
+from novafabric.policies.capture_level import PAYLOAD_LEVELS, CaptureLevelPolicy
+
+__all__ = [
+    "MAX_LABEL_CHARS",
+    "MAX_NAME_CHARS",
+    "MAX_SUMMARY_ITEMS",
+    "STATUS_MESSAGE_FIELD",
+    "STRUCTURAL_KEYS",
+    "WITHHELD_ERROR_MESSAGE",
+    "WITHHELD_RECORD_KEY",
+    "ContentMode",
+    "bound_name",
+    "keeps_value",
+    "resolve_content_mode",
+    "summarize",
+]
+
+
+class ContentMode(str, Enum):
+    """What OTLP trace ingest keeps of message content."""
+
+    #: Span structure only; content values are described, not stored (the default).
+    STRUCTURE = "structure"
+    #: Content values stored as sent (``NOVA_CAPTURE_LEVEL=forensic``/``air_gapped``).
+    FULL = "full"
+
+
+#: Longest span, tool or agent name kept; a longer one is cut to this length.
+MAX_NAME_CHARS: Final[int] = 256
+
+#: Longest role, finish reason, part type, tool-call id or name kept in a summary.
+MAX_LABEL_CHARS: Final[int] = 64
+
+#: Items of an array described one by one; past this, ``items_truncated`` is set.
+MAX_SUMMARY_ITEMS: Final[int] = 256
+
+#: Upper bound on the values visited when counting the characters of one value.
+_MAX_VISITED: Final[int] = 100_000
+
+#: Record key under which a record lists the fields it withheld, with their shape.
+WITHHELD_RECORD_KEY: Final[str] = "otlp.content_withheld"
+
+#: Name used for the span status message among the withheld fields.
+STATUS_MESSAGE_FIELD: Final[str] = "status.message"
+
+#: ``error.message`` of an error span whose status message was withheld.
+WITHHELD_ERROR_MESSAGE: Final[str] = "span reported STATUS_CODE_ERROR (message withheld)"
+
+#: ``gen_ai.*``/``novafabric.*`` attributes that describe a call rather than carry
+#: its content. Their values are kept in both modes when they are short.
+STRUCTURAL_KEYS: Final[frozenset[str]] = frozenset(
+    {
+        "gen_ai.provider.name",
+        "gen_ai.conversation.id",
+        "gen_ai.output.type",
+        "gen_ai.token.type",
+        "gen_ai.data_source.id",
+        "gen_ai.request.encoding_formats",
+        "novafabric.severity_number",
+        "novafabric.severity_text",
+    }
+)
+
+#: Key prefixes treated like :data:`STRUCTURAL_KEYS` (token counts and the like).
+_STRUCTURAL_PREFIXES: Final[tuple[str, ...]] = ("gen_ai.usage.",)
+
+#: Most items a structural list value may hold and still be kept.
+_MAX_STRUCTURAL_ITEMS: Final[int] = 64
+
+
+def resolve_content_mode(content: ContentMode | str | None = None) -> ContentMode:
+    """The content mode for one ingest.
+
+    An explicit *content* wins. ``None`` reads ``NOVA_CAPTURE_LEVEL`` now:
+    ``forensic`` and ``air_gapped`` give :attr:`ContentMode.FULL`; every other
+    value, unset or unknown, gives :attr:`ContentMode.STRUCTURE`.
+
+    Raises :class:`ValueError` for an explicit value that is not a mode.
+    """
+    if content is not None:
+        return ContentMode(content)
+    level = CaptureLevelPolicy.from_env().level
+    return ContentMode.FULL if level in PAYLOAD_LEVELS else ContentMode.STRUCTURE
+
+
+def bound_name(name: str) -> str:
+    """*name* cut to :data:`MAX_NAME_CHARS` characters (the last one becomes ``…``)."""
+    if len(name) <= MAX_NAME_CHARS:
+        return name
+    return name[: MAX_NAME_CHARS - 1] + "…"
+
+
+def _is_number_or_flag(value: Any) -> bool:
+    return value is None or isinstance(value, (bool, int, float))
+
+
+def _is_short_structural(value: Any) -> bool:
+    if _is_number_or_flag(value):
+        return True
+    if isinstance(value, str):
+        return len(value) <= MAX_NAME_CHARS
+    if isinstance(value, list):
+        return len(value) <= _MAX_STRUCTURAL_ITEMS and all(
+            _is_number_or_flag(v) or (isinstance(v, str) and len(v) <= MAX_LABEL_CHARS)
+            for v in value
+        )
+    return False
+
+
+def keeps_value(key: str, value: Any) -> bool:
+    """True when an unknown ``gen_ai.*``/``novafabric.*`` value is kept by default.
+
+    Fail closed: a number, a boolean or null is kept; a value under a structural
+    key (:data:`STRUCTURAL_KEYS`, ``gen_ai.usage.*``) is kept when it is a short
+    string or a short list of short strings. Every other string, array or map is
+    withheld, so a content attribute this mapping does not know yet is not stored
+    by default.
+    """
+    if _is_number_or_flag(value):
+        return True
+    if key in STRUCTURAL_KEYS or key.startswith(_STRUCTURAL_PREFIXES):
+        return _is_short_structural(value)
+    return False
+
+
+def _type_name(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, (int, float)):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, dict):
+        return "object"
+    return "other"
+
+
+def _chars(value: Any) -> int:
+    """Characters (code points) in the strings *value* holds, keys excluded.
+
+    Iterative and bounded by :data:`_MAX_VISITED` values, so a deep or wide value
+    costs bounded work; past the bound the count is a lower bound.
+    """
+    total = 0
+    stack = [value]
+    visited = 0
+    while stack and visited < _MAX_VISITED:
+        item = stack.pop()
+        visited += 1
+        if isinstance(item, str):
+            total += len(item)
+        elif isinstance(item, list):
+            stack.extend(item)
+        elif isinstance(item, dict):
+            stack.extend(item.values())
+    return total
+
+
+def _label(value: Any) -> str | None:
+    """A short identifier-like string (role, finish reason, id, name), else ``None``."""
+    if isinstance(value, str) and 0 < len(value) <= MAX_LABEL_CHARS:
+        return value
+    return None
+
+
+def _first(mapping: dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        if key in mapping:
+            return mapping[key]
+    return None
+
+
+def _tool_calls(message: dict[str, Any]) -> list[dict[str, str]]:
+    """Ids and names of the tool calls a message makes (arguments are never read)."""
+    found: list[dict[str, str]] = []
+    candidates: list[Any] = []
+    parts = message.get("parts")
+    if isinstance(parts, list):
+        candidates.extend(
+            p
+            for p in parts[:MAX_SUMMARY_ITEMS]
+            if isinstance(p, dict) and p.get("type") == "tool_call"
+        )
+    calls = message.get("tool_calls")
+    if isinstance(calls, list):
+        candidates.extend(c for c in calls[:MAX_SUMMARY_ITEMS] if isinstance(c, dict))
+    for call in candidates[:MAX_SUMMARY_ITEMS]:
+        function = call.get("function")
+        name = _label(call.get("name"))
+        if name is None and isinstance(function, dict):
+            name = _label(function.get("name"))
+        entry: dict[str, str] = {}
+        call_id = _label(call.get("id"))
+        if call_id is not None:
+            entry["id"] = call_id
+        if name is not None:
+            entry["name"] = name
+        found.append(entry)
+    return found
+
+
+def _describe_item(item: Any) -> dict[str, Any]:
+    """The shape of one message or choice: role, finish reason, part types, sizes."""
+    out: dict[str, Any] = {"type": _type_name(item), "chars": _chars(item)}
+    if not isinstance(item, dict):
+        return out
+    nested = item.get("message")
+    message = nested if isinstance(nested, dict) else item
+    role = _label(_first(message, "role", "message.role"))
+    if role is not None:
+        out["role"] = role
+    finish = _label(_first(item, "finish_reason")) or _label(_first(message, "finish_reason"))
+    if finish is not None:
+        out["finish_reason"] = finish
+    parts = message.get("parts")
+    if isinstance(parts, list):
+        out["part_types"] = [
+            (_label(p.get("type")) if isinstance(p, dict) else None) or _type_name(p)
+            for p in parts[:MAX_SUMMARY_ITEMS]
+        ]
+    calls = _tool_calls(message)
+    if calls:
+        out["tool_calls"] = calls
+    return out
+
+
+def _parse_json_text(text: str) -> Any:
+    """*text* parsed as a JSON array or object, or ``None`` when it is not one."""
+    import json
+
+    stripped = text.lstrip()
+    if not stripped.startswith(("[", "{")):
+        return None
+    try:
+        parsed = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    return parsed if isinstance(parsed, (list, dict)) else None
+
+
+def summarize(value: Any) -> dict[str, Any]:
+    """The shape of a withheld value; nothing of the value itself.
+
+    A string holding a JSON array or object (the usual wire form of message
+    attributes) is described as the parsed value, with ``encoding: json``.
+    An array gives ``count`` and one description per item for the first
+    :data:`MAX_SUMMARY_ITEMS` (``items_truncated`` past that). Labels longer than
+    :data:`MAX_LABEL_CHARS` are left out rather than cut.
+    """
+    encoding: str | None = None
+    if isinstance(value, str):
+        parsed = _parse_json_text(value)
+        if parsed is None:
+            return {"type": "string", "chars": len(value)}
+        value, encoding = parsed, "json"
+    out: dict[str, Any]
+    if isinstance(value, list):
+        out = {
+            "type": "array",
+            "count": len(value),
+            "chars": _chars(value),
+            "items": [_describe_item(v) for v in value[:MAX_SUMMARY_ITEMS]],
+        }
+        if len(value) > MAX_SUMMARY_ITEMS:
+            out["items_truncated"] = True
+    else:
+        out = _describe_item(value)
+    if encoding is not None:
+        out["encoding"] = encoding
+    return out

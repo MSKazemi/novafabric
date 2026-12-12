@@ -231,7 +231,11 @@ def test_round_trip_absent_level_stays_absent(tmp_path: Path) -> None:
         (None, True, "error", "span-status"),  # pre-P4 behaviour unchanged
     ],
 )
-def test_precedence(number: int | None, error: bool, level: str, source: str) -> None:
+def test_precedence(
+    number: int | None, error: bool, level: str, source: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The status message is stored only when content storage is on.
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "forensic")
     attrs = {SEVERITY_NUMBER_ATTR: number} if number is not None else {}
     record = _one(_payload(_span(attrs, error=error)))
     assert record["log_level"] == level

@@ -78,11 +78,13 @@ LEVEL_EFFECTS: dict[CaptureLevel, str] = {
     CaptureLevel.STANDARD: (
         "Default. Adapter, tool-hook and record-façade paths keep digests, not "
         "payloads. Wire-level model calls still store full prompts and responses; "
-        "the field allowlist is not applied (planned)."
+        "the field allowlist is not applied (planned). OTLP trace ingest keeps span "
+        "structure and withholds message content."
     ),
     CaptureLevel.FORENSIC: (
         "Adapter, tool-hook and record-façade paths also keep payloads (tool "
-        "arguments and results, state dicts, document text)."
+        "arguments and results, state dicts, document text). OTLP trace ingest also "
+        "stores message content."
     ),
     CaptureLevel.AIR_GAPPED: (
         "Same as forensic. External network calls are not blocked (planned)."

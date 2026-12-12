@@ -3345,6 +3345,12 @@ def create_app(
         finalization failure keeps every ingested record, leaves the capsule
         unsealed and is reported in ``finalization_error`` (still a 200: the data
         was written).
+
+        By default, OTLP ingest keeps span structure and withholds message
+        content (``content: "structure"``; the withheld fields are listed in
+        ``content_fields_withheld``). The server's ``NOVA_CAPTURE_LEVEL=forensic``
+        or ``air_gapped`` stores it (``content: "full"``); a request cannot change
+        this.
         """
         from novafabric.otel import genai_ingest  # noqa: PLC0415
         from novafabric.otel.genai_ingest import (  # noqa: PLC0415
@@ -3390,6 +3396,8 @@ def create_app(
             "tool_call_count": len(result.tool_calls),
             "capture_level": CAPTURE_LEVEL,
             "unmapped_attribute_keys": result.unmapped_keys,
+            "content": result.content_mode,
+            "content_fields_withheld": result.withheld_keys,
             "sealed": finalized.sealed,
         }
         if finalized.unsealed_reason is not None:

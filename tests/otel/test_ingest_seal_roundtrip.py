@@ -138,8 +138,10 @@ def test_tampered_ingest_capsule_fails(
 
 
 def test_openinference_mapping_and_what_it_leaves_out(
-    tmp_path: Path, seal_config: Path
+    tmp_path: Path, seal_config: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Content storage on: this test pins where the OpenInference content lands.
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "forensic")
     capsule, result = _ingest("openinference-traces-valid.json", tmp_path)
 
     call = json.loads((capsule / "model-calls.jsonl").read_text())

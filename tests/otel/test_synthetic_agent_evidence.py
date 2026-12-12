@@ -101,6 +101,9 @@ def counts(result: GenAIIngestResult) -> tuple[int, int, int]:
 def test_the_sealed_capsule_matches_the_ledger_and_verifies_offline(
     tmp_path: Path, seal_config: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
+    # The hand-written ledger expects the unknown text value carried, so content
+    # storage is on here; the default is covered in test_otlp_content_defaults.py.
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "forensic")
     capsule, result = write(trace(), tmp_path)
 
     actual = ledger(capsule)

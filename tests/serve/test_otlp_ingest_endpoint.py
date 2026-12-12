@@ -86,8 +86,9 @@ def test_otlp_ingest_missing_resource_spans_is_400(client: TestClient) -> None:
 
 
 def test_otlp_ingest_writes_valid_capsule(
-    client: TestClient, capsule_base: Path
+    client: TestClient, capsule_base: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.delenv("NOVA_CAPTURE_LEVEL", raising=False)  # the default level
     resp = client.post(
         "/api/otlp/v1/traces",
         json=_valid_payload(),
@@ -100,13 +101,18 @@ def test_otlp_ingest_writes_valid_capsule(
     assert body["model_call_count"] == 1
     assert body["tool_call_count"] == 1
     assert body["capture_level"] == "ingested-otlp"
-    assert body["unmapped_attribute_keys"] == ["gen_ai.future.attribute"]
+    # OTLP content defaults: the unknown text value is described, not carried.
+    assert body["unmapped_attribute_keys"] == []
+    assert body["content"] == "structure"
+    assert body["content_fields_withheld"] == ["gen_ai.future.attribute"]
 
     cdir = capsule_base / body["capsule_id"]
     assert cdir.is_dir()
     manifest = yaml.safe_load((cdir / "capsule.yaml").read_text())
     assert manifest["capture_mode"] == "otel-import"
     assert manifest["metadata"]["capture_level"] == "ingested-otlp"
+    assert manifest["metadata"]["otlp.content"] == "structure"
+    assert "unknown-to-mapping-v1" not in (cdir / "model-calls.jsonl").read_text()
 
     # The sealed capsule passes the same checks as `nova validate`.
     from typer.testing import CliRunner
@@ -115,6 +121,19 @@ def test_otlp_ingest_writes_valid_capsule(
 
     run = CliRunner().invoke(cli_app, ["validate", str(cdir)])
     assert run.exit_code == 0, run.output
+
+
+def test_otlp_ingest_stores_content_at_the_forensic_level(
+    client: TestClient, capsule_base: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "forensic")
+    resp = client.post("/api/otlp/v1/traces", json=_valid_payload(), headers=AUTH_HEADERS)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert (body["content"], body["content_fields_withheld"]) == ("full", [])
+    assert body["unmapped_attribute_keys"] == ["gen_ai.future.attribute"]
+    cdir = capsule_base / body["capsule_id"]
+    assert "unknown-to-mapping-v1" in (cdir / "model-calls.jsonl").read_text()
 
 
 def test_otlp_ingest_no_genai_spans_writes_nothing(

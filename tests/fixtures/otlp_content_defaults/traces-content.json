@@ -1,0 +1,131 @@
+{
+  "_comment": "Synthetic OTLP/JSON trace export for the OTLP content defaults. The string sk-test-0000000000000000SYNTHETIC is a marker, not a credential: it must appear in a capsule only when content is stored. @@C2@@ is replaced at load time by a credential-shaped marker that the finalize scan must mask when content is stored.",
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          {"key": "service.name", "value": {"stringValue": "content-defaults-agent"}}
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": {"name": "synthetic.instrumentation", "version": "1.0.0"},
+          "spans": [
+            {
+              "traceId": "7c1e0b5a2f3d4e6a8b9c0d1e2f3a4b5c",
+              "spanId": "a1a1a1a1a1a1a1a1",
+              "name": "invoke_agent support-bot",
+              "startTimeUnixNano": "1783420800000000000",
+              "endTimeUnixNano": "1783420804000000000",
+              "attributes": [
+                {"key": "gen_ai.operation.name", "value": {"stringValue": "invoke_agent"}},
+                {"key": "gen_ai.agent.name", "value": {"stringValue": "support-bot"}},
+                {"key": "gen_ai.provider.name", "value": {"stringValue": "example-provider"}}
+              ],
+              "status": {}
+            },
+            {
+              "traceId": "7c1e0b5a2f3d4e6a8b9c0d1e2f3a4b5c",
+              "spanId": "b2b2b2b2b2b2b2b2",
+              "parentSpanId": "a1a1a1a1a1a1a1a1",
+              "name": "chat example-model",
+              "startTimeUnixNano": "1783420800500000000",
+              "endTimeUnixNano": "1783420801500000000",
+              "attributes": [
+                {"key": "gen_ai.operation.name", "value": {"stringValue": "chat"}},
+                {"key": "gen_ai.request.model", "value": {"stringValue": "example-model"}},
+                {"key": "gen_ai.provider.name", "value": {"stringValue": "example-provider"}},
+                {"key": "gen_ai.conversation.id", "value": {"stringValue": "conv-0001"}},
+                {"key": "gen_ai.usage.input_tokens", "value": {"intValue": "21"}},
+                {"key": "gen_ai.usage.output_tokens", "value": {"intValue": "9"}},
+                {
+                  "key": "gen_ai.response.finish_reasons",
+                  "value": {"arrayValue": {"values": [{"stringValue": "stop"}]}}
+                },
+                {
+                  "key": "gen_ai.input.messages",
+                  "value": {"stringValue": "[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"content\":\"Look up order 42 with sk-test-0000000000000000SYNTHETIC and key @@C2@@\"}]}]"}
+                },
+                {
+                  "key": "gen_ai.output.messages",
+                  "value": {"stringValue": "[{\"role\":\"assistant\",\"parts\":[{\"type\":\"text\",\"content\":\"Order 42 ships today (sk-test-0000000000000000SYNTHETIC)\"},{\"type\":\"tool_call\",\"id\":\"call_1\",\"name\":\"lookup_order\",\"arguments\":{\"q\":\"sk-test-0000000000000000SYNTHETIC\"}}],\"finish_reason\":\"stop\"}]"}
+                },
+                {
+                  "key": "gen_ai.system_instructions",
+                  "value": {"stringValue": "[{\"type\":\"text\",\"content\":\"Never repeat sk-test-0000000000000000SYNTHETIC\"}]"}
+                },
+                {
+                  "key": "gen_ai.request.messages",
+                  "value": {"arrayValue": {"values": [
+                    {"kvlistValue": {"values": [
+                      {"key": "role", "value": {"stringValue": "user"}},
+                      {"key": "content", "value": {"stringValue": "Where is sk-test-0000000000000000SYNTHETIC?"}}
+                    ]}}
+                  ]}}
+                },
+                {
+                  "key": "gen_ai.response.choices",
+                  "value": {"arrayValue": {"values": [
+                    {"kvlistValue": {"values": [
+                      {"key": "index", "value": {"intValue": "0"}},
+                      {"key": "finish_reason", "value": {"stringValue": "stop"}},
+                      {"key": "message", "value": {"kvlistValue": {"values": [
+                        {"key": "role", "value": {"stringValue": "assistant"}},
+                        {"key": "content", "value": {"stringValue": "Found sk-test-0000000000000000SYNTHETIC"}}
+                      ]}}}
+                    ]}}
+                  ]}}
+                },
+                {"key": "gen_ai.prompt", "value": {"stringValue": "legacy prompt sk-test-0000000000000000SYNTHETIC"}},
+                {"key": "gen_ai.completion", "value": {"stringValue": "legacy completion sk-test-0000000000000000SYNTHETIC"}},
+                {"key": "gen_ai.future.content", "value": {"stringValue": "future sk-test-0000000000000000SYNTHETIC"}}
+              ],
+              "events": [
+                {
+                  "name": "gen_ai.content.prompt",
+                  "timeUnixNano": "1783420800600000000",
+                  "attributes": [
+                    {"key": "gen_ai.prompt", "value": {"stringValue": "event sk-test-0000000000000000SYNTHETIC"}}
+                  ]
+                }
+              ],
+              "status": {}
+            },
+            {
+              "traceId": "7c1e0b5a2f3d4e6a8b9c0d1e2f3a4b5c",
+              "spanId": "c3c3c3c3c3c3c3c3",
+              "parentSpanId": "a1a1a1a1a1a1a1a1",
+              "name": "execute_tool lookup_order",
+              "startTimeUnixNano": "1783420801600000000",
+              "endTimeUnixNano": "1783420802100000000",
+              "attributes": [
+                {"key": "gen_ai.operation.name", "value": {"stringValue": "execute_tool"}},
+                {"key": "gen_ai.tool.name", "value": {"stringValue": "lookup_order"}},
+                {"key": "gen_ai.tool.call.id", "value": {"stringValue": "call_1"}},
+                {"key": "gen_ai.tool.call.arguments", "value": {"stringValue": "{\"q\":\"sk-test-0000000000000000SYNTHETIC\"}"}},
+                {"key": "gen_ai.tool.call.result", "value": {"stringValue": "no order for sk-test-0000000000000000SYNTHETIC"}},
+                {"key": "gen_ai.input.messages", "value": {"stringValue": "tool-span message sk-test-0000000000000000SYNTHETIC"}}
+              ],
+              "status": {"code": 2, "message": "lookup failed for sk-test-0000000000000000SYNTHETIC"}
+            },
+            {
+              "traceId": "7c1e0b5a2f3d4e6a8b9c0d1e2f3a4b5c",
+              "spanId": "d4d4d4d4d4d4d4d4",
+              "parentSpanId": "a1a1a1a1a1a1a1a1",
+              "name": "ChatModel",
+              "startTimeUnixNano": "1783420802200000000",
+              "endTimeUnixNano": "1783420803200000000",
+              "attributes": [
+                {"key": "openinference.span.kind", "value": {"stringValue": "LLM"}},
+                {"key": "llm.model_name", "value": {"stringValue": "example-model"}},
+                {"key": "input.value", "value": {"stringValue": "question about sk-test-0000000000000000SYNTHETIC"}},
+                {"key": "output.value", "value": {"stringValue": "answer about sk-test-0000000000000000SYNTHETIC"}}
+              ],
+              "status": {}
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

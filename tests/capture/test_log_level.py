@@ -407,7 +407,10 @@ class TestGenAIIngestSpanStatusMapping:
     def test_error_span_records_error_level(self) -> None:
         from novafabric.otel.genai_ingest import ingest_otlp_json
 
-        result = ingest_otlp_json(_otlp_payload(error=True, message="529 overloaded"))
+        # The status message is stored only when content storage is on.
+        result = ingest_otlp_json(
+            _otlp_payload(error=True, message="529 overloaded"), content="full"
+        )
         [record] = result.model_calls
         assert record["log_level"] == "error"
         assert record["log_level_source"] == "span-status"

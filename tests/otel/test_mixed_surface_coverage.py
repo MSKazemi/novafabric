@@ -116,9 +116,10 @@ def test_a_secret_in_kept_content_is_redacted(tmp_path: Path) -> None:
     chat["attributes"].append(
         {"key": "gen_ai.input.messages", "value": {"stringValue": f"use {secret} now"}}
     )
-    capsule = write_ingest_capsule(ingest_otlp_json(payload), tmp_path)
+    # Content storage on: the content is kept, and the secret in it is still masked.
+    capsule = write_ingest_capsule(ingest_otlp_json(payload, content="full"), tmp_path)
     assert secret not in _text(capsule)
-    assert "gen_ai.input.messages" in _text(capsule)
+    assert "use [REDACTED:" in _text(capsule)
 
 
 def test_concurrent_ingests_do_not_mix(tmp_path: Path) -> None:

@@ -239,6 +239,21 @@ print("values not stored for:", result.dropped_keys)
 nova verify capsules/<run_id>
 ```
 
+**What is kept of message content (works today).** By default, OTLP ingest keeps span
+structure and withholds message content. Message and choice arrays, system instructions,
+tool arguments and results, the span status message, and any other `gen_ai.*`/`novafabric.*`
+value that is not a number, a boolean or a short structural label (such as
+`gen_ai.provider.name`) are not stored. Each record lists them under `otlp.content_withheld`
+with their shape only: type, item count, roles, finish reasons, part types, tool-call ids and
+names, and character counts. The manifest records `metadata.otlp.content: structure`, and the
+HTTP response says `"content": "structure"` and lists the fields in
+`content_fields_withheld` (`result.withheld_keys` in Python). To store the content, set
+`NOVA_CAPTURE_LEVEL=forensic` (or `air_gapped`) in the environment of `nova serve` and restart
+it; the manifest then says `otlp.content: full`. A request cannot change this. In Python, the
+level is read when `ingest_otlp_json` is called, or pass `content="full"` or
+`content="structure"`. Span, tool and agent names are kept in both modes, cut to 256
+characters. Capsules ingested before this default are not changed.
+
 **What a passing verification means.** The capsule's files have not changed since they were
 sealed at ingest. It does **not** mean the trace is true or complete: NovaFabric did not
 observe the run, and an exporter can omit, sample or invent spans before ingest. Without
@@ -255,7 +270,7 @@ timestamp the ingest time is only the importing machine's clock.
 | token usage | `gen_ai.usage.input_tokens`, `.output_tokens` | `llm.token_count.prompt`, `.completion` |
 | request parameters | `gen_ai.request.*` (temperature, top_p, top_k, max_tokens, seed, penalties, stop_sequences, choice.count) | `llm.invocation_parameters` (JSON; no choice count) |
 | response id, finish reasons | `gen_ai.response.id`, `.finish_reasons` | not mapped |
-| content | `gen_ai.input.messages`, `.output.messages`, `.request.messages`, `.response.choices`, `.system_instructions` | `input.value`, `output.value`, `llm.input_messages`, `llm.output_messages`, `llm.prompts` |
+| content (stored only at `forensic`/`air_gapped`; otherwise its shape under `otlp.content_withheld`) | `gen_ai.input.messages`, `.output.messages`, `.request.messages`, `.response.choices`, `.system_instructions` | `input.value`, `output.value`, `llm.input_messages`, `llm.output_messages`, `llm.prompts` |
 | tool | `gen_ai.tool.name`, `.call.id`, `.description`, `.type` | `tool.name`, `tool.description`, `tool_call.id` |
 | agent name | `gen_ai.agent.name` | `graph.node.name` |
 
@@ -271,7 +286,9 @@ timestamp the ingest time is only the importing machine's clock.
 - Some `gen_ai.*`/`novafabric.*` attributes, with no entry in any list: on tool spans the
   provider, model, response id, operation name and agent name; on model spans
   `novafabric.content.truncated`, `novafabric.semconv_maturity` and `gen_ai.tool.call.id`.
-  So the capsule does not show that an exporter had truncated the content.
+  So the capsule does not show that an exporter had truncated the content. Content
+  attributes on a tool or agent span are not stored in either mode; their keys are listed
+  in `result.dropped_keys`.
 - The model call of an OpenInference LLM span that also carries `graph.node.name`: the span
   is read as an agent span.
 - Any way to detect a missing or repeated span: with no span ids stored, a span sent
@@ -287,9 +304,11 @@ timestamp the ingest time is only the importing machine's clock.
 **Copied from the export** (whatever the exporting system claimed; sealing does not check it):
 
 - every `gen_ai.*` value in `model-calls.jsonl` and `tool-calls.jsonl`, including the
-  OpenInference values renamed as above, and unknown ones under `otlp.unmapped`
+  OpenInference values renamed as above, and unknown ones under `otlp.unmapped` (by
+  default only the values that are kept, see "What is kept of message content")
 - `started_at` and `finished_at` of each call, the manifest's `created_at` and
-  `finished_at`, error status messages, severity levels, and `metadata.otlp.agent_name`
+  `finished_at`, error status messages (at `forensic`/`air_gapped` only), severity levels,
+  and `metadata.otlp.agent_name`
 
 **Derived by NovaFabric from the export** (only as good as the input): `duration_ms`, each
 call's `status` (`success` unless the span says error), `gen_ai.operation.name` when
@@ -333,8 +352,9 @@ retry of an export the server already accepted makes a second capsule.
 offline verification against an expected outcome written by hand
 (`tests/fixtures/otlp/synthetic-agent/`).
 
-Content attributes are stored when the export carries them. The usual secret scan runs
-first and rewrites matches, so a copied value can differ from the export; it is not a
+Content attributes are stored only at `NOVA_CAPTURE_LEVEL=forensic` or `air_gapped`, and
+only when the export carries them. The usual secret scan runs before the capsule is
+finalized and rewrites matches, so a stored value can differ from the export; it is not a
 general PII filter.
 
 Standalone OTLP *logs* (`resourceLogs`) are ingested by `POST /api/otlp/v1/logs`

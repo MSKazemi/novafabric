@@ -11,6 +11,8 @@ otherwise they keep digests. ``minimal`` and ``standard`` behave identically,
 the per-field allowlists in ``policies/capture_level.py`` are not applied to any
 capture path, ``air_gapped`` blocks no network call, and wire-level model-call
 capture (``model-calls.jsonl``) stores full prompts and responses at every level.
+OTLP trace ingest (``nova serve``) keeps span structure and withholds message
+content below ``forensic``; at ``forensic``/``air_gapped`` it stores the content.
 """
 
 from __future__ import annotations
@@ -36,6 +38,8 @@ def capture_level_get_cmd() -> None:
     results, state, documents) on the adapter, tool-hook and record-facade
     paths, which otherwise keep digests. minimal and standard behave the same,
     and model-call capture stores full prompts and responses at every level.
+    OTLP trace ingest on nova serve keeps span structure and withholds message
+    content, unless the server's level is forensic or air_gapped.
 
     Scope: environment (NOVA_CAPTURE_LEVEL).
 

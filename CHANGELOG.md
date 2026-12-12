@@ -13,6 +13,19 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Changed
 
+- **Upgrade: OTLP ingest keeps structure by default; content needs the existing opt-in.** `POST
+  /api/otlp/v1/traces` and `novafabric.otel.ingest_otlp_json`/`ingest_otlp_protobuf` now follow the
+  capture level. At `minimal`/`standard` (the default) a capsule keeps span structure: names, roles,
+  finish reasons, part types, counts, character sizes, token counts, timing and status. Message and
+  choice content, system instructions, tool arguments and results, the span status message and other
+  non-numeric `gen_ai.*`/`novafabric.*` values are not stored; each record describes them under
+  `otlp.content_withheld`. To store content, set `NOVA_CAPTURE_LEVEL=forensic` (or `air_gapped`) on
+  `nova serve` and restart it; no request can change this. Additive: the manifest records
+  `metadata.otlp.content` (`structure` or `full`), the response adds `content` and
+  `content_fields_withheld`, and the Python API takes an optional `content=` argument. Content keys
+  sent on a tool or agent span are now listed in `dropped_keys`, and span, tool and agent names are cut
+  to 256 characters. Existing capsules are not changed. Works today.
+
 - **Dashboard: per-action capability states (#283).** Export evidence, Export cart and server saved views
   are disabled, with the reason and the CLI equivalent, when the server's `/api/version` capability list
   leaves out `evidence`, `evidence_cart` or `saved_views`; one pure module (`src/lib/capabilityState.ts`)
