@@ -99,6 +99,43 @@ def test_validate_reports_a_too_deep_pasted_document(client: TestClient) -> None
     assert "not valid JSON" in body["error"] and "nested too deeply" in body["error"]
 
 
+def _widget_of(levels: int) -> dict[str, Any]:
+    """A valid widget with an unknown field, nested *levels* deep in all."""
+    value: list[Any] = []
+    for _ in range(levels - 2):
+        value = [value]
+    return {**_widget(), "extra": value}
+
+
+def _body(field: str, levels: int) -> dict[str, Any]:
+    doc = _widget_of(levels)
+    return {"text": json.dumps(doc)} if field == "text" else {"document": doc}
+
+
+@pytest.mark.parametrize("field", ["text", "document"])
+def test_the_limit_counts_the_document_not_the_request_around_it(
+    client: TestClient, field: str
+) -> None:
+    res = client.post(VALIDATE, json=_body(field, 512), headers=H)
+    assert res.status_code == 200, res.text
+    assert res.json()["ok"] is True, res.json()
+    applied = client.post(APPLY, json=_body(field, 512), headers=H)
+    assert applied.status_code == 200, applied.text
+
+
+@pytest.mark.parametrize("field", ["text", "document"])
+def test_one_level_past_the_limit_is_refused_through_either_field(
+    client: TestClient, field: str
+) -> None:
+    res = client.post(VALIDATE, json=_body(field, 513), headers=H)
+    assert res.status_code == 200, res.text
+    assert res.json()["ok"] is False
+    assert "nested too deeply (more than 512 levels)" in res.json()["error"]
+    applied = client.post(APPLY, json=_body(field, 513), headers=H)
+    assert applied.status_code == 422, applied.text
+    assert _audit()[-1]["result"] == "refused"
+
+
 def test_validate_reports_an_integer_past_the_digit_limit(client: TestClient) -> None:
     res = client.post(VALIDATE, json={"text": HUGE_INT_DOC}, headers=H)
     assert res.status_code == 200, res.text

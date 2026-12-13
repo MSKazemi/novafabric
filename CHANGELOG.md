@@ -13,6 +13,15 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **One JSON nesting limit on every Python version for Agent Cards and dashboard documents.**
+  `nova a2a-card capture|verify`, `nova dashboard` file loading and the dashboard validate and
+  apply routes relied on the interpreter to give up on a deeply nested document. Python 3.14
+  accepts far deeper nesting than 3.12, so there the same input was not refused. These surfaces
+  now refuse a card or dashboard document nested more than 512 levels deep. A facet, capsule or
+  request around the document does not count towards the limit. On 3.12 some deeper documents
+  were accepted (about 990 levels for a card, about 10,000 for a dashboard file) and are now
+  refused. The apply route refuses them while reading the request, so the audit record of that
+  refusal carries no document id or kind.
 - **Docs: what a replay's network count covers.** Several pages and the support matrix said a gRPC
   call shows up as a network connection. It does not: replay counts only connections made through
   Python's `socket` module. A connection native code opens itself (`grpcio`, or `uvloop`'s own TCP

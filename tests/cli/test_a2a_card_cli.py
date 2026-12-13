@@ -125,6 +125,61 @@ def test_an_unreadable_input_file_exits_two(
     assert "could not read" in result.output.lower()
 
 
+@pytest.mark.parametrize(("levels", "code"), [(512, 0), (513, 2)])
+def test_capture_applies_the_same_nesting_limit_on_every_python(
+    tmp_path: Path, levels: int, code: int
+) -> None:
+    # The card object is one level itself; the list adds the rest.
+    nested = "[" * (levels - 1) + "]" * (levels - 1)
+    doc = tmp_path / "card.json"
+    doc.write_text('{"name": "a", "x": ' + nested + "}")
+    out = tmp_path / "facet.json"
+    result = runner.invoke(app, ["a2a-card", "capture", "--card", str(doc), "--out", str(out)])
+    assert result.exit_code == code, result.output
+    assert out.exists() is (code == 0)
+
+
+def _card_of(levels: int) -> dict[str, object]:
+    """A card nested *levels* deep, counting the card object itself."""
+    value: list[object] = []
+    for _ in range(levels - 2):
+        value = [value]
+    return {"name": "a", "x": value}
+
+
+@pytest.mark.parametrize("wrap", ["facet", "capsule"])
+def test_verify_accepts_every_card_that_capture_accepts(tmp_path: Path, wrap: str) -> None:
+    card = tmp_path / "card.json"
+    card.write_text(json.dumps(_card_of(512)))
+    out = tmp_path / "facet.json"
+    captured = runner.invoke(
+        app, ["a2a-card", "capture", "--card", str(card), "--out", str(out)]
+    )
+    assert captured.exit_code == 0, captured.output
+    if wrap == "capsule":
+        out.write_text(json.dumps({"facets": {"a2a_card": json.loads(out.read_text())}}))
+    result = runner.invoke(app, ["a2a-card", "verify", "--facet", str(out)])
+    assert result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize("wrap", ["facet", "capsule"])
+def test_verify_refuses_a_card_past_the_limit(tmp_path: Path, wrap: str) -> None:
+    card = tmp_path / "card.json"
+    card.write_text(json.dumps(_card_of(2)))
+    out = tmp_path / "captured.json"
+    captured = runner.invoke(
+        app, ["a2a-card", "capture", "--card", str(card), "--out", str(out)]
+    )
+    assert captured.exit_code == 0, captured.output
+    facet = {**json.loads(out.read_text()), "card": _card_of(513)}
+    doc = {"facets": {"a2a_card": facet}} if wrap == "capsule" else facet
+    path = tmp_path / "facet.json"
+    path.write_text(json.dumps(doc))
+    result = runner.invoke(app, ["a2a-card", "verify", "--facet", str(path)])
+    assert result.exit_code == 2, result.output
+    assert "nested" in result.output
+
+
 def test_a_card_with_an_unencodable_string_exits_two(tmp_path: Path) -> None:
     p = tmp_path / "card.json"
     p.write_text('{"name": "\\ud800"}')

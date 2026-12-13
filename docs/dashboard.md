@@ -203,6 +203,8 @@ dashboards and widgets under `$NOVAFABRIC_HOME/dashboards` and renders every sch
 user dashboards. The same files are managed from the CLI with `nova dashboard
 list|validate|apply|show|export` ([CLI reference](cli-reference.md#nova-dashboard)).
 
+- **Nesting limit.** A widget or dashboard document nested more than 512 levels deep is
+  refused, the same on every Python version.
 - **Refusals are visible.** A file the validator refuses is listed by name with the
   validator's reason, so one bad paste cannot blank the page. A dashboard that references a
   missing or refused widget still shows that panel, says why, and is flagged incomplete.

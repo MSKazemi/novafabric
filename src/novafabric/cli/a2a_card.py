@@ -21,6 +21,7 @@ import typer
 from rich.console import Console
 from rich.markup import escape
 
+from novafabric._json_depth import NestingTooDeepError, check_nesting, loads_bounded
 from novafabric.a2a.card import (
     A2ACardError,
     build_facet,
@@ -40,16 +41,17 @@ console = Console()
 err_console = Console(stderr=True)
 
 
-def _load(path: Path, what: str) -> dict[str, Any]:
+#: A capsule holds the card at ``facets.a2a_card.card``: three levels around it.
+_CARD_ENVELOPE_LEVELS = 3
+
+
+def _load(path: Path, what: str, envelope_levels: int = 0) -> dict[str, Any]:
     if not path.is_file():
         err_console.print(f"[red]{what} not found:[/red] {escape(str(path))}", soft_wrap=True)
         raise typer.Exit(2)
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
-        # The facet is written back indented, which recurses in Python and fails
-        # at far shallower nesting than parsing does. The extra levels cover the
-        # ones the facet adds around the card.
-        json.dumps([[[[doc]]]], indent=2)
+        # The facet is written back indented, so the depth is bounded here.
+        doc = loads_bounded(path.read_text(encoding="utf-8"), envelope_levels)
     # ValueError covers bad JSON, bad UTF-8 and an oversized integer.
     except (OSError, ValueError, RecursionError) as exc:
         err_console.print(f"[red]Could not read {what.lower()}:[/red] {escape(str(exc))}")
@@ -121,15 +123,16 @@ def verify(
     ],
 ) -> None:
     """Recompute the card fingerprint and report whether the card changed."""
-    doc = _load(facet_file, "Facet")
+    doc = _load(facet_file, "Facet", _CARD_ENVELOPE_LEVELS)
     try:
         facet = facet_from_capsule(doc)
         if facet is None:
             from novafabric.a2a.card import A2ACardFacet
 
             facet = A2ACardFacet.model_validate(doc)
+        check_nesting(facet.card)
         result = verify_facet(facet)
-    except (A2ACardError, ValueError) as exc:
+    except (A2ACardError, ValueError, NestingTooDeepError) as exc:
         err_console.print(f"[red]Invalid a2a_card facet:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 

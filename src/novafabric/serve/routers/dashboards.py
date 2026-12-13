@@ -72,6 +72,12 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 
+from novafabric._json_depth import (
+    MAX_JSON_NESTING,
+    NestingTooDeepError,
+    check_nesting,
+    loads_bounded,
+)
 from novafabric._paths import dashboards_dir
 from novafabric.dashboards import (
     Dashboard,
@@ -307,6 +313,8 @@ async def _read_capped(request: Request) -> bytes:
 
 
 def _decode_error(exc: BaseException) -> str:
+    if isinstance(exc, NestingTooDeepError):
+        return f"nested too deeply (more than {MAX_JSON_NESTING} levels)"
     if isinstance(exc, RecursionError):
         return "nested too deeply"
     return str(exc)
@@ -317,11 +325,13 @@ def _parse_request(raw: bytes) -> tuple[Any, str | None, str | None]:
 
     ``ValueError`` covers ``JSONDecodeError`` and ``UnicodeDecodeError`` but also
     an integer past Python's 4300-digit conversion limit, which ``json`` raises
-    as a plain ``ValueError``; ``RecursionError`` is a nesting too deep to
-    decode. Both fit under the body cap and were a 500 with no audit record.
+    as a plain ``ValueError``; ``RecursionError`` is a nesting past
+    ``MAX_JSON_NESTING`` or past what the decoder can read. Both fit under the
+    body cap and were a 500 with no audit record.
     """
     try:
-        body = json.loads(raw.decode("utf-8"))
+        # One level for the object that carries `document`.
+        body = loads_bounded(raw.decode("utf-8"), envelope_levels=1)
     except (ValueError, RecursionError) as exc:
         raise _Refusal(f"request body is not valid JSON: {_decode_error(exc)}") from exc
     if not isinstance(body, dict):
@@ -329,13 +339,15 @@ def _parse_request(raw: bytes) -> tuple[Any, str | None, str | None]:
     text, document = body.get("text"), body.get("document")
     if (text is None) == (document is None):
         raise _Refusal("send exactly one of `text` (raw JSON) or `document`")
-    if text is not None:
-        if not isinstance(text, str):
-            raise _Refusal("`text` must be a string")
-        try:
-            document = json.loads(text)
-        except (ValueError, RecursionError) as exc:
-            raise _Refusal(f"document is not valid JSON: {_decode_error(exc)}") from exc
+    if text is not None and not isinstance(text, str):
+        raise _Refusal("`text` must be a string")
+    try:
+        if text is None:
+            check_nesting(document)
+        else:
+            document = loads_bounded(text)
+    except (ValueError, RecursionError) as exc:
+        raise _Refusal(f"document is not valid JSON: {_decode_error(exc)}") from exc
     kind = body.get("kind")
     if kind not in (None, "widget", "dashboard"):
         raise _Refusal("`kind` must be 'widget' or 'dashboard'")
@@ -362,8 +374,8 @@ def _evaluate(store: DashboardStore, document: Any, kind: str | None) -> dict[st
     except DashboardError as exc:
         raise _Refusal(str(exc)) from exc
     except RecursionError as exc:
-        # A nesting the C decoder accepted can still exhaust the Python-level
-        # validator or the indenting encoder.
+        # A backstop: the parse already bounds the depth, but a caller deep in the
+        # stack can still exhaust the validator or the indenting encoder.
         raise _Refusal(f"{kind} is nested too deeply to validate") from exc
     if not _ID_RE.fullmatch(item.id):  # defence in depth: the schema already says so
         raise _Refusal(f"id {item.id!r} does not match {ID_PATTERN}")

@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from novafabric._json_depth import loads_bounded
 from novafabric._paths import dashboards_dir
 from novafabric._safe_path import fsync_dir
 from novafabric.dashboards._models import (
@@ -140,7 +141,7 @@ def _read_json(path: Path) -> Any:
     except OSError as exc:
         raise DashboardError(f"cannot read {path}: {exc}") from exc
     try:
-        return json.loads(text)
+        return loads_bounded(text)
     except json.JSONDecodeError as exc:
         raise WidgetValidationError(f"{path} is not valid JSON: {exc}") from exc
     except RecursionError as exc:

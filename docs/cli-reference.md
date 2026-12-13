@@ -2500,6 +2500,8 @@ Options:
 > never that it is valid. Supply a verifier through the Python API
 > (`a2a.card.build_facet(..., verifier=...)`) to get a real `signature_ok`.
 
+A card nested more than 512 levels deep is refused as unreadable.
+
 Exit codes: `0` (captured), `2` (missing or malformed card).
 
 ---
