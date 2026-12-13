@@ -727,7 +727,7 @@ Inside the re-spawned process:
   connections the replayed process opened through Python's `socket` module as `network_connections_live`
   (observed, not blocked). A strict replay fails when one of them goes past
   loopback (divergence `unserved_network`; works today, new in v0.109.0) — after the
-  fact, so the side effect has happened; `--hermetic` blocks instead. *Since v0.106.0 (slice 4, experimental):*
+  fact, so the side effect has happened; `--hermetic` (experimental, Linux) blocks instead. *Since v0.106.0 (slice 4, experimental):*
   the result an undeclared function sends back to the model is compared with the
   recorded one and a difference is reported in `replay_contract.tool_result_echo`
   — report-only, never a failure.
