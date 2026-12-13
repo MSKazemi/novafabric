@@ -77,7 +77,7 @@ served, then the engine refused the unservable tool call. It is not a pre-execut
 only S9 is. The earlier headline "2 correctly refused" therefore counted one of each.
 
 The original rule is not edited above. Owner decision (asked 2026-12-12, answer "add a
-distinct verdict"): the harness gets a sixth verdict, `refused-mid-run`.
+distinct verdict"): the harness gets a seventh verdict, `refused-mid-run`.
 
 ### Amended rule (test-harness classifier; engine, schema, CLI and interfaces untouched)
 
@@ -111,3 +111,22 @@ split `1 correctly refused` + `1 refused mid-run`, otherwise this amendment is w
 - Any scenario other than S2 changing verdict class against its registration.
 - A mid-run refusal verdict for a replay whose report claims success, or whose divergences name
   no refusal.
+
+## Amendment, 2026-12-13 — the mid-run rule matches one divergence kind exactly
+
+Found in review, before this slice was merged; the amendment above is not edited except for
+the count of verdicts ("sixth" was wrong, `refused-mid-run` is the seventh). Its rule accepted
+any divergence kind *containing* `not_servable`. That is too wide: under `--permissive` the
+engine adds `model_surface_not_servable` as a **warning** and keeps running the workload, so a
+later crash for any other reason was scored `refused-mid-run`, a refusal that never happened.
+
+The rule now reads: "the report names a refusal" means a divergence kind equal to
+`tool_result_not_servable`, the mid-run refusal the engine raises for an unservable tool call.
+Another mid-run refusal kind, if the engine gains one, is added here by name first.
+
+| id | replay observation | report | expected |
+|---|---|---|---|
+| M5 | F1 (started, finished, exit 1) | failure + `model_surface_not_servable` | `diverged` |
+
+M5 was run against the old rule first and returned `refused-mid-run`. No corpus scenario or
+other control takes this path, so no registered verdict set changes (S2 and S9 included).

@@ -118,6 +118,14 @@ def test_m4_a_post_start_failure_that_names_no_refusal_is_diverged() -> None:
     assert _verdict(_REFUSE_NOTHING, **_NONZERO_EXIT) == "diverged"
 
 
+#: Added under ``--permissive`` as a warning while the run continues, so it names no refusal.
+_WARNS_MODEL_SURFACE = {"status": "failure", "divergences": ["model_surface_not_servable"]}
+
+
+def test_m5_a_permissive_model_surface_warning_does_not_make_a_crash_a_refusal() -> None:
+    assert _verdict(_WARNS_MODEL_SURFACE, **_NONZERO_EXIT) == "diverged"
+
+
 def test_a_mid_run_refusal_is_a_verdict_of_its_own() -> None:
     assert "refused-mid-run" in VERDICTS
     assert len(set(VERDICTS)) == len(VERDICTS)

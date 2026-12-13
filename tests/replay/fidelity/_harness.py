@@ -57,13 +57,18 @@ WORKLOAD = Path(__file__).with_name("_workload.py")
 CANARY = "CANARY-7d1f0b"
 REPLAY_BUDGET_S = 60.0
 
+#: The one divergence kind by which the engine refuses *during* a run. Other ``*_not_servable``
+#: kinds are not this: ``--permissive`` adds ``model_surface_not_servable`` as a warning and
+#: lets the workload carry on.
+MID_RUN_REFUSAL = "tool_result_not_servable"
+
 #: Verdicts. ``faithful``: executed, no live activity of any kind, outcome equal, in
 #: budget. ``refused``: the replayed workload never started (a pre-execution refusal),
 #: no live activity, and the report does not claim success; a workload that started and
-#: then failed is not ``refused``: it is ``refused-mid-run`` when the report itself names a
-#: refusal (a ``*_not_servable`` divergence), else ``diverged``. ``live-reported`` /
-#: ``live-unreported``: an oracle saw live activity and the report did / did not acknowledge
-#: every kind of it.
+#: then failed is not ``refused``: it is ``refused-mid-run`` when the report itself names the
+#: mid-run refusal (a ``tool_result_not_servable`` divergence), else ``diverged``.
+#: ``live-reported`` / ``live-unreported``: an oracle saw live activity and the report did /
+#: did not acknowledge every kind of it.
 #: ``diverged``: anything else (outcome differs with no live activity, yet the report
 #: claims success; or over budget). ``unmeasured``: the outcome reproduced but the
 #: capture oracles never saw the activity the scenario claims to exercise (or it claims
@@ -413,7 +418,7 @@ def classify(
         # only where the engine's own report names the refusal, else ``diverged``.
         if not replay.started:
             return "refused", outcome_equal, ack
-        if any("not_servable" in (kind or "") for kind in report.get("divergences") or []):
+        if MID_RUN_REFUSAL in (report.get("divergences") or []):
             return "refused-mid-run", outcome_equal, ack
     return "diverged", outcome_equal, ack
 
