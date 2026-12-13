@@ -1,6 +1,6 @@
 # Pre-execution refusal versus post-start failure — pre-registration
 
-Written 2026-12-12 on top of `task/replay-59-extra-live-call` before
+Written 2026-12-12 on top of the extra-live-call control, before
 any test or classifier change for this slice exists. The commit that adds this file adds no
 test and no code, so the order can be checked in the history.
 
