@@ -9,6 +9,7 @@ a pass. Synthetic records only: no capture, no network.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -18,7 +19,7 @@ import pytest
 
 from replay.fidelity import _report
 from replay.fidelity._checks import control_claims
-from replay.fidelity._harness import SCENARIOS
+from replay.fidelity._harness import CANARY, SCENARIOS
 from replay.fidelity.test_fidelity_report import (
     _complete_baseline,
     _good_provenance,
@@ -564,3 +565,94 @@ def test_cli_outputs_do_not_say_ok_when_verification_fails(tmp_path: Path) -> No
     assert written["ok"] is False
     assert "a.json: no evidence manifest" in written["problems"]
     assert "Overall: **NOT OK**" in md.read_text()
+
+
+# ── evidence the first review found accepted ─────────────────────────────────
+
+_LEAK = {"model": [CANARY]}
+
+
+@pytest.mark.parametrize(
+    ("sid", "mutate", "reason"),
+    [
+        (
+            "S1",
+            _both(_set("capture.output", _LEAK), _set("replay.output", _LEAK)),
+            "canary flag contradicts the output",
+        ),
+        ("S1", _set("replay.output", {"model": ["other"]}), "same digest, different outputs"),
+        (
+            "S1",
+            _both(_set("report.model_calls_mocked", 5), _set("report.model_calls_recorded", 5)),
+            "model calls served",
+        ),
+        ("S3", _set("report.tool_calls_mocked", 5), "tool calls served"),
+    ],
+)
+def test_counts_and_outputs_must_match_what_was_observed(
+    sid: str, mutate: Mutation, reason: str
+) -> None:
+    report = _report.build([_broken("scenarios", sid, mutate)])
+    assert report["ok"] is False
+    assert any(f"{sid}: " in p and reason in p for p in report["problems"]), report["problems"]
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        _set("report.divergences", []),
+        _both(_set("report.model_calls_mocked", 2), _set("report.model_calls_recorded", 2)),
+    ],
+    ids=["no-exhausted-queue", "nothing-dropped"],
+)
+def test_a_drop_response_control_must_show_a_dropped_response(mutate: Mutation) -> None:
+    baseline = _broken("controls", "drop-response", _consistently("drop-response", mutate))
+    _control_fails("drop-response", baseline, "no recorded response was missing")
+
+
+@pytest.mark.parametrize(
+    ("files", "missing"),
+    [
+        ({"S1/markers.capture"}, "S10/markers.capture"),
+        (None, "S1/markers.replay"),
+    ],
+    ids=["one-file", "no-replay-marker"],
+)
+def test_verify_requires_evidence_for_every_scenario(
+    tmp_path: Path, files: set[str] | None, missing: str
+) -> None:
+    baseline = _complete_baseline()
+    if files is None:
+        files = _required_evidence(baseline) - {missing}
+    manifest: dict[str, str] = {}
+    for rel in sorted(files):
+        target = tmp_path / "a.evidence" / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(rel)
+        manifest[rel] = hashlib.sha256(rel.encode()).hexdigest()
+    baseline["evidence"] = {"files": manifest}
+    out = tmp_path / "r.json"
+    path = _write(tmp_path / "a.json", json.dumps(baseline))
+    assert _report.main([path, "--verify", "--json", str(out)]) == 1
+    assert f"a.json: no evidence for {missing}" in json.loads(out.read_text())["problems"]
+
+
+def test_verify_accepts_evidence_that_covers_every_scenario(tmp_path: Path) -> None:
+    baseline = _complete_baseline()
+    manifest: dict[str, str] = {}
+    for rel in sorted(_required_evidence(baseline)):
+        target = tmp_path / "a.evidence" / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(rel)
+        manifest[rel] = hashlib.sha256(rel.encode()).hexdigest()
+    baseline["evidence"] = {"files": manifest}
+    assert _report.main([_write(tmp_path / "a.json", json.dumps(baseline)), "--verify"]) == 0
+
+
+def _required_evidence(baseline: Record) -> set[str]:
+    return {
+        f"{sid}/markers.{phase}"
+        for sid, run in baseline["scenarios"].items()
+        for phase in ("capture", "replay")
+        if phase == "capture" or run["replay"]["started"]
+    }

@@ -923,6 +923,16 @@ def _hash_confined(root_fd: int, rel: str, max_bytes: int) -> str | None:
             os.close(fd)
 
 
+def _required_evidence(baseline: dict[str, Any]) -> list[str]:
+    """The marker files every recorded scenario left behind; none for a replay never started."""
+    out: list[str] = []
+    for sid, run in sorted((baseline.get("scenarios") or {}).items()):
+        out.append(f"{sid}/markers.capture")
+        if ((run or {}).get("replay") or {}).get("started"):
+            out.append(f"{sid}/markers.replay")
+    return out
+
+
 def verify_evidence(
     dest: Path,
     manifest: dict[str, str],
@@ -1209,6 +1219,12 @@ def main(argv: list[str] | None = None) -> int:
                 failures[-1] += [f"{path.name}: {r}" for r in verify_evidence(evidence, manifest)]
                 if not manifest:
                     failures[-1].append(f"{path.name}: no evidence manifest")
+                else:  # a manifest that verifies but covers one file proves nothing else
+                    failures[-1] += [
+                        f"{path.name}: no evidence for {rel}"
+                        for rel in _required_evidence(parsed[-1])
+                        if rel not in manifest
+                    ]
         index_of = {id(b): i for i, b in enumerate(parsed)}
         groups = partition_by_provenance(parsed) if args.partition else [parsed]
         reports = []

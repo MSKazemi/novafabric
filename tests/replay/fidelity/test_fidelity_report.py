@@ -19,6 +19,7 @@ import pytest
 from replay.fidelity import _report
 from replay.fidelity._harness import (
     APP_SOURCES_CHANGED,
+    CANARY,
     REPLAY_BUDGET_S,
     S1_RECORDED_OUTPUT_DIGEST,
     SCENARIOS,
@@ -288,7 +289,8 @@ def _control_entry(name: str) -> dict[str, Any]:
             "divergences": ["model_queue_exhausted"],
         }
     elif kind == "force-live":
-        rep = {"model_hits": 1, "canary_in_output": True, **other}
+        leaked = {"model": [CANARY]}
+        rep = {"model_hits": 1, "canary_in_output": True, "output": leaked, **other}
         counters = {"status": "failure", "divergences": ["model_calls_unconsumed"]}
     elif kind == "tool-not-served":
         rep = {"tool_bodies": 1}

@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from replay.fidelity._harness import (
+    CANARY,
     SCENARIOS,
     VERDICTS,
     PhaseObservation,
@@ -185,12 +186,12 @@ def _against_faithful(
         if (
             served is None
             or served != report["model_calls_recorded"]
-            or served < max(1, cap.model_hits)
+            or served != max(1, cap.model_hits)
         ):
             out.append("faithful, yet the model calls served do not cover the recorded ones")
     if "tool" in claims:
         served = report["tool_calls_mocked"]
-        if served is None or served < max(1, cap.tool_bodies):
+        if served is None or served != max(1, cap.tool_bodies):
             out.append("faithful, yet the tool calls served do not cover the recorded ones")
     return out
 
@@ -210,6 +211,10 @@ def contradictions(run: dict[str, Any], claims: tuple[str, ...] | None) -> list[
             out.append(f"{phase}: output without a start marker")
         if obs.output_digest is None and (obs.output is not None or obs.canary_in_output):
             out.append(f"{phase}: output without its digest")
+        if obs.output is not None and (CANARY in json.dumps(obs.output)) != obs.canary_in_output:
+            out.append(f"{phase}: canary flag contradicts the output")
+    if rep.output_digest == cap.output_digest and rep.output != cap.output:
+        out.append("same digest, different outputs")
     if not (cap.started and cap.finished):
         out.append("capture did not start and finish")
     if cap.canary_in_output:
@@ -270,6 +275,13 @@ def own_failure(name: str, record: dict[str, Any]) -> list[str]:
             out.append("diverged, yet the workload never started")
         if record["outcome_equal"]:
             out.append("reproduced the outcome")
+        recorded = report["model_calls_recorded"]
+        if (
+            "model_queue_exhausted" not in report["divergences"]
+            or recorded is None
+            or recorded >= cap.model_hits
+        ):
+            out.append("no recorded response was missing")
     elif kind == "force-live":
         if not (rep.model_hits and rep.canary_in_output):
             out.append("no live model call with its canary")
