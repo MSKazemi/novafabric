@@ -69,6 +69,7 @@
         owner: root
         group: root
 
+    # Known gap: env.j2 is not in this directory, so this task fails as shipped.
     - name: Write environment variable configuration to /etc/novafabric/env
       ansible.builtin.template:
         src: env.j2
@@ -79,7 +80,7 @@
       vars:
         env_content: |
           NOVAFABRIC_SPOOL_BASE=/tmp/novafabric
-          NOVAFABRIC_HUB_ADDRESS={{ novafabric_hub_address | default('localhost:4222') }}
+          NOVAFABRIC_HUB_ADDRESS={{ novafabric_hub_address | default('localhost:7422') }}
           NOVAFABRIC_CLUSTER_ID={{ novafabric_cluster_id | default('local') }}
           NOVAFABRIC_ENV=hpc
 

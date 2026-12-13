@@ -129,6 +129,10 @@ the flags are parsed, before the spool is opened or NATS is contacted, with exit
 
 A flag given on the command line overrides its environment variable.
 
+The forwarder connects with the URL only: it has no option for an NKey, a client certificate or
+a CA file. It cannot use the client port of the HPC hub reference config
+([`deploy/hpc`](../deploy/hpc/README.md)); on a compute node it publishes to the local leaf node.
+
 The forwarder has no spool size flag. The spool's size bound is enforced only when an
 event is written, and the forwarder only reads, so the earlier `--max-bytes` flag bounded
 nothing; it was removed before any collector binary was released. Giving it is now a usage

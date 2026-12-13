@@ -334,6 +334,36 @@ longer forwards the submitting shell's environment (ADR-0270).
   successful downstream. They now carry `STATUS_CODE_ERROR` with the outcome word (not the
   recorded error text). Successful spans are unchanged.
 
+### Security
+
+- **The HPC hub reference config accepted anonymous clients and leaf nodes.**
+  `deploy/hpc/cluster-hub.conf.tmpl`, present in the repository and the sdist since 0.57.0, set up
+  a hub that listened on every interface on ports 4222 and 7422 with no authentication and no TLS.
+  Anyone who could reach such a hub could read, write to and delete the evidence stream. The config
+  now listens on loopback, requires TLS with an NKey for the operator and a client certificate for
+  leaf nodes, keeps leaf nodes out of the operator's account, and does not start when a credential
+  is missing. The leaf node configs now listen on loopback too. The wheel, container image, Helm
+  chart and Compose bundle of 0.112.0 do not contain the hub config.
+
+  **Breaking: a hub set up from the earlier config needs these steps** (`deploy/hpc/README.md` §2c):
+
+  1. Use nats-server 2.11 or later on the hub. 2.10 does not apply a leaf node's publish
+     permission, so one node can publish into another node's reply inbox.
+  2. Back up the stream while the old hub still runs (`nats stream backup <stream> <dir>`). The new
+     config puts it in another NATS account: the old data stays on disk, but the hub no longer
+     loads it. After the new hub starts, restore it with `nats stream restore <dir>` and the
+     operator's key.
+  3. Issue a CA, a hub certificate and a leaf node certificate, and set
+     `NOVA_HUB_SERVER_NAME`, `NOVA_HUB_EVIDENCE_SUBJECT` (under `nova.`) and
+     `NOVA_HUB_ADMIN_NKEY`. Install the file as it is; there is no placeholder to render.
+  4. To serve compute nodes, change the leaf node `listen` address. Leaf nodes dial port 7422
+     over TLS with their certificate. Port 4222 is for the operator on the hub host.
+
+  NovaFabric's own NATS clients (the collector forwarder and the Python consumers) have no option
+  for an NKey, a client certificate or a CA file, so they cannot use the hub's client port.
+  `NOVAFABRIC_HUB_ADDRESS` in the Slurm prolog and the Ansible playbook now defaults to
+  `localhost:7422`.
+
 ## [0.112.0] - 2026-12-11
 
 **Name what failed instead of showing nothing.** A hardening and correctness release. Commands, API routes

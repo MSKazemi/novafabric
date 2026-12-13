@@ -24,7 +24,7 @@ the process exits at once and no leaf NATS instance runs.
 | Component | Minimum version | Notes |
 |---|---|---|
 | Slurm | 22.05 | Required for `PrologFlags=Alloc` |
-| NATS Server | 2.10 | JetStream enabled; leaf node support |
+| NATS Server | 2.11 | JetStream enabled; leaf node support. The version is for the hub: 2.10 does not apply a leaf node's publish permission (§2c) |
 | `nsc` | 2.x | Generates the operator's NKey (§2c) |
 | `novafabric-hpc-hub` | 0.1.0 | Built from `collector/cmd/novafabric-hpc-hub`; **future design** — a stub that exits `1` |
 | `nats` CLI | 0.5.1 | Used by epilog for one `$JS.API.STREAM.INFO` request (`nats request --raw`); 0.5.1 is the version checked, older ones were not |
@@ -91,12 +91,17 @@ Put `hub.crt`, `hub.key` and `ca.crt` in `/etc/nats/tls/` on the hub; `leaf.crt`
 **Operator key.** The command prints a private seed (`SU…`) and then its public key (`U…`):
 
 ```bash
+umask 077
 nsc generate nkey --user > admin.keys
 sed -n 1p admin.keys > admin.nk   # the seed file used by the nats CLI
 ```
 
 The hub needs only the public key. Write it, with the other two settings, to a root-only
 file `/etc/nats/nova-hub.env` (mode `0600`), keeping the quotes:
+
+The evidence subject must be under `nova.`, and must never be `>`: that would let any node
+certificate purge or delete the stream. The shipped config refuses to start with a subject
+outside `nova.`.
 
 ```bash
 NOVA_HUB_SERVER_NAME='nova-hub-mycluster'
@@ -121,13 +126,27 @@ nats stream add nova-mycluster-aggregate \
   --storage file \
   --retention limits \
   --max-age 24h \
+  --max-bytes 10GB --discard new \
   --replicas 1 \
   --defaults
 ```
 
-Leaf nodes are in a separate NATS account from the stream and the operator: they can
-publish to the evidence subject and receive acknowledgements, and nothing else. A node can
-also receive another node's acknowledgements (stream name and sequence number).
+`--max-bytes` bounds the disk the stream can take; size it for 24 hours of your evidence.
+With `--discard new` a full stream answers new publishes with an error and keeps what it
+holds, instead of dropping the oldest events.
+
+Leaf nodes are in a separate NATS account from the stream and the operator. Only the
+evidence subject crosses from that account into the operator's, so a node cannot read the
+stream or call the JetStream API. A node can receive other nodes' acknowledgements (stream
+name and sequence number). Use nats-server 2.11 or later on the hub: 2.10 does not apply a
+node's publish permission to what the node sends, so a node can publish into another node's
+reply inbox (a false acknowledgement, if it can guess the reply subject).
+
+**NovaFabric's own NATS clients cannot use the client port.** The collector forwarder and
+the Python consumers take a URL only, with no option for an NKey, a client certificate or a
+CA file. Only clients that have those options, such as the `nats` CLI, can connect to it, so
+`nova` consumers cannot read the hub stream with this config. A process on a compute node
+publishes to the leaf node on its own host, which forwards to the hub.
 
 **Serve the compute nodes.** Change the `leafnodes` `listen` address in
 `/etc/nats/nova-hub.conf` from `127.0.0.1:7422` to the head node's cluster-network
@@ -144,6 +163,8 @@ renders it yet) dials `tls://<hub>:7422` with its certificate.
   cluster's subject, for any job or node.
 - A leaf node's local listener is loopback without credentials; see the header of
   `leaf-node.conf.tmpl`.
+- The configs set no JetStream `store_dir`, so nats-server stores the stream under `/tmp`.
+  Set one on a disk you keep.
 - Firewall rules, encryption of the JetStream store at rest, and rotating the operator key.
 
 ### 2d. Start the forwarder
@@ -162,7 +183,7 @@ novafabric-forwarder --config forwarder.yaml
 | `NOVAFABRIC_HPC_STORAGE` | _(unset)_ | Set to `lustre` to use a Lustre-based spool path instead of local disk. |
 | `LUSTRE_SPOOL_PATH` | _(unset)_ | Lustre mount point for spool; required when `NOVAFABRIC_HPC_STORAGE=lustre`. |
 | `NOVAFABRIC_EPILOG_FLUSH_TIMEOUT` | `50` | Wall-clock seconds the epilog's stream-info request may take, connect included (capped with `timeout` when the node has it). Stopping the leaf takes up to 5 s more; keep the sum below Slurm's `EpilogTimeout` (or `PrologEpilogTimeout`). The name is historical: nothing is flushed. |
-| `NOVAFABRIC_HUB_ADDRESS` | `localhost:4222` | NATS cluster hub address (`host:port`). The shipped hub serves other hosts only through its leaf node listener (port 7422); see §2c. |
+| `NOVAFABRIC_HUB_ADDRESS` | `localhost:7422` | The hub's leaf node listener (`host:port`); see §2c. |
 | `NOVAFABRIC_CLUSTER_ID` | `local` | Cluster identifier string, embedded in NATS subjects and event envelopes. |
 | `NOVASEAL_KMS_ENDPOINT` | _(required in prod)_ | NovaSeal KMS gRPC endpoint for batch signing. |
 | `NOVAFABRIC_KMS_LOCAL_WAL` | `0` | Set to `1` for local dev mode (file-based WAL instead of KMS). **Dev-only; not for production.** |

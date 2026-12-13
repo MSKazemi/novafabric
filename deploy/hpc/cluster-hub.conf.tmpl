@@ -14,7 +14,8 @@
 # Environment (all required):
 #   NOVA_HUB_SERVER_NAME       name of this hub, e.g. nova-hub-mycluster
 #   NOVA_HUB_EVIDENCE_SUBJECT  the only subject leaf nodes may publish to,
-#                              nova.<cluster_id>.>
+#                              nova.<cluster_id>.> (must be under nova.: the
+#                              server does not start otherwise)
 #   NOVA_HUB_ADMIN_NKEY        public NKey (U...) of the operator
 #
 # Files (all required, issued by the operator):
@@ -56,7 +57,9 @@ accounts {
       # Operator: manages streams, on the client listener only.
       { nkey: $NOVA_HUB_ADMIN_NKEY, allowed_connection_types: ["STANDARD"] }
     ]
-    exports: [ { service: $NOVA_HUB_EVIDENCE_SUBJECT } ]
+    # A literal, not the variable: it caps what the import below can ask for.
+    # An evidence subject of ">" would hand leaf nodes the JetStream API.
+    exports: [ { service: "nova.>" } ]
   }
   # Leaf nodes. No JetStream here: what they send reaches HUB only through the
   # import below, and a reply subject they choose is resolved in this account.
@@ -65,8 +68,9 @@ accounts {
   LEAF: {
     users: [
       # Identified by the certificate subject: publish evidence and receive
-      # acknowledgements, nothing else. The name is no password: this user
-      # cannot connect to the client listener.
+      # acknowledgements. The name is no password: this user cannot connect to
+      # the client listener. nats-server 2.10 does not apply the publish
+      # permission to what a leaf node sends; run the hub on 2.11 or later.
       {
         user: "CN=nova-leaf"
         allowed_connection_types: ["LEAFNODE"]

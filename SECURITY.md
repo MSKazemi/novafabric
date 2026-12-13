@@ -85,6 +85,15 @@ and the channel/LTS structure that takes effect at the v1.0 freeze — lives in
 
 ## Security fixes by release
 
+### Unreleased
+
+- **The HPC NATS hub reference config had no authentication.** A hub started
+  from `deploy/hpc/cluster-hub.conf.tmpl` as shipped in 0.57.0 to 0.112.0
+  listened on every interface and accepted anonymous clients and leaf nodes,
+  without TLS. If you run such a hub, restrict ports 4222 and 7422 to trusted
+  hosts, then follow the upgrade steps in the CHANGELOG. Anyone who could reach
+  the hub could have read, written to or deleted its stream.
+
 ### 0.111.0 (2026-12-11)
 
 Seven Medium-severity issues fixed in 0.111.0 are published as

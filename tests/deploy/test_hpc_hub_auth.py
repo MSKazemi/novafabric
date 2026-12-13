@@ -5,6 +5,10 @@ NKey and leaf nodes for a client certificate, both over TLS, and does not start 
 the key or a certificate is missing. A leaf node may publish evidence and nothing
 else. The stream is in an account leaf nodes are not in.
 
+A leaf node is also played by a raw client holding a valid certificate (``RawLeaf``).
+A real ``nats-server`` leaf applies the permissions the hub sends it before it
+forwards anything, so it cannot show what the hub itself enforces.
+
 The static tests read the files. The container tests run the shipped hub and leaf
 files in a real ``nats-server``; "exposed" means the two hub ``listen`` addresses
 are changed to ``0.0.0.0``, the kind of edit an operator makes to serve a cluster. The
@@ -43,10 +47,15 @@ HPC = REPO / "deploy" / "hpc"
 HUB_TEMPLATE = HPC / "cluster-hub.conf.tmpl"
 LEAF_TEMPLATE = HPC / "leaf-node.conf.tmpl"
 LEAF_GO = REPO / "collector" / "internal" / "hpc" / "leaf.go"
+PROLOG = HPC / "prolog.sh"
+MIGRATION_DOC = REPO / "docs" / "ops" / "cluster-scale-migration.md"
 README = HPC / "README.md"
 PLAYBOOK = HPC / "ansible" / "install.yml"
 
+# Most tests run on 2.10, which checks less than later servers: the account
+# boundary has to hold there on its own.
 NATS_IMAGE = "nats:2.10-alpine"
+HUB_MINIMUM_IMAGE = "nats:2.11-alpine"  # the version the deploy guide requires
 SUBJECT = "nova.c1.>"
 STREAM = "nova-c1-aggregate"
 REQUIRED = ("NOVA_HUB_ADMIN_NKEY", "NOVA_HUB_EVIDENCE_SUBJECT")
@@ -118,8 +127,43 @@ def test_the_readme_stream_add_authenticates_and_runs_without_a_terminal() -> No
     adds = [line.strip() for line in joined.splitlines() if line.strip().startswith("nats stream add")]
     assert adds
     for add in adds:
-        for flag in ("--defaults", "--nkey", "--tlsca"):
+        for flag in ("--defaults", "--nkey", "--tlsca", "--max-bytes", "--discard new"):
             assert flag in add, (flag, add)
+
+
+def test_the_hub_exports_nothing_outside_nova() -> None:
+    """The literal cap: a wider evidence subject cannot reach the JetStream API."""
+    code = _code(HUB_TEMPLATE.read_text())
+    assert re.findall(r"exports\s*:\s*\[\s*\{\s*service\s*:\s*([^\s}]+)", code) == ['"nova.>"']
+    assert re.search(r"imports\s*:.*subject\s*:\s*\$NOVA_HUB_EVIDENCE_SUBJECT", code)
+
+
+def test_private_key_files_are_written_under_a_closed_umask() -> None:
+    blocks = re.findall(r"```bash\n(.*?)```", README.read_text(), flags=re.S)
+    writing = [b for b in blocks if "admin.keys" in b and "nsc generate" in b or "-keyout" in b]
+    assert len(writing) == 2
+    for block in writing:
+        assert block.splitlines()[0] == "umask 077", block
+
+
+def test_the_default_hub_address_is_the_leaf_node_listener() -> None:
+    assert 'NOVAFABRIC_HUB_ADDRESS="${NOVAFABRIC_HUB_ADDRESS:-localhost:7422}"' in PROLOG.read_text()
+    assert "default('localhost:7422')" in PLAYBOOK.read_text()
+    for path in (PROLOG, PLAYBOOK, README):
+        assert "localhost:4222" not in path.read_text(), path.name
+
+
+def test_no_document_tells_a_node_to_dial_the_client_port() -> None:
+    assert "nats://nats-hub:4222" not in MIGRATION_DOC.read_text()
+
+
+def test_the_guide_requires_a_hub_that_applies_publish_permissions() -> None:
+    assert re.search(r"^\| NATS Server \| 2\.11 \|", README.read_text(), flags=re.M)
+
+
+def test_the_guide_says_novafabric_clients_cannot_use_the_client_port() -> None:
+    for path in (README, REPO / "docs" / "collector-reference.md", MIGRATION_DOC):
+        assert "no option for an NKey" in " ".join(path.read_text().split()), path.name
 
 
 # --- NKeys and certificates ---------------------------------------------------
@@ -324,18 +368,29 @@ class Conn:
         self._until("PONG")
 
     def message(self, timeout: float) -> bytes | None:
-        """The next delivered payload, or None if nothing arrives in *timeout* seconds."""
+        """The next delivered payload, or None if nothing arrives in *timeout* seconds.
+
+        A message that crossed accounts arrives as ``HMSG``: the server adds a header.
+        """
         self.sock.settimeout(timeout)
         try:
-            header = self._until("MSG")
-            size = int(header.split()[-1])
+            line = self._line()
+            while not line.startswith(("MSG ", "HMSG ")):
+                if line == "PING":
+                    self._send(b"PONG\r\n")
+                elif line.startswith("-ERR"):
+                    raise Refused(line)
+                line = self._line()
+            fields = line.split()
+            size = int(fields[-1])
+            skip = int(fields[-2]) if fields[0] == "HMSG" else 0
             while len(self.buf) < size + 2:
                 self._fill()
         except TimeoutError:
             return None
         finally:
             self.sock.settimeout(5)
-        payload, self.buf = self.buf[:size], self.buf[size + 2 :]
+        payload, self.buf = self.buf[skip:size], self.buf[size + 2 :]
         return payload
 
     def request(
@@ -360,6 +415,43 @@ class Conn:
         return None if answer is None else json.loads(answer)
 
 
+class RawLeaf(Conn):
+    """The leaf node protocol spoken directly, with no local permission filter."""
+
+    def __init__(self, port: int, *, ca: Path, cert: Path, is_hub: bool = False) -> None:
+        self.received: list[tuple[str, bytes]] = []
+        super().__init__(
+            port, ca=ca, cert=cert, credentials={"is_hub": True} if is_hub else None
+        )
+
+    def _line(self) -> str:
+        """The next protocol line; delivered messages are collected on the way."""
+        line = super()._line()
+        while line.split(" ", 1)[0] in ("LMSG", "HMSG"):
+            subject, size = line.split()[1], int(line.split()[-1])
+            while len(self.buf) < size + 2:
+                self._fill()
+            self.received.append((subject, self.buf[:size]))
+            self.buf = self.buf[size + 2 :]
+            line = super()._line()
+        return line
+
+    def subscribe(self, subject: str) -> None:
+        self._send(f"LS+ {subject}\r\nPING\r\n".encode())
+        self._until("PONG")
+
+    def publish(self, subject: str, payload: bytes, reply: str = "") -> None:
+        head = " ".join(p for p in ("LMSG", subject, reply, str(len(payload))) if p)
+        self._send(head.encode() + b"\r\n" + payload + b"\r\nPING\r\n")
+        self._until("PONG")
+
+    def drain(self, settle: float = 1.5) -> list[tuple[str, bytes]]:
+        time.sleep(settle)
+        self._send(b"PING\r\n")
+        self._until("PONG")
+        return self.received
+
+
 # --- containers ---------------------------------------------------------------
 
 
@@ -381,6 +473,7 @@ class Docker:
         env: dict[str, str],
         ports: tuple[int, ...] = (),
         alias: str = "",
+        image: str = "",
     ) -> str:
         name = f"nova-hub-test-{uuid.uuid4().hex[:10]}"
         args = ["run", "-d", "--name", name, "--network", self.network]
@@ -390,10 +483,13 @@ class Docker:
             args += ["-p", f"127.0.0.1:0:{port}"]
         for key, value in env.items():
             args += ["-e", f"{key}={value}"]
-        args += ["-v", f"{config_dir}:/etc/nats:ro", NATS_IMAGE]
+        args += ["-v", f"{config_dir}:/etc/nats:ro", image or NATS_IMAGE]
         self.containers.append(name)
         _docker(*args, "nats-server", "-c", f"/etc/nats/{config}")
         return name
+
+    def remove_one(self, name: str) -> None:
+        _docker("rm", "-f", name, check=False)
 
     def logs(self, name: str) -> str:
         result = _docker("logs", name, check=False)
@@ -506,7 +602,6 @@ class Hub:
     client_port: int
     leafnode_port: int
     leaf_client_port: int = 0
-    other_leaf_client_port: int = 0
 
     @property
     def ca(self) -> Path:
@@ -529,7 +624,9 @@ class Hub:
         return int(self.state()["messages"])
 
     def state(self) -> dict[str, Any]:
-        state: dict[str, Any] = self.api(f"STREAM.INFO.{STREAM}")["state"]
+        info = self.api(f"STREAM.INFO.{STREAM}")
+        assert "state" in info, f"the evidence stream is gone: {info.get('error')}"
+        state: dict[str, Any] = info["state"]
         return state
 
 
@@ -567,7 +664,7 @@ def _start_leaf(docker: Docker, root: Path, authority: Authority, node: str) -> 
 
 @pytest.fixture(scope="module")
 def exposed_hub(nats_docker: Docker, tmp_path_factory: pytest.TempPathFactory) -> Hub:
-    """The shipped hub opened to the network, its stream, and two shipped leaf nodes."""
+    """The shipped hub opened to the network, its stream, and one shipped leaf node."""
     root = tmp_path_factory.mktemp("exposed")
     admin_key, authority = NKey.new(), Authority()
     hub_dir = _hub_dir(root, exposed=True, authority=authority)
@@ -588,7 +685,6 @@ def exposed_hub(nats_docker: Docker, tmp_path_factory: pytest.TempPathFactory) -
     )
     assert "error" not in created, created
     state.leaf_client_port = _start_leaf(nats_docker, root, authority, "node01")
-    state.other_leaf_client_port = _start_leaf(nats_docker, root, authority, "node02")
     return state
 
 
@@ -689,50 +785,154 @@ def test_an_event_published_on_a_leaf_node_is_stored_on_the_hub(exposed_hub: Hub
     assert exposed_hub.stored() == before + 1
 
 
-def test_a_leaf_node_cannot_administer_the_hub(exposed_hub: Hub) -> None:
-    leaf = Conn(exposed_hub.leaf_client_port)
+@pytest.fixture(scope="module")
+def stolen_cert(exposed_hub: Hub) -> Path:
+    """A valid leaf certificate in hostile hands."""
+    directory = exposed_hub.certs.parent / "hostile"
+    exposed_hub.authority.issue_leaf(directory)
+    return directory / "leaf.crt"
+
+
+def _hostile_publish(
+    hub: Hub, cert: Path, subject: str, payload: bytes = b"", reply: str = "", is_hub: bool = False
+) -> None:
+    node = RawLeaf(hub.leafnode_port, ca=hub.ca, cert=cert, is_hub=is_hub)
     try:
-        for _ in range(3):
-            _publish_until_acked(leaf, "nova.c1.42.events", b"evidence")
-        before = exposed_hub.state()
-        for subject in (f"$JS.API.STREAM.PURGE.{STREAM}", f"$JS.API.STREAM.DELETE.{STREAM}"):
-            leaf.publish(subject, b"")
+        with contextlib.suppress(Refused):  # newer servers refuse some of these here
+            node.publish(subject, payload, reply)
     finally:
-        leaf.close()
-    # An acknowledgement is published to the reply subject by the server itself,
-    # whatever the publisher's permissions (newer servers refuse such a reply).
+        node.close()
+
+
+def _seed(hub: Hub, cert: Path, is_hub: bool) -> None:
+    """Control: the raw leaf really is a leaf node whose events get stored."""
+    before = hub.stored()
+    for _ in range(3):
+        _hostile_publish(hub, cert, "nova.c1.9.events", b"seed", is_hub=is_hub)
+    time.sleep(0.5)
+    assert hub.stored() == before + 3
+
+
+AS_HUB = pytest.mark.parametrize("is_hub", [False, True], ids=["as-leaf", "claims-to-be-a-hub"])
+
+
+@AS_HUB
+def test_a_hostile_leaf_node_cannot_call_the_jetstream_api(
+    exposed_hub: Hub, stolen_cert: Path, is_hub: bool
+) -> None:
+    _seed(exposed_hub, stolen_cert, is_hub)
+    before = exposed_hub.state()
     for operation in ("PURGE", "DELETE"):
-        leaf = Conn(exposed_hub.leaf_client_port)
-        try:
-            with contextlib.suppress(Refused):
-                leaf.publish(
-                    "nova.c1.42.events", b"x", reply=f"$JS.API.STREAM.{operation}.{STREAM}"
-                )
-            time.sleep(1.0)
-        finally:
-            leaf.close()
+        _hostile_publish(
+            exposed_hub, stolen_cert, f"$JS.API.STREAM.{operation}.{STREAM}", is_hub=is_hub
+        )
+    time.sleep(1.0)
     after = exposed_hub.state()  # fails if the stream was deleted
     assert after["first_seq"] == before["first_seq"], "purged"
-    assert after["messages"] >= before["messages"]
+    assert after["messages"] == before["messages"]
 
 
-def test_a_leaf_node_cannot_read_the_operator_or_another_node(exposed_hub: Hub) -> None:
-    """A neighbouring node does receive acknowledgements (``_INBOX.>``): a stream
-    name and a sequence number, never an event or a reply to the operator."""
-    leaf, snoop = Conn(exposed_hub.leaf_client_port), Conn(exposed_hub.other_leaf_client_port)
+@AS_HUB
+def test_a_hostile_reply_subject_does_not_purge_the_stream(
+    exposed_hub: Hub, stolen_cert: Path, is_hub: bool
+) -> None:
+    """The server itself publishes the acknowledgement to the reply subject."""
+    _seed(exposed_hub, stolen_cert, is_hub)
+    before = exposed_hub.state()
+    _hostile_publish(
+        exposed_hub,
+        stolen_cert,
+        "nova.c1.9.events",
+        b"x",
+        reply=f"$JS.API.STREAM.PURGE.{STREAM}",
+        is_hub=is_hub,
+    )
+    time.sleep(1.0)
+    assert exposed_hub.state()["first_seq"] == before["first_seq"], "purged"
+
+
+@AS_HUB
+def test_what_a_hostile_leaf_node_publishes_outside_its_subject_does_not_reach_the_operator(
+    exposed_hub: Hub, stolen_cert: Path, is_hub: bool
+) -> None:
+    marker, control = uuid.uuid4().hex.encode(), uuid.uuid4().hex.encode()
+    operator = exposed_hub.admin()
     try:
-        snoop.subscribe("nova.>")
-        snoop.subscribe("$JS.>")
-        snoop.subscribe("_INBOX.>")
-        seq = _publish_until_acked(leaf, "nova.c1.42.events", b"evidence")["seq"]
+        operator.subscribe(">")
+        for subject in ("other.outside", "nova.c2.1.events", "_INBOX.forged", "$JS.EVENT.forged"):
+            _hostile_publish(exposed_hub, stolen_cert, subject, marker, is_hub=is_hub)
+        _hostile_publish(exposed_hub, stolen_cert, "nova.c1.9.events", control, is_hub=is_hub)
+        while (seen := operator.message(timeout=5.0)) != control:
+            assert seen is not None, "the control event never arrived"
+            assert seen != marker
+    finally:
+        operator.close()
+
+
+@AS_HUB
+def test_a_hostile_leaf_node_is_delivered_nothing_but_acknowledgements(
+    exposed_hub: Hub, stolen_cert: Path, is_hub: bool
+) -> None:
+    """Another node's events and the operator's replies stay out of reach; its
+    acknowledgements (``_INBOX.>``: a stream name and a sequence number) do not."""
+    snoop = RawLeaf(exposed_hub.leafnode_port, ca=exposed_hub.ca, cert=stolen_cert, is_hub=is_hub)
+    node = Conn(exposed_hub.leaf_client_port)
+    try:
+        for subject in ("nova.>", "nova.c1.>", "$JS.>", "_INBOX.>", ">"):
+            snoop.subscribe(subject)
+        seq = _publish_until_acked(node, "nova.c1.42.events", b"evidence")["seq"]
         answer = exposed_hub.api(f"STREAM.MSG.GET.{STREAM}", {"seq": seq})
         assert base64.b64decode(answer["message"]["data"]) == b"evidence"
         assert "hdrs" not in answer["message"], "crossing accounts must not rewrite the event"
-        while (seen := snoop.message(timeout=1.5)) is not None:
-            assert set(json.loads(seen)) <= {"stream", "seq", "duplicate"}, seen
+        received = snoop.drain()
     finally:
-        leaf.close()
         snoop.close()
+        node.close()
+    assert received, "control: the other node's acknowledgement is visible"
+    for subject, payload in received:
+        assert subject.startswith("_INBOX."), subject
+        assert set(json.loads(payload)) <= {"stream", "seq", "duplicate"}, payload
+
+
+@pytest.mark.parametrize("subject", [">", "*.>", "$JS.>", "evidence.>"])
+def test_the_hub_does_not_start_with_an_evidence_subject_outside_nova(
+    nats_docker: Docker, tmp_path: Path, subject: str
+) -> None:
+    env = _hub_env(NKey.new()) | {"NOVA_HUB_EVIDENCE_SUBJECT": subject}
+    _assert_refuses_to_start(nats_docker, _hub_dir(tmp_path, exposed=False), env)
+
+
+@pytest.mark.parametrize(
+    ("image", "delivered"),
+    [(NATS_IMAGE, True), (HUB_MINIMUM_IMAGE, False)],
+    ids=["2.10-does", "2.11-does-not"],
+)
+def test_whether_a_node_can_publish_into_another_nodes_reply_inbox(
+    nats_docker: Docker, tmp_path: Path, image: str, delivered: bool
+) -> None:
+    """Why the guide requires 2.11 on the hub. The 2.10 case is the control: it
+    shows the receiving node is reachable, so the 2.11 result is a refusal."""
+    skip_if_image_rate_limited(image)
+    authority = Authority()
+    hub_dir = _hub_dir(tmp_path, exposed=True, authority=authority)
+    name = nats_docker.start(
+        hub_dir, "nova-hub.conf", _hub_env(NKey.new()), ports=(7422,), image=image
+    )
+    nats_docker.wait_for(name, "Server is ready")
+    authority.issue_leaf(tmp_path / "node")
+    ca, cert = hub_dir / "tls" / "ca.crt", tmp_path / "node" / "leaf.crt"
+    port = nats_docker.port(name, 7422)
+    receiver, sender = RawLeaf(port, ca=ca, cert=cert), RawLeaf(port, ca=ca, cert=cert)
+    inbox = f"_INBOX.{uuid.uuid4().hex}"
+    try:
+        receiver.subscribe(inbox)
+        with contextlib.suppress(Refused):
+            sender.publish(inbox, b"not from the hub")
+        assert ((inbox, b"not from the hub") in receiver.drain()) is delivered
+    finally:
+        receiver.close()
+        sender.close()
+        nats_docker.remove_one(name)
 
 
 def test_a_redelivered_event_is_still_stored_once(exposed_hub: Hub) -> None:
