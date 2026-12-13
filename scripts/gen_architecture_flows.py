@@ -651,8 +651,8 @@ REPLAY = Flow(
         "How the default replay mode re-runs a capsule. A capsule with no command is "
         "refused before anything is spawned. The re-run gets in-process dispatchers that "
         "serve recorded model calls and MCP tool results, raise recorded model errors as "
-        "the SDK's own exception class, and report live network connections without "
-        "blocking them."
+        "the SDK's own exception class, and report live connections made through "
+        "Python's socket module without blocking them."
     ),
     diagram_h=496,
     nodes=(
@@ -758,8 +758,8 @@ REPLAY = Flow(
              "replay/_dispatcher.py:MockToolDispatcher · replay/_contract.py",
              "experimental", "tool", "rep"),
         Step(("net",), ("dnet",),
-             "NetworkObserver counts every IPv4/IPv6 connection the replayed process "
-             "opens: observed and reported, never blocked.",
+             "NetworkObserver counts IPv4/IPv6 connections made through Python sockets: "
+             "reported, never blocked. Native ones are not seen.",
              "<p>It patches <code>socket.connect</code>, records host and port only, and "
              "stops counting at 10,000 events (then the count is a lower bound). The totals "
              "land in <code>replay_contract.network_*</code>.</p>",
@@ -1162,7 +1162,7 @@ STORY = Flow(
             "and are counted (experimental). Every other tool (HTTP, shell, files, "
             "other frameworks' tools) runs live, so replay in a sandbox. Divergence "
             "fails closed. Every "
-            "IPv4/IPv6 connection the re-run opens is "
+            "connection the re-run opens through Python sockets is "
             "reported in <code>replay_contract.network_*</code>, never blocked. "
             "<code>forensic</code>, <code>semantic</code> and <code>exact</code> read the "
             "capsule without executing anything. Zoom in: "

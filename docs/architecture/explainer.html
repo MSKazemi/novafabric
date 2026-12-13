@@ -1180,7 +1180,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
    ],
    "caption": "nova replay re-runs the command (mocked, the default) and serves recorded model calls per API surface, sync, async or streamed.",
    "color": "rep",
-   "detail": "<p>What tool calls a mocked replay serves today: <strong>MCP</strong> <code>call_tool</code> results (works today); functions declared with <code>record.tool</code>, Google ADK tools through the tool plugin, OpenAI Agents SDK function tools and LangChain/LangGraph tools passed through their <code>wrap_tools</code> (all <strong>experimental</strong>, ADR-0306), each matched one-to-one and fail-closed. LangChain and Agents SDK tools <em>not</em> wrapped are recorded and served the same way when the capsule holds their results (capture level <code>forensic</code>); otherwise a strict replay refuses, and under <code>--permissive --allow-unknown-mutation</code> they run live and are counted (experimental). Every other tool (HTTP, shell, files, other frameworks' tools) runs live, so replay in a sandbox. Divergence fails closed. Every IPv4/IPv6 connection the re-run opens is reported in <code>replay_contract.network_*</code>, never blocked. <code>forensic</code>, <code>semantic</code> and <code>exact</code> read the capsule without executing anything. Zoom in: <a href=\"#flow-mocked-replay-3\">the mocked replay flow</a>.</p>",
+   "detail": "<p>What tool calls a mocked replay serves today: <strong>MCP</strong> <code>call_tool</code> results (works today); functions declared with <code>record.tool</code>, Google ADK tools through the tool plugin, OpenAI Agents SDK function tools and LangChain/LangGraph tools passed through their <code>wrap_tools</code> (all <strong>experimental</strong>, ADR-0306), each matched one-to-one and fail-closed. LangChain and Agents SDK tools <em>not</em> wrapped are recorded and served the same way when the capsule holds their results (capture level <code>forensic</code>); otherwise a strict replay refuses, and under <code>--permissive --allow-unknown-mutation</code> they run live and are counted (experimental). Every other tool (HTTP, shell, files, other frameworks' tools) runs live, so replay in a sandbox. Divergence fails closed. Every connection the re-run opens through Python sockets is reported in <code>replay_contract.network_*</code>, never blocked. <code>forensic</code>, <code>semantic</code> and <code>exact</code> read the capsule without executing anything. Zoom in: <a href=\"#flow-mocked-replay-3\">the mocked replay flow</a>.</p>",
    "edges": [
     "cap_replay",
     "replay_wl"
@@ -1866,7 +1866,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
       ref: "trust/novaseal/timestamp.py · trust/_rfc3161.py · trust/novaseal/merkle.py",
       on: ["b-tsa", "b-log"], hashed: true, term: [["ok", "✓ capsule written  ~/.novafabric/capsules/01J9Z…/"]] },
     { p: 2, title: "Replay in mocked mode", mat: "works today", rel: true,
-      body: "<p><code>nova replay</code> defaults to <code>mocked</code>. It re-runs the captured command in a subprocess, and <code>MockModelDispatcher</code> serves the recorded OpenAI and Anthropic responses in order, so the LLM spends no tokens. A capsule with no command to re-run (a framework-adapter or OTLP-import capsule) is refused before anything is spawned. Since v0.105.0 (experimental): async, streamed and Responses API calls are served too, a recorded model error is raised again as the SDK's own exception class, MCP <code>call_tool</code> results are served one-to-one, divergence fails closed, and live network connections are reported. <strong>Other tools still run live</strong>, so replay in a sandbox.</p>",
+      body: "<p><code>nova replay</code> defaults to <code>mocked</code>. It re-runs the captured command in a subprocess, and <code>MockModelDispatcher</code> serves the recorded OpenAI and Anthropic responses in order, so the LLM spends no tokens. A capsule with no command to re-run (a framework-adapter or OTLP-import capsule) is refused before anything is spawned. Since v0.105.0 (experimental): async, streamed and Responses API calls are served too, a recorded model error is raised again as the SDK's own exception class, MCP <code>call_tool</code> results are served one-to-one, divergence fails closed, and live connections made through Python's socket module are reported. <strong>Other tools still run live</strong>, so replay in a sandbox.</p>",
       ref: "cli/replay.py → replay/_engine.py:ReplayEngine.run · replay/_dispatcher.py · replay/_model_errors.py",
       on: ["b-cmd", "b-llm", "b-tool"], llm: "served from the record (MockModelDispatcher)", tool: "MCP: served · other tools: run live", flow: true, hashed: true,
       term: [["p", "$ nova replay 01J9Z…"], ["c", "  mode mocked · 2 model calls served from record"]] },
@@ -2445,7 +2445,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
      780,
      238
     ],
-    "caption": "NetworkObserver counts every IPv4/IPv6 connection the replayed process opens: observed and reported, never blocked.",
+    "caption": "NetworkObserver counts IPv4/IPv6 connections made through Python sockets: reported, never blocked. Native ones are not seen.",
     "color": "amb",
     "detail": "<p>It patches <code>socket.connect</code>, records host and port only, and stops counting at 10,000 events (then the count is a lower bound). The totals land in <code>replay_contract.network_*</code>.</p>",
     "edges": [
@@ -2479,7 +2479,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
    }
   ],
   "subtitle": "nova replay --mode mocked (the default) · ADR-0300, ADR-0304, ADR-0305",
-  "summary": "How the default replay mode re-runs a capsule. A capsule with no command is refused before anything is spawned. The re-run gets in-process dispatchers that serve recorded model calls and MCP tool results, raise recorded model errors as the SDK's own exception class, and report live network connections without blocking them.",
+  "summary": "How the default replay mode re-runs a capsule. A capsule with no command is refused before anything is spawned. The re-run gets in-process dispatchers that serve recorded model calls and MCP tool results, raise recorded model errors as the SDK's own exception class, and report live connections made through Python's socket module without blocking them.",
   "svg": "../assets/architecture/mocked-replay.svg",
   "title": "Mocked replay: what is served, what runs live, what is refused"
  },

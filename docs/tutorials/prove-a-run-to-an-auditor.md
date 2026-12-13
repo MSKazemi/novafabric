@@ -213,7 +213,7 @@ the supported surfaces served from the capsule, so those calls are never sent li
 original model need not exist any more. Two limits matter for this question. **Tools run live**
 unless replay serves their surface, against today's systems. Since **v0.105.0** recorded MCP
 `call_tool` results and functions declared with the experimental `record.tool` are served
-from the capsule and the replay reports the network connections it made
+from the capsule and the replay reports the Python socket connections it made
 ([ADR-0300](../architecture/replay-modes.md#the-mocked-replay-contract-adr-0300-adr-0304));
 since v0.106.0 so are Google ADK and OpenAI Agents SDK tools passed through NovaFabric's
 tool seams, and since v0.109.0 LangChain / LangGraph tools and Agents SDK function tools
@@ -226,9 +226,11 @@ and other model-provider hosts in the URL registry — see the
 before anything runs, a capsule holding a recorded model call it cannot serve; under
 `--permissive` such a call runs live and is counted in `model_calls_live` when it goes
 through `httpx`, `requests` or `urllib3`. A call the capture never recorded (a raw
-socket, gRPC) in the replayed Python process or a Python child is seen only as a network
+socket) in the replayed Python process or a Python child is seen only as a network
 connection: past loopback it fails a strict replay (`unserved_network`), to loopback it is
-only counted. A non-Python child process is not observed: the replay reports it in
+only counted. Only connections
+made through Python's `socket` module are seen: those native code opens itself (`grpcio`) are
+not, and `--hermetic` blocks them. A non-Python child process is not observed: the replay reports it in
 `child_processes_unobserved`, and `--hermetic` contains it.
 So `mocked` answers "given the same model replies, does the code take the same
 path?" — only as far as its tools behave as they did in September.

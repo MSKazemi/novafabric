@@ -434,8 +434,8 @@ ROWS: tuple[SurfaceRow, ...] = (
             "ADR-0319) and `--permissive` runs it **live**, reported in "
             "`model_calls_not_servable`; a client using its own `httpx` transport "
             "(`MockTransport`, a delegating `BaseTransport`) is served the same way "
-            "(ADR-0324 amendment); a gRPC transport is not recorded and a strict replay fails "
-            "on its connection (`unserved_network`)"
+            "(ADR-0324 amendment); a gRPC transport is not recorded, and `grpcio` connects in "
+            "native code the network observer does not see, so no replay check fails on it"
         ),
         streaming="as the generic wire row",
         asynchronous="as the generic wire row",
@@ -1034,11 +1034,12 @@ ROWS: tuple[SurfaceRow, ...] = (
         capture="network/file events, not tool records",
         replay="not intercepted",
         replay_note=(
-            "runs **live**; outbound connections of the replayed Python process and "
+            "runs **live**; connections made through Python's `socket` module by the "
+            "replayed Python process and "
             "of its Python children -- also those whose environment drops the replay's "
             "variables, such as MCP stdio servers -- are reported "
             "(`network_connections_live`, `network_observation_scope: python-process`), "
-            "and in a strict replay any connection past loopback **fails the replay** "
+            "and in a strict replay any such connection past loopback **fails the replay** "
             "(divergence `unserved_network`; `--permissive` counts it in "
             "`network_connections_unserved`); files are not; child processes are counted and named "
             "(`child_processes_spawned`, `child_processes_argv0`), and one that is not "
