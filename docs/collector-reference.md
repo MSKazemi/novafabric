@@ -158,7 +158,8 @@ never calls that code, so the variable has no effect on it.
   loop.
 - SIGINT or SIGTERM stops it after the current pass, with exit `0`.
 - Nothing in `deploy/` installs it as a service. Run it under a supervisor that restarts
-  it on a non-zero exit (systemd `Restart=on-failure`, a Kubernetes container, and so on).
+  it on a non-zero exit (systemd `Restart=on-failure`, a Kubernetes container, and so on). Those also restart on a
+  usage error (exit `2`); with systemd add `RestartPreventExitStatus=2` to stop that.
 
 **Exit codes.**
 

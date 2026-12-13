@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -28,7 +30,8 @@ func TestCheckOptionsRefusesNonPositiveValues(t *testing.T) {
 			t.Fatalf("%v: parse: %v", c.args, err)
 		}
 		var out bytes.Buffer
-		err := checkOptions(o, &out)
+		fs.SetOutput(&out)
+		err := checkOptions(o, fs)
 		if !errors.Is(err, forwarder.ErrInvalidOptions) {
 			t.Fatalf("%v: err = %v, want ErrInvalidOptions", c.args, err)
 		}
@@ -39,8 +42,8 @@ func TestCheckOptionsRefusesNonPositiveValues(t *testing.T) {
 		if !strings.Contains(text, "Usage:") || !strings.Contains(text, "Exit codes:") {
 			t.Fatalf("%v: output lacks the usage text:\n%s", c.args, text)
 		}
-		if strings.Contains(text, "restart") && strings.Contains(text, "re-read the in-flight") {
-			t.Fatalf("%v: a usage error must not suggest a restart helps:\n%s", c.args, text)
+		if !strings.Contains(text, "Max events read and published per drain pass") {
+			t.Fatalf("%v: output lacks the flag list:\n%s", c.args, text)
 		}
 	}
 }
@@ -56,7 +59,8 @@ func TestCheckOptionsAcceptsPositiveValues(t *testing.T) {
 			t.Fatalf("%v: parse: %v", args, err)
 		}
 		var out bytes.Buffer
-		if err := checkOptions(o, &out); err != nil {
+		fs.SetOutput(&out)
+		if err := checkOptions(o, fs); err != nil {
 			t.Fatalf("%v: err = %v", args, err)
 		}
 		if out.Len() != 0 {
@@ -78,5 +82,24 @@ func TestExitCodeForRunError(t *testing.T) {
 func TestUsageFooterListsTheOptionUsageErrors(t *testing.T) {
 	if !strings.Contains(usageFooter, "zero or negative --interval or --max-events") {
 		t.Fatalf("usage footer does not list the option usage errors:\n%s", usageFooter)
+	}
+}
+
+// The refusal comes before the spool is opened (which would create the
+// directory) or NATS is dialled, and the process exit code is the usage one.
+func TestRunRefusesBadOptionsBeforeTouchingTheSpool(t *testing.T) {
+	for _, bad := range [][]string{{"--max-events", "0"}, {"--interval", "-1s"}} {
+		dir := filepath.Join(t.TempDir(), "absent")
+		args := append([]string{"--spool", dir, "--nats", "nats://127.0.0.1:1"}, bad...)
+		var out bytes.Buffer
+		if got := run(args, &out); got != 2 {
+			t.Fatalf("%v: exit %d, want 2\n%s", bad, got, out.String())
+		}
+		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%v: the spool directory was created (stat err %v)", bad, err)
+		}
+		if !strings.Contains(out.String(), "error: ") {
+			t.Fatalf("%v: no error line:\n%s", bad, out.String())
+		}
 	}
 }

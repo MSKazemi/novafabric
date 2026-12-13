@@ -140,30 +140,37 @@ func usage(fs *flag.FlagSet) {
 }
 
 func main() {
+	os.Exit(run(os.Args[1:], os.Stderr))
+}
+
+// run is main without the process exit, so tests can reach every early return.
+// -h and a flag error still exit inside Parse.
+func run(args []string, stderr io.Writer) int {
 	fs, opts := newFlagSet()
-	_ = fs.Parse(os.Args[1:]) // ExitOnError: Parse exits on -h or a bad flag
+	fs.SetOutput(stderr)
+	_ = fs.Parse(args) // ExitOnError: Parse exits on -h or a bad flag
 
 	if opts.spoolDir == "" {
 		slog.Error("spool directory required (--spool or NOVAFABRIC_SPOOL_DIR)")
-		os.Exit(2)
+		return exitUsage
 	}
 	// Refuse impossible drain options before touching the spool or NATS: they
 	// are a usage error, not a drain failure a restart could cure.
-	if err := checkOptions(opts, fs.Output()); err != nil {
-		os.Exit(exitUsage)
+	if err := checkOptions(opts, fs); err != nil {
+		return exitUsage
 	}
 
 	store, err := hpc.NewSpoolStore(opts.spoolDir, spoolSizeBound, nil)
 	if err != nil {
 		slog.Error("open spool", "error", err)
-		os.Exit(1)
+		return exitFailure
 	}
 	defer func() { _ = store.Close() }()
 
 	pub, err := forwarder.NewNATSPublisher(opts.natsURL, opts.stream, opts.prefix)
 	if err != nil {
 		slog.Error("connect NATS JetStream", "error", err)
-		os.Exit(1)
+		return exitFailure
 	}
 	defer func() { _ = pub.Close() }()
 
@@ -179,9 +186,10 @@ func main() {
 		} else {
 			slog.Error("forwarder exited with error (restart to re-read the in-flight batch)", "error", err)
 		}
-		os.Exit(code)
+		return code
 	}
 	slog.Info("novafabric-spool-forwarder: stopped cleanly")
+	return 0
 }
 
 // Exit codes beyond 0 (clean stop).
@@ -191,13 +199,12 @@ const (
 )
 
 // checkOptions validates the drain options after flag parsing. On a bad value it
-// writes "error: <reason>" and the usage text to out and returns the error,
-// which wraps forwarder.ErrInvalidOptions.
-func checkOptions(o *options, out io.Writer) error {
+// writes "error: <reason>" and the usage text, flag list included, to the flag
+// set's output and returns the error, which wraps forwarder.ErrInvalidOptions.
+func checkOptions(o *options, fs *flag.FlagSet) error {
 	if err := forwarder.ValidateOptions(o.interval, o.maxEvents); err != nil {
-		_, _ = fmt.Fprintf(out, "error: %v\n\n", err)
-		_, _ = fmt.Fprint(out, usageText)
-		_, _ = fmt.Fprint(out, usageFooter)
+		_, _ = fmt.Fprintf(fs.Output(), "error: %v\n\n", err)
+		usage(fs)
 		return err
 	}
 	return nil
