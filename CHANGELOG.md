@@ -11,6 +11,13 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Docs: what a replay's network count covers.** The comparison page said a gRPC call shows up as a
+  network connection. It does not: replay counts only connections made through Python's `socket`
+  module, so gRPC and `uvloop` connections run live, are not counted, and can leave the fidelity
+  verdict `faithful`. `--hermetic` blocks them. Behaviour is unchanged.
+
 ### Added
 
 - **Per-installation content digest key and keyed digest helper.**

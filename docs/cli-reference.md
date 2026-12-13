@@ -1646,7 +1646,10 @@ part. The count is of `connect`/`connect_ex` *attempts*, whatever their outcome;
 `replay_contract.child_processes_spawned` and named in `child_processes_argv0`; those that
 did not report their own connections are counted in `child_processes_unobserved`, and
 `network_observation_coverage: partial` marks the connection count as a lower bound —
-`nova replay` says so in words. File activity is not observed. In a strict replay, any
+`nova replay` says so in words. File activity is not observed. Neither is a connection made
+without Python's `socket` module (gRPC, a `uvloop` event loop, other native extensions): it is
+not counted, does not fail a strict replay, and can leave the verdict `faithful`; `--hermetic`
+blocks it. In a strict replay, any
 connection past loopback (not 127.0.0.0/8, `::1` or `localhost`) by an observed process is
 the divergence `unserved_network` and fails the replay (`✗ unserved network: …` line,
 `replay_contract.network_connections_unserved` / `network_destinations_unserved`,

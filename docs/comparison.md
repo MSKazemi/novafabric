@@ -73,9 +73,12 @@ Use something else if:
   replay refuses, before anything runs, a capsule holding a recorded model call it cannot
   serve; under `--permissive` such a call runs live and is counted in `model_calls_live`
   when it goes through `httpx`, `requests` or `urllib3`. A call the capture never recorded
-  (a raw socket, gRPC, or a model server on a host the URL registry does not list) in the
-  replayed Python process or a Python child is seen only as a network connection: past
-  loopback it fails a strict replay (`unserved_network`), to loopback it is only counted. A non-Python child process is not observed: the replay
+  (a raw socket, or a model server on a host the URL registry does not list) in the replayed
+  Python process or a Python child is seen only as a network connection: past loopback it
+  fails a strict replay (`unserved_network`), to loopback it is only counted. Only connections
+  made through Python's `socket` module are seen: native clients such as gRPC or a `uvloop`
+  event loop connect without it, so their calls run live, are not counted, and can leave the
+  verdict `faithful`. `--hermetic` (experimental, Linux) blocks them. A non-Python child process is not observed: the replay
   reports it in `child_processes_unobserved`, and `--hermetic` contains it. MCP tool results, `record.tool` functions and the experimental Google
   ADK, OpenAI Agents SDK and LangChain / LangGraph tool seams are served too; every other
   tool runs live. No independent party has evaluated replay fidelity; check it for your own
