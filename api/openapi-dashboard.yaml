@@ -7888,15 +7888,19 @@ paths:
         was written).
 
 
-        By default, OTLP ingest keeps span structure and withholds message
+        By default, OTLP ingest keeps span structure and keyed digests and
 
-        content (``content: "structure"``; the withheld fields are listed in
+        withholds message content (``content: "digest"``; the withheld fields are
 
-        ``content_fields_withheld``). The server''s ``NOVA_CAPTURE_LEVEL=forensic``
+        listed in ``content_fields_withheld``). The server''s
 
-        or ``air_gapped`` stores it (``content: "full"``); a request cannot change
+        ``NOVA_CAPTURE_LEVEL=forensic`` or ``air_gapped`` stores it (``content:
 
-        this.'
+        "full"``); a request cannot change this. Each such ingest that writes a
+
+        capsule appends one ``otlp.ingest.content_stored`` dashboard audit record
+
+        (counts and ids, never content); a default ingest appends none.'
       parameters:
       - in: query
         name: token

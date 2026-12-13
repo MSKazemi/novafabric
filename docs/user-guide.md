@@ -240,19 +240,70 @@ nova verify capsules/<run_id>
 ```
 
 **What is kept of message content (works today).** By default, OTLP ingest keeps span
-structure and withholds message content. Message and choice arrays, system instructions,
-tool arguments and results, the span status message, and any other `gen_ai.*`/`novafabric.*`
-value that is not a number, a boolean or a short structural label (such as
-`gen_ai.provider.name`) are not stored. Each record lists them under `otlp.content_withheld`
-with their shape only: type, item count, roles, finish reasons, part types, tool-call ids and
-names, and character counts. The manifest records `metadata.otlp.content: structure`, and the
-HTTP response says `"content": "structure"` and lists the fields in
-`content_fields_withheld` (`result.withheld_keys` in Python). To store the content, set
-`NOVA_CAPTURE_LEVEL=forensic` (or `air_gapped`) in the environment of `nova serve` and restart
-it; the manifest then says `otlp.content: full`. A request cannot change this. In Python, the
-level is read when `ingest_otlp_json` is called, or pass `content="full"` or
-`content="structure"`. Span, tool and agent names are kept in both modes, cut to 256
-characters. Capsules ingested before this default are not changed.
+structure and keyed digests and withholds message content. Message and choice arrays, system
+instructions, tool arguments and results, the span status message, and any other
+`gen_ai.*`/`novafabric.*` value that is not a number, a boolean or a short structural label
+(such as `gen_ai.provider.name`) are not stored. Each record lists them under
+`otlp.content_withheld` with their shape (type, item count, roles, finish reasons, part types,
+tool-call ids and names, and character counts) and a `digest` block:
+`{"alg": "hmac-sha256", "key_id": "<16 hex>", "digest": "<64 hex>"}`. The digest is an
+HMAC-SHA-256 of the value under a per-installation key at
+`$NOVAFABRIC_HOME/content-digest.key` (created `0600` on first use), with the field name mixed
+in, so equal values in one field give equal digests on one installation. The hex is uppercase
+because the secret scan treats a bare lowercase 64-character hex string as a credential and
+would mask it. **Digests are per installation:** two digests can be compared only when their
+`key_id` is the same, and a digest is not a plain SHA-256 of the text. If the key cannot be
+read or created, ingest still succeeds and still withholds the content; each `digest` is then
+`null` with a `reason`, and the manifest records `otlp.content_digest_unavailable`.
+
+The manifest records `metadata.otlp.content: digest` and the key's
+`metadata.otlp.content_key_id`; the HTTP response says `"content": "digest"` and lists the
+fields in `content_fields_withheld` (`result.withheld_keys` in Python). To store the content,
+set `NOVA_CAPTURE_LEVEL=forensic` (or `air_gapped`) in the environment of `nova serve` and
+restart it; the manifest then says `otlp.content: full`, and each record also lists the same
+digests under `otlp.content_digests`. A request cannot change this. In Python, the level is read
+when `ingest_otlp_json` is called, or pass `content="full"` or `content="digest"` (and
+optionally `digest_key=` with 32 bytes). Span, tool and agent names are kept in both modes, cut
+to 256 characters. Capsules ingested before this default are not changed.
+
+`nova diff` compares withheld content by digest only when both sides use the same `key_id`;
+otherwise it reports the call's content as **not comparable**, never as unchanged, and
+`--assert-no-regressions` exits 2.
+
+**A digest is an equality oracle.** It keeps a withheld value from being read, not from being
+confirmed: anyone who can ingest under the same installation key (the `operate` scope) and
+read capsules can confirm a guess of the original text, by ingesting a span that carries the
+guessed text in the same field and comparing the two digests. Short or predictable values are
+the easiest to confirm. This is accepted for this design. Digests are per installation and
+cannot be compared across installations.
+
+**When ingest stores content, it is recorded (works today).** When `nova serve` starts with
+`NOVA_CAPTURE_LEVEL=forensic` or `air_gapped`, it logs one WARNING that names the level, says
+that OTLP trace ingest will store message content, and says how to stop it: unset
+`NOVA_CAPTURE_LEVEL` (or set it to `standard`) and restart `nova serve`. Each ingest at those
+levels that writes a capsule appends one `otlp.ingest.content_stored` record to the dashboard
+audit log (`$NOVAFABRIC_HOME/dashboard-audit.jsonl`). Its `args` hold `capsule_id`,
+`capture_level`, `content_fields_stored` (how many content values were stored),
+`model_call_count` and `tool_call_count`; `result` is `ok`, or `error` when finalization failed
+and left the capsule unsealed, or when the capsule write failed. The record never holds a
+content value or a digest. An ingest at the default level, a refused request and a payload with
+no GenAI span append no record.
+
+**Upgrading: capsules ingested before this default.** Capsules ingested earlier are not
+modified: nothing is rewritten, re-sealed or deleted, so they may still hold message content.
+They have `capture_mode: otel-import` and no `metadata.otlp.content` key; a capsule written
+from the result of `ingest_otlp_json` or `ingest_otlp_protobuf` since then always records it
+(`digest`, or `full` at `forensic`/`air_gapped`). This read-only listing prints the manifest of
+each capsule without the key and changes nothing (run it in the directory `nova serve` writes
+to, or the one you passed as `--capsule-dir`):
+
+```bash
+cd "${NOVAFABRIC_CAPSULE_DIR:-${NOVAFABRIC_HOME:-$HOME/.novafabric}/capsules}"
+grep -l -x 'capture_mode: otel-import' -- */capsule.yaml | xargs -r grep -L -F 'otlp.content:' --
+```
+
+A capsule written from a hand-built `GenAIIngestResult` also lacks the key and is listed too.
+What to keep is a retention decision; NovaFabric deletes nothing on upgrade.
 
 **What a passing verification means.** The capsule's files have not changed since they were
 sealed at ingest. It does **not** mean the trace is true or complete: NovaFabric did not
@@ -270,7 +321,7 @@ timestamp the ingest time is only the importing machine's clock.
 | token usage | `gen_ai.usage.input_tokens`, `.output_tokens` | `llm.token_count.prompt`, `.completion` |
 | request parameters | `gen_ai.request.*` (temperature, top_p, top_k, max_tokens, seed, penalties, stop_sequences, choice.count) | `llm.invocation_parameters` (JSON; no choice count) |
 | response id, finish reasons | `gen_ai.response.id`, `.finish_reasons` | not mapped |
-| content (stored only at `forensic`/`air_gapped`; otherwise its shape under `otlp.content_withheld`) | `gen_ai.input.messages`, `.output.messages`, `.request.messages`, `.response.choices`, `.system_instructions` | `input.value`, `output.value`, `llm.input_messages`, `llm.output_messages`, `llm.prompts` |
+| content (stored only at `forensic`/`air_gapped`; otherwise its shape and keyed digest under `otlp.content_withheld`) | `gen_ai.input.messages`, `.output.messages`, `.request.messages`, `.response.choices`, `.system_instructions` | `input.value`, `output.value`, `llm.input_messages`, `llm.output_messages`, `llm.prompts` |
 | tool | `gen_ai.tool.name`, `.call.id`, `.description`, `.type` | `tool.name`, `tool.description`, `tool_call.id` |
 | agent name | `gen_ai.agent.name` | `graph.node.name` |
 
@@ -289,8 +340,6 @@ timestamp the ingest time is only the importing machine's clock.
   So the capsule does not show that an exporter had truncated the content. Content
   attributes on a tool or agent span are not stored in either mode; their keys are listed
   in `result.dropped_keys`.
-- The model call of an OpenInference LLM span that also carries `graph.node.name`: the span
-  is read as an agent span.
 - Any way to detect a missing or repeated span: with no span ids stored, a span sent
   twice becomes two calls (and its tokens count twice), and a span the exporter left
   out leaves no trace. Compare against the exporter's own count if that matters.
@@ -300,6 +349,13 @@ timestamp the ingest time is only the importing machine's clock.
 - Span events, except for their severity.
 - Spans with nothing mappable (only counted), and agent or chain spans beyond the first
   one's name.
+
+**Mastra** (checked with `@mastra/otel-exporter` 1.6.5, `@mastra/core` 1.89.0): point the
+exporter's custom provider at the endpoint, JSON or protobuf. Model and tool calls are
+mapped. Workflow, step, suspend and resume spans are only counted, a failed attempt that was
+retried was not in the export at all. Prompts, answers and tool payloads are described, not
+stored, unless the server runs at `NOVA_CAPTURE_LEVEL=forensic` or `air_gapped`; with that level,
+pass `tracingOptions: { hideInput: true, hideOutput: true }` to the run to keep them out.
 
 **Copied from the export** (whatever the exporting system claimed; sealing does not check it):
 
@@ -365,7 +421,9 @@ JSONL stream per run (`novafabric.run_id` attribute), else per trace id, else pe
 Each record notes whether its run's capsule was `sealed`, `unsealed` or `absent` when the
 log arrived. The sidecar is correlation data, not sealed evidence. By default only
 metadata is kept: times, severity (mapped to `log_level` exactly as above), ids,
-`service.name`, attribute keys, and the body's type, length and SHA-256. Set
+`service.name`, attribute keys, and the body's type, length and keyed digest
+(`body.content_digest`: HMAC-SHA-256 under this installation's content-digest key, so
+digests are comparable only within one installation, under one `key_id`). Set
 `NOVAFABRIC_OTLP_LOGS_STORE_BODY=1` to also keep body text and attribute values, redacted
 with the capture secret rules and truncated. Bounds: 16 MiB per request, 10 000 records per
 request, 64 MiB per stream file; records over the file cap come back as OTLP
@@ -379,10 +437,16 @@ runs/01RUNEXAMPLE00000000000001.jsonl
 {"schema": "novafabric/otlp-log-record/v0", "run_id": "01RUNEXAMPLE00000000000001",
  "service_name": "agent-svc", "severity_number": 17, "log_level": "error",
  "time": "2026-09-21T14:13:20.000000Z", "attribute_keys": [],
- "body": {"type": "string", "bytes": 17, "sha256": "b84afc0d..."}, ...}
+ "body": {"type": "string", "bytes": 17,
+          "content_digest": {"alg": "hmac-sha256", "key_id": "3f2a...", "digest": "9C41..."}}, ...}
 ```
 
-The body text itself is absent (only its length and SHA-256) until you set
+Records written by earlier versions carry `"sha256"` (a plain SHA-256) in place of
+`content_digest`; they are not rewritten and are still read. The two never match for the
+same body, so do not compare them. If the key cannot be read or created, `digest` is `null`
+with a `reason` and the record is still stored.
+
+The body text itself is absent (only its length and keyed digest) until you set
 `NOVAFABRIC_OTLP_LOGS_STORE_BODY=1`. Operator settings are in the
 [operator guide](operator-guide.md#capture); the route is in the
 [API reference](api-reference.md).

@@ -1,0 +1,24 @@
+{
+ "formats": {
+  "atif_schema_version": "ATIF-v1.7",
+  "atof_version": "0.1"
+ },
+ "producer": {
+  "license": "Apache-2.0",
+  "name": "nemo-relay",
+  "version": "0.11.3",
+  "wheel_sha256": "sha256:b7e2cf923606ea8ffd8f40b9022da196ad4d7ceb02249e35174276ae3e25df68"
+ },
+ "sha256": {
+  "atif.json": "sha256:3dac310e71c91a948a00b0005181874a10432d486e88e0a5beb92c5bda5c6e83",
+  "atof.jsonl": "sha256:885319a8e6784bdad0344bbe7e9376e1a4607c0c7b976cda3312817a691900ef",
+  "expected-ledger.json": "sha256:74a963813a667c293c3c2b5f5a625cda5dbee6c4d15235b649716187e91e716f",
+  "otlp-full.json": "sha256:2dde2ea66af4ed420069754944bb0453d971dd5e3255d330bbd0a8330721df33",
+  "otlp-gen_ai.json": "sha256:3337295d69d4701fbf0b1f997f0c9bd39bc2beb91b5359f2e7393813d885bd55",
+  "otlp-openinference.json": "sha256:9ea96908d12ec2adf14ee7071ba2abdf1184379f54f04cfdc6b1e18f67dffe67"
+ },
+ "tool_bodies_that_ran": [
+  "call-ok",
+  "call-fail"
+ ]
+}

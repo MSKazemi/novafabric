@@ -33,10 +33,24 @@ says ``capsule_amended: false``. The sidecar is correlation data, not evidence.
 
 Content hygiene (ADR-0009, ADR-0021 §9): by default only metadata is stored —
 times, severity (raw + canonical ``log_level``), ids, ``service.name``,
-attribute *keys*, and the body's type, UTF-8 length and SHA-256. Body text and
-string attribute values are stored only with ``store_body=True``
+attribute *keys*, and the body's type, UTF-8 length and keyed digest. Body text
+and string attribute values are stored only with ``store_body=True``
 (``NOVAFABRIC_OTLP_LOGS_STORE_BODY=1``), redacted with the ADR-0009 rule pack
 and truncated.
+
+Body digest: ``body.content_digest`` is the digest block of
+:mod:`novafabric.otel.content_gate` — ``{"alg": "hmac-sha256", "key_id": <16
+hex>, "digest": <64 uppercase hex>}`` — under the installation's content-digest
+key (:mod:`novafabric.capture.content_digest`). The MAC input is
+``b"novafabric.content-digest.v1\\0" + b"otlp.log.body" + b"\\0" +`` the UTF-8
+bytes of the body's canonical text (:func:`_body_digest`; the text itself for a
+string body). Digests are per installation: compare two only when their
+``key_id`` is the same. When the key cannot be read or created, ingest still
+stores the record; ``digest`` and ``key_id`` are then ``null`` with a fixed
+``reason``, and no unkeyed hash is written instead. Records written before this
+change carry ``body.sha256`` (a plain SHA-256) instead; they are left as they
+are and read like any other record. A plain SHA-256 and a keyed digest of the
+same text never match, so the two fields cannot be compared.
 
 Bounds: :data:`MAX_REQUEST_BYTES`, :data:`MAX_RECORDS_PER_REQUEST` (over ⇒
 :class:`OTLPLogsIngestError`, nothing written), :data:`MAX_ATTRIBUTE_KEYS` per
@@ -46,8 +60,8 @@ and reported in the OTLP ``partialSuccess``, never silently dropped).
 
 from __future__ import annotations
 
-import hashlib
 import json
+import logging
 import os
 import re
 import stat
@@ -57,12 +71,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from novafabric.capture.content_digest import DigestKeyUnavailableError, cached_digest_key
 from novafabric.capture.log_level import (
     LOG_LEVELS,
     from_otel_severity,
     from_otel_severity_text,
     severity_rank,
 )
+from novafabric.otel.content_gate import ContentDigester, _unavailable_reason
 from novafabric.otel.genai_ingest import (
     OTLPIngestError,
     _b64_to_hex,
@@ -75,6 +91,7 @@ from novafabric.otel.genai_ingest import (
 )
 
 __all__ = [
+    "BODY_DIGEST_FIELD",
     "LOG_RECORD_SCHEMA",
     "MAX_RECORDS_PER_REQUEST",
     "MAX_REQUEST_BYTES",
@@ -90,6 +107,11 @@ __all__ = [
     "register_otlp_logs_route",
 ]
 
+_log = logging.getLogger(__name__)
+
+#: Field name of the body digest; its digest domain is ``otlp.log.body``
+#: (:func:`novafabric.otel.content_gate.field_domain`).
+BODY_DIGEST_FIELD = "log.body"
 #: ``schema`` tag stamped on every stored record.
 LOG_RECORD_SCHEMA = "novafabric/otlp-log-record/v0"
 #: Attribute (record or resource) that links a log record to a run.
@@ -241,7 +263,7 @@ def _level(record: dict[str, Any]) -> str | None:
 
 
 def _body_digest(body: Any) -> tuple[str, str]:
-    """``(type, canonical text)`` for the body — the text is hashed, stored only on opt-in."""
+    """``(type, canonical text)`` for the body — the text is digested, stored only on opt-in."""
     if body is None:
         return "empty", ""
     if isinstance(body, str):
@@ -255,6 +277,25 @@ def _body_digest(body: Any) -> tuple[str, str]:
     if isinstance(body, dict):
         return "kvlist", json.dumps(body, sort_keys=True, default=str)
     return "other", str(body)
+
+
+def _resolve_body_digester() -> ContentDigester:
+    """The digester under the installation key, or one that records why there is none.
+
+    Never raises: a key that cannot be read or created gives a digester whose
+    blocks hold ``digest: null`` and a fixed reason, and one WARNING is logged.
+    """
+    try:
+        key = cached_digest_key()
+    except (DigestKeyUnavailableError, OSError) as exc:
+        reason = _unavailable_reason(exc)
+        _log.warning(
+            "OTLP logs ingest: body digests unavailable (%s); records are stored without one: %s",
+            reason,
+            exc,
+        )
+        return ContentDigester(unavailable=reason)
+    return ContentDigester.from_key(key)
 
 
 @dataclass
@@ -297,6 +338,7 @@ def _shape(
     store_body: bool,
     redact: _Redactor,
     ingested_at: str,
+    digester: ContentDigester,
 ) -> dict[str, Any]:
     time_iso = _iso(record["time_unix_nano"]) or _iso(record["observed_time_unix_nano"])
     body_type, body_text = _body_digest(record["body"])
@@ -314,7 +356,9 @@ def _shape(
         "body": {
             "type": body_type,
             "bytes": len(body_bytes),
-            "sha256": hashlib.sha256(body_bytes).hexdigest(),
+            # Keyed, not a plain SHA-256: a plain hash of a short body can be
+            # confirmed by hashing guesses. Not passed through ``redact``.
+            "content_digest": digester.block(BODY_DIGEST_FIELD, body_text),
         },
         "attribute_keys": keys[:MAX_ATTRIBUTE_KEYS],
     }
@@ -446,15 +490,19 @@ def ingest_otlp_logs(
     capsule_dir: Path | None = None,
     store_body: bool = False,
     now: datetime | None = None,
+    digester: ContentDigester | None = None,
 ) -> LogIngestResult:
     """Append normalized *records* to the sidecar store under *store_dir*.
 
     Never writes inside *capsule_dir*; it is consulted only to stamp each
-    run-linked record's ``capsule_state``.
+    run-linked record's ``capsule_state``. *digester* defaults to the
+    installation key (read only when there is a record to store).
     """
     now = now or datetime.now(timezone.utc)
     ingested_at = now.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     redact = _Redactor()
+    if digester is None and records:
+        digester = _resolve_body_digester()
     result = LogIngestResult(records_seen=len(records), store_body=store_body)
     streams: dict[tuple[str, str], list[str]] = {}
     states: dict[str, str] = {}
@@ -483,6 +531,7 @@ def ingest_otlp_logs(
             store_body=store_body,
             redact=redact,
             ingested_at=ingested_at,
+            digester=digester or ContentDigester(),
         )
         streams.setdefault(key, []).append(json.dumps(shaped, sort_keys=True))
     if streams:

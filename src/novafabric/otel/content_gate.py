@@ -14,19 +14,35 @@
 
 """OTLP content defaults: what trace ingest keeps of a span's message content.
 
-By default, OTLP trace ingest keeps span structure and withholds message
-content. It follows the capture level (``NOVA_CAPTURE_LEVEL``, ADR-0066), the
-same switch the adapter, tool-hook and record-facade paths consult:
+By default, OTLP trace ingest keeps span structure and a keyed digest of each
+content value, and withholds the content. It follows the capture level
+(``NOVA_CAPTURE_LEVEL``, ADR-0066), the same switch the adapter, tool-hook and
+record-facade paths consult:
 
-- ``minimal``, ``standard``, unset or unknown: :attr:`ContentMode.STRUCTURE`.
+- ``minimal``, ``standard``, unset or unknown: :attr:`ContentMode.DIGEST`.
   Message and choice arrays, system instructions, tool arguments and results,
   any other ``gen_ai.*``/``novafabric.*`` value that is not a number, a boolean
   or a short structural label, and the span status message are replaced by a
-  description of their shape: type, item count, roles, finish reasons, part
-  types, tool-call ids and names, and character counts. The values are not
-  written anywhere.
+  description of their shape (type, item count, roles, finish reasons, part
+  types, tool-call ids and names, character counts) and a keyed digest
+  (:func:`ContentDigester.block`). The values are not written anywhere.
 - ``forensic`` or ``air_gapped``: :attr:`ContentMode.FULL`. Values are stored as
-  sent, after the usual credential scan at finalization (ADR-0009).
+  sent, after the usual credential scan at finalization (ADR-0009), and the
+  same fields also get a keyed digest, under :data:`DIGESTS_RECORD_KEY`.
+
+Keyed digests
+-------------
+A digest block is ``{"alg": "hmac-sha256", "key_id": <16 hex>, "digest": <64
+uppercase hex>}``: HMAC-SHA-256 under the installation's content-digest key
+(:mod:`novafabric.capture.content_digest`), with the field name as the domain,
+so equal bytes in two fields give different digests. A string is digested as its
+UTF-8 bytes; any other value as JSON with sorted keys, no spaces and non-ASCII
+kept. The key differs per installation, so digests are per installation: two
+digests can be compared only when their ``key_id`` is the same.
+
+When the key cannot be read or created, ingest still runs and still withholds
+content; each block then says ``"digest": null`` with a fixed ``reason`` (never
+a path), and no unkeyed hash is written in its place.
 
 The level is read when ingest runs, never at import. A caller of the Python API
 can pass the mode explicitly; there is no per-request switch on the HTTP route,
@@ -35,17 +51,34 @@ so an exporter cannot raise what a server keeps.
 Span and agent names are identifiers and are kept in both modes, bounded to
 :data:`MAX_NAME_CHARS` characters.
 
-Everything here is a pure function over decoded attribute values.
+Apart from reading the key (:func:`resolve_digester`), everything here is a pure
+function over decoded attribute values.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
+import logging
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Final
 
+from novafabric.capture.content_digest import (
+    DIGEST_ALG,
+    DigestKeyInsecureError,
+    DigestKeyLocationError,
+    DigestKeyMalformedError,
+    DigestKeyUnavailableError,
+    cached_digest_key,
+    digest_key_id,
+    keyed_digest,
+)
 from novafabric.policies.capture_level import PAYLOAD_LEVELS, CaptureLevelPolicy
 
 __all__ = [
+    "DIGESTS_RECORD_KEY",
+    "DIGEST_ALG",
     "MAX_LABEL_CHARS",
     "MAX_NAME_CHARS",
     "MAX_SUMMARY_ITEMS",
@@ -53,20 +86,28 @@ __all__ = [
     "STRUCTURAL_KEYS",
     "WITHHELD_ERROR_MESSAGE",
     "WITHHELD_RECORD_KEY",
+    "ContentDigester",
     "ContentMode",
     "bound_name",
+    "canonical_content",
+    "describe",
+    "field_domain",
     "keeps_value",
     "resolve_content_mode",
+    "resolve_digester",
     "summarize",
 ]
+
+_log = logging.getLogger(__name__)
 
 
 class ContentMode(str, Enum):
     """What OTLP trace ingest keeps of message content."""
 
-    #: Span structure only; content values are described, not stored (the default).
-    STRUCTURE = "structure"
-    #: Content values stored as sent (``NOVA_CAPTURE_LEVEL=forensic``/``air_gapped``).
+    #: Span structure and keyed digests; content values withheld (the default).
+    DIGEST = "digest"
+    #: Content values stored as sent (``NOVA_CAPTURE_LEVEL=forensic``/``air_gapped``),
+    #: with keyed digests beside them.
     FULL = "full"
 
 
@@ -84,6 +125,25 @@ _MAX_VISITED: Final[int] = 100_000
 
 #: Record key under which a record lists the fields it withheld, with their shape.
 WITHHELD_RECORD_KEY: Final[str] = "otlp.content_withheld"
+
+#: Record key under which a ``full``-mode record lists the digests of its stored content.
+DIGESTS_RECORD_KEY: Final[str] = "otlp.content_digests"
+
+#: Prefix of every digest domain this module uses.
+_DOMAIN_PREFIX: Final[str] = "otlp."
+
+#: Longest field name used as a domain as it is; a longer or unusual one is hashed.
+_MAX_DOMAIN_FIELD_CHARS: Final[int] = 200
+
+#: Fixed reasons recorded when no digest could be computed. They never hold a
+#: path or an error text, which could name the server's directories.
+_REASON_KEY_LOCATION: Final[str] = (
+    "content-digest key refused: inside a capsule, Evidence Bundle or replay directory"
+)
+_REASON_KEY_INSECURE: Final[str] = "content-digest key refused: not a private regular file"
+_REASON_KEY_MALFORMED: Final[str] = "content-digest key refused: not 32 bytes"
+_REASON_KEY_UNAVAILABLE: Final[str] = "content-digest key cannot be read or created"
+_REASON_NO_CANONICAL_FORM: Final[str] = "value has no canonical form"
 
 #: Name used for the span status message among the withheld fields.
 STATUS_MESSAGE_FIELD: Final[str] = "status.message"
@@ -118,14 +178,124 @@ def resolve_content_mode(content: ContentMode | str | None = None) -> ContentMod
 
     An explicit *content* wins. ``None`` reads ``NOVA_CAPTURE_LEVEL`` now:
     ``forensic`` and ``air_gapped`` give :attr:`ContentMode.FULL`; every other
-    value, unset or unknown, gives :attr:`ContentMode.STRUCTURE`.
+    value, unset or unknown, gives :attr:`ContentMode.DIGEST`.
 
     Raises :class:`ValueError` for an explicit value that is not a mode.
     """
     if content is not None:
         return ContentMode(content)
     level = CaptureLevelPolicy.from_env().level
-    return ContentMode.FULL if level in PAYLOAD_LEVELS else ContentMode.STRUCTURE
+    return ContentMode.FULL if level in PAYLOAD_LEVELS else ContentMode.DIGEST
+
+
+# ── keyed digests ──────────────────────────────────────────────────────────
+
+
+def field_domain(name: str) -> str:
+    """The digest domain of a field: ``otlp.<name>``.
+
+    A name that is not printable ASCII without spaces, or is longer than 200
+    characters, cannot be a domain as it is; it becomes
+    ``otlp.key-sha256.<hex of SHA-256(name)>``, which no ``gen_ai.*``,
+    ``novafabric.*`` or ``status.message`` field can equal.
+    """
+    if (
+        0 < len(name) <= _MAX_DOMAIN_FIELD_CHARS
+        and name.isascii()
+        and name.isprintable()
+        and " " not in name
+    ):
+        return _DOMAIN_PREFIX + name
+    hashed = hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()
+    return f"{_DOMAIN_PREFIX}key-sha256.{hashed}"
+
+
+def canonical_content(value: Any) -> str:
+    """The text a value is digested as.
+
+    A string is itself (digested as its UTF-8 bytes, no normalisation). Any
+    other value is JSON with sorted keys, ``,``/``:`` separators and non-ASCII
+    kept. Raises :class:`TypeError` or :class:`ValueError` for a value JSON
+    cannot encode (possible only through the Python API).
+    """
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+@dataclass(frozen=True)
+class ContentDigester:
+    """Computes digest blocks under one key, or records why it cannot.
+
+    The key is left out of ``repr`` so it never reaches a log or a test report.
+    """
+
+    key: bytes | None = field(default=None, repr=False)
+    #: Public id of the key (:func:`~novafabric.capture.content_digest.digest_key_id`).
+    key_id: str | None = None
+    #: Fixed reason, when there is no key.
+    unavailable: str | None = None
+
+    @classmethod
+    def from_key(cls, key: bytes) -> ContentDigester:
+        """A digester under *key* (32 bytes; :class:`ValueError` otherwise)."""
+        return cls(key=key, key_id=digest_key_id(key))
+
+    def block(self, name: str, value: Any) -> dict[str, Any]:
+        """The digest block of *value* in field *name*.
+
+        ``{"alg", "key_id", "digest"}``; when no digest can be computed,
+        ``digest`` and ``key_id`` are ``None`` and ``reason`` says why.
+        """
+        if self.key is None:
+            return _no_digest(self.unavailable or _REASON_KEY_UNAVAILABLE)
+        try:
+            text = canonical_content(value)
+        except (TypeError, ValueError):
+            return _no_digest(_REASON_NO_CANONICAL_FORM)
+        return {
+            "alg": DIGEST_ALG,
+            "key_id": self.key_id,
+            "digest": keyed_digest(self.key, text, domain=field_domain(name)),
+        }
+
+
+def _no_digest(reason: str) -> dict[str, Any]:
+    return {"alg": DIGEST_ALG, "key_id": None, "digest": None, "reason": reason}
+
+
+def _unavailable_reason(exc: Exception) -> str:
+    if isinstance(exc, DigestKeyLocationError):
+        return _REASON_KEY_LOCATION
+    if isinstance(exc, DigestKeyInsecureError):
+        return _REASON_KEY_INSECURE
+    if isinstance(exc, DigestKeyMalformedError):
+        return _REASON_KEY_MALFORMED
+    return _REASON_KEY_UNAVAILABLE
+
+
+def resolve_digester(key: bytes | None = None) -> ContentDigester:
+    """The digester for one ingest.
+
+    An explicit *key* wins (32 bytes; :class:`ValueError` otherwise). ``None``
+    reads the installation key through
+    :func:`~novafabric.capture.content_digest.cached_digest_key`, creating it on
+    first use. A key that cannot be read or created does not raise: the
+    digester then records a fixed reason, and a WARNING names the cause.
+    """
+    if key is not None:
+        return ContentDigester.from_key(key)
+    try:
+        installation_key = cached_digest_key()
+    except (DigestKeyUnavailableError, OSError) as exc:
+        reason = _unavailable_reason(exc)
+        _log.warning(
+            "OTLP ingest: content digests unavailable (%s); content is still withheld: %s",
+            reason,
+            exc,
+        )
+        return ContentDigester(unavailable=reason)
+    return ContentDigester.from_key(installation_key)
 
 
 def bound_name(name: str) -> str:
@@ -275,8 +445,6 @@ def _describe_item(item: Any) -> dict[str, Any]:
 
 def _parse_json_text(text: str) -> Any:
     """*text* parsed as a JSON array or object, or ``None`` when it is not one."""
-    import json
-
     stripped = text.lstrip()
     if not stripped.startswith(("[", "{")):
         return None
@@ -317,3 +485,8 @@ def summarize(value: Any) -> dict[str, Any]:
     if encoding is not None:
         out["encoding"] = encoding
     return out
+
+
+def describe(name: str, value: Any, digester: ContentDigester) -> dict[str, Any]:
+    """What a record keeps of a withheld value: its shape and its digest block."""
+    return {**summarize(value), "digest": digester.block(name, value)}

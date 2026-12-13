@@ -312,6 +312,17 @@ def _capsule_diff(
             raise typer.Exit(code=EXIT_CANNOT_COMPARE)
         if report.has_changes:
             raise typer.Exit(code=EXIT_DIFFERENCES)
+        # Keyed content digests under different keys (or none) establish neither
+        # "same content" nor "changed", so "no regressions" is not established.
+        if report.content_not_comparable_count:
+            typer.echo(
+                f"--assert-no-regressions: cannot compare: the content of "
+                f"{report.content_not_comparable_count} call(s) is held as keyed digests "
+                "that cannot be compared (a digest from another installation, or no "
+                "digest) (exit 2).",
+                err=True,
+            )
+            raise typer.Exit(code=EXIT_CANNOT_COMPARE)
     if assert_same_shape and shape is not None:
         # Checked before the verdict, as for --assert-no-regressions: a shape
         # built over partial records establishes neither "same" nor "changed"

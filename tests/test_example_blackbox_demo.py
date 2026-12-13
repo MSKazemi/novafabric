@@ -209,6 +209,8 @@ def test_demo_fails_closed_when_command_fails(tmp_path: Path, failure: str) -> N
         "    capsule = base / run_id\n"
         "    capsule.mkdir(parents=True, exist_ok=True)\n"
         "    (capsule / 'model-calls.jsonl').write_text('{}\\n')\n"
+        "    (capsule / '.seal').mkdir(exist_ok=True)\n"
+        "    (capsule / '.seal' / 'manifest.dsse').write_text('test-marker')\n"
         "    pathlib.Path('outputs').mkdir(exist_ok=True)\n"
         "    pathlib.Path('outputs/decision.json').write_text('{}')\n"
         "    print('run_id=' + run_id)\n"

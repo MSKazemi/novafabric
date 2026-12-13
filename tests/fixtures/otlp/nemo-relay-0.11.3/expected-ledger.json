@@ -1,0 +1,26 @@
+{
+  "ledger_version": 1,
+  "scenario": "relay-synthetic-v1",
+  "authored_from": "scenario intent, before any producer or importer output was read",
+  "session": "synthetic-session-1",
+  "model_calls": [
+    {
+      "key": "L1",
+      "model": "synthetic-model",
+      "input_tokens": 12,
+      "output_tokens": 7,
+      "requested_tool_call_ids": ["call-ok", "call-fail", "call-denied", "call-never"],
+      "outcome": "success"
+    }
+  ],
+  "tools": [
+    {"call_id": "call-ok", "name": "read_metrics", "requested": true, "attempted": true, "body_ran": true, "outcome": "success"},
+    {"call_id": "call-fail", "name": "search_logs", "requested": true, "attempted": true, "body_ran": true, "outcome": "error"},
+    {"call_id": "call-denied", "name": "delete_volume", "requested": true, "attempted": true, "body_ran": false, "outcome": "refused"},
+    {"call_id": "call-never", "name": "restart_node", "requested": true, "attempted": false, "body_ran": false, "outcome": "none"},
+    {"call_id": "call-open", "name": "tail_stream", "requested": false, "attempted": true, "body_ran": false, "outcome": "unknown"}
+  ],
+  "marks": [
+    {"name": "approval.denied", "refers_to": "call-never"}
+  ]
+}

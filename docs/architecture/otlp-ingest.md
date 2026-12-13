@@ -2,7 +2,8 @@
 
 [Architecture, as built](README.md) › OTLP ingest
 
-> Verified against code on 2026-11-27; step 2a (OTLP content defaults) added 2026-12-12.
+> Verified against code on 2026-11-27; step 2a (OTLP content defaults), the content audit
+> record and the start-up warning added 2026-12-12.
 
 `nova serve` accepts OpenTelemetry data on two routes, and they put it in two
 different places:
@@ -40,12 +41,62 @@ flowchart LR
 | 1 | The exporter POSTs a trace export. Like every `serve` route, it first passes the [scope check](serve-request-path.md); both OTLP routes need `operate`. | `serve/app.py:otlp_ingest_traces`, `serve/authz.py:ROUTE_SCOPES` |
 | 1a | The body is read in chunks and capped at 16 MiB — the same bound as the logs route. A larger body (declared or streamed) is a **413** before it is buffered, and nothing is written. | `serve/body_limits.py:read_body_capped`, `otel/genai_ingest.py:MAX_OTLP_TRACES_BYTES` |
 | 2 | Spans that carry at least one `gen_ai.*` attribute become model and tool calls. Every other span is counted as skipped, never guessed at. If no GenAI span is present, the response says so and **no capsule is written**. | `otel/genai_ingest.py:ingest_otlp_json`, `ingest_otlp_protobuf` |
-| 2a | OTLP content defaults: by default, OTLP ingest keeps span structure and withholds message content. Message content, tool arguments and results, the status message and unknown non-numeric values are replaced by their shape under `otlp.content_withheld`, before any record is written. The server's `NOVA_CAPTURE_LEVEL=forensic` (or `air_gapped`) stores them; the level is read per request, and no request can raise it. The manifest says which in `metadata.otlp.content` (`structure` or `full`); the response carries `content` and `content_fields_withheld`. | `otel/content_gate.py:resolve_content_mode`, `summarize`, `keeps_value` |
+| 2a | OTLP content defaults: by default, OTLP ingest keeps span structure and keyed digests and withholds message content. Message content, tool arguments and results, the status message and unknown non-numeric values are replaced by their shape and a keyed `digest` block under `otlp.content_withheld`, before any record is written. The server's `NOVA_CAPTURE_LEVEL=forensic` (or `air_gapped`) stores them and lists the same digests under `otlp.content_digests`; the level is read per request, and no request can raise it. The manifest says which in `metadata.otlp.content` (`digest` or `full`) and names the key in `metadata.otlp.content_key_id`; the response carries `content` and `content_fields_withheld`. | `otel/content_gate.py:resolve_content_mode`, `resolve_digester`, `describe`, `keeps_value` |
 | 3 | `write_ingest_capsule_finalized` (which the route calls; `write_ingest_capsule` is a thin wrapper over it) writes a new capsule under a fresh ULID with the native `CapsuleWriter`, environment lock and replay policy. The manifest records `capture_mode: otel-import` and `metadata.capture_level: ingested-otlp`. The capsule then finalizes through the same path as `nova capture` (since v0.105.0): secret scan, manifest redaction, `lineage.jsonl`, residual pass, `evidence_digests`, manifest gate, and a seal **only when a signing profile exists**. The response says `"sealed": true/false`. A finalization failure keeps every ingested record, leaves the capsule unsealed, records the redacted reason in `metadata.finalization_error`, and returns it as `finalization_error` (still a 200). | `otel/genai_ingest.py:write_ingest_capsule_finalized`, `capture/finalize.py:finalize_in_process_capsule` |
 | 4 | The exporter POSTs a logs export. The body is read in chunks and capped at 16 MiB, like the traces route: a larger body (declared or streamed) is a **413** before it is buffered. More than 10,000 records, or a malformed payload, is a 400. Nothing is written in either case. Protobuf needs the `otlp` extra. | `serve/body_limits.py:read_body_capped`, `otel/logs_ingest.py:ingest_otlp_logs_body` |
 | 5 | Each record is routed by its link key: the `novafabric.run_id` attribute (record or resource), else a valid non-zero 32-hex `traceId`, else the UTC day of the record time. | `otel/logs_ingest.py:ingest_otlp_logs` |
 | 6 | For a run-linked record, the run's capsule state is *observed*: `absent` (no `capsule.yaml`), `unsealed`, or `sealed` (`.seal/` present), or `unknown` when the server has no capsule directory. The state is stamped on the record. The capsule directory is never opened for writing. | `otel/logs_ingest.py:_capsule_state`, `capsule/_manifest_write.py:is_sealed` |
 | 7 | Lines are appended with one `O_APPEND` write under `flock`, to files created `0600` in directories created `0700`; symlinks are refused. Records that would push a stream past 64 MiB are rejected and counted in `partialSuccess.rejectedLogRecords`. | `otel/logs_ingest.py:_append_lines`, `_secure_dir` |
+
+**Content digests (works today, OTLP trace ingest).** Each withheld field carries a keyed
+content digest, so two records can be compared without storing their content:
+`{"alg": "hmac-sha256", "key_id": "<16 hex>", "digest": "<64 uppercase hex>"}`. It is an
+HMAC-SHA-256 of the value (a string as its UTF-8 bytes; anything else as sorted-key compact JSON),
+with the field name as a domain, so equal bytes in two fields give different digests
+(`otel/content_gate.py:ContentDigester`, `capture/content_digest.py:keyed_digest`). The hex is
+uppercase because the ADR-0009 secret scan treats a bare lowercase 64-character hex string as a
+credential, and the finalize scan would otherwise mask every digest. At `forensic`/`air_gapped`
+the same digests are written under `otlp.content_digests` beside the stored values. The key is
+one per-installation key at `$NOVAFABRIC_HOME/content-digest.key` (32 random bytes, mode
+`0600`), created once on first use and never placed in a capsule, Evidence Bundle or replay
+directory. It is not `NOVA_PII_PEPPER`. Because the key differs per installation, digests are per
+installation: the same content gives different digests on two installations, and digests cannot
+be compared across installations. `nova diff` compares them only under one `key_id`, and reports
+a pair with digests from two keys, or with a missing digest, as *not comparable*
+(`diff/_engine.py:compare_content_digests`). When the key cannot be read or created, ingest still
+writes the capsule with content withheld; each `digest` is `null` with a fixed `reason`, the
+manifest records `otlp.content_digest_unavailable`, and no unkeyed hash is written instead.
+Native capture does not write these digests yet (planned).
+
+**A digest is an equality oracle.** It hides a withheld value from a reader, but anyone who
+can ingest under the same installation key (the `operate` scope) and read capsules can confirm
+a guess of the original text: ingest a span carrying the guessed text in the same field and
+compare the two digests. Short or predictable values are the easiest to confirm.
+This is accepted for this design, and stated here so it is not mistaken for more. Digests are
+per installation and cannot be compared across installations.
+
+**When ingest stores content (works today).** When `nova serve` starts with
+`NOVA_CAPTURE_LEVEL=forensic` or `air_gapped`, the app lifespan logs one WARNING that names
+the level, says OTLP trace ingest will store message content, and says how to stop it (unset
+`NOVA_CAPTURE_LEVEL` or set it to `standard`, then restart). Each ingest at those levels that
+writes a capsule then appends one `otlp.ingest.content_stored` record to the dashboard audit
+log (`serve/audit.py:append`, the same writer and record shape as other dashboard actions).
+Its `args` hold the capsule id, the level, `content_fields_stored` (how many content values
+were stored, counted from `otlp.content_digests`), and the model and tool call counts;
+`result` is `ok`, or `error` with a fixed reason when finalization failed and left the capsule
+unsealed or when the capsule write raised. The record holds no content value, digest or key
+id, and no exception text. An ingest at the default level, a refused request and a payload
+with no GenAI span append no record, so the audit volume follows the opt-in
+(`serve/otlp_content_audit.py:record_content_stored`, `warn_if_ingest_stores_content`).
+If appending that record fails with an I/O error, the server logs a WARNING
+(`dashboard audit append failed for otlp.ingest.content_stored: <error type>`) and the
+ingest request is not failed because of it. The failure is not counted: there is no
+counter or metric for failed audit appends, so the server log is the only trace of it.
+
+**Capsules ingested earlier are not modified.** Changing the default rewrote, re-sealed or
+deleted nothing. A capsule ingested before the content default has `capture_mode: otel-import`
+and no `metadata.otlp.content` key, and may hold message content; the user guide gives a
+read-only listing for them ("Seal an OTLP trace export as evidence").
 
 ## Why a sealed capsule stays byte-identical
 
@@ -67,10 +118,22 @@ linked runs that were sealed under `sealed_runs`.
 
 By default, metadata only (ADR-0009, ADR-0021 §9): times, raw severity and the
 canonical `log_level`, trace and span IDs, `service.name`, the attribute *keys*,
-and the body's type, UTF-8 length and SHA-256. With
+and the body's type, UTF-8 length and keyed digest. With
 `NOVAFABRIC_OTLP_LOGS_STORE_BODY=1`, the body text (up to 4,096 characters) and
 string attribute values (up to 512) are also kept, after the ADR-0009 redaction
 rules. Each record carries `schema: novafabric/otlp-log-record/v0`.
+
+The body digest is `body.content_digest`, the same block as trace ingest's content
+digests: `{"alg": "hmac-sha256", "key_id": "<16 hex>", "digest": "<64 uppercase hex>"}`,
+an HMAC-SHA-256 of the body's text under the per-installation key, with the domain
+`otlp.log.body` (`otel/logs_ingest.py:_shape`, `otel/content_gate.py:ContentDigester`).
+Digests are per installation and can be compared only under one `key_id`. When the key
+cannot be read or created, the record is still stored with `digest: null` and a fixed
+`reason`, and a WARNING is logged; no unkeyed hash is written instead. Like the trace
+digests, a body digest is an equality oracle for anyone who holds both the key and the
+sidecar. Records written by earlier versions carry `body.sha256` (a plain SHA-256)
+instead; they are not rewritten and read like any other record. A plain SHA-256 and a
+keyed digest of the same body never match, so the two fields cannot be compared.
 
 ## Limits
 

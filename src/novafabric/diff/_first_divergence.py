@@ -53,11 +53,13 @@ _ASPECTS: dict[str, tuple[tuple[str, str], ...]] = {
         ("provider_changed", "provider"),
         ("params_changed", "params"),
         ("status_changed", "status"),
+        ("content_changed", "content"),
     ),
     "tool_calls": (
         ("arguments_changed", "arguments"),
         ("result_changed", "result"),
         ("status_changed", "status"),
+        ("content_changed", "content"),
     ),
 }
 

@@ -3050,7 +3050,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     "lines": [
      "≤ 16 MiB, ≤ 10,000 records",
      "metadata only by default",
-     "body: type · bytes · sha256"
+     "body: type · bytes · HMAC"
     ],
     "mono": false,
     "style": "card",
@@ -3171,7 +3171,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     ],
     "caption": "Logs: the exporter POSTs to /api/otlp/v1/logs (scope operate); over 16 MiB or 10,000 records is a 400 and nothing is written.",
     "color": "amb",
-    "detail": "<p>The body is decoded from JSON or protobuf. By default only metadata is kept: times, severity, ids, <code>service.name</code>, attribute keys and the body's type, length and SHA-256. <code>NOVAFABRIC_OTLP_LOGS_STORE_BODY=1</code> also keeps redacted, truncated text.</p>",
+    "detail": "<p>The body is decoded from JSON or protobuf. By default only metadata is kept: times, severity, ids, <code>service.name</code>, attribute keys and the body's type, length and keyed digest. <code>NOVAFABRIC_OTLP_LOGS_STORE_BODY=1</code> also keeps redacted, truncated text.</p>",
     "edges": [
      "l1",
      "l2"

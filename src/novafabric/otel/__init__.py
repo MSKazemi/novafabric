@@ -22,8 +22,9 @@ scan / digest / opt-in seal path as `nova capture`. OTLP/**protobuf** ingest is
 also supported (ADR-0177) and reuses the JSON path after decoding, so both wire
 encodings converge on identical events; protobuf decoding needs the `otlp` extra
 (`pip install 'novafabric[otlp]'`, opentelemetry-proto, Apache-2.0).
-By default, OTLP ingest keeps span structure and withholds message content
-(`content_gate.ContentMode`); `NOVA_CAPTURE_LEVEL=forensic` stores it.
+By default, OTLP ingest keeps span structure and keyed digests and withholds
+message content (`content_gate.ContentMode`); `NOVA_CAPTURE_LEVEL=forensic`
+stores it.
 """
 
 from novafabric.otel.content_gate import ContentMode

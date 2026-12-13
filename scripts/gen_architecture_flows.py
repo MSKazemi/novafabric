@@ -163,7 +163,7 @@ OTLP = Flow(
               "capture_mode: otel-import"), "ver"),
         Node("lg", 402, 236, 210, 116, "Logs ingest",
              ("≤ 16 MiB, ≤ 10,000 records", "metadata only by default",
-              "body: type · bytes · sha256"), "amb"),
+              "body: type · bytes · HMAC"), "amb"),
         Node("side", 648, 236, 310, 116, "Sidecar log store (append-only)",
              ("runs/<run_id>.jsonl", "traces/<trace_id>.jsonl", "unlinked/<YYYY-MM-DD>.jsonl"),
              "amb", style="store", mono=True),
@@ -222,7 +222,7 @@ OTLP = Flow(
              "or 10,000 records is a 400 and nothing is written.",
              "<p>The body is decoded from JSON or protobuf. By default only metadata is "
              "kept: times, severity, ids, <code>service.name</code>, attribute keys and the "
-             "body's type, length and SHA-256. <code>NOVAFABRIC_OTLP_LOGS_STORE_BODY=1</code> "
+             "body's type, length and keyed digest. <code>NOVAFABRIC_OTLP_LOGS_STORE_BODY=1</code> "
              "also keeps redacted, truncated text.</p>",
              "otel/logs_ingest.py:ingest_otlp_logs_body · register_otlp_logs_route",
              "experimental", "lg", "amb"),

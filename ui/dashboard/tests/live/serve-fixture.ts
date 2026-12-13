@@ -41,6 +41,11 @@ export interface LiveServer {
 export interface StartOptions {
   /** Where to write the server's redacted stdout+stderr when it stops (a CI artifact). */
   logFile?: string;
+  /**
+   * Run `nova seal init` in the throwaway home before seeding, so every seeded
+   * capture is sealed (local, self-asserted identity; offline, no TSA).
+   */
+  seal?: boolean;
 }
 
 /** Keep at most this much server output (the tail), so a chatty run stays bounded. */
@@ -120,6 +125,40 @@ function cleanEnv(home: string): NodeJS.ProcessEnv {
   return env;
 }
 
+/**
+ * Environment for running the CLI as an auditor on another machine would: fresh HOME
+ * and XDG_* directories under `root`, a fresh empty NOVAFABRIC_HOME, a private audit
+ * log, and no NOVAFABRIC_* / NOVA_* / XDG_* variable from the shell or the server. So
+ * the verdict cannot lean on the server's keys, seal config or Merkle log, and nothing
+ * is appended to the developer's real audit log.
+ */
+export function offlineCliEnv(root: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (/^(NOVAFABRIC_|NOVA_|XDG_)/.test(k) || k === 'FORCE_COLOR' || k === 'COLORTERM') continue;
+    env[k] = v;
+  }
+  const dirs: Array<[string, string]> = [
+    ['HOME', 'home'],
+    ['XDG_CONFIG_HOME', 'xdg-config'],
+    ['XDG_DATA_HOME', 'xdg-data'],
+    ['XDG_CACHE_HOME', 'xdg-cache'],
+    ['XDG_STATE_HOME', 'xdg-state'],
+    ['NOVAFABRIC_HOME', 'novafabric-home'],
+  ];
+  for (const [name, sub] of dirs) {
+    const dir = join(root, sub);
+    mkdirSync(dir, { recursive: true });
+    env[name] = dir;
+  }
+  env.NOVAFABRIC_AUDIT_LOG_PATH = join(root, 'audit.jsonl');
+  env.NOVAFABRIC_SUGGEST = '0';
+  // Plain text, one line per message: the assertions read the CLI's own words.
+  env.NO_COLOR = '1';
+  env.COLUMNS = '240';
+  return env;
+}
+
 async function waitHealthy(base: string, child: ChildProcess, ms: number): Promise<void> {
   const end = Date.now() + ms;
   while (Date.now() < end) {
@@ -176,6 +215,14 @@ export async function startServer(capsules = 2, opts: StartOptions = {}): Promis
   try {
     const job = join(home, 'job.py');
     writeFileSync(job, 'print("live e2e job")\n');
+    if (opts.seal) {
+      const init = spawnSync(py, ['-m', 'novafabric.cli.main', 'seal', 'init'], {
+        env,
+        encoding: 'utf8',
+        timeout: 120_000,
+      });
+      if (init.status !== 0) throw new Error(`nova seal init failed: ${init.stdout}\n${init.stderr}`);
+    }
     for (let i = 0; i < capsules; i++) {
       const cap = spawnSync(py, ['-m', 'novafabric.cli.main', 'capture', '--', 'python3', job], {
         env,

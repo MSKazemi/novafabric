@@ -10,6 +10,8 @@
 #
 # The script starts mock_llm_server.py in the background and stops it on exit.
 # Set SKIP_VERIFY=1 to skip Step 8 (nova verify) in airgapped environments.
+# Step 8 checks the seals only when both capsules are sealed; otherwise it prints
+# NOT_EVALUATED. REQUIRE_VERIFIED=1 fails the demo unless both seals checked out.
 # Capsules go to $NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules, else
 # ~/.novafabric/capsules — the same default `nova capture` uses — passed to
 # `nova capture --output-dir` explicitly so the capsule path is known exactly.
@@ -127,18 +129,32 @@ step "6" "Diff bad run → fixed run (model response + decision.json changed)"
 step "7" "Lineage — provenance of the bad run"
 BAD_RUN_ID=$(basename "$BAD_RUN")
 "$NOVA" lineage provenance "$BAD_RUN_ID"
+printf 'NOTE: lineage is informational until consumed assets are registered; it is not a proof of provenance completeness\n'
 
 # ── step 8: verify (offline) ───────────────────────────────────────────────
+# A seal is checked only when BOTH capsules carry one. Anything else is reported
+# as NOT_EVALUATED, never as a pass; REQUIRE_VERIFIED=1 turns that into a failure.
+PROOF_STATUS="NOT_EVALUATED (verification was not requested)"
+PROOF_CHECKED=0
 if [ "${SKIP_VERIFY:-0}" = "1" ]; then
     step "8" "SKIPPED — nova verify (set SKIP_VERIFY=0 to enable)"
-else
-    step "8" "Verify cryptographic seal (DSSE + Merkle, offline; RFC 3161 only if tsa_url is set)"
+elif [ -f "$BAD_RUN/.seal/manifest.dsse" ] && [ -f "$FIXED_RUN/.seal/manifest.dsse" ]; then
+    step "8" "Check both capsule seals (offline; the signer's identity is a separate trust claim)"
     "$NOVA" verify "$BAD_RUN" || die "bad-run verification failed (use SKIP_VERIFY=1 only to explicitly skip verification)"
     "$NOVA" verify "$FIXED_RUN" || die "fixed-run verification failed"
+    PROOF_STATUS="CHECKS_PASSED (consult the verifier output for signer trust and timestamp status)"
+    PROOF_CHECKED=1
+else
+    step "8" "NOT_EVALUATED — one or both capsules are unsealed (run \`nova seal init\` before capture)"
+    PROOF_STATUS="NOT_EVALUATED (one or both capsules have no seal)"
+fi
+if [ "${REQUIRE_VERIFIED:-0}" = "1" ] && [ "$PROOF_CHECKED" -ne 1 ]; then
+    die "REQUIRE_VERIFIED=1 but the seals of both capsules were not checked successfully"
 fi
 
 sep
-printf 'DEMO COMPLETE\n'
+printf 'DEMO COMPLETE (capture and diff walkthrough; not a claim of replay fidelity)\n'
 printf '  BAD_RUN:   %s\n' "$BAD_RUN"
 printf '  FIXED_RUN: %s\n' "$FIXED_RUN"
+printf '  PROOF:     %s\n' "$PROOF_STATUS"
 sep

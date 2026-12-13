@@ -247,6 +247,87 @@ def _error_type(record: dict[str, Any]) -> object:
     return error.get("type") if isinstance(error, dict) else None
 
 
+#: Record keys under which OTLP ingest keeps keyed content digests
+#: (``otel.content_gate``): withheld shapes (default) and stored-content digests.
+_CONTENT_WITHHELD = "otlp.content_withheld"
+_CONTENT_DIGESTS = "otlp.content_digests"
+
+#: Why two records' content digests cannot be compared.
+NOT_COMPARABLE_OTHER_KEY = "digest from another installation"
+NOT_COMPARABLE_UNAVAILABLE = "digest unavailable"
+NOT_COMPARABLE_ONE_SIDE = "content digests on one side only"
+
+
+def _withholds_content(record: dict[str, Any]) -> bool:
+    """True when OTLP ingest withheld some of *record*'s content (kept only its digest)."""
+    withheld = record.get(_CONTENT_WITHHELD)
+    return isinstance(withheld, dict) and bool(withheld)
+
+
+def _content_digests(record: dict[str, Any]) -> dict[str, object] | None:
+    """Field -> digest block of an OTLP-ingested record; ``None`` when it has none."""
+    withheld = record.get(_CONTENT_WITHHELD)
+    stored = record.get(_CONTENT_DIGESTS)
+    if not isinstance(withheld, dict) and not isinstance(stored, dict):
+        return None
+    found: dict[str, object] = {}
+    if isinstance(withheld, dict):
+        for name, shape in withheld.items():
+            found[name] = shape.get("digest") if isinstance(shape, dict) else None
+    if isinstance(stored, dict):
+        found.update(stored)
+    return found
+
+
+def _usable(block: object) -> tuple[str, str] | None:
+    """``(key_id, digest)`` of a digest block that holds a digest, else ``None``."""
+    if not isinstance(block, dict):
+        return None
+    key_id, digest = block.get("key_id"), block.get("digest")
+    if isinstance(key_id, str) and key_id and isinstance(digest, str) and digest:
+        return key_id, digest
+    return None
+
+
+def compare_content_digests(
+    a: dict[str, Any], b: dict[str, Any]
+) -> tuple[bool | None, str | None] | None:
+    """Compare the keyed content digests of two paired records.
+
+    Returns ``None`` when neither record carries content digests (nothing to
+    say). Otherwise ``(changed, reason)``: ``changed`` is ``True``/``False``
+    only when every digest on both sides was computed under the same key;
+    else it is ``None`` and *reason* says why the two are not comparable. A
+    keyed digest is never compared with a digest under another key or with a
+    plain hash, so equal content on two installations is never reported as
+    different, and different content is never reported as the same.
+    """
+    digests_a, digests_b = _content_digests(a), _content_digests(b)
+    if digests_a is None and digests_b is None:
+        return None
+    if digests_a is None or digests_b is None:
+        return None, NOT_COMPARABLE_ONE_SIDE
+    usable_a = {name: _usable(block) for name, block in digests_a.items()}
+    usable_b = {name: _usable(block) for name, block in digests_b.items()}
+    if any(v is None for v in (*usable_a.values(), *usable_b.values())):
+        return None, NOT_COMPARABLE_UNAVAILABLE
+    key_ids = {v[0] for v in (*usable_a.values(), *usable_b.values()) if v is not None}
+    if len(key_ids) > 1:
+        return None, NOT_COMPARABLE_OTHER_KEY
+    return usable_a != usable_b, None
+
+
+def _content_fields(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
+    """Report fields for the content-digest comparison of one pair (empty when none)."""
+    verdict = compare_content_digests(a, b)
+    if verdict is None:
+        return {}
+    changed, reason = verdict
+    if changed is None:
+        return {"content_changed": False, "content_not_comparable": reason}
+    return {"content_changed": changed}
+
+
 class DiffEngine:
     """Structural diff of two capsules: the engine behind ``nova diff``.
 
@@ -348,6 +429,13 @@ class DiffEngine:
                 }
                 resp_a = a.get("gen_ai.response.choices", [])
                 resp_b = b.get("gen_ai.response.choices", [])
+                if _withholds_content(a) or _withholds_content(b):
+                    # Content withheld by OTLP ingest is absent from the record, so
+                    # comparing the raw fields would call it unchanged (both absent)
+                    # or changed (one side stored). It is compared by keyed digest
+                    # only (content_changed / content_not_comparable below).
+                    req_a["messages"] = req_b["messages"] = None
+                    resp_a, resp_b = [], []
                 # Issue #490: a generic-wire record (ADR-0324) parses no messages or
                 # choices; its request is a body digest and its reply the recorded HTTP
                 # body. Compare those, or a changed reply diffs as identical.
@@ -363,8 +451,17 @@ class DiffEngine:
                 status_changed = (a.get("status") == "error") != (
                     b.get("status") == "error"
                 ) or _error_type(a) != _error_type(b)
-                changed = req_changed or resp_changed or status_changed
+                # OTLP ingest keeps keyed digests in place of withheld content:
+                # compared only under one key, else reported as not comparable.
+                content = _content_fields(a, b)
+                changed = (
+                    req_changed
+                    or resp_changed
+                    or status_changed
+                    or bool(content.get("content_changed"))
+                )
                 report.model_call_pairs.append({
+                    **content,
                     "changed": changed,
                     "span_id": a.get("parent_span_id"),
                     "model_call_id_a": a.get("model_call_id"),
@@ -425,8 +522,13 @@ class DiffEngine:
                 status_changed = a.get("status") != b.get("status") or (
                     _error_type(a) != _error_type(b)
                 )
+                content = _content_fields(a, b)
                 report.tool_call_pairs.append({
-                    "changed": result_changed or arguments_changed or status_changed,
+                    **content,
+                    "changed": result_changed
+                    or arguments_changed
+                    or status_changed
+                    or bool(content.get("content_changed")),
                     "tool_name": a.get("tool_name"),
                     "tool_call_id_a": a.get("tool_call_id"),
                     "tool_call_id_b": b.get("tool_call_id"),

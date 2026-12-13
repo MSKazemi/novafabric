@@ -103,7 +103,7 @@ def test_otlp_ingest_writes_valid_capsule(
     assert body["capture_level"] == "ingested-otlp"
     # OTLP content defaults: the unknown text value is described, not carried.
     assert body["unmapped_attribute_keys"] == []
-    assert body["content"] == "structure"
+    assert body["content"] == "digest"
     assert body["content_fields_withheld"] == ["gen_ai.future.attribute"]
 
     cdir = capsule_base / body["capsule_id"]
@@ -111,8 +111,14 @@ def test_otlp_ingest_writes_valid_capsule(
     manifest = yaml.safe_load((cdir / "capsule.yaml").read_text())
     assert manifest["capture_mode"] == "otel-import"
     assert manifest["metadata"]["capture_level"] == "ingested-otlp"
-    assert manifest["metadata"]["otlp.content"] == "structure"
-    assert "unknown-to-mapping-v1" not in (cdir / "model-calls.jsonl").read_text()
+    assert manifest["metadata"]["otlp.content"] == "digest"
+    records = (cdir / "model-calls.jsonl").read_text()
+    assert "unknown-to-mapping-v1" not in records
+    (record,) = [json.loads(line) for line in records.splitlines() if line]
+    block = record["otlp.content_withheld"]["gen_ai.future.attribute"]["digest"]
+    assert block["alg"] == "hmac-sha256"
+    assert block["key_id"] == manifest["metadata"]["otlp.content_key_id"]
+    assert len(block["digest"]) == 64
 
     # The sealed capsule passes the same checks as `nova validate`.
     from typer.testing import CliRunner
@@ -321,3 +327,55 @@ def test_otlp_ingest_finalization_failure_keeps_the_data_and_says_why(
     assert manifest["metadata"]["capture_level"] == "ingested-otlp"
     assert len((cdir / "model-calls.jsonl").read_text().splitlines()) == 1
     assert len((cdir / "tool-calls.jsonl").read_text().splitlines()) == 1
+
+
+def _content_audit(path: Path) -> list[dict]:
+    from novafabric.serve.otlp_content_audit import CONTENT_STORED_ACTION
+
+    if not path.exists():
+        return []
+    lines = [json.loads(line) for line in path.read_text().splitlines() if line]
+    return [r for r in lines if r.get("action") == CONTENT_STORED_ACTION]
+
+
+def test_otlp_ingest_at_forensic_audits_the_caller_and_a_real_finalization_failure(
+    client: TestClient,
+    capsule_base: Path,
+    seal_profile: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from novafabric.capture import finalize as finalize_mod
+    from novafabric.serve.auth import token_fingerprint
+    from novafabric.serve.otlp_content_audit import FINALIZATION_FAILED
+
+    audit_file = tmp_path / "dashboard-audit.jsonl"
+    monkeypatch.setenv("NOVAFABRIC_DASHBOARD_AUDIT_FILE", str(audit_file))
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "forensic")
+
+    def _broken(capsule_dir: Path) -> dict:
+        raise RuntimeError(f"disk on fire {_GH_TOKEN}")
+
+    monkeypatch.setattr(finalize_mod, "evidence_digests", _broken)
+    body = _post(client, _valid_payload())
+    assert body["content"] == "full"
+    assert body["sealed"] is False and "finalization_error" in body
+
+    (record,) = _content_audit(audit_file)
+    assert record["actor_token_fp"] == token_fingerprint(VALID_TOKEN)
+    assert record["args"]["capsule_id"] == body["capsule_id"]
+    assert record["result"] == "error"
+    assert record["error"] == FINALIZATION_FAILED
+    logged = audit_file.read_text()
+    assert "disk on fire" not in logged  # the reason stays in the capsule manifest
+    assert _GH_TOKEN[4:20] not in logged
+
+
+def test_otlp_ingest_at_the_default_level_writes_no_content_audit_record(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    audit_file = tmp_path / "dashboard-audit.jsonl"
+    monkeypatch.setenv("NOVAFABRIC_DASHBOARD_AUDIT_FILE", str(audit_file))
+    monkeypatch.delenv("NOVA_CAPTURE_LEVEL", raising=False)
+    assert _post(client, _valid_payload())["content"] == "digest"
+    assert _content_audit(audit_file) == []

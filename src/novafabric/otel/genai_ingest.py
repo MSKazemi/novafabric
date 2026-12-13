@@ -27,13 +27,14 @@ Honesty rules (ADR-0021 §4, ADR-0009):
 - Only spans carrying at least one ``gen_ai.*`` attribute become capsule events;
   every other span is counted as skipped — never guessed at.
 - OTLP content defaults (:mod:`novafabric.otel.content_gate`): by default,
-  ingest keeps span structure and withholds message content. Message/choice
-  content, tool arguments and results, unknown non-numeric values and the span
-  status message are described under the event's ``otlp.content_withheld`` key
-  (type, counts, roles, sizes) and their keys enumerated in
-  ``withheld_keys``. ``NOVA_CAPTURE_LEVEL=forensic`` (or ``air_gapped``) stores
-  the values. Content is carried over only when present in the span; nothing
-  is fabricated.
+  ingest keeps span structure and keyed digests and withholds message content.
+  Message/choice content, tool arguments and results, unknown non-numeric
+  values and the span status message are described under the event's
+  ``otlp.content_withheld`` key (type, counts, roles, sizes and a keyed
+  ``digest`` block) and their keys enumerated in ``withheld_keys``.
+  ``NOVA_CAPTURE_LEVEL=forensic`` (or ``air_gapped``) stores the values and
+  lists their digests under ``otlp.content_digests``. Content is carried over
+  only when present in the span; nothing is fabricated.
 - Unknown ``gen_ai.*`` / ``novafabric.*`` attributes that are kept are carried
   under the event's ``otlp.unmapped`` key and enumerated in the result;
   other-namespace span attributes are dropped but their keys are enumerated, and
@@ -87,14 +88,17 @@ from novafabric.capture.log_level import (
     resolve_log_level,
 )
 from novafabric.otel.content_gate import (
+    DIGESTS_RECORD_KEY,
     STATUS_MESSAGE_FIELD,
     WITHHELD_ERROR_MESSAGE,
     WITHHELD_RECORD_KEY,
+    ContentDigester,
     ContentMode,
     bound_name,
+    describe,
     keeps_value,
     resolve_content_mode,
-    summarize,
+    resolve_digester,
 )
 from novafabric.otel.genai_emitter import (
     MAPPING_VERSION,
@@ -451,6 +455,11 @@ class GenAIIngestResult:
     content_mode: str | None = None
     #: fields whose values were withheld and described under ``otlp.content_withheld``.
     withheld_keys: list[str] = field(default_factory=list)
+    #: id of the content-digest key the digests were computed under; ``None``
+    #: when no key could be used (see ``content_digest_unavailable``).
+    content_key_id: str | None = None
+    #: fixed reason why no digest could be computed; ``None`` when digests were.
+    content_digest_unavailable: str | None = None
 
     @property
     def genai_spans(self) -> int:
@@ -502,20 +511,50 @@ def _note(keys: list[str], key: str) -> None:
         keys.append(key)
 
 
+@dataclass
+class _EventContent:
+    """What one record keeps of its content values.
+
+    With *withhold* (the default content mode) each content value is replaced
+    by its shape and digest block under ``otlp.content_withheld``; otherwise
+    (``ContentMode.FULL``) the value is stored and its digest block is listed
+    under ``otlp.content_digests``.
+    """
+
+    digester: ContentDigester
+    withhold: bool
+    withheld: dict[str, Any] = field(default_factory=dict)
+    digests: dict[str, Any] = field(default_factory=dict)
+
+    def gate(self, key: str, value: Any, result: GenAIIngestResult) -> bool:
+        """Record content *value* of field *key*; True when it is withheld (not stored)."""
+        if self.withhold:
+            self.withheld[key] = describe(key, value, self.digester)
+            _note(result.withheld_keys, key)
+            return True
+        self.digests[key] = self.digester.block(key, value)
+        return False
+
+    def attach(self, event: dict[str, Any]) -> None:
+        if self.withheld:
+            event[WITHHELD_RECORD_KEY] = self.withheld
+        if self.digests:
+            event[DIGESTS_RECORD_KEY] = self.digests
+
+
 def _carry(
     key: str,
     value: Any,
     unmapped: dict[str, Any],
-    withheld: dict[str, Any] | None,
+    content: _EventContent | None,
     result: GenAIIngestResult,
 ) -> None:
-    """Carry one unknown value under ``otlp.unmapped``, or describe it in *withheld*.
+    """Carry one unknown value under ``otlp.unmapped``, unless *content* withholds it.
 
-    *withheld* is ``None`` when content is stored (``ContentMode.FULL``).
+    A value :func:`content_gate.keeps_value` does not keep is content: withheld
+    in the default mode, stored with a digest in ``ContentMode.FULL``.
     """
-    if withheld is not None and not keeps_value(key, value):
-        withheld[key] = summarize(value)
-        _note(result.withheld_keys, key)
+    if content is not None and not keeps_value(key, value) and content.gate(key, value, result):
         return
     unmapped[key] = value
     _note(result.unmapped_keys, key)
@@ -526,43 +565,44 @@ def _split_unknown(
     result: GenAIIngestResult,
     *,
     preserved: bool = True,
-    withheld: dict[str, Any] | None = None,
+    content: _EventContent | None = None,
 ) -> dict[str, Any]:
     """Partition unknown attributes: gen_ai./novafabric. carried, rest enumerated.
 
     ``preserved=False`` is for a span kind whose attributes are not written anywhere
     (an agent span contributes only its name and provider): its unknown keys are
     listed as dropped, because "unmapped" promises the value survives under
-    ``otlp.unmapped`` (review misc-3-13). With *withheld* given (the default
-    content mode), a value :func:`content_gate.keeps_value` does not keep is
-    described there instead of carried.
+    ``otlp.unmapped`` (review misc-3-13). With *content* given, a value
+    :func:`content_gate.keeps_value` does not keep goes through it (see
+    :func:`_carry`).
     """
     unmapped: dict[str, Any] = {}
     for key, value in attrs.items():
         if key in _KNOWN_KEYS:
             continue
         if preserved and key.startswith(("gen_ai.", "novafabric.")):
-            _carry(key, value, unmapped, withheld, result)
+            _carry(key, value, unmapped, content, result)
         else:
             _note(result.dropped_keys, key)
     return unmapped
 
 
-def _withhold_content(
+def _gate_content(
     span: dict[str, Any],
-    content: dict[str, Any],
+    attrs: dict[str, Any],
     event: dict[str, Any],
-    withheld: dict[str, Any],
+    content: _EventContent,
     result: GenAIIngestResult,
 ) -> None:
-    """Describe *content* attributes and the status message instead of storing them."""
-    for key in sorted(content):
-        withheld[key] = summarize(content[key])
-        _note(result.withheld_keys, key)
+    """Pass the content attributes *attrs* and the status message through *content*."""
+    for key in sorted(attrs):
+        content.gate(key, attrs[key], result)
     # _base_event stores a status message only for an error span.
-    if span["error"] and span["status_message"]:
-        withheld[STATUS_MESSAGE_FIELD] = summarize(span["status_message"])
-        _note(result.withheld_keys, STATUS_MESSAGE_FIELD)
+    if (
+        span["error"]
+        and span["status_message"]
+        and content.gate(STATUS_MESSAGE_FIELD, span["status_message"], result)
+    ):
         event.pop("status_message", None)
         if isinstance(event.get("error"), dict):
             event["error"]["message"] = WITHHELD_ERROR_MESSAGE
@@ -574,11 +614,13 @@ def _classify(attrs: dict[str, Any]) -> str:
         op = None  # a list or map is not an operation, and is not hashable
     if op == "execute_tool" or "gen_ai.tool.name" in attrs:
         return "tool"
+    # The operation decides before the gen_ai.agent.* keys do: an emitter may
+    # name the calling agent on every model-call span (Mastra does).
+    if op in _MODEL_OPERATIONS:
+        return "model"
     if op in _AGENT_OPERATIONS or attrs.keys() & _AGENT_KEYS:
         return "agent"
-    if op in _MODEL_OPERATIONS or "gen_ai.request.model" in attrs or (
-        "gen_ai.response.model" in attrs
-    ):
+    if "gen_ai.request.model" in attrs or "gen_ai.response.model" in attrs:
         return "model"
     return "unclassified"
 
@@ -607,7 +649,10 @@ def _fill_provider(attrs: dict[str, Any]) -> dict[str, Any]:
 
 
 def ingest_otlp_json(
-    payload: Any, *, content: ContentMode | str | None = None
+    payload: Any,
+    *,
+    content: ContentMode | str | None = None,
+    digest_key: bytes | None = None,
 ) -> GenAIIngestResult:
     """Map an OTLP/HTTP JSON trace export to capsule event dicts.
 
@@ -618,15 +663,28 @@ def ingest_otlp_json(
 
     *content* sets what is kept of message content
     (:mod:`novafabric.otel.content_gate`). ``None``, the default, reads
-    ``NOVA_CAPTURE_LEVEL`` when called: span structure only, unless the level is
-    ``forensic`` or ``air_gapped``. Apart from that read, a pure function.
+    ``NOVA_CAPTURE_LEVEL`` when called: structure and keyed digests, unless the
+    level is ``forensic`` or ``air_gapped``.
+
+    *digest_key* is the 32-byte content-digest key. ``None``, the default, uses
+    the installation key at ``$NOVAFABRIC_HOME/content-digest.key``, created on
+    first use. When that key cannot be read or created, ingest still succeeds and
+    still withholds content; each digest is then ``null`` with a reason. Apart
+    from reading the level and the key, a pure function.
 
     Raises :class:`OTLPIngestError` on a malformed payload, and
-    :class:`ValueError` for a *content* value that is not a mode.
+    :class:`ValueError` for a *content* value that is not a mode or a
+    *digest_key* that is not 32 bytes.
     """
     mode = resolve_content_mode(content)
-    result = GenAIIngestResult(content_mode=mode.value)
-    for span in parse_otlp_json(payload):
+    spans = parse_otlp_json(payload)  # a malformed payload fails before the key is read
+    digester = resolve_digester(digest_key)
+    result = GenAIIngestResult(
+        content_mode=mode.value,
+        content_key_id=digester.key_id,
+        content_digest_unavailable=digester.unavailable,
+    )
+    for span in spans:
         result.spans_seen += 1
         attrs = span["attributes"]
         # ADR-0098: translate the OpenInference vocabulary (LangChain,
@@ -661,6 +719,12 @@ def ingest_otlp_json(
             _split_unknown(attrs, result, preserved=False)
             continue
 
+        if kind == "model" and result.agent is None and attrs.get("gen_ai.agent.name"):
+            result.agent = {
+                "agent_name": str(attrs["gen_ai.agent.name"]),
+                "provider": attrs.get("gen_ai.system"),
+            }
+
         attr_severity = _span_attr_severity(attrs)
         severity = most_severe(attr_severity, _event_severity(span["events"]))
         if attr_severity is not None:
@@ -672,19 +736,20 @@ def ingest_otlp_json(
                 if k not in (SEVERITY_NUMBER_ATTR, SEVERITY_TEXT_ATTR)
             }
         event = _base_event(span, severity)
-        # The default content mode describes content in `withheld`; FULL stores it.
-        withheld: dict[str, Any] | None = None if mode is ContentMode.FULL else {}
+        # The default content mode withholds content and keeps its shape and
+        # digest; FULL stores it and lists its digests.
+        gate = _EventContent(digester, withhold=mode is not ContentMode.FULL)
         passthrough = _MODEL_KEYS | _CONTENT_KEYS if kind == "model" else _TOOL_KEYS
-        if withheld is not None:
+        if gate.withhold:
             passthrough = passthrough - _CONTENT_KEYS
-            content_attrs = (
-                {k: attrs[k] for k in _CONTENT_KEYS & attrs.keys()} if kind == "model" else {}
-            )
-            _withhold_content(span, content_attrs, event, withheld, result)
+        content_attrs = (
+            {k: attrs[k] for k in _CONTENT_KEYS & attrs.keys()} if kind == "model" else {}
+        )
+        _gate_content(span, content_attrs, event, gate, result)
         for key in sorted(passthrough & attrs.keys()):
             # Content keys land here only when the span carried them (ADR-0021).
             event[key] = attrs[key]
-        unmapped = _split_unknown(attrs, result, withheld=withheld)
+        unmapped = _split_unknown(attrs, result, content=gate)
         for key in _USAGE_KEYS:
             if key not in event:
                 continue
@@ -693,11 +758,10 @@ def ingest_otlp_json(
                 event[key] = count
                 continue
             # kept for the reader, but never presented as measured usage
-            _carry(key, event.pop(key), unmapped, withheld, result)
+            _carry(key, event.pop(key), unmapped, gate, result)
         if unmapped:
             event["otlp.unmapped"] = unmapped
-        if withheld:
-            event[WITHHELD_RECORD_KEY] = withheld
+        gate.attach(event)
 
         if kind == "tool":
             tool_name = attrs.get("gen_ai.tool.name")
@@ -786,15 +850,18 @@ def parse_otlp_protobuf(data: bytes) -> list[dict[str, Any]]:
 
 
 def ingest_otlp_protobuf(
-    data: bytes, *, content: ContentMode | str | None = None
+    data: bytes,
+    *,
+    content: ContentMode | str | None = None,
+    digest_key: bytes | None = None,
 ) -> GenAIIngestResult:
     """Map an OTLP/**protobuf** trace export to capsule events (ADR-0177).
 
     Binary sibling of :func:`ingest_otlp_json`; both converge on identical events
-    for the same spans, and *content* means the same. Requires the ``otlp``
-    extra (opentelemetry-proto).
+    for the same spans, and *content* and *digest_key* mean the same. Requires
+    the ``otlp`` extra (opentelemetry-proto).
     """
-    return ingest_otlp_json(_protobuf_to_payload(data), content=content)
+    return ingest_otlp_json(_protobuf_to_payload(data), content=content, digest_key=digest_key)
 
 
 # ── capsule writing ──────────────────────────────────────────────────────────
@@ -894,8 +961,13 @@ def write_ingest_capsule_finalized(
     if result.agent and result.agent.get("agent_name"):
         metadata["otlp.agent_name"] = bound_name(str(result.agent["agent_name"]))
     if result.content_mode is not None:
-        # What was kept of message content: "structure" (the default) or "full".
+        # What was kept of message content: "digest" (the default) or "full".
         metadata["otlp.content"] = str(result.content_mode)
+        # Digests compare only under the same key: record which key, or why none.
+        if result.content_key_id is not None:
+            metadata["otlp.content_key_id"] = str(result.content_key_id)
+        if result.content_digest_unavailable is not None:
+            metadata["otlp.content_digest_unavailable"] = str(result.content_digest_unavailable)
 
     # The spans ran elsewhere: the importing server's cwd is not where the run
     # happened, and recording it was false provenance that also leaked the server's

@@ -29,7 +29,13 @@ from novafabric.otel.genai_ingest import (
 )
 
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "otlp"
-EXPORTS = ["genai-traces-valid.json", "openinference-traces-valid.json"]
+# The last two are real producer output; see test_nemo_relay_interop.py.
+EXPORTS = [
+    "genai-traces-valid.json",
+    "openinference-traces-valid.json",
+    "nemo-relay-0.11.3/otlp-gen_ai.json",
+    "nemo-relay-0.11.3/otlp-openinference.json",
+]
 
 
 @pytest.fixture()
@@ -134,6 +140,21 @@ def test_tampered_ingest_capsule_fails(
 
     assert code == 1
     assert report["valid"] is False
+    assert report["capsule_binding_ok"] is False
+
+
+def test_rewriting_a_failed_relay_tool_as_success_fails_verification(
+    tmp_path: Path, seal_config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule, _ = _ingest("nemo-relay-0.11.3/otlp-gen_ai.json", tmp_path)
+    path = capsule / "tool-calls.jsonl"
+    original = path.read_text()
+    assert original.count('"status":"error"') == 1
+    path.write_text(original.replace('"status":"error"', '"status":"success"'))
+
+    code, report = _verify_offline(capsule, tmp_path, monkeypatch)
+
+    assert code == 1
     assert report["capsule_binding_ok"] is False
 
 

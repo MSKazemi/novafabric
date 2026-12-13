@@ -17,6 +17,37 @@ NO_DIFF_INCOMPLETE = (
 )
 
 
+def content_not_comparable_messages(report: DiffReport) -> list[str]:
+    """One sentence per paired call whose keyed content digests were not compared."""
+    messages: list[str] = []
+    for p in report.model_call_pairs:
+        if p.get("content_not_comparable"):
+            messages.append(
+                f"model call at span {_shown(p.get('span_id', '?'))}: content not "
+                f"comparable ({_shown(p['content_not_comparable'])})"
+            )
+    for p in report.tool_call_pairs:
+        if p.get("content_not_comparable"):
+            messages.append(
+                f"tool call {_shown(p.get('tool_name', '?'))}: content not "
+                f"comparable ({_shown(p['content_not_comparable'])})"
+            )
+    return messages
+
+
+def _no_diff_verdict(report: DiffReport) -> str:
+    """The verdict line when nothing differs among what was compared."""
+    if not report.is_complete:
+        return NO_DIFF_INCOMPLETE
+    count = report.content_not_comparable_count
+    if count:
+        return (
+            "No differences found in what could be compared; the content of "
+            f"{count} call(s) is not comparable."
+        )
+    return "No differences found."
+
+
 def malformed_line_messages(report: DiffReport) -> list[str]:
     """One sentence per record file with skipped malformed lines, A side first."""
     run_ids = {"a": _shown(report.run_a_id, PATH_LIMIT), "b": _shown(report.run_b_id, PATH_LIMIT)}
@@ -122,8 +153,14 @@ def format_text(report: DiffReport) -> str:
         for message in malformed:
             lines.append(f"  ! {message}")
 
+    not_comparable = content_not_comparable_messages(report)
+    if not_comparable:
+        lines.append("Content not compared (keyed digests):")
+        for message in not_comparable:
+            lines.append(f"  ? {message}")
+
     if not report.has_changes:
-        lines.append("No differences found." if report.is_complete else NO_DIFF_INCOMPLETE)
+        lines.append(_no_diff_verdict(report))
 
     return "\n".join(lines)
 
@@ -190,9 +227,12 @@ def format_github_annotations(report: DiffReport) -> str:
         f"::warning title=NovaFabric Diff::{_annotation_data(m[:1].upper() + m[1:])}"
         for m in malformed_line_messages(report)
     )
+    lines.extend(
+        f"::warning title=NovaFabric Diff::{_annotation_data(m[:1].upper() + m[1:])}"
+        for m in content_not_comparable_messages(report)
+    )
 
     if not report.has_changes:
-        verdict = "No differences found." if report.is_complete else NO_DIFF_INCOMPLETE
-        lines.append(f"::notice title=NovaFabric Diff::{verdict}")
+        lines.append(f"::notice title=NovaFabric Diff::{_no_diff_verdict(report)}")
 
     return "\n".join(lines)

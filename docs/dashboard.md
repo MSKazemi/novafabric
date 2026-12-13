@@ -2157,7 +2157,13 @@ result on any runner.
   `nova serve --experimental` from a `novafabric[serve]` install: it serves the bundle the job
   just built, over a throwaway home with two seeded captures, and walks Home, Runs, Evidence,
   Compliance, Dashboards and the other tabs, failing on any console error or HTTP error
-  response. In CI a missing interpreter fails that step instead of skipping it. The budget and
+  response. `tests/live/trust-export-verify.spec.ts` runs in the same step on its own
+  server with one sealed capture: it exports an Evidence Bundle through
+  `POST /api/evidence/{run_id}`, downloads it from the Evidence tab, and runs the Trust
+  Center's `nova verify <bundle>.zip` on it in a clean environment (expects exit 0), then
+  on a copy with one byte of `run-capsule/capsule.yaml` flipped (expects exit 1, and the
+  Evidence tab's Verify never shows *valid*). In CI a missing interpreter fails that step
+  instead of skipping it. The budget and
   proof-status specs:
   - `tests/e2e/browser-budget.spec.ts` uses a synthetic population of 100,000 runs
     and a 5,000-event capsule. It loads Runs pages up to the 500-run display limit

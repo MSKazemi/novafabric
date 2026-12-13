@@ -1801,7 +1801,7 @@ Exit codes (capsule and `name@version` asset diffs, [ADR-0303](./decisions.md)):
 |---|---|
 | `0` | The comparison was made and found no difference — or found one, but no gate flag was given (the diff only reports) |
 | `1` | The comparison was made and found a difference: `--assert-no-regressions` saw a changed, added or removed entry in any section (checked first), or `--assert-same-shape` saw a shape change. `1` means nothing else |
-| `2` | The comparison could not be made: a capsule ref that does not resolve, an unreadable capsule file or a malformed `capsule.yaml` or `env.lock` (with or without a gate flag; see below), an asset ref not in the registry, a usage error, `--environment` excluded a capsule, `--assert-same-shape` could not build a graph for either capsule or skipped a malformed graph-source line (fail closed, checked before the shape verdict), or `--assert-no-regressions` read a capsule with malformed record lines (checked before any difference; see below) |
+| `2` | The comparison could not be made: a capsule ref that does not resolve, an unreadable capsule file or a malformed `capsule.yaml` or `env.lock` (with or without a gate flag; see below), an asset ref not in the registry, a usage error, `--environment` excluded a capsule, `--assert-same-shape` could not build a graph for either capsule or skipped a malformed graph-source line (fail closed, checked before the shape verdict), or `--assert-no-regressions` read a capsule with malformed record lines (checked before any difference; see below) or, with no other difference, found keyed content digests that cannot be compared |
 | `3` | `--significance` only: a significant regression (SPRT `accept_h1`) |
 
 A gate that only needs "pass or fail" can test for non-zero; one that must tell "the runs
@@ -1934,6 +1934,15 @@ cannot compare: runs/run-02/env.lock: not valid YAML at line 2, column 1. Repair
 
 The same applies to a `model_calls.jsonl`, `tool_calls.jsonl` or `outputs/` file that cannot
 be read, and to an `outputs/` directory that cannot be listed.
+
+**Keyed content digests from OTLP ingest (works today).** An OTLP-ingested call whose content
+was withheld carries keyed digests instead (see the user guide's OTLP section). `nova diff`
+compares them only when both calls' digests use the same `key_id`: equal digests are unchanged,
+different digests are a change (aspect `content`). Digests from two installations (different
+`key_id`) or a missing digest establish neither, so the pair gets `content_not_comparable`
+with the reason, the JSON report counts them in `content_not_comparable`, the text verdict says
+"No differences found in what could be compared; the content of N call(s) is not comparable.",
+and `--assert-no-regressions` exits **`2`** when nothing else differs.
 
 A missing or empty file is still read as absent (older capsules lack fields). Unlike a
 malformed record line, which leaves the rest of the comparison meaningful, these files say
@@ -12009,7 +12018,7 @@ Valid levels: `minimal`, `standard` (default), `forensic`, `air_gapped`.
 | Level | Works today | Not implemented |
 |---|---|---|
 | `minimal` | Same behaviour as `standard`. | **Planned:** a metadata-only capture with no model IDs or tool names. The field allowlist exists in `policies/capture_level.py` but no capture path applies it. |
-| `standard` | Adapter, tool-hook and record-façade paths keep digests, not payloads. OTLP trace ingest on `nova serve` keeps span structure and withholds message content. | **Planned:** redacted model-call content. Wire-level model-call capture (`model-calls.jsonl`) stores full prompts and responses at this level, as at every level. |
+| `standard` | Adapter, tool-hook and record-façade paths keep digests, not payloads. OTLP trace ingest on `nova serve` keeps span structure and keyed digests and withholds message content. | **Planned:** redacted model-call content. Wire-level model-call capture (`model-calls.jsonl`) stores full prompts and responses at this level, as at every level. |
 | `forensic` | Adapter, tool-hook and record-façade paths also keep payloads (tool arguments and results, state dicts, document text), which mocked replay of those calls needs. OTLP trace ingest also stores message content. | — |
 | `air_gapped` | Same as `forensic`. | **Planned:** blocking external network calls. Nothing blocks them today. |
 

@@ -47,8 +47,13 @@ nova seal init --home "$NOVAFABRIC_HOME"
 ```
 
 Keep this environment for the signed demo. No timestamping service is required for
-local verification. To explicitly run without signature verification, set
-`SKIP_VERIFY=1`; this does not establish evidence integrity.
+local verification. Step 8 checks the seals only when **both** capsules were sealed at
+capture; otherwise it prints `NOT_EVALUATED`, which is not a pass. Set `REQUIRE_VERIFIED=1`
+to make the demo fail unless both seals were checked and passed, or `SKIP_VERIFY=1` to
+skip the check explicitly. A passing check shows the capsule is unchanged since sealing;
+a local signature is self-asserted, and it says nothing about whether the agent's
+decision was right or every operation was captured. Lineage is informational until
+consumed assets are registered.
 
 ### Run the automated demo
 

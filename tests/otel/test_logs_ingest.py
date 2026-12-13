@@ -186,11 +186,11 @@ class TestHygiene:
         assert row["attribute_keys"] == ["gen_ai.prompt"]
         assert "attributes" not in row and "text" not in row["body"]
         body = f"prompt text with {SECRET}".encode()
-        assert row["body"] == {
-            "type": "string",
-            "bytes": len(body),
-            "sha256": hashlib.sha256(body).hexdigest(),
-        }
+        assert set(row["body"]) == {"type", "bytes", "content_digest"}
+        assert row["body"]["type"] == "string" and row["body"]["bytes"] == len(body)
+        # Keyed digest, not the plain SHA-256 (tests/otel/test_otlp_logs_digest.py).
+        assert row["body"]["content_digest"]["alg"] == "hmac-sha256"
+        assert row["body"]["content_digest"]["digest"] != hashlib.sha256(body).hexdigest().upper()
 
     def test_opt_in_body_is_redacted_and_truncated(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

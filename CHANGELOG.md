@@ -11,7 +11,55 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+### Added
+
+- **Per-installation content digest key and keyed digest helper.**
+  `novafabric.capture.content_digest` creates one per-installation key at
+  `$NOVAFABRIC_HOME/content-digest.key` (32 random bytes, `0600`, created once even when several
+  server workers start together; never inside a capsule, Evidence Bundle or replay directory) and
+  computes HMAC-SHA-256 content digests with domain separation, as 64 uppercase hex characters
+  (the secret scan treats a bare lowercase 64-character hex string as a credential). An existing key
+  that is group- or world-readable, a link, or not 32 bytes is refused, never regenerated. Digests
+  are per installation and cannot be compared across installations. OTLP trace ingest writes them
+  (see Changed); native capture does not yet (planned). Works today.
+
+- **Audit record and start-up warning when OTLP ingest stores content.** When `nova serve`
+  starts with `NOVA_CAPTURE_LEVEL=forensic` or `air_gapped`, it logs one WARNING naming the level,
+  saying OTLP trace ingest will store message content, and how to stop it (unset the variable or
+  set it to `standard`, then restart). Each ingest at those levels that writes a capsule appends
+  one `otlp.ingest.content_stored` record to the dashboard audit log with the capsule id, the level,
+  the number of content values stored, the call counts and the outcome (`error` when finalization
+  failed or the write failed); it holds no content value or digest. Default-level ingests, refused
+  requests and payloads with no GenAI span append none. Upgrade note: capsules ingested earlier are
+  not modified; the user guide gives a read-only listing of those that have no
+  `metadata.otlp.content` key. The docs now also state that a digest is an equality oracle: anyone
+  who can ingest under the same installation key and read capsules can confirm a guessed value.
+  Works today.
+
 ### Changed
+
+- **Upgrade: OTLP logs sidecar records carry a keyed digest of the body (experimental, ADR-0293).**
+  New records written by `POST /api/otlp/v1/logs` store `body.content_digest` =
+  `{"alg": "hmac-sha256", "key_id", "digest"}` (HMAC-SHA-256 under the per-installation key at
+  `$NOVAFABRIC_HOME/content-digest.key`, domain `otlp.log.body`) in place of the plain
+  `body.sha256`, which is no longer written. Records already in the sidecar are not rewritten and
+  are still read by `read_log_records`. Digests are per installation and cannot be compared across
+  installations, and a plain `sha256` never matches a keyed digest of the same body. A digest is an
+  equality oracle for anyone who holds both the key and the sidecar. If the key cannot be read or
+  created, the record is still stored with `digest: null` and a fixed `reason`. What the sidecar
+  keeps of the body text is unchanged.
+
+- **Docs: MCP Registry checklist re-checked against the released `0.112.0` (#248, nothing submitted).** The
+  draft `server.json` validates against the `2025-12-11` schema with no errors; PyPI `0.112.0` carries the
+  `mcp-name` ownership marker; the PyPI release, the registry metadata, the GitHub Release and the server's
+  own `serverInfo.version` all say `0.112.0`; a clean install answers `initialize` over stdio and lists five
+  read-only tools. The items that need the owner (the client table re-run, the CI run link, the submit
+  decision) stay unchecked.
+
+- **BlackBox demo: step 8 no longer implies a proof it did not check (#287, #288).** `run_demo.sh` now checks
+  the seals only when both capsules were sealed at capture, prints `NOT_EVALUATED` otherwise instead of failing on a
+  missing seal, and `REQUIRE_VERIFIED=1` makes anything but two passing checks fail the demo. The summary prints a
+  `PROOF:` line and the lineage step says it is informational. New fake-CLI tests cover each case.
 
 - **Dashboard: the first-run sample mode fits a 390px screen (#265).** Below the `md` breakpoint its
   layout grid had an implicit auto column, so the 28rem minimum of the model- and tool-call tables
@@ -36,10 +84,25 @@ longer forwards the submitting shell's environment (ADR-0270).
   non-numeric `gen_ai.*`/`novafabric.*` values are not stored; each record describes them under
   `otlp.content_withheld`. To store content, set `NOVA_CAPTURE_LEVEL=forensic` (or `air_gapped`) on
   `nova serve` and restart it; no request can change this. Additive: the manifest records
-  `metadata.otlp.content` (`structure` or `full`), the response adds `content` and
+  `metadata.otlp.content` (`digest` or `full`; see the next entry), the response adds `content` and
   `content_fields_withheld`, and the Python API takes an optional `content=` argument. Content keys
   sent on a tool or agent span are now listed in `dropped_keys`, and span, tool and agent names are cut
   to 256 characters. Existing capsules are not changed. Works today.
+
+- **OTLP ingest records keyed digests for withheld content.** Each field described under
+  `otlp.content_withheld` now also carries `digest: {"alg": "hmac-sha256", "key_id", "digest"}`, an
+  HMAC-SHA-256 of the value under the per-installation key, so two records from one installation can
+  be compared without storing content. At `forensic`/`air_gapped` the same digests are listed under
+  `otlp.content_digests` beside the stored values. The default mode is now named `digest`:
+  `metadata.otlp.content` and the response's `content` say `digest` (was `structure`; the
+  `content="structure"` argument is replaced by `content="digest"`), and the manifest adds
+  `metadata.otlp.content_key_id`. The Python API takes an optional `digest_key=`. If the key cannot be
+  read or created, ingest still succeeds with content withheld: each `digest` is `null` with a reason
+  and the manifest records `metadata.otlp.content_digest_unavailable`; no unkeyed hash is written.
+  Digests are per installation: `nova diff` compares them only under one `key_id`, and otherwise marks
+  the call's content `content_not_comparable` (counted in the JSON report's `content_not_comparable`;
+  `--assert-no-regressions` exits 2 when nothing else differs) instead of reporting it unchanged.
+  Works today.
 
 - **Dashboard: per-action capability states (#283).** Export evidence, Export cart and server saved views
   are disabled, with the reason and the CLI equivalent, when the server's `/api/version` capability list
@@ -179,6 +242,12 @@ longer forwards the submitting shell's environment (ADR-0270).
   (`nova mcp serve`) stays the default and is unchanged.
 
 ### Fixed
+
+- **OTLP ingest keeps a model call that names its agent.** A span whose operation is `chat`
+  (or another model operation) was read as an agent span when it also carried
+  `gen_ai.agent.*`, so the capsule recorded no model call. Mastra sends that on every call.
+  Newly ingested capsules from such exporters now hold the model calls; message content is
+  kept only at `NOVA_CAPTURE_LEVEL=forensic` or `air_gapped`.
 
 - **`POST /api/compliance/export/{kind}` refuses a body key it does not know.** A misspelt
   optional key such as `partal` for `partial` was dropped without a word, so the export read as

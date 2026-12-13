@@ -1255,7 +1255,7 @@ explicitly with `NOVAFABRIC_AUDIT_LOG_PATH` (deployments put it on the data volu
 | `NOVAFABRIC_FAST_EMIT` | off unless `1` | Fast-emit mode inside the captured process |
 | `NOVAFABRIC_CAPTURE_STRICT` | off | Truthy (`1`/`true`/`yes`/`on`): refuse a capture that would overlap another in the same process (`ConcurrentCaptureRefused`) instead of producing a contended capsule (ADR-0224 OQ-2, works today, opt-in) |
 | `NOVAFABRIC_OTLP_LOG_DIR` | `$NOVAFABRIC_HOME/otlp-logs` | Experimental (ADR-0293): sidecar store for `POST /api/otlp/v1/logs`; outside every capsule, not sealed evidence — back it up separately |
-| `NOVAFABRIC_OTLP_LOGS_STORE_BODY` | off | Experimental: also store OTLP log body text and attribute values (secret-redacted, truncated); default stores metadata and a body SHA-256 only |
+| `NOVAFABRIC_OTLP_LOGS_STORE_BODY` | off | Experimental: also store OTLP log body text and attribute values (secret-redacted, truncated); default stores metadata and a keyed body digest only (HMAC-SHA-256 under `$NOVAFABRIC_HOME/content-digest.key`; records from earlier versions keep a plain `sha256`) |
 
 ### Other
 

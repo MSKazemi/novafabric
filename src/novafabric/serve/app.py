@@ -919,6 +919,13 @@ def create_app(
         except Exception:  # noqa: BLE001
             pass  # never block startup on a registry check failure
 
+        # One WARNING when NOVA_CAPTURE_LEVEL makes OTLP trace ingest store content.
+        from novafabric.serve.otlp_content_audit import (  # noqa: PLC0415
+            warn_if_ingest_stores_content,
+        )
+
+        warn_if_ingest_stores_content(logger)
+
         # ClickHouse: auto-apply schema migrations when URL is configured.
         if os.environ.get("NOVA_CLICKHOUSE_URL"):
             try:
@@ -3327,8 +3334,10 @@ def create_app(
 
     # ---------- OTLP GenAI ingest (NF-034, ADR-0098; experimental) ----------
 
-    @app.post("/api/otlp/v1/traces", dependencies=[Depends(verify_token)])
-    async def otlp_ingest_traces(request: Request) -> dict[str, Any]:
+    @app.post("/api/otlp/v1/traces")
+    async def otlp_ingest_traces(
+        request: Request, actor_fp: str = Depends(verify_token)
+    ) -> dict[str, Any]:
         """Ingest OTLP OTel GenAI spans into a run capsule (NF-034, experimental).
 
         Accepts an ExportTraceServiceRequest as OTLP/HTTP **JSON** (default), or as
@@ -3346,12 +3355,15 @@ def create_app(
         unsealed and is reported in ``finalization_error`` (still a 200: the data
         was written).
 
-        By default, OTLP ingest keeps span structure and withholds message
-        content (``content: "structure"``; the withheld fields are listed in
-        ``content_fields_withheld``). The server's ``NOVA_CAPTURE_LEVEL=forensic``
-        or ``air_gapped`` stores it (``content: "full"``); a request cannot change
-        this.
+        By default, OTLP ingest keeps span structure and keyed digests and
+        withholds message content (``content: "digest"``; the withheld fields are
+        listed in ``content_fields_withheld``). The server's
+        ``NOVA_CAPTURE_LEVEL=forensic`` or ``air_gapped`` stores it (``content:
+        "full"``); a request cannot change this. Each such ingest that writes a
+        capsule appends one ``otlp.ingest.content_stored`` dashboard audit record
+        (counts and ids, never content); a default ingest appends none.
         """
+        from novafabric.capture._ulid import new_ulid  # noqa: PLC0415
         from novafabric.otel import genai_ingest  # noqa: PLC0415
         from novafabric.otel.genai_ingest import (  # noqa: PLC0415
             CAPTURE_LEVEL,
@@ -3361,6 +3373,7 @@ def create_app(
             write_ingest_capsule_finalized,
         )
         from novafabric.serve.body_limits import read_body_capped  # noqa: PLC0415
+        from novafabric.serve.otlp_content_audit import record_content_stored  # noqa: PLC0415
 
         # Same 16 MiB bound as /api/otlp/v1/logs; read bounded, 413 past it.
         body = await read_body_capped(request, genai_ingest.MAX_OTLP_TRACES_BYTES)
@@ -3384,9 +3397,20 @@ def create_app(
                 "note": "no OTel GenAI spans in payload; no capsule written",
             }
 
-        # Scan + digest + optional seal (a TSA round trip) off the event loop.
-        cdir, finalized = await asyncio.to_thread(
-            write_ingest_capsule_finalized, result, capsule_dir
+        # Scan + digest + optional seal (a TSA round trip) off the event loop. The
+        # id is chosen here so a write that raises is still audited by capsule id.
+        run_id = new_ulid()
+        try:
+            cdir, finalized = await asyncio.to_thread(
+                write_ingest_capsule_finalized, result, capsule_dir, run_id=run_id
+            )
+        except Exception as exc:
+            record_content_stored(
+                result, capsule_id=run_id, actor_token_fp=actor_fp, write_error=exc
+            )
+            raise
+        record_content_stored(
+            result, capsule_id=cdir.name, actor_token_fp=actor_fp, finalized=finalized
         )
         response: dict[str, Any] = {
             "capsule_id": cdir.name,
@@ -3449,6 +3473,9 @@ def create_app(
             # Record lines the engine could not read, per side (ADR-0303 Am. 1):
             # non-zero means the comparison above is incomplete.
             response["skipped_malformed_lines"] = canonical["skipped_malformed_lines"]
+            # Paired calls whose keyed content digests could not be compared
+            # (another installation's key, or no digest): not "unchanged".
+            response["content_not_comparable"] = canonical["content_not_comparable"]
         return response
 
     # ---------- audit log ----------

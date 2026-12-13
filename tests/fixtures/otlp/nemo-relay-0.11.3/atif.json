@@ -1,0 +1,214 @@
+{
+ "agent": {
+  "model_name": "synthetic-model",
+  "name": "synthetic-agent",
+  "version": "1.0.0"
+ },
+ "final_metrics": {
+  "total_completion_tokens": 7,
+  "total_prompt_tokens": 12,
+  "total_steps": 2
+ },
+ "schema_version": "ATIF-v1.7",
+ "session_id": "synthetic-session-1",
+ "steps": [
+  {
+   "extra": {
+    "ancestry": {
+     "function_id": "00000000-0000-7000-8000-000000000003",
+     "function_name": "openai",
+     "parent_id": "00000000-0000-7000-8000-000000000002",
+     "parent_name": "synthetic-agent"
+    },
+    "llm_request": {
+     "messages": [
+      {
+       "content": "CANARY-PROMPT",
+       "role": "user"
+      }
+     ],
+     "model": "synthetic-model"
+    }
+   },
+   "message": "CANARY-PROMPT",
+   "source": "user",
+   "step_id": 1,
+   "timestamp": "2026-01-01T00:00:00.000000+00:00"
+  },
+  {
+   "extra": {
+    "ancestry": {
+     "function_id": "00000000-0000-7000-8000-000000000003",
+     "function_name": "openai",
+     "parent_id": "00000000-0000-7000-8000-000000000002",
+     "parent_name": "synthetic-agent"
+    },
+    "invocation": {
+     "end_timestamp": 1767225600.001,
+     "framework": "nemo_relay",
+     "invocation_id": "00000000-0000-7000-8000-000000000003",
+     "start_timestamp": 1767225600.0,
+     "status": "completed"
+    },
+    "llm_response": {
+     "choices": [
+      {
+       "finish_reason": "tool_calls",
+       "index": 0,
+       "message": {
+        "content": "CANARY-RESPONSE",
+        "role": "assistant",
+        "tool_calls": [
+         {
+          "function": {
+           "arguments": "{\"q\": \"CANARY-REQUESTED-ARGS\"}",
+           "name": "read_metrics"
+          },
+          "id": "call-ok",
+          "type": "function"
+         },
+         {
+          "function": {
+           "arguments": "{\"q\": \"CANARY-REQUESTED-ARGS\"}",
+           "name": "search_logs"
+          },
+          "id": "call-fail",
+          "type": "function"
+         },
+         {
+          "function": {
+           "arguments": "{\"q\": \"CANARY-REQUESTED-ARGS\"}",
+           "name": "delete_volume"
+          },
+          "id": "call-denied",
+          "type": "function"
+         },
+         {
+          "function": {
+           "arguments": "{\"q\": \"CANARY-REQUESTED-ARGS\"}",
+           "name": "restart_node"
+          },
+          "id": "call-never",
+          "type": "function"
+         }
+        ]
+       }
+      }
+     ],
+     "id": "resp-1",
+     "model": "synthetic-model",
+     "object": "chat.completion",
+     "usage": {
+      "completion_tokens": 7,
+      "prompt_tokens": 12,
+      "total_tokens": 19
+     }
+    },
+    "tool_ancestry": [
+     {
+      "function_id": "00000000-0000-7000-8000-000000000005",
+      "function_name": "read_metrics",
+      "parent_id": "00000000-0000-7000-8000-000000000002",
+      "parent_name": "synthetic-agent"
+     },
+     {
+      "function_id": "00000000-0000-7000-8000-000000000007",
+      "function_name": "search_logs",
+      "parent_id": "00000000-0000-7000-8000-000000000002",
+      "parent_name": "synthetic-agent"
+     }
+    ],
+    "tool_invocations": [
+     {
+      "end_timestamp": 1767225600.003,
+      "framework": "nemo_relay",
+      "invocation_id": "call-ok",
+      "start_timestamp": 1767225600.002,
+      "status": "completed"
+     },
+     {
+      "end_timestamp": 1767225600.005,
+      "framework": "nemo_relay",
+      "invocation_id": "call-fail",
+      "start_timestamp": 1767225600.004,
+      "status": "completed"
+     }
+    ]
+   },
+   "llm_call_count": 1,
+   "message": "CANARY-RESPONSE",
+   "metrics": {
+    "completion_tokens": 7,
+    "extra": {
+     "total_tokens": 19
+    },
+    "prompt_tokens": 12
+   },
+   "model_name": "synthetic-model",
+   "observation": {
+    "results": [
+     {
+      "extra": {
+       "event_name": "read_metrics",
+       "event_uuid": "00000000-0000-7000-8000-000000000005",
+       "metadata": {
+        "otel.status_code": "OK"
+       },
+       "parent_event_uuid": "00000000-0000-7000-8000-000000000002",
+       "tool_result": {
+        "value": "CANARY-RESULT"
+       }
+      },
+      "source_call_id": "call-ok"
+     }
+    ]
+   },
+   "source": "agent",
+   "step_id": 2,
+   "timestamp": "2026-01-01T00:00:00.001000+00:00",
+   "tool_calls": [
+    {
+     "arguments": {
+      "q": "CANARY-REQUESTED-ARGS"
+     },
+     "function_name": "read_metrics",
+     "tool_call_id": "call-ok"
+    },
+    {
+     "arguments": {
+      "q": "CANARY-REQUESTED-ARGS"
+     },
+     "function_name": "search_logs",
+     "tool_call_id": "call-fail"
+    },
+    {
+     "arguments": {
+      "q": "CANARY-REQUESTED-ARGS"
+     },
+     "function_name": "delete_volume",
+     "tool_call_id": "call-denied"
+    },
+    {
+     "arguments": {
+      "q": "CANARY-REQUESTED-ARGS"
+     },
+     "function_name": "restart_node",
+     "tool_call_id": "call-never"
+    },
+    {
+     "arguments": {
+      "q": "CANARY-ARGS"
+     },
+     "extra": {
+      "event_name": "tail_stream",
+      "event_uuid": "00000000-0000-7000-8000-000000000011",
+      "parent_event_uuid": "00000000-0000-7000-8000-000000000002"
+     },
+     "function_name": "tail_stream",
+     "tool_call_id": "call-open"
+    }
+   ]
+  }
+ ],
+ "trajectory_id": "synthetic-session-1"
+}

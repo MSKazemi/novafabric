@@ -151,7 +151,7 @@ default worker count). Each browser test
 first asserts that its view rendered, so an error fallback or a loading state cannot pass. The job
 then installs `novafabric[serve]` (`uv sync --frozen --no-dev --extra serve`), builds with
 `npm run build:dashboard` so the package serves this commit's bundle, and runs the live smoke
-(`ui/dashboard/tests/live/serve-smoke.spec.ts`, 8 tests, about a minute) against a real
+(`ui/dashboard/tests/live/*.spec.ts`: the serve smoke spec plus the Trust Center export-and-verify spec, 12 tests, about a minute) against a real
 `nova serve --experimental` over a throwaway home; `NOVA_E2E_REQUIRED=1` makes a missing
 interpreter fail the step instead of skipping it. The server's output, with every `token=` and
 `ticket=` value redacted, lands in the artifact as `live/nova-serve.log`. The vitest

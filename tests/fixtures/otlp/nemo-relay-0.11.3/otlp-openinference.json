@@ -1,0 +1,1139 @@
+{
+ "resourceSpans": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "unknown_service:python3.12"
+      }
+     },
+     {
+      "key": "telemetry.sdk.language",
+      "value": {
+       "stringValue": "rust"
+      }
+     },
+     {
+      "key": "telemetry.sdk.name",
+      "value": {
+       "stringValue": "opentelemetry"
+      }
+     },
+     {
+      "key": "telemetry.sdk.version",
+      "value": {
+       "stringValue": "0.33.1"
+      }
+     }
+    ],
+    "droppedAttributesCount": 0,
+    "entityRefs": []
+   },
+   "schemaUrl": "",
+   "scopeSpans": [
+    {
+     "schemaUrl": "",
+     "scope": {
+      "attributes": [],
+      "droppedAttributesCount": 0,
+      "name": "opentelemetry",
+      "version": ""
+     },
+     "spans": [
+      {
+       "attributes": [
+        {
+         "key": "input.mime_type",
+         "value": {
+          "stringValue": "text/plain"
+         }
+        },
+        {
+         "key": "input.value",
+         "value": {
+          "stringValue": "user: CANARY-PROMPT"
+         }
+        },
+        {
+         "key": "llm.finish_reason",
+         "value": {
+          "stringValue": "tool_use"
+         }
+        },
+        {
+         "key": "llm.input_messages.0.message.content",
+         "value": {
+          "stringValue": "CANARY-PROMPT"
+         }
+        },
+        {
+         "key": "llm.input_messages.0.message.role",
+         "value": {
+          "stringValue": "user"
+         }
+        },
+        {
+         "key": "llm.model_name",
+         "value": {
+          "stringValue": "synthetic-model"
+         }
+        },
+        {
+         "key": "llm.output_messages.0.message.content",
+         "value": {
+          "stringValue": "CANARY-RESPONSE"
+         }
+        },
+        {
+         "key": "llm.output_messages.0.message.role",
+         "value": {
+          "stringValue": "assistant"
+         }
+        },
+        {
+         "key": "llm.output_messages.0.message.tool_calls.0.tool_call.function.arguments",
+         "value": {
+          "stringValue": "{\"q\":\"CANARY-REQUESTED-ARGS\"}"
+         }
+        },
+        {
+         "key": "llm.output_messages.0.message.tool_calls.0.tool_call.function.name",
+         "value": {
+          "stringValue": "read_metrics"
+         }
+        },
+        {
+         "key": "llm.output_messages.0.message.tool_calls.0.tool_call.id",
+         "value": {
+          "stringValue": "call-ok"
+         }
+        },
+        {
+         "key": "llm.output_messages.0.message.tool_calls.1.tool_call.function.arguments",
+         "value": {
+          "stringValue": "{\"q\":\"CANARY-REQUESTED-ARGS\"}"
+         }
+        },
+        {
+         "key": "llm.output_messages.0.message.tool_calls.1.tool_call.function.name",
+         "value": {
+          "stringValue": "search_logs"
+         }
+        },
+        {
+         "key": "llm.output_messages.0.message.tool_calls.1.tool_call.id",
+         "value": {
+          "stringValue": "call-fail"
+         }
+        },
+        {
+         "key": "llm.output_messages.0.message.tool_calls.2.tool_call.function.arguments",
+         "value": {
+          "stringValue": "{\"q\":\"CANARY-REQUESTED-ARGS\"}"
+         }
+        },
+        {
+         "key": "llm.output_messages.0.message.tool_calls.2.tool_call.function.name",
+         "value": {
+          "stringValue": "delete_volume"
+         }
+        },
+        {
+         "key": "llm.output_messages.0.message.tool_calls.2.tool_call.id",
+         "value": {
+          "stringValue": "call-denied"
+         }
+        },
+        {
+         "key": "llm.output_messages.0.message.tool_calls.3.tool_call.function.arguments",
+         "value": {
+          "stringValue": "{\"q\":\"CANARY-REQUESTED-ARGS\"}"
+         }
+        },
+        {
+         "key": "llm.output_messages.0.message.tool_calls.3.tool_call.function.name",
+         "value": {
+          "stringValue": "restart_node"
+         }
+        },
+        {
+         "key": "llm.output_messages.0.message.tool_calls.3.tool_call.id",
+         "value": {
+          "stringValue": "call-never"
+         }
+        },
+        {
+         "key": "llm.token_count.completion",
+         "value": {
+          "intValue": "7"
+         }
+        },
+        {
+         "key": "llm.token_count.prompt",
+         "value": {
+          "intValue": "12"
+         }
+        },
+        {
+         "key": "llm.token_count.total",
+         "value": {
+          "intValue": "19"
+         }
+        },
+        {
+         "key": "metadata",
+         "value": {
+          "stringValue": "{\"otel.status_code\":\"OK\"}"
+         }
+        },
+        {
+         "key": "nemo_relay.end.data.choices",
+         "value": {
+          "stringValue": "[{\"finish_reason\":\"tool_calls\",\"index\":0,\"message\":{\"content\":\"CANARY-RESPONSE\",\"role\":\"assistant\",\"tool_calls\":[{\"function\":{\"arguments\":\"{\\\"q\\\": \\\"CANARY-REQUESTED-ARGS\\\"}\",\"name\":\"read_metrics\"},\"id\":\"call-ok\",\"type\":\"function\"},{\"function\":{\"arguments\":\"{\\\"q\\\": \\\"CANARY-REQUESTED-ARGS\\\"}\",\"name\":\"search_logs\"},\"id\":\"call-fail\",\"type\":\"function\"},{\"function\":{\"arguments\":\"{\\\"q\\\": \\\"CANARY-REQUESTED-ARGS\\\"}\",\"name\":\"delete_volume\"},\"id\":\"call-denied\",\"type\":\"function\"},{\"function\":{\"arguments\":\"{\\\"q\\\": \\\"CANARY-REQUESTED-ARGS\\\"}\",\"name\":\"restart_node\"},\"id\":\"call-never\",\"type\":\"function\"}]}}]"
+         }
+        },
+        {
+         "key": "nemo_relay.end.data.id",
+         "value": {
+          "stringValue": "resp-1"
+         }
+        },
+        {
+         "key": "nemo_relay.end.data.model",
+         "value": {
+          "stringValue": "synthetic-model"
+         }
+        },
+        {
+         "key": "nemo_relay.end.data.object",
+         "value": {
+          "stringValue": "chat.completion"
+         }
+        },
+        {
+         "key": "nemo_relay.end.data.usage",
+         "value": {
+          "stringValue": "{\"completion_tokens\":7,\"prompt_tokens\":12,\"total_tokens\":19}"
+         }
+        },
+        {
+         "key": "nemo_relay.end.output.choices",
+         "value": {
+          "stringValue": "[{\"finish_reason\":\"tool_calls\",\"index\":0,\"message\":{\"content\":\"CANARY-RESPONSE\",\"role\":\"assistant\",\"tool_calls\":[{\"function\":{\"arguments\":\"{\\\"q\\\": \\\"CANARY-REQUESTED-ARGS\\\"}\",\"name\":\"read_metrics\"},\"id\":\"call-ok\",\"type\":\"function\"},{\"function\":{\"arguments\":\"{\\\"q\\\": \\\"CANARY-REQUESTED-ARGS\\\"}\",\"name\":\"search_logs\"},\"id\":\"call-fail\",\"type\":\"function\"},{\"function\":{\"arguments\":\"{\\\"q\\\": \\\"CANARY-REQUESTED-ARGS\\\"}\",\"name\":\"delete_volume\"},\"id\":\"call-denied\",\"type\":\"function\"},{\"function\":{\"arguments\":\"{\\\"q\\\": \\\"CANARY-REQUESTED-ARGS\\\"}\",\"name\":\"restart_node\"},\"id\":\"call-never\",\"type\":\"function\"}]}}]"
+         }
+        },
+        {
+         "key": "nemo_relay.end.output.id",
+         "value": {
+          "stringValue": "resp-1"
+         }
+        },
+        {
+         "key": "nemo_relay.end.output.model",
+         "value": {
+          "stringValue": "synthetic-model"
+         }
+        },
+        {
+         "key": "nemo_relay.end.output.object",
+         "value": {
+          "stringValue": "chat.completion"
+         }
+        },
+        {
+         "key": "nemo_relay.end.output.usage",
+         "value": {
+          "stringValue": "{\"completion_tokens\":7,\"prompt_tokens\":12,\"total_tokens\":19}"
+         }
+        },
+        {
+         "key": "nemo_relay.parent_uuid",
+         "value": {
+          "stringValue": "00000000-0000-7000-8000-000000000002"
+         }
+        },
+        {
+         "key": "nemo_relay.scope_type",
+         "value": {
+          "stringValue": "llm"
+         }
+        },
+        {
+         "key": "nemo_relay.uuid",
+         "value": {
+          "stringValue": "00000000-0000-7000-8000-000000000003"
+         }
+        },
+        {
+         "key": "openinference.metadata.otel.status_code",
+         "value": {
+          "stringValue": "OK"
+         }
+        },
+        {
+         "key": "openinference.span.kind",
+         "value": {
+          "stringValue": "LLM"
+         }
+        },
+        {
+         "key": "output.mime_type",
+         "value": {
+          "stringValue": "text/plain"
+         }
+        },
+        {
+         "key": "output.value",
+         "value": {
+          "stringValue": "CANARY-RESPONSE\nRequested tools: read_metrics, search_logs, delete_volume, restart_node"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "droppedEventsCount": 0,
+       "droppedLinksCount": 0,
+       "endTimeUnixNano": "1767225600002000000",
+       "events": [],
+       "flags": 257,
+       "kind": 3,
+       "links": [],
+       "name": "openai",
+       "parentSpanId": "0000000000000002",
+       "spanId": "0000000000000001",
+       "startTimeUnixNano": "1767225600001000000",
+       "status": {
+        "code": 1,
+        "message": ""
+       },
+       "traceId": "00000000000000000000000000000001",
+       "traceState": ""
+      },
+      {
+       "attributes": [
+        {
+         "key": "input.mime_type",
+         "value": {
+          "stringValue": "application/json"
+         }
+        },
+        {
+         "key": "input.value",
+         "value": {
+          "stringValue": "{\"kind\":\"tool_conditional_execution\",\"target_name\":\"read_metrics\"}"
+         }
+        },
+        {
+         "key": "nemo_relay.end.data.allowed",
+         "value": {
+          "boolValue": true
+         }
+        },
+        {
+         "key": "nemo_relay.end.data.rejected",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "nemo_relay.end.output.allowed",
+         "value": {
+          "boolValue": true
+         }
+        },
+        {
+         "key": "nemo_relay.end.output.rejected",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "nemo_relay.handle_attributes",
+         "value": {
+          "stringValue": "[]"
+         }
+        },
+        {
+         "key": "nemo_relay.parent_uuid",
+         "value": {
+          "stringValue": "00000000-0000-7000-8000-000000000002"
+         }
+        },
+        {
+         "key": "nemo_relay.scope_type",
+         "value": {
+          "stringValue": "guardrail"
+         }
+        },
+        {
+         "key": "nemo_relay.start.data.kind",
+         "value": {
+          "stringValue": "tool_conditional_execution"
+         }
+        },
+        {
+         "key": "nemo_relay.start.data.target_name",
+         "value": {
+          "stringValue": "read_metrics"
+         }
+        },
+        {
+         "key": "nemo_relay.start.input.kind",
+         "value": {
+          "stringValue": "tool_conditional_execution"
+         }
+        },
+        {
+         "key": "nemo_relay.start.input.target_name",
+         "value": {
+          "stringValue": "read_metrics"
+         }
+        },
+        {
+         "key": "nemo_relay.uuid",
+         "value": {
+          "stringValue": "00000000-0000-7000-8000-000000000004"
+         }
+        },
+        {
+         "key": "openinference.span.kind",
+         "value": {
+          "stringValue": "GUARDRAIL"
+         }
+        },
+        {
+         "key": "output.mime_type",
+         "value": {
+          "stringValue": "application/json"
+         }
+        },
+        {
+         "key": "output.value",
+         "value": {
+          "stringValue": "{\"allowed\":true,\"rejected\":false}"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "droppedEventsCount": 0,
+       "droppedLinksCount": 0,
+       "endTimeUnixNano": "1767225600004000000",
+       "events": [],
+       "flags": 257,
+       "kind": 1,
+       "links": [],
+       "name": "deny-delete",
+       "parentSpanId": "0000000000000002",
+       "spanId": "0000000000000003",
+       "startTimeUnixNano": "1767225600003000000",
+       "status": {
+        "code": 0,
+        "message": ""
+       },
+       "traceId": "00000000000000000000000000000001",
+       "traceState": ""
+      },
+      {
+       "attributes": [
+        {
+         "key": "input.mime_type",
+         "value": {
+          "stringValue": "application/json"
+         }
+        },
+        {
+         "key": "input.value",
+         "value": {
+          "stringValue": "{\"q\":\"CANARY-ARGS\"}"
+         }
+        },
+        {
+         "key": "metadata",
+         "value": {
+          "stringValue": "{\"otel.status_code\":\"OK\"}"
+         }
+        },
+        {
+         "key": "nemo_relay.end.data.value",
+         "value": {
+          "stringValue": "CANARY-RESULT"
+         }
+        },
+        {
+         "key": "nemo_relay.end.output.value",
+         "value": {
+          "stringValue": "CANARY-RESULT"
+         }
+        },
+        {
+         "key": "nemo_relay.handle_attributes",
+         "value": {
+          "stringValue": "[]"
+         }
+        },
+        {
+         "key": "nemo_relay.parent_uuid",
+         "value": {
+          "stringValue": "00000000-0000-7000-8000-000000000002"
+         }
+        },
+        {
+         "key": "nemo_relay.scope_type",
+         "value": {
+          "stringValue": "tool"
+         }
+        },
+        {
+         "key": "nemo_relay.start.data.q",
+         "value": {
+          "stringValue": "CANARY-ARGS"
+         }
+        },
+        {
+         "key": "nemo_relay.start.input.q",
+         "value": {
+          "stringValue": "CANARY-ARGS"
+         }
+        },
+        {
+         "key": "nemo_relay.uuid",
+         "value": {
+          "stringValue": "00000000-0000-7000-8000-000000000005"
+         }
+        },
+        {
+         "key": "openinference.metadata.otel.status_code",
+         "value": {
+          "stringValue": "OK"
+         }
+        },
+        {
+         "key": "openinference.span.kind",
+         "value": {
+          "stringValue": "TOOL"
+         }
+        },
+        {
+         "key": "output.mime_type",
+         "value": {
+          "stringValue": "application/json"
+         }
+        },
+        {
+         "key": "output.value",
+         "value": {
+          "stringValue": "{\"value\":\"CANARY-RESULT\"}"
+         }
+        },
+        {
+         "key": "tool.name",
+         "value": {
+          "stringValue": "read_metrics"
+         }
+        },
+        {
+         "key": "tool.parameters",
+         "value": {
+          "stringValue": "{\"q\":\"CANARY-ARGS\"}"
+         }
+        },
+        {
+         "key": "tool_call.function.arguments",
+         "value": {
+          "stringValue": "{\"q\":\"CANARY-ARGS\"}"
+         }
+        },
+        {
+         "key": "tool_call.function.name",
+         "value": {
+          "stringValue": "read_metrics"
+         }
+        },
+        {
+         "key": "tool_call.id",
+         "value": {
+          "stringValue": "call-ok"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "droppedEventsCount": 0,
+       "droppedLinksCount": 0,
+       "endTimeUnixNano": "1767225600006000000",
+       "events": [],
+       "flags": 257,
+       "kind": 3,
+       "links": [],
+       "name": "read_metrics",
+       "parentSpanId": "0000000000000002",
+       "spanId": "0000000000000004",
+       "startTimeUnixNano": "1767225600005000000",
+       "status": {
+        "code": 1,
+        "message": ""
+       },
+       "traceId": "00000000000000000000000000000001",
+       "traceState": ""
+      },
+      {
+       "attributes": [
+        {
+         "key": "input.mime_type",
+         "value": {
+          "stringValue": "application/json"
+         }
+        },
+        {
+         "key": "input.value",
+         "value": {
+          "stringValue": "{\"kind\":\"tool_conditional_execution\",\"target_name\":\"search_logs\"}"
+         }
+        },
+        {
+         "key": "nemo_relay.end.data.allowed",
+         "value": {
+          "boolValue": true
+         }
+        },
+        {
+         "key": "nemo_relay.end.data.rejected",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "nemo_relay.end.output.allowed",
+         "value": {
+          "boolValue": true
+         }
+        },
+        {
+         "key": "nemo_relay.end.output.rejected",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "nemo_relay.handle_attributes",
+         "value": {
+          "stringValue": "[]"
+         }
+        },
+        {
+         "key": "nemo_relay.parent_uuid",
+         "value": {
+          "stringValue": "00000000-0000-7000-8000-000000000002"
+         }
+        },
+        {
+         "key": "nemo_relay.scope_type",
+         "value": {
+          "stringValue": "guardrail"
+         }
+        },
+        {
+         "key": "nemo_relay.start.data.kind",
+         "value": {
+          "stringValue": "tool_conditional_execution"
+         }
+        },
+        {
+         "key": "nemo_relay.start.data.target_name",
+         "value": {
+          "stringValue": "search_logs"
+         }
+        },
+        {
+         "key": "nemo_relay.start.input.kind",
+         "value": {
+          "stringValue": "tool_conditional_execution"
+         }
+        },
+        {
+         "key": "nemo_relay.start.input.target_name",
+         "value": {
+          "stringValue": "search_logs"
+         }
+        },
+        {
+         "key": "nemo_relay.uuid",
+         "value": {
+          "stringValue": "00000000-0000-7000-8000-000000000006"
+         }
+        },
+        {
+         "key": "openinference.span.kind",
+         "value": {
+          "stringValue": "GUARDRAIL"
+         }
+        },
+        {
+         "key": "output.mime_type",
+         "value": {
+          "stringValue": "application/json"
+         }
+        },
+        {
+         "key": "output.value",
+         "value": {
+          "stringValue": "{\"allowed\":true,\"rejected\":false}"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "droppedEventsCount": 0,
+       "droppedLinksCount": 0,
+       "endTimeUnixNano": "1767225600008000000",
+       "events": [],
+       "flags": 257,
+       "kind": 1,
+       "links": [],
+       "name": "deny-delete",
+       "parentSpanId": "0000000000000002",
+       "spanId": "0000000000000005",
+       "startTimeUnixNano": "1767225600007000000",
+       "status": {
+        "code": 0,
+        "message": ""
+       },
+       "traceId": "00000000000000000000000000000001",
+       "traceState": ""
+      },
+      {
+       "attributes": [
+        {
+         "key": "input.mime_type",
+         "value": {
+          "stringValue": "application/json"
+         }
+        },
+        {
+         "key": "input.value",
+         "value": {
+          "stringValue": "{\"q\":\"CANARY-ARGS\"}"
+         }
+        },
+        {
+         "key": "metadata",
+         "value": {
+          "stringValue": "{\"error.type\":\"internal_error\",\"exception.type\":\"ValueError\",\"otel.status_code\":\"ERROR\",\"otel.status_description\":\"internal error: ValueError: CANARY-ERRORTEXT\"}"
+         }
+        },
+        {
+         "key": "nemo_relay.handle_attributes",
+         "value": {
+          "stringValue": "[]"
+         }
+        },
+        {
+         "key": "nemo_relay.parent_uuid",
+         "value": {
+          "stringValue": "00000000-0000-7000-8000-000000000002"
+         }
+        },
+        {
+         "key": "nemo_relay.scope_type",
+         "value": {
+          "stringValue": "tool"
+         }
+        },
+        {
+         "key": "nemo_relay.start.data.q",
+         "value": {
+          "stringValue": "CANARY-ARGS"
+         }
+        },
+        {
+         "key": "nemo_relay.start.input.q",
+         "value": {
+          "stringValue": "CANARY-ARGS"
+         }
+        },
+        {
+         "key": "nemo_relay.uuid",
+         "value": {
+          "stringValue": "00000000-0000-7000-8000-000000000007"
+         }
+        },
+        {
+         "key": "openinference.metadata.error.type",
+         "value": {
+          "stringValue": "internal_error"
+         }
+        },
+        {
+         "key": "openinference.metadata.exception.type",
+         "value": {
+          "stringValue": "ValueError"
+         }
+        },
+        {
+         "key": "openinference.metadata.otel.status_code",
+         "value": {
+          "stringValue": "ERROR"
+         }
+        },
+        {
+         "key": "openinference.metadata.otel.status_description",
+         "value": {
+          "stringValue": "internal error: ValueError: CANARY-ERRORTEXT"
+         }
+        },
+        {
+         "key": "openinference.span.kind",
+         "value": {
+          "stringValue": "TOOL"
+         }
+        },
+        {
+         "key": "tool.name",
+         "value": {
+          "stringValue": "search_logs"
+         }
+        },
+        {
+         "key": "tool.parameters",
+         "value": {
+          "stringValue": "{\"q\":\"CANARY-ARGS\"}"
+         }
+        },
+        {
+         "key": "tool_call.function.arguments",
+         "value": {
+          "stringValue": "{\"q\":\"CANARY-ARGS\"}"
+         }
+        },
+        {
+         "key": "tool_call.function.name",
+         "value": {
+          "stringValue": "search_logs"
+         }
+        },
+        {
+         "key": "tool_call.id",
+         "value": {
+          "stringValue": "call-fail"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "droppedEventsCount": 0,
+       "droppedLinksCount": 0,
+       "endTimeUnixNano": "1767225600010000000",
+       "events": [
+        {
+         "attributes": [
+          {
+           "key": "exception.type",
+           "value": {
+            "stringValue": "ValueError"
+           }
+          }
+         ],
+         "droppedAttributesCount": 0,
+         "name": "exception",
+         "timeUnixNano": "1767225600010000000"
+        }
+       ],
+       "flags": 257,
+       "kind": 3,
+       "links": [],
+       "name": "search_logs",
+       "parentSpanId": "0000000000000002",
+       "spanId": "0000000000000006",
+       "startTimeUnixNano": "1767225600009000000",
+       "status": {
+        "code": 2,
+        "message": "internal error: ValueError: CANARY-ERRORTEXT"
+       },
+       "traceId": "00000000000000000000000000000001",
+       "traceState": ""
+      },
+      {
+       "attributes": [
+        {
+         "key": "input.mime_type",
+         "value": {
+          "stringValue": "application/json"
+         }
+        },
+        {
+         "key": "input.value",
+         "value": {
+          "stringValue": "{\"kind\":\"tool_conditional_execution\",\"target_name\":\"delete_volume\"}"
+         }
+        },
+        {
+         "key": "nemo_relay.end.data.allowed",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "nemo_relay.end.data.rejected",
+         "value": {
+          "boolValue": true
+         }
+        },
+        {
+         "key": "nemo_relay.end.data.rejection_reason",
+         "value": {
+          "stringValue": "CANARY-DENYREASON"
+         }
+        },
+        {
+         "key": "nemo_relay.end.output.allowed",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "nemo_relay.end.output.rejected",
+         "value": {
+          "boolValue": true
+         }
+        },
+        {
+         "key": "nemo_relay.end.output.rejection_reason",
+         "value": {
+          "stringValue": "CANARY-DENYREASON"
+         }
+        },
+        {
+         "key": "nemo_relay.handle_attributes",
+         "value": {
+          "stringValue": "[]"
+         }
+        },
+        {
+         "key": "nemo_relay.parent_uuid",
+         "value": {
+          "stringValue": "00000000-0000-7000-8000-000000000002"
+         }
+        },
+        {
+         "key": "nemo_relay.scope_type",
+         "value": {
+          "stringValue": "guardrail"
+         }
+        },
+        {
+         "key": "nemo_relay.start.data.kind",
+         "value": {
+          "stringValue": "tool_conditional_execution"
+         }
+        },
+        {
+         "key": "nemo_relay.start.data.target_name",
+         "value": {
+          "stringValue": "delete_volume"
+         }
+        },
+        {
+         "key": "nemo_relay.start.input.kind",
+         "value": {
+          "stringValue": "tool_conditional_execution"
+         }
+        },
+        {
+         "key": "nemo_relay.start.input.target_name",
+         "value": {
+          "stringValue": "delete_volume"
+         }
+        },
+        {
+         "key": "nemo_relay.uuid",
+         "value": {
+          "stringValue": "00000000-0000-7000-8000-000000000008"
+         }
+        },
+        {
+         "key": "openinference.span.kind",
+         "value": {
+          "stringValue": "GUARDRAIL"
+         }
+        },
+        {
+         "key": "output.mime_type",
+         "value": {
+          "stringValue": "application/json"
+         }
+        },
+        {
+         "key": "output.value",
+         "value": {
+          "stringValue": "{\"allowed\":false,\"rejected\":true,\"rejection_reason\":\"CANARY-DENYREASON\"}"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "droppedEventsCount": 0,
+       "droppedLinksCount": 0,
+       "endTimeUnixNano": "1767225600012000000",
+       "events": [],
+       "flags": 257,
+       "kind": 1,
+       "links": [],
+       "name": "deny-delete",
+       "parentSpanId": "0000000000000002",
+       "spanId": "0000000000000007",
+       "startTimeUnixNano": "1767225600011000000",
+       "status": {
+        "code": 0,
+        "message": ""
+       },
+       "traceId": "00000000000000000000000000000001",
+       "traceState": ""
+      },
+      {
+       "attributes": [
+        {
+         "key": "metadata",
+         "value": {
+          "stringValue": "{\"note\":\"CANARY-META\"}"
+         }
+        },
+        {
+         "key": "metadata",
+         "value": {
+          "stringValue": "{\"note\":\"CANARY-META\",\"otel.status_code\":\"OK\"}"
+         }
+        },
+        {
+         "key": "nemo_relay.handle_attributes",
+         "value": {
+          "stringValue": "[]"
+         }
+        },
+        {
+         "key": "nemo_relay.parent_uuid",
+         "value": {
+          "stringValue": "00000000-0000-7000-8000-000000000001"
+         }
+        },
+        {
+         "key": "nemo_relay.scope_type",
+         "value": {
+          "stringValue": "agent"
+         }
+        },
+        {
+         "key": "nemo_relay.session.instance_id",
+         "value": {
+          "stringValue": "00000000-0000-7000-8000-000000000002"
+         }
+        },
+        {
+         "key": "nemo_relay.uuid",
+         "value": {
+          "stringValue": "00000000-0000-7000-8000-000000000002"
+         }
+        },
+        {
+         "key": "openinference.metadata.note",
+         "value": {
+          "stringValue": "CANARY-META"
+         }
+        },
+        {
+         "key": "openinference.metadata.note",
+         "value": {
+          "stringValue": "CANARY-META"
+         }
+        },
+        {
+         "key": "openinference.metadata.otel.status_code",
+         "value": {
+          "stringValue": "OK"
+         }
+        },
+        {
+         "key": "openinference.span.kind",
+         "value": {
+          "stringValue": "AGENT"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "droppedEventsCount": 0,
+       "droppedLinksCount": 0,
+       "endTimeUnixNano": "1767225600015000000",
+       "events": [
+        {
+         "attributes": [
+          {
+           "key": "nemo_relay.mark.data.rejected",
+           "value": {
+            "boolValue": true
+           }
+          },
+          {
+           "key": "nemo_relay.mark.data.rejection_reason",
+           "value": {
+            "stringValue": "CANARY-DENYREASON"
+           }
+          },
+          {
+           "key": "nemo_relay.mark.parent_uuid",
+           "value": {
+            "stringValue": "00000000-0000-7000-8000-000000000002"
+           }
+          },
+          {
+           "key": "nemo_relay.mark.uuid",
+           "value": {
+            "stringValue": "00000000-0000-7000-8000-000000000009"
+           }
+          }
+         ],
+         "droppedAttributesCount": 0,
+         "name": "delete_volume",
+         "timeUnixNano": "1767225600013000000"
+        },
+        {
+         "attributes": [
+          {
+           "key": "nemo_relay.mark.data.tool_call_id",
+           "value": {
+            "stringValue": "call-never"
+           }
+          },
+          {
+           "key": "nemo_relay.mark.parent_uuid",
+           "value": {
+            "stringValue": "00000000-0000-7000-8000-000000000002"
+           }
+          },
+          {
+           "key": "nemo_relay.mark.uuid",
+           "value": {
+            "stringValue": "00000000-0000-7000-8000-000000000010"
+           }
+          }
+         ],
+         "droppedAttributesCount": 0,
+         "name": "approval.denied",
+         "timeUnixNano": "1767225600014000000"
+        }
+       ],
+       "flags": 257,
+       "kind": 1,
+       "links": [],
+       "name": "synthetic-agent",
+       "parentSpanId": "",
+       "spanId": "0000000000000002",
+       "startTimeUnixNano": "1767225600000000000",
+       "status": {
+        "code": 1,
+        "message": ""
+       },
+       "traceId": "00000000000000000000000000000001",
+       "traceState": ""
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

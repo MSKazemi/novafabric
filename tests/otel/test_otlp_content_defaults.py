@@ -12,7 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""OTLP content defaults: trace ingest keeps span structure and withholds message content.
+"""OTLP content defaults: trace ingest keeps span structure and digests, withholds content.
+
+Digest properties (keys, stability, key loss, diff) are in ``test_otlp_content_digests.py``.
 
 Acceptance criteria:
 
@@ -113,6 +115,22 @@ def _manifest(capsule: Path) -> dict[str, Any]:
     return manifest
 
 
+def _shape(withheld: dict[str, Any]) -> dict[str, Any]:
+    """A withheld description without its digest block (covered in test_otlp_content_digests)."""
+    return {k: v for k, v in withheld.items() if k != "digest"}
+
+
+def _is_digest_block(block: Any) -> bool:
+    return (
+        isinstance(block, dict)
+        and block.get("alg") == "hmac-sha256"
+        and isinstance(block.get("key_id"), str)
+        and len(block["key_id"]) == 16
+        and isinstance(block.get("digest"), str)
+        and len(block["digest"]) == 64
+    )
+
+
 # ── the fixture ─────────────────────────────────────────────────────────────
 
 
@@ -136,13 +154,18 @@ def test_only_the_second_marker_is_credential_shaped() -> None:
 
 
 @pytest.mark.parametrize("level", [None, "minimal", "standard", "no-such-level"])
-def test_levels_below_forensic_keep_structure(
+def test_levels_below_forensic_keep_structure_and_digests(
     level: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     if level is not None:
         monkeypatch.setenv("NOVA_CAPTURE_LEVEL", level)
-    assert resolve_content_mode() is ContentMode.STRUCTURE
-    assert ingest_otlp_json(_payload()).content_mode == "structure"
+    assert resolve_content_mode() is ContentMode.DIGEST
+    assert ingest_otlp_json(_payload()).content_mode == "digest"
+
+
+def test_the_structure_only_mode_name_is_gone() -> None:
+    with pytest.raises(ValueError):
+        ingest_otlp_json(_payload(), content="structure")
 
 
 @pytest.mark.parametrize("level", ["forensic", "air_gapped"])
@@ -156,7 +179,7 @@ def test_payload_levels_store_content(level: str, monkeypatch: pytest.MonkeyPatc
 
 def test_an_explicit_mode_wins_over_the_level(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "forensic")
-    assert ingest_otlp_json(_payload(), content="structure").content_mode == "structure"
+    assert ingest_otlp_json(_payload(), content="digest").content_mode == "digest"
     monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "standard")
     assert ingest_otlp_json(_payload(), content=ContentMode.FULL).content_mode == "full"
 
@@ -170,7 +193,7 @@ def test_the_level_is_read_per_call_not_at_import(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "forensic")
     assert resolve_content_mode() is ContentMode.FULL
     monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "standard")
-    assert resolve_content_mode() is ContentMode.STRUCTURE
+    assert resolve_content_mode() is ContentMode.DIGEST
 
 
 # ── default mode: what each record keeps ────────────────────────────────────
@@ -213,7 +236,12 @@ def test_default_keeps_the_structure_of_a_chat_span() -> None:
     assert request["items"][0]["role"] == "user"
     choice = withheld["gen_ai.response.choices"]["items"][0]
     assert (choice["role"], choice["finish_reason"]) == ("assistant", "stop")
-    assert withheld["gen_ai.prompt"] == {"type": "string", "chars": len(f"legacy prompt {C1}")}
+    assert _shape(withheld["gen_ai.prompt"]) == {
+        "type": "string",
+        "chars": len(f"legacy prompt {C1}"),
+    }
+    for name, shape in withheld.items():
+        assert _is_digest_block(shape["digest"]), name
     assert C1 not in json.dumps(chat)
 
 
@@ -239,11 +267,16 @@ def test_default_withholds_tool_arguments_result_and_status_message() -> None:
         "json",
         len(C1),
     )
-    assert withheld["gen_ai.tool.call.result"] == {
+    assert _shape(withheld["gen_ai.tool.call.result"]) == {
         "type": "string",
         "chars": len(f"no order for {C1}"),
     }
-    assert withheld["status.message"] == {"type": "string", "chars": len(f"lookup failed for {C1}")}
+    assert _shape(withheld["status.message"]) == {
+        "type": "string",
+        "chars": len(f"lookup failed for {C1}"),
+    }
+    for name, shape in withheld.items():
+        assert _is_digest_block(shape["digest"]), name
     assert C1 not in json.dumps(tool)
 
 
@@ -252,7 +285,7 @@ def test_default_withholds_openinference_content() -> None:
     llm = result.model_calls[1]
     assert llm["gen_ai.request.model"] == "example-model"
     assert "gen_ai.input.messages" not in llm
-    assert llm[WITHHELD_RECORD_KEY]["gen_ai.input.messages"] == {
+    assert _shape(llm[WITHHELD_RECORD_KEY]["gen_ai.input.messages"]) == {
         "type": "string",
         "chars": len(f"question about {C1}"),
     }
@@ -461,7 +494,7 @@ def test_default_capsule_and_response_hold_no_marker(client: Any, capsule_base: 
     resp = _post(client, _payload())
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert body["content"] == "structure"
+    assert body["content"] == "digest"
     assert body["content_fields_withheld"] == ingest_otlp_json(_payload()).withheld_keys
     assert C1 not in resp.text and C2 not in resp.text
 
@@ -469,7 +502,9 @@ def test_default_capsule_and_response_hold_no_marker(client: Any, capsule_base: 
     stored = _capsule_bytes(capsule)
     assert C1.encode() not in stored
     assert C2.encode() not in stored
-    assert _manifest(capsule)["metadata"]["otlp.content"] == "structure"
+    metadata = _manifest(capsule)["metadata"]
+    assert metadata["otlp.content"] == "digest"
+    assert len(metadata["otlp.content_key_id"]) == 16
     records = (capsule / "model-calls.jsonl").read_text().splitlines()
     assert all(WITHHELD_RECORD_KEY in json.loads(line) for line in records)
 

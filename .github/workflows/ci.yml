@@ -724,7 +724,7 @@ jobs:
   #   run-stream-backoff.spec.ts Node only (opens no page): the run stream's
   #                              reconnect backoff
   #
-  # Then tests/live/serve-smoke.spec.ts (playwright.live.config.ts) against a
+  # Then tests/live/*.spec.ts (playwright.live.config.ts) against a
   # REAL `nova serve --experimental` from a `novafabric[serve]` install, serving
   # the bundle this job just built (`build:dashboard` copies it into the
   # package), over a throwaway NOVAFABRIC_HOME seeded with two captures.

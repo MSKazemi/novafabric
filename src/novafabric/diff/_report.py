@@ -58,6 +58,21 @@ class DiffReport:
         return (self.changed_count + self.added_count + self.removed_count) > 0
 
     @property
+    def content_not_comparable_count(self) -> int:
+        """Paired calls whose keyed content digests could not be compared.
+
+        OTLP ingest keeps a keyed digest in place of withheld content. Digests
+        under different keys (another installation), or missing, establish
+        neither "same content" nor "different content", so such a pair is not
+        counted as changed and the report must not say "no differences".
+        """
+        return sum(
+            1
+            for p in (*self.model_call_pairs, *self.tool_call_pairs)
+            if p.get("content_not_comparable")
+        )
+
+    @property
     def malformed_line_count(self) -> int:
         """Total record lines skipped as malformed, both sides, all record files."""
         return sum(
@@ -91,6 +106,9 @@ class DiffReport:
             # Additive (issue #74): where the call streams first diverge; null
             # when they do not (other sections may still differ).
             "first_divergence": self.first_divergence,
+            # Additive: paired calls whose keyed content digests were not
+            # comparable (another installation's key, or no digest).
+            "content_not_comparable": self.content_not_comparable_count,
             # Always present, zeros included: absent would not distinguish "none
             # skipped" from "an older nova that skipped silently" (ADR-0303 Am. 1).
             "skipped_malformed_lines": {

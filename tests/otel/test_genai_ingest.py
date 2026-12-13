@@ -167,9 +167,10 @@ def test_ingest_carries_content_only_when_present() -> None:
     }]}]}]}
     result = ingest_otlp_json(payload, content="full")
     assert result.model_calls[0]["gen_ai.input.messages"] == messages
-    structure = ingest_otlp_json(payload, content="structure").model_calls[0]
-    assert "gen_ai.input.messages" not in structure
-    assert structure["otlp.content_withheld"]["gen_ai.input.messages"]["count"] == 1
+    withheld = ingest_otlp_json(payload, content="digest").model_calls[0]
+    assert "gen_ai.input.messages" not in withheld
+    assert withheld["otlp.content_withheld"]["gen_ai.input.messages"]["count"] == 1
+    assert len(withheld["otlp.content_withheld"]["gen_ai.input.messages"]["digest"]["digest"]) == 64
 
 
 def test_ingest_unknown_genai_attrs_carried_and_enumerated() -> None:
@@ -180,13 +181,15 @@ def test_ingest_unknown_genai_attrs_carried_and_enumerated() -> None:
     # Other-namespace attrs are dropped but enumerated, never silent.
     assert "http.request.method" not in result.dropped_keys  # skipped span: not ingested
     assert result.dropped_keys == []
-    # By default a text value is described, not carried.
-    structure = ingest_otlp_json(_valid_payload(), content="structure")
-    assert structure.unmapped_keys == []
-    assert structure.withheld_keys == ["gen_ai.future.attribute"]
-    assert structure.model_calls[0]["otlp.content_withheld"] == {
-        "gen_ai.future.attribute": {"type": "string", "chars": len("unknown-to-mapping-v1")}
-    }
+    # By default a text value is described and digested, not carried.
+    withheld = ingest_otlp_json(_valid_payload(), content="digest")
+    assert withheld.unmapped_keys == []
+    assert withheld.withheld_keys == ["gen_ai.future.attribute"]
+    shape = withheld.model_calls[0]["otlp.content_withheld"]["gen_ai.future.attribute"]
+    assert (shape["type"], shape["chars"]) == ("string", len("unknown-to-mapping-v1"))
+    assert shape["digest"]["key_id"] == withheld.content_key_id
+    # With content stored, the same field still has a digest, under the same key.
+    assert mc["otlp.content_digests"]["gen_ai.future.attribute"] == shape["digest"]
 
 
 def test_ingest_error_status_span() -> None:
@@ -202,7 +205,7 @@ def test_ingest_error_status_span() -> None:
     assert tc["status"] == "error"
     assert tc["error"]["type"] == "OTLPStatusError"
     assert tc["error"]["message"] == "tool timeout"
-    withheld = ingest_otlp_json(payload, content="structure").tool_calls[0]
+    withheld = ingest_otlp_json(payload, content="digest").tool_calls[0]
     assert withheld["error"]["message"] == "span reported STATUS_CODE_ERROR (message withheld)"
     assert "status_message" not in withheld
 

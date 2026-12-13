@@ -1,0 +1,398 @@
+{
+ "resourceSpans": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "unknown_service:python3.12"
+      }
+     },
+     {
+      "key": "telemetry.sdk.language",
+      "value": {
+       "stringValue": "rust"
+      }
+     },
+     {
+      "key": "telemetry.sdk.name",
+      "value": {
+       "stringValue": "opentelemetry"
+      }
+     },
+     {
+      "key": "telemetry.sdk.version",
+      "value": {
+       "stringValue": "0.33.1"
+      }
+     }
+    ],
+    "droppedAttributesCount": 0,
+    "entityRefs": []
+   },
+   "schemaUrl": "",
+   "scopeSpans": [
+    {
+     "schemaUrl": "",
+     "scope": {
+      "attributes": [],
+      "droppedAttributesCount": 0,
+      "name": "opentelemetry",
+      "version": ""
+     },
+     "spans": [
+      {
+       "attributes": [
+        {
+         "key": "gen_ai.conversation.id",
+         "value": {
+          "stringValue": "00000000-0000-7000-8000-000000000002"
+         }
+        },
+        {
+         "key": "gen_ai.input.messages",
+         "value": {
+          "stringValue": "[{\"parts\":[{\"content\":\"CANARY-PROMPT\",\"type\":\"text\"}],\"role\":\"user\"}]"
+         }
+        },
+        {
+         "key": "gen_ai.operation.name",
+         "value": {
+          "stringValue": "chat"
+         }
+        },
+        {
+         "key": "gen_ai.output.messages",
+         "value": {
+          "stringValue": "[{\"finish_reason\":\"tool_call\",\"parts\":[{\"content\":\"CANARY-RESPONSE\",\"type\":\"text\"},{\"arguments\":{\"q\":\"CANARY-REQUESTED-ARGS\"},\"id\":\"call-ok\",\"name\":\"read_metrics\",\"type\":\"tool_call\"},{\"arguments\":{\"q\":\"CANARY-REQUESTED-ARGS\"},\"id\":\"call-fail\",\"name\":\"search_logs\",\"type\":\"tool_call\"},{\"arguments\":{\"q\":\"CANARY-REQUESTED-ARGS\"},\"id\":\"call-denied\",\"name\":\"delete_volume\",\"type\":\"tool_call\"},{\"arguments\":{\"q\":\"CANARY-REQUESTED-ARGS\"},\"id\":\"call-never\",\"name\":\"restart_node\",\"type\":\"tool_call\"}],\"role\":\"assistant\"}]"
+         }
+        },
+        {
+         "key": "gen_ai.provider.name",
+         "value": {
+          "stringValue": "openai"
+         }
+        },
+        {
+         "key": "gen_ai.request.model",
+         "value": {
+          "stringValue": "synthetic-model"
+         }
+        },
+        {
+         "key": "gen_ai.response.finish_reasons",
+         "value": {
+          "arrayValue": {
+           "values": [
+            {
+             "stringValue": "tool_call"
+            }
+           ]
+          }
+         }
+        },
+        {
+         "key": "gen_ai.response.id",
+         "value": {
+          "stringValue": "resp-1"
+         }
+        },
+        {
+         "key": "gen_ai.response.model",
+         "value": {
+          "stringValue": "synthetic-model"
+         }
+        },
+        {
+         "key": "gen_ai.usage.input_tokens",
+         "value": {
+          "intValue": "12"
+         }
+        },
+        {
+         "key": "gen_ai.usage.output_tokens",
+         "value": {
+          "intValue": "7"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "droppedEventsCount": 0,
+       "droppedLinksCount": 0,
+       "endTimeUnixNano": "1767225600002000000",
+       "events": [],
+       "flags": 257,
+       "kind": 3,
+       "links": [],
+       "name": "chat synthetic-model",
+       "parentSpanId": "0000000000000002",
+       "spanId": "0000000000000001",
+       "startTimeUnixNano": "1767225600001000000",
+       "status": {
+        "code": 1,
+        "message": ""
+       },
+       "traceId": "00000000000000000000000000000001",
+       "traceState": ""
+      },
+      {
+       "attributes": [
+        {
+         "key": "gen_ai.conversation.id",
+         "value": {
+          "stringValue": "00000000-0000-7000-8000-000000000002"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "droppedEventsCount": 0,
+       "droppedLinksCount": 0,
+       "endTimeUnixNano": "1767225600004000000",
+       "events": [],
+       "flags": 257,
+       "kind": 1,
+       "links": [],
+       "name": "deny-delete",
+       "parentSpanId": "0000000000000002",
+       "spanId": "0000000000000003",
+       "startTimeUnixNano": "1767225600003000000",
+       "status": {
+        "code": 0,
+        "message": ""
+       },
+       "traceId": "00000000000000000000000000000001",
+       "traceState": ""
+      },
+      {
+       "attributes": [
+        {
+         "key": "gen_ai.conversation.id",
+         "value": {
+          "stringValue": "00000000-0000-7000-8000-000000000002"
+         }
+        },
+        {
+         "key": "gen_ai.operation.name",
+         "value": {
+          "stringValue": "execute_tool"
+         }
+        },
+        {
+         "key": "gen_ai.tool.call.arguments",
+         "value": {
+          "stringValue": "{\"q\":\"CANARY-ARGS\"}"
+         }
+        },
+        {
+         "key": "gen_ai.tool.call.id",
+         "value": {
+          "stringValue": "call-ok"
+         }
+        },
+        {
+         "key": "gen_ai.tool.call.result",
+         "value": {
+          "stringValue": "{\"value\":\"CANARY-RESULT\"}"
+         }
+        },
+        {
+         "key": "gen_ai.tool.name",
+         "value": {
+          "stringValue": "read_metrics"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "droppedEventsCount": 0,
+       "droppedLinksCount": 0,
+       "endTimeUnixNano": "1767225600006000000",
+       "events": [],
+       "flags": 257,
+       "kind": 1,
+       "links": [],
+       "name": "execute_tool read_metrics",
+       "parentSpanId": "0000000000000002",
+       "spanId": "0000000000000004",
+       "startTimeUnixNano": "1767225600005000000",
+       "status": {
+        "code": 1,
+        "message": ""
+       },
+       "traceId": "00000000000000000000000000000001",
+       "traceState": ""
+      },
+      {
+       "attributes": [
+        {
+         "key": "gen_ai.conversation.id",
+         "value": {
+          "stringValue": "00000000-0000-7000-8000-000000000002"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "droppedEventsCount": 0,
+       "droppedLinksCount": 0,
+       "endTimeUnixNano": "1767225600008000000",
+       "events": [],
+       "flags": 257,
+       "kind": 1,
+       "links": [],
+       "name": "deny-delete",
+       "parentSpanId": "0000000000000002",
+       "spanId": "0000000000000005",
+       "startTimeUnixNano": "1767225600007000000",
+       "status": {
+        "code": 0,
+        "message": ""
+       },
+       "traceId": "00000000000000000000000000000001",
+       "traceState": ""
+      },
+      {
+       "attributes": [
+        {
+         "key": "error.type",
+         "value": {
+          "stringValue": "internal_error"
+         }
+        },
+        {
+         "key": "gen_ai.conversation.id",
+         "value": {
+          "stringValue": "00000000-0000-7000-8000-000000000002"
+         }
+        },
+        {
+         "key": "gen_ai.operation.name",
+         "value": {
+          "stringValue": "execute_tool"
+         }
+        },
+        {
+         "key": "gen_ai.tool.call.arguments",
+         "value": {
+          "stringValue": "{\"q\":\"CANARY-ARGS\"}"
+         }
+        },
+        {
+         "key": "gen_ai.tool.call.id",
+         "value": {
+          "stringValue": "call-fail"
+         }
+        },
+        {
+         "key": "gen_ai.tool.name",
+         "value": {
+          "stringValue": "search_logs"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "droppedEventsCount": 0,
+       "droppedLinksCount": 0,
+       "endTimeUnixNano": "1767225600010000000",
+       "events": [
+        {
+         "attributes": [
+          {
+           "key": "exception.type",
+           "value": {
+            "stringValue": "ValueError"
+           }
+          }
+         ],
+         "droppedAttributesCount": 0,
+         "name": "exception",
+         "timeUnixNano": "1767225600010000000"
+        }
+       ],
+       "flags": 257,
+       "kind": 1,
+       "links": [],
+       "name": "execute_tool search_logs",
+       "parentSpanId": "0000000000000002",
+       "spanId": "0000000000000006",
+       "startTimeUnixNano": "1767225600009000000",
+       "status": {
+        "code": 2,
+        "message": "internal error: ValueError: CANARY-ERRORTEXT"
+       },
+       "traceId": "00000000000000000000000000000001",
+       "traceState": ""
+      },
+      {
+       "attributes": [
+        {
+         "key": "gen_ai.conversation.id",
+         "value": {
+          "stringValue": "00000000-0000-7000-8000-000000000002"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "droppedEventsCount": 0,
+       "droppedLinksCount": 0,
+       "endTimeUnixNano": "1767225600012000000",
+       "events": [],
+       "flags": 257,
+       "kind": 1,
+       "links": [],
+       "name": "deny-delete",
+       "parentSpanId": "0000000000000002",
+       "spanId": "0000000000000007",
+       "startTimeUnixNano": "1767225600011000000",
+       "status": {
+        "code": 0,
+        "message": ""
+       },
+       "traceId": "00000000000000000000000000000001",
+       "traceState": ""
+      },
+      {
+       "attributes": [
+        {
+         "key": "gen_ai.agent.name",
+         "value": {
+          "stringValue": "synthetic-agent"
+         }
+        },
+        {
+         "key": "gen_ai.conversation.id",
+         "value": {
+          "stringValue": "00000000-0000-7000-8000-000000000002"
+         }
+        },
+        {
+         "key": "gen_ai.operation.name",
+         "value": {
+          "stringValue": "invoke_agent"
+         }
+        }
+       ],
+       "droppedAttributesCount": 0,
+       "droppedEventsCount": 0,
+       "droppedLinksCount": 0,
+       "endTimeUnixNano": "1767225600013000000",
+       "events": [],
+       "flags": 257,
+       "kind": 1,
+       "links": [],
+       "name": "invoke_agent synthetic-agent",
+       "parentSpanId": "",
+       "spanId": "0000000000000002",
+       "startTimeUnixNano": "1767225600000000000",
+       "status": {
+        "code": 1,
+        "message": ""
+       },
+       "traceId": "00000000000000000000000000000001",
+       "traceState": ""
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -17,6 +17,20 @@ The registry's own requirements are in its
 pages. Re-read them before submitting, because they change. The items below were last checked
 against them on 2026-12-07.
 
+**Re-checked on 2026-12-12 against the released `0.112.0`** (nothing was submitted):
+
+- The draft validates against the `2025-12-11` schema, fetched from
+  `static.modelcontextprotocol.io` that day, with no errors. Its description is 87 characters.
+  Whether `2025-12-11` is still the newest schema was not re-read on this date.
+- PyPI lists `0.112.0` (uploaded 2026-12-11), and its description carries the
+  `<!-- mcp-name: io.github.MSKazemi/novafabric -->` marker.
+- The GitHub Release `v0.112.0` is published (2026-12-11) with 4 assets.
+- A clean Python 3.12 environment with `novafabric==0.112.0` installed from PyPI reports
+  `serverInfo` `{"name": "novafabric-evidence", "version": "0.112.0"}` to an `initialize`
+  request over stdio, and `tools/list` returns five tools, each with `readOnlyHint: true`:
+  `list_capsules`, `get_capsule_summary`, `diff_capsules`, `get_capsule_lineage`,
+  `verify_capsule`.
+
 **Re-checked on 2026-12-10** against the registry repository's `main` branch
 (`docs/reference/server-json/CHANGELOG.md`, `official-registry-requirements.md` and
 `docs/modelcontextprotocol-io/package-types.mdx`):
@@ -97,23 +111,22 @@ offline MCP server: list, summarize, diff and verify NovaFabric Run Capsules".
     `internal/api/handlers/v0/auth/github_at.go` and `internal/auth/jwt.go`, read on 2026-12-07).
   - So the case must be the login's: `MSKazemi`, the owner of the repository that
     `pyproject.toml` names. A test checks the name against that URL.
-- [ ] **PyPI ownership marker.** `README.md` ends with
+- [x] **PyPI ownership marker.** `README.md` ends with
   `<!-- mcp-name: io.github.MSKazemi/novafabric -->` on its own line. A test checks that the
   marker survives `scripts/pypi_readme_hook.py`, which rewrites the PyPI description at build
-  time. Confirm it in the listed release's PyPI description before submitting. It is not in
-  v0.110.0.
+  time. Confirmed in the PyPI description of `0.112.0` on 2026-12-12. It is not in v0.110.0.
 - [x] **`repository.url`** is `https://github.com/MSKazemi/novafabric`, the public repository.
 
 ## 4. Version parity
 
 All of these must name the same version on the day of submission:
 
-- [ ] the PyPI release;
+- [x] the PyPI release (`0.112.0`, checked 2026-12-12);
 - [ ] `version`, and the package `version`, in the registry metadata. A test keeps both equal to
   `version` in `pyproject.toml`, so the release that bumps one must bump the others;
-- [ ] `serverInfo.version` in the server's `initialize` answer. It reports
-  `novafabric.__version__`: `0.110.0` for v0.110.0, checked above;
-- [ ] the GitHub Release and tag;
+- [x] `serverInfo.version` in the server's `initialize` answer. It reports
+  `novafabric.__version__`: `0.112.0` from the released wheel, checked 2026-12-12;
+- [x] the GitHub Release and tag (`v0.112.0`, published 2026-12-11);
 - [ ] the install line in the README and in [the client guide](mcp-client-setup.md) (the guide
   names `novafabric>=0.110.0`).
 
