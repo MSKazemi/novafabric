@@ -38,20 +38,34 @@ type LeafConfig struct {
 	// NodeID identifies this compute node within the cluster.
 	NodeID string
 
-	// HubAddress is the NATS server URL of the hub (e.g. nats://hub:4222).
+	// HubAddress is the URL of the hub's leaf node listener (e.g. tls://hub:7422).
 	HubAddress string
 
 	// StoreDir overrides the NATS store directory.  Defaults to SpoolDir
 	// when NOVAFABRIC_HPC_STORAGE=spool.
 	StoreDir string
+
+	// TLSDir holds leaf.crt, leaf.key and ca.crt, which authenticate this leaf
+	// to the hub. Defaults to /etc/nats/tls.
+	TLSDir string
 }
+
+// defaultTLSDir is where deploy/hpc puts a node's certificates.
+const defaultTLSDir = "/etc/nats/tls"
 
 // natsConfigTemplate is the NATS server configuration file template for a
 // leaf node.  Fields are populated from LeafConfig.
+//
+// Local clients are served on loopback only (nats-server's default is every
+// interface). The connection to the hub is TLS with a client certificate, which
+// is how the hub identifies a leaf node; nats-server refuses to start when one of
+// the files is missing.
 const natsConfigTemplate = `# NovaFabric collector — NATS leaf node config
 # Generated automatically; do not edit by hand.
 
 server_name: "nova-leaf-{{.NodeID}}"
+
+listen: "127.0.0.1:4222"
 
 jetstream {
   store_dir: "{{.StoreDir}}"
@@ -61,8 +75,11 @@ leafnodes {
   remotes = [
     {
       url: "{{.HubAddress}}"
-      account: "NOVA"
-      credentials: "{{.SpoolDir}}/leaf.creds"
+      tls {
+        cert_file: "{{.TLSDir}}/leaf.crt"
+        key_file: "{{.TLSDir}}/leaf.key"
+        ca_file: "{{.TLSDir}}/ca.crt"
+      }
     }
   ]
 }
@@ -87,6 +104,9 @@ func NewLeaf(cfg LeafConfig) *Leaf {
 		} else {
 			cfg.StoreDir = filepath.Join(cfg.SpoolDir, "nats-store")
 		}
+	}
+	if cfg.TLSDir == "" {
+		cfg.TLSDir = defaultTLSDir
 	}
 	return &Leaf{cfg: cfg, done: make(chan struct{})}
 }
@@ -194,12 +214,12 @@ func (l *Leaf) writeNATSConfig(cfgPath string) error {
 		NodeID     string
 		StoreDir   string
 		HubAddress string
-		SpoolDir   string
+		TLSDir     string
 	}{
 		NodeID:     l.cfg.NodeID,
 		StoreDir:   l.cfg.StoreDir,
 		HubAddress: l.cfg.HubAddress,
-		SpoolDir:   l.cfg.SpoolDir,
+		TLSDir:     l.cfg.TLSDir,
 	}
 
 	if err := parsedNATSTemplate.Execute(f, data); err != nil {

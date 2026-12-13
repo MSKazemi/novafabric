@@ -25,6 +25,7 @@ the process exits at once and no leaf NATS instance runs.
 |---|---|---|
 | Slurm | 22.05 | Required for `PrologFlags=Alloc` |
 | NATS Server | 2.10 | JetStream enabled; leaf node support |
+| `nsc` | 2.x | Generates the operator's NKey (§2c) |
 | `novafabric-hpc-hub` | 0.1.0 | Built from `collector/cmd/novafabric-hpc-hub`; **future design** — a stub that exits `1` |
 | `nats` CLI | 0.5.1 | Used by epilog for one `$JS.API.STREAM.INFO` request (`nats request --raw`); 0.5.1 is the version checked, older ones were not |
 
@@ -59,21 +60,91 @@ scontrol reconfigure
 
 ### 2c. Deploy NATS hub on head node
 
+`cluster-hub.conf.tmpl` is closed by default: both listeners are on loopback, clients
+authenticate with an NKey and leaf nodes with a client certificate (both over TLS), and the
+server does not start while a variable or a certificate file is missing. nats-server reads
+the `$VARIABLES` itself, so install the file as it is (do not pass it through `envsubst`).
+
+**Certificates.** Use a CA made for this hub only: any certificate from it with the subject
+`CN=nova-leaf` is accepted as a leaf node. The hub certificate must name `127.0.0.1` and
+whatever leaf nodes dial (`hub.example.org` below). One way to issue them, with `openssl`:
+
 ```bash
-# Render the hub config template
-envsubst < cluster-hub.conf.tmpl > /etc/nats/nova-hub.conf
+umask 077
+new_key="-newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes"
+openssl req -x509 $new_key -days 365 -subj "/CN=nova-nats-ca" -keyout ca.key -out ca.crt
+
+openssl req $new_key -subj "/CN=nova-hub" -keyout hub.key -out hub.csr
+printf 'subjectAltName=IP:127.0.0.1,DNS:hub.example.org\nextendedKeyUsage=serverAuth\n' > hub.ext
+openssl x509 -req -in hub.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 365 \
+  -extfile hub.ext -out hub.crt
+
+openssl req $new_key -subj "/CN=nova-leaf" -keyout leaf.key -out leaf.csr
+printf 'extendedKeyUsage=clientAuth\n' > leaf.ext
+openssl x509 -req -in leaf.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 365 \
+  -extfile leaf.ext -out leaf.crt
+```
+
+Put `hub.crt`, `hub.key` and `ca.crt` in `/etc/nats/tls/` on the hub; `leaf.crt`,
+`leaf.key` and `ca.crt` in `/etc/nats/tls/` on each compute node. Keep `ca.key` offline.
+
+**Operator key.** The command prints a private seed (`SU…`) and then its public key (`U…`):
+
+```bash
+nsc generate nkey --user > admin.keys
+sed -n 1p admin.keys > admin.nk   # the seed file used by the nats CLI
+```
+
+The hub needs only the public key. Write it, with the other two settings, to a root-only
+file `/etc/nats/nova-hub.env` (mode `0600`), keeping the quotes:
+
+```bash
+NOVA_HUB_SERVER_NAME='nova-hub-mycluster'
+NOVA_HUB_EVIDENCE_SUBJECT='nova.mycluster.>'
+NOVA_HUB_ADMIN_NKEY='U...'   # line 2 of admin.keys
+```
+
+**Start the hub and create the aggregate stream.**
+
+```bash
+install -m 0644 cluster-hub.conf.tmpl /etc/nats/nova-hub.conf
+set -a; . /etc/nats/nova-hub.env; set +a
 
 # Start NATS hub
 nats-server -c /etc/nats/nova-hub.conf &
 
-# Create aggregate stream
-nats stream add nova-${NOVAFABRIC_CLUSTER_ID}-aggregate \
-  --subjects "nova.${NOVAFABRIC_CLUSTER_ID}.>" \
+# Create aggregate stream (the operator's key; the client listener is on loopback)
+nats stream add nova-mycluster-aggregate \
+  --server tls://127.0.0.1:4222 --tlsca /etc/nats/tls/ca.crt \
+  --nkey admin.nk \
+  --subjects "nova.mycluster.>" \
   --storage file \
   --retention limits \
   --max-age 24h \
-  --replicas 1
+  --replicas 1 \
+  --defaults
 ```
+
+Leaf nodes are in a separate NATS account from the stream and the operator: they can
+publish to the evidence subject and receive acknowledgements, and nothing else. A node can
+also receive another node's acknowledgements (stream name and sequence number).
+
+**Serve the compute nodes.** Change the `leafnodes` `listen` address in
+`/etc/nats/nova-hub.conf` from `127.0.0.1:7422` to the head node's cluster-network
+address, restart the hub, and allow port 7422 from compute nodes only. Leave the client
+listener on loopback. A leaf node (see `leaf-node.conf.tmpl`, **future design**: nothing
+renders it yet) dials `tls://<hub>:7422` with its certificate.
+
+**Left to you:**
+
+- Issuing, renewing and revoking certificates. nats-server checks no revocation list: to
+  shut out one node, give each node its own subject (`CN=nova-leaf-<node>`) with a matching
+  `users` entry, and remove the entry.
+- With one shared leaf certificate, whoever holds its key can publish events under the
+  cluster's subject, for any job or node.
+- A leaf node's local listener is loopback without credentials; see the header of
+  `leaf-node.conf.tmpl`.
+- Firewall rules, encryption of the JetStream store at rest, and rotating the operator key.
 
 ### 2d. Start the forwarder
 
@@ -91,7 +162,7 @@ novafabric-forwarder --config forwarder.yaml
 | `NOVAFABRIC_HPC_STORAGE` | _(unset)_ | Set to `lustre` to use a Lustre-based spool path instead of local disk. |
 | `LUSTRE_SPOOL_PATH` | _(unset)_ | Lustre mount point for spool; required when `NOVAFABRIC_HPC_STORAGE=lustre`. |
 | `NOVAFABRIC_EPILOG_FLUSH_TIMEOUT` | `50` | Wall-clock seconds the epilog's stream-info request may take, connect included (capped with `timeout` when the node has it). Stopping the leaf takes up to 5 s more; keep the sum below Slurm's `EpilogTimeout` (or `PrologEpilogTimeout`). The name is historical: nothing is flushed. |
-| `NOVAFABRIC_HUB_ADDRESS` | `localhost:4222` | NATS cluster hub address (`host:port`). |
+| `NOVAFABRIC_HUB_ADDRESS` | `localhost:4222` | NATS cluster hub address (`host:port`). The shipped hub serves other hosts only through its leaf node listener (port 7422); see §2c. |
 | `NOVAFABRIC_CLUSTER_ID` | `local` | Cluster identifier string, embedded in NATS subjects and event envelopes. |
 | `NOVASEAL_KMS_ENDPOINT` | _(required in prod)_ | NovaSeal KMS gRPC endpoint for batch signing. |
 | `NOVAFABRIC_KMS_LOCAL_WAL` | `0` | Set to `1` for local dev mode (file-based WAL instead of KMS). **Dev-only; not for production.** |

@@ -10,17 +10,36 @@
 #   {{.ClusterID}}   — cluster identifier string
 #   {{.NodeID}}      — Slurm node hostname
 #   {{.JobID}}       — Slurm job ID
-#   {{.HubAddress}}  — address of the NATS cluster hub (host:port)
+#   {{.HubAddress}}  — the hub's leaf node listener (host:7422); the name must be
+#                      in the hub certificate
 #   {{.StoreDir}}    — per-job spool directory (absolute path)
+#
+# Required at start (nats-server refuses to start without them):
+#   /etc/nats/tls/leaf.crt, /etc/nats/tls/leaf.key
+#                         client certificate with the subject CN=nova-leaf, which is
+#                         how the hub identifies a leaf node. Keep the key readable
+#                         by root only.
+#   /etc/nats/tls/ca.crt  the CA that issued the hub and leaf certificates
+#
+# Local clients connect on loopback without credentials: any user on the node can
+# publish into this leaf and use its local JetStream store. On nodes shared between
+# users, add an `authorization` block here.
 
 server_name: "nova-leaf-{{.ClusterID}}-{{.NodeID}}-{{.JobID}}"
+
+# Local clients only. Without this line nats-server listens on every interface.
+listen: "127.0.0.1:4222"
 
 # Leaf node connection to the cluster hub
 leafnodes {
   remotes = [
     {
-      url: "nats://{{.HubAddress}}"
-      credentials: "{{.StoreDir}}/leaf-creds.nk"
+      url: "tls://{{.HubAddress}}"
+      tls {
+        cert_file: "/etc/nats/tls/leaf.crt"
+        key_file: "/etc/nats/tls/leaf.key"
+        ca_file: "/etc/nats/tls/ca.crt"
+      }
     }
   ]
 }
