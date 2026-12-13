@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from novafabric.otel.content_gate import MAX_NAME_CHARS
 from novafabric.otel.genai_ingest import (
     OTLPIngestError,
     ingest_otlp_json,
@@ -64,6 +65,17 @@ def test_a_chat_span_that_names_its_agent_is_still_a_model_call() -> None:
     result = ingest_otlp_json({"resourceSpans": [{"scopeSpans": [{"spans": [chat]}]}]})
     assert (len(result.model_calls), result.agent_span_count) == (1, 0)
     assert result.agent is not None and result.agent["agent_name"] == "clerk"
+
+
+def test_an_agent_name_taken_from_a_model_call_is_cut_like_any_other_name() -> None:
+    """The content gate cuts agent names to MAX_NAME_CHARS; this path must not bypass it."""
+    chat = next(s for s in _spans(_payload()) if s["name"].startswith("chat "))
+    for attribute in chat["attributes"]:
+        if attribute["key"] == "gen_ai.agent.name":
+            attribute["value"] = {"stringValue": "x" * (MAX_NAME_CHARS + 500)}
+    result = ingest_otlp_json({"resourceSpans": [{"scopeSpans": [{"spans": [chat]}]}]})
+    assert result.agent is not None
+    assert len(result.agent["agent_name"]) == MAX_NAME_CHARS
 
 
 def test_hidden_input_and_output_leave_no_content() -> None:

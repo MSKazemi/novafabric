@@ -721,7 +721,7 @@ def ingest_otlp_json(
 
         if kind == "model" and result.agent is None and attrs.get("gen_ai.agent.name"):
             result.agent = {
-                "agent_name": str(attrs["gen_ai.agent.name"]),
+                "agent_name": bound_name(str(attrs["gen_ai.agent.name"])),
                 "provider": attrs.get("gen_ai.system"),
             }
 
