@@ -8,6 +8,7 @@ red-green pair.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 
@@ -34,8 +35,12 @@ from replay.fidelity._harness import (  # noqa: E402
 pytestmark = [pytest.mark.timeout(300), pytest.mark.xdist_group("replay-fidelity")]
 
 
-def _record(corpus: Corpus, name: str, score: Score) -> None:
+def _record(corpus: Corpus, name: str, score: Score, **extra: str) -> None:
+    """Everything the report needs to re-derive the verdict: a verdict alone proves nothing."""
     corpus.controls[name] = {
+        **extra,
+        "capture": dataclasses.asdict(score.capture),
+        "replay": dataclasses.asdict(score.replay),
         "verdict": score.verdict,
         "live": score.replay.live,
         "outcome_equal": score.outcome_equal,
@@ -311,7 +316,7 @@ def test_replacing_the_oracles_with_the_report_flips_the_verdict(corpus: Corpus)
     captured = corpus.harness.capture(_NEW_FILE_EACH_RUN, name="S6b-new-file")
     score = corpus.harness.replay(captured, name="new-file")
     mutated = score_from_report_only(score)
-    corpus.controls["report-only:S6b"] = {"oracle": score.verdict, "report_only": mutated}
+    _record(corpus, "report-only:S6b", score, report_only=mutated)
     assert score.replay.outside_writes == ["ledger.replay-new-file.txt"]
     assert score.report["fidelity_verdict"] == "faithful", score.report
     # Reported, advisory: a reader sees the new file even though the verdict does not.

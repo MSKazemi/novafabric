@@ -25,7 +25,9 @@ EVIDENCE_ENV = "NOVA_FIDELITY_EVIDENCE"
 
 
 @pytest.fixture(scope="session")
-def corpus(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Corpus]:
+def corpus(
+    tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest
+) -> Iterator[Corpus]:
     harness = Harness(tmp_path_factory.mktemp("replay-fidelity"))
     corpus = Corpus(harness)
     try:
@@ -35,6 +37,8 @@ def corpus(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Corpus]:
         target = os.environ.get(BASELINE_ENV)
         if target:
             baseline = corpus.baseline()
+            # a session whose assertions failed is not accepted by the report
+            baseline["tests_failed"] = request.session.testsfailed
             if os.environ.get(EVIDENCE_ENV) == "1":
                 # Raw oracle files, hashed, next to the baseline: <baseline stem>.evidence/
                 evidence_dir = Path(target).with_name(Path(target).stem + ".evidence")

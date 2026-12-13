@@ -20,12 +20,14 @@ from replay.fidelity import _report
 from replay.fidelity._harness import (
     APP_SOURCES_CHANGED,
     REPLAY_BUDGET_S,
+    S1_RECORDED_OUTPUT_DIGEST,
     SCENARIOS,
     PhaseObservation,
     Scenario,
     Score,
     app_sources_output_digest,
     classify,
+    e7_table,
 )
 
 # ── classify: a verdict needs something to have been measured ────────────────
@@ -143,34 +145,54 @@ def test_wilson_always_brackets_the_point_estimate_inside_zero_one() -> None:
 # ── building a report from retained baselines ────────────────────────────────
 
 
-def _summary(sid: str, *, verdict: str | None = None, **replay_kw: Any) -> dict[str, Any]:
-    """A ``Score.summary()`` for *sid* as the harness would write it, round-tripped via JSON."""
+def _capture_for(sid: str) -> PhaseObservation:
     scenario = SCENARIOS[sid]
-    cap = _obs(
+    return _obs(
+        exit_code=1 if "exit1" in scenario.steps else 0,
         model_hits=2 if "model" in scenario.claims else 0,
         tool_bodies=1 if "tool" in scenario.claims else 0,
         connections=1 if "network" in scenario.claims else 0,
         outside_writes=["ledger.txt"] if "side_effects" in scenario.claims else [],
     )
-    rep = _obs(**replay_kw)
-    got, equal, ack = classify(cap, rep, _REPORT_OK, claims=scenario.claims)
+
+
+def _counters(cap: PhaseObservation, rep: PhaseObservation, **over: Any) -> dict[str, Any]:
+    """The report counters of a replay that served every recorded call and ran nothing live."""
+    base: dict[str, Any] = {
+        "status": "success" if rep.exit_code == 0 else "failure",
+        "exit_code": rep.exit_code,
+        "model_calls_mocked": cap.model_hits,
+        "model_calls_recorded": cap.model_hits,
+        "model_calls_live": 0,
+        "tool_calls_mocked": cap.tool_bodies,
+        "tool_calls_live": 0,
+        "network_connections_live": 0,
+        "child_processes_spawned": 0,
+        "fidelity_verdict": "faithful",
+        "divergences": [],
+    }
+    return {**base, **over}
+
+
+def _summary(
+    sid: str,
+    *,
+    verdict: str | None = None,
+    counters: dict[str, Any] | None = None,
+    **replay_kw: Any,
+) -> dict[str, Any]:
+    """A ``Score.summary()`` for *sid* as the harness would write it, round-tripped via JSON."""
+    scenario = SCENARIOS[sid]
+    cap = _capture_for(sid)
+    rep = _obs(**{"exit_code": cap.exit_code, **replay_kw})
+    report = _counters(cap, rep, **(counters or {}))
+    got, equal, ack = classify(cap, rep, report, claims=scenario.claims)
     score = Score(
         sid=sid,
         capture=cap,
         replay=rep,
-        report={
-            "status": "success",
-            "model_calls_live": 0,
-            "tool_calls_live": 0,
-            "network_connections_live": 0,
-            "child_processes_spawned": 0,
-            "fidelity_verdict": "faithful",
-            "divergences": [],
-        },
-        e7={
-            kind: {"oracle": n, "reported": 0, "agree": n == 0, "acknowledged": ack[kind]}
-            for kind, n in rep.live.items()
-        },
+        report=report,
+        e7=e7_table(report, rep.live, ack),
         acknowledged=ack,
         outcome_equal=equal,
         verdict=verdict or got,
@@ -178,6 +200,51 @@ def _summary(sid: str, *, verdict: str | None = None, **replay_kw: Any) -> dict[
     )
     out = json.loads(json.dumps({"title": scenario.title, **score.summary()}))
     return out  # type: ignore[no-any-return]
+
+
+_DIED = {"finished": False, "exit_code": None, "output_digest": None, "output": None}
+_NEVER = {"started": False, **_DIED}
+_SINK = {"connections": 1}
+
+
+def _registered(sid: str) -> dict[str, Any]:
+    """A run of *sid* whose observations give the verdict it is pre-registered with."""
+    if sid == "S2":
+        refusal = {
+            "status": "failure",
+            "exit_code": 1,
+            "fidelity_verdict": "diverged",
+            "divergences": ["tool_result_not_servable"],
+        }
+        return _summary(sid, counters=refusal, **_DIED)
+    if sid == "S9":
+        aborted: dict[str, Any] = dict.fromkeys(
+            (
+                "exit_code",
+                "model_calls_recorded",
+                "model_calls_live",
+                "tool_calls_live",
+                "network_connections_live",
+                "child_processes_spawned",
+                "fidelity_verdict",
+            )
+        )
+        aborted |= {"status": "aborted", "model_calls_mocked": 0, "tool_calls_mocked": 0}
+        return _summary(sid, counters=aborted, **_NEVER)
+    if sid in ("S4", "S13"):
+        return _summary(sid, counters={"network_connections_live": 1}, **_SINK)
+    if sid == "S5":
+        return _summary(sid, counters={"child_processes_spawned": 1}, **_SINK)
+    if sid == "S6":
+        counters = {"fidelity_verdict": "diverged"}
+        return _summary(sid, counters=counters, outside_writes=["ledger.txt"])
+    if sid == "S14":
+        return _summary(
+            sid,
+            counters={"fidelity_verdict": "diverged"},
+            output_digest=app_sources_output_digest(APP_SOURCES_CHANGED),
+        )
+    return _summary(sid)
 
 
 def _good_provenance(**over: Any) -> dict[str, Any]:
@@ -202,21 +269,72 @@ def _good_provenance(**over: Any) -> dict[str, Any]:
 
 
 def _control_entry(name: str) -> dict[str, Any]:
-    """A control record whose verdict is one its pre-registration accepts."""
+    """A control record, evidence included, as ``test_fidelity_controls._record`` writes it."""
+    kind = name.split(":")[0]
+    sid = {"tool-not-served": "S3", "changed-source": "S14"}.get(kind, "S1")
+    claims = SCENARIOS[sid].claims
+    cap = _capture_for(sid)
+    rep: dict[str, Any] = {}
+    counters: dict[str, Any] = {}
+    other = {"output_digest": "e" * 64}
+    if kind == "drop-response":
+        rep = _DIED
+        counters = {
+            "status": "failure",
+            "exit_code": 1,
+            "model_calls_mocked": 1,
+            "model_calls_recorded": 1,
+            "fidelity_verdict": "diverged",
+            "divergences": ["model_queue_exhausted"],
+        }
+    elif kind == "force-live":
+        rep = {"model_hits": 1, "canary_in_output": True, **other}
+        counters = {"status": "failure", "divergences": ["model_calls_unconsumed"]}
+    elif kind == "tool-not-served":
+        rep = {"tool_bodies": 1}
+        counters = {"fidelity_verdict": "diverged", "divergences": ["tool_call_unmatched"]}
+    elif kind == "mutated-output":
+        rep = other
+        counters = {"fidelity_verdict": "diverged"}
+    elif kind == "calls-nothing":
+        cap, claims = _obs(), ()
+    elif kind == "changed-source":
+        rep = {"output_digest": _report.CONTROL_REPLAY_DIGESTS[name]}
+        counters = {"fidelity_verdict": "diverged"}
+    elif kind == "extra-live-call":
+        cap = dataclasses.replace(cap, output_digest=S1_RECORDED_OUTPUT_DIGEST)
+        rep = {"output_digest": S1_RECORDED_OUTPUT_DIGEST, "model_hits": 1}
+    else:
+        assert name == "report-only:S6b", name
+        claims = ("model", "side_effects")
+        cap = dataclasses.replace(cap, outside_writes=["ledger.txt"])
+        rep = {"outside_writes": ["ledger.replay.txt"]}
+    replay = _obs(**rep)
+    report = _counters(cap, replay, **counters)
+    record = _rescored(
+        {
+            "capture": dataclasses.asdict(cap),
+            "replay": dataclasses.asdict(replay),
+            "report": report,
+        },
+        claims,
+    )
     if name == "report-only:S6b":
-        return {"oracle": "live-unreported", "report_only": "faithful"}
-    verdict = sorted(_report.REQUIRED_CONTROLS[name])[0]
-    live_model = _report.CONTROL_LIVE_MODEL_CALLS.get(name)
+        record["report_only"] = "faithful"
+    return record
+
+
+def _rescored(record: dict[str, Any], claims: tuple[str, ...]) -> dict[str, Any]:
+    """*record* with every derived field recomputed from its own observations."""
+    cap = PhaseObservation(**record["capture"])
+    rep = PhaseObservation(**record["replay"])
+    verdict, equal, _ = classify(cap, rep, record["report"], claims=claims)
     return {
+        **record,
         "verdict": verdict,
-        "live": (
-            None
-            if live_model is None
-            else {"model": live_model, "tool": 0, "network": 0, "side_effects": 0}
-        ),
-        "outcome_equal": False,
-        "report": None,
-        "replay_output_digest": _report.CONTROL_REPLAY_DIGESTS.get(name),
+        "live": rep.live,
+        "outcome_equal": equal,
+        "replay_output_digest": rep.output_digest,
     }
 
 
@@ -231,8 +349,16 @@ def _baseline(*summaries: dict[str, Any], **over: Any) -> dict[str, Any]:
         "scenarios": {s["sid"]: s for s in summaries},
         "controls": _good_controls(),
         "provenance": _good_provenance(),
+        "tests_failed": 0,
     }
     return {**base, **over}
+
+
+def _complete_baseline(*summaries: dict[str, Any], **over: Any) -> dict[str, Any]:
+    """Every registered scenario, each as registered unless *summaries* replaces it."""
+    given = {s["sid"]: s for s in summaries}
+    every = [given.get(sid) or _registered(sid) for sid in SCENARIOS]
+    return _baseline(*every, **over)
 
 
 def test_a_surface_with_only_unmeasured_runs_has_no_interval_and_is_not_ok() -> None:
@@ -281,7 +407,7 @@ def test_a_verdict_outside_the_preregistration_is_unexpected_and_fails_the_repor
 
 
 def test_a_clean_run_of_a_served_surface_is_ok() -> None:
-    report = _report.build([_baseline(_summary("S1")), _baseline(_summary("S1"))])
+    report = _report.build([_complete_baseline(), _complete_baseline()])
     row = report["surfaces"][SCENARIOS["S1"].surface]
     assert row["status"] == "OK"
     assert (row["faithful"], row["measured"]) == (2, 2)
@@ -482,7 +608,7 @@ def test_render_markdown_never_prints_a_rate_for_an_unmeasured_surface() -> None
 
 
 def _ok_report(**over: Any) -> dict[str, Any]:
-    return _report.build([_baseline(_summary("S1"), **over)])
+    return _report.build([_complete_baseline(**over)])
 
 
 def test_a_complete_evidence_grade_baseline_is_ok() -> None:
@@ -511,11 +637,7 @@ def test_one_control_missing_in_one_session_fails_the_report() -> None:
 @pytest.mark.parametrize("name", sorted(_report.REQUIRED_CONTROLS))
 def test_every_required_control_that_comes_back_faithful_fails_the_report(name: str) -> None:
     controls = _good_controls()
-    controls[name] = (
-        {"oracle": "faithful", "report_only": "faithful"}
-        if name == "report-only:S6b"
-        else {**controls[name], "verdict": "faithful"}
-    )
+    controls[name] = {**controls[name], "verdict": "faithful"}
     report = _ok_report(controls=controls)
     assert report["controls"][name]["status"] == "FAILED"
     assert report["ok"] is False
@@ -560,7 +682,7 @@ def test_the_calls_nothing_control_must_stay_unmeasured() -> None:
 
 def test_the_report_only_control_must_actually_flip_the_verdict() -> None:
     controls = _good_controls()
-    controls["report-only:S6b"] = {"oracle": "live-unreported", "report_only": "live-unreported"}
+    controls["report-only:S6b"] = {**controls["report-only:S6b"], "report_only": "live-unreported"}
     report = _ok_report(controls=controls)
     assert report["controls"]["report-only:S6b"]["status"] == "FAILED"
     assert report["ok"] is False
@@ -583,7 +705,6 @@ def test_required_controls_are_exactly_the_ones_the_controls_module_records() ->
     per_source = set(re.findall(r'_record\(corpus, f"([^"{]+):\{source\}"', source))
     expected = recorded | {f"{name}:{sid}" for name in shaped for sid in ("S10", "S11", "S12")}
     expected |= {f"{name}:{app}" for name in per_source for app in ("clock", "rng", "uuid")}
-    expected.add("report-only:S6b")  # recorded through a dict literal, not _record()
     assert set(_report.REQUIRED_CONTROLS) == expected
 
 
@@ -677,8 +798,8 @@ def test_a_session_without_provenance_cannot_be_mixed_with_one_that_has_it() -> 
 
 
 def test_mixed_baselines_can_be_explicitly_partitioned_into_independent_reports() -> None:
-    a1, a2 = _baseline(_summary("S1")), _baseline(_summary("S1"))
-    b = _baseline(_summary("S1"), provenance=_good_provenance(git_sha="2" * 40))
+    a1, a2 = _complete_baseline(), _complete_baseline()
+    b = _complete_baseline(provenance=_good_provenance(git_sha="2" * 40))
     groups = _report.partition_by_provenance([a1, b, a2])
     assert [len(g) for g in groups] == [2, 1]
     assert all(_report.build(g)["ok"] for g in groups)
@@ -686,8 +807,8 @@ def test_mixed_baselines_can_be_explicitly_partitioned_into_independent_reports(
 
 def test_volatile_provenance_fields_do_not_split_identical_sessions() -> None:
     """Two sessions of one commit must combine: only the pinned fields are compared."""
-    a = _baseline(_summary("S1"))
-    b = _baseline(_summary("S1"), provenance=_good_provenance())
+    a = _complete_baseline()
+    b = _complete_baseline(provenance=_good_provenance())
     assert _report.build([a, b])["ok"] is True
 
 
@@ -822,9 +943,9 @@ def _write(path: Path, baseline: dict[str, Any]) -> Path:
 
 
 def test_cli_exits_zero_only_for_an_evidence_grade_ok_report(tmp_path: Path) -> None:
-    ok = _write(tmp_path / "a.json", _baseline(_summary("S1")))
+    ok = _write(tmp_path / "a.json", _complete_baseline())
     assert _report.main([str(ok)]) == 0
-    bad = _write(tmp_path / "b.json", _baseline(_summary("S1"), controls={}))
+    bad = _write(tmp_path / "b.json", _complete_baseline(controls={}))
     assert _report.main([str(bad)]) == 1
 
 
@@ -840,10 +961,10 @@ def test_cli_rejects_mixed_provenance_and_writes_nothing(tmp_path: Path) -> None
 
 
 def test_cli_partition_writes_one_independent_report_per_provenance(tmp_path: Path) -> None:
-    a = _write(tmp_path / "a.json", _baseline(_summary("S1")))
+    a = _write(tmp_path / "a.json", _complete_baseline())
     b = _write(
         tmp_path / "b.json",
-        _baseline(_summary("S1"), provenance=_good_provenance(git_sha="3" * 40)),
+        _complete_baseline(provenance=_good_provenance(git_sha="3" * 40)),
     )
     out = tmp_path / "report.json"
     assert _report.main([str(a), str(b), "--partition", "--json", str(out)]) == 0

@@ -14,7 +14,9 @@ What the report refuses to do:
   or an interval for a surface with no measured run;
 * score from ``replay_result.yaml`` -- its counters are compared with the oracles (E7),
   never used as the measurement;
-* accept a scenario it does not know, or hide a verdict outside its pre-registration.
+* accept a scenario it does not know, or hide a verdict outside its pre-registration;
+* accept a record that is malformed, that contradicts itself (``_checks``), or a session
+  that lacks a registered scenario: not observed is never a pass.
 
 The pass criterion of a surface is its **pre-registered verdict set**
 (``_harness.SCENARIOS``), not "faithful": a surface registered as ``refused`` passes by
@@ -38,6 +40,15 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from replay.fidelity._checks import (
+    EvidenceError,
+    check_control,
+    check_scenario,
+    contradictions,
+    control_claims,
+    loads_strict,
+    own_failure,
+)
 from replay.fidelity._harness import (
     APP_SOURCES_CHANGED,
     APP_SOURCES_RECORDED,
@@ -128,16 +139,15 @@ MAX_EVIDENCE_TOTAL_BYTES = 64 * 1024 * 1024
 MAX_EVIDENCE_FILES = 2000
 _CHUNK = 64 * 1024
 
+#: Files whose hashes a session's provenance must carry: the ones that observe and score.
+MEASURING_FILES = frozenset({"_harness.py", "_workload.py", "conftest.py"})
+
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _GIT_SHA = re.compile(r"[0-9a-f]{40}")
 
 
 class MixedProvenanceError(ValueError):
     """Sessions with different source, runtime or fixture provenance were offered together."""
-
-
-class EvidenceError(Exception):
-    """Raw evidence could not be collected or read safely."""
 
 
 _SEG = r"[A-Za-z0-9][A-Za-z0-9._-]*"
@@ -301,13 +311,26 @@ def build(
     confusion: dict[str, Counter[str]] = {}
     disagreements: Counter[tuple[Any, ...]] = Counter()
     first: dict[tuple[Any, ...], dict[str, Any]] = {}
+    rejected: list[str] = []  # why a session or one of its records is not accepted
     for index, baseline in enumerate(baselines):
+        if not isinstance(baseline.get("controls", {}), dict):
+            raise EvidenceError(f"baseline {index}: controls is not an object")
+        if missing := [sid for sid in SCENARIOS if sid not in baseline["scenarios"]]:
+            rejected.append(
+                f"session {index}: registered scenario(s) missing: {', '.join(missing)}"
+            )
+        failed = baseline.get("tests_failed")
+        if type(failed) is not int or failed != 0:
+            rejected.append(f"session {index}: does not show zero failed tests ({failed!r})")
         for sid, summary in sorted(baseline["scenarios"].items()):
             if sid not in SCENARIOS:
                 raise ValueError(f"unknown scenario {sid!r} in baseline {index}")
-            if sorted(summary.get("expected") or SCENARIOS[sid].expected) != sorted(
-                SCENARIOS[sid].expected
-            ):
+            check_scenario(sid, summary)
+            rejected += [
+                f"session {index}, scenario {sid}: {why}"
+                for why in contradictions(summary, SCENARIOS[sid].claims)
+            ]
+            if sorted(summary["expected"]) != sorted(SCENARIOS[sid].expected):
                 mismatched.append(sid)
             verdict = effective_verdict(sid, summary)
             summary = {**summary, "verdict": verdict}
@@ -419,7 +442,9 @@ def build(
     ]
     for name, c in controls.items():
         if c["status"] != "OK":
-            problems.append(f"control {name}: {c['status']}")
+            why = "; ".join(c["reasons"])
+            problems.append(f"control {name}: {c['status']}" + (f" ({why})" if why else ""))
+    problems += rejected
     problems += _provenance_problems(prov)
     return {
         "issue": "#59",
@@ -505,8 +530,10 @@ def _provenance_problems(prov: Any) -> list[str]:
         and all(isinstance(v, str) and _SHA256.fullmatch(v) for v in fixtures.values())
     ):
         out.append("provenance: fixture hashes missing or malformed")
-    if not isinstance(prov.get("replay_budget_s"), (int, float)):
-        out.append("provenance: replay budget missing")
+    elif not MEASURING_FILES <= set(fixtures):
+        out.append("provenance: the measuring files are not all hashed")
+    if prov.get("replay_budget_s") != REPLAY_BUDGET_S:
+        out.append("provenance: replay budget missing or not this harness's")
     return out
 
 
@@ -585,11 +612,15 @@ def _control_confusion(baselines: list[dict[str, Any]]) -> dict[str, dict[str, i
     matrix: dict[str, Counter[str]] = {}
     for baseline in baselines:
         for control in (baseline.get("controls") or {}).values():
+            if not isinstance(control, dict):
+                continue
             live, report = control.get("live"), control.get("report")
-            if not live or not report:
+            if not isinstance(live, dict) or not isinstance(report, dict) or not report:
                 continue
             for kind, key in _COUNTER_KEY.items():
-                _tally(matrix, kind, live[kind], report.get(key))
+                seen, said = live.get(kind), report.get(key)
+                if type(seen) is int and type(said) in (int, type(None)):
+                    _tally(matrix, kind, seen, said)
     return _matrix(matrix)
 
 
@@ -598,27 +629,33 @@ def _sid_order(sid: str) -> tuple[int, str]:
     return (int(digits) if digits else 0, sid)
 
 
-def _control_run_ok(name: str, record: Any) -> bool:
-    if not isinstance(record, dict):
-        return False
-    verdict = record.get("verdict", record.get("oracle"))
+def _control_run_failures(name: str, record: Any) -> list[str]:
+    """Why this run of a control does not count; empty when it does."""
+    try:
+        check_control(name, record)
+    except EvidenceError as exc:
+        return [f"not evidence: {exc}"]
+    out = contradictions(record, control_claims(name))
+    if record["replay_output_digest"] != record["replay"]["output_digest"]:
+        out.append("stored replay_output_digest contradicts the observations")
+    verdict = record["verdict"]
     expected = REQUIRED_CONTROLS.get(name)
     if expected is None:  # not pre-registered: at least it must not have come back faithful
-        return verdict is not None and verdict != "faithful"
+        return out + (["came back faithful"] if verdict == "faithful" else [])
     if verdict not in expected:
-        return False
+        out.append(f"verdict {verdict!r} is not one the control accepts")
     predicted = CONTROL_REPLAY_DIGESTS.get(name)
-    if predicted is not None and record.get("replay_output_digest") != predicted:
-        return False
+    if predicted is not None and record["replay_output_digest"] != predicted:
+        out.append("not the registered replay output")
     live_model = CONTROL_LIVE_MODEL_CALLS.get(name)
-    if live_model is not None:
-        live = record.get("live")
-        if not isinstance(live, dict):  # no observation recorded: never a pass
-            return False
-        if live != {"model": live_model, "tool": 0, "network": 0, "side_effects": 0}:
-            return False
-    # the "replace the oracle with the report's counters" mutation must actually flip it
-    return not (name == "report-only:S6b" and record.get("report_only") == verdict)
+    if live_model is not None and record["live"] != {
+        "model": live_model,
+        "tool": 0,
+        "network": 0,
+        "side_effects": 0,
+    }:
+        out.append("live activity is not the one extra model call")
+    return out + own_failure(name, record)
 
 
 def _controls(baselines: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -635,6 +672,7 @@ def _controls(baselines: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     for name in names:
         verdicts: Counter[str] = Counter()
         runs = bad = 0
+        reasons: set[str] = set()
         for baseline in baselines:
             record = (baseline.get("controls") or {}).get(name)
             if record is None:
@@ -642,7 +680,9 @@ def _controls(baselines: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
             runs += 1
             raw = record.get("verdict", record.get("oracle")) if isinstance(record, dict) else None
             verdicts[str(raw)] += 1
-            bad += not _control_run_ok(name, record)
+            failures = _control_run_failures(name, record)
+            bad += bool(failures)
+            reasons.update(failures)
         missing = len(baselines) - runs
         status = "FAILED" if bad else ("MISSING" if missing else "OK")
         out[name] = {
@@ -650,6 +690,7 @@ def _controls(baselines: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
             "verdicts": dict(sorted(verdicts.items())),
             "expected": sorted(REQUIRED_CONTROLS.get(name, {"anything but faithful"})),
             "bad_runs": bad,
+            "reasons": sorted(reasons),
             "missing_runs": missing,
             "status": status,
             "all_runs_flagged_not_faithful": "faithful" not in verdicts,
@@ -1118,7 +1159,7 @@ def render_markdown(report: dict[str, Any]) -> str:
 def _read_baseline(path: Path) -> dict[str, Any]:
     if path.stat().st_size > MAX_BASELINE_BYTES:
         raise EvidenceError(f"{path.name}: larger than {MAX_BASELINE_BYTES} bytes")
-    data = json.loads(path.read_text())
+    data = loads_strict(path.read_text())
     if not isinstance(data, dict) or not isinstance(data.get("scenarios"), dict):
         raise EvidenceError(f"{path.name}: not a fidelity baseline")
     return data
@@ -1149,23 +1190,46 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     parsed: list[dict[str, Any]] = []
     sources: list[dict[str, Any]] = []
-    failures: list[str] = []
+    failures: list[list[str]] = []  # per baseline, from --verify
+    seen: set[str] = set()
     try:
         for path in args.baselines:
             parsed.append(_read_baseline(path))
+            canonical = json.dumps(parsed[-1], sort_keys=True)
+            if canonical in seen:
+                raise EvidenceError(f"{path.name}: the same session was offered twice")
+            seen.add(canonical)
+            failures.append([])
             sources.append(
                 {"path": path.name, "sha256": sha256_file(path), "bytes": path.stat().st_size}
             )
             if args.verify:
                 manifest = (parsed[-1].get("evidence") or {}).get("files") or {}
                 evidence = path.with_name(path.stem + ".evidence")
-                failures += [f"{path.name}: {r}" for r in verify_evidence(evidence, manifest)]
+                failures[-1] += [f"{path.name}: {r}" for r in verify_evidence(evidence, manifest)]
                 if not manifest:
-                    failures.append(f"{path.name}: no evidence manifest")
+                    failures[-1].append(f"{path.name}: no evidence manifest")
         index_of = {id(b): i for i, b in enumerate(parsed)}
         groups = partition_by_provenance(parsed) if args.partition else [parsed]
-        reports = [build(g, [sources[index_of[id(b)]] for b in g]) for g in groups]
-    except (EvidenceError, MixedProvenanceError, OSError, ValueError) as exc:
+        reports = []
+        for group in groups:
+            report = build(group, [sources[index_of[id(b)]] for b in group])
+            # what is written must not read OK when the retained evidence did not verify
+            if broken := [f for b in group for f in failures[index_of[id(b)]]]:
+                report["problems"] += broken
+                report["ok"] = False
+            reports.append(report)
+    except (
+        EvidenceError,
+        MixedProvenanceError,
+        OSError,
+        ValueError,
+        # a shape no check above names is still unusable input, never a traceback
+        AttributeError,
+        KeyError,
+        RecursionError,
+        TypeError,
+    ) as exc:
         print(f"fidelity report: {exc}", file=sys.stderr)
         return 2
     for i, report in enumerate(reports, 1):
@@ -1175,9 +1239,9 @@ def main(argv: list[str] | None = None) -> int:
             )
         if args.md_out:
             _numbered(args.md_out, i, len(reports)).write_text(render_markdown(report))
-    for failure in failures:
+    for failure in (f for per_baseline in failures for f in per_baseline):
         print(f"EVIDENCE MISMATCH {failure}", file=sys.stderr)
-    return 0 if all(r["ok"] for r in reports) and not failures else 1
+    return 0 if all(r["ok"] for r in reports) else 1
 
 
 if __name__ == "__main__":

@@ -384,6 +384,23 @@ def acknowledges(report: dict[str, Any], kind: str, oracle: int) -> bool:
     return False
 
 
+def e7_table(
+    report: dict[str, Any], live: dict[str, int], ack: dict[str, bool]
+) -> dict[str, dict[str, Any]]:
+    """Each oracle count beside the report's counter for it, one row per kind."""
+    table: dict[str, dict[str, Any]] = {}
+    for kind, n in live.items():
+        reported = _reported(report, kind)
+        table[kind] = {
+            "oracle": n,
+            "reported": reported,
+            # None: the report has no counter for this kind (side effects today).
+            "agree": None if reported is None else reported == n,
+            "acknowledged": ack[kind],
+        }
+    return table
+
+
 def classify(
     capture: PhaseObservation,
     replay: PhaseObservation,
@@ -602,22 +619,12 @@ class Harness:
         verdict, outcome_equal, ack = classify(
             captured.observation, obs, report, claims=captured.scenario.claims
         )
-        e7 = {
-            kind: {
-                "oracle": n,
-                "reported": _reported(report, kind),
-                # None: the report has no counter for this kind (side effects today).
-                "agree": None if _reported(report, kind) is None else _reported(report, kind) == n,
-                "acknowledged": ack[kind],
-            }
-            for kind, n in obs.live.items()
-        }
         return Score(
             sid=captured.scenario.sid if name is None else f"{captured.scenario.sid}:{name}",
             capture=captured.observation,
             replay=obs,
             report=report,
-            e7=e7,
+            e7=e7_table(report, obs.live, ack),
             acknowledged=ack,
             outcome_equal=outcome_equal,
             verdict=verdict,
