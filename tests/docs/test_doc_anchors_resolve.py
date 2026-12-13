@@ -2,7 +2,6 @@
 
 ``scripts/check_doc_links.py`` checks the file part of a link and drops the anchor, so a
 renamed heading stayed green here and broke the website build, which does check anchors.
-The site did not deploy from 2026-11-27 until the two stale links were fixed.
 """
 
 from __future__ import annotations

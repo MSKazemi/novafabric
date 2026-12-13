@@ -243,13 +243,14 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
-- **An agent name taken from a model-call span is now length-bounded** (#73). OTLP ingest cut every
-  other span-supplied name and left this one as sent in the capsule's agent record.
+- **`ingest_otlp_json` returns a length-bounded agent name for model-call spans** (#73). For an
+  agent named only on a model-call span, the returned `agent` field carried the name at full
+  length. The capsule's `otlp.agent_name` was already bounded.
 
 - **The proposed release verdict now requires all four npm audits** (#219). Its manifest named three
-  of the four audited trees, so a release commit with no `npm-audit (.github/tools/mcp-inspector)`
-  job could read `PASS`. The verdict is still report-only and the publishers' gate is unchanged; the
-  manifest digest changes with this entry.
+  of the four audited trees, so its `npm-audit` check could read `PASS` for a release commit with no
+  `npm-audit (.github/tools/mcp-inspector)` job. The verdict is still report-only and the
+  publishers' gate is unchanged; the manifest digest changes with this entry.
 
 - **OTLP ingest keeps a model call that names its agent.** A span whose operation is `chat`
   (or another model operation) was read as an agent span when it also carried

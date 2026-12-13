@@ -141,7 +141,7 @@ verdict a failed or absent check produces.
 | `ci` | `ci.yml` | lint, unit (1–6/6), coverage, typecheck, golden-capsule, seal-latency-gate, capture-overhead-gate, web, browser-gates, integration, ci-ok | push, dispatch | — | FAIL | implemented |
 | `collector-ci` | `collector-ci.yml` | Lint, Vulnerability Scan, Unit Tests, Spec Corpus Validation, Build Artifacts, Security Scan | push | — | FAIL | implemented |
 | `pip-audit` | `pip-audit.yml` | pip-audit (locked deps) | push, schedule, dispatch | 24 h | FAIL | implemented |
-| `npm-audit` | `npm-audit.yml` | three package trees | push, schedule, dispatch | 24 h | FAIL | implemented, **needs evidence on the release SHA** |
+| `npm-audit` | `npm-audit.yml` | four package trees | push, schedule, dispatch | 24 h | FAIL | implemented, **needs evidence on the release SHA** |
 | `license-policy` | `license-policy.yml` | license policy | push, schedule, dispatch | — | FAIL | implemented |
 | `metadata-store-security-gate` | `metadata_store_security_gate.yml` | MetadataStore Security Gate | push, dispatch | — | FAIL | implemented |
 | `golden-capsule` | `ci.yml` (job) | golden-capsule | push, dispatch | — | BLOCK | **not implemented** — #225 |
