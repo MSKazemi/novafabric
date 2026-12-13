@@ -214,7 +214,10 @@ def verify_signed_statement(
     if header.get(_ALG) not in (ALG_ED25519, ALG_EDDSA):
         raise ScittError(f"unsupported COSE algorithm {header.get(_ALG)!r}")
     critical = header.get(_CRIT, [])
-    if not isinstance(critical, list) or any(label not in _UNDERSTOOD for label in critical):
+    # A label may be any CBOR item: a list is unhashable, and ``True`` equals 1.
+    if not isinstance(critical, list) or any(
+        type(label) is not int or label not in _UNDERSTOOD for label in critical
+    ):
         raise ScittError("the statement marks a header parameter critical that is not understood")
     claims = header.get(_CWT_CLAIMS)
     if not isinstance(claims, dict):

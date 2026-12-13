@@ -7,6 +7,8 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 
 from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.envelopes import _cbor
@@ -167,3 +169,55 @@ def test_hostile_input_raises_scitt_error(data: bytes, tmp_path: Path) -> None:
 def test_cbor_matches_rfc8949_encodings(value: object, encoded: str) -> None:
     assert _cbor.encode(value).hex() == encoded
     assert _cbor.decode(bytes.fromhex(encoded)) == value
+
+
+def _unsigned(header: dict[int, object]) -> bytes:
+    """A well-formed COSE_Sign1 whose signature nothing has checked yet."""
+    return _cbor.encode(_cbor.Tag(18, [_cbor.encode(header), {}, b"{}", b"x" * 64]))
+
+
+@pytest.mark.parametrize("label", [[1], {1: 1}, "alg", True], ids=["list", "map", "text", "bool"])
+def test_a_crit_label_of_any_type_is_refused_as_a_scitt_error(
+    built: tuple[Path, LocalSigner], label: object
+) -> None:
+    signer = built[1]
+    with pytest.raises(ScittError, match="critical"):
+        verify_signed_statement(
+            _unsigned({1: -19, 2: [label]}), public_pem=signer.public_pem
+        )
+
+
+_LEAVES = st.one_of(
+    st.integers(-(2**31), 2**31),
+    st.booleans(),
+    st.none(),
+    st.text(max_size=8),
+    st.binary(max_size=8),
+)
+_VALUES = st.recursive(
+    _LEAVES,
+    lambda child: st.one_of(
+        st.lists(child, max_size=3),
+        st.dictionaries(st.integers(-5, 20), child, max_size=3),
+    ),
+    max_leaves=8,
+)
+
+
+@settings(deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(rest=st.dictionaries(st.sampled_from([2, 3, 4, 15, 394]), _VALUES))
+def test_no_unsigned_header_escapes_as_anything_but_a_scitt_error(
+    built: tuple[Path, LocalSigner], rest: dict[int, object]
+) -> None:
+    # A supported algorithm, so the checks after the first one are reached.
+    with pytest.raises(ScittError):
+        verify_signed_statement(_unsigned({1: -19, **rest}), public_pem=built[1].public_pem)
+
+
+@given(statement=st.binary(max_size=200))
+@settings(deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
+def test_no_byte_string_escapes_as_anything_but_a_scitt_error(
+    built: tuple[Path, LocalSigner], statement: bytes
+) -> None:
+    with pytest.raises(ScittError):
+        verify_signed_statement(statement, public_pem=built[1].public_pem)

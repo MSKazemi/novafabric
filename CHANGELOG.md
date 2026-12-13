@@ -22,6 +22,9 @@ longer forwards the submitting shell's environment (ADR-0270).
   were accepted (about 990 levels for a card, about 10,000 for a dashboard file) and are now
   refused. The apply route refuses them while reading the request, so the audit record of that
   refusal carries no document id or kind.
+- **SCITT statement verification refuses a malformed `crit` header.** A list or map inside
+  `crit` raised `TypeError` instead of `ScittError`, before any signature check, and `true`
+  was read as label 1. A `crit` label must now be an integer this verifier understands.
 - **Docs: what a replay's network count covers.** Several pages and the support matrix said a gRPC
   call shows up as a network connection. It does not: replay counts only connections made through
   Python's `socket` module. A connection native code opens itself (`grpcio`, or `uvloop`'s own TCP
