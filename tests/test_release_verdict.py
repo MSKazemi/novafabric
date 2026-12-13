@@ -26,6 +26,7 @@ from __future__ import annotations
 import dataclasses
 import importlib.util
 import inspect
+import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -349,6 +350,60 @@ def test_04_an_expired_npm_waiver_fails_the_release() -> None:
     v = decide(ev=ev)
     assert v.state == "FAIL"
     assert any("npm-audit" in x for x in v.reasons)
+
+
+def _tracked_npm_trees() -> list[str]:
+    """Every directory of this repository that has a tracked npm lockfile."""
+    listed = subprocess.run(
+        ["git", "ls-files", "-z", "--", "*package-lock.json"],
+        cwd=REPO,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    return sorted(str(Path(p).parent) for p in listed.split("\0") if p)
+
+
+NPM_TREES = _tracked_npm_trees()
+
+
+def test_04d_the_manifest_requires_one_npm_audit_job_per_tracked_lockfile() -> None:
+    assert NPM_TREES, "no tracked lockfile found: the listing is broken"
+    spec = spec_of("npm-audit", gate.RELEASE_POLICY_V1)
+    assert sorted(spec.required_jobs) == [f"npm-audit ({tree})" for tree in NPM_TREES]
+
+
+def _npm_world(jobs: list[dict[str, Any]], **over: Any) -> dict[str, Any]:
+    r = run(2002, spec_of("npm-audit").workflow_path, **over)
+    return world(POLICY, **{"npm-audit": evidence([r], {2002: jobs})})
+
+
+@pytest.mark.parametrize("tree", NPM_TREES)
+@pytest.mark.parametrize(
+    "outcome", ["absent", "failure", "skipped", "cancelled", "timed_out", "unfinished"]
+)
+def test_04e_no_npm_tree_can_pass_without_its_own_green_job(tree: str, outcome: str) -> None:
+    name = f"npm-audit ({tree})"
+    jobs = [job(f"npm-audit ({other})") for other in NPM_TREES if other != tree]
+    if outcome == "unfinished":
+        jobs.append(job(name, None, status="in_progress"))
+    elif outcome != "absent":
+        jobs.append(job(name, outcome))
+    v = decide(ev=_npm_world(jobs))
+    assert v.state != "PASS"
+    assert any(name in reason for reason in v.reasons), v.reasons
+
+
+def test_04f_stale_npm_audit_evidence_with_every_tree_green_does_not_pass() -> None:
+    jobs = [job(f"npm-audit ({tree})") for tree in NPM_TREES]
+    old = (NOW - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    v = decide(ev=_npm_world(jobs, created=old), waited=TIMEOUT + 1)
+    assert v.state != "PASS" and any("npm-audit" in reason for reason in v.reasons)
+
+
+def test_04g_every_tree_green_and_fresh_passes() -> None:
+    """The control for 04e and 04f: the same world with nothing wrong is a PASS."""
+    assert decide(ev=_npm_world([job(f"npm-audit ({tree})") for tree in NPM_TREES])).state == "PASS"
 
 
 def test_04b_the_verdict_has_no_waiver_input_a_waiver_lives_inside_the_check() -> None:

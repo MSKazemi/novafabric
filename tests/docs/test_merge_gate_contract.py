@@ -135,7 +135,9 @@ def test_the_release_manifest_names_jobs_the_audit_workflows_report() -> None:
             continue
         jobs = _load(REPO / spec.workflow_path)["jobs"]
         reported = {name for job_id, job in jobs.items() for name in _check_names(job_id, job)}
-        assert set(spec.required_jobs) <= reported, f"{spec.key}: {reported}"
+        # Equality, not containment: a job the manifest does not name is a job whose absence
+        # nobody notices. npm-audit named three of its four trees until 2026-12 (#219).
+        assert set(spec.required_jobs) == reported, f"{spec.key}: {reported}"
         checked.append(spec.key)
     assert sorted(checked) == ["license-policy", "npm-audit", "pip-audit"]
 

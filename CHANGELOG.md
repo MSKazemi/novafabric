@@ -243,6 +243,11 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **The proposed release verdict now requires all four npm audits** (#219). Its manifest named three
+  of the four audited trees, so a release commit with no `npm-audit (.github/tools/mcp-inspector)`
+  job could read `PASS`. The verdict is still report-only and the publishers' gate is unchanged; the
+  manifest digest changes with this entry.
+
 - **OTLP ingest keeps a model call that names its agent.** A span whose operation is `chat`
   (or another model operation) was read as an agent span when it also carried
   `gen_ai.agent.*`, so the capsule recorded no model call. Mastra sends that on every call.
