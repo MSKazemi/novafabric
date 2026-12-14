@@ -22,7 +22,7 @@ reasonable to need both.
 | Run-to-run structural diff | **✓** | not verified | not verified | not verified |
 | Cryptographic signing / provenance | **✓** opt-in: DSSE seal, Sigstore, optional RFC 3161 | not verified | not verified | not verified |
 | Capture with no code changes | **✓** hooks, wire-level, proxy | not verified | not verified | not verified |
-| Works fully offline / air-gapped | **✓** | Self-hosted deployments run on your infrastructure [1][2]; fully air-gapped operation not verified | not verified | not verified |
+| NovaFabric itself works offline / air-gapped | **✓** | Self-hosted deployments run on your infrastructure [1][2]; fully air-gapped operation not verified | not verified | not verified |
 | Real-time dashboards & alerting | ✗ **weak** (an experimental local dashboard; opt-in lifecycle webhooks and drift alerts, experimental; no live metric monitoring) | Langfuse documents metric alerts to Slack, PagerDuty and webhooks [7] | not verified | not verified |
 | Hosted multi-user convenience | ✗ **none** | Langfuse Cloud [1] | ✓ managed by default [3] | not verified |
 | Prompt playground / A-B testing | ✗ no playground; local, record-only A/B attribution (`nova experiment`, `--variant`; experimental) | Langfuse has a prompt playground and prompt management [8] | LangSmith has a Playground [6] | not verified |
@@ -159,7 +159,7 @@ is **not frozen** — expect schema changes before v1.0. Read
 [the roadmap](../ROADMAP.md) before betting a production pipeline on it.
 
 **Does it send any data anywhere?** No. No telemetry, no update checks, no
-analytics. Core local-mode features need no internet at all.
+analytics. NovaFabric's local-mode features need no internet; a workload you run may.
 
 **Does it work without a server or database?** Yes — that is the default mode. A
 server is optional and exists for teams sharing capsules.

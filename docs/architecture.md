@@ -274,7 +274,7 @@ because each one is load-bearing for a promise the project makes to users.
    decision; until then, treat a capsule as holding full prompts and responses.
 5. **No silent telemetry and no update checks.** Ever. The project has none and
    will not gain any.
-6. **Core local-mode features require no internet.**
+6. **Core local-mode features require no internet** (a workload you run may).
 7. **Compute-node hot paths never write to a database or graph.** They write to
    a local spool; something else ingests it.
 8. **Schema changes are additive and optional first.** A new field must not

@@ -110,6 +110,11 @@ BANNED: dict[str, re.Pattern[str]] = {
         r"core\s+workflow\s+\(capture,\s+validate,\s+replay|core\s+features\s+work\s+fully\s+offline",
         re.I,
     ),
+    "a stale count of five modes": re.compile(r"\bfive\s+honest\b|\bfive\s+replay\s+modes\b", re.I),
+    "replay said to need no network, ever": re.compile(r"require\s+no\s+network,\s+ever", re.I),
+    "only intervention said to write a capsule": re.compile(
+        r"only\s+(?:an\s+|the\s+experimental\s+)?`intervention`\s+(?:replay\s+|mode\s+)?also\s+writes", re.I
+    ),
 }
 
 
@@ -135,6 +140,9 @@ def test_no_public_doc_promises_offline_or_call_free_replay() -> None:
         "an unscoped 'no live model call' replay claim",
         "workload re-execution promised offline",
         "core workflow promised offline",
+        "a stale count of five modes",
+        "replay said to need no network, ever",
+        "only intervention said to write a capsule",
     )
     documents = [
         path.relative_to(REPO).as_posix()
@@ -188,6 +196,9 @@ def test_the_banned_patterns_match_the_phrasings_they_exist_to_catch() -> None:
         "core workflow promised offline": (
             "the core workflow (capture, validate, replay, diff, lineage)"
         ),
+        "a stale count of five modes": "in one of **five honest, falsifiable",
+        "replay said to need no network, ever": "require no network, ever. The features",
+        "only intervention said to write a capsule": "only an `intervention` replay also writes a new",
     }
     assert set(shipped) == set(BANNED)
     for label, phrase in shipped.items():

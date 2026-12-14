@@ -316,8 +316,8 @@ to a session carries two additive optional back-reference fields (`session_id`,
 `sequence`); absence means a standalone run, byte-identical to before.
 
 > **Related:** [Replay Modes](#replay-modes) (a replay writes a
-> `replay_result.yaml` report; only `intervention` also writes a counterfactual
-> capsule you can diff), [Lineage Graph](#lineage-graph), and
+> `replay_result.yaml` report; `mocked` and `intervention` also write a
+> replay capsule you can diff), [Lineage Graph](#lineage-graph), and
 > [Evidence Bundle](#evidence-bundle).
 
 ---
@@ -628,8 +628,8 @@ audit artifact.
 and `semantic`, only read the capsule. When a replay mode re-executes, NovaFabric
 controls only the calls it intercepts (see [`mocked` mode](#mocked-mode)); the
 rest run live. Every `--mode` value writes a `replay_result.yaml`
-report; only `intervention` also writes a new (counterfactual) capsule, which you
-can `nova diff` against the original run.
+report; `mocked` and `intervention` also write a replay capsule, which you
+can `nova diff` against the original run. Capsule checks write none.
 
 | Mode | Spawns subprocess? | Network? | Best for |
 |---|---|---|---|

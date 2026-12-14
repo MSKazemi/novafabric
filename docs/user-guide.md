@@ -965,14 +965,15 @@ stays pinned to the four v0 streams until the P2 slice bumps it). See the
 This is the core of "replayable AI infrastructure." Tracing tells you what
 happened; replay tells you whether a past run can be re-executed under controlled
 conditions, and diff tells you exactly what changed between two runs. Every
-replay writes a `replay_result.yaml` report; only an `intervention` replay also
-writes a new (counterfactual) capsule that you can diff against its original.
+replay writes a `replay_result.yaml` report; `mocked` and `intervention` also write a replay
+capsule that you can diff against its original, and the capsule checks write none.
 
 ### nova replay
 
-Replay a captured run from its capsule, in one of **five honest, falsifiable
-modes** (the fifth, `intervention`, is experimental and described in
-[Concepts](concepts.md#intervention-mode-experimental)). NovaFabric deliberately does **not** claim byte-exact replay of remote
+Replay or check a captured run. `--mode` offers two **replay modes** (`mocked`, and the
+experimental `intervention`, described in [Concepts](concepts.md#intervention-mode-experimental)),
+which re-run the workload, and three **capsule checks** (`forensic`, `exact`, `semantic`),
+which execute nothing. NovaFabric deliberately does **not** claim byte-exact replay of remote
 LLM calls; the mode you choose reflects how much determinism the run actually
 supports.
 
