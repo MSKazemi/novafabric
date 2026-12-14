@@ -443,9 +443,10 @@ You see two LLM round-trips: the model deciding to call `add_two_numbers(17, 25)
 then incorporating the result `42` into its final answer. No LangChain-specific hook is
 needed. The tool's own execution is not a separate record.
 
-This depends on the provider package. With `langchain-openai` the reply is not recorded
-for a non-streaming call, because LangChain calls the SDK through `with_raw_response`:
-the capsule holds the requests only, and default `mocked` replay refuses to start on it.
+Both provider packages call the SDK through `with_raw_response` for a non-streaming
+call, which mocked replay does not serve, so default `mocked` replay refuses to start on
+this capsule. With `langchain-openai` the reply is not recorded either: the capsule holds
+the requests only.
 Other frameworks are recorded only as far as the SDK calls they make are hooked.
 
 ---
