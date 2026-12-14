@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from _docker_image import started_container
 
 from novafabric.metadata_store.migrations._copy_guard import guard_sql
 
@@ -108,14 +109,13 @@ def postgres_url():  # type: ignore[no-untyped-def]
         from testcontainers.postgres import PostgresContainer
     except ImportError:
         pytest.skip("testcontainers not installed")
-    try:
-        with PostgresContainer("postgres:16-alpine") as container:
-            url: str = container.get_connection_url()
-            yield url.replace("postgresql+psycopg2://", "postgresql://").replace(
-                "postgresql+psycopg://", "postgresql://"
-            )
-    except Exception as exc:  # pragma: no cover - environment dependent
-        pytest.skip(f"Could not start Postgres container: {exc}")
+    with started_container(
+        "Postgres container", lambda: PostgresContainer("postgres:16-alpine")
+    ) as container:
+        url: str = container.get_connection_url()
+        yield url.replace("postgresql+psycopg2://", "postgresql://").replace(
+            "postgresql+psycopg://", "postgresql://"
+        )
 
 
 def _seed_two_tenants_under_forced_rls(conn: Any) -> tuple[str, str]:

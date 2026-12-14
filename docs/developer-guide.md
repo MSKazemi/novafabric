@@ -204,6 +204,11 @@ rung is defined by what it can prove and what it costs.
 | — | `make test-container` | the Docker tier alone | needs a daemon |
 | — | `make test-shard SHARD=3/6` | exactly one CI `unit` shard — to reproduce a red shard | a sixth of tier 3 |
 
+**A container that does not start is a failure.** A container fixture skips only when no
+Docker daemon answers or the registry is rate-limiting pulls; any other start error fails the
+tests that need it (new container fixtures use `started_container` in `tests/_docker_image.py`). A container that
+does not stop is a warning.
+
 **Tiers 0 and 2 can run by themselves.** The three hook scripts are public, under
 `scripts/hooks/`: `lint-edited-file.sh` lints each edited file, `stop-scoped-tests.sh` runs tier
 0b once a batch of edits is done, and `pre-push-test-gate.sh` runs the push gate and refuses to push red.

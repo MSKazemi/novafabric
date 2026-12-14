@@ -28,6 +28,7 @@ import time
 from pathlib import Path
 
 import pytest
+from _docker_image import started_container
 
 from lineage import contract
 from novafabric.lineage._types import LineageEdge
@@ -43,26 +44,18 @@ def janusgraph_endpoint():
     except ImportError:
         pytest.skip("gremlinpython/testcontainers not installed — skipping JanusGraph tests")
     # Pinned per deploy/IMAGE_PINS.md — keep in sync with the compose/Helm pin.
-    # Construct inside the try: DockerContainer() opens a Docker client, so on a
-    # host with no Docker daemon the constructor itself raises — it must skip,
-    # not error at setup.
-    container = None
-    try:
-        container = DockerContainer("janusgraph/janusgraph:1.1.0").with_exposed_ports(8182)
-        container.start()
+    def ready(container: DockerContainer) -> None:
         wait_for_logs(container, "Channel started at port 8182", timeout=150)
         time.sleep(3)  # server accepts the port before the graph is fully ready
+
+    with started_container(
+        "JanusGraph container",
+        lambda: DockerContainer("janusgraph/janusgraph:1.1.0").with_exposed_ports(8182),
+        ready,
+    ) as container:
         host = container.get_container_host_ip()
         port = container.get_exposed_port(8182)
         yield f"ws://{host}:{port}/gremlin"
-    except Exception as exc:  # pragma: no cover - env-dependent
-        pytest.skip(f"Could not start JanusGraph container (Docker unavailable?): {exc}")
-    finally:
-        if container is not None:
-            try:
-                container.stop()
-            except Exception:  # pragma: no cover
-                pass
 
 
 def _run(rid: str) -> dict:

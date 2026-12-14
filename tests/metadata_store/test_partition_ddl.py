@@ -24,6 +24,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+from _docker_image import started_container
 
 # ---------------------------------------------------------------------------
 # Function-scoped Postgres fixture (isolates DDL changes from other test files)
@@ -45,15 +46,14 @@ def postgres_url():
     except ImportError:
         pytest.skip("testcontainers not installed — skipping partition DDL tests")
 
-    try:
-        with PostgresContainer("postgres:16-alpine") as container:
-            url: str = container.get_connection_url()
-            url = url.replace("postgresql+psycopg2://", "postgresql://").replace(
-                "psycopg2://", "postgresql://"
-            )
-            yield url
-    except Exception as exc:
-        pytest.skip(f"Could not start Postgres container (Docker unavailable?): {exc}")
+    with started_container(
+        "Postgres container", lambda: PostgresContainer("postgres:16-alpine")
+    ) as container:
+        url: str = container.get_connection_url()
+        url = url.replace("postgresql+psycopg2://", "postgresql://").replace(
+            "psycopg2://", "postgresql://"
+        )
+        yield url
 
 
 # ---------------------------------------------------------------------------

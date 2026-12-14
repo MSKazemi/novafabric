@@ -513,16 +513,16 @@ def _trivy_cache() -> Path:
 
 
 def _require_trivy_image() -> None:
-    """The ONLY reason these tests skip: Docker or the trivy image is not available here.
+    """These tests skip for a rate-limited pull or no Docker daemon, nothing else.
 
-    A trivy that runs and fails (DB download, scan error, timeout) is a FAILURE of the test,
+    A trivy image that cannot be pulled for another reason, or a trivy that runs and fails (DB download, scan error, timeout) is a FAILURE of the test,
     never a skip: a skipped scenario would let a broken scanner integration look green.
     """
-    from _docker_image import skip_if_image_rate_limited
+    from _docker_image import container_start_failed, skip_if_image_rate_limited
 
     skip_if_image_rate_limited(TRIVY_IMAGE)  # skips if the image is absent and not pullable
     if oci.docker("image", "inspect", TRIVY_IMAGE, check=False, timeout=60).returncode != 0:
-        pytest.skip(f"{TRIVY_IMAGE} is not available locally and could not be pulled")
+        container_start_failed(f"trivy image {TRIVY_IMAGE}", "it could not be pulled")
 
 
 def _real_trivy_reports(regs: oci.Registries, img: Img, out: Path, cache: Path) -> None:

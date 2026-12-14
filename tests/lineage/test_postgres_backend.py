@@ -25,6 +25,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from _docker_image import started_container
 
 from lineage import contract
 from novafabric.lineage._types import LineageEdge
@@ -37,13 +38,12 @@ def postgres_dsn():
         from testcontainers.postgres import PostgresContainer
     except ImportError:
         pytest.skip("testcontainers not installed — skipping Postgres lineage tests")
-    try:
-        with PostgresContainer("postgres:16-alpine") as container:
-            url = container.get_connection_url()
-            url = url.replace("postgresql+psycopg2://", "postgresql+psycopg://")
-            yield url.replace("postgresql+psycopg://", "postgresql://")
-    except Exception as exc:  # pragma: no cover - env-dependent
-        pytest.skip(f"Could not start Postgres container (Docker unavailable?): {exc}")
+    with started_container(
+        "Postgres container", lambda: PostgresContainer("postgres:16-alpine")
+    ) as container:
+        url = container.get_connection_url()
+        url = url.replace("postgresql+psycopg2://", "postgresql+psycopg://")
+        yield url.replace("postgresql+psycopg://", "postgresql://")
 
 
 def _run(rid: str) -> dict:

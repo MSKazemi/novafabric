@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from _docker_image import container_start_failed
 from deploy._oci_registry import REGISTRY_IMAGE
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "release_image.py"
@@ -176,7 +177,7 @@ def oci_registries() -> Iterator[tuple[Registry, Registry]]:
                 timeout=300,
             )
             if run.returncode != 0:
-                pytest.skip(f"cannot start registry:2: {run.stderr.strip()[-200:]}")
+                container_start_failed("registry:2", run.stderr.strip())
             started.append(name)
             port = (
                 subprocess.run(

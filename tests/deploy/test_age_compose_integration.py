@@ -82,6 +82,7 @@ import time
 from pathlib import Path
 
 import pytest
+from _docker_image import container_start_failed
 
 from novafabric.lineage._types import LineageEdge
 from novafabric.lineage.backends.sqlite import SqliteLineageStore
@@ -214,7 +215,7 @@ def age_compose_dsn():
     try:
         up = _compose("up", "-d", "age")
         if up.returncode != 0:
-            pytest.skip(f"could not start the age compose service: {up.stderr}")
+            container_start_failed("age compose service", up.stderr)
 
         try:
             _wait_healthy()

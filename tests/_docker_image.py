@@ -12,6 +12,10 @@ from __future__ import annotations
 
 import functools
 import subprocess
+import warnings
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from typing import Any, NoReturn, TypeVar
 
 import pytest
 
@@ -45,3 +49,70 @@ def skip_if_image_rate_limited(image: str) -> None:
     reason = _image_unavailable_reason(image)
     if reason is not None:
         pytest.skip(reason)
+
+
+def docker_daemon_answers() -> bool:
+    """Whether the daemon testcontainers would use answers a ping."""
+    try:
+        import docker
+
+        client = docker.from_env(timeout=5)
+        try:
+            return bool(client.ping())
+        finally:
+            client.close()
+    except Exception:  # no SDK, no socket, refused, timed out: all "no daemon"
+        return False
+
+
+def container_start_failed(what: str, error: object) -> NoReturn:
+    """Call when a test container did not start.
+
+    Skips only for a reason outside the code: no daemon, or a registry rate limit.
+    Anything else fails, so a green run cannot hide tests that never ran.
+    """
+    # Classify the whole message; show only its end.
+    detail = f"{what} did not start: {str(error)[-2000:]}"
+    if any(sig in str(error).lower() for sig in _RATE_LIMIT_SIGNATURES):
+        pytest.skip(f"docker registry rate limit; {detail}")
+    if not docker_daemon_answers():
+        pytest.skip(f"no Docker daemon; {detail}")
+    pytest.fail(f"{detail} (the Docker daemon answers)", pytrace=False)
+
+
+_C = TypeVar("_C", bound=Any)
+
+
+@contextmanager
+def started_container(
+    what: str,
+    create: Callable[[], _C],
+    ready: Callable[[_C], None] | None = None,
+) -> Iterator[_C]:
+    """Create, start and wait for a container; stop it afterwards.
+
+    Only getting it ready goes through :func:`container_start_failed`. An error in the
+    ``with`` body propagates as itself, and a container that does not stop is a warning:
+    neither means the tests did not run.
+    """
+    container: _C | None = None
+    try:
+        container = create()
+        container.start()
+        if ready is not None:
+            ready(container)
+    except Exception as exc:
+        if container is not None:
+            _stop_container(what, container)
+        container_start_failed(what, exc)
+    try:
+        yield container
+    finally:
+        _stop_container(what, container)
+
+
+def _stop_container(what: str, container: Any) -> None:
+    try:
+        container.stop()
+    except Exception as exc:  # teardown must not rewrite the outcome of the tests
+        warnings.warn(f"{what} did not stop: {exc}", stacklevel=2)

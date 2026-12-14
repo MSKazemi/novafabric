@@ -18,6 +18,7 @@ from typing import Any
 
 import psycopg
 import pytest
+from _docker_image import started_container
 
 pytestmark = pytest.mark.xdist_group("metadata-store-postgres")
 
@@ -30,14 +31,13 @@ def postgres_url():
     except ImportError:
         pytest.skip("testcontainers not installed")
 
-    try:
-        with PostgresContainer("postgres:16-alpine") as container:
-            url: str = container.get_connection_url()
-            yield url.replace("postgresql+psycopg2://", "postgresql://").replace(
-                "postgresql+psycopg://", "postgresql://"
-            )
-    except Exception as exc:  # pragma: no cover - environment dependent
-        pytest.skip(f"Could not start Postgres container: {exc}")
+    with started_container(
+        "Postgres container", lambda: PostgresContainer("postgres:16-alpine")
+    ) as container:
+        url: str = container.get_connection_url()
+        yield url.replace("postgresql+psycopg2://", "postgresql://").replace(
+            "postgresql+psycopg://", "postgresql://"
+        )
 
 
 class _Op:

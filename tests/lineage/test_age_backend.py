@@ -23,6 +23,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from _docker_image import started_container
 
 from lineage import contract
 from novafabric.lineage._types import LineageEdge
@@ -35,8 +36,9 @@ def age_dsn():
         from testcontainers.postgres import PostgresContainer
     except ImportError:
         pytest.skip("testcontainers not installed — skipping AGE lineage tests")
-    try:
-        with PostgresContainer(
+    with started_container(
+        "apache/age container",
+        lambda: PostgresContainer(
             # Pinned per deploy/IMAGE_PINS.md — matches the project's Postgres 16
             # baseline (postgres:16-alpine in docker-compose.yml). AGE tags are
             # release_PG<major>_<version>, not semver.
@@ -44,12 +46,11 @@ def age_dsn():
             username="postgres",
             password="postgres",
             dbname="postgres",
-        ) as container:
-            url = container.get_connection_url()
-            url = url.replace("postgresql+psycopg2://", "postgresql+psycopg://")
-            yield url.replace("postgresql+psycopg://", "postgresql://")
-    except Exception as exc:  # pragma: no cover - env-dependent
-        pytest.skip(f"Could not start apache/age container (Docker unavailable?): {exc}")
+        ),
+    ) as container:
+        url = container.get_connection_url()
+        url = url.replace("postgresql+psycopg2://", "postgresql+psycopg://")
+        yield url.replace("postgresql+psycopg://", "postgresql://")
 
 
 def _run(rid: str) -> dict:

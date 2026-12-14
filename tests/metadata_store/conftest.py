@@ -30,6 +30,7 @@ from contextlib import contextmanager
 from urllib.parse import urlparse, urlunparse
 
 import pytest
+from _docker_image import started_container
 
 #: A DSN supplied here is used *instead of* starting a container.
 _DSN_ENV = "NOVA_TEST_POSTGRES_DSN"
@@ -117,8 +118,9 @@ def postgres_url():
     """Return a psycopg3-compatible Postgres DSN for this session.
 
     Prefers ``NOVA_TEST_POSTGRES_DSN`` when set (see the module docstring);
-    otherwise starts an ephemeral container. Skips the session if Docker is
-    unavailable or testcontainers is not installed. The URL uses a plain
+    otherwise starts an ephemeral container. Skips the session if no
+    Docker daemon answers or testcontainers is not installed, and fails it if the
+    daemon answers but the container does not start. The URL uses a plain
     ``postgresql://`` scheme, not the SQLAlchemy ``+psycopg2`` prefix.
     """
     admin_dsn = _admin_dsn_from_env()
@@ -132,14 +134,13 @@ def postgres_url():
     except ImportError:
         pytest.skip("testcontainers not installed — skipping Postgres integration tests")
 
-    try:
-        with PostgresContainer("postgres:16-alpine") as container:
-            url: str = container.get_connection_url()
-            # testcontainers returns a psycopg2 URL; normalise to psycopg3 driver prefix
-            url = url.replace("postgresql+psycopg2://", "postgresql+psycopg://")
-            # Strip SQLAlchemy driver prefix — psycopg.connect() expects a plain DSN
-            # or a libpq-style connection string.  We derive the raw DSN from the URL.
-            raw_dsn = url.replace("postgresql+psycopg://", "postgresql://")
-            yield raw_dsn
-    except Exception as exc:
-        pytest.skip(f"Could not start Postgres container (Docker unavailable?): {exc}")
+    with started_container(
+        "Postgres container", lambda: PostgresContainer("postgres:16-alpine")
+    ) as container:
+        url: str = container.get_connection_url()
+        # testcontainers returns a psycopg2 URL; normalise to psycopg3 driver prefix
+        url = url.replace("postgresql+psycopg2://", "postgresql+psycopg://")
+        # Strip SQLAlchemy driver prefix — psycopg.connect() expects a plain DSN
+        # or a libpq-style connection string.  We derive the raw DSN from the URL.
+        raw_dsn = url.replace("postgresql+psycopg://", "postgresql://")
+        yield raw_dsn
