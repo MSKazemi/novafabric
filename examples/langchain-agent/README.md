@@ -19,8 +19,11 @@ What is recorded of the answer depends on the provider package:
   tool-call requests and token counts, are recorded too.
 - With `langchain-openai` the reply is not recorded for a non-streaming call:
   LangChain calls the SDK through `with_raw_response`, so the record holds the
-  request but no reply, tool-call requests or token counts. Default `mocked`
-  replay refuses to start on such a capsule.
+  request but no reply, tool-call requests or token counts.
+
+With either provider package these non-streaming calls go through
+`with_raw_response`, which mocked replay does not serve, so default `mocked`
+replay refuses to start on the capsule.
 
 Checked with `langchain-openai` 1.8.8 and `langchain-anthropic` 1.9.0.
 

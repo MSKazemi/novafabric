@@ -349,3 +349,15 @@ def test_the_langchain_capture_text_states_the_openai_gap(rel: str) -> None:
     text = " ".join(" ".join(_lines(rel)).split())
     assert re.search(r"langchain-openai`?[^.]{0,80}reply is not recorded", text), rel
     assert not re.search(r"every LLM round-trip \(", text, re.I), rel
+
+
+@pytest.mark.parametrize(
+    "rel", ["examples/langchain-agent/README.md", "docs/tutorials/feature-tour.md"]
+)
+def test_the_langchain_text_does_not_offer_mocked_replay_for_either_provider(rel: str) -> None:
+    """Both provider packages call ``with_raw_response``, which mocked replay refuses."""
+    text = " ".join(" ".join(_lines(rel)).split())
+    assert re.search(
+        r"(Both|either)[^.]{0,60}package[^.]{0,120}`with_raw_response`[^.]{0,140}refuses to start",
+        text,
+    ), rel
