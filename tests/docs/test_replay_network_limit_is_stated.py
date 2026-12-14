@@ -261,6 +261,10 @@ _PAGES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ("records neither a live-call count nor a network count", "IPv4/IPv6"),
         ("zero live tokens", "zero-token replay"),
     ),
+    "docs/architecture/explainer.html": (
+        ("a model call that replay does not intercept still runs live",),
+        ("the LLM spends no tokens",),
+    ),
     "docs/tutorials/novafabric-vs-langfuse.md": (
         ("a model call that replay does not intercept still runs live",),
         ("so no model call is made",),
