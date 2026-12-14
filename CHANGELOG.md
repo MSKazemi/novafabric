@@ -19,7 +19,8 @@ longer forwards the submitting shell's environment (ADR-0270).
   audit profile descriptions, Annex IV and Article 12 text, finance and health missing-evidence
   reasons, and `nova` help for evidence, AI-SBOM and compliance commands are narrowed to what is
   checked. The `nova replay` help in the dashboard says which modes re-run the workload. Wording
-  only: verdict values, signed fields and schemas are unchanged.
+  only: verdict values, field names and schemas are unchanged. Some descriptive text inside newly
+  signed Evidence Bundle manifests differs; bundles exported earlier verify as before.
 - **The EU Cyber Resilience Act date for SBOM duties is corrected to 2027-12-11** (Regulation (EU)
   2024/2847, Art. 71(2)). `nova aibom status`, `GET /api/aibom/status` (`cra_deadline`) and the
   dashboard showed 2026-09-11, which is when the Art. 14 reporting duties start.
