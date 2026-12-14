@@ -14,9 +14,8 @@
 """One nesting limit for untrusted JSON, the same on every Python version.
 
 ``RecursionError`` is not a depth limit: the depth at which the interpreter raises it
-differs by an order of magnitude between Python versions. Indented output grows with
-the square of the depth, so a document that is parsed and written back needs its
-bound stated here.
+differs by an order of magnitude between Python versions. A document that is parsed
+and written back needs its bound stated here.
 """
 
 from __future__ import annotations

@@ -1,8 +1,7 @@
 """One nesting limit for untrusted JSON, the same on every Python version.
 
 The C decoder and encoder give up at very different depths: about 10,000 and 990
-on 3.12, over 60,000 on 3.14. Indented output grows with the square of the depth,
-so the limit cannot be left to the interpreter.
+on 3.12, over 60,000 on 3.14. The limit cannot be left to the interpreter.
 """
 
 from __future__ import annotations
