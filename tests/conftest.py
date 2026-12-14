@@ -68,6 +68,13 @@ def pytest_configure(config: pytest.Config) -> None:
     # Reuse the built click command across CliRunner.invoke calls (most of the CLI
     # tests' time was rebuilding an identical ~1,100-command tree). See the module.
     _cli_command_cache.install()
+    if os.environ.get("NOVA_REQUIRE_DOCKER") == "1":
+        # Container fixtures skip without a daemon. Where CI must have one, that
+        # skip would hide every test behind it, so the run stops here instead.
+        import _docker_image
+
+        if not _docker_image.docker_daemon_answers():
+            raise pytest.UsageError("NOVA_REQUIRE_DOCKER=1 but no Docker daemon answers")
     shard = config.getoption("--shard")
     manifest = config.getoption("--shard-manifest")
     if shard or manifest:

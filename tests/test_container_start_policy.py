@@ -9,13 +9,28 @@ or a registry rate limit.
 from __future__ import annotations
 
 import ast
+import os
 import re
+import subprocess
+import sys
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import _docker_image
 import pytest
 
 TESTS = Path(__file__).parent
+
+
+@contextmanager
+def fails(match: str = "") -> Iterator[None]:
+    """The block must *fail*. ``pytest.raises(pytest.fail.Exception)`` lets a skip pass
+    straight through and marks this test skipped, so the run stays green."""
+    with pytest.raises(BaseException, match=match or None) as caught:  # noqa: PT011
+        yield
+    assert caught.type is pytest.fail.Exception, repr(caught.value)
 
 
 @pytest.fixture
@@ -28,9 +43,18 @@ def daemon(monkeypatch: pytest.MonkeyPatch):  # type: ignore[no-untyped-def]
 
 def test_a_start_failure_with_a_daemon_is_a_failure(daemon) -> None:  # type: ignore[no-untyped-def]
     daemon(True)
-    with pytest.raises(pytest.fail.Exception) as caught:
+    with fails("Postgres did not start: RuntimeError: port never opened"):
         _docker_image.container_start_failed("Postgres", RuntimeError("port never opened"))
-    assert "Postgres" in str(caught.value) and "port never opened" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["driver failed: address already in use", "500 Server Error: Internal Server Error", ""],
+)
+def test_other_start_errors_are_failures(daemon, message: str) -> None:  # type: ignore[no-untyped-def]
+    daemon(True)
+    with fails("Postgres did not start: RuntimeError"):
+        _docker_image.container_start_failed("Postgres", RuntimeError(message))
 
 
 def test_without_a_daemon_it_skips(daemon) -> None:  # type: ignore[no-untyped-def]
@@ -122,7 +146,7 @@ def test_every_stage_of_starting_is_covered(daemon, stage: str) -> None:  # type
         if stage == "ready":
             raise RuntimeError("boom on ready")
 
-    with pytest.raises(pytest.fail.Exception, match=f"boom on {stage}"):
+    with fails(f"boom on {stage}"):
         with _docker_image.started_container("Postgres", create, ready):
             pytest.fail("the body must not run")
     assert box.calls == ([] if stage == "create" else ["start", "stop"])
@@ -153,11 +177,16 @@ _ALLOWED_REASONS = re.compile(
 )
 
 
-def _skip_calls(tree: ast.AST) -> list[ast.Call]:
+_SKIPS = {"pytest.skip", "skip", "pytest.xfail", "xfail", "pytest.skip.Exception"}
+#: Fine at module level; inside a handler it hides the error like any other skip.
+_SKIPS_IN_HANDLER = _SKIPS | {"pytest.importorskip", "importorskip"}
+
+
+def _skip_calls(tree: ast.AST, names: set[str] = _SKIPS) -> list[ast.Call]:
     return [
         node
         for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and ast.unparse(node.func) in {"pytest.skip", "skip"}
+        if isinstance(node, ast.Call) and ast.unparse(node.func) in names
     ]
 
 
@@ -171,7 +200,7 @@ def _offenders(source: str) -> list[int]:
             continue
         caught = ast.unparse(node.type) if node.type else ""
         if caught not in {"ImportError", "ModuleNotFoundError"}:
-            lines.update(call.lineno for call in _skip_calls(node))
+            lines.update(call.lineno for call in _skip_calls(node, _SKIPS_IN_HANDLER))
     return sorted(lines)
 
 
@@ -227,3 +256,129 @@ def test_no_daemon_skips_through_started_container_after_stopping(daemon) -> Non
         with _docker_image.started_container("Postgres", lambda: box):
             pytest.fail("the body must not run")
     assert box.calls == ["start", "stop"]
+
+
+class _PortRace(_FakeHandle):
+    image = "postgres:test"
+
+    def __init__(self, errors: list[str]) -> None:
+        super().__init__()
+        self.errors = errors
+
+    def start(self) -> None:
+        self.calls.append("start")
+        if self.errors:
+            raise RuntimeError(self.errors.pop(0))
+
+    def get_logs(self) -> tuple[bytes, bytes]:
+        return b"", b"initdb: error: invalid locale"
+
+
+@pytest.fixture
+def quick(monkeypatch: pytest.MonkeyPatch, daemon) -> list[str]:  # type: ignore[no-untyped-def]
+    daemon(True)
+    dropped: list[str] = []
+    monkeypatch.setattr(_docker_image, "_RETRY_PAUSE_S", 0)
+    monkeypatch.setattr(_docker_image, "drop_failed_reaper", lambda: dropped.append("reaper"))
+    return dropped
+
+
+@pytest.mark.parametrize(
+    "race", ["bind: address already in use", "Bind for 0.0.0.0:5 failed: port is already allocated"]
+)
+def test_a_port_race_is_retried(quick: list[str], race: str) -> None:
+    errors = [race, race]
+    boxes: list[_PortRace] = []
+
+    def create() -> _PortRace:
+        boxes.append(_PortRace(errors))
+        return boxes[-1]
+
+    with _docker_image.started_container("Postgres", create) as got:
+        assert got is boxes[-1]
+    assert [b.calls for b in boxes] == [["start", "stop"]] * 3
+    assert quick == ["reaper", "reaper"]
+
+
+def test_a_port_race_that_persists_is_a_failure(quick: list[str]) -> None:
+    errors = ["address already in use"] * 9
+    with fails("address already in use"):
+        with _docker_image.started_container("Postgres", lambda: _PortRace(errors)):
+            pytest.fail("the body must not run")
+    assert len(errors) == 6, "three attempts"
+
+
+def test_any_other_error_is_not_retried(quick: list[str]) -> None:
+    errors = ["no such image"] * 3
+    with fails("no such image"):
+        with _docker_image.started_container("Postgres", lambda: _PortRace(errors)):
+            pytest.fail("the body must not run")
+    assert len(errors) == 2 and quick == []
+
+
+def test_the_failure_names_the_image_and_shows_the_container_log(quick: list[str]) -> None:
+    with fails("image postgres:test") as _:
+        with _docker_image.started_container("Postgres", lambda: _PortRace(["exit 137"])):
+            pytest.fail("the body must not run")
+    with fails("initdb: error: invalid locale"):
+        with _docker_image.started_container("Postgres", lambda: _PortRace(["exit 137"])):
+            pytest.fail("the body must not run")
+
+
+def test_exception_notes_are_shown(daemon) -> None:  # type: ignore[no-untyped-def]
+    daemon(True)
+    error = TimeoutError("did not become ready")
+    error.add_note("container log: out of memory")
+    with fails("out of memory"):
+        _docker_image.container_start_failed("Postgres", error)
+
+
+@pytest.mark.parametrize(
+    "old_pattern",
+    [
+        "try:\n    go()\nexcept Exception as e:\n    pytest.xfail('docker daemon not reachable')\n",
+        "try:\n    go()\nexcept Exception:\n    raise pytest.skip.Exception('not installed')\n",
+        "try:\n    go()\nexcept Exception:\n    pytest.importorskip('not installed')\n",
+    ],
+)
+def test_the_guard_catches_other_ways_to_skip(old_pattern: str) -> None:
+    assert _offenders(old_pattern)
+
+
+@pytest.mark.container
+def test_a_reaper_left_behind_by_a_failed_start_is_removed() -> None:
+    """Its fixed name would turn the retry into a name conflict."""
+    docker = pytest.importorskip("docker")
+    pytest.importorskip("testcontainers")
+    if not _docker_image.docker_daemon_answers():
+        pytest.skip("docker daemon not reachable")
+    from testcontainers.core.config import testcontainers_config
+    from testcontainers.core.container import Reaper
+    from testcontainers.core.labels import SESSION_ID
+
+    if Reaper._instance is not None:
+        pytest.skip("opt-in only: a live reaper must not be removed")
+    client = docker.from_env()
+    name = f"testcontainers-ryuk-{SESSION_ID}"
+    client.images.pull(testcontainers_config.ryuk_image)
+    stale = client.containers.create(testcontainers_config.ryuk_image, name=name,
+                                     labels={"nf-test": uuid.uuid4().hex})
+    try:
+        _docker_image.drop_failed_reaper()
+        assert not client.containers.list(all=True, filters={"name": name})
+    finally:
+        with __import__("contextlib").suppress(Exception):
+            stale.remove(force=True)
+
+
+@pytest.mark.parametrize(("required", "code"), [("1", 4), ("", 0)])
+def test_ci_can_require_the_daemon(required: str, code: int) -> None:
+    """Fixtures skip without a daemon. Where Docker is required, the run stops instead."""
+    env = {**os.environ, "NOVA_REQUIRE_DOCKER": required, "DOCKER_HOST": "tcp://127.0.0.1:1"}
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", "--no-cov",
+         "-p", "no:cacheprovider", str(Path(__file__))],
+        env=env, capture_output=True, text=True, timeout=300, cwd=TESTS.parent,
+    )
+    assert run.returncode == code, run.stdout[-2000:] + run.stderr[-2000:]
+    assert ("NOVA_REQUIRE_DOCKER" in run.stderr) is bool(required)

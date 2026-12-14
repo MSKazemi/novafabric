@@ -10,8 +10,10 @@ image name, an auth failure, a docker run that fails — is NOT skipped.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import subprocess
+import time
 import warnings
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -20,6 +22,10 @@ from typing import Any, NoReturn, TypeVar
 import pytest
 
 _RATE_LIMIT_SIGNATURES = ("toomanyrequests", "rate limit")
+#: Docker picked a host port that something else took first: transient, worth another try.
+_PORT_RACE_SIGNATURES = ("address already in use", "port is already allocated")
+_START_ATTEMPTS = 3
+_RETRY_PAUSE_S = 1.0
 
 
 @functools.lru_cache(maxsize=None)
@@ -65,15 +71,46 @@ def docker_daemon_answers() -> bool:
         return False
 
 
-def container_start_failed(what: str, error: object) -> NoReturn:
+def drop_failed_reaper() -> None:
+    """Remove the testcontainers reaper a failed start left behind.
+
+    The reaper has a fixed name per session, so a retry would otherwise end in a name
+    conflict. A reaper that started is left alone.
+    """
+    with contextlib.suppress(Exception):  # best effort: the retry reports what is wrong
+        import docker
+        from testcontainers.core.container import Reaper
+        from testcontainers.core.labels import SESSION_ID
+
+        if Reaper._instance is not None:
+            return
+        Reaper.delete_instance()
+        client = docker.from_env(timeout=30)
+        try:
+            client.containers.get(f"testcontainers-ryuk-{SESSION_ID}").remove(force=True)
+        finally:
+            client.close()
+
+
+def _error_text(error: object) -> str:
+    """The error with its type and notes; testcontainers attaches logs as a note."""
+    if not isinstance(error, BaseException):
+        return str(error)
+    notes = "\n".join(getattr(error, "__notes__", ()))
+    return f"{type(error).__name__}: {error}" + (f"\n{notes}" if notes else "")
+
+
+def container_start_failed(what: str, error: object, context: str = "") -> NoReturn:
     """Call when a test container did not start.
 
     Skips only for a reason outside the code: no daemon, or a registry rate limit.
     Anything else fails, so a green run cannot hide tests that never ran.
+    *context* (image, container log) is shown but never decides the outcome.
     """
-    # Classify the whole message; show only its end.
-    detail = f"{what} did not start: {str(error)[-2000:]}"
-    if any(sig in str(error).lower() for sig in _RATE_LIMIT_SIGNATURES):
+    # Classify the whole error; show only its end.
+    text = _error_text(error)
+    detail = f"{what} did not start: {text[-2000:]}{context}"
+    if any(sig in text.lower() for sig in _RATE_LIMIT_SIGNATURES):
         pytest.skip(f"docker registry rate limit; {detail}")
     if not docker_daemon_answers():
         pytest.skip(f"no Docker daemon; {detail}")
@@ -95,22 +132,41 @@ def started_container(
     ``with`` body propagates as itself, and a container that does not stop is a warning:
     neither means the tests did not run.
     """
-    container: _C | None = None
-    try:
-        container = create()
-        container.start()
-        if ready is not None:
-            ready(container)
-    except BaseException as exc:  # an interrupt must not leave the container running
-        if container is not None:
-            _stop_container(what, container)
-        if not isinstance(exc, Exception):
-            raise
-        container_start_failed(what, exc)
+    for attempt in range(1, _START_ATTEMPTS + 1):
+        container: _C | None = None
+        try:
+            container = create()
+            container.start()
+            if ready is not None:
+                ready(container)
+            break
+        except BaseException as exc:  # an interrupt must not leave the container running
+            context = "" if container is None else _container_context(container)
+            if container is not None:
+                _stop_container(what, container)
+            if not isinstance(exc, Exception):
+                raise
+            raced = any(sig in str(exc).lower() for sig in _PORT_RACE_SIGNATURES)
+            if not raced or attempt == _START_ATTEMPTS:
+                container_start_failed(what, exc, context)
+            warnings.warn(f"{what}: port race, attempt {attempt}: {exc}", stacklevel=2)
+            drop_failed_reaper()
+            time.sleep(_RETRY_PAUSE_S * attempt)
     try:
         yield container
     finally:
         _stop_container(what, container)
+
+
+def _container_context(container: Any) -> str:
+    """Image and end of the log, read before the container is removed."""
+    image = getattr(container, "image", None)
+    context = f"\nimage {image}" if image else ""
+    with contextlib.suppress(Exception):  # a container that never ran has no log
+        log = b"".join(container.get_logs()).decode(errors="replace").strip()
+        if log:
+            context += f"\ncontainer log (end):\n{log[-1500:]}"
+    return context
 
 
 def _stop_container(what: str, container: Any) -> None:

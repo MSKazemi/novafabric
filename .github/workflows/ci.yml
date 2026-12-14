@@ -133,6 +133,9 @@ jobs:
     # slow runner; 30 leaves room for that spread, and a shard that still hits
     # it is a real stall.
     timeout-minutes: 30
+    env:
+      # No daemon is broken infrastructure here, not a reason to skip (tests/conftest.py).
+      NOVA_REQUIRE_DOCKER: "1"
     strategy:
       # Every shard reports even if another fails: a red run should name every
       # failing test, not the first shard's.

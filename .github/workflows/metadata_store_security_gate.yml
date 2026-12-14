@@ -124,6 +124,7 @@ jobs:
             --cov-fail-under=85
         env:
           NOVAFABRIC_METADATA_BACKEND: sqlite
+          NOVA_REQUIRE_DOCKER: "1"
 
       - name: FR-08 — SET LOCAL invariant kill proof
         # Replaces a mutmut invocation that had never once run (issue #25).

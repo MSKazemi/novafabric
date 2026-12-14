@@ -206,8 +206,10 @@ rung is defined by what it can prove and what it costs.
 
 **A container that does not start is a failure.** A start error leads to a skip only when no
 Docker daemon answers or the registry is rate-limiting pulls; any other start error fails the
-tests that need it (new container fixtures use `started_container` in `tests/_docker_image.py`). A container that
-does not stop is a warning.
+tests that need it (new container fixtures use `started_container` in `tests/_docker_image.py`). A port
+race (`address already in use`) is tried three times first. A container that does not stop is a
+warning. CI sets `NOVA_REQUIRE_DOCKER=1`, which stops the whole run when no daemon answers instead
+of letting every container test skip.
 
 **Tiers 0 and 2 can run by themselves.** The three hook scripts are public, under
 `scripts/hooks/`: `lint-edited-file.sh` lints each edited file, `stop-scoped-tests.sh` runs tier
