@@ -334,3 +334,18 @@ def test_pypi_keywords_mirror_citation_cff() -> None:
     citation = yaml.safe_load((REPO / "CITATION.cff").read_text(encoding="utf-8"))
     extra = set(project["keywords"]) - set(citation["keywords"])
     assert not extra, f"PyPI keywords not in CITATION.cff: {sorted(extra)}"
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "examples/langchain-agent/README.md",
+        "examples/langchain-agent/agent.py",
+        "docs/tutorials/feature-tour.md",
+    ],
+)
+def test_the_langchain_capture_text_states_the_openai_gap(rel: str) -> None:
+    """``langchain-openai`` calls the SDK through ``with_raw_response``, recorded without a reply."""
+    text = " ".join(" ".join(_lines(rel)).split())
+    assert re.search(r"langchain-openai`?[^.]{0,80}reply is not recorded", text), rel
+    assert not re.search(r"every LLM round-trip \(", text, re.I), rel
