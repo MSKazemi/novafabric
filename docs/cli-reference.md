@@ -1523,7 +1523,7 @@ Options:
 - **Policy gate.** Any of the three write-permitting rungs (`--allow-mutating`, `--allow-external-side-effects`, `--allow-unknown-mutation`), alone or combined, triggers the audited `replay_mutating` policy check before the replay starts, in every mode and with `--dry-run`. A deny, or a policy-engine error, refuses the replay before anything runs. `--allow-readonly` and no flag are not gated. *Since v0.106.0:* up to v0.105.0 only `--allow-mutating` triggered the check.
 - The four rungs drive the `--dry-run` report. In a `mocked` replay they gate the intercepted tool surfaces (MCP `call_tool`, `record.tool`, Google ADK tools through the tool plugin, and OpenAI Agents function tools and LangChain tools through their `wrap_tools`) in two places only — ADR-0306, experimental: under `--permissive` an unmatched call runs live only if its class is permitted (`none` always is; a `record.tool` call uses its declared class, an ADK tool the class `make_tool_plugin` declares, an Agents SDK or LangChain tool the class its `wrap_tools` declares, a LangChain or Agents SDK tool not passed through `wrap_tools` `unknown`), and a `replay.yaml` `allow: true` override re-executes a tool only if its class is permitted. They never stop a tool replay does not intercept.
 - `--permissive` — `mocked` mode only (ADR-0300): do **not** fail on divergence. A model call with no recorded response gets an empty reply with a warning (the pre-ADR-0300 behaviour), unsupported model surfaces run **live**, an unmatched MCP, `record.tool`, ADK, Agents SDK or LangChain tool call runs live only if a ladder flag permits its mutation class — `--allow-unknown-mutation` for MCP, the declared class for `record.tool`, ADK, Agents SDK and LangChain tools — and never when `replay.yaml` says `allow: false` (otherwise it is refused and counted in `replay_contract.tool_calls_refused`), and unconsumed recordings are only reported. *Changed in v0.105.0 (ADR-0306 Q3):* `--permissive` alone used to run every unmatched MCP call live. Every divergence is still recorded in `replay_result.yaml` (`divergence_reason`, `replay_contract.divergences`) and `--permissive` is listed in `policy_flags_used`. Exit 1 with any other mode.
-- `--require-faithful` — `mocked` mode only, **experimental** (ADR-0321): exit `4` unless the replay's `fidelity.verdict` is `faithful` (it replays the recorded exit code, stdout — RFC 4122 UUIDs masked —, the end state of the files the recorded run wrote and the call sequence, with no divergence and no live call; raw stdout and stderr bytes are advisory), and exit `0` when it is — also for a faithful replay of a run that failed at capture. It replaces the replay's own exit code; a replay refused before it ran keeps its refusal code. Exit 1 with any other mode.
+- `--require-faithful` — `mocked` mode only, **experimental** (ADR-0321): exit `4` unless the replay's `fidelity.verdict` is `faithful` (it replays the recorded exit code, stdout — RFC 4122 UUIDs masked —, the end state of the files the recorded run wrote and the call sequence, with no divergence and no live call that replay can observe; raw stdout and stderr bytes are advisory), and exit `0` when it is — also for a faithful replay of a run that failed at capture. It replaces the replay's own exit code; a replay refused before it ran keeps its refusal code. Exit 1 with any other mode.
 - `--hermetic` — `mocked` mode only, **experimental**, Linux (ADR-0322, new in v0.109.0): run the replayed process tree in a sandbox with no network beyond its own loopback (host loopback services included), a read-only host filesystem, and only the working directory (the workload's outputs reach the host) and the replay result directory writable; served model/tool calls still work. Two backends, chosen by preflight: bubblewrap (`bwrap`: a private network namespace; `/run`, `/tmp`, `/var/tmp` and `$XDG_RUNTIME_DIR` masked) and, where unprivileged user namespaces are restricted (stock Ubuntu 24.04), Landlock + seccomp (Linux >= 6.7, Landlock ABI >= 4: every TCP connect/bind denied, loopback included; UDP, raw, MPTCP and Unix socket creation denied; host `/tmp` and `/run` stay readable; `TMPDIR` points into the replay's temp dir). The result carries a `hermetic` block naming the `mechanism` and what it does (`enforced`) and does not (`not_enforced`) enforce, and the summary a `hermetic:` line. If no backend can be set up (not Linux, no `bwrap` or its namespaces denied and no usable Landlock, or the working directory is `/`, a masked directory or under `/run`) the replay is refused before anything runs: `error.type: HermeticUnavailable` with the failed `check` (`no-backend` lists every `attempts` entry), exit `5`, also under `--dry-run`. Blocked attempts are not counted from outside the process yet (`counting: none`). See [Hermetic replay](architecture/replay-modes.md#hermetic-replay---hermetic-experimental-adr-0322). Exit 1 with any other mode.
 - `--hermetic-backend auto|bwrap|landlock` — with `--hermetic` only, **experimental** (ADR-0322 amendment, new in v0.109.0): `auto` (default) tries bwrap, then Landlock + seccomp; `bwrap` or `landlock` is the only backend tried, refused with exit `5` if unavailable. A named backend appears in `policy_flags_used` as `--hermetic-backend=<name>`. Exit 1 without `--hermetic`.
 - `--output-dir, -o PATH` — base directory for replay output (default: `$NOVAFABRIC_HOME/replays/`, the directory `nova init` creates; up to v0.106.0 it was `./.novafabric/replays/` under the current directory)
@@ -1641,6 +1641,7 @@ count covers every observed Python process of the replayed tree
 children, including those whose environment drops the replay's variables (an MCP stdio
 server started by `mcp`'s `stdio_client`); `network_connections_live_children` is their
 part. The count is of `connect`/`connect_ex` *attempts*, whatever their outcome;
+Only `connect`/`connect_ex` on IPv4/IPv6 Python sockets is counted.
 `replay_contract.network_connect_outcomes` lists, per destination, how each attempt ended
 (`ok`, `in_progress`, `timeout`, `error`, `unknown`, or an errno name such as `ENETUNREACH`). Processes started (`ssh`, `curl`, `git`, …) are counted in
 `replay_contract.child_processes_spawned` and named in `child_processes_argv0`; those that
@@ -1648,8 +1649,12 @@ did not report their own connections are counted in `child_processes_unobserved`
 `network_observation_coverage: partial` marks the connection count as a lower bound —
 `nova replay` says so in words. File activity is not observed. Neither is a connection that
 native code opens itself, without Python's `socket` module (`grpcio`, `uvloop`'s own TCP
-connect, other native extensions): it is not counted, does not fail a strict replay, and can
-leave the verdict `faithful`; `--hermetic` (experimental, Linux) blocks it. In a strict replay, any
+connect, other native extensions), nor are Unix sockets, UDP sent without `connect`, direct
+`_socket` use and DNS lookups: none is counted or fails a strict replay, and the verdict can
+still read `faithful`; `--hermetic` (experimental, Linux) runs the replay without network
+access. A command that is not Python is not observed itself; when no Python process reports
+in, `network_observed` is `false` and `nova replay` prints `network: not observed`. A zero
+count never shows that nothing reached the network. In a strict replay, any observed
 connection past loopback (not 127.0.0.0/8, `::1` or `localhost`) by an observed process is
 the divergence `unserved_network` and fails the replay (`✗ unserved network: …` line,
 `replay_contract.network_connections_unserved` / `network_destinations_unserved`,
@@ -1676,7 +1681,7 @@ recorded run: `faithful` (exit code, stdout digest after the declared `volatile-
 rule set — RFC 4122 UUIDs masked, nothing else —, the end state of every file the
 recorded workload wrote, model and tool call sequence all equal — the raw stdout and
 stderr digests are compared but advisory, never in the verdict; no divergence; no live or
-unintercepted call), `diverged` (the differing checks are named, and the files that
+unintercepted call that replay can observe), `diverged` (the differing checks are named, and the files that
 differ), `failed` (refused, timed out, not launched, dispatcher not installed) or
 `not_compared` (the capsule did not record the exit code or output streams, or its file-effects
 record is present but unusable — never `faithful` by default). A capsule with no file-effects
@@ -1717,7 +1722,7 @@ Output is written to `$NOVAFABRIC_HOME/replays/<replay-ulid>/replay_result.yaml`
 ✓ Replay written: /home/you/.novafabric/replays/01HXBM1Y3K2NGH9V0RD9P0ZDC4  (replay_id=01HXBM1Y3K2NGH9V0RD9P0ZDC4  mode=mocked)
   model calls: 2 of 2 served from the capsule, 0 unmatched
   tool calls (MCP call_tool, record.tool, ADK, Agents SDK, LangChain): 2 of 2 served, 0 live, 0 unmatched; 0 recorded on surfaces replay does not intercept
-  network: 0 live connections from the replayed Python process — observed, not blocked
+  network: 0 connect attempts from the replayed Python process — observed, not blocked; counted: IPv4/IPv6 connect() on Python sockets only, not native code (grpcio, uvloop), Unix sockets, unconnected UDP, direct _socket use or DNS lookups
   fidelity: faithful
 ```
 
@@ -2024,7 +2029,8 @@ id exits 1. Text output prints run ids, step names and other capsule values lite
 
 **Hypothesis verification — `--intervene` (experimental, ADR-0101).** For the **top
 hypothesis only**, `nova diagnose` auto-synthesizes an `InterventionSpec` (ADR-0086),
-replays the capsule counterfactually under mocked semantics (zero-token), and appends a
+replays the capsule counterfactually under mocked semantics (recorded model responses are
+served; a call replay does not intercept still runs live), and appends a
 verification block — hypothesis, intervention applied, original vs counterfactual
 outcome, and an **evidence-based verdict, never guessed**:
 
@@ -2053,7 +2059,7 @@ proven root cause).
 §NF-018).** Widens `--intervene` from testing only the top hypothesis into a search: it
 sweeps the §NF-019 causal-root candidates — already ranked shallowest/earliest-first,
 which is exactly the pruning the ADR calls for over a naive linear sweep of every step —
-running a bounded number of zero-token intervention replays (default `--max-interventions
+running a bounded number of intervention replays (default `--max-interventions
 8`, hard ceiling `50`) until one confirms an outcome flip. The first `CONFIRMED` candidate
 is the decisive root cause; every attempt (confirmed, refuted, or honestly unmappable) is
 recorded, so the search itself is auditable, not just its winner:

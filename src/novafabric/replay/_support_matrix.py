@@ -1034,7 +1034,7 @@ ROWS: tuple[SurfaceRow, ...] = (
         capture="network/file events, not tool records",
         replay="not intercepted",
         replay_note=(
-            "runs **live**; connections made through Python's `socket` module by the "
+            "runs **live**; IPv4/IPv6 `connect` calls made on Python sockets by the "
             "replayed Python process and "
             "of its Python children -- also those whose environment drops the replay's "
             "variables, such as MCP stdio servers -- are reported "

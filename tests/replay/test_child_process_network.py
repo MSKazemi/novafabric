@@ -270,9 +270,9 @@ def test_a_python_child_with_a_stripped_environment_reports_its_connections(
     assert contract["child_processes_unobserved"] == 0
     assert contract["network_observation_coverage"] == "complete"
     flat = _flat(result.output)
-    assert "1 live connection from the replayed Python process and 1 observed child" in flat
+    assert "1 connect attempt from the replayed Python process and 1 observed child" in flat
     assert "1 child process started during the replay (python" in flat
-    assert "it reported its connections" in flat
+    assert "it reported in (its Python-socket connect() calls are counted above)" in flat
     assert "lower bound" not in flat and "network activity is unknown" not in flat
 
 

@@ -85,7 +85,7 @@ const MODES: ModeMeta[] = [
     label: 'Mocked',
     available: true,
     guarantee: "Re-run the agent's Python process with the recorded OpenAI / Anthropic replies and MCP tool results served from the capsule.",
-    oneLiner: 'No live model call. Non-MCP tools still run live — this is not a sandbox.',
+    oneLiner: 'No live model call that replay can observe. Non-MCP tools still run live — this is not a sandbox.',
     bannerTone: 'pending',
   },
   {
@@ -238,7 +238,7 @@ function MockedPane() {
       <p className="mt-3 text-xs text-[var(--color-text-faint)]">
         OpenAI and Anthropic model calls (sync or async, streamed or not) and MCP
         call_tool results are served from the capsule. Other tools — HTTP, shell, files —
-        run live; the replay reports the network connections they made through the Python socket module.
+        run live; the replay counts only the IPv4/IPv6 connect() calls they make through the Python socket module, so a zero count does not show that nothing reached the network.
       </p>
     </div>
   );

@@ -11781,7 +11781,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "require-faithful",
         "label": "--require-faithful",
         "type": "toggle",
-        "hint": "mocked mode only, experimental (ADR-0321): exit 4 unless the replay's fidelity verdict is `faithful` -- the replay reproduced the recorded exit code, stdout (UUIDs masked), the files it wrote and the call sequence, with no divergence and no live call -- and exit 0 when it is, even for a faithful replay of a run that failed. A replay refused before it ran keeps its refusal code.",
+        "hint": "mocked mode only, experimental (ADR-0321): exit 4 unless the replay's fidelity verdict is `faithful` -- the replay reproduced the recorded exit code, stdout (UUIDs masked), the files it wrote and the call sequence, with no divergence and no live call that replay can observe -- and exit 0 when it is, even for a faithful replay of a run that failed. A replay refused before it ran keeps its refusal code.",
         "flag": "--require-faithful"
       },
       {

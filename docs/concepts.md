@@ -724,7 +724,7 @@ Inside the re-spawned process:
   other framework-native tools, undeclared functions and other providers' SDKs are not
   intercepted. The
   result reports them as `tool_calls_not_interceptable`, and the outbound
-  connections the replayed process opened through Python's `socket` module as `network_connections_live`
+  IPv4/IPv6 `connect` attempts the replayed process made on Python sockets as `network_connections_live`
   (observed, not blocked). A strict replay fails when one of them goes past
   loopback (divergence `unserved_network`; works today, new in v0.109.0) — after the
   fact, so the side effect has happened; `--hermetic` (experimental, Linux) blocks instead. *Since v0.106.0 (slice 4, experimental):*
@@ -830,8 +830,11 @@ Answers a counterfactual question: *if this one recorded event had gone
 differently, would the run's outcome have changed?* An `InterventionSpec`
 names one captured model or tool call and a substitute outcome for it; the
 engine re-executes everything downstream of that point under mocked
-semantics (zero live tokens) and writes a diffable capsule hard-marked
-`replay_mode: intervention`, never mistakable for a real run. Only a substituted
+semantics and writes a diffable capsule hard-marked
+`replay_mode: intervention`, never mistakable for a real run. Recorded model
+responses are served on the supported surfaces, but a call replay does not intercept
+runs live, and the result records neither a live-call count nor a network count.
+Only a substituted
 **model** response reaches the re-executed workload: intervention installs no
 tool dispatcher, so tools run live and a substituted **tool** result changes the
 output capsule and the checks only. Since v0.105.0 the result says which
@@ -871,7 +874,8 @@ Two further, **experimental** layers (ADR-0101) turn a ranking into evidence:
   even if no candidate flipped the outcome.
 
 None of this uses an LLM judge: attribution is structural (trace + lineage
-walk) and verification is a real, zero-token replay — a hallucination-risk or
+walk) and verification is a real replay serving the recorded model responses — a
+hallucination-risk or
 root-cause finding you can point at evidence for, not a model's opinion.
 
 ---

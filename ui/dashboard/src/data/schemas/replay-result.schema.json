@@ -233,12 +233,12 @@
         },
         "network_observed": {
           "type": "boolean",
-          "description": "ADR-0304: the replayed process reported its outbound connections (socket connect observer installed)."
+          "description": "ADR-0304: a replayed Python process installed the socket connect observer. false (a command that is not Python, for example) means the network was not observed, not that nothing was contacted."
         },
         "network_connections_live": {
           "type": "integer",
           "minimum": 0,
-          "description": "ADR-0304: IPv4/IPv6 connection attempts the observed Python processes of the replayed tree made (the replayed process and the children that reported in; observed, never blocked). A lower bound when network_connections_capped is true or network_observation_coverage is partial."
+          "description": "ADR-0304: IPv4/IPv6 connection attempts the observed Python processes of the replayed tree made (the replayed process and the children that reported in; observed, never blocked). Only socket.socket connect/connect_ex calls are counted: not connections native code opens itself (grpcio, uvloop TCP), Unix sockets, UDP sent without connect, direct _socket use or DNS lookups, so zero does not show that nothing reached the network. A lower bound when network_connections_capped is true or network_observation_coverage is partial."
         },
         "network_connections_capped": {
           "type": "boolean",
@@ -284,7 +284,7 @@
           "enum": [
             "python-process"
           ],
-          "description": "ADR-0319: what network_connections_live counts -- sockets of the replayed Python process (and of Python children that load the replay dispatcher or the child observer), never those of a non-Python child process."
+          "description": "ADR-0319: what network_connections_live counts -- socket.socket connect/connect_ex calls of the replayed Python process (and of Python children that load the replay dispatcher or the child observer), never those of a non-Python child process."
         },
         "network_observation_coverage": {
           "type": "string",
@@ -293,7 +293,7 @@
             "partial",
             "none"
           ],
-          "description": "ADR-0319 (#52 part 2): complete -- every child process started through the audited calls reported its own connections (within network_observation_scope); partial -- at least one did not (child_processes_unobserved), the child count was capped, or children were not counted, so network_connections_live is a lower bound; none -- no network observer was installed."
+          "description": "ADR-0319 (#52 part 2): Process coverage, not connection coverage: it says which processes reported in, never that every connection was seen (see network_connections_live). complete -- every child process started through the audited calls reported its own connections (within network_observation_scope); partial -- at least one did not (child_processes_unobserved), the child count was capped, or children were not counted, so network_connections_live is a lower bound; none -- no network observer was installed."
         },
         "network_connections_live_children": {
           "type": "integer",

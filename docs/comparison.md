@@ -75,10 +75,11 @@ Use something else if:
   when it goes through `httpx`, `requests` or `urllib3`. A call the capture never recorded
   (a raw socket, or a model server on a host the URL registry does not list) in the replayed
   Python process or a Python child is seen only as a network connection: past loopback it
-  fails a strict replay (`unserved_network`), to loopback it is only counted. Only connections
-  made through Python's `socket` module are seen: a connection native code opens itself
-  (`grpcio`; `httpx.AsyncClient` on a `uvloop` event loop) is not counted and can leave the
-  verdict `faithful`. `--hermetic` (experimental, Linux) blocks them. A non-Python child process is not observed: the replay
+  fails a strict replay (`unserved_network`), to loopback it is only counted. Only IPv4/IPv6
+  `connect` calls on Python sockets are seen: a connection native code opens itself
+  (`grpcio`; `httpx.AsyncClient` on a `uvloop` event loop), a Unix socket, UDP sent without
+  `connect` or a DNS lookup is not counted and can leave the verdict `faithful`. `--hermetic`
+  (experimental, Linux) runs the replay without network access. A non-Python child process is not observed: the replay
   reports it in `child_processes_unobserved`, and `--hermetic` contains it. MCP tool results, `record.tool` functions and the experimental Google
   ADK, OpenAI Agents SDK and LangChain / LangGraph tool seams are served too; every other
   tool runs live. No independent party has evaluated replay fidelity; check it for your own

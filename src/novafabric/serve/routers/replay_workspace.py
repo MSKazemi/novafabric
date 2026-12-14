@@ -161,6 +161,11 @@ _CONTRACT_COUNTERS: Final[tuple[str, ...]] = (
     "network_connections_unserved",
     "child_processes_unobserved",
 )
+#: Counters left out when the result says the network was not observed.
+_NETWORK_COUNTERS: Final[tuple[str, ...]] = (
+    "network_connections_live",
+    "network_connections_unserved",
+)
 
 CallProvenanceKind = Literal["served", "live", "refused", "unmatched", "unknown"]
 CallsState = Literal["present", "absent", "invalid", "over_limit"]
@@ -313,7 +318,10 @@ def _counts(result: dict[str, Any]) -> dict[str, int | None]:
     for key in _RESULT_COUNTERS:
         if key in result:
             out[key] = _int_or_none(result[key])
+    unobserved = contract.get("network_observed") is False
     for key in _CONTRACT_COUNTERS:
+        if unobserved and key in _NETWORK_COUNTERS:
+            continue  # the recorded 0 counts nothing: shown, it reads as "none seen"
         if key in contract:
             out[key] = _int_or_none(contract[key])
     return out

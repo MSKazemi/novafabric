@@ -158,7 +158,7 @@ Not necessarily. The replay `status` says how the replayed **process** ended. Th
 `fidelity` verdict in `replay_result.yaml` (experimental, new in v0.109.0) says
 whether it **reproduced** the recording: exit code, normalized stdout, the files the
 workload wrote, and the model and tool call sequence, with no divergence and no live
-call. It does not cover prompts: responses are served by position, so changed model
+call that replay can observe (it observes only part of the network). It does not cover prompts: responses are served by position, so changed model
 requests are only reported (advisory `model_request_content` check and a warning).
 `nova replay --require-faithful` exits `4` unless the verdict is `faithful`. See
 [Fidelity verdict](architecture/replay-modes.md#fidelity-verdict-adr-0321-experimental).

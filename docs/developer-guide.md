@@ -933,7 +933,7 @@ presented as calibrated probabilities.
 
 - `verify.py::verify_hypothesis` / `search_root_cause` back the CLI's
   `nova diagnose --intervene` and `--search-root-cause` flags — they replay the
-  capsule counterfactually (ADR-0086, mocked/zero-token) and record an
+  capsule counterfactually (ADR-0086, mocked semantics) and record an
   evidence-based `CONFIRMED`/`REFUTED`/`INCONCLUSIVE` verdict rather than a
   guess.
 - `causal_graph.py::causal_root_candidates` (NF-019/022) back-traces the span

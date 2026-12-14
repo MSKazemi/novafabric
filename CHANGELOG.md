@@ -31,12 +31,16 @@ longer forwards the submitting shell's environment (ADR-0270).
   this verifier understands. A signed payload nested too deeply to parse is also refused with
   `ScittError` instead of `RecursionError`.
 - **Docs: what a replay's network count covers.** Several pages and the support matrix said a gRPC
-  call shows up as a network connection. It does not: replay counts only connections made through
-  Python's `socket` module. A connection native code opens itself (`grpcio`, or `uvloop`'s own TCP
-  connect) is not counted and can leave the fidelity verdict `faithful`. `--hermetic`
-  (experimental, Linux) blocks it. Behaviour is unchanged.
+  call shows up as a network connection. It does not: replay counts only IPv4/IPv6 `connect` calls
+  on Python sockets. A connection native code opens itself (`grpcio`, or `uvloop`'s own TCP
+  connect), a Unix socket, UDP sent without `connect` or a DNS lookup is not counted and can leave
+  the fidelity verdict `faithful`. `--hermetic` (experimental, Linux) runs the replay without
+  network access. Behaviour is unchanged.
 - **The same limit is now stated where the count is shown:** the `network:` line of `nova replay`,
-  `nova replay --help` and the dashboard's replay view.
+  `nova replay --help`, the `unserved_network` message and the dashboard's replay view. When the
+  network was not observed (a command that is not Python, for example), `nova replay` now says so
+  and the dashboard omits the two network counters instead of showing 0. Verdicts and exit codes
+  are unchanged.
 
 ### Added
 

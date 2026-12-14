@@ -488,8 +488,10 @@ URL (`view=replay-modes`), so a link opens on the same report.
   (the verdict covers only the process outcome), the served count is not recorded, or
   the result also records calls not served or not observed (each named, with its count).
   Then the counters of what was not served or not observed (calls that ran live, refused
-  or unmatched calls, recorded tool calls on surfaces replay does not intercept, network
-  connection attempts, unobserved child processes), and, for a mocked replay, **one row
+  or unmatched calls, recorded tool calls on surfaces replay does not intercept, `connect`
+  attempts on Python sockets, unobserved child processes; when the result says the network
+  was not observed, the two network counters are left out, and a count of zero never shows
+  that nothing reached the network), and, for a mocked replay, **one row
   per call** from the replay capsule beside the result: *served from capsule*, *ran live*,
   *refused* or *not served (unmatched)*, with the tool or model name, provider, mutation
   class and surface — never a prompt, response or tool argument. Mocked and intervention

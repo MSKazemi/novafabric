@@ -1062,9 +1062,12 @@ level. Results must be
 JSON-native (no tuples or objects) and at most 1 MiB. See
 [Python API: `record.tool`](python-api.md#extended-event-recording-experimental).
 The result lists the outbound connections the replay made
-(`replay_contract.network_connections_live`); they are reported, not blocked. Connections
-that native code opens itself (`grpcio`; `httpx.AsyncClient` on a `uvloop` loop) are not
-listed. In a strict replay (the default) a listed connection past loopback fails the replay with the
+(`replay_contract.network_connections_live`); they are reported, not blocked. Only
+IPv4/IPv6 `connect` calls on Python sockets are listed. Connections that native code opens
+itself (`grpcio`; `httpx.AsyncClient` on a `uvloop` loop), Unix sockets, UDP sent without
+`connect`, direct `_socket` use and DNS lookups are not, and a command that is not Python
+is not observed itself, so an empty list never shows that nothing reached the network.
+In a strict replay (the default) a listed connection past loopback fails the replay with the
 divergence `unserved_network`, since nothing served opens a socket
 (`replay_contract.network_connections_unserved`; `--permissive` only counts it;
 works today, new in v0.109.0).

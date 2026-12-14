@@ -144,7 +144,7 @@ Details: [Sealing and verification](sealing-and-verification.md).
 mode, `mocked`, re-runs the captured command with the recorded OpenAI and
 Anthropic responses (and recorded SDK errors, raised again as the SDK's own
 exception) and the recorded MCP tool results served from the capsule; other tools
-run live, and outbound connections made through Python's `socket` module are reported. A capsule that records no
+run live, and IPv4/IPv6 `connect` calls made on Python sockets are reported (no other traffic is). A capsule that records no
 command to re-run (a framework-adapter or `@agent`-decorator (`novafabric.sdk.agent`) capsule, or one
 imported from OpenTelemetry) is refused before anything is spawned
 (`CapsuleNotReplayable`) — unless it is an adapter capsule whose recorded process

@@ -168,8 +168,8 @@ def replay_cmd(
                 "mocked mode only, experimental (ADR-0321): exit 4 unless the replay's "
                 "fidelity verdict is `faithful` -- the replay reproduced the recorded "
                 "exit code, stdout (UUIDs masked), the files it wrote and the call "
-                "sequence, with no divergence and no live call -- and exit 0 when it "
-                "is, even for a faithful replay of a run "
+                "sequence, with no divergence and no live call that replay can observe "
+                "-- and exit 0 when it is, even for a faithful replay of a run "
                 "that failed. A replay refused before it ran keeps its refusal code."
             ),
         ),
@@ -226,8 +226,8 @@ def replay_cmd(
                      `allow: true` re-executes only with the --allow-* flag
                      for its class (experimental). Other tools (HTTP,
                      shell, files, other framework-native tools, undeclared
-                     functions) are NOT intercepted: they run live; outbound
-                     connections are reported, not blocked
+                     functions) are NOT intercepted: they run live; the
+                     connections replay can observe are reported, not blocked
       forensic     — read-only: inspects the capsule, runs nothing
       semantic     — does not re-run: scores how similar the recorded LLM
                      responses are to each other (0.0-1.0)
@@ -269,8 +269,12 @@ def replay_cmd(
     servers, are observed too); a child that is not Python is counted
     unobserved (replay_contract.child_processes_unobserved) and the network
     count is then a lower bound (network_observation_coverage: partial).
-    Only connections made through Python's socket module are counted: one
-    that native code opens itself (grpcio, uvloop) is not.
+    Counted: only IPv4/IPv6 connect() calls on Python sockets.
+    Not counted: connections native code opens itself (grpcio, uvloop TCP),
+    Unix sockets, UDP sent without connect, direct _socket use and DNS
+    lookups. A command that is not Python is not observed itself (only the
+    Python processes it starts with the replay's environment report in). A
+    zero count never shows that nothing reached the network.
     --hermetic blocks the network instead (experimental, Linux).
     A mocked replay also reports a fidelity verdict (experimental, ADR-0321):
     faithful, diverged, failed or not_compared, against the recorded exit
@@ -278,7 +282,8 @@ def replay_cmd(
     stdout/stderr digests advisory), the files the recorded run wrote and
     the call sequence. The status (and the exit
     code) still says how the replayed process ended; --require-faithful gates
-    on the verdict instead. Responses are served by position: changed prompts
+    on the verdict instead. `faithful` requires no live call that replay can
+    observe, which is not proof of none. Responses are served by position: changed prompts
     do not change the verdict, they are reported as a warning. The replay
     directory holds a replay capsule:
     `nova diff <capsule> <replay-dir>` compares the two runs.
@@ -612,21 +617,32 @@ def _print_network(contract: dict[str, Any]) -> None:
 
     ADR-0304: observed, never blocked. ADR-0319 (#52): the count covers the
     processes that reported in; a child that did not is named as unobserved and the
-    count is then a lower bound -- never a bare "0".
+    count is then a lower bound -- never a bare "0". Only ``socket.socket.connect`` /
+    ``connect_ex`` on IPv4/IPv6 is counted, so the line says so; a contract with
+    ``network_observed: false`` says the network was not observed.
     """
     children = int(contract.get("child_processes_spawned") or 0)
     observed = int(contract.get("child_processes_network_observed") or 0)
     unobserved = int(contract.get("child_processes_unobserved", children) or 0)
-    if contract.get("network_observed"):
+    if contract.get("network_observed") is False:
+        console.print(
+            "  network: not observed — no Python process of the replay reported its "
+            "connections (a command that is not Python, for example); this is not a "
+            "count of zero",
+            markup=False, highlight=False,
+        )
+    elif contract.get("network_observed"):
         live = int(contract.get("network_connections_live") or 0)
         where = ", ".join(contract.get("network_destinations") or [])
         line = (
             f"  network: {live}{'+' if contract.get('network_connections_capped') else ''}"
-            f" live connection{'s' if live != 1 else ''} from the replayed Python process"
+            f" connect attempt{'s' if live != 1 else ''} from the replayed Python process"
             + (f" and {_plural(observed, 'observed child process', 'observed child processes')}"
                if observed else "")
             + (f" ({where})" if where else "")
-            + " — observed, not blocked (Python sockets only)"
+            + " — observed, not blocked; counted: IPv4/IPv6 connect() on Python sockets "
+            "only, not native code (grpcio, uvloop), Unix sockets, unconnected UDP, "
+            "direct _socket use or DNS lookups"
         )
         if unobserved or contract.get("child_processes_capped"):
             line += "; a lower bound (network_observation_coverage: partial)"
@@ -649,9 +665,10 @@ def _print_network(contract: dict[str, Any]) -> None:
             style="yellow", markup=False, highlight=False,
         )
     else:
+        who = "all reported in (their" if children != 1 else "it reported in (its"
         console.print(
-            f"  {started}; {'all reported their' if children != 1 else 'it reported its'} "
-            "connections (counted above); file activity is not observed",
+            f"  {started}; {who} Python-socket connect() calls are counted above); "
+            "file activity is not observed",
             markup=False, highlight=False,
         )
 

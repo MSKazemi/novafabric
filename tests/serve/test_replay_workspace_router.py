@@ -400,6 +400,31 @@ class TestRecordedReplays:
         assert body["recorded_replays_not_listed"] == 0
         assert body["recorded_replays_error"] is None
 
+    def test_an_unobserved_network_has_no_network_counter(
+        self, client: TestClient, replays_root: Path
+    ) -> None:
+        # The result carries zeros beside network_observed: false; shown, they
+        # would read as "0 observed".
+        _write_replay(replays_root, _replay_result(replay_contract={
+            "network_observed": False,
+            "network_connections_live": 0,
+            "network_connections_unserved": 0,
+            "model_calls_live": 0,
+        }))
+        (replay,) = _get(client).json()["recorded_replays"]
+        assert "network_connections_live" not in replay["counts"]
+        assert "network_connections_unserved" not in replay["counts"]
+        assert replay["counts"]["model_calls_live"] == 0
+
+    def test_an_observed_network_keeps_its_zero(
+        self, client: TestClient, replays_root: Path
+    ) -> None:
+        _write_replay(replays_root, _replay_result(replay_contract={
+            "network_observed": True, "network_connections_live": 0,
+        }))
+        (replay,) = _get(client).json()["recorded_replays"]
+        assert replay["counts"]["network_connections_live"] == 0
+
     def test_a_mocked_result_carries_its_verdict_counts_and_per_call_provenance(
         self, client: TestClient, replays_root: Path
     ) -> None:

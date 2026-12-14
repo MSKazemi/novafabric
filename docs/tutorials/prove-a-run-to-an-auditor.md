@@ -228,9 +228,11 @@ before anything runs, a capsule holding a recorded model call it cannot serve; u
 through `httpx`, `requests` or `urllib3`. A call the capture never recorded (a raw
 socket) in the replayed Python process or a Python child is seen only as a network
 connection: past loopback it fails a strict replay (`unserved_network`), to loopback it is
-only counted. Only connections
-made through Python's `socket` module are seen: those native code opens itself (`grpcio`) are
-not, and `--hermetic` (experimental, Linux) blocks them. A non-Python child process is not observed: the replay reports it in
+only counted. Only IPv4/IPv6
+`connect` calls on Python sockets are seen: connections native code opens itself (`grpcio`),
+Unix sockets, UDP sent without `connect` and DNS lookups are not, so a zero count does not
+show that nothing reached the network. `--hermetic` (experimental, Linux) runs the replay
+without network access. A non-Python child process is not observed: the replay reports it in
 `child_processes_unobserved`, and `--hermetic` contains it.
 So `mocked` answers "given the same model replies, does the code take the same
 path?" — only as far as its tools behave as they did in September.

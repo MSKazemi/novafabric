@@ -112,7 +112,7 @@ export const REPLAY_MODES: readonly ReplayModeContract[] = [
     tools:
       'Intercepted tools (MCP call_tool, record.tool functions, wrapped framework tools) are served from the capsule. Every other tool — HTTP, shell, files, undeclared functions — RUNS LIVE.',
     network:
-      'Reachable. Connections are observed, not blocked; a connection past loopback fails a strict replay (unserved_network). Only connections made through the Python socket module are seen, so grpcio and uvloop connects are not. Add --hermetic (experimental, Linux) to block the network.',
+      'Reachable; observed, not blocked. Counted: only IPv4/IPv6 connect() calls made through the Python socket module, in the replayed Python process and Python children that report in; one past loopback fails a strict replay (unserved_network). Not counted: native-code connections (grpcio, uvloop TCP), Unix sockets, UDP sent without connect, direct _socket use and DNS lookups, so a zero count does not show that nothing reached the network. Add --hermetic (experimental, Linux) to block the network.',
     writes:
       'Whatever the re-run workload and its live tools write, plus the replay result and a replay capsule.',
     maturity: 'works today (Python workloads, supported surfaces only)',
@@ -131,7 +131,7 @@ export const REPLAY_MODES: readonly ReplayModeContract[] = [
     tools:
       'As strict, plus unmatched intercepted tool calls when an --allow-* flag permits them. Non-intercepted tools RUN LIVE.',
     network:
-      'Reachable, and used: calls on unsupported model surfaces reach their provider. Connections past loopback are counted, not failed.',
+      'Reachable, and used: calls on unsupported model surfaces reach their provider. Observed connections past loopback are counted, not failed; what is observed is as in strict mode.',
     writes:
       'Whatever the re-run workload and its live tools write, plus the replay result and a replay capsule.',
     maturity: 'works today (Python workloads, supported surfaces only)',
@@ -149,7 +149,7 @@ export const REPLAY_MODES: readonly ReplayModeContract[] = [
       'Substitutes one recorded event (from the InterventionSpec file) and re-runs everything downstream under mocked semantics, then writes a counterfactual capsule you can diff. A capsule with no command to re-run gets the counterfactual streams without a re-run.',
     tools:
       'A substituted model response reaches the re-run; a substituted tool result does not — tools RUN LIVE.',
-    network: 'Reachable, as in mocked mode.',
+    network: 'Reachable. An intervention result records no network count.',
     writes:
       'Whatever the re-run workload and its live tools write, plus the replay result and a counterfactual capsule.',
     maturity: 'experimental',
