@@ -29,14 +29,13 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
-import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 from _docker_image import container_start_failed
-from deploy._oci_registry import REGISTRY_IMAGE
+from deploy._oci_registry import DockerCommandError, _run_registry
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "release_image.py"
 INDEX = "application/vnd.oci.image.index.v1+json"
@@ -158,26 +157,10 @@ def oci_registries() -> Iterator[tuple[Registry, Registry]]:
     regs: list[Registry] = []
     try:
         for _ in range(2):
-            name = f"nf-oci-test-{uuid.uuid4().hex[:8]}"
-            run = subprocess.run(
-                [
-                    "docker",
-                    "run",
-                    "-d",
-                    "--rm",
-                    "--name",
-                    name,
-                    "-p",
-                    "127.0.0.1::5000",
-                    REGISTRY_IMAGE,
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=300,
-            )
-            if run.returncode != 0:
-                container_start_failed("registry:2", run.stderr.strip())
+            try:
+                name = _run_registry()  # retries the host-port race
+            except DockerCommandError as exc:
+                container_start_failed("throw-away registry", exc.stderr or exc)
             started.append(name)
             port = (
                 subprocess.run(

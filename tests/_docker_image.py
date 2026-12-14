@@ -101,9 +101,11 @@ def started_container(
         container.start()
         if ready is not None:
             ready(container)
-    except Exception as exc:
+    except BaseException as exc:  # an interrupt must not leave the container running
         if container is not None:
             _stop_container(what, container)
+        if not isinstance(exc, Exception):
+            raise
         container_start_failed(what, exc)
     try:
         yield container

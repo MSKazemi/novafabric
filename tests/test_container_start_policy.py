@@ -82,7 +82,7 @@ def test_the_daemon_check_reports_what_the_ping_says(
 def test_a_rate_limit_named_early_in_a_long_error_still_skips(daemon) -> None:  # type: ignore[no-untyped-def]
     daemon(True)
     with pytest.raises(pytest.skip.Exception, match="rate limit"):
-        _docker_image.container_start_failed("registry:2", "toomanyrequests " + "x" * 5000)
+        _docker_image.container_start_failed("some image", "toomanyrequests " + "x" * 5000)
 
 
 class _FakeHandle:
@@ -198,3 +198,32 @@ def test_no_docker_test_skips_for_a_start_failure() -> None:
             continue
         offenders += [f"{path.relative_to(TESTS)}:{line}" for line in _offenders(source)]
     assert offenders == []
+
+
+@pytest.mark.parametrize("stage", ["start", "ready"])
+def test_an_interrupted_start_stops_the_container_and_stays_an_interrupt(
+    daemon, stage: str
+) -> None:  # type: ignore[no-untyped-def]
+    daemon(True)
+    box = _FakeHandle()
+
+    def interrupt(*_: object) -> None:
+        raise KeyboardInterrupt
+
+    if stage == "start":
+        box.start = lambda: (box.calls.append("start"), interrupt())  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt):
+        with _docker_image.started_container(
+            "Postgres", lambda: box, interrupt if stage == "ready" else None
+        ):
+            pytest.fail("the body must not run")
+    assert box.calls == ["start", "stop"]
+
+
+def test_no_daemon_skips_through_started_container_after_stopping(daemon) -> None:  # type: ignore[no-untyped-def]
+    daemon(False)
+    box = _FakeHandle("start")
+    with pytest.raises(pytest.skip.Exception, match="no Docker daemon"):
+        with _docker_image.started_container("Postgres", lambda: box):
+            pytest.fail("the body must not run")
+    assert box.calls == ["start", "stop"]
