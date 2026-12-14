@@ -221,3 +221,26 @@ def test_no_byte_string_escapes_as_anything_but_a_scitt_error(
 ) -> None:
     with pytest.raises(ScittError):
         verify_signed_statement(statement, public_pem=built[1].public_pem)
+
+
+def _signed_with_crit(built: tuple[Path, LocalSigner], crit: list[object]) -> bytes:
+    """A statement signed by the trusted key, carrying *crit* in its protected header."""
+    bundle, signer = built
+    real = _cbor.decode(sign_evidence_bundle(bundle, signer, issuer=_ISSUER, subject="s"))
+    protected, _, payload, _ = real.value
+    header = _cbor.encode({**_cbor.decode(protected), 2: crit})
+    signature = signer.sign(_cbor.encode(["Signature1", header, b"", payload]))
+    return _cbor.encode(_cbor.Tag(18, [header, {}, payload, signature]))
+
+
+def test_a_signed_statement_may_mark_understood_headers_critical(
+    built: tuple[Path, LocalSigner],
+) -> None:
+    statement = _signed_with_crit(built, [3, 15])
+    assert verify_signed_statement(statement, public_pem=built[1].public_pem).subject == "s"
+
+
+def test_an_empty_crit_array_is_refused(built: tuple[Path, LocalSigner]) -> None:
+    # RFC 9052 section 3.1: when present, the array has at least one value.
+    with pytest.raises(ScittError, match="critical"):
+        verify_signed_statement(_signed_with_crit(built, []), public_pem=built[1].public_pem)
