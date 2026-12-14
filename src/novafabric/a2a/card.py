@@ -51,6 +51,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from novafabric._json_depth import NestingTooDeepError, check_nesting
 from novafabric.a2a.messages import card_fingerprint
 
 SCHEMA_VERSION = "0.1.0"
@@ -157,6 +158,10 @@ def build_facet(
     """
     if not card:
         raise A2ACardError("card must not be empty; omit the facet instead")
+    try:
+        check_nesting(dict(card))  # the limit `nova a2a-card verify` applies on reading
+    except NestingTooDeepError as exc:
+        raise A2ACardError(f"card is {exc}") from exc
 
     signed = is_signed(card)
     ok: bool | None = None

@@ -17,10 +17,13 @@ longer forwards the submitting shell's environment (ADR-0270).
   `nova a2a-card capture|verify`, `nova dashboard` file loading and the dashboard validate and
   apply routes relied on the interpreter to give up on a deeply nested document. Python 3.14
   accepts far deeper nesting than 3.12, so there the same input was not refused. These surfaces
-  now refuse a card or dashboard document nested more than 512 levels deep. A facet, capsule or
-  request around the document does not count towards the limit. On 3.12 some deeper documents
-  were accepted (about 990 levels for a card, about 10,000 for a dashboard file) and are now
-  refused. The apply route refuses them while reading the request, so the audit record of that
+  now refuse a card or dashboard document nested more than 512 levels deep. The levels that a
+  facet, capsule or request wraps around the document are allowed on top, and other content in a
+  facet or capsule file counts towards that same total. Deeper documents that were accepted before
+  are now refused (on 3.12 up to about 990 levels for a card and 10,000 for a dashboard file, on
+  3.14 more). `build_facet` and the dashboard store refuse to write them. If a dashboard file
+  already on disk is too deep, `nova dashboard list` shows the others and names it: flatten it, or
+  apply a shallower document with the same id over it. The apply route refuses them while reading the request, so the audit record of that
   refusal carries no document id or kind.
 - **SCITT statement verification refuses a malformed `crit` header.** A list or map inside
   `crit` raised `TypeError` instead of `ScittError`, before any signature check, and `true`

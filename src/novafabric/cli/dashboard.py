@@ -21,7 +21,7 @@ artifact in `git` rather than clicked-together state living in one browser.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, NoReturn
 
 import typer
 from rich.console import Console
@@ -32,6 +32,7 @@ from rich.text import Text
 from novafabric.cli._output import emit_json
 from novafabric.dashboards import (
     DashboardError,
+    DashboardStore,
     apply_path,
     default_store,
     load_document,
@@ -46,6 +47,13 @@ dashboard_app = typer.Typer(
 )
 
 
+def _fail_lookup(store: DashboardStore, identifier: str, problem: str | None) -> NoReturn:
+    """A file that is there and unreadable is reported as that, not as missing."""
+    message = problem or f"no widget or dashboard {identifier!r} in {store.root}"
+    console.print(f"[red]error:[/red] {escape(message)}", soft_wrap=True)
+    raise typer.Exit(code=1)
+
+
 @dashboard_app.command("list")
 def list_cmd() -> None:
     """List the widgets and dashboards on disk.
@@ -55,14 +63,9 @@ def list_cmd() -> None:
       nova dashboard list
     """
     store = default_store()
-    try:
-        widgets = store.list_widgets()
-        dashboards = store.list_dashboards()
-    except DashboardError as exc:
-        console.print(f"[red]error:[/red] {escape(str(exc))}")
-        raise typer.Exit(code=1) from exc
+    widgets, dashboards, problems = store.scan()
 
-    if not widgets and not dashboards:
+    if not widgets and not dashboards and not problems:
         console.print(
             f"No dashboards or widgets in {escape(str(store.root))}.\n"
             "Create one with `nova dashboard apply <file.widget.json>`."
@@ -97,6 +100,11 @@ def list_cmd() -> None:
             table.add_row(Text(widget.id), Text(widget.title), Text(widget.chart))
         console.print(table)
 
+    for problem in problems:
+        console.print(f"[red]error:[/red] {escape(problem)}", soft_wrap=True)
+    if problems:
+        raise typer.Exit(code=1)
+
 
 @dashboard_app.command("show")
 def show_cmd(
@@ -109,14 +117,18 @@ def show_cmd(
       nova dashboard show run-throughput
     """
     store = default_store()
-    for getter in (store.get_widget, store.get_dashboard):
+    problem: str | None = None
+    for getter, path in (
+        (store.get_widget, store.widget_path),
+        (store.get_dashboard, store.dashboard_path),
+    ):
         try:
             emit_json(getter(identifier).to_json())
             return
-        except DashboardError:
-            continue
-    console.print(f"[red]error:[/red] no widget or dashboard {identifier!r} in {store.root}")
-    raise typer.Exit(code=1)
+        except DashboardError as exc:
+            if path(identifier).exists():
+                problem = problem or str(exc)
+    _fail_lookup(store, identifier, problem)
 
 
 @dashboard_app.command("apply")
@@ -168,13 +180,16 @@ def export_cmd(
       nova dashboard export run-throughput -o ./run-throughput.widget.json
     """
     store = default_store()
-    for getter, suffix in (
-        (store.get_widget, ".widget.json"),
-        (store.get_dashboard, ".dashboard.json"),
+    problem: str | None = None
+    for getter, path, suffix in (
+        (store.get_widget, store.widget_path, ".widget.json"),
+        (store.get_dashboard, store.dashboard_path, ".dashboard.json"),
     ):
         try:
             payload = getter(identifier).to_json()
-        except DashboardError:
+        except DashboardError as exc:
+            if path(identifier).exists():
+                problem = problem or str(exc)
             continue
         if out is None:
             typer.echo(payload, nl=False)
@@ -184,8 +199,7 @@ def export_cmd(
             target.write_text(payload, encoding="utf-8")
             console.print(f"[green]wrote[/green] {target}")
         return
-    console.print(f"[red]error:[/red] no widget or dashboard {identifier!r} in {store.root}")
-    raise typer.Exit(code=1)
+    _fail_lookup(store, identifier, problem)
 
 
 @dashboard_app.command("validate")

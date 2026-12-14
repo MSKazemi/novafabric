@@ -53,9 +53,10 @@ def check_nesting(value: Any, envelope_levels: int = 0) -> None:
         else:
             continue
         if depth > MAX_JSON_NESTING + envelope_levels:
-            raise NestingTooDeepError(
-                f"nested more than {MAX_JSON_NESTING} levels deep"
-            )
+            message = f"nested more than {MAX_JSON_NESTING} levels deep"
+            if envelope_levels:
+                message += f" (plus {envelope_levels} for what may be wrapped around it)"
+            raise NestingTooDeepError(message)
         pending.extend((child, depth + 1) for child in children)
 
 

@@ -24,11 +24,17 @@ import contextlib
 import json
 import os
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
-from novafabric._json_depth import loads_bounded
+from novafabric._json_depth import (
+    MAX_JSON_NESTING,
+    NestingTooDeepError,
+    check_nesting,
+    loads_bounded,
+)
 from novafabric._paths import dashboards_dir
 from novafabric._safe_path import fsync_dir
 from novafabric.dashboards._models import (
@@ -44,6 +50,9 @@ __all__ = ["DashboardStore", "apply_path", "default_store", "load_document", "so
 
 WIDGET_SUFFIX = ".widget.json"
 DASHBOARD_SUFFIX = ".dashboard.json"
+
+
+_Item = TypeVar("_Item")
 
 
 @dataclass(frozen=True)
@@ -67,6 +76,24 @@ class DashboardStore:
         return [
             self._read_dashboard(p) for p in sorted(self.root.glob(f"*{DASHBOARD_SUFFIX}"))
         ]
+
+    def scan(self) -> tuple[list[Widget], list[Dashboard], list[str]]:
+        """``(widgets, dashboards, problems)``: one bad file does not hide the others."""
+        problems: list[str] = []
+
+        def read(suffix: str, load: Callable[[Path], _Item]) -> list[_Item]:
+            items: list[_Item] = []
+            for path in sorted(self.root.glob(f"*{suffix}")):
+                try:
+                    items.append(load(path))
+                except DashboardError as exc:
+                    text = str(exc)
+                    problems.append(text if path.name in text else f"{path}: {text}")
+            return items
+
+        widgets = read(WIDGET_SUFFIX, self._read_widget)
+        dashboards = read(DASHBOARD_SUFFIX, self._read_dashboard)
+        return widgets, dashboards, problems
 
     def get_widget(self, widget_id: str) -> Widget:
         path = self.widget_path(widget_id)
@@ -95,9 +122,11 @@ class DashboardStore:
         makes ``nova dashboard apply`` idempotent (D3) — applying the same file
         twice must not churn mtimes, since something will eventually watch them.
         """
+        _check_writable(widget.raw, f"widget {widget.id!r}")
         return _write_if_changed(self.widget_path(widget.id), widget.to_json())
 
     def save_dashboard(self, dashboard: Dashboard) -> tuple[Path, bool]:
+        _check_writable(dashboard.raw, f"dashboard {dashboard.id!r}")
         return _write_if_changed(self.dashboard_path(dashboard.id), dashboard.to_json())
 
     def unresolved_widget_ids(self, dashboard: Dashboard) -> tuple[str, ...]:
@@ -119,6 +148,14 @@ def default_store() -> DashboardStore:
     root = dashboards_dir()
     root.mkdir(parents=True, exist_ok=True)
     return DashboardStore(root=root)
+
+
+def _check_writable(document: Any, what: str) -> None:
+    """Refuse to write what :func:`_read_json` would refuse to read back."""
+    try:
+        check_nesting(document)
+    except NestingTooDeepError as exc:
+        raise WidgetValidationError(f"{what} is nested too deeply: {exc}") from exc
 
 
 def _read_json(path: Path) -> Any:
@@ -145,7 +182,9 @@ def _read_json(path: Path) -> Any:
     except json.JSONDecodeError as exc:
         raise WidgetValidationError(f"{path} is not valid JSON: {exc}") from exc
     except RecursionError as exc:
-        raise WidgetValidationError(f"{path} is nested too deeply to parse") from exc
+        raise WidgetValidationError(
+            f"{path} is nested too deeply to parse: the limit is {MAX_JSON_NESTING} levels"
+        ) from exc
     except ValueError as exc:
         raise WidgetValidationError(f"{path} cannot be parsed: {exc}") from exc
 
