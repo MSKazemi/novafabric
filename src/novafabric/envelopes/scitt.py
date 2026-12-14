@@ -213,8 +213,8 @@ def verify_signed_statement(
         raise ScittError("the protected header is not a map")
     if header.get(_ALG) not in (ALG_ED25519, ALG_EDDSA):
         raise ScittError(f"unsupported COSE algorithm {header.get(_ALG)!r}")
-    # When present, ``crit`` holds at least one label (RFC 9052 section 3.1). A label
-    # may be any CBOR item: a list is unhashable, and ``True`` equals 1.
+    # When present, ``crit`` holds at least one label (RFC 9052 section 3.1). An array
+    # entry may be any CBOR item: a list is unhashable, and ``True`` equals 1.
     critical = header.get(_CRIT)
     if _CRIT in header and (
         not isinstance(critical, list)
@@ -241,7 +241,7 @@ def verify_signed_statement(
         raise ScittError(f"unexpected content type {header.get(_CTY)!r}")
     try:
         reference = json.loads(payload)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:  # deep nesting is not a ValueError
         raise ScittError("the payload is not JSON") from exc
     if not isinstance(reference, dict) or reference.get("type") != STATEMENT_TYPE:
         raise ScittError("the payload is not an Evidence Bundle reference")

@@ -25,7 +25,8 @@ longer forwards the submitting shell's environment (ADR-0270).
 - **SCITT statement verification refuses a malformed `crit` header.** A list or map inside
   `crit` raised `TypeError` instead of `ScittError`, before any signature check, and `true`
   was read as label 1. A `crit` header must now be a non-empty array (RFC 9052) of integer labels
-  this verifier understands.
+  this verifier understands. A signed payload nested too deeply to parse is also refused with
+  `ScittError` instead of `RecursionError`.
 - **Docs: what a replay's network count covers.** Several pages and the support matrix said a gRPC
   call shows up as a network connection. It does not: replay counts only connections made through
   Python's `socket` module. A connection native code opens itself (`grpcio`, or `uvloop`'s own TCP

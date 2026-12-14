@@ -223,12 +223,18 @@ def test_no_byte_string_escapes_as_anything_but_a_scitt_error(
         verify_signed_statement(statement, public_pem=built[1].public_pem)
 
 
-def _signed_with_crit(built: tuple[Path, LocalSigner], crit: list[object]) -> bytes:
+def _signed_with_crit(
+    built: tuple[Path, LocalSigner],
+    crit: list[object],
+    extra: dict[int, object] | None = None,
+    body: bytes | None = None,
+) -> bytes:
     """A statement signed by the trusted key, carrying *crit* in its protected header."""
     bundle, signer = built
     real = _cbor.decode(sign_evidence_bundle(bundle, signer, issuer=_ISSUER, subject="s"))
     protected, _, payload, _ = real.value
-    header = _cbor.encode({**_cbor.decode(protected), 2: crit})
+    payload = payload if body is None else body
+    header = _cbor.encode({**_cbor.decode(protected), 2: crit, **(extra or {})})
     signature = signer.sign(_cbor.encode(["Signature1", header, b"", payload]))
     return _cbor.encode(_cbor.Tag(18, [header, {}, payload, signature]))
 
@@ -244,3 +250,19 @@ def test_an_empty_crit_array_is_refused(built: tuple[Path, LocalSigner]) -> None
     # RFC 9052 section 3.1: when present, the array has at least one value.
     with pytest.raises(ScittError, match="critical"):
         verify_signed_statement(_signed_with_crit(built, []), public_pem=built[1].public_pem)
+
+
+def test_an_unsupported_label_marked_critical_is_refused(
+    built: tuple[Path, LocalSigner],
+) -> None:
+    """RFC 9052 section 3.1: a critical header the verifier does not process is fatal."""
+    statement = _signed_with_crit(built, [99], {99: "extension"})
+    with pytest.raises(ScittError, match="critical"):
+        verify_signed_statement(statement, public_pem=built[1].public_pem)
+
+
+def test_a_deeply_nested_payload_is_a_scitt_error(built: tuple[Path, LocalSigner]) -> None:
+    """The JSON parser raises RecursionError, which is not a ValueError."""
+    statement = _signed_with_crit(built, [3], body=b"[" * 200_000 + b"]" * 200_000)
+    with pytest.raises(ScittError, match="not JSON"):
+        verify_signed_statement(statement, public_pem=built[1].public_pem)
