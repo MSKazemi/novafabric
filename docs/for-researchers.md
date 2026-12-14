@@ -201,6 +201,27 @@ either.
 A DOI is being minted via Zenodo; until it appears in `CITATION.cff`, cite the repository URL
 and the exact version, e.g. `novafabric 0.112.0`.
 
+### Erratum to arXiv:2609.12582v1 — Replay evaluation (RQ1)
+
+Version 1 of *NovaFabric: Tamper-Evident, Replayable Evidence for Autonomous AI Agent Runs* reported "no live model call observed in 10/10 scenarios" for mocked replay, and that two tool-using workloads completed.
+
+**The reported absence of live model calls is withdrawn.**
+
+Re-examination of the retained capsules, replay records and evaluation harness established that:
+
+- None of the ten replays completed successfully. Two did not execute a workload, and the remaining eight were stopped at the 300-second time limit.
+- All 28 recorded model calls targeted a local Ollama server, and none contained a recorded response that the evaluated replay engine could serve.
+- Whether the eight timed-out replays reached a live model was not independently measured: no replay result was written for them, and nothing else observed the model endpoint.
+- The evaluation harness classified the observed exit statuses and timeouts as successful outcomes. Consequently, its reported 10-of-10 result did not establish model-response substitution or the absence of live model calls.
+
+This was a defect in our evaluation methodology.
+
+Version 2, dated 10 December 2026, withdraws the unsupported claim and presents a separate, later evaluation with its own experimental scope and limitations in Section 4.3.
+
+Readers should refer to and cite the revised version:
+
+https://arxiv.org/abs/2609.12582v2
+
 ## Working with us
 
 Research use is the case this project was built for, and the feedback loop is short:
