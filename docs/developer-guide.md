@@ -204,7 +204,7 @@ rung is defined by what it can prove and what it costs.
 | — | `make test-container` | the Docker tier alone | needs a daemon |
 | — | `make test-shard SHARD=3/6` | exactly one CI `unit` shard — to reproduce a red shard | a sixth of tier 3 |
 
-**A container that does not start is a failure.** A container fixture skips only when no
+**A container that does not start is a failure.** A start error leads to a skip only when no
 Docker daemon answers or the registry is rate-limiting pulls; any other start error fails the
 tests that need it (new container fixtures use `started_container` in `tests/_docker_image.py`). A container that
 does not stop is a warning.
