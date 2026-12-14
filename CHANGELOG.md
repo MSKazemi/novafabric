@@ -32,6 +32,10 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Added
 
+- **Release check for the Docker Hub mirror (experimental).** `verify-release.yml` now compares
+  Docker Hub's `X.Y.Z` tag with the verified GHCR index digest, and tells a mirror that was
+  switched off for that release apart from a missing or different image (#221).
+
 - **Per-installation content digest key and keyed digest helper.**
   `novafabric.capture.content_digest` creates one per-installation key at
   `$NOVAFABRIC_HOME/content-digest.key` (32 random bytes, `0600`, created once even when several
