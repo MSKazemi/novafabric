@@ -7,14 +7,22 @@ changes to the agent itself.
 This is the dogfooding example for anyone whose daily AI work runs on
 LangChain / LangGraph / deepagents.
 
-## What it proves
+## What it shows
 
-Calling `nova capture` around any LangChain or LangGraph agent
-records the LLM round-trips made through the hooked provider SDKs into `model-calls.jsonl` — including the
-tool-call requests the model makes and the messages flowing back —
-**without modifying the agent**. The capture works because LangChain
-provider integrations (`langchain-openai`, `langchain-anthropic`) call
-the underlying SDKs that NovaFabric already hooks.
+Calling `nova capture` around a LangChain or LangGraph agent records the
+requests sent through the hooked provider SDKs into `model-calls.jsonl`,
+**without modifying the agent**.
+
+What is recorded of the answer depends on the provider package:
+
+- With `langchain-anthropic`, this example's non-streaming replies, including
+  tool-call requests and token counts, are recorded too.
+- With `langchain-openai` the reply is not recorded for a non-streaming call:
+  LangChain calls the SDK through `with_raw_response`, so the record holds the
+  request but no reply, tool-call requests or token counts. Default `mocked`
+  replay refuses to start on such a capsule.
+
+Checked with `langchain-openai` 1.8.8 and `langchain-anthropic` 1.9.0.
 
 ## What this example transitively covers
 
@@ -24,9 +32,9 @@ the underlying SDKs that NovaFabric already hooks.
 | LangGraph state graphs | This example uses one (`create_react_agent`) |
 | deepagents | Wraps `create_react_agent` — same transports |
 
-So the recommendation is: **use this one example to verify capture
-works for any LangChain-family agent.** A separate `langgraph-agent` or
-`deepagents-agent` example would be a near-duplicate maintenance burden.
+These frameworks share the provider integrations, so this example covers the
+same capture path for them, with the same limits. A separate `langgraph-agent`
+or `deepagents-agent` example would be a near-duplicate maintenance burden.
 
 ## Run it
 
@@ -69,9 +77,9 @@ nova replay $RUN --mode forensic
   doesn't go over the wire, so there's no transport for the tool hook
   to intercept.
 - **However, the chain is not lost** — the tool-call *request* appears
-  in the LLM response (`.tool_calls`), and the tool *result* appears in
-  the next call's prompt messages. You can reconstruct what happened
-  from the captured stream.
+  in the recorded reply where the reply is recorded (see above), otherwise
+  only in the next call's message history, and the tool *result* appears in
+  the next call's prompt messages.
 - For separate tool-call capture, route tools through MCP (see
   [`docs/concepts.md`](../../docs/concepts.md) on the MCP hook) or
   write a [hook plugin](../../docs/integrations/writing-a-hook-plugin.md).

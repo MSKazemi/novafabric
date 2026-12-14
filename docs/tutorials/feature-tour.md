@@ -440,9 +440,13 @@ cat $RUN/model-calls.jsonl | jq -c '{
 ```
 
 You see two LLM round-trips: the model deciding to call `add_two_numbers(17, 25)`, and
-then incorporating the result `42` into its final answer. The whole tool-use chain is
-captured without any LangChain-specific hooks — the same mechanism records LangGraph,
-AutoGen, CrewAI, DSPy, or the OpenAI Agents SDK.
+then incorporating the result `42` into its final answer. No LangChain-specific hook is
+needed. The tool's own execution is not a separate record.
+
+This depends on the provider package. With `langchain-openai` the reply is not recorded
+for a non-streaming call, because LangChain calls the SDK through `with_raw_response`:
+the capsule holds the requests only, and default `mocked` replay refuses to start on it.
+Other frameworks are recorded only as far as the SDK calls they make are hooked.
 
 ---
 
