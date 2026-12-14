@@ -261,6 +261,7 @@ def _good_provenance(**over: Any) -> dict[str, Any]:
         "dependencies": {"openai": "1", "httpx": "1", "pytest": "1", "pyyaml": "1"},
         "fixture_sha256": {
             "_harness.py": "a" * 64,
+            "_mcp_server.py": "d" * 64,
             "_workload.py": "b" * 64,
             "conftest.py": "c" * 64,
         },
@@ -547,6 +548,7 @@ def test_the_report_states_the_scope_of_its_oracles() -> None:
     scope = " ".join(report["oracle_scope"]).lower()
     assert "loopback" in scope and "not exhaustive" in scope
     assert "synthetic" in scope
+    assert "session set-up" in scope and "structuredcontent is not replayed" in scope
     assert report["provenance"]["git_sha"] == "0" * 40
 
 
@@ -618,6 +620,15 @@ def test_a_complete_evidence_grade_baseline_is_ok() -> None:
     assert report["ok"] is True
     assert report["problems"] == []
     assert report["controls_ok"] is True
+
+
+def test_a_session_without_the_mcp_stdio_scenario_is_rejected() -> None:
+    """PREREGISTRATION-mcp-stdio.md: S15 is registered, so not observing it is never a pass."""
+    baseline = _complete_baseline()
+    baseline["scenarios"].pop("S15", None)
+    report = _report.build([baseline])
+    assert report["ok"] is False, "a session with no MCP stdio run was accepted"
+    assert "session 0: registered scenario(s) missing: S15" in report["problems"]
 
 
 def test_missing_required_controls_fail_the_report_even_with_perfect_scenarios() -> None:
