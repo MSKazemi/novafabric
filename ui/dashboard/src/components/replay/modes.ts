@@ -112,7 +112,7 @@ export const REPLAY_MODES: readonly ReplayModeContract[] = [
     tools:
       'Intercepted tools (MCP call_tool, record.tool functions, wrapped framework tools) are served from the capsule. Every other tool — HTTP, shell, files, undeclared functions — RUNS LIVE.',
     network:
-      'Reachable. Connections are observed, not blocked; a connection past loopback fails a strict replay (unserved_network). Add --hermetic (experimental, Linux) to block the network.',
+      'Reachable. Connections are observed, not blocked; a connection past loopback fails a strict replay (unserved_network). Only connections made through the Python socket module are seen, so grpcio and uvloop connects are not. Add --hermetic (experimental, Linux) to block the network.',
     writes:
       'Whatever the re-run workload and its live tools write, plus the replay result and a replay capsule.',
     maturity: 'works today (Python workloads, supported surfaces only)',

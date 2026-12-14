@@ -269,6 +269,8 @@ def replay_cmd(
     servers, are observed too); a child that is not Python is counted
     unobserved (replay_contract.child_processes_unobserved) and the network
     count is then a lower bound (network_observation_coverage: partial).
+    Only connections made through Python's socket module are counted: one
+    that native code opens itself (grpcio, uvloop) is not.
     --hermetic blocks the network instead (experimental, Linux).
     A mocked replay also reports a fidelity verdict (experimental, ADR-0321):
     faithful, diverged, failed or not_compared, against the recorded exit
@@ -624,7 +626,7 @@ def _print_network(contract: dict[str, Any]) -> None:
             + (f" and {_plural(observed, 'observed child process', 'observed child processes')}"
                if observed else "")
             + (f" ({where})" if where else "")
-            + " — observed, not blocked"
+            + " — observed, not blocked (Python sockets only)"
         )
         if unobserved or contract.get("child_processes_capped"):
             line += "; a lower bound (network_observation_coverage: partial)"

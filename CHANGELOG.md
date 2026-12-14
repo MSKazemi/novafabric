@@ -31,6 +31,8 @@ longer forwards the submitting shell's environment (ADR-0270).
   Python's `socket` module. A connection native code opens itself (`grpcio`, or `uvloop`'s own TCP
   connect) is not counted and can leave the fidelity verdict `faithful`. `--hermetic`
   (experimental, Linux) blocks it. Behaviour is unchanged.
+- **The same limit is now stated where the count is shown:** the `network:` line of `nova replay`,
+  `nova replay --help` and the dashboard's replay view.
 
 ### Added
 

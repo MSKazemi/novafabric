@@ -238,7 +238,7 @@ function MockedPane() {
       <p className="mt-3 text-xs text-[var(--color-text-faint)]">
         OpenAI and Anthropic model calls (sync or async, streamed or not) and MCP
         call_tool results are served from the capsule. Other tools — HTTP, shell, files —
-        run live; the replay reports the network connections they made.
+        run live; the replay reports the network connections they made through the Python socket module.
       </p>
     </div>
   );
