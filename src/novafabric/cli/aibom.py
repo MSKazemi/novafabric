@@ -15,11 +15,12 @@ console = Console()
 
 aibom_app = typer.Typer(
     name="aibom",
-    help="AI Bill of Materials (AI-SBOM) — CycloneDX ML-BOM v1.7 status and CRA compliance.",
+    help="AI Bill of Materials (AI-SBOM) — CycloneDX ML-BOM v1.7 status and coverage.",
     no_args_is_help=True,
 )
 
-_CRA_DEADLINE = "2026-09-11"
+# SBOM duties apply from this date (Art. 71(2)); Art. 14 reporting from 2026-09-11.
+_CRA_DEADLINE = "2027-12-11"
 _SPEC_VERSION = "CycloneDX ML-BOM 1.7 (ECMA-424 2nd Edition)"
 _REGULATION = "EU Cyber Resilience Act (Regulation 2024/2847)"
 
@@ -145,7 +146,7 @@ def aibom_generate_cmd(
 ) -> None:
     """Generate CycloneDX 1.7 AI-BOM(s) for one or all capsules.
 
-    Per-deployment automation for EU CRA compliance (deadline 2026-09-11):
+    Per-deployment automation for EU CRA SBOM duties (they apply from 2027-12-11):
     refresh the AI-SBOM across a whole capsule store in one pass instead of
     invoking ``nova export-aibom`` per capsule.
 
@@ -252,11 +253,11 @@ def aibom_status_cmd(
         ),
     ] = None,
 ) -> None:
-    """Show AI-SBOM compliance status and EU CRA readiness.
+    """Show how many capsules have a valid aibom.json.
 
     Reports how many capsules in a capsule store carry a valid aibom.json, the
     AI component metadata required by the EU Cyber Resilience Act SBOM mandate
-    (deadline 2026-09-11). A capsule counts as covered only when its aibom.json
+    (applies from 2027-12-11). A capsule counts as covered only when its aibom.json
     passes the `nova aibom validate` check; an empty, corrupt or schema-invalid
     one is reported as invalid and is not coverage. A --capsules-dir that is
     not a directory exits 1.
@@ -287,11 +288,11 @@ def aibom_status_cmd(
             gaps.append(f"{invalid} invalid AIBOM(s), not counted")
         coverage_str = f"[yellow]{covered}/{total} — {', '.join(gaps)}[/yellow]"
 
-    table = Table(title="AI-SBOM / CRA Compliance Status", show_header=False)
+    table = Table(title="AI-SBOM coverage", show_header=False)
     table.add_column("Key", style="bold")
     table.add_column("Value")
     table.add_row("Regulation", _REGULATION)
-    table.add_row("CRA SBOM deadline", f"[bold red]{_CRA_DEADLINE}[/bold red]")
+    table.add_row("CRA SBOM duties apply from", f"[bold red]{_CRA_DEADLINE}[/bold red]")
     table.add_row("Export format", _SPEC_VERSION)
     table.add_row("Capsule directory", str(resolved_dir))
     table.add_row("AIBOM coverage", coverage_str)

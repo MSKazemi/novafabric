@@ -38,7 +38,7 @@ controls:
         description: PII scan evidence showing personal data protection in AI outputs
       - evidence_type: seal_signature
         required: false
-        description: Cryptographic seals verifying integrity of transmitted data
+        description: A capsule seal that verifies (stored files only)
 
   - id: CC7.1-MONITORING
     title: Spotting configuration changes and weaknesses (CC7.1)

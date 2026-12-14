@@ -55,7 +55,7 @@ controls:
         description: Cryptographic seals providing tamper-evident result provenance
       - evidence_type: model_calls
         required: true
-        description: Run capsules with immutable records of model outputs
+        description: Model call records in run capsules
 
   - id: REPRO-RESULT-3.2
     title: Experiment logging and audit trail
@@ -65,7 +65,7 @@ controls:
     evidence_requirements:
       - evidence_type: model_calls
         required: true
-        description: Complete model call logs in run capsules
+        description: Model call records
       - evidence_type: lineage
         required: false
         description: Lineage edges linking experiment runs in sequence
@@ -81,7 +81,7 @@ controls:
         description: Lineage records enabling FAIR data/model discovery
       - evidence_type: seal_signature
         required: false
-        description: Sealed evidence bundles for verified artefact integrity
+        description: A capsule seal that verifies
 
   - id: REPRO-ACCESS-5.1
     title: Controlled access and authorisation logging

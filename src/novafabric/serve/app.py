@@ -9159,7 +9159,7 @@ def create_app(
                     for c in doc.components
                 ],
                 "generated_at": doc.generated_at.isoformat(),
-                "note": "CycloneDX 1.7 AI-SBOM (ML-BOM) — cap-008 / EU CRA 2026-09-11",
+                "note": "CycloneDX 1.7 AI-SBOM (ML-BOM) — EU CRA SBOM duties from 2027-12-11",
             }
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(
@@ -9357,7 +9357,7 @@ def create_app(
     @app.get("/api/aibom/status", dependencies=[Depends(verify_token)])
     async def aibom_status_endpoint() -> dict[str, Any]:
         """Show CRA SBOM compliance status — nova aibom status."""
-        _CRA_DEADLINE = "2026-09-11"
+        _CRA_DEADLINE = "2027-12-11"  # SBOM duties (Art. 71(2))
         caps_dir = capsule_dir
 
         def _states() -> list[str]:

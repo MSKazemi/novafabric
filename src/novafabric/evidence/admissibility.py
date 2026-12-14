@@ -27,12 +27,12 @@ from novafabric.evidence.merkle import capsule_merkle_root
 AdmissibilityStatus = Literal["self-authenticating", "requires-foundation", "incomplete"]
 
 _DEFAULT_PROCESS = (
-    "NovaFabric capture produced this record and NovaSeal DSSE-signed it; "
-    "the capsule content hash is bound into the chain of custody."
+    "This capsule was DSSE-signed by NovaSeal and the seal verifies (signer identity is not "
+    "checked here); the capsule content hash is recorded in this block."
 )
 #: Used when no NovaSeal seal verifies for the capsule (ADR-0095 criterion 9).
 _UNSEALED_PROCESS = (
-    "NovaFabric capture produced this record. No NovaSeal seal verifies for it, so "
+    "No NovaSeal seal verifies for it, so "
     "hash_at_acquisition is the capsule content hash when this block was bound, not "
     "evidence of the content as acquired."
 )
@@ -136,7 +136,7 @@ def build_chain_of_custody(
     audit_log_path: Path,
     run_id: str | None = None,
     custodian: Custodian | None = None,
-    acquisition_method: str = "novafabric capture (cli-wrapper)",
+    acquisition_method: str = "novafabric capture",
 ) -> ChainOfCustody:
     """Assemble the chain of custody from the capsule + the hash-chained audit log."""
     run = run_id or capsule_dir.name

@@ -13,6 +13,15 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **Report, CLI and dashboard wording no longer says more than the evidence shows.** Compliance,
+  evidence and safety-case outputs now say that signing is optional, that capsule checks execute
+  nothing, that `mocked` and `intervention` replay re-run the workload, and that a package or a
+  signature is not a compliance determination. Wording only: verdict values and schemas are
+  unchanged.
+- **The EU Cyber Resilience Act date for SBOM duties is corrected to 2027-12-11** (Regulation (EU)
+  2024/2847, Art. 71(2)). `nova aibom status`, `GET /api/aibom/status` (`cra_deadline`) and the
+  dashboard showed 2026-09-11, which is when the Art. 14 reporting duties start.
+
 - **SCITT statement verification refuses a malformed `crit` header.** A list or map inside
   `crit` raised `TypeError` instead of `ScittError`, before any signature check, and `true`
   was read as label 1. A `crit` header must now be a non-empty array (RFC 9052) of integer labels

@@ -65,7 +65,7 @@ export default function AIBOMExportPanel({ runIds }: { runIds: string[] }) {
       </div>
 
       <p className="text-[10px] text-[var(--color-text-faint)]">
-        CycloneDX ML-BOM 1.7 (ECMA-424 2nd Edition) · EU CRA deadline 2026-09-11
+        CycloneDX ML-BOM 1.7 (ECMA-424 2nd Edition) · EU CRA SBOM duties apply from 2027-12-11
       </p>
 
       {error && current && (
