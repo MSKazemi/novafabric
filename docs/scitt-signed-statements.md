@@ -40,7 +40,7 @@ Protected header:
 |---|---|
 | 1 `alg` | `-19` (Ed25519, [RFC 9864](https://www.rfc-editor.org/rfc/rfc9864.html)); `-8` (EdDSA) on request, for older verifiers |
 | 3 `content type` | `application/vnd.novafabric.evidence-bundle-reference+json` |
-| 4 `kid` | the signer's key id (SHA-256 of its public key PEM), as bytes |
+| 4 `kid` | the UTF-8 bytes of the text `sha256:<64 hex digits>`, the SHA-256 of the signer's public key PEM (not the raw 32-byte digest) |
 | 15 `CWT Claims` | `iss` as given; `sub` defaults to `urn:novafabric:evidence-bundle:<bundle_id>` |
 
 Payload (JSON):
@@ -56,10 +56,21 @@ Payload (JSON):
 
 **By reference only** (never in the statement): prompts, model responses, tool calls, inputs,
 outputs, environment, lineage and every other capsule file. A Transparency Service that registers
-the statement learns the identifiers and digests above and nothing else. Run ids are identifiers
-you chose or NovaFabric generated; check that they carry nothing sensitive before registering.
+the statement sees the header values and payload fields above; no other capsule file is included.
+`iss`, `sub` and the run ids are free text that you or NovaFabric chose: check that they carry
+nothing sensitive before registering.
 
 A statement is made only for a bundle that passes its own verification recipe.
+
+## What verification accepts
+
+`verify_signed_statement` requires a tagged COSE_Sign1 message within the size limit, `alg` -19 or
+-8, no `crit` entry it does not understand, text `iss` and `sub`, a `kid`, a valid signature under
+your public key, this content type and this payload `type`. With `bundle_path` it also compares the
+bundle's digest and manifest hash.
+
+It does **not** compare `kid` with your key, compare `bundle_id` or `subjects[]` with the bundle, or
+verify Receipts: `unverified_receipts` only counts the entries present.
 
 ## A note on names
 
