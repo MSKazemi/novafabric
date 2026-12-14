@@ -115,6 +115,12 @@ BANNED: dict[str, re.Pattern[str]] = {
     "only intervention said to write a capsule": re.compile(
         r"only\s+(?:an\s+|the\s+experimental\s+)?`intervention`\s+(?:replay\s+|mode\s+)?also\s+writes", re.I
     ),
+    "a signature or anchor called non-repudiation": re.compile(
+        r"non-repudiation\s+binding|cryptographic\s+non-repudiation", re.I
+    ),
+    "every model call said to be captured": re.compile(
+        r"captures\s+every\s+(?:LLM|model)\s+(?:round-trip|call)", re.I
+    ),
 }
 
 
@@ -131,6 +137,13 @@ def test_no_claim_surface_makes_an_unsupported_claim(label: str) -> None:
         for number, line in enumerate(_lines(rel), 1)
         if pattern.search(line)
     ]
+    # A claim can straddle two wrapped lines: search each surface whole as well.
+    offenders += [
+        f"{rel}: (wrapped)"
+        for rel in CLAIM_SURFACES
+        if pattern.search(" ".join(" ".join(_lines(rel)).split()))
+        and not any(pattern.search(line) for line in _lines(rel))
+    ]
     assert not offenders, f"{label}:\n" + "\n".join(offenders)
 
 
@@ -143,10 +156,13 @@ def test_no_public_doc_promises_offline_or_call_free_replay() -> None:
         "a stale count of five modes",
         "replay said to need no network, ever",
         "only intervention said to write a capsule",
+        "a signature or anchor called non-repudiation",
+        "every model call said to be captured",
     )
     documents = [
         path.relative_to(REPO).as_posix()
-        for path in sorted((REPO / "docs").rglob("*.md"))
+        for folder in ("docs", "examples")
+        for path in sorted((REPO / folder).rglob("*.md"))
         if "releases" not in path.relative_to(REPO).parts
     ]
     offenders = [
@@ -154,6 +170,14 @@ def test_no_public_doc_promises_offline_or_call_free_replay() -> None:
         for rel in documents
         for number, line in enumerate(_lines(rel), 1)
         if any(BANNED[label].search(line) for label in labels)
+    ]
+    # Prose wraps, so a claim can straddle two lines: search each document whole as well.
+    offenders += [
+        f"{rel}: (wrapped) {label}"
+        for rel in documents
+        for label in labels
+        if BANNED[label].search(" ".join(" ".join(_lines(rel)).split()))
+        and not any(BANNED[label].search(line) for line in _lines(rel))
     ]
     assert not offenders, "\n".join(offenders)
 
@@ -206,6 +230,8 @@ def test_the_banned_patterns_match_the_phrasings_they_exist_to_catch() -> None:
         "a stale count of five modes": "in one of **five honest, falsifiable",
         "replay said to need no network, ever": "require no network, ever. The features",
         "only intervention said to write a capsule": "only an `intervention` replay also writes a new",
+        "a signature or anchor called non-repudiation": "finality, and non-repudiation binding (P1/P2)",
+        "every model call said to be captured": "captures every LLM round-trip into",
     }
     assert set(shipped) == set(BANNED)
     for label, phrase in shipped.items():

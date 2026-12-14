@@ -10,7 +10,7 @@ LangChain / LangGraph / deepagents.
 ## What it proves
 
 Calling `nova capture` around any LangChain or LangGraph agent
-captures every LLM round-trip into `model-calls.jsonl` — including the
+records the LLM round-trips made through the hooked provider SDKs into `model-calls.jsonl` — including the
 tool-call requests the model makes and the messages flowing back —
 **without modifying the agent**. The capture works because LangChain
 provider integrations (`langchain-openai`, `langchain-anthropic`) call
