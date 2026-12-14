@@ -111,7 +111,7 @@ nova lineage provenance 01HXAY7M5JZ8R7K4P9DPBYK2WX
 
 Capsules are written on **success and on failure**: a crash is captured evidence, not
 lost state. A replay writes a replay result (`replay_result.yaml`) under
-`$NOVAFABRIC_HOME/replays/` (default `~/.novafabric/replays/`), not a new capsule; `mocked` and the experimental `intervention` also write a replay capsule
+`$NOVAFABRIC_HOME/replays/` (default `~/.novafabric/replays/`), and `mocked` and the experimental `intervention` also write a replay capsule
 there, which you can `nova diff` against the original. Capsule checks write none. Replay
 fidelity has not been independently evaluated.
 
