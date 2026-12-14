@@ -157,8 +157,8 @@ evaluating the project.
    against these inputs, and observed this". It does not say "you pass". This is a
    deliberate architectural constraint, not a disclaimer bolted on afterwards.
 
-4. **No byte-exact replay of remote LLM calls.** `exact` mode requires a deterministic
-   environment and a per-call seed — realistic for a local or on-prem model, not for a
+4. **No byte-exact replay of remote LLM calls.** A byte-exact re-run requires a deterministic
+   environment and a per-call seed, which the `exact` check looks for — realistic for a local or on-prem model, not for a
    hosted endpoint that can change under you. The `semantic` check re-executes nothing: it
    scores the text similarity of the recorded responses on a 0.0–1.0 scale. Any claim of "deterministic replay" for
    hosted models should be read carefully, including ours.

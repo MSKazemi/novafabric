@@ -12,7 +12,7 @@ happened; NovaFabric tells you whether a past run can be safely **replayed**,
 laptop to cluster, online or air-gapped — with no accounts and no telemetry.
 
 <p align="center">
-  <img src="assets/demo.svg" alt="Animated terminal demo: nova capture records an agent run into a portable capsule, nova validate checks it, nova replay re-runs it offline with no API keys, and nova diff shows what changed between the two runs." width="700">
+  <img src="assets/demo.svg" alt="Animated terminal demo: nova capture records an agent run into a portable capsule, nova validate checks it, nova replay reads it back in forensic mode with no network or API keys, and nova diff shows what changed between the two runs." width="700">
 </p>
 
 ## ▶ Watch it end to end (7 minutes)

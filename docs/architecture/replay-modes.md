@@ -982,6 +982,12 @@ and is counted in `replay_contract.model_calls_live`.
 
 ### What replay does not do today
 
+**Checking evidence is not the same as re-running a workload.** `validate`, `verify`, the
+`forensic` check and `diff` work offline and execute nothing from the capsule. `mocked` replay,
+and experimental `intervention`, re-execute the workload: they can run external code, access the
+network, incur costs and produce side effects. Neither is a sandbox, and neither is guaranteed
+to work offline.
+
 These limits are stated so you can rely on the parts that do work:
 
 - **Only the surfaces above are controlled.** If a workload's other tools have

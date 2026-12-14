@@ -28,7 +28,14 @@ $ nova capture python experiments/run_benchmark.py --config configs/main.yaml
 ✓ Capsule written: ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX
 ```
 
-A reviewer can then, without your API keys and without network access:
+A reviewer can then check the capsule. `validate`, `forensic` and `diff` only read what was
+recorded, so they need no API key or network access. `mocked` replay **re-runs your command**.
+
+**Checking evidence is not the same as re-running a workload.** `validate`, `verify`, the
+`forensic` check and `diff` work offline and execute nothing from the capsule. `mocked` replay,
+and experimental `intervention`, re-execute the workload: they can run external code, access the
+network, incur costs and produce side effects. Neither is a sandbox, and neither is guaranteed
+to work offline.
 
 ```console
 $ nova validate <run-id>                      # schema-valid, secret-scan record present
@@ -38,12 +45,16 @@ $ nova diff    <run-a> <run-b>                # what actually differed between t
 ```
 
 `mocked` replay is the one that matters most for review: it re-runs the pipeline against
-the recorded model responses from the capsule, at no API cost. Since v0.105.0 that covers
+the recorded model responses from the capsule, and a served call is not sent to the provider
+or billed. Since v0.105.0 that covers
 OpenAI chat completions and Responses API calls and Anthropic messages, sync or async,
 streamed or not, and recorded MCP tool results; every other tool runs live (v0.104.0
-served only synchronous, non-streaming chat calls). Re-running is not a determinism guarantee: anything the capsule does not
-serve — tools, the clock, the filesystem — can still differ. A
-reviewer without a budget or an account can still run your experiment.
+served only synchronous, non-streaming chat calls). A model call that replay does not
+intercept, such as one to a server on an unlisted host, also goes out live. So a mocked replay
+can need network access or credentials, cost money and repeat side effects: run it in a
+sandbox or against test credentials (`--hermetic`, experimental, Linux only, runs it without
+network access). Re-running is not a determinism guarantee: anything the capsule does not
+serve — tools, the clock, the filesystem — can still differ.
 
 ## A workflow for a paper artifact
 
@@ -155,7 +166,7 @@ is the honest part.
 | **Available** | Artifact is archived with a DOI | Not its job — use Zenodo/figshare. Capsules are ordinary directories and archive cleanly. |
 | **Functional** | Documented, consistent, complete, exercisable | Strong. A capsule *is* the documented execution, and `nova validate` makes "complete" checkable rather than asserted. |
 | **Reusable** | Others can repurpose it | Helps. The environment lock and registered assets state what a reuser must reproduce. |
-| **Results Reproduced** | An independent party obtains the results | Partial, and this is the honest limit. `mocked` replay re-runs the pipeline against the recorded model and MCP responses; anything not served from the capsule (other tools, the clock, the filesystem) runs live, so it shows the pipeline is consistent given those responses, not that it is deterministic. It does **not** demonstrate that a fresh call to the live model would produce them again — see below. |
+| **Results Reproduced** | An independent party obtains the results | Partial, and this is the honest limit. `mocked` replay re-runs the pipeline against the recorded model and MCP responses; anything not served from the capsule (other tools, the clock, the filesystem) runs live, so a completed replay alone shows little; a `faithful` verdict (`--require-faithful`, experimental) shows that the checks that decide the verdict matched given those responses, not that the pipeline is deterministic. It does **not** demonstrate that a fresh call to the live model would produce them again — see below. |
 
 ## What this does not solve
 
@@ -163,8 +174,8 @@ Stated first rather than last, because a reproducibility tool that oversells is 
 none.
 
 **Byte-exact replay against a hosted model is not offered.** It would require a deterministic
-environment and a per-call seed that hosted endpoints do not provide. `exact` mode is
-realistic for a local or on-prem model. The `semantic` check does not re-execute and calls
+environment and a per-call seed that hosted endpoints do not provide. The `exact` check only reports whether
+a byte-exact re-run would be possible, which is realistic for a local or on-prem model. The `semantic` check does not re-execute and calls
 no model: it scores the text similarity of the recorded responses to each other on a 0.0–1.0
 scale. If you have seen "deterministic replay"
 advertised for hosted models, read the fine print — including ours.

@@ -23,7 +23,7 @@ each exporter, its maturity, and which exporters refuse a capsule whose seal fai
 | **Format stability** | On-disk capsule and evidence-bundle formats are **not frozen** until the v1.0 schema freeze. Do not build a long-lived external contract on capsule internals yet. |
 | **Runtime dependency on us** | **None.** No accounts, no telemetry, no license server, no phone-home, no update check. If this project disappeared tomorrow, your capsules keep working — they are folders. |
 | **Where data lives** | Your infrastructure only. Local mode writes to `~/.novafabric/` (`nova capture`) or `./.novafabric/runs/` (SDK, adapters, `nova api-proxy`/`mcp-proxy`) — `NOVAFABRIC_HOME` / `NOVAFABRIC_CAPSULE_DIR` override; server mode writes to your own Postgres. |
-| **Network requirement** | Core features work fully offline and air-gapped. |
+| **Network requirement** | NovaFabric itself needs none: validation, the capsule checks, diff and lineage work offline and air-gapped. `capture` and `mocked` replay run your workload, which may need it. |
 | **Bus factor** | **One maintainer today.** This is the honest headline risk — see [below](#the-risks-we-would-raise-if-we-were-you). |
 
 ---
