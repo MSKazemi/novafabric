@@ -140,12 +140,9 @@ const softwareSchema = {
         <p>
           <strong class="text-[var(--color-text)]">Not byte-exact replay of remote LLMs.</strong>
           If you call OpenAI or Anthropic, NovaFabric replays your run from
-          captured records, not from re-issuing the API call. Four replay
-          modes (<code class="text-[var(--color-text)]">exact</code>,
-          <code class="text-[var(--color-text)]">mocked</code>,
-          <code class="text-[var(--color-text)]">semantic</code>,
-          <code class="text-[var(--color-text)]">forensic</code>) make the
-          guarantee explicit per run.
+          captured records, not from re-issuing the API call. Two replay modes (<code class="text-[var(--color-text)]">mocked</code> and the experimental <code class="text-[var(--color-text)]">intervention</code>)
+          re-run your workload, and tools replay does not intercept run live. Three capsule checks
+          (<code class="text-[var(--color-text)]">forensic</code>, <code class="text-[var(--color-text)]">exact</code>, <code class="text-[var(--color-text)]">semantic</code>) execute nothing.
         </p>
         <p>
           <strong class="text-[var(--color-text)]">Not a hosted SaaS.</strong>

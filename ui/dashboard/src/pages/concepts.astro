@@ -31,8 +31,9 @@ import ShowcaseBadge from '../components/layout/ShowcaseBadge.astro';
           assets referenced. Stored as a directory under <code class="text-[var(--color-text)]">~/.novafabric/capsules/&lt;ulid&gt;/</code>.
         </p>
         <p class="mt-3">
-          <strong class="text-[var(--color-text)]">Replay</strong> reconstructs a run under one of five modes
-          with explicit guarantees. You always know what was real and what was reconstructed.
+          <strong class="text-[var(--color-text)]">Replay</strong> re-runs a workload against recorded responses (mocked, or the experimental intervention
+          mode); tools it does not intercept run live. The forensic, exact and semantic capsule checks
+          execute nothing.
         </p>
         <p class="mt-3">
           <strong class="text-[var(--color-text)]">Lineage</strong> is the causation graph that links runs to
