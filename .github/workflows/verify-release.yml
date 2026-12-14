@@ -20,6 +20,8 @@ name: Verify published release
 #    already carries a manifest, it checks that manifest's signature and checks
 #    the downloaded files and the image against it: a channel that now serves
 #    other files fails the run.
+# 1b. `mirror` (read-only) checks the optional Docker Hub mirror against the GHCR digest
+#    (scripts/check_release_mirror.py). GHCR is canonical: no other job waits for it.
 # 2. `smoke` (no permissions) installs the checked wheel into a fresh venv and
 #    runs the checked image; `nova --version` must print the release in both.
 #    Downloaded code runs only here, after the manifest was written and handed
@@ -410,6 +412,39 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 7
+
+  mirror:
+    needs: check
+    if: github.repository == 'MSKazemi/novafabric'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # GHCR is canonical; Docker Hub is an optional mirror. A job of its own: a failure
+    # here fails the run (and alerts) but holds back no signed asset. It reads Docker Hub
+    # anonymously and the release's run records; no publishing credential, no write.
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Docker Hub mirror - same index digest as GHCR, or not used by the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+          GIT_SHA: ${{ needs.check.outputs.git-sha }}
+          IMAGE_DIGEST: ${{ needs.check.outputs.image-digest }}
+          SIGNER: ${{ inputs.image-signer || 'release-image.yml' }}
+          # The repository release-image.yml mirrors to.
+          MIRROR: docker.io/${{ vars.DOCKERHUB_REPO || 'kazemi/novafabric' }}
+        run: |
+          set -euo pipefail
+          python3 -I scripts/check_release_mirror.py --repo "$GITHUB_REPOSITORY" \
+            --tag "$TAG" --git-sha "$GIT_SHA" --signer "$SIGNER" \
+            --mirror "$MIRROR" --digest "$IMAGE_DIGEST" | tee -a "$GITHUB_STEP_SUMMARY"
 
   smoke:
     needs: check

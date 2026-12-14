@@ -194,6 +194,22 @@ latest GitHub Release (or the version given), it:
    `novafabric-compose-<version>.tar.gz` and a `.sigstore.json` bundle for each to the GitHub
    Release. It never replaces an asset that is already there.
 
+GHCR is the canonical image registry. Docker Hub is an optional mirror, checked by a job of its
+own (experimental, `scripts/check_release_mirror.py`): its `X.Y.Z` tag must have the same OCI
+index digest as GHCR's. It reads Docker Hub anonymously and needs no publishing credential.
+
+| Docker Hub `X.Y.Z` | The release run for the tag | Result |
+|---|---|---|
+| same digest | any | pass |
+| another digest | any | fail: mismatch |
+| absent | used Docker Hub | fail: missing |
+| absent | succeeded with every Docker Hub step skipped | pass: mirror disabled |
+| absent | no such record | fail: undetermined |
+
+A registry or API that cannot be read fails the job without any of those verdicts. A failure
+fails the run but does not hold back the manifest or the Compose bundle. The manifest does not
+list the mirror.
+
 When a manifest is already attached, the run checks its signature, then checks the downloaded
 files with `verify` against it and compares its version, source commit and image digest, so a
 channel that later serves other files fails the run. A release that carries only one of the two

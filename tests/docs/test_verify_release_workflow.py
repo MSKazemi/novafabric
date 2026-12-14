@@ -80,7 +80,8 @@ def test_triggers_are_the_daily_schedule_and_a_manual_run_only() -> None:
 def test_each_job_holds_only_the_permission_it_uses() -> None:
     assert _doc()["permissions"] == {}
     jobs = _jobs()
-    assert set(jobs) == {"check", "smoke", "compose", "compose-smoke", "sign", "attach"}
+    assert set(jobs) == {"check", "mirror", "smoke", "compose", "compose-smoke", "sign", "attach"}
+    assert jobs["mirror"]["permissions"] == {"contents": "read", "actions": "read"}, "read only"
     assert jobs["check"]["permissions"] == {"contents": "read", "attestations": "read"}
     assert jobs["compose"]["permissions"] == {"contents": "read"}, "no signing, no upload"
     assert jobs["smoke"]["permissions"] == {}, "the job that runs downloaded code holds no token"
@@ -111,6 +112,21 @@ def test_signing_and_attaching_run_only_after_the_check_decides_so() -> None:
     sign_cond = " ".join(str(jobs["sign"]["if"]).split())
     assert "needs.check.result == 'success' && needs.smoke.result == 'success'" in sign_cond
     assert "needs.sign.result == 'success'" in " ".join(str(jobs["attach"]["if"]).split())
+
+
+def test_the_mirror_is_checked_against_the_ghcr_digest_on_its_own() -> None:
+    jobs = _jobs()
+    mirror = jobs["mirror"]
+    assert _needs(mirror) == {"check"}
+    # Its failure fails the run (and alerts) but holds back no signed asset: GHCR is canonical.
+    for name, job in jobs.items():
+        assert "mirror" not in _needs(job), f"{name} must not depend on the optional mirror"
+    step = _step("mirror", "Docker Hub mirror")
+    assert "scripts/check_release_mirror.py" in step["run"]
+    assert step["env"]["IMAGE_DIGEST"] == "${{ needs.check.outputs.image-digest }}"
+    assert step["env"]["MIRROR"] == "docker.io/${{ vars.DOCKERHUB_REPO || 'kazemi/novafabric' }}"
+    assert "secrets." not in yaml.safe_dump(mirror), "the check needs no publishing credential"
+    assert "docker/login-action" not in yaml.safe_dump(mirror)
 
 
 def test_the_check_job_covers_every_channel_and_writes_the_manifest_last() -> None:

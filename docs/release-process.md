@@ -228,6 +228,10 @@ already-promoted, already-signed digest, done by a maintainer who has push acces
 repository (`docker buildx imagetools create -t <hub-repo>:X.Y.Z <ghcr-repo>@<digest>`, then
 `X.Y` and `latest`), or cutting the next patch version. Nothing is rolled back automatically.
 
+The daily release check ([release manifest](release-manifest.md#signed-manifest-on-the-github-release-experimental))
+stays red with "mirror missing" for such a release while it is the latest one, and passes once
+the copy is made.
+
 Concurrency is per ref and commit (`release-image-<ref>-<sha>`, no cancellation). A `v*` tag cannot
 be moved (the repository's tag rules), so two runs of the same tag share a group and queue behind
 each other. Two **different** tags released at the same time run in parallel and race on `latest`
