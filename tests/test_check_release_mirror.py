@@ -66,6 +66,13 @@ LOGIN_FAILED = _job("failure", "failure", "skipped", "skipped")
 FAILED_EARLIER = _job("failure", "skipped", "skipped", "skipped")
 
 
+HUB_HOSTS = {"auth.docker.io", "registry-1.docker.io"}
+
+
+def _host(url: str) -> str | None:
+    return urllib.parse.urlsplit(url).hostname
+
+
 class FakeHttp:
     """Docker Hub and the GitHub API, as far as the script asks them."""
 
@@ -141,7 +148,7 @@ def test_a_mirror_with_the_same_index_digest_passes(
     assert "match" in capsys.readouterr().out
     urls = [url for url, _ in http.calls]
     assert urls[-1].endswith("/manifests/1.2.3"), "the immutable X.Y.Z, not latest or X.Y"
-    assert not [u for u in urls if "api.github.com" in u], "a match needs no run history"
+    assert "api.github.com" not in {_host(u) for u in urls}, "a match needs no run history"
 
 
 def test_an_absent_tag_fails_when_the_release_run_published_the_mirror(
@@ -260,7 +267,7 @@ def test_the_registry_is_read_anonymously(monkeypatch: pytest.MonkeyPatch) -> No
     for url, headers in http.calls:
         if url.startswith("https://auth.docker.io/"):
             assert "Authorization" not in headers, "no publishing credential"
-        if "docker.io" in url:
+        if _host(url) in HUB_HOSTS:
             assert "read-only-token" not in headers.get("Authorization", "")
 
 
