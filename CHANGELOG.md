@@ -13,18 +13,6 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
-- **One JSON nesting limit on every Python version for Agent Cards and dashboard documents.**
-  `nova a2a-card capture|verify`, `nova dashboard` file loading and the dashboard validate and
-  apply routes relied on the interpreter to give up on a deeply nested document. Python 3.14
-  accepts far deeper nesting than 3.12, so there the same input was not refused. These surfaces
-  now refuse a card or dashboard document nested more than 512 levels deep. The levels that a
-  facet, capsule or request wraps around the document are allowed on top, and other content in a
-  facet or capsule file counts towards that same total. Deeper documents that were accepted before
-  are now refused (on 3.12 up to about 990 levels for a card and 10,000 for a dashboard file, on
-  3.14 more). `build_facet` and the dashboard store refuse to write them. If a dashboard file
-  already on disk is too deep, `nova dashboard list` shows the others and names it: flatten it, or
-  apply a shallower document with the same id over it. The apply route refuses them while reading the request, so the audit record of that
-  refusal carries no document id or kind.
 - **SCITT statement verification refuses a malformed `crit` header.** A list or map inside
   `crit` raised `TypeError` instead of `ScittError`, before any signature check, and `true`
   was read as label 1. A `crit` header must now be a non-empty array (RFC 9052) of integer labels
@@ -68,6 +56,18 @@ longer forwards the submitting shell's environment (ADR-0270).
   Works today.
 
 ### Changed
+
+- **Compatibility: Agent Cards and dashboard documents nested more than 512 levels deep are now
+  refused.** This covers `nova a2a-card capture|verify`, `nova dashboard` file loading, the
+  dashboard validate and apply routes, `build_facet` and the dashboard store. No other format is
+  affected. Before, these relied on the interpreter to give up, so deeper documents were accepted
+  (on 3.12 up to about 990 levels for a card and 10,000 for a dashboard file, on Python 3.14 far
+  more) and the same input was treated differently by version. The levels that a facet, capsule or
+  request wraps around the document are allowed on top, and other content in a facet or capsule
+  file counts towards that same total. If a dashboard file already on disk is too deep,
+  `nova dashboard list` shows the others and names it: flatten it, or apply a shallower document
+  with the same id over it. The apply route refuses such a document while reading the request, so
+  the audit record of that refusal carries no document id or kind.
 
 - **`novafabric-spool-forwarder` reports a zero or negative `--interval` or `--max-events` as a
   usage error.** It is now refused right after the flags are parsed, before the spool or NATS is
