@@ -25,10 +25,10 @@ longer forwards the submitting shell's environment (ADR-0270).
   the fidelity verdict `faithful`. `--hermetic` (experimental, Linux) runs the replay without
   network access. Behaviour is unchanged.
 - **The same limit is now stated where the count is shown:** the `network:` line of `nova replay`,
-  `nova replay --help`, the `unserved_network` message and the dashboard's replay view. When the
-  network was not observed (a command that is not Python, for example), `nova replay` now says so
-  and the dashboard omits the two network counters instead of showing 0. Verdicts and exit codes
-  are unchanged.
+  `nova replay --help`, the `unserved_network` message and the dashboard's replay view. When no
+  Python process of the replay reported its connections, `nova replay` now says so and the
+  dashboard omits the two network counters instead of showing 0. Verdicts and exit codes are
+  unchanged.
 
 ### Added
 

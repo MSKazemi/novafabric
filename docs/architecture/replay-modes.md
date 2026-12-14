@@ -240,7 +240,7 @@ Limits: the summary is a prediction by the version that captured the capsule —
 replay` never reads it and classifies the capsule again, so a later version that serves
 more surfaces is not bound by it. It cannot predict calls the capture did not record
 (an uninstrumented client, a non-Python child, raw sockets); those can show up only at
-replay: a connection through Python's `socket` module as a reported network connection, a
+replay: an IPv4/IPv6 `connect` on a Python socket as a reported network connection, a
 non-Python child in `child_processes_unobserved`, and a connection native code opens itself
 (`grpcio`) not at all. The one exception is a `urllib.request` `POST`
 to a registry model host, counted as `model_call_not_recorded`; `http.client` used
@@ -987,7 +987,7 @@ These limits are stated so you can rely on the parts that do work:
 - **Only the surfaces above are controlled.** If a workload's other tools have
   side effects (files, HTTP, databases, shell), a mocked replay repeats them.
   A strict replay *fails* when one of them connects past loopback
-  through Python's `socket` module (`unserved_network`; native connections are not seen), and
+  by an IPv4/IPv6 `connect` on a Python socket (`unserved_network`; native connections are not seen), and
   only after the fact: the connection was observed,
   not blocked, so the side effect has already happened.
   Run replays in a sandbox (`--hermetic`, below, blocks the network and makes the

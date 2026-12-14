@@ -95,7 +95,7 @@ capsule instead of the live API, so no model call is made. Since v0.105.0 (ADR-0
 ADR-0304) that covers sync, async, streamed and Responses API calls, and recorded MCP tool
 results are served too; so are `record.tool` functions (since v0.105.0) and tools passed
 through NovaFabric's framework tool seams (v0.106.0–v0.109.0), both experimental. **Every other tool still
-runs live**: a connection past loopback through Python's `socket` module fails a strict replay (`unserved_network`), and
+runs live**: a connection past loopback by an IPv4/IPv6 `connect` on a Python socket fails a strict replay (`unserved_network`), and
 `--permissive` only reports it. In v0.104.0 only synchronous, non-streaming calls were
 served and every tool ran live. `--mode forensic` inspects the capsule without
 re-running anything. If the replayed run diverges, something drifted: code, a
