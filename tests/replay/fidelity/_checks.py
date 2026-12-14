@@ -257,10 +257,21 @@ def control_claims(name: str) -> tuple[str, ...] | None:
     if kind in ("drop-response", "force-live", "mutated-output"):
         sid = arg or "S1"
     else:
-        sid = {"tool-not-served": "S3", "changed-source": "S14", "extra-live-call": "S1"}.get(
-            kind, ""
-        )
+        sid = {
+            "tool-not-served": "S3",
+            "changed-source": "S14",
+            "extra-live-call": "S1",
+            "drop-tool-record": "S15",
+            "extra-live-tool": "S15",
+            "structured-content": "S15",
+        }.get(kind, "")
     return SCENARIOS[sid].claims if sid in SCENARIOS else None
+
+
+def _structured(obs: PhaseObservation) -> list[Any]:
+    """``structuredContent`` of each MCP answer the workload wrote out."""
+    answers = (obs.output or {}).get("mcp_stdio") or []
+    return [a.get("structuredContent") for a in answers if isinstance(a, dict)]
 
 
 def own_failure(name: str, record: dict[str, Any]) -> list[str]:
@@ -305,6 +316,36 @@ def own_failure(name: str, record: dict[str, Any]) -> list[str]:
             out.append("not every recorded call was served")
         if not record["outcome_equal"] or rep.canary_in_output:
             out.append("the recorded outcome was not reproduced")
+    elif kind == "drop-tool-record":
+        if not rep.started or record["outcome_equal"]:
+            out.append("did not start and then fail to reproduce the outcome")
+        if rep.tool_bodies:
+            out.append("a tool call reached the server")
+        if (
+            "tool_call_unmatched" not in report["divergences"]
+            or report["tool_calls_mocked"] != cap.tool_bodies - 1
+        ):
+            out.append("not exactly one recorded result was missing")
+    elif kind == "extra-live-tool":
+        if record["live"] != {"model": 0, "tool": 1, "network": 0, "side_effects": 0}:
+            out.append("live activity is not the one extra tool call")
+        if (
+            report["tool_calls_mocked"] != cap.tool_bodies
+            or "tool_calls_unconsumed" in report["divergences"]
+        ):
+            out.append("not every recorded call was served")
+        if not record["outcome_equal"]:
+            out.append("the recorded outcome was not reproduced")
+    elif kind == "structured-content":
+        recorded, replayed = _structured(cap), _structured(rep)
+        if (
+            not recorded
+            or None in recorded
+            or replayed != [None] * len(recorded)
+            or rep.tool_bodies
+            or record["outcome_equal"]
+        ):
+            out.append("structuredContent was not captured and then lost without a live call")
     elif kind == "report-only":
         alone = score_from_report_only(SimpleNamespace(report=report))  # type: ignore[arg-type]
         if record["report_only"] != alone:
