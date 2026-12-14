@@ -96,6 +96,20 @@ BANNED: dict[str, re.Pattern[str]] = {
     "an unscoped 'no live model call' replay claim": re.compile(
         r'(?<!")\bno\s+live\s+model\s+calls?\b', re.I
     ),
+    # ``mocked`` replay runs unintercepted tools, and unlisted model servers, live.
+    "mocked replay promised without keys or network": re.compile(
+        r"without\s+your\s+API\s+keys\s+and\s+without\s+network", re.I
+    ),
+    "unsupported calls said never to reach the network": re.compile(
+        r"unsupported\s+call\s+fails\s+the\s+replay\s+instead\s+of\s+reaching", re.I
+    ),
+    "workload re-execution promised offline": re.compile(
+        r"re-?runs\s+it\s+offline|validate,\s+replay,\s+diff,?\s+and\s*$", re.I
+    ),
+    "core workflow promised offline": re.compile(
+        r"core\s+workflow\s+\(capture,\s+validate,\s+replay|core\s+features\s+work\s+fully\s+offline",
+        re.I,
+    ),
 }
 
 
@@ -113,6 +127,34 @@ def test_no_claim_surface_makes_an_unsupported_claim(label: str) -> None:
         if pattern.search(line)
     ]
     assert not offenders, f"{label}:\n" + "\n".join(offenders)
+
+
+def test_no_public_doc_promises_offline_or_call_free_replay() -> None:
+    """Every public doc, not only the listed claim surfaces. Release notes are history."""
+    labels = (
+        "an unscoped 'no live model call' replay claim",
+        "workload re-execution promised offline",
+        "core workflow promised offline",
+    )
+    documents = [
+        path.relative_to(REPO).as_posix()
+        for path in sorted((REPO / "docs").rglob("*.md"))
+        if "releases" not in path.relative_to(REPO).parts
+    ]
+    offenders = [
+        f"{rel}:{number}: {line.strip()[:120]}"
+        for rel in documents
+        for number, line in enumerate(_lines(rel), 1)
+        if any(BANNED[label].search(line) for label in labels)
+    ]
+    assert not offenders, "\n".join(offenders)
+
+
+def test_the_replay_pages_say_what_re_executing_a_workload_can_do() -> None:
+    """Checking evidence is offline; re-running a workload is not safe or offline by itself."""
+    warning = "can run external code, access the network, incur costs and produce side effects"
+    for rel in ("docs/for-researchers.md", "docs/architecture/replay-modes.md"):
+        assert warning in " ".join((REPO / rel).read_text(encoding="utf-8").split()), rel
 
 
 def test_the_banned_patterns_match_the_phrasings_they_exist_to_catch() -> None:
@@ -134,9 +176,26 @@ def test_the_banned_patterns_match_the_phrasings_they_exist_to_catch() -> None:
         "an unscoped 'no live model call' replay claim": (
             "served from the capsule, so no live model call is made and the original model"
         ),
+        "mocked replay promised without keys or network": (
+            "A reviewer can then, without your API keys and without network access:"
+        ),
+        "unsupported calls said never to reach the network": (
+            "an extra, unmatched or unsupported call fails the replay instead of reaching"
+        ),
+        "workload re-execution promised offline": (
+            "nova replay re-runs it offline with no API keys"
+        ),
+        "core workflow promised offline": (
+            "the core workflow (capture, validate, replay, diff, lineage)"
+        ),
     }
     assert set(shipped) == set(BANNED)
     for label, phrase in shipped.items():
+        assert BANNED[label].search(phrase), f"{label!r} no longer matches {phrase!r}"
+    for label, phrase in (
+        ("workload re-execution promised offline", "capture, validate, replay, diff, and"),
+        ("core workflow promised offline", "the core features work fully offline."),
+    ):
         assert BANNED[label].search(phrase), f"{label!r} no longer matches {phrase!r}"
 
 

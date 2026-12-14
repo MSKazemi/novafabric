@@ -8,8 +8,10 @@ Bundles**, and fed into a queryable lineage graph — all without modifying the
 code you are running.
 
 NovaFabric is **local-first**: everything in this guide runs entirely on your own
-machine. No accounts, no hosted backend, no telemetry, no network required for
-the core workflow (capture, validate, replay, diff, lineage). What you produce
+machine. No accounts, no hosted backend, no telemetry.
+NovaFabric itself needs no network: validation, the capsule
+checks, diff and lineage work offline. `capture` and `mocked` replay run your workload, which
+may need the network. What you produce
 is not a trace row in someone else's database — it is a portable, replayable
 capsule you own.
 

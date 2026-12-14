@@ -16,8 +16,8 @@
 - How the pieces fit together, how to capture without changing your agent code, and
   where NovaFabric stops (what is shipped today vs. what is still planned).
 
-Everything below runs locally, offline, with no accounts and no telemetry. NovaFabric
-is local-first, open-source (Apache-2.0), and has shipped v0.1 through v0.109. Where a
+Everything below runs locally, with no accounts and no telemetry. NovaFabric itself needs no
+network; steps that run your workload may. NovaFabric is local-first, open-source (Apache-2.0), and has shipped v0.1 through v0.109. Where a
 capability is design intent rather than code, this guide labels it **PLANNED** — it
 never claims a roadmap item as done.
 
@@ -184,7 +184,7 @@ Pick the one that matches what you're trying to establish:
 | Mode | What it does | Use it for |
 |---|---|---|
 | `forensic` | Read-only inspection, no subprocess, no network | Audit / post-incident |
-| `mocked` | Re-spawns the command (Python workloads). Recorded replies are served for OpenAI `chat.completions` / Responses API and Anthropic `messages` calls — sync or async, streamed or not (ADR-0304) — and recorded results for MCP `call_tool`, for functions declared with `record.tool`, and for tools passed through NovaFabric's framework tool seams (experimental). **Other tools run live** (HTTP, shell, files); a connection past loopback by an IPv4/IPv6 `connect` on a Python socket fails a strict replay (`unserved_network`) and is only reported under `--permissive`. Fails closed on divergence — an extra, unmatched or unsupported call fails the replay instead of reaching the network (ADR-0300) | CI / regression |
+| `mocked` | Re-spawns the command (Python workloads). Recorded replies are served for OpenAI `chat.completions` / Responses API and Anthropic `messages` calls — sync or async, streamed or not (ADR-0304) — and recorded results for MCP `call_tool`, for functions declared with `record.tool`, and for tools passed through NovaFabric's framework tool seams (experimental). **Other tools run live** (HTTP, shell, files); a connection past loopback by an IPv4/IPv6 `connect` on a Python socket fails a strict replay (`unserved_network`) and is only reported under `--permissive`. Fails closed on divergence: on the intercepted surfaces an extra or unmatched call fails the replay instead of being sent, and so does a call on a refused SDK surface; calls replay does not intercept run live (ADR-0300) | CI / regression |
 | `semantic` | **Does not re-execute.** Scores how similar the capsule's *recorded* model responses are to each other (mean pairwise text similarity, 0.0–1.0); no live model is called | Consistency check of recorded responses |
 | `exact` | **Does not re-execute.** Eligibility check for byte-exact replay (`exact_eligible` + reasons): deterministic env.lock, per-call seed, no tool-schema drift | Local / on-prem / compliance |
 
@@ -197,14 +197,19 @@ nova replay --mode forensic capsules/01KR9Q2AD…
 This inspects the *exact same inputs* stored in the capsule — same log content, same
 model config, same recorded tool responses — with no subprocess and no network. To
 re-drive the command with the recorded LLM responses (and recorded MCP tool results),
-use `--mode mocked`. If the agent produces the same diagnosis and the replay reports no
-divergence, the run is reproducible on the intercepted surfaces; if not, the replay
-names where it left the recording (`divergence_reason`). Tools replay does not
+use `--mode mocked`. If the agent produces the same diagnosis, the replay reports no
+divergence and its fidelity verdict is `faithful` (`nova replay --require-faithful`,
+experimental), every comparison that decides the verdict matched the
+recorded run; advisory differences (such as stderr or extra files written) are reported but do
+not change it, and some checks can be left unchecked (`fidelity.unchecked`). `faithful` does
+not mean the same prompts were sent, and it says nothing about calls replay does not see. If not, the result names the checks that differ, and `divergence_reason` when a call left the
+recording. Tools replay does not
 intercept still run live, so a change in their behaviour shows up here too.
 
 > **Honesty note:** NovaFabric does **not** claim byte-exact replay of *remote* LLM
-> calls. `exact` mode is for deterministic local/on-prem execution; for drifting remote
-> models, `semantic` mode scores how textually similar the recorded responses are
+> calls. The `exact` check only reports whether a byte-exact re-run would be
+> possible, which needs deterministic local or on-prem execution; for drifting remote models,
+> the `semantic` check scores how textually similar the recorded responses are
 > without calling any model; it does not judge meaning.
 
 A replay writes a replay result (`replay_result.yaml`); a `mocked` replay and the
@@ -351,8 +356,9 @@ auto-discovered via the `novafabric.hooks` entry-point group.
 The same five primitives work from a laptop to a cluster:
 
 - **Local mode (default):** SQLite for the registry (`~/.novafabric/registry.db`) and
-  the lineage cache. No network required — capture, validate, replay, diff, and
-  lineage all work offline and air-gapped.
+  the lineage cache. NovaFabric itself needs no network: validation, the capsule
+  checks, diff and lineage work offline and air-gapped. `capture` and `mocked` replay run your
+  workload, which may need the network.
 - **Multi-target runners (shipped, v0.6):** Local, Docker, non-privileged Kubernetes
   Job, and Slurm (`sbatch` + `sacct`).
 - **Server mode (shipped, experimental, v0.7):** a FastAPI service (`nova server`; SQLite by default, Postgres with `--backend postgres`),

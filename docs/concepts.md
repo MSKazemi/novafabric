@@ -584,7 +584,7 @@ The environment lock records the full execution environment at capture time:
   reason, as ADR-0007 specifies, so `--mode exact` refuses them
 
 `nova replay` uses `env.lock` to warn about environment mismatches before
-re-executing the command. This is what makes the `exact` replay mode
+re-executing the command. This is what makes the `exact` check
 *falsifiable*: eligibility for byte-exact replay depends on a matching,
 deterministic environment plus a per-call seed, and `env.lock` is where that
 determination starts.

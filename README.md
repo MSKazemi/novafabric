@@ -187,7 +187,7 @@ the capsule.
 
 | `--mode` | Group | What it does | Use for |
 |---|---|---|---|
-| `mocked` (default) | Replay mode | Re-runs a Python workload. Recorded OpenAI and Anthropic replies and MCP tool results are served from the capsule; other tools run live. Fails closed on any unmatched call | CI, regression testing |
+| `mocked` (default) | Replay mode | Re-runs a Python workload. Recorded OpenAI and Anthropic replies and MCP tool results are served from the capsule; other tools run live. Fails closed on an unmatched call on an intercepted surface | CI, regression testing |
 | `intervention` *(experimental)* | Replay mode | Mocked replay after substituting one captured model or tool event (tools run live, so only a model substitution reaches the workload) | Counterfactual root-cause analysis |
 | `forensic` | Capsule check | Read-only inspection. No subprocess, no network | Audit, post-incident review |
 | `exact` | Capsule check | Checks whether the run is eligible for a byte-exact re-run, and why. Does not re-execute | Local, on-premises and compliance runs |
@@ -277,7 +277,8 @@ record what shipped when.
 
 **Does NovaFabric send my data anywhere?**
 No. Data stays on your machine in local mode, or on your own server in server mode.
-There are no accounts and no telemetry, and the core features work fully offline.
+There are no accounts and no telemetry. NovaFabric itself needs no network; `capture` and
+`mocked` replay run your workload, which may.
 
 **Do I have to change my code?**
 No. `nova capture <command>` wraps any command. Non-Python clients are captured through
