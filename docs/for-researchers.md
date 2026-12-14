@@ -222,6 +222,8 @@ Readers should refer to and cite the revised version:
 
 https://arxiv.org/abs/2609.12582v2
 
+Section 3 of version 2 states that replay does not write a new capsule. In v0.101.0, experimental intervention replay can produce a minimal counterfactual capsule. Intervention replay was not evaluated in the paper.
+
 ## Working with us
 
 Research use is the case this project was built for, and the feedback loop is short:
