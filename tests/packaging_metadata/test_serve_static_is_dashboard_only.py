@@ -2,8 +2,8 @@
 
 ``src/novafabric/serve/static/`` is packaged into the wheel (the
 ``src/novafabric/serve/static/**/*`` include in ``pyproject.toml``) and mounted
-at ``/`` by ``nova serve --experimental``. Until ADR-0299 (issue
-novafabric-private#20, PR B) ``ui/dashboard/scripts/copy-dashboard.mjs`` copied the
+at ``/`` by ``nova serve --experimental``. Until ADR-0299 (PR B)
+``ui/dashboard/scripts/copy-dashboard.mjs`` copied the
 **whole** Astro build into it, so every ``pip install novafabric`` carried a
 second, drifting copy of the public site — ``/concepts``, ``/install``,
 ``/why``, ``/spec``, ``/showcase/*``, ``robots.txt`` — beside the one

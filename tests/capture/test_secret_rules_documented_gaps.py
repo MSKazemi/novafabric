@@ -3,7 +3,7 @@
 ``docs/architecture/run-capsule.md`` ("What the scanner detects, and what it does
 not") tells users which secret formats ``gitleaks-core-v0`` does NOT catch, so that
 nobody reads a zero-finding ``redaction-proof.json`` as "this capsule holds no
-secret" (issue novafabric-private#10). Each case below is one bullet of that list.
+secret". Each case below is one bullet of that list.
 
 If a new rule starts matching one of these, the test fails on purpose: move the
 format from the "Not detected" list to the "Detected" paragraph, then drop the case.

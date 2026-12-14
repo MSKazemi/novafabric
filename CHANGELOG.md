@@ -8859,7 +8859,7 @@ behaviour changes; read the upgrade notes.** Full narrative:
   sizes) and report its log check as failed; verify v2 seals with this release or later.
 
 - **The container eval suites no longer carry a placeholder image, and fail with an
-  actionable error (ADR-0308, closes novafabric-private#22).** GAIA, AgentBench, MMLU,
+  actionable error (ADR-0308).** GAIA, AgentBench, MMLU,
   SWE-bench and TruthfulQA defaulted to `ghcr.io/novafabric/<suite>-eval:v1`, which is not
   published (403), with an empty digest. `NOVAFABRIC_<SUITE>_OCI_IMAGE` and
   `NOVAFABRIC_<SUITE>_OCI_DIGEST` are now both required: `oci_image()` returns `""` when

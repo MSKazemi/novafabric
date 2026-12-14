@@ -12,7 +12,7 @@ website and copied into the package by the build. Nothing referenced the file
 from Python, nothing tested it, and it was served at ``/robots.txt`` on
 localhost where a robots.txt has no effect at all.
 
-Since ADR-0299 (issue novafabric-private#20, PR B) the bundle is dashboard-only
+Since ADR-0299 (PR B) the bundle is dashboard-only
 and ``robots.txt`` is not copied into it at all: on localhost it does nothing,
 and ``https://novafabric.ai`` is the single robots authority. Two properties:
 
