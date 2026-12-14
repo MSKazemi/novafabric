@@ -91,7 +91,7 @@ nova replay --mode mocked capsules/01KR9Q2AD…
 ```
 
 The command runs again, and its OpenAI / Anthropic chat calls are answered from the
-capsule instead of the live API, so no model call is made. Since v0.105.0 (ADR-0300,
+capsule instead of the live API; a model call that replay does not intercept still runs live. Since v0.105.0 (ADR-0300,
 ADR-0304) that covers sync, async, streamed and Responses API calls, and recorded MCP tool
 results are served too; so are `record.tool` functions (since v0.105.0) and tools passed
 through NovaFabric's framework tool seams (v0.106.0–v0.109.0), both experimental. **Every other tool still
