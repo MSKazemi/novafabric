@@ -7,6 +7,7 @@ out of scope here (would require an image and a running daemon in CI).
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from dataclasses import replace
@@ -618,14 +619,40 @@ class TestDockerClientOutputAndCleanup:
             )
 
 
-@pytest.mark.skipif(
-    DockerRunner().supports()[0] is False,
-    reason="docker daemon not available; skipping live smoke",
-)
+def _require_docker_cli() -> None:
+    """Skip without a docker CLI or daemon; a probe that fails while the daemon answers fails."""
+    if shutil.which("docker") is None:
+        pytest.skip("docker CLI not available; skipping live smoke")
+    ok, reason = DockerRunner().supports()
+    if not ok:
+        from _docker_image import container_start_failed
+
+        container_start_failed("docker CLI probe", reason)
+
+
+@pytest.fixture
+def docker_cli() -> None:
+    _require_docker_cli()
+
+
+class TestLiveSmokeProbe:
+    def test_a_failed_probe_is_not_a_skip_while_the_daemon_answers(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import _docker_image
+
+        monkeypatch.setattr(_docker_image, "docker_daemon_answers", lambda: True)
+        monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/docker")
+        monkeypatch.setattr(DockerRunner, "supports", lambda _self: (False, "probe timed out"))
+        with pytest.raises(pytest.fail.Exception, match="probe timed out"):
+            _require_docker_cli()
+
+
+@pytest.mark.usefixtures("docker_cli")
 class TestDockerRunnerLiveSmoke:
-    """Skipped unless a docker daemon is reachable. Catches integration
-    issues that mocked tests miss (image pull, volume mounting actually
-    works on this OS, etc.)."""
+    """Needs a reachable docker daemon. Catches integration issues that mocked
+    tests miss (image pull, volume mounting actually works on this OS, etc.).
+    The probe runs with the test, not at collection."""
 
     def test_alpine_echo_succeeds(self, tmp_path: Path) -> None:
         from _docker_image import skip_if_image_rate_limited

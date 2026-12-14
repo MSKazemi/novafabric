@@ -102,7 +102,7 @@ def _wait_ready(host: str) -> None:
 
 #: Docker chooses the free host port, then binds it; on a busy runner another process can
 #: take it in between, and ``docker run`` fails with this. A new run picks a new port.
-_PORT_RACE = "address already in use"
+_PORT_RACES = ("address already in use", "port is already allocated")
 _REGISTRY_ATTEMPTS = 3
 
 
@@ -112,7 +112,7 @@ def _run_registry() -> str:
         res = docker("run", "-d", "--rm", "-p", "127.0.0.1::5000", REGISTRY_IMAGE, check=False)
         if res.returncode == 0:
             return res.stdout.strip()
-        if _PORT_RACE not in res.stderr or attempt == _REGISTRY_ATTEMPTS:
+        if not any(sig in res.stderr for sig in _PORT_RACES) or attempt == _REGISTRY_ATTEMPTS:
             raise DockerCommandError(res.returncode, res.args, res.stdout, res.stderr)
         time.sleep(1)
     raise AssertionError("unreachable")  # pragma: no cover
@@ -121,6 +121,8 @@ def _run_registry() -> str:
 def start_registries() -> Registries:
     containers: list[str] = []
     hosts: list[str] = []
+    builder = f"release-image-test-{uuid.uuid4().hex[:8]}"
+    builder_requested = False
     try:
         for _ in range(2):
             cid = _run_registry()
@@ -128,24 +130,26 @@ def start_registries() -> Registries:
             hosts.append(docker("port", cid, "5000/tcp").stdout.splitlines()[0].strip())
         for host in hosts:
             _wait_ready(host)
+        builder_requested = True
+        # host networking so buildkit can push to the 127.0.0.1-published registries
+        docker(
+            "buildx",
+            "create",
+            "--name",
+            builder,
+            "--driver",
+            "docker-container",
+            "--driver-opt",
+            "network=host",
+        )
+        docker("buildx", "inspect", "--bootstrap", "--builder", builder, timeout=900)
     except BaseException:
         # the fixture never yields, so nothing else would remove what already started
         for cid in containers:
             docker("rm", "-f", cid, check=False, timeout=60)
+        if builder_requested:
+            docker("buildx", "rm", "--force", builder, check=False, timeout=60)
         raise
-    builder = f"release-image-test-{uuid.uuid4().hex[:8]}"
-    # host networking so buildkit can push to the 127.0.0.1-published registries
-    docker(
-        "buildx",
-        "create",
-        "--name",
-        builder,
-        "--driver",
-        "docker-container",
-        "--driver-opt",
-        "network=host",
-    )
-    docker("buildx", "inspect", "--bootstrap", "--builder", builder, timeout=900)
     return Registries(hosts[0], hosts[1], builder, containers)
 
 

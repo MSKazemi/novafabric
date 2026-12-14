@@ -50,8 +50,18 @@ def test_a_long_stderr_is_cut_to_its_end() -> None:
     assert len(msg) < 10_000
 
 
-def _scripted_docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runs: list[str]) -> Path:
-    """A ``docker`` whose successive ``run`` calls follow ``runs`` ("ok", "race", "other")."""
+def _scripted_docker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    runs: list[str],
+    *,
+    fail_bootstrap: bool = False,
+) -> Path:
+    """A ``docker`` whose successive ``run`` calls follow ``runs``.
+
+    Outcomes: "ok", "race" (host process holds the port), "allocated" (a container
+    holds it) and "other". ``fail_bootstrap`` fails ``buildx inspect --bootstrap``.
+    """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     log = tmp_path / "calls.log"
@@ -71,10 +81,13 @@ def _scripted_docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runs: list
         '      ok) echo "cid$n"; exit 0 ;;\n'
         "      race) echo 'docker: Error response from daemon: failed to set up container "
         "networking: failed to listen on TCP socket: address already in use' >&2; exit 125 ;;\n"
+        "      allocated) echo 'docker: Error response from daemon: Bind for 127.0.0.1:5 "
+        "failed: port is already allocated' >&2; exit 125 ;;\n"
         "      *) echo 'docker: Error response from daemon: pull access denied' >&2; exit 125 ;;\n"
         "    esac ;;\n"
         '  port) echo "127.0.0.1:4100$(echo "$2" | tr -dc 0-9)" ;;\n'
-        "  *) exit 0 ;;\n"
+        + ('  buildx) [ "$2" = inspect ] && exit 1; exit 0 ;;\n' if fail_bootstrap else "")
+        + "  *) exit 0 ;;\n"
         "esac\n",
         encoding="utf-8",
     )
@@ -125,3 +138,23 @@ def test_a_registry_already_started_is_removed_when_the_second_fails(
     calls = _calls(log)
     assert calls[-1] == "rm -f cid1"
     assert not any(c.startswith("buildx") for c in calls)
+
+
+def test_a_port_held_by_another_container_is_retried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = _scripted_docker(tmp_path, monkeypatch, ["allocated", "ok"])
+    assert oci._run_registry() == "cid2"
+    assert len(_calls(log)) == 2
+
+
+def test_a_builder_that_does_not_bootstrap_leaves_nothing_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = _scripted_docker(tmp_path, monkeypatch, ["ok", "ok"], fail_bootstrap=True)
+    monkeypatch.setattr(oci, "_wait_ready", lambda _host: None)
+    with pytest.raises(oci.DockerCommandError):
+        oci.start_registries()
+    calls = _calls(log)
+    assert calls[-3:-1] == ["rm -f cid1", "rm -f cid2"]
+    assert calls[-1].startswith("buildx rm --force release-image-test-")
