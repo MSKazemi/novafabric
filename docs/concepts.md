@@ -2,8 +2,9 @@
 
 This page is the conceptual reference for NovaFabric. It explains the nouns you
 will meet everywhere else in the docs and on the `nova` command line — what a
-Run Capsule is, how capture works without touching your code, the five replay
-modes, structural diff, lineage, the Asset Registry and its lifecycle, and how
+Run Capsule is, how capture works without touching your code, the two replay
+modes (`mocked` and `intervention`) and the three capsule checks (`forensic`,
+`exact` and `semantic`), structural diff, lineage, the Asset Registry and its lifecycle, and how
 signed evidence is produced.
 
 **What you will learn**
