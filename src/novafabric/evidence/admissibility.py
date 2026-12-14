@@ -32,7 +32,7 @@ _DEFAULT_PROCESS = (
 )
 #: Used when no NovaSeal seal verifies for the capsule (ADR-0095 criterion 9).
 _UNSEALED_PROCESS = (
-    "No NovaSeal seal verifies for it, so "
+    "No NovaSeal seal verifies for this capsule, so "
     "hash_at_acquisition is the capsule content hash when this block was bound, not "
     "evidence of the content as acquired."
 )

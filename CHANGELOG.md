@@ -13,11 +13,13 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
-- **Report, CLI and dashboard wording no longer says more than the evidence shows.** Compliance,
-  evidence and safety-case outputs now say that signing is optional, that capsule checks execute
-  nothing, that `mocked` and `intervention` replay re-run the workload, and that a package or a
-  signature is not a compliance determination. Wording only: verdict values and schemas are
-  unchanged.
+- **Report, CLI and dashboard wording no longer says more than the code does.** The ISO 42001
+  package no longer says every run is captured, signed or deterministic, or that a signature is
+  non-repudiation; it says it is unsigned and certifies no conformity. Safety-case statements,
+  audit profile descriptions, Annex IV and Article 12 text, finance and health missing-evidence
+  reasons, and `nova` help for evidence, AI-SBOM and compliance commands are narrowed to what is
+  checked. The `nova replay` help in the dashboard says which modes re-run the workload. Wording
+  only: verdict values, signed fields and schemas are unchanged.
 - **The EU Cyber Resilience Act date for SBOM duties is corrected to 2027-12-11** (Regulation (EU)
   2024/2847, Art. 71(2)). `nova aibom status`, `GET /api/aibom/status` (`cra_deadline`) and the
   dashboard showed 2026-09-11, which is when the Art. 14 reporting duties start.

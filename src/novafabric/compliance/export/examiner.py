@@ -402,7 +402,7 @@ class PCCPExporter:
             "section_2_modification_protocol": {
                 "testing_approach": (
                     "Proposed: compare the two capsules with `nova diff`; this export runs "
-                    "no comparison and no replay."
+                    "neither `nova diff` nor a replay."
                 ),
                 "performance_metrics": self._extract_performance_metrics(),
                 "acceptance_criteria": (
@@ -462,7 +462,7 @@ class PCCPExporter:
             )
         if baseline_model == proposed_model:
             return (
-                f"Model configuration update: {baseline_model}. "
+                f"Both capsules record the same model: {baseline_model}. "
                 "See section 2 for testing protocol and acceptance criteria."
             )
         return (
@@ -593,8 +593,7 @@ _ISO42001_CONTROLS: dict[str, dict[str, str]] = {
         "narrative": (
             "Tool-permission denied events, when a capsule carries them (this "
             "version does not capture them; see 8.1), are surfaced in NIS2 incident "
-            "reports (cap-005). Corrective actions can be supplied by the operator "
-            "in the NIS2 report."
+            "reports (cap-005). NovaFabric does not log corrective actions."
         ),
     },
 }
