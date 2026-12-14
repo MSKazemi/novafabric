@@ -82,9 +82,8 @@ Use something else if:
   (experimental, Linux) runs the replay without network access. A non-Python child process is not observed: the replay
   reports it in `child_processes_unobserved`, and `--hermetic` contains it. MCP tool results, `record.tool` functions and the experimental Google
   ADK, OpenAI Agents SDK and LangChain / LangGraph tool seams are served too; every other
-  tool runs live. No independent party has evaluated replay fidelity; check it for your own
-  workload (`nova replay --require-faithful`, experimental).
-  Replay fidelity has not been independently evaluated.
+  tool runs live. Replay fidelity has not been independently evaluated; check it for your
+  own workload (`nova replay --require-faithful`, experimental).
 - **Structural diff between two runs** — not "metric A went up", but *what changed
   in the execution*.
 - **Air-gapped and regulated environments.** No telemetry, no update checks, no
