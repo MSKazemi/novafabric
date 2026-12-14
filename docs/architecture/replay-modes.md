@@ -15,6 +15,9 @@ values, in two groups:
   `exact` reports whether it meets the preconditions for a byte-exact re-run, and
   `semantic` scores how similar its recorded responses are to each other.
 
+Replay fidelity has not been independently evaluated: the support matrix below says what the code
+does and what its tests cover, not a measured success rate.
+
 The grouping is wording only. All five are selected with `--mode` and write a
 `replay_result.yaml`, and schemas and output call each of them a `mode`.
 

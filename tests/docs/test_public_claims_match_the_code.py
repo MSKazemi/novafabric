@@ -165,6 +165,13 @@ def test_the_replay_pages_say_what_re_executing_a_workload_can_do() -> None:
         assert warning in " ".join((REPO / rel).read_text(encoding="utf-8").split()), rel
 
 
+def test_the_replay_surfaces_say_fidelity_is_not_independently_evaluated() -> None:
+    """Until a measured k/N from an independent evaluation exists, say there is none."""
+    for rel in ("README.md", "llms.txt", "docs/architecture/replay-modes.md", "docs/comparison.md"):
+        text = " ".join((REPO / rel).read_text(encoding="utf-8").split())
+        assert "fidelity has not been independently evaluated" in text, rel
+
+
 def test_the_banned_patterns_match_the_phrasings_they_exist_to_catch() -> None:
     """Non-vacuity: each pattern catches the wording that actually shipped."""
     shipped = {
