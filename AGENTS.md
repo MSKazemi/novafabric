@@ -127,6 +127,15 @@ rather than guessing — asking is always cheaper than writing the wrong documen
 
 ---
 
+## Opening issues
+
+Maintainers and automated agents must obtain explicit maintainer authorization before creating new internal
+planning issues, epics or automated work items in the public issue tracker. Community members remain welcome
+to submit bug reports, feature requests and contribution proposals. Never disclose confidential information or
+non-public repository references in public issues, comments, pull requests or documentation.
+
+---
+
 ## If you are an AI agent opening a pull request
 
 - **Say so in the PR description.** Not because AI-assisted contributions are
