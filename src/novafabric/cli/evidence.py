@@ -259,7 +259,7 @@ def evidence_attest_replay_cmd(
     """Replay the run and emit a signed re-performance attestation.
 
     Signs the replay mode, verdict and a digest of the replay result (status, exit code
-    and served-call counts). It does not compare outputs with the original run, and
+    and mocked-call count fields). It does not compare outputs with the original run, and
     the forensic, exact and semantic checks execute nothing. ``--certify`` and
     ``--anchor`` (ADR-0094, experimental) are additive: without them the
     behavior is unchanged, including exit 2 on mismatch.

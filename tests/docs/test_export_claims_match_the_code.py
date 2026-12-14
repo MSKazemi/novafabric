@@ -132,3 +132,23 @@ def test_the_narratives_say_signing_is_optional_and_checks_execute_nothing(
     assert "re-run the workload and write a replay capsule" in narratives["8.1"]
     assert "does not prove who signed" in narratives["8.2"]
     assert "Neither is shown to remove everything" in narratives["8.3"]
+
+
+def test_no_current_surface_gives_the_reporting_date_as_the_sbom_deadline() -> None:
+    """CRA (Regulation (EU) 2024/2847): Art. 14 reporting starts 2026-09-11; SBOM duties
+    apply from 2027-12-11 (Art. 71(2)). Release notes are history and are not read."""
+    root = _SRC.parents[1]
+    files = [root / "README.md", root / "ROADMAP.md", root / "llms.txt"]
+    files += [p for p in (root / "docs").rglob("*.md") if "releases" not in p.parts]
+    files += list(_SRC.rglob("*.py"))
+    files += [p for p in (root / "ui" / "dashboard" / "src").rglob("*") if p.suffix in {".tsx", ".ts"}]
+    wrong = re.compile(r"(SBOM|CRA)\s+deadline[^|.\n]{0,20}2026-09-11|2026-09-11[^\n]{0,80}SBOM/AIBOM required")
+    hits = [str(p.relative_to(root)) for p in files if wrong.search(p.read_text(encoding="utf-8"))]
+    assert not hits, hits
+
+
+def test_the_pccp_package_claims_only_what_it_computed() -> None:
+    text = _joined((_SRC / "compliance" / "export" / "examiner.py").read_text(encoding="utf-8"))
+    assert "this export runs neither `nova diff` nor a replay" in text
+    assert "NovaFabric does not log corrective actions." in text
+    assert "Model configuration update" not in text
