@@ -619,7 +619,7 @@ class TestDockerClientOutputAndCleanup:
             )
 
 
-def _require_docker_cli() -> None:
+def _require_live_docker_daemon() -> None:
     """Skip without a docker CLI or daemon; a probe that fails while the daemon answers fails."""
     if shutil.which("docker") is None:
         pytest.skip("docker CLI not available; skipping live smoke")
@@ -631,8 +631,8 @@ def _require_docker_cli() -> None:
 
 
 @pytest.fixture
-def docker_cli() -> None:
-    _require_docker_cli()
+def live_docker_daemon() -> None:
+    _require_live_docker_daemon()
 
 
 class TestLiveSmokeProbe:
@@ -644,11 +644,15 @@ class TestLiveSmokeProbe:
         monkeypatch.setattr(_docker_image, "docker_daemon_answers", lambda: True)
         monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/docker")
         monkeypatch.setattr(DockerRunner, "supports", lambda _self: (False, "probe timed out"))
-        with pytest.raises(pytest.fail.Exception, match="probe timed out"):
-            _require_docker_cli()
+        # BaseException, then the exact type: a skip raised here must fail this test,
+        # not skip it.
+        with pytest.raises(BaseException) as caught:  # noqa: PT011
+            _require_live_docker_daemon()
+        assert caught.type is pytest.fail.Exception
+        assert "probe timed out" in str(caught.value)
 
 
-@pytest.mark.usefixtures("docker_cli")
+@pytest.mark.usefixtures("live_docker_daemon")
 class TestDockerRunnerLiveSmoke:
     """Needs a reachable docker daemon. Catches integration issues that mocked
     tests miss (image pull, volume mounting actually works on this OS, etc.).

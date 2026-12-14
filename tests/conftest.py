@@ -44,7 +44,7 @@ CONTAINER_FIXTURES = frozenset(
         "janusgraph_endpoint",  # tests/lineage/test_janusgraph_backend.py
         "restore_target_dsn",  # tests/metadata_store/test_backup_pg_restore.py
         "oci_registries",  # tests/test_release_image_registry.py, tests/deploy/conftest.py (two registry:2)
-        "docker_cli",  # tests/test_runners_docker.py (live smoke)
+        "live_docker_daemon",  # tests/test_runners_docker.py (live smoke)
     }
 )
 
