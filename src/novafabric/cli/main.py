@@ -469,7 +469,7 @@ app.add_typer(
 app.add_typer(
     aibom_app,
     name="aibom",
-    help="AI Bill of Materials (AI-SBOM) — CycloneDX ML-BOM v1.7 status and CRA compliance.",
+    help="AI Bill of Materials (AI-SBOM) — CycloneDX ML-BOM v1.7 status and coverage.",
 )
 app.add_typer(
     dataset_app,

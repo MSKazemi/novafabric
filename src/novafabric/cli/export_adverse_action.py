@@ -54,7 +54,7 @@ def export_adverse_action_cmd(
 ) -> None:
     """Render the ECOA / Reg B specific-principal-reasons evidence pack for a credit run.
 
-    Evidence of what the sealed capsule recorded — NOT an adverse-action notice,
+    Evidence of what the capsule recorded — NOT an adverse-action notice,
     not a credit decision, no legal verdict. Reasons are rendered as recorded,
     never re-ranked or computed; a capsule without an attribution facet reports
     principal_reasons as missing.

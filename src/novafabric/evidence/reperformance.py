@@ -1,7 +1,7 @@
 """Re-performance attestation (ADR-0087(c), gap-008).
 
-A DSSE-signed statement that a replay of run X at time T reproduced outcome
-digest D under replay mode M with verdict V — the FAccT "re-performance of a
+A DSSE-signed statement of the mode, verdict V and result digest D of a replay
+of run X at time T (no comparison with the original outputs) — the FAccT "re-performance of a
 computation" evidence, and the substrate for the gap-010 incident track.
 
 The mode and verdict are recorded separately so verifiers can weight

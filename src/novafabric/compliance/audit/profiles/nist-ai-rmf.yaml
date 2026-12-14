@@ -130,7 +130,7 @@ controls:
         description: Run capsules providing operational audit trail
       - evidence_type: seal_signature
         required: false
-        description: Sealed evidence bundles confirming tamper-evident records
+        description: A capsule seal that verifies
       - evidence_type: lineage
         required: false
         description: Lineage graph showing causal chain of AI actions

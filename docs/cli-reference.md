@@ -5989,7 +5989,7 @@ scheduled for v0.26.x), or **future** (ADR accepted, implementation not yet sche
 | `nova verify <capsule>` | DSSE + RFC 3161 TSR + Merkle log verification | v0.10.0+ |
 | `nova export-ropa <capsule_id>` | GDPR Art.30 Records of Processing Activities (cap-007) | v0.25.1 |
 | `nova export-aibom <capsule_dir>` | CycloneDX 1.7 AI-SBOM / ML-BOM (cap-008); default output `aibom.json` | v0.25.1 |
-| `nova aibom status` | CRA SBOM compliance status: deadline 2026-09-11, format, per-capsule coverage | v0.35.0 |
+| `nova aibom status` | AI-SBOM coverage: the date CRA SBOM duties apply (2027-12-11), format, per-capsule coverage | v0.35.0 |
 | `nova aibom generate [--all] [--force]` | Per-deployment automation: generate/refresh `aibom.json` for one or all capsules | v0.45.0 |
 | `nova export-nist-rmf <capsule_id>` | NIST AI RMF 1.0 quantitative risk report (cap-009) | v0.25.1 |
 | `nova assure <capsule_id>` | OWASP LLM Top 10 (2025) evidence checks — exit 1 on failure (E-10) | v0.25.1 |
@@ -6344,7 +6344,7 @@ Options:
 #### nova export-aibom \<capsule_dir\>
 
 Export an AI Bill of Materials (AIBOM) using CycloneDX ML-BOM 1.7 (ECMA-424 2nd Edition). Required for
-EU Cyber Resilience Act (CRA) compliance. Deadline: **2026-09-11** (ADR-0073).
+EU Cyber Resilience Act (CRA) compliance. SBOM duties apply from **2027-12-11** (Regulation (EU) 2024/2847, Art. 71(2)); reporting duties under Art. 14 apply from 2026-09-11 (ADR-0073).
 
 **works today** — implemented in v0.25.1; `--output` default + `nova aibom status` added v0.35.0; `nova aibom generate` (per-deployment automation) added 2026-06-04.
 
