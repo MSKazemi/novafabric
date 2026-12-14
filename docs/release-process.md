@@ -229,8 +229,9 @@ repository (`docker buildx imagetools create -t <hub-repo>:X.Y.Z <ghcr-repo>@<di
 `X.Y` and `latest`), or cutting the next patch version. Nothing is rolled back automatically.
 
 The daily release check ([release manifest](release-manifest.md#signed-manifest-on-the-github-release-experimental))
-stays red with "mirror missing" for such a release while it is the latest one, and passes once
-the copy is made.
+checks `X.Y.Z` only. If that tag did not reach Docker Hub, the check stays red with "mirror
+missing" while the release is the latest one, and passes once the copy is made. It does not look
+at `X.Y` or `latest`, so copy those by hand even when the check is green.
 
 Concurrency is per ref and commit (`release-image-<ref>-<sha>`, no cancellation). A `v*` tag cannot
 be moved (the repository's tag rules), so two runs of the same tag share a group and queue behind

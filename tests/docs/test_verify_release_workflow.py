@@ -129,6 +129,31 @@ def test_the_mirror_is_checked_against_the_ghcr_digest_on_its_own() -> None:
     assert "docker/login-action" not in yaml.safe_dump(mirror)
 
 
+@needs_bash
+@pytest.mark.parametrize("status", [0, 1, 2])
+def test_the_mirror_step_fails_when_the_check_fails(tmp_path: Path, status: int) -> None:
+    """The step pipes into ``tee``: without pipefail a failed check would pass the job."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "python3"
+    stub.write_text(f"#!/bin/sh\necho verdict\nexit {status}\n", encoding="utf-8")
+    stub.chmod(0o755)
+    step = _step("mirror", "Docker Hub mirror")
+    env = {
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+        "TAG": "v1.2.3",
+        "GIT_SHA": "a" * 40,
+        "SIGNER": "release-image.yml",
+        "MIRROR": "docker.io/kazemi/novafabric",
+        "IMAGE_DIGEST": "sha256:" + "b" * 64,
+    }
+    proc, _ = _run_step(tmp_path, step, env, path_prefix=bin_dir)
+    assert proc.returncode == status, proc.stderr
+    assert (tmp_path / "summary").read_text(encoding="utf-8") == "verdict\n"
+    assert not {"continue-on-error", "if"} & set(step), "the verdict must reach the job"
+    assert "continue-on-error" not in _jobs()["mirror"]
+
+
 def test_the_check_job_covers_every_channel_and_writes_the_manifest_last() -> None:
     script = _runs("check")
     for needle in (

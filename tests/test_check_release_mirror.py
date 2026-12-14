@@ -12,9 +12,14 @@ The only thing faked is HTTP: registry and GitHub API answers. No network, no cr
 
 from __future__ import annotations
 
+import email.message
 import hashlib
+import http.client
 import importlib.util
 import json
+import urllib.error
+import urllib.parse
+import urllib.request
 from collections.abc import Mapping
 from pathlib import Path
 from types import ModuleType
@@ -84,10 +89,18 @@ class FakeHttp:
         if url.startswith("https://registry-1.docker.io/v2/kazemi/novafabric/manifests/"):
             return self.manifest
         if url.startswith("https://api.github.com/repos/o/r/actions/runs?"):
-            return self.api_status, json.dumps({"workflow_runs": self.runs}).encode()
+            return self._page("workflow_runs", self.runs, url)
         if url.startswith("https://api.github.com/repos/o/r/actions/runs/7/jobs?"):
-            return self.api_status, json.dumps({"jobs": self.jobs}).encode()
+            # The API serves only the latest attempt unless asked for all of them.
+            jobs = self.jobs if "filter=all" in url else self.jobs[-1:]
+            return self._page("jobs", jobs, url)
         raise AssertionError(f"unexpected request: {url}")
+
+    def _page(self, key: str, items: list[dict[str, Any]], url: str) -> tuple[int, bytes]:
+        query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+        size, page = int(query.get("per_page", 30)), int(query.get("page", 1))
+        chunk = items[(page - 1) * size : page * size]
+        return self.api_status, json.dumps({"total_count": len(items), key: chunk}).encode()
 
 
 def _run(**over: Any) -> dict[str, Any]:
@@ -115,7 +128,7 @@ def _check(
         **{f"--{k.replace('_', '-')}": v for k, v in over.items()},
     }
     argv = [part for pair in args.items() for part in pair]
-    code = _load().main(argv, http=http, sleep=lambda _s: None)
+    code = _load().main(argv, fetch=http, sleep=lambda _s: None)
     assert isinstance(code, int)
     return code
 
@@ -160,6 +173,16 @@ def test_a_later_attempt_without_the_mirror_does_not_hide_an_enabled_one(
     assert _check(http, monkeypatch) == 1
 
 
+def test_the_release_run_is_found_behind_a_hundred_later_runs(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Scheduled runs pile up on the release commit for as long as it is main."""
+    later = [_run(id=100 + n, path=".github/workflows/verify-release.yml") for n in range(150)]
+    http = FakeHttp(manifest=(404, b""), jobs=[DISABLED], runs=[*later, _run()])
+    assert _check(http, monkeypatch) == 0
+    assert "disabled" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("job", [ENABLED, DISABLED], ids=["enabled", "disabled"])
 def test_a_different_digest_on_the_mirror_always_fails(
     job: dict[str, Any],
@@ -200,6 +223,28 @@ def test_a_registry_that_cannot_be_read_is_not_reported_as_missing(
     out = capsys.readouterr()
     assert "could not check" in out.err
     assert "disabled" not in out.out and "missing" not in out.out
+
+
+def test_a_dropped_connection_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Flaky(FakeHttp):
+        failures = [ConnectionResetError("reset"), http.client.IncompleteRead(b"")]
+
+        def __call__(self, url: str, headers: Mapping[str, str]) -> tuple[int, bytes]:
+            if self.failures:
+                raise self.failures.pop(0)
+            return super().__call__(url, headers)
+
+    assert _check(Flaky(), monkeypatch) == 0
+
+
+def test_the_http_adapter_keeps_the_status_of_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A 401 turned into a 404 would report an unreadable mirror as absent."""
+
+    def refuse(request: urllib.request.Request, timeout: float) -> Any:
+        raise urllib.error.HTTPError(request.full_url, 401, "no", email.message.Message(), None)
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    assert _load().urllib_http("https://registry-1.docker.io/v2/", {}) == (401, b"")
 
 
 def test_an_unreadable_run_history_is_an_error_not_a_verdict(

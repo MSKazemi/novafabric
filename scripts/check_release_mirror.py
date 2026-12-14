@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -55,6 +56,9 @@ ACCEPT = ", ".join(
     )
 )
 ATTEMPTS = 3
+PAGE_SIZE = 100
+#: Far past anything a release commit collects; a bound, so the lookup always ends.
+MAX_PAGES = 100
 # Per address, and urllib tries every address in turn: kept short for broken IPv6 routes.
 TIMEOUT_S = 10
 
@@ -75,13 +79,13 @@ def urllib_http(url: str, headers: Mapping[str, str]) -> tuple[int, bytes]:
         return exc.code, b""
 
 
-def _get(http: Http, sleep: Sleep, url: str, headers: Mapping[str, str]) -> tuple[int, bytes]:
+def _get(fetch: Http, sleep: Sleep, url: str, headers: Mapping[str, str]) -> tuple[int, bytes]:
     """One GET, retried on a transport error, a rate limit or a server error."""
     failure = ""
     for attempt in range(ATTEMPTS):
         try:
-            status, body = http(url, headers)
-        except OSError as exc:
+            status, body = fetch(url, headers)
+        except (OSError, http.client.HTTPException) as exc:
             failure = str(exc)
         else:
             if status != 429 and status < 500:
@@ -92,8 +96,8 @@ def _get(http: Http, sleep: Sleep, url: str, headers: Mapping[str, str]) -> tupl
     raise CheckError(f"{url}: {failure}")
 
 
-def _json(http: Http, sleep: Sleep, url: str, headers: Mapping[str, str]) -> Any:
-    status, body = _get(http, sleep, url, headers)
+def _json(fetch: Http, sleep: Sleep, url: str, headers: Mapping[str, str]) -> Any:
+    status, body = _get(fetch, sleep, url, headers)
     if status != 200:
         raise CheckError(f"{url}: HTTP {status}")
     try:
@@ -102,16 +106,29 @@ def _json(http: Http, sleep: Sleep, url: str, headers: Mapping[str, str]) -> Any
         raise CheckError(f"{url}: not JSON") from exc
 
 
-def mirror_digest(http: Http, sleep: Sleep, path: str, version: str) -> str | None:
+def _pages(
+    fetch: Http, sleep: Sleep, url: str, headers: Mapping[str, str], key: str
+) -> list[dict[str, Any]]:
+    """Every item of a paged GitHub list. A commit's runs outgrow one page within weeks."""
+    items: list[dict[str, Any]] = []
+    for page in range(1, MAX_PAGES + 1):
+        chunk = _json(fetch, sleep, f"{url}&per_page={PAGE_SIZE}&page={page}", headers).get(key, [])
+        items.extend(chunk)
+        if len(chunk) < PAGE_SIZE:
+            return items
+    raise CheckError(f"{url}: more than {MAX_PAGES} pages")
+
+
+def mirror_digest(fetch: Http, sleep: Sleep, path: str, version: str) -> str | None:
     """The digest behind ``docker.io/<path>:<version>``, or None if there is no such tag."""
     query = urllib.parse.urlencode(
         {"service": "registry.docker.io", "scope": f"repository:{path}:pull"}
     )
-    token = _json(http, sleep, f"https://auth.docker.io/token?{query}", {}).get("token")
+    token = _json(fetch, sleep, f"https://auth.docker.io/token?{query}", {}).get("token")
     if not token:
         raise CheckError("auth.docker.io returned no pull token")
     url = f"https://registry-1.docker.io/v2/{path}/manifests/{version}"
-    status, body = _get(http, sleep, url, {"Authorization": f"Bearer {token}", "Accept": ACCEPT})
+    status, body = _get(fetch, sleep, url, {"Authorization": f"Bearer {token}", "Accept": ACCEPT})
     if status == 404:
         return None
     if status != 200:
@@ -121,24 +138,23 @@ def mirror_digest(http: Http, sleep: Sleep, path: str, version: str) -> str | No
 
 
 def release_jobs(
-    http: Http, sleep: Sleep, repo: str, signer: str, tag: str, git_sha: str
+    fetch: Http, sleep: Sleep, repo: str, signer: str, tag: str, git_sha: str
 ) -> list[dict[str, Any]]:
     """Every job, of every attempt, of the image workflow's runs for this release tag."""
     headers = {"Accept": "application/vnd.github+json"}
     if token := os.environ.get("GH_TOKEN"):
         headers["Authorization"] = f"Bearer {token}"
     base = f"https://api.github.com/repos/{repo}/actions/runs"
-    runs = _json(http, sleep, f"{base}?head_sha={git_sha}&per_page=100", headers)
     jobs: list[dict[str, Any]] = []
-    for run in runs.get("workflow_runs", []):
+    for run in _pages(fetch, sleep, f"{base}?head_sha={git_sha}", headers, "workflow_runs"):
         if (
             str(run.get("path", "")).split("@")[0] == f".github/workflows/{signer}"
             and run.get("head_branch") == tag
             and run.get("head_sha") == git_sha
             and run.get("event") in ("push", "workflow_dispatch")
         ):
-            url = f"{base}/{int(run['id'])}/jobs?filter=all&per_page=100"
-            jobs.extend(_json(http, sleep, url, headers).get("jobs", []))
+            url = f"{base}/{int(run['id'])}/jobs?filter=all"
+            jobs.extend(_pages(fetch, sleep, url, headers, "jobs"))
     return jobs
 
 
@@ -184,19 +200,19 @@ def _parse(argv: Sequence[str] | None) -> argparse.Namespace:
 
 
 def main(
-    argv: Sequence[str] | None = None, *, http: Http = urllib_http, sleep: Sleep = time.sleep
+    argv: Sequence[str] | None = None, *, fetch: Http = urllib_http, sleep: Sleep = time.sleep
 ) -> int:
     try:
         args = _parse(argv)
         ref = f"{args.mirror}:{args.tag[1:]}"
-        found = mirror_digest(http, sleep, args.mirror.removeprefix("docker.io/"), args.tag[1:])
+        found = mirror_digest(fetch, sleep, args.mirror.removeprefix("docker.io/"), args.tag[1:])
         if found == args.digest:
             print(f"Docker Hub mirror match: {ref} is {found}, as on GHCR.")
             return 0
         if found is not None:
             print(f"::error::Docker Hub mirror mismatch: {ref} is {found}, GHCR is {args.digest}.")
             return 1
-        jobs = release_jobs(http, sleep, args.repo, args.signer, args.tag, args.git_sha)
+        jobs = release_jobs(fetch, sleep, args.repo, args.signer, args.tag, args.git_sha)
     except CheckError as exc:
         print(f"::error::could not check the Docker Hub mirror: {exc}", file=sys.stderr)
         return 2
