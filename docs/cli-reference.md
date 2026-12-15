@@ -4197,6 +4197,15 @@ Options:
 
 `--certify` and `--anchor` add output; the verdict and the exit code (2 on `mismatch`, which includes a `mocked` replay whose fidelity comparison diverged) follow the rules above. A verifier that does not know a `match` value or an optional field of these records (`not-compared`, `fidelity`, `comparison`) should read it as "no comparison was recorded", not as a match.
 
+**Where a replay claim is checked today.** The signer (`attest_replay`, `sign_reperformance`) and the
+verdict classifier (`verdict_for`) refuse a `match` or a determinism class the recorded comparison
+does not back; the safety-case compiler and `nova safety-case verify` count a replay attestation
+only under the same rule; the policy engine used when no `opa` is installed denies the
+`replay_attestation` action; and `/api/policy/check` refuses verification facts typed into the
+request for it (422). The packaged `replay_attestation` Rego gate, its input builder
+(`build_replay_gate_input`) and the maker-checker approval exception it reports are **planned**: they
+exist as a library policy with tests, and no CLI command or server route calls them.
+
 A signed `bind --key` statement's subject is the digest of `capsule.yaml`. With no
 `capsule.yaml` nothing is signed ("capsule.yaml missing: nothing to bind"), never a digest
 of empty bytes. In the Python API, `verify_binding()` returns False for a `satisfied` or

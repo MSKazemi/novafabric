@@ -20,10 +20,15 @@ longer forwards the submitting shell's environment (ADR-0270).
   `NON_DETERMINISTIC` (no determinism guarantee established) with the reasons. A replay's `match`
   is `semantic-match` or `mismatch` only when a comparison ran (a `mocked` replay's fidelity
   check); otherwise it is the new value `not-compared`, added to `schemas/replay-attestation.schema.json`
-  with an optional `comparison` block. The re-performance attestation records the fidelity checks a `semantic-match` rests on in an optional `fidelity` field. `sign_reperformance` and `attest_replay` sign a `match` of `exact` or `semantic-match` only with that comparison, and the safety-case compiler counts one as support only under the same rule (a match without it, and `not-compared`, count as unknown). A measured `BIT_EXACT` comparison also needs recorded output, verifying capsule seals and bounded reads. The `replay_attestation` policy action is not allowed by the engine used when no `opa` is installed, and `/api/policy/check` refuses verification facts typed into the request for that action. The
-  `replay_attestation` policy gate allows measured equivalence only with verified comparison
-  evidence, and a verified approval exception from a different key is reported as an exception.
+  with an optional `comparison` block. The re-performance attestation records the fidelity checks a `semantic-match` rests on in an optional `fidelity` field. `sign_reperformance` and `attest_replay` sign a `match` of `exact` or `semantic-match` only with that comparison, and the safety-case compiler counts one as support only under the same rule (a match without it, and `not-compared`, count as unknown). A measured `BIT_EXACT` comparison also needs recorded output, verifying capsule seals and bounded reads.
   Records signed earlier parse, validate and verify as before.
+  Where this is enforced today: the signer (`attest_replay`, `sign_reperformance`), the verdict
+  classifier (`verdict_for`), the safety-case compiler and `nova safety-case verify`, the
+  `NoopEngine` (the engine used when no `opa` is installed) denying the `replay_attestation`
+  policy action, and `/api/policy/check` refusing verification facts typed into the request for
+  that action (HTTP 422). Planned, and library-only for now: the `replay_attestation` Rego gate
+  and its input builder `build_replay_gate_input`, which no CLI or server flow calls, and the
+  maker-checker approval exception that gate reports.
   The comparison a `semantic-match` rests on is now bound to the original and replay capsules
   (run ids, `capsule.yaml` SHA-256, replay mode and the checks covered, in the optional
   `fidelity.binding`), and `attest-replay` passes the replay capsule it wrote so the signer can

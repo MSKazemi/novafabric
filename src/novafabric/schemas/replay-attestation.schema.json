@@ -54,7 +54,7 @@
     "determinism_class": {
       "type": "string",
       "enum": ["BIT_EXACT", "BOUNDED_EQUIVALENT", "NON_DETERMINISTIC"],
-      "description": "The reproducibility class. BIT_EXACT: a measured digest pair from an executed replay reproduced byte-for-byte under a fully pinned environment (recorded in comparison); an eligibility check alone is not a measurement. BOUNDED_EQUIVALENT: outcome differs but stays within a stated bounded_equivalence threshold (semantic-mode). NON_DETERMINISTIC: no determinism guarantee could be established (missing pins, unpinned seed/temperature, or mismatch). Deny-by-default at the release gate."
+      "description": "The reproducibility class. BIT_EXACT: a measured digest pair from an executed replay reproduced byte-for-byte under a fully pinned environment (recorded in comparison); an eligibility check alone is not a measurement. BOUNDED_EQUIVALENT: outcome differs but stays within a stated bounded_equivalence threshold (semantic-mode). NON_DETERMINISTIC: no determinism guarantee could be established (missing pins, unpinned seed/temperature, or mismatch). The packaged Rego gate denies it by default; no CLI or server flow calls that gate yet (library-only, planned)."
     },
     "pinned": {
       "$ref": "#/$defs/PinnedBlock",

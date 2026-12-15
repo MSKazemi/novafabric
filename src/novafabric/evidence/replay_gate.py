@@ -20,6 +20,10 @@ each check, never a caller's claim that the check passed.
   the keys that verified the certificate and the exception, so they are derived, and
   equal keys are the same person for this purpose.
 
+Status: library-only. No CLI command or server route calls :func:`build_replay_gate_input`
+today, so the gate is not an automatic check on any flow; the enforcement that runs today is the
+signer, the verdict classifier and the safety-case compiler and verifier (planned: a caller).
+
 Nothing here uses the network or the clock.
 """
 
