@@ -16,9 +16,16 @@ capsule that does not name this original, is not a measurement and raises
 :class:`UnsupportedEquivalenceError`. An output stream capture writes only when it is
 not empty, so an absent stream is recorded as ``null``, the same on both sides.
 
-Limit, stated: the digests come from files the signing key holder supplies. This
-module does not verify either capsule's seal; ``nova verify`` does, and a caller who
-forges a replay capsule is not detected here.
+Scope, stated: the digest covers the exit code, the two output streams and the recorded
+model-call, tool-call and file-effect files, as bytes. A pair in which neither side has
+any output stream is refused: two silent runs with the same exit code are not evidence of
+anything. Anything a capsule does not record (side effects outside the recorded files,
+network traffic not captured) is outside the comparison.
+
+Seals: each capsule's seal is read (ADR-0332) and a capsule whose seal does not verify is
+refused; ``BIT_EXACT`` needs both seals to verify. The seal's signer is self-asserted, so
+a holder of a signing key can still seal a capsule it wrote; the seal shows that the
+capsule was not changed after it was sealed, not that it was produced by an execution.
 """
 
 from __future__ import annotations
@@ -31,10 +38,20 @@ from typing import Any
 import yaml
 from pydantic import BaseModel
 
-from novafabric._capsule_fs import read_capsule_file
+from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file
+from novafabric.replay._capsule_seal import read_capsule_seal
 
-METHOD = "capsule-outputs: exit_code + outputs/stdout.txt + outputs/stderr.txt, exact bytes"
+METHOD = (
+    "capsule-outputs: exit_code + output streams + recorded model-call, tool-call and "
+    "file-effect files, exact bytes"
+)
 _STREAMS = ("outputs/stdout.txt", "outputs/stderr.txt")
+_RECORDS = ("model-calls.jsonl", "tool-calls.jsonl", "file-effects.json")
+
+#: Largest file read for a measurement (capture keeps at most 64 MiB of a stream); a larger
+#: one is refused rather than truncated.
+MAX_FILE_BYTES = 64 * 1024 * 1024
+MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 
 
 class UnsupportedEquivalenceError(ValueError):
@@ -66,9 +83,26 @@ class MeasuredComparison(BaseModel):
     scope: list[str] | None = None
 
 
+def _read(capsule_dir: Path, rel: str, *, max_bytes: int | None = None) -> bytes:
+    """Read *rel* without following a link, bounded; ``FileNotFoundError`` when absent."""
+    try:
+        return read_capsule_file(
+            capsule_dir,
+            rel,
+            operation="outcome comparison",
+            max_bytes=MAX_FILE_BYTES if max_bytes is None else max_bytes,
+        )
+    except CapsuleEntryError as exc:
+        raise UnsupportedEquivalenceError(f"{rel} cannot be read for a comparison: {exc}") from exc
+    except OSError as exc:
+        if isinstance(exc, FileNotFoundError):
+            raise
+        raise UnsupportedEquivalenceError(f"{rel} cannot be read for a comparison: {exc}") from exc
+
+
 def _manifest(capsule_dir: Path, role: str) -> dict[str, Any]:
     try:
-        raw = read_capsule_file(capsule_dir, "capsule.yaml", operation="outcome comparison")
+        raw = _read(capsule_dir, "capsule.yaml", max_bytes=MAX_MANIFEST_BYTES)
     except FileNotFoundError as exc:
         raise UnsupportedEquivalenceError(f"the {role} capsule has no capsule.yaml") from exc
     try:
@@ -80,30 +114,48 @@ def _manifest(capsule_dir: Path, role: str) -> dict[str, Any]:
     return data
 
 
-def _stream_sha256(capsule_dir: Path, rel: str) -> str | None:
+def _file_sha256(capsule_dir: Path, rel: str) -> str | None:
     try:
-        data = read_capsule_file(capsule_dir, rel, operation="outcome comparison")
+        data = _read(capsule_dir, rel)
     except FileNotFoundError:
         return None
     return hashlib.sha256(data).hexdigest()
 
 
-def _outcome_digest(capsule_dir: Path, manifest: dict[str, Any], role: str) -> str:
+def _facets(capsule_dir: Path, manifest: dict[str, Any], role: str) -> dict[str, Any]:
     exit_code = manifest.get("exit_code")
     if isinstance(exit_code, bool) or not isinstance(exit_code, int):
         raise UnsupportedEquivalenceError(
             f"the {role} capsule records no integer exit_code, so its outcome cannot be measured"
         )
-    facets = {
+    return {
         "exit_code": exit_code,
-        "streams": {rel: _stream_sha256(capsule_dir, rel) for rel in _STREAMS},
+        "streams": {rel: _file_sha256(capsule_dir, rel) for rel in _STREAMS},
+        "records": {rel: _file_sha256(capsule_dir, rel) for rel in _RECORDS},
     }
+
+
+def _digest(facets: dict[str, Any]) -> str:
     canonical = json.dumps(facets, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
+def _require_verified_seal(capsule_dir: Path, role: str) -> None:
+    seal = read_capsule_seal(capsule_dir)
+    if seal.state == "invalid":
+        raise UnsupportedEquivalenceError(
+            f"the {role} capsule's seal does not verify (reason: {seal.reason}); "
+            "a capsule that changed after sealing is not a measurement"
+        )
+    if seal.state != "verified":
+        raise UnsupportedEquivalenceError(
+            f"the {role} capsule is not sealed, so nothing shows it was not edited after "
+            "the run; a comparison needs both capsules sealed and verifying"
+        )
+
+
 def _capsule_sha256(capsule_dir: Path) -> str:
-    raw = read_capsule_file(capsule_dir, "capsule.yaml", operation="outcome comparison")
+    raw = _read(capsule_dir, "capsule.yaml", max_bytes=MAX_MANIFEST_BYTES)
     return hashlib.sha256(raw).hexdigest()
 
 
@@ -112,8 +164,9 @@ def measure_comparison(original_capsule: Path, replay_capsule: Path) -> Measured
 
     Raises:
         UnsupportedEquivalenceError: a capsule cannot be measured, the "original" is
-            itself a replay, or the replay capsule does not name this original and a
-            replay mode.
+            itself a replay, the replay capsule does not name this original and a
+            replay mode, a seal does not verify, a file cannot be read within bounds, or
+            neither side recorded an output stream.
     """
     original = _manifest(original_capsule, "original")
     replay = _manifest(replay_capsule, "replay")
@@ -134,9 +187,21 @@ def measure_comparison(original_capsule: Path, replay_capsule: Path) -> Measured
         raise UnsupportedEquivalenceError("the replay capsule has no run_id")
     if replay_run_id == run_id:
         raise UnsupportedEquivalenceError("the replay capsule is the original run itself")
+    _require_verified_seal(original_capsule, "original")
+    _require_verified_seal(replay_capsule, "replay")
+    original_facets = _facets(original_capsule, original, "original")
+    replay_facets = _facets(replay_capsule, replay, "replay")
+    if all(
+        digest is None
+        for facets in (original_facets, replay_facets)
+        for digest in facets["streams"].values()
+    ):
+        raise UnsupportedEquivalenceError(
+            "neither capsule recorded any output stream, so equal exit codes compare nothing"
+        )
     return MeasuredComparison(
-        original_outcome_digest=_outcome_digest(original_capsule, original, "original"),
-        replay_outcome_digest=_outcome_digest(replay_capsule, replay, "replay"),
+        original_outcome_digest=_digest(original_facets),
+        replay_outcome_digest=_digest(replay_facets),
         executed=True,
         method=METHOD,
         original_run_id=run_id,
@@ -144,5 +209,5 @@ def measure_comparison(original_capsule: Path, replay_capsule: Path) -> Measured
         original_capsule_sha256=_capsule_sha256(original_capsule),
         replay_capsule_sha256=_capsule_sha256(replay_capsule),
         replay_mode=mode,
-        scope=["exit_code", *_STREAMS],
+        scope=["exit_code", *_STREAMS, *_RECORDS],
     )

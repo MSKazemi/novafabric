@@ -342,7 +342,14 @@ def test_the_derived_comparison_names_both_executions_and_what_was_compared(
     assert comparison.replay_run_id and comparison.replay_run_id != ORIGINAL_RUN_ID
     assert comparison.original_capsule_sha256 == capsule_hash(original).removeprefix("sha256:")
     assert comparison.replay_mode == "exact"
-    assert comparison.scope == ["exit_code", "outputs/stdout.txt", "outputs/stderr.txt"]
+    assert comparison.scope == [
+        "exit_code",
+        "outputs/stdout.txt",
+        "outputs/stderr.txt",
+        "model-calls.jsonl",
+        "tool-calls.jsonl",
+        "file-effects.json",
+    ]
 
 
 

@@ -202,7 +202,7 @@
         },
         "replay_outcome_digest": {
           "type": "string",
-          "description": "Outcome digest read from the replay that was executed, [sha256:]<64 lowercase hex>. For BIT_EXACT it equals the original and this certificate's outcome_digest."
+          "description": "Outcome digest read from the replay that was executed, [sha256:]<64 lowercase hex>. For BIT_EXACT it equals the original. A pair that differs records that no determinism guarantee was established, not that the workload is nondeterministic."
         },
         "executed": {
           "type": "boolean",
@@ -210,14 +210,14 @@
         },
         "method": {
           "type": "string",
-          "description": "How the pair was measured, e.g. exit code and output streams of the two capsules, exact bytes."
+          "description": "How the pair was measured: the exit code, the output streams and the recorded model-call, tool-call and file-effect files of the two capsules, exact bytes. The comparison covers only what the capsules record, and both capsule seals must verify."
         },
         "original_run_id": {"type": "string", "description": "run_id of the original execution the first digest was measured on."},
         "replay_run_id": {"type": "string", "description": "run_id of the replay execution (its replay capsule) the second digest was measured on."},
         "original_capsule_sha256": {"type": "string", "description": "SHA-256 of the original capsule's capsule.yaml (binds that capsule's evidence digests)."},
         "replay_capsule_sha256": {"type": "string", "description": "SHA-256 of the replay capsule's capsule.yaml."},
         "replay_mode": {"type": "string", "description": "The replay mode the replay capsule records."},
-        "scope": {"type": "array", "items": {"type": "string"}, "description": "What was compared: the exit code and the output streams, by capsule path."}
+        "scope": {"type": "array", "items": {"type": "string"}, "description": "What was compared, by capsule path: the exit code, the output streams and the recorded model-call, tool-call and file-effect files."}
       }
     },
     "BoundedEquivalence": {
