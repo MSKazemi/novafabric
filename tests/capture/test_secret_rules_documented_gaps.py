@@ -72,13 +72,6 @@ UNDETECTED: dict[str, tuple[str, str]] = {
             ("csi-over-64", "\x1b[" + "0;" * 33 + "m", "more than 64 parameter"),
         ]
     },
-    # A text over 128 000 characters is scanned in pieces cut after whitespace: a key
-    # name and its value more than 16 KiB of whitespace apart can land in two of them.
-    "aws-key-name-over-16-kib-from-its-value": (
-        "w " * 494_288 + "x " * 29_000 + "aws_secret_access_key" + " " * 20_000
-        + ("Ab3dEf6hI/" * 4) + " tail\n",
-        "more than 16 KiB of whitespace",
-    ),
     # Shape-only rules: a cursor movement ends the token.
     "shape-only-split-by-cursor-movement": (
         _TAIL_ALNUM[:20] + "\x1b[1C" + _TAIL_ALNUM[20:40],

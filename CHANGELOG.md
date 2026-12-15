@@ -18,10 +18,11 @@ longer forwards the submitting shell's environment (ADR-0270).
   and 64 000 control sequences; a run of non-whitespace that is too dense to cut (over 128 000
   sequences, or any in a run over 4 Mi characters) is not scanned and not kept: it is replaced
   whole by `[REDACTED:scan-limit]` and reported as a `scan-limit` finding, so nothing past a
-  limit is passed on unscanned. Texts up to 128 000 characters are scanned as before. A key
-  name more than 16 KiB of whitespace before its value, in a text over that size, is not
-  matched (see "Size limits" in
-  [`docs/architecture/run-capsule.md`](docs/architecture/run-capsule.md)).
+  limit is passed on unscanned. Texts up to 128 000 characters are scanned as before. The gap
+  between an AWS secret access key name and its value is limited to 4096 characters and is
+  matched in linear time (a name followed by many newlines took quadratic time); after a longer
+  gap, the next word is replaced by the same marker instead of being left in clear (see "Size
+  limits" in [`docs/architecture/run-capsule.md`](docs/architecture/run-capsule.md)).
 - **The secret scanner reads through terminal control sequences.** Colour, cursor and title
   sequences (CSI, OSC and short `ESC` sequences, raw or written as `\u001b`, `\x1b`, `\033` or
   `\e`, also inside JSON, YAML and `repr` text) beside or inside a credential no longer keep the

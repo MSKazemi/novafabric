@@ -18,7 +18,12 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file, replace_capsule_file
-from novafabric.capture._control_sequences import View, sequence_limit, strip_sequences
+from novafabric.capture._control_sequences import (
+    SEQUENCE_PATTERN,
+    View,
+    sequence_limit,
+    strip_sequences,
+)
 from novafabric.capture._ulid import new_ulid
 
 logger = logging.getLogger(__name__)
@@ -64,12 +69,27 @@ def _not_inside(token_class: str) -> str:
 # needed to check that: ``token`` (character class, length) of a fixed-length
 # token, or ``body``, the pattern without the boundary.
 _AWS_KEY_ID = r"(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16}"
+# The gap between the key name and the value is bounded and possessive: a longer one
+# is not matched here but refused (``_AWS_LONG_GAP``), and a quantifier that cannot
+# give characters back is linear however many whitespace characters follow a name.
+_GAP_MAX = 4096
+_AWS_NAME = r"(?i:(?:aws[_-]?)?secret[_-]?access[_-]?key|aws[_-]?secret[_-]?key)"
 _AWS_SECRET = (
-    r"(?i:(?:aws[_-]?)?secret[_-]?access[_-]?key|aws[_-]?secret[_-]?key)"
+    _AWS_NAME
     # `name=value`, `name value`, and the two serialized argv forms:
     # `"name", "value"` (JSON) and `- name` / `- value` (YAML).
-    r"(?:[\s\\\"']*[:=]+[\s\\\"']*|\\?[\"']\s*,\s*\\?[\"']|\s*\n\s*-\s+|\s+)"
+    + rf"(?:[\s\\\"']{{0,{_GAP_MAX}}}+[:=]{{1,{_GAP_MAX}}}+[\s\\\"']{{0,{_GAP_MAX}}}+"
+    rf"|\\?[\"']\s{{0,{_GAP_MAX}}}+,\s{{0,{_GAP_MAX}}}+\\?[\"']"
+    rf"|[^\S\n]{{0,{_GAP_MAX}}}+\n\s{{0,{_GAP_MAX}}}+-\s{{1,{_GAP_MAX}}}+"
+    rf"|\s{{1,{_GAP_MAX}}}+)"
     r"([A-Za-z0-9/+]{40})"
+)
+# A name followed by more than ``_GAP_MAX`` characters that could only be the gap
+# (whitespace, quotes, ``: = , -``, control sequences): the value after it is not
+# looked for, it is refused with the gap. The two patterns together leave no gap
+# that keeps a value in clear.
+_AWS_LONG_GAP = re.compile(
+    _AWS_NAME + rf"((?:{SEQUENCE_PATTERN}|[\s\\\"':=,\-]){{{_GAP_MAX + 1},}}+)\S*"
 )
 _AWS_SECRET_END = r"(?![A-Za-z0-9/+=])"
 _GITHUB_TOKEN = r"gh[pousr]_[A-Za-z0-9]{36,}"
@@ -531,26 +551,32 @@ def _joined_matches(pattern: re.Pattern[str], view: View) -> Iterator[re.Match[s
                     break
 
 
-def _view_spans(rule: dict[str, Any], view: View) -> Iterator[tuple[int, int]]:
-    """Secret spans of one rule in the view, in view offsets."""
+def _view_spans(rule: dict[str, Any], view: View) -> Iterator[tuple[int, int, int, int]]:
+    """``(start, end, first, last)`` of one rule's secrets in the view, in view offsets.
+
+    ``first`` and ``last`` bound the whole match, key name and gap included: a removal
+    anywhere in it is what makes the match one to replace, not only one in the secret.
+    """
     text = view.text
     group = int(rule.get("secret_group", 0))
     shape_only = bool(rule.get("shape_only"))
     for m in _joined_matches(rule["pattern"], view):
         if not (shape_only and view.moves_between(*m.span())):
-            yield _after_escape(text, m.start(group)), m.end(group)
+            yield _after_escape(text, m.start(group)), m.end(group), m.start(), m.end()
     if "token" in rule:
         token_class, length = rule["token"]
-        yield from _run_spans(view, token_class, length, rule["body"], shape_only=shape_only)
+        runs = _run_spans(view, token_class, length, rule["body"], shape_only=shape_only)
+        for start, end in runs:
+            yield start, end, start, end
     elif "after" in rule:  # anchored by its context; the end is the boundary
         for m in rule["body"].finditer(text):
             end = m.end(group)
             if view.is_seam(end) or rule["after"].match(text, end):
-                yield m.start(group), end
+                yield m.start(group), end, m.start(), m.end()
     elif "body" in rule:  # no boundary at the end, and at the start only a removal
         for m in _joined_matches(rule["body"], view):
             if view.is_seam(m.start()):
-                yield m.start(group), m.end(group)
+                yield m.start(group), m.end(group), m.start(), m.end()
         reached = 0
         for at in view.seams:
             # Only github_pat_ runs on across a later prefix; a start whose
@@ -560,7 +586,7 @@ def _view_spans(rule: dict[str, Any], view: View) -> Iterator[tuple[int, int]]:
             found = rule["body"].match(text, at)
             if found is not None:
                 reached = found.end()
-                yield found.start(group), found.end(group)
+                yield found.start(group), found.end(group), found.start(), found.end()
 
 
 def _sequence_matches(text: str, rules: list[dict[str, Any]]) -> list[_Match]:
@@ -576,8 +602,8 @@ def _sequence_matches(text: str, rules: list[dict[str, Any]]) -> list[_Match]:
         return []
     spans: list[tuple[int, int, int, bool]] = []  # start, end, rule index, involved
     for index, rule in enumerate(rules):
-        for start, end in _view_spans(rule, view):
-            spans.append((*view.span(start, end), index, view.touches(start, end)))
+        for start, end, first, last in _view_spans(rule, view):
+            spans.append((*view.span(start, end), index, view.touches(first, last)))
     if not any(span[3] for span in spans):
         return []
     for index, rule in enumerate(rules):
@@ -647,29 +673,40 @@ def _pieces(text: str) -> Iterator[tuple[int, int, bool]]:
     """``(start, end, over_limit)`` pieces that tile *text*.
 
     A cut follows whitespace, moved on past any match that starts before it (a key
-    name stays with its value), so a rule sees what it sees in the whole text.
+    name stays with its value), so a rule sees what it sees in the whole text. What
+    follows a key name after a gap too long to match is a piece of its own, refused.
     """
-    size = len(text)
-    if size <= _SCAN_SMALL_CHARS:
-        yield 0, size, False
-        return
     pos = 0
-    while pos < size:
-        stop = min(size, pos + _SCAN_PIECE_CHARS)
+    for gap in _AWS_LONG_GAP.finditer(text):
+        yield from _cut(text, pos, gap.start(1))
+        yield gap.start(1), gap.end(), True
+        pos = gap.end()
+    yield from _cut(text, pos, len(text))
+
+
+def _cut(text: str, lo: int, hi: int) -> Iterator[tuple[int, int, bool]]:
+    """:func:`_pieces` for ``text[lo:hi]``, which holds no refused gap."""
+    if hi - lo <= _SCAN_SMALL_CHARS:
+        if hi > lo or hi == len(text) == 0:
+            yield lo, hi, False
+        return
+    pos = lo
+    while pos < hi:
+        stop = min(hi, pos + _SCAN_PIECE_CHARS)
         budget = sequence_limit(text, pos, stop, _SCAN_SEQUENCE_CAP)
-        if budget is None and stop == size:
-            end = size
+        if budget is None and stop == hi:
+            end = hi
         else:
             limit = stop if budget is None else budget
             found = max(text.rfind(c, pos, limit) for c in _CUT_CHARS)
             if found >= pos:
-                end = _extend_cut(text, found + 1, size, _SCAN_OVERLAP_CHARS)
+                end = _extend_cut(text, found + 1, hi, _SCAN_OVERLAP_CHARS)
                 if end > found + 1:
-                    space = _WHITESPACE_RE.search(text, end)
-                    end = space.end() if space else size
+                    space = _WHITESPACE_RE.search(text, end, hi)
+                    end = space.end() if space else hi
             else:  # a run without whitespace: it ends at the next
-                space = _WHITESPACE_RE.search(text, limit)
-                end = space.end() if space else size
+                space = _WHITESPACE_RE.search(text, limit, hi)
+                end = space.end() if space else hi
         # A long piece is only a run of non-whitespace (or the rest of a text with
         # none): it may hold no sequence at all, since each one costs memory.
         allowed = 0 if end - pos > _SCAN_RUN_CHARS else _SCAN_SEQUENCE_HARD

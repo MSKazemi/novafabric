@@ -70,6 +70,9 @@ _SEQUENCE_RE = re.compile(
     rf"|{_LONE}))"
 )
 
+#: The pattern of :data:`_SEQUENCE_RE`, for a rule that has to read through sequences.
+SEQUENCE_PATTERN = _SEQUENCE_RE.pattern
+
 
 class View:
     """*text* without its control sequences.

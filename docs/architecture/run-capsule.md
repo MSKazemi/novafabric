@@ -462,9 +462,6 @@ listed under "Not detected".
   characters, colour added as markup, and backspace overstrike; for the Cohere, Together
   and Mistral shape rules also a cursor movement inside the token. A stray `ESC` directly
   before a key can take the key's first letter;
-- an AWS secret access key more than 16 KiB of whitespace after its key name, in a text
-  over 128 000 characters (see "Size limits" below: such a text is scanned in pieces cut
-  after whitespace, and the two can land in different pieces);
 - generic high-entropy strings (there is no entropy rule);
 - personal data such as email addresses, names or phone numbers. The opt-in
   `novafabric-email` masker (ADR-0135, experimental) masks email addresses when
@@ -476,22 +473,37 @@ captured output.
 
 ### Size limits
 
-**Works today.** What a scan holds in memory and the work it does at one time do not
-grow with the size of a text. A text of up to 128 000 characters is scanned as a whole.
-A longer one is scanned in pieces of at most 1 Mi characters, each cut after whitespace
-and moved on past any match that starts before the cut (a key name stays with its
-value, a token with the control sequences inside it). A piece holds at most 64 000
-control sequences. Only a run of characters without whitespace can be too dense to cut:
-more than 128 000 control sequences, or any control sequence in a run over 4 Mi
-characters. Such a run is **not scanned and is not kept**: it is replaced whole by
-`[REDACTED:scan-limit]` (with the `hash` strategy `[REDACTED:scan-limit:sha256:…]`, the
-digest being of its length, with `drop` nothing), the whitespace around it stays, and the
-redaction proof carries a finding with the rule id `scan-limit`. Nothing past a limit is
-passed on unscanned. Coloured output with ordinary whitespace stays far below the limits;
-a long single line made of control sequences does not. A text built to be dense costs
-the capsule that one run, not the scan. The text of the result is still built in
-memory, so a changed text of N characters costs about N more while it is built. An
-artifact over 64 MiB is read in windows, as before.
+**Works today.** For a text that holds control sequences, what a scan keeps in memory and
+the work it does at one time do not grow with the size of the text. A text of up to
+128 000 characters is scanned as a whole. A longer one is scanned in pieces of at most
+1 Mi characters, each cut after whitespace and moved on past any match that starts before
+the cut (a key name stays with its value, a token with the control sequences inside it).
+A piece holds at most 64 000 control sequences. Only a run of characters without
+whitespace can be too dense to cut: more than 128 000 control sequences, or any control
+sequence in a run over 4 Mi characters. Such a run is **not scanned and is not kept**: it
+is replaced whole by `[REDACTED:scan-limit]` (with the `hash` strategy
+`[REDACTED:scan-limit:sha256:…]`, the digest being of its length, with `drop` nothing),
+the whitespace around it stays, and the redaction proof carries a finding with the rule id
+`scan-limit`. Nothing past a limit is passed on unscanned.
+
+The same holds for an AWS secret access key name followed by more than 4096 characters
+that can only be the gap (whitespace, quotes, `: = , -`, control sequences): what follows
+the name, the gap and the next word, is replaced by the same marker, so a long gap does not
+keep the value in clear. Up to 4096, the value is matched as usual.
+
+What is not bounded by these limits:
+
+- a run of non-whitespace without any control sequence (a base64 line, a minified JSON
+  document) is not cut, whatever its length: it is scanned whole, and what the scan holds
+  grows with the run (about one more copy of it) and its time with its length;
+- the text of the result is built in memory, so a changed text of N characters costs about
+  N more while it is built;
+- in a JSON or JSONL file scanned as text, the replaced run reaches to the nearest
+  whitespace on each side, so a line that holds one no longer parses. A structure scanned
+  string by string (`redact_json_strings`, the event payloads) replaces only the string.
+
+Coloured output with ordinary whitespace stays far below the limits; a long single line
+made of control sequences does not. An artifact over 64 MiB is read in windows, as before.
 
 ## Capsules written inside a framework call
 

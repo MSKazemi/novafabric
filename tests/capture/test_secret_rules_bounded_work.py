@@ -13,10 +13,13 @@ from __future__ import annotations
 import json
 import os
 import random
+import re
+import signal
 import string
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -174,6 +177,27 @@ def test_pieces_tile_the_text_and_hold_to_the_limits(small_limits: None, seed: i
     assert covered == len(text)
 
 
+@pytest.mark.parametrize("seed", range(6))
+def test_pieces_tile_a_text_with_refused_gaps(small_limits: None, seed: int) -> None:
+    rng = random.Random(900 + seed)
+    unit = rng.choice(["a\x1b[m ", "word ", "ab \x1b[0m\n"])
+    parts = []
+    for _ in range(rng.randrange(2, 5)):
+        parts.append(unit * rng.randrange(0, 700))
+        parts.append("aws_secret_access_key" + rng.choice([" ", "\n", "=", '"']) * (BOUND + rng.randrange(1, 600)))
+        parts.append(AWS_VALUE + rng.choice([" ", "\n", ""]))
+    text = "".join(parts) + unit * rng.randrange(0, 700)
+    covered = 0
+    refused = 0
+    for start, end, over in secrets._pieces(text):
+        assert start == covered and end > start
+        covered = end
+        if over and secrets._AWS_LONG_GAP.search(text, max(0, start - 21), end):
+            refused += 1
+    assert covered == len(text) and refused >= 2
+    assert AWS_VALUE not in redact_secrets_in_text(text)
+
+
 def test_a_text_up_to_the_small_limit_is_one_piece() -> None:
     text = "\x01" * secrets._SCAN_SMALL_CHARS
     assert list(secrets._pieces(text)) == [(0, len(text), False)]
@@ -280,8 +304,197 @@ def test_the_documented_limits_are_the_real_ones() -> None:
     assert secrets._SCAN_SEQUENCE_CAP == 64_000 and "64 000" in section
     assert secrets._SCAN_SEQUENCE_HARD == 128_000 and "more than 128 000 control sequences" in section
     assert secrets._SCAN_RUN_CHARS == 4 << 20 and "4 Mi" in section
-    assert secrets._SCAN_OVERLAP_CHARS == 16 * 1024 and "16 KiB" in doc
+    assert secrets._GAP_MAX == 4096 and "more than 4096 characters" in section
     assert "[REDACTED:scan-limit]" in section and secrets._SCAN_LIMIT_ID == "scan-limit"
+
+
+# -- the gap between an AWS key name and its value ----------------------------------
+
+AWS_VALUE = "Ab3dEf6hI/" * 4  # 40 characters, with a `/`: no other rule takes it
+NAME = "AWS_SECRET_ACCESS_KEY"
+BOUND = secrets._GAP_MAX
+
+
+@pytest.mark.parametrize("filler", [" ", "\n", "\t", "\r\n", " \n"])
+@pytest.mark.parametrize("gap", [BOUND - 1, BOUND, BOUND + 1, BOUND + 2, 20_000])
+def test_a_gap_up_to_the_bound_is_matched_and_a_longer_one_is_refused(
+    filler: str, gap: int
+) -> None:
+    """Small text, so no cut is involved: a bound that only stopped matching would leak here."""
+    text = f"export {NAME}" + (filler * gap)[:gap] + AWS_VALUE + " tail\n"
+    out = redact_secrets_in_text(text)
+    assert AWS_VALUE not in out and "Ab3dEf6hI" not in out
+    assert out.startswith(f"export {NAME}") and out.endswith(" tail\n")
+    if gap <= BOUND:
+        assert "[REDACTED:aws-secret-access-key]" in out and MARKER not in out
+    else:
+        assert MARKER in out and "[REDACTED:aws-secret-access-key]" not in out
+    assert scan_text_rule_ids(text)[-1:] == (["scan-limit"] if gap > BOUND else ["aws-secret-access-key"])
+
+
+def test_the_pattern_itself_does_not_reach_over_the_bound() -> None:
+    """A match is at most about three bounds long, so the overlap of a cut always holds it."""
+    pattern = re.compile(secrets._AWS_SECRET)
+    for filler in (" ", "\n"):
+        assert pattern.search(NAME + filler * BOUND + AWS_VALUE) is not None
+        assert pattern.search(NAME + filler * (BOUND + 1) + AWS_VALUE) is None
+    assert pattern.search(NAME + "=" * (BOUND + 1) + AWS_VALUE) is None
+    assert pattern.search(NAME + " " * BOUND + "=" + " " * BOUND + AWS_VALUE) is not None
+    assert 3 * BOUND + 100 < secrets._SCAN_OVERLAP_CHARS
+
+
+@pytest.mark.parametrize("separator", ["=", ":", '"', "\\", ", ", "- "])
+def test_a_gap_of_the_other_characters_is_refused_too(separator: str) -> None:
+    for text in (
+        f"{NAME}" + separator * (BOUND + 1) + AWS_VALUE + "\n",
+        f"{NAME}=" + " " * 3000 + separator * 1500 + AWS_VALUE + "\n",  # 4501 in all
+    ):
+        out = redact_secrets_in_text(text)
+        assert AWS_VALUE not in out and MARKER in out, repr(text[:60])
+
+
+def test_a_gap_made_longer_by_a_control_sequence_is_refused() -> None:
+    """The sequences count: a view without them would read the gap as short."""
+    for sequence in ("\x1b[0m", "\\u001b[1;31m", "\x1b]0;t\x07"):
+        half = " " * (BOUND // 2 + 100)
+        text = NAME + half + sequence + half + AWS_VALUE + " tail"
+        out = redact_secrets_in_text(text)
+        assert AWS_VALUE not in out, repr(sequence)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        NAME + "=\x1b[32m" + AWS_VALUE,
+        NAME + "\x1b[0m=" + AWS_VALUE,
+        "AWS_SECRET\x1b[0m_ACCESS_KEY=" + AWS_VALUE,
+        NAME + " \x1b[0m " + AWS_VALUE,
+        NAME + "\x1b[0m " + AWS_VALUE,
+        NAME + " " * 1000 + "\x1b[0m" + " " * 1000 + AWS_VALUE,
+        NAME + "\\u001b[0m = " + AWS_VALUE,
+    ],
+    ids=["after =", "before =", "in the name", "between spaces", "after the name", "long gap", "written"],
+)
+def test_a_sequence_in_the_key_name_or_the_gap_does_not_keep_the_value(text: str) -> None:
+    """A removal anywhere in the match involves it, not only one next to the value."""
+    out = redact_secrets_in_text(text)
+    assert AWS_VALUE not in out and "Ab3dEf6hI" not in out
+    assert "[REDACTED:aws-secret-access-key]" in out
+    assert scan_text_rule_ids(text) == ["aws-secret-access-key"]
+
+
+def test_the_value_after_a_refused_gap_is_not_the_only_thing_lost() -> None:
+    text = "before " + NAME + " " * (BOUND + 5) + "word and more\nnext line"
+    assert redact_secrets_in_text(text) == f"before {NAME}{MARKER} and more\nnext line"
+
+
+def test_two_names_each_with_a_long_gap_are_each_refused() -> None:
+    text = (f"{NAME}" + " " * 5000 + AWS_VALUE + "\nok\n") * 3
+    out = redact_secrets_in_text(text)
+    assert out == (f"{NAME}{MARKER}\nok\n") * 3
+
+
+@pytest.mark.parametrize("gap", [100, BOUND, BOUND + 1, 20_000, 70_000])
+def test_a_gap_across_a_cut_leaks_nothing(monkeypatch: pytest.MonkeyPatch, gap: int) -> None:
+    """The key name before the cut, the value after it, the cut inside the gap."""
+    monkeypatch.setattr(secrets, "_SCAN_PIECE_CHARS", 1 << 16)
+    monkeypatch.setattr(secrets, "_SCAN_SEQUENCE_CAP", 64_000)
+    monkeypatch.setattr(secrets, "_SCAN_SMALL_CHARS", 1 << 15)
+    fill = "log line number five with some ordinary words in it\n"
+    cut = 1 << 16
+    for offset in range(cut - gap - 30, cut + 30, max(1, (gap + 60) // 8)):
+        before = (fill * (max(offset, 0) // len(fill) + 1))[: max(offset, 0)]
+        text = before + NAME + " " * gap + AWS_VALUE + "\n" + fill * 400
+        pieces = list(secrets._pieces(text))
+        assert len(pieces) > 1
+        out = redact_secrets_in_text(text)
+        assert AWS_VALUE not in out and "Ab3dEf6hI" not in out, (gap, offset)
+
+
+@pytest.mark.parametrize("gap", [1 << 20, (1 << 20) + 7])
+def test_a_gap_of_a_piece_or_more_costs_one_refused_run(gap: int) -> None:
+    text = "w " * 5000 + NAME + "\n" * gap + AWS_VALUE + " tail\n"
+    out = redact_secrets_in_text(text)
+    assert AWS_VALUE not in out and out.endswith(f"{MARKER} tail\n") and out.startswith("w w")
+    assert len(out) < 11_000
+
+
+# -- linear time ---------------------------------------------------------------------
+
+
+class _Slow(Exception):
+    pass
+
+
+def _cpu(fn: object, text: str, limit: float = 30.0) -> float:
+    def alarm(*_: object) -> None:
+        raise _Slow(f"over {limit} s")
+
+    old = signal.signal(signal.SIGALRM, alarm)
+    signal.setitimer(signal.ITIMER_REAL, limit)
+    start = time.process_time()
+    try:
+        fn(text)  # type: ignore[operator]
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+    return time.process_time() - start
+
+
+_AWS_FAMILIES = {
+    "newlines": lambda n: NAME + "\n" * n,
+    "newline-dash": lambda n: NAME + "\n- " * (n // 3),
+    "space-newline": lambda n: NAME + " \n" * (n // 2),
+    "spaces": lambda n: NAME + " " * n,
+    "quotes": lambda n: NAME + '"' * n,
+    "many names": lambda n: (NAME + " ") * (n // 22),
+}
+
+
+@pytest.mark.parametrize("family", sorted(_AWS_FAMILIES))
+def test_the_aws_pattern_is_linear_in_the_gap(family: str) -> None:
+    """Quadratic before: a name and 160 000 newlines took 68 s; 8x the text is 64x the time."""
+    pattern = re.compile(secrets._AWS_SECRET)
+    times = {
+        n: min(_cpu(lambda t: list(pattern.finditer(t)), _AWS_FAMILIES[family](n)) for _ in range(2))
+        for n in (20_000, 160_000)
+    }
+    assert times[160_000] < 6, times
+    assert times[160_000] <= 24 * max(times[20_000], 0.02), times  # 8x is linear, 64x is not
+
+
+@pytest.mark.parametrize("family", sorted(_AWS_FAMILIES))
+def test_a_whole_call_is_linear_in_the_gap(family: str) -> None:
+    times = {
+        n: min(_cpu(redact_secrets_in_text, _AWS_FAMILIES[family](n)) for _ in range(2))
+        for n in (20_000, 160_000)
+    }
+    assert times[160_000] < 10, times
+    assert times[160_000] <= 24 * max(times[20_000], 0.05), times
+
+
+_PATTERN_FAMILIES = {
+    "spaces": lambda n: " " * n,
+    "newlines": lambda n: "\n" * n,
+    "alnum run": lambda n: "a" * n,
+    "hex run": lambda n: "0" * n + "g",
+    "sk-ant- repeated": lambda n: "sk-ant-" * (n // 7),
+    "ghp_ repeated": lambda n: "ghp_" * (n // 4),
+    "url starts": lambda n: "://a:" * (n // 5),
+    "url run": lambda n: "://u:" + "p" * n,
+    "escape run": lambda n: "://u:" + "\\u0041" * (n // 6),
+    "backslashes": lambda n: "\\" * n,
+}
+
+
+@pytest.mark.parametrize("rule_id", [str(r["id"]) for r in _RULES])
+def test_every_rule_pattern_is_linear_on_adversarial_text(rule_id: str) -> None:
+    rule = next(r for r in _RULES if str(r["id"]) == rule_id)
+    for name, make in _PATTERN_FAMILIES.items():
+        small = _cpu(lambda t: list(rule["pattern"].finditer(t)), make(20_000))
+        large = _cpu(lambda t: list(rule["pattern"].finditer(t)), make(160_000))
+        assert large < 5, (rule_id, name, large)
+        assert large <= 24 * max(small, 0.03), (rule_id, name, small, large)
 
 
 _PEAK = textwrap.dedent(
