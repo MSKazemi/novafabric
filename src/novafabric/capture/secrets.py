@@ -584,7 +584,11 @@ def _sequence_matches(text: str, rules: list[dict[str, Any]]) -> list[_Match]:
         reach = max(reach, span[1])
     out: list[_Match] = []
     for cluster in clusters:
-        if not any(span[3] for span in cluster):
+        # A cluster with no match of the view is left to the pass on the text as
+        # written. One with a view match is replaced here even when it touches no
+        # removal: a neighbour's replacement would change what its rule sees (a
+        # key that took the start of ``https`` leaves ``]://``, which is no URL).
+        if not any(span[2] < len(rules) for span in cluster):
             continue
         start = cluster[0][0]
         end = max(span[1] for span in cluster)

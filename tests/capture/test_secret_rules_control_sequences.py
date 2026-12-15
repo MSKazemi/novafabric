@@ -13,7 +13,10 @@ from __future__ import annotations
 import ast
 import io
 import json
+import random
 import re
+import signal
+import string
 import time
 from pathlib import Path
 
@@ -471,15 +474,24 @@ def test_large_artifact_with_a_split_value_behind_its_key_name(
 @pytest.mark.parametrize(
     "text",
     [
-        "\x1b]0;x" + "\\\n        " * 8 + "\n",
-        "printf '\\e]0;t \\\n" + "    word \\\n" * 9 + "'\n",
+        "\x1b]0;x" + "\\\n        " * 12 + "\n",
+        "printf '\\e]0;t \\\n" + "    word \\\n" * 12 + "'\n",
     ],
     ids=["raw", "shell-written"],
 )
 def test_unterminated_title_over_continued_lines_is_quick(text: str) -> None:
-    start = time.perf_counter()
-    redact_secrets_in_text(text)
-    assert time.perf_counter() - start < 5
+    # Exponential in the number of lines on the defect: an alarm ends the call,
+    # so a regression fails in seconds instead of running for an hour.
+    def too_slow(*_: object) -> None:
+        raise AssertionError("matching took more than 5 s")
+
+    previous = signal.signal(signal.SIGALRM, too_slow)
+    signal.setitimer(signal.ITIMER_REAL, 5)
+    try:
+        redact_secrets_in_text(text)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 @pytest.mark.parametrize("move", ["\x1b[1C", "\x1b[2D", "\x1b[21G", "\x1b[7;1H", "\x1b[3;9f"])
@@ -500,3 +512,67 @@ def test_cursor_movement_ends_a_shape_only_token(value: str) -> None:
     out = redact_secrets_in_text("key\x1b[1C" + split + "\x1b[20Gnext")
     _assert_gone(value, out)
     assert out.startswith("key\x1b[1C[REDACTED:") and out.endswith("\x1b[20Gnext")
+
+
+_FIRST = {
+    "anthropic": lambda r: "sk-ant-api03-" + r(40),
+    "openai": lambda r: "sk-proj-" + r(40),
+    "huggingface": lambda r: "hf_" + r(34),
+    "github": lambda r: "ghp_" + r(36),
+    "fine-grained": lambda r: "github_pat_" + r(40),
+    "novafabric": lambda r: "nvfk_" + r(8) + "_" + r(32),
+    "pinecone": lambda r: "pcsk_" + r(30),
+}
+
+
+@pytest.mark.parametrize(
+    ("text", "left"),
+    [
+        (
+            "key=sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789\x1b[0m"
+            "https://svc:" + PASSWORD + "@db.example/x",
+            PASSWORD,
+        ),
+        (
+            "sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789\x1b[0mAWS_SECRET_ACCESS_KEY="
+            + AWS_SECRET,
+            AWS_SECRET,
+        ),
+    ],
+    ids=["url", "aws-secret"],
+)
+def test_next_word_taken_by_a_key_match_is_still_redacted(text: str, left: str) -> None:
+    # The key's match runs on into the word after the sequence. What follows it
+    # must still be matched on its own, not left to a second pass that no longer
+    # sees its anchor.
+    for written in (text, json.dumps(text)):
+        redacted = redact_secrets_in_text(written)
+        assert left not in redacted
+        assert "AbCdEfGhIjKl" not in redacted
+        assert redact_secrets_in_text(redacted) == redacted
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_a_key_followed_by_an_anchored_secret_across_a_sequence(seed: int) -> None:
+    rng = random.Random(seed)
+    alphabet = string.ascii_letters + string.digits
+
+    def draw(n: int, chars: str = alphabet) -> str:
+        return "".join(rng.choice(chars) for _ in range(n))
+
+    separators = ["\x1b[0m", "\x1b[0m ", " \x1b[0m", "\x1b(B", "\x1b[m\x1b(B", "\x1b[1C", "\x1b[K",
+                  "\x1b]0;t\x07", "\\u001b[0m"]
+    for name, make in _FIRST.items():
+        for separator in separators:
+            key = make(draw)
+            password = "Pz" + draw(14)
+            aws = draw(40, alphabet + "/+")
+            for carrier, secret in (
+                (f"postgresql://svc:{password}@db.example:5432/x", password),
+                ("AWS_SECRET_ACCESS_KEY=" + aws, aws),
+            ):
+                text = "pre " + key + separator + carrier + " post"
+                redacted = redact_secrets_in_text(text)
+                assert secret not in redacted, (name, separator, redacted)
+                assert key not in redacted, (name, separator, redacted)
+                assert redacted.endswith(" post")
