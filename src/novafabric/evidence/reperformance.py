@@ -63,6 +63,10 @@ class ReperformanceAttestation(BaseModel):
         default_factory=lambda: {"name": "novafabric", "version": "unknown"}
     )
     notes: str | None = None
+    #: The comparison a ``semantic-match`` rests on (a ``mocked`` replay's fidelity checks),
+    #: so a verifier can read the evidence next to the verdict. Optional: records signed
+    #: before it existed carry none, and a consumer must then not read a match from them.
+    fidelity: dict[str, Any] | None = None
 
 
 def outcome_digest_of(result: ReplayResult) -> str:
@@ -182,6 +186,7 @@ def build_reperformance_attestation(
         match=match,
         replayer={"name": "novafabric", "version": replayer_version},
         notes=notes,
+        fidelity=_fidelity_facet(result),
     )
 
 

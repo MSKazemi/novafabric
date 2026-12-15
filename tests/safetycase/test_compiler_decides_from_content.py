@@ -143,17 +143,29 @@ def test_a_seal_that_does_not_verify_is_contested(tmp_path: Path) -> None:
 # ----------------------------------------------------------------- replay
 
 
-def _signed_replay(cap: Path, key_dir: Path, capsule_hash: str | None = None) -> Path:
+def _signed_replay(
+    cap: Path,
+    key_dir: Path,
+    capsule_hash: str | None = None,
+    *,
+    legacy_exact: bool = False,
+) -> Path:
+    """A signed record: a faithful mocked comparison, or (``legacy_exact``) the old eligibility one."""
     priv, pub = generate_keypair(key_dir)
+    fidelity = None if legacy_exact else {
+        "verdict": "faithful",
+        "checks": [["exit_code", True, 0, 0]],
+    }
     attestation = ReperformanceAttestation(
         run_id=RUN,
         capsule_hash=capsule_hash
         or hashlib.sha256((cap / "capsule.yaml").read_bytes()).hexdigest(),
         replayed_at="2026-10-24T00:00:00Z",
-        replay_mode="exact",
+        replay_mode="exact" if legacy_exact else "mocked",
         outcome_digest="d" * 64,
-        match="exact",
+        match="exact" if legacy_exact else "semantic-match",
         replayer={"name": "novafabric", "version": "test"},
+        fidelity=fidelity,
     )
     _write(cap / "attestations" / "reperformance.json",
            sign_reperformance(attestation, LocalSigner(priv)))
@@ -177,6 +189,16 @@ def test_a_replay_signed_by_the_trusted_key_is_supported(tmp_path: Path) -> None
     pub = _signed_replay(cap, tmp_path / "k")
     resolved = _resolve(cap, "replay_attestation", replay_public_keys=[pub.read_bytes()])
     assert resolved.state is BackingState.SUPPORTED
+
+
+def test_a_legacy_exact_replay_signed_by_the_trusted_key_is_not_support(tmp_path: Path) -> None:
+    """The signature verifies and the record is read, but an eligibility-only ``exact`` is no
+    equivalence evidence: the gate is the resolver, not signature verification."""
+    cap = _capsule(tmp_path)
+    pub = _signed_replay(cap, tmp_path / "k", legacy_exact=True)
+    resolved = _resolve(cap, "replay_attestation", replay_public_keys=[pub.read_bytes()])
+    assert resolved.state is BackingState.UNKNOWN
+    assert resolved.inference_override is None
 
 
 def test_a_replay_signed_by_another_key_is_unknown(tmp_path: Path) -> None:

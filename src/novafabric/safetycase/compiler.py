@@ -148,6 +148,25 @@ class _Resolved:
         self.inference_override = inference_override
 
 
+def _comparison_backs_match(predicate: dict[str, Any]) -> bool:
+    """True when a re-performance predicate carries the comparison its match verdict rests on.
+
+    Only a ``mocked`` replay compares anything (its fidelity checks, ADR-0321), so the
+    predicate must say ``mocked``, carry a ``faithful`` fidelity verdict, and list at least
+    one check, every one of which is equal. ``exact`` never qualifies: exact mode re-executes
+    nothing. The check list is read as recorded; the signer vouches for it.
+    """
+    if predicate.get("match") != "semantic-match" or predicate.get("replay_mode") != "mocked":
+        return False
+    fidelity = predicate.get("fidelity")
+    if not isinstance(fidelity, dict) or fidelity.get("verdict") != "faithful":
+        return False
+    checks = fidelity.get("checks")
+    if not isinstance(checks, list) or not checks:
+        return False
+    return all(isinstance(c, list) and len(c) >= 2 and c[1] is True for c in checks)
+
+
 class SafetyCaseCompiler:
     """Assemble a safety case from a capsule directory and a template."""
 
@@ -446,10 +465,16 @@ class SafetyCaseCompiler:
             )
         predicate = statement.get("predicate")
         match = str(predicate.get("match", "")) if isinstance(predicate, dict) else ""
-        if match == "exact":
-            return _Resolved(ev, BackingState.SUPPORTED, inference_override=InferenceType.DEDUCTIVE)
-        if match == "semantic-match":
-            return _Resolved(ev, BackingState.SUPPORTED, inference_override=InferenceType.INDUCTIVE)
+        if match in ("exact", "semantic-match"):
+            # A verdict that says outputs matched needs the comparison it rests on. Records
+            # that carry none (every ``exact``, and ``semantic-match`` signed before the
+            # comparison was recorded) stay readable but neither support nor contest the
+            # claim: their signature is fine, they are just not equivalence evidence.
+            if isinstance(predicate, dict) and _comparison_backs_match(predicate):
+                return _Resolved(
+                    ev, BackingState.SUPPORTED, inference_override=InferenceType.INDUCTIVE
+                )
+            return _Resolved(ev, BackingState.UNKNOWN)
         if match == "not-compared":
             # The replay completed but compared no output with the recording: it neither
             # supports nor contests the claim.
