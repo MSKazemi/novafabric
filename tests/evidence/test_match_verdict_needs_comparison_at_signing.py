@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from _fidelity_blocks import agreeing_rows, real_faithful_block
+from _bound_pair import bound_pair, faithful_result
+from _fidelity_blocks import agreeing_rows, bound, real_faithful_block
 from _measured_pair import capsule_hash, capsule_pair
 
 from novafabric.evidence.comparison_support import comparison_backs_match
@@ -32,6 +33,25 @@ from novafabric.evidence.replay_attestation import (
 from novafabric.evidence.signing import LocalSigner, generate_keypair
 
 _D = "d" * 64
+_BOUND = {"match": "semantic-match", "replay_mode": "mocked", "run_id": "run", "capsule_hash": _D}
+
+
+def _facet(block: dict[str, Any]) -> dict[str, Any]:
+    from novafabric.evidence.reperformance import _fidelity_facet
+    facet = _fidelity_facet(faithful_result(block))
+    assert facet is not None
+    return facet
+
+
+def _backed(tmp_path: Path, block: dict[str, Any] | None = None):
+    """A semantic-match built from a real original and replay capsule, and the replay capsule."""
+    original, replay = bound_pair(tmp_path)
+    from novafabric.evidence.reperformance import build_reperformance_attestation
+
+    result = faithful_result(block) if block is not None else faithful_result()
+    built = build_reperformance_attestation(original, result, replay_capsule=replay)
+    assert built.match == "semantic-match"
+    return built, replay
 
 
 @pytest.fixture()
@@ -78,9 +98,11 @@ def _cert(match: str, mode: str = "mocked", fidelity: Any = None, cls: str = "NO
 @pytest.mark.parametrize(
     ("predicate", "expected"),
     [
-        ({"match": "semantic-match", "replay_mode": "mocked", "fidelity": _agreeing()}, True),
+        ({"match": "semantic-match", "replay_mode": "mocked", "fidelity": _agreeing()}, False),
+        ({**_BOUND, "fidelity": bound(_agreeing(), run_id="run", capsule_hash=_D)}, True),
         (
-            {"match": "semantic-match", "replay_mode": "mocked", "fidelity": real_faithful_block()},
+            {**_BOUND,
+             "fidelity": bound(_facet(real_faithful_block()), run_id="run", capsule_hash=_D)},
             True,
         ),
         ({"match": "exact", "replay_mode": "mocked", "fidelity": _agreeing()}, False),
@@ -123,8 +145,6 @@ def test_sign_reperformance_refuses_a_match_without_its_comparison(
 @pytest.mark.parametrize(
     "attestation",
     [
-        pytest.param(_base("semantic-match", "mocked", _agreeing()), id="backed-semantic-match"),
-        pytest.param(_base("semantic-match", "mocked", real_faithful_block()), id="real-block"),
         pytest.param(_base("mismatch", "mocked"), id="mismatch"),
         pytest.param(_base("not-compared", "exact"), id="not-compared"),
     ],
@@ -133,6 +153,13 @@ def test_sign_reperformance_signs_what_it_can_stand_behind(
     attestation: ReperformanceAttestation, signer: LocalSigner
 ) -> None:
     assert sign_reperformance(attestation, signer)["signatures"]
+
+
+def test_sign_reperformance_signs_a_bound_semantic_match(
+    tmp_path: Path, signer: LocalSigner
+) -> None:
+    built, replay = _backed(tmp_path)
+    assert sign_reperformance(built, signer, replay_capsule=replay)["signatures"]
 
 
 # --- attest_replay -------------------------------------------------------------------
@@ -156,13 +183,20 @@ def test_attest_replay_refuses_a_match_without_its_comparison(
         attest_replay(certificate, signer)
 
 
-def test_attest_replay_signs_a_backed_semantic_match(signer: LocalSigner) -> None:
-    envelope = attest_replay(_cert("semantic-match", "mocked", _agreeing()), signer)
-    assert envelope["signatures"]
+def test_attest_replay_signs_a_backed_semantic_match(tmp_path: Path, signer: LocalSigner) -> None:
+    built, replay = _backed(tmp_path)
+    certificate = from_reperformance(
+        built, determinism_class="NON_DETERMINISTIC", pinned=_pinned()
+    )
+    assert attest_replay(certificate, signer, replay_capsule=replay)["signatures"]
 
 
-def test_the_certificate_carries_the_comparison_of_its_base_record() -> None:
-    assert _cert("semantic-match", "mocked", _agreeing()).fidelity == _agreeing()
+def test_the_certificate_carries_the_comparison_of_its_base_record(tmp_path: Path) -> None:
+    built, _ = _backed(tmp_path)
+    certificate = from_reperformance(
+        built, determinism_class="NON_DETERMINISTIC", pinned=_pinned()
+    )
+    assert certificate.fidelity == built.fidelity
 
 
 def test_attest_replay_signs_exact_only_for_a_measured_bit_exact(
@@ -188,7 +222,7 @@ def test_attest_replay_signs_exact_only_for_a_measured_bit_exact(
 
 
 def test_a_signed_comparison_block_validates_against_the_schema_and_its_limits(
-    signer: LocalSigner,
+    tmp_path: Path,
 ) -> None:
     import json as _json
 
@@ -199,7 +233,10 @@ def test_a_signed_comparison_block_validates_against_the_schema_and_its_limits(
         .read_text()
     )
     validator = Draft202012Validator(schema)
-    record = _cert("semantic-match", "mocked", _agreeing()).to_record()
+    built, _ = _backed(tmp_path)
+    record = from_reperformance(
+        built, determinism_class="NON_DETERMINISTIC", pinned=_pinned()
+    ).to_record()
     assert not list(validator.iter_errors(record))
     too_many = {"verdict": "faithful", "checks": [["c", True, 1, 1]] * 65}
     over = {**record, "fidelity": too_many}

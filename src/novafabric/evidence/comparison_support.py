@@ -25,8 +25,17 @@ signed record stores and the mapping a replay result carries.
 
 from __future__ import annotations
 
+import hashlib
+from pathlib import Path
 from typing import Any
 
+from novafabric.capture.finalize import evidence_digests
+from novafabric.evidence.measured_outcome import (
+    MAX_MANIFEST_BYTES,
+    UnsupportedEquivalenceError,
+    _manifest,
+    _read,
+)
 from novafabric.replay import _fidelity
 from novafabric.replay._fidelity import ADVISORY_CHECKS, REQUIRED_CHECKS, VERDICT_FAITHFUL
 
@@ -55,18 +64,31 @@ def _row(check: Any) -> tuple[str, Any, Any, Any] | None:
     return None
 
 
-def fidelity_backs_match(fidelity: Any) -> bool:
-    """True when *fidelity* is a faithful comparison with the required checks agreeing."""
-    if not isinstance(fidelity, dict) or fidelity.get("verdict") != VERDICT_FAITHFUL:
-        return False
+def _rows(fidelity: Any) -> list[tuple[str, Any, Any, Any]] | None:
+    """The checks of a fidelity block as ``(name, equal, recorded, replayed)``, or ``None``."""
+    if not isinstance(fidelity, dict):
+        return None
     checks = fidelity.get("checks")
     if not isinstance(checks, list) or not checks or len(checks) > MAX_CHECKS:
-        return False
+        return None
     rows = [_row(c) for c in checks]
-    if any(r is None for r in rows):
+    return None if any(r is None for r in rows) else [r for r in rows if r is not None]
+
+
+def covered_scope(fidelity: Any) -> list[str] | None:
+    """The checks a faithful verdict rests on: every non-advisory check that compared and agreed."""
+    rows = _rows(fidelity)
+    if rows is None:
+        return None
+    return sorted(n for n, equal, _, _ in rows if n not in ADVISORY_CHECKS and equal is True)
+
+
+def _checks_agree(fidelity: Any) -> bool:
+    rows = _rows(fidelity)
+    if rows is None or fidelity.get("verdict") != VERDICT_FAITHFUL:
         return False
     seen: dict[str, tuple[Any, Any, Any]] = {}
-    for name, equal, recorded, replayed in (r for r in rows if r is not None):
+    for name, equal, recorded, replayed in rows:
         if name in ADVISORY_CHECKS:
             continue
         if equal is False:
@@ -77,9 +99,43 @@ def fidelity_backs_match(fidelity: Any) -> bool:
             return False
         if seen[name][0] is not True and not (seen[name][0] is None and name in _MAY_BE_UNCOMPUTED):
             return False
-    return all(
-        seen[name][1] is not None and seen[name][2] is not None for name in MUST_AGREE
-    )
+    return all(seen[name][1] is not None and seen[name][2] is not None for name in MUST_AGREE)
+
+
+def _text(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def binding_backs_comparison(fidelity: Any, run_id: Any, capsule_hash: Any) -> bool:
+    """True when the block's binding names this run and its capsule, and its scope is what the
+    rows show.
+
+    The binding carries the original and replay run ids, the SHA-256 of each ``capsule.yaml``,
+    the replay mode and the scope (the checks the verdict covers). ``run_id`` and
+    ``capsule_hash`` are the ones the record itself attests; a binding to other capsules does
+    not back it.
+    """
+    binding = fidelity.get("binding") if isinstance(fidelity, dict) else None
+    if not isinstance(binding, dict):
+        return False
+    original_run = _text(binding.get("original_run_id"))
+    replay_run = _text(binding.get("replay_run_id"))
+    original_sha = _text(binding.get("original_capsule_sha256"))
+    replay_sha = _text(binding.get("replay_capsule_sha256"))
+    if None in (original_run, replay_run, original_sha, replay_sha):
+        return False
+    if original_run == replay_run or binding.get("replay_mode") != "mocked":
+        return False
+    if original_run != run_id:
+        return False
+    if not isinstance(capsule_hash, str) or original_sha != capsule_hash.removeprefix("sha256:"):
+        return False
+    return binding.get("scope") == covered_scope(fidelity)
+
+
+def fidelity_backs_match(fidelity: Any, *, run_id: Any = None, capsule_hash: Any = None) -> bool:
+    """True when *fidelity* is a faithful, complete, bound comparison of this run."""
+    return _checks_agree(fidelity) and binding_backs_comparison(fidelity, run_id, capsule_hash)
 
 
 def comparison_backs_match(predicate: dict[str, Any]) -> bool:
@@ -87,5 +143,97 @@ def comparison_backs_match(predicate: dict[str, Any]) -> bool:
     return (
         predicate.get("match") == "semantic-match"
         and predicate.get("replay_mode") == "mocked"
-        and fidelity_backs_match(predicate.get("fidelity"))
+        and fidelity_backs_match(
+            predicate.get("fidelity"),
+            run_id=predicate.get("run_id"),
+            capsule_hash=predicate.get("capsule_hash"),
+        )
     )
+
+
+# --- deriving and re-deriving the binding from the capsules ----------------------------
+
+
+def _capsule_identity(capsule: Path, role: str) -> tuple[dict[str, Any], str]:
+    """``(manifest, sha256 of capsule.yaml)`` of *capsule*; raises UnsupportedEquivalenceError."""
+    raw = _read(capsule, "capsule.yaml", max_bytes=MAX_MANIFEST_BYTES)
+    manifest = _manifest(capsule, role)
+    return manifest, hashlib.sha256(raw).hexdigest()
+
+
+def _evidence_problems(replay_capsule: Path, manifest: dict[str, Any]) -> list[str]:
+    """Problems with the replay capsule's own record of its evidence files."""
+    recorded = manifest.get("evidence_digests")
+    if not isinstance(recorded, dict) or not recorded:
+        return ["the replay capsule's manifest names no evidence digests; its files are not bound"]
+    current = evidence_digests(replay_capsule)
+    changed = sorted(
+        rel
+        for rel, entry in recorded.items()
+        if not isinstance(entry, dict)
+        or not isinstance(current.get(rel), dict)
+        or current[rel].get("sha256") != entry.get("sha256")
+    )
+    if changed:
+        names = ", ".join(changed[:5])
+        return [f"the replay capsule's files changed after they were recorded: {names}"]
+    return []
+
+
+def derive_binding(
+    original_capsule: Path, replay_capsule: Path, fidelity: dict[str, Any]
+) -> tuple[dict[str, Any] | None, str | None]:
+    """The binding of *fidelity* to the two capsules, or ``(None, why it cannot be made)``.
+
+    The replay capsule must name this original and say ``mocked``, and its evidence files must
+    still match the digests its manifest records. Never raises.
+    """
+    try:
+        original, original_sha = _capsule_identity(original_capsule, "original")
+        replay, replay_sha = _capsule_identity(replay_capsule, "replay")
+    except UnsupportedEquivalenceError as exc:
+        return None, str(exc)
+    run_id, replay_run = original.get("run_id"), replay.get("run_id")
+    if not isinstance(run_id, str) or not isinstance(replay_run, str) or not replay_run:
+        return None, "a capsule has no run_id"
+    if replay.get("replay_of_run_id") != run_id or replay.get("replay_mode") != "mocked":
+        return None, "the replay capsule is not a mocked replay of this original run"
+    if replay_run == run_id:
+        return None, "the replay capsule is the original run itself"
+    problems = _evidence_problems(replay_capsule, replay)
+    scope = covered_scope(fidelity)
+    if problems or scope is None:
+        return None, problems[0] if problems else "the fidelity block lists no usable checks"
+    return {
+        "original_run_id": run_id,
+        "original_capsule_sha256": original_sha,
+        "replay_run_id": replay_run,
+        "replay_capsule_sha256": replay_sha,
+        "replay_mode": "mocked",
+        "scope": scope,
+    }, None
+
+
+def binding_problems(predicate: dict[str, Any], replay_capsule: Path | None) -> list[str]:
+    """Why the record's binding does not match *replay_capsule* (empty when it matches)."""
+    if replay_capsule is None:
+        return ["the signer needs the replay capsule to check the comparison's binding against"]
+    fidelity = predicate.get("fidelity")
+    binding = fidelity.get("binding") if isinstance(fidelity, dict) else None
+    if not isinstance(binding, dict):
+        return ["the record carries no binding of its comparison to the capsules"]
+    try:
+        replay, replay_sha = _capsule_identity(replay_capsule, "replay")
+    except UnsupportedEquivalenceError as exc:
+        return [str(exc)]
+    problems = _evidence_problems(replay_capsule, replay)
+    expected = {
+        "replay_run_id": replay.get("run_id"),
+        "replay_capsule_sha256": replay_sha,
+        "replay_mode": replay.get("replay_mode"),
+    }
+    if replay.get("replay_of_run_id") != predicate.get("run_id"):
+        problems.append("the replay capsule does not name the run this record attests")
+    if any(binding.get(k) != v for k, v in expected.items()):
+        problems.append("the recorded binding does not match the replay capsule")
+    return problems

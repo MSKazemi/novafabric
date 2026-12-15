@@ -55,3 +55,22 @@ def agreeing_rows() -> dict[str, Any]:
         "verdict": "faithful",
         "checks": [[c.name, c.equal, c.recorded, c.replayed] for c in required_checks()],
     }
+
+
+def bound(
+    fidelity: dict[str, Any], *, run_id: str, capsule_hash: str, **changes: Any
+) -> dict[str, Any]:
+    """*fidelity* with the binding a signed record carries: the original run and capsule it
+    was computed for, a replay capsule, and the scope its rows show."""
+    from novafabric.evidence.comparison_support import covered_scope
+
+    binding = {
+        "original_run_id": run_id,
+        "original_capsule_sha256": capsule_hash.removeprefix("sha256:"),
+        "replay_run_id": f"replay-of-{run_id}",
+        "replay_capsule_sha256": "ee" * 32,
+        "replay_mode": "mocked",
+        "scope": covered_scope(fidelity),
+    }
+    binding.update(changes)
+    return {**fidelity, "binding": binding}

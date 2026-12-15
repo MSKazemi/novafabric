@@ -86,9 +86,22 @@
               {"anyOf": [{"type": "string", "maxLength": 512}, {"not": {"type": "string"}}]}
             ]
           }
+        },
+        "binding": {
+          "type": "object",
+          "properties": {
+            "original_run_id": {"type": "string", "maxLength": 128},
+            "original_capsule_sha256": {"type": "string", "maxLength": 128},
+            "replay_run_id": {"type": "string", "maxLength": 128},
+            "replay_capsule_sha256": {"type": "string", "maxLength": 128},
+            "replay_mode": {"type": "string", "maxLength": 32},
+            "scope": {"type": "array", "maxItems": 64, "items": {"type": "string", "maxLength": 128}}
+          },
+          "description": "The identities the comparison was computed from: the original and replay run ids, the SHA-256 of each capsule.yaml, the replay mode and the checks the verdict covers. A semantic-match is not signed without it, and a consumer reads a comparison without a binding that names the attested run and capsule as carrying no comparison. Optional so records signed before this field existed stay valid.",
+          "additionalProperties": true
         }
       },
-      "description": "The fidelity comparison of a mocked replay that a match of semantic-match rests on: its verdict and one row [name, equal, recorded, replayed] per check. Optional so records signed before this field existed stay valid; a match of exact or semantic-match without the comparison it rests on is not signed, and a consumer reads one that lacks it as carrying no comparison. At most 64 checks are recorded; a longer block is not recorded and the verdict is not-compared.",
+      "description": "The fidelity comparison of a mocked replay that a match of semantic-match rests on: its verdict, one row [name, equal, recorded, replayed] per check and the binding of the comparison to the original and replay capsules. Optional so records signed before this field existed stay valid; a match of exact or semantic-match without the comparison it rests on is not signed, and a consumer reads one that lacks it as carrying no comparison. At most 64 checks are recorded; a longer block is not recorded and the verdict is not-compared.",
       "additionalProperties": true
     },
     "input_authorization": {

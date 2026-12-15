@@ -74,12 +74,34 @@ class _FakeEngine:
 
     status = "success"
     fidelity: dict | None = None
+    #: Write the mocked replay capsule a real replay leaves at ``<base_dir>/<replay_id>``.
+    write_replay_capsule = False
 
     def __init__(self, *, capsule_dir: Path, flags: object, base_dir: Path) -> None:
         self._capsule_dir = capsule_dir
+        self._base_dir = base_dir
         self._mode = getattr(flags, "mode", "mocked")
 
+    def _write_capsule(self, replay_id: str) -> None:
+        import yaml
+
+        from novafabric.capture.finalize import evidence_digests
+
+        replay = self._base_dir / replay_id
+        (replay / "outputs").mkdir(parents=True)
+        (replay / "outputs" / "stdout.txt").write_bytes(b"ok\n")
+        manifest = {
+            "run_id": replay_id,
+            "replay_mode": "mocked",
+            "replay_of_run_id": self._capsule_dir.name,
+            "exit_code": 0,
+        }
+        manifest["evidence_digests"] = evidence_digests(replay)
+        (replay / "capsule.yaml").write_text(yaml.safe_dump(manifest))
+
     def run(self) -> ReplayResult:
+        if self.write_replay_capsule:
+            self._write_capsule("rp-b2")
         return ReplayResult(
             replay_id="rp-b2",
             replay_of_run_id=self._capsule_dir.name,
@@ -233,16 +255,33 @@ def test_a_faithful_mocked_replay_signs_its_comparison_and_certifies(
     from _fidelity_blocks import real_faithful_block
 
     fake_engine.fidelity = real_faithful_block()
+    fake_engine.write_replay_capsule = True
     out = tmp_path / "reperformance.intoto.json"
     res = _invoke(_capsule(tmp_path, pinned=True), keys[0], out, "--certify")
     assert res.exit_code == 0, res.output
     base = _predicate_of(out)
     assert base["match"] == "semantic-match"
     assert base["fidelity"]["verdict"] == "faithful"
+    assert base["fidelity"]["binding"]["replay_run_id"] == "rp-b2"
     cert = _predicate_of(tmp_path / "replay-attestation-run-b2.intoto.json")
     assert cert["match"] == "semantic-match"
     assert cert["fidelity"] == base["fidelity"]
     assert cert["determinism_class"] == "NON_DETERMINISTIC"
+
+
+def test_a_faithful_comparison_with_no_replay_capsule_signs_not_compared(
+    tmp_path: Path, fake_engine: type[_FakeEngine], keys: tuple[Path, Path]
+) -> None:
+    from _fidelity_blocks import real_faithful_block
+
+    fake_engine.fidelity = real_faithful_block()
+    out = tmp_path / "reperformance.intoto.json"
+    res = _invoke(_capsule(tmp_path), keys[0], out)
+    assert res.exit_code == 0, res.output
+    base = _predicate_of(out)
+    assert base["match"] == "not-compared"
+    assert "not bound to a replay capsule" in base["notes"]
+    assert "binding" not in (base["fidelity"] or {})
 
 
 def test_a_faithful_mocked_replay_with_no_agreeing_checks_signs_not_compared(

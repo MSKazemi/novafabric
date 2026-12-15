@@ -288,11 +288,20 @@ def evidence_attest_replay_cmd(
     flags = ReplayFlags(mode=mode.value, output_dir=base)
     result = ReplayEngine(capsule_dir=capsule_dir, flags=flags, base_dir=base).run()
     try:
-        attestation = build_reperformance_attestation(capsule_dir, result)
+        replay_capsule: Path | None = base / result.replay_id
+        if replay_capsule is not None and not (replay_capsule / "capsule.yaml").is_file():
+            replay_capsule = None
+        attestation = build_reperformance_attestation(
+            capsule_dir, result, replay_capsule=replay_capsule
+        )
     except (NotAttestableError, CapsuleManifestMissingError) as exc:
         console.print(f"[red]✗[/red] {safe(exc)} — nothing was signed.")
         raise typer.Exit(code=1) from exc
-    envelope = sign_reperformance(attestation, signer)
+    try:
+        envelope = sign_reperformance(attestation, signer, replay_capsule=replay_capsule)
+    except NotAttestableError as exc:
+        console.print(f"[red]✗[/red] {safe(exc)} — nothing was signed.")
+        raise typer.Exit(code=1) from exc
     path = output or Path(f"reperformance-{capsule_dir.name}.intoto.json")
     _write_output(path, json.dumps(envelope, indent=2) + "\n")
     console.print(
@@ -301,7 +310,9 @@ def evidence_attest_replay_cmd(
     )
     checkpoint = _anchor_attestation(capsule_dir, path, signer) if anchor else None
     if certify:
-        _certify_attestation(capsule_dir, attestation, signer, path, checkpoint)
+        _certify_attestation(
+            capsule_dir, attestation, signer, path, checkpoint, replay_capsule=replay_capsule
+        )
     if attestation.match == "mismatch":
         raise typer.Exit(code=2)
 
@@ -358,6 +369,7 @@ def _certify_attestation(
     signer: LocalSigner,
     attestation_path: Path,
     checkpoint: "CheckpointRecord | None",
+    replay_capsule: Path | None = None,
 ) -> None:
     """Emit the DSSE-signed determinism certificate (ADR-0094 B).
 
@@ -399,7 +411,7 @@ def _certify_attestation(
         ledger_ref=ledger_ref,
         reasons=reasons or None,
     )
-    cert_envelope = attest_replay(certificate, signer)
+    cert_envelope = attest_replay(certificate, signer, replay_capsule=replay_capsule)
     cert_path = (
         attestation_path.parent
         / f"replay-attestation-{capsule_dir.name}.intoto.json"

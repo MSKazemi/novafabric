@@ -77,8 +77,11 @@ def test_a_real_faithful_replay_is_attested_with_a_comparison_that_backs_it(
     replay = _result_from(replay_dir)
     assert replay.fidelity and replay.fidelity["verdict"] == "faithful", (result.output, replay)
 
-    attestation = build_reperformance_attestation(capsule, replay)
+    attestation = build_reperformance_attestation(capsule, replay, replay_capsule=replay_dir)
     assert attestation.match == "semantic-match"
     assert comparison_backs_match(attestation.model_dump())
     priv, _ = generate_keypair(tmp_path / "keys")
-    assert sign_reperformance(attestation, LocalSigner(priv))["signatures"]
+    assert attestation.notes is None or "not bound" not in attestation.notes
+    assert sign_reperformance(attestation, LocalSigner(priv), replay_capsule=replay_dir)[
+        "signatures"
+    ]

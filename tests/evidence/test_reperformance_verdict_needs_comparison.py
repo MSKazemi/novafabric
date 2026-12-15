@@ -15,7 +15,9 @@ from typing import Any
 import pytest
 from _fidelity_blocks import real_faithful_block, required_checks
 
-from novafabric.evidence.reperformance import outcome_digest_of, verdict_for
+from novafabric.evidence.comparison_support import covered_scope
+from novafabric.evidence.reperformance import _fidelity_facet, outcome_digest_of
+from novafabric.evidence.reperformance import verdict_for as _verdict_for
 from novafabric.replay._result import ReplayResult
 
 
@@ -35,6 +37,22 @@ def _result(
         exact_eligible=True if mode == "exact" else None,
         fidelity=fidelity,
     )
+
+
+def verdict_for(result: ReplayResult, *, bound: bool = True) -> str:
+    """The verdict with the binding the builder derives from two real capsules (or none)."""
+    facet = _fidelity_facet(result)
+    if not bound or facet is None:
+        return _verdict_for(result)
+    binding = {
+        "original_run_id": result.replay_of_run_id,
+        "original_capsule_sha256": "ab" * 32,
+        "replay_run_id": result.replay_id,
+        "replay_capsule_sha256": "cd" * 32,
+        "replay_mode": "mocked",
+        "scope": covered_scope(facet),
+    }
+    return _verdict_for(result, binding=binding)
 
 
 def _fidelity(verdict: str, **checks: Any) -> dict[str, Any]:
@@ -105,6 +123,11 @@ def test_a_mocked_replay_is_judged_by_its_fidelity_comparison(
     fidelity: dict[str, Any] | None, expected: str
 ) -> None:
     assert verdict_for(_result(fidelity=fidelity)) == expected
+
+
+def test_a_faithful_comparison_with_no_binding_is_not_a_match() -> None:
+    assert verdict_for(_result(fidelity=_AGREEING), bound=False) == "not-compared"
+    assert verdict_for(_result(fidelity=_AGREEING)) == "semantic-match"
 
 
 def test_a_replay_that_did_not_succeed_is_still_a_mismatch() -> None:

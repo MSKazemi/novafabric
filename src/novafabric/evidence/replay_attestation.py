@@ -49,7 +49,7 @@ from pydantic import BaseModel, Field
 
 from novafabric._capsule_fs import read_required_capsule_member
 from novafabric.capture.record_roles import read_logical_model_calls
-from novafabric.evidence.comparison_support import comparison_backs_match
+from novafabric.evidence.comparison_support import binding_problems, comparison_backs_match
 from novafabric.evidence.intoto import dsse_sign, make_intoto_statement
 from novafabric.evidence.measured_outcome import (
     MeasuredComparison,
@@ -550,13 +550,15 @@ def check_claim_is_backed(
         UnsupportedEquivalenceError: the class is stronger than the evidence.
     """
     problems: list[str] = []
-    if attestation.match == "semantic-match" and not comparison_backs_match(
-        attestation.model_dump()
-    ):
-        problems.append(
-            "match 'semantic-match' needs the fidelity comparison it rests on, and this "
-            "record carries none that shows the outputs agreed"
-        )
+    if attestation.match == "semantic-match":
+        record = attestation.model_dump()
+        if not comparison_backs_match(record):
+            problems.append(
+                "match 'semantic-match' needs the fidelity comparison it rests on, and this "
+                "record carries none that shows the outputs agreed for this run"
+            )
+        else:
+            problems += binding_problems(record, replay_capsule)
     if attestation.match == "exact" and attestation.determinism_class != "BIT_EXACT":
         problems.append(
             "match 'exact' needs a measured, backed BIT_EXACT comparison; this record's "
