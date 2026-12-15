@@ -38,7 +38,8 @@
       "required": ["name", "version"],
       "properties": {
         "name": {"type": "string", "description": "Producing tool, e.g. 'novafabric'."},
-        "version": {"type": "string", "description": "Producer version."}
+        "version": {"type": "string", "description": "Producer version."},
+        "replay_rules": {"type": "string", "description": "Which rule counted replay attestations when the case was compiled. Absent in a case compiled before replay claims were checked against a comparison; such a case is read as not re-checked."}
       }
     },
     "template_id": {

@@ -13469,9 +13469,19 @@ Re-verify a safety case against the capsule it was built from:
   its strategy, and an unknown `template_id` fails.
 - **subject** — `subject.capsule_hash` must be the SHA-256 of the capsule's `capsule.yaml` now,
   and a capsule directory named by a run ULID must be among `subject.run_ids` (exit `6`).
+- **replay claims** — a claim stored SUPPORTED on a replay attestation is re-judged from the
+  attestation file with the rule the compiler uses (a measured, bound comparison for an
+  equivalence claim; an exact-mode attestation also meets an eligibility claim). No key is
+  needed: the signature was checked when the case was compiled and the file's digest is
+  re-checked above. A case compiled before that rule can hold one the file does not back; it is
+  reported as **stale**, not tampered: the case is intact and should be rebuilt (exit `7`).
 
 Releases up to v0.107.0 checked none of the subject, accepted dangling references, and hashed
 any path the case named, so a case built for one capsule verified against another.
+
+Exit `7` is not a verification failure of the case's integrity: the hash, artifacts, references
+and subject all verify, and the finding names the claim and why its attestation no longer backs
+it. Rebuild with `nova safety-case build`.
 
 Exit `1` means the capsule or the case file could not be used: missing, not a regular file (a
 directory or FIFO is refused before it is opened), unreadable, not UTF-8, not JSON, or not a
@@ -13488,7 +13498,12 @@ Render a safety case as JSON, Markdown, or a regulatory safety-case document
 ADR-0095) binds to the same 15 EU AI Act Annex IV element ids as
 `compliance/export/annex_iv_mapping.yaml`; `nist-rmf` renders the NIST AI RMF view.
 Honesty is structural: a CONTESTED claim renders its reason, an UNSUPPORTED claim is never
-laundered to "compliant", and a not-quantified residual risk is never fabricated.
+laundered to "compliant", and a not-quantified residual risk is never fabricated. A case
+compiled before replay claims were checked against a comparison (its `created_by` carries no
+`replay_rules`) is read as not re-checked: the Markdown, Annex IV and NIST exports show a claim
+it holds as SUPPORTED on a replay attestation, and the claims that rest on it, as UNKNOWN with a
+"stale" note, and a notice goes to stderr; the `json` export is the stored record. Rebuild the
+case to get the current states.
 
 ```bash
 nova safety-case export case.json --format markdown

@@ -23,9 +23,14 @@ from novafabric.compliance.export.safety_case import render_safety_case
 from novafabric.safetycase.compiler import NotACapsuleError, SafetyCaseCompiler
 from novafabric.safetycase.models import SafetyCase
 from novafabric.safetycase.templates import KNOWN_TEMPLATE_IDS, TemplateError
-from novafabric.safetycase.verifier import verify_exit_code, verify_safety_case
+from novafabric.safetycase.verifier import (
+    unchecked_replay_claims,
+    verify_exit_code,
+    verify_safety_case,
+)
 
 console = Console()
+err_console = Console(stderr=True)
 
 safety_case_app = typer.Typer(
     help=(
@@ -180,7 +185,10 @@ def verify_cmd(
 
     Exit codes: 0 OK; 1 the capsule or case file is missing, unreadable or not a
     safety case; 3 case_hash mismatch; 4 artifact failure; 5 I1 violation;
-    6 the case describes another capsule (or the capsule changed since).
+    6 the case describes another capsule (or the capsule changed since);
+    7 the case is intact but holds a replay claim its attestation no longer backs
+    (stale, not tampered: it was compiled before replay claims were checked against
+    the comparison evidence; rebuild it).
 
     \b
     Examples:
@@ -222,6 +230,14 @@ def export_cmd(
       nova safety-case export safety-case.json --format json -o case.json
     """
     case = _load_case(case_file)
+    stale = unchecked_replay_claims(case)
+    if stale:
+        err_console.print(
+            f"[yellow]Stale replay claim(s): {', '.join(sorted(stale))}.[/yellow] "
+            "This case was compiled before replay claims were checked against the "
+            "comparison evidence; the Markdown, Annex IV and NIST exports show them as "
+            "UNKNOWN, and the JSON export is the stored record. Rebuild the case."
+        )
     rendered = render_safety_case(case, fmt.value)
     if output:
         output.write_text(rendered + "\n")

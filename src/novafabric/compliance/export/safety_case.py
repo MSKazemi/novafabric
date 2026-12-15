@@ -46,6 +46,7 @@ from novafabric.safetycase.models import (
     ResidualRisk,
     SafetyCase,
 )
+from novafabric.safetycase.verifier import present_case
 
 RenderFormat = Literal["markdown", "annex-iv", "nist-rmf", "json"]
 
@@ -63,6 +64,8 @@ def render_safety_case(case: SafetyCase, fmt: RenderFormat) -> str:
     """
     if fmt == "json":
         return _render_json(case)
+    # A claim a stale case holds as SUPPORTED on a replay attestation is shown UNKNOWN.
+    case = present_case(case)
     if fmt == "markdown":
         return _render_markdown(case)
     if fmt == "annex-iv":

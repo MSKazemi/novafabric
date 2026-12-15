@@ -37,6 +37,14 @@ longer forwards the submitting shell's environment (ADR-0270).
   that (outside `bound_root`), and `verify` reports `determinism_basis` and
   `determinism_measured: false`. Receipts stored earlier read and verify unchanged, and the
   options are unchanged.
+- **`nova safety-case verify` and the exports re-check replay claims against the comparison
+  evidence.** `verify` re-judges a claim stored SUPPORTED on a replay attestation from the
+  attestation file with the rule the compiler uses, with no key. A case compiled earlier whose
+  attestation does not back the claim is reported as stale (exit `7`; the hash, artifacts,
+  references and subject still verify) and should be rebuilt. The Markdown, Annex IV and NIST
+  exports show such a claim, and the claims resting on it, as UNKNOWN with a note; the JSON
+  export is the stored record. New cases record `created_by.replay_rules` (optional; a case
+  without it keeps its `case_hash`).
 - **Report, CLI and dashboard wording no longer says more than the code does.** The ISO 42001
   package no longer says every run is captured, signed or deterministic, or that a signature is
   non-repudiation; it says it is unsigned and certifies no conformity. Safety-case statements,

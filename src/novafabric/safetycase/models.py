@@ -103,6 +103,12 @@ class ProducerInfo(BaseModel):
 
     name: str
     version: str
+    #: Which rule counted replay attestations when the case was compiled (see
+    #: ``safetycase.compiler.REPLAY_RULES``). Absent in a case compiled before replay claims
+    #: were checked against a comparison; a renderer, which has no capsule to re-check,
+    #: reads that as "not re-checked". Left out of the case's record when it is absent, so
+    #: such a case keeps its ``case_hash``.
+    replay_rules: str | None = None
 
 
 class Subject(BaseModel):
@@ -305,7 +311,7 @@ class SafetyCase(BaseModel):
             "schema_version": self.schema_version,
             "case_id": self.case_id,
             "created_at": self.created_at,
-            "created_by": _dump(self.created_by),
+            "created_by": self.created_by.model_dump(mode="json", exclude_none=True),
             "template_id": self.template_id,
             "subject": _dump(self.subject),
             "top_claim_id": self.top_claim_id,
