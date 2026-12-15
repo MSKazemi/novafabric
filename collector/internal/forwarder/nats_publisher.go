@@ -3,9 +3,11 @@ package forwarder
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -64,8 +66,7 @@ func NewNATSPublisher(cfg NATSConfig) (*NATSPublisher, error) {
 	}
 	nc, err := nats.Connect(cfg.URL, opts...)
 	if err != nil {
-		// Not %w: nats.go quotes the URL in some errors, credentials included.
-		return nil, fmt.Errorf("forwarder: nats connect %q: %s", RedactURL(cfg.URL), scrubURL(err.Error(), cfg.URL))
+		return nil, connectError(cfg.URL, err)
 	}
 	js, err := jetstream.New(nc)
 	if err != nil {
@@ -84,6 +85,30 @@ func NewNATSPublisher(cfg NATSConfig) (*NATSPublisher, error) {
 		}
 	}
 	return &NATSPublisher{nc: nc, js: js, stream: cfg.Stream, domain: cfg.Domain}, nil
+}
+
+// connectError reports a failed connect without the URL's credentials. nats.go
+// and net/url quote the URL, or pieces of it cut at characters a password may
+// hold, so when the URL has a credential none of their text is repeated: only a
+// reason from the fixed list below. No %w, which would carry the text along.
+func connectError(rawURL string, err error) error {
+	if !strings.Contains(rawURL, "@") {
+		return fmt.Errorf("forwarder: nats connect %q: %s", rawURL, err.Error())
+	}
+	reason := "the error text is withheld because it can quote the URL"
+	var unknownAuthority x509.UnknownAuthorityError
+	var hostname x509.HostnameError
+	switch {
+	case errors.Is(err, nats.ErrAuthorization):
+		reason = "authorization violation: check the user and password (error text withheld)"
+	case errors.Is(err, nats.ErrSecureConnWanted):
+		reason = "the server offers no TLS (error text withheld)"
+	case errors.As(err, &unknownAuthority), errors.As(err, &hostname):
+		reason = "the server's certificate does not verify: check --nats-ca (error text withheld)"
+	case errors.Is(err, nats.ErrNoServers):
+		reason = "no server is reachable (error text withheld)"
+	}
+	return fmt.Errorf("forwarder: nats connect %q: %s", RedactURL(rawURL), reason)
 }
 
 // Publish sends one event to subject and returns nil only when the destination

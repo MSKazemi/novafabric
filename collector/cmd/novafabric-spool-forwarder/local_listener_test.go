@@ -22,6 +22,9 @@ func TestCheckServer(t *testing.T) {
 		"tls://a:4222,b:4222":                          false,
 		"ws://127.0.0.1:4222":                          false,
 		"":                                             false,
+		"tls://s3cretpw/x@127.0.0.1:4222":              false,
+		"tls://nova:s3cretpw#x@127.0.0.1:4222":         false,
+		"tls://nova:s3cretpw%2Fx@127.0.0.1:4222":       true,
 	} {
 		t.Setenv("NOVA_NATS_URL", url)
 		fs, opts := newFlagSet()

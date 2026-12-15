@@ -143,7 +143,8 @@ The server URL must start with `tls://` (each one, in a comma-separated list), a
 certificate must verify, before the forwarder sends it a password or an event. This matters on a
 compute node, where any user can listen on the leaf node's port while the leaf is down. The
 forwarder has no option for an NKey or a client certificate; a user and password go in
-`NOVA_NATS_URL`, and it does not log them. It cannot use the client port of the HPC hub
+`NOVA_NATS_URL` (percent-encode `/`, `?` and `#`), and it does not log them: a failed connect
+with a credential in the URL reports a fixed reason, not the library's error text. It cannot use the client port of the HPC hub
 reference config ([`deploy/hpc`](../deploy/hpc/README.md)); on a compute node it publishes to
 the local leaf node, which relays to the hub.
 

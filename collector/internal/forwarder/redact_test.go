@@ -39,3 +39,28 @@ func TestConnectErrorHoldsNoCredentials(t *testing.T) {
 		assert.False(t, strings.Contains(err.Error(), secret), "%s -> %s", url, err)
 	}
 }
+
+// url.Parse splits a password at '/', '?', '#', ',' or '"' and quotes the pieces
+// back in its errors, which no substitution of the whole password catches. So
+// nats.go's own text is left out whenever the URL holds a credential.
+func TestConnectErrorHoldsNoPartOfAnAwkwardPassword(t *testing.T) {
+	const head, tail = "h3adOfThePassword", "tailOfThePassword"
+	for _, sep := range []string{`"`, "/", "?", "#", ",", " ", "@", "%", ":"} {
+		for _, url := range []string{
+			"tls://nova:" + head + sep + tail + "@127.0.0.1:1",
+			"tls://" + head + sep + tail + "@127.0.0.1:1",
+		} {
+			_, err := NewNATSPublisher(NATSConfig{URL: url, Stream: "S"})
+			require.Error(t, err, url)
+			assert.NotContains(t, err.Error(), head, url)
+			assert.NotContains(t, err.Error(), tail, url)
+			assert.Contains(t, err.Error(), "withheld", url)
+		}
+	}
+}
+
+// Without a credential in the URL there is nothing to hide, and the reason stays.
+func TestConnectErrorKeepsTheReasonWithoutACredential(t *testing.T) {
+	_, err := NewNATSPublisher(NATSConfig{URL: "tls://127.0.0.1:1", Stream: "S"})
+	require.ErrorContains(t, err, "no servers available")
+}

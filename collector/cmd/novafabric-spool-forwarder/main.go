@@ -171,9 +171,15 @@ func defineFlags(fs *flag.FlagSet) *options {
 // repeat the URL.
 func checkServer(o *options, fs *flag.FlagSet) error {
 	for _, server := range strings.Split(o.natsURL, ",") {
-		if !strings.HasPrefix(strings.TrimSpace(server), "tls://") {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(server), "tls://")
+		if !ok {
 			return errors.New("the NATS server URL (--nats, NOVA_NATS_URL) must start with tls://: " +
 				"without TLS the server cannot be told from another user's on the same port")
+		}
+		// Unencoded, these end the host part early: the start of the password
+		// would be read as a host name and looked up in DNS.
+		if end := strings.IndexAny(rest, "/?#"); end >= 0 && strings.LastIndexByte(rest, '@') > end {
+			return errors.New("percent-encode '/', '?' and '#' in the NATS URL's user, password or token")
 		}
 	}
 	onCommandLine := false
