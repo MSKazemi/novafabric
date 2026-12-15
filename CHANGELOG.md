@@ -107,8 +107,9 @@ longer forwards the submitting shell's environment (ADR-0270).
   (`moved_to_compared_file`, `stdlib_tempdir_probe`, `import_bytecode_cache`,
   `kernel_or_device_interface`). A run in which an observed Python process forked
   (`multiprocessing` with `fork` or `forkserver` included) is `not_compared`, because what the
-  child writes is not observed, and so is a run that started a shell, a compiled program or
-  `python -I`; a Python child that reports in is observed; so are a read-only `sqlite3` query on a database not opened with
+  child writes is not observed (a current limitation, not planned work; it affects Linux
+  `multiprocessing` workers), and so is a run that started a shell, a compiled program (an
+  `mpirun` or `srun` launch included) or `python -I`; a Python child that reports in is observed; so are a read-only `sqlite3` query on a database not opened with
   `mode=ro` and a log file that was opened and not written. Capture also observes `os.truncate`, `os.link`, `os.symlink` and
   `sqlite3.connect`. Writes by C code that raises no audit event, by non-Python processes and
   directory changes are still not observed, and `faithful` says nothing about them. The

@@ -886,14 +886,23 @@ replay itself runs as before:
   `TemporaryDirectory`, or that left a file under a new random name each run;
 - a run in which an observed Python process **forked** (`os.fork`, `forkpty`,
   `multiprocessing` with the `fork` or `forkserver` start method, `subprocess`
-  with `preexec_fn`): what a forked child writes is not observed;
+  with `preexec_fn`): what a forked child writes is not observed. This is a
+  **current limitation**: forked children are not observed yet, and no later
+  release is committed to observing them. It matters on Linux, where
+  `multiprocessing` forks by default before Python 3.14, so a workload that uses
+  worker processes through that default reads `not_compared`;
 - a run in which a process **started a program that is not shown to report its file
   writes**: a shell (`sh -c`, `os.system`, `shell=True`), a compiled program,
   `python -I`, `-E` or `-S` (also in an `env -S` shebang), a Python started with a
   `PYTHONPATH` that does not reach the observers, or a Python whose observers failed
   to start. Only a
   Python interpreter, or a script that names one, started with the observers'
-  environment counts as observed;
+  environment counts as observed. A launcher that is a compiled program, such
+  as `mpirun`, `mpiexec` or `srun`, is not Python: a workload run through one
+  (as the replayed command, or started from a replayed Python process) reads
+  `not_compared`, and so does one run through any other launcher the replay
+  cannot show to be observed. This is a **current limitation**; what a rank or
+  task writes is not compared;
 - a capsule recorded by an earlier release, which observed opens only;
 - a recorded file that is absent with neither a removal nor a rename observed.
 
@@ -991,7 +1000,10 @@ about them: writes by C code that raises no audit event (SQLite through
 a child forked from C code without Python's fork hooks, directory creation and
 removal, and changes of mode, owner or timestamps. A replay that opens a
 leftover, writes nothing and then sets its modification time is counted as
-having written it. A rename the system refuses (for a permission, say) is still
+having written it. A file written by a library with a compiled core is in the
+same position unless that library goes through a Python call that raises an
+audit event; the replay does not check any particular library, so `faithful`
+makes no statement about files written natively by other extension modules. A rename the system refuses (for a permission, say) is still
 read as a rename. An
 `os.open(…, dir_fd=…)` from workload code is resolved against the working
 directory. Intermediate contents are not compared: only the state at the end.
@@ -1005,7 +1017,14 @@ expected to differ; compare its capsule with `nova diff`.
 prefers this to guessing): a `sqlite3` query that only reads, on a database not
 opened with `mode=ro`; a `logging.FileHandler`, or any file opened for append,
 that wrote nothing; any fork, whether or not the child wrote a file; and any
-started shell or non-Python program, whether or not it wrote a file.
+started shell or non-Python program, whether or not it wrote a file. Linux
+`multiprocessing` workers and programs started through an `mpirun` or `srun`
+launcher are therefore likely to read `not_compared`. These are **current
+limitations**, not planned work: the replay does not observe forked children or
+programs it cannot show to report in, and no target release is set. Files that a
+compiled library writes inside an observed Python process are the opposite case:
+nothing records them, so they do not make the verdict `not_compared`, and
+`faithful` does not cover them (see above).
 
 **The replay capsule.** A mocked replay that ran writes a minimal Run Capsule
 into its replay directory, beside `replay_result.yaml`

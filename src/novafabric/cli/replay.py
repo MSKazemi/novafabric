@@ -295,7 +295,8 @@ def replay_cmd(
     not_compared. Unknown is never "not applicable": a recorded file the replay
     did not write, remove or rename again (a served tool's write included), one
     it opened and did not change, one the run wrote and then deleted, a run
-    that forked or started a shell or other unobserved program, and a
+    that forked or started a shell or other unobserved program (a compiled
+    launcher such as mpirun or srun included; a current limitation), and a
     capsule with no usable file-effects record (an older release, a non-Python
     workload, a container or batch runner) also give not_compared. Nothing is
     excluded for its name or for being deleted; what a documented rule excludes
