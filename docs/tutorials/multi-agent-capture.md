@@ -236,8 +236,14 @@ read. Nothing is added to a capsule after its capture has ended.
   other runs or with the workload's own jobs, and give each job its own copied context.
   Whenever a record **is** discarded because it came through an inherited scope while a second
   run was live, a whole-process capture is marked incomplete as well: the record may have been
-  the process's own. It counts the record in `dropped_events` (it does not write
-  `discarded_ambiguous_events`) and reads `scoped-truncated`.
+  the process's own. Inside one Python process its wire marker then reads `scoped-truncated`
+  (read it before the capture is released). Under `nova capture` what you see is the count in
+  `dropped_events` of `capture-health.json`, filed under the `workload` source: the orchestrator
+  does not read the wire marker, and `discarded_ambiguous_events` is not handed over.
+
+  NovaFabric's own helper threads write no capture records, with one caveat: the alert-delivery
+  thread (`events/sinks.py`) makes HTTP calls through `httpx` or `requests`. Started inside a run,
+  those calls are recorded when that run is alone and discarded while another run is live.
 
   This is a change from earlier releases for plain threads: a thread that a run starts for its
   own work used to be recorded into that run also while another run overlapped, and is now
