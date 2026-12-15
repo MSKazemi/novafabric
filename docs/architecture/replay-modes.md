@@ -919,7 +919,10 @@ replay itself runs as before:
   `child_processes_argv0`, not in `child_processes_spawned` or
   `child_processes_unobserved`. A call of `subprocess` with an absolute program path
   and `close_fds=False` starts the program through `os.posix_spawn`, so it does not
-  qualify either (a bare name `uname` does);
+  qualify either (a bare name `uname` does). `ctypes.util.find_library` (it runs
+  `ldconfig -p`, as numba- or torch-style workloads do) and `platform.architecture()`
+  (it runs `file -b`) do not qualify: a capture that runs them reads `not_compared`,
+  and a replay that runs them reads `diverged`;
 - a capsule recorded by an earlier release, which observed opens only;
 - a recorded file that is absent with neither a removal nor a rename observed.
 

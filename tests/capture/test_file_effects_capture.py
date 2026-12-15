@@ -571,6 +571,26 @@ def test_a_relative_path_entry_is_the_childs_working_directory(
 @pytestmark_uname
 @pytest.mark.usefixtures("clean_loader_env")
 @pytest.mark.parametrize("module", range(2))
+def test_a_native_uname_outside_the_system_directories_is_not_the_probe(
+    module: int, tmp_path: Path
+) -> None:
+    """A real ``uname`` binary, copied where the workload can write, is the same bytes
+    as the system's and still not the system's: the directory decides, not the content."""
+    import shutil
+
+    probe = _both()[module].read_only_probe  # type: ignore[attr-defined]
+    copy = tmp_path / "uname"
+    shutil.copy(_UNAME, copy)  # type: ignore[arg-type]
+    copy.chmod(0o755)
+    first = {"PATH": os.pathsep.join([str(tmp_path), "/usr/bin", "/bin"])}
+    assert probe("uname", ["uname", "-p"], None, first) is False
+    assert probe(str(copy), ["uname", "-p"], None, {"PATH": "/usr/bin"}) is False
+    assert probe("uname", ["uname", "-p"], None, {"PATH": "/usr/bin:/bin"}) is True  # control
+
+
+@pytestmark_uname
+@pytest.mark.usefixtures("clean_loader_env")
+@pytest.mark.parametrize("module", range(2))
 def test_only_a_native_executable_in_a_system_directory_is_the_probe(
     module: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
