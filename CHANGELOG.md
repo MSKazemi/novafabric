@@ -50,9 +50,9 @@ longer forwards the submitting shell's environment (ADR-0270).
   subject still verify). Every export format, JSON included, shows such a claim, and the claims
   resting on it, as UNKNOWN with a note; the JSON export lists them in `stale_replay_claims`,
   carries `presentation: stale-replay-claims-withdrawn` and a `case_hash` over what it shows, and
-  `export --format json --stored` gives the record as compiled, marked `presentation: stored`
-  (history, not a statement of support). A case compiled earlier is recognised by having no
-  `created_by.replay_rules` (new cases record it; a case without it keeps its `case_hash`); an
+  `export --format json --stored` gives the record as compiled, marked
+  `presentation: stored-not-a-statement-of-support`. A case compiled earlier is recognised by
+  having no `created_by.replay_rules` (new cases record it; a case without it keeps its `case_hash`); an
   export cannot see the capsule, so an earlier case whose replay claim is still backed (an
   exact-mode eligibility claim) also shows as stale there until you rebuild it: run
   `nova safety-case verify` with the capsule to see which claims are affected, then

@@ -220,8 +220,8 @@ def export_cmd(
         typer.Option(
             "--stored",
             help=(
-                "json only: the record as compiled, marked presentation=stored "
-                "(history, not a statement of support)"
+                "json only: the record as compiled, marked "
+                "presentation=stored-not-a-statement-of-support"
             ),
         ),
     ] = False,

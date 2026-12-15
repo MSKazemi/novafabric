@@ -299,11 +299,11 @@ class SafetyCase(BaseModel):
     residual_risk: ResidualRisk | None = None
     case_hash: str = ""
     #: How an export presents the case: ``stale-replay-claims-withdrawn`` when claims a case
-    #: held as supported on a replay attestation are shown UNKNOWN, ``stored`` for the case as
-    #: compiled. Presentation metadata: not part of the ``case_hash`` pre-image, and left out
-    #: of the record when absent.
+    #: held as supported on a replay attestation are shown UNKNOWN,
+    #: ``stored-not-a-statement-of-support`` for the case as compiled. Presentation metadata:
+    #: not part of the ``case_hash`` pre-image, and left out of the record when absent.
     presentation: str | None = None
-    #: The claims an export withdrew (or, with ``stored``, would withdraw) as stale.
+    #: The claims an export withdrew (or, with the stored presentation, would withdraw) as stale.
     stale_replay_claims: list[str] | None = None
 
     def _node_records(self) -> list[dict[str, Any]]:

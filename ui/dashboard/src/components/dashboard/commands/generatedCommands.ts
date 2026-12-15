@@ -12523,7 +12523,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "stored",
         "label": "--stored",
         "type": "toggle",
-        "hint": "json only: the record as compiled, marked presentation=stored (history, not a statement of support)",
+        "hint": "json only: the record as compiled, marked presentation=stored-not-a-statement-of-support",
         "flag": "--stored"
       }
     ],

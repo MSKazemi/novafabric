@@ -62,7 +62,8 @@ def render_safety_case(case: SafetyCase, fmt: RenderFormat, *, stored: bool = Fa
     A claim a case holds as SUPPORTED on a replay attestation, in a case compiled before replay
     claims were checked against a comparison, is shown UNKNOWN (with the claims resting on it)
     in every format, and the ``json`` record names them in ``stale_replay_claims``. ``stored``
-    (``json`` only) gives the record as compiled instead, marked ``"presentation": "stored"``.
+    (``json`` only) gives the record as compiled instead, marked
+    ``"presentation": "stored-not-a-statement-of-support"``.
 
     Raises:
         ValueError: if *fmt* is not one of the four known formats.

@@ -13516,8 +13516,9 @@ as SUPPORTED on a replay attestation, and the claims that rest on it, as UNKNOWN
 note, and a notice goes to stderr. The `json` export names them in `stale_replay_claims`, carries
 `"presentation": "stale-replay-claims-withdrawn"` and a `case_hash` over what it shows (it
 verifies as a case of its own). `--stored` (json only) gives the record as compiled, marked
-`"presentation": "stored"`: history, not a statement of support. An export cannot see the
-capsule, so an earlier case whose replay claim is still backed (an exact-mode eligibility claim)
+`"presentation": "stored-not-a-statement-of-support"`. A withdrawn export keeps the original
+`case_id` but has a different `case_hash`, so index exported cases by `case_hash`, not by
+`case_id`. An export cannot see the capsule, so an earlier case whose replay claim is still backed (an exact-mode eligibility claim)
 also shows as stale until it is rebuilt: run `nova safety-case verify` with the capsule to see
 which claims are affected, then `nova safety-case build` again. An export does not check
 `case_hash` or the stamp; `verify` is the check. A signed case envelope made earlier cannot be

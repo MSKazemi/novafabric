@@ -376,7 +376,7 @@ def unchecked_replay_claims(case: SafetyCase) -> dict[str, str]:
 
 
 PRESENTATION_WITHDRAWN = "stale-replay-claims-withdrawn"
-PRESENTATION_STORED = "stored"
+PRESENTATION_STORED = "stored-not-a-statement-of-support"
 
 
 def present_case(case: SafetyCase) -> SafetyCase:

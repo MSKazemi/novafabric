@@ -80,12 +80,12 @@
     },
     "presentation": {
       "type": "string",
-      "description": "How an export presents the case: stale-replay-claims-withdrawn (claims held as supported on a replay attestation that is not backed are shown UNKNOWN) or stored (the case as compiled). Not part of the case_hash pre-image; absent in a case as compiled."
+      "description": "How an export presents the case: stale-replay-claims-withdrawn (claims held as supported on a replay attestation that is not backed are shown UNKNOWN) or stored-not-a-statement-of-support (the case as compiled: history, not a statement of support). Not part of the case_hash pre-image; absent in a case as compiled."
     },
     "stale_replay_claims": {
       "type": "array",
       "items": {"type": "string"},
-      "description": "Ids of the claims an export withdrew as stale (or, with presentation stored, would withdraw)."
+      "description": "Ids of the claims an export withdrew as stale (or, with the stored presentation, would withdraw)."
     }
   },
   "$defs": {

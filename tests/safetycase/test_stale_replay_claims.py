@@ -208,6 +208,14 @@ def test_the_json_export_of_a_stale_case_withdraws_the_claim_and_says_so(tmp_pat
     assert record["presentation"] == "stale-replay-claims-withdrawn"
 
 
+def test_the_json_export_of_a_stale_case_prints_the_stale_notice_on_stderr(tmp_path: Path) -> None:
+    _, case = _compile(tmp_path, ANNEX, match="exact", mode="exact")
+    path = _write(tmp_path, _as_compiled_before(case, ANNEX[1]))
+    result = runner.invoke(app, ["safety-case", "export", str(path), "--format", "json"])
+    assert result.exit_code == 0 and "stale replay claim" in result.stderr.lower(), result.output
+    assert "stale replay claim" not in result.stdout.lower()
+
+
 def test_the_exported_json_of_a_stale_case_is_a_valid_case_that_verifies(tmp_path: Path) -> None:
     cap, case = _compile(tmp_path, ANNEX, match="exact", mode="exact")
     path = _write(tmp_path, _as_compiled_before(case, ANNEX[1]))
@@ -223,7 +231,7 @@ def test_the_stored_flag_gives_the_record_as_compiled_with_a_marker(tmp_path: Pa
     _, case = _compile(tmp_path, ANNEX, match="exact", mode="exact")
     old = _as_compiled_before(case, ANNEX[1])
     record = _export_json(_write(tmp_path, old), "--stored")
-    assert record["presentation"] == "stored"
+    assert record["presentation"] == "stored-not-a-statement-of-support"
     assert record["stale_replay_claims"] == [ANNEX[1]]
     assert _state_in(record, ANNEX[1]) == "SUPPORTED"
     assert record["case_hash"] == old.case_hash
