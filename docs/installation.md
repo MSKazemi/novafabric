@@ -439,8 +439,10 @@ machines reach, use the TLS hub of [`deploy/hpc/README.md`](../deploy/hpc/README
 
 - `docker compose` now stops with `NOVA_NATS_PASSWORD is not set - run python3
   scripts/compose_bootstrap.py first` until the variable is set, for every profile
-  (an empty value stops it too). Run `python3 scripts/compose_bootstrap.py`: it
-  adds the new variable to `deploy/docker/.env` and leaves every other value as it is.
+  (an empty value stops it too). An existing `.env` needs
+  `python3 scripts/compose_bootstrap.py` (adds only the missing secret, keeps the rest,
+  mode 0600) before `docker compose` will start any profile. Do not give the variable a
+  default (`${NOVA_NATS_PASSWORD:-...}`): an empty value starts the server without a password.
 - Point clients at it with the password in the URL:
   `export NOVA_NATS_URL="nats://nova:<NOVA_NATS_PASSWORD>@localhost:4222"` (also for
   `nova lineage consume --nats-url` and `nova kg ingest --nats-url`). A client without it

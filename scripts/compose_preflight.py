@@ -111,7 +111,8 @@ DATA_SUBDIRS = ("capsules", "nova")
 HARD_MIN_FREE_BYTES = 1 << 30
 DEFAULT_MIN_FREE_GIB = 5.0
 
-#: A secret shorter than this is a WARN. compose_bootstrap.py writes 64 hex chars.
+#: A secret shorter than this is a WARN. compose_bootstrap.py writes 64 hex chars
+#: (65 for the NATS password, which starts with a letter).
 MIN_SECRET_CHARS = 16
 
 #: Values that are never a real secret: the demonstration passwords earlier

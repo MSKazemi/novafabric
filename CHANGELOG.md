@@ -24,7 +24,9 @@ longer forwards the submitting shell's environment (ADR-0270).
 
   **Breaking (Compose users):** `docker compose` stops with `NOVA_NATS_PASSWORD is not set - run
   python3 scripts/compose_bootstrap.py first` until the new variable is set, for every profile.
-  Run `python3 scripts/compose_bootstrap.py`: it adds the variable and keeps the other values.
+  An existing `.env` needs `python3 scripts/compose_bootstrap.py` (adds only the missing secret,
+  keeps the rest, mode 0600) before `docker compose` will start any profile. Do not give the
+  variable a `:-` default: an empty value starts the server without a password.
   Clients connect with `nats://nova:<NOVA_NATS_PASSWORD>@localhost:4222`. An existing `nats-data`
   volume was read by 2.14.10 in place; back it up first, because a server cannot go back
   (`docs/installation.md`).
