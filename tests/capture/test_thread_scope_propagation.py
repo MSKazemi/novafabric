@@ -14,6 +14,7 @@ owner's writer (as the installed layer is) and assert on capsule contents.
 from __future__ import annotations
 
 import concurrent.futures
+import contextvars
 import json
 import threading
 from pathlib import Path
@@ -99,7 +100,8 @@ def test_a_thread_started_by_a_participant_files_into_the_participant(tmp_path: 
     def participant() -> None:
         tok_b = hooks.install_all(writer=wb, parent_span_id="b" * 16)
         assert tok_b.startswith("par:")
-        child = threading.Thread(target=_fire, args=(owner_layer,))
+        held = contextvars.copy_context()  # the participant's scope, handed over explicitly
+        child = threading.Thread(target=held.run, args=(_fire, owner_layer))
         child.start()
         _join(child)
         hooks.uninstall_all(tok_b)
@@ -110,6 +112,28 @@ def test_a_thread_started_by_a_participant_files_into_the_participant(tmp_path: 
     assert (_model_calls(tmp_path, "run-B"), _model_calls(tmp_path, "run-A")) == (1, 0), (
         "the participant's child thread filed into the owner's capsule"
     )
+
+
+def test_a_thread_only_started_by_a_participant_files_into_nobody_while_it_overlaps(
+    tmp_path: Path,
+) -> None:
+    """Its scope is only inherited, so it cannot be told from a worker serving the owner's runs:
+    the record is written to neither capsule (counted and marked), never to the owner's."""
+    wa, wb = _writer(tmp_path, "run-A"), _writer(tmp_path, "run-B")
+    owner_layer = _layer(wa)
+    tok_a = hooks.install_all(writer=wa, parent_span_id="a" * 16)
+
+    def participant() -> None:
+        tok_b = hooks.install_all(writer=wb, parent_span_id="b" * 16)
+        child = threading.Thread(target=_fire, args=(owner_layer,))
+        child.start()
+        _join(child)
+        hooks.uninstall_all(tok_b)
+
+    _in_thread(participant)
+    hooks.uninstall_all(tok_a)
+
+    assert (_model_calls(tmp_path, "run-B"), _model_calls(tmp_path, "run-A")) == (0, 0)
 
 
 def test_pool_items_follow_the_submitter_not_the_worker(tmp_path: Path) -> None:

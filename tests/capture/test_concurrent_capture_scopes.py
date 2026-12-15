@@ -15,7 +15,9 @@
 """Concurrent in-process captures stay independent end to end (ADR-0224 D3 ▸ Amendment 3).
 
 Phase 2 gave the race loser a participant token and a task-scoped binding. Two
-defects survived it, both reproduced against the real module before the fix:
+defects survived it, both reproduced against the real module before the fix
+(Amendment 6 then stopped the owner's release from removing the layer, so the second no
+longer arises that way):
 
 1. **A release from another context did not release.** ``unbind_capture`` popped
    the registry entry but could only clear the ``ContextVar`` in the *caller's*
@@ -84,6 +86,7 @@ def _fire(layer: object) -> None:
     """Fire one model call through a patch layer, in the calling context."""
     req = MagicMock()
     req.url = "https://api.openai.com/v1/chat/completions"
+    req.method = "POST"  # a mock here is unserialisable, and the event is then dropped
     req.body = json.dumps(
         {"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]}
     ).encode()
@@ -246,8 +249,8 @@ class TestOwnerFinishesFirst:
 
         assert _model_calls(tmp_path, "run-c") == 1
         assert _model_calls(tmp_path, "run-b") == 0, "C's call was filed into B"
-        # AC3: B's stream has a gap, and its marker says so.
-        assert state_b == "scoped-truncated"
+        # Amendment 6: the owner's release left the layer in place, so B has no gap.
+        assert state_b == "scoped-concurrent"
 
     def test_asyncio_participant_in_a_persistent_context(self, tmp_path: Path) -> None:
         """The participant is the main coroutine, whose context outlives it."""
@@ -277,7 +280,7 @@ class TestOwnerFinishesFirst:
                 hooks.uninstall_all(tc)
             return state
 
-        assert asyncio.run(_main()) == "scoped-truncated"
+        assert asyncio.run(_main()) == "scoped-concurrent"
         assert _model_calls(tmp_path, "run-c") == 1
         assert _model_calls(tmp_path, "run-b") == 0
 
@@ -320,8 +323,8 @@ def test_participant_outliving_owner_is_not_redirected_to_the_next_owner(
     tp.join(_TIMEOUT)
 
     tb, td = tb_box[0], td_box[0]
-    assert hooks.wire_capture_state(tb) == "scoped-truncated"
-    # D started while B was still bound: B's bare threads could reach D's writer.
+    assert hooks.wire_capture_state(tb) == "scoped-concurrent"
+    # D started while B was still live: the two overlapped.
     assert hooks.wire_capture_state(td) == "installed-contended"
     hooks.uninstall_all(tb)
     hooks.uninstall_all(td)
@@ -472,7 +475,7 @@ def test_legacy_teardown_revokes_a_participant_that_never_released(
     wa, wb = _writer(tmp_path, "run-a"), _writer(tmp_path, "run-b")
     hooks.install_all(writer=wa, parent_span_id="a")
     hooks.install_all(writer=wb, parent_span_id="b")  # token dropped on the floor
-    assert get_current_writer(None) is wb
+    assert get_current_writer(None).capsule_dir == wb.capsule_dir
     hooks.uninstall_all()
     assert get_current_writer(None) is None
     assert hooks._scope_bindings == {} and er._bindings == {}
@@ -488,7 +491,7 @@ def test_a_participant_that_cannot_bind_says_skipped_not_scoped(
     try:
         assert tb.startswith(hooks._PARTICIPANT_PREFIX)
         assert hooks.wire_capture_state(tb) == "skipped-concurrent"
-        assert get_current_writer(None) is wa  # still the owner's: honestly absent
+        assert get_current_writer(None).capsule_dir == wa.capsule_dir  # honestly absent
     finally:
         hooks.uninstall_all(tb)
         hooks.uninstall_all(ta)
