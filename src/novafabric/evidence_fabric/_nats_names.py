@@ -2,7 +2,7 @@
 
 One place for the names every evidence-stream client defaults to, so the
 producer and the consumers cannot drift apart again. The Go spool forwarder
-(``collector/cmd/novafabric-spool-forwarder``) creates the stream under
+(``collector/cmd/novafabric-spool-forwarder``) waits for the acknowledgement of
 :data:`DEFAULT_EVIDENCE_STREAM` and publishes on
 ``nova.evidence.<run_id>``; ``nova collector rebuild``
 (:class:`~novafabric.evidence_fabric.rebuild.OffsetReplayRebuilder`) and
@@ -19,7 +19,7 @@ A consumer whose stream does not exist fails with
 
 from __future__ import annotations
 
-#: JetStream stream holding evidence events (created by the spool forwarder).
+#: JetStream stream holding evidence events (the spool forwarder's default).
 DEFAULT_EVIDENCE_STREAM = "NOVA_EVIDENCE"
 
 #: Subject filter covering every run's evidence subject ``nova.evidence.<run_id>``.
@@ -37,11 +37,11 @@ def stream_not_found_message(stream: str, detail: str | None = None) -> str:
     return (
         f"JetStream stream {stream!r} does not exist on the NATS server{server}. "
         "The evidence consumers read the stream named by NOVA_NATS_STREAM "
-        f"(default {DEFAULT_EVIDENCE_STREAM}, the stream the spool forwarder creates) "
+        f"(default {DEFAULT_EVIDENCE_STREAM}, the spool forwarder's default) "
         "and never fall back to another one. If you created the stream yourself "
         "under the old consumer default, set "
-        "NOVA_NATS_STREAM=nova-evidence; otherwise start the spool forwarder "
-        "(it creates the stream) or create the stream with that name."
+        "NOVA_NATS_STREAM=nova-evidence; otherwise create the stream with that name, "
+        "or on a single NATS server start the spool forwarder with --create-stream."
     )
 
 

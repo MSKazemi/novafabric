@@ -360,8 +360,8 @@ export NOVAFABRIC_CLUSTER_ID="my-cluster-01"
 # Run the live lineage consumer (works today, given a reachable NATS server —
 # this part is not itself hardware-gated, only the HPC-specific deployment
 # wrapper around it is):
-# The consumer connects with a URL only: it has no option for an NKey, a client
-# certificate or a CA file, so it cannot use the client port of the hub config in
+# The consumer connects with a URL only: it has no option for an NKey or a client
+# certificate, so it cannot use the client port of the hub config in
 # deploy/hpc. Point it at a broker you secure another way, such as one on this
 # host that listens on loopback only.
 export NOVA_NATS_URL="nats://127.0.0.1:4222"

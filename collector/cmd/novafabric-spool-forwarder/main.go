@@ -5,9 +5,14 @@
 // hub that would sign them (novafabric-hpc-hub) is not implemented yet.
 // Maturity: experimental.
 //
-// A drain error is fatal: the process exits non-zero so its supervisor (systemd
-// / Slurm Prolog / K8s DaemonSet) restarts it, which re-reads the in-flight
-// batch from the persisted spool checkpoint (no event loss).
+// The checkpoint advances only after the destination stream has acknowledged the
+// event. By default that stream is the HPC hub's, reached through the node's leaf
+// node, and the forwarder creates nothing; --create-stream is for a single NATS
+// server that is itself the destination.
+//
+// A drain error is fatal: the process exits non-zero and re-reads the in-flight
+// batch from the persisted spool checkpoint when it is restarted. Run it under a
+// supervisor that restarts it; NovaFabric ships none.
 //
 // Usage:
 //
@@ -26,6 +31,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -48,12 +54,16 @@ signing key; signing at the hub is not implemented yet (novafabric-hpc-hub is a 
 
 Usage:
   novafabric-spool-forwarder --spool DIR [--nats URL] [--stream NAME] [--subject-prefix P]
-                             [--interval D] [--max-events N]
+                             [--hub-domain D] [--create-stream] [--interval D] [--max-events N]
 
 Each pass reads up to --max-events committed events, publishes each one to
-<subject-prefix>.<run_id> and waits for the JetStream ack, then advances the spool
-checkpoint (DIR/checkpoint.json) and deletes the segment files it has fully forwarded.
-It runs until SIGINT or SIGTERM.
+<subject-prefix>.<run_id> and waits for --stream to acknowledge it, then advances the
+spool checkpoint (DIR/checkpoint.json) and deletes the segment files it has fully
+forwarded. It runs until SIGINT or SIGTERM. Delivery is at least once.
+
+By default the stream is the hub's: the forwarder creates nothing, and accepts an
+acknowledgement only from --stream in the JetStream domain --hub-domain. For a single
+NATS server that is itself the destination, use --create-stream.
 
 Flags:
 `
@@ -65,15 +75,17 @@ Environment (a flag given on the command line wins):
   NOVA_NATS_URL             default for --nats
   NOVAFABRIC_SPOOL_STREAM   default for --stream
   NOVAFABRIC_SPOOL_SUBJECT  default for --subject-prefix
+  NOVAFABRIC_SPOOL_HUB_DOMAIN     default for --hub-domain
+  NOVAFABRIC_SPOOL_CREATE_STREAM  "1" or "true" is the default for --create-stream
   NOVA_DLQ_DIR              creates that dead-letter directory at start; nothing is written
                             to it here, since only a spool write routes an event there
 
 Exit codes:
   0  stopped cleanly on SIGINT/SIGTERM (also for -h)
-  1  the spool could not be opened, NATS/JetStream was unreachable or the stream could
-     not be created, or a spool read or publish failed. The in-flight batch is not
-     acknowledged; a restart re-reads it, so run this under a supervisor that
-     restarts it
+  1  the spool could not be opened, NATS was unreachable, the stream could not be
+     created (--create-stream), a spool read failed, or an event was not acknowledged
+     by the stream. The in-flight batch stays in the spool; a restart re-reads it, so
+     run this under a supervisor that restarts it
   2  usage error: no spool directory, a zero or negative --interval or --max-events,
      or an unknown flag
 
@@ -104,6 +116,9 @@ type options struct {
 	prefix    string
 	interval  time.Duration
 	maxEvents int
+
+	createStream bool
+	hubDomain    string
 }
 
 // defineFlags registers every flag on fs and returns where their values land
@@ -114,13 +129,41 @@ func defineFlags(fs *flag.FlagSet) *options {
 		"Spool directory to drain (required; env NOVAFABRIC_SPOOL_DIR). Created if missing")
 	fs.StringVar(&o.natsURL, "nats", envOr("NOVA_NATS_URL", "nats://127.0.0.1:4222"),
 		"NATS server URL (env NOVA_NATS_URL)")
+	// The help, which a usage error prints too, shows defaults: not a password.
+	fs.Lookup("nats").DefValue = forwarder.RedactURL(o.natsURL)
 	fs.StringVar(&o.stream, "stream", envOr("NOVAFABRIC_SPOOL_STREAM", defaultEvidenceStream),
-		"JetStream stream name, created or updated at start to cover <subject-prefix>.> (env NOVAFABRIC_SPOOL_STREAM)")
+		"JetStream stream that must acknowledge each event (env NOVAFABRIC_SPOOL_STREAM)")
 	fs.StringVar(&o.prefix, "subject-prefix", envOr("NOVAFABRIC_SPOOL_SUBJECT", defaultEvidenceSubjectPrefix),
 		"JetStream subject prefix; each event goes to <prefix>.<run_id>, or <prefix>.unknown without a run_id (env NOVAFABRIC_SPOOL_SUBJECT)")
 	fs.DurationVar(&o.interval, "interval", 500*time.Millisecond, "Pause between drain passes (Go duration, e.g. 500ms, 2s)")
 	fs.IntVar(&o.maxEvents, "max-events", 1000, "Max events read and published per drain pass")
+	createStream, _ := strconv.ParseBool(os.Getenv("NOVAFABRIC_SPOOL_CREATE_STREAM"))
+	fs.BoolVar(&o.createStream, "create-stream", createStream,
+		"Create or update --stream on the --nats server to cover <subject-prefix>.>. Only for a single server "+
+			"that is the destination, never a leaf node (env NOVAFABRIC_SPOOL_CREATE_STREAM)")
+	hubDomain, set := os.LookupEnv("NOVAFABRIC_SPOOL_HUB_DOMAIN")
+	if !set {
+		hubDomain = forwarder.DefaultHubDomain
+	}
+	fs.StringVar(&o.hubDomain, "hub-domain", hubDomain,
+		"JetStream domain an acknowledgement must name; empty skips the check. Without this flag or its "+
+			"variable, --create-stream skips it (env NOVAFABRIC_SPOOL_HUB_DOMAIN)")
 	return o
+}
+
+// ackDomain is the domain the publisher requires. With --create-stream the
+// connected server is the destination, so the hub's default domain is not
+// expected of it; a domain the operator named still is.
+func ackDomain(o *options, fs *flag.FlagSet) string {
+	if !o.createStream {
+		return o.hubDomain
+	}
+	_, named := os.LookupEnv("NOVAFABRIC_SPOOL_HUB_DOMAIN")
+	fs.Visit(func(f *flag.Flag) { named = named || f.Name == "hub-domain" })
+	if named {
+		return o.hubDomain
+	}
+	return ""
 }
 
 // newFlagSet returns the command's flag set, every flag registered and the
@@ -167,7 +210,14 @@ func run(args []string, stderr io.Writer) int {
 	}
 	defer func() { _ = store.Close() }()
 
-	pub, err := forwarder.NewNATSPublisher(opts.natsURL, opts.stream, opts.prefix)
+	domain := ackDomain(opts, fs)
+	pub, err := forwarder.NewNATSPublisher(forwarder.NATSConfig{
+		URL:           opts.natsURL,
+		Stream:        opts.stream,
+		SubjectPrefix: opts.prefix,
+		Domain:        domain,
+		CreateStream:  opts.createStream,
+	})
 	if err != nil {
 		slog.Error("connect NATS JetStream", "error", err)
 		return exitFailure
@@ -178,7 +228,8 @@ func run(args []string, stderr io.Writer) int {
 	defer stop()
 
 	slog.Info("novafabric-spool-forwarder: draining",
-		"spool", opts.spoolDir, "nats", opts.natsURL, "stream", opts.stream, "subject_prefix", opts.prefix)
+		"spool", opts.spoolDir, "nats", forwarder.RedactURL(opts.natsURL), "stream", opts.stream,
+		"subject_prefix", opts.prefix, "hub_domain", domain, "create_stream", opts.createStream)
 	if err := forwarder.New(store, pub, opts.prefix).Run(ctx, opts.interval, opts.maxEvents); err != nil {
 		code := exitCodeForRunError(err)
 		if code == exitUsage {

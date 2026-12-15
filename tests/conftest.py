@@ -45,7 +45,7 @@ CONTAINER_FIXTURES = frozenset(
         "restore_target_dsn",  # tests/metadata_store/test_backup_pg_restore.py
         "oci_registries",  # tests/test_release_image_registry.py, tests/deploy/conftest.py (two registry:2)
         "live_docker_daemon",  # tests/test_runners_docker.py (live smoke)
-        "nats_docker",  # tests/deploy/test_hpc_hub_auth.py (nats-server hub + leaf)
+        "nats_docker",  # tests/deploy/test_hpc_hub_{auth,delivery}.py (nats-server hub + leaf)
     }
 )
 

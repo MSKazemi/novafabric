@@ -24,10 +24,20 @@ the process exits at once and no leaf NATS instance runs.
 | Component | Minimum version | Notes |
 |---|---|---|
 | Slurm | 22.05 | Required for `PrologFlags=Alloc` |
-| NATS Server | 2.11 | JetStream enabled; leaf node support. The version is for the hub: 2.10 does not apply a leaf node's publish permission (§2c) |
+| NATS Server | 2.14.10 | Hub and leaf nodes; 2.15.3 or later on the 2.15 line. Older releases are not enough (below) |
 | `nsc` | 2.x | Generates the operator's NKey (§2c) |
 | `novafabric-hpc-hub` | 0.1.0 | Built from `collector/cmd/novafabric-hpc-hub`; **future design** — a stub that exits `1` |
 | `nats` CLI | 0.5.1 | Used by epilog for one `$JS.API.STREAM.INFO` request (`nats request --raw`); 0.5.1 is the version checked, older ones were not |
+
+**Why 2.14.10.** nats-server 2.10, 2.11.0 to 2.11.15 and 2.12.0 to 2.12.6 do not apply a leaf
+node's publish permission to what the node sends, so a node can publish into another node's
+reply inbox (a false acknowledgement, if it can guess the reply subject). The NATS project has
+also published advisories that affect leaf node listeners with per-user permissions, fixed in
+2.14.10 and 2.15.3
+([GHSA-p849-62j6-rhc5](https://github.com/nats-io/nats-server/security/advisories/GHSA-p849-62j6-rhc5),
+[GHSA-fwrx-9r9q-h7p4](https://github.com/nats-io/nats-server/security/advisories/GHSA-fwrx-9r9q-h7p4),
+[GHSA-r9gv-x84w-62mr](https://github.com/nats-io/nats-server/security/advisories/GHSA-r9gv-x84w-62mr);
+read 2026-12-14). Check the list again before you install.
 
 ---
 
@@ -72,7 +82,8 @@ whatever leaf nodes dial (`hub.example.org` below). One way to issue them, with 
 ```bash
 umask 077
 new_key="-newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes"
-openssl req -x509 $new_key -days 365 -subj "/CN=nova-nats-ca" -keyout ca.key -out ca.crt
+openssl req -x509 $new_key -days 365 -subj "/CN=nova-nats-ca" -keyout ca.key -out ca.crt \
+  -addext "keyUsage=critical,keyCertSign,cRLSign"
 
 openssl req $new_key -subj "/CN=nova-hub" -keyout hub.key -out hub.csr
 printf 'subjectAltName=IP:127.0.0.1,DNS:hub.example.org\nextendedKeyUsage=serverAuth\n' > hub.ext
@@ -105,7 +116,7 @@ outside `nova.`.
 
 ```bash
 NOVA_HUB_SERVER_NAME='nova-hub-mycluster'
-NOVA_HUB_EVIDENCE_SUBJECT='nova.mycluster.>'
+NOVA_HUB_EVIDENCE_SUBJECT='nova.evidence.>'
 NOVA_HUB_ADMIN_NKEY='U...'   # line 2 of admin.keys
 ```
 
@@ -118,60 +129,147 @@ set -a; . /etc/nats/nova-hub.env; set +a
 # Start NATS hub
 nats-server -c /etc/nats/nova-hub.conf &
 
-# Create aggregate stream (the operator's key; the client listener is on loopback)
-nats stream add nova-mycluster-aggregate \
+# Create the evidence stream (the operator's key; the client listener is on loopback)
+nats stream add NOVA_EVIDENCE \
   --server tls://127.0.0.1:4222 --tlsca /etc/nats/tls/ca.crt \
   --nkey admin.nk \
-  --subjects "nova.mycluster.>" \
+  --subjects "nova.evidence.>" \
   --storage file \
   --retention limits \
-  --max-age 24h \
   --max-bytes 10GB --discard new \
   --replicas 1 \
   --defaults
 ```
 
-`--max-bytes` bounds the disk the stream can take; size it for 24 hours of your evidence.
-With `--discard new` a full stream answers new publishes with an error and keeps what it
-holds, instead of dropping the oldest events.
+`NOVA_EVIDENCE` and `nova.evidence.>` are what the spool forwarder and the Python consumers use
+by default. With other names, give the forwarder `--stream` and `--subject-prefix` to match: a
+forwarder whose subject or stream the hub does not have gets no acknowledgement, keeps its
+spool and exits `1`.
+
+The hub stores the stream in `/var/lib/nova-hub` and flushes it to disk before acknowledging
+(`sync_interval: always`). The user running nats-server needs to own that directory.
+
+`--max-bytes` bounds the disk the stream can take; size it for the time your evidence may wait
+before you archive or remove it. With `--discard new` a full stream answers new publishes with
+an error, which the forwarder keeps the events through, instead of dropping the oldest ones.
+There is no `--max-age` on purpose: the forwarder has already deleted what the stream holds, and
+nothing in NovaFabric reads the hub stream yet, so an age limit would delete evidence that has no
+other copy. Do not use `--discard old` or `--storage memory` for the same reason.
 
 Leaf nodes are in a separate NATS account from the stream and the operator. Only the
 evidence subject crosses from that account into the operator's, so a node cannot read the
 stream or call the JetStream API. A node can receive other nodes' acknowledgements (stream
-name and sequence number). Use nats-server 2.11 or later on the hub: 2.10 does not apply a
-node's publish permission to what the node sends, so a node can publish into another node's
-reply inbox (a false acknowledgement, if it can guess the reply subject).
+name and sequence number).
 
 **NovaFabric's own NATS clients cannot use the client port.** The collector forwarder and
-the Python consumers take a URL only, with no option for an NKey, a client certificate or a
-CA file. Only clients that have those options, such as the `nats` CLI, can connect to it, so
-`nova` consumers cannot read the hub stream with this config. A process on a compute node
-publishes to the leaf node on its own host, which forwards to the hub.
+the Python consumers take a URL only, with no option for an NKey or a client certificate. (A
+private CA can be trusted through `SSL_CERT_FILE`, which replaces the process's CA bundle, but
+the client port still asks for an NKey.) Only clients that have that option, such as the `nats`
+CLI, can connect to it, so `nova` consumers cannot read the hub stream with this config. The
+forwarder on a compute node connects to the leaf node on its own host, which relays to the hub.
 
 **Serve the compute nodes.** Change the `leafnodes` `listen` address in
 `/etc/nats/nova-hub.conf` from `127.0.0.1:7422` to the head node's cluster-network
 address, restart the hub, and allow port 7422 from compute nodes only. Leave the client
 listener on loopback. A leaf node (see `leaf-node.conf.tmpl`, **future design**: nothing
-renders it yet) dials `tls://<hub>:7422` with its certificate.
+renders it yet, so you render and start it) dials `tls://<hub>:7422` with its certificate. It
+keeps no JetStream store.
 
 **Left to you:**
 
 - Issuing, renewing and revoking certificates. nats-server checks no revocation list: to
   shut out one node, give each node its own subject (`CN=nova-leaf-<node>`) with a matching
-  `users` entry, and remove the entry.
+  `users` entry, remove the entry and restart the hub. Restart it: a reload does not close the
+  node's open connection, and it keeps publishing.
 - With one shared leaf certificate, whoever holds its key can publish events under the
   cluster's subject, for any job or node.
-- A leaf node's local listener is loopback without credentials; see the header of
-  `leaf-node.conf.tmpl`.
-- The configs set no JetStream `store_dir`, so nats-server stores the stream under `/tmp`.
-  Set one on a disk you keep.
+- A leaf node's local listener is loopback without credentials. Any local user can publish
+  into it, or answer the forwarder with a forged acknowledgement; on shared nodes add an
+  `authorization` block (see the header of `leaf-node.conf.tmpl`).
+- One hub with one replica. The stream is as safe as that host's disk; back it up.
 - Firewall rules, encryption of the JetStream store at rest, and rotating the operator key.
 
-### 2d. Start the forwarder
+### 2d. Run the spool forwarder on compute nodes (experimental)
+
+Build `novafabric-spool-forwarder` from `collector/` (see the
+[collector reference](../../docs/collector-reference.md#novafabric-spool-forwarder)) and run it
+on each node that has a spool, beside the leaf node:
 
 ```bash
-novafabric-forwarder --config forwarder.yaml
+novafabric-spool-forwarder --spool /var/spool/novafabric   # leaf on 127.0.0.1:4222
 ```
+
+It exits `1` when an event is not acknowledged, and re-reads it when started again, so it must
+run under a supervisor that restarts it. NovaFabric ships none. An example systemd unit (not
+tested as part of NovaFabric):
+
+```ini
+[Unit]
+Description=NovaFabric spool forwarder
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/opt/novafabric/bin/novafabric-spool-forwarder --spool /var/spool/novafabric
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+```
+
+With the prolog's per-job spools, nothing drains a spool that still holds events when its job
+ends. Run the forwarder on it again before the directory is cleared (`/tmp` is cleared on
+reboot); it is drained when no `*.jsonl` file is left.
+
+### 2e. What is guaranteed
+
+- The forwarder deletes an event from its spool only after the `NOVA_EVIDENCE` stream in the
+  JetStream domain `nova-hub` has acknowledged it, and the hub acknowledges after writing it to
+  disk. A hub or network outage, a full or missing stream, a refused subject and a forwarder
+  crash all leave the event in the spool.
+- Delivery is **at least once**, not exactly once. A re-send within the stream's duplicate
+  window (2 minutes by default) is stored once; a later one is stored again. Readers tell the
+  copies apart by `event_id`.
+- The spool is bounded: for `nova capture --emit-spool`, `NOVAFABRIC_SPOOL_MAX_MB` (256 MiB)
+  and, with the pure-Python writer, 10 000 undrained events. When it is full during a long
+  outage, **new events are dropped**, with a logged warning; the spooled ones are kept.
+- An event near 1 MiB exceeds the NATS payload limit once headers are added. It is never
+  acknowledged, so the forwarder stops at it and keeps the spool.
+- Not covered: loss of the node's or the hub's disk, and a local user forging acknowledgements
+  on a node without leaf `authorization`.
+
+### 2f. Upgrading from the earlier open config
+
+Hub, leaf nodes and forwarders change in one window: the old and new sides do not connect to
+each other. Stop the publishers first; events sent after the backup stay only on the old hub.
+
+1. Note the old hub's `Store Directory:` log line (the earlier config set none, so it is under
+   `/tmp`: do not reboot or recreate the host or container).
+2. With the old hub running, back up **every** stream: `nats stream ls`, then
+   `nats stream backup <stream> <dir>` for each.
+3. Stop the old hub and leave its store in place.
+4. Install the new config, certificates and variables (§2c), on nats-server 2.14.10, and start
+   it. Its stream list is empty: the new store is `/var/lib/nova-hub`.
+5. `nats stream restore <dir>` for each stream, with the operator's `--server`, `--tlsca` and
+   `--nkey` as in §2c.
+6. A restored stream keeps its old limits. Apply the new ones:
+   `nats stream edit <stream> --max-bytes 10GB --discard new --max-age 0 -f`.
+7. Replace the leaf configs (remove any `jetstream` block) and the forwarders together. A new
+   forwarder on an old leaf keeps its spool; an old forwarder on an old leaf still loses events.
+
+A stream that is not called `NOVA_EVIDENCE`, such as `nova-mycluster-aggregate` from the earlier
+guide, can keep its name and subject: set `NOVA_HUB_EVIDENCE_SUBJECT` to it and run forwarders
+with `--stream nova-mycluster-aggregate --subject-prefix nova.mycluster`.
+
+An earlier forwarder dropped an event from its spool once the leaf node's own stream had it.
+Those the hub did not receive (a subject mismatch, an outage) exist only in that node's store,
+and a new forwarder does not send them.
+
+**Rolling back.** If nothing was written to the new hub, stop it and start the old config: its
+store was not touched. If something was, back it up from the new hub first. Then start the old
+config **on the same nats-server version**, and for each stream check the backup restores (into a
+scratch server) before `nats stream rm` removes the old copy and `nats stream restore` replaces
+it. A backup taken on nats-server 2.15.3 does not restore on 2.14 or older.
 
 ---
 
@@ -219,12 +317,9 @@ The spool contains:
 - `hpc-hub.pid` — PID of the NATS leaf node process
 - `hpc-hub.log` — leaf node stdout/stderr
 - `epilog.log` — JetStream's answer about `novafabric-$SLURM_JOB_ID` at job end, or why the request failed. No NovaFabric component creates that stream today, so the usual answer is `stream not found`
-- `nats-store/` — JetStream file store. **No size cap is set.** Nothing reads the `max_file_store: 1GB`
-  in `leaf-node.conf.tmpl`, and the leaf config generated by `collector/internal/hpc/leaf.go` (which
-  no command calls yet) sets none
 
-**Note:** The forwarder consumes from the hub stream, not from individual spool
-directories. The spool is a local buffer; the hub stream is the durable source of truth.
+**Note:** The spool forwarder reads a spool directory and sends it to the hub stream. The
+spool holds an event until the hub has acknowledged it (§2e).
 
 ---
 

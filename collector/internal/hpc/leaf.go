@@ -1,10 +1,10 @@
-// Package hpc manages the lifecycle of a NATS JetStream leaf node that runs
-// on HPC compute nodes as part of the NovaFabric collector tier.
+// Package hpc manages the lifecycle of a NATS leaf node that runs on HPC
+// compute nodes as part of the NovaFabric collector tier.
 //
-// Each Slurm job step or Kubernetes pod starts one Leaf that spools events
-// locally and forwards them to the hub cluster when the network is available.
-// If the network is unavailable the events remain in the spool directory until
-// the next successful flush.
+// Each Slurm job step or Kubernetes pod starts one Leaf, a relay to the hub.
+// It keeps no JetStream store: an acknowledgement given on the node would tell
+// the forwarder that an event is safe when the hub has never seen it. Events
+// wait in the spool directory until the hub acknowledges them.
 //
 // The Leaf never uses privileged kernel primitives.  All persistence is via
 // the spool package (os.Rename as the only atomic primitive).
@@ -12,11 +12,14 @@ package hpc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"text/template"
 	"time"
@@ -24,9 +27,8 @@ import (
 
 // LeafConfig holds all parameters needed to start a NATS leaf node.
 type LeafConfig struct {
-	// SpoolDir is the directory where the spool stores segment files.
-	// The NATS server also writes its internal files here unless StoreDir
-	// is explicitly set.
+	// SpoolDir is the directory where the spool stores segment files. The leaf
+	// writes its config there.
 	SpoolDir string
 
 	// JobID identifies the Slurm or Kubernetes job that owns this leaf.
@@ -38,12 +40,9 @@ type LeafConfig struct {
 	// NodeID identifies this compute node within the cluster.
 	NodeID string
 
-	// HubAddress is the URL of the hub's leaf node listener (e.g. tls://hub:7422).
+	// HubAddress is the hub's leaf node listener: host:port, or a tls:// or
+	// nats:// URL without credentials.
 	HubAddress string
-
-	// StoreDir overrides the NATS store directory.  Defaults to SpoolDir
-	// when NOVAFABRIC_HPC_STORAGE=spool.
-	StoreDir string
 
 	// TLSDir holds leaf.crt, leaf.key and ca.crt, which authenticate this leaf
 	// to the hub. Defaults to /etc/nats/tls.
@@ -66,10 +65,6 @@ const natsConfigTemplate = `# NovaFabric collector — NATS leaf node config
 server_name: "nova-leaf-{{.NodeID}}"
 
 listen: "127.0.0.1:4222"
-
-jetstream {
-  store_dir: "{{.StoreDir}}"
-}
 
 leafnodes {
   remotes = [
@@ -95,16 +90,29 @@ type Leaf struct {
 	done chan struct{}
 }
 
+// ErrInvalidHubAddress reports a hub address the leaf cannot dial. The message
+// does not repeat the address, which may hold a credential.
+var ErrInvalidHubAddress = errors.New("hpc leaf: invalid hub address, want host:port or tls://host:port")
+
+// hubURL returns the URL the leaf dials for address. nats-server reads a bare
+// "host:port" as a URL whose scheme is the host, and then dials ":7422".
+func hubURL(address string) (string, error) {
+	raw := address
+	if !strings.Contains(raw, "://") {
+		raw = "tls://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "tls" && u.Scheme != "nats") || u.User != nil ||
+		u.Hostname() == "" || u.Port() == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" ||
+		strings.ContainsAny(u.Host, "\"\\{} ") {
+		return "", ErrInvalidHubAddress
+	}
+	return u.Scheme + "://" + u.Host, nil
+}
+
 // NewLeaf constructs a Leaf from cfg.  It does not start the NATS process;
 // call Start for that.
 func NewLeaf(cfg LeafConfig) *Leaf {
-	if cfg.StoreDir == "" {
-		if IsSpoolMode() {
-			cfg.StoreDir = cfg.SpoolDir
-		} else {
-			cfg.StoreDir = filepath.Join(cfg.SpoolDir, "nats-store")
-		}
-	}
 	if cfg.TLSDir == "" {
 		cfg.TLSDir = defaultTLSDir
 	}
@@ -120,9 +128,6 @@ func (l *Leaf) Start(ctx context.Context) error {
 	// Create spool directory hierarchy.
 	if err := os.MkdirAll(l.cfg.SpoolDir, 0o750); err != nil {
 		return fmt.Errorf("hpc leaf: create spool dir %s: %w", l.cfg.SpoolDir, err)
-	}
-	if err := os.MkdirAll(l.cfg.StoreDir, 0o750); err != nil {
-		return fmt.Errorf("hpc leaf: create store dir %s: %w", l.cfg.StoreDir, err)
 	}
 
 	// Write NATS config file.
@@ -205,6 +210,10 @@ func (l *Leaf) Stop(_ context.Context, flushTimeout time.Duration) error {
 
 // writeNATSConfig renders the NATS config template and writes it to cfgPath.
 func (l *Leaf) writeNATSConfig(cfgPath string) error {
+	hub, err := hubURL(l.cfg.HubAddress)
+	if err != nil {
+		return err
+	}
 	f, err := os.OpenFile(cfgPath+".tmp", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return fmt.Errorf("hpc leaf: open nats config tmp: %w", err)
@@ -212,13 +221,11 @@ func (l *Leaf) writeNATSConfig(cfgPath string) error {
 
 	data := struct {
 		NodeID     string
-		StoreDir   string
 		HubAddress string
 		TLSDir     string
 	}{
 		NodeID:     l.cfg.NodeID,
-		StoreDir:   l.cfg.StoreDir,
-		HubAddress: l.cfg.HubAddress,
+		HubAddress: hub,
 		TLSDir:     l.cfg.TLSDir,
 	}
 

@@ -127,7 +127,7 @@
 
             /etc/nats/tls/hub.crt, hub.key and ca.crt
             NOVA_HUB_SERVER_NAME='nova-hub-{{ novafabric_cluster_id | default('local') }}'
-            NOVA_HUB_EVIDENCE_SUBJECT='nova.{{ novafabric_cluster_id | default('local') }}.>'
+            NOVA_HUB_EVIDENCE_SUBJECT='nova.evidence.>'
             NOVA_HUB_ADMIN_NKEY='<public key of the operator>'
 
           Put the variables in /etc/nats/nova-hub.env (mode 0600), then start NATS

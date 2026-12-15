@@ -31,7 +31,7 @@ func startJetStream(t *testing.T) string {
 func TestNATSPublisher_ForwardsSpoolToJetStream(t *testing.T) {
 	url := startJetStream(t)
 
-	pub, err := NewNATSPublisher(url, "C0TEST", "c0test.evidence")
+	pub, err := NewNATSPublisher(NATSConfig{URL: url, Stream: "C0TEST", SubjectPrefix: "c0test.evidence", CreateStream: true})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = pub.Close() })
 
@@ -75,7 +75,7 @@ func TestNATSPublisher_ForwardsSpoolToJetStream(t *testing.T) {
 // events that differ — even under one event_id — are both kept.
 func TestNATSPublisher_RedeliveryIsStoredOnce(t *testing.T) {
 	url := startJetStream(t)
-	pub, err := NewNATSPublisher(url, "DEDUP", "dedup.evidence")
+	pub, err := NewNATSPublisher(NATSConfig{URL: url, Stream: "DEDUP", SubjectPrefix: "dedup.evidence", CreateStream: true})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = pub.Close() })
 

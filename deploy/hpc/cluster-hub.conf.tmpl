@@ -13,9 +13,10 @@
 #
 # Environment (all required):
 #   NOVA_HUB_SERVER_NAME       name of this hub, e.g. nova-hub-mycluster
-#   NOVA_HUB_EVIDENCE_SUBJECT  the only subject leaf nodes may publish to,
-#                              nova.<cluster_id>.> (must be under nova.: the
-#                              server does not start otherwise)
+#   NOVA_HUB_EVIDENCE_SUBJECT  the only subject leaf nodes may publish to.
+#                              nova.evidence.> is what the spool forwarder
+#                              publishes on by default (must be under nova.:
+#                              the server does not start otherwise)
 #   NOVA_HUB_ADMIN_NKEY        public NKey (U...) of the operator
 #
 # Files (all required, issued by the operator):
@@ -69,8 +70,9 @@ accounts {
     users: [
       # Identified by the certificate subject: publish evidence and receive
       # acknowledgements. The name is no password: this user cannot connect to
-      # the client listener. nats-server 2.10 does not apply the publish
-      # permission to what a leaf node sends; run the hub on 2.11 or later.
+      # the client listener. Run nats-server 2.14.10 or later: older releases
+      # do not apply the publish permission to what a leaf node sends, or have
+      # published advisories that affect a config like this one (README.md §1).
       {
         user: "CN=nova-leaf"
         allowed_connection_types: ["LEAFNODE"]
@@ -84,11 +86,21 @@ accounts {
   }
 }
 
-# JetStream with source fan-in from leaf nodes.
-# The aggregate stream (nova-<cluster_id>-aggregate) is created with
-# `nats stream add` after server startup — see deploy/hpc/README.md.
+# The only JetStream in this setup: leaf nodes keep none, so the one
+# acknowledgement an event can get is from the stream here. Create it
+# (NOVA_EVIDENCE) with `nats stream add` after start-up: deploy/hpc/README.md.
 jetstream {
   enabled: true
+  # Sent in every acknowledgement. The spool forwarder keeps an event in its
+  # spool unless the acknowledgement names this domain (--hub-domain).
+  domain: nova-hub
+  # On a disk that survives a reboot: the default is under /tmp.
+  store_dir: "/var/lib/nova-hub"
+  # Flush to disk before acknowledging. A forwarder deletes what was
+  # acknowledged, so an acknowledgement must not be lost with the host's page
+  # cache. Relaxing this (the server default flushes every 2 minutes) trades
+  # that for throughput.
+  sync_interval: always
   max_mem_store: 2GB
   max_file_store: 100GB
 }

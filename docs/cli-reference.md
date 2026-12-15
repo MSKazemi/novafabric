@@ -980,7 +980,7 @@ nova collector rebuild --target ./rebuilt --stream NOVA_EVIDENCE \
 Options:
 - `--target DIR` — directory to materialize per-run JSONL partitions into (required)
 - `--nats-url URL` — broker (default: `$NOVA_NATS_URL` or `nats://localhost:4222`)
-- `--stream NAME` — JetStream stream (default: `$NOVA_NATS_STREAM` or `NOVA_EVIDENCE`, the stream `novafabric-spool-forwarder` creates)
+- `--stream NAME` — JetStream stream (default: `$NOVA_NATS_STREAM` or `NOVA_EVIDENCE`, the stream `novafabric-spool-forwarder` publishes to)
 - `--subject FILTER` — subject filter (default: `$NOVA_NATS_SUBJECT` or `nova.evidence.>`)
 - `--report PATH` — write the `RebuildReport` JSON (per-run sha256 digests, order flags)
 
@@ -10245,6 +10245,8 @@ failed).
 | `NOVAFABRIC_SPOOL_MAX_MB` | `256` | Byte bound (MiB, minimum 16) on the spool `nova capture --emit-spool` writes; full of unforwarded events → the new event is dropped, counted and logged, never blocking (experimental, see `--emit-spool`) |
 | `NOVAFABRIC_SPOOL_STREAM` | `NOVA_EVIDENCE` | JetStream stream the spool forwarder publishes to (`novafabric-spool-forwarder --stream`) |
 | `NOVAFABRIC_SPOOL_SUBJECT` | `nova.evidence` | JetStream subject prefix for the spool forwarder; per-run subject is `<prefix>.<run_id>` |
+| `NOVAFABRIC_SPOOL_HUB_DOMAIN` | `nova-hub` | JetStream domain an acknowledgement must name before the spool forwarder drops the event (`--hub-domain`); empty turns the check off |
+| `NOVAFABRIC_SPOOL_CREATE_STREAM` | — | `1` makes the spool forwarder create or update its stream on the server it connects to (`--create-stream`); never on a leaf node |
 | `NOVA_BYPASS_NOTIFY_FILE` | — | Path to JSONL file for maker-checker bypass notifications; a failure is logged and audited (`seal.bypass.notify`), never blocking |
 | `NOVA_BYPASS_NOTIFY_WEBHOOK` | — | HTTP(S) URL for maker-checker bypass webhook notifications (5 s total deadline); a failure is logged and audited (`seal.bypass.notify`), never blocking |
 | `NOVA_EVENTS_LOG` | — | Path of the local append-only lifecycle-event log (`events.jsonl`); enables the file sink (ADR-0137, experimental) |
@@ -10255,7 +10257,7 @@ failed).
 | `NOVA_EVENTS_SIGN_SECRET` | — | HMAC-SHA256 shared secret; enables lifecycle-event signing. Never written to config, the log, or any payload (ADR-0137) |
 | `NOVA_EVENTS_SIGN_KEYID` | `default` | Key identifier recorded in the lifecycle-event `signature.keyid` (ADR-0137) |
 | `NOVA_INTEGRATION` | `0` | Set to `1` to enable integration-gated tests (metadata scale, JanusGraph) (v0.24.0) |
-| `NOVAFABRIC_HPC_STORAGE` | — | Set to `lustre` (with `LUSTRE_SPOOL_PATH`) for the Slurm Prolog/Epilog to put the per-job spool on Lustre; any other value is ignored by them. **future design:** the Go leaf-node code reads any non-empty value as "use the spool as the NATS leaf store", but no shipped binary runs that code. `deploy/hpc/leaf-node.conf.tmpl` (with its 1 GB JetStream bound) is a reference config nothing renders; the Go leaf's built-in config sets no bound |
+| `NOVAFABRIC_HPC_STORAGE` | — | Set to `lustre` (with `LUSTRE_SPOOL_PATH`) for the Slurm Prolog/Epilog to put the per-job spool on Lustre; any other value is ignored by them. Neither the Go leaf node nor `deploy/hpc/leaf-node.conf.tmpl` keeps a JetStream store: events wait in the spool until the hub acknowledges them |
 | `NOVAFABRIC_EPILOG_FLUSH_TIMEOUT` | `50` | Wall-clock seconds the Slurm Epilog's stream-info request may take; with the 5 s leaf stop it must stay below Slurm's `EpilogTimeout` (or `PrologEpilogTimeout`). Nothing is flushed |
 | `NOVA_NATS_URL` | — | NATS server URL for `NATSJetStreamConsumer` (Evidence Fabric Tier 2); e.g. `nats://nats:4222`. Requires `pip install novafabric[nats]` (v0.29.0) |
 | `NOVA_NATS_STREAM` | `NOVA_EVIDENCE` | NATS JetStream stream name for the Evidence Fabric consumer and `nova collector rebuild`; matches the spool forwarder's default stream (v0.29.0). Changed in v0.110.0: the default was `nova-evidence` up to v0.109.0, see CHANGELOG `[0.110.0]` |

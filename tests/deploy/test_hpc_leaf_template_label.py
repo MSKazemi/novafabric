@@ -1,9 +1,8 @@
 """``deploy/hpc/leaf-node.conf.tmpl`` says that nothing renders it.
 
 Its header said it was "Generated per-job by Slurm Prolog via
-novafabric-hpc-hub", and the HPC README cites its 1 GB JetStream bound. Neither
-the prolog nor the collector reads the file: the Go leaf writes its own
-built-in config, without size bounds. These checks keep the label true: if a
+novafabric-hpc-hub". Neither the prolog nor the collector reads the file: the Go
+leaf writes its own built-in config. These checks keep the label true: if a
 renderer is added, they fail until the header is updated with it.
 """
 
@@ -39,10 +38,8 @@ def test_neither_the_prolog_nor_the_go_leaf_reads_the_template() -> None:
     assert "leaf-node.conf" not in LEAF_GO.read_text()
 
 
-def test_the_built_in_go_config_has_no_size_bound() -> None:
-    """The header says the running leaf carries no JetStream bound; keep that true."""
-    go = LEAF_GO.read_text()
-    assert "max_file_store" not in go
-    assert "max_mem_store" not in go
-    # ...while the reference template still shows the intended bound.
-    assert "max_file_store" in TEMPLATE.read_text()
+def test_neither_leaf_config_has_a_jetstream_store() -> None:
+    """A store on the node would acknowledge events the hub never received."""
+    for text in (TEMPLATE.read_text(), LEAF_GO.read_text()):
+        code = "\n".join(x for x in text.splitlines() if not x.lstrip().startswith(("#", "//")))
+        assert "jetstream {" not in code

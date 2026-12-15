@@ -22,6 +22,7 @@ import contextlib
 import datetime as dt
 import ipaddress
 import json
+import os
 import re
 import shutil
 import socket
@@ -53,11 +54,16 @@ README = HPC / "README.md"
 PLAYBOOK = HPC / "ansible" / "install.yml"
 
 # Most tests run on 2.10, which checks less than later servers: the account
-# boundary has to hold there on its own.
-NATS_IMAGE = "nats:2.10-alpine"
-HUB_MINIMUM_IMAGE = "nats:2.11-alpine"  # the version the deploy guide requires
+# boundary has to hold there on its own. Every image is pinned to a patch
+# release: a floating tag hid that 2.11.0 does not do what 2.11 was said to.
+NATS_IMAGE = "nats:2.10.29-alpine"
+UNPATCHED_IMAGE = "nats:2.11.15-alpine"  # last 2.11 without the publish permission
+PATCHED_IMAGE = "nats:2.11.16-alpine"
+HUB_MINIMUM_IMAGE = "nats:2.14.10-alpine"  # the version the deploy guide requires
 SUBJECT = "nova.c1.>"
 STREAM = "nova-c1-aggregate"
+# Container and network names start with this, so a run's leftovers can be found.
+PREFIX = os.environ.get("NOVA_TEST_DOCKER_PREFIX", "nova-hub-test")
 REQUIRED = ("NOVA_HUB_ADMIN_NKEY", "NOVA_HUB_EVIDENCE_SUBJECT")
 LEAF_USER = "CN=nova-leaf"
 
@@ -157,8 +163,38 @@ def test_no_document_tells_a_node_to_dial_the_client_port() -> None:
     assert "nats://nats-hub:4222" not in MIGRATION_DOC.read_text()
 
 
-def test_the_guide_requires_a_hub_that_applies_publish_permissions() -> None:
-    assert re.search(r"^\| NATS Server \| 2\.11 \|", README.read_text(), flags=re.M)
+def test_the_guide_requires_a_release_without_the_known_faults() -> None:
+    """2.11.0-2.11.15 and 2.12.0-2.12.6 do not apply a leaf node's publish
+    permission, and later releases below this one have published advisories."""
+    assert re.search(r"^\| NATS Server \| 2\.14\.10 \|", README.read_text(), flags=re.M)
+    assert "2.11 or later" not in README.read_text()
+
+
+def test_the_hub_acknowledges_only_what_is_on_a_disk_that_stays() -> None:
+    code = _code(HUB_TEMPLATE.read_text())
+    assert re.search(r"^\s*sync_interval: always$", code, flags=re.M)
+    store = re.search(r'store_dir: "([^"]+)"', code)
+    assert store and not store.group(1).startswith("/tmp")
+
+
+def test_the_hub_domain_is_the_one_the_forwarder_expects() -> None:
+    publisher = (REPO / "collector" / "internal" / "forwarder" / "nats_publisher.go").read_text()
+    expected = re.search(r'DefaultHubDomain = "([^"]+)"', publisher)
+    assert expected
+    assert re.search(rf"^\s*domain: {expected.group(1)}$", _code(HUB_TEMPLATE.read_text()), flags=re.M)
+
+
+def test_the_ca_command_gives_the_certificate_a_key_usage() -> None:
+    """Python 3.13 and later refuse a CA certificate without one."""
+    joined = re.sub(r"\\\n\s*", " ", README.read_text())
+    ca = [line for line in joined.splitlines() if "openssl req -x509" in line]
+    assert ca and all("keyUsage=critical,keyCertSign,cRLSign" in line for line in ca)
+
+
+def test_the_guide_shuts_a_node_out_by_restarting_not_reloading() -> None:
+    text = " ".join(README.read_text().split())
+    assert "restart the hub" in text
+    assert "a reload does not close" in text
 
 
 def test_the_guide_says_novafabric_clients_cannot_use_the_client_port() -> None:
@@ -303,6 +339,7 @@ class Conn:
     ) -> None:
         self.sock: socket.socket = socket.create_connection(("127.0.0.1", port), timeout=5)
         self.buf = b""
+        self._sid = 0
         verb, _, body = self._line().partition(" ")
         assert verb == "INFO", verb
         self.info: dict[str, Any] = json.loads(body)
@@ -359,7 +396,10 @@ class Conn:
                 return line
 
     def subscribe(self, subject: str) -> None:
-        self._send(f"SUB {subject} {uuid.uuid4().hex[:6]}\r\nPING\r\n".encode())
+        # Counted, not random: the server ignores a second SUB with a used id, and
+        # a connection that reads thousands of messages would draw one twice.
+        self._sid += 1
+        self._send(f"SUB {subject} {self._sid}\r\nPING\r\n".encode())
         self._until("PONG")
 
     def publish(self, subject: str, payload: bytes, reply: str = "") -> None:
@@ -475,7 +515,7 @@ class Docker:
         alias: str = "",
         image: str = "",
     ) -> str:
-        name = f"nova-hub-test-{uuid.uuid4().hex[:10]}"
+        name = f"{PREFIX}-{uuid.uuid4().hex[:10]}"
         args = ["run", "-d", "--name", name, "--network", self.network]
         if alias:
             args += ["--network-alias", alias]
@@ -524,7 +564,7 @@ def nats_docker() -> Iterator[Docker]:
     if _docker("info", check=False, timeout=60).returncode != 0:
         pytest.skip("docker daemon not reachable")
     skip_if_image_rate_limited(NATS_IMAGE)
-    docker = Docker(network=f"nova-hub-test-{uuid.uuid4().hex[:10]}")
+    docker = Docker(network=f"{PREFIX}-{uuid.uuid4().hex[:10]}")
     _docker("network", "create", docker.network)
     try:
         yield docker
@@ -874,7 +914,8 @@ def test_a_hostile_leaf_node_is_delivered_nothing_but_acknowledgements(
     exposed_hub: Hub, stolen_cert: Path, is_hub: bool
 ) -> None:
     """Another node's events and the operator's replies stay out of reach; its
-    acknowledgements (``_INBOX.>``: a stream name and a sequence number) do not."""
+    acknowledgements (``_INBOX.>``: a stream name, a sequence number and the hub's
+    constant domain) do not."""
     snoop = RawLeaf(exposed_hub.leafnode_port, ca=exposed_hub.ca, cert=stolen_cert, is_hub=is_hub)
     node = Conn(exposed_hub.leaf_client_port)
     try:
@@ -891,7 +932,9 @@ def test_a_hostile_leaf_node_is_delivered_nothing_but_acknowledgements(
     assert received, "control: the other node's acknowledgement is visible"
     for subject, payload in received:
         assert subject.startswith("_INBOX."), subject
-        assert set(json.loads(payload)) <= {"stream", "seq", "duplicate"}, payload
+        ack = json.loads(payload)
+        assert set(ack) <= {"stream", "seq", "duplicate", "domain"}, payload
+        assert ack.get("domain") == "nova-hub", payload
 
 
 @pytest.mark.parametrize("subject", [">", "*.>", "$JS.>", "evidence.>"])
@@ -904,14 +947,14 @@ def test_the_hub_does_not_start_with_an_evidence_subject_outside_nova(
 
 @pytest.mark.parametrize(
     ("image", "delivered"),
-    [(NATS_IMAGE, True), (HUB_MINIMUM_IMAGE, False)],
-    ids=["2.10-does", "2.11-does-not"],
+    [(UNPATCHED_IMAGE, True), (PATCHED_IMAGE, False), (HUB_MINIMUM_IMAGE, False)],
+    ids=["2.11.15-does", "2.11.16-does-not", "required-release-does-not"],
 )
 def test_whether_a_node_can_publish_into_another_nodes_reply_inbox(
     nats_docker: Docker, tmp_path: Path, image: str, delivered: bool
 ) -> None:
-    """Why the guide requires 2.11 on the hub. The 2.10 case is the control: it
-    shows the receiving node is reachable, so the 2.11 result is a refusal."""
+    """Why "2.11 or later" was not enough. The 2.11.15 case is the control: it
+    shows the receiving node is reachable, so the other results are refusals."""
     skip_if_image_rate_limited(image)
     authority = Authority()
     hub_dir = _hub_dir(tmp_path, exposed=True, authority=authority)

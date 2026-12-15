@@ -71,7 +71,8 @@ release tag for the `collector/` module yet; you build them from a checkout.
    exporter to put it in a pipeline. `novafabric-verifier` checks a signed batch offline.
 
 **Stream name.** The evidence stream is `NOVA_EVIDENCE` on both sides: the forwarder
-creates it, and `nova collector rebuild` and `NATSJetStreamConsumer` read it by default.
+waits for its acknowledgement, and `nova collector rebuild` and `NATSJetStreamConsumer`
+read it by default. The forwarder creates it only with `--create-stream`.
 The subject filter is `nova.evidence.>`. Change the forwarder's name with `--stream` or
 `NOVAFABRIC_SPOOL_STREAM`, and the consumers' with `--stream` or `NOVA_NATS_STREAM`; set
 both to the same value. Changed in v0.110.0: up to v0.109.0 the Python consumers defaulted to
@@ -108,8 +109,11 @@ the spool forwarder or `libnovaspool`. The `collector-ci` workflow builds the sa
 record to a NATS JetStream stream. Source: `collector/cmd/novafabric-spool-forwarder`.
 
 ```bash
-novafabric-spool-forwarder --spool /var/spool/novafabric --nats nats://127.0.0.1:4222
-NOVAFABRIC_SPOOL_DIR=$NOVAFABRIC_HOME/spool novafabric-spool-forwarder
+# On an HPC compute node: 127.0.0.1:4222 is the leaf node, the stream is the hub's
+novafabric-spool-forwarder --spool /var/spool/novafabric
+
+# A single NATS server that is itself the destination
+novafabric-spool-forwarder --spool /var/spool/novafabric --create-stream
 ```
 
 Flags use Go's `flag` package, so `-spool` and `--spool` are the same flag.
@@ -118,7 +122,9 @@ Flags use Go's `flag` package, so `-spool` and `--spool` are the same flag.
 |---|---|---|---|
 | `--spool DIR` | — (required) | `NOVAFABRIC_SPOOL_DIR` | Spool directory to drain. Created (mode 0750) if missing |
 | `--nats URL` | `nats://127.0.0.1:4222` | `NOVA_NATS_URL` | NATS server URL |
-| `--stream NAME` | `NOVA_EVIDENCE` | `NOVAFABRIC_SPOOL_STREAM` | JetStream stream. Created, or updated, at start to cover `<subject-prefix>.>` |
+| `--stream NAME` | `NOVA_EVIDENCE` | `NOVAFABRIC_SPOOL_STREAM` | JetStream stream that must acknowledge each event |
+| `--hub-domain D` | `nova-hub` (empty with `--create-stream`) | `NOVAFABRIC_SPOOL_HUB_DOMAIN` | JetStream domain the acknowledgement must name; `nova-hub` is what the HPC hub reference config declares. `--hub-domain=` turns the check off, which is safe only when `--nats` is the server that holds the stream |
+| `--create-stream` | off | `NOVAFABRIC_SPOOL_CREATE_STREAM` | Create or update `--stream` at start to cover `<subject-prefix>.>`. Only for a single NATS server that is the destination. Never on a leaf node: its own stream would acknowledge events the hub never received |
 | `--subject-prefix P` | `nova.evidence` | `NOVAFABRIC_SPOOL_SUBJECT` | Each event goes to `<P>.<run_id>`; an event with no parseable `run_id`, or a `run_id` that is not one NATS subject token (it contains a space, control character, `.`, `*` or `>`, or is over 256 bytes), goes to `<P>.unknown` |
 | `--interval D` | `500ms` | — | Pause between drain passes (Go duration: `500ms`, `2s`). Must be positive |
 | `--max-events N` | `1000` | — | Most events read and published in one pass. Must be positive |
@@ -129,9 +135,11 @@ the flags are parsed, before the spool is opened or NATS is contacted, with exit
 
 A flag given on the command line overrides its environment variable.
 
-The forwarder connects with the URL only: it has no option for an NKey, a client certificate or
-a CA file. It cannot use the client port of the HPC hub reference config
-([`deploy/hpc`](../deploy/hpc/README.md)); on a compute node it publishes to the local leaf node.
+The forwarder connects with the URL only: it has no option for an NKey or a client certificate
+(a private CA can be trusted through `SSL_CERT_FILE`, and a user and password can be given in
+the URL; the forwarder does not log them). It cannot use the client port of the HPC hub
+reference config ([`deploy/hpc`](../deploy/hpc/README.md)); on a compute node it publishes to
+the local leaf node, which relays to the hub.
 
 The forwarder has no spool size flag. The spool's size bound is enforced only when an
 event is written, and the forwarder only reads, so the earlier `--max-bytes` flag bounded
@@ -147,18 +155,20 @@ never calls that code, so the variable has no effect on it.
 **Behaviour.**
 
 - Each pass reads up to `--max-events` events and publishes them one by one. Each publish
-  waits up to 5 s for the JetStream ack, so a successful publish means the server stored
-  the event.
-- The checkpoint advances only after every event in the pass is published. If a publish
-  fails, the process exits `1` without advancing it. After a restart the spool resumes
-  from the first unacknowledged event, so delivery is at least once and consumers should
-  deduplicate by `event_id`.
+  waits up to 5 s for an acknowledgement and accepts it only from `--stream`, in the domain
+  `--hub-domain` when one is set. What it guarantees is that stream's configuration: with the
+  HPC hub reference config and file storage, the event has been flushed to the hub's disk.
+- The checkpoint advances only after every event in the pass is acknowledged. If one is not
+  (the hub is unreachable, the stream is missing or full, the subject is refused, or another
+  stream answered), the process exits `1` without advancing it. After a restart the spool
+  resumes from the first unacknowledged event, so delivery is at least once, not exactly
+  once, and consumers should deduplicate by `event_id`.
 - Each publish carries a JetStream message id, the SHA-256 of the event bytes, so the
   server stores a re-published event once if it arrives within the stream's duplicate
   window (JetStream default: 2 minutes). A restart that takes longer still produces a
   duplicate, and the DuckDB and ClickHouse accumulators do not remove it.
-- Connecting to NATS and creating or updating the stream happen once at start (the
-  stream step has a 10 s timeout). An unreachable server is an exit `1`, not a retry
+- Connecting to NATS (and, with `--create-stream`, creating or updating the stream, with a
+  10 s timeout) happens once at start. An unreachable server is an exit `1`, not a retry
   loop.
 - SIGINT or SIGTERM stops it after the current pass, with exit `0`.
 - Nothing in `deploy/` installs it as a service. Run it under a supervisor that restarts
@@ -170,7 +180,7 @@ never calls that code, so the variable has no effect on it.
 | Code | Meaning |
 |---|---|
 | `0` | Stopped cleanly on SIGINT/SIGTERM; also `-h` / `--help` |
-| `1` | The spool could not be opened, NATS or JetStream was unreachable, the stream could not be created, or a spool read or publish failed |
+| `1` | The spool could not be opened, NATS was unreachable, the stream could not be created (`--create-stream`), a spool read failed, or an event was not acknowledged |
 | `2` | Usage error: no spool directory (neither `--spool` nor `NOVAFABRIC_SPOOL_DIR`), a zero or negative `--interval` or `--max-events`, or an unknown flag |
 
 **Files** (in the spool directory):

@@ -2,9 +2,7 @@
 #
 # Nothing renders this file today: the Slurm prolog does not read it, and the
 # collector's leaf (collector/internal/hpc/leaf.go) writes its own built-in
-# config, which has no JetStream size bounds (no max_mem_store / max_file_store)
-# and whose NewLeaf has no caller yet. The bounds below are what a leaf SHOULD
-# carry on shared storage, not what any running leaf has.
+# config, whose NewLeaf has no caller yet.
 #
 # Template variables (Go text/template, if a renderer is added):
 #   {{.ClusterID}}   — cluster identifier string
@@ -12,7 +10,6 @@
 #   {{.JobID}}       — Slurm job ID
 #   {{.HubAddress}}  — the hub's leaf node listener (host:7422); the name must be
 #                      in the hub certificate
-#   {{.StoreDir}}    — per-job spool directory (absolute path)
 #
 # Required at start (nats-server refuses to start without them):
 #   /etc/nats/tls/leaf.crt, /etc/nats/tls/leaf.key
@@ -21,9 +18,16 @@
 #                         by root only.
 #   /etc/nats/tls/ca.crt  the CA that issued the hub and leaf certificates
 #
+# A relay with NO JetStream, on purpose. A stream here would acknowledge events
+# the hub has never received, and the node's store ends with the job. Events wait
+# in the forwarder's spool until the hub acknowledges them. Do not add a
+# `jetstream` block.
+#
 # Local clients connect on loopback without credentials: any user on the node can
-# publish into this leaf and use its local JetStream store. On nodes shared between
-# users, add an `authorization` block here.
+# publish into this leaf, and can subscribe and answer a publish with a forged
+# acknowledgement, which makes the forwarder delete events the hub never got. On
+# nodes shared between users, add an `authorization` block here and put the
+# credentials in the forwarder's NOVA_NATS_URL.
 
 server_name: "nova-leaf-{{.ClusterID}}-{{.NodeID}}-{{.JobID}}"
 
@@ -44,14 +48,5 @@ leafnodes {
   ]
 }
 
-# JetStream — local spool store for buffering evidence events
-# max_file_store is bounded to prevent runaway disk use on shared Lustre.
-jetstream {
-  enabled: true
-  store_dir: "{{.StoreDir}}/nats-store"
-  max_mem_store: 256MB
-  max_file_store: 1GB
-}
-
-# Subject prefix: nova.<cluster_id>.<job_id>.events
-# The hub stream subscribes to nova.{{.ClusterID}}.> and fans in from all leaves.
+# The spool forwarder publishes on nova.evidence.<run_id> by default, and the
+# hub's stream holds nova.evidence.>.

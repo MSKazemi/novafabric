@@ -2,11 +2,12 @@
 // records from the local spool to the collector tier (ADR-0092 slice C).
 //
 // The forwarder is keyless: it publishes UNSIGNED envelopes over NATS to the
-// hub, where the novaseal_batch_signer processor signs them (OQ-C-1 hub-sign
-// default; compute nodes hold no NovaSeal keystore, preserving the HPC air-gap).
+// hub, where they are meant to be signed (OQ-C-1 hub-sign default; not
+// implemented. Compute nodes hold no NovaSeal keystore, preserving the HPC
+// air-gap).
 //
-// Exactly-once across the spool checkpoint comes from the Drainer: a batch is
-// committed only after every event in it has been published. If publishing
+// Delivery is at least once. The Drainer commits a batch only after every event
+// in it has been acknowledged by the destination. If publishing
 // fails mid-batch the batch is NOT committed, but the spool's in-memory read
 // cursor has already advanced while the persisted checkpoint has not — so the
 // uncommitted events are re-read only after a RESTART (a freshly opened spool

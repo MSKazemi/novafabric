@@ -141,6 +141,12 @@ func NewSpool(dir string, maxBytes int64, metrics SpoolMetrics) (*Spool, error) 
 		}
 	}
 
+	// Acknowledged segments are removed, so the files alone do not say how far the
+	// numbers went: never write at or below the checkpoint, which the reader skips.
+	if cp.HasAcked() && seqNum <= cp.LastAckSeq() {
+		seqNum = cp.LastAckSeq() + 1
+	}
+
 	// Find the first segment that has NOT been fully acknowledged.
 	// If no segment has ever been acknowledged (fresh spool), start from 0.
 	readIdx := 0

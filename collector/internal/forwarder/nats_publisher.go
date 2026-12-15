@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"time"
 
@@ -11,57 +12,103 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// NATSPublisher publishes events to a NATS JetStream stream. It is the C0.3b
-// adapter behind the Publisher interface; the resident drain (C0.3c) constructs
-// one pointed at the local leaf node, and leafnodes replication carries the
-// events to the hub where novaseal_batch_signer signs them (OQ-C-1 hub-sign).
+// DefaultHubDomain is the JetStream domain the hub reference config
+// (deploy/hpc/cluster-hub.conf.tmpl) declares. The server puts its domain in
+// every publish acknowledgement, which is how the forwarder tells the hub's
+// acknowledgement from one given by a JetStream on the compute node.
+const DefaultHubDomain = "nova-hub"
+
+// ErrNotFromHub reports a publish acknowledgement that did not come from the
+// configured stream in the configured domain. The event stays in the spool.
+var ErrNotFromHub = errors.New("forwarder: acknowledgement is not from the destination stream")
+
+// NATSConfig says where the events go and whose acknowledgement counts.
+type NATSConfig struct {
+	// URL is the NATS server to connect to: on a compute node, the local leaf node.
+	URL string
+	// Stream is the JetStream stream whose acknowledgement counts.
+	Stream string
+	// SubjectPrefix is used only with CreateStream, as "<SubjectPrefix>.>".
+	SubjectPrefix string
+	// Domain is the JetStream domain an acknowledgement must name; empty skips
+	// the check, which is safe only when URL is the server that holds Stream.
+	Domain string
+	// CreateStream creates or updates Stream on the connected server. It is for a
+	// single NATS server that is itself the destination. On a leaf node it would
+	// make the node acknowledge events the hub never received.
+	CreateStream bool
+}
+
+// NATSPublisher publishes events and waits for the destination stream to
+// acknowledge each one. On a compute node the publish goes through the local
+// leaf node to the hub's stream; the forwarder creates nothing on the node, so
+// an unreachable hub is a publish error and the event stays in the spool.
 //
 // Edge-keyless: this publisher holds no NovaSeal keystore.
 type NATSPublisher struct {
-	nc *nats.Conn
-	js jetstream.JetStream
+	nc     *nats.Conn
+	js     jetstream.JetStream
+	stream string
+	domain string
 }
 
-// NewNATSPublisher connects to url and ensures a JetStream stream named
-// streamName covering "<subjectPrefix>.>" exists (idempotent). The drain
-// publishes per-run subjects "<subjectPrefix>.<run_id>" under that stream.
-func NewNATSPublisher(url, streamName, subjectPrefix string) (*NATSPublisher, error) {
-	nc, err := nats.Connect(url, nats.Name("novafabric-spool-forwarder"))
+// NewNATSPublisher connects to cfg.URL and, only when cfg.CreateStream is set,
+// ensures a JetStream stream named cfg.Stream covering "<SubjectPrefix>.>".
+func NewNATSPublisher(cfg NATSConfig) (*NATSPublisher, error) {
+	nc, err := nats.Connect(cfg.URL, nats.Name("novafabric-spool-forwarder"))
 	if err != nil {
-		return nil, fmt.Errorf("forwarder: nats connect %q: %w", url, err)
+		// Not %w: nats.go quotes the URL in some errors, credentials included.
+		return nil, fmt.Errorf("forwarder: nats connect %q: %s", RedactURL(cfg.URL), scrubURL(err.Error(), cfg.URL))
 	}
 	js, err := jetstream.New(nc)
 	if err != nil {
 		nc.Close()
 		return nil, fmt.Errorf("forwarder: jetstream init: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if _, err := js.CreateOrUpdateStream(ctx, jetstream.StreamConfig{
-		Name:     streamName,
-		Subjects: []string{subjectPrefix + ".>"},
-	}); err != nil {
-		nc.Close()
-		return nil, fmt.Errorf("forwarder: ensure stream %q: %w", streamName, err)
+	if cfg.CreateStream {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, err := js.CreateOrUpdateStream(ctx, jetstream.StreamConfig{
+			Name:     cfg.Stream,
+			Subjects: []string{cfg.SubjectPrefix + ".>"},
+		}); err != nil {
+			nc.Close()
+			return nil, fmt.Errorf("forwarder: ensure stream %q: %w", cfg.Stream, err)
+		}
 	}
-	return &NATSPublisher{nc: nc, js: js}, nil
+	return &NATSPublisher{nc: nc, js: js, stream: cfg.Stream, domain: cfg.Domain}, nil
 }
 
-// Publish sends one event to subject via JetStream, blocking until the server
-// acknowledges persistence (so a publish "success" means the event is durable).
+// Publish sends one event to subject and returns nil only when the destination
+// stream (and domain, when set) has acknowledged it. What that acknowledgement
+// is worth is the destination's configuration: with file storage and
+// sync_interval "always", as in the hub reference config, the event has been
+// written and flushed to that server's disk.
 //
-// The message id is the digest of the bytes, so a re-publish of the same event
-// (a lost ACK, a restart before the spool checkpoint advanced) is stored once
-// within the stream's duplicate window (JetStream default: 2 minutes), and two
-// events that differ are never collapsed, even if they share an event_id. A
-// redelivery after the window is still a duplicate.
+// Delivery is at least once. The message id is the digest of the bytes, so a
+// re-publish of the same event (a lost ACK, a restart before the spool
+// checkpoint advanced) is stored once within the stream's duplicate window
+// (JetStream default: 2 minutes), and two events that differ are never
+// collapsed, even if they share an event_id. A redelivery after the window is
+// stored again; a reader tells the copies apart by event_id.
 func (p *NATSPublisher) Publish(subject string, eventJSON []byte) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	digest := sha256.Sum256(eventJSON)
-	id := jetstream.WithMsgID(hex.EncodeToString(digest[:]))
-	if _, err := p.js.Publish(ctx, subject, eventJSON, id); err != nil {
-		return fmt.Errorf("forwarder: jetstream publish %q: %w", subject, err)
+	ack, err := p.js.Publish(ctx, subject, eventJSON,
+		jetstream.WithMsgID(hex.EncodeToString(digest[:])),
+		jetstream.WithExpectStream(p.stream))
+	if err != nil {
+		return fmt.Errorf("forwarder: jetstream publish %q: %w (no acknowledgement from stream %q: "+
+			"is the destination reachable, does the stream exist and have room, and is the subject allowed?)",
+			subject, err, p.stream)
+	}
+	if ack.Stream != p.stream {
+		return fmt.Errorf("%w: stream %q answered, want %q", ErrNotFromHub, ack.Stream, p.stream)
+	}
+	if p.domain != "" && ack.Domain != p.domain {
+		return fmt.Errorf("%w: JetStream domain %q answered, want %q (a stream on the node itself, "+
+			"or a destination without that domain: see --hub-domain)", ErrNotFromHub, ack.Domain, p.domain)
 	}
 	return nil
 }

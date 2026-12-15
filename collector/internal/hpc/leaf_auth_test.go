@@ -80,3 +80,41 @@ func TestLeaf_NATSConfigNeedsTheCertificate(t *testing.T) {
 func TestLeaf_TLSDirDefault(t *testing.T) {
 	assert.Equal(t, "/etc/nats/tls", NewLeaf(LeafConfig{SpoolDir: t.TempDir()}).cfg.TLSDir)
 }
+
+// The hub address comes from prolog.sh and the Ansible inventory as host:port.
+// nats-server's own loader must read back the host and port the operator gave.
+func TestLeaf_HubAddressForms(t *testing.T) {
+	certs := t.TempDir()
+	writeLeafCerts(t, certs)
+	render := func(address string) (string, error) {
+		dir := t.TempDir()
+		leaf := NewLeaf(LeafConfig{SpoolDir: dir, NodeID: "n0", HubAddress: address, TLSDir: certs})
+		path := filepath.Join(dir, "nats-leaf.conf")
+		return path, leaf.writeNATSConfig(path)
+	}
+	for address, want := range map[string]string{
+		"hub.example:7422":       "tls://hub.example:7422",
+		"10.0.0.1:7422":          "tls://10.0.0.1:7422",
+		"[fd00::1]:7422":         "tls://[fd00::1]:7422",
+		"tls://hub.example:7422": "tls://hub.example:7422",
+		"nats://127.0.0.1:14222": "nats://127.0.0.1:14222",
+	} {
+		path, err := render(address)
+		require.NoError(t, err, address)
+		opts, err := server.ProcessConfigFile(path)
+		require.NoError(t, err, address)
+		require.Len(t, opts.LeafNode.Remotes, 1)
+		require.Len(t, opts.LeafNode.Remotes[0].URLs, 1)
+		assert.Equal(t, want, opts.LeafNode.Remotes[0].URLs[0].String(), address)
+		assert.False(t, opts.JetStream, "a leaf with a store could acknowledge what the hub never saw")
+	}
+	for _, address := range []string{
+		"", "hub.example", ":7422", "http://hub:7422", "tls://u:p@hub:7422", "hub:7422/x", `hub":7422`,
+	} {
+		_, err := render(address)
+		assert.ErrorIs(t, err, ErrInvalidHubAddress, address)
+		if address != "" {
+			assert.NotContains(t, err.Error(), address)
+		}
+	}
+}
