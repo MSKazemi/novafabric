@@ -15,8 +15,10 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import time
+from collections.abc import Callable
 
 import pytest
 
@@ -284,3 +286,250 @@ def test_the_scoped_runner_and_the_gate_mark_only_a_computed_count() -> None:
             text,
         )
         assert block, f"scripts/{script} no longer marks the worker count it computes"
+
+
+# --- the command's lifecycle: signals, timeout, leftovers, exit statuses ---------------------
+#
+# A gate ran `timeout --foreground 3300 ./scripts/test-pool.sh make test-par`. At 3300 s
+# `timeout` signalled only the wrapper; pytest's controller and its xdist workers kept
+# running, the wrapper's death released the lock, and the next gate started a second pool.
+# These tests use real processes and real flock; none starts pytest.
+
+_GRACE = {"NOVA_TEST_POOL_GRACE": "3"}
+
+
+def _alive(pid: int) -> bool:
+    """True while the process exists and is not a zombie."""
+    try:
+        state = pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+    return state != "Z"
+
+
+def _wait_for(predicate: Callable[[], object], seconds: float = 10.0) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def _read_pid(path: pathlib.Path) -> int:
+    assert _wait_for(lambda: path.exists() and path.read_text().strip()), f"{path} never written"
+    return int(path.read_text())
+
+
+def _lock_free(lock: pathlib.Path) -> bool:
+    return (
+        subprocess.run(["flock", "-n", str(lock), "true"], check=False, timeout=10).returncode == 0
+    )
+
+
+def _start(
+    lock: pathlib.Path, *cmd: str, **extra: str
+) -> subprocess.Popen[bytes]:  # a wrapper of its own session, so the test never signals itself
+    return subprocess.Popen(
+        ["bash", str(POOL), *cmd],
+        env=_env(lock, **extra),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+
+
+def _grandchild(pidfile: pathlib.Path, body: str = "sleep 60") -> str:
+    """A command that starts a background grandchild, records its pid, then runs `body`."""
+    return f'{body} & echo $! > "{pidfile}"; wait'
+
+
+def _reap(*pids: int) -> None:
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def test_a_signalled_wrapper_stops_the_group_and_keeps_the_lock_until_it_is_gone(
+    tmp_path: pathlib.Path,
+) -> None:
+    """TERM to the wrapper must not release the lock while a descendant still runs.
+
+    The grandchild ignores TERM, so it lives until the wrapper's SIGKILL after the grace
+    period; the lock may only become free after that.
+    """
+    lock, pidfile = tmp_path / "lock", tmp_path / "gc.pid"
+    stubborn = _grandchild(pidfile, "bash -c 'trap \"\" TERM; sleep 60'")
+    wrapper = _start(
+        lock, "bash", "-c", f'trap "" TERM; {stubborn}', **{"NOVA_TEST_POOL_GRACE": "2"}
+    )
+    gc = 0
+    try:
+        gc = _read_pid(pidfile)
+        assert _wait_for(lambda: not _lock_free(lock)), "the wrapper never took the lock"
+        wrapper.send_signal(signal.SIGTERM)
+        held_while_alive = 0
+        while wrapper.poll() is None:
+            free = _lock_free(lock)
+            still_alive = _alive(gc)  # read after the lock: alive -> dead never reverses
+            assert not (free and still_alive), "the lock was free while a descendant still ran"
+            held_while_alive += (not free) and still_alive
+            time.sleep(0.05)
+        assert held_while_alive, "never observed the grace window, so the ordering was untested"
+        assert _wait_for(lambda: not _alive(gc), 5), "the grandchild outlived the wrapper"
+        assert _lock_free(lock)
+        assert wrapper.returncode is not None and wrapper.returncode > 0, wrapper.returncode
+    finally:
+        _reap(gc)
+        wrapper.kill()
+        wrapper.wait()
+
+
+def test_a_signalled_wrapper_returns_the_commands_own_status(tmp_path: pathlib.Path) -> None:
+    for body, expected in (("trap 'exit 5' TERM", 5), ("trap 'exit 0' TERM", 143), (":", 143)):
+        lock, ready = tmp_path / f"lock{expected}{len(body)}", tmp_path / f"r{expected}{len(body)}"
+        wrapper = _start(lock, "bash", "-c", f'{body}; touch "{ready}"; sleep 30 & wait')
+        try:
+            assert _wait_for(ready.exists)
+            wrapper.send_signal(signal.SIGTERM)
+            assert wrapper.wait(timeout=20) == expected, body
+        finally:
+            wrapper.kill()
+            wrapper.wait()
+
+
+def test_the_timeout_stops_the_group_and_exits_124(tmp_path: pathlib.Path) -> None:
+    pidfile = tmp_path / "gc.pid"
+    started = time.monotonic()
+    out = _pool(
+        tmp_path / "lock",
+        "bash",
+        "-c",
+        _grandchild(pidfile),
+        NOVA_TEST_POOL_TIMEOUT="1",
+        **_GRACE,
+    )
+    gc = _read_pid(pidfile)
+    try:
+        assert out.returncode == 124, (out.returncode, out.stderr)
+        assert "NOVA_TEST_POOL_TIMEOUT" in out.stderr
+        assert not _alive(gc), "the descendant survived the timeout"
+        assert time.monotonic() - started < 15
+        assert _lock_free(tmp_path / "lock")
+    finally:
+        _reap(gc)
+
+
+def test_the_timeout_wins_even_when_the_command_then_exits_zero(tmp_path: pathlib.Path) -> None:
+    out = _pool(
+        tmp_path / "lock",
+        "bash",
+        "-c",
+        "trap 'echo all-passed; exit 0' TERM; sleep 30 & wait",
+        NOVA_TEST_POOL_TIMEOUT="1",
+        **_GRACE,
+    )
+    assert out.returncode == 124, (out.returncode, out.stderr)
+    assert "all-passed" in out.stdout
+
+
+def test_a_command_that_beats_the_timeout_keeps_its_status(tmp_path: pathlib.Path) -> None:
+    out = _pool(tmp_path / "lock", "bash", "-c", "exit 6", NOVA_TEST_POOL_TIMEOUT="30")
+    assert out.returncode == 6, out.stderr
+    assert "NOVA_TEST_POOL_TIMEOUT" not in out.stderr
+
+
+@pytest.mark.parametrize(
+    ("script", "expected"),
+    [
+        ("exit 0", 0),
+        ("exit 3", 3),
+        ("kill -KILL $$", 137),
+        ("kill -TERM $$", 143),
+    ],
+)
+def test_the_commands_real_exit_status_is_returned(
+    tmp_path: pathlib.Path, script: str, expected: int
+) -> None:
+    out = _pool(tmp_path / "lock", "bash", "-c", script)
+    assert out.returncode == expected, (out.returncode, out.stderr)
+
+
+def test_a_leftover_in_the_group_is_reported_and_killed_without_changing_the_status(
+    tmp_path: pathlib.Path,
+) -> None:
+    pidfile = tmp_path / "gc.pid"
+    out = _pool(tmp_path / "lock", "bash", "-c", f'sleep 60 & echo $! > "{pidfile}"; exit 4')
+    gc = _read_pid(pidfile)
+    try:
+        assert out.returncode == 4, out.stderr
+        assert re.search(r"\b1 process\(es\) are still alive in its process group", out.stderr), (
+            out.stderr
+        )
+        assert not _alive(gc), "a leftover outlived the pool"
+    finally:
+        _reap(gc)
+
+
+def test_a_clean_exit_with_a_leftover_is_still_a_success(tmp_path: pathlib.Path) -> None:
+    pidfile = tmp_path / "gc.pid"
+    out = _pool(tmp_path / "lock", "bash", "-c", f'sleep 60 & echo $! > "{pidfile}"; exit 0')
+    gc = _read_pid(pidfile)
+    try:
+        assert out.returncode == 0, out.stderr
+        assert not _alive(gc)
+    finally:
+        _reap(gc)
+
+
+def test_a_detached_daemon_does_not_hold_the_lock(tmp_path: pathlib.Path) -> None:
+    """A daemon that starts its own session leaves the group, and must not keep the lock."""
+    lock, pidfile = tmp_path / "lock", tmp_path / "daemon.pid"
+    script = f'setsid sleep 30 </dev/null >/dev/null 2>&1 & echo $! > "{pidfile}"'
+    out = _pool(lock, "bash", "-c", script)
+    daemon = _read_pid(pidfile)
+    try:
+        assert out.returncode == 0, out.stderr
+        assert _alive(daemon), "the daemon should have been left alone: it is not in the group"
+        assert _lock_free(lock), "a detached daemon kept the pool lock held"
+    finally:
+        _reap(daemon)
+
+
+def test_the_command_keeps_stdin_and_does_not_ignore_ctrl_c(tmp_path: pathlib.Path) -> None:
+    piped = subprocess.run(
+        ["bash", str(POOL), "cat"],
+        input="from-stdin",
+        capture_output=True,
+        text=True,
+        check=False,
+        env=_env(tmp_path / "lock"),
+        timeout=30,
+    )
+    assert piped.returncode == 0 and piped.stdout == "from-stdin"
+    out = _pool(tmp_path / "lock", "grep", "SigIgn", "/proc/self/status")
+    ignored = int(out.stdout.split()[1], 16)
+    assert not ignored & 0b10, "SIGINT is ignored in the command (pytest would not see Ctrl-C)"
+
+
+def test_the_command_is_its_own_session_leader(tmp_path: pathlib.Path) -> None:
+    out = _pool(tmp_path / "lock", "bash", "-c", "ps -o pid=,pgid=,sid= -p $$")
+    pid, pgid, sid = (int(x) for x in out.stdout.split())
+    assert pid == pgid == sid, out.stdout
+
+
+@pytest.mark.parametrize("name", ["NOVA_TEST_POOL_TIMEOUT", "NOVA_TEST_POOL_GRACE"])
+@pytest.mark.parametrize("value", ["soon", "-1", "1.5"])
+def test_a_non_numeric_timeout_or_grace_is_refused(
+    tmp_path: pathlib.Path, name: str, value: str
+) -> None:
+    out = _pool(tmp_path / "lock", "true", **{name: value})
+    assert out.returncode == 2
+    assert name in out.stderr
+
+
+def test_a_zero_timeout_is_refused(tmp_path: pathlib.Path) -> None:
+    out = _pool(tmp_path / "lock", "true", NOVA_TEST_POOL_TIMEOUT="0")
+    assert out.returncode == 2

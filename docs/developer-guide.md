@@ -258,6 +258,17 @@ out; the Stop hook waits 240 s and then skips), and `NOVA_TEST_POOL_LOCK=off` tu
 off. `make test-par` and `make test-container` do not take it, so they stay byte-for-byte what
 CI runs. A pytest started by hand outside these targets is not covered.
 
+The wrapper also owns the command's lifecycle. The command runs in its own session and process
+group; on TERM, INT or HUP the wrapper sends that signal to the whole group, waits
+`NOVA_TEST_POOL_GRACE` seconds (default 30), then sends SIGKILL, and releases the lock only
+once the group is gone. `NOVA_TEST_POOL_TIMEOUT=<seconds>` limits the command the same way and
+exits 124. When the command exits on its own, any process still alive in its group is named on
+stderr and killed. The exit status is the command's own (128+N for a signal death); 124 means
+the timeout fired. Put a time limit around the wrapper with `NOVA_TEST_POOL_TIMEOUT`, or with
+`timeout` **without** `--foreground`: `--foreground` signals only the wrapper, and a SIGKILL
+sent to the wrapper itself still cannot be trapped. A process that starts its own session
+(a daemon) leaves the group and is left alone, but it does not hold the lock.
+
 A run that had to wait sizes its pool again once it has the lock. The count measured before
 it queued saw the memory the previous pool was using, and could be 1. This applies only to a
 count the Makefile, the scoped runner or the gate computed, which they mark with
