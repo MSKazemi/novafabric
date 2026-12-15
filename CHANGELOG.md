@@ -212,6 +212,42 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Changed
 
+- **One set of capture hooks serves every live capture, and a thread's records follow its capture
+  (ADR-0224).** Overlapping captures in one Python process (framework adapters, `@agent`,
+  `install_all()`) now share a single reference-counted layer of hooks, and each run's calls are
+  kept with the run that made them: adapters scope per run, and a thread, executor item or task
+  that a run starts carries that run's scope. The layer is installed by the first capture and
+  removed by the last. Works today on CPython 3.12 on Linux, the supported platform. Other Python
+  versions, free-threaded builds and other implementations are experimental (not tested).
+- **A record that cannot be tied to one run is written to neither, counted, and the runs read
+  incomplete.** A thread that a run starts holds that run's scope only because of where it was
+  started. While another capture is live it cannot be told from a worker serving the other run,
+  so what it records is **discarded**. Each live run counts it under `discarded_ambiguous_events`
+  in `capture-health.json` (per stream, counts only; also in `dropped_events` and
+  `unattributed_events`) and its `wire_capture` marker reads `scoped-truncated`. No content is
+  kept. A capture that covers the whole process (`nova capture`) is marked incomplete too: in one
+  process its marker reads `scoped-truncated` (read it before release); under `nova capture` you
+  see the count in `dropped_events`, source `workload`.
+- **Behaviour change: a plain thread that a run starts for its own work is discarded while another
+  run overlaps** (before, its records were kept in that run). Keep them with any of: give the
+  thread the run's context (`threading.Thread(target=contextvars.copy_context().run, args=(work,))`),
+  run the work in a `ThreadPoolExecutor`, use `asyncio.to_thread`, or do not run a second capture
+  at the same time.
+- **Capture's own locks give up instead of waiting for ever; run ids take no lock.** A lock wait is
+  bounded (5 s; installing a capture waits at most 60 s for the layer). A write that cannot get its
+  lock fails like any failed write (an `OSError`). If the layer is
+  still busy when a capture is installed, that run is not captured and a warning is logged
+  (`wire_capture` reads `skipped-concurrent`); with strict capture (`NOVAFABRIC_CAPTURE_STRICT=1`
+  or `strict=True`, default off) `install_all` raises `ConcurrentCaptureRefused` instead of
+  carrying on uncaptured. Run ids (ULIDs) are made without a lock.
+- **Limits, not detected and not fixed.** (a) A job that run B queued to a worker started inside run
+  A, and B ended before it ran, is filed into A, which shows only `installed-contended`. (b) With a
+  whole-process capture and one run A, a worker started in A that serves a job of the workload
+  itself is filed into A, not the whole-process capture. (c) An `asyncio` consumer task created
+  inside a run, or a worker that runs every job in one copied context, files other runs' jobs into
+  its creator's run with no marker: do not share such a worker between runs. (d) Cleanup that
+  starts when a reference count drops to zero (not a collection) runs in, and is recorded into,
+  the context that dropped it. Details: `docs/tutorials/multi-agent-capture.md`.
 - **A mocked replay is `faithful` only on positive evidence, and an unchecked required
   comparison never passes** (experimental; a stricter contract, check your
   `--require-faithful` gates). The verdict is `not_compared` (so `--require-faithful` exits `4`,
