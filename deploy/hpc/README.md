@@ -122,7 +122,10 @@ file `/etc/nats/nova-hub.env` (mode `0600`), keeping the quotes:
 
 The evidence subject must be under `nova.`, and must never be `>`: that would let any node
 certificate purge or delete the stream. The shipped config refuses to start with a subject
-outside `nova.`.
+outside `nova.`. The server's message for that is `Error adding service import "<subject>":
+service import not authorized`, reported at the `accounts` block of `/etc/nats/nova-hub.conf`:
+it means the variable is not under `nova.`. Set it to a subject under `nova.`, for example
+`nova.evidence.>`, and start the hub again.
 
 ```bash
 NOVA_HUB_SERVER_NAME='nova-hub-mycluster'
@@ -403,8 +406,11 @@ cd deploy/hpc/test-cluster
 docker compose up -d
 ```
 
-The published ports (NATS `4222`, `7422`, `8222`; mock KMS `8443`; Kafka `9092`) are bound
-to `127.0.0.1`, because no service in this stack asks for credentials. Containers reach
-each other by service name over the Compose network. To reach a port from another machine,
-use an SSH tunnel (`ssh -L 4222:127.0.0.1:4222 <docker-host>`). Do not use this file as a
-model for a real cluster hub.
+This rig is for tests only. The published ports (NATS `4222` and `8222`; mock KMS `8443`;
+Kafka `9092`) are bound to `127.0.0.1`, because no service in this stack asks for
+credentials. The leaf node port (`7422`) is not published: leaf nodes reach the hub by
+service name over the Compose network, as the other containers do. The hub and the leaf
+nodes run `nats:2.14.10-alpine` with `nats-hub.conf` and `nats-leaf.conf` from that
+directory. To reach a port from another machine, use an SSH tunnel
+(`ssh -L 4222:127.0.0.1:4222 <docker-host>`). Do not use this file as a model for a real
+cluster hub, and do not put real data or keys on it.

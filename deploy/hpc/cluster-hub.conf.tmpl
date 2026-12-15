@@ -50,6 +50,10 @@ leafnodes {
 }
 
 # No anonymous user. The stream and the leaf nodes are in separate accounts.
+# If the server stops at the next line with `Error adding service import "...":
+# service import not authorized`, NOVA_HUB_EVIDENCE_SUBJECT is not under `nova.`
+# (`>` and `evidence.>` are not). Set it to a subject under `nova.`, for example
+# `nova.evidence.>`: this account exports only `nova.>` (below).
 accounts {
   # The operator and the evidence stream.
   HUB: {

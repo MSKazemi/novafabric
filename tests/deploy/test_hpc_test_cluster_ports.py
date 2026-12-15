@@ -38,3 +38,16 @@ def test_no_service_uses_the_host_network() -> None:
     # host networking would expose every listener without a `ports:` entry
     for name, svc in _services().items():
         assert svc.get("network_mode") != "host", name
+
+
+def test_the_leaf_node_port_is_not_published_at_all() -> None:
+    # leaf nodes join over the Compose network; nothing on the host needs the port
+    for name, svc in _services().items():
+        for port in svc.get("ports") or []:
+            assert not str(port).endswith(":7422"), (name, port)
+
+
+def test_the_file_says_it_is_for_tests_only() -> None:
+    header = COMPOSE.read_text(encoding="utf-8").split("services:", 1)[0]
+    assert "TEST ONLY" in header
+    assert "not a model" in header

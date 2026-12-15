@@ -102,6 +102,7 @@ _COMPOSE_TEST_SECRETS = {
     # Not used by the `age` service, but Compose interpolates the whole file.
     "NOVA_POSTGRES_PASSWORD": "age-compose-test-unused",
     "NOVA_CLICKHOUSE_PASSWORD": "age-compose-test-unused",
+    "NOVA_NATS_PASSWORD": "nage-compose-test-unused-0123456789abcdef",
 }
 DSN = f"postgresql://nova:{AGE_TEST_PASSWORD}@localhost:5433/nova_lineage"
 CONTAINER_NAME = "novafabric-age"

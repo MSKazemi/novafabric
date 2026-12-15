@@ -13,6 +13,22 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **Secure defaults for the bundled NATS services.** The `nats` service of the Compose `prod`
+  profile (`deploy/docker/docker-compose.yml`) now runs `nats:2.14.10-alpine` with
+  `deploy/docker/nats.conf`: one user, `nova`, and no anonymous client. It is still published on
+  `127.0.0.1` only, over plain TCP. The HPC test rig (`deploy/hpc/test-cluster`, test only) runs the
+  same server release from `nats-hub.conf` and `nats-leaf.conf` (its `--leafnodes_listen` and
+  `--leafnode_remotes` flags do not exist in nats-server, so the hub never started), no longer
+  publishes the leaf node port, and says it is for tests only. An evidence subject outside `nova.`
+  now has an explanation in the hub template and the deploy guide (§2c).
+
+  **Breaking (Compose users):** `docker compose` stops with `NOVA_NATS_PASSWORD is not set - run
+  python3 scripts/compose_bootstrap.py first` until the new variable is set, for every profile.
+  Run `python3 scripts/compose_bootstrap.py`: it adds the variable and keeps the other values.
+  Clients connect with `nats://nova:<NOVA_NATS_PASSWORD>@localhost:4222`. An existing `nats-data`
+  volume was read by 2.14.10 in place; back it up first, because a server cannot go back
+  (`docs/installation.md`).
+
 - **The spool forwarder could delete events that never reached the NATS hub**
   (`novafabric-spool-forwarder`, experimental). On a compute node it created a JetStream stream on
   the node's leaf server and treated that acknowledgement as delivery. With the default subject,
