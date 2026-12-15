@@ -27,7 +27,7 @@ the process exits at once and no leaf NATS instance runs.
 | NATS Server | 2.14.10 | Hub and leaf nodes; 2.15.3 or later on the 2.15 line. Older releases are not enough (below) |
 | `nsc` | 2.x | Generates the operator's NKey (§2c) |
 | `novafabric-hpc-hub` | 0.1.0 | Built from `collector/cmd/novafabric-hpc-hub`; **future design** — a stub that exits `1` |
-| `nats` CLI | 0.5.1 | Used by epilog for one `$JS.API.STREAM.INFO` request (`nats request --raw`); 0.5.1 is the version checked, older ones were not |
+| `nats` CLI | 0.5.1 | Used by the epilog for one `$JS.API.STREAM.INFO` request (`nats request --raw`), which the leaf node of this release does not answer (§5); 0.5.1 is the version checked, older ones were not |
 
 **Why 2.14.10.** nats-server 2.10, 2.11.0 to 2.11.15 and 2.12.0 to 2.12.6 do not apply a leaf
 node's publish permission to what the node sends, so a node can publish into another node's
@@ -386,7 +386,7 @@ The spool contains:
 - `novafabric-job.conf` — per-job config written by prolog
 - `hpc-hub.pid` — PID of the NATS leaf node process
 - `hpc-hub.log` — leaf node stdout/stderr
-- `epilog.log` — JetStream's answer about `novafabric-$SLURM_JOB_ID` at job end, or why the request failed. No NovaFabric component creates that stream today, so the usual answer is `stream not found`
+- `epilog.log` — the outcome of one stream-info request for `novafabric-$SLURM_JOB_ID` at job end. The leaf node of this release keeps no JetStream and asks for TLS and a password, which the epilog does not give, so expect the request's error here. The job is not affected, and the forwarder does not depend on it
 
 **Note:** The spool forwarder reads a spool directory and sends it to the hub stream. The
 spool holds an event until the hub has acknowledged it (§2e).
