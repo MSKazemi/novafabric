@@ -72,6 +72,23 @@ UNDETECTED: dict[str, tuple[str, str]] = {
             ("csi-over-64", "\x1b[" + "0;" * 33 + "m", "more than 64 parameter"),
         ]
     },
+    # A key name directly followed by the value, with only control sequences between
+    # them: no separator, so it is not read as a key and its value.
+    **{
+        f"aws-key-name-then-{name}": (
+            "aws_secret_access_key" + sequence + ("Ab3dEf6hIj/+" * 4)[:40],
+            "followed only by control sequences",
+        )
+        for name, sequence in [
+            ("nothing", ""),
+            ("colour", "\x1b[0m"),
+            ("cursor-position", "\x1b[3;40H"),
+            ("cursor-forward", "\x1b[5C"),
+            ("erase-line", "\x1b[2K"),
+            ("tab-forward", "\x1b[I"),
+            ("backspace", "\x08"),
+        ]
+    },
     # Shape-only rules: a cursor movement ends the token.
     "shape-only-split-by-cursor-movement": (
         _TAIL_ALNUM[:20] + "\x1b[1C" + _TAIL_ALNUM[20:40],
@@ -96,6 +113,13 @@ def test_documented_gap_is_named_in_the_doc(case: str) -> None:
     start = text.index("**Not detected**")
     section = text[start : text.index("\n## ", start)]
     assert phrase in section, f"{case}: the 'Not detected' list no longer mentions {phrase!r}"
+
+
+@pytest.mark.parametrize("separator", [" ", "=", ": ", "\r", "\n", "\x1b[0m ", "\x1b[0m=\x1b[0m"])
+def test_the_same_key_with_a_separator_is_detected(separator: str) -> None:
+    """The boundary of the documented gap: any separator makes it a key and a value."""
+    sample = "aws_secret_access_key" + separator + ("Ab3dEf6hIj/+" * 4)[:40]
+    assert scan_text_rule_ids(sample) == ["aws-secret-access-key"]
 
 
 def test_doc_states_the_proof_is_not_a_proof_of_absence() -> None:

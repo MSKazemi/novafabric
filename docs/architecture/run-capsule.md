@@ -462,6 +462,10 @@ listed under "Not detected".
   characters, colour added as markup, and backspace overstrike; for the Cohere, Together
   and Mistral shape rules also a cursor movement inside the token. A stray `ESC` directly
   before a key can take the key's first letter;
+- an AWS secret access key whose key name is followed only by control sequences, with no
+  `=`, `:`, whitespace or carriage return between the name and the value (a colour, a
+  cursor movement or a backspace, or nothing at all): it is not read as a key and its
+  value;
 - generic high-entropy strings (there is no entropy rule);
 - personal data such as email addresses, names or phone numbers. The opt-in
   `novafabric-email` masker (ADR-0135, experimental) masks email addresses when
