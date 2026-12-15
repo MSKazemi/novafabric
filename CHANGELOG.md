@@ -601,7 +601,8 @@ longer forwards the submitting shell's environment (ADR-0270).
   leaf nodes, keeps leaf nodes out of the operator's account, and does not start when a credential
   is missing. The leaf node configs now listen on loopback too, and require TLS and a password
   from local clients, since any user of a compute node can reach loopback or listen on it. The wheel, container image, Helm
-  chart and Compose bundle of 0.112.0 do not contain the hub config.
+  chart and release Compose bundle of 0.112.0 do not contain the hub config; the Compose stack's own
+  NATS service is covered in the next entry.
 
   **Breaking: a hub set up from the earlier config needs these steps** (`deploy/hpc/README.md` §2c):
 
@@ -623,6 +624,19 @@ longer forwards the submitting shell's environment (ADR-0270).
 
   Rollback steps are in `deploy/hpc/README.md` §2f. A backup taken on nats-server 2.15.3 does not
   restore on 2.14 or older.
+
+- **The Compose stack's NATS service asked for no password.** In the `prod` profile (the default
+  profile does not start it), `deploy/docker/docker-compose.yml` ran a `nats:2.10-alpine` server with
+  JetStream that accepted clients without credentials or TLS, in every release from 0.57.0 (the
+  earliest checked) to 0.112.0. In 0.57.0 to 0.63.0 its ports 4222 (clients) and 8222 (monitoring)
+  were published on every interface, so anything that could reach the host could use it. In 0.64.0 to
+  0.112.0 they are published on `127.0.0.1` only: local users and processes, and anything that can
+  reach the host's loopback, could use it, but the network could not. Whoever reached it could read,
+  write to and delete its streams. It now runs nats-server 2.14.10, above the floor named in the
+  previous entry, and asks for the password `NOVA_NATS_PASSWORD` (see "Secure defaults for the bundled
+  NATS services" above). If you ran the `prod` profile of 0.57.0 to 0.63.0, restrict ports 4222 and
+  8222 to trusted hosts now. An existing `.env` needs `python3 scripts/compose_bootstrap.py` before
+  `docker compose` will start any profile.
 
   NovaFabric's own NATS clients (the collector forwarder and the Python consumers) have no option
   for an NKey or a client certificate, so they cannot use the hub's client port.

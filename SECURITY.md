@@ -93,6 +93,17 @@ and the channel/LTS structure that takes effect at the v1.0 freeze — lives in
   without TLS. If you run such a hub, restrict ports 4222 and 7422 to trusted
   hosts, then follow the upgrade steps in the CHANGELOG. Anyone who could reach
   the hub could have read, written to or deleted its stream.
+- **The Compose stack's NATS service asked for no password.** In the `prod` profile (the default
+  profile does not start it), `deploy/docker/docker-compose.yml` ran a `nats:2.10-alpine` server with
+  JetStream that accepted clients without credentials or TLS, in every release from 0.57.0 (the
+  earliest checked) to 0.112.0. In 0.57.0 to 0.63.0 its ports 4222 (clients) and 8222 (monitoring)
+  were published on every interface, so anything that could reach the host could use it. In 0.64.0 to
+  0.112.0 they are published on `127.0.0.1` only: local users and processes, and anything that can
+  reach the host's loopback, could use it, but the network could not. Whoever reached it could have
+  read, written to or deleted its streams. It now runs nats-server 2.14.10 and asks for the password
+  `NOVA_NATS_PASSWORD`. If you ran the `prod` profile of 0.57.0 to 0.63.0, restrict ports 4222 and
+  8222 to trusted hosts now, then follow the upgrade note in the CHANGELOG. An existing `.env` needs
+  `python3 scripts/compose_bootstrap.py` before `docker compose` will start any profile.
 
 ### 0.111.0 (2026-12-11)
 
