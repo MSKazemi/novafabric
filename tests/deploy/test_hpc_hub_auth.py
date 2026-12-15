@@ -248,6 +248,16 @@ def test_the_documents_do_not_say_the_required_release_stops_a_misdirected_ack(p
     assert "genuine acknowledgement" in text and "on every version" in text
 
 
+def test_the_guide_requires_limits_retention_and_names_who_can_read() -> None:
+    """A stream with interest retention and no consumer acknowledges a publish and
+    stores nothing: the forwarder would delete events that exist nowhere."""
+    text = " ".join(README.read_text().split())
+    assert "must use `--retention limits`" in text
+    assert "acknowledges every event and stores none" in text
+    left_to_you = text.split("**Left to you:**", 1)[1].split("### 2d.", 1)[0]
+    assert "Read access" in left_to_you
+
+
 def test_the_guide_shuts_a_node_out_by_restarting_not_reloading() -> None:
     text = " ".join(README.read_text().split())
     assert "restart the hub" in text

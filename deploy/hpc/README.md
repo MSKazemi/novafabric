@@ -159,6 +159,12 @@ spool and exits `1`.
 The hub stores the stream in `/var/lib/nova-hub` and flushes it to disk before acknowledging
 (`sync_interval: always`). The user running nats-server needs to own that directory.
 
+**The stream must use `--retention limits`**, with no per-subject limit. With interest retention
+and no consumer, the server acknowledges every event and stores none, and the forwarder deletes
+each one from its spool; a per-subject limit drops a run's older events. Neither the forwarder
+nor the hub config checks this, so confirm it with `nats stream info NOVA_EVIDENCE` (`Retention:
+Limits`), also after a restore (§2f).
+
 `--max-bytes` bounds the disk the stream can take; size it for the time your evidence may wait
 before you archive or remove it. With `--discard new` a full stream answers new publishes with
 an error, which the forwarder keeps the events through, instead of dropping the oldest ones.
@@ -196,6 +202,9 @@ keeps no JetStream store.
 - A leaf node's local password and key (§2d). Whoever reads them can read the node's events
   and answer the forwarder with a forged acknowledgement, which deletes events the hub never
   got; so can root.
+- Read access. The config has one operator user, whose key can read, write, purge and delete the
+  stream. Someone who only needs to read evidence needs a user of their own with permissions
+  limited to reading; this config defines none.
 - One hub with one replica. The stream is as safe as that host's disk; back it up.
 - Firewall rules, encryption of the JetStream store at rest, and rotating the operator key.
 
@@ -301,7 +310,9 @@ each other. Stop the publishers first; events sent after the backup stay only on
 5. `nats stream restore <dir>` for each stream, with the operator's `--server`, `--tlsca` and
    `--nkey` as in §2c.
 6. A restored stream keeps its old limits. Apply the new ones:
-   `nats stream edit <stream> --max-bytes 10GB --discard new --max-age 0 -f`.
+   `nats stream edit <stream> --max-bytes 10GB --discard new --max-age 0 -f`. Check that it shows
+   `Retention: Limits` (§2c). `nats stream edit` has no retention option: if it does not, replace it
+   with a stream created as in §2c, and keep the backup.
 7. **Before touching a leaf node, save its own streams.** An earlier forwarder removed an event
    from its spool once the leaf's stream had it, so that stream may hold the only copy. Stop the
    node's forwarder and, with the old leaf still running:
