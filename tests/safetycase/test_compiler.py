@@ -209,6 +209,18 @@ class TestMismatchReplay:
         assert rec.backing_state is BackingState.SUPPORTED
 
 
+class TestNotComparedReplay:
+    def test_a_replay_that_compared_nothing_neither_supports_nor_contests(
+        self, tmp_path: Path
+    ) -> None:
+        cap = _capsule(tmp_path)
+        pub = write_replay(cap, tmp_path / "keys", match="not-compared", mode="exact")
+        case = SafetyCaseCompiler(replay_public_keys=[pub]).build(cap, "clymer-generic-v0")
+        rec = case.get_claim("C-record-integrity")
+        assert rec is not None
+        assert rec.backing_state is BackingState.UNKNOWN
+
+
 class TestResidualRiskHonesty:
     def test_residual_risk_defaults_not_quantified_null(self, tmp_path: Path) -> None:
         cap = _capsule(tmp_path)

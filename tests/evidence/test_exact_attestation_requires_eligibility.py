@@ -11,8 +11,8 @@ own result said ``exact_eligible: false``. Session replay already refuses that c
 
 The builder is pinned by an exhaustive truth table over every mode × eligibility ×
 status (48 cases, in memory) against an oracle written here, independently of
-``verdict_for``: the guard must refuse exactly the ineligible exact cases and leave
-every other mode's verdict untouched. Two CLI runs pin the operator path end to end,
+``verdict_for``: the guard must refuse exactly the ineligible exact cases; every other
+success is `not-compared` (no output was compared) and a non-success is `mismatch`. Two CLI runs pin the operator path end to end,
 including that the signed envelope says what the builder decided.
 """
 
@@ -88,7 +88,9 @@ def _expected(mode: str, status: str, eligible: bool | None) -> str | None:
         return None
     if status != "success":
         return "mismatch"
-    return "exact" if mode == "exact" else "semantic-match"
+    # No fidelity comparison is attached to these results, so no mode compared any output
+    # with the recording: a success is "not-compared", never a match.
+    return "not-compared"
 
 
 def test_the_cli_offers_the_modes_the_truth_table_covers() -> None:
@@ -161,7 +163,7 @@ def test_cli_signs_nothing_for_an_ineligible_exact_replay(tmp_path: Path) -> Non
     assert not list(tmp_path.glob("**/*.intoto.json"))
 
 
-def test_cli_signs_an_eligible_exact_replay_and_the_envelope_says_exact(tmp_path: Path) -> None:
+def test_cli_signs_an_eligible_exact_replay_as_not_compared(tmp_path: Path) -> None:
     capsule_dir = _capsule(tmp_path, lock_mode="deterministic")
     key, pub = generate_keypair(tmp_path / "keys")
     out = tmp_path / "att.intoto.json"
@@ -171,7 +173,9 @@ def test_cli_signs_an_eligible_exact_replay_and_the_envelope_says_exact(tmp_path
     statement = dsse_verify(
         json.loads(out.read_text()), lambda pae, sig: verify_with_pem(pem, pae, sig)
     )
-    assert statement["predicate"]["match"] == "exact"
+    # exact mode checks eligibility and compares nothing: the signed verdict must not say "exact"
+    assert statement["predicate"]["match"] == "not-compared"
     assert statement["predicate"]["replay_mode"] == "exact"
+    assert "compared no output" in statement["predicate"]["notes"]
     capsule_sha = hashlib.sha256((capsule_dir / "capsule.yaml").read_bytes()).hexdigest()
     assert statement["subject"][0]["digest"]["sha256"] == capsule_sha

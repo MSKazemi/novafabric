@@ -450,6 +450,10 @@ class SafetyCaseCompiler:
             return _Resolved(ev, BackingState.SUPPORTED, inference_override=InferenceType.DEDUCTIVE)
         if match == "semantic-match":
             return _Resolved(ev, BackingState.SUPPORTED, inference_override=InferenceType.INDUCTIVE)
+        if match == "not-compared":
+            # The replay completed but compared no output with the recording: it neither
+            # supports nor contests the claim.
+            return _Resolved(ev, BackingState.UNKNOWN)
         # mismatch (or unknown) -> CONTESTED
         return _Resolved(
             ev,

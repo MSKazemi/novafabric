@@ -1,12 +1,14 @@
 """Re-performance attestation (ADR-0087(c), gap-008).
 
 A DSSE-signed statement of the mode, verdict V and result digest D of a replay
-of run X at time T (no comparison with the original outputs) — the FAccT "re-performance of a
-computation" evidence, and the substrate for the gap-010 incident track.
+of run X at time T (the digest covers the replay's own result facets and, for a ``mocked``
+replay, the fidelity comparison it made; no other mode compares outputs) — the FAccT
+"re-performance of a computation" evidence, and the substrate for the gap-010 incident track.
 
-The mode and verdict are recorded separately so verifiers can weight
-``exact`` and ``semantic-match`` differently (a ``semantic`` replay embeds a
-judgment call; the attestation never hides that).
+The mode and verdict are recorded separately so verifiers can weight them
+differently. A verdict says outputs matched only when a comparison was made: a replay
+that compared nothing is ``not-compared`` (``exact``, the verdict this module once gave
+an eligibility check, is no longer produced; records that carry it stay readable).
 """
 
 from __future__ import annotations
@@ -29,7 +31,18 @@ from novafabric.replay._result import ReplayResult
 
 REPERFORMANCE_PREDICATE_TYPE = "https://novafabric.io/reperformance/v0"
 
-MatchVerdict = Literal["exact", "semantic-match", "mismatch"]
+#: ``exact`` and ``semantic-match`` say an output comparison with the recorded run was made and
+#: agreed; ``mismatch`` says it was made and disagreed (or the replay itself failed);
+#: ``not-compared`` says the replay ran its checks but compared no output with the recording.
+#: A verifier that does not know the last value must read it as "no comparison", not as a match.
+MatchVerdict = Literal["exact", "semantic-match", "mismatch", "not-compared"]
+
+#: Modes whose success reports the recording's own eligibility or contents, executing
+#: and comparing nothing; and ``intervention``, which changes the replayed inputs by design.
+_NOT_COMPARED_NOTE = (
+    "replay mode '{mode}' compared no output with the recorded run; this attestation records "
+    "that the replay completed, not that its result matched"
+)
 
 
 class NotAttestableError(ValueError):
@@ -58,7 +71,7 @@ def outcome_digest_of(result: ReplayResult) -> str:
     Deliberately excludes wall-clock fields (start/end/duration) so the same
     outcome always digests identically.
     """
-    facets = {
+    facets: dict[str, Any] = {
         "replay_of_run_id": result.replay_of_run_id,
         "mode": result.mode,
         "status": result.status,
@@ -66,20 +79,60 @@ def outcome_digest_of(result: ReplayResult) -> str:
         "model_calls_mocked": result.model_calls_mocked,
         "tool_calls_mocked": result.tool_calls_mocked,
     }
+    comparison = _fidelity_facet(result)
+    if comparison is not None:
+        facets["fidelity"] = comparison
     canonical = json.dumps(facets, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
-def verdict_for(result: ReplayResult) -> MatchVerdict:
-    """Slice-1 verdict derivation, recorded alongside the mode.
+def _fidelity_facet(result: ReplayResult) -> dict[str, Any] | None:
+    """The comparison a verdict rests on, so the digest binds it (``None`` when none ran).
 
-    ``exact``-mode success is an exact match; success in any other mode is a
-    semantic match (the mode field lets verifiers weight it); anything else
-    is a mismatch.
+    Only a result that carries a ``fidelity`` block adds this facet, so the digest of every
+    other result is what it always was.
+    """
+    fidelity = result.fidelity
+    if not isinstance(fidelity, dict):
+        return None
+    checks = fidelity.get("checks")
+    return {
+        "verdict": fidelity.get("verdict"),
+        "checks": sorted(
+            (
+                [c.get("name"), c.get("equal"), c.get("recorded"), c.get("replayed")]
+                for c in (checks if isinstance(checks, list) else [])
+                if isinstance(c, dict)
+            ),
+            key=lambda row: str(row[0]),
+        ),
+    }
+
+
+def verdict_for(result: ReplayResult) -> MatchVerdict:
+    """The verdict a replay's own evidence supports, recorded alongside the mode.
+
+    A verdict that says outputs matched needs a comparison of outputs. Only a
+    ``mocked`` replay makes one (its ``fidelity`` block, ADR-0321, compares the
+    replayed process with the recorded run), so:
+
+    - a replay that did not succeed is ``mismatch`` (unchanged);
+    - ``mocked`` with a ``faithful`` fidelity verdict is ``semantic-match``, and with a
+      ``diverged`` one ``mismatch``;
+    - every other success (``exact`` and ``forensic`` and ``semantic`` check the recording
+      and execute nothing; ``intervention`` changes the inputs; ``mocked`` with no
+      completed comparison) is ``not-compared``.
     """
     if result.status != "success":
         return "mismatch"
-    return "exact" if result.mode == "exact" else "semantic-match"
+    if result.mode == "mocked":
+        fidelity = result.fidelity if isinstance(result.fidelity, dict) else {}
+        verdict = fidelity.get("verdict")
+        if verdict == "faithful":
+            return "semantic-match"
+        if verdict == "diverged":
+            return "mismatch"
+    return "not-compared"
 
 
 def build_reperformance_attestation(
@@ -117,13 +170,16 @@ def build_reperformance_attestation(
     if not manifest:
         raise CapsuleManifestMissingError
     capsule_hash = hashlib.sha256(manifest).hexdigest()
+    match = verdict_for(result)
+    if notes is None and match == "not-compared":
+        notes = _NOT_COMPARED_NOTE.format(mode=result.mode)
     return ReperformanceAttestation(
         run_id=result.replay_of_run_id,
         capsule_hash=capsule_hash,
         replayed_at=datetime.now(timezone.utc).isoformat(),
         replay_mode=result.mode,
         outcome_digest=outcome_digest_of(result),
-        match=verdict_for(result),
+        match=match,
         replayer={"name": "novafabric", "version": replayer_version},
         notes=notes,
     )

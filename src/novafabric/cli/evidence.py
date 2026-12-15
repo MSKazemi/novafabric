@@ -241,7 +241,9 @@ def evidence_attest_replay_cmd(
             "--certify",
             help=(
                 "Also emit a signed determinism certificate (ReplayAttestation, "
-                "ADR-0094 B): BIT_EXACT | BOUNDED_EQUIVALENT | NON_DETERMINISTIC"
+                "ADR-0094 B). It claims BIT_EXACT or BOUNDED_EQUIVALENT only "
+                "for a measured comparison, which this command does not run, so "
+                "it signs NON_DETERMINISTIC with the reasons"
             ),
         ),
     ] = False,
@@ -362,6 +364,12 @@ def _certify_attestation(
     capsule (missing pins are recorded as null, never fabricated), the class
     follows the normative downgrade rule, and ``ledger_ref`` back-links to
     the checkpoint from ``--anchor`` or a pre-existing one when present.
+
+    No comparison is passed to the classifier: nothing here measures a digest pair
+    or a metric against the original run, and ``--mode exact`` checks eligibility
+    and re-executes nothing, so an ``exact`` verdict cannot become ``BIT_EXACT``.
+    The certificate states ``NON_DETERMINISTIC`` and why; it never signs an
+    equivalence it did not measure.
     """
     from novafabric.evidence.replay_attestation import (
         LedgerRef,
@@ -398,8 +406,8 @@ def _certify_attestation(
     _write_output(cert_path, json.dumps(cert_envelope, indent=2) + "\n")
     console.print(
         f"[green]✓[/green] Determinism certificate: {safe(cert_path)} "
-        f"(class={safe(determinism_class)}; eligibility and pins only, "
-        "nothing re-executed by this certificate)"
+        f"(class={safe(determinism_class)}; no measured comparison, so no "
+        "equivalence is claimed; nothing re-executed by this certificate)"
     )
 
 

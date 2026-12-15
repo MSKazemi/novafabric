@@ -48,13 +48,13 @@
     },
     "match": {
       "type": "string",
-      "enum": ["exact", "semantic-match", "mismatch"],
-      "description": "Match verdict (carried unchanged from ReperformanceAttestation). Recorded separately from determinism_class: 'match' is about THIS replay vs the recording; determinism_class is the reproducibility property of the run."
+      "enum": ["exact", "semantic-match", "mismatch", "not-compared"],
+      "description": "Match verdict (carried unchanged from ReperformanceAttestation). 'not-compared' means the replay completed but compared no output with the recorded run; it asserts no match and no mismatch. Recorded separately from determinism_class: 'match' is about THIS replay vs the recording; determinism_class is the reproducibility property of the run."
     },
     "determinism_class": {
       "type": "string",
       "enum": ["BIT_EXACT", "BOUNDED_EQUIVALENT", "NON_DETERMINISTIC"],
-      "description": "The reproducibility class. BIT_EXACT: outcome_digest reproduced byte-for-byte under a fully pinned environment (exact-mode success with all pinned fields present). BOUNDED_EQUIVALENT: outcome differs but stays within a stated bounded_equivalence threshold (semantic-mode). NON_DETERMINISTIC: no determinism guarantee could be established (missing pins, unpinned seed/temperature, or mismatch). Deny-by-default at the release gate."
+      "description": "The reproducibility class. BIT_EXACT: a measured digest pair from an executed replay reproduced byte-for-byte under a fully pinned environment (recorded in comparison); an eligibility check alone is not a measurement. BOUNDED_EQUIVALENT: outcome differs but stays within a stated bounded_equivalence threshold (semantic-mode). NON_DETERMINISTIC: no determinism guarantee could be established (missing pins, unpinned seed/temperature, or mismatch). Deny-by-default at the release gate."
     },
     "pinned": {
       "$ref": "#/$defs/PinnedBlock",
@@ -63,6 +63,10 @@
     "bounded_equivalence": {
       "$ref": "#/$defs/BoundedEquivalence",
       "description": "Required when determinism_class is BOUNDED_EQUIVALENT: the metric, measured distance, and threshold that bound the equivalence. Reuses the _semantic similarity from replay/_engine.py."
+    },
+    "comparison": {
+      "$ref": "#/$defs/MeasuredComparison",
+      "description": "The measured digest pair that backs BIT_EXACT. Optional so certificates signed before this field existed stay valid; a certificate issued now carries it for BIT_EXACT, and a BIT_EXACT without it has no recorded basis."
     },
     "input_authorization": {
       "$ref": "#/$defs/InputAuthorization",
@@ -180,6 +184,35 @@
           "oneOf": [{"type": "boolean"}, {"type": "null"}],
           "description": "Whether the serving engine ran in a documented deterministic mode (environment.schema.json hardware.inference.deterministic)."
         }
+      }
+    },
+    "MeasuredComparison": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["original_outcome_digest", "replay_outcome_digest", "executed"],
+      "properties": {
+        "original_outcome_digest": {
+          "type": "string",
+          "description": "Outcome digest of the original run, [sha256:]<64 lowercase hex>."
+        },
+        "replay_outcome_digest": {
+          "type": "string",
+          "description": "Outcome digest read from the replay that was executed, [sha256:]<64 lowercase hex>. For BIT_EXACT it equals the original and this certificate's outcome_digest."
+        },
+        "executed": {
+          "type": "boolean",
+          "description": "True when the replay side is a capsule a re-executing replay wrote (it names the original run and its replay mode). An eligibility check (exact mode today) executes nothing and writes none. The signer re-derives the pair from the original and replay capsules and refuses one they do not produce."
+        },
+        "method": {
+          "type": "string",
+          "description": "How the pair was measured, e.g. exit code and output streams of the two capsules, exact bytes."
+        },
+        "original_run_id": {"type": "string", "description": "run_id of the original execution the first digest was measured on."},
+        "replay_run_id": {"type": "string", "description": "run_id of the replay execution (its replay capsule) the second digest was measured on."},
+        "original_capsule_sha256": {"type": "string", "description": "SHA-256 of the original capsule's capsule.yaml (binds that capsule's evidence digests)."},
+        "replay_capsule_sha256": {"type": "string", "description": "SHA-256 of the replay capsule's capsule.yaml."},
+        "replay_mode": {"type": "string", "description": "The replay mode the replay capsule records."},
+        "scope": {"type": "array", "items": {"type": "string"}, "description": "What was compared: the exit code and the output streams, by capsule path."}
       }
     },
     "BoundedEquivalence": {

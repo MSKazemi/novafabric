@@ -170,7 +170,7 @@ def test_certify_underpinned_run_is_non_deterministic(
     assert "ledger_ref" not in cert
 
 
-def test_certify_exact_fully_pinned_is_bit_exact(
+def test_certify_exact_fully_pinned_claims_no_equivalence_it_did_not_measure(
     tmp_path: Path, fake_engine: type[_FakeEngine], keys: tuple[Path, Path]
 ) -> None:
     capsule = _capsule(tmp_path, pinned=True)
@@ -178,8 +178,10 @@ def test_certify_exact_fully_pinned_is_bit_exact(
     res = _invoke(capsule, keys[0], out, "--mode", "exact", "--certify")
     assert res.exit_code == 0, res.output
     cert = _predicate_of(tmp_path / "replay-attestation-run-b2.intoto.json")
-    assert cert["match"] == "exact"
-    assert cert["determinism_class"] == "BIT_EXACT"
+    assert cert["match"] == "not-compared"  # exact mode compared nothing
+    # exact mode checks eligibility and re-executes nothing: BIT_EXACT needs a
+    # measured digest pair (tests/evidence/test_certificate_requires_measured_comparison.py)
+    assert cert["determinism_class"] == "NON_DETERMINISTIC"
     assert cert["pinned"]["model"]["seed"] == 42
     assert cert["pinned"]["env"]["lock_mode"] == "deterministic"
 
@@ -359,8 +361,8 @@ def test_certify_ignores_corrupt_checkpoint(
 def test_classify_match_verdict_downgrade_rule(tmp_path: Path) -> None:
     fully = pinned_block_from_capsule(_capsule(tmp_path, pinned=True))
     cls, reasons = classify_match_verdict("exact", fully)
-    assert cls == "BIT_EXACT"
-    assert reasons == []
+    assert cls == "NON_DETERMINISTIC"  # eligibility alone is not a measurement
+    assert any("measured comparison" in r for r in reasons)
     cls, reasons = classify_match_verdict("semantic-match", fully)
     assert cls == "NON_DETERMINISTIC"
     assert any("not exact" in r for r in reasons)

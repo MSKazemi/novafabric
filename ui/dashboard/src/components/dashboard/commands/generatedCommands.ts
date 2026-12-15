@@ -4844,7 +4844,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "certify",
         "label": "--certify",
         "type": "toggle",
-        "hint": "Also emit a signed determinism certificate (ReplayAttestation, ADR-0094 B): BIT_EXACT | BOUNDED_EQUIVALENT | NON_DETERMINISTIC",
+        "hint": "Also emit a signed determinism certificate (ReplayAttestation, ADR-0094 B). It claims BIT_EXACT or BOUNDED_EQUIVALENT only for a measured comparison, which this command does not run, so it signs NON_DETERMINISTIC with the reasons",
         "flag": "--certify"
       },
       {
