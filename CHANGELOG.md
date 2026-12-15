@@ -39,8 +39,13 @@ longer forwards the submitting shell's environment (ADR-0270).
 - **The same limit is now stated where the count is shown:** the `network:` line of `nova replay`,
   `nova replay --help`, the `unserved_network` message and the dashboard's replay view. When no
   Python process of the replay reported its connections, `nova replay` now says so and the
-  dashboard omits the two network counters instead of showing 0. Verdicts and exit codes are
-  unchanged.
+  dashboard omits the two network counters instead of showing 0. That wording change left
+  verdicts and exit codes alone; see Changed for the verdict rule.
+- **`nova diagnose` no longer calls its intervention replays zero-token.** `--intervene` and
+  `--search-root-cause` answer model calls on the supported SDK surfaces from the recording, but
+  tools, and calls on any other surface, run live and can spend tokens and cause side effects. The
+  `--help` text, the printed fidelity note, the recorded verification `note` and the dashboard's
+  command hint now say so. Behaviour is unchanged.
 
 ### Added
 
@@ -72,6 +77,54 @@ longer forwards the submitting shell's environment (ADR-0270).
   Works today.
 
 ### Changed
+
+- **A mocked replay is `faithful` only on positive evidence, and an unchecked required
+  comparison never passes** (experimental; a stricter contract, check your
+  `--require-faithful` gates). The verdict is `not_compared` (so `--require-faithful` exits `4`,
+  not `0`) when:
+  - a recorded file effect was not compared. Capture now records the files the workload's Python
+    processes renamed or removed, not only the files it opened for writing, and every one must be
+    repeated and match;
+  - **a served tool had written a file.** A tool answered from the capsule does not run, so the
+    write is not repeated. This affects tool workloads (MCP servers, `record.tool` functions,
+    framework tools, sub-agents run as tools) whose tools write in an observed Python process;
+  - **the capsule has no usable file-effects record**: captured by an earlier release or
+    through an SDK adapter, a non-Python workload, or a container or batch runner.
+    Capture again with `nova capture` and the local runner to get a verdict;
+  - the capsule's command is not a Python interpreter or a Python script: a shell (also one that
+    runs or `exec`s Python), `env`, `uv run`, a version manager's shell shim, a compiled program
+    (the exact `sh` trampoline pip and uv write for a long interpreter path is recognised);
+  - Python was started with `-I`, `-E` or `-S`, or the launched process did not report that its
+    observers were installed;
+  - nothing beyond the exit code was compared: no recorded stdout, no recorded file content
+    written again, no served model or tool call. stderr does not count, so a run that only logs
+    to stderr, or only prints a traceback there, can no longer be `faithful`.
+
+  Ordinary replay (without the flag) runs as before for every capsule. **Nothing is excluded from
+  the comparison for its name or for having been deleted:** a file the run wrote and then deleted
+  (every `tempfile` helper included) is `not_compared`, as is a file the replay opened and did not
+  change. Four documented rules exclude a path, and each excluded path is listed with its rule
+  (`moved_to_compared_file`, `stdlib_tempdir_probe`, `import_bytecode_cache`,
+  `kernel_or_device_interface`). A run in which an observed Python process forked
+  (`multiprocessing` with `fork` or `forkserver` included) is `not_compared`, because what the
+  child writes is not observed, and so is a run that started a shell, a compiled program or
+  `python -I`; a Python child that reports in is observed; so are a read-only `sqlite3` query on a database not opened with
+  `mode=ro` and a log file that was opened and not written. Capture also observes `os.truncate`, `os.link`, `os.symlink` and
+  `sqlite3.connect`. Writes by C code that raises no audit event, by non-Python processes and
+  directory changes are still not observed, and `faithful` says nothing about them. The
+  `file_effects` check gains the optional `finding` (`matched`, `no_file_effects`, `differs`,
+  `not_observed`), `excluded` and `uncompared_files`; `file-effects.json` gains optional
+  `operations`, `excluded` and per-file `via` and `database`. A record made by an earlier release
+  observed opens only and is `not_compared`. An MCP
+  `tools/call` sent with the SDK's `send_request` rather than `call_tool` is now refused at replay
+  like any unmatched call (verdict `diverged`, status `failure` under the default policy), instead
+  of reaching the server uncounted. `replay_contract` gains the optional `network_call_surface`
+  and `launched_process_observed`; `network_observation_coverage` reads `partial` when the
+  launched process was not observed. The dashboard shows a stored `faithful` result that lacks a
+  required comparison as `not_compared`. Stored results are not rewritten, and the replay
+  workspace API returns them as written. Verdict names and exit
+  codes are unchanged.
+  See [what `faithful` covers](docs/architecture/replay-modes.md#what-faithful-covers-the-supported-scope).
 
 - **Compatibility: Agent Cards and dashboard documents nested more than 512 levels deep are now
   refused.** This covers `nova a2a-card capture|verify`, `nova dashboard` file loading, the

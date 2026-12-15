@@ -1523,7 +1523,7 @@ Options:
 - **Policy gate.** Any of the three write-permitting rungs (`--allow-mutating`, `--allow-external-side-effects`, `--allow-unknown-mutation`), alone or combined, triggers the audited `replay_mutating` policy check before the replay starts, in every mode and with `--dry-run`. A deny, or a policy-engine error, refuses the replay before anything runs. `--allow-readonly` and no flag are not gated. *Since v0.106.0:* up to v0.105.0 only `--allow-mutating` triggered the check.
 - The four rungs drive the `--dry-run` report. In a `mocked` replay they gate the intercepted tool surfaces (MCP `call_tool`, `record.tool`, Google ADK tools through the tool plugin, and OpenAI Agents function tools and LangChain tools through their `wrap_tools`) in two places only — ADR-0306, experimental: under `--permissive` an unmatched call runs live only if its class is permitted (`none` always is; a `record.tool` call uses its declared class, an ADK tool the class `make_tool_plugin` declares, an Agents SDK or LangChain tool the class its `wrap_tools` declares, a LangChain or Agents SDK tool not passed through `wrap_tools` `unknown`), and a `replay.yaml` `allow: true` override re-executes a tool only if its class is permitted. They never stop a tool replay does not intercept.
 - `--permissive` — `mocked` mode only (ADR-0300): do **not** fail on divergence. A model call with no recorded response gets an empty reply with a warning (the pre-ADR-0300 behaviour), unsupported model surfaces run **live**, an unmatched MCP, `record.tool`, ADK, Agents SDK or LangChain tool call runs live only if a ladder flag permits its mutation class — `--allow-unknown-mutation` for MCP, the declared class for `record.tool`, ADK, Agents SDK and LangChain tools — and never when `replay.yaml` says `allow: false` (otherwise it is refused and counted in `replay_contract.tool_calls_refused`), and unconsumed recordings are only reported. *Changed in v0.105.0 (ADR-0306 Q3):* `--permissive` alone used to run every unmatched MCP call live. Every divergence is still recorded in `replay_result.yaml` (`divergence_reason`, `replay_contract.divergences`) and `--permissive` is listed in `policy_flags_used`. Exit 1 with any other mode.
-- `--require-faithful` — `mocked` mode only, **experimental** (ADR-0321): exit `4` unless the replay's `fidelity.verdict` is `faithful` (it replays the recorded exit code, stdout — RFC 4122 UUIDs masked —, the end state of the files the recorded run wrote and the call sequence, with no divergence and no live call that replay can observe; raw stdout and stderr bytes are advisory), and exit `0` when it is — also for a faithful replay of a run that failed at capture. It replaces the replay's own exit code; a replay refused before it ran keeps its refusal code. Exit 1 with any other mode.
+- `--require-faithful` — `mocked` mode only, **experimental** (ADR-0321): exit `4` unless the replay's `fidelity.verdict` is `faithful` (it replays the recorded exit code, stdout — RFC 4122 UUIDs masked —, every file effect of the recorded run and the call sequence, with no divergence and no live call that replay can observe, in a launched Python process replay observed, with something beyond the exit code compared — see [what `faithful` covers](architecture/replay-modes.md#what-faithful-covers-the-supported-scope); raw stdout and stderr bytes are advisory; anything required that was not compared, such as a file a served tool wrote or a capsule with no file-effects record, is `not_compared`), and exit `0` when it is — also for a faithful replay of a run that failed at capture. It replaces the replay's own exit code; a replay refused before it ran keeps its refusal code. Exit 1 with any other mode.
 - `--hermetic` — `mocked` mode only, **experimental**, Linux (ADR-0322, new in v0.109.0): run the replayed process tree in a sandbox with no network beyond its own loopback (host loopback services included), a read-only host filesystem, and only the working directory (the workload's outputs reach the host) and the replay result directory writable; served model/tool calls still work. Two backends, chosen by preflight: bubblewrap (`bwrap`: a private network namespace; `/run`, `/tmp`, `/var/tmp` and `$XDG_RUNTIME_DIR` masked) and, where unprivileged user namespaces are restricted (stock Ubuntu 24.04), Landlock + seccomp (Linux >= 6.7, Landlock ABI >= 4: every TCP connect/bind denied, loopback included; UDP, raw, MPTCP and Unix socket creation denied; host `/tmp` and `/run` stay readable; `TMPDIR` points into the replay's temp dir). The result carries a `hermetic` block naming the `mechanism` and what it does (`enforced`) and does not (`not_enforced`) enforce, and the summary a `hermetic:` line. If no backend can be set up (not Linux, no `bwrap` or its namespaces denied and no usable Landlock, or the working directory is `/`, a masked directory or under `/run`) the replay is refused before anything runs: `error.type: HermeticUnavailable` with the failed `check` (`no-backend` lists every `attempts` entry), exit `5`, also under `--dry-run`. Blocked attempts are not counted from outside the process yet (`counting: none`). See [Hermetic replay](architecture/replay-modes.md#hermetic-replay---hermetic-experimental-adr-0322). Exit 1 with any other mode.
 - `--hermetic-backend auto|bwrap|landlock` — with `--hermetic` only, **experimental** (ADR-0322 amendment, new in v0.109.0): `auto` (default) tries bwrap, then Landlock + seccomp; `bwrap` or `landlock` is the only backend tried, refused with exit `5` if unavailable. A named backend appears in `policy_flags_used` as `--hermetic-backend=<name>`. Exit 1 without `--hermetic`.
 - `--output-dir, -o PATH` — base directory for replay output (default: `$NOVAFABRIC_HOME/replays/`, the directory `nova init` creates; up to v0.106.0 it was `./.novafabric/replays/` under the current directory)
@@ -1678,17 +1678,29 @@ exit 3, also under `--dry-run`); `--permissive` starts and reports an
 **Fidelity verdict** (`mocked`, experimental, ADR-0321). `status` keeps its meaning — how
 the replayed process ended. `fidelity.verdict` says whether the replay reproduced the
 recorded run: `faithful` (exit code, stdout digest after the declared `volatile-ids/1`
-rule set — RFC 4122 UUIDs masked, nothing else —, the end state of every file the
-recorded workload wrote, model and tool call sequence all equal — the raw stdout and
+rule set — RFC 4122 UUIDs masked, nothing else —, every file effect of the
+recorded workload, model and tool call sequence all equal — the raw stdout and
 stderr digests are compared but advisory, never in the verdict; no divergence; no live or
 unintercepted call that replay can observe), `diverged` (the differing checks are named, and the files that
 differ), `failed` (refused, timed out, not launched, dispatcher not installed) or
-`not_compared` (the capsule did not record the exit code or output streams, or its file-effects
-record is present but unusable — never `faithful` by default). A capsule with no file-effects
-record (older capsules, non-Python workloads, container and batch runners) is judged on the
-other checks and lists `file_effects` in `fidelity.unchecked`; `nova replay` says the verdict
-does not cover files the run wrote. A faithful replay of a run that failed is
-`status: failure`, `fidelity.verdict: faithful`.
+`not_compared` (a required comparison could not be made — never `faithful` by default). `faithful`
+needs positive evidence (experimental): the capsule's command is a Python interpreter or a script
+whose `#!` line names one, not started with `-I`, `-E` or `-S` (a shell, `env` or `uv run` wrapper is
+not recognised); that process reported its observers installed (`observation` check); and recorded
+stdout, the content of a file written again or a served call was compared (`outcome_evidence`
+check; stderr does not count). A zero count of live calls is never enough by itself.
+**An unchecked required comparison never passes:** every file the recorded run wrote, renamed or
+removed must be compared (or the complete record must list none). The verdict is `not_compared`
+when the capsule has no usable file-effects record (captured by an older release or an SDK adapter,
+a non-Python workload, a container or batch runner), when a served tool had written a file (the tool
+does not run, so the write is not repeated), when the replay did not repeat a recorded write, rename
+or removal or left a recorded file unchanged, when the run wrote a file and then deleted it, or when
+an observed Python process forked or started a program that does not report its file writes
+(a shell, `python -I`).
+Nothing is excluded for its name or for being deleted; the four documented rules that do exclude a
+path are listed in the result. The replay itself runs as before; only `--require-faithful` changes the exit code. See
+[what `faithful` covers](architecture/replay-modes.md#what-faithful-covers-the-supported-scope).
+A faithful replay of a run that failed is `status: failure`, `fidelity.verdict: faithful`.
 `faithful` does not mean the same prompts were sent: responses are served by
 position. The advisory `model_request_content` check and a `warning:` line report
 model requests whose model or messages differ from the recording (experimental;
@@ -1724,6 +1736,7 @@ Output is written to `$NOVAFABRIC_HOME/replays/<replay-ulid>/replay_result.yaml`
   tool calls (MCP call_tool, record.tool, ADK, Agents SDK, LangChain): 2 of 2 served, 0 live, 0 unmatched; 0 recorded on surfaces replay does not intercept
   network: 0 connect attempts from the replayed Python process — observed, not blocked; counted: IPv4/IPv6 connect() on Python sockets only, not native code (grpcio, uvloop), Unix sockets, unconnected UDP, direct _socket use or DNS lookups
   fidelity: faithful
+    scope: the launched Python process and the Python children that reported in, the intercepted call surfaces, IPv4/IPv6 connect() on Python sockets, and the compared outputs; not proof that nothing else ran or was contacted
 ```
 
 ---
