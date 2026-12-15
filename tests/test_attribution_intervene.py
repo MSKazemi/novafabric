@@ -375,7 +375,10 @@ class TestCli:
         assert verification["original_outcome"] == {"status": "failure"}
         assert verification["counterfactual_outcome"]["status"] == "success"
         assert verification["intervened_capsule"]
-        assert "mocked semantics" in verification["note"]
+        # The note was reworded (replay contract change): it no longer says "zero-token",
+        # because tools and calls on other surfaces run live. Pin the truthful claims.
+        assert "answers model calls" in verification["note"]
+        assert "spend tokens" in verification["note"]
 
     def test_text_output_prints_verdict_block(self, tmp_path: Path) -> None:
         from novafabric.cli.main import app
