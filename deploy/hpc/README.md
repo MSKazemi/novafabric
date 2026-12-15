@@ -39,6 +39,16 @@ also published advisories that affect leaf node listeners with per-user permissi
 [GHSA-r9gv-x84w-62mr](https://github.com/nats-io/nats-server/security/advisories/GHSA-r9gv-x84w-62mr);
 read 2026-12-14). Check the list again before you install.
 
+**The upgrade does not close one route to a misleading acknowledgement, on every version.** A
+publisher names its own reply subject, and the hub sends the stream's genuine acknowledgement
+there. A leaf node can therefore publish its own event with another node's reply subject, and
+that node receives an acknowledgement naming `NOVA_EVIDENCE` and `nova-hub` for an event that
+is not its own. If it arrives while the other forwarder is waiting, and that node's own event
+was not stored, the forwarder deletes an event the hub does not have. The other node has to
+learn or guess the pending reply subject; do not rely on that being hard (the Go client draws
+it from a non-cryptographic generator, and leaf nodes can see each other's acknowledgements).
+It takes a leaf certificate, or a node's local password. This config does not prevent it.
+
 ---
 
 ## 2. Installation
@@ -159,7 +169,7 @@ other copy. Do not use `--discard old` or `--storage memory` for the same reason
 Leaf nodes are in a separate NATS account from the stream and the operator. Only the
 evidence subject crosses from that account into the operator's, so a node cannot read the
 stream or call the JetStream API. A node can receive other nodes' acknowledgements (stream
-name and sequence number).
+name and sequence number), and can have its own sent to another node's reply subject (§1).
 
 **NovaFabric's own NATS clients cannot use the client port.** The collector forwarder and
 the Python consumers take a URL only, with no option for an NKey or a client certificate. (A
@@ -272,8 +282,9 @@ holds events that were **not** sent (see §2e): do not clear it with the directo
   outage, **new events are dropped**, with a logged warning; the spooled ones are kept.
 - An event near 1 MiB exceeds the NATS payload limit once headers are added. It is never
   acknowledged, so the forwarder stops at it and keeps the spool.
-- Not covered: loss of the node's or the hub's disk, and a forged acknowledgement from root on
-  the node or from whoever holds its leaf password or key.
+- Not covered: loss of the node's or the hub's disk, a forged acknowledgement from root on the
+  node or from whoever holds its leaf password or key, and another node having the hub send its
+  genuine acknowledgement to this node's pending publish (§1).
 
 ### 2f. Upgrading from the earlier open config
 
@@ -291,7 +302,15 @@ each other. Stop the publishers first; events sent after the backup stay only on
    `--nkey` as in §2c.
 6. A restored stream keeps its old limits. Apply the new ones:
    `nats stream edit <stream> --max-bytes 10GB --discard new --max-age 0 -f`.
-7. On each node, make the local certificate and password (§2d), then replace the leaf config
+7. **Before touching a leaf node, save its own streams.** An earlier forwarder removed an event
+   from its spool once the leaf's stream had it, so that stream may hold the only copy. Stop the
+   node's forwarder and, with the old leaf still running:
+   `nats --server nats://127.0.0.1:4222 stream ls`, then for each stream
+   `nats --server nats://127.0.0.1:4222 stream backup NOVA_EVIDENCE <dir>`. Keep the backup and
+   the leaf's store (the `store_dir` in its config, often under the job's spool directory or
+   `/tmp`). If the old leaf is no longer running, keep its store: `nats-server -a 127.0.0.1
+   -p 4223 -js -sd <store_dir>` serves it again, to read or back up.
+8. On each node, make the local certificate and password (§2d), then replace the leaf config
    (remove any `jetstream` block) and the forwarder together. A new forwarder on an old leaf keeps
    its spool, because the old leaf offers no TLS; an old forwarder on an old leaf still loses
    events.
@@ -301,8 +320,9 @@ guide, can keep its name and subject: set `NOVA_HUB_EVIDENCE_SUBJECT` to it and 
 with `--stream nova-mycluster-aggregate --subject-prefix nova.mycluster`.
 
 An earlier forwarder dropped an event from its spool once the leaf node's own stream had it.
-Those the hub did not receive (a subject mismatch, an outage) exist only in that node's store,
-and a new forwarder does not send them.
+Those the hub did not receive (a subject mismatch, an outage) exist only in that node's store
+(step 7), and a new forwarder does not send them. A leaf backup does not merge into the hub:
+`nats stream restore` refuses a stream that already exists.
 
 **Rolling back.** If nothing was written to the new hub, stop it and start the old config: its
 store was not touched. If something was, back it up from the new hub first. Then start the old

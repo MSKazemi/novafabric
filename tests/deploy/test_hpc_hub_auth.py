@@ -232,6 +232,22 @@ def test_the_ca_command_gives_the_certificate_a_key_usage() -> None:
     assert ca and all("keyUsage=critical,keyCertSign,cRLSign" in line for line in ca)
 
 
+def test_the_upgrade_saves_a_leaf_nodes_stream_before_its_store_goes() -> None:
+    """An earlier forwarder deleted a spooled event once the leaf's own stream had
+    it, so that stream may hold the only copy."""
+    text = " ".join(README.read_text().split())
+    upgrade = text.split("### 2f.", 1)[1].split("**Rolling back.**", 1)[0]
+    backup = upgrade.index("nats --server nats://127.0.0.1:4222 stream backup NOVA_EVIDENCE")
+    assert backup < upgrade.index("remove any `jetstream` block")
+    assert "only copy" in upgrade and "-sd <store_dir>" in upgrade
+
+
+@pytest.mark.parametrize("path", [README, REPO / "THREAT_MODEL.md"], ids=["README", "threats"])
+def test_the_documents_do_not_say_the_required_release_stops_a_misdirected_ack(path: Path) -> None:
+    text = " ".join(path.read_text().split())
+    assert "genuine acknowledgement" in text and "on every version" in text
+
+
 def test_the_guide_shuts_a_node_out_by_restarting_not_reloading() -> None:
     text = " ".join(README.read_text().split())
     assert "restart the hub" in text
@@ -993,6 +1009,27 @@ def test_a_hostile_leaf_node_is_delivered_nothing_but_acknowledgements(
         ack = json.loads(payload)
         assert set(ack) <= {"stream", "seq", "duplicate", "domain"}, payload
         assert ack.get("domain") == "nova-hub", payload
+
+
+def test_a_node_can_have_the_hubs_acknowledgement_sent_to_another_nodes_reply_subject(
+    exposed_hub: Hub, stolen_cert: Path
+) -> None:
+    """A limit the guide states, on the required release too. A publisher names its
+    own reply subject, and the stream's genuine acknowledgement goes there. If
+    this starts failing, the server or the config closed it: update the guide."""
+    other = RawLeaf(exposed_hub.leafnode_port, ca=exposed_hub.ca, cert=stolen_cert)
+    node = exposed_hub.leaf_conn()
+    try:
+        _publish_until_acked(node, "nova.c1.42.events", b"mine")
+        node.subscribe("_INBOX.pending.publish")
+        other.publish("nova.c1.43.events", b"not mine", reply="_INBOX.pending.publish")
+        received = node.message(3.0)
+    finally:
+        other.close()
+        node.close()
+    assert received is not None
+    ack = json.loads(received)
+    assert (ack["stream"], ack["domain"]) == (STREAM, "nova-hub")
 
 
 @pytest.mark.parametrize("subject", [">", "*.>", "$JS.>", "evidence.>"])

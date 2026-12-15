@@ -37,7 +37,7 @@ longer forwards the submitting shell's environment (ADR-0270).
     forwarder's defaults, and the stream has no age limit.
 
   Delivery is at least once, not exactly once. Events an earlier forwarder left in a node's own
-  stream are not sent again. See `deploy/hpc/README.md` §2e and §2f.
+  stream are not sent again: back up that stream before replacing a leaf config. See `deploy/hpc/README.md` §2e and §2f.
 
 - The spool forwarder no longer deletes a segment it could not read. It kept 16 set-aside
   `*.unreadable` files and deleted older ones, although their events were never sent; now it keeps
@@ -391,7 +391,9 @@ longer forwards the submitting shell's environment (ADR-0270).
   1. Use nats-server 2.14.10 or later (2.15.3 or later on the 2.15 line). 2.10, 2.11.0 to
      2.11.15 and 2.12.0 to 2.12.6 do not apply a leaf node's publish permission, so one node can
      publish into another node's reply inbox, and the NATS project has published advisories
-     about leaf node listeners fixed in 2.14.10 and 2.15.3.
+     about leaf node listeners fixed in 2.14.10 and 2.15.3. No version stops a leaf node from
+     having the hub send its genuine acknowledgement to another node's reply subject; see
+     `deploy/hpc/README.md` §1.
   2. Back up the stream while the old hub still runs (`nats stream backup <stream> <dir>`). The new
      config puts it in another NATS account: the old data stays on disk, but the hub no longer
      loads it. After the new hub starts, restore it with `nats stream restore <dir>` and the
