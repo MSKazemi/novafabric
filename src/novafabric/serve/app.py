@@ -64,6 +64,7 @@ from novafabric.serve import audit, token_store
 from novafabric.serve import csp as _csp
 from novafabric.serve import paths as _serve_paths
 from novafabric.serve import reports as _reports
+from novafabric.serve.admission import install_serve_admission
 from novafabric.serve.aggregates import AggregateCondition, computable, refuse
 from novafabric.serve.aibom_check import aibom_state
 from novafabric.serve.auth import (
@@ -1212,6 +1213,9 @@ def create_app(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="missing or invalid token",
         )
+
+    # The same check, run first.
+    install_serve_admission(app, verify_token)
 
     # ---------- routes ----------
 

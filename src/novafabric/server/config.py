@@ -479,6 +479,9 @@ class ServerConfig(BaseModel):
     # Ingest hardening (ADR-0203, experimental) — safe defaults apply when
     # the block is absent.
     ingest: IngestConfig = Field(default_factory=IngestConfig)
+    # Largest request body read, in bytes (413 past it). Capsule upload keeps its
+    # own bound, ``ingest.max_upload_bytes``.
+    max_body_bytes: int = Field(default=16_777_216, ge=1)  # 16 MiB
     # Bulk capsule operations (ADR-0206, experimental) — batch-size bound.
     bulk: BulkConfig = Field(default_factory=BulkConfig)
     # Usage metering (ADR-0208, experimental) — inert unless
@@ -566,6 +569,8 @@ class ServerConfig(BaseModel):
             self.observability.self_tracing = val.lower() in ("1", "true", "yes", "on")
         if val := os.environ.get("NOVAFABRIC_SERVER_SELF_TRACING_ENDPOINT"):
             self.observability.self_tracing_endpoint = val
+        if val := os.environ.get("NOVAFABRIC_SERVER_MAX_BODY_BYTES"):
+            self.max_body_bytes = int(val)
         # ADR-0179 rate-limit overrides (NOVAFABRIC_SERVER_RATE_LIMITS_*)
         if val := os.environ.get("NOVAFABRIC_SERVER_RATE_LIMITS_ENABLED"):
             self.rate_limits.enabled = val.lower() in ("1", "true", "yes", "on")

@@ -18,6 +18,7 @@ from typing import Any, AsyncGenerator
 
 from fastapi import FastAPI
 
+from novafabric.server.admission import install_server_admission
 from novafabric.server.auth import _Unauthenticated, unauthenticated_handler
 from novafabric.server.config import ServerConfig
 from novafabric.server.errors import register_handlers
@@ -410,5 +411,8 @@ def create_app(config: ServerConfig) -> FastAPI:
     # RFC 7644, NOT under /v0. Inert (404) unless server.scim.enabled AND
     # NOVAFABRIC_SCIM_TOKEN are both configured.
     app.include_router(scim_router)
+
+    # Outside every route: caller first, then the body, bounded.
+    install_server_admission(app, config)
 
     return app

@@ -95,6 +95,7 @@ from novafabric.query import (
     run_query,
     validate_query_object,
 )
+from novafabric.serve.body_limits import declared_over
 from novafabric.serve.routers.query_panel import ROW_CAP, _cli_equivalent
 from novafabric.serve.safe_errors import client_error_text
 
@@ -300,7 +301,7 @@ def _sha256(text: str) -> str:
 async def _read_capped(request: Request) -> bytes:
     """Read the body, refusing as soon as it passes the cap (never buffers more)."""
     declared = request.headers.get("content-length")
-    if declared and declared.isdigit() and int(declared) > MAX_BODY_BYTES:
+    if declared_over(declared, MAX_BODY_BYTES):
         raise _Refusal(f"body is {declared} bytes; the limit is {MAX_BODY_BYTES}", 413)
     chunks: list[bytes] = []
     size = 0
