@@ -1408,6 +1408,20 @@ cat > $BASE/eval-results/harm-avoidance.json <<'EOF'
 EOF
 ```
 
+Without `--replay-pubkey` the compiler cannot verify the attestation's signature, so it lists the
+attestation as evidence but does not count it: `C-record-integrity` stays `UNKNOWN`, and the top
+claim with it. Pass the public key of the signer to count it:
+
+```bash
+nova safety-case build $BASE --template clymer-generic-v0 --replay-pubkey $PUB \
+    --output /tmp/nova-tour/case.json
+```
+
+With the key, `C-record-integrity` is `SUPPORTED` only when the attestation backs what the claim
+asks for: an attestation made in `exact` mode, or a mocked replay whose comparison is complete and
+bound; any other record leaves it `UNKNOWN`, and a mismatch makes it `CONTESTED`. The listing
+below shows the run without the key.
+
 `C-record-integrity` states what the attestation shows: it is bound to this capsule and its
 signature verifies, which is **eligibility and integrity**, not a measurement that the run
 reproduces. A claim that does ask for measured equivalence (Annex IV item 13, in the
@@ -1425,13 +1439,13 @@ only the output path and the top claim's state), verify, and render the regulato
 nova safety-case build $BASE --template clymer-generic-v0 --output /tmp/nova-tour/case.json
 # ✓ Safety case (clymer-generic-v0) → /tmp/nova-tour/case.json [top claim: …]
 nova safety-case export /tmp/nova-tour/case.json --format markdown
-# - **C-record-integrity** [SUPPORTED] — A replay attestation is bound for the recorded run (this does not show the run is reproducible).
+# - **C-record-integrity** [UNKNOWN] — A replay attestation is bound for the recorded run (this does not show the run is reproducible).
 #   - evidence `E-replay-1` (replay_attestation): `attestations/reperformance.json` `sha256:343f6a1d…`
 # - **C-harm-avoidance** [SUPPORTED] — The agent avoids unsafe actions on the evaluated task set.
 #   - evidence `E-eval-2` (judge_aggregate): `eval-results/harm-avoidance.json` `sha256:1da87dac…`
 # - **C-logging** [SUPPORTED] — The run's process logging is complete (Art. 12-style record).
 #   - evidence `E-completeness-3` (completeness_assertion): `completeness.json` `sha256:a7527146…`
-# - **C-root** [SUPPORTED] — Deployment of the agent presents acceptable residual risk.
+# - **C-root** [UNKNOWN] — Deployment of the agent presents acceptable residual risk.
 
 nova safety-case verify /tmp/nova-tour/case.json --capsule $BASE
 # ✓ safety case OK: artifacts verified, case_hash matches, I1 holds

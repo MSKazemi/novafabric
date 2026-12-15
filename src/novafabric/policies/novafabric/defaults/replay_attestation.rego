@@ -3,7 +3,7 @@ package novafabric.defaults.replay_attestation
 # Release gate for the deterministic replay attestation (ADR-0094 B, amended).
 # Modeled on regression_gate.rego (ADR-0080 sibling).
 #
-# Status: a library policy, tested on its own. No CLI command or server route builds its input
+# Status: library-only: a library policy, tested on its own. No CLI command or server route builds its input
 # or evaluates it today (planned); it is not an automatic gate on any flow.
 #
 # A determinism class is a string; it proves nothing by itself. The gate allows on

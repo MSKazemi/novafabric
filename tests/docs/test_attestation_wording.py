@@ -22,3 +22,10 @@ def test_the_determinism_module_names_the_real_certify_command() -> None:
     text = _flat("src/novafabric/replay/determinism.py")
     assert "nova evidence attest-replay --certify" in text
     assert "consumed by ``nova replay --certify``" not in text
+
+
+def test_the_tour_shows_what_a_build_without_a_replay_key_produces() -> None:
+    text = _flat("docs/tutorials/feature-tour.md")
+    assert "[SUPPORTED] — A replay attestation is bound" not in text
+    assert "[UNKNOWN] — A replay attestation is bound" in text
+    assert "--replay-pubkey $PUB" in text
