@@ -259,15 +259,35 @@ off. `make test-par` and `make test-container` do not take it, so they stay byte
 CI runs. A pytest started by hand outside these targets is not covered.
 
 The wrapper also owns the command's lifecycle. The command runs in its own session and process
-group; on TERM, INT or HUP the wrapper sends that signal to the whole group, waits
+group; on TERM, INT, QUIT or HUP the wrapper sends that signal to the whole group, waits
 `NOVA_TEST_POOL_GRACE` seconds (default 30), then sends SIGKILL, and releases the lock only
-once the group is gone. `NOVA_TEST_POOL_TIMEOUT=<seconds>` limits the command the same way and
-exits 124. When the command exits on its own, any process still alive in its group is named on
-stderr and killed. The exit status is the command's own (128+N for a signal death); 124 means
-the timeout fired. Put a time limit around the wrapper with `NOVA_TEST_POOL_TIMEOUT`, or with
-`timeout` **without** `--foreground`: `--foreground` signals only the wrapper, and a SIGKILL
-sent to the wrapper itself still cannot be trapped. A process that starts its own session
-(a daemon) leaves the group and is left alone, but it does not hold the lock.
+once the group is gone. A second such signal while it waits skips the rest of the grace period
+and sends SIGKILL at once. `NOVA_TEST_POOL_TIMEOUT=<seconds>` limits the command the same way
+and exits 124. When the command exits on its own, any process still alive in its group is named
+on stderr and killed. The exit status is the command's own (128+N for a signal death); 124
+means the timeout fired.
+
+Put a time limit around the wrapper with `NOVA_TEST_POOL_TIMEOUT`. Plain `timeout N` also
+works, but `timeout -k K` sends SIGKILL to the wrapper K seconds after its TERM, which cannot
+be trapped: K must exceed `NOVA_TEST_POOL_GRACE` + 10 or the group can be left running with the
+lock free. `timeout --foreground` signals only the wrapper and never the group; do not use it.
+
+What the wrapper cannot do, and what changes for the command:
+
+- A SIGKILL sent to the wrapper itself (an OOM kill, an early `timeout -k`) leaves the group
+  running and the lock free. The timeout watcher exits within a second once the wrapper is gone.
+- The command has no controlling terminal (`setsid`), so `open('/dev/tty')` fails with `ENXIO`
+  and `getpass`, `git` and `ssh` prompts cannot work under it. stdin, stdout and stderr are
+  passed through, and Ctrl-C and Ctrl-\ reach the command because the wrapper forwards them;
+  Ctrl-Z is not forwarded.
+- Processes the command starts with `&` from a non-interactive bash ignore SIGINT, so after
+  Ctrl-C they live until the grace period ends and SIGKILL. TERM does not have this limit.
+- A process that starts its own session (a daemon) leaves the group and is left alone, but it
+  does not hold the lock.
+- A zombie in the group (a PID 1 that does not reap) counts as alive: it gives a false
+  "still alive" message and a wait of up to `NOVA_TEST_POOL_GRACE` + 10 seconds.
+- A process in uninterruptible sleep survives SIGKILL; the wrapper says so after
+  `NOVA_TEST_POOL_GRACE` + 10 seconds and releases the lock anyway.
 
 A run that had to wait sizes its pool again once it has the lock. The count measured before
 it queued saw the memory the previous pool was using, and could be 1. This applies only to a

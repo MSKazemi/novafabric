@@ -28,21 +28,33 @@
 #
 # LIFECYCLE. The command runs in its own session and process group, so a signal aimed
 # at the command's process group reaches every pytest controller and xdist worker.
-# The wrapper traps TERM, INT and HUP (and its own timeout), sends the same signal to
-# the whole group, waits up to NOVA_TEST_POOL_GRACE seconds, then sends SIGKILL, and
+# The wrapper traps TERM, INT, QUIT and HUP (and its own timeout), sends the same signal
+# to the whole group, waits up to NOVA_TEST_POOL_GRACE seconds, then sends SIGKILL, and
 # only then exits, which releases the lock: a second pool can no longer start while the
-# first one's workers are still running. When the command exits on its own, anything
+# first one's workers are still running. A second TERM, INT, QUIT or HUP while it waits
+# skips the rest of the grace period and sends SIGKILL at once. When the command exits on its own, anything
 # still alive in its group is named on stderr (a count) and killed. The exit status is
 # the command's own: 128+N when a signal killed it, as bash reports. Exceptions: 124
 # when NOVA_TEST_POOL_TIMEOUT fired, and 128+N when the wrapper stopped a command that
 # then exited 0 (an interrupted run is not a success).
 #
-# A caller that wants a time limit should pass NOVA_TEST_POOL_TIMEOUT, or use
-# `timeout` WITHOUT --foreground. `timeout --foreground` signals only its direct child
-# (this wrapper) and not the group; a gate that did so at 3300 s left the pytest
-# controller and its workers running for 7 more minutes while the next gate took the
-# lock. This wrapper now stops the group when it receives that TERM, but a SIGKILL
-# aimed at the wrapper itself cannot be trapped and still leaves the group running.
+# A caller that wants a time limit should pass NOVA_TEST_POOL_TIMEOUT. `timeout`
+# without --foreground also works, but `timeout -k N` sends SIGKILL to the wrapper N
+# seconds after its TERM, and a SIGKILL cannot be trapped: unless N exceeds
+# NOVA_TEST_POOL_GRACE + 10, it can land while the wrapper is still inside its grace
+# period and leave the group running with the lock free. `timeout --foreground` is the
+# worst case: it signals only its direct child (this wrapper), never the group; a gate
+# that did so at 3300 s left the pytest controller and its workers running for 7 more
+# minutes while the next gate took the lock. The wrapper now stops the group when it
+# receives that TERM, but a SIGKILL aimed at the wrapper itself still leaves it running.
+#
+# TERMINAL. setsid drops the controlling terminal, so the command cannot open
+# /dev/tty (a getpass, git or ssh prompt fails with ENXIO). stdin, stdout and stderr
+# are passed through, and Ctrl-C reaches the command because the wrapper forwards it;
+# Ctrl-Z and a stop signal are not forwarded. Processes the command backgrounds from a
+# non-interactive bash start with SIGINT ignored, so on Ctrl-C they live until the grace
+# period ends and SIGKILL. A group member that is a zombie (a PID 1 that does not reap)
+# counts as alive: the leftover message and a wait up to GRACE+10 s follow.
 #
 # The lock is a fixed path under /tmp, not $TMPDIR or $HOME, on purpose: sessions
 # and isolated test runs override both, and a lock each run sees privately locks
@@ -121,8 +133,13 @@ fi
 
 PGID=""
 STOPPING=""
+PENDING=""
+ESCALATE=""
 
-_group_alive() { kill -0 -- "-$PGID" 2>/dev/null; }
+# The group exists only once setsid has run; until then the subshell is the one process,
+# so a signal is sent to the group and to the pid (the pid alone covers that window).
+_group_alive() { kill -0 -- "-$PGID" 2>/dev/null || kill -0 "$PGID" 2>/dev/null; }
+_signal_group() { kill "-$1" -- "-$PGID" 2>/dev/null; kill "-$1" "$PGID" 2>/dev/null; return 0; }
 
 _group_count() {
   local n
@@ -134,13 +151,17 @@ _group_count() {
 # to be gone. Always returns 0: the caller reports, and the lock goes when we exit.
 _stop_group() {
   local sig="$1" i
-  kill "-$sig" -- "-$PGID" 2>/dev/null
-  for ((i = 0; i < GRACE * 10; i++)); do
+  _signal_group "$sig"
+  for ((i = 0; i < GRACE * 10 && ${#ESCALATE} == 0; i++)); do
     _group_alive || return 0
     sleep 0.1
   done
-  echo "test-pool: process group $PGID ignored SIG$sig for ${GRACE}s — sending SIGKILL" >&2
-  kill -KILL -- "-$PGID" 2>/dev/null
+  if [ -n "$ESCALATE" ]; then
+    echo "test-pool: second signal — sending SIGKILL to process group $PGID now" >&2
+  else
+    echo "test-pool: process group $PGID ignored SIG$sig for ${GRACE}s — sending SIGKILL" >&2
+  fi
+  _signal_group KILL
   for ((i = 0; i < 100; i++)); do
     _group_alive || return 0
     sleep 0.1
@@ -150,7 +171,19 @@ _stop_group() {
 }
 
 _on_signal() {
-  [ -z "$STOPPING" ] || return 0
+  if [ -z "$PGID" ]; then
+    # Before the command exists there is no group to stop: act as soon as there is one.
+    PENDING="$1"
+    return 0
+  fi
+  if [ -n "$STOPPING" ]; then
+    # A second signal while the group is being stopped means "now".
+    case "$STOPPING:$1" in
+      leftover:* | *:TIMEOUT) ;;
+      *) ESCALATE=1 ;;
+    esac
+    return 0
+  fi
   STOPPING="$1"
   case "$1" in
     TIMEOUT)
@@ -164,6 +197,7 @@ _on_signal() {
 
 trap '_on_signal TERM' TERM
 trap '_on_signal INT' INT
+trap '_on_signal QUIT' QUIT
 trap '_on_signal HUP' HUP
 trap '_on_signal TIMEOUT' USR1
 
@@ -173,10 +207,19 @@ trap '_on_signal TIMEOUT' USR1
 # background command is /dev/null) and the lock fd is closed in the command.
 ( trap - INT QUIT; NOVA_TEST_POOL_HELD=1 exec setsid "$@" 9>&- ) <&0 &
 PGID=$!
+# A signal that arrived before PGID was known was only noted; act on it now.
+[ -z "$PENDING" ] || _on_signal "$PENDING"
 
+# The timeout watcher ticks once a second and leaves when the wrapper is gone, so a
+# SIGKILLed wrapper does not leave it to signal a reused pid later.
 WATCHER=""
-if [ -n "$TIMEOUT" ]; then
-  bash -c 'sleep "$1" & s=$!; trap "kill \$s 2>/dev/null; exit 0" TERM; wait "$s" && kill -USR1 "$2"' _ "$TIMEOUT" "$$" 9>&- &
+if [ -n "$TIMEOUT" ] && [ -z "$STOPPING" ]; then
+  bash -c 'trap "exit 0" TERM
+    for ((i = 0; i < $1; i++)); do
+      sleep 1 & wait "$!"
+      kill -0 "$2" 2>/dev/null || exit 0
+    done
+    kill -USR1 "$2"' _ "$TIMEOUT" "$$" 9>&- &
   WATCHER=$!
 fi
 
@@ -206,6 +249,7 @@ case "$STOPPING" in
   TIMEOUT) STATUS=124 ;;
   TERM) [ "$STATUS" -ne 0 ] || STATUS=143 ;;
   INT) [ "$STATUS" -ne 0 ] || STATUS=130 ;;
+  QUIT) [ "$STATUS" -ne 0 ] || STATUS=131 ;;
   HUP) [ "$STATUS" -ne 0 ] || STATUS=129 ;;
 esac
 
