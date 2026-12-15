@@ -171,6 +171,9 @@ never calls that code, so the variable has no effect on it. The same is true of
   stream answered), the process exits `1` without advancing it. After a restart the spool
   resumes from the first unacknowledged event, so delivery is at least once, not exactly
   once, and consumers should deduplicate by `event_id`.
+- A segment it cannot open or read (permissions, a failing disk) is left as it is: the
+  forwarder delivers what comes before it and exits `1`, on every restart until the file can be
+  read. A segment that cannot be renamed aside stops it the same way.
 - Each publish carries a JetStream message id, the SHA-256 of the event bytes, so the
   server stores a re-published event once if it arrives within the stream's duplicate
   window (JetStream default: 2 minutes). A restart that takes longer still produces a
@@ -198,7 +201,7 @@ never calls that code, so the variable has no effect on it. The same is true of
 | `<seq>.jsonl` | the spool writers | One committed segment: a 16-byte header (writer PID, 64-bit sequence, complete flag, version 1, little-endian) followed by JSONL events. `<seq>` is 20 zero-padded digits |
 | `<seq>[.<pid>].jsonl.tmp` | the spool writers | A segment being written. When the forwarder starts, a temp file older than 5 minutes is promoted if its header says the write completed, and deleted otherwise |
 | `checkpoint.json` | the forwarder | The last acknowledged sequence and offset |
-| `<seq>.jsonl.<unix-nanos>.unreadable` | the forwarder | A committed segment it could not read (open or read error, unknown header version, unfinished header). It is renamed aside with a warning that names it and is not forwarded. Its bytes count toward the spool's size bound. At most 16 are kept: past that the oldest is deleted and logged at error level with its path (it was already counted as a dropped segment when set aside). Inspect or remove them by hand |
+| `<seq>.jsonl.<unix-nanos>.unreadable` | the forwarder | A committed segment whose content it cannot take (unknown header version, unfinished header, a line over 1 MiB). It is renamed aside with a warning that names it, and **its events are not forwarded**. Nothing deletes it, and its bytes count toward the spool's size bound, so enough of them make writers drop new events. To re-send one after fixing it, move it into an **empty** spool directory as `<seq>.jsonl`; renamed back in place after the checkpoint has passed it, it counts as acknowledged and is deleted unsent |
 
 ---
 

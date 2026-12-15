@@ -251,7 +251,8 @@ WantedBy=multi-user.target
 
 With the prolog's per-job spools, nothing drains a spool that still holds events when its job
 ends. Run the forwarder on it again before the directory is cleared (`/tmp` is cleared on
-reboot); it is drained when no `*.jsonl` file is left.
+reboot); it is drained when no `*.jsonl` or `*.unreadable` file is left. An `.unreadable` file
+holds events that were **not** sent (see §2e): do not clear it with the directory.
 
 ### 2e. What is guaranteed
 
@@ -259,6 +260,10 @@ reboot); it is drained when no `*.jsonl` file is left.
   JetStream domain `nova-hub` has acknowledged it, and the hub acknowledges after writing it to
   disk. A hub or network outage, a full or missing stream, a refused subject and a forwarder
   crash all leave the event in the spool.
+- A segment whose content the forwarder cannot take is renamed to `*.unreadable`, logged, and
+  **not sent**; it is kept until you remove it. A segment it cannot open or read stops the
+  forwarder (exit `1`) without passing it. See the spool files in the
+  [collector reference](../../docs/collector-reference.md#novafabric-spool-forwarder).
 - Delivery is **at least once**, not exactly once. A re-send within the stream's duplicate
   window (2 minutes by default) is stored once; a later one is stored again. Readers tell the
   copies apart by `event_id`.

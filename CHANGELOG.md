@@ -39,6 +39,12 @@ longer forwards the submitting shell's environment (ADR-0270).
   Delivery is at least once, not exactly once. Events an earlier forwarder left in a node's own
   stream are not sent again. See `deploy/hpc/README.md` §2e and §2f.
 
+- The spool forwarder no longer deletes a segment it could not read. It kept 16 set-aside
+  `*.unreadable` files and deleted older ones, although their events were never sent; now it keeps
+  them all, and they count toward the spool's size bound (for `nova capture --emit-spool` too).
+  A segment it cannot open or read (permissions, a disk error) is no longer set aside: the
+  forwarder exits `1` and reads it again when restarted. A segment it cannot rename aside also
+  stops it, where the next checkpoint would have deleted that segment.
 - A Go spool writer reopened after the forwarder had removed every segment numbered its next
   events below the checkpoint, so they were never forwarded and could be evicted.
 - A hub address written `host:port`, as the Slurm prolog and Ansible inventory hold it, made the

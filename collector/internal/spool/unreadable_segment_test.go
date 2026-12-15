@@ -88,9 +88,8 @@ func TestASetAsideSegmentSurvivesARestart(t *testing.T) {
 	assert.Len(t, setAside(t, dir), 1, "a restarted reader must not delete the set-aside file")
 }
 
-// Decision A35: set-aside files stay inside the spool's size bound, and at most maxSetAside
-// are kept; past that the oldest is deleted and logged. Its segment was counted as dropped
-// when it was set aside, so the deletion is not counted again.
+// Set-aside files stay inside the spool's size bound, and the bound is what limits them:
+// none is ever deleted, because each holds events the destination never stored.
 
 func TestSetAsideBytesCountTowardTheBound(t *testing.T) {
 	dir := t.TempDir()
@@ -108,32 +107,98 @@ func TestSetAsideBytesCountTowardTheBound(t *testing.T) {
 	assert.Empty(t, segmentFiles(t, dir))
 }
 
-func TestTheSeventeenthSetAsideRemovesTheOldestWithoutCountingItTwice(t *testing.T) {
+func TestSetAsideFilesAreNeverDeleted(t *testing.T) {
 	dir := t.TempDir()
-	for i := 1; i <= maxSetAside; i++ {
-		name := fmt.Sprintf("%020d.jsonl.%d%s", 100+i, i, unreadableSuffix)
-		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600))
-	}
-	oldest := fmt.Sprintf("%020d.jsonl.%d%s", 101, 1, unreadableSuffix)
-
 	m := &noopMetrics{}
 	s, err := NewSpool(dir, 1<<30, m)
 	require.NoError(t, err)
-	require.NoError(t, s.Write([]byte(`{"a":1}`)))
-	breakVersion(t, filepath.Join(dir, "00000000000000000000.jsonl"))
-	require.Empty(t, drain(t, s, 10))
-
-	kept := setAside(t, dir)
-	assert.Len(t, kept, maxSetAside)
-	assert.NotContains(t, kept, oldest, "the oldest set-aside file goes first")
-	assert.Contains(t, kept, fmt.Sprintf("%020d.jsonl.%d%s", 102, 2, unreadableSuffix))
-	newest := false
-	for _, name := range kept {
-		newest = newest || strings.HasPrefix(name, "00000000000000000000.jsonl.")
+	const segments = 40
+	for i := 0; i < segments; i++ {
+		require.NoError(t, s.Write([]byte(`{"a":1}`)))
+		breakVersion(t, filepath.Join(dir, fmt.Sprintf("%020d.jsonl", i)))
 	}
-	assert.True(t, newest, "the segment just set aside is kept")
-	assert.Equal(t, 1, m.dropped,
-		"one per segment: it was counted when set aside, and deleting an older set-aside file is not counted again")
+	require.NoError(t, s.Write([]byte(`{"b":2}`)))
+
+	require.Len(t, drain(t, s, 100), 1)
+
+	assert.Len(t, setAside(t, dir), segments)
+	assert.Equal(t, segments, m.dropped)
+}
+
+// A segment the reader cannot open or read (permissions, a failing disk) is not a bad
+// segment. Nothing is renamed or skipped: the drain stops, loudly, until it can be read.
+func TestAReadFailureStopsTheDrainAndKeepsTheSegment(t *testing.T) {
+	for name, breakIt := range map[string]func(t *testing.T, path string) (mend func()){
+		"no permission": func(t *testing.T, path string) func() {
+			if os.Geteuid() == 0 {
+				t.Skip("root reads a file whatever its mode")
+			}
+			require.NoError(t, os.Chmod(path, 0))
+			return func() { require.NoError(t, os.Chmod(path, 0o600)) }
+		},
+		"read error": func(t *testing.T, path string) func() {
+			// Opening a directory works and reading it does not, for root too.
+			require.NoError(t, os.Rename(path, path+".saved"))
+			require.NoError(t, os.Mkdir(path, 0o700))
+			return func() {
+				require.NoError(t, os.Remove(path))
+				require.NoError(t, os.Rename(path+".saved", path))
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			m := &noopMetrics{}
+			s, err := NewSpool(dir, 1<<30, m)
+			require.NoError(t, err)
+			for _, event := range []string{`{"a":1}`, `{"b":2}`, `{"c":3}`} {
+				require.NoError(t, s.Write([]byte(event)))
+			}
+			mend := breakIt(t, filepath.Join(dir, "00000000000000000001.jsonl"))
+
+			got, err := s.ReadBatch(10)
+			require.NoError(t, err, "what comes before the segment is still delivered")
+			require.Len(t, got, 1)
+			require.NoError(t, s.Commit(len(got)))
+			for i := 0; i < 2; i++ {
+				got, err = s.ReadBatch(10)
+				require.Error(t, err)
+				require.Empty(t, got)
+				require.NoError(t, s.Commit(len(got)))
+			}
+			assert.Empty(t, setAside(t, dir))
+			assert.Zero(t, m.dropped)
+
+			mend()
+			got, err = s.ReadBatch(10)
+			require.NoError(t, err)
+			require.Len(t, got, 2)
+			assert.Equal(t, `{"b":2}`, string(got[0]))
+		})
+	}
+}
+
+// If the bad segment cannot be renamed, it must not be skipped in memory: the next Commit
+// of a later segment would delete it.
+func TestASegmentThatCannotBeSetAsideStopsTheDrain(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root renames in a read-only directory")
+	}
+	dir := t.TempDir()
+	s, err := NewSpool(dir, 1<<30, &noopMetrics{})
+	require.NoError(t, err)
+	require.NoError(t, s.Write([]byte(`{"a":1}`)))
+	require.NoError(t, s.Write([]byte(`{"b":2}`)))
+	bad := filepath.Join(dir, "00000000000000000000.jsonl")
+	breakVersion(t, bad)
+	require.NoError(t, os.Chmod(dir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	got, err := s.ReadBatch(10)
+
+	require.Error(t, err)
+	assert.Empty(t, got)
+	assert.FileExists(t, bad)
 }
 
 func TestAWriterReusingTheFreedNameIsStillRead(t *testing.T) {
