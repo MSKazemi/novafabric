@@ -25,10 +25,10 @@ caller-supplied numbers is not a mutating or boundary-crossing action.
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, FailFast, Field
 
 from novafabric.cost.fairness import build_fairness_report
 from novafabric.cost.spend_attribution import attribute_spend
@@ -38,8 +38,10 @@ from novafabric.cost.usage_breakdown import compute_usage_breakdown
 class AttributeRequest(BaseModel):
     """``{runs:[{run_id,status,cost}], productive_statuses?}`` — ``nova cost attribute``."""
 
-    runs: list[dict[str, Any]]
-    productive_statuses: list[str] = Field(default_factory=lambda: ["success"])
+    runs: Annotated[list[dict[str, Any]], FailFast()]
+    productive_statuses: Annotated[list[str], FailFast()] = Field(
+        default_factory=lambda: ["success"]
+    )
 
 
 class FairnessRequest(BaseModel):

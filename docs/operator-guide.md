@@ -1212,9 +1212,48 @@ a field of the wrong type, a token count out of range) refuses the whole batch w
 |---|---|---|
 | `NOVAFABRIC_SERVER_BULK_MAX_ITEMS` | `100` | Cap on items per bulk request |
 | `NOVAFABRIC_SERVER_PAGINATION_LEGACY_OFFSET_CURSORS` | `true` | Keep accepting legacy offset cursors alongside the current form |
+| `NOVAFABRIC_SERVER_MAX_BODY_BYTES` | `16777216` (16 MiB) | `nova server` request-body cap (`server.max_body_bytes`): a larger body is a 413. `POST /v0/capsules` keeps `NOVAFABRIC_SERVER_INGEST_MAX_UPLOAD_BYTES` |
 | `NOVAFABRIC_ALLOW_SEALED_DELETE` | off | Experimental (ADR-0206 P2): exactly `1` lets `DELETE /v0/capsules/{id}`, bulk delete and `nova serve`'s `DELETE /api/runs/{id}` remove a NovaSeal-sealed capsule (any `.seal` entry, a file or broken symlink included) instead of refusing with 409 `sealed_capsule`; never overrides a legal hold or WORM lock. Refusals and removals are audited (`run.index_delete_refused`, `run.index_delete`) |
 | `NOVA_SERVE_MAX_FILE_BYTES` | `5000000` | `nova serve` per-file read cap |
 | `NOVA_SERVE_MAX_BODY_BYTES` | `16777216` (16 MiB) | `nova serve` request-body cap: a larger body is a 413. The OTLP routes (`/api/otlp/v1/traces`, `/api/otlp/v1/logs`) keep their own 16 MiB cap |
+
+### Request body limits (`nova server`)
+
+Two settings, each for its own routes. Changing one does not change the other, so either may be the
+larger.
+
+| Routes | `server.yaml` key | Environment variable | Default |
+|---|---|---|---|
+| every route except the capsule upload | `max_body_bytes` (top level) | `NOVAFABRIC_SERVER_MAX_BODY_BYTES` | `16777216` (16 MiB); at least `1`, cannot be switched off |
+| `POST /v0/capsules` | `ingest.max_upload_bytes` | `NOVAFABRIC_SERVER_INGEST_MAX_UPLOAD_BYTES` | `268435456` (256 MiB); `0` switches it off |
+
+```yaml
+# server.yaml — the defaults, written out
+max_body_bytes: 16777216
+ingest:
+  max_upload_bytes: 268435456
+```
+
+The environment variable wins over the file.
+
+- **Over a limit** the answer is `413` with code `payload_too_large`, `details.limit_bytes` and a
+  message that names the setting. A declared `Content-Length` over the limit is answered without
+  reading the body. A body without one (chunked) is read until it passes the limit; an upload of
+  unknown length is allowed 1 MiB more for its multipart framing.
+- **Order of checks.** On a route that requires a credential, the credential is checked first: a
+  missing or invalid one is answered `401`. A SCIM route that takes a body answers `404` while SCIM
+  is disabled. A route that requires no credential (the device sign-in routes and the SAML consumer)
+  is judged by its size only. A `GET` or an unknown path that declares a body over the limit is
+  answered `413`.
+- **Upgrading.** A request body over `max_body_bytes` (16 MiB by default) to any route other than the
+  capsule upload is answered `413`. Check integrations that send large JSON, such as SCIM group
+  provisioning, and raise `max_body_bytes` if needed. The capsule upload keeps
+  `ingest.max_upload_bytes`.
+- **Behind a reverse proxy,** its own limit (for example nginx `client_max_body_size`) has to allow at
+  least the larger of the two.
+- **Concurrency.** Both limits apply to one request. NovaFabric sets no limit on how many requests run
+  at once, so memory and temporary disk use scale with the number of concurrent requests; limit
+  concurrency at the reverse proxy or load balancer if needed.
 
 ### Object store and paths
 

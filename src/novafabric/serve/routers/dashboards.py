@@ -95,6 +95,7 @@ from novafabric.query import (
     run_query,
     validate_query_object,
 )
+from novafabric.serve.body_limits import declared_over
 from novafabric.serve.routers.query_panel import ROW_CAP, _cli_equivalent
 from novafabric.serve.safe_errors import client_error_text
 
@@ -107,6 +108,13 @@ _ID_RE = re.compile(ID_PATTERN)
 #: this is generous for a hand-written dashboard and small enough that a paste
 #: of the wrong file is refused rather than parsed.
 MAX_BODY_BYTES = 256 * 1024
+
+#: Largest stored (indented) form a document may have here; ``validate`` returns
+#: the stored form twice (proposed and on disk).
+MAX_DOCUMENT_BYTES = 2 * 1024 * 1024
+
+#: A refusal quotes the offending value; past this it keeps the head and the tail.
+MAX_REASON_CHARS = 2000
 
 
 class DashboardSummary(BaseModel):
@@ -284,10 +292,19 @@ _WRITE_RESPONSES: dict[int | str, dict[str, Any]] = {
 }
 
 
+def _shorten(reason: str) -> str:
+    """*reason*, with its middle left out when it is longer than the limit."""
+    if len(reason) <= MAX_REASON_CHARS:
+        return reason
+    keep = MAX_REASON_CHARS // 2
+    return f"{reason[:keep]} [... {len(reason) - 2 * keep} characters omitted ...] {reason[-keep:]}"
+
+
 class _Refusal(Exception):
     """A document the write path will not store, with the HTTP status to answer."""
 
     def __init__(self, reason: str, status: int = 422) -> None:
+        reason = _shorten(reason)
         super().__init__(reason)
         self.reason = reason
         self.status = status
@@ -300,7 +317,7 @@ def _sha256(text: str) -> str:
 async def _read_capped(request: Request) -> bytes:
     """Read the body, refusing as soon as it passes the cap (never buffers more)."""
     declared = request.headers.get("content-length")
-    if declared and declared.isdigit() and int(declared) > MAX_BODY_BYTES:
+    if declared_over(declared, MAX_BODY_BYTES):
         raise _Refusal(f"body is {declared} bytes; the limit is {MAX_BODY_BYTES}", 413)
     chunks: list[bytes] = []
     size = 0
@@ -370,7 +387,7 @@ def _evaluate(store: DashboardStore, document: Any, kind: str | None) -> dict[st
         item: Widget | Dashboard = (
             load_dashboard(document) if kind == "dashboard" else load_widget(document)
         )
-        normalized = item.to_json()
+        normalized = item.to_json(max_bytes=MAX_DOCUMENT_BYTES)
     except DashboardError as exc:
         raise _Refusal(str(exc)) from exc
     except RecursionError as exc:
@@ -399,6 +416,16 @@ def _evaluate(store: DashboardStore, document: Any, kind: str | None) -> dict[st
         if isinstance(on_disk, dict) and on_disk.get("builtin"):
             raise _Refusal(f"{path.name} is a built-in document and is read-only (ADR-0235 D5)")
     warnings: list[str] = []
+    shown = existing
+    current_sha256 = None if existing is None else _sha256(existing)
+    if existing is not None:
+        stored_bytes = len(existing.encode("utf-8"))
+        if stored_bytes > MAX_DOCUMENT_BYTES:
+            shown = None
+            warnings.append(
+                f"the stored file is {stored_bytes} bytes, over the "
+                f"{MAX_DOCUMENT_BYTES}-byte preview limit, so it is not shown"
+            )
     if isinstance(item, Dashboard):
         missing = store.unresolved_widget_ids(item)
         if missing:
@@ -416,9 +443,9 @@ def _evaluate(store: DashboardStore, document: Any, kind: str | None) -> dict[st
         if existing is None
         else ("unchanged" if existing == normalized else "update"),
         "normalized": normalized,
-        "existing": existing,
+        "existing": shown,
         "proposed_sha256": _sha256(normalized),
-        "current_sha256": None if existing is None else _sha256(existing),
+        "current_sha256": current_sha256,
         "warnings": warnings,
         "cli_equivalent": f"nova dashboard show {item.id}",
         "_item": item,

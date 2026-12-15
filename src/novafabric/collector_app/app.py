@@ -81,14 +81,15 @@ import os
 import threading
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Annotated, Any, Final
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, FailFast, Field, ValidationError, field_validator
 
 from novafabric.serve.auth import is_localhost_host, token_matches
 from novafabric.serve.body_limits import read_body_capped
+from novafabric.serve.validation_errors import install_bounded_validation_errors
 from novafabric.server.schemas import request_body
 
 logger = logging.getLogger(__name__)
@@ -161,12 +162,13 @@ class CapsuleIngestionRequest(BaseModel):
 
     ``tenant_id`` is optional and, when present, only an assertion: it must equal
     the authenticated principal's tenant, which is what is stored. Each event is a
-    :class:`CapsuleEvent`; one malformed event fails the whole batch with ``422``.
+    :class:`CapsuleEvent`; one malformed event fails the whole batch with ``422``,
+    which reports the first one.
     """
 
     capsule_id: str
     tenant_id: str | None = None
-    events: list[CapsuleEvent]
+    events: Annotated[list[CapsuleEvent], FailFast()]
 
 
 def _is_json_content_type(value: str | None) -> bool:
@@ -406,6 +408,7 @@ def create_collector_app(accumulator: Any = None) -> FastAPI:
         ),
         version="1.0.0",
     )
+    install_bounded_validation_errors(app)
 
     # ------------------------------------------------------------------
     # Routes

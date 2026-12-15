@@ -165,6 +165,32 @@ before the body is read; a chunked body is read no further than the cap. The OTL
 (`/api/otlp/v1/traces`, `/api/otlp/v1/logs`) keep their own 16 MiB cap, and
 `/api/dashboards/validate` and `/api/dashboards/apply` their lower 256 KiB one.
 
+`nova serve` and `nova server` check the credential first: with a body within the size limit, a
+missing or invalid credential is answered **401** whatever the body holds, and a body with a declared
+length is not read for it. Role and scope checks (**403**) apply as usual within the limit.
+
+`nova server` answers **413** `payload_too_large` (`details.limit_bytes`) for a request body over
+`server.max_body_bytes` (env `NOVAFABRIC_SERVER_MAX_BODY_BYTES`, default 16 MiB); the message names
+the setting.
+`POST /v0/capsules` keeps its own bound, `server.ingest.max_upload_bytes` (default 256 MiB,
+`0` disables it). Neither setting changes the other. In `server.yaml` the keys are `max_body_bytes` and
+`ingest.max_upload_bytes`; see the [operator guide](operator-guide.md#request-body-limits-nova-server).
+
+A declared length over the limit is answered **413** before the role is judged. On `nova server`,
+a `GET` or an unknown path gets **413** whether or not a credential is sent, but a route that
+requires a credential answers a missing or invalid one **401** first, and a SCIM route that takes a
+body answers **404** while SCIM is disabled. A route that requires no credential (the device sign-in
+routes and the SAML consumer) is judged by its size only. On `nova serve`, a declared length over the general limit
+is answered **413** before the credential is looked at. The OTLP routes, which keep their own 16 MiB
+limit, and `/api/dashboards/validate` and `/api/dashboards/apply`, which keep their 256 KiB limit,
+answer a missing or invalid credential **401** first; the two dashboard routes answer **413** to a
+declared length over 16 MiB whatever the credential.
+
+A request-validation **422** lists at most 100 errors (`errors_omitted` counts the rest), replaces a
+repeated `input` or `ctx` over 2,000 characters of JSON with a placeholder, and cuts a location key at
+200 characters. A list field reports only its first invalid item. An answer that none of these touches
+is the framework's own. This applies to `nova serve`, `nova server` and the collector.
+
 ### Error text in responses (works today)
 
 Many routes answer a failure with `ok: false` and the reason in a field such as `error`, `note`,
@@ -254,7 +280,7 @@ route table in `src/novafabric/serve/authz.py`.* User-facing behaviour is in
 | `GET` | `/api/dashboards/{dashboard_id}/export` | `read` | The stored JSON, byte for byte. |
 | `GET` | `/api/dashboard-widgets/{widget_id}/data` | `read` | Run only the query stored in the widget file; the request carries no query text (ADR-0236 `ratio()` included). A capsule store the index cannot read is a 500 whose `detail` is `indexing the capsule store failed (details in the server log, error ref …)`. |
 | `GET` | `/api/dashboard-widgets/{widget_id}/export` | `read` | The stored widget JSON, byte for byte. |
-| `POST` | `/api/dashboards/validate` | `read` | Dry run: the verdict and diff inputs; writes nothing. Body over 256 KiB is a 413; a body or document that does not decode (including an integer over 4,300 digits or a document nested more than 512 levels deep) is `ok: false` with the reason. |
+| `POST` | `/api/dashboards/validate` | `read` | Dry run: the verdict and diff inputs; writes nothing. Body over 256 KiB is a 413; a body or document that does not decode (including an integer over 4,300 digits or a document nested more than 512 levels deep) is `ok: false` with the reason. So is a document whose stored (indented) form is over 2 MiB; `apply` refuses it with 422. A stored file over 2 MiB is not returned in `existing` (a warning says so), and a long refusal reason keeps its head and tail. |
 | `POST` | `/api/dashboards/apply` | `operate` | Validate then store atomically; 409 if the file changed since the preview digest; refuses `builtin`, symlinked targets, bad ids and undecodable JSON (422); audited as `dashboard_apply` whatever the outcome, an unexpected 500 included. |
 | `POST` | `/api/evidence/cart/export` | `admin` | Resolve a cart once and write one signed Evidence Bundle (ADR-0239); one export at a time (429). The bundle is `cart-<cart_id>-<UTC second>.zip`; an existing bundle is never replaced, so a second export of the same cart within that second is written as `…-2.zip`, `…-3.zip`. |
 | `GET` | `/api/runs/{run_id}/replayability` | `read` | What a strict `mocked` replay of the run would do — `current`, classified now with the same rules as `nova replay` (servable / not-servable model and tool calls, the refusal, the reasons), and `recorded`, the capsule's own `replayability.json` (`present` / `absent` / `invalid`) — plus `dashboard_modes`, the replay modes the dashboard may start (`mocked` and `intervention` are always `false`: they re-run the workload), and `mode_access`, per startable mode the scope its `POST` route requires and whether the calling credential holds it (a hint; the route still enforces it). Executes and writes nothing; each member read is bounded at 16 MiB, and a call stream above that is not classified (`current: null`, `current_over_limit` names the member, its size and the bound); a classification error is returned in `current_error`, not as a 500. Also `recorded_replays` (additive, optional): replay results already written for the run — `replay_result.yaml` files whose `replay_of_run_id` is the run, in the top-level directories of `$NOVAFABRIC_HOME/replays` and of the capsule's parent — newest first, up to 10 (`recorded_replays_not_listed` counts the rest; a listing failure is `recorded_replays_error`); only a result in a directory named after its `replay_id` is listed, at most the 2,000 newest directory names per root are examined, and `recorded_replays_dirs_not_scanned` counts the rest (non-zero: an older replay may exist and not be listed). A result over 16 KiB is first read from its end: one whose `replay_of_run_id` names another run is not read further. Each has `replay_id`, `replay_dir`, `mode`, `status`, times, `exit_code`, the recorded `fidelity` block verbatim (`null` when the result has none), `counts` (the recorded not-served / not-observed counters) and, for a mocked replay, `calls`: one row per call of the replay capsule with `provenance` `served` / `live` / `refused` / `unmatched` (`unknown` for a placeholder value this server does not know) and only its id, name, provider, surface and mutation class — never a request, response or argument. `calls_state` is `present`, `absent` (no mocked replay capsule), `invalid` or `over_limit` (a stream over 4 MiB: no row is listed); up to 200 rows, the rest counted in `calls_not_listed`, which also counts any stream line that is not a JSON object (a truncated write, say). |
