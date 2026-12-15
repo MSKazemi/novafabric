@@ -22,6 +22,10 @@ from novafabric.capture.secrets import scan_text_rule_ids
 
 DOC = Path(__file__).parents[2] / "docs/architecture/run-capsule.md"
 
+_KEY_HEAD = "sk-" + "ant-api03-u8j"
+_TAIL_ALNUM = "Zq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5Ui0OpAs2Df4GhJ7kL"
+_KEY_TAIL = _TAIL_ALNUM[:33]
+
 UNDETECTED: dict[str, tuple[str, str]] = {
     # case id: (sample text, phrase the doc's "Not detected" list must carry)
     "aws-secret-bare-with-slash": (
@@ -51,6 +55,28 @@ UNDETECTED: dict[str, tuple[str, str]] = {
     "google-api-key": ("AIza" + "SyD-9tSrke72PouQMnMX-a7eZSW0jkFMBWY", "Google"),
     "azure-openai-hex32": ("0123456789abcdef" * 2, "Azure"),
     "email-address": ("jane.doe" + "@example.com", "email addresses"),
+    # A key split by a control sequence the scanner does not read. Each is the first
+    # 16 characters, the sequence, then 33 more: no rule matches either part.
+    **{
+        f"split-by-{name}": (_KEY_HEAD + sequence + _KEY_TAIL, phrase)
+        for name, sequence, phrase in [
+            ("written-33", "\\33[31m", "`\\33[`"),
+            ("caret-notation", "^[[31m", "^[["),
+            ("written-backspace", "\\b", "`\\b`"),
+            ("written-u0008", "\\u0008", "`\\u0008`"),
+            ("carriage-return", "\r", "carriage return"),
+            ("zero-width-space", "\u200b", "zero-width"),
+            ("8-bit-nel", "\x85", "8-bit control byte"),
+            ("osc-with-tab", "\x1b]0;a\tb\x07", "OSC or DCS string whose body holds a tab"),
+            ("osc-with-backslash", "\x1b]0;C:\\x\x07", "OSC or DCS string whose body holds a tab"),
+            ("csi-over-64", "\x1b[" + "0;" * 33 + "m", "more than 64 parameter"),
+        ]
+    },
+    # Shape-only rules: a cursor movement ends the token.
+    "shape-only-split-by-cursor-movement": (
+        _TAIL_ALNUM[:20] + "\x1b[1C" + _TAIL_ALNUM[20:40],
+        "cursor movement inside the token",
+    ),
 }
 
 

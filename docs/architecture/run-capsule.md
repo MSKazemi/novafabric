@@ -434,7 +434,9 @@ key *when its key name is next to it* (`AWS_SECRET_ACCESS_KEY=…`,
 `"SecretAccessKey": "…"`); GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`,
 `github_pat_`); NovaFabric's own API keys and webhook secrets; the password in a
 `scheme://user:password@host` URL (only the password is replaced, and the proof's
-`match_hash` for it is keyed, so it is not a plain SHA-256 of the password).
+`match_hash` for it is keyed, so it is not a plain SHA-256 of the password). Colour,
+cursor and title sequences next to or inside a token are read through, except in the forms
+listed under "Not detected".
 
 **Not detected** by the default pack (checked against pack 0.8.1):
 
@@ -451,6 +453,15 @@ key *when its key name is next to it* (`AWS_SECRET_ACCESS_KEY=…`,
   backslash, `<` or `>`;
 - Slack, Stripe, Google Cloud / Google API, and Azure keys, and any other
   provider whose prefix is not in the list above;
+- a credential that a terminal control sequence splits, in a form the scanner does not
+  read (the forms it does read are listed in the module docstring of
+  `capture/_control_sequences.py`): `\33[` and `^[[` (as `cat -v` writes it), `\b` and
+  `\u0008`, a carriage return, a zero-width character, an 8-bit control byte other than the
+  CSI and the OSC introducer, an OSC or DCS string whose body holds a tab, another control
+  byte, a backslash or more than 4096 characters, a CSI with more than 64 parameter
+  characters, colour added as markup, and backspace overstrike; for the Cohere, Together
+  and Mistral shape rules also a cursor movement inside the token. A stray `ESC` directly
+  before a key can take the key's first letter;
 - generic high-entropy strings (there is no entropy rule);
 - personal data such as email addresses, names or phone numbers. The opt-in
   `novafabric-email` masker (ADR-0135, experimental) masks email addresses when
