@@ -632,6 +632,17 @@ _SCAN_LIMIT_RULE: dict[str, Any] = {"id": _SCAN_LIMIT_ID, "severity": "high"}
 _CUT_CHARS = " \n\t\r\f\v"
 
 
+def _limit_secret(start: int, end: int) -> str:
+    """What stands for a refused piece where a secret is hashed: its size, not a copy of it."""
+    return f"{end - start} characters"
+
+
+def _utf8_length(text: str, start: int, end: int) -> int:
+    """``len(text[start:end].encode())`` without a copy of the whole span."""
+    step = max(1, _SCAN_PIECE_CHARS)
+    return sum(len(text[at : min(end, at + step)].encode()) for at in range(start, end, step))
+
+
 def _pieces(text: str) -> Iterator[tuple[int, int, bool]]:
     """``(start, end, over_limit)`` pieces that tile *text*.
 
@@ -679,7 +690,7 @@ def _matches(text: str, rules: list[dict[str, Any]]) -> list[_Match]:
     out: list[_Match] = []
     for start, end, over in _pieces(text):
         if over:
-            out.append((start, end, _SCAN_LIMIT_RULE, text[start:end]))
+            out.append((start, end, _SCAN_LIMIT_RULE, _limit_secret(start, end)))
         elif (start, end) == (0, len(text)):
             out.extend(_piece_matches(text, rules))
         else:
@@ -732,7 +743,9 @@ def _redact(
     changed: list[tuple[int, int, str]] = []
     for start, end, over in _pieces(text):
         if over:
-            marker = _replacement(_SCAN_LIMIT_ID, strategy_for(_SCAN_LIMIT_ID), text[start:end])
+            marker = _replacement(
+                _SCAN_LIMIT_ID, strategy_for(_SCAN_LIMIT_ID), _limit_secret(start, end)
+            )
             changed.append((start, end, marker))
         elif (start, end) == (0, len(text)):
             return _redact_piece(text, rules, strategy_for)
@@ -1072,7 +1085,7 @@ class SecretScannerV0:
             self._finding(
                 rule, kind, ref, base + start, secret,
                 strategy or self._strategy_for(str(rule["id"])),
-                len(content[start:end].encode()),
+                _utf8_length(content, start, end),
             )
             for start, end, rule, secret in _matches(content, rules)
         ]

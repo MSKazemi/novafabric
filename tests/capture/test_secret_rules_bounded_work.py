@@ -299,7 +299,7 @@ def test_a_64_mb_text_of_nothing_but_sequences_costs_little_and_leaves_no_secret
         capture_output=True, text=True, timeout=600, check=True, env=env,
     )
     peak_mb, length, left, marker, ids = done.stdout.split(None, 4)
-    assert int(peak_mb) <= 64  # over the 64 MB text itself
+    assert int(peak_mb) <= 16  # over the 64 MB text itself: it is refused, not copied
     assert left == "False" and marker == "True"
     assert "scan-limit" in ids and "github-token" in ids
     assert int(length) < 1024
