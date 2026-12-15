@@ -207,6 +207,10 @@ def build_replay_gate_input(
     A certificate that does not verify yields an input with no ``replay_attestation``,
     so the gate denies it. The evidence block always records what was checked and why
     a check failed.
+
+    Whoever supplies ``certificate_public_keys`` and ``approver_public_keys`` supplies the
+    trust: a key in the list is trusted for that role. The exception check requires two
+    different keys, so one person holding two keys can still approve their own exception.
     """
     predicate, evidence = _certificate_evidence(
         certificate_envelope, certificate_public_keys, original_capsule, replay_capsule

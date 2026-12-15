@@ -5,10 +5,25 @@ import uuid
 from ._models import PolicyDecision, PolicyInput
 
 
+#: Actions that are never allowed without a policy engine: the gate is what makes them
+#: evidence-backed, so an engine that checks nothing cannot stand in for it.
+FAIL_CLOSED_ACTIONS: frozenset[str] = frozenset({"replay_attestation"})
+
+
 class NoopEngine:
-    """Allows everything: local mode with no ``opa`` and no configured policy bundle."""
+    """Allows everything except :data:`FAIL_CLOSED_ACTIONS`: local mode with no ``opa`` and no
+    configured policy bundle."""
 
     def evaluate(self, input_: PolicyInput) -> PolicyDecision:
+        if input_.action in FAIL_CLOSED_ACTIONS:
+            return PolicyDecision(
+                allow=False,
+                reason=(
+                    f"no policy engine is available and '{input_.action}' needs one: "
+                    "an equivalence claim is not allowed unchecked"
+                ),
+                decision_id=str(uuid.uuid4()),
+            )
         return PolicyDecision(
             allow=True,
             reason="noop-engine: opa not configured",
