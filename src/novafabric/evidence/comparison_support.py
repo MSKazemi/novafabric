@@ -6,11 +6,14 @@ that fails it, and the safety-case compiler reads a record that fails it as unkn
 
 Only a ``mocked`` replay compares outputs with the recording (its ``fidelity`` block,
 ADR-0321), so the record must say ``mocked`` and carry a ``faithful`` verdict together with
-the checks it rests on: the exit code and the normalised standard output compared and equal
-on both sides, and no other required check unequal. Checks the replay reports without
-deciding the verdict (``ADVISORY_CHECKS``) may differ, and a check that could not be computed
-(``equal`` is ``None``, such as an unrecorded file-effects record) does not count against
-the verdict. ``exact`` never qualifies: exact mode re-executes nothing.
+the checks it rests on: every check the replay requires for that verdict
+(``REQUIRED_CHECKS`` of ``replay/_fidelity.py``, imported so the two cannot drift) is present
+and equal, the exit code and the normalised standard output having been compared with a value
+on both sides. A required check that could not be computed (``equal`` is ``None``) counts only
+where the replay itself leaves such a check out of the verdict
+(``UNCHECKED_WHEN_UNRECORDED``, where that exists). No other check may be unequal, except the
+checks the replay reports without deciding the verdict (``ADVISORY_CHECKS``). ``exact`` never
+qualifies: exact mode re-executes nothing.
 
 The check list is an assertion by the signing process, read as recorded: nothing here
 re-derives it from the capsules, so a caller that signs a hand-written block is vouching for
@@ -24,10 +27,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from novafabric.replay._fidelity import ADVISORY_CHECKS, VERDICT_FAITHFUL
+from novafabric.replay import _fidelity
+from novafabric.replay._fidelity import ADVISORY_CHECKS, REQUIRED_CHECKS, VERDICT_FAITHFUL
 
 #: Checks that must have compared a value on both sides and found them equal.
 MUST_AGREE: tuple[str, ...] = ("exit_code", "stdout_normalized_sha256")
+
+#: Required checks the replay may leave uncomputed without making the verdict ``not_compared``
+#: (a name that exists only in some versions of the replay module).
+_MAY_BE_UNCOMPUTED: frozenset[str] = getattr(_fidelity, "UNCHECKED_WHEN_UNRECORDED", frozenset())
 
 #: Most checks a recorded comparison may list (a longer list is refused, not truncated).
 MAX_CHECKS = 64
@@ -57,15 +65,21 @@ def fidelity_backs_match(fidelity: Any) -> bool:
     rows = [_row(c) for c in checks]
     if any(r is None for r in rows):
         return False
-    agreed: set[str] = set()
+    seen: dict[str, tuple[Any, Any, Any]] = {}
     for name, equal, recorded, replayed in (r for r in rows if r is not None):
         if name in ADVISORY_CHECKS:
             continue
         if equal is False:
             return False
-        if name in MUST_AGREE and equal is True and recorded is not None and replayed is not None:
-            agreed.add(name)
-    return agreed == set(MUST_AGREE)
+        seen[name] = (equal, recorded, replayed)
+    for name in REQUIRED_CHECKS:
+        if name not in seen:
+            return False
+        if seen[name][0] is not True and not (seen[name][0] is None and name in _MAY_BE_UNCOMPUTED):
+            return False
+    return all(
+        seen[name][1] is not None and seen[name][2] is not None for name in MUST_AGREE
+    )
 
 
 def comparison_backs_match(predicate: dict[str, Any]) -> bool:

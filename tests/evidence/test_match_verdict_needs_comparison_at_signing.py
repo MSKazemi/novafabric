@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from _fidelity_blocks import real_faithful_block
+from _fidelity_blocks import agreeing_rows, real_faithful_block
 from _measured_pair import capsule_hash, capsule_pair
 
 from novafabric.evidence.comparison_support import comparison_backs_match
@@ -41,13 +41,7 @@ def signer(tmp_path: Path) -> LocalSigner:
 
 
 def _agreeing() -> dict[str, Any]:
-    return {
-        "verdict": "faithful",
-        "checks": [
-            ["exit_code", True, 0, 0],
-            ["stdout_normalized_sha256", True, "sha256:aa", "sha256:aa"],
-        ],
-    }
+    return agreeing_rows()
 
 
 def _base(match: str, mode: str = "mocked", fidelity: Any = None) -> ReperformanceAttestation:

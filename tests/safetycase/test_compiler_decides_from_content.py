@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from _fidelity_blocks import agreeing_rows
 
 from novafabric.evidence.intoto import dsse_sign, make_intoto_statement
 from novafabric.evidence.reperformance import REPERFORMANCE_PREDICATE_TYPE
@@ -164,13 +165,7 @@ def _signed_replay(
         "replayer": {"name": "novafabric", "version": "test"},
     }
     if not legacy_exact:
-        predicate["fidelity"] = {
-            "verdict": "faithful",
-            "checks": [
-                ["exit_code", True, 0, 0],
-                ["stdout_normalized_sha256", True, "sha256:aa", "sha256:aa"],
-            ],
-        }
+        predicate["fidelity"] = agreeing_rows()
     statement = make_intoto_statement(
         predicate_type=REPERFORMANCE_PREDICATE_TYPE,
         subject_name=f"run-capsule/{RUN}",

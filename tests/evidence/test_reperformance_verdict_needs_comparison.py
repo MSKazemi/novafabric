@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from _fidelity_blocks import real_faithful_block
+from _fidelity_blocks import real_faithful_block, required_checks
 
 from novafabric.evidence.reperformance import outcome_digest_of, verdict_for
 from novafabric.replay._result import ReplayResult
@@ -47,11 +47,13 @@ def _fidelity(verdict: str, **checks: Any) -> dict[str, Any]:
     }
 
 
-_AGREEING = _fidelity(
-    "faithful",
-    exit_code=(True, 0, 0),
-    stdout_normalized_sha256=(True, "sha256:aa", "sha256:aa"),
-)
+_AGREEING = {
+    "verdict": "faithful",
+    "checks": [
+        {"name": c.name, "equal": c.equal, "recorded": c.recorded, "replayed": c.replayed}
+        for c in required_checks()
+    ],
+}
 
 
 @pytest.mark.parametrize("mode", ["exact", "forensic", "semantic", "intervention"])
@@ -157,11 +159,15 @@ def test_a_comparison_dropped_for_size_says_so() -> None:
 
 def test_a_long_recorded_value_is_kept_as_its_digest() -> None:
     long_value = "x" * 5000
-    fidelity = _fidelity(
-        "faithful",
-        exit_code=(True, 0, 0),
-        stdout_normalized_sha256=(True, long_value, long_value),
-    )
+    fidelity = {
+        "verdict": "faithful",
+        "checks": [
+            {"name": c["name"], "equal": c["equal"],
+             "recorded": long_value if c["name"] == "stdout_normalized_sha256" else c["recorded"],
+             "replayed": long_value if c["name"] == "stdout_normalized_sha256" else c["replayed"]}
+            for c in _AGREEING["checks"]
+        ],
+    }
     from novafabric.evidence.reperformance import _fidelity_facet
 
     facet = _fidelity_facet(_result(fidelity=fidelity))
@@ -169,3 +175,19 @@ def test_a_long_recorded_value_is_kept_as_its_digest() -> None:
     row = next(r for r in facet["checks"] if r[0] == "stdout_normalized_sha256")
     assert isinstance(row[2], dict) and set(row[2]) == {"sha256", "chars"}
     assert verdict_for(_result(fidelity=fidelity)) == "semantic-match"
+
+
+@pytest.mark.parametrize("name", ["file_effects", "observation", "outcome_evidence"])
+def test_a_required_check_that_was_not_computed_follows_the_replays_own_rule(name: str) -> None:
+    from novafabric.evidence.comparison_support import _MAY_BE_UNCOMPUTED
+    from novafabric.replay._fidelity import REQUIRED_CHECKS
+
+    if name not in REQUIRED_CHECKS:
+        pytest.skip(f"{name} is not a required check of this replay module")
+    checks = [
+        {"name": c.name, "equal": None if c.name == name else c.equal,
+         "recorded": c.recorded, "replayed": c.replayed}
+        for c in required_checks()
+    ]
+    expected = "semantic-match" if name in _MAY_BE_UNCOMPUTED else "not-compared"
+    assert verdict_for(_result(fidelity={"verdict": "faithful", "checks": checks})) == expected

@@ -11,18 +11,14 @@ import json
 from pathlib import Path
 from typing import Any
 
+from _fidelity_blocks import agreeing_rows
+
 from novafabric.evidence.intoto import dsse_sign, make_intoto_statement
 from novafabric.evidence.reperformance import REPERFORMANCE_PREDICATE_TYPE
 from novafabric.evidence.signing import LocalSigner, generate_keypair
 
 #: What a ``mocked`` replay records when its fidelity comparison agreed.
-FAITHFUL_FIDELITY: dict[str, Any] = {
-    "verdict": "faithful",
-    "checks": [
-        ["exit_code", True, 0, 0],
-        ["stdout_normalized_sha256", True, "sha256:aa", "sha256:aa"],
-    ],
-}
+FAITHFUL_FIDELITY: dict[str, Any] = agreeing_rows()
 
 
 def write_replay(

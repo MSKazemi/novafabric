@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from _fidelity_blocks import agreeing_rows
 from jsonschema import Draft202012Validator
 
 from novafabric.safetycase.compiler import SafetyCaseCompiler
@@ -277,7 +278,8 @@ class TestLegacyMatchWithoutComparison:
             {"verdict": "faithful", "checks": []},
             {"verdict": "faithful", "checks": [["stdout_normalized_sha256", False, "a", "b"]]},
             {"verdict": "faithful", "checks": [["exit_code", True, 0, 0]]},
-            {"verdict": "diverged", "checks": [["exit_code", True, 0, 0]]},
+            {"verdict": "diverged", "checks": agreeing_rows()["checks"]},
+            {**agreeing_rows(), "checks": agreeing_rows()["checks"][1:]},
             {"verdict": "faithful"},
             "faithful",
         ],
